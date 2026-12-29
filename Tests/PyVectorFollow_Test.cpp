@@ -232,6 +232,7 @@ public:
 
     FollowPoint positionAt(double time) const
     {
+        EXPECT_TRUE(settleFollowLayers(std::list<RotoDrawableItemPtr>(1, _bezier), (int)time, (int)time));
         FollowPoint p;
         _bezier->getControlPointAtIndex(0)->getPositionAtTime(false, time, ViewIdx(0), &p.x, &p.y);
 
@@ -309,10 +310,7 @@ public:
 
     std::set<double> keyTimes() const
     {
-        std::set<double> keys;
-        _bezier->getKeyframeTimes(&keys);
-
-        return keys;
+        return followedKeyTimes(_bezier);
     }
 
     NodePtr _texture;

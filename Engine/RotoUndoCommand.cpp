@@ -32,12 +32,15 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QCoreApplication>
 #include <QDebug>
+#include <QThread>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Global/GlobalDefines.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/Bezier.h"
 #include "Engine/BezierCP.h"
 #include "Engine/Curve.h"
@@ -57,6 +60,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/RotoPaintInteract.h"
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/Transform.h"
+#include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
@@ -2797,6 +2801,70 @@ snapshotPoint(const BezierCPPtr& point)
 
 } // anonymous namespace
 
+// Always capturing, as one step that never closes, so each knob is snapshot before its first edit only.
+class FollowVectorsUndoCommand::EditRecorder
+    : public UndoRecorderI {
+public:
+    virtual ~EditRecorder()
+    {
+        // A node made under the command goes once the records of its knobs have.
+        while (!commands.empty()) {
+            commands.pop_back();
+        }
+    }
+
+    virtual void openStep(const std::string& /*text*/) OVERRIDE FINAL
+    {
+    }
+
+    virtual void closeStep() OVERRIDE FINAL
+    {
+    }
+
+    virtual bool isCapturing() const OVERRIDE FINAL
+    {
+        return true;
+    }
+
+    virtual std::uint64_t getCaptureSerial() const OVERRIDE FINAL
+    {
+        return 1;
+    }
+
+    virtual void record(const UndoCommandPtr& command,
+                        const UndoTouched& /*touched*/) OVERRIDE FINAL
+    {
+        if (command) {
+            commands.push_back(command);
+        }
+    }
+
+    std::vector<UndoCommandPtr> commands;
+};
+
+FollowVectorsUndoCommand::EditScope::EditScope(FollowVectorsUndoCommand* command)
+    : _app()
+    , _previous()
+{
+    const RotoCurveContextPtr context = command ? command->_context.lock() : RotoCurveContextPtr();
+    const NodePtr node = context ? context->getNode() : NodePtr();
+    if (!node || (QThread::currentThread() != qApp->thread())) {
+        return;
+    }
+    _app = node->getApp();
+    if (_app) {
+        _previous = _app->getUndoRecorder();
+        _app->setUndoRecorder(command->_edits);
+    }
+}
+
+FollowVectorsUndoCommand::EditScope::~EditScope()
+{
+    if (_app) {
+        _app->setUndoRecorder(_previous);
+    }
+}
+
 FollowVectorsUndoCommand::FollowVectorsUndoCommand(const RotoCurveContextPtr& context,
                                                    const std::list<RotoDrawableItemPtr>& items,
                                                    bool hostState)
@@ -2805,6 +2873,7 @@ FollowVectorsUndoCommand::FollowVectorsUndoCommand(const RotoCurveContextPtr& co
     , _items()
     , _hostBefore()
     , _hostAfter()
+    , _edits(std::make_shared<EditRecorder>())
     , _done(false)
 {
     if (hostState) {
@@ -2909,9 +2978,30 @@ FollowVectorsUndoCommand::restore(bool after)
 }
 
 void
+FollowVectorsUndoCommand::replayEdits(bool redo)
+{
+    if (_edits->commands.empty()) {
+        return;
+    }
+    const RotoCurveContextPtr context = _context.lock();
+    const NodePtr node = context ? context->getNode() : NodePtr();
+    UndoReplayGuard replaying(node ? node->getApp() : AppInstancePtr());
+    if (redo) {
+        for (const UndoCommandPtr& command : _edits->commands) {
+            command->redo();
+        }
+    } else {
+        for (std::vector<UndoCommandPtr>::reverse_iterator it = _edits->commands.rbegin(); it != _edits->commands.rend(); ++it) {
+            (*it)->undo();
+        }
+    }
+}
+
+void
 FollowVectorsUndoCommand::undo()
 {
     _done = false;
+    replayEdits(false);
     restore(false);
 }
 
@@ -2924,6 +3014,7 @@ FollowVectorsUndoCommand::redo()
 
         return;
     }
+    replayEdits(true);
     restore(true);
 }
 

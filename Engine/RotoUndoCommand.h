@@ -48,6 +48,8 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+class UndoRecorderI;
+
 class RotoCurveContextHostState;
 class RotoCurveInteract;
 class RotoPaintInteract;
@@ -929,7 +931,27 @@ public:
     virtual void undo() OVERRIDE FINAL;
     virtual void redo() OVERRIDE FINAL;
 
+    /**
+     * @brief While it lives, what the application would record into its undo history, such as
+     * nodes made or knobs edited, is recorded into the command instead, so it undoes and redoes
+     * with the command. Main thread; elsewhere it does nothing.
+     **/
+    class EditScope {
+    public:
+        explicit EditScope(FollowVectorsUndoCommand* command);
+        ~EditScope();
+
+        EditScope(const EditScope&) = delete;
+        EditScope& operator=(const EditScope&) = delete;
+
+    private:
+        AppInstancePtr _app;
+        std::shared_ptr<UndoRecorderI> _previous;
+    };
+
 private:
+    class EditRecorder;
+
     struct KnobState {
         KnobDoublePtr knob;
         std::vector<CurvePtr> before, after;
@@ -945,10 +967,12 @@ private:
     };
 
     void restore(bool after);
+    void replayEdits(bool redo);
 
     RotoCurveContextWPtr _context;
     std::list<ItemState> _items;
     std::shared_ptr<RotoCurveContextHostState> _hostBefore, _hostAfter;
+    std::shared_ptr<EditRecorder> _edits;
     bool _done;
 };
 

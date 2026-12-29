@@ -182,6 +182,11 @@ public:
         return keys.size();
     }
 
+    void settle() const
+    {
+        ASSERT_TRUE(settleFollowLayers(std::list<RotoDrawableItemPtr> { _source, _destination }, kStart, last()));
+    }
+
     // Where each end of correspondence 0 lies on its curve at time.
     void correspondenceAt(double time,
                           Point* source,
@@ -206,15 +211,19 @@ public:
     void expectFollowed(const BezierPtr& bezier,
                         const FollowPoint& start) const
     {
+        settle();
+        EXPECT_TRUE(followLayerOf(bezier) != 0) << bezier->getScriptName();
+        EXPECT_EQ(keyCount(bezier), 1u) << bezier->getScriptName();
+        EXPECT_EQ(followedKeyTimes(bezier).size(), (std::size_t)span() + 1) << bezier->getScriptName();
         const FollowPoint end = positionAt(bezier, 0, last());
         EXPECT_NEAR(end.x, start.x + kShiftX * span(), kFollowTolerance) << bezier->getScriptName();
         EXPECT_NEAR(end.y, start.y + kShiftY * span(), kFollowTolerance) << bezier->getScriptName();
-        EXPECT_EQ(keyCount(bezier), (std::size_t)span() + 1) << bezier->getScriptName();
     }
 
     void expectStill(const BezierPtr& bezier,
                      double left) const
     {
+        EXPECT_TRUE(followLayerOf(bezier) == 0) << bezier->getScriptName();
         EXPECT_EQ(keyCount(bezier), 1u) << bezier->getScriptName();
         const FollowPoint end = positionAt(bezier, 0, last());
         EXPECT_DOUBLE_EQ(end.x, left) << bezier->getScriptName();
@@ -424,11 +433,13 @@ TEST_F(SplineWarpFollowVectorsTest, ARenderAfterTheFollowShowsTheNewKeys)
     const VectorFollowReport report = _warp->followVectors(follow, &undo);
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_TRUE(bool(undo));
+    settle();
 
     const std::vector<float> after = renderAt(last());
     EXPECT_GT(largestDifference(after, before), 1e-3);
 
     undo->undo();
+    settle();
     EXPECT_LT(largestDifference(renderAt(last()), before), 1e-6);
 }
 
@@ -487,14 +498,20 @@ TEST_F(SplineWarpFollowVectorsTest, OneUndoRevertsTheCurvesAndTheCorrespondence)
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_EQ(report.shapes.size(), 3u);
     ASSERT_TRUE(bool(undo));
-    EXPECT_GT(keyCount(_source), 1u);
-    EXPECT_GT(keyCount(_destination), 1u);
+    settle();
+    EXPECT_EQ(keyCount(_source), 1u);
+    EXPECT_EQ(keyCount(_destination), 1u);
+    EXPECT_GT(followedKeyTimes(_source).size(), 1u);
+    EXPECT_GT(followedKeyTimes(_destination).size(), 1u);
     double followedSource = 0.;
     double followedDestination = 0.;
     ASSERT_TRUE(_link->getCorrespondence(0, last(), &followedSource, &followedDestination));
     EXPECT_TRUE(_link->getCorrespondences()[0].source.isAnimated());
 
     undo->undo();
+    settle();
+    EXPECT_TRUE(followLayerOf(_source) == 0);
+    EXPECT_TRUE(followLayerOf(_destination) == 0);
     EXPECT_EQ(keyCount(_source), 1u);
     EXPECT_EQ(keyCount(_destination), 1u);
     EXPECT_DOUBLE_EQ(positionAt(_source, 0, last()).x, sourceStart.x);
@@ -508,7 +525,9 @@ TEST_F(SplineWarpFollowVectorsTest, OneUndoRevertsTheCurvesAndTheCorrespondence)
     expectTheLinkSurvives();
 
     undo->redo();
-    EXPECT_EQ(keyCount(_source), (std::size_t)span() + 1);
+    settle();
+    EXPECT_EQ(keyCount(_source), 1u);
+    EXPECT_EQ(followedKeyTimes(_source).size(), (std::size_t)span() + 1);
     double redoneSource = 0.;
     double redoneDestination = 0.;
     ASSERT_TRUE(_link->getCorrespondence(0, last(), &redoneSource, &redoneDestination));

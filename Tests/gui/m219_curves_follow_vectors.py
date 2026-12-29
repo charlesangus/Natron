@@ -17,18 +17,21 @@ above the screen grab carries the measured numbers):
                frame is within tolerance of the known position;
   panel-entry  the right-click menu of the shape panel offers Follow Vectors... and runs the same
                follow;
-  models       Translate, Affine and Perspective key the shape's transform and leave its points and
-               their keys alone, and the transform reaches the known translation;
+  models       Translate, Affine and Perspective key the transform in the shape's follow layer and
+               leave its points and their keys alone, and the transform reaches the known translation;
   bridge       Blend Between Keys on a shape keyed at two frames tracks forward from the earlier key
                and backward from the later, blends the two, meets both keys exactly and leaves the
                frames after the later key alone; Reduce Keyframes, with the Vectors input
                disconnected, then removes keys within its tolerance and one undo puts them back; a
-               Forward press on an unkeyed frame keys every frame to the end, over the shape's only
-               key, starting from the pose the current frame shows;
+               Forward press on an unkeyed frame keys every frame to the end in the follow layer, over
+               the shape's only key, starting from the pose the current frame shows;
   forward-only a source with only the forward layer is listed, follows forward, and a backward
                follow is refused with the source and the missing layer named and nothing keyed;
-  undo         one undo restores the keys and positions of every followed shape for a per-point
-               and for a fitted follow, and redo brings the follow back.
+  undo         one undo restores the keys and positions of every followed shape and removes their
+               follow layers for a per-point and for a fitted follow, and redo brings the follow back.
+
+A follow keys a follow layer that the shape shows on top of its own keys, so the positions checked
+are the composed ones and the shape's own keys stay as they were.
 
 Usage (natron-dev image; see Tests/gui/run-gui-test.sh for the GL/Xvfb setup):
     docker run --rm --memory 12g -v $PWD:$PWD -w $PWD \\
@@ -77,9 +80,10 @@ try:
     def check_per_point_follow(bez, p0, label, tol=POS_TOL):
         frames = list(range(START, MAIN_LAST + 1))
         worst = max_deviation(bez, frames, lambda t, i: shifted(p0[i], *known_shift(t)))
-        keys = keys_of(bez)
-        report("NOTE %s: keys %r, largest error %.4f px over frames %d..%d" % (label, keys, worst, START, MAIN_LAST))
-        check(float(MAIN_LAST) in keys, "%s: the shape is keyed at the last frame (keys %r)" % (label, keys))
+        keys = followed_keys(bez)
+        report("NOTE %s: keys %r (own %r), largest error %.4f px over frames %d..%d" % (label, keys, keys_of(bez), worst, START, MAIN_LAST))
+        check(follow_layer(bez) is not None, "%s: the follow made the shape a follow layer" % label)
+        check(float(MAIN_LAST) in keys, "%s: the shape's follow layer is keyed at the last frame (keys %r)" % (label, keys))
         check(worst <= tol, "%s: every point, tangent and frame is within %.2f px of the known position (largest error %.4f)" % (label, tol, worst))
         return worst
 
@@ -113,7 +117,8 @@ try:
         yield from go_to(MAIN_LAST)
         yield from run_follow(scene, "followRangeForward", "range, Per Point, Follow Range Forward pressed at frame %d" % MAIN_LAST)
         check_per_point_follow(bez, p0, "range forward")
-        keys = keys_of(bez)
+        check(keys_of(bez) == [float(START)], "range forward: the shape keeps its own key only (keys %r)" % (keys_of(bez),))
+        keys = followed_keys(bez)
         expected = [float(f) for f in range(START, MAIN_LAST + 1)]
         check(keys == expected, "range forward: the shape is keyed on every frame of the range and nowhere else (keys %r)" % (keys,))
 
@@ -126,7 +131,8 @@ try:
         worst = max_deviation(bez, list(range(START, MAIN_LAST + 1)),
                               lambda t, i: shifted(last[i], *[a - b for a, b in zip(known_shift(t), known_shift(MAIN_LAST))]))
         check(worst <= POS_TOL, "range backward: every point is within %.2f px of the known position (largest error %.4f)" % (POS_TOL, worst))
-        keys = keys_of(bez)
+        check(keys_of(bez) == [float(MAIN_LAST)], "range backward: the shape keeps its own key only (keys %r)" % (keys_of(bez),))
+        keys = followed_keys(bez)
         check(keys == expected, "range backward: the shape is keyed on every frame of the range and nowhere else (keys %r)" % (keys,))
 
     def right_click_item(tree, item):
@@ -209,6 +215,7 @@ try:
             label = "%s fit" % model
             unmoved = max_deviation(bez, [START, MAIN_LAST], lambda t, i: p0[i])
             check(keys_of(bez) == keys_before, "%s: the points' keys are untouched (%r -> %r)" % (label, keys_before, keys_of(bez)))
+            check(follow_layer(bez, scene.roto) is not None, "%s: the follow made the shape a follow layer" % label)
             check(unmoved <= UNCHANGED_TOL, "%s: the control points stay where they were; the transform carries the motion (moved %.2e)" % (label, unmoved))
             want = known_shift(MAIN_LAST)
             if model == "Translate":
@@ -273,7 +280,8 @@ try:
         at_key = max_deviation(bez, [BRIDGE_KEY], lambda t, i: key_end[i])
         check(at_start <= KEY_TOL, "bridge: the earlier key is met exactly (off by %.2e)" % at_start)
         check(at_key <= KEY_TOL, "bridge: the later key is met exactly (off by %.2e)" % at_key)
-        keys = keys_of(bez)
+        check(keys_of(bez) == [float(START), float(BRIDGE_KEY)], "bridge: the shape's own keys are untouched (keys %r)" % (keys_of(bez),))
+        keys = followed_keys(bez)
         want_keys = [float(t) for t in range(START, BRIDGE_KEY + 1)]
         check(keys == want_keys, "bridge: frames %d..%d are keyed and nothing after the later key (keys %r)" % (START, BRIDGE_KEY, keys))
 
@@ -337,8 +345,8 @@ try:
         yield from ensure_source(scene.roto, scene.gen)
 
     def check_stomp(scene):
-        """A Forward press keys every frame it reaches over the shape's key there, starting from the
-        pose the current frame shows."""
+        """A Forward press keys every frame it reaches in the follow layer over the shape's key there,
+        starting from the pose the current frame shows."""
         reset_shapes(scene.ctx)
         late = LATER_ONLY_KEY
         dx, dy = known_shift(late)
@@ -358,8 +366,9 @@ try:
         check(worst <= POS_TOL, "stomp: frames %d..%d follow forward from the held pose frame %d showed, within %.2f px (largest error %.3f)"
               % (START, MAIN_LAST, START, POS_TOL, worst))
         off_key = max_deviation(bez, [late], lambda t, i: held[i])
-        check(off_key >= PAN_U * (late - START) - POS_TOL, "stomp: the key at frame %d is keyed over, %.2f px from its old pose" % (late, off_key))
-        keys = keys_of(bez)
+        check(off_key >= PAN_U * (late - START) - POS_TOL, "stomp: the frame %d of the shape's key shows the follow, %.2f px from the key's pose" % (late, off_key))
+        check(keys_of(bez) == [float(late)], "stomp: the shape's own key stays, under the follow layer (keys %r)" % (keys_of(bez),))
+        keys = followed_keys(bez)
         check(keys == [float(t) for t in frames], "stomp: frames %d..%d are keyed (keys %r)" % (START, MAIN_LAST, keys))
 
         yield from go_to(late)
@@ -388,8 +397,8 @@ try:
         name = scene.forward_gen.getScriptName()
         check(name in text and "backward motion layer" in text,
               "a backward follow of the forward-only source is refused naming %s and its missing backward motion layer (message %r)" % (name, text))
-        check(keys_of(bez) == keys_before and all(snapshot(bez, frames)[t] == before[t] for t in frames),
-              "the refused follow keyed nothing and moved nothing")
+        check(keys_of(bez) == keys_before and all(snapshot(bez, frames)[t] == before[t] for t in frames) and follow_layer(bez) is None,
+              "the refused follow keyed nothing, moved nothing and made no follow layer")
         check(not scene.ctx.isFollowingVectors() and scene.ctx.getLastFollowReport() is None,
               "the refused follow never ran (following %r, report %r)" % (scene.ctx.isFollowingVectors(), scene.ctx.getLastFollowReport()))
         shot("m219-forward-only-refused.png", "Backward To Start on %s, which has no backward motion layer, is refused: %s" % (name, text.replace("\n", " ")))
@@ -427,7 +436,8 @@ try:
                 changed = all(extra_done[n] != extra_before[n] for n in range(2))
                 what = "extra matrix"
             check(changed, "undo: the %s follow moved both shapes' %s" % (model, what))
-            done_keys = [keys_of(b) for b in shapes]
+            done_keys = [followed_keys(b, scene.roto) for b in shapes]
+            check(all(follow_layer(b, scene.roto) is not None for b in shapes), "undo: the %s follow made both shapes a follow layer" % model)
 
             check(rg.trigger("undo"), "Edit > Undo is available after the %s follow" % model)
             yield ("sleep", SEEK_MS)
@@ -435,8 +445,8 @@ try:
             for n, b in enumerate(shapes):
                 after = snapshot(b, frames)
                 extra_after = [param_of_shape(b, "extraMatrix").getValueAtTime(MAIN_LAST, d) for d in range(9)]
-                restored.append(keys_of(b) == keys_before[n] and after == before[n] and extra_after == extra_before[n])
-            check(all(restored), "undo: one undo restores the keys, points and extra matrix of both shapes after a %s follow (restored %r)" % (model, restored))
+                restored.append(keys_of(b) == keys_before[n] and after == before[n] and extra_after == extra_before[n] and follow_layer(b, scene.roto) is None)
+            check(all(restored), "undo: one undo restores the keys, points and extra matrix of both shapes and removes their follow layers after a %s follow (restored %r)" % (model, restored))
             yield from go_to(MAIN_LAST)
             yield from settle()
             shot("m219-undo-%s.png" % model.lower().replace(" ", "-"),
@@ -444,7 +454,7 @@ try:
 
             check(rg.trigger("redo"), "Edit > Redo is available after the undo")
             yield ("sleep", SEEK_MS)
-            redone = [keys_of(b) == done_keys[n] and snapshot(b, frames) == done[n] for n, b in enumerate(shapes)]
+            redone = [followed_keys(b, scene.roto) == done_keys[n] and snapshot(b, frames) == done[n] for n, b in enumerate(shapes)]
             check(all(redone), "undo: redo brings the %s follow of both shapes back (%r)" % (model, redone))
 
     def section_rows_roto_paint(scene):

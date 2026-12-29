@@ -29,6 +29,7 @@
 #include <list>
 #include <map>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -44,6 +45,7 @@
 #include "Engine/Nodes/Time/VectorGenerator.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
+#include "Engine/RotoContext.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoDrawableItem.h"
 #include "Engine/RotoKeyframeReduce.h"
@@ -52,6 +54,7 @@
 #include "Engine/Transform.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/VectorFollowBake.h"
+#include "Engine/VectorFollowLayer.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
@@ -145,6 +148,54 @@ public:
         return p;
     }
 
+    static double layerValueAt(const RotoDrawableItemPtr& item,
+                               const std::string& curve,
+                               double time)
+    {
+        const KnobDoublePtr knob = followLayerCurve(item, curve);
+
+        return knob ? knob->getValueAtTime(time, 0) : 0.;
+    }
+
+    static FollowPoint layerOffsetAt(const BezierPtr& bezier,
+                                     int index,
+                                     double time)
+    {
+        const std::string name = bezier->getScriptName();
+
+        return FollowPoint(layerValueAt(bezier, VectorFollowLayer::pointCurveName(name, index, false, 0), time),
+                           layerValueAt(bezier, VectorFollowLayer::pointCurveName(name, index, false, 1), time));
+    }
+
+    // Where the point's own keys put it, without its follow layer.
+    static FollowPoint ownAt(const BezierPtr& bezier,
+                             int index,
+                             double time)
+    {
+        const FollowPoint shown = positionAt(bezier, index, time);
+        const FollowPoint offset = layerOffsetAt(bezier, index, time);
+
+        return FollowPoint(shown.x - offset.x, shown.y - offset.y);
+    }
+
+    static std::set<double> ownKeys(const BezierPtr& bezier)
+    {
+        std::set<double> keys;
+        bezier->getKeyframeTimes(&keys);
+
+        return keys;
+    }
+
+    static void settle(const std::list<RotoDrawableItemPtr>& items)
+    {
+        ASSERT_TRUE(settleFollowLayers(items, kStart, kStart + kSpan));
+    }
+
+    static void settle(const RotoDrawableItemPtr& item)
+    {
+        settle(std::list<RotoDrawableItemPtr> { item });
+    }
+
     static FollowPoint shownAt(const RotoDrawableItemPtr& item,
                                const FollowPoint& p,
                                double time)
@@ -160,7 +211,8 @@ public:
     // Per dimension of each transform knob an item reads, its keys then its value at a few times.
     using TransformState = std::vector<std::vector<std::pair<double, double>>>;
 
-    static TransformState transformOf(const RotoDrawableItemPtr& item)
+    static TransformState transformOf(const RotoDrawableItemPtr& item,
+                                      bool withValues = true)
     {
         TransformState state;
         for (const char* name : { "translate", "rotate", "scale", "center", "extraMatrix" }) {
@@ -178,13 +230,21 @@ public:
                     }
                 }
                 for (double time : { (double)kEarlier, (double)kStart, (double)kStart + kSpan / 2, (double)kStart + kSpan }) {
-                    dim.push_back(std::make_pair(-time, knob->getValueAtTime(time, d)));
+                    if (withValues) {
+                        dim.push_back(std::make_pair(-time, knob->getValueAtTime(time, d)));
+                    }
                 }
                 state.push_back(dim);
             }
         }
 
         return state;
+    }
+
+    // The keys the item's transform knobs hold of their own, under any follow layer.
+    static TransformState transformKeysOf(const RotoDrawableItemPtr& item)
+    {
+        return transformOf(item, false);
     }
 
     static void expectSameTransform(const TransformState& got,
@@ -213,14 +273,19 @@ public:
         ASSERT_TRUE(report.error.empty()) << report.error;
         ASSERT_EQ(report.shapes.size(), 1u);
         EXPECT_FALSE(report.shapes[0].stopped);
+        settle(bezier);
 
         const FollowPoint end = positionAt(bezier, 0, kStart + kSpan);
         EXPECT_NEAR(end.x, start.x + kShiftX * kSpan, kFollowTolerance);
         EXPECT_NEAR(end.y, start.y + kShiftY * kSpan, kFollowTolerance);
 
-        std::set<double> keys;
-        bezier->getKeyframeTimes(&keys);
-        EXPECT_EQ(keys.size(), (std::size_t)kSpan + 1);
+        EXPECT_EQ(ownKeys(bezier), std::set<double> { (double)kStart });
+        const FollowPoint own = ownAt(bezier, 0, kStart + kSpan);
+        EXPECT_NEAR(own.x, start.x, 1e-9);
+        EXPECT_NEAR(own.y, start.y, 1e-9);
+        const KnobDoublePtr curve = followLayerCurve(bezier, VectorFollowLayer::pointCurveName(bezier->getScriptName(), 0, false, 0));
+        ASSERT_TRUE(bool(curve));
+        EXPECT_EQ(followLayerKeyTimes(curve).size(), (std::size_t)kSpan + 1);
     }
 
     NodePtr _source;
@@ -301,16 +366,24 @@ TEST_F(VectorFollowBakeTest, UndoPutsBackThePointsAndRedoTheFollow)
     UndoCommandPtr undo;
     context()->followVectors(paramsFor(bezier, VectorFollowModel::ePerPoint), &undo);
     ASSERT_TRUE(bool(undo));
+    settle(bezier);
     const FollowPoint followed = positionAt(bezier, 2, kStart + kSpan);
+    const std::set<double> layerKeys = followLayerKeyTimes(bezier);
+    EXPECT_EQ(layerKeys.size(), (std::size_t)kSpan + 1);
 
     undo->undo();
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys.size(), 1u);
+    settle(bezier);
+    EXPECT_FALSE(bool(VectorFollowLayer::layerOf(bezier)));
+    EXPECT_FALSE(bool(VectorFollowLayer::networkOf(_roto)));
+    EXPECT_EQ(ownKeys(bezier).size(), 1u);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 2, kStart + kSpan).x, start.x);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 2, kStart + kSpan).y, start.y);
 
     undo->redo();
+    settle(bezier);
+    ASSERT_TRUE(bool(VectorFollowLayer::layerOf(bezier)));
+    EXPECT_EQ(followLayerKeyTimes(bezier), layerKeys);
+    EXPECT_EQ(ownKeys(bezier).size(), 1u);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 2, kStart + kSpan).x, followed.x);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 2, kStart + kSpan).y, followed.y);
 }
@@ -328,34 +401,43 @@ TEST_F(VectorFollowBakeTest, AFollowKeysOverTheKeysOnItsFrames)
     ASSERT_EQ(report.shapes.size(), 1u);
     EXPECT_TRUE(report.shapes[0].passStops.empty());
     EXPECT_TRUE(report.shapes[0].unfollowed.empty());
+    settle(bezier);
 
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys.size(), (std::size_t)kSpan + 1);
+    EXPECT_EQ(ownKeys(bezier), (std::set<double> { (double)kStart, (double)later }));
+    EXPECT_EQ(followedKeyTimes(bezier).size(), (std::size_t)kSpan + 1);
+    EXPECT_NEAR(ownAt(bezier, 1, later).x, start.x, 1e-9);
+    EXPECT_NEAR(ownAt(bezier, 1, later).y, start.y, 1e-9);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 1, kStart).x, start.x);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 1, kStart).y, start.y);
     EXPECT_NEAR(positionAt(bezier, 1, later).x, start.x + kShiftX * 10, kFollowTolerance);
     EXPECT_NEAR(positionAt(bezier, 1, later).y, start.y + kShiftY * 10, kFollowTolerance);
 }
 
-// A shape keyed on every frame, corrected on one and followed again from there.
+// A followed shape, corrected on one frame and followed again from there.
 TEST_F(VectorFollowBakeTest, ReFollowingFromACorrectedFrameOverwritesTheFramesAfterIt)
 {
     BezierPtr bezier = makeSquare(kStart);
     UndoCommandPtr undo;
     context()->followVectors(paramsFor(bezier, VectorFollowModel::ePerPoint), &undo);
     ASSERT_TRUE(bool(undo));
+    settle(bezier);
     std::map<int, FollowPoint> followed;
+    std::map<int, FollowPoint> offsets;
     for (int frame = kStart; frame <= kStart + kSpan; ++frame) {
         followed[frame] = positionAt(bezier, 0, frame);
+        offsets[frame] = layerOffsetAt(bezier, 0, frame);
     }
 
+    // The correction keys the shape's own points, under the layer.
     const int corrected = kStart + 8;
+    bezier->setKeyframe(corrected);
     for (int i = 0; i < 4; ++i) {
         bezier->movePointByIndex(i, corrected, 6., -4.);
     }
     const FollowPoint fixed = positionAt(bezier, 0, corrected);
     ASSERT_NEAR(fixed.x, followed[corrected].x + 6., 1e-9);
+    const std::set<double> own = ownKeys(bezier);
+    EXPECT_EQ(own, (std::set<double> { (double)kStart, (double)corrected }));
 
     VectorFollowParams params = paramsFor(bezier, VectorFollowModel::ePerPoint);
     params.first = corrected;
@@ -363,29 +445,29 @@ TEST_F(VectorFollowBakeTest, ReFollowingFromACorrectedFrameOverwritesTheFramesAf
     const VectorFollowReport report = context()->followVectors(params, &refollow);
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_TRUE(bool(refollow));
+    settle(bezier);
 
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys.size(), (std::size_t)kSpan + 1);
-    for (int frame = kStart; frame < corrected; ++frame) {
-        EXPECT_DOUBLE_EQ(positionAt(bezier, 0, frame).x, followed[frame].x) << frame;
-        EXPECT_DOUBLE_EQ(positionAt(bezier, 0, frame).y, followed[frame].y) << frame;
+    EXPECT_EQ(ownKeys(bezier), own);
+    EXPECT_EQ(followLayerKeyTimes(bezier).size(), (std::size_t)kSpan + 1);
+    for (int frame = kStart; frame <= corrected; ++frame) {
+        EXPECT_DOUBLE_EQ(layerOffsetAt(bezier, 0, frame).x, offsets[frame].x) << frame;
+        EXPECT_DOUBLE_EQ(layerOffsetAt(bezier, 0, frame).y, offsets[frame].y) << frame;
     }
-    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, corrected).x, fixed.x);
-    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, corrected).y, fixed.y);
+    EXPECT_NEAR(positionAt(bezier, 0, corrected).x, fixed.x, 1e-9);
+    EXPECT_NEAR(positionAt(bezier, 0, corrected).y, fixed.y, 1e-9);
     for (int frame = corrected + 1; frame <= kStart + kSpan; ++frame) {
         EXPECT_NEAR(positionAt(bezier, 0, frame).x, fixed.x + kShiftX * (frame - corrected), kFollowTolerance) << frame;
         EXPECT_NEAR(positionAt(bezier, 0, frame).y, fixed.y + kShiftY * (frame - corrected), kFollowTolerance) << frame;
     }
 
     refollow->undo();
-    keys.clear();
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys.size(), (std::size_t)kSpan + 1);
-    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, corrected).x, fixed.x);
-    for (int frame = corrected + 1; frame <= kStart + kSpan; ++frame) {
-        EXPECT_DOUBLE_EQ(positionAt(bezier, 0, frame).x, followed[frame].x) << frame;
-        EXPECT_DOUBLE_EQ(positionAt(bezier, 0, frame).y, followed[frame].y) << frame;
+    settle(bezier);
+    EXPECT_EQ(ownKeys(bezier), own);
+    EXPECT_EQ(followLayerKeyTimes(bezier).size(), (std::size_t)kSpan + 1);
+    EXPECT_NEAR(positionAt(bezier, 0, corrected).x, fixed.x, 1e-9);
+    for (int frame = kStart; frame <= kStart + kSpan; ++frame) {
+        EXPECT_DOUBLE_EQ(layerOffsetAt(bezier, 0, frame).x, offsets[frame].x) << frame;
+        EXPECT_DOUBLE_EQ(layerOffsetAt(bezier, 0, frame).y, offsets[frame].y) << frame;
     }
 }
 
@@ -404,16 +486,22 @@ TEST_F(VectorFollowBakeTest, KeysOutsideTheFollowedFramesStayAsTheyAre)
     UndoCommandPtr undo;
     const VectorFollowReport report = context()->followVectors(paramsFor(bezier, VectorFollowModel::ePerPoint), &undo);
     ASSERT_TRUE(report.error.empty()) << report.error;
+    settle(bezier);
 
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys.size(), (std::size_t)kSpan + 3);
-    EXPECT_EQ(keys.count((double)kEarlier), 1u);
-    EXPECT_EQ(keys.count((double)after), 1u);
-    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kEarlier).x, atEarlier.x);
-    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kEarlier).y, atEarlier.y);
-    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, after).x, atAfter.x);
-    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, after).y, atAfter.y);
+    EXPECT_EQ(ownKeys(bezier), (std::set<double> { (double)kEarlier, (double)kStart, (double)after }));
+    const std::set<double> layerKeys = followLayerKeyTimes(bezier);
+    ASSERT_EQ(layerKeys.size(), (std::size_t)kSpan + 1);
+    EXPECT_EQ(*layerKeys.begin(), (double)kStart);
+    EXPECT_EQ(*layerKeys.rbegin(), (double)kStart + kSpan);
+    EXPECT_EQ(followedKeyTimes(bezier).size(), (std::size_t)kSpan + 3);
+    EXPECT_NEAR(ownAt(bezier, 0, kEarlier).x, atEarlier.x, 1e-9);
+    EXPECT_NEAR(ownAt(bezier, 0, kEarlier).y, atEarlier.y, 1e-9);
+    EXPECT_NEAR(ownAt(bezier, 0, after).x, atAfter.x, 1e-9);
+    EXPECT_NEAR(ownAt(bezier, 0, after).y, atAfter.y, 1e-9);
+    // Past its last key the layer holds what it adds there.
+    const FollowPoint last = layerOffsetAt(bezier, 0, kStart + kSpan);
+    EXPECT_NEAR(positionAt(bezier, 0, after).x, atAfter.x + last.x, 1e-9);
+    EXPECT_NEAR(positionAt(bezier, 0, after).y, atAfter.y + last.y, 1e-9);
 }
 
 TEST_F(VectorFollowBakeTest, AFollowStartsFromWhatTheStartFrameShows)
@@ -425,10 +513,10 @@ TEST_F(VectorFollowBakeTest, AFollowStartsFromWhatTheStartFrameShows)
     UndoCommandPtr undo;
     const VectorFollowReport report = context()->followVectors(paramsFor(bezier, VectorFollowModel::ePerPoint), &undo);
     ASSERT_TRUE(report.error.empty()) << report.error;
+    settle(bezier);
 
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys.size(), (std::size_t)kSpan + 1);
+    EXPECT_EQ(ownKeys(bezier), std::set<double> { (double)later });
+    EXPECT_EQ(followLayerKeyTimes(bezier).size(), (std::size_t)kSpan + 1);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart).x, held.x);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart).y, held.y);
     EXPECT_NEAR(positionAt(bezier, 0, later).x, held.x + kShiftX * 10, kFollowTolerance);
@@ -436,9 +524,9 @@ TEST_F(VectorFollowBakeTest, AFollowStartsFromWhatTheStartFrameShows)
 
     ASSERT_TRUE(bool(undo));
     undo->undo();
-    keys.clear();
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys, std::set<double> { (double)later });
+    settle(bezier);
+    EXPECT_FALSE(bool(VectorFollowLayer::layerOf(bezier)));
+    EXPECT_EQ(ownKeys(bezier), std::set<double> { (double)later });
     EXPECT_DOUBLE_EQ(positionAt(bezier, 0, later).x, held.x);
 }
 
@@ -453,6 +541,7 @@ TEST_F(VectorFollowBakeTest, AFitFollowOverwritesALaterKeyOfItsOwn)
         UndoCommandPtr undo;
         const VectorFollowReport report = context()->followVectors(paramsFor(bezier, model), &undo);
         ASSERT_TRUE(report.error.empty()) << report.error;
+        settle(bezier);
 
         const FollowPoint atStart = shownAt(bezier, start, kStart);
         EXPECT_NEAR(atStart.x, start.x, 1e-9);
@@ -461,8 +550,15 @@ TEST_F(VectorFollowBakeTest, AFitFollowOverwritesALaterKeyOfItsOwn)
         EXPECT_NEAR(atLater.x, start.x + kShiftX * 10, kFollowTolerance);
         EXPECT_NEAR(atLater.y, start.y + kShiftY * 10, kFollowTolerance);
 
+        // The later translate key is the shape's own, under the layer.
+        KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(bezier->getKnobByName("translate"));
+        ASSERT_TRUE(bool(translate));
+        EXPECT_EQ(translate->getCurve(ViewIdx(0), 0)->getKeyFramesCount(), 1);
+        EXPECT_EQ(translate->getCurve(ViewIdx(0), 0)->getKeyFrames_mt_safe().begin()->getValue(), 0.);
+
         ASSERT_TRUE(bool(undo));
         undo->undo();
+        settle(bezier);
         const FollowPoint back = shownAt(bezier, start, later);
         EXPECT_NEAR(back.x, start.x, 1e-9);
         EXPECT_NEAR(back.y, start.y, 1e-9);
@@ -482,21 +578,22 @@ TEST_F(VectorFollowBakeTest, ABackwardFollowOverwritesTheFramesBeforeTheStart)
     UndoCommandPtr undo;
     const VectorFollowReport report = context()->followVectors(params, &undo);
     ASSERT_TRUE(report.error.empty()) << report.error;
+    settle(bezier);
 
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys.size(), (std::size_t)kSpan + 2);
+    const std::set<double> own { (double)kEarlier, (double)kStart, (double)current };
+    EXPECT_EQ(ownKeys(bezier), own);
+    EXPECT_EQ(followedKeyTimes(bezier).size(), (std::size_t)kSpan + 2);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 0, current).x, held.x);
     EXPECT_NEAR(positionAt(bezier, 0, kStart).x, held.x - kShiftX * kSpan, kFollowTolerance);
     EXPECT_NEAR(positionAt(bezier, 0, kStart).y, held.y - kShiftY * kSpan, kFollowTolerance);
-    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kEarlier).x, held.x);
-    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kEarlier).y, held.y);
+    EXPECT_NEAR(ownAt(bezier, 0, kStart).x, held.x, 1e-9);
+    EXPECT_NEAR(ownAt(bezier, 0, kEarlier).x, held.x, 1e-9);
+    EXPECT_NEAR(ownAt(bezier, 0, kEarlier).y, held.y, 1e-9);
 
     ASSERT_TRUE(bool(undo));
     undo->undo();
-    keys.clear();
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys, (std::set<double> { (double)kEarlier, (double)kStart, (double)current }));
+    settle(bezier);
+    EXPECT_EQ(ownKeys(bezier), own);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart).x, held.x);
 }
 
@@ -510,6 +607,9 @@ TEST_F(VectorFollowBakeTest, SelectedPointsMoveAndTheRestStaysPut)
     params.selectedPoints[bezier.get()].insert(0);
     UndoCommandPtr undo;
     context()->followVectors(params, &undo);
+    settle(bezier);
+    EXPECT_EQ(ownKeys(bezier), std::set<double> { (double)kStart });
+    EXPECT_FALSE(bool(followLayerCurve(bezier, VectorFollowLayer::pointCurveName(bezier->getScriptName(), 2, false, 0))));
 
     EXPECT_NEAR(positionAt(bezier, 0, kStart + kSpan).x, moved.x + kShiftX * kSpan, kFollowTolerance);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 2, kStart + kSpan).x, still.x);
@@ -523,18 +623,25 @@ TEST_F(VectorFollowBakeTest, FitsKeyTheTransformAndLeaveThePointKeysAlone)
 
     for (VectorFollowModel model : { VectorFollowModel::eTranslate, VectorFollowModel::eAffine }) {
         UndoCommandPtr undo;
+        const TransformState own = transformOf(bezier);
+        const TransformState ownTransformKeys = transformKeysOf(bezier);
         const VectorFollowReport report = context()->followVectors(paramsFor(bezier, model), &undo);
         ASSERT_TRUE(report.error.empty()) << report.error;
+        settle(bezier);
 
-        std::set<double> keys;
-        bezier->getKeyframeTimes(&keys);
-        EXPECT_EQ(keys.size(), 1u);
+        EXPECT_EQ(ownKeys(bezier).size(), 1u);
+        EXPECT_EQ(followedKeyTimes(bezier).size(), (std::size_t)kSpan + 1);
+        const std::string curve = (model == VectorFollowModel::eTranslate) ? VectorFollowLayer::translateCurveName(0) : VectorFollowLayer::matrixCurveName(2);
+        EXPECT_EQ(followLayerKeyTimes(followLayerCurve(bezier, curve)).size(), (std::size_t)kSpan + 1) << curve;
+        expectSameTransform(transformKeysOf(bezier), ownTransformKeys, 0., "own transform keys");
 
         const FollowPoint end = shownAt(bezier, start, kStart + kSpan);
         EXPECT_NEAR(end.x, start.x + kShiftX * kSpan, kFollowTolerance);
         EXPECT_NEAR(end.y, start.y + kShiftY * kSpan, kFollowTolerance);
 
         undo->undo();
+        settle(bezier);
+        expectSameTransform(transformOf(bezier), own, 0., "undone");
         const FollowPoint back = shownAt(bezier, start, kStart + kSpan);
         EXPECT_NEAR(back.x, start.x, 1e-9);
         EXPECT_NEAR(back.y, start.y, 1e-9);
@@ -543,8 +650,14 @@ TEST_F(VectorFollowBakeTest, FitsKeyTheTransformAndLeaveThePointKeysAlone)
 
 TEST_F(VectorFollowBakeTest, AStrokeFollowsByItsTransform)
 {
-    // Detached and without internal nodes: only its points and transform take part.
-    RotoStrokeItemPtr stroke = std::make_shared<RotoStrokeItem>(eRotoStrokeTypeSolid, context(), std::string("stroke"), RotoLayerPtr());
+    // The layer drives an item it finds through its host, so the stroke is a RotoPaint's.
+    const NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTOPAINT));
+    ASSERT_TRUE(bool(paint));
+    const RotoContextPtr paintContext = paint->getRotoContext();
+    ASSERT_TRUE(paintContext && !paintContext->getLayers().empty());
+    RotoStrokeItemPtr stroke = std::make_shared<RotoStrokeItem>(eRotoStrokeTypeSolid, paintContext, std::string("stroke"), RotoLayerPtr());
+    stroke->createNodes();
+    paintContext->addItem(paintContext->getLayers().front(), 0, stroke, RotoItem::eSelectionReasonOther);
     CurvePtr xCurve = std::make_shared<Curve>();
     CurvePtr yCurve = std::make_shared<Curve>();
     CurvePtr pressureCurve = std::make_shared<Curve>();
@@ -556,9 +669,13 @@ TEST_F(VectorFollowBakeTest, AStrokeFollowsByItsTransform)
     stroke->addStroke(xCurve, yCurve, pressureCurve);
 
     const FollowPoint start(110., 90.);
+    const TransformState ownTransformKeys = transformKeysOf(stroke);
     UndoCommandPtr undo;
-    const VectorFollowReport report = context()->followVectors(paramsFor(stroke, VectorFollowModel::ePerPoint), &undo);
+    const VectorFollowReport report = paintContext->followVectors(paramsFor(stroke, VectorFollowModel::ePerPoint), &undo);
     ASSERT_TRUE(report.error.empty()) << report.error;
+    settle(stroke);
+    ASSERT_TRUE(bool(VectorFollowLayer::layerOf(stroke)));
+    expectSameTransform(transformKeysOf(stroke), ownTransformKeys, 0., "own transform keys");
 
     const FollowPoint end = shownAt(stroke, start, kStart + kSpan);
     EXPECT_NEAR(end.x, start.x + kShiftX * kSpan, kFollowTolerance);
@@ -577,9 +694,10 @@ TEST_F(VectorFollowBakeTest, AnAbortKeepsTheFramesAlreadyDone)
     EXPECT_TRUE(report.aborted);
     EXPECT_TRUE(isUserStopVectorFollowReport(report));
     EXPECT_FALSE(isCleanVectorFollowReport(report));
+    settle(bezier);
 
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
+    EXPECT_EQ(ownKeys(bezier).size(), 1u);
+    const std::set<double> keys = followedKeyTimes(bezier);
     EXPECT_GT(keys.size(), 1u);
     EXPECT_LT(keys.size(), (std::size_t)kSpan + 1);
     for (double t = kStart; t <= *keys.rbegin(); t += 1.) {
@@ -588,9 +706,68 @@ TEST_F(VectorFollowBakeTest, AnAbortKeepsTheFramesAlreadyDone)
 
     ASSERT_TRUE(bool(undo));
     undo->undo();
-    keys.clear();
-    bezier->getKeyframeTimes(&keys);
-    EXPECT_EQ(keys.size(), 1u);
+    settle(bezier);
+    EXPECT_FALSE(bool(VectorFollowLayer::layerOf(bezier)));
+    EXPECT_EQ(ownKeys(bezier).size(), 1u);
+}
+
+// A follow that keys nothing leaves no layer behind, nor the network it made for it.
+TEST_F(VectorFollowBakeTest, AnAbortBeforeAnyFrameLeavesNoLayer)
+{
+    BezierPtr bezier = makeSquare(kStart);
+    const FollowPoint start = positionAt(bezier, 0, kStart + kSpan);
+
+    VectorFollowParams params = paramsFor(bezier, VectorFollowModel::ePerPoint);
+    params.shouldAbort = []() { return true; };
+    UndoCommandPtr undo;
+    const VectorFollowReport report = context()->followVectors(params, &undo);
+    EXPECT_TRUE(report.aborted);
+    settle(bezier);
+
+    EXPECT_FALSE(bool(VectorFollowLayer::layerOf(bezier)));
+    EXPECT_FALSE(bool(VectorFollowLayer::networkOf(_roto)));
+    EXPECT_EQ(ownKeys(bezier).size(), 1u);
+    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart + kSpan).x, start.x);
+    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart + kSpan).y, start.y);
+}
+
+// A second follow over the layer keeps the network and the shape's layer node it found.
+TEST_F(VectorFollowBakeTest, UndoingASecondFollowKeepsTheLayerTheFirstMade)
+{
+    BezierPtr bezier = makeSquare(kStart);
+    UndoCommandPtr first;
+    context()->followVectors(paramsFor(bezier, VectorFollowModel::ePerPoint), &first);
+    ASSERT_TRUE(bool(first));
+    settle(bezier);
+    const NodePtr layer = VectorFollowLayer::layerOf(bezier);
+    ASSERT_TRUE(bool(layer));
+    const std::set<double> layerKeys = followLayerKeyTimes(bezier);
+    const FollowPoint followed = positionAt(bezier, 0, kStart + kSpan);
+
+    UndoCommandPtr second;
+    context()->followVectors(paramsFor(bezier, VectorFollowModel::eTranslate), &second);
+    ASSERT_TRUE(bool(second));
+    settle(bezier);
+    EXPECT_EQ(VectorFollowLayer::layerOf(bezier), layer);
+    EXPECT_FALSE(followLayerKeyTimes(followLayerCurve(bezier, VectorFollowLayer::translateCurveName(0))).empty());
+
+    second->undo();
+    settle(bezier);
+    EXPECT_EQ(VectorFollowLayer::layerOf(bezier), layer);
+    EXPECT_FALSE(bool(followLayerCurve(bezier, VectorFollowLayer::translateCurveName(0))));
+    EXPECT_EQ(followLayerKeyTimes(bezier), layerKeys);
+    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart + kSpan).x, followed.x);
+    EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart + kSpan).y, followed.y);
+
+    second->redo();
+    settle(bezier);
+    EXPECT_TRUE(bool(followLayerCurve(bezier, VectorFollowLayer::translateCurveName(0))));
+
+    second->undo();
+    first->undo();
+    settle(bezier);
+    EXPECT_FALSE(bool(VectorFollowLayer::layerOf(bezier)));
+    EXPECT_EQ(ownKeys(bezier).size(), 1u);
 }
 
 TEST_F(VectorFollowBakeTest, OnlyAStopTheUserAskedForThatKeptItsSourceIsAUserStop)
@@ -619,13 +796,13 @@ TEST_F(VectorFollowBlendTest, ABlendMeetsBothKeysAndBlendsBetween)
 
     UndoCommandPtr undo;
     const VectorFollowReport report = context()->followVectors(blendParamsFor(bezier, VectorFollowModel::ePerPoint), &undo);
+    settle(bezier);
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_EQ(report.shapes.size(), 1u);
     EXPECT_TRUE(report.shapes[0].passStops.empty());
     EXPECT_EQ(report.action, std::string(kVectorFollowBlendActionName));
 
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
+    std::set<double> keys = followedKeyTimes(bezier);
     EXPECT_EQ(keys.size(), 11u);
     EXPECT_EQ(*keys.begin(), (double)kStart);
     EXPECT_EQ(*keys.rbegin(), (double)later);
@@ -678,12 +855,12 @@ TEST_F(VectorFollowBlendTest, KeysOfDifferentShapesBlendSmoothlyFromOneToTheOthe
 
         UndoCommandPtr undo;
         const VectorFollowReport report = context()->followVectors(blendParamsFor(bezier, VectorFollowModel::ePerPoint), &undo);
+        settle(bezier);
         ASSERT_TRUE(report.error.empty()) << report.error;
         ASSERT_EQ(report.shapes.size(), 1u);
         EXPECT_TRUE(report.shapes[0].unfollowed.empty());
 
-        std::set<double> keys;
-        bezier->getKeyframeTimes(&keys);
+        std::set<double> keys = followedKeyTimes(bezier);
         EXPECT_EQ(keys.size(), 11u) << backwardLayer;
         std::vector<FollowPoint> previous = first;
         for (int frame = kStart; frame <= later; ++frame) {
@@ -725,18 +902,19 @@ TEST_F(VectorFollowBlendTest, ABlendUndoesAsOneStep)
 
     UndoCommandPtr undo;
     context()->followVectors(blendParamsFor(bezier, VectorFollowModel::ePerPoint), &undo);
+    settle(bezier);
     ASSERT_TRUE(bool(undo));
     const FollowPoint blended = positionAt(bezier, 0, kStart + 3);
 
     undo->undo();
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
+    settle(bezier);
+    std::set<double> keys = followedKeyTimes(bezier);
     EXPECT_EQ(keys, (std::set<double> { (double)kStart, (double)later }));
     EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart + 3).x, held.x);
 
     undo->redo();
-    keys.clear();
-    bezier->getKeyframeTimes(&keys);
+    settle(bezier);
+    keys = followedKeyTimes(bezier);
     EXPECT_EQ(keys.size(), 11u);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart + 3).x, blended.x);
     EXPECT_DOUBLE_EQ(positionAt(bezier, 0, kStart + 3).y, blended.y);
@@ -758,23 +936,25 @@ TEST_F(VectorFollowBlendTest, AnAbortMidBlendKeepsFinishedFramesAndTheKeys)
     };
     UndoCommandPtr undo;
     context()->followVectors(params, &undo);
+    settle(bezier);
     ASSERT_TRUE(bool(undo));
     std::map<int, FollowPoint> whole;
     for (int frame = kStart; frame <= later; ++frame) {
         whole[frame] = positionAt(bezier, 0, frame);
     }
     undo->undo();
+    settle(bezier);
 
     // The held pass takes the first half of the checks, so this one stops inside the baking pass.
     int calls = 0;
     const int allowed = (total * 3) / 4;
     params.shouldAbort = [&calls, allowed]() { return ++calls > allowed; };
     const VectorFollowReport report = context()->followVectors(params, &undo);
+    settle(bezier);
     EXPECT_TRUE(report.aborted);
     EXPECT_TRUE(report.error.empty()) << report.error;
 
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
+    std::set<double> keys = followedKeyTimes(bezier);
     keys.erase((double)later);
     keys.erase((double)kStart);
     ASSERT_GT(keys.size(), 0u);
@@ -789,8 +969,8 @@ TEST_F(VectorFollowBlendTest, AnAbortMidBlendKeepsFinishedFramesAndTheKeys)
     EXPECT_DOUBLE_EQ(positionAt(bezier, 0, later).x, held.x);
 
     undo->undo();
-    keys.clear();
-    bezier->getKeyframeTimes(&keys);
+    settle(bezier);
+    keys = followedKeyTimes(bezier);
     EXPECT_EQ(keys.size(), 2u);
 }
 
@@ -805,6 +985,7 @@ TEST_F(VectorFollowBlendTest, AFitBlendLandsOnItsOwnKeys)
     for (VectorFollowModel model : { VectorFollowModel::eTranslate, VectorFollowModel::eAffine }) {
         UndoCommandPtr undo;
         const VectorFollowReport report = context()->followVectors(blendParamsFor(bezier, model), &undo);
+        settle(bezier);
         ASSERT_TRUE(report.error.empty()) << report.error;
 
         for (int frame : { kStart, later, later + 5 }) {
@@ -819,6 +1000,7 @@ TEST_F(VectorFollowBlendTest, AFitBlendLandsOnItsOwnKeys)
 
         ASSERT_TRUE(bool(undo));
         undo->undo();
+        settle(bezier);
     }
 }
 
@@ -832,6 +1014,7 @@ TEST_F(VectorFollowBlendTest, ABlendOverAForwardOnlySourceCarriesTheLaterKeyOnTh
 
     UndoCommandPtr undo;
     const VectorFollowReport report = context()->followVectors(blendParamsFor(bezier, VectorFollowModel::ePerPoint), &undo);
+    settle(bezier);
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_EQ(report.shapes.size(), 1u);
     EXPECT_FALSE(report.shapes[0].stopped);
@@ -867,12 +1050,12 @@ TEST_F(VectorFollowBlendTest, OnlyTheKeysWithinTheRangeCount)
 
     UndoCommandPtr undo;
     const VectorFollowReport report = context()->followVectors(blendParamsFor(bezier, VectorFollowModel::ePerPoint), &undo);
+    settle(bezier);
     ASSERT_TRUE(report.error.empty()) << report.error;
 
     // Smooth interpolation still bends the frames between the two earlier keys towards the new
     // ones after them, so only the keys themselves are compared.
-    std::set<double> keys;
-    bezier->getKeyframeTimes(&keys);
+    std::set<double> keys = followedKeyTimes(bezier);
     std::set<double> expected { (double)before };
     for (int frame = kStart; frame <= later; ++frame) {
         expected.insert((double)frame);
@@ -889,10 +1072,10 @@ TEST_F(VectorFollowBlendTest, AShapeWithFewerThanTwoKeysInTheRangeIsLeftAlone)
     BezierPtr single = makeSquare(kStart);
     UndoCommandPtr undo;
     VectorFollowReport report = context()->followVectors(blendParamsFor(single, VectorFollowModel::ePerPoint), &undo);
+    settle(single);
     EXPECT_FALSE(report.error.empty());
     EXPECT_FALSE(bool(undo));
-    std::set<double> keys;
-    single->getKeyframeTimes(&keys);
+    std::set<double> keys = followedKeyTimes(single);
     EXPECT_EQ(keys.size(), 1u);
 
     const int later = kStart + 10;
@@ -901,16 +1084,15 @@ TEST_F(VectorFollowBlendTest, AShapeWithFewerThanTwoKeysInTheRangeIsLeftAlone)
     VectorFollowParams params = blendParamsFor(single, VectorFollowModel::ePerPoint);
     params.items.push_back(pair);
     report = context()->followVectors(params, &undo);
+    settle(std::list<RotoDrawableItemPtr> { single, pair });
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_EQ(report.shapes.size(), 1u);
     EXPECT_EQ(report.shapes[0].name, pair->getScriptName());
     ASSERT_EQ(report.refused.size(), 1u);
     EXPECT_EQ(report.refused[0].name, single->getScriptName());
-    keys.clear();
-    single->getKeyframeTimes(&keys);
+    keys = followedKeyTimes(single);
     EXPECT_EQ(keys.size(), 1u);
-    keys.clear();
-    pair->getKeyframeTimes(&keys);
+    keys = followedKeyTimes(pair);
     EXPECT_EQ(keys.size(), 11u);
 }
 
@@ -933,6 +1115,7 @@ TEST_F(VectorFollowBlendTest, AUserStopAfterAPassStopIsStillAUserStop)
     };
     UndoCommandPtr undo;
     VectorFollowReport report = context()->followVectors(params, &undo);
+    settle(bridged);
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_EQ(report.shapes.size(), 1u);
     ASSERT_EQ(report.shapes[0].passStops.size(), 1u);
@@ -940,12 +1123,14 @@ TEST_F(VectorFollowBlendTest, AUserStopAfterAPassStopIsStillAUserStop)
     EXPECT_FALSE(isUserStopVectorFollowReport(report));
     ASSERT_TRUE(bool(undo));
     undo->undo();
+    settle(bridged);
 
     params.items = std::list<RotoDrawableItemPtr> { bridged, second };
     int calls = 0;
     const int allowed = firstShapeChecks + 6;
     params.shouldAbort = [&calls, allowed]() { return ++calls > allowed; };
     report = context()->followVectors(params, &undo);
+    settle(std::list<RotoDrawableItemPtr> { bridged, second });
     EXPECT_TRUE(report.aborted);
     EXPECT_TRUE(report.userStopped);
     ASSERT_EQ(report.shapes.size(), 2u);
@@ -955,8 +1140,7 @@ TEST_F(VectorFollowBlendTest, AUserStopAfterAPassStopIsStillAUserStop)
 
     // With no backward pass the forward one must reach the later key before any frame is blended,
     // so a stop part way leaves the second shape with only its keys.
-    std::set<double> keys;
-    second->getKeyframeTimes(&keys);
+    std::set<double> keys = followedKeyTimes(second);
     EXPECT_EQ(keys.size(), 2u);
 }
 
@@ -970,6 +1154,7 @@ TEST_F(VectorFollowBlendTest, ARefusedSourceWritesNothing)
     const VectorFollowReport report = context()->followVectors(params, &undo);
     EXPECT_FALSE(report.error.empty());
     EXPECT_FALSE(bool(undo));
+    EXPECT_FALSE(bool(VectorFollowLayer::networkOf(_roto)));
 
     std::set<double> keys;
     bezier->getKeyframeTimes(&keys);
@@ -1230,6 +1415,8 @@ TEST_F(VectorFollowZoomTest, TwoSelectedShapesEachGetTheirOwnFit)
     BezierPtr rightAlone = makeSquare(kStart, right);
     const TransformState leftUntouched = transformOf(leftShape);
     const TransformState rightUntouched = transformOf(rightShape);
+    const TransformState leftOwnKeys = transformKeysOf(leftShape);
+    const TransformState rightOwnKeys = transformKeysOf(rightShape);
     const FollowPoint leftCentre(left + 20., 90.);
     const FollowPoint rightCentre(right + 20., 90.);
 
@@ -1243,6 +1430,7 @@ TEST_F(VectorFollowZoomTest, TwoSelectedShapesEachGetTheirOwnFit)
             const VectorFollowReport report = context()->followVectors(paramsFor(alone, model), &undo);
             ASSERT_TRUE(report.error.empty()) << report.error;
             ASSERT_TRUE(bool(undo));
+            settle(alone);
             aloneUndos.push_back(undo);
         }
 
@@ -1256,6 +1444,11 @@ TEST_F(VectorFollowZoomTest, TwoSelectedShapesEachGetTheirOwnFit)
         ASSERT_TRUE(report.error.empty()) << report.error;
         ASSERT_EQ(report.shapes.size(), 2u);
         ASSERT_TRUE(bool(undo));
+        settle(both);
+        expectSameTransform(transformKeysOf(leftShape), leftOwnKeys, 0., "left keys");
+        expectSameTransform(transformKeysOf(rightShape), rightOwnKeys, 0., "right keys");
+        EXPECT_TRUE(bool(VectorFollowLayer::layerOf(leftShape)));
+        EXPECT_NE(VectorFollowLayer::layerOf(leftShape), VectorFollowLayer::layerOf(rightShape));
 
         const TransformState leftFollowed = transformOf(leftShape);
         const TransformState rightFollowed = transformOf(rightShape);
@@ -1268,18 +1461,23 @@ TEST_F(VectorFollowZoomTest, TwoSelectedShapesEachGetTheirOwnFit)
         EXPECT_GT(rightMove, 5.);
 
         undo->undo();
+        settle(both);
+        EXPECT_FALSE(bool(VectorFollowLayer::layerOf(leftShape)));
         expectSameTransform(transformOf(leftShape), leftUntouched, 0., "left, undone");
         expectSameTransform(transformOf(rightShape), rightUntouched, 0., "right, undone");
         undo->redo();
+        settle(both);
         expectSameTransform(transformOf(leftShape), leftFollowed, 0., "left, redone");
         expectSameTransform(transformOf(rightShape), rightFollowed, 0., "right, redone");
         undo->undo();
+        settle(both);
         expectSameTransform(transformOf(leftShape), leftUntouched, 0., "left, undone again");
         expectSameTransform(transformOf(rightShape), rightUntouched, 0., "right, undone again");
 
-        for (const UndoCommandPtr& aloneUndo : aloneUndos) {
-            aloneUndo->undo();
+        for (std::vector<UndoCommandPtr>::reverse_iterator it = aloneUndos.rbegin(); it != aloneUndos.rend(); ++it) {
+            (*it)->undo();
         }
+        settle(std::list<RotoDrawableItemPtr> { leftAlone, rightAlone });
     }
 }
 
@@ -1295,8 +1493,11 @@ TEST_F(VectorFollowSelectionTest, AFitFollowOfTwoSelectedShapesAfterAnUndo)
     VectorFollowReport report = context()->followVectors(params, &undo);
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_TRUE(bool(undo));
+    settle(perPoint);
     undo->undo();
+    settle(perPoint);
     undo->redo();
+    settle(perPoint);
     context()->clearSelection(RotoItem::eSelectionReasonOther);
     for (const RotoDrawableItemPtr& item : perPoint) {
         context()->removeItem(item);
@@ -1316,6 +1517,7 @@ TEST_F(VectorFollowSelectionTest, AFitFollowOfTwoSelectedShapesAfterAnUndo)
         ASSERT_TRUE(report.error.empty()) << report.error;
         ASSERT_EQ(report.shapes.size(), 2u);
         ASSERT_TRUE(bool(fitUndo));
+        settle(fitted);
 
         const double tolerance = kFollowTolerance;
         const FollowPoint firstEnd = shownAt(first, firstStart, kStart + kSpan);
@@ -1326,6 +1528,7 @@ TEST_F(VectorFollowSelectionTest, AFitFollowOfTwoSelectedShapesAfterAnUndo)
         EXPECT_NEAR(secondEnd.y, secondStart.y + kShiftY * kSpan, tolerance);
 
         fitUndo->undo();
+        settle(fitted);
         const FollowPoint firstBack = shownAt(first, firstStart, kStart + kSpan);
         const FollowPoint secondBack = shownAt(second, secondStart, kStart + kSpan);
         EXPECT_NEAR(firstBack.x, firstStart.x, 1e-9);
@@ -1363,13 +1566,16 @@ TEST_F(VectorFollowSplineWarpTest, AFitOnATransformLinkedCurveKeysItsOwnPointsOn
         ASSERT_EQ(report.shapes.size(), 1u);
         EXPECT_FALSE(report.shapes[0].stopped);
         ASSERT_TRUE(bool(undo));
+        settle(std::list<RotoDrawableItemPtr> { linked, target, otherLinked });
 
         const FollowPoint end = shownAt(linked, positionAt(linked, 0, kStart + kSpan), kStart + kSpan);
         EXPECT_NEAR(end.x, start.x + kShiftX * kSpan, kFollowTolerance);
         EXPECT_NEAR(end.y, start.y + kShiftY * kSpan, kFollowTolerance);
-        std::set<double> keys;
-        linked->getKeyframeTimes(&keys);
-        EXPECT_EQ(keys.size(), (std::size_t)kSpan + 1);
+        EXPECT_EQ(ownKeys(linked).size(), 1u);
+        EXPECT_EQ(followedKeyTimes(linked).size(), (std::size_t)kSpan + 1);
+        EXPECT_TRUE(bool(VectorFollowLayer::layerOf(linked)));
+        EXPECT_FALSE(bool(VectorFollowLayer::layerOf(target)));
+        EXPECT_FALSE(bool(VectorFollowLayer::layerOf(otherLinked)));
 
         EXPECT_EQ(warp->getTransformLink(linked), RotoItemPtr(target));
         EXPECT_EQ(warp->getTransformLink(otherLinked), RotoItemPtr(target));
@@ -1387,9 +1593,9 @@ TEST_F(VectorFollowSplineWarpTest, AFitOnATransformLinkedCurveKeysItsOwnPointsOn
         }
 
         undo->undo();
-        keys.clear();
-        linked->getKeyframeTimes(&keys);
-        EXPECT_EQ(keys.size(), 1u);
+        settle(linked);
+        EXPECT_FALSE(bool(VectorFollowLayer::layerOf(linked)));
+        EXPECT_EQ(ownKeys(linked).size(), 1u);
         const FollowPoint back = shownAt(linked, positionAt(linked, 0, kStart + kSpan), kStart + kSpan);
         EXPECT_NEAR(back.x, start.x, 1e-9);
         EXPECT_NEAR(back.y, start.y, 1e-9);
@@ -1420,6 +1626,7 @@ TEST_F(VectorFollowSplineWarpTest, ALinkedCurveSelectedBeforeItsTargetMovesOnce)
         EXPECT_TRUE(report.refused.empty());
         ASSERT_EQ(report.shapes.size(), 2u);
         ASSERT_TRUE(bool(undo));
+        settle(params.items);
 
         const FollowPoint targetEnd = shownAt(target, positionAt(target, 0, end), end);
         EXPECT_NEAR(targetEnd.x, targetStart.x + kShiftX * kSpan, kFollowTolerance);
@@ -1429,6 +1636,7 @@ TEST_F(VectorFollowSplineWarpTest, ALinkedCurveSelectedBeforeItsTargetMovesOnce)
         EXPECT_NEAR(linkedEnd.y, linkedStart.y + kShiftY * kSpan, kFollowTolerance);
 
         undo->undo();
+        settle(params.items);
         const FollowPoint linkedBack = shownAt(linked, positionAt(linked, 0, end), end);
         EXPECT_NEAR(linkedBack.x, linkedStart.x, 1e-9);
         EXPECT_NEAR(linkedBack.y, linkedStart.y, 1e-9);
@@ -1455,6 +1663,10 @@ TEST_F(VectorFollowSplineWarpTest, APerPointFollowMovesALinkedCurvesPointsOnly)
     const VectorFollowReport report = warp->followVectors(paramsFor(linked, VectorFollowModel::ePerPoint), &undo);
     ASSERT_TRUE(report.error.empty()) << report.error;
     EXPECT_TRUE(report.refused.empty());
+    settle(std::list<RotoDrawableItemPtr> { linked, target });
+    EXPECT_TRUE(bool(VectorFollowLayer::layerOf(linked)));
+    EXPECT_FALSE(bool(VectorFollowLayer::layerOf(target)));
+    EXPECT_EQ(ownKeys(linked).size(), 1u);
     const FollowPoint end = positionAt(linked, 0, kStart + kSpan);
     EXPECT_NEAR(end.x, start.x + kShiftX * kSpan, kFollowTolerance);
     EXPECT_NEAR(end.y, start.y + kShiftY * kSpan, kFollowTolerance);
@@ -1505,17 +1717,21 @@ TEST_F(VectorFollowSplineWarpTest, ATranslateFitUnderATurnedOrScaledLayerMovesWi
         ASSERT_EQ(report.shapes.size(), 1u);
         EXPECT_FALSE(report.shapes[0].stopped);
         ASSERT_TRUE(bool(undo));
+        settle(bezier);
 
         for (int offset : { kSpan / 2, kSpan }) {
             const FollowPoint shown = shownAt(bezier, positionAt(bezier, 0, kStart + offset), kStart + offset);
             EXPECT_NEAR(shown.x, start.x + kShiftX * offset, kFollowTolerance) << "frame +" << offset;
             EXPECT_NEAR(shown.y, start.y + kShiftY * offset, kFollowTolerance) << "frame +" << offset;
         }
-        std::set<double> keys;
-        bezier->getKeyframeTimes(&keys);
-        EXPECT_EQ(keys.size(), 1u);
+        EXPECT_EQ(ownKeys(bezier).size(), 1u);
+        KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(bezier->getKnobByName("translate"));
+        ASSERT_TRUE(bool(translate));
+        EXPECT_FALSE(translate->getCurve(ViewIdx(0), 0)->isAnimated());
+        EXPECT_EQ(followLayerKeyTimes(followLayerCurve(bezier, VectorFollowLayer::translateCurveName(0))).size(), (std::size_t)kSpan + 1);
 
         undo->undo();
+        settle(bezier);
         const FollowPoint back = shownAt(bezier, positionAt(bezier, 0, kStart + kSpan), kStart + kSpan);
         EXPECT_NEAR(back.x, start.x, 1e-9);
         EXPECT_NEAR(back.y, start.y, 1e-9);

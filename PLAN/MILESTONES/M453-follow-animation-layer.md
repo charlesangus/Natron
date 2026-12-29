@@ -127,6 +127,7 @@ Findings that shaped the design:
 **Verification gate:** KnobValueOverride_Test, BezierPointOverride_Test, CurveNetKeyed_Test, the CurveNetExport tests, VectorFollowLayer_Test, VectorFollowBake_Test, VectorFollowModels_Test, VectorFollowReduce_Test, SplineWarpFollowVectors_Test, VectorFollow_Test and PyVectorFollow_Test all pass in ctest. GUI scripts `follow_animation_layer.py`, `m219_curves_follow_vectors.py`, `m220_splinewarp_follow.py`, `curve_shape_export.py` and `curve_shape_driven_points.py` pass. The GUI bench runs because the diff touches `Engine/Knob*`.
 
 ## Decisions
+- 2026-12-29 — Screenshots approved (user), including the left-to-right layer network layout (f8f4bfc6e8).
 
 - 2026-11-17 — **Layers on curve networks (user):** chosen over a separate per-curve layer stack. It means one compose mechanism, at the cost of waiting for F32 - Curve Networks.
 - 2026-12-28 — **Add export mode (user):** the shape is its own keys plus the layer; edits key the own keys with the layer offset removed. Chosen over reading the shape back through a Shape source, which would need a cycle-check exemption and its own drag inverse.

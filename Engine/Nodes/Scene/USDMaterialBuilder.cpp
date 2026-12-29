@@ -27,7 +27,9 @@
 
 #include "USDMaterialBuilder.h"
 
+#include <list>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QString>
@@ -37,9 +39,12 @@
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Geo/GeoVDB.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -48,6 +53,8 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
+#include "Engine/Nodes/Scene/VdbMapStore.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
@@ -56,11 +63,62 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 const char* const kLiveTextureLayer = "rgba";
 
+// The VDB grids of the geometry input brings in at time, unversioned until authoring names them.
+EffectInstance::RenderRoIRetCode
+gatherVolume(const EffectInstancePtr& input,
+             double time,
+             ViewIdx view,
+             ShaderAuthoring::VdbMapInput* volume)
+{
+    GeoDetailConstPtr detail;
+    std::string error;
+    volume->time = time;
+    const EffectInstance::RenderRoIRetCode code = input->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, view), &detail, &error);
+    if (code == EffectInstance::eRenderRoIRetCodeAborted) {
+        return code;
+    }
+    if ((code != EffectInstance::eRenderRoIRetCodeOk) || !detail) {
+        volume->failure = error.empty() ? std::string("it could not be evaluated") : error;
+
+        return EffectInstance::eRenderRoIRetCodeOk;
+    }
+    detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset primitive) {
+        if (detail->primitiveType(primitive) != eGeoPrimitiveVDB) {
+            return;
+        }
+        const GeoVDBGridConstPtr& grid = geoVDB(*detail, primitive);
+        if (!grid) {
+            return;
+        }
+        // A grid stored without a name is read back as "field", as a volume's fields are.
+        std::string name(geoVDBName(*detail, primitive));
+        if (name.empty()) {
+            name = "field";
+        }
+        ShaderAuthoring::VdbMapGrid named;
+        named.name = name;
+        named.grid = grid;
+        volume->grids.push_back(named);
+    });
+
+    return EffectInstance::eRenderRoIRetCodeOk;
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 USDMaterialBuilder::USDMaterialBuilder(const NodePtr& node)
     : NetworkBuilder(node, builderTargets())
 {
+    // The memoized layers hold the VDB grids they name: a deleted builder waits in the undo stack,
+    // and a disabled one is not evaluated, so neither would replace them.
+    if (node) {
+        QObject::connect(node.get(), &Node::deactivated, this, [this]() { _sceneLayer.invalidate(); });
+        QObject::connect(node.get(), &Node::disabledKnobToggled, this, [this](bool disabled) {
+            if (disabled) {
+                _sceneLayer.invalidate();
+            }
+        });
+    }
 }
 
 std::vector<std::string>
@@ -82,6 +140,21 @@ USDMaterialBuilder::getPluginDescription() const
            "Preview Surface terminal is connected, the material also gets a USD Preview Surface "
            "translated from its Cycles surface, or its MoonRay surface when Cycles has none, which "
            "the viewport and renderers without a network of their own draw.";
+}
+
+bool
+USDMaterialBuilder::inputRefusesDataKind(int /*inputNb*/,
+                                         DataKindEnum kind,
+                                         std::string* reason) const
+{
+    if ((kind == eDataKindImage) || (kind == eDataKindGeometry)) {
+        return false;
+    }
+    if (reason) {
+        *reason = getPluginLabel() + " takes images and geometry only.";
+    }
+
+    return true;
 }
 
 void
@@ -162,11 +235,24 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
     // The images fed to the builder's inputs, by identity and hash without rendering them: an
     // upstream image edit re-authors this layer and no other.
     ShaderAuthoring::InputTextures textures;
+    ShaderAuthoring::InputVolumes volumes;
+    std::vector<ShaderAuthoring::VdbMapInput*> volumesInOrder;
     ContentHasher facts;
     const int inputs = getNInputs();
     for (int i = 0; i < inputs; ++i) {
         LiveTextureSource source;
         const NodePtr input = getGroupInputNode(i);
+        const EffectInstancePtr upstream = input ? getInput(i) : EffectInstancePtr();
+        if (upstream && upstream->producesGeometryData()) {
+            ShaderAuthoring::VdbMapInput& volume = volumes[input.get()];
+            volume.nodeName = upstream->getNode()->getFullyQualifiedName();
+            if (gatherVolume(upstream, args.time, args.view, &volume) == eRenderRoIRetCodeAborted) {
+                return eStatusFailed;
+            }
+            volumesInOrder.push_back(&volume);
+            facts.appendBool(true);
+            continue;
+        }
         const bool connected = input && SceneNodeAuthoring::getLiveTextureSource(*this, i, kLiveTextureLayer, &source);
         facts.appendBool(connected);
         if (connected) {
@@ -178,16 +264,39 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
     // messages.
     std::vector<std::string> warnings;
     const PreviewTranslation::PreviewMap& previewMap = PreviewTranslation::builtinPreviewMap();
-    if (!PreviewTranslation::authorMaterial(result, previewMap, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), NULL, textures, &warnings, errorMessage)) {
+    if (!PreviewTranslation::authorMaterial(result, previewMap, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), NULL, textures, &warnings, errorMessage, &volumes)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
+    }
+    RenderCancellation cancel(this);
+    const GeoVDBAbortFunc aborted = [&cancel]() { return cancel.check(); };
+    std::vector<GeoVDBGridConstPtr> named;
+    for (ShaderAuthoring::VdbMapInput* const input : volumesInOrder) {
+        ShaderAuthoring::VdbMapInput& volume = *input;
+        facts.appendString(volume.nodeName);
+        facts.appendString(volume.failure);
+        for (ShaderAuthoring::VdbMapGrid& grid : volume.grids) {
+            facts.appendString(grid.name);
+            if (!grid.referenced) {
+                continue;
+            }
+            if (!grid.grid->computeHashes(aborted)) {
+                *errorMessage = "Hashing the VDB grid " + grid.name + " of " + volume.nodeName + " was cancelled.";
+
+                return eStatusFailed;
+            }
+            grid.version = VdbMapStore::gridVersion(*grid.grid, grid.name);
+            grid.grid = VdbMapStore::instance().insert(VdbMapStore::makeUri(volume.nodeName, grid.name, grid.version), grid.grid, grid.name);
+            named.push_back(grid.grid);
+            facts.appendU64(grid.version);
+        }
     }
     const KnobStringPtr primPath = _primPath.lock();
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
-    const SceneLayerMemo::AuthorFunc author = [&result, &primPath, &textures, &previewMap](const SceneLayerEdit& edit, std::string* error) {
+    const SceneLayerMemo::AuthorFunc author = [&result, &primPath, &textures, &volumes, &previewMap, &named](const SceneLayerEdit& edit, std::string* error) {
         PXR_NS::SdfPath path;
         if (!SceneNodeAuthoring::getPrimPath(primPath, &path, error)) {
             return false;
@@ -197,8 +306,14 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
             return false;
         }
         std::vector<std::string> gathered;
+        if (!PreviewTranslation::authorMaterial(result, previewMap, stage, path, &edit, textures, &gathered, error, &volumes)) {
+            return false;
+        }
+        if (edit.vdbGrids) {
+            *edit.vdbGrids = named;
+        }
 
-        return PreviewTranslation::authorMaterial(result, previewMap, stage, path, &edit, textures, &gathered, error);
+        return true;
     };
     if (!_sceneLayer.emitLayer(*this, ScenePayload(), reads, author, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -224,5 +339,13 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
 
     return eStatusOK;
 } // USDMaterialBuilder::renderScene
+
+void
+USDMaterialBuilder::onInputConnectionChanged(int inputNo)
+{
+    NetworkBuilder::onInputConnectionChanged(inputNo);
+    // The memoized layers hold the VDB grids of what was connected.
+    _sceneLayer.invalidate();
+}
 
 NATRON_NAMESPACE_EXIT

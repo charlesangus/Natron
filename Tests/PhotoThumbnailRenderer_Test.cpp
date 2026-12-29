@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -37,7 +39,10 @@
 #include <vector>
 
 #include <signal.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -46,6 +51,7 @@
 #include <QByteArray>
 #include <QColor>
 #include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QImage>
@@ -61,6 +67,7 @@
 #include "Native/RawFixtures.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/MemoryInfo.h"
@@ -176,6 +183,14 @@ protected:
     static bool processExists(qint64 pid)
     {
         return QFileInfo::exists(QStringLiteral("/proc/%1").arg(pid));
+    }
+
+    // A zombie has ended; it is left unreaped where the process it was reparented to does not reap.
+    static bool processEnded(qint64 pid)
+    {
+        const std::string state = procStatField(pid, 3);
+
+        return state.empty() || state == "Z" || state == "X";
     }
 
     // Field n of /proc/<pid>/stat, counted from 1 as proc(5) does; empty when the process is gone.
@@ -320,6 +335,26 @@ protected:
 
     std::string savedGraph;
 };
+
+const char kOrphanPidFileEnv[] = "NATRON_TEST_THUMBNAIL_ORPHAN_PID_FILE";
+
+class ThumbnailRendererLifetime : public ThumbnailRendererFixture {
+};
+
+class ThumbnailRendererOrphanHelper : public ThumbnailRendererFixture {
+};
+
+qint64
+readPidFile(const QString& file)
+{
+    std::ifstream in(file.toStdString());
+    long long pid = 0;
+    if (!(in >> pid)) {
+        return 0;
+    }
+
+    return static_cast<qint64>(pid);
+}
 } // namespace
 
 TEST_F(ThumbnailRendererFixture, TheThumbnailOfACroppedTakeHasTheCroppedShape)
@@ -447,10 +482,7 @@ TEST_F(ThumbnailRendererFixture, TheChildStartsWithTheProductionArguments)
     ASSERT_TRUE(server.listen(serverName));
 
     QProcess child;
-    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-    environment.insert(QStringLiteral("NATRON_CACHE_DISK_TIER"), QStringLiteral("off"));
-    environment.insert(QStringLiteral("NATRON_GPU"), QStringLiteral("off"));
-    child.setProcessEnvironment(environment);
+    child.setProcessEnvironment(PhotoThumbnailRenderer::workerEnvironment(QProcessEnvironment::systemEnvironment()));
     child.setStandardOutputFile(QProcess::nullDevice());
     const QStringList arguments = PhotoThumbnailRenderer::workerArguments(serverName, PhotoThumbnailRenderer::workerRenderThreads());
     EXPECT_TRUE(arguments.contains(QStringLiteral("renderThreads=%1").arg(PhotoThumbnailRenderer::workerRenderThreads())));
@@ -476,18 +508,25 @@ TEST_F(ThumbnailRendererFixture, TheChildStartsWithTheProductionArguments)
     EXPECT_TRUE(connected) << "the child did not start with the production arguments: " << childError.toStdString();
 }
 
-TEST(PhotoThumbnailRendererArguments, TheChildGetsASmallFixedCacheAndHalfTheThreads)
+TEST(PhotoThumbnailRendererArguments, TheChildGetsASmallFixedCacheAndAFewThreads)
 {
     const int threads = PhotoThumbnailRenderer::workerRenderThreads();
     EXPECT_GE(threads, 1);
-    EXPECT_LE(threads, std::max(1, QThread::idealThreadCount() / 2));
+    EXPECT_LE(threads, PhotoThumbnailRenderer::kMaxWorkerRenderThreads);
+    EXPECT_EQ(4, PhotoThumbnailRenderer::kMaxWorkerRenderThreads);
+    EXPECT_EQ(std::max(1, std::min(4, QThread::idealThreadCount() / 4)), threads) << "a quarter of the machine, at most four";
 
-    const std::uint64_t gib = 1024ULL * 1024ULL * 1024ULL;
-    EXPECT_EQ(6, PhotoThumbnailRenderer::workerRamPercent(16 * gib));
-    EXPECT_EQ(3, PhotoThumbnailRenderer::workerRamPercent(32 * gib));
-    EXPECT_EQ(1, PhotoThumbnailRenderer::workerRamPercent(512 * gib)) << "the setting takes whole percents only";
-    EXPECT_EQ(50, PhotoThumbnailRenderer::workerRamPercent(2 * gib));
-    EXPECT_EQ(100, PhotoThumbnailRenderer::workerRamPercent(gib / 2));
+    const std::uint64_t mib = 1024ULL * 1024ULL;
+    const std::uint64_t gib = 1024ULL * mib;
+    EXPECT_EQ(256 * mib, PhotoThumbnailRenderer::kWorkerCacheBytes);
+    EXPECT_EQ(25, PhotoThumbnailRenderer::workerRamPercent(gib));
+    EXPECT_EQ(12, PhotoThumbnailRenderer::workerRamPercent(2 * gib));
+    EXPECT_EQ(6, PhotoThumbnailRenderer::workerRamPercent(4 * gib));
+    EXPECT_EQ(1, PhotoThumbnailRenderer::workerRamPercent(16 * gib));
+    EXPECT_EQ(1, PhotoThumbnailRenderer::workerRamPercent(32 * gib)) << "the setting takes whole percents only";
+    EXPECT_EQ(1, PhotoThumbnailRenderer::workerRamPercent(512 * gib));
+    EXPECT_EQ(50, PhotoThumbnailRenderer::workerRamPercent(gib / 2));
+    EXPECT_EQ(100, PhotoThumbnailRenderer::workerRamPercent(gib / 8));
     EXPECT_EQ(1, PhotoThumbnailRenderer::workerRamPercent(0));
     const std::uint64_t total = getSystemTotalRAM();
     if (total > 0) {
@@ -501,6 +540,16 @@ TEST(PhotoThumbnailRendererArguments, TheChildGetsASmallFixedCacheAndHalfTheThre
     const int ram = arguments.indexOf(QStringLiteral("maxRAMPercent=%1").arg(PhotoThumbnailRenderer::workerRamPercent(total)));
     ASSERT_GT(ram, 0);
     EXPECT_EQ(QStringLiteral("--setting"), arguments[ram - 1]);
+
+    QProcessEnvironment base;
+    base.insert(QStringLiteral("HOME"), QStringLiteral("/home/someone"));
+    base.insert(QStringLiteral("OMP_NUM_THREADS"), QStringLiteral("64"));
+    const QProcessEnvironment environment = PhotoThumbnailRenderer::workerEnvironment(base);
+    EXPECT_EQ(QStringLiteral("/home/someone"), environment.value(QStringLiteral("HOME"))) << "the rest of the environment is kept";
+    EXPECT_EQ(QStringLiteral("off"), environment.value(QStringLiteral("NATRON_CACHE_DISK_TIER")));
+    EXPECT_EQ(QStringLiteral("off"), environment.value(QStringLiteral("NATRON_GPU")));
+    EXPECT_EQ(QString::number(threads), environment.value(QStringLiteral("OMP_NUM_THREADS"))) << "the parent's own value is replaced";
+    EXPECT_EQ(QString::number(threads), environment.value(QStringLiteral("OPENIMAGEIO_THREADS")));
 }
 
 TEST_F(ThumbnailRendererFixture, CancellingEverythingKillsTheChildAndForgetsEveryRequest)
@@ -893,6 +942,54 @@ TEST_F(ThumbnailRendererFixture, TheThumbnailShowsTheTakeThroughTheViewersDispla
     }
 }
 
+// Nodes of the OpenImageIO plugins reset both pools to the machine's size as they are made, so
+// a cap set before the take loads would not hold for its render.
+TEST_F(ThumbnailRendererFixture, TheRenderCapsOpenImageIOThreadsOnceTheTakeGraphIsMade)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    int threads = 0;
+    int exrThreads = 0;
+    ASSERT_TRUE(OIIO::getattribute("threads", threads));
+    ASSERT_TRUE(OIIO::getattribute("exr_threads", exrThreads));
+    OIIO::attribute("threads", 0);
+    OIIO::attribute("exr_threads", 0);
+
+    const std::string thumbnail = std::filesystem::canonical(dir.path().toStdString()).string() + "/thumbnail.jpg";
+    const std::string error = renderTakeThumbnail(library.image + ".v001.ntpz", 64, thumbnail, 2);
+    int cappedThreads = 0;
+    int cappedExrThreads = 0;
+    OIIO::getattribute("threads", cappedThreads);
+    OIIO::getattribute("exr_threads", cappedExrThreads);
+    OIIO::attribute("threads", threads);
+    OIIO::attribute("exr_threads", exrThreads);
+
+    ASSERT_EQ(std::string(), error);
+    EXPECT_EQ(2, cappedThreads);
+    EXPECT_EQ(2, cappedExrThreads);
+}
+
+TEST_F(ThumbnailRendererFixture, TheChildsImageCacheHoldsAFixedBudgetWhateverTheMachinesRAM)
+{
+    const U64 previous = appPTR->getApplicationsCachesMaximumMemoryBytes();
+    ASSERT_GT(previous, 0U);
+    const std::uint64_t gib = 1024ULL * 1024ULL * 1024ULL;
+    for (const std::uint64_t total : { 64 * gib, 512 * gib }) {
+        appPTR->setApplicationsCachesMaximumMemoryBytes(total * PhotoThumbnailRenderer::workerRamPercent(total) / 100);
+        EXPECT_GT(appPTR->getApplicationsCachesMaximumMemoryBytes(), PhotoThumbnailRenderer::kWorkerCacheBytes)
+            << "a whole percent of " << total / gib << " GiB is above the budget";
+        applyWorkerCacheBudget();
+        EXPECT_EQ(PhotoThumbnailRenderer::kWorkerCacheBytes, appPTR->getApplicationsCachesMaximumMemoryBytes());
+    }
+    appPTR->setApplicationsCachesMaximumMemoryBytes(previous);
+}
+
 TEST_F(ThumbnailRendererFixture, AVisibleRequestIsServedBeforeWaitingBackgroundRequests)
 {
     QTemporaryDir dir;
@@ -1164,6 +1261,12 @@ TEST_F(ThumbnailRendererFixture, TheChildRunsAtTheLowestPriority)
     const qint64 pid = renderer.workerPid();
     ASSERT_GT(pid, 0);
     EXPECT_EQ("19", procStatField(pid, 19)) << "nice value of the child " << pid;
+    const int ioprioWhoProcess = 1;
+    const int ioprioClassShift = 13;
+    const int ioprioClassIdle = 3;
+    const long ioPriority = ::syscall(SYS_ioprio_get, ioprioWhoProcess, static_cast<int>(pid));
+    ASSERT_GE(ioPriority, 0) << "I/O priority of the child " << pid;
+    EXPECT_EQ(ioprioClassIdle, static_cast<int>(ioPriority >> ioprioClassShift)) << "I/O class of the child " << pid;
 
     renderer.setCatalog(nullptr);
 }
@@ -1210,4 +1313,100 @@ TEST_F(ThumbnailRendererFixture, ABusyViewerStopsABackgroundRenderAndClearingEnd
 
     QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
     renderer.setCatalog(nullptr);
+}
+
+// The helper side of AChildDiesWhenItsParentIsKilled: owns a renderer whose child has taken a job,
+// writes the child's pid and waits to be killed.
+TEST_F(ThumbnailRendererOrphanHelper, OwnsARendererUntilKilled)
+{
+    const char* const pidFile = std::getenv(kOrphanPidFileEnv);
+    if (!pidFile || !pidFile[0]) {
+        std::printf("Only runs as the helper of ThumbnailRendererLifetime.AChildDiesWhenItsParentIsKilled.\n");
+
+        return;
+    }
+    // A killing test that fails before it kills this helper must not leave it waiting.
+    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+    // Inside the killing test's folder, which it removes: this process never gets to clean up.
+    QTemporaryDir dir(QFileInfo(QString::fromUtf8(pidFile)).absolutePath() + QStringLiteral("/libraryXXXXXX"));
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setIdleTimeoutMs(10 * 60 * 1000);
+    renderer.setCatalog(library.catalog.get());
+    renderer.requestBackground(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || renderer.renderCount() > 0; }, 120000));
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+
+    // Written aside and moved over the pid file, so the killing test never reads a half-written pid.
+    const std::string partial = std::string(pidFile) + ".partial";
+    {
+        std::ofstream out(partial);
+        out << pid << "\n";
+    }
+    ASSERT_EQ(0, std::rename(partial.c_str(), pidFile));
+    waitUntil([]() { return false; }, 10 * 60 * 1000);
+}
+
+TEST_F(ThumbnailRendererLifetime, AChildDiesWhenItsParentIsKilled)
+{
+    QTemporaryDir scratch;
+    ASSERT_TRUE(scratch.isValid());
+
+    // Two helpers at once, the second's child stopped as it is while a viewer renders.
+    const bool stoppedChild[] = { false, true };
+    std::vector<std::unique_ptr<QProcess>> helpers;
+    std::vector<QString> pidFiles;
+    for (int i = 0; i < 2; ++i) {
+        const QString folder = scratch.filePath(QStringLiteral("helper%1").arg(i));
+        ASSERT_TRUE(QDir().mkpath(folder));
+        pidFiles.push_back(folder + QStringLiteral("/worker.pid"));
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QString::fromUtf8(kOrphanPidFileEnv), pidFiles.back());
+        helpers.emplace_back(new QProcess);
+        helpers.back()->setProcessEnvironment(environment);
+        helpers.back()->setProcessChannelMode(QProcess::ForwardedChannels);
+        helpers.back()->start(QCoreApplication::applicationFilePath(), { QStringLiteral("--gtest_filter=ThumbnailRendererOrphanHelper.*") });
+        ASSERT_TRUE(helpers.back()->waitForStarted(30000));
+    }
+
+    qint64 pids[2] = { 0, 0 };
+    const auto helpersReady = [&]() {
+        bool ready = true;
+        for (int i = 0; i < 2; ++i) {
+            pids[i] = readPidFile(pidFiles[i]);
+            ready = ready && (pids[i] > 0 || helpers[i]->state() == QProcess::NotRunning);
+        }
+
+        return ready;
+    };
+    ASSERT_TRUE(waitUntil(helpersReady, 200000)) << "the helpers' renderers did not start their children";
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_GT(pids[i], 0) << "helper " << i << " ended before its renderer's child took a job";
+        ASSERT_TRUE(processExists(pids[i]));
+    }
+
+    ASSERT_EQ(0, ::kill(static_cast<pid_t>(pids[1]), SIGSTOP));
+    EXPECT_TRUE(waitUntil([&]() { return procStatField(pids[1], 3) == "T"; }, 5000)) << "state of the child " << pids[1];
+
+    for (const std::unique_ptr<QProcess>& helper : helpers) {
+        helper->kill();
+    }
+    for (const std::unique_ptr<QProcess>& helper : helpers) {
+        EXPECT_TRUE(helper->waitForFinished(10000));
+    }
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_TRUE(waitUntil([&]() { return processEnded(pids[i]); }, 2000))
+            << "the " << (stoppedChild[i] ? "stopped" : "running") << " child " << pids[i] << " outlived its killed parent";
+        if (!processEnded(pids[i])) {
+            ::kill(static_cast<pid_t>(pids[i]), SIGKILL);
+        }
+    }
 }

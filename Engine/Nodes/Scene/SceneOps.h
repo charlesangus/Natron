@@ -74,6 +74,9 @@ struct SceneLayerEdit {
     // The live textures the author authors (SceneNodeAuthoring::recordLiveTexture), kept with the
     // layer. Null where a layer cannot record any.
     LiveTextureSourceList* liveTextures = nullptr;
+    // The in-memory VDB grids the author's maps name (VdbMapStore), kept with the layer. Null where
+    // a layer cannot name any.
+    std::vector<std::shared_ptr<const GeoVDBGrid>>* vdbGrids = nullptr;
     // Set by an author whose layer leaves values for the stage that renders it to resolve
     // (SceneProjectionCameras). Null where a layer cannot.
     bool* deferredProjections = nullptr;

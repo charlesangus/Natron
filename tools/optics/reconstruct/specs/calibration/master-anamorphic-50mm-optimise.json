@@ -1,0 +1,33 @@
+{
+  "vendor": "Calibration",
+  "name": "master-anamorphic-50mm-optimise",
+  "mode": "optimise",
+  "seed": "tools/optics/patent-lenses/Atlas/mercury-42mm-t2.2.zmx",
+  "targets": {
+    "efl": 50, "squeeze": 2.0, "tstop": 1.9, "tfRatio": 1.1,
+    "bfdMin": 30, "flange": 52, "length": 183, "frontDiameter": 76,
+    "gate": [23.76, 17.82], "closeFocus": 5000
+  },
+  "variables": {
+    "curvx": [1, 2, 5, 6],
+    "curv": [7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20],
+    "thick": [4, 12, 13, 14, 16, 18]
+  },
+  "seedCharacter": "Atlas Mercury: a corrected front anamorphic, soft bokeh rim (index 0.85 at 50 mm F/1.73). Chosen for its front-cylinder layout, not its rim.",
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",
+    "https://www.abelcine.com/buy/lenses-accessories/cine-lenses/arri-zeiss-50mm-master-anamorphic-prime-lds-t19-pl-mount",
+    "https://patents.google.com/patent/US12379576B2/en"
+  ],
+  "calibration": {
+    "reference": "tools/optics/patent-lenses/Zeiss/master-anamorphic-50mm-t1.9.zmx",
+    "seed": "tools/optics/patent-lenses/Atlas/mercury-42mm-t2.2.zmx"
+  },
+  "meta": {
+    "product": "Calibration: blind 50mm T1.9 2x front anamorphic",
+    "basis": "Atlas Mercury 42mm, re-optimised to the published data",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Calibration only.",
+    "notes": "Product specs only: 50mm, T1.9, 2x, 183 mm mount to front, 95 mm barrel (clear taken as 0.8 of it), ALEV III 4:3 gate."
+  }
+}

@@ -664,8 +664,17 @@ fragments.
   participate in connection typing, but there is no detail type, no geometry
   cache and no `renderGeometry()` path yet. Geometry pipes take the Native 3D node
   colour preference (`native3DNodesColor`), except pipes leaving a node in the
-  VDB grouping, which take their own preference (`VDBEdges`) whatever kind
-  they carry.
+  VDB or Pyro grouping, which take their own preference (`VDBEdges`) whatever
+  kind other than network they carry.
+- `eDataKindNetwork` -- a node of a network that is never rendered, viewed or
+  cached: a shader, kernel or channel node inside a network builder, or a Pyro
+  microsolver that PyroSolver collects by walking upstream. A network input
+  takes network nodes only. Network pipes have their own Preferences colour
+  (`networkEdges`), which wins over the VDB one for Pyro microsolvers. The Tab
+  menu lists the node types whose inputs are network when nothing is selected,
+  when a network node is selected or a network pipe is held, and, for one with
+  another input of a named kind (PyroFieldForce's Force Volumes), when that
+  kind is selected.
 
 A node declares kinds via `NodeSpec::inputs[i].kind` and
 `NodeSpec::outputKind` (or, off `NativeEffectBase`, by
@@ -1438,9 +1447,10 @@ offset and Use Aspheric, and with its aperture once the node passes its
 `ApertureKnobs` to `LensKnobs::setApertureKnobs()`; a node reads both sets of
 knobs through one `KnobReader` (`ApertureKnobs::params(reader)`).
 
-The database itself is `Optics::LensDatabase::shared()`: 986 of the 1,041
+The database itself is `Optics::LensDatabase::shared()`: 987 of the 1,041
 photographic lenses of OpticsDatabase, bundled as `Gui/Resources/Optics/lenses.zmx.gz`
-(see `Gui/Resources/Optics/README.md`), and the built-in prescriptions as "Classic Designs".
+(see `Gui/Resources/Optics/README.md`), the patent and reconstructed lenses of
+`tools/optics/patent-lenses`, and the built-in prescriptions as "Classic Designs".
 
 ### AI nodes
 

@@ -49,6 +49,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
@@ -644,6 +645,8 @@ LensFlareUsdLights::createKnobs(const KnobDoublePtr& sensorSize)
                                                 "depth hides. With nothing connected to Depth, or None, nothing is hidden."));
         page->addKnob(knob);
         _imp->depthLayer = knob;
+        // An undeclared channel selector has no input to list, so every value reads as missing.
+        effect->getNode()->declareLayerKnob(knob, _imp->depthInput, LayerKnobSpec::eRoleInputBound);
     }
     {
         KnobIntPtr knob = AppManager::createKnob<KnobInt>(effect, EffectInstance::tr("Occlusion Samples"));

@@ -50,7 +50,9 @@ NATRON_NAMESPACE_ENTER
  * defaults holds one value per dimension; a missing dimension takes the last value given, or 0.
  * A Choice takes its default option index from defaults, a Bool its default from whether the
  * value is non-zero, a String its default from defaultString. dimension applies to Int, Double
- * and Color (3 or 4) knobs. configure, when set, runs on each created knob before it is placed,
+ * and Color (3 or 4) knobs, and to Parametric knobs as their number of curves. A Button holds no
+ * value and leaves the node's hash alone; a Parametric knob starts with no control points, which
+ * configure adds. configure, when set, runs on each created knob before it is placed,
  * for settings the declaration does not cover.
  **/
 struct RepeatedKnobSpec {
@@ -61,6 +63,8 @@ struct RepeatedKnobSpec {
         Choice,
         String,
         Color,
+        Button,
+        Parametric,
     };
 
     Type type = Type::Double;
@@ -161,8 +165,20 @@ public:
     // The block (from 1) knob belongs to, as one of its knobs or its group, or 0.
     int blockOfKnob(const KnobI* knob) const;
 
+    /**
+     * @brief Whether name is the count knob's or one a block's knob or group takes, whether or not
+     * that block exists. Unlike blockOfKnob(), it holds while a block's knobs are being created or
+     * deleted, when they exist on the holder but not in the block list.
+     **/
+    bool ownsKnobName(const std::string& name) const;
+
     static std::string knobName(const std::string& stem,
                                 int block);
+
+    // The name of a block's knob when the spec sets knobNamesCarryGroup: the group's name, then the stem with a capital.
+    static std::string groupKnobName(const std::string& groupStem,
+                                     int block,
+                                     const std::string& stem);
 
     // Creates the saved count's blocks so the values loaded next find their knobs.
     void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization);

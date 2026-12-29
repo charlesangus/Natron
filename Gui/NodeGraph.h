@@ -186,10 +186,16 @@ public:
     // in. Empty for another style or a missing edge.
     Q_INVOKABLE QVariantList connectorColors(const QString& scriptName, int inputNb) const;
 
-    // Test hook for GUI scripts: [style, x, y, selected] of the named node's item, style being
-    // "classic", "ports", "vertical", "dot" or "backdrop" and x, y its position. Empty when no
-    // active node has that script name.
+    // Test hook for GUI scripts: [style, x, y, selected, body] of the named node's item, style
+    // being "classic", "ports", "vertical", "dot" or "backdrop", x, y its position and body the
+    // kind of its body's outline. Empty when no active node has that script name.
     Q_INVOKABLE QVariantList nodeItemState(const QString& scriptName) const;
+
+    // Test hook for GUI scripts: [icon area, body x, y, width, height, icon shown, icon x, y,
+    // width, height, label x, y, width, height] of the named node in scene coordinates, the icon
+    // area being "none", "column", "centred", "beside" or "glyph" and the label the name item's
+    // rect. Empty when no active node has that script name.
+    Q_INVOKABLE QVariantList nodeShapeLayout(const QString& scriptName) const;
 
     // Test hook for GUI scripts: one [name, shown, x, y, width, height] scene rect per decoration
     // of the named node, its badges as "badge:<kind>" and icons as "icon:<kind>", shown or not,
@@ -197,6 +203,10 @@ public:
     // "input:<n>" and "output", its name as "name" and the name shown for a hovered connector as
     // "hover:name". Empty when no active node has that script name.
     Q_INVOKABLE QVariantList nodeDecorationRects(const QString& scriptName) const;
+
+    // Test hook for GUI scripts: the point size of the font the named node's title is drawn in;
+    // -1 when no active node has that script name.
+    Q_INVOKABLE double nodeLabelPointSize(const QString& scriptName) const;
 
     // Test hook for GUI scripts: [source, current, visible] of the named node's input edge
     // inputNb: the script name of the node it is drawn from, empty when none, whether it is drawn
@@ -493,6 +503,8 @@ public:
     // The activated Viewer of this graph's group whose tab was focused last, other than excluded.
     ViewerTab* mostRecentlyFocusedViewer(const ViewerTab* excluded) const;
 
+    static QRectF nodeSceneRect(const NodeGui& node);
+
 Q_SIGNALS:
 
     /**
@@ -590,6 +602,14 @@ public Q_SLOTS:
 
     void centerOnAllNodes();
 
+    // Records the current view so navigateBack() can return to it. Called before a programmatic
+    // move of the view, never for manual panning or zooming.
+    void pushViewHistory();
+
+    void navigateBack();
+
+    void navigateForward();
+
     void toggleHideInputs();
 
     void popCreateNodeDialog();
@@ -597,6 +617,47 @@ public Q_SLOTS:
     void popFindDialog( const QPoint& pos = QPoint(0, 0) );
 
     void renameNode();
+
+    // With one anchor selected, edits it; with another node selected, creates an anchor on it;
+    // with nothing selected, picks an anchor to link to.
+    void anchorShortcut();
+
+    void createAnchor();
+
+    // Opens the dialog that renames and recolours the anchor, as one undo step.
+    void editAnchor(const NodeGuiPtr& anchor);
+
+    void createAnchorLink();
+
+    void createLocalLink();
+
+    // Centres, or frames with its upstream tree, the node, selecting it and recording the view
+    // being left.
+    void jumpToNode(const NodeGuiPtr& node);
+
+    void jumpToAnchor();
+
+    // With an anchor or one of its links selected, jumps to the next of the anchor's links, in
+    // graph order, then back to the anchor.
+    void cycleAnchorLinks();
+
+    void findAnchor();
+
+    void linkToAnchor();
+
+    // Creates a Link to the anchor centred on scenePos, as one undo step, and selects it.
+    void createLinkToAnchor(const NodeGuiPtr& anchor, const QPointF& scenePos);
+
+    // Prompt for the label of the first selected node and set it, as one undo step. A Dot gets
+    // the size each names and becomes a dot anchor; other nodes only take the large size.
+    void labelLarge();
+
+    void labelMedium();
+
+    void labelSmall();
+
+    // Prompts for text to add to the end of the first selected node's label.
+    void appendToLabel();
 
     void onFindNodeDialogFinished();
 
@@ -616,7 +677,48 @@ public Q_SLOTS:
 
     void onSettingsSaved();
 
+public:
+    // The font size a label tool gives: the label tools' three sizes, the current size kept, or
+    // text appended in the current size.
+    enum LabelSizeEnum {
+        eLabelSizeLarge,
+        eLabelSizeMedium,
+        eLabelSizeSmall,
+        eLabelSizeKeep,
+        eLabelSizeAppend
+    };
+
+    // True, after telling the user why, when input inputNb of node is locked (see
+    // Node::isInputLocked()), so the gesture that would rewire it must stop.
+    static bool refuseLockedInput(const NodeGuiPtr& node, int inputNb);
+
+    // The same test without the message, for previews and candidate lists.
+    static bool isLockedInput(const NodeGuiPtr& node, int inputNb);
+
 private:
+    // Opens the anchor menu: in find mode it jumps to the anchor or Backdrop chosen, otherwise it
+    // links to the anchor chosen, at globalPos.
+    void popAnchorMenu(bool findMode, const QPoint& globalPos);
+
+    // Adds to parent the commands that replace dot, in place and keeping its outputs, by a Link
+    // when it is fed by an anchor, else by a Local Link to its source, and lists in touched the
+    // nodes they change; false when dot has no input.
+    bool replaceDotByLink(const NodeGuiPtr& dot, QUndoCommand* parent, NodesGuiList* touched);
+
+    // Adds to parent the commands that replace link, in place and keeping its outputs, by a Dot
+    // fed by the link's source, or by an unconnected Dot when it has none, and lists in touched
+    // the nodes they change.
+    bool replaceLinkByDot(const NodeGuiPtr& link, QUndoCommand* parent, NodesGuiList* touched);
+
+    // Opens the label prompt for node and applies what is accepted with size. With newDot, node
+    // is ignored and accepting creates a labelled Dot centred on scenePos instead.
+    void promptLabel(const NodeGuiPtr& node, LabelSizeEnum size, bool newDot = false, const QPointF& scenePos = QPointF());
+
+    void labelSelected(LabelSizeEnum size);
+
+    // Fits the view to the scene rectangle, never zooming in past 1.
+    void fitSceneRect(const QRectF& rect);
+
     void goToMergeConflict(int step);
     void goToComparisonChange(int step);
 

@@ -160,6 +160,14 @@ public:
         eNodeStyleVertical
     };
 
+    // Where a node whose body has no room for an icon column shows its plug-in icon; the values are
+    // the choices' indices.
+    enum ShapedNodeIconPlacementEnum {
+        eShapedNodeIconPlacementCentred = 0,
+        eShapedNodeIconPlacementBeside,
+        eShapedNodeIconPlacementNone
+    };
+
     // The families of nodes that each have their own style preference.
     enum NodeFamilyEnum {
         eNodeFamilyImage = 0,
@@ -312,6 +320,8 @@ public:
 
     bool isSnapToNodeEnabled() const;
 
+    bool isCreateLinkWithAnchorEnabled() const;
+
     bool isCheckForUpdatesEnabled() const;
 
     void setCheckUpdatesEnabled(bool enabled);
@@ -346,6 +356,8 @@ public:
 
     NodeStyleEnum getNodeStyle(NodeFamilyEnum family) const;
 
+    ShapedNodeIconPlacementEnum getShapedNodeIconPlacement() const;
+
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
     void getWriterColor(float *r, float *g, float *b) const;
@@ -369,17 +381,19 @@ public:
     void getEdgeSceneColor(float* r, float* g, float* b) const;
     void getEdgeRawColor(float* r, float* g, float* b) const;
     void getEdgeVDBColor(float* r, float* g, float* b) const;
+    void getEdgeNetworkColor(float* r, float* g, float* b) const;
 
     /**
      * @brief The colour an edge should tint itself with for the given data kind, if any. Returns
-     * false for eDataKindImage, eDataKindPolymorphic and eDataKindNetwork, which have no knob of
-     * their own and stay untinted (the edge keeps its own default colour), leaving r/g/b untouched.
+     * false for eDataKindImage and eDataKindPolymorphic, which have no knob of their own and stay
+     * untinted (the edge keeps its own default colour), leaving r/g/b untouched.
      **/
     bool getEdgeKindColor(DataKindEnum kind, float* r, float* g, float* b) const;
 
     /**
      * @brief Like getEdgeKindColor(), but a source node category with an edge colour of its own
-     * (VDB) wins over the data kind it outputs.
+     * (VDB) wins over the data kind it outputs, except for eDataKindNetwork: a network edge carries
+     * no data of the category's domain.
      **/
     bool getEdgeColor(DataKindEnum kind, NodeCategoryEnum sourceCategory, float* r, float* g, float* b) const;
 
@@ -927,6 +941,7 @@ private:
     KnobBoolPtr _autoScroll;
     KnobBoolPtr _autoTurbo;
     KnobBoolPtr _snapNodesToConnections;
+    KnobBoolPtr _createLinkWithAnchor;
     KnobIntPtr _maxUndoSteps;
     KnobIntPtr _pipeWidth;
     KnobDoublePtr _arrowheadWidth;
@@ -940,6 +955,7 @@ private:
     KnobChoicePtr _usdNodeStyle;
     KnobChoicePtr _geometryNodeStyle;
     KnobChoicePtr _verticalInputNames;
+    KnobChoicePtr _shapedNodeIconPlacement;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;
@@ -1047,6 +1063,7 @@ private:
     KnobColorPtr _edgeSceneColor;
     KnobColorPtr _edgeRawColor;
     KnobColorPtr _edgeVDBColor;
+    KnobColorPtr _edgeNetworkColor;
     KnobColorPtr _linkLineColor;
     KnobColorPtr _expressionLineColor;
     std::vector<ChoiceOption> _knownHostNames;

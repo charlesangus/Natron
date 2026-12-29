@@ -203,6 +203,17 @@ public:
     static const int kConnectorInputDataKey = 4;
     static const int kConnectorNodeDataKey = 5;
 
+    // Writes the kind, input number and owner name that scripts find the edge by; the owner calls
+    // it again after a rename.
+    void refreshScriptData();
+
+    // Scripts read the pen a Link's or Local Link's revealed input edge is drawn with as
+    // "dashed #rrggbb", and "" while it is not revealed. The owner calls it whenever the edge's
+    // visibility is recomputed.
+    void refreshLinkPenData();
+
+    static const int kLinkPenDataKey = 6;
+
     bool isOutputEdge() const;
 
     static QColor selectionColorWithAlpha(int alpha = 255);

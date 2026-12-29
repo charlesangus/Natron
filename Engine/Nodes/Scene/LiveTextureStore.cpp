@@ -1186,6 +1186,12 @@ LiveTextureStore::ExportAbortScope::~ExportAbortScope()
     exportAborted() = _outer;
 }
 
+std::function<bool()>
+LiveTextureStore::currentExportAbort()
+{
+    return exportAborted();
+}
+
 LiveTextureBufferConstPtr
 LiveTextureStore::exportToSharedMemory(const std::string& uri)
 {

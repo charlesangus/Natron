@@ -172,9 +172,14 @@ struct EdgePrivate
     // The two ends' type classes differ, so the pipe fades from one colour to the other.
     bool pipeConverts;
     bool pipeArray;
-    // The full circle of the output nub, drawn as its lower half; null unless this is an output
-    // stub laid out in the Nub style and not being dragged.
+    // The full circle of the output nub; null unless this is an output stub laid out in the Nub
+    // style and not being dragged. Below a body level at its output the nub is drawn as its lower
+    // half, as the body would hide the rest; below any other body it is drawn whole, underneath
+    // the body, which a clipped half would leave showing a flat top beside the body's tip.
     QRectF nubRect;
+    bool nubFull;
+    // The part of the nub outside the source's body, which is all a press can reach.
+    QPainterPath nubHitPath;
     // A Dot's output in the Nub style is a ring around its disk instead, drawn only while hovered.
     // ringRect is the circle the ring's stroke is centred on; null when there is no ring. ringHit is
     // where a press pulls a new pipe, which is also the ring's shape and the gap left out of its
@@ -224,6 +229,8 @@ struct EdgePrivate
         , pipeConverts(false)
         , pipeArray(false)
         , nubRect()
+        , nubFull(false)
+        , nubHitPath()
         , ringRect()
         , ringHit()
         , ringStrokeWidth(0.)
@@ -367,6 +374,7 @@ Edge::Edge(const NodeGuiPtr& src,
     setPen(QPen(Qt::black, pipeWidthPreference(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     setAcceptedMouseButtons(Qt::LeftButton);
     initLine();
+    refreshScriptData();
     // Above the pipes, which leave from under a node's nub or through a Dot's ring.
     setZValue(16);
 }
@@ -581,6 +589,26 @@ Edge::setSourceAndDestination(const NodeGuiPtr & src,
     invalidateGraphNavigator();
 }
 
+// A Link or Local Link keeps its input edge hidden, since its source can be anywhere in the
+// graph; selecting either end brings the edge back.
+static bool
+isLinkNode(const NodeGuiPtr& gui)
+{
+    if (!gui || !gui->getNode()) {
+        return false;
+    }
+    const std::string pluginID = gui->getNode()->getPluginID();
+
+    return pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK;
+}
+
+static bool
+isLinkEdgeRevealed(const NodeGuiPtr& dst,
+                   const NodeGuiPtr& src)
+{
+    return isLinkNode(dst) && src && (dst->getIsSelected() || src->getIsSelected());
+}
+
 bool
 Edge::computeVisibility(bool asIfSelected) const
 {
@@ -597,6 +625,11 @@ Edge::computeVisibility(bool asIfSelected) const
 
     // A deactivated node keeps its edges in the scene, hidden until the node is shown again.
     if (!dst->isVisibleTo(dst->parentItem())) {
+        return false;
+    }
+
+    // A link without a source falls through to the dangling-edge rules of any other input.
+    if (!_imp->isOutputEdge && isLinkNode(dst) && _imp->source.lock() && !isLinkEdgeRevealed(dst, _imp->source.lock())) {
         return false;
     }
 
@@ -629,6 +662,7 @@ void
 Edge::refreshState()
 {
     refreshDataKindPen();
+    refreshScriptData();
 
     NodeGuiPtr dst = _imp->dest.lock();
     EffectInstancePtr effect = dst ? dst->getNode()->getEffectInstance() : EffectInstancePtr();
@@ -646,6 +680,7 @@ Edge::refreshState()
             setVisible(visible);
         }
     }
+    refreshLinkPenData();
 }
 
 void
@@ -689,14 +724,32 @@ Edge::isHoverHighlighted() const
 }
 
 void
-Edge::setConnectorHighlight(EdgeConnectorHighlightEnum highlight)
+Edge::refreshScriptData()
 {
     NodeGuiPtr owner = _imp->isOutputEdge ? _imp->source.lock() : _imp->dest.lock();
     NodePtr ownerNode = owner ? owner->getNode() : NodePtr();
-    // Set on every call: an edge built after the last call has no data yet.
     setData(kConnectorDataKindKey, QString::fromUtf8("classicEdge"));
     setData(kConnectorInputDataKey, _imp->isOutputEdge ? -1 : _imp->inputNb);
     setData(kConnectorNodeDataKey, ownerNode ? QString::fromUtf8(ownerNode->getFullyQualifiedName().c_str()) : QString());
+}
+
+void
+Edge::refreshLinkPenData()
+{
+    const NodeGuiPtr dst = _imp->isOutputEdge ? NodeGuiPtr() : _imp->dest.lock();
+    QString description;
+
+    if (isVisible() && isLinkEdgeRevealed(dst, _imp->source.lock())) {
+        const QPen drawn = getDrawnPen();
+        description = QString::fromUtf8(drawn.style() == Qt::SolidLine ? "solid " : "dashed ") + drawn.color().name();
+    }
+    setData(kLinkPenDataKey, description);
+}
+
+void
+Edge::setConnectorHighlight(EdgeConnectorHighlightEnum highlight)
+{
+    refreshScriptData();
     QString state;
     if (highlight == eEdgeConnectorHighlightHalo) {
         state = QString::fromUtf8("halo");
@@ -806,6 +859,24 @@ rectExit(const QRectF& rect,
     return rect.center() + dir * (std::isfinite(t) ? t : 0.);
 }
 
+static QPainterPath
+nubPath(const QRectF& circle,
+        bool full)
+{
+    QPainterPath path;
+
+    if (full) {
+        path.addEllipse(circle);
+
+        return path;
+    }
+    path.moveTo(circle.center());
+    path.arcTo(circle, 180., 180.);
+    path.closeSubpath();
+
+    return path;
+}
+
 // Where the straight pipes a classic node feeds leave it: the nub in the Nub output style, else the
 // node's centre.
 static QPointF
@@ -814,7 +885,7 @@ classicLeavePoint(const NodeGuiPtr& node,
 {
     const bool nub = (appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub) && !dynamic_cast<DotGui*>(node.get()) && node->getConnectorLayout()->hasOutputEdge();
 
-    return nub ? QPointF(outputAnchor.outline.center().x(), outputAnchor.outline.bottom()) : outputAnchor.point;
+    return nub ? node->outlineBody().outputExit(outputAnchor.outline) : outputAnchor.point;
 }
 
 /**
@@ -900,7 +971,7 @@ layClassicPipeEnd(const NodeGuiPtr& node,
 
     if (isDot && bezier && dotThroughDirection(node, space, &through)) {
         *tangent = isSource ? through : -through;
-        *point = anchor.point + *tangent * (anchor.outline.width() / 2.);
+        *point = node->outlineBody().exit(anchor.outline, anchor.outline.center(), anchor.outline.center() + *tangent * anchor.outline.width());
 
         return;
     }
@@ -917,7 +988,7 @@ layClassicPipeEnd(const NodeGuiPtr& node,
     if (tangent->isNull()) {
         *tangent = isSource ? QPointF(0., 1.) : QPointF(0., -1.);
     }
-    *point = isDot ? (anchor.point + *tangent * (anchor.outline.width() / 2.)) : rectExit(anchor.outline, *tangent);
+    *point = node->outlineBody().exit(anchor.outline, anchor.outline.center(), rectExit(anchor.outline, *tangent));
 }
 
 // The curve of a bezier pipe from start to end, leaving and entering along the tangents, each
@@ -1163,12 +1234,8 @@ Edge::initLineNow()
     QRectF sourceBBOX = source ? sourceAnchor.outline : QRectF(0, 0, 1, 1);
     QRectF destBBOX = dest ? destAnchor.outline : QRectF(0, 0, 1, 1);
     QSize dstNodeSize;
-    QSize srcNodeSize;
     if (dest) {
         dstNodeSize = QSize( destBBOX.width(), destBBOX.height() );
-    }
-    if (source) {
-        srcNodeSize = QSize( sourceBBOX.width(), sourceBBOX.height() );
     }
 
     QPointF dst;
@@ -1186,7 +1253,8 @@ Edge::initLineNow()
     // Only a classic node has a nub; the others' output stubs point along their connector.
     const bool classicSource = source && source->usesRadialLayout();
     const bool fromNub = classicSource && nubStyle && !sourceIsDot && source->getConnectorLayout()->hasOutputEdge();
-    const QPointF bottomCentre = QPointF(sourceBBOX.x(), sourceBBOX.y()) + QPointF(srcNodeSize.width() / 2., srcNodeSize.height());
+    const NodeShape::Body sourceBody = source ? source->outlineBody() : NodeShape::Body(NodeShape::eBodyRect);
+    const QPointF bottomCentre = sourceBody.outputExit(sourceBBOX);
 
     if (dest) {
         dst = destAnchor.point;
@@ -1264,6 +1332,7 @@ Edge::initLineNow()
             QLineF::IntersectionType type = dstEdges[i].intersects(line(), &dstIntersection);
 
             if (type == QLineF::BoundedIntersection) {
+                dstIntersection = dest->outlineBody().exit(destBBOX, line().p1(), dstIntersection);
                 setLine( QLineF( dstIntersection, line().p2() ) );
                 foundDstIntersection = true;
                 break;
@@ -1285,6 +1354,7 @@ Edge::initLineNow()
                 QLineF::IntersectionType type = srcEdges[i].intersects(line(), &srcInteresect);
 
                 if (type == QLineF::BoundedIntersection) {
+                    srcInteresect = source->outlineBody().exit(sourceBBOX, line().p2(), srcInteresect);
                     foundSrcIntersection = true;
                     break;
                 }
@@ -1313,6 +1383,7 @@ Edge::initLineNow()
             QLineF::IntersectionType type = dstEdges[i].intersects(line(), &intersection);
 
             if (type == QLineF::BoundedIntersection) {
+                intersection = dest->outlineBody().exit(destBBOX, line().p1(), intersection);
                 setLine( QLineF( intersection, line().p2() ) );
                 foundIntersection = true;
                 break;
@@ -1361,6 +1432,16 @@ Edge::initLineNow()
     prepareGeometryChange();
     _imp->arrowHead.clear();
     _imp->nubRect = nubRect;
+    _imp->nubFull = !nubRect.isNull() && !sourceBody.isLevelAtOutput();
+    if (nubRect.isNull()) {
+        _imp->nubHitPath = QPainterPath();
+    } else if (_imp->nubFull) {
+        QPainterPath circle;
+        circle.addEllipse(nubRect);
+        _imp->nubHitPath = circle.subtracted(sourceBody.path(sourceBBOX));
+    } else {
+        _imp->nubHitPath = nubPath(nubRect, false);
+    }
     _imp->ringRect = ringRect;
     _imp->ringHit = ringHit;
     _imp->ringStrokeWidth = ringStrokeWidth;
@@ -1420,10 +1501,12 @@ Edge::boundingRect() const
         rect = rect.united(headRect.adjusted(-1., -1., 1., 1.));
     }
     if (!_imp->nubRect.isNull()) {
-        // The lower half only, padded a pixel for antialiasing.
-        QRectF lowerHalf = _imp->nubRect;
-        lowerHalf.setTop(_imp->nubRect.center().y());
-        rect = rect.united(lowerHalf.adjusted(-1., -1., 1., 1.));
+        // Padded a pixel for antialiasing.
+        QRectF drawn = _imp->nubRect;
+        if (!_imp->nubFull) {
+            drawn.setTop(_imp->nubRect.center().y());
+        }
+        rect = rect.united(drawn.adjusted(-1., -1., 1., 1.));
     }
     if (!_imp->ringRect.isNull()) {
         // The ring's hit area, which holds its stroke, padded a pixel for antialiasing.
@@ -1433,18 +1516,6 @@ Edge::boundingRect() const
     }
 
     return rect;
-}
-
-static QPainterPath
-nubPath(const QRectF& circle)
-{
-    QPainterPath path;
-
-    path.moveTo(circle.center());
-    path.arcTo(circle, 180., 180.);
-    path.closeSubpath();
-
-    return path;
 }
 
 bool
@@ -1570,7 +1641,7 @@ Edge::shape() const
         path = path.united(head);
     }
     if (!_imp->nubRect.isNull()) {
-        path.addPath(nubPath(_imp->nubRect));
+        path.addPath(_imp->nubHitPath);
     }
     if (!_imp->ringRect.isNull()) {
         path.addPath(dotRingHitPath(_imp->ringHit));
@@ -1651,7 +1722,7 @@ Edge::isScenePointOnNub(const QPointF& scenePoint) const
         return isPointInDotRingHitArea(_imp->ringHit, mapFromScene(scenePoint));
     }
 
-    return !_imp->nubRect.isNull() && nubPath(_imp->nubRect).contains(mapFromScene(scenePoint));
+    return !_imp->nubRect.isNull() && _imp->nubHitPath.contains(mapFromScene(scenePoint));
 }
 
 bool
@@ -1931,7 +2002,8 @@ Edge::isNearbyBendPoint(const QPointF & scenePoint)
 // Preferences knobs (Settings::getEdgeColor), defaulting to colours that stay
 // distinguishable from each other under the common forms of colour-vision deficiency.
 // A source in a domain category with its own edge colour (VDB, whose grids travel as
-// geometry) overrides the colour of the kind it outputs.
+// geometry) overrides the colour of the kind it outputs, unless that kind is the network one:
+// a Pyro microsolver is in the VDB domain but passes a chain of steps, not grids.
 static bool
 kindTintColor(DataKindEnum kind,
               NodeCategoryEnum sourceCategory,
@@ -2020,7 +2092,9 @@ QPen
 Edge::getDrawnPen() const
 {
     QPen myPen = pen();
-    if (_imp->paintWithDash) {
+    const NodeGuiPtr linkDst = _imp->isOutputEdge ? NodeGuiPtr() : _imp->dest.lock();
+    const bool linkRevealed = isLinkNode(linkDst) && isLinkEdgeRevealed(linkDst, _imp->source.lock());
+    if (_imp->paintWithDash || linkRevealed) {
         QVector<qreal> dashStyle;
         const qreal unit = DASH_PEN_WIDTH / std::max(myPen.widthF(), 1.);
         dashStyle << 3 * unit << 4 * unit;
@@ -2034,6 +2108,15 @@ Edge::getDrawnPen() const
     // selection of its node.
     if (_imp->useHighlight || _imp->hoverHighlight || (_imp->connectorHighlight == eEdgeConnectorHighlightHalo)) {
         color = selectionColorWithAlpha();
+    } else if (linkRevealed) {
+        color = QColor(0xcc, 0x55, 0x00);
+        if (linkDst->getNode()->getPluginID() == PLUGINID_NATRON_LINK) {
+            double r = 0., g = 0., b = 0.;
+            const NodeGuiPtr src = _imp->source.lock();
+            if (src && src->getNode() && src->getNode()->getColor(&r, &g, &b)) {
+                color = QColor::fromRgbF(r, g, b);
+            }
+        }
     } else if (_imp->useSelected) {
         color = Qt::white;
     } else if (_imp->useRenderingColor) {
@@ -2119,7 +2202,7 @@ Edge::paint(QPainter* painter,
     }
 
     if (!_imp->nubRect.isNull()) {
-        painter->fillPath(nubPath(_imp->nubRect), color);
+        painter->fillPath(nubPath(_imp->nubRect, _imp->nubFull), color);
 
         return;
     }

@@ -2,8 +2,8 @@
 
 The native plug-in IDs are read from the NodeSpecs under Engine/Nodes (Python has no view of the
 native registry): the braced NodeSpec literals that are not internal-use-only and the spec.id
-assignments of the specs built in code, each PLUGINID_* macro resolved through the #defines under
-Engine. Every PLUGINID_* defined under Engine/Nodes must be found that way or be listed in
+assignments and makeSpec() helper calls of the specs built in code, each PLUGINID_* macro resolved
+through the #defines under Engine. Every PLUGINID_* defined under Engine/Nodes must be found that way or be listed in
 NOT_NODESPEC, so a spec written in a form the scan misses fails the test. No nodes-menu action of such
 an ID that is registered in this build may have a null icon; IDs the menu does not list (deprecated or
 hidden nodes) are reported. A native node whose menu entry has no icon fails, and so does one with no
@@ -48,6 +48,7 @@ SHOT_SUBMENU = "Modify"
 SPEC_BLOCK = re.compile(r"NodeSpec\s+\w+\s*=\s*\{(.*?)\n\s*\};", re.S)
 SPEC_ID = re.compile(r"\.id\s*=\s*([A-Z_0-9]+|\"[^\"]+\")")
 SPEC_ASSIGN = re.compile(r"\bspec\.id\s*=\s*(PLUGINID_\w+|\"[^\"]+\")")
+SPEC_HELPER = re.compile(r"\bmakeSpec\(\s*(PLUGINID_\w+|\"[^\"]+\")")
 SPEC_INTERNAL = re.compile(r"\.internal\s*=\s*true")
 SPEC_ICON = re.compile(r"\bicon\s*=\s*([^;,]+?)\s*[;,\n]")
 ICON_ROOTS = {"NATRON_IMAGES_PATH": Path("Gui") / "Resources" / "Images",
@@ -55,6 +56,33 @@ ICON_ROOTS = {"NATRON_IMAGES_PATH": Path("Gui") / "Resources" / "Images",
 ICON_EXPR = re.compile(r'^(NATRON_IMAGES_PATH|NATRON_ICONS_PATH)\s*((?:"[^"]*"|PLUGINID_\w+|\s)+)$')
 ICON_PART = re.compile(r'"([^"]*)"|(PLUGINID_\w+)')
 PLUGINID_DEFINE = re.compile(r'#define\s+(PLUGINID_\w+)\s+"([^"]+)"')
+
+
+def call_args(text, pos):
+    """(top-level arguments, index past the closing parenthesis) of the call whose first argument starts
+    at pos, skipping commas and parentheses inside string literals."""
+    args, depth, quote, start, i = [], 0, False, pos, pos
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                quote = False
+        elif c == '"':
+            quote = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            if depth == 0:
+                args.append(text[start:i].strip())
+                return args, i + 1
+            depth -= 1
+        elif c == "," and depth == 0:
+            args.append(text[start:i].strip())
+            start = i + 1
+        i += 1
+    return args, len(text)
 
 
 def native_plugin_ids():
@@ -90,6 +118,15 @@ def native_plugin_ids():
             named.add(idm.group(1))
             if not SPEC_INTERNAL.search(body):
                 add(f.name, idm.group(1), body)
+        helpers = list(SPEC_HELPER.finditer(text))
+        for i, m in enumerate(helpers):
+            named.add(m.group(1))
+            args, close = call_args(text, m.start(1))
+            if len(args) > 3:
+                add(f.name, m.group(1), "icon = %s;" % args[3])
+            else:
+                end = helpers[i + 1].start() if i + 1 < len(helpers) else len(text)
+                add(f.name, m.group(1), text[close:end])
         assigns = list(SPEC_ASSIGN.finditer(text))
         for i, m in enumerate(assigns):
             named.add(m.group(1))

@@ -1219,6 +1219,7 @@ future core work has solid ground to build on.
 | M1153 | Shader View Placeholder Parity | todo |  |  |  |  |  | [M1153-shader-view-placeholder-parity.md](PLAN/MILESTONES/M1153-shader-view-placeholder-parity.md) |
 | M1154 | Shared Material Builder Base | todo |  |  |  |  |  | [M1154-shared-material-builder-base.md](PLAN/MILESTONES/M1154-shared-material-builder-base.md) |
 | M1155 | USDDiff Node | todo |  |  |  |  |  | [M1155-usddiff-node.md](PLAN/MILESTONES/M1155-usddiff-node.md) |
+| M1156 | Three Patent Lenses Out Of Focus | todo |  |  |  |  |  | [M1156-three-patent-lenses-out-of-focus.md](PLAN/MILESTONES/M1156-three-patent-lenses-out-of-focus.md) |
 
 # Epics
 

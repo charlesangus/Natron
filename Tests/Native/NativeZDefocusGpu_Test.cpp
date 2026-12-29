@@ -1443,8 +1443,9 @@ TEST_F(NativeZDefocusGpuWideFftTest, TracedFlatWideKernelByAutoFftMatchesTheCpu)
 namespace {
 
 // The last CPU render's gather for each blurred slice and group against the last GPU recording's.
-// The GPU chooses for every slice, where the CPU chooses only for the slices a pixel uses, and only
-// for the lens groups the rendered channels read, where the CPU chooses for all of them.
+// Without the probe's occupancy the GPU chooses for every slice, where the CPU chooses only for the
+// slices a pixel uses; and the GPU only for the lens groups the rendered channels read, where the
+// CPU chooses for all of them.
 void
 expectGpuChoosesAsTheCpu(const std::string& name)
 {
@@ -1517,6 +1518,52 @@ TEST_F(NativeZDefocusGpuTest, TracedSlicesByAutoChooseTheCpusGather)
             expectOnlyProbesOnTheHost("pupil phase");
         }
     }
+}
+
+// With the traced lens the probe hands the GPU the cells the CPU's tile skip finds, so the GPU
+// records the same slices and cells, and gathers the same of them by FFT, as the CPU.
+TEST_F(NativeZDefocusGpuTest, TracedGpuRecordsTheCellsTheCpuGathers)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Auto);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 24. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 2. }));
+    const ZDefocus* effect = effectOf(zdefocus);
+    ASSERT_TRUE(effect != NULL);
+    EXPECT_TRUE(effect->offersRenderContinuation());
+    EXPECT_TRUE(effect->supportsRenderContinuationOnGpu());
+    EXPECT_TRUE(effect->renderContinuationReadsInput(kZDefocusInputSource));
+    if (!expectParity(zdefocus, "traced, draft, two layers, Auto FFT, probed occupancy")) {
+        return;
+    }
+    EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+    EXPECT_GT(ZDefocus::lastOccupiedCells(), 0u) << "the CPU gathered no traced cell";
+    EXPECT_EQ(ZDefocus::lastOccupiedSlices(), ZDefocus::lastGpuOccupiedSlices());
+    EXPECT_EQ(ZDefocus::lastOccupiedCells(), ZDefocus::lastGpuOccupiedCells());
+    EXPECT_EQ((std::uint64_t)ZDefocus::lastFftStats().cells, ZDefocus::lastGpuFftCells());
+    expectGpuChoosesAsTheCpu("probed occupancy");
+}
+
+// The thin lens reads no input in its probe that GPU placement could otherwise fuse: without a
+// side input it offers no continuation, and its Source is never one the probe reads.
+TEST_F(NativeZDefocusGpuTest, ThinLensProbeReadsOnlyTheSideInputs)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    const ZDefocus* effect = effectOf(zdefocus);
+    ASSERT_TRUE(effect != NULL);
+    EXPECT_FALSE(effect->offersRenderContinuation());
+    EXPECT_FALSE(effect->supportsRenderContinuationOnGpu());
+    EXPECT_FALSE(effect->renderContinuationReadsInput(kZDefocusInputSource));
+    EXPECT_FALSE(effect->renderContinuationReadsInput(kZDefocusInputMask));
+    EXPECT_TRUE(effect->renderContinuationReadsInput(kZDefocusInputKernel));
+    EXPECT_TRUE(effect->renderContinuationReadsInput(kZDefocusInputAperture));
+    EXPECT_TRUE(effect->renderContinuationReadsInput(kZDefocusInputFrontFilter));
 }
 
 // With every traced kernel gathered by FFT, the GPU's transforms match the CPU's: the wide-halo

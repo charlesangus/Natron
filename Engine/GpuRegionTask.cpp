@@ -2946,8 +2946,17 @@ private:
 
                 return effect->getGpuInputRoI(inputOfSlot[k], time, view, rect, scale);
             };
-            stripMember.scratchBytes = [effect, owner, contextArgs, time, view, scale](const RectI& rect) {
+            // The probe's state, as the member's render reads it, so that what the probe found
+            // narrows the scratch a strip needs.
+            const std::shared_ptr<const void> continuationState = (_report && (_continuationMember >= 0) && (_position[member.task] == _continuationMember)) ? _report->continuationState : std::shared_ptr<const void>();
+            stripMember.scratchBytes = [effect, owner, contextArgs, time, view, scale, continuationState](const RectI& rect) {
                 const ContextFrameArgsScope contextScope(owner, contextArgs);
+                if (!continuationState) {
+                    return effect->getGpuScratchBytes(time, view, rect, scale);
+                }
+                const ParallelRenderArgsPtr frameArgs = effect->getFrameArgs();
+                const EffectInstance::RenderContinuationHandledScope handled(effect->getNode().get(), time, view, frameArgs ? frameArgs->contextKey : 0,
+                                                                             EffectInstance::RenderContinuationHandledScope::currentDepth(), continuationState);
 
                 return effect->getGpuScratchBytes(time, view, rect, scale);
             };

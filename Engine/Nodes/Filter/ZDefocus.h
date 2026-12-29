@@ -138,6 +138,7 @@ NATRON_NAMESPACE_ENTER
 
 struct DefocusKernelImage;
 struct DefocusSideInputs;
+struct ZDefocusOccupancy;
 
 /**
  * @brief Whether a CPU render gathers a traced lens's kernels by FFT: where it is estimated to be
@@ -595,15 +596,17 @@ public:
     /**
      * @brief Near the most device bytes recordPassesGpu() allocates for params at context's scale
      * to produce output over domain, with format and table as it gets them: its work buffer and,
-     * with a traced lens, its traced builds, batches and table. What its passes record for the
-     * strip planner; 0 without a GPU.
+     * with a traced lens, its traced builds, batches and table, for only the slices with a cell
+     * that output reads when occupancy, the probe's, covers output. What its passes record for
+     * the strip planner; 0 without a GPU.
      **/
     static std::uint64_t gpuScratchBytes(const ZDefocusParams& params,
                                          const PassContext& context,
                                          const RectI& format,
                                          const LensTrace::LensTable* table,
                                          const RectI& output,
-                                         const RectI& domain) WARN_UNUSED_RETURN;
+                                         const RectI& domain,
+                                         const ZDefocusOccupancy* occupancy = nullptr) WARN_UNUSED_RETURN;
 
     /// What bokehGatherRow() of runs reads around each pixel.
     static ZDefocusReach runsReach(const std::vector<BokehRun>& runs) WARN_UNUSED_RETURN;
@@ -761,8 +764,9 @@ public:
 
     /**
      * @brief The gather the last GPU recording of a traced gather chose for each blurred slice and
-     * group, by slice then group, empty when it left the frame to the CPU. It chooses for every
-     * slice, where the CPU chooses only for the slices a pixel uses.
+     * group, by slice then group, empty when it left the frame to the CPU. Given the probe's
+     * occupancy it chooses, as the CPU does, only for the slices a pixel uses; without it, for
+     * every slice.
      **/
     static std::vector<ZDefocusSliceChoice> lastGpuSliceChoices() WARN_UNUSED_RETURN;
 
@@ -783,13 +787,22 @@ public:
     static bool readsSideInputs(const ZDefocusParams& params,
                                 bool kernelConnected) WARN_UNUSED_RETURN;
 
-    // While a side input is connected: its probe reads those the params at the task's time use on the CPU, before the
-    // render.
+    /// The slices with a cell the gathers of the last traced CPU render read, and those cells.
+    static std::uint64_t lastOccupiedSlices() WARN_UNUSED_RETURN;
+    static std::uint64_t lastOccupiedCells() WARN_UNUSED_RETURN;
+
+    /// The slices with a traced cell the last GPU recording of a gather kept, and those cells, by FFT or runs; 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuOccupiedSlices() WARN_UNUSED_RETURN;
+    static std::uint64_t lastGpuOccupiedCells() WARN_UNUSED_RETURN;
+
+    // While a side input, or with the traced lens Source, is connected: its probe reads the side inputs the params at
+    // the task's time use on the CPU, before the render, and for a traced GPU recording which cells the region reads.
+    // The lens model is not animatable, so the traced answers hold at every time.
     virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    // The Aperture, FrontFilter and Kernel inputs only.
+    // The Aperture, FrontFilter and Kernel inputs, and with the traced lens Source.
     virtual bool renderContinuationReadsInput(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    // No requests; the side inputs, read as the render reads them, as the state.
+    // No requests; the side inputs, read as the render reads them, and the traced occupancy as the state.
     virtual bool getRenderContinuation(const RenderContinuationArgs& args,
                                        RenderContinuation* continuation) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -840,6 +853,29 @@ private:
                               ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief renderOp() with probedInputs, when not null, as the side inputs; with occupancy, only
+     * up to the occupancy passes of a traced Result render, into occupancy, writing no output.
+     **/
+    StatusEnum renderResult(const RenderActionArgs& args,
+                            const StagePlan& plan,
+                            const std::shared_ptr<const DefocusSideInputs>& probedInputs,
+                            ZDefocusOccupancy* occupancy) WARN_UNUSED_RETURN;
+
+    /// Runs list over the scratch rendered runs over, filled from the source of args, into occupancy.
+    StatusEnum runOccupancyPasses(const RenderActionArgs& args,
+                                  const StagePlan& plan,
+                                  const PassList& list,
+                                  const PassList& rendered,
+                                  ZDefocusOccupancy* occupancy) WARN_UNUSED_RETURN;
+
+    /// The occupancy of the traced Result render of args.roi, the probe's; null when it fails or is cancelled.
+    std::shared_ptr<const ZDefocusOccupancy> probeOccupancy(const RenderContinuationArgs& args,
+                                                            const std::shared_ptr<const DefocusSideInputs>& inputs);
+
+    /// Whether the lens model is the traced one.
+    bool tracedLensChosen() const WARN_UNUSED_RETURN;
     /// Only the Result output is masked and mixed; the debug outputs always show their full value.
     virtual bool appliesMaskMix(double time,
                                 ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;

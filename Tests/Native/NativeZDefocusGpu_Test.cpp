@@ -1938,6 +1938,7 @@ TEST_F(NativeZDefocusGpuTest, FourKWide22TracedUnderAPoolBudgetNeedsNoRetry)
     EXPECT_GT(diff.compared, 0u);
     EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
 }
+#endif // NATRON_HAVE_GPU
 
 #ifdef NATRON_HAVE_GPU
 // An abort while the slices run stops the device within the command buffer it is in: a slice's

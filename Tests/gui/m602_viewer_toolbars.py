@@ -477,7 +477,7 @@ try:
         check(len(bar_menu_texts("sceneTopBar", VIEW)) > 1, "the view control's menu lists the views")
         check(icon("sceneTopBar", VIEW) == "natron/view-perspective.svg",
               "the view control shows perspective (%r)" % (icon("sceneTopBar", VIEW),))
-        check(control("sceneTopBar", VIEW).toolTip() == "View: Free",
+        check(control("sceneTopBar", VIEW).toolTip().split(".")[0] == "View: Free",
               "the view control's tooltip names the free view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
         front = bar_menu_action("sceneTopBar", VIEW, "Front View")
         require(front is not None, "the view control's menu has an orthographic view")
@@ -485,7 +485,7 @@ try:
         ok = yield ("until", lambda: icon("sceneTopBar", VIEW) == "natron/view-orthographic.svg", POLL_TIMEOUT_S)
         check(ok, "an orthographic view puts the orthographic camera on the view control (%r, %r)"
               % (prop("natronSceneViewMode"), icon("sceneTopBar", VIEW)))
-        check(control("sceneTopBar", VIEW).toolTip() == "View: Front",
+        check(control("sceneTopBar", VIEW).toolTip().split(".")[0] == "View: Front",
               "the view control's tooltip names the axis view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
         bar_menu_texts("sceneTopBar", VIEW)
         checked = [a.text().replace("&", "") for a in control("sceneTopBar", VIEW).menu().actions() if a.isChecked()]

@@ -45,7 +45,7 @@ Give our MoonRay fork one material shader per MaterialX closure, so a tree of BS
   - verify: the Decisions entry has the subsurface rule for both paths and a table covering every closure in Scope **In**.
   - size: L
 
-- [ ] M1173.P1.T3 — Nested branches in the ISPC builder
+- [x] M1173.P1.T3 — Nested branches in the ISPC builder
   - files: moonray fork `lib/rendering/shading/ispc/BsdfBuilder.ispc` and `.isph`
   - approach: mirror M1173.P1.T1 in the vector builder. Branch weights and visibility are varying, so a lane whose weight is 0 is masked off. Honour the per-lane lobe limit (~266).
   - verify: the same cases as M1173.P1.T1 agree with the C++ builder; with no branches the output is unchanged.
@@ -106,3 +106,4 @@ Give our MoonRay fork one material shader per MaterialX closure, so a tree of BS
 - 2026-12-30 — **`ND_subsurface_bsdf` uses NormalizedDiffusion (user):** chosen over RandomWalk because several subsurface closures at one hit (a mix of two skins) each keep their weight; MoonRay has one random-walk slot per hit and any BSSRDF disables it. The cost is a softer approximation on thin or backlit parts: radius is read as the diffuse mean free path and anisotropy is ignored.
 - 2026-12-30 — **Fork unit tests run locally (cat-pm):** `.local/tmp/m1173-fork-test/build-test.sh <fork-dir>` builds only the fork's moonray in a throwaway dev-image container against `/opt/moonray`'s installed scene_rdl2 and runs `moonray_rendering_shading_ispc_tests` (incremental after the first build). P1.T1's nine `TestBsdfBuilderBranches` cases pass on fork 881dd3f; `TestEvalAttribute` and `TestDisplace` error only because the harness can't find the `TestMap` DSO, which is unrelated to the builder.
 - 2026-12-30 — **Approximate and flag (user):** asked whether to support only exact mappings, the user chose to keep the approximations and report each one. The shaders here implement the closure map as planned, and M1174 - MoonRay Closure Translation raises an approximation note for every input the map approximates or drops. See `DECISIONS/2026-12-30-materialx-closures-approximate-and-flag.md`.
+- 2026-12-30 — **Vector builder lane limits (M1173.P1.T3):** lobe and BSSRDF counts and the volume-subsurface slot are shared by all lanes, so the limits apply across lanes, and inside a branch a random walk falls back on every lane once any lane holds the slot. Branch flags in the ISPC frames are `varying int`: `varying bool` members 8 bytes apart were merged into one aligned 16-byte store under `--opt=force-aligned-memory` and faulted. `TestBsdfBuilderBranchesv` (10 cases, lane by lane against the scalar builder) passes on fork 9e0a010.

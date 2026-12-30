@@ -2042,7 +2042,7 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<U64> selectionAbsorbed { 0 };
 
     // The view's own setting, or the editor asking for guide prims to show.
-    bool drawsGuidePurpose()
+    bool drawsGuidePurpose() const
     {
         const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
         return showGuidePurpose || (editor && editor->showsGuidePurpose());

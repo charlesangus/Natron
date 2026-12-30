@@ -20,6 +20,7 @@
 #include "ShaderView.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <deque>
 #include <list>
@@ -1095,16 +1096,8 @@ ShaderViewRender::prepare(const std::string& output,
 
             return false;
         }
-        // The negated render is subtracted from the plain one, which alone keeps the neutral prims.
-        if (negated) {
-            for (const PXR_NS::SdfPath& path : scene.neutralPaths) {
-                if (!stage->RemovePrim(path)) {
-                    *authorError = tr("The shader view could not leave %1 out of its negated render.").arg(QString::fromStdString(path.GetString())).toStdString();
-
-                    return false;
-                }
-            }
-        }
+        // Only an unlit view is negated, and only a lit one has neutral prims.
+        assert(!negated || scene.neutralPaths.empty());
         const PXR_NS::SdfPath materialPath = scene.root.AppendChild(PXR_NS::TfToken(kMaterialName));
         ShaderView::NodeView authored;
         std::vector<std::string> gathered;

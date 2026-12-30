@@ -284,8 +284,9 @@ public:
      * travel since the press in widget pixels: right turns the lights, down tilts them, Tilt clamped to ±90.
      **/
     void dragShaderLights(double dx, double dy);
+    // Closes the drag's undo entry and turns its draft rendering off; does nothing with no drag open.
     void endShaderLightsDrag();
-    // Sets Light Rotation and Light Tilt to 0 as one undo entry.
+    // Sets Light Rotation and Light Tilt to 0 as one undo entry, or leaves them when both already are.
     void resetShaderLights();
 
     // Undoable writes of a wipe handle or RoI drag to the viewer node's knobs.

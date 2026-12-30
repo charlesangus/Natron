@@ -13,8 +13,10 @@ Light Tilt to 40, change the picture while it runs, and keep every main-thread g
 lit Storm frame takes seconds, so the drag need not show one). Once
 settled the picture must match a fresh render of the same values, made by switching the Shape away
 and back, which rebuilds the scene. One undo puts both knobs back to 0, and a double-click on the
-viewer resets them after they are set by hand. The same drag over an unlit MaterialX checkerboard
-leaves both knobs alone.
+viewer resets them after they are set by hand, and the drag must not open again from the
+double-click's own press. A drag whose release is lost (a move with no button held, focus out, a
+leave or Escape) must end there: later moves leave both knobs alone. The same drag over an
+unlit MaterialX checkerboard leaves both knobs alone.
 
 Shots: shader_view_light_drag_before_<renderer>.png and shader_view_light_drag_rotated_<renderer>.png.
 Timings: shader_view_light_drag_timings.json.
@@ -70,7 +72,7 @@ try:
     import NatronEngine
     import shiboken6
     from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
-    from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent
+    from PySide6.QtGui import QColor, QFocusEvent, QGuiApplication, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import QApplication, QWidget
 
     import guitest as gt
@@ -339,12 +341,59 @@ try:
         yield ("sleep", SETTLE_MS)
         gl = gl_of(tab)
         centre = QPointF(gl.width() / 2.0, gl.height() / 2.0)
-        mouse(gl, QEvent.MouseButtonDblClick, centre.x(), centre.y(), Qt.LeftButton, Qt.LeftButton)
-        mouse(gl, QEvent.MouseButtonRelease, centre.x(), centre.y(), Qt.LeftButton, Qt.NoButton)
+        cx, cy = centre.x(), centre.y()
+        mouse(gl, QEvent.MouseButtonPress, cx, cy, Qt.LeftButton, Qt.LeftButton)
+        mouse(gl, QEvent.MouseButtonRelease, cx, cy, Qt.LeftButton, Qt.NoButton)
+        mouse(gl, QEvent.MouseButtonDblClick, cx, cy, Qt.LeftButton, Qt.LeftButton)
+        mouse(gl, QEvent.MouseMove, cx + 6, cy + 4, Qt.NoButton, Qt.LeftButton)
+        mouse(gl, QEvent.MouseButtonRelease, cx + 6, cy + 4, Qt.LeftButton, Qt.NoButton)
         ok = yield ("until", lambda: near(lights(viewer), (0.0, 0.0)), POLL_TIMEOUT_S)
         check(ok, "%s: a double-click on the viewer resets Light Rotation and Light Tilt (%r)" % (name, lights(viewer)))
+        yield ("sleep", SETTLE_MS)
+        check(near(lights(viewer), (0.0, 0.0)), "%s: a move before the double-click's release does not turn the lights again (%r)"
+              % (name, lights(viewer)))
         yield from settled_picture(tab)
         return record
+
+    def lost_release_phase(tab, viewer):
+        """Starts a drag, loses its release each way, and checks that later moves leave the lights
+        alone. A generator for gt.run()."""
+        gt.section("lost release")
+        gl = gl_of(tab)
+        require(gl is not None, "lost release: the viewer tab has its GL view")
+        x0, y0 = gl.width() * 0.3, gl.height() * 0.3
+        step = (20, 10)
+        turned = (DEGREES_PER_PIXEL * step[0], DEGREES_PER_PIXEL * step[1])
+
+        def buttonless(widget):
+            mouse(widget, QEvent.MouseMove, x0 + step[0] + 1, y0 + step[1] + 1, Qt.NoButton, Qt.NoButton)
+
+        def focus_out(widget):
+            QApplication.sendEvent(widget, QFocusEvent(QEvent.FocusOut, Qt.ActiveWindowFocusReason))
+
+        def leave(widget):
+            QApplication.sendEvent(widget, QEvent(QEvent.Leave))
+
+        def escape(widget):
+            QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+
+        for label, lose in (("a buttonless move", buttonless), ("focus out", focus_out), ("a leave", leave),
+                            ("Escape", escape)):
+            param(viewer, ROTATION).setValue(0.0)
+            param(viewer, TILT).setValue(0.0)
+            yield ("sleep", SETTLE_MS)
+            mouse(gl, QEvent.MouseMove, x0, y0, Qt.NoButton, Qt.NoButton)
+            mouse(gl, QEvent.MouseButtonPress, x0, y0, Qt.LeftButton, Qt.LeftButton)
+            mouse(gl, QEvent.MouseMove, x0 + step[0], y0 + step[1], Qt.NoButton, Qt.LeftButton)
+            check(near(lights(viewer), turned), "lost release, %s: the drag turns the lights to %r (%r)" % (label, turned, lights(viewer)))
+            lose(gl)
+            mouse(gl, QEvent.MouseMove, x0 + 3 * step[0], y0 + 3 * step[1], Qt.NoButton, Qt.NoButton)
+            mouse(gl, QEvent.MouseMove, x0 + 5 * step[0], y0 + 5 * step[1], Qt.NoButton, Qt.LeftButton)
+            yield ("sleep", SETTLE_MS)
+            check(near(lights(viewer), turned), "lost release, %s: later moves leave the lights at %r (%r)" % (label, turned, lights(viewer)))
+            mouse(gl, QEvent.MouseButtonRelease, x0 + 5 * step[0], y0 + 5 * step[1], Qt.LeftButton, Qt.NoButton)
+        param(viewer, ROTATION).setValue(0.0)
+        param(viewer, TILT).setValue(0.0)
 
     def steps():
         if app.getNode("Viewer1") is None:
@@ -382,8 +431,10 @@ try:
             with open(os.path.join(gt.OUT, "shader_view_light_drag_timings.json"), "w") as f:
                 json.dump(timings, f, indent=2)
 
-        gt.section("pattern")
         param(viewer, "renderer").setValue(STORM)
+        yield from lost_release_phase(tab, viewer)
+
+        gt.section("pattern")
         yield from show_input(viewer, 1)
         ok = yield ("until", lambda: checkered(picture(tab)), FIRST_RENDER_TIMEOUT_S)
         check(ok, "the viewer shows the checkerboard")

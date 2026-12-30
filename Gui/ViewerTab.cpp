@@ -2445,10 +2445,12 @@ ViewerTab::browseShaderViewEnvironment()
 void
 ViewerTab::refreshShaderViewRow()
 {
+    _imp->shaderLightsDraggable = false;
     if (!_imp->shaderViewRow || !_imp->viewerNode) {
         return;
     }
     const ViewerInstance::ShaderViewInfo info = _imp->viewerNode->getActiveShaderViewInfo();
+    _imp->shaderLightsDraggable = info.shown && info.lit;
     QSignalBlocker b0(_imp->shaderViewShape), b1(_imp->shaderViewRenderer), b2(_imp->shaderViewResolution), b3(_imp->shaderViewSamples);
     QSignalBlocker b4(_imp->shaderViewUdimTile), b5(_imp->shaderViewUdimAll), b6(_imp->shaderViewSize), b7(_imp->shaderViewEnvironment);
     QSignalBlocker b8(_imp->shaderViewRotation), b9(_imp->shaderViewTilt);
@@ -2495,17 +2497,13 @@ ViewerTab::refreshShaderViewRow()
 bool
 ViewerTab::canDragShaderLights() const
 {
-    if (!_imp->viewerNode) {
-        return false;
-    }
-    const ViewerInstance::ShaderViewInfo info = _imp->viewerNode->getActiveShaderViewInfo();
-
-    return info.shown && info.lit;
+    return _imp->shaderLightsDraggable;
 }
 
 void
 ViewerTab::beginShaderLightsDrag()
 {
+    endShaderLightsDrag();
     _imp->shaderLightsGesture.begin();
     _imp->shaderLightsRotationOnPress = _imp->viewerValue<double>(kViewerParamShaderLightRotation, 0.);
     _imp->shaderLightsTiltOnPress = _imp->viewerValue<double>(kViewerParamShaderLightTilt, 0.);
@@ -2522,7 +2520,8 @@ ViewerTab::dragShaderLights(double dx,
     const double rotation = _imp->shaderLightsRotationOnPress + degreesPerPixel * dx;
     const double tilt = std::clamp(_imp->shaderLightsTiltOnPress + degreesPerPixel * dy, -90., 90.);
     // Without draft, every move aborts the render still running, and none finishes until the drag stops.
-    if (getGui()) {
+    if (getGui() && !_imp->shaderLightsDraft) {
+        _imp->shaderLightsDraft = true;
         getGui()->setDraftRenderEnabled(true);
     }
     editViewerKnobs(tr("Rotate Lights"), [this, rotation, tilt]() {
@@ -2533,13 +2532,19 @@ ViewerTab::dragShaderLights(double dx,
 void
 ViewerTab::endShaderLightsDrag()
 {
+    if (!_imp->shaderLightsGesture.isOpen()) {
+        return;
+    }
     _imp->shaderLightsGesture.end();
+    const bool moved = _imp->shaderLightsDraft;
+    _imp->shaderLightsDraft = false;
     Gui* gui = getGui();
     if (!gui) {
         return;
     }
-    const bool moved = gui->isDraftRenderEnabled();
-    gui->setDraftRenderEnabled(false);
+    if (moved) {
+        gui->setDraftRenderEnabled(false);
+    }
     // A draft frame can be at a coarser mipmap level than the settled one.
     if (moved && _imp->viewerNode && appPTR->getCurrentSettings()->isAutoProxyEnabled()) {
         _imp->viewerNode->renderCurrentFrame(true);
@@ -2549,11 +2554,13 @@ ViewerTab::endShaderLightsDrag()
 void
 ViewerTab::resetShaderLights()
 {
+    if ((_imp->viewerValue<double>(kViewerParamShaderLightRotation, 0.) == 0.) && (_imp->viewerValue<double>(kViewerParamShaderLightTilt, 0.) == 0.)) {
+        return;
+    }
     editViewerKnobs(tr("Reset Lights"), [this]() {
         _imp->setViewerValue<double>(kViewerParamShaderLightRotation, 0.);
         _imp->setViewerValue<double>(kViewerParamShaderLightTilt, 0.);
     });
-    refreshShaderViewRow();
 }
 
 void

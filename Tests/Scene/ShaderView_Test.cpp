@@ -329,6 +329,21 @@ protected:
         return false;
     }
 
+    // Sets the view's double knob name to value.
+    bool setViewDouble(const char* name,
+                       double value)
+    {
+        const KnobIPtr knob = _view ? _view->getKnobByName(name) : KnobIPtr();
+        if (KnobDoubleBase* number = dynamic_cast<KnobDoubleBase*>(knob.get())) {
+            number->setValue(value);
+
+            return true;
+        }
+        ADD_FAILURE() << "the view has no double knob " << name;
+
+        return false;
+    }
+
     // Views output of node on shape with renderer at resolution pixels a side; false after a gtest failure.
     bool view(const NodePtr& node,
               const std::string& output,
@@ -1486,5 +1501,55 @@ TEST_F(ShaderViewTest, ALitShaderBallStandsOnAGroundInEveryRenderer)
         }
         EXPECT_GT(ground, 0) << "renderer " << renderer << ": no corner shows the ground";
         EXPECT_GT(empty, 0) << "renderer " << renderer << ": the ground fills every corner";
+    }
+}
+
+namespace {
+// The mean brightness of the right half of the picture's covered pixels less that of the left half.
+float
+rightOverLeft(const ViewRender& out)
+{
+    double sums[2] = { 0., 0. };
+    int counts[2] = { 0, 0 };
+    for (int y = 0; y < kBallResolution; ++y) {
+        for (int x = 0; x < kBallResolution; ++x) {
+            const float* pixel = &out.rgba.pixels[((std::size_t)y * kBallResolution + (std::size_t)x) * 4];
+            if (pixel[3] <= 0.5f) {
+                continue;
+            }
+            const int half = (x < kBallResolution / 2) ? 0 : 1;
+            sums[half] += (pixel[0] + pixel[1] + pixel[2]) / 3.;
+            ++counts[half];
+        }
+    }
+    if (!counts[0] || !counts[1]) {
+        return 0.f;
+    }
+
+    return (float)(sums[1] / counts[1] - sums[0] / counts[0]);
+}
+} // namespace
+
+TEST_F(ShaderViewTest, TurningTheLightsChangesALitShaderBallInEveryRenderer)
+{
+    for (ShaderView::RendererEnum renderer : { ShaderView::eRendererStorm, ShaderView::eRendererCycles, ShaderView::eRendererMoonRay }) {
+        if (!rendererOrSkip(renderer)) {
+            continue;
+        }
+        const NodePtr surface = mtlx("open_pbr_surface");
+        ASSERT_TRUE(bool(surface));
+        ASSERT_TRUE(view(surface, std::string(), ShaderView::eShapeShaderBall, renderer, kBallResolution));
+        ASSERT_TRUE(setViewKnob(kShaderViewParamSamples, 16));
+        float balance[2] = { 0.f, 0.f };
+        const double rotations[2] = { 0., 90. };
+        for (int i = 0; i < 2; ++i) {
+            ASSERT_TRUE(setViewDouble(kShaderViewParamLightRotation, rotations[i]));
+            ViewRender out;
+            ASSERT_TRUE(render(RectI(0, 0, kBallResolution, kBallResolution), &out)) << "renderer " << renderer << ", rotation " << rotations[i];
+            EXPECT_TRUE(out.message.empty()) << "renderer " << renderer << ": " << out.message;
+            balance[i] = rightOverLeft(out);
+        }
+        // A quarter turn of the key light moves the lit side of the ball across the picture.
+        EXPECT_GT(std::abs(balance[1] - balance[0]), 0.02f) << "renderer " << renderer << ": balance " << balance[0] << " at 0, " << balance[1] << " at 90";
     }
 }

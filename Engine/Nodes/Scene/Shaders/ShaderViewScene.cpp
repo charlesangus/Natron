@@ -69,6 +69,8 @@ namespace {
     // The ground's checkered cells, in scene units at Size 1.
     const double kGroundRadius = 0.5;
     const double kGroundCell = 0.05;
+    // How far the ground sits under the pedestal's foot, so that the two never share a plane.
+    const double kGroundDrop = 0.001;
     const float kGroundDark = 0.18f;
     const float kGroundLight = 0.36f;
 
@@ -649,7 +651,8 @@ namespace {
 
     /*
      * Each part is its own island at one st unit per scene unit, packed into 0-1. Around the ball,
-     * every lathe and the cut's floor share one grid of angles so their edges meet vertex to vertex.
+     * every lathe and the cut's floor share one grid of angles, plus the bevels' ends where they
+     * meet those, so their edges meet vertex to vertex.
      */
     void
     buildShaderBall(MeshBuilder* mesh)
@@ -675,9 +678,15 @@ namespace {
 
         const double stemRadius = 0.25 * radius;
         const double joint = -std::acos(stemRadius / radius);
+        // The upper shell ends at the bevels, off the grid, so the lower one meets it there too.
+        std::vector<double> outerLowerAngles = full;
+        for (double phi : { cutFrom - bevelAngle, cutTo + bevelAngle }) {
+            outerLowerAngles.push_back(phi + 2. * M_PI);
+        }
+        std::sort(outerLowerAngles.begin(), outerLowerAngles.end());
         ProfileCurve outerLower;
         appendArc(&outerLower, center, radius, joint, 0., 16);
-        islands.push_back(latheIsland({ outerLower }, full));
+        islands.push_back(latheIsland({ outerLower }, outerLowerAngles));
         ProfileCurve outerUpper;
         appendArc(&outerUpper, center, radius, 0., M_PI / 2., shellSteps);
         islands.push_back(latheIsland({ outerUpper }, gridAngles(cutTo + bevelAngle, cutFrom - bevelAngle + 2. * M_PI, around, M_PI)));
@@ -815,7 +824,7 @@ namespace {
         return out;
     }
 
-    // A disc at y = 0 cut into a checkered grid of square cells, one grey per face in greys, st in 0-1.
+    // A disc just under y = 0 cut into a checkered grid of square cells, one grey per face in greys, st in 0-1.
     void
     buildGround(MeshBuilder* mesh,
                 std::vector<float>* greys)
@@ -857,7 +866,7 @@ namespace {
                 std::vector<int> ids;
                 for (const GfVec2d& p : corners) {
                     const GfVec2d st(0.5 + p[0] / (2. * kGroundRadius), 0.5 - p[1] / (2. * kGroundRadius));
-                    ids.push_back(mesh->addVertex(GfVec3d(p[0], 0., p[1]), up, st));
+                    ids.push_back(mesh->addVertex(GfVec3d(p[0], -kGroundDrop, p[1]), up, st));
                 }
                 mesh->addFace(ids);
                 greys->push_back(((i + j) % 2 == 0) ? kGroundDark : kGroundLight);

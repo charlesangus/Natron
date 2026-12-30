@@ -140,12 +140,13 @@ private:
     virtual RenderContextReadSet getOverriddenContextVariables(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief FileStampRegistry::sessionStamp() when this node sets a project variable and a file
-     * path upstream spells one: what that path names here is stamped only into the context keys of
-     * the nodes upstream (see KnobFile::appendContextFileStamps()), and the nodes below key their
-     * results by hashes alone, so they must not find them in the disk cache in a later launch.
+     * @brief The incoming context with this node's variables set over it, as getInputContexts()
+     * gives it: a variable varying with the time is a binding there, so the context holds at every
+     * time.
      **/
-    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+    virtual bool getInputContextForKey(int inputNb,
+                                       const RenderContextPtr& base,
+                                       RenderContextPtr* out) const OVERRIDE FINAL;
 
     virtual void initializeKnobs() OVERRIDE FINAL;
 

@@ -374,7 +374,7 @@ case "${SUBCOMMAND}" in
         touch "${STALL_LOGS_SINCE}"
         list_stall_logs() {
             local stall_logs
-            stall_logs=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name '*.log' -newer "${STALL_LOGS_SINCE}" -print | sort)
+            stall_logs=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name '*.log' ! -name '*.late-exit.log' -newer "${STALL_LOGS_SINCE}" -print | sort)
             if [[ -n "${stall_logs}" ]]; then
                 echo "test.sh: watchdog logs of test processes that did not finish cleanly:"
                 echo "${stall_logs}"

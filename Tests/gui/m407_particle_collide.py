@@ -242,9 +242,9 @@ try:
                 return UsdGeom.Points(prim)
         return None
 
-    def primvar_values(points, name):
+    def primvar_values(points, name, frame):
         pv = UsdGeom.PrimvarsAPI(points.GetPrim()).GetPrimvar(name)
-        return list(pv.Get() or []) if pv and pv.IsDefined() else None
+        return list(pv.Get(Usd.TimeCode(frame)) or []) if pv and pv.IsDefined() else None
 
     def show(frame):
         """Moves the timeline to frame and waits for the scene view to show it."""
@@ -333,7 +333,7 @@ try:
         require(stage is not None, "the scene flattens to a stage at frame %d" % frame)
         points = points_prim(stage)
         require(points is not None, "the stage at frame %d has a Points prim" % frame)
-        positions = list(points.GetPointsAttr().Get() or [])
+        positions = list(points.GetPointsAttr().Get(Usd.TimeCode(frame)) or [])
         report("NOTE frame %d: %d points" % (frame, len(positions)))
         check(len(positions) > 0, "frame %d: the Points prim holds particles (%d)" % (frame, len(positions)))
         return stage, points, positions
@@ -372,9 +372,9 @@ try:
                   if ((p[0] - cx) ** 2 + (p[1] - cy) ** 2 + (p[2] - cz) ** 2) ** 0.5 < SPHERE_RADIUS - SPHERE_TOLERANCE]
         check(not inside, "frame 48: no particle is inside the sphere (%d of %d)" % (len(inside), n))
 
-        everhit = primvar_values(points, "everhit")
-        on_sphere = primvar_values(points, "onsphere")
-        on_ground = primvar_values(points, "onground")
+        everhit = primvar_values(points, "everhit", LAST_FRAME)
+        on_sphere = primvar_values(points, "onsphere", LAST_FRAME)
+        on_ground = primvar_values(points, "onground", LAST_FRAME)
         check(everhit is not None and len(everhit) == n,
               "frame 48: every point has an everhit flag (%s)" % (None if everhit is None else len(everhit)))
         check(on_sphere is not None and on_ground is not None,

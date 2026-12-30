@@ -86,3 +86,4 @@
 ## Decisions
 - 2026-12-30 — Take-over (user): a visible request preempts a background render with a `CANCEL` message to the child (option A), killing it only if it does not answer within `kCancelTimeoutMs`. Rejected: queueing behind the background job; kill plus a warm spare child.
 - 2026-12-30 — Writers stay at level 0; the worker renders the output node through `renderNodeImage` at a mipmap level instead of through a Write (consultant scouting).
+- 2026-12-30 — Thumbnails render only at the resolution they need, never at full resolution (user); P1.T2/P1.T3 cover it.

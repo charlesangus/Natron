@@ -103,7 +103,20 @@ Still flaking after M1015 - Gate Flakes Round 3 (inbox, 2026-12-27 to 12-29):
   - verify: the gate's log summary.
   - size: M
 
-**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test RenderIsolation:40 --gui "Tests/gui/m600_viewer_playback.py <scripts P2.T5 changes>"`: ctest green first try (AovFilm parts, ParticleSolverGpuGraph, LiveTextureUdim, USDTexturePaint with no retries), clean repeat, GUI green; PR CI first try (debug leg covers the Birth/Transform/Cancel timeouts); then a week of gates with no retry-only pass from this list.
+## Phase 1096.3: Texture paint flakes left after M1015
+
+- [ ] M1096.P3.T1 USDTexturePaintPart2 failed direct paint vs replayed strokes
+  - files: Tests/USDTexturePaint*_Test.cpp, the texture paint baker/replay code it exercises
+  - approach: find why "the render reads what the baker published" reads 0 after a failed direct paint whose strokes replay; fix the race in the product if the replay can publish late, else make the test wait on the publish signal rather than a fixed point.
+  - verify: syntax-check touched files; the gate's `--repeat-test USDTexturePaintPart2:40` shows 0 failed iterations.
+  - size: L
+- [ ] M1096.P3.T2 LiveTextureUdimTest still flakes after the UDIM stand-in fix
+  - files: Tests/LiveTextureUdim*_Test.cpp and the code it exercises
+  - approach: find the remaining timing dependency (M1015 fixed the stand-in); fix the product if it publishes a partial UDIM set, else wait on the real signal.
+  - verify: syntax-check touched files; the gate's `--repeat-test LiveTextureUdimTest:40` shows 0 failed iterations.
+  - size: L
+
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test RenderIsolation:40 --repeat-test USDTexturePaintPart2:40 --repeat-test LiveTextureUdimTest:40 --gui "Tests/gui/m600_viewer_playback.py <scripts P2.T5 changes>"`: ctest green first try (AovFilm parts, ParticleSolverGpuGraph, LiveTextureUdim, USDTexturePaint with no retries), clean repeat, GUI green; PR CI first try (debug leg covers the Birth/Transform/Cancel timeouts); then a week of gates with no retry-only pass from this list.
 
 ## Decisions
 - Claimed 2026-12-27 by natron-executor-4. Log scan (58 Test logs, 12-24 to 12-27; working files .local/tmp/m1096-scan/): no sighting recurred on heads with 4aae2a700f yet (~5 jobs). Left to other milestones: LensLookupGpu / NativeZDefocusGpu* (M294 branch), CurveNetCookSchedulerTest (M490 - Curve Sources From Images), OverlayPointMapTest.ALoadIsPending (F34 - Scene Lens Distortion's branch, natron-executor-4), MoonRay deep opacity (M994), MoonRay abort (M1054), m404 [seek] stall (M1111), step cap (M962). MoonRay MaterialX golden-recording failure filed to the inbox.

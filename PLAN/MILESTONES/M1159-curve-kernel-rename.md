@@ -30,3 +30,5 @@ Rename F32 - Curve Networks' `curve_Wrangle` node to a kernel node, as M1067 - K
   - depends: M1159.P1.T1
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/curve_kernel_graph_workflow.py Tests/gui/curve_network_toolbar.py Tests/gui/node_icons_present.py"` green on top of `feature/f32-channel-networks`. May share one gate with M1160 - Curve Cook Test Flakes. No UAT of its own.
+
+**Shipped:** 2026-12-30 — PR #887 (squash d1907913c2) into `feature/f32-channel-networks`, together with M1160 - Curve Cook Test Flakes. Gate 7: ctest 1942/0, CurveNetCookSchedulerTest 40/40; gate 6b: CurveNetImageSample 40/40; PR CI 52741759270 green.

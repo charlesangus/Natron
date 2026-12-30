@@ -32,3 +32,5 @@ Two curve network tests failed and passed on retry in M489 - Curve Sources From 
 - 2026-12-29 — FlippingExpressionFailureStands was a test artefact: a cancelled cook still running can flip the expression's validity after the node first looks idle, moving its hash to a key that has failed only once, which is cooked again by the documented rule. The test now waits for a settled state (no cook of the node running across an event-loop pass); expected count unchanged.
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test CurveNetImageSample:40` green with no retries, and the same repeat for `CurveNetCookSchedulerTest` (one case per run; the second can be local), on top of `feature/f32-channel-networks`. May share one gate with M1159 - Curve Kernel Rename. No UAT of its own.
+
+**Shipped:** 2026-12-30 — PR #887 (squash d1907913c2) into `feature/f32-channel-networks`, together with M1159 - Curve Kernel Rename. Gate 7: ctest 1942/0, CurveNetCookSchedulerTest 40/40; gate 6b: CurveNetImageSample 40/40; PR CI 52741759270 green.

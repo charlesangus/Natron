@@ -2908,6 +2908,7 @@ private:
     GpuStripGraph stripGraph() const
     {
         GpuStripGraph graph;
+        const std::uint64_t maxScratchBytes = gpu::GpuRecordContext::maxScratchBytesFor(_runtime.device().info().maxStorageBufferRange);
 
         for (const Slot& slot : _slots) {
             GpuStripSlot stripSlot;
@@ -2949,17 +2950,17 @@ private:
             // The probe's state, as the member's render reads it, so that what the probe found
             // narrows the scratch a strip needs.
             const std::shared_ptr<const void> continuationState = (_report && (_continuationMember >= 0) && (_position[member.task] == _continuationMember)) ? _report->continuationState : std::shared_ptr<const void>();
-            stripMember.scratchBytes = [effect, owner, contextArgs, time, view, scale, continuationState](const RectI& rect) {
+            {
                 const ContextFrameArgsScope contextScope(owner, contextArgs);
                 if (!continuationState) {
-                    return effect->getGpuScratchBytes(time, view, rect, scale);
+                    stripMember.scratchBytes = effect->getGpuScratchEstimate(time, view, scale, maxScratchBytes);
+                } else {
+                    const ParallelRenderArgsPtr frameArgs = effect->getFrameArgs();
+                    const EffectInstance::RenderContinuationHandledScope handled(effect->getNode().get(), time, view, frameArgs ? frameArgs->contextKey : 0,
+                                                                                 EffectInstance::RenderContinuationHandledScope::currentDepth(), continuationState);
+                    stripMember.scratchBytes = effect->getGpuScratchEstimate(time, view, scale, maxScratchBytes);
                 }
-                const ParallelRenderArgsPtr frameArgs = effect->getFrameArgs();
-                const EffectInstance::RenderContinuationHandledScope handled(effect->getNode().get(), time, view, frameArgs ? frameArgs->contextKey : 0,
-                                                                             EffectInstance::RenderContinuationHandledScope::currentDepth(), continuationState);
-
-                return effect->getGpuScratchBytes(time, view, rect, scale);
-            };
+            }
             graph.members.push_back(stripMember);
             if (member.fullSlot >= 0) {
                 GpuStripMember downscale;

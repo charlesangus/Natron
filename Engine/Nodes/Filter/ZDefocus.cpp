@@ -5625,6 +5625,22 @@ struct GpuFftGroup {
 // each build adds stay a small share of it, and a working set that does not grow with the window.
 const uint64_t kGpuFftBuildBytes = 256ull << 20;
 
+/// What one traced build may hold per job on a device whose scratch buffers hold at most maxScratchBytes.
+uint64_t
+gpuFftBuildBudgetFor(uint64_t maxScratchBytes)
+{
+    const uint64_t budget = (ZDefocus::gpuFftBuildBudget() < UINT64_MAX) ? ZDefocus::gpuFftBuildBudget() : kGpuFftBuildBytes;
+
+    return std::min(budget, maxScratchBytes / 4);
+}
+
+/// The most one batch's slabs may take on a device whose scratch buffers hold at most maxScratchBytes, before what the rest of the recording leaves them.
+uint64_t
+gpuFftSlabBudgetFor(uint64_t maxScratchBytes)
+{
+    return std::min(kGpuFftSlabBytes, maxScratchBytes / 4);
+}
+
 // A traced kernel's floats in a build: its mask entry, slot, spot mesh scratch and list entry, its
 // lookup and its query.
 uint64_t
@@ -5976,9 +5992,21 @@ gpuWorkLayout(const ZDefocusGpuWorkShape& shape,
 }
 
 /**
+ * @brief Whether occupancy, a probe's, covers output at context's scale for nComps components:
+ * its own or all four, whose groups hold those of any fewer.
+ **/
+bool
+occupancyCovers(const ZDefocusOccupancy* occupancy,
+                const PassContext& context,
+                const RectI& output,
+                int nComps)
+{
+    return occupancy && occupancy->complete && !occupancy->cancelled && (occupancy->scale == context.scale) && ((occupancy->nComps == nComps) || (occupancy->nComps == 4)) && occupancy->window.contains(output);
+}
+
+/**
  * @brief The occupancy ZDefocus's probe left in io's continuation state, when it covers io.output
- * at context's scale for io's components or all four, whose groups hold those of any fewer; null
- * otherwise, for a recording that keeps every cell.
+ * for io's components; null otherwise, for a recording that keeps every cell.
  **/
 std::shared_ptr<const ZDefocusOccupancy>
 probedOccupancy(const PassGpuIO& io,
@@ -5989,7 +6017,7 @@ probedOccupancy(const PassGpuIO& io,
         return std::shared_ptr<const ZDefocusOccupancy>();
     }
     const std::shared_ptr<const ZDefocusOccupancy> occupancy = std::static_pointer_cast<const ZDefocusProbeState>(io.continuationState)->occupancy;
-    if (!occupancy || !occupancy->complete || occupancy->cancelled || !(occupancy->scale == context.scale) || ((occupancy->nComps != io.nComps) && (occupancy->nComps != 4)) || !occupancy->window.contains(io.output)) {
+    if (!occupancyCovers(occupancy.get(), context, io.output, io.nComps)) {
         return std::shared_ptr<const ZDefocusOccupancy>();
     }
 
@@ -6016,14 +6044,16 @@ gatheredSlices(const ZDefocusOccupancy* occupancy,
  * @brief Near the most device bytes recordPassesGpu() allocates for shape: its work buffer, the
  * metadata every slice's grid takes and, with a traced lens whose table takes tableWords words,
  * what the traced builds of the buildSlices slices with a cell to build add to them. Each
- * build's kernels, with their lookups and queries, stay within the build budget, and each batch's
- * slabs within kGpuFftSlabBytes; a lens grid's FFT ranges take two words per output column and row
- * and its cell maps up to three more.
+ * build's kernels, with their lookups and queries, stay within gpuFftBuildBudgetFor() and each
+ * batch's slabs within gpuFftSlabBudgetFor() of maxScratchBytes, as the recording holds them; a
+ * lens grid's FFT ranges take two words per output column and row and its cell maps up to three
+ * more.
  **/
 uint64_t
 gpuScratchEstimate(const ZDefocusGpuWorkShape& shape,
                    bool traced,
                    uint64_t tableWords,
+                   uint64_t maxScratchBytes,
                    uint64_t buildSlices = UINT64_MAX)
 {
     uint64_t bytes = gpuWorkLayout(shape, traced, shape.outHeight).end() * sizeof(float);
@@ -6031,9 +6061,8 @@ gpuScratchEstimate(const ZDefocusGpuWorkShape& shape,
     bytes += gridWords * sizeof(uint32_t);
     const uint64_t gathered = std::min(shape.slices, buildSlices);
     if (traced && gathered) {
-        const uint64_t build = (ZDefocus::gpuFftBuildBudget() < UINT64_MAX) ? ZDefocus::gpuFftBuildBudget() : kGpuFftBuildBytes;
         const uint64_t ranges = gathered * shape.groups * 2 * (shape.outWidth + shape.outHeight);
-        bytes += 2 * build + kGpuFftSlabBytes + (ranges + tableWords) * sizeof(uint32_t);
+        bytes += 2 * gpuFftBuildBudgetFor(maxScratchBytes) + gpuFftSlabBudgetFor(maxScratchBytes) + (ranges + tableWords) * sizeof(uint32_t);
     } else if (traced) {
         bytes += tableWords * sizeof(uint32_t);
     }
@@ -6254,7 +6283,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     workShape.fill = fill;
     workShape.skipTiles = skipTiles;
     const auto workLayoutOver = [&](bool sums, uint64_t outRows) { return gpuWorkLayout(workShape, sums, outRows); };
-    stats.scratchEstimateBytes = gpuScratchEstimate(workShape, traced, (traced && table) ? (uint64_t)table->gpuLayout().words.size() : 0, gatheredSlices(occupancy, io.output));
+    stats.scratchEstimateBytes = gpuScratchEstimate(workShape, traced, (traced && table) ? (uint64_t)table->gpuLayout().words.size() : 0, ctx.maxScratchBytes(), gatheredSlices(occupancy, io.output));
     const auto workLayout = [&](bool sums) { return workLayoutOver(sums, (uint64_t)io.output.height()); };
     std::vector<int> floodSteps;
     if (gathers) {
@@ -6754,7 +6783,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             // Per grid, each held cell's blend rect, which no slice changes.
             std::vector<std::vector<RectI>> blendRects(grids.size());
             fftRangeStart.assign(grids.size(), 0);
-            const uint64_t fftBuildBudget = std::min(gpuFftBuildBudget() < UINT64_MAX ? gpuFftBuildBudget() : kGpuFftBuildBytes, ctx.maxScratchBytes() / 4);
+            const uint64_t fftBuildBudget = gpuFftBuildBudgetFor(ctx.maxScratchBytes());
             std::atomic<bool> meshOver { false };
             const bool roundProbes = gpuRoundProbesOn.load(std::memory_order_relaxed);
             if (roundProbes) {
@@ -7318,7 +7347,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         const uint64_t limit = ctx.maxScratchBytes();
         const uint64_t heldFloats = std::max<uint64_t>(slabsOffset, slabsOffset - (totalOffset + totalFloats) + fftSumsFloats + lookupFloats + queryFloats + tableWords->size());
         const uint64_t leftBytes = (heldFloats * sizeof(float) < limit) ? limit - heldFloats * sizeof(float) : 0;
-        const uint64_t slabBudget = std::min({ kGpuFftSlabBytes, limit / 4, leftBytes });
+        const uint64_t slabBudget = std::min(gpuFftSlabBudgetFor(limit), leftBytes);
         const uint64_t batchWorkNow = ctx.batchWork();
         uint64_t slabsFloats = 0;
         for (GpuFftGroup& job : fftGroups) {
@@ -8141,6 +8170,7 @@ ZDefocus::gpuScratchBytes(const ZDefocusParams& params,
                           const LensTrace::LensTable* table,
                           const RectI& output,
                           const RectI& domain,
+                          std::uint64_t maxScratchBytes,
                           const ZDefocusOccupancy* occupancy)
 {
 #ifdef NATRON_HAVE_GPU
@@ -8168,9 +8198,9 @@ ZDefocus::gpuScratchBytes(const ZDefocusParams& params,
     shape.skipTiles = gathers && tileSkipping();
     const bool traced = gathers && params.traced.enabled;
     const uint64_t tableWords = (traced && table) ? (uint64_t)table->gpuLayout().words.size() : 0;
-    const bool covers = occupancy && occupancy->complete && !occupancy->cancelled && (occupancy->scale == context.scale) && occupancy->window.contains(output);
+    const bool covers = occupancyCovers(occupancy, context, output, (int)shape.nComps);
 
-    return gpuScratchEstimate(shape, traced, tableWords, covers ? gatheredSlices(occupancy, output) : UINT64_MAX);
+    return gpuScratchEstimate(shape, traced, tableWords, maxScratchBytes, covers ? gatheredSlices(occupancy, output) : UINT64_MAX);
 #else
     (void)params;
     (void)context;
@@ -8178,6 +8208,7 @@ ZDefocus::gpuScratchBytes(const ZDefocusParams& params,
     (void)table;
     (void)output;
     (void)domain;
+    (void)maxScratchBytes;
     (void)occupancy;
 
     return 0;
@@ -8206,8 +8237,8 @@ ZDefocus::opPasses(double time,
             list.gpu = [params, context, depthLayer, depthChannel](const PassGpuIO& io) -> StatusEnum {
                 return recordPassesGpu(io, params, context, depthLayer, depthChannel, RectI(), std::shared_ptr<BokehRunCache>());
             };
-            list.gpuScratchBytes = [params, context](const RectI& output, const RectI& domain) {
-                return gpuScratchBytes(params, context, RectI(), nullptr, output, domain);
+            list.gpuScratchBytes = [params, context](const RectI& output, const RectI& domain, std::uint64_t maxScratchBytes) {
+                return gpuScratchBytes(params, context, RectI(), nullptr, output, domain, maxScratchBytes);
             };
         }
 #endif
@@ -8264,7 +8295,8 @@ ZDefocus::opPasses(double time,
             format = metadata ? metadata->getOutputFormat() : RectI();
         }
         const std::shared_ptr<BokehRunCache> cache = _runCache;
-        if (!readsSideInputs(params, (bool)getInput(kZDefocusInputKernel))) {
+        const bool sideInputs = readsSideInputs(params, (bool)getInput(kZDefocusInputKernel));
+        if (!sideInputs) {
             const PassGpuRecorder defocus = [params, context, depthLayer, depthChannel, format, cache, table](const PassGpuIO& io) -> StatusEnum {
                 return recordPassesGpu(io, params, context, depthLayer, depthChannel, format, cache, table);
             };
@@ -8294,12 +8326,19 @@ ZDefocus::opPasses(double time,
             };
         }
         // The strip planner asks on the thread that renders the region, where the probe's state is.
-        const std::shared_ptr<const ZDefocusProbeState> probed = (params.traced.enabled && offersRenderContinuation())
+        const std::shared_ptr<const ZDefocusProbeState> probed = offersRenderContinuation()
             ? std::static_pointer_cast<const ZDefocusProbeState>(renderContinuationState(time, view))
             : std::shared_ptr<const ZDefocusProbeState>();
-        const std::shared_ptr<const ZDefocusOccupancy> occupancy = probed ? probed->occupancy : std::shared_ptr<const ZDefocusOccupancy>();
-        list.gpuScratchBytes = [params, context, format, table, occupancy](const RectI& output, const RectI& domain) {
-            return gpuScratchBytes(params, context, format, table.get(), output, domain, occupancy.get());
+        // With side inputs the recording reads the probe's params and table, so the estimate does too.
+        ZDefocusParams recorded = params;
+        std::shared_ptr<const LensTrace::LensTable> recordedTable = table;
+        if (sideInputs && probed && !probed->cancelled && !probed->noneNeeded && !probed->passThrough) {
+            Defocus::applySideInputs(*probed, recorded.frontFilterImage, &recorded.shape, &recorded.traced);
+            recordedTable = probed->table;
+        }
+        const std::shared_ptr<const ZDefocusOccupancy> occupancy = (probed && recorded.traced.enabled) ? probed->occupancy : std::shared_ptr<const ZDefocusOccupancy>();
+        list.gpuScratchBytes = [recorded, context, format, recordedTable, occupancy](const RectI& output, const RectI& domain, std::uint64_t maxScratchBytes) {
+            return gpuScratchBytes(recorded, context, format, recordedTable.get(), output, domain, maxScratchBytes, occupancy.get());
         };
     }
 #endif
@@ -8617,9 +8656,18 @@ ZDefocus::tracedLensChosen() const
 }
 
 bool
+ZDefocus::probesTracedOccupancy() const
+{
+    // The output cannot animate either.
+    const KnobReader reader(0., ViewIdx(0));
+
+    return tracedLensChosen() && (outputOf((int)reader.value(_output)) == ZDefocusOutput::Result) && getInput(kZDefocusInputSource) && isGpuPlacementAvailable();
+}
+
+bool
 ZDefocus::offersRenderContinuation() const
 {
-    return getInput(kZDefocusInputKernel) || getInput(kZDefocusInputAperture) || getInput(kZDefocusInputFrontFilter) || (tracedLensChosen() && getInput(kZDefocusInputSource));
+    return getInput(kZDefocusInputKernel) || getInput(kZDefocusInputAperture) || getInput(kZDefocusInputFrontFilter) || probesTracedOccupancy();
 }
 
 bool
@@ -8632,7 +8680,7 @@ bool
 ZDefocus::renderContinuationReadsInput(int inputNb) const
 {
     if (inputNb == kZDefocusInputSource) {
-        return tracedLensChosen();
+        return probesTracedOccupancy();
     }
 
     return (inputNb == kZDefocusInputKernel) || (inputNb == kZDefocusInputAperture) || (inputNb == kZDefocusInputFrontFilter);
@@ -8652,7 +8700,7 @@ ZDefocus::getRenderContinuation(const RenderContinuationArgs& args,
         return false;
     }
     // Only a GPU recording uses the occupancy, which costs a CPU pass over the region.
-    if (params.traced.enabled && params.gathers() && (params.output == ZDefocusOutput::Result) && params.lens.isActive() && getInput(kZDefocusInputSource) && isGpuPlacementAvailable()) {
+    if (params.traced.enabled && probesTracedOccupancy()) {
         inputs->occupancy = probeOccupancy(args, inputs->noneNeeded ? std::shared_ptr<const DefocusSideInputs>() : std::shared_ptr<const DefocusSideInputs>(inputs));
     }
     continuation->state = inputs;

@@ -50,6 +50,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/GpuPlacement.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
@@ -1541,9 +1542,11 @@ TEST_F(NativeZDefocusGpuTest, TracedGpuRecordsTheCellsTheCpuGathers)
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 2. }));
     const ZDefocus* effect = effectOf(zdefocus);
     ASSERT_TRUE(effect != NULL);
-    EXPECT_TRUE(effect->offersRenderContinuation());
-    EXPECT_TRUE(effect->supportsRenderContinuationOnGpu());
-    EXPECT_TRUE(effect->renderContinuationReadsInput(kZDefocusInputSource));
+    // Only a GPU recording uses the occupancy, so without a GPU the probe reads no Source.
+    const bool gpu = isGpuPlacementAvailable();
+    EXPECT_EQ(gpu, effect->offersRenderContinuation());
+    EXPECT_EQ(gpu, effect->supportsRenderContinuationOnGpu());
+    EXPECT_EQ(gpu, effect->renderContinuationReadsInput(kZDefocusInputSource));
     if (!expectParity(zdefocus, "traced, draft, two layers, Auto FFT, probed occupancy")) {
         return;
     }
@@ -1555,6 +1558,26 @@ TEST_F(NativeZDefocusGpuTest, TracedGpuRecordsTheCellsTheCpuGathers)
     EXPECT_EQ((std::uint64_t)ZDefocus::lastFftStats().distinctCells, ZDefocus::lastGpuFftCells());
     EXPECT_GE(ZDefocus::lastFftStats().cells, ZDefocus::lastFftStats().distinctCells);
     expectGpuChoosesAsTheCpu("probed occupancy");
+}
+
+// A traced lens showing a debug output gathers nothing the occupancy narrows, so its probe reads
+// no Source and, without a side input, it offers no continuation.
+TEST_F(NativeZDefocusGpuTest, TracedDebugOutputProbeReadsNoSource)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    const ZDefocus* effect = effectOf(zdefocus);
+    ASSERT_TRUE(effect != NULL);
+    const char* const outputs[] = { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices, kZDefocusParamOutputEdgeSplit, kZDefocusParamOutputDefocusError };
+    for (const char* output : outputs) {
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(output)));
+        EXPECT_FALSE(effect->offersRenderContinuation()) << output;
+        EXPECT_FALSE(effect->renderContinuationReadsInput(kZDefocusInputSource)) << output;
+    }
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputResult)));
+    EXPECT_EQ(isGpuPlacementAvailable(), effect->renderContinuationReadsInput(kZDefocusInputSource));
 }
 
 // The thin lens reads no input in its probe that GPU placement could otherwise fuse: without a

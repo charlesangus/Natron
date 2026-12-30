@@ -891,6 +891,87 @@ TEST_F(GpuRegionRasterTest, SerialStripsPrepareOnce)
     expectMatchesCpu(raster, run);
 }
 
+// A member reporting the region too large for the device has it retried as strips halved until each fits, which
+// stays on the GPU rather than falling back to the CPU.
+TEST_F(GpuRegionRasterTest, RegionTooLargeRetriesAsHalvedStrips)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const int kRowsThatFit = 16;
+    NodePtr checker, raster;
+    ASSERT_TRUE(makeChain(&checker, &raster));
+    RasterRegionTest::RasterRegionTestEffect* effect = testEffectOf(raster);
+    ASSERT_TRUE(effect != nullptr);
+    KnobIntPtr tooLargeAboveRows = std::dynamic_pointer_cast<KnobInt>(raster->getKnobByName("tooLargeAboveRows"));
+    ASSERT_TRUE(tooLargeAboveRows != nullptr);
+    tooLargeAboveRows->setValue(kRowsThatFit);
+    clearCaches();
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(raster, &run, &error)) << error;
+    placeOnGpu(&run, { checker, raster });
+    ASSERT_EQ(1u, run.graph.regions.size());
+    ASSERT_EQ(2u, run.graph.regions[0].members.size());
+
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&run));
+    {
+        std::lock_guard<std::mutex> lock(collected->mutex);
+        ASSERT_EQ(1u, collected->reports.size());
+        EXPECT_TRUE(collected->reports[0].cpuFallback.empty()) << collected->reports[0].cpuFallback;
+        EXPECT_GT(collected->reports[0].strips, 1);
+        EXPECT_GE(collected->reports[0].retries, 1);
+    }
+    EXPECT_EQ(0, fallbacksOf(run));
+    EXPECT_GE(run.stats->getGpuStripHalvings(), 1);
+    EXPECT_GE(gpuRunsOf(run, raster), 1);
+    EXPECT_EQ(0, renderRoICallsOf(run, raster)) << "the raster node rendered on the CPU";
+    EXPECT_GT(effect->tallestRecordedRows(), 0);
+    EXPECT_LE(effect->tallestRecordedRows(), kRowsThatFit);
+    expectMatchesCpu(raster, run);
+    clearCaches();
+}
+
+// A member that is too large even over the thinnest strip renders the region on the CPU, for that reason.
+TEST_F(GpuRegionRasterTest, RegionTooLargeAtTheThinnestStripFallsBackToTheCpu)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    NodePtr checker, raster;
+    ASSERT_TRUE(makeChain(&checker, &raster));
+    RasterRegionTest::RasterRegionTestEffect* effect = testEffectOf(raster);
+    ASSERT_TRUE(effect != nullptr);
+    KnobIntPtr tooLargeAboveRows = std::dynamic_pointer_cast<KnobInt>(raster->getKnobByName("tooLargeAboveRows"));
+    ASSERT_TRUE(tooLargeAboveRows != nullptr);
+    tooLargeAboveRows->setValue(kGpuStripRowQuantum - 1);
+    clearCaches();
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(raster, &run, &error)) << error;
+    placeOnGpu(&run, { checker, raster });
+    ASSERT_EQ(1u, run.graph.regions.size());
+
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&run));
+    {
+        std::lock_guard<std::mutex> lock(collected->mutex);
+        ASSERT_EQ(1u, collected->reports.size());
+        EXPECT_EQ(std::string("too large for the GPU"), collected->reports[0].cpuFallback);
+    }
+    const std::map<std::string, int> reasons = run.stats->getCpuFallbackReasons();
+    const std::map<std::string, int>::const_iterator tooLarge = reasons.find("too large for the GPU");
+    EXPECT_TRUE(tooLarge != reasons.end());
+    EXPECT_EQ(1, fallbacksOf(run));
+    EXPECT_GE(run.stats->getGpuStripHalvings(), 1);
+    EXPECT_EQ(0, effect->tallestRecordedRows()) << "a rect over the limit was recorded";
+    expectMatchesCpu(raster, run);
+    clearCaches();
+}
+
 TEST_F(GpuRegionRasterTest, AbortWhilePrepareWaitsEndsTheFrameAborted)
 {
     if (!gpuOrSkip() || !rasterRegionsOrSkip()) {

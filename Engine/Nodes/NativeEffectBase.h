@@ -382,17 +382,22 @@ public:
         return outputRect;
     }
 
+    /// The device bytes renderGpu() allocates for itself to produce an output rect.
+    typedef std::function<std::uint64_t(const RectI& outputRect)> GpuScratchEstimate;
+
     /**
-     * @brief The device bytes renderGpu() allocates for itself to produce outputRect at time and view, beside its
-     * input and output images, held until the region's strip is submitted. The strip planner counts them, so that
-     * strips run together fit the budget before any is recorded. None by default.
+     * @brief What renderGpu() allocates for itself at time and view, beside its input and output images, to produce
+     * any output rect on a device whose scratch buffers hold at most maxScratchBytes, held until the region's strip
+     * is submitted. The strip planner asks it for every strip it tries, so it holds whatever the node needs to answer
+     * without redoing its setup; strips run together then fit the budget before any is recorded. Null, the default,
+     * for none.
      **/
-    virtual std::uint64_t getGpuScratchBytes(double /*time*/,
-                                             ViewIdx /*view*/,
-                                             const RectI& /*outputRect*/,
-                                             const RenderScale& /*scale*/) const WARN_UNUSED_RETURN
+    virtual GpuScratchEstimate getGpuScratchEstimate(double /*time*/,
+                                                     ViewIdx /*view*/,
+                                                     const RenderScale& /*scale*/,
+                                                     std::uint64_t /*maxScratchBytes*/) const WARN_UNUSED_RETURN
     {
-        return 0;
+        return GpuScratchEstimate();
     }
 
     /**

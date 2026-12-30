@@ -234,6 +234,9 @@ struct PreparedColour {
  * With Extra Passes above zero, the GPU render first records that many raster passes into a scratch attachment that is
  * never read, each followed by chargeWork(), so a stop can land between command buffers. They change no output pixel,
  * so the CPU render does not depend on the knob.
+ *
+ * With Too Large Above Rows above zero, the GPU render of a rect taller than that reports the region too large for
+ * the device and fails, as a node whose own work outgrows the device's scratch does.
  **/
 class RasterRegionTestEffect
     : public StagedImageEffect {
@@ -249,6 +252,7 @@ public:
         , _prepareSubmissions(0)
         , _prepareSpinning(false)
         , _extraPassesRecorded(0)
+        , _tallestRecordedRows(0)
     {
     }
 
@@ -273,6 +277,12 @@ public:
     int extraPassesRecorded() const
     {
         return _extraPassesRecorded.load();
+    }
+
+    // The most rows of any rect renderOpGpu() went on to record after the Too Large Above Rows check.
+    int tallestRecordedRows() const
+    {
+        return _tallestRecordedRows.load();
     }
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
@@ -319,6 +329,12 @@ private:
         extraPasses->setDefaultValue(0);
         page->addKnob(extraPasses);
         _extraPasses = extraPasses;
+        KnobIntPtr tooLargeAboveRows = createKnob<KnobInt>(std::string("Too Large Above Rows"));
+        tooLargeAboveRows->setName("tooLargeAboveRows");
+        tooLargeAboveRows->setAnimationEnabled(false);
+        tooLargeAboveRows->setDefaultValue(0);
+        page->addKnob(tooLargeAboveRows);
+        _tooLargeAboveRows = tooLargeAboveRows;
         addStageKnobs(page);
     }
 
@@ -342,6 +358,14 @@ private:
                     ViewIdx view) const
     {
         KnobIntPtr knob = _extraPasses.lock();
+
+        return knob ? std::max(0, (int)knob->getValueAtTime(time, 0, view)) : 0;
+    }
+
+    int tooLargeAboveRows(double time,
+                          ViewIdx view) const
+    {
+        KnobIntPtr knob = _tooLargeAboveRows.lock();
 
         return knob ? std::max(0, (int)knob->getValueAtTime(time, 0, view)) : 0;
     }
@@ -523,6 +547,15 @@ private:
         if ((rect.width() <= 0) || (rect.height() <= 0)) {
             return eStatusOK;
         }
+        const int tooLargeAbove = tooLargeAboveRows(args.query.time, args.query.view);
+        if ((tooLargeAbove > 0) && (rect.height() > tooLargeAbove)) {
+            args.context.reportRegionTooLarge();
+
+            return eStatusFailed;
+        }
+        int tallest = _tallestRecordedRows.load();
+        while ((rect.height() > tallest) && !_tallestRecordedRows.compare_exchange_weak(tallest, rect.height())) {
+        }
         if (!drawsRects(args.query.time, args.query.view)) {
             if (!source->bounds.contains(rect)) {
                 return eStatusFailed;
@@ -609,10 +642,12 @@ private:
     KnobDoubleWPtr _rectValue;
     KnobBoolWPtr _spinInPrepare;
     KnobIntWPtr _extraPasses;
+    KnobIntWPtr _tooLargeAboveRows;
     std::atomic<int> _prepareCalls;
     std::atomic<int> _prepareSubmissions;
     std::atomic<bool> _prepareSpinning;
     std::atomic<int> _extraPassesRecorded;
+    std::atomic<int> _tallestRecordedRows;
     std::mutex _preparedMutex;
     std::map<float, std::shared_ptr<const PreparedColour>> _prepared;
 };

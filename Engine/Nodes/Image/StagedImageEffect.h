@@ -164,11 +164,11 @@ public:
                                  const RectI& outputRect,
                                  const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    /// For a Passes op, its list's gpuScratchBytes over outputRect and the source window the list reads for it.
-    virtual std::uint64_t getGpuScratchBytes(double time,
-                                             ViewIdx view,
-                                             const RectI& outputRect,
-                                             const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    /// For a Passes op whose list sets gpuScratchBytes, that list's over each output rect and the source window it reads for it.
+    virtual GpuScratchEstimate getGpuScratchEstimate(double time,
+                                                     ViewIdx view,
+                                                     const RenderScale& scale,
+                                                     std::uint64_t maxScratchBytes) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief For a Route op, the region of the input route() chooses, at the time it chooses,

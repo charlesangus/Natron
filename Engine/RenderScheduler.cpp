@@ -1251,7 +1251,7 @@ RenderScheduler::cpuTaskBudgetLocked() const
 }
 
 std::shared_ptr<void>
-RenderScheduler::leaseCpuFallback(int* budget)
+RenderScheduler::leaseCpuThreads(int* budget)
 {
     {
         QMutexLocker k(&_mutex);
@@ -1263,12 +1263,6 @@ RenderScheduler::leaseCpuFallback(int* budget)
         QMutexLocker k(&self->_mutex);
         --self->_fallbackCpuTasks;
     });
-}
-
-std::shared_ptr<void>
-RenderScheduler::leaseCpuThreads(int* budget)
-{
-    return leaseCpuFallback(budget);
 }
 
 std::size_t
@@ -2543,7 +2537,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
         }
         enterTimed.reset();
         try {
-            retCode = body(frame->context, frame->graph, region, [this](int* cpuBudget) { return leaseCpuFallback(cpuBudget); }, &planes, &report);
+            retCode = body(frame->context, frame->graph, region, [this](int* cpuBudget) { return leaseCpuThreads(cpuBudget); }, &planes, &report);
         } catch (const std::exception&) {
             retCode = EffectInstance::eRenderRoIRetCodeFailed;
         } catch (...) {

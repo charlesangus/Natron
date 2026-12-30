@@ -600,8 +600,9 @@ public:
      * @brief Near the most device bytes recordPassesGpu() allocates for params at context's scale
      * to produce output over domain, with format and table as it gets them: its work buffer and,
      * with a traced lens, its traced builds, batches and table, for only the slices with a cell
-     * that output reads when occupancy, the probe's, covers output. What its passes record for
-     * the strip planner; 0 without a GPU.
+     * that output reads when occupancy, the probe's, covers output, on a device whose scratch
+     * buffers hold at most maxScratchBytes. What its passes record for the strip planner; 0
+     * without a GPU.
      **/
     static std::uint64_t gpuScratchBytes(const ZDefocusParams& params,
                                          const PassContext& context,
@@ -609,6 +610,7 @@ public:
                                          const LensTrace::LensTable* table,
                                          const RectI& output,
                                          const RectI& domain,
+                                         std::uint64_t maxScratchBytes,
                                          const ZDefocusOccupancy* occupancy = nullptr) WARN_UNUSED_RETURN;
 
     /// What bokehGatherRow() of runs reads around each pixel.
@@ -897,6 +899,8 @@ private:
 
     /// Whether the lens the render uses is the traced one.
     bool tracedLensChosen() const WARN_UNUSED_RETURN;
+    /// Whether the probe reads Source for the occupancy a GPU recording of the traced Result uses.
+    bool probesTracedOccupancy() const WARN_UNUSED_RETURN;
     /// Only the Result output is masked and mixed; the debug outputs always show their full value.
     virtual bool appliesMaskMix(double time,
                                 ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;

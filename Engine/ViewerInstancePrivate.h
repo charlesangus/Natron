@@ -686,6 +686,7 @@ public:
         KnobChoiceWPtr view;
         KnobChoiceWPtr look;
         // Entry ids: kViewerProcessChoiceProjectDefault, kViewerProcessChoiceNone or a group's full name.
+        KnobBoolWPtr enableViewerProcess;
         KnobChoiceWPtr viewerProcess;
         KnobChoiceWPtr processOutput;
         KnobChoiceWPtr gainOrder;

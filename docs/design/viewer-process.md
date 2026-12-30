@@ -7,11 +7,14 @@ a ViewerProcessInput can be chosen.
 
 ## Choosing one
 
-Three viewer knobs, all in the viewer's top toolbar under the Viewer Process button:
+The Viewer node's properties panel, on its Viewer UI Controls page, holds the Viewer Process
+knobs:
 
 | Knob | Script name | Entries |
 | --- | --- | --- |
+| Enable Viewer Process | `enableViewerProcess` | On (default) or off |
 | Viewer Process | `viewerProcess` | Project Default (`#projectDefault`), None (`#none`), then every process group by full name |
+| New Viewer Process | `newViewerProcess` | Button |
 | Process Output | `processOutput` | Scene Linear (`sceneLinear`), Display Encoded (`displayEncoded`) |
 | Gain Order | `gainOrder` | Before Process (`beforeProcess`), After Process (`afterProcess`) |
 
@@ -21,13 +24,24 @@ root with the same script name. Renaming the group, or a group it is in, updates
 the project. Deleting it keeps the name: the viewer then shows the input as it is and raises a
 warning naming the missing group, until the group comes back or another choice is made.
 
-The button's menu also has:
+Enable Viewer Process switches the chosen process on and off without changing the choice: off, the
+viewer shows its inputs as it does with None and raises no missing-group warning. Both knobs are
+saved with the project and their edits are undoable like any other knob's.
 
-- **New Viewer Process**: a Group named ViewerProcess1 holding a ViewerProcessInput feeding the
-  Output, which the viewer then selects. Creating the group and selecting it are two undo steps.
-- **Wrap Selection as Viewer Process**: groups the node graph's selection, as Edit > Wrap
-  Selection as Viewer Process does, replaces each of the group's inputs with a ViewerProcessInput
-  wired to the same nodes, and selects the group.
+**New Viewer Process** creates a Group named ViewerProcess1 holding a ViewerProcessInput feeding
+its Output, selects it in Viewer Process and turns Enable Viewer Process on, as one undo step.
+
+**Edit > Wrap Selection as Viewer Process** in the node graph groups the selection, replaces each
+of the group's inputs with a ViewerProcessInput wired to the same nodes; the group can then be
+chosen in Viewer Process.
+
+## The toolbar toggle
+
+The viewer toolbar's second row has a Process toggle after the gamma slider and before the display
+and view menus. It drives Enable Viewer Process. Its tooltip names the process the viewer would
+use; while that resolves to none (None, or Project Default with the project on None) the toggle
+is disabled. When the row is too narrow the toggle folds into the row's overflow menu as a
+checkable Viewer Process entry that mirrors its state, enabled state and tooltip.
 
 ## Order of operations
 

@@ -97,6 +97,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/PoolParallelFor.h"
 #include "Engine/Project.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RenderScheduler.h"
 #include "Engine/RenderStats.h"
@@ -1179,7 +1180,7 @@ knobChangesDisplay(const std::string& name)
 bool
 knobChangesViewerProcess(const std::string& name)
 {
-    return (name == kViewerParamViewerProcess) || (name == kViewerParamProcessOutput) || (name == kViewerParamGainOrder);
+    return (name == kViewerParamEnableViewerProcess) || (name == kViewerParamViewerProcess) || (name == kViewerParamProcessOutput) || (name == kViewerParamGainOrder);
 }
 
 // The label is rich text: once edited in the panel its lines sit inside a font tag, possibly
@@ -1326,6 +1327,12 @@ ViewerInstance::initializeKnobs()
     }
     refreshDisplayTransformChoices();
 
+    KnobBoolPtr enableViewerProcess = createViewerKnob<KnobBool>(this, page, tr("Enable Viewer Process"), kViewerParamEnableViewerProcess,
+                                                                 tr("Shows the viewer's inputs through the chosen Viewer Process. Off shows them as "
+                                                                    "they are and keeps the choice."));
+    enableViewerProcess->setDefaultValue(true);
+    k.enableViewerProcess = enableViewerProcess;
+
     KnobChoicePtr viewerProcess = createViewerKnob<KnobChoice>(this, page, tr("Viewer Process"), kViewerParamViewerProcess,
                                                                tr("A group holding a ViewerProcessInput the viewer shows its inputs through, each side of a wipe "
                                                                   "through its own: the group's output, with the ViewerProcessInput outputting the input. "
@@ -1334,6 +1341,10 @@ ViewerInstance::initializeKnobs()
     viewerProcess->setMatchesExactID(true);
     k.viewerProcess = viewerProcess;
     refreshViewerProcessChoices();
+
+    createViewerKnob<KnobButton>(this, page, tr("New Viewer Process"), kViewerParamNewViewerProcess,
+                                 tr("Creates a group holding a ViewerProcessInput feeding its Output, selects it as the Viewer Process "
+                                    "and enables it."));
 
     KnobChoicePtr processOutput = createViewerKnob<KnobChoice>(this, page, tr("Process Output"), kViewerParamProcessOutput,
                                                                tr("What the Viewer Process outputs. Scene Linear: values the display and view transform. "
@@ -1844,6 +1855,20 @@ ViewerInstance::knobChanged(KnobI* k,
         if (view && view->isActiveEntryUnmatchedByEntries()) {
             selectDisplayTransformEntry(view, std::string());
         }
+    }
+    if (name == kViewerParamNewViewerProcess) {
+        const AppInstancePtr app = getApp();
+        const NodePtr group = ViewerProcess::createGroup(app, NodeCollectionPtr());
+        if (group) {
+            ViewerProcess::refreshAll(app);
+            // The button's undo step takes the group; the knobs join it only once claimed.
+            recordKnobEdit(_imp->knobs.viewerProcess.lock());
+            recordKnobEdit(_imp->knobs.enableViewerProcess.lock());
+            setViewerProcessChoice(group->getFullyQualifiedName());
+            setViewerProcessEnabled(true);
+        }
+
+        return true;
     }
     if (knobChangesViewerProcess(name)) {
         refreshViewerProcessRegistration();
@@ -8585,6 +8610,23 @@ void
 ViewerInstance::setViewerProcessChoice(const std::string& choice)
 {
     selectDisplayTransformEntry(_imp->knobs.viewerProcess.lock(), choice);
+}
+
+bool
+ViewerInstance::isViewerProcessEnabled() const
+{
+    const KnobBoolPtr knob = _imp->knobs.enableViewerProcess.lock();
+
+    return !knob || knob->getValue();
+}
+
+void
+ViewerInstance::setViewerProcessEnabled(bool enabled)
+{
+    const KnobBoolPtr knob = _imp->knobs.enableViewerProcess.lock();
+    if (knob && (knob->getValue() != enabled)) {
+        knob->setValue(enabled);
+    }
 }
 
 bool

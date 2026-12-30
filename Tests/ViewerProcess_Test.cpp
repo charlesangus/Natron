@@ -191,6 +191,73 @@ TEST_F(ViewerProcessTest, ResolveFollowsTheViewerKnobsAndProjectDefault)
     EXPECT_TRUE(viewer->isViewerProcessApplied(0));
 }
 
+TEST_F(ViewerProcessTest, DisablingTheProcessKeepsTheChoice)
+{
+    const NodePtr group = createProcess();
+    const NodePtr source = createCounting(3.);
+    ASSERT_TRUE(group && source);
+    ViewerInstance* viewer = 0;
+    ASSERT_TRUE(bool(createViewer(source, &viewer)));
+
+    KnobBool* enable = dynamic_cast<KnobBool*>(viewer->getKnobByName(kViewerParamEnableViewerProcess).get());
+    ASSERT_TRUE(enable);
+    EXPECT_TRUE(enable->getValue());
+    EXPECT_EQ(std::string("Enable Viewer Process"), enable->getLabel());
+    EXPECT_TRUE(viewer->isViewerProcessEnabled());
+
+    viewer->setViewerProcessChoice(group->getFullyQualifiedName());
+    ASSERT_TRUE(viewer->isViewerProcessApplied(0));
+
+    viewer->setViewerProcessEnabled(false);
+    EXPECT_FALSE(enable->getValue());
+    EXPECT_FALSE(ViewerProcess::resolve(viewer).active());
+    EXPECT_FALSE(viewer->isViewerProcessApplied(0));
+    EXPECT_EQ(group->getFullyQualifiedName(), viewer->getViewerProcessChoice());
+    EffectInstancePtr root;
+    RenderContextPtr context;
+    EXPECT_FALSE(viewer->getViewerProcessRender(source->getEffectInstance(), &root, &context));
+
+    viewer->setViewerProcessEnabled(true);
+    EXPECT_TRUE(ViewerProcess::resolve(viewer).active());
+    EXPECT_TRUE(viewer->isViewerProcessApplied(0));
+}
+
+TEST_F(ViewerProcessTest, DisablingAMissingProcessDropsTheWarning)
+{
+    const NodePtr group = createProcess();
+    const NodePtr source = createCounting(3.);
+    ASSERT_TRUE(group && source);
+    ViewerInstance* viewer = 0;
+    ASSERT_TRUE(bool(createViewer(source, &viewer)));
+
+    viewer->setViewerProcessChoice("NoSuchGroup");
+    EXPECT_FALSE(viewer->getViewerProcessWarning().empty());
+    viewer->setViewerProcessEnabled(false);
+    EXPECT_TRUE(viewer->getViewerProcessWarning().empty());
+    EXPECT_EQ(std::string("NoSuchGroup"), viewer->getViewerProcessChoice());
+}
+
+TEST_F(ViewerProcessTest, NewViewerProcessKnobSelectsAndEnablesTheGroup)
+{
+    const NodePtr source = createCounting(3.);
+    ASSERT_TRUE(bool(source));
+    ViewerInstance* viewer = 0;
+    ASSERT_TRUE(bool(createViewer(source, &viewer)));
+    viewer->setViewerProcessEnabled(false);
+
+    KnobButton* create = dynamic_cast<KnobButton*>(viewer->getKnobByName(kViewerParamNewViewerProcess).get());
+    ASSERT_TRUE(create);
+    EXPECT_EQ(std::string("New Viewer Process"), create->getLabel());
+    create->trigger();
+
+    const std::vector<NodePtr> groups = ViewerProcess::listGroups(getApp());
+    ASSERT_EQ(1u, groups.size());
+    EXPECT_EQ(groups.front()->getFullyQualifiedName(), viewer->getViewerProcessChoice());
+    EXPECT_TRUE(viewer->isViewerProcessEnabled());
+    EXPECT_TRUE(ViewerProcess::resolve(viewer).active());
+    EXPECT_TRUE(viewer->isViewerProcessApplied(0));
+}
+
 TEST_F(ViewerProcessTest, BuildRenderContextNamesTheInputAndGain)
 {
     const NodePtr source = createCounting(3.);

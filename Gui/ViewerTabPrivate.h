@@ -44,7 +44,6 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 class QAction;
-class QToolButton;
 
 #include "Global/Enums.h"
 
@@ -189,7 +188,7 @@ struct ViewerTabPrivate
     ComboBox* viewerDisplay;
     ComboBox* viewerView;
     ComboBox* viewerLook; // item 0 is "None"
-    QToolButton* viewerProcessButton; // its menu is rebuilt each time it opens
+    Button* viewerProcessButton;
     bool populatingDisplayTransform; // set while the three menus above are refilled, so their signals are ignored
     ProjectColorManagementPtr colorManagement;
     int configChangedCallbackId;

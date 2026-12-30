@@ -81,7 +81,8 @@ public:
 
     /**
      * @brief What viewer's Viewer Process, Process Output and Gain Order knobs, with the project's
-     * Viewer Process behind Project Default, resolve to.
+     * Viewer Process behind Project Default, resolve to: no process while Enable Viewer Process is
+     * off.
      **/
     static Resolved resolve(const ViewerInstance* viewer) WARN_UNUSED_RETURN;
 

@@ -1,16 +1,19 @@
-"""GUI check of the viewer's Viewer Process menu.
+"""GUI check of the viewer's Viewer Process toggle and the Viewer node's Viewer Process knobs.
 
-A Constant (0.18 grey) on viewer input A and a brighter Constant on input B. The viewer top
-toolbar's Viewer Process menu makes a "New Viewer Process" group, which the viewer then shows its
-inputs through; a Grade inside the group, between its ViewerProcessInput and its Output, multiplies
-by 4. Then:
-  - the drawn pixel at the centre gets brighter, while a Ctrl+Alt point pick there still reads the
-    input's 0.18, marked as read before the Viewer Process;
+A Constant (0.18 grey) on viewer input A and a brighter Constant on input B. With no process chosen
+the toolbar's Viewer Process toggle is disabled. The Viewer node's New Viewer Process button makes
+a group, which the viewer selects and then shows its inputs through; a Grade inside the group,
+between its ViewerProcessInput and its Output, multiplies by 4. Then:
+  - the toggle sits after the gamma slider and before the display and view menus, inside a 1920 px
+    wide window, or is folded into the toolbar's overflow menu as one checkable entry;
+  - setting the Viewer Process knob to None disables the toggle, setting it back enables it;
+  - the drawn pixel at the centre gets brighter; switching the toggle off shows the input as it is
+    and keeps the choice, switching it on brightens it again;
+  - a Ctrl+Alt point pick there still reads the input's 0.18, marked as read before the Viewer
+    Process;
   - with an A/B wipe each side is drawn through the process with its own input, so the two sides
     differ;
-  - Display Encoded, toggled in the menu, changes the drawn pixel and the viewer's Process Output;
-  - the viewer's top toolbar, Viewer Process button included, fits inside a 1920 px wide window, or
-    folds the button into its overflow menu.
+  - Process Output set to Display Encoded changes the drawn pixel.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (viewer-process-*.png) and
 results.txt go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every
@@ -32,14 +35,14 @@ SCREEN_WIDTH = 1920
 GREY = 0.18
 BRIGHT = 0.6
 GRADE_MULTIPLY = 4.0
-NEW_PROCESS = "New Viewer Process"
-DISPLAY_ENCODED = "Display Encoded"
+TOGGLE_NAME = "enableViewerProcess"
+FOLDED_LABEL = "Viewer Process"
 
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMenu, QToolButton
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QMenu
 
     import guitest as gt
     from guitest import check, report, require
@@ -63,30 +66,48 @@ try:
         return found[0] if found else None
 
     def process_button():
-        """The Viewer Process button: the viewer toolbar's tool button whose menu offers NEW_PROCESS.
-
-        The button is hidden while the toolbar folds it into its overflow menu, so visibility is not required."""
+        """The Viewer Process toggle, hidden while the toolbar folds it into its overflow menu."""
         for w in QApplication.allWidgets():
             try:
-                if not isinstance(w, QToolButton) or w.menu() is None:
-                    continue
-                if ancestor_of_class(w, "ViewerTab") is None:
-                    continue
-                menu = w.menu()
-                menu.aboutToShow.emit()
-                if any(a.text() == NEW_PROCESS for a in menu.actions()):
+                if isinstance(w, QAbstractButton) and w.objectName() == TOGGLE_NAME and ancestor_of_class(w, "ViewerTab") is not None:
                     return w
             except RuntimeError:
                 continue
         return None
 
-    def menu_action(button, text):
-        menu = button.menu()
-        menu.aboutToShow.emit()
-        for a in menu.actions():
-            if a.text() == text:
-                return a
+    def tab_widget(tab, cls, name):
+        for w in QApplication.allWidgets():
+            try:
+                if gt.class_name(w) == cls and w.objectName() == name and ancestor_of_class(w, "ViewerTab") is tab:
+                    return w
+            except RuntimeError:
+                continue
         return None
+
+    def left_of(widget, tab):
+        return widget.mapTo(tab, QPoint(0, 0)).x()
+
+    def folded_actions(button):
+        bar = ancestor_of_class(button, "OverflowBar")
+        if bar is None:
+            return None
+        menu = bar.findChild(QMenu, "overflowMenu")
+        if menu is None:
+            return None
+        menu.aboutToShow.emit()
+        return [a for a in menu.actions() if a.text() == FOLDED_LABEL]
+
+    def toggle(button):
+        """Clicks the toggle, or its overflow menu entry while it is folded."""
+        if button.isVisible():
+            button.click()
+            return
+        folded = folded_actions(button) or []
+        require(len(folded) == 1, "the folded Viewer Process toggle has its overflow menu entry")
+        folded[0].trigger()
+
+    def active_choice(param):
+        return param.getOption(param.get())
 
     def send_mouse(widget, etype, pos, button, buttons, modifiers=Qt.NoModifier):
         QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, modifiers))
@@ -196,33 +217,55 @@ try:
 
         gt.section("toolbar")
         button = process_button()
-        require(button is not None, "the viewer toolbar has a Viewer Process button")
+        require(button is not None, "the viewer toolbar has a Viewer Process toggle")
+        check(button.isCheckable(), "the Viewer Process control is a toggle")
+        check(not button.isEnabled(), "the toggle is disabled while no process is chosen")
         tab = ancestor_of_class(button, "ViewerTab")
         if button.isVisible():
             right = button.mapTo(tab, QPoint(button.width(), 0)).x()
             check(tab.width() <= SCREEN_WIDTH and right <= tab.width(),
-                  "the Viewer Process button fits in the viewer's %d px (right edge %d)" % (tab.width(), right))
-            report("NOTE Viewer Process button %r, right edge %d of %d" % (button.text(), right, tab.width()))
+                  "the Viewer Process toggle fits in the viewer's %d px (right edge %d)" % (tab.width(), right))
+            x = left_of(button, tab)
+            gamma = tab_widget(tab, "ScaleSliderQWidget", "gamma")
+            require(gamma is not None, "the viewer toolbar has its gamma slider")
+            check(gamma.isVisible() and x > left_of(gamma, tab),
+                  "the toggle sits after the gamma slider (%d, slider %d)" % (x, left_of(gamma, tab)))
+            for name in ("display", "view"):
+                combo = tab_widget(tab, "ComboBox", name)
+                require(combo is not None, "the viewer toolbar has its %s menu" % name)
+                if combo.isVisible():
+                    check(x < left_of(combo, tab), "the toggle sits before the %s menu (%d, menu %d)" % (name, x, left_of(combo, tab)))
+            report("NOTE Viewer Process toggle %r at %d, right edge %d of %d" % (button.text(), x, right, tab.width()))
         else:
-            bar = ancestor_of_class(button, "OverflowBar")
-            require(bar is not None, "the folded Viewer Process button belongs to an overflow bar")
-            menu = bar.findChild(QMenu, "overflowMenu")
-            require(menu is not None, "the overflow bar has its overflow menu")
-            menu.aboutToShow.emit()
-            folded = [a for a in menu.actions() if a.text() == "Viewer Process"]
-            check(len(folded) == 1 and folded[0].menu() is not None,
-                  "the folded Viewer Process button stays reachable in the overflow menu")
-            report("NOTE Viewer Process button folded into the overflow menu at %d px" % tab.width())
+            folded = folded_actions(button)
+            require(folded is not None, "the folded Viewer Process toggle belongs to an overflow bar with its overflow menu")
+            check(len(folded) == 1 and folded[0].isCheckable(),
+                  "the folded Viewer Process toggle is one checkable overflow menu entry")
+            report("NOTE Viewer Process toggle folded into the overflow menu at %d px" % tab.width())
 
         gt.section("new process")
-        create_action = menu_action(button, NEW_PROCESS)
-        require(create_action is not None, "the menu offers " + NEW_PROCESS)
-        create_action.trigger()
+        choice = viewer.getParam("viewerProcess")
+        enabled = viewer.getParam(TOGGLE_NAME)
+        create_button = viewer.getParam("newViewerProcess")
+        require(choice is not None and enabled is not None and create_button is not None,
+                "the Viewer node has the viewerProcess, enableViewerProcess and newViewerProcess knobs")
+        create_button.trigger()
         yield ("sleep", SETTLE_MS)
         groups = process_groups()
         require(len(groups) == 1, "New Viewer Process makes one group holding a ViewerProcessInput (%d)" % len(groups))
         group = groups[0]
-        check(button.text() != "No Process", "the button names the process (%r)" % button.text())
+        name = group.getScriptName()
+        check(active_choice(choice) == name, "New Viewer Process selects the group (%r)" % active_choice(choice))
+        check(enabled.get(), "New Viewer Process enables the process")
+        check(button.isEnabled() and button.isChecked(), "the toggle is enabled and on once a process is chosen")
+        check(name in button.toolTip(), "the toggle's tooltip names the process (%r)" % button.toolTip())
+
+        choice.set("#none")
+        yield ("sleep", SETTLE_MS)
+        check(not button.isEnabled(), "the toggle is disabled with the Viewer Process knob on None")
+        choice.set(name)
+        yield ("sleep", SETTLE_MS)
+        check(active_choice(choice) == name and button.isEnabled(), "setting the knob back to the group enables the toggle")
 
         vpi = [c for c in group.getChildren() if c.getPluginID() == "ViewerProcessInput"][0]
         output = [c for c in group.getChildren() if c.getPluginID() == "Output"]
@@ -238,6 +281,22 @@ try:
         gt.shot("viewer-process-graded.png")
         check(brightness(processed) > brightness(plain) + 10,
               "the drawn pixel gets brighter through the process (%r, plain %r)" % (processed, plain))
+
+        gt.section("toggle")
+        toggle(button)
+        off = yield from settle(gl, centre)
+        gt.shot("viewer-process-off.png")
+        check(not enabled.get(), "the toggle switches Enable Viewer Process off")
+        check(active_choice(choice) == name, "switching the process off keeps the choice")
+        check(not button.isChecked(), "the toggle reads off")
+        check(abs(brightness(off) - brightness(plain)) <= 2, "off, the viewer shows the input as it is (%r, plain %r)" % (off, plain))
+        if not button.isVisible():
+            folded = folded_actions(button) or []
+            check(len(folded) == 1 and not folded[0].isChecked(), "the folded entry mirrors the off state")
+        toggle(button)
+        again = yield from settle(gl, centre)
+        check(enabled.get() and button.isChecked(), "the toggle switches the process back on")
+        check(brightness(again) > brightness(plain) + 10, "on again, the pixel is drawn through the process (%r)" % (again,))
 
         point_pick(gl, centre)
         yield ("sleep", SETTLE_MS)
@@ -268,13 +327,13 @@ try:
         # Off the centre, where the point pick left its marker drawn over the image.
         probe = QPointF(gl.width() / 2.0, gl.height() * 0.4)
         before = yield from settle(gl, probe)
-        encoded = menu_action(button, DISPLAY_ENCODED)
-        require(encoded is not None, "the menu offers " + DISPLAY_ENCODED)
-        check(not encoded.isChecked(), "Display Encoded starts off")
-        encoded.trigger()
+        output_param = viewer.getParam("processOutput")
+        require(output_param is not None, "the Viewer node has the processOutput knob")
+        check(active_choice(output_param) == "sceneLinear", "Process Output starts on Scene Linear")
+        output_param.set("displayEncoded")
         after = yield from settle(gl, probe, before)
         gt.shot("viewer-process-display-encoded.png")
-        check(menu_action(button, DISPLAY_ENCODED).isChecked(), "Display Encoded is checked once toggled")
+        check(active_choice(output_param) == "displayEncoded", "Process Output reads Display Encoded once set")
         check(after != before, "Display Encoded changes the drawn pixel (%r, before %r)" % (after, before))
 
         faulthandler.cancel_dump_traceback_later()

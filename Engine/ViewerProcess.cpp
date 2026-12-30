@@ -67,7 +67,7 @@ ViewerProcess::resolve(const ViewerInstance* viewer)
 {
     Resolved resolved;
 
-    if (!viewer) {
+    if (!viewer || !viewer->isViewerProcessEnabled()) {
         return resolved;
     }
     const AppInstancePtr app = viewer->getApp();

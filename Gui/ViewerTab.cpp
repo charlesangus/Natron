@@ -48,7 +48,6 @@
 #include <QMenu>
 #include <QPalette>
 #include <QSlider>
-#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
 
@@ -86,7 +85,6 @@
 #include "Gui/GuiDensity.h"
 #include "Gui/InfoViewerWidget.h"
 #include "Gui/Label.h"
-#include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/NodeViewerContext.h"
@@ -119,6 +117,7 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamDisplay,
     kViewerParamView,
     kViewerParamLook,
+    kViewerParamEnableViewerProcess,
     kViewerParamViewerProcess,
     kViewerParamProcessOutput,
     kViewerParamGainOrder,
@@ -1078,21 +1077,35 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->gammaSlider = new ScaleSliderQWidget(0, 4, 1.0, false, ScaleSliderQWidget::eDataTypeDouble, getGui(), eScaleTypeLinear, _imp->secondSettingsRow);
     QObject::connect( _imp->gammaSlider, SIGNAL(editingFinished(bool)), this, SLOT(onGammaSliderEditingFinished(bool)) );
     _imp->gammaSlider->setToolTip(gammaTt);
+    _imp->gammaSlider->setObjectName(QString::fromUtf8(kViewerParamGamma));
     QObject::connect( _imp->gammaSlider, SIGNAL(positionChanged(double)), this, SLOT(onGammaSliderValueChanged(double)) );
     secondBar->addWidget(makeRowGroup(QList<QWidget*>() << _imp->gammaBox << _imp->gammaSlider, rowSpacing),
                          new SpinBoxStandIn(_imp->gammaBox, tr("Gamma"), secondBar));
+
+    _imp->viewerProcessButton = new Button(tr("Process"), _imp->secondSettingsRow);
+    _imp->viewerProcessButton->setObjectName(QString::fromUtf8(kViewerParamEnableViewerProcess));
+    _imp->viewerProcessButton->setFocusPolicy(Qt::NoFocus);
+    _imp->viewerProcessButton->setCheckable(true);
+    _imp->viewerProcessButton->setFixedHeight(buttonSize.height());
+    secondBar->addButton(_imp->viewerProcessButton, tr("Viewer Process"));
+    QObject::connect(_imp->viewerProcessButton, &QAbstractButton::clicked, this, [this](bool on) {
+        editViewerKnobs(tr("Enable Viewer Process"), [this, on]() { _imp->viewerNode->setViewerProcessEnabled(on); });
+        refreshViewerProcessButton();
+    });
 
     _imp->viewerDisplay = new ComboBox(_imp->secondSettingsRow);
     _imp->viewerDisplay->setToolTip(QString::fromUtf8("<p><b>") + tr("Display:") + QString::fromUtf8("</b></p><p>") + tr("The display device the image is shown on, from the project's OpenColorIO config. "
                                                                                                                          "Images are converted from the project's working space to this display "
                                                                                                                          "through the selected view.")
                                     + QString::fromUtf8("</p>"));
+    _imp->viewerDisplay->setObjectName(QString::fromUtf8(kViewerParamDisplay));
     secondBar->addWidget(_imp->viewerDisplay, makeComboStandIn(_imp->viewerDisplay, tr("Display"), secondBar));
 
     _imp->viewerView = new ComboBox(_imp->secondSettingsRow);
     _imp->viewerView->setToolTip(QString::fromUtf8("<p><b>") + tr("View:") + QString::fromUtf8("</b></p><p>") + tr("How the image is rendered for the selected display, for example a tone-mapped "
                                                                                                                    "or an un-tone-mapped view.")
                                  + QString::fromUtf8("</p>"));
+    _imp->viewerView->setObjectName(QString::fromUtf8(kViewerParamView));
     secondBar->addWidget(_imp->viewerView, makeComboStandIn(_imp->viewerView, tr("View"), secondBar));
 
     _imp->viewerLook = new ComboBox(_imp->secondSettingsRow);
@@ -1100,22 +1113,6 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
                                                                                                                    "None keeps the looks the view itself defines.")
                                  + QString::fromUtf8("</p>"));
     secondBar->addWidget(_imp->viewerLook, makeComboStandIn(_imp->viewerLook, tr("Look"), secondBar));
-
-    _imp->viewerProcessButton = new QToolButton(_imp->secondSettingsRow);
-    _imp->viewerProcessButton->setFocusPolicy(Qt::NoFocus);
-    _imp->viewerProcessButton->setPopupMode(QToolButton::InstantPopup);
-    _imp->viewerProcessButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    {
-        QMenu* processMenu = new QMenu(_imp->viewerProcessButton);
-        _imp->viewerProcessButton->setMenu(processMenu);
-        QObject::connect(processMenu, &QMenu::aboutToShow, this, [this, processMenu]() { populateViewerProcessMenu(processMenu); });
-
-        QAction* foldedProcess = new QAction(tr("Viewer Process"), secondBar);
-        QMenu* foldedMenu = new QMenu(secondBar);
-        foldedProcess->setMenu(foldedMenu);
-        QObject::connect(foldedMenu, &QMenu::aboutToShow, this, [this, foldedMenu]() { populateViewerProcessMenu(foldedMenu); });
-        secondBar->addWidget(_imp->viewerProcessButton, foldedProcess);
-    }
 
     QIcon icCk;
     appPTR->getIcon(NATRON_PIXMAP_VIEWER_CHECKERBOARD_ENABLED, pixmapIconSize, &icCk);
@@ -2485,106 +2482,29 @@ ViewerTab::refreshViewerProcessButton()
     if (!_imp->viewerProcessButton || !_imp->viewerNode) {
         return;
     }
-    const ViewerProcess::Resolved resolved = ViewerProcess::resolve(_imp->viewerNode);
-    QString text = tr("No Process");
-    if (!resolved.name.empty()) {
-        const std::string::size_type dot = resolved.name.rfind('.');
-        text = QString::fromUtf8(((dot == std::string::npos) ? resolved.name : resolved.name.substr(dot + 1)).c_str());
-        if (resolved.missing) {
-            text += QString::fromUtf8(" (!)");
-        }
-    }
-    _imp->viewerProcessButton->setText(text);
-    QString tip = QString::fromUtf8("<p><b>") + tr("Viewer Process:") + QString::fromUtf8("</b></p><p>")
-        + tr("A group the viewer shows its inputs through, after Gain when Gain Order is Before Process "
-             "and before the display and view, which Display Encoded skips, and Gamma. The colour "
-             "picker reads the input before the process.")
-        + QString::fromUtf8("</p>");
-    if (!resolved.name.empty()) {
-        tip += QString::fromUtf8("<p>") + QString::fromUtf8(resolved.name.c_str()).toHtmlEscaped() + QString::fromUtf8("</p>");
-    }
-    _imp->viewerProcessButton->setToolTip(tip);
-}
-
-void
-ViewerTab::populateViewerProcessMenu(QMenu* menu)
-{
-    menu->clear();
     ViewerInstance* viewer = _imp->viewerNode;
-    if (!viewer) {
-        return;
-    }
     const AppInstancePtr app = viewer->getApp();
-    const std::string current = viewer->getViewerProcessChoice();
-    const std::vector<ChoiceOption> options = ViewerProcess::choiceOptions(app, true);
-    bool listed = false;
-    for (const ChoiceOption& option : options) {
-        QAction* action = menu->addAction(QString::fromUtf8(option.label.empty() ? option.id.c_str() : option.label.c_str()));
-        action->setCheckable(true);
-        action->setChecked(option.id == current);
-        listed = listed || (option.id == current);
-        const std::string id = option.id;
-        QObject::connect(action, &QAction::triggered, this, [this, id]() {
-            editViewerKnobs(tr("Viewer Process"), [this, id]() { _imp->viewerNode->setViewerProcessChoice(id); });
-        });
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    const ViewerProcess::Resolved chosen = ViewerProcess::resolveChoice(app, viewer->getViewerProcessChoice(), project ? project->getViewerProcessChoice() : std::string());
+    const bool enabled = viewer->isViewerProcessEnabled();
+    {
+        QSignalBlocker b(_imp->viewerProcessButton);
+        _imp->viewerProcessButton->setChecked(enabled);
+        _imp->viewerProcessButton->setDown(enabled);
     }
-    if (!listed && !current.empty()) {
-        QAction* action = menu->addAction(QString::fromUtf8(current.c_str()));
-        action->setCheckable(true);
-        action->setChecked(true);
-        action->setEnabled(false);
+    _imp->viewerProcessButton->setEnabled(!chosen.name.empty());
+    QString tip = QString::fromUtf8("<p><b>") + tr("Viewer Process:") + QString::fromUtf8("</b></p><p>");
+    if (chosen.name.empty()) {
+        tip += tr("None is set. Choose one with the Viewer Process knob of the Viewer node's properties.");
+    } else {
+        tip += tr("Shows the viewer's inputs through %1, or as they are when off. The colour picker reads the input before the process.")
+                   .arg(QString::fromUtf8(chosen.name.c_str()).toHtmlEscaped());
+        if (chosen.missing) {
+            tip += QString::fromUtf8("</p><p>") + tr("The group is gone or holds no ViewerProcessInput.");
+        }
     }
-    menu->addSeparator();
-    QAction* encoded = menu->addAction(tr("Display Encoded"));
-    encoded->setCheckable(true);
-    encoded->setChecked(viewer->isViewerProcessDisplayEncoded());
-    encoded->setToolTip(tr("The process outputs values ready for the display: the display and view are skipped, Gamma still applies."));
-    QObject::connect(encoded, &QAction::triggered, this, [this](bool on) {
-        editViewerKnobs(tr("Process Output"), [this, on]() { _imp->viewerNode->setViewerProcessDisplayEncoded(on); });
-    });
-    QAction* before = menu->addAction(tr("Gain Before Process"));
-    before->setCheckable(true);
-    before->setChecked(viewer->getViewerProcessGainOrder() == ViewerProcess::eGainOrderBeforeProcess);
-    before->setToolTip(tr("Gain applies to the input of the process, so the process sees it; else to the process output."));
-    QObject::connect(before, &QAction::triggered, this, [this](bool on) {
-        editViewerKnobs(tr("Gain Order"), [this, on]() {
-            _imp->viewerNode->setViewerProcessGainOrder(on ? ViewerProcess::eGainOrderBeforeProcess : ViewerProcess::eGainOrderAfterProcess);
-        });
-    });
-    menu->addSeparator();
-    QAction* create = menu->addAction(tr("New Viewer Process"));
-    create->setToolTip(tr("Creates a group holding a ViewerProcessInput feeding its Output and shows the viewer through it."));
-    QObject::connect(create, &QAction::triggered, this, [this]() {
-        ViewerInstance* node = _imp->viewerNode;
-        const AppInstancePtr nodeApp = node ? node->getApp() : AppInstancePtr();
-        const NodePtr group = ViewerProcess::createGroup(nodeApp, NodeCollectionPtr());
-        if (!group) {
-            return;
-        }
-        ViewerProcess::refreshAll(nodeApp);
-        const std::string name = group->getFullyQualifiedName();
-        editViewerKnobs(tr("Viewer Process"), [this, name]() { _imp->viewerNode->setViewerProcessChoice(name); });
-    });
-    QAction* wrap = menu->addAction(tr("Wrap Selection as Viewer Process"));
-    wrap->setToolTip(tr("Groups the nodes selected in the node graph, replaces the group's inputs with a ViewerProcessInput "
-                        "and shows the viewer through it."));
-    NodeGraph* graph = getGui() ? getGui()->getLastSelectedGraph() : 0;
-    if (!graph) {
-        graph = getGui() ? getGui()->getNodeGraph() : 0;
-    }
-    wrap->setEnabled(graph && !graph->getSelectedNodes().empty());
-    QPointer<NodeGraph> graphGuard(graph);
-    QObject::connect(wrap, &QAction::triggered, this, [this, graphGuard]() {
-        if (!graphGuard) {
-            return;
-        }
-        const NodePtr group = graphGuard->createViewerProcessFromSelection();
-        if (!group) {
-            return;
-        }
-        const std::string name = group->getFullyQualifiedName();
-        editViewerKnobs(tr("Viewer Process"), [this, name]() { _imp->viewerNode->setViewerProcessChoice(name); });
-    });
+    tip += QString::fromUtf8("</p>");
+    _imp->viewerProcessButton->setToolTip(tip);
 }
 
 void

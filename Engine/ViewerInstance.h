@@ -64,7 +64,9 @@
 #define kViewerParamDisplay "display"
 #define kViewerParamView "view"
 #define kViewerParamLook "look"
+#define kViewerParamEnableViewerProcess "enableViewerProcess"
 #define kViewerParamViewerProcess "viewerProcess"
+#define kViewerParamNewViewerProcess "newViewerProcess"
 #define kViewerParamProcessOutput "processOutput"
 #define kViewerParamGainOrder "gainOrder"
 #define kViewerParamDisplayChannels "displayChannels"
@@ -798,6 +800,11 @@ public:
      * not list becomes its unlisted active entry. Main thread.
      **/
     void setViewerProcessChoice(const std::string& choice);
+
+    // Whether Enable Viewer Process is on; off, no process applies and the choice is kept. MT-safe.
+    bool isViewerProcessEnabled() const WARN_UNUSED_RETURN;
+
+    void setViewerProcessEnabled(bool enabled);
 
     // Whether Process Output is Display Encoded.
     bool isViewerProcessDisplayEncoded() const WARN_UNUSED_RETURN;

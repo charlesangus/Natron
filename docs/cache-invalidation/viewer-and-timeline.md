@@ -128,7 +128,8 @@ group's Output under a render context naming the input (`viewerProcess.input`), 
 (`viewerProcess.gain`). Only the ViewerProcessInput and the nodes downstream of it in the group
 read these entries, so their keys move with the input, an edit upstream of it, or the gain, and
 the input's own keys do not. The viewer's `FrameKey` adds `_processKey`, so a texture drawn through
-a process never answers for the same input drawn without one or through another process. Process
+a process never answers for the same input drawn without one or through another process. With Enable Viewer Process off
+the key is 0, as with None. Process
 Output and the After Process gain act like gain and the display transform: Display Encoded swaps
 in a no-op display transform, so both reach the key only without shaders.
 

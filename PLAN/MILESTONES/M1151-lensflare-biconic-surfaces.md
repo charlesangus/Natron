@@ -56,12 +56,12 @@ The CPU trace already handles biconic and toroidal surfaces (`TraceSystem::inter
 
 ## Phase 1151.3: Browser, thumbnails, GUI check
 
-- [ ] M1151.P3.T1 — GUI check: anamorphic flare from the lens browser
+- [x] M1151.P3.T1 — GUI check: anamorphic flare from the lens browser
   - files: Tests/gui/m1151_anamorphic_flare.py (pattern: Tests/gui/m961_small_pupil_ghosts.py, Tests/gui/m471_lens_browser_previews.py)
   - approach: LensFlare → Grade → Viewer. Open the lens browser from LensFlare, set Anamorphic=Yes; the list is non-empty and shows "Panavision/c50-50mm-t2.3" with a non-placeholder thumbnail. Pick it, put the light off-axis, render on CPU then GPU. Diff against the no-light frame, label ghost regions, check at least one ghost with ≥ N pixels has bbox aspect outside [0.85, 1.18]; check CPU vs GPU mean error. Save m1151_browser.png, m1151_flare_cpu.png, m1151_flare_gpu.png.
   - verify: `tools/ci/remote/build.sh release --tests --gui Tests/gui/m1151_anamorphic_flare.py --appimage`; checks pass; screenshots go to the user at F31's UAT.
   - size: M
-- [ ] M1151.P3.T2 — Confirm regenerated thumbnails
+- [x] M1151.P3.T2 — Confirm regenerated thumbnails
   - files: none expected (tools/release/stage-lens-thumbnails.sh, tools/optics/render_thumbnails.py)
   - approach: the renderer digest covers lensflare_trace.slang, Engine/Optics and LensFlare*, so P1/P2 force a re-render. Read the gate log for "Rendering lens thumbnails"; check thumbnails.zip's placeholder list has no anamorphic id (any rendered since M1150 used the wrong GPU sphere mapping).
   - verify: the `--appimage` gate log from P3.T1; `unzip -l` on the staged thumbnails.zip.
@@ -71,17 +71,17 @@ The CPU trace already handles biconic and toroidal surfaces (`TraceSystem::inter
 
 A point light images a y-flat cylinder ghost to a zero-height line, and the area floor and sliver fade then drop its energy. Real streaks take their height from the light's angular size.
 
-- [ ] M1151.P4.T1 — Light Size knob and per-ghost source blur
+- [x] M1151.P4.T1 — Light Size knob and per-ghost source blur
   - size: L
   - files: Engine/Nodes/Generator/LensFlare.cpp, Engine/Nodes/Generator/LensFlareGhosts.cpp, Engine/Nodes/Generator/LensFlareGhosts.h, Engine/Nodes/Generator/LensFlareUsdLights.cpp, Engine/Gpu/Kernels/lensflare_trace.slang, Engine/Gpu/GpuLensFlare.h
   - approach: add `lightSize` (angular radius, degrees, default 0) knob; per ghost, trace two nearby source directions to get the ghost's image Jacobian w.r.t. source direction, and blur the ghost by the elliptical image of the source disc (USD light shape extent when present overrides the knob). Default 0 renders exactly as before. CPU and GPU match.
   - verify: remote gate; new tests: anamorphic Panavision streak gains height ~ proportional to lightSize; lightSize 0 bit-identical to before; CPU/GPU parity.
-- [ ] M1151.P4.T2 — Energy-preserving thickening below a pixel
+- [x] M1151.P4.T2 — Energy-preserving thickening below a pixel
   - size: M
   - files: Engine/Nodes/Generator/LensFlareGhosts.cpp, Engine/Nodes/Generator/LensFlareRaster.cpp, Engine/Gpu/Kernels/lensflare_trace.slang
   - approach: a triangle collapsed smoothly (no orientation flip with neighbours) below the minimum footprint (one pixel, or the source image size) is widened to that footprint with total energy kept, instead of the minArea brightness cap plus sliver fade; the sliver fade stays for real fold-overs. Mirrored on GPU.
   - verify: remote gate; test that a zero-height streak's integrated energy matches its unclipped beam energy within tolerance; spherical golden moves shown to the user before/after.
-- [ ] M1151.P4.T3 — GUI check shows the streak
+- [x] M1151.P4.T3 — GUI check shows the streak
   - size: M
   - files: Tests/gui/m1151_anamorphic_flare.py
   - approach: set Light Size on the Panavision flare; assert a horizontal streak region with aspect > 4 and height > 2 px; screenshot m1151_streak.png.

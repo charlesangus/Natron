@@ -2908,7 +2908,6 @@ ViewerGL::penMotionInternal(int x,
                             double timestamp,
                             QInputEvent* e)
 {
-    Q_UNUSED(e);
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
@@ -3263,7 +3262,7 @@ ViewerGL::penMotionInternal(int x,
     }
     case eMouseStateRotatingShaderLights: {
         // A move with the left button up means the release went elsewhere.
-        const QSinglePointEvent* pointer = dynamic_cast<const QSinglePointEvent*>(event);
+        const QSinglePointEvent* pointer = dynamic_cast<const QSinglePointEvent*>(e);
         if (pointer && !(pointer->buttons() & Qt::LeftButton)) {
             cancelShaderLightsDrag();
             break;

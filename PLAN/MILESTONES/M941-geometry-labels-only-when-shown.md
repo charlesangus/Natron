@@ -12,12 +12,12 @@ Request from natron-executor-6, 2026-12-16 (refs M868 - Scene Sync Lock Narrowin
 
 ## Phase 941.1: Collect only shown labels
 
-- [ ] M941.P1.T1 — Pin the current shown-label output with a characterization test
+- [x] M941.P1.T1 — Pin the current shown-label output with a characterization test
   - files: Tests/GeoDisplayMarkers_Test.cpp
   - approach: Add `TEST_F(GeoDisplayMarkersTest, ShownLabelsAreUnchangedAcrossAMove)`. Serve a small quad grid that has a point `uv` (use `GeoSceneIndexFixtures::makeQuadGrid` or the file's `makeGrid`). Show Point Numbers, Point Positions, Point UVs, Primitive Numbers and Vertex Numbers in the Displayed category, then `setOptions` and `sync()`. Pre-fill a `GeoLabelPaint` so its `labels` vector is filled, call `paint(view, &labels)`, and assert exact counts per kind in `labels.kinds` (points, quads, 4×quads), plus a few entries' numbers and positions. Serve the moved grid, `sync()` again, and assert the same counts at the moved positions. Add a second case with Selected Only visibility and a component selection, where only selected components are labelled. Old bundled gtest: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`; write `ptr != nullptr`.
   - verify: the new test passes on the unmodified code (it describes today's behaviour) in the GeoDisplayMarkersTest suite.
   - size: M
-- [ ] M941.P1.T2 — Skip `collectLabels` for hidden label kinds and count collections
+- [x] M941.P1.T2 — Skip `collectLabels` for hidden label kinds and count collections
   - files: Gui/GeoDisplay.cpp, Gui/GeoDisplay.h, Tests/GeoDisplayMarkers_Test.cpp
   - approach: In `editGeometry`'s label loop (`labelOwed`/`labelKeys`, ~4585), keep `labelOwed[k]` as it is, so a hidden kind is still reassigned and stale anchors from an older detail are cleared. Add `labelCollect[k] = labelOwed[k] && (displayed.shown[m] || selected.shown[m])` with `m = kLabelKinds[k].marker`. Pass `labelCollect` to `collectLabels` (~4746) and call it only when any is set. Kinds that are owed but not collected get an empty `LabelSet` at ~4750 and ~5222. Turning a marker on with no new detail already works: `labelKey` (~3138) encodes `shown`, so the key differs from `authoredLabelKeys` and the kind is collected from the cached detail. Add `U64 getLabelCollectCount() const` beside `getRefreshCount()` (GeoDisplay.h ~322). It counts the details `editStage` passes to `collectLabels`, read under `_imp->mutex`. Leave the template path (~4833, already gated on `shown`) and the UV-label job alone. Tests: (a) all markers hidden, move a 200k grid, collect count unchanged; (b) cook hidden, then turn Point Numbers on with no new detail and `sync()`: labels equal the point count (the cached-detail edge case); (c) shown, hide, move, show again: labels sit at the moved positions, none stale. Old gtest rules as in T1.
   - verify: T1's test still passes unchanged, and the three new tests pass in GeoDisplayMarkersTest.
@@ -49,3 +49,4 @@ Request from natron-executor-6, 2026-12-16 (refs M868 - Scene Sync Lock Narrowin
 ## Decisions
 
 - 2026-12-30 — Elaborated at claim time (natron-executor-2). Line refs are from the F59 branch at 9a9243f989. The test fixture's `sync()` never calls `prepareEdits`, so `editStage` must keep collecting by itself (T2 and T4 both rely on this). The UV-label job already collects only shown kinds and is left alone, so `m735_uv_view.py` is not in the gate.
+- 2026-12-30 — P1 (480398a684): the Selected Only case is its own test, on a new 4×4 uv grid helper (neither existing grid helper has `uv`). The hidden-move test runs through `GeoSceneIndex`, like the prepared-move test.

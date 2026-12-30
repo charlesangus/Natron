@@ -88,3 +88,4 @@
 - 2026-12-30 — Writers stay at level 0; the worker renders the output node through `renderNodeImage` at a mipmap level instead of through a Write (consultant scouting).
 - 2026-12-30 — Thumbnails render only at the resolution they need, never at full resolution (user); P1.T2/P1.T3 cover it.
 - 2026-12-30 — Code b98aeae311 (P1.T1, measurement in its own Tests/PhotoThumbnailMeasure_Test.cpp) and 46faad5a53 (rest) on m1134-faster-stills-thumbnails; not yet built. Level uses exact division (matches the listed cases; the ceil formula gave 1023→1). Slow take for cancel tests is a 512x512 Median 60, since a level-0 source cannot shrink.
+- 2026-12-30 — Baseline on main (run 52786043398, GitHub runner): CR2 cold 6759 ms / warm 6349 ms / visible-during-background 7707 ms, child VmHWM ~1.39-1.41 GB; RAF cold 8247 / warm 7798 / visible 9407 ms, VmHWM ~1.37 GB. On main the visible-during-background case showed 1 child start (no kill observed in that window).

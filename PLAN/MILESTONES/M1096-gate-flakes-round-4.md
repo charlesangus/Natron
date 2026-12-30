@@ -35,10 +35,14 @@ GUI scripts:
 - `Tests/gui/m600_viewer_playback.py`, 2 of 43 on CI llvmpipe (skipped frames; mean frame 49.7 to 52.0 ms against a 46 ms budget): runs 51640958217 and 51683754827, and the main baseline gate.
 - Scripts that read viewer properties right after a selection change can see the frame before it: `natronSceneTransformFrame` is published on paint, `natronSceneSelection` on click. Fixed in `m788_modify_point_instances.py` (96e650b693); check the others.
 
+Still flaking after M1015 - Gate Flakes Round 3 (inbox, 2026-12-27 to 12-29):
+- `USDTexturePaintPart2.AFailedDirectPaintCatchesUpTheStrokesReplayedWhileItRan`, "the render reads what the baker published" expected 0: passed on retry in M1133 - Anchor UAT Round 2 Fixes gate 3 (run 52192100134), M872 - User Knob Sliders And Folding gate 3 (run 52307272566) and M1122 - Asset Cache Restore gate 2 (run 52171986099). None of those branches touch USD texture paint; likely timing between the failed direct paint and the replayed strokes.
+- `LiveTextureUdimTest`: passed on retry in M787 - Align And Distribute gate 7 (run 52050766479), the F32 sync gate on 2026-12-26 and M294 - ZDefocus Engine Revisit gate 37 (run 52109118359).
+
 ## Scope
 
 **Out:**
-- LiveTextureUdimTest, the USDTexturePaint suites, `m404_geo_solver.py` `[seek]` and GeoDisplayMarkersTest: M1015 - Gate Flakes Round 3.
+- `m404_geo_solver.py` GUI stalls: M1111 - m404 Seek GUI Stall. GeoDisplayMarkersTest: M1015 - Gate Flakes Round 3.
 - MoonRay abort timing: every reported head that was checked lacks the 5 s bound (PR #782). The rest is M1054 - MoonRay Immediate Abort.
 - `Tests/Tests` link failures with signal 9: fixed by M916 - Tests Link Runner OOM (#783); every reported head that was checked predates it.
 

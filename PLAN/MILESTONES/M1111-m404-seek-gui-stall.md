@@ -5,9 +5,14 @@
 
 Follow-up from M1015 - Gate Flakes Round 3. With the kept-frame sync fixed (a226fdb714), the M1015 gate (run 51993998431) showed the kept frame in 0.12 s, but the longest GUI heartbeat gap during [seek] was 119.4 ms against the 100 ms bound. The same check failed at 106 ms on main before the fix (M873 repro gate, run 51482684504), so the stall predates M1015. Locally under equal load the fixed build and a pre-F11 build (m577) stall about the same (320-630 ms on this slow host), so this host can't measure it; profile on CI or a quiet machine. Find what runs on the GUI thread during the seek back while the jump solve is cooking (viewport sync, stage lock, timeline) and move it off, keeping the 100 ms bound.
 
+## Sightings (inbox, 2026-12-27 to 12-28)
+- F35 - Pyro Feature gate (run 52127097020, 32247b13d7): [seek] failed at 145.6 ms; passed at 70.7 ms on 52007104960 and passed on 52048115633.
+- F35 - Pyro final gate (cc3753c4f5, main up to M1130): run 52362994619 failed "[cancel] the GUI thread never stalls for 100 ms or more" at 108.2 ms; GUI-only rerun 52397658763 failed [seek] at 100.0 ms. One check per run, a different one each time; the other 152 passed. So the stall is not seek-only.
+- Diagnostic run 52130774642 (P1.T1 at a3950815ee, from build 52110436151) passed 153/153; its stall log and phase NOTEs are in build/remote/fast/gui/m404_geo_solver of the m1111 worktree.
+
 ## Phase 1111.1: Attribute the stall on CI
 
-- [ ] M1111.P1.T1 Give m404 a stall log and phase timestamps
+- [x] M1111.P1.T1 Give m404 a stall log and phase timestamps
   - files: Tests/gui/m404_geo_solver.environment (new), Tests/gui/m404_geo_solver.py
   - approach: env file per the m364_cancel_responsiveness.environment pattern: NATRON_STALL_LOG=stderr, NATRON_STALL_THRESHOLD_MS=50, NATRON_STALL_STACKS=all (diagnostic only), NATRON_MAIN_HEARTBEAT=1. In [seek] and [cancel] print time.monotonic() NOTEs at heartbeat start, jump, seek back, sync seen; record when the longest Python gap happened; report the native heartbeat (natronMainGapMaxMs / natronMainGapsOver100, as m336_reopen_teardown.py:115-133) and the natronSceneMainWaitMaxMs change. Checks unchanged.
   - verify: py_compile; one GUI-only rerun `build.sh --from-run <id> --gui Tests/gui/m404_geo_solver.py --gui-ref <full sha>` shows StallMonitor lines with stacks and phase NOTEs.

@@ -1985,7 +1985,10 @@ TEST_F(GeoDisplayMarkersTest, APreparedMoveLeavesOnlyTheCommitToTheEdit)
     });
     _display.setGeometrySceneIndex(get_pointer(index));
 
-    const auto syncMove = [&](int side, MoveTiming* timing) {
+    const auto syncMove = [&](int side, bool labelsShown, MoveTiming* timing) {
+        GeoDisplayOptions options;
+        options.markers.categories[eViewerMarkerCategoryDisplayed].shown[eViewerMarkerPointNumbers] = labelsShown;
+        _display.setOptions(options);
         serve(GeoSceneIndexFixtures::makeQuadGrid(side, 0.));
         sync();
         const GeoDetailConstPtr moved = GeoSceneIndexFixtures::makeQuadGrid(side, 1.);
@@ -1994,10 +1997,16 @@ TEST_F(GeoDisplayMarkersTest, APreparedMoveLeavesOnlyTheCommitToTheEdit)
         std::string error;
         _stage.sync(_display.stagedPayload(_payload, &error));
         EXPECT_TRUE(error.empty()) << error;
+        const U64 prepared = _display.getPreparedLabelCollectCount();
         timing->prepareMs = millisecondsOf([&]() { _display.prepareEdits(); });
+        if (labelsShown) {
+            EXPECT_EQ(_display.getPreparedLabelCollectCount(), prepared + 1) << "the shown labels were not collected by the preparation";
+        }
+        const U64 collected = _display.getLabelCollectCount();
         log.note("editStage begin");
         timing->editMs = millisecondsOf([&]() { _display.editStage(_stage, nullptr); });
         log.note("editStage end");
+        EXPECT_EQ(_display.getLabelCollectCount(), collected) << "labels were collected inside the edit";
         const std::shared_ptr<const GeoUsdConvert> served = index->convert();
         EXPECT_TRUE(served && (served->detail() == moved));
         timing->phases = log.take();
@@ -2030,16 +2039,22 @@ TEST_F(GeoDisplayMarkersTest, APreparedMoveLeavesOnlyTheCommitToTheEdit)
     };
 
     MoveTiming fewer;
-    syncMove(448, &fewer);
+    syncMove(448, false, &fewer);
     checkSplit(&fewer, "200k points");
+
+    MoveTiming fewerLabelled;
+    syncMove(448, true, &fewerLabelled);
+    checkSplit(&fewerLabelled, "200k points, point numbers shown");
 
 #ifndef DEBUG
     MoveTiming more;
-    syncMove(1000, &more);
+    syncMove(1000, false, &more);
     checkSplit(&more, "1M points");
     std::cout << "[ MEASURE  ] 1M points: prepareEdits " << more.prepareMs << " ms, editStage (the exclusive section) " << more.editMs
               << " ms, of which the scene index commit " << more.commitMs << " ms and the rest of the edit (guides, labels, volumes) "
               << (more.editMs - more.commitMs) << " ms" << std::endl;
+    std::cout << "[ MEASURE  ] 200k points: editStage " << fewer.editMs << " ms with every marker hidden, " << fewerLabelled.editMs
+              << " ms with point numbers shown" << std::endl;
 #endif
 
     _display.setGeometrySceneIndex(nullptr);

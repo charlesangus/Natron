@@ -29,11 +29,13 @@ viewer shows its inputs as it does with None and raises no missing-group warning
 saved with the project and their edits are undoable like any other knob's.
 
 **New Viewer Process** creates a Group named ViewerProcess1 holding a ViewerProcessInput feeding
-its Output, selects it in Viewer Process and turns Enable Viewer Process on, as one undo step.
+its Output, selects it in Viewer Process and turns Enable Viewer Process on. Undoing it takes two
+steps: the first restores the viewer's knobs, the second removes the group.
 
 **Edit > Wrap Selection as Viewer Process** in the node graph groups the selection, replaces each
 of the group's inputs with a ViewerProcessInput wired to the same nodes; the group can then be
-chosen in Viewer Process.
+chosen in Viewer Process. It is also two undo steps: the first puts the group's inputs back, the
+second ungroups the selection.
 
 ## The toolbar toggle
 

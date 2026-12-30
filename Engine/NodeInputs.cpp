@@ -64,6 +64,7 @@
 #include "Engine/ThreadPool.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewerInstance.h"
+#include "Engine/ViewerProcess.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -2240,6 +2241,10 @@ Node::onInputChanged(int inputNb,
     }
     // The path from an RFVRead to the viewer may run through this connection.
     RFV::scheduleReaderRefresh(app);
+    // A group's Output input is the root a Viewer Process renders, or its absence the missing banner.
+    if (dynamic_cast<GroupOutput*>(_imp->effect.get())) {
+        ViewerProcess::onGraphChanged(app);
+    }
 
     bool shouldDoInputChanged = ( !getApp()->getProject()->isProjectClosing() && !getApp()->isCreatingNodeTree() ) ||
                                 _imp->effect->isRotoPaintNode();

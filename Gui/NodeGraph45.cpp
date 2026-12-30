@@ -701,26 +701,17 @@ NodeGraph::createGroupFromSelection()
 void
 NodeGraph::wrapSelectionAsViewerProcess()
 {
-    const NodePtr group = createViewerProcessFromSelection();
-    (void)group;
-}
-
-NodePtr
-NodeGraph::createViewerProcessFromSelection()
-{
     if (_imp->_selection.empty()) {
-        return NodePtr();
+        return;
     }
     GroupFromSelectionCommand* command = new GroupFromSelectionCommand(this, _imp->_selection);
     pushUndoCommand(command, _imp->_selection);
     const NodeGuiPtr groupGui = command->getGroup();
     const NodePtr group = groupGui ? groupGui->getNode() : NodePtr();
     if (!group || !ViewerProcess::convertGroup(group)) {
-        return NodePtr();
+        return;
     }
     ViewerProcess::refreshAll(group->getApp());
-
-    return group;
 }
 
 void

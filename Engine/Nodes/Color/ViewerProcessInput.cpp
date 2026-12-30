@@ -243,8 +243,10 @@ ViewerProcessInput::render(const RenderActionArgs& args)
                                 args.time);
         std::map<ImageLayerDesc, ImagePtr> images;
         const RenderRoIRetCode code = renderInputOrTakeFromStore(effect, -1, &inputArgs, &images, this, &inputContext);
+        // The engine drops the tiles of a render that is itself aborted, but not those of one whose input alone
+        // gave up, which would leave dst unwritten under this node's key.
         if (code == eRenderRoIRetCodeAborted) {
-            return eStatusOK;
+            return aborted() ? eStatusOK : eStatusFailed;
         }
         if (code == eRenderRoIRetCodeFailed) {
             return eStatusFailed;

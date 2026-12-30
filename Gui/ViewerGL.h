@@ -567,9 +567,10 @@ public:
     virtual ViewerInstance* getInternalViewerNode() const OVERRIDE FINAL;
 
     /**
-     * @brief can only be called on the main-thread
+     * @brief Takes the gain each texture is drawn with from the viewer node (see ViewerInstance::getDisplayGain()).
+     * Can only be called on the main thread.
      **/
-    void setGain(double d);
+    void refreshGain();
 
     void setGamma(double g);
 

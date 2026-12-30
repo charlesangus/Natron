@@ -2580,7 +2580,7 @@ ViewerTab::refreshColorControlsFromKnobs()
         _imp->checkerboardButton->setDown(checkerboard);
     }
 
-    _imp->viewer->setGain(_imp->viewerNode->getGain());
+    _imp->viewer->refreshGain();
     _imp->viewer->setGamma(_imp->viewerNode->getGamma());
     refreshSceneDisplayTransform();
     _imp->viewer->redraw();

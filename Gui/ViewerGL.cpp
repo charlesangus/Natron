@@ -2119,7 +2119,13 @@ ViewerGL::prepareHandoffAhead()
     AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
     ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
-    if ((processFormat == ViewerHandoffFormat::Bgra8) && colorManagement) {
+    if ((processFormat == ViewerHandoffFormat::Bgra8) && node && node->isViewerProcessDisplayEncoded() && node->isViewerProcessApplied(0)) {
+        const ProjectColorManagement::DisplayProcessorPtr noOp = ProjectColorManagement::getNoOpDisplayProcessor();
+        key = "noop\n" + noOp->cacheID;
+        processor = [noOp]() {
+            return noOp;
+        };
+    } else if ((processFormat == ViewerHandoffFormat::Bgra8) && colorManagement) {
         std::string display, view, look;
         node->getResolvedDisplayTransform(&display, &view, &look);
         const std::string working = project->getWorkingColorSpace();
@@ -2357,14 +2363,17 @@ ViewerGL::disconnectInputTexture(int textureIndex, bool clearRoD)
 }
 
 void
-ViewerGL::setGain(double d)
+ViewerGL::refreshGain()
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
     // Under a Viewer Process with Gain Order Before Process the gain is already in a texture's pixels.
     ViewerInstance* node = getInternalNode();
+    if (!node) {
+        return;
+    }
     for (int i = 0; i < 2; ++i) {
-        _imp->displayTextures[i].gain = node ? node->getDisplayGain(i) : d;
+        _imp->displayTextures[i].gain = node->getDisplayGain(i);
     }
 }
 

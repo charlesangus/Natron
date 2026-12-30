@@ -737,9 +737,6 @@ pixmapEnumToPath(PixmapEnum e)
     case NATRON_PIXMAP_VIEWER_PROCESS_ENABLED:
         path = NATRON_ICONS_PATH "natron/viewer-process.svg";
         break;
-    case NATRON_PIXMAP_VIEWER_PROCESS_DISABLED:
-        path = NATRON_ICONS_PATH "natron/viewer-process.svg";
-        break;
     case NATRON_PIXMAP_VIEWER_GAIN_ENABLED:
         path = NATRON_ICONS_PATH "lucide/aperture.svg";
         break;

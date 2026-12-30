@@ -368,6 +368,20 @@ ViewerProcess::onNodeRenamed(const AppInstancePtr& app,
             renamedViewers.push_back(std::make_pair(viewer, renamed));
         }
     }
+    if ((projectRenamed == projectChoice) && renamedViewers.empty()) {
+        bool listed = false;
+        for (const NodePtr& group : listGroups(app)) {
+            const std::string name = group->getFullyQualifiedName();
+            if (renamedChoice(name, newFullName, std::string()) != name) {
+                listed = true;
+                break;
+            }
+        }
+        // A rename that leaves every listed name as it was would only re-key the viewers for nothing.
+        if (!listed) {
+            return;
+        }
+    }
     // The menus list the new name before a choice selects it, so it selects a listed entry.
     refreshAll(app);
     if (projectRenamed != projectChoice) {

@@ -879,8 +879,9 @@ private:
     const ViewerArgs* _previous;
 };
 
-// The image of the input the Viewer Process read for the frame args renders, taken from the frame
-// the scheduler stored or the cache rather than rendered again; null when neither holds it.
+// The image of the input the Viewer Process read for the frame args renders. The frame's store holds it only until
+// the ViewerProcessInput releases it, so once the frame is done this usually asks the input again, which its cache
+// normally serves; null when that fails.
 ImagePtr
 fetchPreProcessImage(const ViewerArgs& args,
                      const EffectInstance* consumer,
@@ -5963,7 +5964,8 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 }
                 assert(colorImage);
                 inArgs.params->colorImage = colorImage;
-                if (inArgs.processContext && inArgs.processInput) {
+                // A partial rect never replaces the pre-process image the viewer shows (see isPartialRect).
+                if (inArgs.processContext && inArgs.processInput && !inArgs.isDoingPartialUpdates) {
                     inArgs.params->preProcessImage = fetchPreProcessImage(inArgs, this, inArgs.params->time, view, inArgs.params->mipmapLevel, splitRoi[rectIndex], inArgs.params->layer);
                 }
             }
@@ -8051,6 +8053,12 @@ ViewerInstance::onGainChanged(double exp)
         if (exp != 1.) {
             gain->setValue(std::log2(exp));
         }
+    }
+    if ((getViewerProcessGainOrder() == ViewerProcess::eGainOrderBeforeProcess) && (isViewerProcessApplied(0) || isViewerProcessApplied(1))) {
+        // The gain is in the process context: only the process subgraph renders again.
+        requestRenderFromKnob();
+
+        return;
     }
     redrawOrRenderForColorChange();
 }

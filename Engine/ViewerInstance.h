@@ -1011,7 +1011,7 @@ public:
      * or one that changes nothing while a Viewer Process with Process Output Display Encoded
      * applies to that input.
      **/
-    ProjectColorManagement::DisplayProcessorPtr getDisplayProcessor(int textureIndex = 0) const;
+    ProjectColorManagement::DisplayProcessorPtr getDisplayProcessor(int textureIndex) const;
 
     virtual void onInputChanged(int inputNb) OVERRIDE FINAL;
 

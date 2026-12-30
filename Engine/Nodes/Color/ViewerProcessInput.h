@@ -143,7 +143,6 @@ private:
 
     virtual StatusEnum renderGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    // Shows, or clears when empty, the warning that no viewer process render names an input.
     void refreshInputMessage(const std::string& message);
 
     QMutex _messageMutex;

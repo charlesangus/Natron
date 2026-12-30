@@ -831,7 +831,7 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
 {
     ASSERT_TRUE(_viewport->getRenderer().hasTransformHandles());
     std::string primPath, opName;
-    ASSERT_TRUE(_effect->getHandleTarget(&primPath, &opName));
+    ASSERT_TRUE(_effect->getHandleTarget(_viewport->getRenderer().getSyncedPayload(), &primPath, &opName));
     EXPECT_EQ(std::string("/Thing"), primPath);
 
     const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));

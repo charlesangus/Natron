@@ -38,6 +38,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/SceneLoadSet.h"
+#include "Engine/ScenePayload.h"
 #include "Gui/GuiFwd.h"
 
 // Where a drag of the 3D view's transform widget lands. Matrices are Gf (row-vector) matrices
@@ -271,6 +272,8 @@ public:
         std::function<SceneEvaluationContext()> evaluationContext;
         // The USDEditTransform whose settings panel is open, if any.
         std::function<NodePtr()> openEditNode;
+        // The payload the 3D view's stage is synced to: a USDEditTransform's ops are looked up in it.
+        std::function<ScenePayload()> shownScene;
         std::function<UndoHistory*()> undoHistory;
     };
 

@@ -459,6 +459,9 @@ public:
     // The serial of the last sync the stage took, counts and summary included: 0 before the first.
     U64 getStageSyncSerial() const;
 
+    // The payload the shown stage was last synced to, as given to syncScene(); empty when nothing is shown. MT-safe.
+    ScenePayload getSyncedPayload() const;
+
     // Whether the free camera has been framed on a scene, or placed, yet.
     bool isFramed() const;
 

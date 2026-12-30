@@ -155,7 +155,7 @@ Cycles has nothing to move, and the displacement only tilts the shading as a bum
 to magenta (see Magenta fallback). The list is the one in
 `Tests/fixtures/mtlx/coverage-cycles.json`.
 
-- Cycles has no convolution in shaders: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`, `ND_heighttonormal_vector3`.
+- Cycles has no convolution in shaders: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`.
 - OSL-only closure; Cycles takes no OSL shader nodes from MaterialX: `ND_osl_set_ci`.
 - Builds a material node; shader-typed values have no mapping and terminals are routed by the core: `ND_lama_surface`.
 - Built on ND_layer_vdf: no Cycles node layers volume closures: `ND_lama_dielectric`, `ND_lama_generalized_schlick`.
@@ -167,6 +167,22 @@ to magenta (see Magenta fallback). The list is the one in
 - Shader-typed values have no mapping; terminals are routed by the core: `ND_dot_lightshader`, `ND_surfacematerial`, `ND_volumematerial`.
 - String and filename values have no Cycles socket: `ND_UsdPrimvarReader_filename`, `ND_UsdPrimvarReader_string`, `ND_constant_filename`, `ND_constant_string`, `ND_dot_filename`, `ND_dot_string`, `ND_geompropvalueuniform_filename`, `ND_geompropvalueuniform_string`.
 - Flake procedurals have no Cycles node: `ND_flake2d`, `ND_flake3d`.
+
+**Translated only in a pairing.** The `conditional` object of the same file lists a node that
+translates only under a condition. `ND_heighttonormal_vector3` translates only when a
+`normalmap` reads it (`ND_normalmap_float` or `ND_normalmap_vector2`); read by anything else, or
+by a terminal, the material falls back. Cycles cannot sample a height's neighbours, so the pair
+becomes one Bump node, and `ND_bump_vector3`, which is that pair, takes the same form:
+
+- The Bump's distance is the product of `scale`, the normalmap's scale, 1/16 (the fixed factor
+  of MaterialX's height to normal) and the world length of one UV unit. That length is measured
+  at render time with two probe Bump nodes, one per UV axis, and shared by every Bump of the
+  material with the same texcoord and normal. Stretched or skewed UVs get the geometric mean.
+- Without UVs, or with constant ones, one world unit stands in for the UV unit.
+- A connected `tangent` or `bitangent` is ignored: the Bump builds its frame from the surface.
+  The Bump's own filtering stands in for MaterialX's Sobel filter.
+- A normalmap reading it must have equal constant scales; a height of constant value, or a scale
+  of 0, gives the surface's normal.
 
 **Differences that stay.** These differ from MaterialX in a translated material, and are known:
 

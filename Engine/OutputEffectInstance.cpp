@@ -100,12 +100,14 @@ OutputEffectInstance::~OutputEffectInstance()
 void
 OutputEffectInstance::renderCurrentFrame(bool canAbort)
 {
+    onCurrentFrameRenderRequested();
     _engine->renderCurrentFrame(getApp()->isRenderStatsActionChecked(), canAbort);
 }
 
 void
 OutputEffectInstance::renderCurrentFrameWithRenderStats(bool canAbort)
 {
+    onCurrentFrameRenderRequested();
     _engine->renderCurrentFrame(true, canAbort);
 }
 

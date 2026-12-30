@@ -54,7 +54,9 @@
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
+#include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneDisplayBinding.h"
@@ -956,6 +958,53 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewAppliesOncePluggedIntoTheViewedGeome
     _viewer->setGeometryPaintPreview(NodePtr());
     connectNodes(merge, paint, kGeoTexturePaintInputGeometry, true);
     EXPECT_TRUE(_viewer->getAppliedGeometryPaintPreview() == nullptr);
+}
+
+TEST_F(ViewerSceneTest, GeometryPaintPreviewFollowsRewiringUpstreamOfTheViewedNode)
+{
+    NodePtr gridA = createGeoGrid();
+    NodePtr gridB = createGeoGrid();
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTRANSFORM));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOMERGE));
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTEXTUREPAINT));
+    ASSERT_TRUE(gridA && gridB && transform && merge && paint);
+    connectNodes(gridA, transform, 0, true);
+    connectNodes(transform, paint, kGeoTexturePaintInputGeometry, true);
+    connectNodes(transform, merge, 0, true);
+    connectNodes(gridB, merge, 1, true);
+    connectNodes(merge, _viewerNode, 0, true);
+    ASSERT_EQ(eDataKindGeometry, _viewer->getActiveInputDataKind());
+
+    _viewer->setGeometryPaintPreview(paint);
+    EXPECT_EQ(paint, _viewer->getAppliedGeometryPaintPreview());
+
+    // Neither the viewer's inputs nor the paint node's change here, only the merge's.
+    merge->disconnectInput(0);
+    connectNodes(gridB, merge, 0, true);
+    EXPECT_EQ(paint, _viewer->getGeometryPaintPreview());
+    EXPECT_TRUE(_viewer->getAppliedGeometryPaintPreview() == nullptr);
+    std::list<ViewerInstance*> reached;
+    paint->hasViewersConnected(&reached);
+    EXPECT_TRUE(reached.empty());
+
+    const U64 unappliedHash = _viewer->getHash();
+    merge->disconnectInput(0);
+    connectNodes(transform, merge, 0, true);
+    EXPECT_EQ(paint, _viewer->getAppliedGeometryPaintPreview());
+    EXPECT_NE(unappliedHash, _viewer->getHash());
+    reached.clear();
+    paint->hasViewersConnected(&reached);
+    ASSERT_EQ(1u, reached.size());
+    EXPECT_EQ(_viewer, reached.front());
+
+    // A knob edit leaves the graph generation alone, so the upstream walk is skipped.
+    KnobIntPtr rows = std::dynamic_pointer_cast<KnobInt>(gridA->getKnobByName(kGeoPrimitiveParamGridRows));
+    ASSERT_TRUE(bool(rows));
+    const U64 generation = LoopEnd::getGraphGeneration();
+    rows->setValue(rows->getValue() + 1);
+    EXPECT_EQ(generation, LoopEnd::getGraphGeneration());
+    EXPECT_FALSE(_viewer->refreshGeometryPaintPreviewIfGraphMoved());
+    EXPECT_EQ(paint, _viewer->getAppliedGeometryPaintPreview());
 }
 
 class SceneDisplaySourceTest

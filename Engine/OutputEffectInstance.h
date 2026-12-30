@@ -195,6 +195,9 @@ public:
     virtual void reportStats(int time, ViewIdx view, double wallTime, const std::map<NodePtr, NodeRenderStats>& stats, const RenderStatsPtr& renderStats);
 
 protected:
+    // Called on each renderCurrentFrame() and renderCurrentFrameWithRenderStats(), before the
+    // request reaches the render engine.
+    virtual void onCurrentFrameRenderRequested() { }
 
     void createWriterPath();
 

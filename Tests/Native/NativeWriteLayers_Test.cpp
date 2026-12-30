@@ -185,6 +185,10 @@ protected:
         ASSERT_TRUE(bool(_writer));
         // The values are compared with the constants that went in, so the file is written without conversion.
         fileInWorkingSpace(_writer);
+        // No profile matches the working space, and its warning would hide the layer warnings tested here.
+        KnobBoolPtr embedProfile = std::dynamic_pointer_cast<KnobBool>(_writer->getKnobByName(kNatronWriteParamEmbedProfile));
+        ASSERT_TRUE(bool(embedProfile));
+        embedProfile->setValue(false);
         connectNodes(reader, _writer, 0, true);
         _reader = reader;
 

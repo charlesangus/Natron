@@ -27,7 +27,7 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   `clipToROD`, `frameRange`, `firstFrame`, `lastFrame`, `frameIncrement`,
   `bitDepth`, `compression`, `quality`, `dwaCompressionLevel`,
   `zipCompressionLevel`, `tileSize`, `partSplitting`, `views`,
-  `outputTransform`, `outputDisplay`, `outputView`, `outputLook`,
+  `embedProfile`, `pixelsPerInch`, `outputTransform`, `outputDisplay`, `outputView`, `outputLook`,
   `colorspace`, the `ocioContext` group of `contextKey1`..`contextKey4` and
   `contextValue1`..`contextValue4`, the hidden `ocioConfigFile`
   and `ocioWorkingSpace`, `render`, `metadata`, `readBack`,
@@ -73,6 +73,24 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   menu and its context are hidden in this mode, the resolved names are part of
   the output hash, and `readBack` is unavailable, since a display-referred file
   has no general inverse to the working space.
+- **ICC profile and resolution.** JPEG, PNG and TIFF
+  (`OiioWriteSupport::takesProfile()`) show `embedProfile` (on by default) and
+  `pixelsPerInch` (0 by default). With `embedProfile` on and integer samples,
+  `NativeWrite::embeddedProfile()` matches the colourspace the file is written
+  in, or the one the display and view end in, to a built-in profile (sRGB,
+  Adobe RGB compatible, Display P3) by its colours, not its name
+  (`IccColourSpaceMatch::builtinFor()`). Each part with a colour plane gets
+  the profile as `ICCProfile`; `oiio:ColorSpace` is dropped, since a PNG would
+  otherwise get an `sRGB` chunk beside its `iCCP` chunk, and `Exif:ColorSpace`
+  is 1 for sRGB and 0xFFFF (uncalibrated) for the others. A colourspace
+  matching no profile writes the file with its tag only and a warning on the
+  node; a data colourspace, float samples and EXR or any other format get no
+  profile and no warning. A JPEG profile over 65519 bytes, one APP2 segment,
+  fails the frame with an error. `pixelsPerInch` above 0 sets `XResolution`,
+  `YResolution` and `ResolutionUnit` (inches); at 0 the input's resolution
+  passes through with the metadata. Both are applied after the metadata, and
+  any ICC profile the metadata carried is removed whatever the format, so the
+  source's never wins.
 - **Metadata.** The `metadata` choice picks what of the upstream metadata is
   written by `OiioWriteSupport::applyMetadata()`, the inverse of
   `OiioReadSupport::attributeMetadata()`: No Metadata skips the call, Default

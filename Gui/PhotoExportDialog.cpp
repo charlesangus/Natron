@@ -658,6 +658,7 @@ struct PhotoExportQueue::Implementation {
     QString lastResult;
     QStringList files;
     QStringList errors;
+    QStringList warnings;
     int exportsFinished = 0;
     QLabel* status = nullptr;
     QPushButton* clear = nullptr;
@@ -726,6 +727,9 @@ PhotoExportQueue::Implementation::finishJob()
     for (const std::string& line : job->errors()) {
         errors << fromStd(line);
     }
+    for (const std::string& line : job->warnings()) {
+        warnings << fromStd(line);
+    }
     int done = 0;
     for (int i = 0; i < job->itemCount(); ++i) {
         if (job->item(i).state == PhotoExportJob::eItemDone) {
@@ -772,17 +776,22 @@ PhotoExportQueue::Implementation::refresh()
         status->setText(lastResult);
     }
     clear->setVisible(!running);
-    if (errorList->count() != errors.size()) {
+    QStringList lines = errors;
+    for (const QString& warning : warnings) {
+        lines << tr("Warning: %1").arg(warning);
+    }
+    if (errorList->count() != lines.size()) {
         errorList->clear();
-        errorList->addItems(errors);
+        errorList->addItems(lines);
         errorList->scrollToBottom();
     }
-    errorList->setVisible(!errors.isEmpty());
-    q->setVisible(running || !lastResult.isEmpty() || !errors.isEmpty());
+    errorList->setVisible(!lines.isEmpty());
+    q->setVisible(running || !lastResult.isEmpty() || !lines.isEmpty());
     q->setProperty("natronPhotoExportRunning", running);
     q->setProperty("natronPhotoExportFinished", exportsFinished);
     q->setProperty("natronPhotoExportFiles", files);
     q->setProperty("natronPhotoExportErrors", errors);
+    q->setProperty("natronPhotoExportWarnings", warnings);
 }
 
 PhotoExportQueue::PhotoExportQueue(Gui* gui,
@@ -811,6 +820,7 @@ PhotoExportQueue::PhotoExportQueue(Gui* gui,
     QObject::connect(_imp->clear, &QPushButton::clicked, this, [this]() {
         _imp->lastResult.clear();
         _imp->errors.clear();
+        _imp->warnings.clear();
         _imp->refresh();
     });
     _imp->refresh();

@@ -231,8 +231,10 @@ try:
         ok = yield ("until", settled(export_finished), EXPORT_TIMEOUT_S)
         files = list(queue.property("natronPhotoExportFiles") or [])
         errors = list(queue.property("natronPhotoExportErrors") or [])
+        warnings = list(queue.property("natronPhotoExportWarnings") or [])
         require(ok, "the export finishes (running %r, files %s, errors %s)" % (queue.property("natronPhotoExportRunning"), files, errors))
         check(not errors, "the export reports no error (%s)" % errors)
+        check(not warnings, "the export reports no warning (%s)" % warnings)
         check(panel_tasks["seen"], "the export's renders show as Progress panel tasks")
         status = queue.findChild(QLabel, "photoExportQueueStatus")
         # The render tasks bring the Progress panel forward, so the queue's tab is hidden here.
@@ -252,6 +254,9 @@ try:
             check(bytes(reader.format()).decode() in ("jpeg", "jpg"), "%s is a JPEG (%r)" % (path, reader.format()))
             check(max(size.width(), size.height()) == LONG_EDGE,
                   "%s is %d px on its long edge (%dx%d)" % (path, LONG_EDGE, size.width(), size.height()))
+            image = QImage(path)
+            check(image.colorSpace().isValid(), "%s embeds an ICC profile" % path)
+            check(abs(image.dotsPerMeterX() - 11811) <= 2, "%s states 300 pixels per inch (%d dots per metre)" % (path, image.dotsPerMeterX()))
 
         faulthandler.cancel_dump_traceback_later()
 

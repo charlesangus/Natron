@@ -167,6 +167,8 @@ struct ParamVisibility {
     bool tileSize;
     bool partSplitting;
     bool views;
+    bool embedProfile;
+    bool pixelsPerInch;
 
     ParamVisibility()
         : compression(false)
@@ -176,6 +178,8 @@ struct ParamVisibility {
         , tileSize(false)
         , partSplitting(false)
         , views(false)
+        , embedProfile(false)
+        , pixelsPerInch(false)
     {
     }
 };
@@ -229,6 +233,35 @@ enum class WriteMetadataMode {
  **/
 void applyMetadata(OIIO::ImageSpec& spec, const ImageMetadata& metadata, const std::string& formatName,
                    WriteMetadataMode mode);
+
+/**
+ * @brief Whether `formatName` takes an embedded ICC profile and a resolution in pixels per inch:
+ * the display-referred formats whose readers honour both (JPEG, PNG and TIFF).
+ **/
+bool takesProfile(const std::string& formatName);
+
+// OIIO writes a JPEG profile in one APP2 segment; a larger one makes a file readers reject.
+const std::size_t kMaxJpegProfileBytes = 65519;
+
+/**
+ * @brief Removes every ICC profile attribute of `spec`, under any prefix and case, so a profile
+ * copied with the source's metadata never describes the pixels written.
+ **/
+void removeProfile(OIIO::ImageSpec& spec);
+
+/**
+ * @brief Replaces the profile of `spec` with `profile` and makes the other tags agree with it:
+ * oiio:ColorSpace is removed, since a PNG would get an sRGB chunk beside the iCCP chunk, and the
+ * Exif colour space is sRGB when `isSRGB`, uncalibrated otherwise. False, with `error` set and
+ * `spec` unchanged, when the format cannot hold a profile that large.
+ **/
+bool embedProfile(OIIO::ImageSpec& spec, const std::string& formatName, const std::vector<unsigned char>& profile,
+                  bool isSRGB, std::string* error);
+
+/**
+ * @brief Sets the resolution of `spec` to `pixelsPerInch` on both axes, in inches.
+ **/
+void setPixelsPerInch(OIIO::ImageSpec& spec, int pixelsPerInch);
 
 /**
  * @brief Fills `band` with the rows [rowBegin, rowEnd) of part `part`, counted from the top row of

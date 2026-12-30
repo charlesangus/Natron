@@ -60,6 +60,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Icc/IccProfile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -1400,4 +1401,111 @@ TEST_F(PhotoExportFixture, ExrExportsTakeTheConfigFileSpaceWithNoView)
         viewDistance += std::fabs(matchingRgb[c] - shownRgb[c]);
     }
     EXPECT_GT(viewDistance, 0.05f) << "the EXR must not be written through the view";
+}
+
+namespace {
+// The Web preset into its own folder of `root`, through the viewer display `display`.
+std::string
+exportWeb(const std::vector<PhotoExportItem>& items,
+          const std::string& root,
+          const std::string& display,
+          std::vector<std::string>* warnings,
+          std::vector<std::string>* errors)
+{
+    PhotoExportPreset preset = builtInExportPresets()[0];
+    preset.folderTemplate = root + "/web";
+    preset.fileNameTemplate = "{stem}";
+    PhotoExportJob job(items, preset);
+    job.setViewerTransform(display, std::string(), std::string());
+    QEventLoop loop;
+    QTimer giveUp;
+    giveUp.setSingleShot(true);
+    QObject::connect(&job, &PhotoExportJob::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
+    job.setDefaultTemplate(std::string());
+    job.start();
+    giveUp.start(120000);
+    if (!job.isFinished()) {
+        loop.exec();
+    }
+    EXPECT_TRUE(job.isFinished());
+    *warnings = job.warnings();
+    *errors = job.errors();
+    if (job.itemCount() == 1) {
+        EXPECT_EQ(PhotoExportJob::eItemDone, job.item(0).state) << job.item(0).message;
+    }
+
+    return job.files().size() == 1 ? job.files()[0] : std::string();
+}
+
+IccProfile::Bytes
+profileOfFile(const std::string& path,
+              OIIO::ImageSpec* spec)
+{
+    OIIO::ImageInput::unique_ptr input = OIIO::ImageInput::open(path);
+
+    if (!input) {
+        return IccProfile::Bytes();
+    }
+    *spec = input->spec();
+    input->close();
+    const OIIO::ParamValue* attribute = spec->find_attribute("ICCProfile");
+    if (!attribute) {
+        return IccProfile::Bytes();
+    }
+    const unsigned char* data = static_cast<const unsigned char*>(attribute->data());
+
+    return IccProfile::Bytes(data, data + attribute->datasize());
+}
+} // namespace
+
+TEST_F(PhotoExportFixture, TheWebPresetWritesTheSrgbProfileAt300PixelsPerInch)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t a = 0;
+    addImage("A.png", &a);
+    std::vector<PhotoExportItem> items;
+    std::vector<std::string> skipped;
+    ASSERT_EQ(std::string(), resolveExportItems(*catalog, std::vector<std::int64_t>(1, a), std::vector<std::int64_t>(), &items, &skipped));
+    ASSERT_EQ((std::size_t)1, items.size());
+
+    std::vector<std::string> warnings, errors;
+    const std::string file = exportWeb(items, folder, "sRGB - Display", &warnings, &errors);
+    EXPECT_TRUE(errors.empty()) << (errors.empty() ? std::string() : errors[0]);
+    EXPECT_TRUE(warnings.empty()) << (warnings.empty() ? std::string() : warnings[0]);
+    ASSERT_FALSE(file.empty());
+
+    OIIO::ImageSpec spec;
+    const IccProfile::Bytes profile = profileOfFile(file, &spec);
+    const IccProfile::Ptr sRGB = IccProfile::builtin(IccProfile::eBuiltinSRGB);
+    ASSERT_TRUE(sRGB != nullptr);
+    EXPECT_TRUE(profile == sRGB->bytes()) << file;
+    EXPECT_NEAR(300.f, spec.get_float_attribute("XResolution", -1.f), 0.01f);
+    EXPECT_NEAR(300.f, spec.get_float_attribute("YResolution", -1.f), 0.01f);
+}
+
+TEST_F(PhotoExportFixture, ADisplayMatchingNoProfileFinishesWithOneWarningNamingIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t a = 0;
+    addImage("A.png", &a);
+    std::vector<PhotoExportItem> items;
+    std::vector<std::string> skipped;
+    ASSERT_EQ(std::string(), resolveExportItems(*catalog, std::vector<std::int64_t>(1, a), std::vector<std::int64_t>(), &items, &skipped));
+    ASSERT_EQ((std::size_t)1, items.size());
+
+    const std::string display = "Rec.1886 Rec.709 - Display";
+    std::vector<std::string> warnings, errors;
+    const std::string file = exportWeb(items, folder, display, &warnings, &errors);
+    EXPECT_TRUE(errors.empty()) << (errors.empty() ? std::string() : errors[0]);
+    ASSERT_FALSE(file.empty());
+    ASSERT_EQ((std::size_t)1, warnings.size());
+    EXPECT_NE(std::string::npos, warnings[0].find(display)) << warnings[0];
+
+    OIIO::ImageSpec spec;
+    EXPECT_TRUE(profileOfFile(file, &spec).empty()) << file;
 }

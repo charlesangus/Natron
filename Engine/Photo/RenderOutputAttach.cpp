@@ -609,6 +609,14 @@ attachOutputs(const ProjectPtr& project,
         if (quality && s.quality) {
             quality->setValue(*s.quality);
         }
+        KnobBool* embedProfile = dynamic_cast<KnobBool*>(writer->getKnobByName(kNatronWriteParamEmbedProfile).get());
+        if (embedProfile) {
+            embedProfile->setValue(true);
+        }
+        KnobInt* pixelsPerInch = dynamic_cast<KnobInt*>(writer->getKnobByName(kNatronWriteParamPixelsPerInch).get());
+        if (pixelsPerInch && nativeWriter && !nativeWriter->writesSceneReferredSamples()) {
+            pixelsPerInch->setValue(std::max(0, overrides.pixelsPerInch.value_or(kRenderOutputDefaultPixelsPerInch)));
+        }
         if (overrides.viewTransform && s.colourspace.empty() && nativeWriter && !nativeWriter->writesSceneReferredSamples()) {
             if (!setChoice(writer, kNatronWriteParamOutputTransform, kNatronWriteOutputTransformDisplayView)) {
                 result.writers.clear();

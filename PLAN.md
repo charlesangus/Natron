@@ -1228,7 +1228,7 @@ future core work has solid ground to build on.
 | M1162 | GPU Map Range Recording | todo | M294 |  | E5 |  |  | [M1162-gpu-map-range-recording.md](PLAN/MILESTONES/M1162-gpu-map-range-recording.md) |
 | M1163 | Node Transforms In Viewer | doing | - | natron-executor-2 | E9 | F59 |  | [M1163-node-transforms-in-viewer.md](PLAN/MILESTONES/M1163-node-transforms-in-viewer.md) |
 | M1164 | Double-Click Edit Targets | todo | M1163 |  | E9 | F59 |  | [M1164-double-click-edit-targets.md](PLAN/MILESTONES/M1164-double-click-edit-targets.md) |
-| M1165 | Expose Remaining MoonRay Settings | todo | M995 |  |  |  |  | [M1165-expose-remaining-moonray-settings.md](PLAN/MILESTONES/M1165-expose-remaining-moonray-settings.md) |
+| M1165 | Expose Remaining MoonRay Settings | todo | - |  |  |  |  | [M1165-expose-remaining-moonray-settings.md](PLAN/MILESTONES/M1165-expose-remaining-moonray-settings.md) |
 | M1166 | Material Graph Names And Layout | doing | - | natron-executor-7 | E9 | F67 |  | [M1166-material-graph-names-and-layout.md](PLAN/MILESTONES/M1166-material-graph-names-and-layout.md) |
 | M1167 | Material Viewer Light Rotation And Shader Ball | doing | - | natron-executor-7 | E9 | F67 |  | [M1167-material-viewer-light-rotation-and-shader-ball.md](PLAN/MILESTONES/M1167-material-viewer-light-rotation-and-shader-ball.md) |
 | M1169 | Node Load Failure Crash | todo | - |  |  |  |  | [M1169-node-load-failure-crash.md](PLAN/MILESTONES/M1169-node-load-failure-crash.md) |
@@ -1241,7 +1241,7 @@ future core work has solid ground to build on.
 | M1175 | MoonRay Height To Normal | todo | - |  | E9 | F71 |  | [M1175-moonray-height-to-normal.md](PLAN/MILESTONES/M1175-moonray-height-to-normal.md) |
 | M1176 | Superseded Cooks Keep Failures | todo | M1160 |  | E26 |  |  | [M1176-superseded-cooks-keep-failures.md](PLAN/MILESTONES/M1176-superseded-cooks-keep-failures.md) |
 | M1177 | Served Volume Refresh Race | todo | M941 |  |  |  |  | [M1177-served-volume-refresh-race.md](PLAN/MILESTONES/M1177-served-volume-refresh-race.md) |
-| M1178 | Projection Sample Keys Wait For Knob Writes | todo | M833, M499, M500 |  |  |  |  | [M1178-projection-sample-keys-wait-for-knob-writes.md](PLAN/MILESTONES/M1178-projection-sample-keys-wait-for-knob-writes.md) |
+| M1178 | Projection Sample Keys Wait For Knob Writes | todo | M833 |  |  |  |  | [M1178-projection-sample-keys-wait-for-knob-writes.md](PLAN/MILESTONES/M1178-projection-sample-keys-wait-for-knob-writes.md) |
 | M1179 | Ctest Longest-First Order | doing | - | natron-executor-8 | E2 |  |  | [M1179-ctest-longest-first-order.md](PLAN/MILESTONES/M1179-ctest-longest-first-order.md) |
 | M1180 | Heavy Ctest Tier | doing | - | natron-executor-8 | E2 |  |  | [M1180-heavy-ctest-tier.md](PLAN/MILESTONES/M1180-heavy-ctest-tier.md) |
 | M1181 | Debug Test Time Budget | todo | M1180 |  | E2 |  |  | [M1181-debug-test-time-budget.md](PLAN/MILESTONES/M1181-debug-test-time-budget.md) |

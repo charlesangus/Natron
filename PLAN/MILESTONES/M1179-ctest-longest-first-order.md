@@ -32,3 +32,10 @@ PR CI's debug ctest leg runs `ctest -j 4` with no cost data, so ctest schedules 
   - size: M
 
 **Verification gate:** One PR CI run on the milestone's PR. In the debug Test job's log, NativeDenoiseProfiledReferenceTest, RawLargeTest and NativeLoopFeedbackTest each start within the first 10 minutes, and the `Run ctest suite (debug)` step's wall time is recorded in `## Decisions` against the 95 min baseline from job 163264014081. Lint is green. No remote gate is needed, since the change only reorders tests.
+
+## Decisions
+
+- Gate outcome (PR CI run 52802917028, job 163501792493, 2026-12-30): costdata wrote 1883 of 1883 tests, and ctest honored the order. The first eight suites to start were cost ranks 1, 2, 3, 6, 8, 9, 10 and 11. RawLargeTest (rank 11) started at +6 min. Two of the gate's three named suites could not meet "within the first 10 minutes", so that criterion was mis-specified and is replaced by "the first wave is the highest-cost non-serial suites":
+  - NativeDenoiseProfiledReferenceTest (rank 5) is in `_natron_core_hogging_suites`, which is `RUN_SERIAL`, so ctest starts it only after the parallel queue drains (+2h14m). Ordering cannot move it.
+  - NativeLoopFeedbackTest is rank 18, with about 3148 CPU-s of costlier suites ahead of it on 4 jobs, so +15 min is its correct slot.
+- Wall time: the `Run ctest suite (debug)` step took 159 min against the 95 min baseline from job 163264014081. Main's last four successful runs of that step took 80, 115, 132 and 159 min, so the 95 min baseline is not representative and this run is at the top of runner variance. No speed-up is demonstrated by one run. The serial tail (17 `RUN_SERIAL` suites) is a fixed cost that ordering cannot shrink.

@@ -54,11 +54,6 @@ namespace IccColourSpaceMatch {
 std::optional<IccProfile::Builtin> builtinFor(const OCIO_NAMESPACE::ConstConfigRcPtr& config, const std::string& space);
 
 /**
- * @brief The profile of builtinFor(), null when none matches.
- **/
-IccProfile::Ptr profileFor(const OCIO_NAMESPACE::ConstConfigRcPtr& config, const std::string& space);
-
-/**
  * @brief The largest dE76 (in CIELAB with a D65 white) between what @p space and @p profile make
  * of the sample values, or a negative number when @p space has no path to CIE XYZ. Uncached.
  **/

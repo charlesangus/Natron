@@ -32,7 +32,6 @@
 #include <mutex>
 #include <vector>
 
-#include <QFuture>
 #include <QString>
 #include <QStringList>
 
@@ -146,7 +145,7 @@ public:
 
     /**
      * @brief The application's store, made on first use with Folders::defaults(), so first use is on
-     * the main thread. Its snapshot is empty until a refresh.
+     * the main thread. Its snapshot holds only the shipped recipes until a refresh.
      **/
     static std::shared_ptr<OutputRecipeStore> instance();
 
@@ -158,8 +157,6 @@ public:
 
     // Disk. Rescans every folder and replaces the snapshot.
     SnapshotPtr refresh();
-    // refresh() on the global thread pool.
-    QFuture<SnapshotPtr> refreshAsync();
 
     /**
      * @brief Disk. Writes the recipe into its own file, or into the user's folder when it has none,
@@ -190,7 +187,9 @@ public:
     /**
      * @brief Disk. Reads a file exportRecipe() wrote, or a plain recipe file, and saves the recipe
      * in the user's folder with the profiles it carries. Keeps the recipe's ID unless that ID is
-     * already in the store.
+     * already in the store. A carried profile never replaces one already in the store: when its
+     * name is taken by other bytes it is stored as "<name>-<first 8 hex of its hash>", and the
+     * recipe is pointed at whatever name its bytes are stored under.
      **/
     bool importRecipe(const QString& path, OutputRecipe* imported, QString* error);
 
@@ -208,7 +207,11 @@ private:
     SnapshotPtr scan(const Folders& folders) const;
     SnapshotPtr rescanLocked();
     bool writeRecipeLocked(const OutputRecipe& recipe, const QString& path, OutputRecipe* saved, QString* error);
-    bool storeProfileBytesLocked(const IccProfile::Bytes& bytes, const QString& fileName, OutputRecipe::ProfileRef* ref, QString* error);
+    enum NameClash {
+        eNameClashKeepIncoming,
+        eNameClashKeepExisting,
+    };
+    bool storeProfileBytesLocked(const IccProfile::Bytes& bytes, const QString& fileName, NameClash clash, OutputRecipe::ProfileRef* ref, QString* error);
 
     mutable std::mutex _stateMutex;
     std::mutex _diskMutex;

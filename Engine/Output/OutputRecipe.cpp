@@ -625,6 +625,21 @@ OutputRecipe::contentHash() const
     o.remove(str("revision"));
     o.remove(str("name"));
     o.remove(str("notes"));
+    QJsonObject size = o.value(str("size")).toObject();
+    if (sizeMode != eSizePrint) {
+        size.remove(str("width"));
+        size.remove(str("height"));
+        size.remove(str("unit"));
+    }
+    if (sizeMode != eSizeLongEdge) {
+        size.remove(str("longEdge"));
+    }
+    o.insert(str("size"), size);
+    if (fileType != eFileJpeg) {
+        QJsonObject file = o.value(str("file")).toObject();
+        file.remove(str("quality"));
+        o.insert(str("file"), file);
+    }
 
     return QCryptographicHash::hash(QJsonDocument(o).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
 }
@@ -633,20 +648,21 @@ OutputRecipe::ResolvedSize
 OutputRecipe::resolveSize(int pictureWidth, int pictureHeight) const
 {
     ResolvedSize out;
-    if ((pictureWidth <= 0) || (pictureHeight <= 0) || !(ppi > 0.) || !std::isfinite(ppi)) {
+    if ((pictureWidth <= 0) || (pictureHeight <= 0)) {
         return out;
     }
+    const bool ppiValid = (ppi > 0.) && std::isfinite(ppi);
     const bool landscape = pictureWidth >= pictureHeight;
     const double picLong = std::max(pictureWidth, pictureHeight);
     const double picShort = std::min(pictureWidth, pictureHeight);
-    out.ppi = ppi;
+    out.ppi = ppiValid ? ppi : 0.;
 
     double scale = 1.;
     double printLong = 0.;
     double printShort = 0.;
     switch (sizeMode) {
     case eSizePrint: {
-        if (!(printWidth > 0.) || !(printHeight > 0.) || !std::isfinite(printWidth) || !std::isfinite(printHeight)) {
+        if (!ppiValid || !(printWidth > 0.) || !(printHeight > 0.) || !std::isfinite(printWidth) || !std::isfinite(printHeight)) {
             return out;
         }
         printLong = std::max(printWidth, printHeight);
@@ -670,7 +686,7 @@ OutputRecipe::resolveSize(int pictureWidth, int pictureHeight) const
     out.valid = true;
     out.width = landscape ? outLong : outShort;
     out.height = landscape ? outShort : outLong;
-    out.sourcePpi = ppi / scale;
+    out.sourcePpi = out.ppi / scale;
     // Rounding to whole pixels alone must not count as enlarging.
     out.upscaled = scale > 1. + 1e-9;
     if (sizeMode == eSizePrint) {

@@ -873,7 +873,7 @@ namespace {
     bool describesSourceExifLayout(const std::string& name)
     {
         return describesSourceLayout(name)
-            || oneOfIgnoringCase({ "PixelXDimension", "PixelYDimension", "ColorSpace", "ICCProfile", "ComponentsConfiguration",
+            || oneOfIgnoringCase({ "PixelXDimension", "PixelYDimension", "ColorSpace", "ComponentsConfiguration",
                                    "CompressedBitsPerPixel" },
                                  name);
     }

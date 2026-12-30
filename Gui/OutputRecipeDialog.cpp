@@ -521,12 +521,18 @@ void
 OutputRecipeDialog::finish(const Result& result)
 {
     _snapshot = _store->snapshot();
+    QString refused;
     if (result.reload) {
         populateList(result.selectId);
     } else {
         OutputRecipe edited = editedRecipe();
         if (result.ok && (result.role == OutputRecipeStore::eRoleFile)) {
-            edited.fileProfile = result.ref;
+            const OutputRecipeStore::ProfileResolution res = _store->resolveProfile(result.ref, OutputRecipeStore::eRoleFile, edited.allowProofProfileAsFileProfile);
+            if (res.status == OutputRecipeStore::ProfileResolution::eStatusUnusable) {
+                refused = res.message;
+            } else {
+                edited.fileProfile = result.ref;
+            }
         } else if (result.ok && (result.role == OutputRecipeStore::eRoleProof)) {
             edited.proofProfile = result.ref;
         }
@@ -539,11 +545,12 @@ OutputRecipeDialog::finish(const Result& result)
         }
     }
     setBusy(false);
-    _lastError = result.ok ? QString() : result.error;
-    if (!result.ok) {
-        _status->setText(str("<span style=\"color:#e06c5a\">%1</span>").arg(result.error.toHtmlEscaped()));
+    const bool ok = result.ok && refused.isEmpty();
+    _lastError = result.ok ? refused : result.error;
+    if (!ok) {
+        _status->setText(str("<span style=\"color:#e06c5a\">%1</span>").arg(_lastError.toHtmlEscaped()));
     }
-    Q_EMIT operationFinished(result.ok);
+    Q_EMIT operationFinished(ok);
 }
 
 void

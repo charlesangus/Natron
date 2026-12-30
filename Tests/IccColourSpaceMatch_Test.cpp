@@ -52,16 +52,12 @@ expectMatch(const OCIO_NAMESPACE::ConstConfigRcPtr& config, const char* space, I
     const std::optional<IccProfile::Builtin> found = IccColourSpaceMatch::builtinFor(config, space);
     ASSERT_TRUE(found.has_value()) << space;
     EXPECT_EQ(expected, *found) << space;
-    const IccProfile::Ptr profile = IccColourSpaceMatch::profileFor(config, space);
-    ASSERT_TRUE(profile != nullptr) << space;
-    EXPECT_EQ(IccProfile::builtin(expected)->sha256(), profile->sha256()) << space;
 }
 
 void
 expectNoMatch(const OCIO_NAMESPACE::ConstConfigRcPtr& config, const char* space)
 {
     EXPECT_FALSE(IccColourSpaceMatch::builtinFor(config, space).has_value()) << space;
-    EXPECT_TRUE(IccColourSpaceMatch::profileFor(config, space) == nullptr) << space;
 }
 
 } // namespace

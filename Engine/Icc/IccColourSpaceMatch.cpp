@@ -178,13 +178,16 @@ namespace {
         return out;
     }
 
-    const std::vector<Triple>&
-    builtinLab(IccProfile::Builtin which)
+    constexpr std::array<IccProfile::Builtin, 3> kCandidates = { IccProfile::eBuiltinSRGB, IccProfile::eBuiltinAdobeRgb, IccProfile::eBuiltinDisplayP3 };
+
+    // Indexed like kCandidates.
+    const std::array<std::vector<Triple>, kCandidates.size()>&
+    candidateLabs()
     {
-        static const std::array<std::vector<Triple>, 3> labs = [] {
-            std::array<std::vector<Triple>, 3> out;
-            for (int i = 0; i < 3; ++i) {
-                const IccProfile::Ptr profile = IccProfile::builtin(static_cast<IccProfile::Builtin>(i));
+        static const std::array<std::vector<Triple>, kCandidates.size()> labs = [] {
+            std::array<std::vector<Triple>, kCandidates.size()> out;
+            for (std::size_t i = 0; i < kCandidates.size(); ++i) {
+                const IccProfile::Ptr profile = IccProfile::builtin(kCandidates[i]);
                 if (profile) {
                     for (const Triple& xyz : throughProfile(*profile)) {
                         out[i].push_back(labOf(xyz));
@@ -193,7 +196,7 @@ namespace {
             }
             return out;
         }();
-        return labs[static_cast<int>(which)];
+        return labs;
     }
 
     double
@@ -253,11 +256,11 @@ builtinFor(const OCIO_NAMESPACE::ConstConfigRcPtr& config, const std::string& sp
     const std::vector<Triple> lab = configLab(config, space);
     if (!lab.empty()) {
         double best = kMatchTolerance;
-        for (const IccProfile::Builtin which : { IccProfile::eBuiltinSRGB, IccProfile::eBuiltinAdobeRgb, IccProfile::eBuiltinDisplayP3 }) {
-            const double d = largest(lab, builtinLab(which));
+        for (std::size_t i = 0; i < kCandidates.size(); ++i) {
+            const double d = largest(lab, candidateLabs()[i]);
             if (d >= 0. && d < best) {
                 best = d;
-                result = which;
+                result = kCandidates[i];
             }
         }
     }
@@ -265,13 +268,6 @@ builtinFor(const OCIO_NAMESPACE::ConstConfigRcPtr& config, const std::string& sp
     std::lock_guard<std::mutex> lock(mutex);
     cache.emplace(key, result);
     return result;
-}
-
-IccProfile::Ptr
-profileFor(const OCIO_NAMESPACE::ConstConfigRcPtr& config, const std::string& space)
-{
-    const std::optional<IccProfile::Builtin> which = builtinFor(config, space);
-    return which ? IccProfile::builtin(*which) : IccProfile::Ptr();
 }
 } // namespace IccColourSpaceMatch
 

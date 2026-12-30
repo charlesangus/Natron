@@ -2971,7 +2971,8 @@ NativeWrite::render(const RenderActionArgs& args)
         if (formatName == "openexr") {
             spec.attribute(kNatronWriteOutputHashAttribute, outputHashText(outputHash));
         }
-        // After the metadata, so neither a profile nor a resolution of the source can win.
+        // After the metadata, so the source's profile never survives and a set pixelsPerInch replaces
+        // its resolution.
         OiioWriteSupport::removeProfile(spec);
         EmbeddedProfile embedded;
         if (OiioWriteSupport::takesProfile(formatName)) {

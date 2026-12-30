@@ -41,8 +41,6 @@
 #include <QJsonParseError>
 #include <QSaveFile>
 #include <QStandardPaths>
-#include <QThreadPool>
-#include <QtConcurrent/QtConcurrentRun>
 
 #include "Engine/AppManager.h"
 #include "Engine/Settings.h"
@@ -158,6 +156,10 @@ OutputRecipeStore::Folders::defaults()
         }
         if ((path == str("~")) || path.startsWith(str("~/"))) {
             path = QDir::homePath() + path.mid(1);
+        }
+        // A relative entry would resolve against whatever working directory this launch has.
+        if (QDir::isRelativePath(path)) {
+            continue;
         }
         path = QDir::cleanPath(path);
         if ((path != f.user) && !f.shared.contains(path)) {
@@ -311,12 +313,6 @@ OutputRecipeStore::refresh()
     std::lock_guard<std::mutex> disk(_diskMutex);
 
     return rescanLocked();
-}
-
-QFuture<OutputRecipeStore::SnapshotPtr>
-OutputRecipeStore::refreshAsync()
-{
-    return QtConcurrent::run(QThreadPool::globalInstance(), [this]() { return refresh(); });
 }
 
 bool
@@ -539,11 +535,14 @@ OutputRecipeStore::resolveProfile(const OutputRecipe::ProfileRef& ref, ProfileRo
                 byName = &p;
             }
         }
+        if (!byHash && byName && ref.sha256.isEmpty()) {
+            byHash = byName;
+        }
         if (byHash) {
             res.profile = byHash->profile;
             res.path = byHash->path;
         }
-        if (byName && (!byHash || (byName->profile->sha256Hex() != ref.sha256))) {
+        if (byName && (byName != byHash) && (!byHash || (byName->profile->sha256Hex() != ref.sha256))) {
             res.status = ProfileResolution::eStatusChanged;
             res.changedTo = byName->profile;
             res.changedToPath = byName->path;
@@ -586,13 +585,9 @@ OutputRecipeStore::usability(const OutputRecipe& recipe) const
         }
     }
 
-    if (recipe.fileProfile.kind == OutputRecipe::ProfileRef::eKindProof) {
-        u.file = resolveProfile(recipe.proofProfile, eRoleFile, recipe.allowProofProfileAsFileProfile);
-        if (u.file.status == ProfileResolution::eStatusNone) {
-            u.file.message = tr("Choose your paper's profile: the file is converted to it.");
-        }
-    } else {
-        u.file = resolveProfile(recipe.fileProfile, eRoleFile, recipe.allowProofProfileAsFileProfile);
+    u.file = resolveProfile(recipe.effectiveFileProfile(), eRoleFile, recipe.allowProofProfileAsFileProfile);
+    if ((recipe.fileProfile.kind == OutputRecipe::ProfileRef::eKindProof) && (u.file.status == ProfileResolution::eStatusNone)) {
+        u.file.message = tr("Choose your paper's profile: the file is converted to it.");
     }
     u.proof = resolveProfile(recipe.proofProfile, eRoleProof, false);
 
@@ -617,7 +612,7 @@ OutputRecipeStore::usability(const OutputRecipe& recipe) const
 }
 
 bool
-OutputRecipeStore::storeProfileBytesLocked(const IccProfile::Bytes& bytes, const QString& requestedName, OutputRecipe::ProfileRef* ref, QString* error)
+OutputRecipeStore::storeProfileBytesLocked(const IccProfile::Bytes& bytes, const QString& requestedName, NameClash clash, OutputRecipe::ProfileRef* ref, QString* error)
 {
     const IccProfile::Ptr profile = IccProfile::fromBytes(bytes, requestedName, error);
     if (!profile) {
@@ -668,30 +663,59 @@ OutputRecipeStore::storeProfileBytesLocked(const IccProfile::Bytes& bytes, const
         }
     }
 
-    const QString target = dir.filePath(fileName);
-    if (QFileInfo::exists(target)) {
-        QByteArray old;
-        if (!readFile(target, &old, error)) {
-            *error = tr("%1 %2").arg(target, *error);
-
-            return false;
-        }
-        const QString oldSha = QString::fromLatin1(QCryptographicHash::hash(old, QCryptographicHash::Sha256).toHex());
-        const QFileInfo info(fileName);
-        const QString kept = dir.filePath(str("%1-%2.%3").arg(info.completeBaseName(), oldSha.left(8), info.suffix()));
-        if (QFileInfo::exists(kept)) {
-            *error = tr("Cannot keep the old %1 as %2: that file already exists.").arg(fileName, kept);
-
-            return false;
-        }
-        if (!QFile::rename(target, kept)) {
-            *error = tr("Cannot keep the old %1 as %2.").arg(fileName, kept);
-
-            return false;
-        }
-    }
     const QByteArray data(reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size()));
-    if (!writeFile(target, data, error)) {
+    const QFileInfo info(fileName);
+    const auto hashedName = [&info](const QString& hex) {
+        return str("%1-%2.%3").arg(info.completeBaseName(), hex.left(8), info.suffix());
+    };
+    if (QFileInfo::exists(dir.filePath(fileName)) && (clash == eNameClashKeepExisting)) {
+        fileName = hashedName(sha);
+    }
+    const QString target = dir.filePath(fileName);
+    if (!QFileInfo::exists(target)) {
+        if (!writeFile(target, data, error)) {
+            return false;
+        }
+        *ref = OutputRecipe::ProfileRef::fromFile(fileName, sha);
+
+        return true;
+    }
+    if (clash == eNameClashKeepExisting) {
+        *error = tr("Cannot store \"%1\" as %2: that file already exists.").arg(requestedName, target);
+
+        return false;
+    }
+
+    QByteArray old;
+    if (!readFile(target, &old, error)) {
+        *error = tr("%1 %2").arg(target, *error);
+
+        return false;
+    }
+    const QString kept = dir.filePath(hashedName(QString::fromLatin1(QCryptographicHash::hash(old, QCryptographicHash::Sha256).toHex())));
+    if (QFileInfo::exists(kept)) {
+        *error = tr("Cannot keep the old %1 as %2: that file already exists.").arg(fileName, kept);
+
+        return false;
+    }
+    // Not a profile file name, so a rescan never lists it; the old file moves only once the new
+    // bytes are safely on disk, and comes back if the last rename fails.
+    const QString incoming = dir.filePath(str(".%1.incoming").arg(fileName));
+    QFile::remove(incoming);
+    if (!writeFile(incoming, data, error)) {
+        return false;
+    }
+    if (!QFile::rename(target, kept)) {
+        QFile::remove(incoming);
+        *error = tr("Cannot keep the old %1 as %2.").arg(fileName, kept);
+
+        return false;
+    }
+    if (!QFile::rename(incoming, target)) {
+        QFile::rename(kept, target);
+        QFile::remove(incoming);
+        *error = tr("Cannot write %1.").arg(target);
+
         return false;
     }
     *ref = OutputRecipe::ProfileRef::fromFile(fileName, sha);
@@ -707,7 +731,7 @@ OutputRecipeStore::importProfile(const QString& path, OutputRecipe::ProfileRef* 
     if (!profile) {
         return false;
     }
-    if (!storeProfileBytesLocked(profile->bytes(), QFileInfo(path).fileName(), ref, error)) {
+    if (!storeProfileBytesLocked(profile->bytes(), QFileInfo(path).fileName(), eNameClashKeepIncoming, ref, error)) {
         return false;
     }
     rescanLocked();
@@ -827,9 +851,15 @@ OutputRecipeStore::importRecipe(const QString& path, OutputRecipe* imported, QSt
         carried.push_back(std::make_pair(IccProfile::Bytes(bytes.begin(), bytes.end()), name));
     }
     for (const std::pair<IccProfile::Bytes, QString>& p : carried) {
-        OutputRecipe::ProfileRef ignored;
-        if (!storeProfileBytesLocked(p.first, p.second, &ignored, error)) {
+        OutputRecipe::ProfileRef stored;
+        if (!storeProfileBytesLocked(p.first, p.second, eNameClashKeepExisting, &stored, error)) {
             return false;
+        }
+        for (OutputRecipe::ProfileRef* ref : { &recipe.fileProfile, &recipe.proofProfile }) {
+            if ((ref->kind == OutputRecipe::ProfileRef::eKindFile) && (ref->sha256.compare(stored.sha256, Qt::CaseInsensitive) == 0)) {
+                ref->name = stored.name;
+                ref->sha256 = stored.sha256;
+            }
         }
     }
 

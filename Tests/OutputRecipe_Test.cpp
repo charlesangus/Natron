@@ -329,3 +329,43 @@ TEST(OutputRecipe, ContentHashIgnoresIdentity)
     b.quality = 50;
     EXPECT_NE(a.contentHash(), b.contentHash());
 }
+
+TEST(OutputRecipe, ContentHashIgnoresFieldsTheModeDoesNotUse)
+{
+    const OutputRecipe print = printRecipe(12., 18., 300.);
+    OutputRecipe otherEdge = print;
+    otherEdge.longEdge = print.longEdge + 1;
+    EXPECT_EQ(print.contentHash(), otherEdge.contentHash());
+    otherEdge.printWidth = 13.;
+    EXPECT_NE(print.contentHash(), otherEdge.contentHash());
+
+    OutputRecipe web = print;
+    web.sizeMode = OutputRecipe::eSizeLongEdge;
+    OutputRecipe otherPrint = web;
+    otherPrint.printWidth = 20.;
+    otherPrint.printUnit = OutputRecipe::eUnitCentimetre;
+    EXPECT_EQ(web.contentHash(), otherPrint.contentHash());
+    otherPrint.longEdge = web.longEdge + 1;
+    EXPECT_NE(web.contentHash(), otherPrint.contentHash());
+
+    OutputRecipe tiff = print;
+    tiff.fileType = OutputRecipe::eFileTiff;
+    OutputRecipe otherQuality = tiff;
+    otherQuality.quality = 50;
+    EXPECT_EQ(tiff.contentHash(), otherQuality.contentHash());
+}
+
+TEST(OutputRecipe, PpiMattersOnlyForPrintSize)
+{
+    OutputRecipe r = printRecipe(12., 18., 0.);
+    EXPECT_FALSE(r.resolveSize(6000, 4000).valid);
+    r.sizeMode = OutputRecipe::eSizeLongEdge;
+    r.longEdge = 2048;
+    const OutputRecipe::ResolvedSize edge = r.resolveSize(6000, 4000);
+    ASSERT_TRUE(edge.valid);
+    EXPECT_EQ(2048, edge.width);
+    EXPECT_DOUBLE_EQ(0., edge.ppi);
+    EXPECT_DOUBLE_EQ(0., edge.sourcePpi);
+    r.sizeMode = OutputRecipe::eSizeFull;
+    EXPECT_TRUE(r.resolveSize(6000, 4000).valid);
+}

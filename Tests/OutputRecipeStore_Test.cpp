@@ -423,3 +423,82 @@ TEST(OutputRecipeStore, ExportedRecipeImportsIntoAnEmptyStore)
     ASSERT_TRUE(bareStore.importRecipe(bare, &withoutProfiles, &error)) << error.toStdString();
     EXPECT_FALSE(bareStore.usability(withoutProfiles).exportUsable);
 }
+
+TEST(OutputRecipeStore, ImportedProfilesNeverReplaceTheUsersOwn)
+{
+    QTemporaryDir source;
+    QTemporaryDir target;
+    OutputRecipeStore from(userOnly(source));
+    from.refresh();
+    const QString monitor = source.filePath(qs("Monitor.icc"));
+    const QString printer = source.filePath(qs("Lustre.icc"));
+    writeBytes(monitor, asBytes(IccTestProfiles::monitorRgb()));
+    writeBytes(printer, asBytes(IccTestProfiles::printerRgbLut()));
+    OutputRecipe::ProfileRef theirFile;
+    OutputRecipe::ProfileRef theirProof;
+    QString error;
+    ASSERT_TRUE(from.importProfile(monitor, &theirFile, &error)) << error.toStdString();
+    ASSERT_TRUE(from.importProfile(printer, &theirProof, &error)) << error.toStdString();
+    OutputRecipe recipe = OutputRecipe::shippedRecipes()[1].duplicate(qs("Their Lustre"));
+    recipe.fileProfile = theirFile;
+    recipe.proofProfile = theirProof;
+    OutputRecipe saved;
+    ASSERT_TRUE(from.saveRecipe(recipe, &saved, &error)) << error.toStdString();
+    const QString bundle = source.filePath(qs("export/Their Lustre.json"));
+    ASSERT_TRUE(from.exportRecipe(saved.id, bundle, true, &error)) << error.toStdString();
+
+    OutputRecipeStore to(userOnly(target));
+    to.refresh();
+    const QString ownMonitor = target.filePath(qs("in/MyMonitor.icc"));
+    const QString ownLustre = target.filePath(qs("in/Lustre.icc"));
+    writeBytes(ownMonitor, asBytes(IccTestProfiles::monitorRgb()));
+    writeBytes(ownLustre, asBytes(IccTestProfiles::outputMatrixVersion2()));
+    OutputRecipe::ProfileRef myMonitor;
+    OutputRecipe::ProfileRef myLustre;
+    ASSERT_TRUE(to.importProfile(ownMonitor, &myMonitor, &error)) << error.toStdString();
+    ASSERT_TRUE(to.importProfile(ownLustre, &myLustre, &error)) << error.toStdString();
+    ASSERT_EQ(qs("Lustre.icc"), myLustre.name);
+    OutputRecipe mine = OutputRecipe::shippedRecipes()[1].duplicate(qs("My Lustre"));
+    mine.proofProfile = myLustre;
+
+    OutputRecipe imported;
+    ASSERT_TRUE(to.importRecipe(bundle, &imported, &error)) << error.toStdString();
+
+    const QDir profiles(OutputRecipeStore::profilesFolder(userOnly(target).user));
+    EXPECT_EQ(3, profiles.entryList(QDir::Files | QDir::Hidden).size());
+    EXPECT_EQ(asBytes(IccTestProfiles::outputMatrixVersion2()), readBytes(profiles.filePath(qs("Lustre.icc"))));
+    EXPECT_EQ(Resolution::eStatusResolved, to.resolveProfile(myLustre, OutputRecipeStore::eRoleProof, false).status);
+    EXPECT_TRUE(to.usability(mine).proofUsable);
+
+    EXPECT_EQ(myMonitor.name, imported.fileProfile.name);
+    EXPECT_EQ(theirFile.sha256, imported.fileProfile.sha256);
+    EXPECT_EQ(qs("Lustre-%1.icc").arg(theirProof.sha256.left(8)), imported.proofProfile.name);
+    EXPECT_EQ(theirProof.sha256, imported.proofProfile.sha256);
+    const OutputRecipeStore::Usability u = to.usability(imported);
+    EXPECT_TRUE(u.exportUsable) << u.exportMessage.toStdString();
+    EXPECT_EQ(Resolution::eStatusResolved, u.file.status) << u.file.message.toStdString();
+    EXPECT_EQ(Resolution::eStatusResolved, u.proof.status) << u.proof.message.toStdString();
+    ASSERT_TRUE(u.proof.profile != nullptr);
+    EXPECT_EQ(theirProof.sha256, u.proof.profile->sha256Hex());
+
+    OutputRecipe again;
+    ASSERT_TRUE(to.importRecipe(bundle, &again, &error)) << error.toStdString();
+    EXPECT_EQ(3, profiles.entryList(QDir::Files | QDir::Hidden).size());
+}
+
+TEST(OutputRecipeStore, FileRefWithoutHashResolvesByName)
+{
+    QTemporaryDir tmp;
+    OutputRecipeStore store(userOnly(tmp));
+    store.refresh();
+    const QString printer = tmp.filePath(qs("in/Lustre.icc"));
+    writeBytes(printer, asBytes(IccTestProfiles::printerRgbLut()));
+    OutputRecipe::ProfileRef stored;
+    QString error;
+    ASSERT_TRUE(store.importProfile(printer, &stored, &error)) << error.toStdString();
+
+    const Resolution res = store.resolveProfile(OutputRecipe::ProfileRef::fromFile(qs("Lustre.icc"), QString()), OutputRecipeStore::eRoleProof, false);
+    EXPECT_EQ(Resolution::eStatusResolved, res.status) << res.message.toStdString();
+    ASSERT_TRUE(res.profile != nullptr);
+    EXPECT_EQ(stored.sha256, res.profile->sha256Hex());
+}

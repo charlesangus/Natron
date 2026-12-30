@@ -240,7 +240,8 @@ void applyMetadata(OIIO::ImageSpec& spec, const ImageMetadata& metadata, const s
  **/
 bool takesProfile(const std::string& formatName);
 
-// OIIO writes a JPEG profile in one APP2 segment; a larger one makes a file readers reject.
+// OIIO splits a larger JPEG profile across APP2 segments but writes the later ones at the wrong
+// offsets, so one segment is the most it writes intact.
 const std::size_t kMaxJpegProfileBytes = 65519;
 
 /**

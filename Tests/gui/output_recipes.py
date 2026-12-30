@@ -79,12 +79,9 @@ def synthetic_rgb_profile(description):
 
 
 try:
-    import NatronEngine
-    import NatronGui
     from PySide6.QtCore import Q_ARG, QMetaObject, Qt
     from PySide6.QtGui import QAction, QGuiApplication
-    from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QLabel, QLineEdit, QPushButton,
-                                   QSpinBox)
+    from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QLabel, QLineEdit, QPushButton
 
     import guitest as gt
     from guitest import check, report, require

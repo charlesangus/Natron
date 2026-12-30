@@ -940,7 +940,7 @@ Settings::initializeKnobsColorManagement()
     _recipeFolders->setHintToolTip(tr("Shared folders of output recipes, searched in order after your own. Each folder holds "
                                       "one .json file per recipe and its ICC profiles in a Profiles folder. A recipe in your "
                                       "own folder wins over a shared one with the same ID; a folder you cannot write to gives "
-                                      "read-only recipes. Paths are absolute or start with ~."));
+                                      "read-only recipes. Paths are absolute or start with ~; any other path is ignored."));
     _recipeFolders->setMultiPath(true);
     _ocioTab->addKnob(_recipeFolders);
 } // Settings::initializeKnobsColorManagement

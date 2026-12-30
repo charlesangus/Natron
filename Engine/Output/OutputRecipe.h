@@ -145,7 +145,8 @@ public:
         bool valid = false;
         int width = 0;
         int height = 0;
-        // The pixels per inch the file is written for.
+        // The pixels per inch the file is written for; zero, with sourcePpi, when the recipe's ppi
+        // is not positive, which only the print size mode refuses.
         double ppi = 0.;
         // The picture's own pixels per printed inch: below ppi means the picture is enlarged.
         double sourcePpi = 0.;
@@ -208,7 +209,8 @@ public:
 
     /**
      * @brief SHA-256 over every field that changes the written file or the proof: not the ID, the
-     * revision, the name or the notes.
+     * revision, the name or the notes, nor the size fields of the other size modes or the quality
+     * of a file type other than JPEG.
      **/
     QByteArray contentHash() const;
     QString contentHashHex() const { return QString::fromLatin1(contentHash().toHex()); }

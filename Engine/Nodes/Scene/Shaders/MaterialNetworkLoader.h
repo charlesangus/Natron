@@ -139,6 +139,23 @@ LoadResult loadMaterialNetwork(const MaterialReader::MaterialDescription& descri
                                const NodePtr& builder);
 
 /**
+ * @brief The name the load gives the node of a shader. base is the plug-in ID of its nodedef's
+ * variant or, for a placeholder, its shader id, made script-safe with namespace dots as
+ * underscores; nodeString is its nodedef's node (the shader id for a placeholder). primName is
+ * appended when it is not generic, or when shared says another shader of the same scope has the
+ * same base. A prim name is generic when, lowercased with digits and underscores removed, it is
+ * empty, "node" or "shader", is part of nodeString or is base. With no base the name is
+ * primName. The collection still makes the name unique.
+ **/
+std::string loadedShaderName(const std::string& base,
+                             const std::string& nodeString,
+                             const std::string& primName,
+                             bool shared);
+
+// base as loadedShaderName() uses it: script-safe, '.' and every other character a script name cannot hold as '_'.
+std::string loadedShaderBase(const std::string& base);
+
+/**
  * @brief The area the layout keeps for node: its size, else what a node of its ports and outputs
  * takes when drawn. Main thread.
  **/

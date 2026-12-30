@@ -17,9 +17,12 @@ and reloading the project keeps them, and Load again keeps them too. Reset To Sc
 network and the stage are the fixture's again. The node's graph and the loaded Group's each hold a
 Viewer, and Reset To Scene keeps the node's.
 
+After the load every wire in the node's graph and in the Group runs left to right, and each node is
+named after its shader type (the Mix is mtlx_mix).
+
 Shots: usd_edit_material_panel.png (the node's panel), usd_edit_material_network.png (the node's
-network), usd_edit_material_inside.png (inside the Group, edited) and usd_edit_material_viewer.png
-(the viewer).
+network as loaded), usd_edit_material_inside_loaded.png (inside the Group as loaded),
+usd_edit_material_inside.png (inside the Group, edited) and usd_edit_material_viewer.png (the viewer).
 """
 import os
 import sys
@@ -41,8 +44,12 @@ GRAPH = MATERIAL + "/NodeGraphs"
 MIX_PATH = GRAPH + "/Mix"
 LOADED_MIX = 0.3
 EDITED_MIX = 0.6
+# Prim names on the stage; the load names each node after its shader type.
 LOADED_SOURCE = "Diffuse"
 EDITED_SOURCE = "Glossy"
+MIX_NODE = "mtlx_mix"
+LOADED_SOURCE_NODE = "mtlx_oren_nayar_diffuse_bsdf"
+EDITED_SOURCE_NODE = "mtlx_dielectric_bsdf_Glossy"
 
 try:
     import math
@@ -84,6 +91,27 @@ try:
     def viewers_in(root):
         """The script names of the Viewers directly inside root."""
         return [child.getScriptName() for child in root.getChildren() if child.getPluginID() == VIEWER]
+
+    def check_flow(root, where):
+        """Checks that every wire between two nodes directly inside root, Viewers left out, leaves
+        its source's right edge left of its target's left edge."""
+        children = [c for c in root.getChildren() if c.getPluginID() != VIEWER]
+        names = set(c.getScriptName() for c in children)
+        backward = []
+        wires = 0
+        for target in children:
+            tx = target.getPosition()[0]
+            for i in range(target.getMaxInputCount()):
+                source = target.getInput(i)
+                if source is None or source.getScriptName() not in names:
+                    continue
+                wires += 1
+                sx = source.getPosition()[0]
+                sw = source.getSize()[0]
+                if sx + sw > tx:
+                    backward.append("%s -> %s (%g + %g > %g)" % (source.getScriptName(), target.getScriptName(), sx, sw, tx))
+        check(wires > 0, "%s holds wires" % where)
+        check(not backward, "every wire in %s runs left to right (%r)" % (where, backward))
 
     def dive(graph, name):
         title = pg.items(graph, "title", name)
@@ -197,8 +225,8 @@ def Xform "World" (
         check(bool(stage.GetPrimAtPath(GRAPH + "/Image")), "%s, the shaders that were not edited are on the stage" % when)
 
     def network_values(edit):
-        mix = find(edit, "Mix")
-        require(mix is not None, "the network has a Mix")
+        mix = find(edit, MIX_NODE)
+        require(mix is not None, "the network has a %s" % MIX_NODE)
         value = mix.getParam("mix")
         require(value is not None, "the Mix has a mix value")
         return mix, value.getValue(), sg.input_source(mix, "fg")
@@ -325,8 +353,10 @@ def Xform "World" (
         check(len(graph_viewers) == 1, "the node's graph holds one Viewer (%r)" % graph_viewers)
         check(len(viewers_in(group)) == 1, "the loaded Group holds one Viewer (%r)" % viewers_in(group))
         mix, value, source = network_values(edit)
-        check(abs(value - LOADED_MIX) < 1e-4 and source == LOADED_SOURCE,
+        check(abs(value - LOADED_MIX) < 1e-4 and source == LOADED_SOURCE_NODE,
               "the network holds the loaded mix and fg (%r, %r)" % (value, source))
+        check_flow(edit, "the node's graph")
+        check_flow(group, "the NodeGraphs Group")
         stage = material_stage(app, edit_name, 1)
         check_stage(stage, LOADED_MIX, LOADED_SOURCE, "loaded")
         yield from open_panel(edit)
@@ -347,6 +377,10 @@ def Xform "World" (
         require(ok, "Shift and double-click on the Group opens its graph")
         inside = sg.graph_of(group)
         require(sg.show_view(app, inside), "the Group's graph is shown")
+        saved = show_whole_graph(inside)
+        yield ("sleep", SETTLE_MS)
+        gt.shot("usd_edit_material_inside_loaded.png")
+        gf.restore_graph_pane(saved)
 
         gt.section("edit")
         mix, _, _ = network_values(edit)
@@ -358,13 +392,13 @@ def Xform "World" (
         check(fg == LOADED_SOURCE, "the link is still the loaded one (%r)" % fg)
 
         gt.section("rewire")
-        glossy = find(edit, EDITED_SOURCE)
+        glossy = find(edit, EDITED_SOURCE_NODE)
         require(glossy is not None, "the Group holds the Glossy")
         # connectInput() refuses an input that is already connected.
         mix.disconnectInput(sg.input_index(mix, "fg"))
         sg.connect(glossy, "out", mix, "fg")
         yield ("sleep", SETTLE_MS)
-        check(sg.input_source(mix, "fg") == EDITED_SOURCE, "the Mix's fg reads the Glossy")
+        check(sg.input_source(mix, "fg") == EDITED_SOURCE_NODE, "the Mix's fg reads the Glossy")
         stage = material_stage(app, edit_name, 3)
         check_stage(stage, EDITED_MIX, EDITED_SOURCE, "edited")
         saved = show_whole_graph(inside)
@@ -376,7 +410,7 @@ def Xform "World" (
         path = os.path.join(os.path.abspath(gt.OUT), "usd_edit_material.ntpz")
         host, edit = yield from pg.save_and_reload(app, path, edit_name)
         mix, value, source = network_values(edit)
-        check(abs(value - EDITED_MIX) < 1e-4 and source == EDITED_SOURCE,
+        check(abs(value - EDITED_MIX) < 1e-4 and source == EDITED_SOURCE_NODE,
               "the reloaded network keeps the edits (%r, %r)" % (value, source))
         check(str(edit.getParam("materialPath").getValue()) == MATERIAL, "the reloaded node keeps Material Path")
         stage = material_stage(host, edit_name, 4)
@@ -387,7 +421,7 @@ def Xform "World" (
         check(loaded, "Load again goes through (%s)" % edit.getMaterialLoadReport())
         yield ("sleep", SETTLE_MS)
         mix, value, source = network_values(edit)
-        check(abs(value - EDITED_MIX) < 1e-4 and source == EDITED_SOURCE,
+        check(abs(value - EDITED_MIX) < 1e-4 and source == EDITED_SOURCE_NODE,
               "the edits survive Load (%r, %r)" % (value, source))
         stage = material_stage(host, edit_name, 5)
         check_stage(stage, EDITED_MIX, EDITED_SOURCE, "reloaded and loaded")
@@ -397,7 +431,7 @@ def Xform "World" (
         check(reset, "Reset To Scene goes through (%s)" % edit.getMaterialLoadReport())
         yield ("sleep", SETTLE_MS)
         mix, value, source = network_values(edit)
-        check(abs(value - LOADED_MIX) < 1e-4 and source == LOADED_SOURCE,
+        check(abs(value - LOADED_MIX) < 1e-4 and source == LOADED_SOURCE_NODE,
               "the edits are gone from the network (%r, %r)" % (value, source))
         stage = material_stage(host, edit_name, 6)
         check_stage(stage, LOADED_MIX, LOADED_SOURCE, "reset")

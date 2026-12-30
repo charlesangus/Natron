@@ -195,16 +195,12 @@ def color_row_child(name, knob, cls, object_name=None):
     return None
 
 
-def project_width():
-    fmt = cm.natron_app().getProjectParam("outputFormat")
-    if fmt is None:
+def project_width(node_name):
+    node = cm.natron_app().getNode(node_name)
+    if node is None:
         return None
-    options = [str(o) for o in fmt.getOptions()]
-    index = fmt.getValue()
-    if not 0 <= index < len(options):
-        return None
-    m = re.search(r"(\d+)\s*x\s*(\d+)", options[index])
-    return float(m.group(1)) if m else None
+    rect = node.getOutputFormat(1, 0)
+    return float(rect.x2 - rect.x1)
 
 
 def button_with_text(name, text):
@@ -322,7 +318,7 @@ def steps():
     check(distinct_rows(transform, "translate") == 2, "in rows, each field of the translate of %s has a row of its own" % transform)
     yield ("sleep", 300)
     gt.shot("m872-transform-translate-rows.png")
-    width = project_width()
+    width = project_width(transform)
     gt.require(width is not None and width > 0, "read the project format's width (%r)" % width)
     check_row_sliders(transform, "translate", translate, 2, (-width, width))
     check_flush_right(transform, "translate")

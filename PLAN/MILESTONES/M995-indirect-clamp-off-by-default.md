@@ -49,3 +49,4 @@ Cycles stops clamping indirect light by default, so interiors lit through window
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests`, PR CI green. User UAT of the Lobby (`.local/World_Lobby.usd`, CamLobbyWide) in Cycles: window pixels read 10 to 12 after exposure (Xvfb screenshot to the user). Not applicable: GUI bench.
+- 2026-12-29 (natron-executor-7) — P2.T1 measurement, T1's scene (dome 12000 behind clear refracting glass, white diffuse cards) through `tools/moonray-deep/mr_probe` at 32 px, image 72ba24a71e445928. MoonRay's clamp is the `sample_clamping_value` scene variable (scene_rdl2 `SceneVariables.cc` ~561, default 10, 0 = off), applied after `sample_clamping_depth` non-specular bounces (default 1). Behind the glass: default 9021 max, clamp off 9617, so the default loses about 6%; frame mean 10502 vs 11058. Clear-glass refraction is specular, so the clamp only bites after the diffuse bounce, unlike Cycles.

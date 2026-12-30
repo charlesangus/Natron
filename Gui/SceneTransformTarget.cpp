@@ -382,12 +382,26 @@ makeOpEdits(const NodePtr& node,
     return true;
 }
 
-// The name of the first op the owner node authors on its prim.
-std::string
-getOwnerOpName(const NodePtr& owner)
+/**
+ * @brief The op of prim that the knobs of owner, the node findSceneTransformOwner() found for it,
+ * author: its unsuffixed translate op, else its unsuffixed transform op. Primitives, volumes and
+ * USDXformPrim author one matrix op, cameras and lights translate, rotate and scale ops. A camera
+ * reading a file with Edit Transform on authors the file's matrix op before its knobs' ops, so
+ * translate wins. Null when owner's translate knob is disabled, as a camera's is while the file
+ * drives its transform: writing it would move nothing.
+ **/
+const SceneTransformOp*
+findOwnerOp(const NodePtr& owner,
+            const SceneTransformPrim& prim)
 {
-    // USDXformPrim authors one matrix op; the other owners translate, rotate and scale ops.
-    return dynamic_cast<SceneReparentNode*>(owner->getEffectInstance().get()) ? UsdGeomXformOp::GetOpName(UsdGeomXformOp::TypeTransform).GetString() : UsdGeomXformOp::GetOpName(UsdGeomXformOp::TypeTranslate).GetString();
+    TransformKnobs knobs;
+
+    if (!owner || !getTransformKnobs(owner, &knobs) || !knobs.translate->isEnabled(0)) {
+        return nullptr;
+    }
+    const SceneTransformOp* op = findOp(prim, UsdGeomXformOp::GetOpName(UsdGeomXformOp::TypeTranslate).GetString());
+
+    return op ? op : findOp(prim, UsdGeomXformOp::GetOpName(UsdGeomXformOp::TypeTransform).GetString());
 }
 
 USDEditTransform*
@@ -928,7 +942,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
                 replacing[i].second.push_back(prim);
                 continue;
             }
-            const SceneTransformOp* op = owner ? findOp(*prim, getOwnerOpName(owner)) : nullptr;
+            const SceneTransformOp* op = findOwnerOp(owner, *prim);
             std::vector<SceneKnobEdit> edits;
             if (op && makeOpEdits(owner, SceneTransformWidget::loadMatrix(op->space), getPrimDelta(drag, prim), drag.uniformScale, drag.frame, &edits)) {
                 applySceneKnobEdits(owner, drag.frame, edits, history, text);
@@ -1049,9 +1063,9 @@ SceneTransformPolicyTarget::resolvePlacers(const SceneTransformDrag& drag) const
                 if (editOpName(owner, prim.path, &placer.opName)) {
                     placer.node = owner;
                 }
-            } else if (owner && findOp(prim, getOwnerOpName(owner))) {
+            } else if (const SceneTransformOp* ownerOp = findOwnerOp(owner, prim)) {
                 placer.node = owner;
-                placer.opName = getOwnerOpName(owner);
+                placer.opName = ownerOp->name;
             } else if (open && editOpName(open, prim.path, &placer.opName)) {
                 placer.node = open;
             }

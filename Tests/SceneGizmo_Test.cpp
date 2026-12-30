@@ -52,9 +52,13 @@
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDCard.h"
 #include "Engine/Nodes/Scene/USDCube.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
+#include "Engine/Nodes/Scene/USDVolume.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
@@ -1118,6 +1122,170 @@ TEST_F(SceneTransformOwnerTest, AReplaceTransformUpstreamOfAGraftOwnsTheGraftedP
     evaluate();
 
     EXPECT_EQ(_transform, findSceneTransformOwner(graft, "/Grp/Box", SceneEvaluationContext(viewer.id, viewer.loadSet)));
+}
+
+namespace {
+
+const PXR_NS::GfVec3d kOwnerDragMove(1., -2., 0.5);
+
+// A drag moving prim by kOwnerDragMove in the world.
+SceneTransformDrag
+makeOwnerDrag(const SceneTransformPrim& prim)
+{
+    SceneTransformDrag drag;
+
+    SceneTransformWidget::storeMatrix(PXR_NS::GfMatrix4d(1.).SetTranslate(kOwnerDragMove), drag.delta);
+    drag.prims.push_back(prim);
+    drag.tool = SceneTransform::eToolTranslate;
+    drag.frame = 1.;
+
+    return drag;
+}
+
+// Commits drag through the policy target to the scene viewed is the end of, showing shown.
+bool
+commitOwnerDrag(const NodePtr& viewed,
+                const ScenePayload& shown,
+                const SceneTransformDrag& drag)
+{
+    SceneTransformPolicyTarget::Context context;
+
+    context.viewedNode = [viewed]() {
+        return viewed;
+    };
+    context.shownScene = [shown]() {
+        return shown;
+    };
+    SceneTransformPolicyTarget target(context);
+
+    return target.commit(drag);
+}
+
+PXR_NS::GfVec3d
+getTranslate(const NodePtr& node)
+{
+    KnobDouble* knob = dynamic_cast<KnobDouble*>(node->getKnobByName(kSceneParamTranslate).get());
+
+    if (!knob) {
+        ADD_FAILURE() << node->getScriptName_mt_safe() << " has no translate knob";
+
+        return PXR_NS::GfVec3d(0.);
+    }
+
+    return PXR_NS::GfVec3d(knob->getValue(0), knob->getValue(1), knob->getValue(2));
+}
+
+/**
+ * Evaluates node, the viewed node, describes its prim at primPath as the 3D view does at the start
+ * of a drag, and commits a move of it: the owner's translate knob must take the move, and no
+ * USDEditTransform be added.
+ **/
+void
+checkOwnerTakesTheDrag(const AppInstancePtr& app,
+                       const NodePtr& node,
+                       const std::string& primPath)
+{
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+              node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+        << error;
+    SceneTransformPrim described;
+    {
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
+        PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        ASSERT_TRUE(bool(stage)) << error;
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(primPath));
+        ASSERT_TRUE(prim.IsValid()) << primPath;
+        PXR_NS::UsdGeomXformCache xforms(PXR_NS::UsdTimeCode(1.));
+        SceneTransformWidget::describePrim(prim, &xforms, 1., &described);
+    }
+    ASSERT_FALSE(described.ops.empty()) << primPath;
+
+    const PXR_NS::GfVec3d before = getTranslate(node);
+    const std::size_t nodeCount = app->getProject()->getNodes().size();
+    EXPECT_TRUE(commitOwnerDrag(node, payload, makeOwnerDrag(described)));
+    const PXR_NS::GfVec3d after = getTranslate(node);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(before[d] + kOwnerDragMove[d], after[d], 1e-9) << primPath << " dimension " << d;
+    }
+    EXPECT_EQ(nodeCount, app->getProject()->getNodes().size());
+}
+
+NodePtr
+createSceneNode(const AppInstancePtr& app,
+                const char* pluginId,
+                const std::string& primPath)
+{
+    CreateNodeArgs args(pluginId, app->getProject());
+    NodePtr node = app->createNode(args);
+    if (!node) {
+        ADD_FAILURE() << "cannot create " << pluginId;
+
+        return node;
+    }
+    KnobString* knob = dynamic_cast<KnobString*>(node->getKnobByName(kSceneParamPrimPath).get());
+    if (!knob) {
+        ADD_FAILURE() << pluginId << " has no prim path knob";
+
+        return NodePtr();
+    }
+    knob->setValue(primPath);
+
+    return node;
+}
+
+} // namespace
+
+TEST_F(SceneTransformOwnerTest, ADragOnACubeWritesItsKnobs)
+{
+    checkOwnerTakesTheDrag(_app, _cube, "/Box");
+}
+
+TEST_F(SceneTransformOwnerTest, ADragOnACardWritesItsKnobs)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    ASSERT_TRUE(bool(card));
+    checkOwnerTakesTheDrag(_app, card, "/Card");
+}
+
+TEST_F(SceneTransformOwnerTest, ADragOnACameraWritesItsKnobs)
+{
+    NodePtr camera = createSceneNode(_app, PLUGINID_NATRON_USDCAMERA, "/Cam");
+    ASSERT_TRUE(bool(camera));
+    checkOwnerTakesTheDrag(_app, camera, "/Cam");
+}
+
+TEST_F(SceneTransformOwnerTest, ADragOnALightWritesItsKnobs)
+{
+    NodePtr light = createSceneNode(_app, PLUGINID_NATRON_USDLIGHT, "/Light");
+    ASSERT_TRUE(bool(light));
+    checkOwnerTakesTheDrag(_app, light, "/Light");
+}
+
+// A volume needs a grid file to author its prim, so the prim is described by hand as USDVolume
+// authors it: one matrix op, placed by the world.
+TEST_F(SceneTransformOwnerTest, ADragOnASingleMatrixVolumeWritesItsKnobs)
+{
+    NodePtr volume = createSceneNode(_app, PLUGINID_NATRON_USDVOLUME, "/Vol");
+    ASSERT_TRUE(bool(volume));
+    SceneTransformPrim prim;
+    prim.path = "/Vol";
+    SceneTransformWidget::storeMatrix(PXR_NS::GfMatrix4d(1.), prim.world);
+    SceneTransformWidget::storeMatrix(PXR_NS::GfMatrix4d(1.), prim.parentToWorld);
+    SceneTransformOp op;
+    op.name = PXR_NS::UsdGeomXformOp::GetOpName(PXR_NS::UsdGeomXformOp::TypeTransform).GetString();
+    SceneTransformWidget::storeMatrix(PXR_NS::GfMatrix4d(1.), op.space);
+    prim.ops.push_back(op);
+
+    const PXR_NS::GfVec3d before = getTranslate(volume);
+    const std::size_t nodeCount = _app->getProject()->getNodes().size();
+    EXPECT_TRUE(commitOwnerDrag(volume, ScenePayload(), makeOwnerDrag(prim)));
+    const PXR_NS::GfVec3d after = getTranslate(volume);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(before[d] + kOwnerDragMove[d], after[d], 1e-9) << "dimension " << d;
+    }
+    EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
 }
 
 namespace {

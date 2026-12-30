@@ -766,10 +766,16 @@ TEST_F(MaterialNetworkLoaderTest, WiresRunLeftToRight)
     ASSERT_TRUE(result.nodes.count("/Flow/Graph") && result.nodes.count("/Flow/Shared") && result.nodes.count("/Flow/Chain"));
     EXPECT_EQ(result.nodes.at("/Flow/Shared").get(), inputAt(result.nodes.at("/Flow/Chain"), "in1").get());
     int parameters = 0;
+    std::set<std::string> groupInputs;
     for (const NodePtr& node : result.created) {
         parameters += effectOf<ShaderParameter>(node) ? 1 : 0;
+        if (const ShaderGroupInputNode* connector = effectOf<ShaderGroupInputNode>(node)) {
+            groupInputs.insert(connector->getSourceProperty() + " " + connector->getEffectivePortName());
+        }
     }
     EXPECT_EQ(2, parameters);
+    const std::set<std::string> expectedInputs = { "/Flow/Graph.inputs:in in", "/Flow/Graph/Inner.inputs:in in" };
+    EXPECT_TRUE(groupInputs == expectedInputs) << warningsText(result);
     const std::vector<NodeCollectionPtr> collections = loadedCollections(_graph, result);
     EXPECT_EQ(3u, collections.size());
     // Wires are drawn straight across the columns they skip, so they can cross where the layered

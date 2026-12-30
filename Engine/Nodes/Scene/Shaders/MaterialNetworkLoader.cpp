@@ -53,6 +53,7 @@
 #include <QString>
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
@@ -552,7 +553,10 @@ namespace {
         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, 0., 0);
         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, 0., 1);
         if (!name.empty()) {
-            args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, name);
+            // A Python keyword fails the node's creation outright, and USD names such as a
+            // NodeGraph's "in" input are commonly keywords. Port and Parameter names are set
+            // from the USD name, not the script name, so the suffix is not authored back.
+            args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, NATRON_PYTHON_NAMESPACE::isKeyword(name) ? (name + "_") : name);
         }
 
         return app->createNode(args);

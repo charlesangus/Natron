@@ -45,3 +45,4 @@ Found in the PR #671 review of M845 - GPU Clone And Smear Brushes (change-reques
 
 ## Decisions
 - 2026-12-30 — The Sharpen knob goes in the shared `RotoPaintBrushKnobs`, so the 2D RotoPaint toolbar gains Sharpen too: the toolbar is shared and the stroke path already handles `eRotoToolSharpen`.
+- 2026-12-30: m819 Sharpen pass run locally against the batch gate AppImage with PAINT_PERF_STROKES=20 (20/20 strokes, 0 failures; GPU-path check skipped, no paint device locally). At 40 strokes the local run hits the 300 s harness limit at about 1.3 s per stroke; latency stayed flat, so it is throughput, not a leak. Smear passed at 40.

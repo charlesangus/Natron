@@ -19,6 +19,7 @@ Acceptance sketch:
 ## Decisions
 
 - 2026-12-14 — (user) The scene viewer's purpose defaults become proxy on, render off, guide off, matching M229.
+- 2026-12-30 — `renderProgressive` (non-Storm renderers) shows guide prims when the editor asks for them, as the Storm path already does, so geometry overlays authored as guide purpose stay visible now that guide purpose defaults to off.
 
 ## Scout notes (origin/main; stub line numbers have drifted)
 
@@ -71,4 +72,3 @@ Acceptance sketch:
   - size: M
 
 **Verification gate:** ctest -R 'SceneViewport|SceneDrawBoxes|NatronUtilityPurpose' green (plus the full ctest on the remote gate); remote gate `--gui` with `Tests/gui/scene_viewer_display.py`, `Tests/gui/m602_viewer_toolbars.py`, `Tests/gui/natron_utility_viewer.py`, `Tests/gui/f22_vdb_sequence.py`, `Tests/gui/m720_level_set_display.py`; GUI failures fixed locally per the board constraint before a second gate.
-- 2026-12-30 — `renderProgressive` (non-Storm renderers) shows guide prims when the editor asks for them, as the Storm path already does, so geometry overlays authored as guide purpose stay visible now that guide purpose defaults to off.

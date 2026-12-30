@@ -89,6 +89,7 @@ private:
         .grouping = PLUGIN_GROUP_METADATA,
         .majorVersion = PLUGIN_MAJOR_NATRON_METADATACOMPARE,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/MetadataCompare.png",
         .inputs = kMetadataCompareInputs,
         // A is what passes through; B is only compared against, not the main stream it would be on a merge.
         .mainInput = 0,

@@ -509,6 +509,12 @@ public:
     Edge* getOutputArrow() const;
     Edge* getInputArrow(int inputNb) const;
 
+    /**
+     * @brief Which input edges are drawn, folding included. With @p asIfSelected, the node's
+     * Hide Inputs knob is ignored so the answer holds for the moment the node gets selected.
+     **/
+    std::vector<bool> computeEdgesVisibility(bool asIfSelected) const;
+
     // Never null: every node is built with a RadialLayout.
     ConnectorLayout* getConnectorLayout() const
     {
@@ -778,6 +784,9 @@ public:
      * @brief Black or white, whichever reads better as text drawn over @p background.
      **/
     static QColor contrastingLabelTextColor(const QColor& background);
+
+    // The WCAG 2 relative luminance of @p c, read as sRGB.
+    static double wcagRelativeLuminance(const QColor& c);
 
     /**
      * @brief The fallback badge's text for @p node: its own forced-GPU fallback text or, for a Group with none, the

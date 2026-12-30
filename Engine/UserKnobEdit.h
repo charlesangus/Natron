@@ -97,6 +97,23 @@ bool isPageOrGroupType(const std::string& typeName);
 bool isNumericType(const std::string& typeName);
 
 /**
+ * @brief The extra a new user knob of that type starts with: for an Int a display range of 0 to
+ * 100 and for a Double one of 0 to 1, so that it shows a slider, with the value range unbounded;
+ * nothing for other types.
+ **/
+Serialization::KnobExtraSerialization defaultUserKnobExtra(const std::string& typeName);
+
+/**
+ * @brief The spec the knob editor creates a new knob of that type from: the type's default extra,
+ * two options for a Choice, and a text extra marked as a label when isLabel is set.
+ **/
+UserKnobSpec newUserKnobSpec(const std::string& typeName,
+                             int dimension,
+                             const std::string& name,
+                             const std::string& label,
+                             bool isLabel);
+
+/**
  * @brief wanted made script-friendly, with a number appended when it is taken by a knob of
  * holder, a node of a Group holder or a Python keyword. With numbered set a number is always
  * appended, from 1; otherwise the free name itself comes first, then from 2.

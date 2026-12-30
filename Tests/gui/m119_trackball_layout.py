@@ -835,7 +835,10 @@ try:
         left = ap.mapToGlobal(QPoint(0, 0)).x()
         hue_right = global_rect(line_slider(ap, "Hue")).right()
         g_right = global_rect(g_slider).right() if g_slider is not None else None
-        globe_right = global_rect(globe).right()
+        # The fold button ends the row, after the Edit Mode button and the rows button.
+        row_buttons = [b for b in row.findChildren(QWidget)
+                       if b.isVisible() and b.parentWidget() is row and b.inherits("QAbstractButton")]
+        globe_right = max(global_rect(b).right() for b in row_buttons) if row_buttons else global_rect(globe).right()
         label_left = label_column_left(label_cell)
         report("NOTE panel left %r, label column left %r, Hue right %r, g right %r, last button right %r"
                % (left, label_left, hue_right, g_right, globe_right))

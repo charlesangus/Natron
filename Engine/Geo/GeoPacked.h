@@ -92,6 +92,14 @@ inline constexpr const char* kGeoViewportLodAttr = "viewportlod";
 inline constexpr const char* kGeoUsdReadPrimsAttr = "usdreadprims";
 
 /**
+ * @brief A detail string-array attribute listing every attribute a read took from USD, each as
+ * the USD property name and the geometry attribute name separated by a space ("normals N",
+ * "primvars:st uv"), without repeats. Merging details unions it, so that an attribute
+ * no input holds any more is known to have been removed rather than never read.
+ **/
+inline constexpr const char* kGeoUsdReadAttributesAttr = "usdreadattributes";
+
+/**
  * @brief Appends one packed geometry primitive per pivot point, all embedding @p contained,
  * with local bounds taken from the contained detail's points and nested packed primitives.
  * @p transforms holds one matrix per pivot. Returns the first new primitive offset; the new

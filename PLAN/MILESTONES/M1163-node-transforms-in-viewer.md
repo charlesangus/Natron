@@ -71,25 +71,25 @@ Selecting a node that has its own transform (USDCamera, USDCard, USDLight, ...) 
   - verify: `python3 tools/ci/local/syntax-check.py` passes on the touched files. A gtest on `SceneViewport` with a stub provider sees the published property follow it.
   - size: M
 
-- [ ] M1163.P2.T5 — Draw and drag the handles of selected stage nodes
+- [x] M1163.P2.T5 — Draw and drag the handles of selected stage nodes
   - files: `Gui/SceneViewport.h`/`.cpp` (`transformablePrims` ~4751, `computeSelectionFrame` ~4807, `getSelectionTransformPrims`, `setTransformPersistent` ~10404, `refreshTransformHandles` ~24672, `endHandleDrag` ~27655, `refreshEditedPivot` ~16119, `keyTransforms` ~23420)
   - approach: give the renderer a list of node target paths. `transformablePrims()` uses the persistent paths first, then the node targets when there are any, then the picked prims. `refreshTransformHandles()` resolves the selected nodes with P2.T2's function and sets that list. It runs from paints, so cache the result on the viewed node's and the selected nodes' `getHashMarkCount()`, the frame, the shown payload and the tool, as `GeoHandleResolution` does. Fill each `SceneTransformPrim::node` at the press by path, so a selection change mid-drag has no effect. Turning Persistent on freezes the current targets. For a locked or replaced node call `showTransformMessage()` once per change and queued, as `refreshGeoHandles()` does: "Turn on Edit Transform to move %1" for a file camera, and "%1 replaces this node's transform" for a Replace edit. Do not change the picked selection or its highlight.
   - verify: `python3 tools/ci/local/syntax-check.py` passes, and a `SceneViewport` gtest with a stub provider naming a USDCard shows handle targets at the card's path under all four transform tools and none under Select.
   - size: L
 
-- [ ] M1163.P2.T6 — Show a selected USDEditTransform's own handles under every transform tool
+- [x] M1163.P2.T6 — Show a selected USDEditTransform's own handles under every transform tool
   - files: `Gui/SceneViewport.cpp` (`computeOpFrame` ~4970, `getLayout` ~4838, the draw and hit-test code ~5128-5205, `getTransformNode` ~16288, `commitOpHandleDrag` ~27757), `Gui/SceneTransformWidget.cpp` (`filterHandles`)
   - approach: a USDEditTransform applies one transform to every prim it matches, each in its own frame, so it keeps the op-handle path, which already previews that correctly. When it is the last selected node, draw its op handles under Translate, Rotate, Scale and Transform as well, filtered by the tool. They replace the selection handles, so the two are never drawn or hit together. The Node Handle tool keeps using the node whose panel is open. Do not touch how the target op name is found; M864 - USDEditTransform Handles After Rename owns that.
   - verify: a gtest beside the existing `hasTransformHandles()` ones: with a USDEditTransform selected, each tool offers only its own handle kinds, and a drag writes that node's knobs.
   - size: M
 
-- [ ] M1163.P2.T7 — Let a selected geometry node own the handles
+- [x] M1163.P2.T7 — Let a selected geometry node own the handles
   - files: `Gui/SceneViewport.cpp` (`resolveGeoHandle` ~24468, `refreshGeoHandles` ~24570, `GeoHandleResolution` ~13600), `Tests/GeoTransformHandles_Test.cpp`
   - approach: under the four transform tools, before the preference is read, use the last selected node when `getGeoNodeHandles()` returns a handle and the node is enabled and upstream of the viewed node. Add the selected node and its hash mark count to the cache key. The picked components of a viewed GeoEdit still win, as now. Native geometry handles one node at a time, so several selected geometry nodes use the last one. Parts the node doesn't bind stay hidden, so GeoPrimitive shows only its scale boxes.
   - verify: gtests: a GeoPrimitive selected under Scale and Transform shows its boxes and a drag writes its size knob; a GeoTransform upstream of another moves itself and not the nearer one; a node that isn't upstream shows nothing.
   - size: M
 
-- [ ] M1163.P2.T8 — GUI script and docs for node handles
+- [x] M1163.P2.T8 — GUI script and docs for node handles
   - files: creates `Tests/gui/m1163_node_transforms.py` (follow `Tests/gui/scene_transform_policies.py` for the graph, `handles()` and drag helpers); `Engine/Nodes/Scene/docs/` pages of USDCamera, USDCard, USDCube, USDCylinder, USDSphere, USDLight, USDVolume, USDXformPrim and USDEditTransform
   - approach: for a USDCamera, USDCard, USDLight and USDVolume or USDCube under a turned USDXformPrim: select the node in the graph, choose each of the four tools, check that handles are drawn, drag one, and check that the node's knob changed, the node count didn't, and one undo restores it. Then cover a file USDCamera with Edit Transform off (no handles, message shown) and on (drag writes the knobs), two nodes selected together, a selected node with a different prim picked (the node wins), and a preference value of Always Edit Node with the card selected. Each doc page gets one or two sentences on moving the node in the 3D view.
   - verify: `tools/ci/remote/build.sh release --gui Tests/gui/m1163_node_transforms.py` prints no FAIL line.
@@ -105,3 +105,4 @@ Selecting a node that has its own transform (USDCamera, USDCard, USDLight, ...) 
 - 2026-12-29 — A selected USDEditTransform uses its op handles, not the selection handles: its one transform applies in each matched prim's own frame, which the selection preview would show wrongly (code finding).
 - 2026-12-30 — P1.T1 (43bba426ed): `findOwnerOp` returns nothing when the owner's translate knob is disabled, so a file camera with Edit Transform off keeps today's USDEditTransform fallback until Phase 2 replaces it with "no handles, plus a message". The volume case hand-builds the single-matrix prim USDVolume writes, because USDVolume needs a grid file to write one.
 - 2026-12-30 — P2.T1-T4: added `setEvaluationContextProvider()` on the viewport (it had no evaluation context of its own). P2.T4 reads the selected-node provider at paint only; filling `SceneTransformPrim::node` at press and caching resolution move to P2.T5. Replace/Append resolution tests reuse the fixture cube.
+- 2026-12-30 — P2.T5-T8 (43b6a1bfb0): resolution is cached per tool/frame/viewed node/selection/payload and frozen while a handle drags. With several geometry nodes selected, the last qualifying one owns the handles. GeoTransformHandles tests check node choice and knob writes (no viewport fixture there). The transform tools sit in the left scene toolbar already, so docs describe them as the 3D view's Translate, Rotate, Scale and Transform tools. Known gap: K under the moving tools with only a USDEditTransform selected says "Nothing to key".

@@ -46,12 +46,21 @@ NATRON_NAMESPACE_ENTER
  * @brief PyroMultigrid::solve() and PyroPressureSolver::project() on the GPU: the same hierarchy,
  * built on the CPU and uploaded as tables, the same V-cycle and CG in float. Each call submits
  * several command buffers and reads back a few words of CG state between them: once after the setup,
- * once per kIterationsPerSubmit CG iterations, and once at the end, so a solve of n iterations costs
- * about n / kIterationsPerSubmit + 3 round trips.
+ * once per kIterationsPerRead CG iterations, and once at the end, so a solve of n iterations costs
+ * about n / kIterationsPerRead + 3 round trips. Between reads, each run of kIterationsPerWait
+ * iterations is its own command buffer and fenced wait.
  **/
 class PyroPressureSolverGpu {
 public:
-    static constexpr int kIterationsPerSubmit = 8;
+    static constexpr int kIterationsPerRead = 8;
+
+    /**
+     * @brief Every CG iteration records a whole V-cycle, a few hundred dispatches at the default
+     * sweeps, and a software device under load can take seconds over each. Bounding the iterations
+     * a fenced wait covers keeps a slow device inside the wait's limit; the dispatches, and so the
+     * results, are the same as one command buffer per read.
+     **/
+    static constexpr int kIterationsPerWait = 1;
 
     PyroPressureSolverGpu() = default;
 

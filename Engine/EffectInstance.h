@@ -2954,6 +2954,18 @@ public:
     virtual RenderContextReadSet getOverriddenContextVariables(int inputNb) const;
 
     /**
+     * @brief The context input inputNb is requested under, whatever the time, when this effect
+     * renders under base (null for the empty context): what keys this effect's output, and every
+     * output below it, by the files that input reads under it (see restrictContextToNode()). A
+     * value that varies with the time is set as a binding. With out null, only whether this effect
+     * gives one for that input. Return false, the default, when it gives none, as for an effect
+     * whose input contexts do depend on the time.
+     **/
+    virtual bool getInputContextForKey(int inputNb,
+                                       const RenderContextPtr& base,
+                                       RenderContextPtr* out) const;
+
+    /**
      * @brief The contexts to request input inputNb under when this effect renders under context
      * (null for the empty context) at time/view. Return false, the default, to request it under
      * context alone. An effect returning several contexts pulls the input once per context in its

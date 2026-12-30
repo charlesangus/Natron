@@ -166,9 +166,23 @@ FileStampRegistry::instance()
     return registry;
 }
 
+namespace {
+std::atomic<U64> g_sessionStampForTesting(0);
+} // anonymous namespace
+
+void
+FileStampRegistry::setSessionStampForTesting(U64 stamp)
+{
+    g_sessionStampForTesting.store(stamp, std::memory_order_relaxed);
+}
+
 U64
 FileStampRegistry::sessionStamp()
 {
+    const U64 forTesting = g_sessionStampForTesting.load(std::memory_order_relaxed);
+    if (forTesting) {
+        return forTesting;
+    }
     static const U64 stamp = [] {
         std::random_device device;
         ContentHasher h;

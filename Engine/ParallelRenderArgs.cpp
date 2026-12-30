@@ -2079,6 +2079,70 @@ withFileStamps(const RenderContextPtr& kept,
 
     return RenderContext::Builder(kept).set(stampsName, RenderContextValue((std::int64_t)h.finalize())).build();
 }
+
+// The overlays whose input key is being computed on this thread: a cycle through an expression
+// reaches the same one again, and the key it is part of is not known yet.
+thread_local std::vector<std::pair<const Node*, int>> overlaysKeying;
+
+// A hash of the keys the inputs node's getUpstreamKeyOverlays() lists have under the contexts
+// their effects give them over kept (null for the empty context), 0 when none has one. Those keys
+// carry the stamps of the files read at overridden paths, and recursively those of farther
+// overlays, which no node hash below the overlays holds.
+U64
+overriddenFileStampsKey(const RenderContextPtr& kept,
+                        const NodePtr& node)
+{
+    const Node::KeyOverlaysPtr overlays = node->getUpstreamKeyOverlays();
+    if (!overlays || overlays->empty()) {
+        return 0;
+    }
+    const RenderContextPtr base = kept ? kept : RenderContext::empty();
+    ContentHasher h;
+    bool any = false;
+    for (const Node::KeyOverlay& overlay : *overlays) {
+        const NodePtr owner = overlay.node.lock();
+        if (!owner) {
+            continue;
+        }
+        const std::pair<const Node*, int> keying(owner.get(), overlay.inputNb);
+        if (std::find(overlaysKeying.begin(), overlaysKeying.end(), keying) != overlaysKeying.end()) {
+            continue;
+        }
+        const EffectInstancePtr effect = owner->getEffectInstance();
+        const NodePtr input = owner->getInput(overlay.inputNb);
+        RenderContextPtr overlaid;
+        if (!effect || !input || !effect->getInputContextForKey(overlay.inputNb, base, &overlaid) || !overlaid) {
+            continue;
+        }
+        struct KeyingScope {
+            explicit KeyingScope(const std::pair<const Node*, int>& keying)
+            {
+                overlaysKeying.push_back(keying);
+            }
+
+            ~KeyingScope()
+            {
+                overlaysKeying.pop_back();
+            }
+        };
+        U64 inputKey = 0;
+        {
+            const KeyingScope scope(keying);
+            inputKey = restrictContextToNode(overlaid, input, nullptr);
+        }
+        if (inputKey) {
+            h.appendI64(overlay.inputNb);
+            h.appendU64(inputKey);
+            any = true;
+        }
+    }
+    if (!any) {
+        return 0;
+    }
+    const U64 key = h.finalize();
+
+    return key ? key : 1;
+}
 } // anonymous namespace
 
 U64
@@ -2089,20 +2153,34 @@ restrictContextToNode(const RenderContextPtr& context,
     if (restricted) {
         restricted->reset();
     }
-    if (!context || context->isEmpty() || !node) {
+    if (!node) {
         return 0;
     }
-    const RenderContextReadSetConstPtr reads = node->getUpstreamContextReadSet();
-    if (!reads) {
-        return 0;
+    RenderContextPtr kept;
+    if (context && !context->isEmpty()) {
+        const RenderContextReadSetConstPtr reads = node->getUpstreamContextReadSet();
+        if (reads) {
+            kept = context->restrictTo(*reads);
+        }
     }
-    RenderContextPtr kept = context->restrictTo(*reads);
+    const RenderContextName overriddenName = RenderContextName::overriddenFileStamps();
+    if (kept && kept->find(overriddenName)) {
+        kept = RenderContext::Builder(kept).erase(overriddenName).build();
+    }
+    if (kept && kept->isEmpty()) {
+        kept.reset();
+    }
+    if (kept) {
+        kept = withSpelledVariables(context, kept, node);
+    }
+    const U64 overridden = overriddenFileStampsKey(kept, node);
+    if (kept) {
+        kept = withFileStamps(kept, node);
+    }
+    if (overridden) {
+        kept = RenderContext::Builder(kept).set(overriddenName, RenderContextValue((std::int64_t)overridden)).build();
+    }
     if (!kept || kept->isEmpty()) {
-        return 0;
-    }
-    kept = withSpelledVariables(context, kept, node);
-    kept = withFileStamps(kept, node);
-    if (kept->isEmpty()) {
         return 0;
     }
     if (restricted) {

@@ -195,6 +195,13 @@ public:
     static U64 sessionStamp();
 
     /**
+     * @brief Makes sessionStamp() return stamp, as a later launch would see another one; 0 gives
+     * the launch's own back. Callers re-key what folded the old one in (Node::invalidateAllHashes()).
+     * For tests.
+     **/
+    static void setSessionStampForTesting(U64 stamp);
+
+    /**
      * @brief Number of stat calls and directory scans made so far to stamp files, for tests
      * counting disk accesses.
      **/

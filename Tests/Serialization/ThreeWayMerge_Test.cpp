@@ -179,6 +179,34 @@ TEST(ScalarMergeState, AWholeNumberReadBackAsAnIntIsTheSameDouble)
     EXPECT_TRUE(conflicts.empty());
 }
 
+TEST(ScalarMergeState, ARowsOnlyChangeIsKept)
+{
+    const std::optional<Serialization::KnobSerialization> base = doubleKnob({ 1., 1., 1. });
+    std::optional<Serialization::KnobSerialization> theirs = base;
+    theirs->dimensionsInRows = true;
+    EXPECT_TRUE(Serialization::isDefaultKnob(*base));
+    EXPECT_FALSE(Serialization::isDefaultKnob(*theirs));
+    EXPECT_FALSE(Serialization::sameKnobState(pointer(base), pointer(theirs)));
+
+    std::optional<Serialization::KnobSerialization> merged;
+    std::vector<Serialization::MergeConflict> conflicts;
+    Serialization::ScalarKnobMergeHandler().merge(pointer(base), pointer(base), pointer(theirs), &merged, &conflicts);
+    ASSERT_TRUE(merged.has_value());
+    EXPECT_TRUE(merged->dimensionsInRows);
+    EXPECT_TRUE(conflicts.empty());
+
+    Serialization::ScalarKnobMergeHandler().merge(pointer(theirs), pointer(theirs), pointer(base), &merged, &conflicts);
+    EXPECT_FALSE(merged.has_value());
+    EXPECT_TRUE(conflicts.empty());
+
+    std::optional<Serialization::KnobSerialization> mine = doubleKnob({ 2., 1., 1. });
+    Serialization::ScalarKnobMergeHandler().merge(pointer(base), pointer(mine), pointer(theirs), &merged, &conflicts);
+    ASSERT_TRUE(merged.has_value());
+    EXPECT_TRUE(merged->dimensionsInRows);
+    EXPECT_EQ(std::get<double>(*merged->dimensions[0].value), 2.);
+    EXPECT_TRUE(conflicts.empty());
+}
+
 class TakeTheirsHandler
     : public Serialization::KnobMergeHandler {
 public:

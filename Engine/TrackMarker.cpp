@@ -189,6 +189,7 @@ TrackMarker::initializeKnobs()
     KnobDoublePtr swbbtmLeft = AppManager::createKnob<KnobDouble>(this, tr(kTrackerParamSearchWndBtmLeftLabel), 2, false);
 
     swbbtmLeft->setName(kTrackerParamSearchWndBtmLeft);
+    swbbtmLeft->setSpatial(true);
     swbbtmLeft->setDefaultValue(-searchHalfSize, 0);
     swbbtmLeft->setDefaultValue(-searchHalfSize, 1);
     swbbtmLeft->setHintToolTip( tr(kTrackerParamSearchWndBtmLeftHint) );
@@ -196,6 +197,7 @@ TrackMarker::initializeKnobs()
 
     KnobDoublePtr swbtRight = AppManager::createKnob<KnobDouble>(this, tr(kTrackerParamSearchWndTopRightLabel), 2, false);
     swbtRight->setName(kTrackerParamSearchWndTopRight);
+    swbtRight->setSpatial(true);
     swbtRight->setDefaultValue(searchHalfSize, 0);
     swbtRight->setDefaultValue(searchHalfSize, 1);
     swbtRight->setHintToolTip( tr(kTrackerParamSearchWndTopRightHint) );
@@ -204,6 +206,7 @@ TrackMarker::initializeKnobs()
 
     KnobDoublePtr ptLeft = AppManager::createKnob<KnobDouble>(this, tr(kTrackerParamPatternTopLeftLabel), 2, false);
     ptLeft->setName(kTrackerParamPatternTopLeft);
+    ptLeft->setSpatial(true);
     ptLeft->setDefaultValue(-patternHalfSize, 0);
     ptLeft->setDefaultValue(patternHalfSize, 1);
     ptLeft->setHintToolTip( tr(kTrackerParamPatternTopLeftHint) );
@@ -211,6 +214,7 @@ TrackMarker::initializeKnobs()
 
     KnobDoublePtr ptRight = AppManager::createKnob<KnobDouble>(this, tr(kTrackerParamPatternTopRightLabel), 2, false);
     ptRight->setName(kTrackerParamPatternTopRight);
+    ptRight->setSpatial(true);
     ptRight->setDefaultValue(patternHalfSize, 0);
     ptRight->setDefaultValue(patternHalfSize, 1);
     ptRight->setHintToolTip( tr(kTrackerParamPatternTopRightHint) );
@@ -218,6 +222,7 @@ TrackMarker::initializeKnobs()
 
     KnobDoublePtr pBRight = AppManager::createKnob<KnobDouble>(this, tr(kTrackerParamPatternBtmRightLabel), 2, false);
     pBRight->setName(kTrackerParamPatternBtmRight);
+    pBRight->setSpatial(true);
     pBRight->setDefaultValue(patternHalfSize, 0);
     pBRight->setDefaultValue(-patternHalfSize, 1);
     pBRight->setHintToolTip( tr(kTrackerParamPatternBtmRightHint) );
@@ -225,6 +230,7 @@ TrackMarker::initializeKnobs()
 
     KnobDoublePtr pBLeft = AppManager::createKnob<KnobDouble>(this, tr(kTrackerParamPatternBtmLeftLabel), 2, false);
     pBLeft->setName(kTrackerParamPatternBtmLeft);
+    pBLeft->setSpatial(true);
     pBLeft->setDefaultValue(-patternHalfSize, 0);
     pBLeft->setDefaultValue(-patternHalfSize, 1);
     pBLeft->setHintToolTip( tr(kTrackerParamPatternBtmLeftHint) );
@@ -232,11 +238,13 @@ TrackMarker::initializeKnobs()
 
     KnobDoublePtr centerKnob = AppManager::createKnob<KnobDouble>(this, tr(kTrackerParamCenterLabel), 2, false);
     centerKnob->setName(kTrackerParamCenter);
+    centerKnob->setSpatial(true);
     centerKnob->setHintToolTip( tr(kTrackerParamCenterHint) );
     _imp->center = centerKnob;
 
     KnobDoublePtr offsetKnob = AppManager::createKnob<KnobDouble>(this, tr(kTrackerParamOffsetLabel), 2, false);
     offsetKnob->setName(kTrackerParamOffset);
+    offsetKnob->setSpatial(true);
     offsetKnob->setHintToolTip( tr(kTrackerParamOffsetHint) );
     _imp->offset = offsetKnob;
 

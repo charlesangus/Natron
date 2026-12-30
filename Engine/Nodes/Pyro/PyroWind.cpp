@@ -63,6 +63,10 @@ PyroWind::initializeKnobs()
                                   defaults.windSpeed, 0., 10.);
     KnobDoublePtr direction = AppManager::createKnob<KnobDouble>(this, tr("Wind Direction").toStdString(), 3);
     direction->setName(kPyroWindParamWindDirection);
+    for (int d = 0; d < 3; ++d) {
+        direction->setDisplayMinimum(-10., d);
+        direction->setDisplayMaximum(10., d);
+    }
     direction->setHintToolTip(tr("The direction the wind blows in. Its length does not matter.").toStdString());
     for (int d = 0; d < 3; ++d) {
         direction->setDefaultValue(defaults.windDirection[static_cast<std::size_t>(d)], d);

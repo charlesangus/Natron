@@ -848,7 +848,18 @@ KnobGuiContainerHelper::buildKnobRow(const KnobGuiPtr& ret,
         ret->setSecret();
     }
 
-    if (knob->isNewLineActivated() && ret->shouldAddStretch()) {
+    // A knob earlier on the line that takes the spare width already ends at the row's right edge;
+    // a stretch after the last knob would split that width with it and leave a gap before the
+    // knobs that follow it.
+    bool lineFilled = false;
+    for (KnobsVec::const_iterator it = knobsOnSameLine.begin(); it != knobsOnSameLine.end(); ++it) {
+        KnobGuiPtr sibling = getKnobGui(*it);
+        if (sibling && (sibling != ret) && sibling->fillsRowWidth()) {
+            lineFilled = true;
+            break;
+        }
+    }
+    if (knob->isNewLineActivated() && ret->shouldAddStretch() && !lineFilled) {
         fieldLayout->addStretch();
     }
 

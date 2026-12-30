@@ -140,8 +140,9 @@ public:
      * @brief Reads the frame of @p pattern through the missing-frame rule, pinned to what
      * patternStamp() recorded: which files exist and their identities. A file added, removed or
      * rewritten since, before or while it is decoded, fails with
-     * FileStampRegistry::changedOnDiskMessage() until the stamp is invalidated. False with
-     * @p error set on failure; *detail is set on success.
+     * FileStampRegistry::changedOnDiskMessage() until the stamp is invalidated. The decode
+     * stops once @p effect's render is aborted. False with @p error set on failure; *detail is
+     * set on success.
      **/
     static bool readFrame(EffectInstance* effect,
                           const std::string& pattern,

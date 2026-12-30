@@ -45,12 +45,12 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief The reveal graphic of the S, T and V global trackball modes: a disc the size of its
+ * @brief The reveal graphic of the S, T and V Edit Modes: a disc the size of its
  * rect, laid out like ColorWheelWidget's, showing what a drag towards each point does, and a
  * small ring marker for the puck.
  *
  * Ring and fill are one function of the drag direction, with the ring holding the rim's colour
- * in that direction. Directions follow the gesture's sign in globalModeEdit. S runs from the
+ * in that direction. Directions follow the gesture's sign in editModeEdit. S runs from the
  * centre hue -60 degrees on the left to +60 degrees on the right, with the most chroma at the
  * top and neutral grey at the bottom, and follows the live value's hue. T is warm on the right,
  * cool on the left, magenta at the top and green at the bottom, fading to neutral grey in the
@@ -76,8 +76,8 @@ public:
     explicit ColorModeDiscWidget(QWidget* parent = nullptr);
     virtual ~ColorModeDiscWidget() OVERRIDE;
 
-    void setMode(ColorGlobalModeEnum mode);
-    ColorGlobalModeEnum getMode() const { return _mode; }
+    void setMode(ColorEditModeEnum mode);
+    ColorEditModeEnum getMode() const { return _mode; }
 
     void setBasis(const LumaBasis& basis);
     void setDisplayConverter(const DisplayConverter& converter);
@@ -121,7 +121,7 @@ private:
     struct CacheKey {
         int size = 0;
         double dpr = 0.0;
-        ColorGlobalModeEnum mode = eColorGlobalModeS;
+        ColorEditModeEnum mode = eColorEditModeS;
         int hue = 0;
         unsigned generation = 0;
         bool valid = false;
@@ -137,7 +137,7 @@ private:
     // The display's OKLab hue of each whole degree of plane hue, for the S disc.
     const std::vector<double>& planeHues() const;
 
-    ColorGlobalModeEnum _mode;
+    ColorEditModeEnum _mode;
     LumaBasis _basis;
     DisplayConverter _converter;
     unsigned _generation;

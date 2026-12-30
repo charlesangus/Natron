@@ -228,8 +228,8 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionCloseTab "closeTab"
 #define kShortcutDescActionCloseTab "Close Tab"
 
-#define kShortcutIDActionColorTrackball "colorTrackball"
-#define kShortcutDescActionColorTrackball "Engage Global Mode on the Hovered or Last-Touched Knob"
+#define kShortcutIDActionEditMode "editMode"
+#define kShortcutDescActionEditMode "Edit Mode on the Selected, Hovered or Last-Touched Knob"
 
 /////////VIEWER SHORTCUTS
 #define kShortcutIDActionLuminance "luminance"
@@ -387,6 +387,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDMouseViewer3DToggleSelection "toggleSelection"
 #define kShortcutDescMouseViewer3DToggleSelection "Toggle Selection (click or marquee)"
 
+#define kShortcutIDMouseViewer3DUVRemoveFromSelection "uvRemoveFromSelection"
+#define kShortcutDescMouseViewer3DUVRemoveFromSelection "UV Remove from Selection (click or marquee)"
+
 #define kShortcutIDMouseViewer3DMarquee "marquee"
 #define kShortcutDescMouseViewer3DMarquee "Marquee Select"
 
@@ -534,6 +537,11 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DPickPrimitives "geoPickPrimitives"
 #define kShortcutDescActionViewer3DPickPrimitives "Pick Primitives"
 
+#define kShortcutIDActionViewer3DUVPickVertices "uvPickVertices"
+#define kShortcutDescActionViewer3DUVPickVertices "UV Pick Vertices"
+#define kShortcutIDActionViewer3DUVTearOff "uvTearOff"
+#define kShortcutDescActionViewer3DUVTearOff "UV Tear Off"
+
 #define kShortcutIDActionViewer3DGrowSelection "geoGrowSelection"
 #define kShortcutDescActionViewer3DGrowSelection "Grow Selection"
 
@@ -554,6 +562,42 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DPatternSelect "geoPatternSelect"
 #define kShortcutDescActionViewer3DPatternSelect "Select by Pattern"
+
+#define kShortcutIDActionViewer3DUVSelectAll "uvSelectAll"
+#define kShortcutDescActionViewer3DUVSelectAll "UV Select All"
+
+#define kShortcutIDActionViewer3DUVInvertSelection "uvInvertSelection"
+#define kShortcutDescActionViewer3DUVInvertSelection "UV Invert Selection"
+
+#define kShortcutIDActionViewer3DUVRemovePin "uvRemovePin"
+#define kShortcutDescActionViewer3DUVRemovePin "UV Remove Pin"
+
+#define kShortcutIDActionViewer3DUVAlignUMin "uvAlignUMin"
+#define kShortcutDescActionViewer3DUVAlignUMin "UV Align U Min"
+
+#define kShortcutIDActionViewer3DUVAlignUMax "uvAlignUMax"
+#define kShortcutDescActionViewer3DUVAlignUMax "UV Align U Max"
+
+#define kShortcutIDActionViewer3DUVAlignUCentre "uvAlignUCentre"
+#define kShortcutDescActionViewer3DUVAlignUCentre "UV Align U Centre"
+
+#define kShortcutIDActionViewer3DUVAlignVMin "uvAlignVMin"
+#define kShortcutDescActionViewer3DUVAlignVMin "UV Align V Min"
+
+#define kShortcutIDActionViewer3DUVAlignVMax "uvAlignVMax"
+#define kShortcutDescActionViewer3DUVAlignVMax "UV Align V Max"
+
+#define kShortcutIDActionViewer3DUVAlignVCentre "uvAlignVCentre"
+#define kShortcutDescActionViewer3DUVAlignVCentre "UV Align V Centre"
+
+#define kShortcutIDActionViewer3DUVStraighten "uvStraighten"
+#define kShortcutDescActionViewer3DUVStraighten "UV Straighten"
+
+#define kShortcutIDActionViewer3DUVStraightenEvenly "uvStraightenEvenly"
+#define kShortcutDescActionViewer3DUVStraightenEvenly "UV Straighten Evenly"
+
+#define kShortcutIDActionViewer3DToggleUVView "toggleUVView"
+#define kShortcutDescActionViewer3DToggleUVView "Toggle UV View"
 
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"
@@ -749,6 +793,48 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionGraphExpandGroup "expandGroup"
 #define kShortcutDescActionGraphExpandGroup "Expand Group"
+
+#define kShortcutIDActionGraphAnchor "anchor"
+#define kShortcutDescActionGraphAnchor "Anchor"
+
+#define kShortcutIDActionGraphCreateAnchor "createAnchor"
+#define kShortcutDescActionGraphCreateAnchor "Create Anchor"
+
+#define kShortcutIDActionGraphCreateAnchorLink "createAnchorLink"
+#define kShortcutDescActionGraphCreateAnchorLink "Create Link"
+
+#define kShortcutIDActionGraphCreateLocalLink "createLocalLink"
+#define kShortcutDescActionGraphCreateLocalLink "Create Local Link"
+
+#define kShortcutIDActionGraphJumpToAnchor "jumpToAnchor"
+#define kShortcutDescActionGraphJumpToAnchor "Jump To Anchor"
+
+#define kShortcutIDActionGraphCycleAnchorLinks "cycleAnchorLinks"
+#define kShortcutDescActionGraphCycleAnchorLinks "Cycle Anchor Links"
+
+#define kShortcutIDActionGraphFindAnchor "findAnchor"
+#define kShortcutDescActionGraphFindAnchor "Find Anchor"
+
+#define kShortcutIDActionGraphLinkToAnchor "linkToAnchor"
+#define kShortcutDescActionGraphLinkToAnchor "Link To Anchor"
+
+#define kShortcutIDActionGraphLabelLarge "labelLarge"
+#define kShortcutDescActionGraphLabelLarge "Label Large"
+
+#define kShortcutIDActionGraphLabelMedium "labelMedium"
+#define kShortcutDescActionGraphLabelMedium "Label Medium"
+
+#define kShortcutIDActionGraphLabelSmall "labelSmall"
+#define kShortcutDescActionGraphLabelSmall "Label Small"
+
+#define kShortcutIDActionGraphAppendToLabel "appendToLabel"
+#define kShortcutDescActionGraphAppendToLabel "Append To Label"
+
+#define kShortcutIDActionGraphNavigateBack "navigateBack"
+#define kShortcutDescActionGraphNavigateBack "Navigate Back"
+
+#define kShortcutIDActionGraphNavigateForward "navigateForward"
+#define kShortcutDescActionGraphNavigateForward "Navigate Forward"
 
 #define kShortcutIDActionGraphConnectSelectedToLast "connectSelectedToLast"
 #define kShortcutDescActionGraphConnectSelectedToLast "Connect Later-Selected Nodes into First Selected"

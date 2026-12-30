@@ -1115,7 +1115,7 @@ PhotoLibraryPanel::Implementation::updateThumbnailTask()
     }
     const int done = model->thumbnailWorkDone();
     const int total = std::max(done, model->thumbnailWorkTotal());
-    thumbnailTask->setMessage(tr("%1 of %2 thumbnails").arg(done).arg(total));
+    thumbnailTask->setMessage(model->thumbnailWorkMessage());
     const double fraction = total > 0 ? static_cast<double>(done) / total : 0.;
     thumbnailTask->updateProgressBar(fraction, fraction);
     panel->setProperty("natronPhotoLibraryThumbnailTask", true);

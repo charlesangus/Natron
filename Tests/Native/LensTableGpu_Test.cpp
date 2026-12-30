@@ -303,6 +303,13 @@ expectSolvedByTracer(const LensTable& table,
 }
 
 #ifdef NATRON_HAVE_GPU
+// The table-wide bound over every u, at a thin-lens radius of 1 and a radius at infinity of 0.5.
+double
+tableReach(const LensTable& table)
+{
+    return std::max(table.absMax() * 0.5, table.relEnd());
+}
+
 // makeLensEntries() with the meshes unpacked, as the build does on its pool.
 bool
 makeUnpacked(gpu::GpuRuntime& vk,
@@ -424,7 +431,7 @@ expectFinishedAlike(const LensTable& cpu,
     EXPECT_GT(reaches.all, 0) << name;
     EXPECT_LE(reaches.over, kReachesApart * reaches.all) << name;
     EXPECT_LE(beyond.over + moved, kExtrapolatedFeet * beyond.all) << name;
-    EXPECT_NEAR(cpu.reach(1., 0.5), gpu.reach(1., 0.5), kReachTolerance * cpu.reach(1., 0.5)) << name;
+    EXPECT_NEAR(tableReach(cpu), tableReach(gpu), kReachTolerance * tableReach(cpu)) << name;
     std::cout << name << ": " << whole.points.size() << " entries finished on the device, " << held << " held, worst reach off by " << worstReach << " of it; " << beyond.over
               << " of " << beyond.all << " mesh values apart, " << moved << " on one side alone" << std::endl;
 }
@@ -1389,7 +1396,7 @@ TEST(LensTableGpu, PiecesMakeTheSameTable)
         }
         EXPECT_LE(meshApart(a, b, a.mesh, b.mesh), std::max(kLandingToleranceMm, kLandingShare * extent)) << "task " << t << ", the build's is " << left;
     }
-    EXPECT_NEAR(cpu->reach(1., 0.5), mixed->reach(1., 0.5), kReachTolerance * cpu->reach(1., 0.5));
+    EXPECT_NEAR(tableReach(*cpu), tableReach(*mixed), kReachTolerance * tableReach(*cpu));
 
     // Only the finished table comes back: each entry's words and outline, every item's reach and its mesh's
     // upper half.
@@ -1546,7 +1553,7 @@ TEST(LensTableGpu, TheBuildFinishesOnlyWhatIsAroundItsOwnEntries)
         EXPECT_GT(finished, parts.size() / 2) << one.file;
         EXPECT_LT(finished, parts.size()) << one.file;
         EXPECT_EQ(job.fieldSide > 0, held > 0) << one.file;
-        EXPECT_NEAR(plain->reach(1., 0.5), mixed->reach(1., 0.5), kReachTolerance * plain->reach(1., 0.5)) << one.file;
+        EXPECT_NEAR(tableReach(*plain), tableReach(*mixed), kReachTolerance * tableReach(*plain)) << one.file;
         std::cout << one.file << ": " << finished << " of " << parts.size() << " entries finished on the device, " << held << " held" << std::endl;
     }
 #endif

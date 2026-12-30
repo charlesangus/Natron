@@ -1229,6 +1229,24 @@ public:
     void clearTransformHandles();
 
     /**
+     * @brief Under the Translate, Rotate, Scale and Transform tools, draws the op's handles set
+     * by setTransformHandles() filtered by the tool, in place of the selection's, as for the
+     * USDEditTransform selected in the node graph. Off, only the Node Handle tool shows them.
+     **/
+    void setTransformHandlesUnderTools(bool underTools);
+
+    /**
+     * @brief The prims of the nodes selected in the node graph, which the selection's handles sit
+     * on instead of the selected prims, and the node whose knobs a drag of each writes, the last
+     * selected last. Active with no prims, no selection handles are drawn: a selected node wins
+     * over the selected prims even when it cannot be moved.
+     **/
+    void setNodeTransformTargets(const std::vector<std::string>& paths, const std::vector<NodeWPtr>& nodes);
+
+    // The selected prims own the selection's handles again.
+    void clearNodeTransformTargets();
+
+    /**
      * @brief Draws the current tool's handles on the frame at @p origin with @p axes (three world
      * axes, X first), for dragging picked geometry components, until clearComponentHandles(); with
      * @p peak, also the handle that moves points along their normals. They take the place of the
@@ -1297,8 +1315,9 @@ public:
     double getTransformHandleScale() const;
 
     /**
-     * @brief Persistent: the selection's handles stay on the prims selected now, whatever is
-     * selected later, and clear when none of them is left.
+     * @brief Persistent: the selection's handles stay on the prims they sit on now, the selected
+     * nodes' or else the selected prims, whatever is selected later, and clear when none of them
+     * is left.
      **/
     void setTransformPersistent(bool persistent);
 
@@ -3229,8 +3248,12 @@ private:
      **/
     void publishTransformState();
 
-    // Resolves the selected nodes against the viewed scene into natronSceneTransformNodes.
-    void publishSelectedNodeTargets();
+    /**
+     * @brief Resolves the selected nodes against the viewed scene into natronSceneTransformNodes,
+     * gives the renderer the prims of those the handles move, and says why a selected node that
+     * cannot be moved has none. Kept while a handle is dragged.
+     **/
+    void refreshSelectedNodeTargets();
 
     // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode, and the natronSceneUVSnap* properties.
     void publishSnapState();

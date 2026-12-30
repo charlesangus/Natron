@@ -380,6 +380,13 @@ bool geoTransformGroupMatches(const NodePtr& node, const GeoDetail* detail, cons
 NodePtr findGeoHandleOwner(const NodePtr& viewed, const GeoDetail* detail, const GeoComponentSelection& selection);
 
 /**
+ * @brief The last of @p selected that offers geometry handles at @p time, is enabled, and is
+ * viewed or upstream of it through any input: the node the moving tools edit when it is selected
+ * in the node graph, whatever the Viewer 3D Transform Target preference says. Null when none is.
+ **/
+NodePtr findSelectedGeoHandleNode(const NodePtr& viewed, const std::vector<NodePtr>& selected, double time);
+
+/**
  * @brief Creates a GeoTransform with its pivot at @p pivot and inserts it after viewed, taking
  * viewed's place in every input it fed, the viewer's included. Its group and group type select
  * @p selection, picked on @p detail; an empty selection leaves the group empty, transforming

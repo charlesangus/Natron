@@ -59,6 +59,12 @@ and Edit Exposure does not unlock the lens.
 The transform is translate (double), rotate in the chosen order (degrees) and scale
 (scale x Uniform Scale), authored as the prim's xformOpOrder.
 
+With the node selected in the node graph, the 3D view's Translate, Rotate, Scale and
+Transform tools draw their handles on its prim, even when another prim is picked, and a
+drag writes this node's transform knobs as one undoable edit, adding no node. With Read
+From File on, the handles show only while Edit Transform is on; otherwise the view shows
+none and says to turn it on.
+
 Knobs that are not animated author default values. An animated knob (keyframes or
 an expression) authors a time sample at every frame of the project range, at
 timecode `frame x timeCodesPerSecond / project fps`; the layer's

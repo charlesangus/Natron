@@ -751,14 +751,16 @@ protected:
         return _app->createNode(args);
     }
 
-    // Evaluates the transform and shows its scene at frame 1, as the viewer does after an edit.
-    void showScene()
+    // Evaluates node, the transform by default, and shows its scene at frame 1, as the viewer does
+    // after an edit.
+    void showScene(const NodePtr& node = NodePtr())
     {
         ScenePayload payload;
         std::string error;
+        const NodePtr shown = node ? node : _transform;
 
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
-                  _transform->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+                  shown->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
             << error;
         _viewport->setScene(payload, 1., 24.);
         // The viewport's worker syncs its stage, which the handles are placed from. The load thread
@@ -793,6 +795,24 @@ protected:
             }
         } while (*busy && (timer.elapsed() < 30000));
         return handle;
+    }
+
+    // The prims the selection's handles sit on, as a press would take them, waiting out a reader.
+    bool selectionTargets(SceneTransformDrag* drag)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        bool busy = false;
+        bool found = false;
+        do {
+            busy = false;
+            found = _viewport->getRenderer().getSelectionTransformPrims(1., drag, &busy);
+            if (busy) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            }
+        } while (busy && (timer.elapsed() < 30000));
+
+        return found;
     }
 
     // A drag whose press, move or release found the stage held is written once the holder lets go
@@ -1038,6 +1058,60 @@ TEST_F(SceneGizmoDragTest, OnlyTheNodeHandleToolDrawsTheNodesHandles)
     EXPECT_FALSE(_viewport->drawsHandleOf(usdPaint));
     EXPECT_TRUE(_viewport->drawsHandleOf(geoPaint));
     _viewport->setGeometryContext(false);
+}
+
+// A selected USDEditTransform draws its op's handles under each moving tool, filtered by the tool
+// and in place of the selection's, and a drag of them writes it, its panel closed.
+TEST_F(SceneGizmoDragTest, ASelectedEditTransformShowsItsOwnHandlesUnderEachTool)
+{
+    NodePtr transform = _transform;
+    std::vector<NodePtr> selection = { transform };
+    _viewport->setTransformNodeProvider([]() {
+        return NodePtr();
+    });
+    _viewport->setViewedNodeProvider([transform]() {
+        return transform;
+    });
+    _viewport->setSelectedNodesProvider([&selection]() {
+        return selection;
+    });
+    _viewport->selectPaths(QStringList { QString::fromUtf8("/Thing") });
+    const int tools[] = { SceneTransform::eToolTranslate, SceneTransform::eToolRotate, SceneTransform::eToolScale, SceneTransform::eToolTransform };
+    for (int tool : tools) {
+        SCOPED_TRACE(testing::Message() << "tool " << tool);
+        _viewport->setTransformTool(tool);
+        _viewport->refreshTransformHandles();
+        EXPECT_TRUE(_viewport->getRenderer().hasTransformHandles());
+        EXPECT_FALSE(_viewport->getRenderer().hasSelectionHandles());
+        std::vector<int> handles;
+        std::vector<double> pixels, frame;
+        bool busy = false;
+        ASSERT_TRUE(_viewport->getRenderer().getDrawnTransformHandles(kSize, kSize, &handles, &pixels, &frame, &busy));
+        EXPECT_FALSE(handles.empty());
+        for (int handle : handles) {
+            EXPECT_TRUE(SceneTransformWidget::isToolHandle((SceneTransform::ToolEnum)tool, handle)) << "handle " << handle;
+        }
+    }
+
+    _viewport->setTransformTool(SceneTransform::eToolTranslate);
+    _viewport->refreshTransformHandles();
+    const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
+    bool busy = false;
+    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), hitTestUntilNotBusy(press, &busy));
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+    waitForDeferredInput();
+    const double moved = 20. * kPixel;
+    EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved) << deferredInputState();
+    EXPECT_EQ(1, _history.count());
+
+    // Not selected, the node's handles are the Node Handle tool's alone again, and the picked prim
+    // gets the selection's.
+    selection.clear();
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getRenderer().hasSelectionHandles());
+    _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
 }
 
 TEST_F(SceneGizmoDragTest, NoHandlesWithoutAMatchOrANode)
@@ -1287,6 +1361,94 @@ createSceneNode(const AppInstancePtr& app,
 }
 
 } // namespace
+
+// A selected card owns the selection's handles under the four moving tools, and none under Select.
+TEST_F(SceneGizmoDragTest, ASelectedCardOwnsTheHandlesUnderTheMovingTools)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    ASSERT_TRUE(bool(card));
+    std::vector<NodePtr> selection;
+    _viewport->setViewedNodeProvider([card]() {
+        return card;
+    });
+    _viewport->setSelectedNodesProvider([&selection]() {
+        return selection;
+    });
+    showScene(card);
+
+    // A prim picked with no node selected moves by the preference's policy, named by no node.
+    _viewport->selectPaths(QStringList { QString::fromUtf8("/Card") });
+    _viewport->setTransformTool(SceneTransform::eToolTranslate);
+    _viewport->refreshTransformHandles();
+    SceneTransformDrag drag;
+    ASSERT_TRUE(selectionTargets(&drag));
+    ASSERT_EQ(1u, drag.prims.size());
+    EXPECT_FALSE(bool(drag.prims.front().node.lock()));
+    _viewport->selectPaths(QStringList());
+
+    selection = { card };
+    const int tools[] = { SceneTransform::eToolTranslate, SceneTransform::eToolRotate, SceneTransform::eToolScale, SceneTransform::eToolTransform };
+    for (int tool : tools) {
+        SCOPED_TRACE(testing::Message() << "tool " << tool);
+        _viewport->setTransformTool(tool);
+        _viewport->refreshTransformHandles();
+        EXPECT_TRUE(_viewport->getRenderer().hasSelectionHandles());
+        SceneTransformDrag targets;
+        ASSERT_TRUE(selectionTargets(&targets));
+        ASSERT_EQ(1u, targets.prims.size());
+        EXPECT_EQ(std::string("/Card"), targets.prims.front().path);
+        EXPECT_TRUE(targets.prims.front().node.lock() == card);
+    }
+
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _viewport->refreshTransformHandles();
+    SceneTransformDrag none;
+    EXPECT_FALSE(selectionTargets(&none));
+    _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
+}
+
+// A file camera whose transform the file drives shows no handles, even on its picked prim, and
+// says to turn on Edit Transform; once it is on, the camera owns the handles.
+TEST_F(SceneGizmoDragTest, AFileCameraShowsNoHandlesUntilEditTransformIsOn)
+{
+    NodePtr camera = createSceneNode(_app, PLUGINID_NATRON_USDCAMERA, "/Cam");
+    ASSERT_TRUE(bool(camera));
+    KnobFile* file = dynamic_cast<KnobFile*>(camera->getKnobByName(kUSDCameraParamFile).get());
+    KnobBool* readFromFile = dynamic_cast<KnobBool*>(camera->getKnobByName(kUSDCameraParamReadFromFile).get());
+    KnobBool* editTransform = dynamic_cast<KnobBool*>(camera->getKnobByName(kUSDCameraParamEditTransform).get());
+    ASSERT_TRUE(file != NULL);
+    ASSERT_TRUE(readFromFile != NULL);
+    ASSERT_TRUE(editTransform != NULL);
+    file->setValue(std::string(NATRON_TESTS_FIXTURES_DIR "/scene-camera-tracked.usda"));
+    readFromFile->setValue(true);
+    editTransform->setValue(false);
+    std::vector<NodePtr> selection = { camera };
+    _viewport->setViewedNodeProvider([camera]() {
+        return camera;
+    });
+    _viewport->setSelectedNodesProvider([&selection]() {
+        return selection;
+    });
+    showScene(camera);
+    _viewport->selectPaths(QStringList { QString::fromUtf8("/Cam") });
+    _viewport->setTransformTool(SceneTransform::eToolTranslate);
+    _viewport->refreshTransformHandles();
+    QCoreApplication::processEvents();
+
+    SceneTransformDrag drag;
+    EXPECT_FALSE(selectionTargets(&drag));
+    const QString message = _viewport->property("natronSceneTransformMessage").toString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Edit Transform"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromStdString(camera->getLabel()))) << message.toStdString();
+
+    editTransform->setValue(true);
+    showScene(camera);
+    _viewport->refreshTransformHandles();
+    ASSERT_TRUE(selectionTargets(&drag));
+    ASSERT_EQ(1u, drag.prims.size());
+    EXPECT_TRUE(drag.prims.front().node.lock() == camera);
+    _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
+}
 
 TEST_F(SceneTransformOwnerTest, ADragOnACubeWritesItsKnobs)
 {

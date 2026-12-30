@@ -40,8 +40,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
@@ -901,6 +903,42 @@ findGeoHandleOwner(const NodePtr& viewed,
             next = input;
         }
         node = next;
+    }
+
+    return NodePtr();
+}
+
+NodePtr
+findSelectedGeoHandleNode(const NodePtr& viewed,
+                          const std::vector<NodePtr>& selected,
+                          double time)
+{
+    if (!viewed) {
+        return NodePtr();
+    }
+    std::set<Node*> upstream;
+    std::vector<NodePtr> pending = { viewed };
+    while (!pending.empty()) {
+        NodePtr node = pending.back();
+        pending.pop_back();
+        if (!node || !upstream.insert(node.get()).second) {
+            continue;
+        }
+        const int inputs = node->getNInputs();
+        for (int i = 0; i < inputs; ++i) {
+            pending.push_back(node->getInput(i));
+        }
+    }
+    for (std::vector<NodePtr>::const_reverse_iterator it = selected.rbegin(); it != selected.rend(); ++it) {
+        const NodePtr& node = *it;
+        if (!node || node->isNodeDisabled() || !upstream.count(node.get())) {
+            continue;
+        }
+        const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(node->getEffectInstance().get());
+        std::vector<GeoNodeHandle> handles;
+        if (native && native->getGeoNodeHandles(time, &handles) && !handles.empty()) {
+            return node;
+        }
     }
 
     return NodePtr();

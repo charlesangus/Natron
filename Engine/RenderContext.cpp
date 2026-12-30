@@ -220,6 +220,12 @@ RenderContextName::viewerDisplay()
     return RenderContextName("viewer", "display");
 }
 
+RenderContextName
+RenderContextName::viewerProcess(const std::string& name)
+{
+    return RenderContextName("viewerProcess", name);
+}
+
 bool
 RenderContextName::isOneUse() const
 {

@@ -970,9 +970,12 @@ ViewerGL::Implementation::initializeCheckerboardTexture(bool mustCreateTexture)
 }
 
 ProjectColorManagement::DisplayProcessorPtr
-ViewerGL::Implementation::getDisplayProcessor() const
+ViewerGL::Implementation::getDisplayProcessor(int textureIndex) const
 {
     ViewerInstance* node = _this->getInternalNode();
+    if (node && (textureIndex >= 0)) {
+        return node->getDisplayProcessor(textureIndex);
+    }
     AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
     ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
@@ -1192,7 +1195,7 @@ ViewerGL::Implementation::activateShaderRGB(int texIndex)
     if (shaderFailed) {
         return false;
     }
-    ProjectColorManagement::DisplayProcessorPtr processor = getDisplayProcessor();
+    ProjectColorManagement::DisplayProcessorPtr processor = getDisplayProcessor(texIndex);
     if (!shaderRGB || !processor || (processor->cacheID != shaderCacheID)) {
         if (!buildShaderRGB(processor)) {
             return false;

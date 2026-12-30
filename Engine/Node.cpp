@@ -127,6 +127,7 @@
 #include "Engine/VectorFollowKnobs.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
+#include "Engine/ViewerProcess.h"
 
 #include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
@@ -6769,6 +6770,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     if (TemplateNode* isTemplate = dynamic_cast<TemplateNode*>(_imp->effect.get())) {
         isTemplate->onNodeDeactivated();
     }
+    if (!beingDestroyed) {
+        ViewerProcess::onGraphChanged(getApp());
+    }
 
     ///If the node is a group, deactivate all nodes within the group
     NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
@@ -7057,6 +7061,7 @@ Node::activate(const std::list<NodePtr> & outputsToRestore,
     if (group) {
         group->notifyNodeActivated( shared_from_this() );
     }
+    ViewerProcess::onGraphChanged(getApp());
     Q_EMIT activated(triggerRender);
     if (!getForcedGpuFallbackText().empty()) {
         notifyEnclosingGroupsOfForcedGpuFallback(*this);

@@ -423,9 +423,10 @@ public:
     bool activateShaderRGB(int texIndex);
 
     /**
-     * @brief The processor for the current display, view and look, from the project's working space.
+     * @brief The processor for the current display, view and look, from the project's working space;
+     * with textureIndex 0 or 1, the one that texture is drawn with (see ViewerInstance::getDisplayProcessor()).
      **/
-    ProjectColorManagement::DisplayProcessorPtr getDisplayProcessor() const;
+    ProjectColorManagement::DisplayProcessorPtr getDisplayProcessor(int textureIndex = -1) const;
 
     /**
      * @brief Rebuilds shaderRGB and its LUT textures from \p processor. On failure logs the

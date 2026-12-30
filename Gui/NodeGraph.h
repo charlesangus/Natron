@@ -280,6 +280,11 @@ public:
     void pushUndoCommand(QUndoCommand* command, const NodesGuiList& touchedNodes);
 
     /**
+     * @brief As wrapSelectionAsViewerProcess(), returning the group, null when nothing is selected.
+     **/
+    NodePtr createViewerProcessFromSelection();
+
+    /**
      * @brief Whether Make I-Node applies to the selection: one node with an exact I-variant, or a
      * selection a loop can wrap. reason, when given, receives why not.
      **/
@@ -560,6 +565,9 @@ public Q_SLOTS:
     void extractSelectedNode();
 
     void createGroupFromSelection();
+
+    // Groups the selection, then turns the group into a Viewer Process (see ViewerProcess::convertGroup()).
+    void wrapSelectionAsViewerProcess();
 
     void expandSelectedGroups();
 

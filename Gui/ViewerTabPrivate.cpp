@@ -112,6 +112,7 @@ ViewerTabPrivate::ViewerTabPrivate(ViewerTab* publicInterface,
     , viewerDisplay(NULL)
     , viewerView(NULL)
     , viewerLook(NULL)
+    , viewerProcessButton(NULL)
     , populatingDisplayTransform(false)
     , colorManagement()
     , configChangedCallbackId(-1)

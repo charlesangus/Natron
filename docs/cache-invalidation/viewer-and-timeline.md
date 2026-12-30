@@ -45,6 +45,7 @@ ViewerInstance.cpp:1367-1382, the CPU store key at :2261-2279 and the device sto
 | `_alphaChannelFullName` | alpha layer ID + alpha channel name | only if non-empty | yes |
 | `_useShaders` | `depth == eImageBitDepthFloat` | no | only through the gain clause |
 | `_draftMode` | `isDraftMode` | yes (:118) | yes |
+| `_processKey` | 0 without a Viewer Process, else the process root's render-context key (`viewerProcessKey`) | yes | yes |
 | holder | `getNode().get()` (`getCacheHolderID`) | no | used by `getViewerCachedFrames` |
 
 `_useShaders` is a function of `_bitDepth`, which is hashed, so leaving it out is consistent.
@@ -119,6 +120,18 @@ transform, so skipping them in that mode is correct.
   `stopRender` clears the playback buffer (:1260-1263). Frames started after the edit read the new
   hash. A frame in flight keeps the hash it captured (V1). The line follows on the next upload.
 
+### Viewer Process
+
+A viewer showing its input through a Viewer Process (`docs/design/viewer-process.md`) renders the
+group's Output under a render context naming the input (`viewerProcess.input`), its hash
+(`viewerProcess.inputHash`) and, when Gain Order is Before Process and gain is not 1, the gain
+(`viewerProcess.gain`). Only the ViewerProcessInput and the nodes downstream of it in the group
+read these entries, so their keys move with the input, an edit upstream of it, or the gain, and
+the input's own keys do not. The viewer's `FrameKey` adds `_processKey`, so a texture drawn through
+a process never answers for the same input drawn without one or through another process. Process
+Output and the After Process gain act like gain and the display transform: Display Encoded swaps
+in a no-op display transform, so both reach the key only without shaders.
+
 ## Not invalidated by
 
 - An edit that changes nothing in `FrameKey`, by design.
@@ -132,6 +145,9 @@ transform, so skipping them in that mode is correct.
 ## Covered by tests
 
 - Seeded stress (`Tests/CacheStress.h`): `CacheStressTest.ViewerABProbe` renders the viewer's B input through the caches and checks that one viewer key (shown input, viewer hash, time, mipmap) never answers two different images. `Tests/gui/cache_invalidation_viewer.py` disconnects an STMap's Map while idle, during a scrub and during playback, and reads back the viewer and the cached-frames line.
+- `Tests/ViewerProcess_Test.cpp`, `Tests/Native/ViewerProcessInput_Test.cpp`, and in
+  `Tests/ViewerDisplayTransform_Test.cpp` `DifferentProcessesGiveDifferentFrameKeys`,
+  `NoProcessKeepsTheKeyOfAViewerWithout` and `AGainBeforeTheProcessChangesTheProcessContext`.
 - `Tests/ViewerDisplayTransform_Test.cpp:340` (`DifferentViewsGiveDifferentFrameKeys`), `:403`
   (`FrameKeyHashDependsOnTransformWithoutShaders`), `:415` (`FrameKeyHashIgnoresTransformWithShaders`).
 - `Tests/HashInvariants_Test.cpp:773` (`ViewerCachedFramesListTheCurrentHashAndLevelInRam`).

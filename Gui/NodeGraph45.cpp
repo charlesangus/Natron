@@ -55,6 +55,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
+#include "Engine/ViewerProcess.h"
 
 #include "Gui/BackdropGui.h"
 #include "Gui/DialogButtonBox.h"
@@ -695,6 +696,31 @@ NodeGraph::createGroupFromSelection()
     if ( !_imp->_selection.empty() ) {
         pushUndoCommand(new GroupFromSelectionCommand(this, _imp->_selection), _imp->_selection);
     }
+}
+
+void
+NodeGraph::wrapSelectionAsViewerProcess()
+{
+    const NodePtr group = createViewerProcessFromSelection();
+    (void)group;
+}
+
+NodePtr
+NodeGraph::createViewerProcessFromSelection()
+{
+    if (_imp->_selection.empty()) {
+        return NodePtr();
+    }
+    GroupFromSelectionCommand* command = new GroupFromSelectionCommand(this, _imp->_selection);
+    pushUndoCommand(command, _imp->_selection);
+    const NodeGuiPtr groupGui = command->getGroup();
+    const NodePtr group = groupGui ? groupGui->getNode() : NodePtr();
+    if (!group || !ViewerProcess::convertGroup(group)) {
+        return NodePtr();
+    }
+    ViewerProcess::refreshAll(group->getApp());
+
+    return group;
 }
 
 void

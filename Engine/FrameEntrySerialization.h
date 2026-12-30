@@ -55,7 +55,8 @@ GCC_DIAG_ON(unused-parameter)
 #define FRAME_KEY_INTRODUCES_DRAFT 7
 #define FRAME_KEY_INTRODUCES_CACHE_HOLDER_ID 8
 #define FRAME_KEY_REPLACES_LUT_WITH_DISPLAY_TRANSFORM_HASH 9
-#define FRAME_KEY_VERSION FRAME_KEY_REPLACES_LUT_WITH_DISPLAY_TRANSFORM_HASH
+#define FRAME_KEY_INTRODUCES_PROCESS_KEY 10
+#define FRAME_KEY_VERSION FRAME_KEY_INTRODUCES_PROCESS_KEY
 
 NATRON_NAMESPACE_ENTER
 
@@ -109,6 +110,11 @@ FrameKey::serialize(Archive & ar,
 
     if (version >= FRAME_KEY_INTRODUCES_CACHE_HOLDER_ID) {
         ar & ::boost::serialization::make_nvp("HolderID", _holderID);
+    }
+    if (version >= FRAME_KEY_INTRODUCES_PROCESS_KEY) {
+        ar& ::boost::serialization::make_nvp("ProcessKey", _processKey);
+    } else {
+        _processKey = 0;
     }
 }
 

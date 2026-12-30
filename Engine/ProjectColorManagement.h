@@ -151,6 +151,12 @@ public:
                                             std::string* error = 0) const;
 
     /**
+     * @brief A processor that leaves every value as it is, for an image already encoded for the
+     * display. Never null.
+     **/
+    static DisplayProcessorPtr getNoOpDisplayProcessor();
+
+    /**
      * @brief The processor converting \p src to \p dst. \p context lists the variables set on the
      * config's current context before the processor is built, in order; a processor is cached per
      * set of them.

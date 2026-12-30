@@ -742,6 +742,12 @@ private:
     // The top bar's plate controls from the Plate Enabled, Plate Input and Plate Opacity knobs.
     void refreshPlateControls();
 
+    // The Viewer Process button's text and tooltip from the process the viewer resolves.
+    void refreshViewerProcessButton();
+
+    // Refills the Viewer Process menu from the project's groups and the viewer's knobs.
+    void populateViewerProcessMenu(QMenu* menu);
+
     // The fps playback runs at: the input's or the project's while the fps is locked.
     double getLockedFps() const;
 

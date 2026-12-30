@@ -2564,14 +2564,16 @@ getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& root,
         NodePtr node;
         int nextInput;
         int maxInputs;
-        bool internalDone;
+        bool extrasListed;
+        std::vector<NodePtr> extras;
+        std::size_t nextExtra;
     };
     std::vector<Frame> stack;
 
     if (!enterUpstreamDependencyNode(root, finalNodes)) {
         return;
     }
-    stack.push_back(Frame { root, 0, root->getNInputs(), false });
+    stack.push_back(Frame { root, 0, root->getNInputs(), false, std::vector<NodePtr>(), 0 });
 
     while (!stack.empty()) {
         NodePtr child;
@@ -2583,22 +2585,33 @@ getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& root,
                 if (!child) {
                     continue;
                 }
-            } else if (!top.internalDone) {
-                top.internalDone = true;
-                // An identity of an internal source renders it in place of any input, so the source needs
-                // the frame args its inputs get.
-                const EffectInstancePtr internalSource = top.node->getEffectInstance()->getInternalIdentitySource();
-                if (!internalSource) {
+            } else if (!top.extrasListed) {
+                top.extrasListed = true;
+                const EffectInstancePtr effect = top.node->getEffectInstance();
+                if (!effect) {
                     continue;
                 }
-                child = internalSource->getNode();
+                // An identity of an internal source renders it in place of any input, so the source needs
+                // the frame args its inputs get.
+                const EffectInstancePtr internalSource = effect->getInternalIdentitySource();
+                if (internalSource) {
+                    top.extras.push_back(internalSource->getNode());
+                }
+                effect->appendExtraRenderTreeNodes(&top.extras);
+                continue;
+            } else if (top.nextExtra < top.extras.size()) {
+                child = top.extras[top.nextExtra];
+                ++top.nextExtra;
+                if (!child) {
+                    continue;
+                }
             } else {
                 stack.pop_back();
                 continue;
             }
         }
         if (enterUpstreamDependencyNode(child, finalNodes)) {
-            stack.push_back(Frame { child, 0, child->getNInputs(), false });
+            stack.push_back(Frame { child, 0, child->getNInputs(), false, std::vector<NodePtr>(), 0 });
         }
     }
 } // getAllUpstreamNodesRecursiveWithDependencies_internal

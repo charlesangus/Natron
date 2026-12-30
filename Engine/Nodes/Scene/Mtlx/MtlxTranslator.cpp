@@ -929,7 +929,7 @@ private:
             return;
         }
         NativeSource native;
-        if (nativeConnection(connection, &native)) {
+        if (nativeConnection(connection, std::string(), &native)) {
             if (!native.trailing.empty()) {
                 reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node,
                          "the " + name + " terminal reads a value of several native connections");
@@ -949,11 +949,18 @@ private:
         std::vector<MtlxConnection> trailing;
     };
 
-    bool nativeConnection(const MtlxConnection& connection, NativeSource* native)
+    // reader is the nodedef of the node reading the connection, empty for a terminal.
+    bool nativeConnection(const MtlxConnection& connection, const std::string& reader, NativeSource* native)
     {
         *native = NativeSource();
         const Mapped& upstream = mapNode(connection.node);
         if (upstream.failed || !upstream.mapping) {
+            return false;
+        }
+        const std::set<std::string>& readers = upstream.mapping->readers;
+        if (!readers.empty() && readers.count(reader) == 0) {
+            reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node,
+                     upstream.mapping->readerError.empty() ? std::string("nothing that reads it translates") : upstream.mapping->readerError);
             return false;
         }
         if (upstream.mapping->expand) {
@@ -1015,7 +1022,7 @@ private:
         std::map<std::string, std::vector<MtlxConnection>> upstreamTrailing;
         for (const auto& connection : node.connections) {
             NativeSource native;
-            if (nativeConnection(connection.second, &native)) {
+            if (nativeConnection(connection.second, node.nodeDef, &native)) {
                 upstream[connection.first] = native.connection;
                 if (!native.trailing.empty()) {
                     upstreamTrailing[connection.first] = std::move(native.trailing);
@@ -1032,7 +1039,7 @@ private:
             MtlxNode source = node;
             source.connections = std::move(upstream);
             source.trailing = std::move(upstreamTrailing);
-            MtlxExpansion expansion(name, std::move(source), _native, _usedNames);
+            MtlxExpansion expansion(name, std::move(source), _native, _usedNames, &_shared);
             if (!mapping.expand(expansion)) {
                 reportAt(MtlxUntranslatable::Reason::NotSupported, name,
                          expansion.error().empty() ? std::string("cannot be expanded") : expansion.error());
@@ -1142,6 +1149,7 @@ private:
     Scope _top;
     std::map<std::string, Resolved> _geomProps;
     std::set<std::string> _usedNames;
+    std::map<std::string, MtlxConnection> _shared;
     std::set<std::string> _reported;
     std::vector<MtlxUntranslatable> _errors;
     MtlxNetwork _result;

@@ -32,12 +32,14 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include <QByteArray>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QString>
@@ -55,6 +57,21 @@ NATRON_NAMESPACE_USING
 namespace {
 
 typedef std::map<std::string, std::string> Unsupported;
+
+// A nodedef the backend translates only under a condition the per-nodedef question cannot see.
+// readBy, when not empty, names the only nodedefs whose nodes may read it, and is checked against
+// the backend's mapping; a condition with no readBy is checked only for translating at all.
+struct Conditional {
+    std::string condition;
+    std::set<std::string> readBy;
+
+    bool operator==(const Conditional& other) const
+    {
+        return condition == other.condition && readBy == other.readBy;
+    }
+};
+
+typedef std::map<std::string, Conditional> ConditionalList;
 
 const char* const kTestBackendContext = "natron_test_coverage";
 
@@ -149,7 +166,8 @@ moonRayClassesOrSkip()
 
 bool
 loadList(const std::string& path,
-         Unsupported* list)
+         Unsupported* list,
+         ConditionalList* conditional = nullptr)
 {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -160,6 +178,18 @@ loadList(const std::string& path,
     const QJsonObject entries = document.object().value(QStringLiteral("unsupported")).toObject();
     for (auto it = entries.begin(); it != entries.end(); ++it) {
         (*list)[it.key().toStdString()] = it.value().toString().toStdString();
+    }
+    if (conditional) {
+        const QJsonObject conditions = document.object().value(QStringLiteral("conditional")).toObject();
+        for (auto it = conditions.begin(); it != conditions.end(); ++it) {
+            Conditional entry;
+            entry.condition = it.value().toObject().value(QStringLiteral("condition")).toString().toStdString();
+            const QJsonArray readers = it.value().toObject().value(QStringLiteral("readBy")).toArray();
+            for (const QJsonValue& reader : readers) {
+                entry.readBy.insert(reader.toString().toStdString());
+            }
+            (*conditional)[it.key().toStdString()] = std::move(entry);
+        }
     }
     return document.isObject();
 }
@@ -197,6 +227,50 @@ compare(const Unsupported& known,
     for (const auto& entry : known) {
         if (actual.count(entry.first) == 0) {
             failures.push_back("nodedef " + entry.first + " is in the known-unsupported list but now translates");
+        }
+    }
+    return failures;
+}
+
+// The translating nodedefs the backend maps to a native form that its readers alone may consume.
+ConditionalList
+readerRestricted(const MtlxBackend& backend,
+                 const std::vector<std::string>& supported)
+{
+    ConditionalList restricted;
+    for (const std::string& name : supported) {
+        const MtlxNodeMapping* mapping = backend.mapping(name);
+        if (mapping && !mapping->readers.empty()) {
+            restricted[name].readBy = mapping->readers;
+        }
+    }
+    return restricted;
+}
+
+// Every nodedef the backend restricts to readers needs an entry naming those readers, and every
+// entry must translate, so an entry can be neither dropped nor left stale.
+std::vector<std::string>
+compareConditional(const ConditionalList& known,
+                   const ConditionalList& restricted,
+                   const std::vector<std::string>& supported)
+{
+    const std::set<std::string> translating(supported.begin(), supported.end());
+    std::vector<std::string> failures;
+    for (const auto& entry : restricted) {
+        const auto listed = known.find(entry.first);
+        if (listed == known.end()) {
+            failures.push_back("nodedef " + entry.first + " translates only when read by a listed nodedef and is not in the conditional list");
+        } else if (listed->second.readBy != entry.second.readBy) {
+            failures.push_back("nodedef " + entry.first + " is listed as read by other nodedefs than the backend maps");
+        }
+    }
+    for (const auto& entry : known) {
+        if (translating.count(entry.first) == 0) {
+            failures.push_back("nodedef " + entry.first + " is in the conditional list but does not translate");
+        } else if (entry.second.condition.empty()) {
+            failures.push_back("nodedef " + entry.first + " is in the conditional list without a condition");
+        } else if (!entry.second.readBy.empty() && restricted.count(entry.first) == 0) {
+            failures.push_back("nodedef " + entry.first + " is in the conditional list with readers but the backend does not restrict it");
         }
     }
     return failures;
@@ -276,12 +350,15 @@ checkBackend(const MtlxBackend& backend,
              const std::string& list)
 {
     Unsupported known;
-    ASSERT_TRUE(loadList(list, &known)) << "cannot read the known-unsupported list " << list;
+    ConditionalList conditional;
+    ASSERT_TRUE(loadList(list, &known, &conditional)) << "cannot read the known-unsupported list " << list;
     std::vector<std::string> supported;
     const Unsupported actual = unsupportedNodeDefs(backend, &supported);
     writeReport(backend.context(), actual, supported);
     EXPECT_FALSE(supported.empty());
-    const std::vector<std::string> failures = compare(known, actual);
+    std::vector<std::string> failures = compare(known, actual);
+    const std::vector<std::string> conditionFailures = compareConditional(conditional, readerRestricted(backend, supported), supported);
+    failures.insert(failures.end(), conditionFailures.begin(), conditionFailures.end());
     EXPECT_TRUE(failures.empty()) << "backend " << backend.context() << " (" << list << "):\n"
                                   << join(failures) << listFix(known, actual);
 }
@@ -339,4 +416,81 @@ TEST(MtlxCoverage, ListingATranslatingNodeDefFails)
     const std::vector<std::string> failures = compare(known, unsupportedNodeDefs(backend, &supported));
     ASSERT_FALSE(failures.empty());
     EXPECT_NE(std::string::npos, join(failures).find("ND_add_float"));
+}
+
+namespace {
+// Reads ND_heighttonormal_vector3 only in a normalmap, as the Cycles backend does.
+class ReaderRestrictedTestBackend : public CoverageTestBackend {
+public:
+    ReaderRestrictedTestBackend()
+    {
+        MtlxNodeMapping restricted;
+        restricted.readers = { "ND_normalmap_float" };
+        map("ND_heighttonormal_vector3", std::move(restricted));
+    }
+};
+
+ConditionalList
+heightToNormalEntry()
+{
+    ConditionalList list;
+    list["ND_heighttonormal_vector3"].condition = "read by a normalmap";
+    list["ND_heighttonormal_vector3"].readBy = { "ND_normalmap_float" };
+    return list;
+}
+} // namespace
+
+TEST(MtlxCoverage, ReaderRestrictedNodeDefTranslatesAndMatchesItsConditionalEntry)
+{
+    const ReaderRestrictedTestBackend backend;
+    std::vector<std::string> supported;
+    unsupportedNodeDefs(backend, &supported);
+    const ConditionalList restricted = readerRestricted(backend, supported);
+    ASSERT_EQ(1u, restricted.count("ND_heighttonormal_vector3"));
+    EXPECT_TRUE(compareConditional(heightToNormalEntry(), restricted, supported).empty());
+}
+
+TEST(MtlxCoverage, DroppingTheConditionalEntryFailsNamingIt)
+{
+    const ReaderRestrictedTestBackend backend;
+    std::vector<std::string> supported;
+    unsupportedNodeDefs(backend, &supported);
+    const std::vector<std::string> failures = compareConditional(ConditionalList(), readerRestricted(backend, supported), supported);
+    ASSERT_FALSE(failures.empty());
+    EXPECT_NE(std::string::npos, join(failures).find("ND_heighttonormal_vector3"));
+}
+
+TEST(MtlxCoverage, ConditionalEntryWithOtherReadersFails)
+{
+    const ReaderRestrictedTestBackend backend;
+    std::vector<std::string> supported;
+    unsupportedNodeDefs(backend, &supported);
+    ConditionalList list = heightToNormalEntry();
+    list["ND_heighttonormal_vector3"].readBy = { "ND_mix_vector3" };
+    EXPECT_FALSE(compareConditional(list, readerRestricted(backend, supported), supported).empty());
+}
+
+TEST(MtlxCoverage, ConditionalEntryForAPlainSupportedNodeDefFails)
+{
+    const ReaderRestrictedTestBackend backend;
+    std::vector<std::string> supported;
+    unsupportedNodeDefs(backend, &supported);
+    ConditionalList list = heightToNormalEntry();
+    list["ND_add_float"].condition = "stale";
+    list["ND_add_float"].readBy = { "ND_normalmap_float" };
+    const std::vector<std::string> failures = compareConditional(list, readerRestricted(backend, supported), supported);
+    ASSERT_FALSE(failures.empty());
+    EXPECT_NE(std::string::npos, join(failures).find("ND_add_float"));
+}
+
+TEST(MtlxCoverage, ConditionalEntryForAnUnsupportedNodeDefFails)
+{
+    const CoverageTestBackend backend;
+    std::vector<std::string> supported;
+    unsupportedNodeDefs(backend, &supported);
+    ConditionalList list;
+    list["ND_blur_float"].condition = "stale";
+    const std::vector<std::string> failures = compareConditional(list, ConditionalList(), supported);
+    ASSERT_FALSE(failures.empty());
+    EXPECT_NE(std::string::npos, join(failures).find("ND_blur_float"));
 }

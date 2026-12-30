@@ -392,6 +392,19 @@ protected:
 
             return false;
         }
+
+        return renderStageFile(stage, kSize, rgba, render, beforeRender, keepCaches);
+    }
+
+    // Renders the stage file through kCamera at size x size pixels with Cycles. False after a gtest
+    // failure.
+    bool renderStageFile(const QString& stage,
+                         int size,
+                         std::vector<float>* rgba,
+                         NodePtr* render,
+                         const std::function<void()>& beforeRender = std::function<void()>(),
+                         bool keepCaches = false)
+    {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
         *render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
@@ -432,7 +445,7 @@ protected:
             }
             transparent->setValue(true);
         }
-        if (!RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize)) {
+        if (!RenderSettingsTestUtils::configure(settings, kCamera, size, size)) {
             return false;
         }
         std::list<ImageLayerDesc> layers;
@@ -442,12 +455,12 @@ protected:
         if (beforeRender) {
             beforeRender();
         }
-        if (!renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error, !keepCaches)) {
+        if (!renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, size, size), layers, &planes, &error, !keepCaches)) {
             ADD_FAILURE() << error;
 
             return false;
         }
-        if (planes.size() != 1 || planes[0].pixels.size() != (std::size_t)kSize * (std::size_t)kSize * 4) {
+        if (planes.size() != 1 || planes[0].pixels.size() != (std::size_t)size * (std::size_t)size * 4) {
             ADD_FAILURE() << "the render is not one RGBA plane of the format";
 
             return false;
@@ -1508,4 +1521,327 @@ TEST_F(USDRenderCyclesMtlxTrueDisplacementTest, TrueDisplacementMovesTheSilhouet
     ASSERT_GT(flat, 100);
     EXPECT_NEAR(flat, bump, 0.03f * flat) << "bump must leave the geometry where it was";
     EXPECT_GT(raised, 1.25f * flat) << "true displacement covered " << raised << " pixels against " << flat << " flat";
+}
+
+namespace {
+const char* const kHeightFixture = NATRON_TESTS_FIXTURES_DIR "/mtlx/height-to-normal.usda";
+const char* const kHeightImage = NATRON_TESTS_FIXTURES_DIR "/mtlx/height-to-normal-sine.exr";
+const double kPi = 3.14159265358979323846;
+// The fixture frames u in [0, 1] across the render, so a column is 1 / kBumpSize of a UV unit.
+const int kBumpSize = 64;
+// The sun's angle off the plane's normal, toward +u in the fixture.
+const double kSunTiltDegrees = 45.;
+// MaterialX's SOBEL_SCALE_FACTOR, by which heighttonormal divides the slope.
+const double kSlopeDivisor = 16.;
+// Cycles' Bump node samples the height again this fraction of a pixel's footprint away, its
+// default Filter Width, and takes the slope from that forward difference.
+const double kBumpFilterWidth = 0.1;
+
+// The fixture's World with body added to it.
+std::string
+heightStage(const std::string& body)
+{
+    return "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\n"
+           "def Xform \"World\" (\n    references = @"
+        + std::string(kHeightFixture) + "@</World>\n)\n{\n" + body + "}\n";
+}
+
+// The fixture's Bumped material with its Bump's scale and its Tiling of the UVs set.
+std::string
+bumpedOverrides(double scale,
+                double tiling)
+{
+    return "    over \"Looks\"\n    {\n        over \"Bumped\"\n        {\n"
+           "            over \"Bump\"\n            {\n                float inputs:scale = "
+        + std::to_string(scale) + "\n            }\n"
+                                  "            over \"Tiling\"\n            {\n                float2 inputs:in2 = ("
+        + std::to_string(tiling) + ", " + std::to_string(tiling) + ")\n            }\n        }\n    }\n";
+}
+
+// The plane bound to the network Blender's MaterialX export writes for a bump: inside a nodegraph,
+// one channel of an image through heighttonormal into a normalmap that every BSDF reads for its
+// normal, the BSDFs mixed and layered into the graph's output, and an ND_surface outside it.
+std::string
+blenderMaterial(double scale)
+{
+    const std::string graph = "</World/Looks/Blender/NodeGraphs/";
+    const std::string open = "            def Shader \"";
+    const std::string head = "\"\n            {\n                uniform token info:id = \"";
+    const std::string close = "            }\n";
+    const std::string normal = "                float3 inputs:normal.connect = " + graph + "Bump.outputs:out>\n";
+    return "    over \"Plane\"\n    {\n        rel material:binding = </World/Looks/Blender>\n    }\n"
+           "    over \"Looks\"\n    {\n        def Material \"Blender\"\n        {\n"
+           "            token outputs:mtlx:surface.connect = </World/Looks/Blender/Surface.outputs:out>\n"
+           "            def Shader \"Surface\"\n            {\n                uniform token info:id = \"ND_surface\"\n"
+           "                token inputs:bsdf.connect = </World/Looks/Blender/NodeGraphs.outputs:BSDF_out>\n"
+           "                token outputs:out\n            }\n"
+           "            def NodeGraph \"NodeGraphs\"\n            {\n"
+           "            token outputs:BSDF_out.connect = "
+        + graph + "Layer.outputs:out>\n"
+        + open + "Image" + head + "ND_image_vector4\"\n                asset inputs:file = @" + kHeightImage + "@\n"
+        + "                string inputs:filtertype = \"linear\"\n                string inputs:uaddressmode = \"periodic\"\n"
+          "                string inputs:vaddressmode = \"periodic\"\n                float4 outputs:out\n"
+        + close
+        + open + "Channel" + head + "ND_extract_vector4\"\n                float4 inputs:in.connect = " + graph + "Image.outputs:out>\n"
+        + "                int inputs:index = 0\n                float outputs:out\n"
+        + close
+        + open + "Height" + head + "ND_heighttonormal_vector3\"\n                float inputs:in.connect = " + graph + "Channel.outputs:out>\n"
+        + "                float inputs:scale = " + std::to_string(scale) + "\n                float3 outputs:out\n"
+        + close
+        + open + "Bump" + head + "ND_normalmap_float\"\n                float3 inputs:in.connect = " + graph + "Height.outputs:out>\n"
+        + "                float inputs:scale = 1\n                float3 outputs:out\n"
+        + close
+        + open + "Diffuse" + head + "ND_oren_nayar_diffuse_bsdf\"\n                float inputs:weight = 1\n"
+        + "                color3f inputs:color = (0.8, 0.8, 0.8)\n                float inputs:roughness = 0\n" + normal
+        + "                token outputs:out\n"
+        + close
+        + open + "Translucent" + head + "ND_translucent_bsdf\"\n                color3f inputs:color = (0.8, 0.8, 0.8)\n" + normal
+        + "                token outputs:out\n"
+        + close
+        + open + "Mix" + head + "ND_mix_bsdf\"\n                token inputs:bg.connect = " + graph + "Diffuse.outputs:out>\n"
+        + "                token inputs:fg.connect = " + graph + "Translucent.outputs:out>\n"
+        + "                float inputs:mix = 0\n                token outputs:out\n"
+        + close
+        + open + "Gloss" + head + "ND_dielectric_bsdf\"\n                float inputs:weight = 0.5\n"
+        + "                float inputs:ior = 1.45\n                float2 inputs:roughness = (0.5, 0.5)\n"
+          "                color3f inputs:tint = (1, 1, 1)\n                string inputs:scatter_mode = \"R\"\n"
+        + normal + "                token outputs:out\n"
+        + close
+        + open + "Layer" + head + "ND_layer_bsdf\"\n                token inputs:top.connect = " + graph + "Gloss.outputs:out>\n"
+        + "                token inputs:base.connect = " + graph + "Mix.outputs:out>\n                token outputs:out\n"
+        + close
+        + "            }\n        }\n    }\n";
+}
+
+// The mean of channel c over each column, left to right.
+std::vector<double>
+columnMeans(const std::vector<float>& rgba,
+            int size,
+            int c)
+{
+    std::vector<double> means((std::size_t)size, 0.);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            means[(std::size_t)x] += rgba[((std::size_t)y * size + x) * 4 + c];
+        }
+    }
+    for (double& mean : means) {
+        mean /= size;
+    }
+    return means;
+}
+
+std::vector<double>
+ratios(const std::vector<double>& bumped,
+       const std::vector<double>& flat)
+{
+    std::vector<double> out(bumped.size(), 0.);
+    for (std::size_t i = 0; i < bumped.size() && i < flat.size(); ++i) {
+        out[i] = flat[i] > 0. ? bumped[i] / flat[i] : 0.;
+    }
+    return out;
+}
+
+// The bumped plane's diffuse shading over the flat plane's, column by column. MaterialX's
+// heighttonormal tilts the tangent-space normal to normalize(-k dh/du, 0, 1) with k = scale / 16,
+// for h = 0.5 + 0.5 sin(2 pi tiling u); Cycles takes dh/du as its Bump's forward difference over
+// kBumpFilterWidth of a column. Lambert's cosine to the tilted sun over its cosine to the flat
+// normal is then scaled by Cycles' bump map correction, the GGX shadowing term it applies to a
+// diffuse closure whose normal is bent, and averaged over the UVs of each column.
+std::vector<double>
+expectedRatios(double scale,
+               double tiling,
+               int size)
+{
+    const double step = kBumpFilterWidth / size;
+    const double tilt = kSunTiltDegrees * kPi / 180.;
+    const double tan2Tilt = std::tan(tilt) * std::tan(tilt);
+    const int perColumn = 32;
+    std::vector<double> out((std::size_t)size, 0.);
+    for (int i = 0; i < size; ++i) {
+        double sum = 0.;
+        for (int j = 0; j < perColumn; ++j) {
+            const double u = (i + (j + 0.5) / perColumn) / size;
+            const double slope = 0.5 * (std::sin(2. * kPi * tiling * (u + step)) - std::sin(2. * kPi * tiling * u)) / step;
+            const double lean = -scale / kSlopeDivisor * slope;
+            const double cosine = (lean * std::sin(tilt) + std::cos(tilt)) / (std::sqrt(1. + lean * lean) * std::cos(tilt));
+            const double alpha2 = std::min(1., 0.125 * lean * lean);
+            const double shadowing = 2. / (1. + std::sqrt(1. + alpha2 * tan2Tilt));
+            sum += cosine * shadowing;
+        }
+        out[(std::size_t)i] = sum / perColumn;
+    }
+    return out;
+}
+
+double
+meanOf(const std::vector<double>& values)
+{
+    double sum = 0.;
+    for (double v : values) {
+        sum += v;
+    }
+    return values.empty() ? 0. : sum / (double)values.size();
+}
+
+std::size_t
+peakColumn(const std::vector<double>& values)
+{
+    return (std::size_t)(std::max_element(values.begin(), values.end()) - values.begin());
+}
+
+// How far shading across the columns follows cos(2 pi tiling u): negative where it is darkest as
+// the height rises toward the sun.
+double
+risingFactor(const std::vector<double>& values,
+             double tiling)
+{
+    const double mean = meanOf(values);
+    double sum = 0.;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        sum += (values[i] - mean) * std::cos(2. * kPi * tiling * (i + 0.5) / (double)values.size());
+    }
+    return values.empty() ? 0. : 2. * sum / (double)values.size();
+}
+
+// The expectation models Cycles' own finite difference and bump map correction, so what is left is
+// what it cannot pin down: the difference runs along the surface differential Cycles picks, which
+// need not be u, moving the phase by up to a twentieth of a column; linear texture filtering makes
+// the slope a chord of one or a few texels of a 256 texel period, under 0.1% short; the pixel filter
+// blurs the tiling-4 peak by under 0.01; and 16 samples a pixel over 64 rows a column leave
+// sub-percent noise. Those sum to about 0.01 at the peak. The tolerances are MoonRay's, which leave
+// several times that, and stay well under the bump's own effect: a mean of 0.88 and a peak of 1.38
+// at tiling 4, a peak of 1.17 at tiling 1. The mean barely moves at tiling 1, so there the peak, its
+// column and the rising factor carry the comparison.
+const double kMeanTolerance = 0.02;
+const double kPeakTolerance = 0.04;
+// A render and its mirror differ by the same filters and noise, at different phases.
+const double kMirrorTolerance = 0.04;
+// The share of the rising factor the analytic one must match.
+const double kRisingTolerance = 0.25;
+} // anon namespace
+
+class USDRenderCyclesMtlxBumpTest
+    : public USDRenderCyclesMtlxTest {
+protected:
+    // Renders the fixture with body added to its World. False after a gtest failure.
+    bool renderHeight(const std::string& body,
+                      std::vector<float>* rgba,
+                      NodePtr* render)
+    {
+        HydraRender::releaseAllCpuEngines();
+        const QString stage = _dir.path() + QString::fromUtf8("/height") + QString::number(_files) + QString::fromUtf8(".usda");
+        ++_files;
+        if (!_dir.isValid() || !write(stage, heightStage(body))) {
+            ADD_FAILURE() << "cannot write the stage under " << _dir.path().toStdString();
+
+            return false;
+        }
+        return renderStageFile(stage, kBumpSize, rgba, render);
+    }
+
+    // The green channel's column means of a render with no warning; empty after a gtest failure.
+    std::vector<double> columns(const std::string& body)
+    {
+        std::vector<float> rgba;
+        NodePtr render;
+        if (!renderHeight(body, &rgba, &render)) {
+            return std::vector<double>();
+        }
+        EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+        return columnMeans(rgba, kBumpSize, 1);
+    }
+
+    // The flat plane's columns: the same network at a scale of zero, evenly lit.
+    std::vector<double> flatColumns(const std::string& body)
+    {
+        const std::vector<double> lines = columns(body);
+        const double mean = meanOf(lines);
+        EXPECT_GT(mean, 0.02) << "the flat plane renders black";
+        for (double line : lines) {
+            EXPECT_NEAR(mean, line, 0.02 * mean) << "the flat plane is not evenly lit";
+        }
+        return lines;
+    }
+
+    // The mean and the peak against MaterialX's, and the sign of the lean: Cycles' Bump tilts the
+    // normal toward -grad h, so with the sun toward +u a positive scale darkens where the height
+    // rises toward +u, and the brightest column is where it falls fastest.
+    static void expectAnalytic(const std::vector<double>& measured,
+                               double scale,
+                               double tiling,
+                               const std::string& label)
+    {
+        ASSERT_EQ((std::size_t)kBumpSize, measured.size()) << label;
+        const std::vector<double> expected = expectedRatios(scale, tiling, kBumpSize);
+        EXPECT_NEAR(meanOf(expected), meanOf(measured), kMeanTolerance) << label;
+        EXPECT_NEAR(*std::max_element(expected.begin(), expected.end()), *std::max_element(measured.begin(), measured.end()), kPeakTolerance) << label;
+
+        const double rising = risingFactor(measured, tiling);
+        if (scale > 0.) {
+            EXPECT_LT(rising, 0.) << label << ": the bump leans toward +grad h";
+        } else {
+            EXPECT_GT(rising, 0.) << label << ": a negative scale does not lean toward +grad h";
+        }
+        EXPECT_NEAR(risingFactor(expected, tiling), rising, kRisingTolerance * std::fabs(risingFactor(expected, tiling))) << label;
+
+        const int distance = std::abs((int)peakColumn(expected) - (int)peakColumn(measured));
+        const int wrapped = std::min(distance, kBumpSize - distance);
+        EXPECT_LE(wrapped, (int)(kBumpSize / (8. * tiling))) << label << ": the brightest column is " << peakColumn(measured) << ", expected " << peakColumn(expected);
+    }
+
+    // A negative scale is the positive one's bump half a period along.
+    static void expectMirrored(const std::vector<double>& positive,
+                               const std::vector<double>& negative,
+                               double tiling,
+                               const std::string& label)
+    {
+        ASSERT_EQ(positive.size(), negative.size()) << label;
+        const std::size_t half = (std::size_t)(positive.size() / (2. * tiling));
+        double worst = 0.;
+        for (std::size_t i = 0; i < positive.size(); ++i) {
+            worst = std::max(worst, std::fabs(negative[i] - positive[(i + half) % positive.size()]));
+        }
+        EXPECT_LT(worst, kMirrorTolerance) << label;
+    }
+};
+
+TEST_F(USDRenderCyclesMtlxBumpTest, HeightShadesAsMaterialXAtUvScales1And4AndMirrorsWhenNegative)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::vector<double> flat = flatColumns(bumpedOverrides(0., 1.));
+    ASSERT_EQ((std::size_t)kBumpSize, flat.size());
+    for (double tiling : { 1., 4. }) {
+        const std::string label = "tiling " + std::to_string(tiling);
+        const std::vector<double> positive = ratios(columns(bumpedOverrides(1., tiling)), flat);
+        expectAnalytic(positive, 1., tiling, label + ", scale 1");
+        const std::vector<double> negative = ratios(columns(bumpedOverrides(-1., tiling)), flat);
+        expectAnalytic(negative, -1., tiling, label + ", scale -1");
+        expectMirrored(positive, negative, tiling, label);
+    }
+}
+
+// The specular layer adds its own bent highlight, so only the lean's sign and rough size are held
+// to MaterialX's diffuse expectation here.
+TEST_F(USDRenderCyclesMtlxBumpTest, BlenderShapedBsdfNetworkWithAnImageHeightRendersWithoutFallback)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    NodePtr render;
+    ASSERT_TRUE(renderHeight(blenderMaterial(1.), &rgba, &render));
+    EXPECT_FALSE(hasWarning(render)) << messageOf(render) << "\n"
+                                     << describeTranslation(QString::fromUtf8("%1/height%2.usda").arg(_dir.path()).arg(_files - 1).toStdString(), "/World/Looks/Blender");
+    const double red = meanOf(columnMeans(rgba, kBumpSize, 0));
+    const double green = meanOf(columnMeans(rgba, kBumpSize, 1));
+    EXPECT_GT(green, 0.02) << "the plane renders black";
+    EXPECT_NEAR(red, green, 0.1 * red) << "the plane is not grey, as the fallback's magenta is not";
+
+    const std::vector<double> flat = flatColumns(blenderMaterial(0.));
+    ASSERT_EQ((std::size_t)kBumpSize, flat.size());
+    const std::vector<double> bumped = ratios(columnMeans(rgba, kBumpSize, 1), flat);
+    EXPECT_LT(risingFactor(bumped, 1.), -0.25 * std::fabs(risingFactor(expectedRatios(1., 1., kBumpSize), 1.))) << "the bump does not lean toward -grad h";
 }

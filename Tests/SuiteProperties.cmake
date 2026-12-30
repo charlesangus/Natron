@@ -123,13 +123,15 @@ set(_natron_long_suite_timeouts
 # Suites whose every case sits inside #ifdef NATRON_HAVE_GPU, so they are registered only in a
 # build with NATRON_GPU on. The other *Gpu* suites keep unguarded cases and register either way.
 if(NATRON_GPU)
-    list(APPEND _natron_core_hogging_suites NativeDenoiseProfiledGpuTest Filters/NativeTransformGpuFilterTest)
+    list(APPEND _natron_core_hogging_suites NativeDenoiseProfiledGpuTest
+        FiltersFirstHalf/NativeTransformGpuFilterTest FiltersSecondHalf/NativeTransformGpuFilterTest)
     list(APPEND _natron_long_suite_timeouts
         # Debug llvmpipe: about 153 s alone.
         NativeDenoiseProfiledGpuTest 900
         NativeFilterSpecGpuTest 900
         # Passes alone in 94 s; reached 310 s beside other suites.
-        Filters/NativeTransformGpuFilterTest 600
+        FiltersFirstHalf/NativeTransformGpuFilterTest 600
+        FiltersSecondHalf/NativeTransformGpuFilterTest 600
     )
 endif()
 

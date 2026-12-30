@@ -623,29 +623,49 @@ TEST_F(SceneLayerChainTest, ALayerIsReusedWhileAnotherNodesKnobIsWrittenContinuo
             std::this_thread::yield();
         }
     });
-    while (writes.load() == 0) {
-        std::this_thread::yield();
-    }
+    struct WriterJoiner {
+        std::atomic<bool>& stop;
+        std::thread& writer;
+        ~WriterJoiner()
+        {
+            stop.store(true);
+            if (writer.joinable()) {
+                writer.join();
+            }
+        }
+    } joiner = { stop, writer };
 
-    const int kRounds = 50;
+    // How often the writer runs is up to the scheduler, so rounds go on until enough of them saw
+    // a write land between the layer's authoring and its reuse. The deadline only turns a writer
+    // that never runs into a failure instead of a hang.
+    const int kOverlappingRounds = 50;
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    int overlapping = 0;
     std::string error;
-    for (int round = 0; round < kRounds; ++round) {
+    for (int round = 0; overlapping < kOverlappingRounds; ++round) {
+        ASSERT_TRUE(std::chrono::steady_clock::now() < deadline) << overlapping << " of " << kOverlappingRounds << " rounds overlapped a write";
+        const U64 atRoundStart = writes.load();
+        while ((writes.load() == atRoundStart) && (std::chrono::steady_clock::now() < deadline)) {
+            std::this_thread::yield();
+        }
         setValue(_source, 10 + round);
         const U64 before = authorCount(_source);
+        const U64 writesBefore = writes.load();
         for (int pass = 0; pass < 2; ++pass) {
             ScenePayload payload;
             int value = 0;
             ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, _source->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
             ASSERT_TRUE(sceneTestReadSourceValue(payload, &value, &error)) << error;
-            EXPECT_EQ(10 + round, value);
+            ASSERT_EQ(10 + round, value);
         }
-        EXPECT_EQ(before + 1, authorCount(_source)) << "round " << round;
+        ASSERT_EQ(before + 1, authorCount(_source)) << "round " << round;
+        if (writes.load() != writesBefore) {
+            ++overlapping;
+        }
     }
-    const U64 writesDuring = writes.load();
     stop.store(true);
     writer.join();
     QCoreApplication::processEvents();
-    EXPECT_GT(writesDuring, (U64)kRounds);
 }
 
 namespace {

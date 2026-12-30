@@ -1543,7 +1543,9 @@ TEST_F(NativeZDefocusGpuTest, TracedGpuRecordsTheCellsTheCpuGathers)
     EXPECT_GT(ZDefocus::lastOccupiedCells(), 0u) << "the CPU gathered no traced cell";
     EXPECT_EQ(ZDefocus::lastOccupiedSlices(), ZDefocus::lastGpuOccupiedSlices());
     EXPECT_EQ(ZDefocus::lastOccupiedCells(), ZDefocus::lastGpuOccupiedCells());
-    EXPECT_EQ((std::uint64_t)ZDefocus::lastFftStats().cells, ZDefocus::lastGpuFftCells());
+    // The CPU gathers a cell once per band its blend reaches; the GPU once.
+    EXPECT_EQ((std::uint64_t)ZDefocus::lastFftStats().distinctCells, ZDefocus::lastGpuFftCells());
+    EXPECT_GE(ZDefocus::lastFftStats().cells, ZDefocus::lastFftStats().distinctCells);
     expectGpuChoosesAsTheCpu("probed occupancy");
 }
 
@@ -2426,16 +2428,19 @@ const int kSparseHeight = 160;
 class NativeZDefocusGpuTileSkipTest
     : public NativeZDefocusGpuTest {
 protected:
-    // The background's alpha, then each box's.
+    // The background's depth, then each box's, in the alpha channel. Over merges alpha as
+    // a + b(1 - a), so a box's alpha is chosen for the composite to land on its depth.
     NodePtr makeSparseDepthSource(const std::vector<double>& depths)
     {
+        const double background = depths[0];
+        auto alphaFor = [background](double depth) { return (depth - background) / (1. - background); };
         const RectI format(0, 0, kSparseWidth, kSparseHeight);
-        NodePtr source = makeConstant(format, { 0.2, 0.4, 0.6, depths[0] });
-        source = makeBoxOver(source, RectI(20, 18, 52, 40), { 0.9, 0.7, 0.2, depths[1] });
-        source = makeBoxOver(source, RectI(150, 30, 176, 70), { 0.1, 0.8, 0.5, depths[2] });
-        source = makeBoxOver(source, RectI(90, 100, 120, 130), { 3., 2., 1., depths[3] });
+        NodePtr source = makeConstant(format, { 0.2, 0.4, 0.6, background });
+        source = makeBoxOver(source, RectI(20, 18, 52, 40), { 0.9, 0.7, 0.2, alphaFor(depths[1]) });
+        source = makeBoxOver(source, RectI(150, 30, 176, 70), { 0.1, 0.8, 0.5, alphaFor(depths[2]) });
+        source = makeBoxOver(source, RectI(90, 100, 120, 130), { 3., 2., 1., alphaFor(depths[3]) });
 
-        return makeBoxOver(source, RectI(200, 140, 201, 141), { 8., 8., 8., depths[4] });
+        return makeBoxOver(source, RectI(200, 140, 201, 141), { 8., 8., 8., alphaFor(depths[4]) });
     }
 
     NodePtr makeAlphaDepthZDefocus(const NodePtr& source)
@@ -2543,7 +2548,8 @@ TEST_F(NativeZDefocusGpuTileSkipTest, TracedSkippingIsBitIdentical)
     // With no FFT both devices gather the same rounded runs.
     const FftModeGuard fft(ZDefocusFftMode::Never);
     const ExactTracedRunsGuard rounded(false);
-    NodePtr source = makeSparseDepthSource({ 40., 12., 3., 0.5, 0.3 });
+    // Against the 10 m focus the boxes blur about 0.1, 2, 8 and 5 pixels, under the Max Size of 12.
+    NodePtr source = makeSparseDepthSource({ 40., 12., 3., 1., 1.5 });
     ASSERT_TRUE(bool(source));
     NodePtr zdefocus = makeAlphaDepthZDefocus(source);
     ASSERT_TRUE(bool(zdefocus));
@@ -2567,10 +2573,13 @@ TEST_F(NativeZDefocusGpuTileSkipTest, TracedFftBuiltAFewRowsAtATimeIsBitIdentica
     // this one is a narrow frame of two depths with small caps. The draft lens's 32-pixel cells cut
     // 128 rows into at least four, six or more held with the margin, which three-row builds cannot
     // cover in one.
+    // Behind the 10 m focus no depth blurs a pixel of this narrow format by half a pixel, and the
+    // GPU builds only the slices the frame's pixels read, so both depths sit in front of it. Over
+    // merges the depth in alpha as a + b(1 - a): the box's 0.3 over the 0.5 m background is 0.65 m.
     const FftModeGuard fft(ZDefocusFftMode::Always);
     const RectI window(0, 0, 64, 128);
-    NodePtr source = makeConstant(window, { 0.2, 0.4, 0.6, 40. });
-    source = makeBoxOver(source, RectI(16, 40, 44, 90), { 3., 2., 1., 3. });
+    NodePtr source = makeConstant(window, { 0.2, 0.4, 0.6, 0.5 });
+    source = makeBoxOver(source, RectI(16, 40, 44, 90), { 3., 2., 1., 0.3 });
     ASSERT_TRUE(bool(source));
     NodePtr zdefocus = makeAlphaDepthZDefocus(source);
     ASSERT_TRUE(bool(zdefocus));

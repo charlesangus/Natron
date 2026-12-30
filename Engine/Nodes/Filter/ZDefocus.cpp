@@ -161,6 +161,22 @@ struct ZDefocusOccupancy {
         return false;
     }
 
+    /// The cells of slice k some pixel of rect reads in one of groups' bits.
+    std::size_t sliceCells(std::size_t k,
+                           unsigned groups,
+                           const RectI& rect) const
+    {
+        if (k >= cells.size()) {
+            return 0;
+        }
+        std::size_t n = 0;
+        for (const std::pair<const std::uint64_t, RectI>& cell : cells[k]) {
+            n += ((groups & (1u << (unsigned)(cell.first >> 48))) && cell.second.intersects(rect)) ? 1 : 0;
+        }
+
+        return n;
+    }
+
     /// The slices with a cell some pixel of rect reads in one of groups' bits, and those cells.
     void count(unsigned groups,
                const RectI& rect,
@@ -169,11 +185,8 @@ struct ZDefocusOccupancy {
     {
         *slices = 0;
         *cellCount = 0;
-        for (const std::unordered_map<std::uint64_t, RectI>& slice : cells) {
-            std::size_t n = 0;
-            for (const std::pair<const std::uint64_t, RectI>& cell : slice) {
-                n += ((groups & (1u << (unsigned)(cell.first >> 48))) && cell.second.intersects(rect)) ? 1 : 0;
-            }
+        for (std::size_t k = 0; k < cells.size(); ++k) {
+            const std::size_t n = sliceCells(k, groups, rect);
             *slices += n ? 1 : 0;
             *cellCount += n;
         }
@@ -8242,8 +8255,11 @@ ZDefocus::readSideInputs(double time,
 bool
 ZDefocus::tracedLensChosen() const
 {
-    // The lens model cannot animate, so any time reads the one every frame has.
-    return _tracedLensKnobs.traced(KnobReader(0., ViewIdx(0)));
+    // Neither the lens model nor the kernel type can animate, so any time reads the ones every
+    // frame has. An Image kernel turns the traced lens off, as getParams() does.
+    const KnobReader reader(0., ViewIdx(0));
+
+    return (shapeOf(reader.value(_kernelType)) != BokehShape::Image) && _tracedLensKnobs.traced(reader);
 }
 
 bool
@@ -8990,11 +9006,14 @@ ZDefocus::renderResult(const RenderActionArgs& args,
     if (state->dense) {
         fftStats = state->fftPool->stats(fftSlices);
         for (std::size_t k = 0; k < state->fftGroup.size(); ++k) {
+            unsigned fftGroups = 0;
             for (std::size_t g = 0; g < state->fftGroup[k].size(); ++g) {
                 if (used[k] && !state->layers[k].sharp && !state->groupSharp[k][g]) {
                     fftStats.choices.push_back({ (int)k, (int)g, state->fftGroup[k][g] != 0 });
+                    fftGroups |= (state->fftGroup[k][g] != 0) ? (1u << g) : 0u;
                 }
             }
+            fftStats.distinctCells += tracedLens ? occupied.sliceCells(k, fftGroups, state->window) : 0;
         }
         const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
         lastFftStatsSeen = fftStats;

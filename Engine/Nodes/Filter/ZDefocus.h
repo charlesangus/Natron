@@ -181,13 +181,15 @@ struct ZDefocusRoundProbe {
 
 /**
  * @brief What the FFT gather of one CPU render did: the slices and the cell kernels it gathered,
- * the milliseconds that took summed over threads, the scratches it built, their bytes at the
- * most, the most bytes one block's transform needs, and the gather each used, blurred slice and
- * group took, by slice then group.
+ * once per band that reads them, the distinct slice, group and cell those are, the milliseconds
+ * that took summed over threads, the scratches it built, their bytes at the most, the most bytes
+ * one block's transform needs, and the gather each used, blurred slice and group took, by slice
+ * then group.
  **/
 struct ZDefocusFftStats {
     std::size_t slices = 0;
     std::size_t cells = 0;
+    std::size_t distinctCells = 0;
     double milliseconds = 0.;
     std::size_t scratches = 0;
     std::size_t bytes = 0;
@@ -874,7 +876,7 @@ private:
     std::shared_ptr<const ZDefocusOccupancy> probeOccupancy(const RenderContinuationArgs& args,
                                                             const std::shared_ptr<const DefocusSideInputs>& inputs);
 
-    /// Whether the lens model is the traced one.
+    /// Whether the lens the render uses is the traced one.
     bool tracedLensChosen() const WARN_UNUSED_RETURN;
     /// Only the Result output is masked and mixed; the debug outputs always show their full value.
     virtual bool appliesMaskMix(double time,

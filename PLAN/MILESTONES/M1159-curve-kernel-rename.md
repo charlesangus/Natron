@@ -17,12 +17,12 @@ Rename F32 - Curve Networks' `curve_Wrangle` node to a kernel node, as M1067 - K
 
 ## Phase 1159.1: Rename
 
-- [ ] M1159.P1.T1 — Rename the node, its files and its registration
+- [x] M1159.P1.T1 — Rename the node, its files and its registration
   - files: `Engine/Nodes/Network/CurveNet/CurveNetWrangle.{h,cpp}`, `Engine/Nodes/Network/CurveNet/docs/CurveNetWrangle.md`, `Engine/CMakeLists.txt` (275, 383), `Engine/AppManager.cpp` (215, 2471), `Gui/Resources/Images/NativeNodes/CurveNetWrangle.png` and its resource entry, `tools/icons/src/CurveNetWrangle.svg`
   - approach: `git mv` each file and rename `PLUGINID_CURVE_WRANGLE`, `kCurveNetWrangleParam*`, `registerCurveNetWranglePlugin`, the doc alias and the text. Put the old names in `layout.searchAliases`, modelled on `kGeoKernelSearchAliases` (`Engine/Nodes/Geometry/GeoKernel.h`).
   - verify: `git grep -i wrangle -- Engine/Nodes/Network Engine/AppManager.cpp Engine/CMakeLists.txt tools/icons` shows only the search aliases.
   - size: M
-- [ ] M1159.P1.T2 — Tests and GUI scripts follow the rename
+- [x] M1159.P1.T2 — Tests and GUI scripts follow the rename
   - files: `Tests/Network/CurveNetWrangle_Test.cpp` (renamed `CurveNetKernel_Test.cpp`), `Tests/Network/{CurveKernelGraph,CurveNetDocs,CurveNetExpression}_Test.cpp`, `Tests/CMakeLists.txt`, `Tests/gui/{curve_kernel_graph_workflow,curve_network_toolbar,node_icons_present}.py`
   - approach: rename IDs, includes, fixtures and check texts; add a check that the "wrangle" alias resolves to `curve_Kernel` and adds no menu entry, following M1067's test.
   - verify: the gate.

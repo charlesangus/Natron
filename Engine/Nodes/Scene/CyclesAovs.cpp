@@ -745,6 +745,7 @@ passLayout(const std::string& aovName,
         { "roughness", { AovLayers::eKindScalar, 1 } },
         { "uv", { AovLayers::eKindUv, 3 } },
         { "mist", { AovLayers::eKindScalar, 1 } },
+        { "shadow_catcher", { AovLayers::eKindColor, 3 } },
     };
     const std::map<std::string, AovLayers::Layout>::const_iterator found = table.find(aovName.substr(prefix.size()));
     if (found == table.end()) {

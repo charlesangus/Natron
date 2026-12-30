@@ -13,8 +13,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
 The edits are made the way a user makes them: typing into spin boxes of the node's panel, and
 deleting a parameter's keys with Ctrl+A/Backspace in the curve editor. The user parameter is added
 from Python (createDoubleParam + refreshUserParamsGUI), which rebuilds the panel through the same
-recreateUserKnobs call as the Manage User Params dialog's OK button; the dialog's nested modal
-add-parameter dialog is not driven. Adding a parameter is not itself an undoable edit.
+recreateUserKnobs call as the in-panel knob editor. Adding a parameter is not itself an undoable edit.
 """
 import os
 import sys
@@ -213,6 +212,19 @@ try:
                         pass
         return out
 
+    def diff_values(before, after):
+        """The (script name, dimension) pairs whose values differ, or that only one side has."""
+        keys = set(before) | set(after)
+        return sorted(k for k in keys if before.get(k, "<missing>") != after.get(k, "<missing>"))
+
+    def describe_diff(before, after):
+        diff = diff_values(before, after)
+        if not diff:
+            return ""
+        parts = ["%s[%d]: %r -> %r" % (k[0], k[1], before.get(k, "<missing>"), after.get(k, "<missing>"))
+                 for k in diff]
+        return " differs: " + ", ".join(parts)
+
     def value_of(name, param):
         node = app.getNode(name)
         p = node.getParam(param) if node is not None else None
@@ -370,7 +382,8 @@ try:
         def expected(done):
             return tuple(i < done for i in range(4))
 
-        check(state() == expected(4), "all four edits are in place (state %r)" % (state(),))
+        check(state() == expected(4), "all four edits are in place (state %r)%s"
+              % (state(), describe_diff(plugin_after, plugin_values(blur))))
 
         # ---- undo everything in order, then redo it.
         gt.section("undo-redo")
@@ -378,15 +391,18 @@ try:
         for i in range(4):
             shortcut(graph, redo=False)
             yield ("sleep", SETTLE_MS)
-            check(state() == expected(3 - i), "Ctrl+Z #%d undoes edit %d only (state %r)" % (i + 1, 4 - i, state()))
-        check(plugin_values(blur) == plugin_before, "after undoing everything the plugin parameters are back")
+            check(state() == expected(3 - i), "Ctrl+Z #%d undoes edit %d only (state %r)%s"
+                  % (i + 1, 4 - i, state(), describe_diff(plugin_after, plugin_values(blur)) if i < 3 else ""))
+        check(plugin_values(blur) == plugin_before, "after undoing everything the plugin parameters are back%s"
+              % describe_diff(plugin_before, plugin_values(blur)))
         check(value_of(blur, TYPED_USER) == typed_before, "after undoing everything %s is back" % TYPED_USER)
         check(num_keys(blur, CURVE_PARAM) == 2 and num_keys(blur, KEYED_USER) == 2, "after undoing everything the keys are back")
         check(not undo_enabled(), "nothing is left to undo")
         for i in range(4):
             shortcut(graph, redo=True)
             yield ("sleep", SETTLE_MS)
-            check(state() == expected(i + 1), "Ctrl+Shift+Z #%d redoes edit %d only (state %r)" % (i + 1, i + 1, state()))
+            check(state() == expected(i + 1), "Ctrl+Shift+Z #%d redoes edit %d only (state %r)%s"
+                  % (i + 1, i + 1, state(), describe_diff(plugin_after, plugin_values(blur))))
         check(not redo_enabled(), "nothing is left to redo")
         check(app.getNode(blur).getParam(ADDED_USER) is not None, "the added user parameter is still there")
         gt.shot("m114-rebuild-undo.png")

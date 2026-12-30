@@ -97,6 +97,8 @@ colourSubimageOf(const OiioReadSupport::Header& header,
     return colourPartOf(header, view, &colour) ? colour.subimage : 0;
 }
 
+const char kCryptomattePrefix[] = "exr/cryptomatte/";
+
 const char* const kKnobProxyThreshold = "proxyThreshold";
 const char* const kKnobOriginalProxyScale = "originalProxyScale";
 const char* const kKnobCustomProxyScale = "customProxyScale";
@@ -935,9 +937,33 @@ NativeRead::deriveOutputMetadata(double time,
     }
     const std::shared_ptr<const OiioReadSupport::Header> header = OiioReadSupport::readHeader(target.path, &error);
     if (header && !header->subimages.empty()) {
-        const OIIO::ImageSpec& spec = header->subimages[(std::size_t)colourSubimageOf(*header, projectViewName(view))];
+        const std::string viewName = projectViewName(view);
+        const int colourSubimage = colourSubimageOf(*header, viewName);
+        const OIIO::ImageSpec& spec = header->subimages[(std::size_t)colourSubimage];
         metadata.setDouble(kNatronMetadataKeyPixelAspect, pixelAspectOf(spec));
         metadata.merge(OiioReadSupport::attributeMetadata(target.path, spec), ImageMetadata::eMergePreferThis);
+
+        // Renderers differ in which part of a multi-part EXR carries the Cryptomatte header, and
+        // many keep it on the ID parts alone. The view's own parts come first, so a stereo file's
+        // other view only fills in a set this view's parts lack.
+        if (header->subimages.size() > 1) {
+            std::vector<OiioReadSupport::PartChannels> parts;
+            OiioReadSupport::viewParts(*header, viewName, &parts);
+            std::vector<int> order;
+            for (const OiioReadSupport::PartChannels& part : parts) {
+                order.push_back(part.subimage);
+            }
+            for (int i = 0; i < (int)header->subimages.size(); ++i) {
+                if (std::find(order.begin(), order.end(), i) == order.end()) {
+                    order.push_back(i);
+                }
+            }
+            for (const int i : order) {
+                if (i != colourSubimage) {
+                    metadata.merge(OiioReadSupport::attributeMetadata(target.path, header->subimages[(std::size_t)i], kCryptomattePrefix), ImageMetadata::eMergePreferThis);
+                }
+            }
+        }
     }
 
     return metadata;

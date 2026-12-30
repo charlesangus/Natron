@@ -114,11 +114,6 @@ public:
         return _bounds;
     }
 
-#if NATRON_ENABLE_TRIMAP
-    void minimalNonMarkedRects_trimap(const RectI& roi, std::list<RectI>& ret, bool* isBeingRenderedElsewhere) const;
-    RectI minimalNonMarkedBbox_trimap(const RectI& roi, bool* isBeingRenderedElsewhere) const;
-#endif
-
     void minimalNonMarkedRects(const RectI& roi, std::list<RectI>& ret) const;
     RectI minimalNonMarkedBbox(const RectI& roi) const;
 
@@ -127,14 +122,6 @@ public:
 
     /// Fill with 1 the roi
     void markForRendered(const RectI& roi) { markFor(roi, 1); }
-
-#if NATRON_ENABLE_TRIMAP
-    /// Fill with 2 the roi
-    void markForRendering(const RectI& roi);
-
-    /// Turns every 2 back into 0
-    void clearMarksForRendering();
-#endif
 
     void clear(const RectI& roi) { markFor(roi, 0); }
 
@@ -181,34 +168,11 @@ private:
 };
 
 /**
- * @brief The renders currently reserving regions of one entry. A render that finds a region reserved waits on cond
- * instead of rendering it again.
- **/
-struct ImageBeingRendered {
-    QWaitCondition cond;
-    QMutex lock;
-    int refCount;
-    bool failed;
-    bool retracted; //< failed because the image left the cache, not because its render failed
-
-    ImageBeingRendered()
-        : cond()
-        , lock()
-        , refCount(0)
-        , failed(false)
-        , retracted(false)
-    {
-    }
-};
-
-typedef std::shared_ptr<ImageBeingRendered> ImageBeingRenderedPtr;
-
-/**
  * @brief What a storage tier and the eviction policy see of a cache entry, whichever payload it holds. It is owned
  * separately from the payload because an entry held by another tier has no pixels in RAM.
  *
  * bounds and bitmap are guarded by the owning entry's _entryLock, because a resize replaces them together with the
- * pixels. A being-rendered update also holds ImageBeingRendered::lock around them, so that a waiter misses no wake-up.
+ * pixels.
  **/
 struct CacheEntryHeader {
     enum ResidencyEnum {
@@ -221,8 +185,6 @@ struct CacheEntryHeader {
         : key()
         , bounds()
         , bitmap()
-        , pendingLock()
-        , pending()
         , residency(0)
         , lastUse(0)
         , priority(0.f)
@@ -237,14 +199,8 @@ struct CacheEntryHeader {
     RectI bounds;
     Bitmap bitmap;
 
-    // Separate from the reservation stripes because those are held across whole bitmap scans, and finishing a render
-    // must not wait on another render's scan. Taken before ImageBeingRendered::lock; _entryLock is never taken under it.
     // Starts a cache line because any thread writes from here on, and every bitmap check and pixelAt() reads above.
-    alignas(64) QMutex pendingLock;
-    // Null while nothing is reserved. Guarded by pendingLock.
-    ImageBeingRenderedPtr pending;
-
-    std::atomic<unsigned char> residency; // mask of ResidencyEnum
+    alignas(64) std::atomic<unsigned char> residency; // mask of ResidencyEnum
     std::atomic<U64> lastUse; // wall clock in ns, so that it survives a restart
     std::atomic<float> priority;
     std::atomic<float> recomputeCostNs;
@@ -374,6 +330,16 @@ public:
 };
 
 typedef TileCacheFilePtr TileCacheFilePtr;
+
+/**
+ * @brief The purges a cache had seen when a render began: clears, and removals of every entry of one holder. A node
+ * removes its entries after rewriting the files it reads, under an unchanged hash, so a render that began before such
+ * a removal may hold the old files' pixels and must not cache them after it.
+ **/
+struct CachePurgeStamp {
+    std::uint64_t clearGeneration = 0;
+    std::uint64_t holderPurges = 0;
+};
 
 /**
  * @brief Defines the API of the Cache as seen by the cache entries

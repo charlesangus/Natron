@@ -34,6 +34,7 @@
 #include <variant>
 #include <vector>
 
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
@@ -393,9 +394,6 @@ Effect::createLinkedNode()
     if (!copy) {
         return NULL;
     }
-    if (collection->checkIfNodeLabelExists(copy->getLabel(), copy.get())) {
-        copy->setLabel(copy->getScriptName());
-    }
     double x, y, w, h;
     source->getPosition(&x, &y);
     source->getSize(&w, &h);
@@ -486,6 +484,65 @@ Effect::getMaxInputCount() const
     return node ? node->getNInputs() : 0;
 }
 
+static std::string
+stringKnobValue(const NodePtr& node,
+                const char* name)
+{
+    KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+
+    return knob ? knob->getValue() : std::string();
+}
+
+// An unwired link follows nothing yet, so a script may give it the source it names, or any source
+// when it names none; that is how a script builds a link setup.
+static bool
+isFirstSourceOfLink(const NodePtr& link,
+                    const NodePtr& source)
+{
+    if (!source || link->getRealInput(0)) {
+        return false;
+    }
+    if (link->getPluginID() == PLUGINID_NATRON_LOCALLINK) {
+        const std::string wanted = stringKnobValue(link, kLocalLinkParamSourceName);
+
+        return wanted.empty() || (wanted == source->getScriptName_mt_safe());
+    }
+    if (!Anchor::isAnchor(source)) {
+        return false;
+    }
+    const std::string wantedId = stringKnobValue(link, kAnchorParamAnchorId);
+    const std::string wantedName = stringKnobValue(link, kLinkParamAnchorName);
+
+    if (wantedId.empty() && wantedName.empty()) {
+        return true;
+    }
+
+    return (!wantedId.empty() && (stringKnobValue(source, kAnchorParamAnchorId) == wantedId)) || (!wantedName.empty() && (Anchor::anchorName(source) == wantedName));
+}
+
+// A script that builds a saved group or project replays its links' connections, which is how they
+// are restored, so only a script run on an existing graph is refused.
+static bool
+refusesLockedInput(const NodePtr& node,
+                   int inputNumber,
+                   const NodePtr& source = NodePtr())
+{
+    if (!node || !node->isInputLocked(inputNumber) || isFirstSourceOfLink(node, source)) {
+        return false;
+    }
+    AppInstancePtr app = node->getApp();
+    if (app && (app->isCreatingPythonGroup() || app->isCreatingNodeTree() || (app->getProject() && app->getProject()->isLoadingProject()))) {
+        return false;
+    }
+    const std::string message = "The input of " + node->getScriptName_mt_safe() + " follows the node it is linked to and cannot be changed.";
+    // A warning, not an error: a refused change returns False, even under a warnings filter.
+    if (PyErr_WarnEx(PyExc_RuntimeWarning, message.c_str(), 1) < 0) {
+        PyErr_Clear();
+    }
+
+    return true;
+}
+
 bool
 Effect::canConnectInput(int inputNumber,
                         const Effect* node) const
@@ -509,12 +566,25 @@ bool
 Effect::connectInput(int inputNumber,
                      const Effect* input)
 {
+    if (refusesLockedInput(getLiveNode(), inputNumber, input ? input->getInternalNode() : NodePtr())) {
+        return false;
+    }
     if (input && input->getInternalNode() && (getInternalNode()->canConnectInput(input->getInternalNode(), inputNumber) == Node::eCanConnectInput_incompatiblePorts)) {
         std::string reason;
-        (void)NetworkNode::checkInputConnection(input->getInternalNode(), *getInternalNode(), inputNumber, &reason);
+        (void)NetworkPorts::checkInputConnection(input->getInternalNode(), *getInternalNode(), inputNumber, &reason);
         const std::string message = "Cannot connect " + input->getInternalNode()->getScriptName_mt_safe() + " to " + getInternalNode()->getScriptName_mt_safe() + ": " + reason + ".";
         // A warning, not an error: a refused connection returns False, as for any other reason,
         // even when a warnings filter turns the warning into an exception.
+        if (PyErr_WarnEx(PyExc_RuntimeWarning, message.c_str(), 1) < 0) {
+            PyErr_Clear();
+        }
+
+        return false;
+    }
+    if (input && input->getInternalNode() && (getInternalNode()->canConnectInput(input->getInternalNode(), inputNumber) == Node::eCanConnectInput_refusedNode)) {
+        std::string reason;
+        (void)getInternalNode()->refusesInputNode(input->getInternalNode(), inputNumber, &reason);
+        const std::string message = "Cannot connect " + input->getInternalNode()->getScriptName_mt_safe() + " to " + getInternalNode()->getScriptName_mt_safe() + ": " + reason + ".";
         if (PyErr_WarnEx(PyExc_RuntimeWarning, message.c_str(), 1) < 0) {
             PyErr_Clear();
         }
@@ -539,7 +609,7 @@ Effect::disconnectInput(int inputNumber)
 {
     NodePtr node = getLiveNode();
 
-    if (!node || IsolatedJob::refusesPythonEdit(node->getEffectInstance().get(), "the inputs")) {
+    if (!node || refusesLockedInput(node, inputNumber) || IsolatedJob::refusesPythonEdit(node->getEffectInstance().get(), "the inputs")) {
         return;
     }
     PythonInputUndoGuard undo(node, inputNumber);
@@ -579,6 +649,25 @@ Effect::getInput(const QString& inputLabel) const
         }
     }
     return 0;
+}
+
+Effect*
+Effect::getContainerGroup() const
+{
+    NodePtr node = getLiveNode();
+    if (!node) {
+        return NULL;
+    }
+    NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(node->getGroup());
+    if (!group) {
+        return NULL;
+    }
+    NodePtr groupNode = group->getNode();
+    if (!groupNode) {
+        return NULL;
+    }
+
+    return new Effect(groupNode);
 }
 
 QString
@@ -624,19 +713,6 @@ Effect::getLabel() const
     return node ? QString::fromUtf8(node->getLabel_mt_safe().c_str()) : QString();
 }
 
-void
-Effect::setLabel(const QString& name)
-{
-    NodePtr node = getLiveNode();
-
-    if (!node) {
-        return;
-    }
-    PythonNodeNameUndoGuard undo(node);
-
-    node->setLabel(name.toStdString());
-}
-
 QString
 Effect::getInputLabel(int inputNumber)
 {
@@ -662,6 +738,12 @@ networkEffectOf(const NodePtr& node)
     return node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
 }
 
+EffectInstance*
+effectOf(NetworkPorts* ports)
+{
+    return dynamic_cast<EffectInstance*>(ports);
+}
+
 QStringList
 toQStringList(const std::vector<std::string>& list)
 {
@@ -679,7 +761,7 @@ NATRON_NAMESPACE_ANONYMOUS_EXIT
 QStringList
 Effect::getPorts() const
 {
-    NetworkNode* effect = networkEffectOf(getInternalNode());
+    NetworkPorts* effect = networkPortsOf(getInternalNode());
 
     return effect ? toQStringList(effect->getPorts()) : QStringList();
 }
@@ -737,7 +819,7 @@ Effect::hidePort(const QString& attribute)
 QString
 Effect::getOutputForInput(const QString& inputLabel) const
 {
-    NetworkNode* effect = networkEffectOf(getInternalNode());
+    NetworkPorts* effect = networkPortsOf(getInternalNode());
 
     return effect ? QString::fromUtf8(effect->getOutputForInput(inputLabel.toStdString()).c_str()) : QString();
 }
@@ -747,29 +829,22 @@ Effect::setOutputForInput(const QString& inputLabel,
                           const QString& outputName)
 {
     NodePtr node = getInternalNode();
-    NetworkNode* effect = networkEffectOf(node);
+    NetworkPorts* ports = networkPortsOf(node);
+    EffectInstance* effect = effectOf(ports);
 
-    if (!effect || !checkHolderIsEditable(effect)) {
+    if (!ports || !effect || !checkHolderIsEditable(effect)) {
         return false;
     }
     const std::string label = inputLabel.toStdString();
     const std::string output = outputName.toStdString();
-    const std::vector<std::string> ports = effect->getPorts();
-    const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), label);
-    if (port == ports.end()) {
-        return false;
-    }
-    // A disconnected input takes any name: the node it is next connected to drops one it lacks.
-    NodePtr upstream = node->getInput((int)(port - ports.begin()));
-    const NetworkNode* upstreamEffect = networkEffectOf(upstream);
-    if (!output.empty() && upstreamEffect && (NetworkNode::checkConnection(*upstreamEffect, output, *effect, label) != NetworkNode::eConnectionOk)) {
+    if (!ports->acceptsOutputForInput(label, output)) {
         return false;
     }
     KnobIPtr knob = effect->getKnobByName(kNetworkNodeParamInputOutputs);
     if (knob && !recordPythonKnobEdit(knob)) {
         return false;
     }
-    effect->setOutputForInput(label, output);
+    ports->setOutputForInput(label, output);
 
     return true;
 }
@@ -888,6 +963,8 @@ Effect::createParamWrapperForKnob(const KnobIPtr& knob)
         return new ButtonParam(isButton);
     } else if (isSep) {
         return new SeparatorParam(isSep);
+    } else if (KnobRowTablePtr isRowTable = std::dynamic_pointer_cast<KnobRowTable>(knob)) {
+        return new StringParamBase(isRowTable);
     }
 
     return NULL;
@@ -1062,6 +1139,23 @@ Effect::getPersistentMessage() const
     node->getPersistentMessage(&message, &type, false);
 
     return message;
+}
+
+MessageTypeEnum
+Effect::getPersistentMessageType() const
+{
+    QString message;
+    int type = 0;
+    const NodePtr node = getLiveNode();
+    if (!node) {
+        return eMessageTypeInfo;
+    }
+    node->getPersistentMessage(&message, &type, false);
+    if (message.isEmpty()) {
+        return eMessageTypeInfo;
+    }
+
+    return (MessageTypeEnum)type;
 }
 
 void

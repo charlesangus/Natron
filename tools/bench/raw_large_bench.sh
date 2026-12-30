@@ -6,7 +6,7 @@
 #   tools/bench/raw_large_bench.sh <Natron.AppImage> [raw-file] [out-dir]
 #
 # Environment:
-#   BENCH_THREADS        thread counts (default "1 2 4 8"), each passed as --setting noRenderThreads=N
+#   BENCH_THREADS        thread counts (default "1 2 4 8"), each passed as --setting renderThreads=N
 #   BENCH_MODES          chain settings to time (default "default lmmse capture"): the node defaults,
 #                        RawDemosaic's LMMSE, and capture sharpening with the automatic radius
 #   BENCH_REPS           timed renders per count after the untimed decoding one (default 3); the best is reported
@@ -45,7 +45,7 @@ for mode in $MODES; do
         log="$OUT/$mode-threads-$n.log"
         (cd "$REPO" && with_display env -u LD_LIBRARY_PATH BENCH_RAW_FILE="$(realpath "$RAW")" BENCH_RENDER_DIR="$OUT/render" \
             BENCH_MODE="$mode" BENCH_THREADS="$n" BENCH_OUT="$OUT/results.jsonl" BENCH_REPS="${BENCH_REPS:-3}" \
-            timeout 3600 "$APPIMAGE" "${APPIMAGE_ARGV[@]}" --setting "noRenderThreads=$n" "${APP_ARGV[@]}" tools/bench/raw_large_bench.py) > "$log" 2>&1
+            timeout 3600 "$APPIMAGE" "${APPIMAGE_ARGV[@]}" --setting "renderThreads=$n" "${APP_ARGV[@]}" tools/bench/raw_large_bench.py) > "$log" 2>&1
         code=$?
         [ "$code" -eq 0 ] || echo "mode=$mode threads=$n exited with $code, see $log" >&2
     done

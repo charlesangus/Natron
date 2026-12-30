@@ -68,21 +68,33 @@
 #include <QSurfaceFormat>
 
 #include "Engine/AppManager.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
+#include "Engine/Nodes/Scene/StormLiveTextures.h"
+#include "Engine/Nodes/Scene/StormPtexBudget.h"
+#include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
+#include "Gui/GeoDisplay.h"
 #include "Gui/GuiGLRequirements.h"
 #include "Tests/Scene/CyclesTestUtils.h"
+#include "Tests/Scene/GeoSceneIndexFixtures.h"
 
 #include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/rect2i.h>
@@ -94,6 +106,10 @@
 #include <pxr/imaging/hd/driver.h>
 #include <pxr/imaging/hdSt/renderDelegate.h>
 #include <pxr/imaging/hgi/tokens.h>
+#include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/stage.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
@@ -2870,4 +2886,657 @@ TEST_F(SceneViewportStorm, TheSelectionPassDepthIsTheBeautysForATiltedPrim)
         EXPECT_LE(largestDepthDifference(engine, &covered), kDepthParity);
         EXPECT_GT(covered, 5000) << "the plane covers about 8000 pixels";
     });
+}
+
+namespace {
+// A card whose UsdPreviewSurface reads its diffuse colour from file through a UsdUVTexture, in the
+// raw colour space and with no fallback authored, as the texture paint display material is made.
+const char* const kLiveTextureCard = R"(#usda 1.0
+def Mesh "Card" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+        interpolation = "vertex"
+    )
+    rel material:binding = </Looks/Paint>
+}
+
+def Scope "Looks"
+{
+    def Material "Paint"
+    {
+        token outputs:surface.connect = </Looks/Paint/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Looks/Paint/Texture.outputs:rgb>
+            token outputs:surface
+        }
+
+        def Shader "Texture"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file
+            token inputs:sourceColorSpace = "raw"
+            float2 inputs:st.connect = </Looks/Paint/Reader.outputs:result>
+            float3 outputs:rgb
+        }
+
+        def Shader "Reader"
+        {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            string inputs:varname = "st"
+            float2 outputs:result
+        }
+    }
+}
+)";
+
+const int kLiveTextureSide = 64;
+} // namespace
+
+// Live paint writes into the texture Storm samples by rebuilding its texture identifier from what
+// the material network recorded; once a render has loaded a material's live texture, the lookup
+// must find that very texture, during a stroke (stormLiveTextures) and for a rewrite of every
+// held one (stormHeldLiveTextures).
+TEST_F(SceneViewportStorm, LivePaintFindsTheTextureAStormMaterialHolds)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(SceneCaches::registerLiveTextures(&error)) << error;
+    const std::string uri = LiveTextureSource::makeUri("SceneViewportLivePaint", "rgba", 0x845ULL);
+    std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(kLiveTextureSide, kLiveTextureSide);
+    ASSERT_TRUE(bool(buffer));
+    for (int y = 0; y < kLiveTextureSide; ++y) {
+        float* row = buffer->getRow(y);
+        for (int x = 0; x < kLiveTextureSide; ++x) {
+            row[4 * x + 0] = 1.f;
+            row[4 * x + 1] = 0.f;
+            row[4 * x + 2] = 0.f;
+            row[4 * x + 3] = 1.f;
+        }
+    }
+    LiveTextureStore::instance().insert(uri, buffer);
+
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(bool(layer));
+    ASSERT_TRUE(layer->ImportFromString(kLiveTextureCard));
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdAttribute file = stage->GetAttributeAtPath(PXR_NS::SdfPath("/Looks/Paint/Texture.inputs:file"));
+    ASSERT_TRUE(bool(file));
+    ASSERT_TRUE(file.Set(PXR_NS::SdfAssetPath(uri)));
+
+    EngineLifecycle::registerAllSceneIndices();
+    PXR_NS::UsdImagingGLEngine::Parameters parameters;
+    parameters.rendererPluginId = PXR_NS::TfToken(kRenderDelegateStormId);
+    std::unique_ptr<PXR_NS::UsdImagingGLEngine, EngineLifecycle::Deleter<PXR_NS::UsdImagingGLEngine>> engine;
+    std::string instanceId;
+    {
+        const SceneDrawFilter::EngineScope scope;
+        {
+            const EngineLifecycle::Section section;
+
+            engine.reset(new PXR_NS::UsdImagingGLEngine(parameters));
+        }
+        instanceId = scope.getInstanceId();
+    }
+    ASSERT_TRUE(engine != nullptr);
+    ASSERT_TRUE(engine->GetHgi() != nullptr);
+    ASSERT_FALSE(instanceId.empty());
+
+    StormGLSection section;
+    section.collectWith(engine->GetHgi());
+    engine->SetRendererAov(PXR_NS::HdAovTokens->color);
+    engine->SetEnablePresentation(false);
+    engine->SetRenderBufferSize(PXR_NS::GfVec2i(kSize, kSize));
+    engine->SetFraming(PXR_NS::CameraUtilFraming(PXR_NS::GfRect2i(PXR_NS::GfVec2i(0, 0), kSize, kSize)));
+    PXR_NS::GfFrustum frustum;
+    frustum.SetPosition(PXR_NS::GfVec3d(0., 0., 5.));
+    frustum.SetPerspective(45., 1., 0.1, 100.);
+    engine->SetCameraState(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix());
+    PXR_NS::UsdImagingGLRenderParams params;
+    params.clearColor = PXR_NS::GfVec4f(0.f, 0.f, 0.f, 0.f);
+    params.drawMode = PXR_NS::UsdImagingGLDrawMode::DRAW_SHADED_SMOOTH;
+    params.enableLighting = false;
+    _watchdog.setPhase("render");
+    engine->Render(stage->GetPseudoRoot(), params);
+
+    EXPECT_FALSE(StormTextureBudget::getLiveTextureIdentifiers(instanceId, uri).empty()) << "no material recorded " << uri;
+
+    const StormLiveTextureLookups before = getStormLiveTextureLookups();
+    const std::vector<LiveGlTexture> stroke = stormLiveTextures(engine->GetHgi(), instanceId)(uri, -1, kLiveTextureSide, kLiveTextureSide);
+    const StormLiveTextureLookups after = getStormLiveTextureLookups();
+    EXPECT_EQ(1u, stroke.size());
+    EXPECT_EQ(before.found + 1, after.found);
+    EXPECT_EQ(before.unheld, after.unheld) << "a material recorded the texture but Storm holds none under its identifier";
+    EXPECT_EQ(before.mismatched, after.mismatched);
+    for (const LiveGlTexture& texture : stroke) {
+        EXPECT_NE(0u, texture.id);
+        EXPECT_EQ(kLiveTextureSide, texture.width);
+        EXPECT_EQ(kLiveTextureSide, texture.height);
+    }
+
+    const std::vector<LiveGlTexture> held = stormHeldLiveTextures(engine->GetHgi(), instanceId);
+    EXPECT_EQ(1u, held.size());
+    if (!stroke.empty() && !held.empty()) {
+        EXPECT_EQ(stroke.front().id, held.front().id);
+    }
+
+    section.collectWith(nullptr);
+    engine.reset();
+    LiveTextureStore::instance().clear();
+}
+
+namespace {
+const char* const kBoundCube = R"(#usda 1.0
+def Mesh "Cube" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    rel material:binding = </Looks/Plain>
+}
+
+def Scope "Looks"
+{
+    def Material "Plain"
+    {
+        token outputs:surface.connect = </Looks/Plain/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.5, 0.5, 0.5)
+            token outputs:surface
+        }
+    }
+}
+)";
+} // namespace
+
+// The texture streaming reads the bindings of the rows' prims before the frame's Render(). Read
+// between a stage edit that removed a prim and Render(), the scene still holds the prim as the last
+// composition made it, and its bindings read an expired UsdPrim; once applyStageEdits() has sent
+// the edit, the prim is gone from the scene and reading the row throws nothing.
+TEST_F(SceneViewportStorm, TheStageEditsReachHydraBeforeTheTextureStreamingReadsTheRows)
+{
+    if (_skip) {
+        return;
+    }
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(bool(layer));
+    ASSERT_TRUE(layer->ImportFromString(kBoundCube));
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    ASSERT_TRUE(bool(stage));
+
+    EngineLifecycle::registerAllSceneIndices();
+    PXR_NS::UsdImagingGLEngine::Parameters parameters;
+    parameters.rendererPluginId = PXR_NS::TfToken(kRenderDelegateStormId);
+    std::unique_ptr<SelectionEngine, EngineLifecycle::Deleter<SelectionEngine>> engine;
+    std::string instanceId;
+    {
+        const SceneDrawFilter::EngineScope scope;
+        {
+            const EngineLifecycle::Section section;
+
+            engine.reset(new SelectionEngine(parameters));
+        }
+        instanceId = scope.getInstanceId();
+    }
+    ASSERT_TRUE(engine != nullptr);
+    ASSERT_TRUE(engine->GetHgi() != nullptr);
+    ASSERT_FALSE(instanceId.empty());
+
+    StormGLSection section;
+    section.collectWith(engine->GetHgi());
+    engine->SetRendererAov(PXR_NS::HdAovTokens->color);
+    engine->SetEnablePresentation(false);
+    engine->SetRenderBufferSize(PXR_NS::GfVec2i(kSize, kSize));
+    engine->SetFraming(PXR_NS::CameraUtilFraming(PXR_NS::GfRect2i(PXR_NS::GfVec2i(0, 0), kSize, kSize)));
+    PXR_NS::GfFrustum frustum;
+    frustum.SetPosition(PXR_NS::GfVec3d(0., 0., 5.));
+    frustum.SetPerspective(45., 1., 0.1, 100.);
+    engine->SetCameraState(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix());
+    PXR_NS::UsdImagingGLRenderParams params;
+    params.clearColor = PXR_NS::GfVec4f(0.f, 0.f, 0.f, 0.f);
+    params.drawMode = PXR_NS::UsdImagingGLDrawMode::DRAW_SHADED_SMOOTH;
+    params.enableLighting = false;
+    _watchdog.setPhase("render");
+    engine->Render(stage->GetPseudoRoot(), params);
+
+    ASSERT_TRUE(stage->RemovePrim(PXR_NS::SdfPath("/Cube")));
+    StormTextureBudget::StreamPace pace;
+    pace.rows = std::make_shared<const std::vector<std::string>>(1, std::string("/Cube"));
+    pace.reached = 1;
+    EXPECT_THROW(StormTextureBudget::streamTextures(instanceId, pace), std::exception);
+
+    engine->applyStageEdits(params);
+    EXPECT_NO_THROW(StormTextureBudget::streamTextures(instanceId, pace));
+    _watchdog.setPhase("render after the edit");
+    EXPECT_NO_THROW(engine->Render(stage->GetPseudoRoot(), params));
+
+    section.collectWith(nullptr);
+    engine.reset();
+}
+
+namespace {
+
+// An editor that forwards to a GeoDisplay and logs, in order, the scene index's phases and where
+// its own sync steps begin and end. It takes over the index's timing callback, so the renderer's
+// draw-timing spans miss the index phases while it is the editor.
+class LoggingGeoDisplay
+    : public SceneStageEditor {
+public:
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* error) override
+    {
+        return _display.stagedPayload(payload, error);
+    }
+
+    void prepareEdits() override
+    {
+        note("prepareEdits begin");
+        _preparing = true;
+        _display.prepareEdits();
+        _preparing = false;
+        note("prepareEdits end");
+    }
+
+    bool editStage(SceneStage& stage,
+                   bool* renderChanged) override
+    {
+        note("editStage begin");
+        const bool edited = _display.editStage(stage, renderChanged);
+        note("editStage end");
+
+        return edited;
+    }
+
+    void prepareSharedEdits(const SceneStage& stage) override
+    {
+        _display.prepareSharedEdits(stage);
+    }
+
+    bool hasPendingEdits() const override
+    {
+        return _display.hasPendingEdits();
+    }
+
+    bool showsGuidePurpose() const override
+    {
+        return _display.showsGuidePurpose();
+    }
+
+    void setGeometrySceneIndex(GeoSceneIndex* sceneIndex) override
+    {
+        if (_index) {
+            _index->setTimingCallback({});
+        }
+        _index = sceneIndex;
+        if (_index) {
+            _index->setTimingCallback([this](const char* phase, double /*ms*/) {
+                note(phase);
+                if (_preparing && (std::strcmp(phase, "geoSnapshot") == 0)) {
+                    holdAtGate();
+                }
+            });
+        }
+        _display.setGeometrySceneIndex(sceneIndex);
+    }
+
+    std::shared_ptr<const SceneOverlayLines> overlayLines() const override
+    {
+        return _display.overlayLines();
+    }
+
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes() const override
+    {
+        return _display.servedVolumes();
+    }
+
+    std::vector<std::string> take()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        std::vector<std::string> taken;
+        taken.swap(_log);
+
+        return taken;
+    }
+
+    GeoSceneIndex* index() const
+    {
+        return _index;
+    }
+
+    // The next preparation stops once the index has built its snapshot, inside prepare(), until
+    // openGate(); bounded, so that a preparation holding the stage lock fails the test, not hangs it.
+    void armGate()
+    {
+        std::lock_guard<std::mutex> lock(_gateMutex);
+        _gateArmed = true;
+        _gateReached = false;
+        _gateOpen = false;
+    }
+
+    bool waitForGate(std::chrono::seconds limit)
+    {
+        std::unique_lock<std::mutex> lock(_gateMutex);
+
+        return _gateChanged.wait_for(lock, limit, [this] { return _gateReached; });
+    }
+
+    void openGate()
+    {
+        {
+            std::lock_guard<std::mutex> lock(_gateMutex);
+            _gateOpen = true;
+        }
+        _gateChanged.notify_all();
+    }
+
+private:
+    void note(const std::string& entry)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _log.push_back(entry);
+    }
+
+    void holdAtGate()
+    {
+        std::unique_lock<std::mutex> lock(_gateMutex);
+        if (!_gateArmed) {
+            return;
+        }
+        _gateArmed = false;
+        _gateReached = true;
+        _gateChanged.notify_all();
+        _gateChanged.wait_for(lock, std::chrono::seconds(30), [this] { return _gateOpen; });
+    }
+
+    GeoDisplay _display;
+    GeoSceneIndex* _index = nullptr;
+    std::atomic<bool> _preparing { false };
+    std::mutex _mutex;
+    std::vector<std::string> _log;
+    std::mutex _gateMutex;
+    std::condition_variable _gateChanged;
+    bool _gateArmed = false;
+    bool _gateReached = false;
+    bool _gateOpen = false;
+};
+
+} // namespace
+
+// A sync of moved geometry works out the new snapshot and its diff before it takes the stage lock:
+// the edit made under the lock only commits, and the main thread paints while the index prepares,
+// both when it would skip a busy viewer and when it would wait for the lock.
+TEST_F(SceneViewportStorm, AGeometrySyncPreparesOutsideTheStageLock)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(GeoLayers::registerPlugin(&error)) << error;
+    const std::shared_ptr<LoggingGeoDisplay> editor = std::make_shared<LoggingGeoDisplay>();
+    _renderer.setStageEditor(editor);
+    ASSERT_TRUE(editor->index() != nullptr) << "Storm serves geometry from its scene index";
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("scene-viewport-sync-test");
+    layer->serve(GeoSceneIndexFixtures::makeQuadGrid(448, 0.));
+    ASSERT_TRUE(syncScene(ScenePayload().withGeometry(layer), &error)) << error;
+    (void)render();
+    const GeoDetailConstPtr moved = GeoSceneIndexFixtures::makeQuadGrid(448, 1.);
+    layer->serve(moved);
+    (void)editor->take();
+
+    editor->armGate();
+    bool syncedOk = false;
+    std::string syncError;
+    _watchdog.setPhase("threaded geometry sync");
+    std::thread syncing([&]() {
+        syncedOk = _renderer.syncScene(ScenePayload().withGeometry(layer), &syncError);
+    });
+    const bool reached = editor->waitForGate(std::chrono::seconds(60));
+    SceneViewportRenderer::RenderStatusEnum paint = SceneViewportRenderer::eRenderStatusBusy;
+    double waitedBeforeMs = 0., waitedAfterMs = 0.;
+    if (reached) {
+        paint = _renderer.renderIfIdle(_fbo->handle(), kSize, kSize);
+        waitedBeforeMs = _renderer.getMainThreadWaitMs();
+        // Takes the stage lock as the main thread does, recording any wait for it.
+        (void)_renderer.render(_fbo->handle(), kSize, kSize);
+        waitedAfterMs = _renderer.getMainThreadWaitMs();
+    }
+    editor->openGate();
+    syncing.join();
+    EXPECT_TRUE(syncedOk) << syncError;
+    EXPECT_TRUE(reached) << "the sync never reached the index's snapshot build while preparing";
+    EXPECT_NE(paint, SceneViewportRenderer::eRenderStatusBusy) << "a paint while the index prepared found the viewer busy";
+    EXPECT_EQ(waitedAfterMs, waitedBeforeMs) << "the main thread waited for the stage lock while the index prepared";
+
+    const std::vector<std::string> log = editor->take();
+    const auto at = [&log](const std::string& entry) {
+        return std::find(log.begin(), log.end(), entry) - log.begin();
+    };
+    const std::ptrdiff_t prepareBegin = at("prepareEdits begin"), prepareEnd = at("prepareEdits end");
+    const std::ptrdiff_t editBegin = at("editStage begin"), editEnd = at("editStage end");
+    ASSERT_LT(editEnd, std::ptrdiff_t(log.size()));
+    ASSERT_LT(prepareEnd, editBegin);
+    for (const char* phase : { "geoSnapshot", "geoCompare" }) {
+        EXPECT_GT(at(phase), prepareBegin) << phase;
+        EXPECT_LT(at(phase), prepareEnd) << phase << " was not worked out before the stage lock";
+    }
+    for (const char* phase : { "geoSend", "geoCommit" }) {
+        EXPECT_GT(at(phase), editBegin) << phase;
+        EXPECT_LT(at(phase), editEnd) << phase;
+    }
+    for (std::ptrdiff_t i = editBegin + 1; i < editEnd; ++i) {
+        const std::string& entry = log[std::size_t(i)];
+        EXPECT_TRUE((entry == "geoSend") || (entry == "geoCommit")) << entry << " ran under the stage lock";
+    }
+    EXPECT_EQ(editor->index()->staleCommitCount(), 0u);
+    const std::shared_ptr<const GeoUsdConvert> served = editor->index()->convert();
+    EXPECT_TRUE(served && (served->detail() == moved));
+
+    _renderer.setStageEditor(nullptr);
+}
+
+namespace {
+
+// kBoundCube as the stack of a payload.
+ScenePayload
+boundCubeScene()
+{
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    if (!layer || !layer->ImportFromString(kBoundCube)) {
+        ADD_FAILURE() << "cannot import the bound cube";
+
+        return ScenePayload();
+    }
+
+    return SceneOps::appendLayer(ScenePayload(), layer, 0x1103cbULL);
+}
+
+// A quad served at /Cube, the path of kBoundCube's mesh.
+std::shared_ptr<GeoViewerLayer>
+geometryAtTheCube()
+{
+    GeoDetailBuilder b;
+    const GeoOffset quad = GeoSceneIndexFixtures::addQuad(b, -0.5, -0.5, nullptr);
+    GeoSceneIndexFixtures::addPathAttribute(b).setString(std::size_t(quad), "/Cube");
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("scene-viewport-cube-geometry");
+    layer->serve(GeoSceneIndexFixtures::finish(b));
+
+    return layer;
+}
+
+} // namespace
+
+// Switching the viewer between a USD mesh and geometry served at its path removes the mesh from
+// the stage as the geometry comes in, and adds it back as the geometry goes. Hydra's filters read
+// the merged prim at that path on either notice of the geometry's scene index: read while Hydra
+// still held the stage's last composition, its USD half would be an expired UsdPrim.
+TEST_F(SceneViewportStorm, SwitchingBetweenAUsdMeshAndGeometryAtItsPathReadsNoExpiredPrim)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(GeoLayers::registerPlugin(&error)) << error;
+    const std::shared_ptr<GeoDisplay> editor = std::make_shared<GeoDisplay>();
+    _renderer.setStageEditor(editor);
+    const ScenePayload usd = boundCubeScene();
+    const ScenePayload geometry = ScenePayload().withGeometry(geometryAtTheCube());
+
+    const auto shows = [this](const ScenePayload& payload, const char* what, int round) {
+        std::string syncError;
+        EXPECT_TRUE(syncScene(payload, &syncError)) << what << " round " << round << ": " << syncError;
+        EXPECT_EQ(syncError, std::string()) << what << " round " << round;
+        const QImage image = render();
+        EXPECT_EQ(_renderer.takeRenderError(), std::string()) << what << " round " << round;
+        EXPECT_GT(countNonBackground(image), 0) << what << " round " << round << " drew nothing";
+    };
+    for (int round = 0; round < 5; ++round) {
+        shows(usd, "the USD mesh", round);
+        shows(geometry, "the geometry", round);
+    }
+    shows(usd, "the USD mesh", 5);
+
+    // Synced twice with no render between, the second sync finds the stage edited since Hydra was
+    // sent it: the editor's edits wait for the render that sends it.
+    const auto holds = [this](const ScenePayload& first, const ScenePayload& second, const char* what, int round) {
+        std::string syncError;
+        EXPECT_TRUE(syncScene(first, &syncError)) << what << " round " << round << ": " << syncError;
+        EXPECT_TRUE(syncScene(second, &syncError)) << what << " round " << round << ": " << syncError;
+        (void)render();
+        EXPECT_EQ(_renderer.takeRenderError(), std::string()) << what << " round " << round;
+        _watchdog.setPhase("refreshStageEdits");
+        EXPECT_TRUE(_renderer.refreshStageEdits()) << what << " round " << round << ": the held edit was not made";
+        const QImage image = render();
+        EXPECT_EQ(_renderer.takeRenderError(), std::string()) << what << " round " << round;
+        EXPECT_GT(countNonBackground(image), 0) << what << " round " << round << " drew nothing";
+    };
+    for (int round = 0; round < 2; ++round) {
+        holds(geometry, usd, "back to the USD mesh", round);
+        shows(geometry, "the geometry", round);
+        holds(usd, geometry, "back to the geometry", round);
+        shows(usd, "the USD mesh", round);
+    }
+
+    _renderer.setStageEditor(nullptr);
+}
+
+namespace {
+
+// Edits nothing, but throws from the next editStage() once armed.
+class ThrowingStageEditor
+    : public SceneStageEditor {
+public:
+    void arm()
+    {
+        _owed = true;
+    }
+
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* /*error*/) override
+    {
+        return payload;
+    }
+
+    bool editStage(SceneStage& /*stage*/,
+                   bool* renderChanged) override
+    {
+        if (renderChanged) {
+            *renderChanged = false;
+        }
+        if (_owed.exchange(false)) {
+            throw std::runtime_error("the editor threw");
+        }
+
+        return false;
+    }
+
+    bool hasPendingEdits() const override
+    {
+        return _owed;
+    }
+
+    bool showsGuidePurpose() const override
+    {
+        return false;
+    }
+
+    void setGeometrySceneIndex(GeoSceneIndex* /*sceneIndex*/) override
+    {
+    }
+
+private:
+    std::atomic<bool> _owed { false };
+};
+
+} // namespace
+
+// A sync that throws reports why and leaves the renderer able to sync again. Hydra may have taken
+// part of the edit, so the next render draws with another engine.
+TEST_F(SceneViewportStorm, ASyncThatThrowsReportsItAndTheNextSyncRecovers)
+{
+    if (_skip) {
+        return;
+    }
+    const std::shared_ptr<ThrowingStageEditor> editor = std::make_shared<ThrowingStageEditor>();
+    _renderer.setStageEditor(editor);
+    std::string error;
+    ASSERT_TRUE(syncScene(referenceScene(), &error)) << error;
+    const int drawn = countNonBackground(render());
+    ASSERT_GT(drawn, 0);
+    const U64 engines = _renderer.getEngineCount();
+
+    editor->arm();
+    error.clear();
+    EXPECT_FALSE(syncScene(referenceScene(), &error));
+    EXPECT_NE(error.find("the editor threw"), std::string::npos) << error;
+
+    error.clear();
+    EXPECT_TRUE(syncScene(referenceScene(), &error)) << error;
+    EXPECT_EQ(error, std::string());
+    const QImage image = render();
+    EXPECT_EQ(_renderer.takeRenderError(), std::string());
+    EXPECT_EQ(countNonBackground(image), drawn);
+    EXPECT_EQ(_renderer.getEngineCount(), engines + 1) << "the engine Hydra's unknown state was left in drew on";
+
+    _renderer.setStageEditor(nullptr);
+}
+
+// A stage edit that throws says so to its caller, which has no sync to report it with, and leaves
+// the message for the next paint.
+TEST_F(SceneViewportStorm, AStageEditThatThrowsSaysItFailed)
+{
+    if (_skip) {
+        return;
+    }
+    const std::shared_ptr<ThrowingStageEditor> editor = std::make_shared<ThrowingStageEditor>();
+    _renderer.setStageEditor(editor);
+    std::string error;
+    ASSERT_TRUE(syncScene(referenceScene(), &error)) << error;
+    (void)_renderer.takeRenderError();
+
+    bool failed = true;
+    EXPECT_FALSE(_renderer.refreshStageEdits(&failed));
+    EXPECT_FALSE(failed) << "an edit with nothing to make failed";
+
+    editor->arm();
+    failed = false;
+    EXPECT_FALSE(_renderer.refreshStageEdits(&failed));
+    EXPECT_TRUE(failed);
+    EXPECT_NE(_renderer.takeRenderError().find("the editor threw"), std::string::npos);
+
+    _renderer.setStageEditor(nullptr);
 }

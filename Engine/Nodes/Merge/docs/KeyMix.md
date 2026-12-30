@@ -12,5 +12,5 @@ CPU stage's `v * alpha + (1 - alpha) * src`, held to arithmetic (1e-6 relative) 
 (`Tests/Native/NativeKeyMixGpu_Test.cpp`). KeyMix shows A through the mask, so without a mask
 applied (the Mask input unconnected, or its enable unticked) it does nothing: the node routes to B,
 with B's region and format, and renders nothing. Without A it also routes to B, and without B in
-either case it is black. `setBBox` picks the output region when A shows through a mask: the union
+either case it is black. `setBbox` picks the output region when A shows through a mask: the union
 of A and B, B's or A's.

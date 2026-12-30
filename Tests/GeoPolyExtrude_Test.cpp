@@ -413,15 +413,15 @@ TEST(GeoPolyExtrudeTest, TextureCoordinatesAndPrimitiveGroupsCarryOver)
     }
 }
 
-TEST(GeoPolyExtrudeTest, MissingGroupIsAnErrorNamingIt)
+TEST(GeoPolyExtrudeTest, MissingGroupSelectsNothing)
 {
     GeoPolyExtrudeParams p;
     p.group = "nowhere";
-    bool ok = true;
+    bool ok = false;
     std::string error;
-    run(grid(1, 1), p, &ok, &error);
-    EXPECT_FALSE(ok);
-    EXPECT_NE(std::string::npos, error.find("nowhere"));
+    const GeoDetail d = run(grid(1, 1), p, &ok, &error);
+    EXPECT_TRUE(ok) << error;
+    EXPECT_EQ(1, d.primitiveCount());
 }
 
 TEST(GeoPolyExtrudeTest, NonPolygonsInGroupAreSkippedWithAWarning)
@@ -519,15 +519,15 @@ TEST(GeoPolyExtrudeTest, InteriorEdgeExtrudesAlongTheAveragedNormal)
     }
 }
 
-TEST(GeoPolyExtrudeTest, MissingEdgeGroupIsAnErrorNamingIt)
+TEST(GeoPolyExtrudeTest, MissingNameBesideAnEdgePathExtrudesTheEdge)
 {
     GeoPolyExtrudeParams p;
     p.group = "p0-1 nowhere";
-    bool ok = true;
+    bool ok = false;
     std::string error;
-    run(grid(1, 1), p, &ok, &error);
-    EXPECT_FALSE(ok);
-    EXPECT_NE(std::string::npos, error.find("nowhere"));
+    const GeoDetail d = run(grid(1, 1), p, &ok, &error);
+    EXPECT_TRUE(ok) << error;
+    EXPECT_EQ(2, d.primitiveCount());
 }
 
 TEST(GeoPolyExtrudeTest, PointNormalModeMovesSpherePointsRadially)

@@ -30,6 +30,8 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "Global/GlobalDefines.h"
 
@@ -47,8 +49,9 @@ NATRON_NAMESPACE_ENTER
  *   types           int float vector2 vector vector4 matrix3 matrix string, and arrays of each (T name[])
  *   bindings        @name, with an optional type prefix f@ i@ u@ v@ p@ s@ 3@ 4@ (and f[]@ ... for
  *                   arrays); unprefixed well-known names (P N v Cd uv up orient id pscale name ...)
- *                   take their usual type, other unprefixed names are float. @opinputN_name reads
- *                   input N. Builtin variables (element numbers, counts, time) come from the binding.
+ *                   take their usual type, other unprefixed names are float, unless the binding gives
+ *                   the name a type. @opinputN_name reads input N. Builtin variables (element numbers,
+ *                   counts, time) come from the binding.
  *   statements      declarations, = and compound assignment, ++ and --, if/else, for, foreach,
  *                   while, do/while, break, continue, return, blocks
  *   functions       [function] type name(type a, b; type c) { ... } at the top level. Parameters
@@ -68,6 +71,22 @@ NATRON_NAMESPACE_ENTER
  **/
 bool kernelCompile(std::string_view source, const KernelBinding& binding, KernelProgram& program,
                    KernelCompileError& error);
+
+/**
+ * @brief The sorted names of the functions the language core provides itself, which every context
+ * has, as opposed to the ones a binding supplies.
+ **/
+std::vector<std::string> kernelCoreFunctionNames();
+
+/// The type keywords a declaration or cast may use.
+std::vector<std::string> kernelTypeKeywords();
+
+/// The reserved words that are not type keywords: statement keywords and the type names the language
+/// reserves without implementing.
+std::vector<std::string> kernelReservedKeywords();
+
+/// The attribute names an unprefixed @ binding gives a type of their own, with that type.
+std::vector<std::pair<std::string, KernelType>> kernelStandardAttributes();
 
 const char* kernelOpName(KernelOp op);
 

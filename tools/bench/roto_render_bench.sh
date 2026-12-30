@@ -15,7 +15,7 @@
 #   BENCH_ROTO_STROKES   stroke counts of the stroke scenarios (default "50 300", empty for none); the
 #                        projects come from tools/bench/gui/make_roto_strokes.py and a missing one is skipped
 #   BENCH_FRAMES         frames per scenario (default 12)
-#   BENCH_THREADS        passed as --setting noRenderThreads=N when set
+#   BENCH_THREADS        passed as --setting renderThreads=N when set
 #   BENCH_LABEL          free text stored with every record
 #   BENCH_ROTO_PROFILE   1 to write a per-stage profile per scenario to <out-dir>/profile/<scenario>.jsonl
 #                        (NATRON_ROTO_RENDER_PROFILE); profiled times do not compare with unprofiled ones
@@ -48,8 +48,8 @@ read -r -a APPIMAGE_ARGV <<<"${BENCH_APPIMAGE_ARGS:---appimage-extract-and-run}"
 SETTING_ARGV=()
 SETTINGS=""
 if [ -n "${BENCH_THREADS:-}" ]; then
-    SETTING_ARGV=(--setting "noRenderThreads=$BENCH_THREADS")
-    SETTINGS="noRenderThreads=$BENCH_THREADS"
+    SETTING_ARGV=(--setting "renderThreads=$BENCH_THREADS")
+    SETTINGS="renderThreads=$BENCH_THREADS"
 fi
 
 mkdir -p "$OUT/logs" "$OUT/render" "$OUT/profile"

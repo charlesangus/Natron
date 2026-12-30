@@ -311,6 +311,26 @@ TEST(MoonRayAovs, DropsOnlyTheFrameHoldPrimvarNoticesThatAreNotTranslated)
     EXPECT_NE(std::string::npos, warning.find("(foo: ")) << warning;
 }
 
+TEST(MoonRayAovs, DropsUntranslatedPrimvarsOnlyOfAnotherDelegatesNamespace)
+{
+    const PXR_NS::UsdStageRefPtr stage = lightStage();
+    std::vector<MoonRayAovs::Notice> benign;
+    benign.push_back(notice(MoonRayAovs::Notice::eLevelWarning, "/World/Ground.primvars:cycles:object:visibility:camera: bool not translated"));
+    benign.push_back(notice(MoonRayAovs::Notice::eLevelWarning, "/World/Ground.primvars:cycles:object:use_holdout: bool not translated"));
+    benign.push_back(notice(MoonRayAovs::Notice::eLevelWarning, "/World/Ground.primvars:cycles:dicing_rate: float not translated"));
+    benign.push_back(notice(MoonRayAovs::Notice::eLevelWarning, "/World/Ground.primvars:storm:foo: int not translated"));
+    EXPECT_TRUE(MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), benign).empty());
+
+    std::vector<MoonRayAovs::Notice> kept;
+    kept.push_back(notice(MoonRayAovs::Notice::eLevelWarning, "/World/Ground.primvars:moonray:side_type: GfMatrix4d not translated"));
+    kept.push_back(notice(MoonRayAovs::Notice::eLevelWarning, "/World/Ground.primvars:unknownspace:foo: bool not translated"));
+    kept.push_back(notice(MoonRayAovs::Notice::eLevelWarning, "/World/Ground.primvars:cycles:object:use_holdout: bool is malformed"));
+    const std::string warning = MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), kept);
+    EXPECT_NE(std::string::npos, warning.find("moonray:side_type")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("unknownspace:foo")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("cycles:object:use_holdout: bool is malformed")) << warning;
+}
+
 TEST(MoonRayAovs, NamesTheTextureFilesNotThePrimsTheyShade)
 {
     const PXR_NS::UsdStageRefPtr stage = lightStage();

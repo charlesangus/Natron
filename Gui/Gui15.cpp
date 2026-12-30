@@ -53,6 +53,7 @@
 #include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/GuiAppInstance.h"
@@ -128,7 +129,7 @@ Gui::importLayout()
         Serialization::GuiLayoutSerialization layoutSerialization;
         QString error;
         if (!readLayoutFile(filename, &layoutSerialization, &error)) {
-            Dialogs::errorDialog(tr("Error").toStdString(), error.toStdString(), false);
+            Notifications::error(tr("Error").toStdString(), error.toStdString(), false);
 
             return;
         }
@@ -156,7 +157,7 @@ Gui::createDefaultLayoutInternal(bool wipePrevious)
         createDefaultLayout1();
         // A default layout file that has gone away is not worth a dialog on every launch.
         if (!unreadable) {
-            Dialogs::errorDialog(tr("Error").toStdString(), error.toStdString(), false);
+            Notifications::error(tr("Error").toStdString(), error.toStdString(), false);
         }
 
         return;
@@ -713,6 +714,7 @@ Gui::putSettingsPanelFirst(DockablePanel* panel)
             return;
         }
     }
+    EditModeKnobSelection::handlePanelOpened(this, panel);
     notifyPanelForegroundChanged();
 }
 
@@ -745,6 +747,9 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
     }
 
     assert(panel);
+    if (!found) {
+        EditModeKnobSelection::handlePanelOpened(this, panel);
+    }
     int maxPanels = appPTR->getCurrentSettings()->getMaxPanelsOpened();
     while (!panel->isFloating() && (nbDockedPanels >= maxPanels) && (maxPanels != 0)) {
         DockablePanel* first = 0;
@@ -816,6 +821,7 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
             _imp->openedPanels.push_front(panel);
         }
         notifyPanelForegroundChanged();
+        Q_EMIT settingsPanelsChanged();
     }
 } // Gui::addVisibleDockablePanel
 
@@ -823,15 +829,20 @@ void
 Gui::removeVisibleDockablePanel(DockablePanel* panel)
 {
     notifyLocalPresenceChanged();
+    bool removed = false;
     {
         QMutexLocker k(&_imp->openedPanelsMutex);
         std::list<DockablePanel*>::iterator it = std::find(_imp->openedPanels.begin(), _imp->openedPanels.end(), panel);
 
         if (it != _imp->openedPanels.end()) {
             _imp->openedPanels.erase(it);
+            removed = true;
         }
     }
     notifyPanelForegroundChanged();
+    if (removed) {
+        Q_EMIT settingsPanelsChanged();
+    }
 }
 
 const std::list<DockablePanel*>&

@@ -35,8 +35,10 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/KnobFile.h"
 #include "Engine/ViewIdx.h"
 
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
@@ -54,6 +56,9 @@ KnobGui::onInternalValueChanged(ViewSpec /*view*/,
 {
     if (_imp->guiRemoved) {
         return;
+    }
+    if ((ValueChangedReasonEnum)reason == eValueChangedReasonUserEdited) {
+        EditModeKnobSelection::handleUserEdit(this);
     }
     if ( _imp->widgetCreated && ( (ValueChangedReasonEnum)reason != eValueChangedReasonUserEdited ) ) {
         updateGuiInternal(dimension);
@@ -196,19 +201,24 @@ KnobGui::pasteClipBoard(int targetDimension)
     }
 
     if ( !knob->isAnimationEnabled() && (type == eKnobClipBoardTypeCopyAnim) ) {
-        Dialogs::errorDialog( tr("Paste").toStdString(), tr("This parameter does not support animation").toStdString() );
+        Notifications::error(tr("Paste").toStdString(), tr("This parameter does not support animation").toStdString());
 
         return;
     }
 
     if ( !KnobI::areTypesCompatibleForSlave( fromKnob.get(), knob.get() ) ) {
-        Dialogs::errorDialog( tr("Paste").toStdString(), tr("You can only copy/paste between parameters of the same type. To overcome this, use an expression instead.").toStdString() );
+        Notifications::error(tr("Paste").toStdString(), tr("You can only copy/paste between parameters of the same type. To overcome this, use an expression instead.").toStdString());
 
         return;
     }
 
+    KnobFile* file = dynamic_cast<KnobFile*>(knob.get());
+    const std::string previousResolvedPath = file ? file->getResolvedPath() : std::string();
     // Knobs of different dimensions paste per component: see KnobI::getPasteSourceDimension().
     pushUndoCommand( new PasteUndoCommand(shared_from_this(), type, cbDim, targetDimension, fromKnob) );
+    if (file) {
+        file->refreshStaleStampOnNewPath(previousResolvedPath);
+    }
 } // pasteClipBoard
 
 void
@@ -292,6 +302,21 @@ bool
 KnobGui::isViewerUIKnob() const
 {
     return _imp->isInViewerUIKnob;
+}
+
+void
+KnobGui::setEditModeSelected(bool selected)
+{
+    _imp->editModeSelected = selected;
+    if (_imp->descriptionLabel) {
+        _imp->descriptionLabel->setEditModeSelected(selected);
+    }
+}
+
+bool
+KnobGui::isEditModeSelected() const
+{
+    return _imp->editModeSelected;
 }
 
 void

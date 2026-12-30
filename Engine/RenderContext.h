@@ -44,8 +44,9 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief A variable name in a render context. Names in different namespaces never collide:
  * the loop namespace ("loop"), a named loop's ("loops.<name>"), the option labels of a Choice
- * variable ("choiceLabels", see RFV::overlayDeclaredVariables()) and plain variables (empty
- * namespace) keep `loop.t`, `loops.a.t`, `choiceLabels.t` and `t` apart.
+ * variable ("choiceLabels", see RFV::overlayDeclaredVariables()), the UDIM tile ("udim") and plain
+ * variables (empty namespace) keep `loop.t`, `loops.a.t`, `choiceLabels.t`, `udim.tile` and `t`
+ * apart.
  **/
 struct RenderContextName {
     std::string ns;
@@ -66,13 +67,32 @@ struct RenderContextName {
     // Set by a loop's end on its own output, never seen by the loop body.
     static RenderContextName loopFold(const std::string& name);
     static RenderContextName choiceLabels(const std::string& name);
+    /**
+     * @brief The UDIM tile a node renders for, an int64 tile number from 1001 (u = (tile - 1001) % 10,
+     * v = (tile - 1001) / 10). Unset outside a render for a tile. Expressions read it as udim.tile.
+     **/
+    static RenderContextName udimTile();
     // Set on a node's restricted context to the stamps of the files it reads at paths the context
     // changes (see restrictContextToNode()), so that a file edited there re-keys the node.
     static RenderContextName fileStamps();
+    // Set on a node's restricted context to the keys the nearest context-setting nodes upstream
+    // give their inputs (see restrictContextToNode()), so that a file a path reads under one of
+    // their settings re-keys every node below them.
+    static RenderContextName overriddenFileStamps();
     // A variable each value of which stands for a state only one render step reads, such as the
     // result a solver substep starts from; see renderContextHasOneUseVariables().
     static RenderContextName oneUse(const std::string& owner,
                                     const std::string& name);
+    /**
+     * @brief Set by an interactive viewer on the context it requests its inputs under, and by no
+     * render of an output, export or readback, so a node reading it may show the viewer something
+     * its output does not hold. Its value is getViewerDisplayState(), so what was rendered for
+     * the viewer is asked for again only while the same readers show the same thing.
+     **/
+    static RenderContextName viewerDisplay();
+
+    /** @brief Whether oneUse() made this name. */
+    bool isOneUse() const;
 
     bool operator<(const RenderContextName& other) const
     {
@@ -344,6 +364,27 @@ private:
  **/
 U64 mixRenderContextKey(U64 hash,
                         U64 contextKey);
+
+/**
+ * @brief The nodes that read RenderContextName::viewerDisplay(), by an id naming each in its
+ * project: while none does, viewers request their inputs under no context of their own. The
+ * caller then marks the hash of every viewer. MT-safe.
+ **/
+void addViewerDisplayReader(const std::string& id);
+void removeViewerDisplayReader(const std::string& id);
+bool viewerDisplayHasReaders();
+
+/**
+ * @brief A hash of the ids of the readers, 0 while there are none. It names which nodes show
+ * the viewer something else, and is the same in every session for the same readers, so the
+ * images keyed by it in the disk cache never stand for another set of readers.
+ **/
+U64 getViewerDisplayState();
+
+/**
+ * @brief context with RenderContextName::viewerDisplay() set to getViewerDisplayState().
+ **/
+RenderContextPtr withViewerDisplay(const RenderContextPtr& context);
 
 /**
  * @brief Whether context sets a loop variable (loop.*, loops.<name>.* or a loop fold's): an output

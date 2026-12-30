@@ -123,13 +123,11 @@ bool geoParseAttribCompare(std::string_view text, GeoAttribCompare* compare, std
 /** @brief False when the component is out of the attribute's tuple or the attribute is an array. */
 bool geoEvalAttribCompare(const GeoAttribute& attribute, std::size_t offset, const GeoAttribCompare& compare);
 
-/** @brief The element class a node's group pattern selects from. */
-enum GeoGroupTypeEnum {
-    eGeoGroupTypePoints = 0,
-    eGeoGroupTypePrimitives,
-    eGeoGroupTypeEdges,
-    eGeoGroupTypeGuess,
-};
+/**
+ * @brief The group an attribute name of the form group_<name> stands for when no attribute of that name exists:
+ * <name>, or empty for any other name. Kernels and "@attr op value" terms read such a name as membership, 0 or 1.
+ **/
+std::string_view geoGroupAttributeName(std::string_view attributeName);
 
 /** @brief Every distinct edge of the live polygons and polylines. */
 std::set<GeoEdge> geoAllEdges(const GeoDetail& detail);
@@ -146,22 +144,6 @@ bool geoSelectEdges(const GeoDetail& detail,
                     std::string* error);
 
 /**
- * @brief Resolves "guess from group": the class a group pattern names. An edge point path or
- * edge group means edges; a group name or glob means the class that has a matching group,
- * primitives before points before edges; "@attr" means the class of the attribute; numbers,
- * "*" and unknown names say nothing and a pattern that says nothing resolves to @p fallback
- * (the first of @p allowed when the fallback is not allowed). Returns false with @p error
- * naming the conflicting terms when the terms resolve to different classes, or the term whose
- * class is not in @p allowed.
- **/
-bool geoGuessGroupType(const GeoDetail& detail,
-                       std::string_view pattern,
-                       std::span<const GeoGroupTypeEnum> allowed,
-                       GeoGroupTypeEnum fallback,
-                       GeoGroupTypeEnum* type,
-                       std::string* error);
-
-/**
  * @brief Selects elements of a point, vertex or primitive class with a group pattern. Tokens
  * are separated by spaces (see geoSplitPattern()) and applied left to right:
  *   - "N", "A-B", "A-B:step" and "A-B:every,of": element numbers ("0-10:2" every second one,
@@ -169,7 +151,8 @@ bool geoGuessGroupType(const GeoDetail& detail,
  *   - a group name of the class, or a glob over the class's group names;
  *   - "*": every element;
  *   - "@attr op value": an attribute comparison over the class's attributes (for vertices, a
- *     point attribute when the vertices have none of that name);
+ *     point attribute when the vertices have none of that name); "@group_<name> op value" with no
+ *     such attribute compares membership of the group <name>, 0 or 1, found the same way;
  *   - "!token": every element the token does not select;
  *   - "^token": removes what the token selects from the selection so far.
  * An empty or blank pattern selects every element. Unknown group names select nothing.
@@ -223,6 +206,22 @@ std::string geoEncodePattern(const GeoDetail& detail,
 std::string geoEncodeEdgePattern(const GeoDetail& detail,
                                  std::span<const GeoEdge> edges,
                                  bool emptyMeansEverything = false);
+
+/**
+ * @brief @p pattern, read as geoSelectEdges() reads it except that a blank pattern selects no
+ * edge, with the edges of @p add put in and those of @p remove taken out; an edge in both is
+ * taken out, and one that is not an edge of a live polygon or polyline is ignored. A pattern
+ * already in the form geoEncodeEdgePattern() writes is written again from the new set, and so
+ * is an empty result; any other keeps its own terms, which may follow later changes upstream,
+ * with point paths for the edges put in and "^" paths for those taken out appended. Returns
+ * false with @p error set when @p pattern does not parse.
+ **/
+bool geoEditEdgePattern(const GeoDetail& detail,
+                        const std::string& pattern,
+                        std::span<const GeoEdge> add,
+                        std::span<const GeoEdge> remove,
+                        std::string* out,
+                        std::string* error);
 
 inline constexpr std::int32_t kGeoDefaultCurveLod = 10;
 
@@ -358,6 +357,27 @@ void geoCopyAttributeElements(const GeoAttribute& src,
                               std::span<const std::size_t> srcOffsets,
                               GeoAttribute& dst,
                               std::span<const std::size_t> dstOffsets);
+
+/**
+ * @brief For each of @p vertices, the element of class @p cls whose value it takes when a
+ * @p cls attribute is spread onto vertices: the vertex itself, its point, its primitive, or 0
+ * for the detail. Copying these elements to the vertices loses nothing.
+ **/
+std::vector<std::size_t> geoVertexSourceOffsets(const GeoDetail& detail,
+                                                GeoAttribClassEnum cls,
+                                                std::span<const std::size_t> vertices);
+
+/**
+ * @brief Adds a class @p to copy of the class @p from attribute @p name, losing nothing: a vertex
+ * takes the value of its point, its primitive or the detail (geoVertexSourceOffsets()), a point
+ * or primitive the detail's. The copy has the source's description and default, and the source
+ * stays. Adds nothing and returns false when there is no source, @p to already holds the name,
+ * or @p to is not finer than @p from in that sense.
+ **/
+bool geoSpreadAttribute(GeoDetailBuilder& builder,
+                        GeoAttribClassEnum from,
+                        GeoAttribClassEnum to,
+                        std::string_view name);
 
 /**
  * @brief The attribute with exactly @p desc, created when absent. An existing one of another

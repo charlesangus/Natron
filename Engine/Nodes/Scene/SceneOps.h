@@ -74,6 +74,9 @@ struct SceneLayerEdit {
     // The live textures the author authors (SceneNodeAuthoring::recordLiveTexture), kept with the
     // layer. Null where a layer cannot record any.
     LiveTextureSourceList* liveTextures = nullptr;
+    // The in-memory VDB grids the author's maps name (VdbMapStore), kept with the layer. Null where
+    // a layer cannot name any.
+    std::vector<std::shared_ptr<const GeoVDBGrid>>* vdbGrids = nullptr;
     // Set by an author whose layer leaves values for the stage that renders it to resolve
     // (SceneProjectionCameras). Null where a layer cannot.
     bool* deferredProjections = nullptr;
@@ -355,6 +358,19 @@ PXR_NS::SdfLayerRefPtr createStackLayer(const ScenePayload& input,
 std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
 
 /**
+ * @brief The stack the delegates that draw the stage itself show for payload: payload's layers
+ * with the geometry layer's own layers appended after them, then the overs of the payload's
+ * material assignment (GeoMaterialAssignment::overs). Without @p openLayer the geometry layer is
+ * closed and adds none, nor do the overs, which the scene index serving the geometry serves as
+ * bindings instead. The result carries no geometry and no assignment. *layerStaged tells whether
+ * the geometry layer added any layer; @p error and @p layerStaged may be null.
+ **/
+ScenePayload withGeometryLayer(const ScenePayload& payload,
+                               bool openLayer,
+                               bool* layerStaged,
+                               std::string* error);
+
+/**
  * @brief payload's stack with every entry flagged as context (SceneLayerEntry::context): the same
  * layers, composing the same stage with the same metadata, under another stack hash, and no
  * region left open.
@@ -410,6 +426,16 @@ bool isRegionWithin(const SceneLayerRegion* region,
 // How many of payload's entries lie in region or a region nested in it.
 std::size_t countRegionEntries(const ScenePayload& payload,
                                const SceneLayerRegion* region);
+
+/**
+ * @brief Whether layer lives only in this session: anonymous, or a geometry layer GeoToUSD
+ * serves. Nothing outside the session can open such a layer, so an export writes its content
+ * rather than a link to it.
+ **/
+bool isSessionLayer(const PXR_NS::SdfLayerHandle& layer);
+
+// isSessionLayer() for a layer identifier or an authored asset path, which need not be open.
+bool isSessionLayerIdentifier(const std::string& identifier);
 
 /**
  * @brief True when entry's layer is a file or sublayers one, as a USDRead's does: a boundary

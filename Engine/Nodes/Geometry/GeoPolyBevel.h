@@ -29,10 +29,13 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOPOLYBEVEL "GeoPolyBevel"
@@ -59,12 +62,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-enum GeoPolyBevelGroupTypeEnum {
-    eGeoPolyBevelGroupTypeEdges = 0,
-    eGeoPolyBevelGroupTypePoints,
-    eGeoPolyBevelGroupTypeGuess,
-};
-
 enum GeoPolyBevelProfileShapeEnum {
     eGeoPolyBevelProfileShapeRound = 0,
     eGeoPolyBevelProfileShapeLinear,
@@ -80,7 +77,8 @@ enum GeoPolyBevelPointFillingEnum {
 struct GeoPolyBevelParams {
     // Edge or point pattern; blank selects every edge (or every point).
     std::string group;
-    GeoPolyBevelGroupTypeEnum groupType = eGeoPolyBevelGroupTypeGuess;
+    // Edges or points; nullopt guesses the class from the group.
+    std::optional<GeoSelectionClassEnum> groupType;
     bool ignoreFlatEdges = false;
     // In degrees, between the normals of an edge's two polygons.
     double flatAngle = 2.;
@@ -166,6 +164,9 @@ public:
 
     virtual ~GeoPolyBevel();
 
+    /** @brief Edges or points; a guess falls back to edges. */
+    static const GeoGroupSelectionRules& groupRules();
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -183,8 +184,7 @@ private:
                                   ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _ignoreFlatEdges;
     KnobDoubleWPtr _flatAngle;
     KnobBoolWPtr _ignoreSharedPoints;

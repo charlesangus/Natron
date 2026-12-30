@@ -90,7 +90,9 @@ USDRenderSettings::initializeKnobs()
     KnobChoicePtr camera = createKnob<KnobChoice>(tr("Camera"));
     camera->setName(kUSDRenderSettingsParamCamera);
     camera->setHintToolTip(tr("The camera to render through, one of the input scene's cameras, authored as the prim's "
-                              "camera relationship. A chosen camera the scene no longer has stays chosen."));
+                              "camera relationship. A chosen camera the scene no longer has stays chosen. With no camera "
+                              "chosen, a USDRender using the prim fails, its error saying the prim names no camera to "
+                              "render through, until one is chosen."));
     camera->setAnimationEnabled(false);
     page->addKnob(camera);
     _camera = camera;
@@ -156,8 +158,10 @@ USDRenderSettings::initializeKnobs()
     KnobBoolPtr overrideShutter = createKnob<KnobBool>(tr("Override Shutter"));
     overrideShutter->setName(kUSDRenderSettingsParamOverrideShutter);
     overrideShutter->setHintToolTip(tr("Replaces the render camera's shutter with Shutter Open and Shutter Close, for every "
-                                       "renderer. The render camera is the Camera knob's, else the input scene's first camera; "
-                                       "with neither, nothing is overridden. A camera node after this one has the last word."));
+                                       "renderer. The render camera is the Camera knob's; with none chosen and Make Active off, it is the "
+                                       "input scene's first camera, which a USDRender then renders through; with none chosen and "
+                                       "Make Active on, nothing is overridden, since a USDRender then fails on the prim's missing "
+                                       "camera. A camera node after this one has the last word."));
     overrideShutter->setDefaultValue(false);
     overrideShutter->setAnimationEnabled(false);
     page->addKnob(overrideShutter);
@@ -257,7 +261,7 @@ USDRenderSettings::initializeKnobs()
         const std::string prefix = RenderSettingsKnobs::scriptPrefix(id);
         const std::string ns = RenderSettingsPrim::namespaces(id).front();
         KnobGroupPtr group = createKnob<KnobGroup>(tr("%1 AOVs").arg(displayName));
-        group->setName(prefix + "Aovs");
+        group->setName(prefix + "AOVs");
         group->setHintToolTip(tr("The AOVs %1 renders. Each one ticked is a RenderVar of the prim's product, named in the %2 "
                                  "namespace so that other renderers leave it out.")
                                   .arg(displayName)
@@ -268,16 +272,13 @@ USDRenderSettings::initializeKnobs()
         firstGroup = false;
         for (const std::string& aov : aovs) {
             const std::string sourceName = (aov.find(':') == std::string::npos) ? ns + ":" + aov : aov;
-            std::string camel = RenderSettingsKnobs::camelCaseFromKey(RenderSettingsPrim::withoutOwnNamespace(aov, id), true);
-            if (!camel.empty()) {
-                camel[0] = (char)std::toupper((unsigned char)camel[0]);
-            }
-            const std::string base = prefix + "Aov" + camel;
+            const std::string camel = RenderSettingsKnobs::scriptWord(RenderSettingsKnobs::camelCaseFromKey(RenderSettingsPrim::withoutOwnNamespace(aov, id), true));
+            const std::string base = prefix + "AOVs" + camel;
             std::string scriptName = base;
             for (int n = 2; getKnobByName(scriptName); ++n) {
                 scriptName = base + std::to_string(n);
             }
-            KnobBoolPtr tick = createKnob<KnobBool>(RenderSettingsKnobs::labelFromScriptName(scriptName, prefix + "Aov"));
+            KnobBoolPtr tick = createKnob<KnobBool>(RenderSettingsKnobs::labelFromScriptName(scriptName, prefix + "AOVs"));
             tick->setName(scriptName);
             tick->setHintToolTip(tr("Renders %1's %2 AOV to a layer of its own, authored as a RenderVar of sourceName %3.")
                                      .arg(displayName)
@@ -799,10 +800,11 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     const std::string primPath = path.GetString();
-    // The shutter goes onto the input's first camera when the Camera knob names none: USDRender's
-    // camera for such a prim.
+    // With no camera chosen and Make Active off, USDRender renders through the input's first
+    // camera, so the shutter goes there; with Make Active on it fails on the prim instead.
     std::string inputCamera;
-    const bool readsInputCamera = authorsShutter() && getChosenCameraPath().empty() && !upstream.isEmpty();
+    KnobBoolPtr makeActive = _makeActive.lock();
+    const bool readsInputCamera = authorsShutter() && getChosenCameraPath().empty() && makeActive && !makeActive->getValue() && !upstream.isEmpty();
     if (readsInputCamera) {
         const U64 contentHash = upstream.getContentHash();
         bool remembered = false;

@@ -25,6 +25,7 @@
 
 #include "LoopPair.h"
 
+#include <algorithm>
 #include <limits>
 #include <set>
 
@@ -40,6 +41,8 @@
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
 #include "Engine/Nodes/Particles/ParticleSolverBegin.h"
@@ -62,10 +65,16 @@ constexpr LoopPairKind kLoopPairKinds[] = {
     LoopPairKind { "GeoSolver", PLUGINID_NATRON_GEOSOLVERBEGIN, PLUGINID_NATRON_GEOSOLVEREND },
     LoopPairKind { "Loop", PLUGINID_NATRON_LOOPBEGIN, PLUGINID_NATRON_LOOPEND },
     LoopPairKind { "ParticleSolver", PLUGINID_NATRON_PARTICLESOLVERBEGIN, PLUGINID_NATRON_PARTICLESOLVEREND, PLUGIN_GROUP_PARTICLES, "ParticleSolver", &buildParticleSolver },
+    LoopPairKind { "ForLoop", PLUGINID_KERNEL_FORLOOPBEGIN, PLUGINID_KERNEL_FORLOOPEND, nullptr, "ForLoop", nullptr, kKernelBlockBeginPort, true },
+    LoopPairKind { "WhileLoop", PLUGINID_KERNEL_WHILELOOPBEGIN, PLUGINID_KERNEL_WHILELOOPEND, nullptr, "WhileLoop", nullptr, kKernelBlockBeginPort, true },
 };
 
 // The node graph's gap between a node and the one stacked under it.
 constexpr double kStackedNodesGap = 30.;
+// How many begin widths lie between a begin and the end placed to its right, room for a body.
+constexpr double kBodyWidths = 3.;
+// Without a GUI the nodes have no size, so a typical one keeps them apart.
+constexpr double kFallbackNodeWidth = 120.;
 
 // A placed node is positioned after its creation, so makeArgs' position and name are dropped and
 // name, possibly empty, replaces the latter. Only a connected node may auto-connect to the selection.
@@ -129,6 +138,21 @@ placeBelow(const NodePtr& node,
 }
 
 void
+placeRightOf(const NodePtr& node,
+             const NodePtr& left)
+{
+    double x, y, leftWidth, leftHeight;
+
+    left->getPosition(&x, &y);
+    left->getSize(&leftWidth, &leftHeight);
+    if (leftWidth <= 0.) {
+        leftWidth = kFallbackNodeWidth;
+    }
+    PythonNodeLayoutUndoGuard undo(node);
+    node->setPosition(x + leftWidth * (1. + kBodyWidths), y);
+}
+
+void
 wireInput(const NodePtr& input,
           const NodePtr& node,
           int inputNb)
@@ -136,6 +160,22 @@ wireInput(const NodePtr& input,
     PythonInputUndoGuard undo(node, inputNb);
 
     node->replaceInput(input, inputNb);
+}
+
+// The input of end that kind's begin feeds: the port kind names, else the first input; -1 when
+// end has no such port.
+int
+beginInputOf(const LoopPairKind& kind,
+             const NodePtr& end)
+{
+    if (!kind.endPort) {
+        return 0;
+    }
+    const NetworkPorts* ports = networkPortsOf(end);
+    const std::vector<std::string> names = ports ? ports->getPorts() : std::vector<std::string>();
+    const std::vector<std::string>::const_iterator port = std::find(names.begin(), names.end(), std::string(kind.endPort));
+
+    return (port == names.end()) ? -1 : (int)(port - names.begin());
 }
 
 bool
@@ -255,7 +295,7 @@ createLoopPair(const AppInstancePtr& app,
     }
     // A source from another group cannot be connected to.
     const NodePtr buildSource = (source && (source->getGroup() == collection)) ? source : NodePtr();
-    const bool connected = !kind.build;
+    const bool connected = !kind.build && !kind.endPort;
 
     NodePtr begin = createLoopNode(app, kind.beginPluginID, false, connected, block.empty() ? std::string() : block + "Begin", makeArgs);
     if (!begin) {
@@ -268,9 +308,16 @@ createLoopPair(const AppInstancePtr& app,
         return LoopPairNodes();
     }
 
-    if (end->getInput(0) != begin) {
-        wireInput(begin, end, 0);
-        placeBelow(end, begin);
+    const int beginInput = beginInputOf(kind, end);
+    if ((beginInput < 0) || (end->getInput(beginInput) != begin)) {
+        if (beginInput >= 0) {
+            wireInput(begin, end, beginInput);
+        }
+        if (kind.flowsRight) {
+            placeRightOf(end, begin);
+        } else {
+            placeBelow(end, begin);
+        }
     }
     if (!block.empty()) {
         if (KnobStringPtr loopName = std::dynamic_pointer_cast<KnobString>(end->getKnobByName(kGeoSolverEndParamLoopName))) {

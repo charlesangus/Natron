@@ -168,7 +168,7 @@ private:
  *
  * `blendMode` is the file's own name for the mode. `groups` are the names of the enclosing
  * groups, outermost first; `groupVisible` and `groupOpacity` are what they contribute when the
- * document is flattened.
+ * document is flattened with FlattenRule::SplicedGroups.
  **/
 struct Layer {
     std::string name;
@@ -189,13 +189,36 @@ struct Layer {
     int windowHeight = 0;
 };
 
-/**
- * @brief A layered document read by a format reader: the canvas, the composite and the raster
- * layers, bottom to top. A reader fills the public fields and then calls finalise(), after which
- * the document is read-only and safe to share between threads.
- *
- * Subimage 0 is the composite; subimage k > 0 is the k-th layer of `layers`.
- **/
+enum class FlattenRule {
+    SplicedGroups,
+    BaseClipping,
+    InheritAlpha
+};
+
+struct StackEntry {
+    enum class Kind {
+        Layer,
+        Group,
+        Placeholder
+    };
+
+    Kind kind = Kind::Placeholder;
+    int index = -1;
+    bool clipping = false;
+};
+
+struct LayerGroup {
+    std::string name;
+    std::string blendMode;
+    double opacity = 1.;
+    bool visible = true;
+    bool passThrough = false;
+    bool clipping = false;
+    std::vector<StackEntry> children;
+};
+
+struct FlattenTile;
+
 class LayeredDocument {
 public:
     LayeredDocument() = default;
@@ -205,30 +228,21 @@ public:
     int width = 0;
     int height = 0;
 
-    // The stored composite; one with no decoder is rebuilt by flattening the layers.
     Plane composite;
 
     std::vector<Layer> layers;
 
-    // Layers kept as structure only, such as empty ones or kinds that hold no raster pixels, each
-    // as "<group path>/<name> (<reason>)".
+    FlattenRule flattenRule = FlattenRule::SplicedGroups;
+    std::vector<LayerGroup> groups;
+    std::vector<StackEntry> root;
+
     std::vector<std::string> skipped;
 
-    // The OIIO colour space name every subimage publishes as `oiio:ColorSpace`, when the format
-    // records how its values are encoded; empty otherwise.
     std::string colorSpace;
 
-    // The bytes the reader keeps for the document besides the planes it caches, such as the
-    // archive it reads members from. May be called from any thread.
     std::function<std::size_t()> readerBytes;
 
-    /**
-     * @brief Crops every layer to the canvas and moves those left empty to `skipped`, gives each
-     * remaining layer its ID (sanitisedLayerIds) and, when there is no stored composite, makes one
-     * that flattens the visible layers bottom to top with the Normal mode, at the deepest of their
-     * depths, read in 64 by 64 tiles. Clipping is not applied: a clipped layer is composited as if
-     * it were not. Returns false and fills `error` if the canvas is empty.
-     **/
+    // Dropped layers stay in the tree as placeholders because they still take part in clipping.
     bool finalise(std::string* error);
 
     bool flattened() const
@@ -296,6 +310,26 @@ private:
                  int y2,
                  void* dst,
                  std::string* error) const;
+
+    bool layerPixels(std::size_t layer,
+                     const FlattenTile& tile,
+                     FlattenTile* pixels,
+                     std::string* error) const;
+
+    bool flattenSpliced(FlattenTile* tile,
+                        std::string* error) const;
+
+    bool flattenWithBases(const std::vector<StackEntry>& children,
+                          int depth,
+                          FlattenTile* backdrop,
+                          std::string* error) const;
+
+    bool flattenInheritingAlpha(const std::vector<StackEntry>& children,
+                                int depth,
+                                int passOpacity,
+                                bool passLocked,
+                                FlattenTile* backdrop,
+                                std::string* error) const;
 
     const Plane& planeOf(int subimage) const;
 

@@ -813,7 +813,7 @@ TrackerContext::exportTrackDataFromExportOptions()
     TrackerMotionTypeEnum mt = (TrackerMotionTypeEnum)motionType_i;
 
     if (mt == eTrackerMotionTypeNone) {
-        Dialogs::errorDialog( tr("Tracker Export").toStdString(), tr("Please select the export mode with the Motion Type parameter").toStdString() );
+        Notifications::error(tr("Tracker Export").toStdString(), tr("Please select the export mode with the Motion Type parameter").toStdString());
 
         return;
     }

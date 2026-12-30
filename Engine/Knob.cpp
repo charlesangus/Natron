@@ -31,14 +31,17 @@
 #include <atomic>
 #include <cassert>
 #include <cctype> // isspace
+#include <chrono>
 #include <cmath> // floor
 #include <cstddef>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <random>
 #include <set>
 #include <sstream> // stringstream
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -85,6 +88,7 @@
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
 #include "Engine/Transform.h"
+#include "Engine/UndoGesture.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 
@@ -544,6 +548,8 @@ struct KnobHelperPrivate
     ///A slave link CANNOT be master at the same time (i.e: if _slaveLinks[i] != NULL  then _masterLinks[i] == NULL )
     mutable QReadWriteLock mastersMutex; //< protects _masters & ignoreMasterPersistence & listeners
     MastersMap masters; //from what knob is slaved each curve if any
+    // As everHadExpression, for masters.
+    std::atomic<bool> everHadMaster { false };
     bool ignoreMasterPersistence; //< when true masters will not be serialized
 
     //Used when this knob is an alias of another knob. The other knob is set in "slaveForAlias"
@@ -569,6 +575,7 @@ struct KnobHelperPrivate
 
     // Outlives the knob GUI, which a panel destroys and rebuilds whenever it recreates its knobs.
     bool dimensionsUnfoldedInGui;
+    bool dimensionsInRowsInGui;
     bool hasDimensionsFoldState;
     mutable QMutex mustCloneGuiCurvesMutex;
     /// Set to true if gui curves were modified by the user instead of the real internal curves.
@@ -593,6 +600,9 @@ struct KnobHelperPrivate
     std::vector<std::string> dimensionNames;
     mutable QMutex expressionMutex;
     std::vector<Expr> expressions;
+    // Lets every value read skip the mutex on the many knobs that never had an expression. Never
+    // cleared, so a reader needs no order between it and an expression being removed.
+    std::atomic<bool> everHadExpression { false };
     mutable QMutex lastRandomHashMutex;
     mutable U32 lastRandomHash;
 
@@ -687,6 +697,7 @@ struct KnobHelperPrivate
         , customInteract()
         , gui()
         , dimensionsUnfoldedInGui(false)
+        , dimensionsInRowsInGui(false)
         , hasDimensionsFoldState(false)
         , mustCloneGuiCurvesMutex()
         , mustCloneGuiCurves()
@@ -1117,7 +1128,27 @@ KnobHelper::setDimensionsUnfoldedInGui(bool unfolded)
 {
     assert(QThread::currentThread() == qApp->thread());
     _imp->dimensionsUnfoldedInGui = unfolded;
+    if (!unfolded) {
+        _imp->dimensionsInRowsInGui = false;
+    }
     _imp->hasDimensionsFoldState = true;
+}
+
+void
+KnobHelper::setDimensionsInRowsInGui(bool inRows)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    _imp->dimensionsInRowsInGui = inRows;
+    if (inRows) {
+        _imp->dimensionsUnfoldedInGui = true;
+    }
+    _imp->hasDimensionsFoldState = true;
+}
+
+bool
+KnobHelper::getDimensionsInRowsInGui() const
+{
+    return _imp->dimensionsInRowsInGui;
 }
 
 bool
@@ -1133,9 +1164,11 @@ KnobHelper::hasDimensionsFoldState() const
 }
 
 void
-KnobHelper::restoreDimensionsUnfoldedInGui(bool unfolded)
+KnobHelper::restoreDimensionsUnfoldedInGui(bool unfolded,
+                                           bool inRows)
 {
     setDimensionsUnfoldedInGui(unfolded);
+    setDimensionsInRowsInGui(unfolded && inRows);
     if (_signalSlotHandler) {
         _signalSlotHandler->s_dimensionsFoldStateRestored();
     }
@@ -1187,7 +1220,7 @@ KnobHelper::setAsUserKnob(bool b)
     _imp->dynamicallyCreated = b;
     KnobHolder* holder = _imp->holder.load(std::memory_order_acquire);
     if (b && holder && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(holder);
+        GraphEditRecorder::onKnobListChanged(holder, this);
     }
 }
 
@@ -3266,13 +3299,14 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         }
     }
 
-    // Declared after the nodes, so that root, rfv, loop and loops always name the project and the
-    // variables.
+    // Declared after the nodes, so that root, rfv, loop, loops and udim always name the project and
+    // the variables.
     ss << tabStr << "root = " << appID << "\n";
     PyRFV::ensureDeclared();
     ss << tabStr << "rfv = " << PyRFV::kMainGlobalName << "\n";
     ss << tabStr << "loop = " << PyRFV::kMainLoopGlobalName << "\n";
     ss << tabStr << "loops = " << PyRFV::kMainLoopsGlobalName << "\n";
+    ss << tabStr << "udim = " << PyRFV::kMainUdimGlobalName << "\n";
 
     if (isParentGrp) {
         ss << tabStr << "thisGroup = " << appID << "." << collectionScriptName << "\n";
@@ -4328,6 +4362,7 @@ KnobHelper::setExpressionInternal(int dimension,
         _imp->expressions[dimension].hasRet = hasRetVariable;
         _imp->expressions[dimension].expression = exprCpy;
         _imp->expressions[dimension].originalExpression = expression;
+        _imp->everHadExpression.store(true, std::memory_order_release);
         _imp->expressions[dimension].exprInvalid = exprInvalid;
         std::swap(function, _imp->expressions[dimension].function);
         // Without a function the first evaluation looks it up.
@@ -5616,6 +5651,9 @@ KnobHelper::getExpression(int dimension) const
     if (dimension == -1) {
         dimension = 0;
     }
+    if (!_imp->everHadExpression.load(std::memory_order_acquire)) {
+        return std::string();
+    }
     QMutexLocker k(&_imp->expressionMutex);
 
     return _imp->expressions[dimension].originalExpression;
@@ -6284,6 +6322,7 @@ KnobHelper::slaveToInternal(int dimension,
         _imp->ignoreMasterPersistence = ignoreMasterPersistence;
         _imp->masters[dimension].second = other;
         _imp->masters[dimension].first = otherDimension;
+        _imp->everHadMaster.store(true, std::memory_order_release);
     }
     moveHashedMetadataSourcesGeneration();
     invalidateContentHash();
@@ -6341,6 +6380,9 @@ KnobHelper::slaveToInternal(int dimension,
 std::pair<int, KnobIPtr> KnobHelper::getMaster(int dimension) const
 {
     assert( dimension >= 0 && dimension < (int)_imp->masters.size() );
+    if (!_imp->everHadMaster.load(std::memory_order_acquire)) {
+        return std::pair<int, KnobIPtr>(0, KnobIPtr());
+    }
     QReadLocker l(&_imp->mastersMutex);
     std::pair<int, KnobIPtr> ret = std::make_pair( _imp->masters[dimension].first, _imp->masters[dimension].second.lock() );
 
@@ -8490,6 +8532,12 @@ KnobHelper::pasteFrom(const KnobIPtr& other,
         if (src == -1) {
             continue;
         }
+        // The expression would overwrite a pasted value or curve at once.
+        if ((type != eKnobClipBoardTypeCopyLink) && !getExpression(i).empty()) {
+            continue;
+        }
+        // Passed so that an animated target gets a key at the current frame, as a typed value does.
+        KeyFrame newKey;
         switch (type) {
         case eKnobClipBoardTypeCopyAnim: {
             CurvePtr fromCurve = other->getCurve(ViewIdx(0), src);
@@ -8501,17 +8549,17 @@ KnobHelper::pasteFrom(const KnobIPtr& other,
         }
         case eKnobClipBoardTypeCopyValue: {
             if (isInt && isFromInt) {
-                isInt->setValue(isFromInt->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isInt->setValue(isFromInt->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isInt && isFromDouble) {
-                isInt->setValue((int)std::floor(isFromDouble->getValue(src) + 0.5), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isInt->setValue((int)std::floor(isFromDouble->getValue(src) + 0.5), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isDouble && isFromDouble) {
-                isDouble->setValue(isFromDouble->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isDouble->setValue(isFromDouble->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isDouble && isFromInt) {
-                isDouble->setValue((double)isFromInt->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isDouble->setValue((double)isFromInt->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isBool && isFromBool) {
-                isBool->setValue(isFromBool->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isBool->setValue(isFromBool->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isString && isFromString) {
-                isString->setValue(isFromString->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isString->setValue(isFromString->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else {
                 break;
             }
@@ -8641,23 +8689,28 @@ expressionIsVolatile(const std::string& expr)
 U64
 KnobHelper::getDimensionContentHash(int dimension) const
 {
-    ContentHashPath path;
+    ContentHashPass pass;
 
-    return getDimensionContentHashRecursive(dimension, path);
+    return getDimensionContentHashRecursive(dimension, pass);
 }
 
 U64
 KnobHelper::getDimensionContentHashRecursive(int dimension,
-                                             ContentHashPath& path) const
+                                             ContentHashPass& pass) const
 {
     if ((dimension < 0) || (dimension >= getDimension())) {
         return 0;
+    }
+    const std::pair<const KnobHelper*, int> key(this, dimension);
+    const std::map<std::pair<const KnobHelper*, int>, U64>::const_iterator found = pass.finished.find(key);
+    if (found != pass.finished.end()) {
+        return found->second;
     }
     std::pair<int, KnobIPtr> master = getMaster(dimension);
     if (master.second && (master.first >= 0) && (master.first < master.second->getDimension())) {
         const KnobHelper* masterHelper = dynamic_cast<const KnobHelper*>(master.second.get());
         if (masterHelper) {
-            return masterHelper->getDimensionContentHashRecursive(master.first, path);
+            return masterHelper->getDimensionContentHashRecursive(master.first, pass);
         }
 
         return master.second->getDimensionContentHash(master.first);
@@ -8687,10 +8740,15 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
 
     // A knob reached again while its own hash is being built closes a cycle; a fixed marker keeps
     // the result deterministic. Removing the entry on the way out keeps shared dependencies exact.
-    const std::pair<const KnobHelper*, int> key(this, dimension);
-    if (!path.insert(key).second) {
+    // A walk that met no marker reached no knob on the path, so its result holds on any path and
+    // is kept for the rest of the pass: without it, a chain whose knobs each read the previous
+    // ones twice is walked once per path through it.
+    if (!pass.path.insert(key).second) {
+        ++pass.cycleMarkers;
+
         return 1;
     }
+    const U64 markersBefore = pass.cycleMarkers;
 
     ContentHasher h;
     h.appendU64(own);
@@ -8711,7 +8769,7 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
         const int firstDim = (it->second < 0) ? 0 : it->second;
         const int endDim = (it->second < 0) ? dep->getDimension() : (it->second + 1);
         for (int d = firstDim; d < endDim; ++d) {
-            h.appendU64(depHelper ? depHelper->getDimensionContentHashRecursive(d, path)
+            h.appendU64(depHelper ? depHelper->getDimensionContentHashRecursive(d, pass)
                                   : dep->getDimensionContentHash(d));
         }
     }
@@ -8734,9 +8792,14 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
             h.appendU64(source->getHashValue());
         }
     }
-    path.erase(key);
+    pass.path.erase(key);
 
-    return h.finalize();
+    const U64 hash = h.finalize();
+    if (pass.cycleMarkers == markersBefore) {
+        pass.finished[key] = hash;
+    }
+
+    return hash;
 }
 
 namespace {
@@ -8752,12 +8815,16 @@ contentWriteState()
 
     return state;
 }
+
+// A write open on the waiting thread cannot end while that thread waits.
+thread_local int tContentWritesOpenHere = 0;
 }
 
 KnobContentWrite::KnobContentWrite()
     : _open(true)
 {
     contentWriteState().fetch_add(kContentWriteBegun + 1);
+    ++tContentWritesOpenHere;
 }
 
 KnobContentWrite::~KnobContentWrite()
@@ -8771,6 +8838,7 @@ KnobContentWrite::finish()
     if (_open) {
         _open = false;
         contentWriteState().fetch_sub(1);
+        --tContentWritesOpenHere;
     }
 }
 
@@ -8790,6 +8858,55 @@ bool
 KnobContentWrite::noneInFlight()
 {
     return (contentWriteState().load() & kContentWritesInFlightMask) == 0;
+}
+
+bool
+KnobContentWrite::awaitNoneInFlight(U64 limitMicroseconds)
+{
+    if (noneInFlight()) {
+        return true;
+    }
+    if (tContentWritesOpenHere > 0) {
+        return false;
+    }
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(limitMicroseconds);
+    for (;;) {
+        std::this_thread::yield();
+        if (noneInFlight()) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+    }
+}
+
+namespace {
+std::atomic<bool> contentInvalidationHookOn(false);
+
+struct ContentInvalidationHookSlot {
+    std::mutex mutex;
+    std::shared_ptr<const KnobHelper::ContentInvalidationHook> hook;
+};
+
+// Deliberately leaked, so a write during static destruction finds it.
+ContentInvalidationHookSlot&
+contentInvalidationHookSlot()
+{
+    static ContentInvalidationHookSlot* slot = new ContentInvalidationHookSlot;
+
+    return *slot;
+}
+}
+
+void
+KnobHelper::setContentInvalidationHookForTesting(const ContentInvalidationHook& hook)
+{
+    ContentInvalidationHookSlot& slot = contentInvalidationHookSlot();
+    std::lock_guard<std::mutex> l(slot.mutex);
+
+    slot.hook = hook ? std::make_shared<const ContentInvalidationHook>(hook) : std::shared_ptr<const ContentInvalidationHook>();
+    contentInvalidationHookOn.store(bool(hook));
 }
 
 namespace {
@@ -8822,6 +8939,18 @@ PluginEditsDeferral::refuse()
 void
 KnobHelper::invalidateContentHash()
 {
+    if (contentInvalidationHookOn.load(std::memory_order_relaxed)) {
+        std::shared_ptr<const ContentInvalidationHook> hook;
+        {
+            ContentInvalidationHookSlot& slot = contentInvalidationHookSlot();
+            std::lock_guard<std::mutex> l(slot.mutex);
+            hook = slot.hook;
+        }
+        // Called unlocked: a hook may hold this thread while others write knobs.
+        if (hook) {
+            (*hook)(this);
+        }
+    }
     _imp->contentGeneration.fetch_add(1, std::memory_order_acq_rel);
     if (_imp->contentGenerationObserver) {
         _imp->contentGenerationObserver->fetch_add(1, std::memory_order_acq_rel);
@@ -8992,6 +9121,7 @@ KnobHelper::getRFVExpressionReads(const std::string& expression)
     static const std::string kRFV("rfv");
     static const std::string kLoop("loop");
     static const std::string kLoops("loops");
+    static const std::string kUdim("udim");
     RenderContextReadSet reads;
     const std::vector<bool> code = pythonCodeMask(expression);
     const std::size_t n = expression.size();
@@ -9071,6 +9201,19 @@ KnobHelper::getRFVExpressionReads(const std::string& expression)
             for (const std::string& name : LoopBlocks::allVariables()) {
                 reads.add(RenderContextName::loops(loopName, name));
             }
+        }
+    }
+
+    // udim.<variable>; any other use of udim may read the tile.
+    for (std::size_t pos = expression.find(kUdim); pos != std::string::npos; pos = expression.find(kUdim, pos + 1)) {
+        if (!isBareNameAt(expression, code, pos, kUdim.size())) {
+            continue;
+        }
+        std::string variable;
+        if (attributeAt(expression, code, pos + kUdim.size(), &variable) != std::string::npos) {
+            reads.add(RenderContextName(RenderContextName::udimTile().ns, variable));
+        } else {
+            reads.add(RenderContextName::udimTile());
         }
     }
 
@@ -9785,6 +9928,7 @@ struct KnobHolder::KnobHolderPrivate
     DockablePanelI* settingsPanel;
     std::atomic<U64> knobsContentGeneration { 0 };
     std::atomic<U64> knobListGeneration { 0 };
+    UndoGesture undoGesture;
     mutable QMutex rfvDeclarationsMutex; // protects rfvDeclarations
     RFVDeclarationsConstPtr rfvDeclarations;
 
@@ -9973,7 +10117,7 @@ KnobHolder::addKnob(const KnobIPtr& k)
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
     if (k->isUserKnob() && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, k.get());
     }
 }
 
@@ -10002,7 +10146,7 @@ KnobHolder::insertKnob(int index,
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
     if (k->isUserKnob() && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, k.get());
     }
 }
 
@@ -10018,7 +10162,7 @@ KnobHolder::removeKnobFromList(const KnobI* knob)
             bumpKnobsContentGeneration(knob);
             KnobHelper::moveHashedMetadataSourcesGeneration();
             if (knob->isUserKnob() && GraphEditRecorder::isActive()) {
-                GraphEditRecorder::onKnobListChanged(this);
+                GraphEditRecorder::onKnobListChanged(this, knob);
             }
             // ~KnobHolder only clears the knobs it still lists, and another owner may keep this one
             // alive past it; insertKnob() and addKnob() attach it again.
@@ -10128,9 +10272,11 @@ KnobHolder::deleteKnob(KnobI* knob,
         knobs = _imp->knobs;
     }
     KnobIPtr sharedKnob;
+    KnobIPtr formerParent;
     std::set<std::string> recheckNames;
     for (KnobsVec::iterator it = knobs.begin(); it != knobs.end(); ++it) {
         if (it->get() == knob) {
+            formerParent = (*it)->getParentKnob();
             if (getApp()) {
                 recheckNames.insert(knob->getName());
                 EffectInstance* effect = dynamic_cast<EffectInstance*>(this);
@@ -10158,7 +10304,7 @@ KnobHolder::deleteKnob(KnobI* knob,
     bumpKnobsContentGeneration(knob);
     KnobHelper::moveHashedMetadataSourcesGeneration();
     if (sharedKnob && sharedKnob->isUserKnob() && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, sharedKnob.get(), formerParent);
     }
 
     if (alsoDeleteGui && _imp->settingsPanel) {
@@ -10250,7 +10396,7 @@ KnobHolder::moveKnobOneStepUp(KnobI* knob)
     }
 
     if (moveOk && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, knob);
     }
 
     return moveOk;
@@ -10326,7 +10472,7 @@ KnobHolder::moveKnobOneStepDown(KnobI* knob)
     }
 
     if (moveOk && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, knob);
     }
 
     return moveOk;
@@ -11101,6 +11247,24 @@ KnobHolder::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
     }
 }
 
+void
+KnobHolder::beginUndoGesture()
+{
+    _imp->undoGesture.begin();
+}
+
+void
+KnobHolder::endUndoGesture()
+{
+    _imp->undoGesture.end();
+}
+
+quint64
+KnobHolder::getUndoGestureKey() const
+{
+    return _imp->undoGesture.key();
+}
+
 KnobHolder::MultipleParamsEditEnum
 KnobHolder::getMultipleParamsEditLevel() const
 {
@@ -11399,26 +11563,6 @@ double
 KnobHolder::getCurrentTime() const
 {
     return getApp() ? getApp()->getTimeLine()->currentFrame() : 0;
-}
-
-int
-KnobHolder::getPageIndex(const KnobPage* page) const
-{
-    QMutexLocker k(&_imp->knobsMutex);
-    int pageIndex = 0;
-
-    for (std::size_t i = 0; i < _imp->knobs.size(); ++i) {
-        KnobPage* ispage = dynamic_cast<KnobPage*>( _imp->knobs[i].get() );
-        if (ispage) {
-            if (page == ispage) {
-                return pageIndex;
-            } else {
-                ++pageIndex;
-            }
-        }
-    }
-
-    return -1;
 }
 
 namespace {

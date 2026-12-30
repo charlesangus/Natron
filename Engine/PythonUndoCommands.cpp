@@ -50,6 +50,7 @@
 #include "Engine/ViewerInstance.h"
 #include "Serialization/KnobSerialization.h"
 #include "Serialization/NodeSerialization.h"
+#include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -508,6 +509,39 @@ private:
 
 //================================================================
 
+class TemplateImportsCommand
+    : public UndoCommand {
+public:
+    TemplateImportsCommand(const ProjectPtr& project,
+                           const std::list<Serialization::TemplateImportSerialization>& before,
+                           const std::list<Serialization::TemplateImportSerialization>& after)
+        : UndoCommand("Import Template")
+        , _project(project)
+        , _before(before)
+        , _after(after)
+    {
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        if (ProjectPtr project = _project.lock()) {
+            project->setTemplateImports(_before);
+        }
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        if (ProjectPtr project = _project.lock()) {
+            project->setTemplateImports(_after);
+        }
+    }
+
+private:
+    ProjectWPtr _project;
+    std::list<Serialization::TemplateImportSerialization> _before;
+    std::list<Serialization::TemplateImportSerialization> _after;
+};
+
 class NodeCreatedCommand
     : public UndoCommand {
 public:
@@ -686,35 +720,31 @@ class NodeNameCommand
     : public UndoCommand {
 public:
     NodeNameCommand(const NodePtr& node,
-                    const std::string& scriptNameBefore,
-                    const std::string& labelBefore)
-        : UndoCommand("Rename " + node->getLabel_mt_safe())
+                    const std::string& scriptNameBefore)
+        : UndoCommand("Rename " + node->getScriptName_mt_safe())
         , _node(node)
         , _scriptNameBefore(scriptNameBefore)
-        , _labelBefore(labelBefore)
         , _scriptNameAfter(node->getScriptName_mt_safe())
-        , _labelAfter(node->getLabel_mt_safe())
     {
     }
 
     bool changes() const
     {
-        return (_scriptNameBefore != _scriptNameAfter) || (_labelBefore != _labelAfter);
+        return _scriptNameBefore != _scriptNameAfter;
     }
 
     virtual void undo() OVERRIDE FINAL
     {
-        apply(_scriptNameBefore, _labelBefore);
+        apply(_scriptNameBefore);
     }
 
     virtual void redo() OVERRIDE FINAL
     {
-        apply(_scriptNameAfter, _labelAfter);
+        apply(_scriptNameAfter);
     }
 
 private:
-    void apply(const std::string& scriptName,
-               const std::string& label)
+    void apply(const std::string& scriptName)
     {
         NodePtr node = _node.lock();
         if (!node) {
@@ -727,16 +757,11 @@ private:
                 // Another node took the name since; the node keeps its current one.
             }
         }
-        if (node->getLabel_mt_safe() != label) {
-            node->setLabel(label);
-        }
     }
 
     NodeWPtr _node;
     std::string _scriptNameBefore;
-    std::string _labelBefore;
     std::string _scriptNameAfter;
-    std::string _labelAfter;
 };
 
 } // anon namespace
@@ -1484,6 +1509,20 @@ recordPythonNodeCreated(const NodePtr& node)
 }
 
 void
+recordPythonTemplateImport(const ProjectPtr& project,
+                           const std::list<Serialization::TemplateImportSerialization>& importsBefore,
+                           const NodesList& created)
+{
+    UndoRecorderPtr recorder = project ? recorderFor(project->getApp()) : UndoRecorderPtr();
+    if (!recorder) {
+        return;
+    }
+    UndoTouched touched;
+    touched.nodes = created;
+    recorder->record(std::make_shared<TemplateImportsCommand>(project, importsBefore, project->getTemplateImports()), touched);
+}
+
+void
 destroyNodeFromPython(const NodePtr& node,
                       bool autoReconnect)
 {
@@ -1547,11 +1586,9 @@ PythonNodeNameUndoGuard::PythonNodeNameUndoGuard(const NodePtr& node)
     : _recorder(recorderForNode(node))
     , _node(node)
     , _scriptName()
-    , _label()
 {
     if (_recorder) {
         _scriptName = node->getScriptName_mt_safe();
-        _label = node->getLabel_mt_safe();
     }
 }
 
@@ -1560,7 +1597,7 @@ PythonNodeNameUndoGuard::~PythonNodeNameUndoGuard()
     if (!_recorder) {
         return;
     }
-    std::shared_ptr<NodeNameCommand> command = std::make_shared<NodeNameCommand>(_node, _scriptName, _label);
+    std::shared_ptr<NodeNameCommand> command = std::make_shared<NodeNameCommand>(_node, _scriptName);
     if (command->changes()) {
         _recorder->record(command, touchedNode(_node));
     }

@@ -190,7 +190,7 @@ geoAttribBlur(GeoDetailBuilder& builder,
     try {
         std::string error;
         GeoElementMask mask;
-        if (!geoSelectElements(builder.detail(), eGeoAttribClassPoint, params.group, &mask, &error)) {
+        if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPoints, &mask, &error)) {
             return fail(error);
         }
         std::vector<std::string> names;
@@ -305,10 +305,8 @@ GeoAttribBlur::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoAttribBlurParamGroup,
-                                 tr("The points that are smoothed: a point group pattern (group names, globs, point numbers, @attr comparisons, "
-                                    "! and ^). Points outside it keep their values but still count as neighbours. Empty is every point."),
-                                 std::string());
+    _group.declare(this, page, kGeoAttribBlurParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points that are smoothed. Points outside it keep their values but still count as neighbours."));
     _attributes = geoOpsAddStringKnob(this, page, tr("Attributes"), kGeoAttribBlurParamAttributes,
                                       tr("The point attributes to smooth. Names are separated by spaces, * and ? are wildcards and a name "
                                          "starting with ^ is left out."),
@@ -394,7 +392,7 @@ GeoAttribBlur::readParams(double time,
 {
     using GeoAttribOps::valueAt;
     GeoAttribBlurParams p;
-    p.group = valueAt<KnobString, std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.attributes = valueAt<KnobString, std::string>(_attributes, p.attributes, time, view);
     p.mode = (GeoAttribBlurModeEnum)std::clamp(valueAt<KnobChoice, int>(_mode, 0, time, view), (int)eGeoAttribBlurConnectivity, (int)eGeoAttribBlurProximity);
     p.iterations = valueAt<KnobInt, int>(_iterations, p.iterations, time, view);

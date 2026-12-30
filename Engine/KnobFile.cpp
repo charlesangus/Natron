@@ -32,9 +32,11 @@
 #include <stdexcept>
 #include <utility>
 
-#include <QStringList>
-#include <QMutexLocker>
+#include <QCoreApplication>
 #include <QDebug>
+#include <QMutexLocker>
+#include <QStringList>
+#include <QThread>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -44,6 +46,7 @@
 #include "Engine/FileStampRegistry.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Project.h"
 #include "Engine/RFV.h"
 #include "Engine/RenderContext.h"
@@ -309,6 +312,115 @@ KnobFile::reloadNodesReadingFiles(const std::vector<std::string>& paths,
         }
     }
 } // KnobFile::reloadNodesReadingFiles
+
+bool
+KnobFile::refreshStaleStamp()
+{
+    if (!qApp || (QThread::currentThread() != qApp->thread())) {
+        return false;
+    }
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(getHolder());
+    if (effect && effect->getApp()) {
+        const AppInstancePtr app = effect->getApp();
+        if (app->isReplayingUndo() || (app->getProject() && app->getProject()->isLoadingProject())) {
+            return false;
+        }
+    }
+    const std::string path = getResolvedPath();
+    if (path.empty() || !FileStampRegistry::instance().isRecordedAndStale(path)) {
+        return false;
+    }
+    // A reload waits for the renders reading the file, and those may need the Python lock.
+    PythonUnlockedWhileWaiting unlocked;
+    const KnobButtonPtr button = getReloadButton();
+    if (button) {
+        button->trigger();
+    } else {
+        reloadFile();
+    }
+
+    return true;
+}
+
+bool
+KnobFile::refreshStaleStampOnNewPath(const std::string& previousResolvedPath)
+{
+    if (getResolvedPath() == previousResolvedPath) {
+        return false;
+    }
+
+    return refreshStaleStamp();
+}
+
+void
+KnobFile::refreshStaleStampsOfNodes(const NodesList& nodes)
+{
+    NodesList all;
+    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+        if (!*it) {
+            continue;
+        }
+        all.push_back(*it);
+        NodeGroup* group = (*it)->isEffectGroup();
+        if (group) {
+            group->getNodes_recursive(all, false);
+        }
+    }
+    for (NodesList::const_iterator it = all.begin(); it != all.end(); ++it) {
+        EffectInstancePtr effect = (*it)->getEffectInstance();
+        if (!effect) {
+            continue;
+        }
+        const KnobsVec knobs = effect->getKnobs();
+        for (KnobsVec::const_iterator k = knobs.begin(); k != knobs.end(); ++k) {
+            KnobFile* file = dynamic_cast<KnobFile*>(k->get());
+            if (file) {
+                file->refreshStaleStamp();
+            }
+        }
+    }
+}
+
+void
+KnobFile::appendPathsReadByOtherProjects(const Project* except,
+                                         std::vector<std::string>* paths)
+{
+    if (!appPTR) {
+        return;
+    }
+    const AppInstanceVec apps = appPTR->getAppInstances();
+    for (AppInstanceVec::const_iterator app = apps.begin(); app != apps.end(); ++app) {
+        const ProjectPtr project = *app ? (*app)->getProject() : ProjectPtr();
+        if (!project || (project.get() == except) || project->isProjectClosing()) {
+            continue;
+        }
+        NodesList nodes;
+        project->getNodes_recursive(nodes, false);
+        for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+            EffectInstancePtr effect = (*it)->getEffectInstance();
+            if (!effect) {
+                continue;
+            }
+            const KnobsVec& knobs = effect->getKnobs();
+            for (KnobsVec::const_iterator k = knobs.begin(); k != knobs.end(); ++k) {
+                if (KnobFile* file = dynamic_cast<KnobFile*>(k->get())) {
+                    const std::string path = file->getResolvedPath();
+                    if (!path.empty()) {
+                        paths->push_back(path);
+                    }
+                    QMutexLocker l(&file->_contextStampsMutex);
+                    paths->insert(paths->end(), file->_contextPaths.begin(), file->_contextPaths.end());
+                } else if (KnobOutputFile* output = dynamic_cast<KnobOutputFile*>(k->get())) {
+                    // A Write reading its files back stamps its output pattern.
+                    const std::string pattern = output->getResolvedPattern();
+                    if (!pattern.empty()) {
+                        paths->push_back(pattern);
+                    }
+                }
+            }
+        }
+    }
+} // KnobFile::appendPathsReadByOtherProjects
 
 bool
 KnobFile::canAnimate() const
@@ -611,6 +723,17 @@ KnobOutputFile::generateFileNameAtTime(SequenceTime time,
     expandProjectPath(holder, pattern);
 
     return QString::fromUtf8(SequenceParsing::generateFileNameFromPattern(pattern, views, time, view).c_str());
+}
+
+std::string
+KnobOutputFile::getResolvedPattern()
+{
+    std::string pattern = getValue(0, ViewIdx(0));
+    KnobHolderPtr pin;
+
+    expandProjectPath(pinHolder(&pin), pattern);
+
+    return pattern;
 }
 
 /***********************************KnobPath*****************************************/

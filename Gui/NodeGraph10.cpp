@@ -24,9 +24,10 @@
 // ***** END PYTHON BLOCK *****
 
 #include "NodeGraph.h"
+#include "NodeGraphClickSelect.h"
 #include "NodeGraphPrivate.h"
 
-#include <algorithm> // max
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -58,12 +59,16 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiMacros.h"
+#include "Gui/LoopBlockOverlay.h"
+#include "Gui/NodeGraphDiffOverlay.h"
 #include "Gui/NodeGraphLowDetailLayer.h"
 #include "Gui/NodeGraphRectItem.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/PortListLayout.h"
 #include "Gui/PortNodeGui.h"
+#include "Gui/VerticalLayout.h"
+#include "Gui/VerticalNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -491,6 +496,9 @@ NodeGraph::noteNodeGeometryChanged(NodeGui* node)
     if (_imp->_gpuRegions) {
         _imp->_gpuRegions->noteNodeChanged(node);
     }
+    if (_imp->_diffOverlay) {
+        _imp->_diffOverlay->noteNodeChanged(node);
+    }
     repaintLowDetailItem(node);
     _imp->nodesBoundsPending.insert(node);
     if (_imp->itemGridDirty) {
@@ -760,6 +768,156 @@ NodeGraph::portNearbyMouse(const QPoint& viewportPos,
     return true;
 }
 
+double
+NodeGraph::connectorPressReach() const
+{
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+
+    // Past the drawn port, so that a press need not land on it exactly.
+    return std::max(VerticalLayout::connectorHitRadius(), TO_DPIX(3) / zoomFactor);
+}
+
+void
+NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
+{
+    // A node drag, pan or selection drag never lands on a connector, so it names none.
+    if ((_imp->_evtState != eEventStateNone) && (_imp->_evtState != eEventStateDraggingArrow)) {
+        if (const NodeGuiPtr previous = _imp->_connectorNameNode.lock()) {
+            if (VerticalNodeGui* shown = dynamic_cast<VerticalNodeGui*>(previous.get())) {
+                shown->hideConnectorName();
+            }
+        }
+        _imp->_connectorNameNode.reset();
+
+        return;
+    }
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    // A carried pipe is dropped from farther than a press on the port itself reaches, so its port is
+    // named from as far.
+    const bool carrying = (_imp->_evtState == eEventStateDraggingArrow) || getPickedUpArrow();
+    const double pressReach = connectorPressReach();
+    const double grabRadius = carrying ? std::max(Edge::grabRadiusPixels(false) / zoomFactor, pressReach) : pressReach;
+    const double danglingGrabRadius = carrying ? std::max(Edge::grabRadiusPixels(true) / zoomFactor, pressReach) : pressReach;
+    const double tolerance = std::max(Edge::grabRadiusPixels(true), std::ceil(std::max(grabRadius, danglingGrabRadius) * zoomFactor) + 1.);
+    const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2. * tolerance, 2. * tolerance);
+    std::vector<QGraphicsItem*> candidates;
+    _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
+    const QPointF scenePos = mapToScene(viewportPos);
+
+    std::set<NodeGui*> seen;
+    VerticalNodeGui* nearest = NULL;
+    ConnectorHit best;
+    for (QGraphicsItem* item : candidates) {
+        NodeGui* gui = isNodeGuiChild(item);
+        if (!gui || !gui->isVisible() || !seen.insert(gui).second) {
+            continue;
+        }
+        VerticalNodeGui* vertical = dynamic_cast<VerticalNodeGui*>(gui);
+        if (!vertical) {
+            continue;
+        }
+        const ConnectorHit hit = vertical->getConnectorLayout()->hitTest(scenePos, grabRadius, danglingGrabRadius);
+        if ((hit.kind == eConnectorKindNone) || (nearest && (hit.dist2 >= best.dist2))) {
+            continue;
+        }
+        nearest = vertical;
+        best = hit;
+    }
+
+    const NodeGuiPtr previous = _imp->_connectorNameNode.lock();
+    if (previous && (previous.get() != nearest)) {
+        if (VerticalNodeGui* shown = dynamic_cast<VerticalNodeGui*>(previous.get())) {
+            shown->hideConnectorName();
+        }
+    }
+    if (!nearest) {
+        _imp->_connectorNameNode.reset();
+
+        return;
+    }
+    nearest->showConnectorName(best);
+    _imp->_connectorNameNode = nearest->shared_from_this();
+}
+
+bool
+NodeGraph::bodyConnectorAt(const QPoint& viewportPos,
+                           double reach,
+                           NodeGuiPtr* node,
+                           ConnectorHit* hit)
+{
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    const int tolerance = (int)std::ceil(reach * zoomFactor) + 1;
+    const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2 * tolerance, 2 * tolerance);
+    std::vector<QGraphicsItem*> candidates;
+    _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
+    const QPointF scenePos = mapToScene(viewportPos);
+
+    std::set<NodeGui*> seen;
+    NodeGui* nearest = NULL;
+    ConnectorHit best;
+    for (QGraphicsItem* item : candidates) {
+        NodeGui* gui = isNodeGuiChild(item);
+        if (!gui || !gui->isVisible() || !seen.insert(gui).second) {
+            continue;
+        }
+        const ConnectorLayout* layout = gui->getConnectorLayout();
+        if (!dynamic_cast<const VerticalLayout*>(layout)) {
+            continue;
+        }
+        const ConnectorHit candidate = layout->hitTest(scenePos, reach, reach);
+        if ((candidate.kind == eConnectorKindNone) || (nearest && (candidate.dist2 >= best.dist2))) {
+            continue;
+        }
+        nearest = gui;
+        best = candidate;
+    }
+    if (!nearest) {
+        return false;
+    }
+    *node = nearest->shared_from_this();
+    *hit = best;
+
+    return true;
+}
+
+bool
+NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
+{
+    NodeGuiPtr node;
+    ConnectorHit hit;
+    if (!bodyConnectorAt(viewportPos, connectorPressReach(), &node, &hit)) {
+        return false;
+    }
+    Edge* arrow = (hit.kind == eConnectorKindInput) ? node->getInputArrow(hit.inputNb) : node->getOutputArrow();
+    if (!arrow) {
+        return false;
+    }
+    // The press is still taken, so it neither selects nor rubber-bands.
+    if ((hit.kind == eConnectorKindInput) && refuseLockedInput(node, hit.inputNb)) {
+        _imp->_arrowSelected = NULL;
+
+        return true;
+    }
+    hideCarriedEdge();
+    if (!arrow->isVisible()) {
+        // An unconnected input's edge is hidden because its port stands for it; a connected one's
+        // only when the node hides its inputs, which leaves nothing to drag.
+        if (!arrow->isOutputEdge() && arrow->hasSource()) {
+            return false;
+        }
+        showCarriedEdge(arrow);
+        if (!arrow->isOutputEdge()) {
+            dragArrowEnd(arrow, false, viewportPos);
+        }
+    }
+    _imp->_arrowSelected = arrow;
+
+    return true;
+}
+
 bool
 NodeGraph::portPressedAt(const QPoint& viewportPos,
                          NodeGuiPtr* node,
@@ -798,6 +956,7 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
 
     _imp->_dragGesture.begin();
     _imp->_hasMovedOnce = false;
+    _imp->_clickCollapseItem.reset();
     _imp->_pressPos = e->pos();
     _imp->_spliceCancelled = false;
     _imp->_kissCancelled = false;
@@ -806,11 +965,9 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
     _imp->_dragClock.start();
     _imp->_deltaSinceMousePress = QPointF(0, 0);
     _imp->_dragPickupPositions.clear();
-    // A click confirms the port the created node is wired by and still does its own work, so a
+    // A click confirms the connector the created node is wired by and still does its own work, so a
     // press on a port right after picking from the Shift-drop menu picks up that pipe.
-    if (_imp->_portCycle) {
-        endPortCycle(true);
-    }
+    _imp->_connectorCycle.end(true);
     setHoverEdge(0);
     if ( buttonDownIsMiddle(e) ) {
         _imp->_evtState = eEventStateMovingArea;
@@ -842,10 +999,9 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
     NodeCollectionPtr collection = getGroup();
     NodeGroup* isGroup = dynamic_cast<NodeGroup*>( collection.get() );
     bool isGroupEditable = true;
-    bool groupEdited = true;
+    const bool groupEdited = isGroupEdited();
     if (isGroup) {
         isGroupEditable = isGroup->isSubGraphEditable();
-        groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
     }
 
 
@@ -876,6 +1032,10 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         }
     }
 
+    if (groupEdited && handleMergePress(e, lastMousePosScene)) {
+        return;
+    }
+
     if (groupEdited && handlePortNodeClick(e)) {
         _imp->_evtState = eEventStateNone;
         e->accept();
@@ -887,6 +1047,16 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         _imp->_evtState = eEventStateDraggingPortPipe;
 
         return;
+    }
+
+    // A modified press on a connector over the body keeps its selection meaning.
+    if (groupEdited && buttonDownIsLeft(e) && modCASIsNone(e) && !isPortGraph()) {
+        QPointF navigatorPos;
+        if (!isNearbyNavigator(e->pos(), navigatorPos) && beginConnectorDrag(e->pos())) {
+            _imp->_evtState = _imp->_arrowSelected ? eEventStateDraggingArrow : eEventStateNone;
+
+            return;
+        }
     }
 
     NodeGui* nearbyNode = NULL;
@@ -907,12 +1077,23 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
 
         didSomething = true;
         if (buttonDownIsLeft(e)) {
-            if ( !selectedNode->getIsSelected() ) {
-                selectNode( selectedNode, modCASIsShift(e) );
-            } else if ( modCASIsShift(e) ) {
+            switch (pressOnItemSelection(selectedNode->getIsSelected(), modCASIsShift(e), modCASIsNone(e), _imp->_selection.size())) {
+            case ePressOnItemSelectAlone:
+                selectNode(selectedNode, false);
+                break;
+            case ePressOnItemAddToSelection:
+                selectNode(selectedNode, true);
+                break;
+            case ePressOnItemRememberForCollapse:
+                _imp->_clickCollapseItem = selectedNode;
+                break;
+            case ePressOnItemRemoveFromSelection:
                 if (_imp->_selection.remove(selectedNode.get())) {
                     selectedNode->setUserSelected(false);
                 }
+                break;
+            case ePressOnItemKeepSelection:
+                break;
             }
             if ( groupEdited && (_imp->_evtState != eEventStateResizingBackdrop) ) {
                 _imp->_evtState = eEventStateDraggingNode;
@@ -933,7 +1114,9 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         }
     }
 
-    if ( (nearbyItemCode == eNearbyItemEdgeBendPoint) && groupEdited ) {
+    if ((nearbyItemCode == eNearbyItemEdgeBendPoint) && groupEdited && refuseLockedInput(nearbyEdge->getDest(), nearbyEdge->getInputNumber())) {
+        didSomething = true;
+    } else if ((nearbyItemCode == eNearbyItemEdgeBendPoint) && groupEdited) {
         _imp->setNodesBendPointsVisible(false);
         assert(nearbyEdge);
         ///Now connect the node to the edge input
@@ -988,7 +1171,9 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
 
         _imp->_evtState = eEventStateDraggingNode;
         didSomething = true;
-    } else if ( (nearbyItemCode == eNearbyItemNodeEdge) && groupEdited ) {
+    } else if ((nearbyItemCode == eNearbyItemNodeEdge) && groupEdited && !nearbyEdge->isOutputEdge() && refuseLockedInput(nearbyEdge->getDest(), nearbyEdge->getInputNumber())) {
+        didSomething = true;
+    } else if ((nearbyItemCode == eNearbyItemNodeEdge) && groupEdited) {
         assert(nearbyEdge);
         _imp->_arrowSelected = nearbyEdge;
         didSomething = true;
@@ -1000,6 +1185,7 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         QPointF mousePosSceneCoordinates;
         bool insideNavigator = isNearbyNavigator(e->pos(), mousePosSceneCoordinates);
         if (insideNavigator) {
+            pushViewHistory();
             centerOn(mousePosSceneCoordinates);
             _imp->_evtState = eEventStateDraggingNavigator;
             didSomething = true;
@@ -1020,6 +1206,11 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
             clearCutLine();
             _imp->_evtState = eEventStateCutting;
             extendCutLine(lastMousePosScene);
+        } else if (buttonDownIsLeft(e) && selectTemplateAt(lastMousePosScene, modCASIsShift(e))) {
+            _imp->_nodesWithinBDAtPenDown.clear();
+            if (groupEdited) {
+                _imp->_evtState = eEventStateDraggingNode;
+            }
         } else if (buttonDownIsLeft(e)) {
             if ( !modCASIsShift(e) ) {
                 deselect();
@@ -1033,5 +1224,32 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         }
     }
 } // mousePressEvent
+
+bool
+NodeGraph::selectTemplateAt(const QPointF& scenePos,
+                            bool addToSelection)
+{
+    const std::vector<NodePtr> nodes = _imp->_loopBlocks ? _imp->_loopBlocks->templateNodesAt(scenePos) : std::vector<NodePtr>();
+    NodesGuiList guis;
+    for (const NodePtr& node : nodes) {
+        NodeGuiPtr gui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
+        if (gui) {
+            guis.push_back(gui);
+        }
+    }
+    if (guis.empty()) {
+        return false;
+    }
+    if (addToSelection) {
+        for (NodesGuiList::const_iterator it = _imp->_selection.begin(); it != _imp->_selection.end(); ++it) {
+            if (std::find(guis.begin(), guis.end(), *it) == guis.end()) {
+                guis.push_back(*it);
+            }
+        }
+    }
+    setSelection(guis);
+
+    return true;
+}
 
 NATRON_NAMESPACE_EXIT

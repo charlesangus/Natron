@@ -38,11 +38,14 @@
 #include "NativeParity.h"
 #include "SplineWarpTestCurves.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Clamp.h"
@@ -61,21 +64,29 @@
 #include "Engine/Nodes/Color/Threshold.h"
 #include "Engine/Nodes/Filter/Bloom.h"
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/Filter/EdgeClamp.h"
+#include "Engine/Nodes/Filter/EdgeDetail.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
-#include "Engine/Nodes/Filter/EdgeExtend.h"
+#include "Engine/Nodes/Filter/EdgeDistort.h"
+#include "Engine/Nodes/Filter/EdgePush.h"
+#include "Engine/Nodes/Filter/EdgePushVector.h"
+#include "Engine/Nodes/Filter/EdgeSmear.h"
 #include "Engine/Nodes/Filter/ErodeDilate.h"
 #include "Engine/Nodes/Filter/Glow.h"
 #include "Engine/Nodes/Filter/Sharpen.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Noise.h"
+#include "Engine/Nodes/Generator/Radial.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
-#include "Engine/Nodes/Keyer/ChromaKeyer.h"
+#include "Engine/Nodes/Keyer/ColorDifferenceKeyer.h"
 #include "Engine/Nodes/Keyer/Despill.h"
 #include "Engine/Nodes/Keyer/HSVKeyer.h"
 #include "Engine/Nodes/Keyer/Keyer.h"
+#include "Engine/Nodes/Keyer/ScreenKeyer.h"
+#include "Engine/Nodes/Keyer/ScreenPlate.h"
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Time/FrameHold.h"
@@ -89,6 +100,7 @@
 #include "Engine/Nodes/Transform/Reformat.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
 #include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
 
@@ -172,6 +184,31 @@ filterMaskMix(const Apply& setting)
     });
 }
 
+// The fill nodes write their edge mask to edge.mask by default. Their cases are recorded with no
+// mask plane, so each starts at None; a case that wants the plane names the layer itself.
+std::vector<GoldenVariant>
+withoutEdgeMask(const std::vector<GoldenVariant>& variants)
+{
+    std::vector<GoldenVariant> wrapped = variants;
+
+    for (GoldenVariant& v : wrapped) {
+        const Apply apply = v.apply;
+        v.apply = [apply](const GoldenGraph& g) {
+            KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(g.node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+            if (!knob) {
+                ADD_FAILURE() << g.node->getPluginID() << " has no " << kEdgeFillParamEdgeMaskLayer << " knob";
+
+                return false;
+            }
+            knob->setLayer(std::string());
+
+            return !apply || apply(g);
+        };
+    }
+
+    return wrapped;
+}
+
 GoldenNodeSpec
 filterSpec(const std::string& name,
            const std::string& id,
@@ -248,12 +285,6 @@ bool
 keyerGreen(const GoldenGraph& g)
 {
     return choice(g, kKeyerParamKeySource, "green") && num(g, kKeyerParamRange, keyerRange(0.1, 0.3, 0.7, 1.2));
-}
-
-bool
-chromaKey(const GoldenGraph& g)
-{
-    return num(g, kChromaKeyerParamKeyColor, { 0.1, 0.8, 0.2 });
 }
 
 GoldenNodeSpec
@@ -417,6 +448,89 @@ splineWarpAfterTransform(const GoldenGraph& g)
     SplineWarpContextPtr ctx = splineWarpContext(g);
 
     return ctx && SplineWarpTestCurves::linkQuad(ctx, 26., 18., 10., 2.5, 1.5);
+}
+
+// Puts on the EdgePushVector's Matte, read by its alpha, a hard-edged white ellipse over transparent
+// black: inscribed in the box of the given size from bottomLeft, or with no size in the project
+// format, a wider curve.
+bool
+edgePushVectorEllipseMatte(const GoldenGraph& g,
+                           const std::vector<double>& bottomLeft,
+                           const std::vector<double>& size)
+{
+    NodePtr radial = createNodeAtMajor(g.node->getApp(), PLUGINID_NATRON_RADIAL, PLUGIN_MAJOR_NATRON_RADIAL);
+    if (!radial) {
+        return false;
+    }
+    if (!g.node->replaceInput(radial, kEdgePushVectorInputMatte)) {
+        ADD_FAILURE() << "cannot connect a Radial to the EdgePushVector's Matte";
+
+        return false;
+    }
+    const bool extent = size.empty() ? setKnobValue(radial, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentProject))
+                                     : (setKnobValue(radial, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)) && setKnobValues(radial, kNativeGeneratorParamBottomLeft, bottomLeft) && setKnobValues(radial, kNativeGeneratorParamSize, size));
+
+    return extent && setKnobValues(radial, kRadialParamColor0, { 0., 0., 0., 0. }) && setKnobValues(radial, kRadialParamColor1, { 1., 1., 1., 1. }) && setKnobValues(radial, kRadialParamSoftness, { 0. }) && choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha);
+}
+
+// Puts an EdgePush between the plate and the EdgeDetail's Source, its Matte a hard-edged disc over
+// transparent black read by alpha, and the plate on the Original. With edgeMask the EdgePush writes
+// its edge mask to the layer the EdgeDetail reads by default. With premultiplied the plate is
+// premultiplied first and the EdgePush reads and writes premultiplied colour: the plate's straight
+// colour reaches far past its small alphas, which unpremultiplying would blow up.
+bool
+edgeDetailAfterEdgePush(const GoldenGraph& g,
+                        bool edgeMask,
+                        bool premultiplied = false)
+{
+    const AppInstancePtr app = g.node->getApp();
+    NodePtr push = createNodeAtMajor(app, PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH);
+    NodePtr disc = createNodeAtMajor(app, PLUGINID_NATRON_RADIAL, PLUGIN_MAJOR_NATRON_RADIAL);
+    if (!push || !disc) {
+        return false;
+    }
+    NodePtr plate = g.source;
+    if (premultiplied) {
+        plate = createNodeAtMajor(app, PLUGINID_NATRON_PREMULT, PLUGIN_MAJOR_NATRON_PREMULT);
+        if (!plate || !NodeCollection::connectNodes(0, g.source, plate)) {
+            ADD_FAILURE() << "cannot premultiply the EdgeDetail's plate";
+
+            return false;
+        }
+        if (!setKnobValues(push, kEdgeFillParamSourcePremultiplied, { 1. }) || !setKnobValues(push, kEdgeFillParamPremultiplyOutput, { 1. })) {
+            return false;
+        }
+    }
+    if (!NodeCollection::connectNodes(0, plate, push) || !push->replaceInput(disc, kEdgePushInputMatte) || !g.node->replaceInput(push, kEdgeDetailInputSource) || !g.node->replaceInput(plate, kEdgeDetailInputOriginal)) {
+        ADD_FAILURE() << "cannot wire an EdgePush into the EdgeDetail";
+
+        return false;
+    }
+    if (!setKnobValue(disc, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)) || !setKnobValues(disc, kNativeGeneratorParamBottomLeft, { 12., 6. }) || !setKnobValues(disc, kNativeGeneratorParamSize, { 40., 36. }) || !setKnobValues(disc, kRadialParamColor0, { 0., 0., 0., 0. }) || !setKnobValues(disc, kRadialParamColor1, { 1., 1., 1., 1. }) || !setKnobValues(disc, kRadialParamSoftness, { 0. })) {
+        return false;
+    }
+    if (!setKnobValue(push, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)) || !setKnobValues(push, kEdgeFillParamErode, { 2. })) {
+        return false;
+    }
+    KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(push->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+    if (!knob) {
+        return false;
+    }
+    if (!edgeMask) {
+        knob->setLayer(std::string());
+
+        return true;
+    }
+    std::string error;
+    ProjectPtr project = app->getProject();
+    const ImageLayerDesc desc("edge", std::vector<std::string>(1, "mask"));
+    const LayerRegistry::AddResultEnum added = project->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
+    if (added != LayerRegistry::eAddResultAdded && added != LayerRegistry::eAddResultUnchanged) {
+        return false;
+    }
+    knob->setLayer("edge");
+
+    return true;
 }
 
 } // namespace
@@ -710,13 +824,13 @@ TEST_F(NativeGoldenTest, Gamma)
 TEST_F(NativeGoldenTest, Grade)
 {
     const Apply multiplyOffset = [](const GoldenGraph& g) {
-        return num(g, kGradeParamMultiply, { 1.5, 0.75, 2., 1.25 }) && num(g, kGradeParamOffset, { 0.1, -0.05, 0.2, 0. }) && num(g, kGradeParamBlackPoint, { 0.05 }) && num(g, kGradeParamWhite, { 1.1 }) && num(g, kGradeParamGamma, { 0.8 }) && num(g, kGradeParamClampBlack, { 1. });
+        return num(g, kGradeParamMultiply, { 1.5, 0.75, 2., 1.25 }) && num(g, kGradeParamOffset, { 0.1, -0.05, 0.2, 0. }) && num(g, kGradeParamBlackPoint, { 0.05 }) && num(g, kGradeParamGain, { 1.1 }) && num(g, kGradeParamGamma, { 0.8 }) && num(g, kGradeParamClampBlack, { 1. });
     };
     std::vector<GoldenVariant> v;
     v.push_back(variant("default"));
     v.push_back(variant("multiplyoffset", multiplyOffset));
     v.push_back(variant("reverse", [](const GoldenGraph& g) {
-        return num(g, kGradeParamReverse, { 1. }) && num(g, kGradeParamMultiply, { 1.5 }) && num(g, kGradeParamBlack, { 0.1 }) && num(g, kGradeParamGamma, { 0.8 }) && num(g, kGradeParamClampBlack, { 0. });
+        return num(g, kGradeParamReverse, { 1. }) && num(g, kGradeParamMultiply, { 1.5 }) && num(g, kGradeParamLift, { 0.1 }) && num(g, kGradeParamGamma, { 0.8 }) && num(g, kGradeParamClampBlack, { 0. });
     }));
     addPremultAndMaskMix(&v, multiplyOffset);
     run(filterSpec("Grade", PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE), v);
@@ -793,21 +907,152 @@ TEST_F(NativeGoldenTest, EdgeDetect)
     run(filterSpec("EdgeDetect", PLUGINID_NATRON_EDGEDETECT, PLUGIN_MAJOR_NATRON_EDGEDETECT), v);
 }
 
-TEST_F(NativeGoldenTest, EdgeExtend)
+TEST_F(NativeGoldenTest, EdgeClamp)
 {
-    const Apply wide = [](const GoldenGraph& g) { return num(g, kEdgeExtendParamSize, { 20. }) && num(g, kEdgeExtendParamSlices, { 8. }); };
+    const Apply keep = [](const GoldenGraph&) { return true; };
     std::vector<GoldenVariant> v;
     v.push_back(variant("default"));
-    v.push_back(variant("wide", wide));
-    v.push_back(variant("oneslice", [](const GoldenGraph& g) { return num(g, kEdgeExtendParamSize, { 6. }) && num(g, kEdgeExtendParamSlices, { 1. }); }));
+    v.push_back(variant("smoothing", [](const GoldenGraph& g) { return num(g, kEdgeClampParamSmoothing, { 16. }); }));
+    v.push_back(variant("erode", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { 2. }) && num(g, kEdgeClampParamSmoothing, { 6. }); }));
+    v.push_back(variant("matte", [](const GoldenGraph& g) {
+        return choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha) && num(g, kEdgeFillParamThreshold, { 0.5 });
+    }));
+    v.push_back(variant("softness", [](const GoldenGraph& g) { return num(g, kEdgeFillParamThreshold, { 0.5 }) && num(g, kEdgeFillParamSoftness, { 0.2 }); }));
     v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
-        return num(g, kEdgeExtendParamPremultiplyOutput, { 1. }) && num(g, kEdgeExtendParamThreshold, { 0.2 });
+        return num(g, kEdgeFillParamSourcePremultiplied, { 1. }) && num(g, kEdgeFillParamPremultiplyOutput, { 1. }) && num(g, kEdgeFillParamThreshold, { 0.9 });
     }));
-    v.push_back(variant("straight", [](const GoldenGraph& g) {
-        return num(g, kEdgeExtendParamSourcePremultiplied, { 0. }) && num(g, kEdgeExtendParamThreshold, { 0.9 });
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgeClamp", PLUGINID_NATRON_EDGECLAMP, PLUGIN_MAJOR_NATRON_EDGECLAMP);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, withoutEdgeMask(v));
+}
+
+TEST_F(NativeGoldenTest, EdgePush)
+{
+    const Apply keep = [](const GoldenGraph&) { return true; };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("matte", [](const GoldenGraph& g) {
+        return choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha) && num(g, kEdgeFillParamThreshold, { 0.5 });
     }));
-    v.push_back(filterMaskMix(wide));
-    run(filterSpec("EdgeExtend", PLUGINID_NATRON_EDGEEXTEND, PLUGIN_MAJOR_NATRON_EDGEEXTEND), v);
+    v.push_back(variant("erodepos", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { 2. }); }));
+    v.push_back(variant("erodeneg", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { -2. }); }));
+    v.push_back(variant("softness", [](const GoldenGraph& g) { return num(g, kEdgeFillParamThreshold, { 0.5 }) && num(g, kEdgeFillParamSoftness, { 0.2 }); }));
+    v.push_back(variant("extentformat", [](const GoldenGraph& g) { return choice(g, kEdgeFillParamFillExtent, kEdgeFillExtentSourceRoDAndFormat); }));
+    v.push_back(variant("edgemask", [](const GoldenGraph& g) {
+        std::string error;
+        ProjectPtr project = g.node->getApp()->getProject();
+        KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(g.node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+        if (!knob) {
+            return false;
+        }
+        const ImageLayerDesc desc("edge", std::vector<std::string>(1, "mask"));
+        const LayerRegistry::AddResultEnum added = project->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
+        if (added != LayerRegistry::eAddResultAdded && added != LayerRegistry::eAddResultUnchanged) {
+            return false;
+        }
+        knob->setLayer("edge");
+
+        return true;
+    }));
+    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
+        return num(g, kEdgeFillParamSourcePremultiplied, { 1. }) && num(g, kEdgeFillParamPremultiplyOutput, { 1. }) && num(g, kEdgeFillParamThreshold, { 0.9 });
+    }));
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgePush", PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, withoutEdgeMask(v));
+}
+
+TEST_F(NativeGoldenTest, EdgePushVector)
+{
+    const Apply keep = [](const GoldenGraph&) { return true; };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("disc", [](const GoldenGraph& g) { return edgePushVectorEllipseMatte(g, { 20., 12. }, { 24., 24. }); }));
+    v.push_back(variant("curve", [](const GoldenGraph& g) {
+        return edgePushVectorEllipseMatte(g, {}, {}) && num(g, kEdgePushVectorParamLength, { 2. }) && num(g, kEdgePushVectorParamMatteBlur, { 2. });
+    }));
+    v.push_back(variant("iterations", [](const GoldenGraph& g) {
+        return edgePushVectorEllipseMatte(g, { 20., 12. }, { 24., 24. }) && num(g, kEdgePushVectorParamIterations, { 2. }) && num(g, kEdgePushVectorParamVectorBlur, { 0. });
+    }));
+    v.push_back(variant("erode", [](const GoldenGraph& g) {
+        return num(g, kEdgeFillParamErode, { 2. }) && num(g, kEdgeFillParamSoftness, { 0.3 }) && num(g, kEdgeFillParamThreshold, { 0.5 });
+    }));
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgePushVector", PLUGINID_NATRON_EDGEPUSHVECTOR, PLUGIN_MAJOR_NATRON_EDGEPUSHVECTOR);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, withoutEdgeMask(v));
+}
+
+TEST_F(NativeGoldenTest, EdgeSmear)
+{
+    const Apply keep = [](const GoldenGraph&) { return true; };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("erode", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { 2. }); }));
+    v.push_back(variant("filter", [](const GoldenGraph& g) {
+        return choice(g, kResamplerParamFilterType, "lanczos4") && num(g, kResamplerParamFilterClamp, { 1. });
+    }));
+    v.push_back(variant("matte", [](const GoldenGraph& g) {
+        return choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha) && num(g, kEdgeFillParamThreshold, { 0.5 });
+    }));
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgeSmear", PLUGINID_NATRON_EDGESMEAR, PLUGIN_MAJOR_NATRON_EDGESMEAR);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, withoutEdgeMask(v));
+}
+
+TEST_F(NativeGoldenTest, EdgeDistort)
+{
+    const Apply keep = [](const GoldenGraph&) { return true; };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("amount", [](const GoldenGraph& g) { return num(g, kEdgeDistortParamAmount, { 4. }) && num(g, kEdgeDistortParamBlur, { 3. }); }));
+    v.push_back(variant("erode", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { 2. }); }));
+    v.push_back(variant("filter", [](const GoldenGraph& g) {
+        return choice(g, kResamplerParamFilterType, "lanczos4") && num(g, kResamplerParamFilterClamp, { 1. });
+    }));
+    v.push_back(variant("matte", [](const GoldenGraph& g) { return choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha); }));
+    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
+        return num(g, kEdgeFillParamSourcePremultiplied, { 1. }) && num(g, kEdgeFillParamPremultiplyOutput, { 1. });
+    }));
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgeDistort", PLUGINID_NATRON_EDGEDISTORT, PLUGIN_MAJOR_NATRON_EDGEDISTORT);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, withoutEdgeMask(v));
+}
+
+TEST_F(NativeGoldenTest, EdgeDistortVector)
+{
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("amount", [](const GoldenGraph& g) { return num(g, kEdgeDistortParamAmount, { 4. }); }));
+    v.push_back(variant("filter", [](const GoldenGraph& g) { return choice(g, kResamplerParamFilterType, "impulse"); }));
+    GoldenNodeSpec spec = filterSpec("EdgeDistortVector", PLUGINID_NATRON_EDGEDISTORT, PLUGIN_MAJOR_NATRON_EDGEDISTORT);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    spec.extraInputs.push_back(kEdgeDistortInputVectorLabel);
+    run(spec, withoutEdgeMask(v));
+}
+
+TEST_F(NativeGoldenTest, EdgeDetail)
+{
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default", [](const GoldenGraph& g) { return edgeDetailAfterEdgePush(g, true); }));
+    v.push_back(variant("amount", [](const GoldenGraph& g) {
+        return edgeDetailAfterEdgePush(g, true) && num(g, kEdgeDetailParamAmount, { 2. }) && num(g, kEdgeDetailParamSize, { 1. });
+    }));
+    v.push_back(variant("maskAlpha", [](const GoldenGraph& g) {
+        return edgeDetailAfterEdgePush(g, false) && choice(g, kEdgeDetailParamMaskSource, kEdgeDetailMaskSourceMaskAlpha) && g.node->replaceInput(g.inputs[0], kEdgeDetailInputMask);
+    }));
+    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
+        return edgeDetailAfterEdgePush(g, true, true) && num(g, kEdgeDetailParamOriginalPremultiplied, { 1. }) && num(g, kEdgeFillParamSourcePremultiplied, { 1. });
+    }));
+    GoldenNodeSpec spec = filterSpec("EdgeDetail", PLUGINID_NATRON_EDGEDETAIL, PLUGIN_MAJOR_NATRON_EDGEDETAIL);
+    spec.maskInput.clear();
+    spec.extraInputs.push_back(kEdgeDetailInputOriginalLabel);
+    spec.extraInputs.push_back(kEdgeDetailInputMaskLabel);
+    run(spec, v);
 }
 
 TEST_F(NativeGoldenTest, Sharpen)
@@ -1090,22 +1335,72 @@ TEST_F(NativeGoldenTest, Keyer)
     run(spec, v);
 }
 
-TEST_F(NativeGoldenTest, ChromaKeyer)
+TEST_F(NativeGoldenTest, ColorDifferenceKeyer)
 {
-    GoldenNodeSpec spec = plainSpec("ChromaKeyer", PLUGINID_NATRON_CHROMAKEYER, PLUGIN_MAJOR_NATRON_CHROMAKEYER);
-    spec.maskInput = "Mask";
-    spec.extraInputs.push_back("Bg");
+    GoldenNodeSpec spec = plainSpec("ColorDifferenceKeyer", PLUGINID_NATRON_COLORDIFFERENCEKEYER, PLUGIN_MAJOR_NATRON_COLORDIFFERENCEKEYER);
     std::vector<GoldenVariant> v;
     v.push_back(variant("default"));
-    v.push_back(variant("green", chromaKey));
-    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
-        return chromaKey(g) && num(g, kChromaKeyerParamAcceptanceAngle, { 60. }) && num(g, kChromaKeyerParamKeyGain, { 1.5 }) && choice(g, kChromaKeyerParamShow, "premultiplied") && choice(g, kChromaKeyerParamSourceAlpha, "normal");
+    v.push_back(variant("green", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green");
     }));
-    v.push_back(variant("composite", [](const GoldenGraph& g) {
-        return chromaKey(g) && num(g, kChromaKeyerParamKeyLift, { 0.2 }) && choice(g, kChromaKeyerParamShow, "composite");
+    v.push_back(variant("pick", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "pick") && num(g, kColorDifferenceKeyerParamScreenColor, { 0.1, 0.8, 0.2 });
     }));
-    v.push_back(maskVariant("maskmix", [](const GoldenGraph& g) {
-        return chromaKey(g) && choice(g, kChromaKeyerParamShow, "unpremultiplied") && num(g, kOfxMixParamName, { 0.6 });
+    v.push_back(variant("luminance", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green") && num(g, kColorDifferenceKeyerParamLuminanceMatch, { 1. }) && num(g, kColorDifferenceKeyerParamScreenRange, { 0.6 }) && num(g, kColorDifferenceKeyerParamLuminanceLevelEnable, { 1. }) && num(g, kColorDifferenceKeyerParamLuminanceLevel, { 0.3 });
+    }));
+    v.push_back(variant("nosubtraction", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green") && num(g, kColorDifferenceKeyerParamScreenSubtraction, { 0. });
+    }));
+    v.push_back(variant("mix", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green") && num(g, kOfxMixParamName, { 0.6 });
+    }));
+    run(spec, v);
+}
+
+TEST_F(NativeGoldenTest, ScreenPlate)
+{
+    GoldenNodeSpec spec = plainSpec("ScreenPlate", PLUGINID_NATRON_SCREENPLATE, PLUGIN_MAJOR_NATRON_SCREENPLATE);
+    const Apply green = [](const GoldenGraph& g) { return choice(g, kScreenPlateParamScreenType, "green"); };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("green", green));
+    v.push_back(variant("erodepatch", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kScreenPlateParamErode, { 1.5 }) && num(g, kScreenPlateParamPatchBlack, { 2. });
+    }));
+    run(spec, v);
+
+    spec.extraInputs.push_back("Inside Mask");
+    std::vector<GoldenVariant> inside;
+    inside.push_back(variant("insidemask", green));
+    run(spec, inside);
+}
+
+// The parity source's green leads in its upper left half, and its blue sits between its red and
+// green, so each screen colour matches a region of it and a balance near 1 keys blue there.
+TEST_F(NativeGoldenTest, ScreenKeyer)
+{
+    GoldenNodeSpec spec = plainSpec("ScreenKeyer", PLUGINID_NATRON_SCREENKEYER, PLUGIN_MAJOR_NATRON_SCREENKEYER);
+    const Apply green = [](const GoldenGraph& g) { return num(g, kScreenKeyerParamScreenColor, { 0.1, 1.4, 0.7 }); };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("green", green));
+    v.push_back(variant("blue", [](const GoldenGraph& g) {
+        return num(g, kScreenKeyerParamScreenColor, { 0.1, 0.2, 0.9 }) && num(g, kScreenKeyerParamScreenBalance, { 0.95 });
+    }));
+    v.push_back(variant("cliprollback", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kScreenKeyerParamClipBlack, { 0.2 }) && num(g, kScreenKeyerParamClipWhite, { 0.8 }) && num(g, kScreenKeyerParamClipRollback, { 2. });
+    }));
+    v.push_back(variant("despotsoftness", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kScreenKeyerParamScreenDespotBlack, { 2. }) && num(g, kScreenKeyerParamScreenDespotWhite, { 1. }) && num(g, kScreenKeyerParamScreenSoftness, { 1.5 });
+    }));
+    v.push_back(variant("status", [green](const GoldenGraph& g) {
+        return green(g) && choice(g, kScreenKeyerParamView, "status");
+    }));
+    v.push_back(variant("hardcolor", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kScreenKeyerParamClipBlack, { 0.1 }) && num(g, kScreenKeyerParamClipWhite, { 0.7 }) && choice(g, kScreenKeyerParamScreenReplace, "hardColor") && num(g, kScreenKeyerParamScreenReplaceColor, { 0.9, 0.2, 0.6 });
+    }));
+    v.push_back(variant("mix", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kOfxMixParamName, { 0.6 });
     }));
     run(spec, v);
 }

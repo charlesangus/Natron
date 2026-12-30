@@ -69,7 +69,7 @@ build(const AppInstancePtr& app,
     if (!g->constant || !g->grade || !g->grade->connectInput(g->constant, 0)) {
         return false;
     }
-    g->white = g->grade->getKnobByName(kGradeParamWhite);
+    g->white = g->grade->getKnobByName(kGradeParamGain);
 
     return g->white != nullptr;
 }
@@ -146,7 +146,7 @@ TEST_F(ExpressionFrameVaryingTest, SlavedToAFrameExpressionIsFrameVarying)
     ASSERT_TRUE(build(getApp(), &g));
     const NodePtr master = createIn(getApp(), getApp()->getProject(), PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
     ASSERT_TRUE(master != nullptr);
-    const KnobIPtr masterWhite = master->getKnobByName(kGradeParamWhite);
+    const KnobIPtr masterWhite = master->getKnobByName(kGradeParamGain);
     ASSERT_TRUE(masterWhite != nullptr);
     ASSERT_TRUE(g.white->slaveTo(0, masterWhite, 0));
     EXPECT_FALSE(frameVarying(g.grade));

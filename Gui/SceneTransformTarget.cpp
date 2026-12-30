@@ -73,7 +73,7 @@ SceneTransformRecorder::commit(const SceneTransformDrag& drag)
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 struct SceneStringEdit {
-    KnobStringWPtr knob;
+    std::weak_ptr<Knob<std::string>> knob;
     std::string oldValue;
     std::string newValue;
 };
@@ -143,7 +143,7 @@ public:
         }
         effect->beginChanges();
         for (const SceneStringEdit& s : strings) {
-            if (KnobStringPtr knob = s.knob.lock()) {
+            if (const std::shared_ptr<Knob<std::string>> knob = s.knob.lock()) {
                 knob->setValue(old ? s.oldValue : s.newValue, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
             }
         }
@@ -700,7 +700,7 @@ restoreSceneKnobEdits(const NodePtr& node,
 
 void
 applySceneStringEdit(const NodePtr& node,
-                     const KnobStringPtr& knob,
+                     const std::shared_ptr<Knob<std::string>>& knob,
                      const std::string& oldValue,
                      const std::string& newValue,
                      UndoHistory* history,
@@ -750,18 +750,11 @@ geoTransformGroupMatches(const NodePtr& node,
     } else if (typeId == "primitives") {
         type = eGeoComponentPrimitives;
     }
-    switch ((GeoGroupTypeEnum)typeKnob->getValue()) {
-    case eGeoGroupTypePoints:
-        type = eGeoComponentPoints;
-        break;
-    case eGeoGroupTypePrimitives:
-        type = eGeoComponentPrimitives;
-        break;
-    case eGeoGroupTypeEdges:
-        type = eGeoComponentEdges;
-        break;
-    case eGeoGroupTypeGuess:
-        break;
+    GeoSelectionClassEnum explicitClass = eGeoSelectionClassPoints;
+    if (geoSelectionClassFromId(typeKnob->getEntry(typeKnob->getValue()).id, &explicitClass)) {
+        type = explicitClass == eGeoSelectionClassEdges     ? eGeoComponentEdges
+            : explicitClass == eGeoSelectionClassPrimitives ? eGeoComponentPrimitives
+                                                            : eGeoComponentPoints;
     }
     GeoComponentSelection grouped;
     std::string error;
@@ -827,12 +820,10 @@ createGeoTransformAfter(const NodePtr& viewed,
     args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
     std::string pattern, typeId;
     if (detail && SceneSelectionActions::groupFromComponents(GeoTransform::kNodeSpec, *detail, selection, &pattern, &typeId)) {
-        int type = (int)eGeoGroupTypePoints;
-        if (typeId == "primitives") {
-            type = (int)eGeoGroupTypePrimitives;
-        } else if (typeId == "edges") {
-            type = (int)eGeoGroupTypeEdges;
-        }
+        const std::vector<GeoSelectionClassEnum>& classes = GeoTransform::groupRules().classes;
+        GeoSelectionClassEnum cls = eGeoSelectionClassPoints;
+        geoSelectionClassFromId(typeId, &cls);
+        const int type = int(std::find(classes.begin(), classes.end(), cls) - classes.begin());
         args.addParamDefaultValue<std::string>(kGeoTransformParamGroup, pattern);
         args.addParamDefaultValue<int>(kGeoTransformParamGroupType, type);
     }

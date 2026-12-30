@@ -1,6 +1,6 @@
 """Develop RAW in the interface: a camera raw file dropped on the node graph becomes a Read with
 RawPrepare, RawTemperature, RawHighlights, RawDemosaic, RawInputColor and RawColorCalibration below
-it, connected in that order inside a backdrop titled "Develop RAW". One undo removes the Read, the chain and the
+it, connected in that order inside a backdrop titled "DevelopRAW". One undo removes the Read, the chain and the
 backdrop together, and one redo brings them all back. Python's createReader(), a new filename on an
 existing Read, the preference turned off and a project reload add no chain.
 
@@ -65,7 +65,7 @@ HIGHLIGHT_MODES = ["clip", "unclipped", "opposed", "lch", "inpaint", "segments",
 RECOVERY_MODES = ["off", "generic", "flatGeneric", "small", "large", "flatSmall", "flatLarge"]
 TUNED_CR2_PRESETS = ["Daylight", "Shade", "Cloudy", "Tungsten", "White Fluorescent", "Flash"]
 ADAPTATIONS = ["linearBradford", "cat16", "nonLinearBradford", "xyz", "none"]
-ILLUMINANT_KNOBS = ["illuminant", "approxCct", "temperature", "illumFluo", "illumLed", "illumHue", "illumChroma"]
+ILLUMINANT_KNOBS = ["illuminant", "approxCct", "temperature", "fSource", "LEDSource", "hue", "chroma"]
 CHECKER_CORNERS = [("checkerTopLeft", 0.3, 0.7), ("checkerTopRight", 0.7, 0.7),
                    ("checkerBottomRight", 0.7, 0.3), ("checkerBottomLeft", 0.3, 0.3)]
 
@@ -534,7 +534,7 @@ try:
                 demosaic.getParam("captureSharpen").setValue(capture)
                 shown = capture and not passing
                 expected = {"method": bayer, "xtransMethod": not bayer, "dualThreshold": mode.endswith("Dual"),
-                            "lmmseRefine": mode == "lmmse", "captureSharpen": not passing,
+                            "LMMSERefine": mode == "lmmse", "captureSharpen": not passing,
                             "captureSharpCenter": shown and demosaic.getParam("captureCornerBoost").getValue() != 0}
                 if bayer:
                     expected["edgeThreshold"] = mode == "ppg"
@@ -584,8 +584,8 @@ try:
         illuminants = options_of(cal, "illuminant")
         check("camera" in illuminants, "RawColorCalibration offers the camera illuminant for a raw input (%r)" % illuminants)
         yield from open_panel(cal)
-        cal.getParam("areaMapping").setOpened(True)
-        cal.getParam("colorChecker").setOpened(True)
+        cal.getParam("spot").setOpened(True)
+        cal.getParam("checker").setOpened(True)
         yield ("sleep", SETTLE_MS)
         select_tab(cal, 0)
         enabled_wrong = []
@@ -600,8 +600,8 @@ try:
                 expect_visible(cal, "RawColorCalibration adaptation %s (now %s), illuminant %s" % (adaptation, actual, illuminant), {
                     "illuminant": cat, "approxCct": cat,
                     "temperature": cat and illuminant in ("d", "blackBody"),
-                    "illumFluo": cat and illuminant == "f", "illumLed": cat and illuminant == "led",
-                    "illumHue": cat and illuminant == "custom", "illumChroma": cat and illuminant == "custom"})
+                    "fSource": cat and illuminant == "f", "LEDSource": cat and illuminant == "led",
+                    "hue": cat and illuminant == "custom", "chroma": cat and illuminant == "custom"})
                 adaptation_enabled = cal.getParam("adaptation").getIsEnabled(0)
                 if illuminant == "camera":
                     check(not adaptation_enabled, "RawColorCalibration: the camera illuminant disables the adaptation (with %s)" % adaptation)
@@ -612,7 +612,7 @@ try:
         check(not enabled_wrong, "RawColorCalibration: the adaptation stays enabled for every other illuminant (disabled for %r)" % enabled_wrong)
 
         try_choice(cal, "adaptation", "linearBradford")
-        for illuminant, knob in (("f", "illumFluo"), ("led", "illumLed")):
+        for illuminant, knob in (("f", "fSource"), ("led", "LEDSource")):
             try_choice(cal, "illuminant", illuminant)
             sources = options_of(cal, knob)
             stayed = []
@@ -651,8 +651,8 @@ try:
 
         yield from view(cal, "CR2 RawColorCalibration", "m80-viewer-colorcalibration.png")
         yield from open_panel(cal)
-        cal.getParam("areaMapping").setOpened(True)
-        cal.getParam("colorChecker").setOpened(True)
+        cal.getParam("spot").setOpened(True)
+        cal.getParam("checker").setOpened(True)
         yield ("sleep", 1500)
         gt.shot("m80-viewer-colorcalibration-overlays.png")
 
@@ -677,8 +677,8 @@ try:
         require(ok, "the node graph is up")
         gt.close_all_panels()
 
-        develop = NatronEngine.natron.getSettings().getParam("developRawOnRead")
-        require(develop is not None, "the preferences have developRawOnRead")
+        develop = NatronEngine.natron.getSettings().getParam("developRAWOnRead")
+        require(develop is not None, "the preferences have developRAWOnRead")
         check(develop.getValue(), "Develop RAW files on read is on by default")
         fixtures = all(is_real_fixture(p) for p in (CR2, RAF, DNG))
         if fixtures:
@@ -708,7 +708,7 @@ try:
         backdrops = nodes_of(app, BACKDROP_ID)
         require(len(backdrops) == 1, "the chain has one backdrop")
         backdrop = backdrops[0]
-        check(backdrop.getLabel() == "Develop RAW", "the backdrop is titled Develop RAW (got %r)" % backdrop.getLabel())
+        check(backdrop.getLabel() == "DevelopRAW", "the backdrop is titled DevelopRAW (got %r)" % backdrop.getLabel())
         for node in chain:
             check(inside(node, backdrop), "%s sits inside the backdrop" % node.getPluginID())
         check(not inside(read, backdrop), "the Read stays above the backdrop")
@@ -747,7 +747,7 @@ try:
             check(ok, "dropping the linear DNG builds its own Develop RAW chain")
             yield ("sleep", SETTLE_MS)
             backdrops = nodes_of(app, BACKDROP_ID)
-            check(len(backdrops) == 3 and all(b.getLabel() == "Develop RAW" for b in backdrops),
+            check(len(backdrops) == 3 and all(b.getLabel().startswith("DevelopRAW") for b in backdrops),
                   "three Develop RAW backdrops (%r)" % [b.getLabel() for b in backdrops])
             places = [(os.path.basename(p), read_of(p).getPosition()) for p in (CR2, RAF, DNG) if read_of(p) is not None]
             report("NOTE Read positions after the drops: %r" % places)
@@ -938,7 +938,7 @@ try:
 
         gt.section("reload")
         before = settle_counts()
-        path = os.path.join(gt.OUT, "m80-develop.ntp")
+        path = os.path.join(gt.OUT, "m80-develop.ntpz")
         if check(app.saveProjectAs(path), "save the project to " + path):
             if check(app.resetProject(), "reset the project"):
                 reloaded = app.loadProject(path)

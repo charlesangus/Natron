@@ -58,6 +58,7 @@
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
 #include "HashSweepEdits.h"
+#include "NativeParity.h"
 #include "RenderBothWays.h"
 #include "Serialization/SyntheticProjectGraphs.h"
 
@@ -89,6 +90,7 @@
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -1440,7 +1442,7 @@ TEST_F(CacheEquivalenceTest, DeepSamples)
             NodePtr crop = create(PLUGINID_NATRON_DEEPCROP);
             KnobDoublePtr depth = knobOf<KnobDouble>(fromImage, "depth");
             KnobDoublePtr bbox = knobOf<KnobDouble>(crop, "bbox");
-            KnobBoolPtr useBBox = knobOf<KnobBool>(crop, "useBBox");
+            KnobBoolPtr useBBox = knobOf<KnobBool>(crop, "useBbox");
             if (!checker || !fromImage || !crop || !depth || !bbox || !useBBox
                 || !fromImage->connectInput(checker, 0) || !crop->connectInput(fromImage, 0)) {
                 return false;
@@ -1527,6 +1529,67 @@ TEST_F(CacheEquivalenceTest, SyntheticRotoPaintGraph)
 
         return true;
     });
+}
+
+// A node without render scale support, at level 1 with High Def Upstream off, pulls its input at
+// level 1. Once its own settings change, it has to read that input again, and the input's level-0
+// entry must serve it rather than the input rendering at level 1.
+TEST_F(CacheEquivalenceTest, NoRenderScaleReaderTakesItsInputFromALevelZeroEntry)
+{
+    const double time = 1.;
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    NodePtr twinSource = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    ASSERT_NE(nullptr, source.get());
+    ASSERT_NE(nullptr, twinSource.get());
+    setParitySourceNoise(source, true);
+    setParitySourceNoise(twinSource, true);
+
+    // Served data is the level-0 render box-downscaled, which a cold level-1 render of the noise
+    // would not reproduce. A source without render scale renders level 0 and downscales it the same
+    // way, so the twin graph over it gives what the served render must.
+    twinSource->getEffectInstance()->setSupportsRenderScaleMaybe(EffectInstance::eSupportsNo);
+
+    Plugin* blurPlugin = appPTR->getPluginBinary(QString::fromUtf8(PLUGINID_NATRON_BLUR), -1, -1, false);
+    ASSERT_TRUE(blurPlugin != NULL);
+    const bool blurRenderScaleEnabled = blurPlugin->isRenderScaleEnabled();
+    blurPlugin->setRenderScaleEnabled(false);
+    NodePtr blur = createBlurOn(source, 8.);
+    NodePtr twinBlur = createBlurOn(twinSource, 3.);
+    blurPlugin->setRenderScaleEnabled(blurRenderScaleEnabled);
+    ASSERT_NE(nullptr, blur.get());
+    ASSERT_NE(nullptr, twinBlur.get());
+    ASSERT_EQ(EffectInstance::eSupportsNo, blur->getEffectInstance()->supportsRenderScaleMaybe());
+    ASSERT_EQ(EffectInstance::eSupportsNo, twinBlur->getEffectInstance()->supportsRenderScaleMaybe());
+    ASSERT_FALSE(blur->getEffectInstance()->pullsInputsAtScaleOne());
+    ASSERT_FALSE(twinBlur->getEffectInstance()->pullsInputsAtScaleOne());
+
+    const RectI levelOneRoI(0, 0, kSize / 2, kSize / 2);
+    std::vector<RenderedPlane> planes;
+    std::string error;
+
+    appPTR->clearAllCaches();
+    source->takeExecutionCount(Node::eExecutionDeviceCpu);
+    // The larger blur pulls a wider area of the source than the smaller one will at level 1, so the
+    // level-0 entry covers all it asks for.
+    ASSERT_TRUE(renderWithPull(eRenderPullDirect, blur, time, 0, RectI(0, 0, kSize, kSize), std::list<ImageLayerDesc>(), false, &planes, &error)) << "level 0: " << error;
+    ASSERT_LT(0, source->takeExecutionCount(Node::eExecutionDeviceCpu)) << "the level-0 render did not run the source";
+
+    KnobDoublePtr size = knobOf<KnobDouble>(blur, kBlurParamSize);
+    ASSERT_TRUE(bool(size));
+    size->setValue(3., ViewSpec::all(), 0);
+    size->setValue(3., ViewSpec::all(), 1);
+
+    std::vector<RenderedPlane> served;
+    ASSERT_TRUE(renderWithPull(eRenderPullDirect, blur, time, 1, levelOneRoI, std::list<ImageLayerDesc>(), false, &served, &error)) << "level 1: " << error;
+    EXPECT_EQ(0, source->takeExecutionCount(Node::eExecutionDeviceCpu)) << "the level-1 render ran the source instead of reading its level-0 entry";
+
+    appPTR->clearAllCaches();
+    std::vector<RenderedPlane> reference;
+    ASSERT_TRUE(renderWithPull(eRenderPullDirect, twinBlur, time, 1, levelOneRoI, std::list<ImageLayerDesc>(), false, &reference, &error)) << "twin: " << error;
+
+    const Sides servedAndTwin = { "served", "twin" };
+    const std::string difference = comparePlanes(served, reference, servedAndTwin);
+    EXPECT_TRUE(difference.empty()) << difference;
 }
 
 // The bench comps are UHD, so a window at the centre of the format stands for the frame. Each comp
@@ -1631,8 +1694,8 @@ protected:
     }
 
     // The Viewer draws into its own textures and a Backdrop renders nothing, so neither has an
-    // image of its own in the caches under test. Nor has a node whose output is scene or geometry
-    // data: it never writes the pixels the comparison reads.
+    // image of its own in the caches under test. Nor has a node whose output is scene, geometry or
+    // network data: it never writes the pixels the comparison reads.
     static bool rendersAnImage(const NodePtr& node)
     {
         if (node->isEffectViewer() || (node->getPluginID() == PLUGINID_NATRON_BACKDROP)) {
@@ -1640,7 +1703,7 @@ protected:
         }
         const DataKindEnum kind = node->getEffectiveOutputDataKind();
 
-        return (kind != eDataKindScene) && (kind != eDataKindGeometry);
+        return (kind != eDataKindScene) && (kind != eDataKindGeometry) && (kind != eDataKindNetwork);
     }
 
     struct Findings {

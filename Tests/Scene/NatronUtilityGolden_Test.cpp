@@ -32,8 +32,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -87,8 +89,9 @@ const double kFar = 1e6;
 // one of its ulps, many Z ulps near the far end of the range. So depth alone is accepted within
 // that many window ulps at the stored Z; colour and primId stay bit for bit.
 bool
-sameDepth(float reference,
-          float rendered)
+depthWithin(float reference,
+            float rendered,
+            double windowUlps)
 {
     if (!std::isfinite(reference) || !std::isfinite(rendered)) {
         return (reference == rendered) || (std::isnan(reference) && std::isnan(rendered));
@@ -100,13 +103,29 @@ sameDepth(float reference,
     }
     const double windowUlp = std::ldexp(1., std::ilogb(window) - 23);
     const double zPerWindow = z * z * (kFar - kNear) / (kFar * kNear);
-    const double tolerance = 1.5 * windowUlp * zPerWindow;
+    const double tolerance = windowUlps * windowUlp * zPerWindow;
 
     return std::fabs(z - (double)rendered) <= tolerance;
 }
 
-// Texture filtering on a subdivided mesh is not bit reproducible from run to run; colour values in
-// [0, 4] move by a few ulps, so the textured subdivision colour is accepted within 1e-5.
+bool
+sameDepth(float reference,
+          float rendered)
+{
+    return depthWithin(reference, rendered, 1.5);
+}
+
+// Smooth subdivided shading near a silhouette also shifts the edge pixels' hit distance by up to
+// two window ulps between runner ISAs, which sameDepth's 1.5 does not cover.
+bool
+sameSubdividedDepth(float reference,
+                    float rendered)
+{
+    return depthWithin(reference, rendered, 2.5);
+}
+
+// Texture filtering and smooth shading on a subdivided mesh are not bit reproducible across runner
+// ISAs; colour values in [0, 4] move by a few ulps, so subdivision colour is accepted within 1e-5.
 bool
 sameColour(float reference,
            float rendered)
@@ -213,6 +232,124 @@ writeTexturedCubeScene(const std::string& scenePath,
     return file.write(usda.data(), (qint64)usda.size()) == (qint64)usda.size();
 }
 
+// A Catmull-Clark sphere cage of 8 segments and 6 rings, its poles on the Y axis, centred at x, y, z.
+std::string
+sphereCage(const char* name,
+           double x,
+           double y,
+           double z,
+           double radius,
+           const char* material)
+{
+    constexpr int segments = 8;
+    constexpr int rings = 6;
+    std::ostringstream points;
+    std::ostringstream counts;
+    std::ostringstream indices;
+    const auto ringPoint = [](int ring, int segment) { return 1 + (ring - 1) * segments + segment % segments; };
+    const auto point = [&points](double px, double py, double pz) {
+        points << (points.tellp() > 0 ? ", " : "") << "(" << px << ", " << py << ", " << pz << ")";
+    };
+    const auto face = [&counts, &indices](std::initializer_list<int> corners) {
+        counts << (counts.tellp() > 0 ? ", " : "") << corners.size();
+        for (const int corner : corners) {
+            indices << (indices.tellp() > 0 ? ", " : "") << corner;
+        }
+    };
+
+    point(0., radius, 0.);
+    for (int ring = 1; ring < rings; ++ring) {
+        const double theta = M_PI * ring / rings;
+
+        for (int segment = 0; segment < segments; ++segment) {
+            const double phi = 2. * M_PI * segment / segments;
+
+            point(radius * std::sin(theta) * std::cos(phi), radius * std::cos(theta), -radius * std::sin(theta) * std::sin(phi));
+        }
+    }
+    point(0., -radius, 0.);
+
+    const int south = 1 + (rings - 1) * segments;
+
+    for (int segment = 0; segment < segments; ++segment) {
+        face({ 0, ringPoint(1, segment), ringPoint(1, segment + 1) });
+    }
+    for (int ring = 1; ring + 1 < rings; ++ring) {
+        for (int segment = 0; segment < segments; ++segment) {
+            face({ ringPoint(ring, segment), ringPoint(ring + 1, segment), ringPoint(ring + 1, segment + 1), ringPoint(ring, segment + 1) });
+        }
+    }
+    for (int segment = 0; segment < segments; ++segment) {
+        face({ south, ringPoint(rings - 1, segment + 1), ringPoint(rings - 1, segment) });
+    }
+
+    std::ostringstream usda;
+
+    usda << "    def Mesh \"" << name << "\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+         << "        int[] faceVertexCounts = [" << counts.str() << "]\n"
+         << "        int[] faceVertexIndices = [" << indices.str() << "]\n"
+         << "        point3f[] points = [" << points.str() << "]\n"
+         << "        uniform token subdivisionScheme = \"catmullClark\"\n"
+         << "        rel material:binding = <" << material << ">\n"
+         << "        double3 xformOp:translate = (" << x << ", " << y << ", " << z << ")\n"
+         << "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+         << "    }\n";
+
+    return usda.str();
+}
+
+std::string
+diffuseMaterial(const char* name,
+                const char* colour)
+{
+    return std::string("    def Material \"") + name + "\" {\n"
+        + "        token outputs:surface.connect = </World/" + name + "/Surface.outputs:surface>\n"
+        + "        def Shader \"Surface\" {\n"
+          "            uniform token info:id = \"UsdPreviewSurface\"\n"
+          "            color3f inputs:diffuseColor = "
+        + colour + "\n"
+                   "            token outputs:surface\n"
+                   "        }\n"
+                   "    }\n";
+}
+
+// Two copies of one sphere cage before a dark backdrop: the near one 16 pixels in radius on the left
+// of the golden window and the far one 6 on its right. At a Dicing Rate of 6 pixels the near one's
+// edges dice into 2 or 4 and the far one's stay whole, so the near outline is round and the far one
+// the faceted limit of the cage.
+bool
+writeNearFarSpheresScene(const std::string& scenePath)
+{
+    const std::string usda = std::string("#usda 1.0\n"
+                                         "(\n"
+                                         "    defaultPrim = \"World\"\n"
+                                         "    upAxis = \"Y\"\n"
+                                         ")\n"
+                                         "def Xform \"World\" {\n"
+                                         "    def Camera \"Cam\" {\n"
+                                         "        float focalLength = 35\n"
+                                         "        double3 xformOp:translate = (0, 0, 10)\n"
+                                         "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                         "    }\n")
+        + diffuseMaterial("Light", "(0.9, 0.8, 0.3)") + diffuseMaterial("Dark", "(0.05, 0.1, 0.4)")
+        + sphereCage("Near", -0.79, 0., 4., 0.9, "/World/Light") + sphereCage("Far", 8.4, 0., -40., 2.8, "/World/Light")
+        + "    def Mesh \"Backdrop\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+          "        int[] faceVertexCounts = [4]\n"
+          "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+          "        point3f[] points = [(-60, -60, -80), (60, -60, -80), (60, 60, -80), (-60, 60, -80)]\n"
+          "        uniform token subdivisionScheme = \"none\"\n"
+          "        rel material:binding = </World/Dark>\n"
+          "    }\n"
+          "}\n";
+    QFile file(QString::fromStdString(scenePath));
+
+    if (!file.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+
+    return file.write(usda.data(), (qint64)usda.size()) == (qint64)usda.size();
+}
+
 #ifdef NATRON_HAVE_GPU
 // Puts a GPU context of the test's own in the application's place while it lives, able to pick a
 // CPU-type device.
@@ -265,12 +402,12 @@ private:
 class NatronUtilityGoldenTest
     : public BaseTest {
 protected:
-    // The goldens hold one ray through each pixel's centre, and are the cage, which a level above 0
-    // would refine. They are of direct lighting, with no reflections.
+    // The goldens hold one ray through each pixel's centre, and are the cage, which subdivision would
+    // refine. They are of direct lighting, with no reflections.
     virtual void SetUp() OVERRIDE
     {
         BaseTest::SetUp();
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(0) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivisionSurfaces, PXR_NS::VtValue(false) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
     }
 
     virtual void TearDown() OVERRIDE
@@ -281,15 +418,16 @@ protected:
         BaseTest::TearDown();
     }
 
-    // On device, one ray through each pixel's centre, meshes refined to level, direct lighting only.
+    // On device, one ray through each pixel's centre, direct lighting only. Subdivided meshes dice every
+    // edge into four, finer than the level cap allows, so the image does not hang on the camera.
     static void setUtilitySettings(const char* device,
-                                   int level)
+                                   bool subdivided)
     {
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(level) }, { kUtilitySettingDevice, PXR_NS::VtValue(PXR_NS::TfToken(device)) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivisionSurfaces, PXR_NS::VtValue(subdivided) }, { kUtilitySettingAdaptiveSpace, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityAdaptiveSpaceObject)) }, { kUtilitySettingDicingRate, PXR_NS::VtValue(0.1f) }, { kUtilitySettingMaxSubdivisionLevel, PXR_NS::VtValue(2) }, { kUtilitySettingDevice, PXR_NS::VtValue(PXR_NS::TfToken(device)) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
         HydraRender::releaseAll();
     }
 
-    // The textured cube, refined to level two, on device.
+    // The textured cube, subdivided, on device.
     void checkTexturedSubdivision(const char* device,
                                   const std::string& caseName)
     {
@@ -301,7 +439,7 @@ protected:
 
         ASSERT_TRUE(writeCheckerTexture(texture));
         ASSERT_TRUE(writeTexturedCubeScene(scene, texture));
-        setUtilitySettings(device, 2);
+        setUtilitySettings(device, true);
 
         NodePtr render = createRender(scene);
 
@@ -309,6 +447,30 @@ protected:
         GoldenPlaneAcceptance acceptance;
 
         acceptance["depth"] = sameDepth;
+        acceptance["rgba"] = sameColour;
+        EXPECT_TRUE(checkGolden(render, kGroup, caseName, 0, 1., acceptance));
+        HydraRender::releaseAll();
+    }
+
+    // The near and far spheres on device, diced in Pixel space as the render camera sees them.
+    void checkNearFarSpheres(const char* device,
+                             const std::string& caseName)
+    {
+        QTemporaryDir dir;
+
+        ASSERT_TRUE(dir.isValid());
+        const std::string scene = dir.filePath(QString::fromUtf8("spheres.usda")).toStdString();
+
+        ASSERT_TRUE(writeNearFarSpheresScene(scene));
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivisionSurfaces, PXR_NS::VtValue(true) }, { kUtilitySettingAdaptiveSpace, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityAdaptiveSpacePixel)) }, { kUtilitySettingDicingRate, PXR_NS::VtValue(6.f) }, { kUtilitySettingDevice, PXR_NS::VtValue(PXR_NS::TfToken(device)) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
+        HydraRender::releaseAll();
+
+        NodePtr render = createRender(scene);
+
+        ASSERT_TRUE(render != nullptr);
+        GoldenPlaneAcceptance acceptance;
+
+        acceptance["depth"] = sameSubdividedDepth;
         acceptance["rgba"] = sameColour;
         EXPECT_TRUE(checkGolden(render, kGroup, caseName, 0, 1., acceptance));
         HydraRender::releaseAll();
@@ -395,5 +557,26 @@ TEST_F(NatronUtilityGoldenTest, TexturedSubdivisionGpu)
         GPUTEST_SKIP() << "Natron Utility cannot render on this GPU: " << missing;
     }
     checkTexturedSubdivision(kUtilityDeviceGpu, "subdiv_textured_gpu");
+}
+#endif // NATRON_HAVE_GPU
+
+TEST_F(NatronUtilityGoldenTest, NearAndFarSubdivisionCpu)
+{
+    checkNearFarSpheres(kUtilityDeviceCpu, "subdiv_near_far_cpu");
+}
+
+#ifdef NATRON_HAVE_GPU
+TEST_F(NatronUtilityGoldenTest, NearAndFarSubdivisionGpu)
+{
+    OwnGpuContext gpu;
+
+    GPUTEST_DEVICE_OR_SKIP(gpu.unavailable.empty(), gpu.unavailable);
+
+    const std::string missing = WavefrontGpu::missingSupport(*gpu.runtime());
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << "Natron Utility cannot render on this GPU: " << missing;
+    }
+    checkNearFarSpheres(kUtilityDeviceGpu, "subdiv_near_far_gpu");
 }
 #endif // NATRON_HAVE_GPU

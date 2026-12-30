@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <iterator>
 #include <set>
 #include <stdexcept>
@@ -42,17 +43,25 @@
 
 #include <QAction>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QHBoxLayout>
 #include <QMenu>
 #include <QPalette>
+#include <QSlider>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
-#include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Geometry/GeoAttribPaint.h"
+#include "Engine/Nodes/Geometry/GeoPin.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
+#include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
 #include "Engine/Project.h"
@@ -79,6 +88,7 @@
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/NodeViewerContext.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/ScaleSliderQWidget.h"
 #include "Gui/SceneBreadcrumbBar.h"
 #include "Gui/SceneDisplayBar.h"
@@ -143,6 +153,10 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamFractionPercent,
     kViewerParamBudgetBoxes,
     kViewerParamMapSiblingOverlays,
+    kViewerParamView3D,
+    kViewerParamPlateEnabled,
+    kViewerParamPlateInput,
+    kViewerParamPlateOpacity,
     kViewerParamSdfAdaptivity,
 };
 
@@ -166,6 +180,8 @@ viewerKnobNames()
         std::vector<std::string> all(std::begin(kViewerToolbarKnobNames), std::end(kViewerToolbarKnobNames));
         const std::vector<std::string> markers = viewerMarkerKnobNames();
         all.insert(all.end(), markers.begin(), markers.end());
+        all.push_back(kViewerParamVisualisers);
+        all.push_back(kViewerParamShowVisualisers);
 
         return all;
     }();
@@ -468,19 +484,176 @@ makeFullyQualifiedLabel(Node* node,
 }
 
 static void
-addSpacer(QBoxLayout* layout)
+addSpacer(OverflowBar* bar)
 {
-    layout->addSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_GROUP_GAP));
-    QFrame* line = new QFrame( layout->parentWidget() );
-    line->setFrameShape(QFrame::VLine);
+    bar->addSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_GROUP_GAP));
+    QFrame* line = bar->addSeparator();
     line->setFrameShadow(QFrame::Raised);
-    //line->setObjectName("LayoutSeparator");
     QPalette palette;
     palette.setColor(QPalette::WindowText, Qt::black);
     line->setPalette(palette);
-    layout->addWidget(line);
-    layout->addSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_GROUP_GAP));
+    bar->addSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_GROUP_GAP));
 }
+
+namespace {
+
+// A row's spin box as the overflow menu shows it: a box of its own that edits the row's box, with
+// the check box that enables the row's box when there is one.
+class SpinBoxStandIn
+    : public QWidgetAction {
+public:
+    SpinBoxStandIn(SpinBox* box,
+                   const QString& label,
+                   OverflowBar* bar)
+        : QWidgetAction(bar)
+        , _box(box)
+        , _enabler()
+    {
+        setText(label);
+    }
+
+    void setEnabler(QAbstractButton* enabler)
+    {
+        _enabler = enabler;
+    }
+
+protected:
+    QWidget* createWidget(QWidget* parent) override
+    {
+        QWidget* row = new QWidget(parent);
+        QHBoxLayout* layout = new QHBoxLayout(row);
+        layout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1), TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1));
+        layout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+        layout->addWidget(new Label(text(), row));
+        SpinBox* copy = new SpinBox(row);
+        if (_box) {
+            copy->copyStepsAndRangeFrom(*_box);
+        }
+        if (_enabler) {
+            QCheckBox* enable = new QCheckBox(row);
+            enable->setToolTip(_enabler->toolTip());
+            layout->addWidget(enable);
+            QPointer<QAbstractButton> enabler(_enabler);
+            QPointer<QWidget> shown(row);
+            // Toggling the enabler can change the box's value as well as its state.
+            QObject::connect(enable, &QCheckBox::clicked, row, [this, enabler, shown]() {
+                if (enabler) {
+                    enabler->click();
+                }
+                if (shown) {
+                    refreshCopy(shown);
+                }
+            });
+        }
+        layout->addWidget(copy);
+        if (_box) {
+            copy->setMinimumWidth(_box->minimumWidth());
+            copy->setToolTip(_box->toolTip());
+        }
+        QPointer<SpinBox> box(_box);
+        QPointer<SpinBox> source(copy);
+        QObject::connect(copy, &SpinBox::valueChanged, row, [box, source](double value) {
+            if (box && source) {
+                // The viewer applies an edit only on the box's signal, and merges a gesture's
+                // steps into one undo entry by the key the box reports.
+                box->setValueAsEdit(value, source->getGestureKey());
+            }
+        });
+        refreshCopy(row);
+
+        return row;
+    }
+
+private:
+    void refreshCopy(QWidget* row)
+    {
+        if (!_box) {
+            return;
+        }
+        SpinBox* copy = row->findChild<SpinBox*>();
+        if (copy) {
+            QSignalBlocker blocker(copy);
+            copy->setValue(_box->value());
+            copy->setEnabled(_box->isEnabled());
+        }
+        QCheckBox* enable = row->findChild<QCheckBox*>();
+        if (enable && _enabler) {
+            enable->setChecked(_enabler->isChecked());
+        }
+    }
+
+    QPointer<SpinBox> _box;
+    QPointer<QAbstractButton> _enabler;
+};
+
+QAction*
+makeComboStandIn(ComboBox* combo,
+                 const QString& label,
+                 OverflowBar* bar)
+{
+    QPointer<ComboBox> target(combo);
+    QAction* action = makeChoiceStandIn(label, [target]() { return target ? target->itemTexts() : QStringList(); }, [target]() { return target ? target->activeIndex() : -1; }, [target](int index) {
+                                            if (target) {
+                                                target->setCurrentIndex(index);
+                                            } }, bar);
+    // The combo ignores picks while it or the item is disabled, so the menu offers neither.
+    QPointer<QAction> folded(action);
+    QObject::connect(bar->overflowMenu(), &QMenu::aboutToShow, action, [target, folded]() {
+        if (target && folded) {
+            folded->setEnabled(target->getEnabled_natron());
+        }
+    });
+    QMenu* menu = action->menu();
+    QObject::connect(menu, &QMenu::aboutToShow, menu, [target, menu]() {
+        if (!target) {
+            return;
+        }
+        const QList<QAction*> items = menu->actions();
+        for (int i = 0; i < items.size(); ++i) {
+            items[i]->setEnabled(target->isItemEnabled(i));
+        }
+    });
+
+    return action;
+}
+
+// Widgets that only make sense side by side, such as a label and the box it names, fold as one.
+QWidget*
+makeRowGroup(const QList<QWidget*>& widgets,
+             int spacing)
+{
+    QWidget* group = new QWidget();
+    QHBoxLayout* layout = new QHBoxLayout(group);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(spacing);
+    for (int i = 0; i < widgets.size(); ++i) {
+        layout->addWidget(widgets[i]);
+    }
+
+    return group;
+}
+
+// A settings row: the bar inside the row's margins.
+OverflowBar*
+makeRowBar(QWidget* row,
+           const QString& name,
+           const QMargins& margins,
+           int spacing,
+           const QSize& buttonSize)
+{
+    QHBoxLayout* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(margins);
+    layout->setSpacing(0);
+    OverflowBar* bar = new OverflowBar(Qt::Horizontal, row);
+    bar->setObjectName(name);
+    bar->setSpacing(spacing);
+    bar->setCentresAcross(false);
+    bar->setOverflowButtonSize(buttonSize);
+    layout->addWidget(bar);
+
+    return bar;
+}
+} // namespace
 
 ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
                      const std::list<NodeGuiPtr>& activePluginsContext,
@@ -506,7 +679,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     NodePtr internalNode = node->getNode();
     QObject::connect( internalNode.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInternalNodeScriptNameChanged(QString)) );
-    QObject::connect( internalNode.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInternalNodeLabelChanged(QString)) );
+    QObject::connect(internalNode.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInternalNodeLabelChanged(QString)));
 
     _imp->mainLayout = new QVBoxLayout(this);
     setLayout(_imp->mainLayout);
@@ -517,13 +690,31 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     /*1st row of buttons*/
 
+    const int pixmapIconSize = TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE);
+    const QSize buttonSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_SIZE));
+    const QSize buttonIconSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_ICON_SIZE));
+    const int rowSpacing = TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING);
+    const QMargins rowMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING),
+                              TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
+
+    // The settings rows and the player row fold the controls that do not fit into a "»" menu, so
+    // their widths never set how narrow the viewer pane can be.
     _imp->firstSettingsRow = new QWidget(this);
-    _imp->firstRowLayout = new QHBoxLayout(_imp->firstSettingsRow);
-    _imp->firstSettingsRow->setLayout(_imp->firstRowLayout);
-    _imp->firstRowLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING),
-                                             TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
-    _imp->firstRowLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+    OverflowBar* firstBar = makeRowBar(_imp->firstSettingsRow, QString::fromUtf8("viewerFirstRow"), rowMargins, rowSpacing, buttonSize);
     _imp->mainLayout->addWidget(_imp->firstSettingsRow);
+
+    QIcon view3DIcon;
+    appPTR->getIcon(NATRON_PIXMAP_3D_GROUPING, pixmapIconSize, &view3DIcon);
+
+    _imp->view3DButton = new Button(view3DIcon, QString(), _imp->firstSettingsRow);
+    _imp->view3DButton->setObjectName(QString::fromUtf8("viewer3DButton"));
+    _imp->view3DButton->setFocusPolicy(Qt::NoFocus);
+    _imp->view3DButton->setCheckable(true);
+    _imp->view3DButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("View 3D: show the 3D scene of the viewed node in the viewer, instead of its image. Disabled for nodes without one."), NATRON_NAMESPACE::WhiteSpaceNormal));
+    _imp->view3DButton->setFixedSize(buttonSize);
+    _imp->view3DButton->setIconSize(buttonIconSize);
+    QObject::connect(_imp->view3DButton, SIGNAL(clicked(bool)), this, SLOT(onView3DButtonClicked(bool)));
+    firstBar->addButton(_imp->view3DButton, tr("View 3D"));
 
     _imp->layerChoice = new ComboBox(_imp->firstSettingsRow);
     _imp->layerChoice->setToolTip( QString::fromUtf8("<p><b>") + tr("Layer:") + QString::fromUtf8("</b></p><p>")
@@ -533,7 +724,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     QObject::connect( _imp->layerChoice, SIGNAL(currentIndexChanged(int)), this, SLOT(onLayerComboChanged(int)) );
     _imp->layerChoice->setElidedWidthWithTextToolTip(_imp->layerChoice->widthToFit(QStringList() << QString::fromUtf8("Color.Toto.RGBA")));
     _imp->layerChoice->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    _imp->firstRowLayout->addWidget(_imp->layerChoice);
+    firstBar->addWidget(_imp->layerChoice, makeComboStandIn(_imp->layerChoice, tr("Layer"), firstBar));
 
     _imp->alphaChannelChoice = new ComboBox(_imp->firstSettingsRow);
     _imp->alphaChannelChoice->setToolTip( QString::fromUtf8("<p><b>") + tr("Alpha channel:") + QString::fromUtf8("</b></p><p>")
@@ -542,16 +733,16 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->alphaChannelChoice->setElidedWidthWithTextToolTip(_imp->alphaChannelChoice->widthToFit(QStringList() << QString::fromUtf8("Color.alpha")));
     _imp->alphaChannelChoice->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     QObject::connect( _imp->alphaChannelChoice, SIGNAL(currentIndexChanged(int)), this, SLOT(onAlphaChannelComboChanged(int)) );
-    _imp->firstRowLayout->addWidget(_imp->alphaChannelChoice);
+    firstBar->addWidget(_imp->alphaChannelChoice, makeComboStandIn(_imp->alphaChannelChoice, tr("Alpha Channel"), firstBar));
 
     _imp->viewerChannels = new ChannelsComboBox(_imp->firstSettingsRow);
     _imp->viewerChannels->setToolTip( QString::fromUtf8("<p><b>") + tr("Display Channels:") + QString::fromUtf8("</b></p><p>")
                                       + tr("The channels to display on the viewer.") + QString::fromUtf8("</p>") );
-    _imp->firstRowLayout->addWidget(_imp->viewerChannels);
+    firstBar->addWidget(_imp->viewerChannels, makeComboStandIn(_imp->viewerChannels, tr("Display Channels"), firstBar));
     _imp->viewerChannels->setFixedWidth(_imp->viewerChannels->widthToFit(QStringList() << QString::fromUtf8("Luminance")));
     _imp->viewerChannels->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
-    addSpacer(_imp->firstRowLayout);
+    addSpacer(firstBar);
 
     QAction* lumiAction = new ActionWithShortcut(kShortcutGroupViewer, kShortcutIDActionLuminance, tr("Luminance").toStdString(), _imp->viewerChannels);
     QAction* rgbAction = new QAction(QIcon(), QString::fromUtf8("RGB"), _imp->viewerChannels);
@@ -595,11 +786,8 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     }
     _imp->zoomCombobox->setMaximumWidthFromText( QString::fromUtf8("100000%") );
 
-    _imp->firstRowLayout->addWidget(_imp->zoomCombobox);
+    firstBar->addWidget(_imp->zoomCombobox, makeComboStandIn(_imp->zoomCombobox, tr("Zoom"), firstBar));
 
-    const int pixmapIconSize = TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE);
-    const QSize buttonSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_SIZE));
-    const QSize buttonIconSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_ICON_SIZE));
     QIcon lockIcon;
     appPTR->getIcon(NATRON_PIXMAP_UNLOCKED, NATRON_PIXMAP_LOCKED, pixmapIconSize, &lockIcon);
 
@@ -610,17 +798,15 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->syncViewerButton->setIconSize(buttonIconSize);
     _imp->syncViewerButton->setFocusPolicy(Qt::NoFocus);
     QObject::connect( _imp->syncViewerButton, SIGNAL(clicked(bool)), this, SLOT(onSyncViewersButtonPressed(bool)) );
-    _imp->firstRowLayout->addWidget(_imp->syncViewerButton);
-
+    firstBar->addButton(_imp->syncViewerButton, tr("Sync Viewers"));
 
     _imp->centerViewerButton = new Button(_imp->firstSettingsRow);
     _imp->centerViewerButton->setFocusPolicy(Qt::NoFocus);
     _imp->centerViewerButton->setFixedSize(buttonSize);
     _imp->centerViewerButton->setIconSize(buttonIconSize);
-    _imp->firstRowLayout->addWidget(_imp->centerViewerButton);
+    firstBar->addButton(_imp->centerViewerButton, tr("Fit Image"));
 
-    addSpacer(_imp->firstRowLayout);
-
+    addSpacer(firstBar);
 
     _imp->clipToProjectFormatButton = new Button(_imp->firstSettingsRow);
     _imp->clipToProjectFormatButton->setFocusPolicy(Qt::NoFocus);
@@ -629,7 +815,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->clipToProjectFormatButton->setCheckable(true);
     _imp->clipToProjectFormatButton->setChecked(true);
     _imp->clipToProjectFormatButton->setDown(true);
-    _imp->firstRowLayout->addWidget(_imp->clipToProjectFormatButton);
+    firstBar->addButton(_imp->clipToProjectFormatButton, tr("Clip To Format"));
 
     _imp->fullFrameProcessingButton = new Button(_imp->firstSettingsRow);
     _imp->fullFrameProcessingButton->setFocusPolicy(Qt::NoFocus);
@@ -638,7 +824,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->fullFrameProcessingButton->setCheckable(true);
     _imp->fullFrameProcessingButton->setChecked(false);
     _imp->fullFrameProcessingButton->setDown(false);
-    _imp->firstRowLayout->addWidget(_imp->fullFrameProcessingButton);
+    firstBar->addButton(_imp->fullFrameProcessingButton, tr("Full Frame"));
 
     _imp->enableViewerRoI = new Button(_imp->firstSettingsRow);
     _imp->enableViewerRoI->setFocusPolicy(Qt::NoFocus);
@@ -647,8 +833,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->enableViewerRoI->setCheckable(true);
     _imp->enableViewerRoI->setChecked(false);
     _imp->enableViewerRoI->setDown(false);
-    _imp->firstRowLayout->addWidget(_imp->enableViewerRoI);
-
+    firstBar->addButton(_imp->enableViewerRoI, tr("Region Of Interest"));
 
     _imp->activateRenderScale = new Button(_imp->firstSettingsRow);
     _imp->activateRenderScale->setFocusPolicy(Qt::NoFocus);
@@ -664,7 +849,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->activateRenderScale->setCheckable(true);
     _imp->activateRenderScale->setChecked(false);
     _imp->activateRenderScale->setDown(false);
-    _imp->firstRowLayout->addWidget(_imp->activateRenderScale);
+    firstBar->addButton(_imp->activateRenderScale, tr("Proxy Mode"));
 
     _imp->renderScaleCombo = new ComboBox(_imp->firstSettingsRow);
     _imp->renderScaleCombo->setFocusPolicy(Qt::NoFocus);
@@ -681,7 +866,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->renderScaleCombo->addAction(proxy8);
     _imp->renderScaleCombo->addAction(proxy16);
     _imp->renderScaleCombo->addAction(proxy32);
-    _imp->firstRowLayout->addWidget(_imp->renderScaleCombo);
+    firstBar->addWidget(_imp->renderScaleCombo, makeComboStandIn(_imp->renderScaleCombo, tr("Proxy Level"), firstBar));
 
     _imp->autoProxyButton = new Button(tr("Auto Proxy"), _imp->firstSettingsRow);
     _imp->autoProxyButton->setFocusPolicy(Qt::NoFocus);
@@ -700,9 +885,9 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
                                                                                                       .toStdString()
                                + "</p>" + "<p><b>" + tr("Keyboard shortcut: %1").toStdString() + "</b></p>",
                            _imp->autoProxyButton);
-    _imp->firstRowLayout->addWidget(_imp->autoProxyButton);
+    firstBar->addButton(_imp->autoProxyButton, tr("Auto Proxy"));
 
-    addSpacer(_imp->firstRowLayout);
+    addSpacer(firstBar);
 
     _imp->refreshButton = new Button(_imp->firstSettingsRow);
     _imp->refreshButton->setFocusPolicy(Qt::NoFocus);
@@ -718,7 +903,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
                                 tr("Press %2 to activate in-depth render statistics useful "
                                    "for debugging the composition.").toStdString() + "</p>", _imp->refreshButton);
     }
-    _imp->firstRowLayout->addWidget(_imp->refreshButton);
+    firstBar->addButton(_imp->refreshButton, tr("Refresh"));
 
     _imp->pauseButton = new Button(_imp->firstSettingsRow);
     _imp->pauseButton->setFocusPolicy(Qt::NoFocus);
@@ -744,14 +929,12 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
         tooltip += "</p>";
         setToolTipWithShortcut2(kShortcutGroupViewer, actions, tooltip, _imp->pauseButton);
     }
-    _imp->firstRowLayout->addWidget(_imp->pauseButton);
+    firstBar->addButton(_imp->pauseButton, tr("Pause Updates"));
 
-
-    addSpacer(_imp->firstRowLayout);
+    addSpacer(firstBar);
 
     _imp->firstInputLabel = new Label(QString::fromUtf8("A:"), _imp->firstSettingsRow);
-    _imp->firstInputLabel->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("Viewer input A."), NATRON_NAMESPACE::WhiteSpaceNormal) );
-    _imp->firstRowLayout->addWidget(_imp->firstInputLabel);
+    _imp->firstInputLabel->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Viewer input A."), NATRON_NAMESPACE::WhiteSpaceNormal));
 
     _imp->firstInputImage = new ComboBox(_imp->firstSettingsRow);
     _imp->firstInputImage->setToolTip( _imp->firstInputLabel->toolTip() );
@@ -759,15 +942,14 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->firstInputImage->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     _imp->firstInputImage->addItem( QString::fromUtf8(" - ") );
     QObject::connect(_imp->firstInputImage, SIGNAL(currentIndexChanged(int)), this, SLOT(onFirstInputMenuChanged(int)));
-    _imp->firstRowLayout->addWidget(_imp->firstInputImage);
+    firstBar->addWidget(makeRowGroup(QList<QWidget*>() << _imp->firstInputLabel << _imp->firstInputImage, rowSpacing),
+                        makeComboStandIn(_imp->firstInputImage, tr("Input A"), firstBar));
 
     QIcon mergeIcon;
     appPTR->getIcon(NATRON_PIXMAP_MERGE_GROUPING, pixmapIconSize, &mergeIcon);
     _imp->compositingOperatorLabel = new Label(QString(), _imp->firstSettingsRow);
     ThemedIcon::setLabelIcon(_imp->compositingOperatorLabel, mergeIcon, pixmapIconSize);
-    _imp->compositingOperatorLabel->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("Operation applied between viewer inputs A and B. a and b are the alpha components of each input. d is the wipe dissolve factor, controlled by the arc handle."), NATRON_NAMESPACE::WhiteSpaceNormal) );
-    _imp->firstRowLayout->addWidget(_imp->compositingOperatorLabel);
-
+    _imp->compositingOperatorLabel->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Operation applied between viewer inputs A and B. a and b are the alpha components of each input. d is the wipe dissolve factor, controlled by the arc handle."), NATRON_NAMESPACE::WhiteSpaceNormal));
 
     _imp->compositingOperator = new ComboBox(_imp->firstSettingsRow);
     QObject::connect( _imp->compositingOperator, SIGNAL(currentIndexChanged(int)), this, SLOT(onCompositingOperatorIndexChanged(int)) );
@@ -786,11 +968,11 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->compositingOperator->addItem( tr("S-Minus"), QIcon(), QKeySequence(), tr("Stack minus: A - B") );
     _imp->compositingOperator->addItem( tr("S-OnionSkin"), QIcon(), QKeySequence(), tr("Stack onion skin: A + B") );
 
-    _imp->firstRowLayout->addWidget(_imp->compositingOperator);
+    firstBar->addWidget(makeRowGroup(QList<QWidget*>() << _imp->compositingOperatorLabel << _imp->compositingOperator, rowSpacing),
+                        makeComboStandIn(_imp->compositingOperator, tr("Composite"), firstBar));
 
     _imp->secondInputLabel = new Label(QString::fromUtf8("B:"), _imp->firstSettingsRow);
-    _imp->secondInputLabel->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("Viewer input B."), NATRON_NAMESPACE::WhiteSpaceNormal) );
-    _imp->firstRowLayout->addWidget(_imp->secondInputLabel);
+    _imp->secondInputLabel->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Viewer input B."), NATRON_NAMESPACE::WhiteSpaceNormal));
 
     _imp->secondInputImage = new ComboBox(_imp->firstSettingsRow);
     _imp->secondInputImage->setToolTip( _imp->secondInputLabel->toolTip() );
@@ -798,17 +980,14 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->secondInputImage->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     _imp->secondInputImage->addItem( QString::fromUtf8(" - ") );
     QObject::connect(_imp->secondInputImage, SIGNAL(currentIndexChanged(int)), this, SLOT(onSecondInputMenuChanged(int)));
-    _imp->firstRowLayout->addWidget(_imp->secondInputImage);
+    firstBar->addWidget(makeRowGroup(QList<QWidget*>() << _imp->secondInputLabel << _imp->secondInputImage, rowSpacing),
+                        makeComboStandIn(_imp->secondInputImage, tr("Input B"), firstBar));
 
-    _imp->firstRowLayout->addStretch();
+    firstBar->addStretch();
 
     /*2nd row of buttons*/
     _imp->secondSettingsRow = new QWidget(this);
-    _imp->secondRowLayout = new QHBoxLayout(_imp->secondSettingsRow);
-    _imp->secondSettingsRow->setLayout(_imp->secondRowLayout);
-    _imp->secondRowLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
-    _imp->secondRowLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING),
-                                              TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
+    OverflowBar* secondBar = makeRowBar(_imp->secondSettingsRow, QString::fromUtf8("viewerSecondRow"), rowMargins, rowSpacing, buttonSize);
     _imp->mainLayout->addWidget(_imp->secondSettingsRow);
 
     QIcon gainIc;
@@ -821,7 +1000,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->toggleGainButton->setFixedSize(buttonSize);
     _imp->toggleGainButton->setIconSize(buttonIconSize);
     _imp->toggleGainButton->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("Switch between \"neutral\" 1.0 gain f-stop and the previous setting."), NATRON_NAMESPACE::WhiteSpaceNormal) );
-    _imp->secondRowLayout->addWidget(_imp->toggleGainButton);
+    secondBar->addButton(_imp->toggleGainButton, tr("Neutral Gain"));
     QObject::connect( _imp->toggleGainButton, SIGNAL(clicked(bool)), this, SLOT(onGainToggled(bool)) );
 
     _imp->gainBox = new SpinBox(_imp->secondSettingsRow, SpinBox::eSpinBoxTypeDouble);
@@ -829,13 +1008,12 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->gainBox->setToolTip(gainTt);
     _imp->gainBox->setIncrement(0.1);
     _imp->gainBox->setValue(0.0);
-    _imp->secondRowLayout->addWidget(_imp->gainBox);
-
 
     _imp->gainSlider = new ScaleSliderQWidget(-6, 6, 0.0, false, ScaleSliderQWidget::eDataTypeDouble, getGui(), eScaleTypeLinear, _imp->secondSettingsRow);
     QObject::connect( _imp->gainSlider, SIGNAL(editingFinished(bool)), this, SLOT(onGainSliderEditingFinished(bool)) );
     _imp->gainSlider->setToolTip(gainTt);
-    _imp->secondRowLayout->addWidget(_imp->gainSlider);
+    secondBar->addWidget(makeRowGroup(QList<QWidget*>() << _imp->gainBox << _imp->gainSlider, rowSpacing),
+                         new SpinBoxStandIn(_imp->gainBox, tr("Gain"), secondBar));
 
     _imp->applyCameraExposureButton = new Button(tr("Cam Exp"), _imp->secondSettingsRow);
     _imp->applyCameraExposureButton->setObjectName(QString::fromUtf8(kViewerParamApplyCameraExposure));
@@ -849,7 +1027,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
                                                                                           "Only what the viewer shows changes."),
                                                                                        NATRON_NAMESPACE::WhiteSpaceNormal));
     _imp->applyCameraExposureButton->setEnabled(false);
-    _imp->secondRowLayout->addWidget(_imp->applyCameraExposureButton);
+    secondBar->addButton(_imp->applyCameraExposureButton, tr("Apply Camera Exposure"));
     QObject::connect(_imp->applyCameraExposureButton, SIGNAL(clicked(bool)), this, SLOT(onApplyCameraExposureButtonClicked(bool)));
 
     _imp->cameraExposureLabel = new Label(QString(), _imp->secondSettingsRow);
@@ -860,7 +1038,16 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->cameraExposureLabel->setFixedWidth(_imp->cameraExposureLabel->fontMetrics().horizontalAdvance(QString::fromUtf8("-100.0")) + TO_DPIX(4));
     _imp->cameraExposureLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     _imp->cameraExposureLabel->setEnabled(false);
-    _imp->secondRowLayout->addWidget(_imp->cameraExposureLabel);
+    {
+        QAction* exposureItem = new QAction(tr("Camera Exposure"), secondBar);
+        exposureItem->setEnabled(false);
+        QPointer<Label> exposure(_imp->cameraExposureLabel);
+        QObject::connect(secondBar->overflowMenu(), &QMenu::aboutToShow, exposureItem, [exposureItem, exposure]() {
+            const QString value = exposure ? exposure->text() : QString();
+            exposureItem->setText(value.isEmpty() ? tr("Camera Exposure") : tr("Camera Exposure: %1").arg(value));
+        });
+        secondBar->addWidget(_imp->cameraExposureLabel, exposureItem);
+    }
 
     QIcon gammaIc;
     appPTR->getIcon(NATRON_PIXMAP_VIEWER_GAMMA_ENABLED, pixmapIconSize, &gammaIc);
@@ -873,39 +1060,39 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->toggleGammaButton->setFixedSize(buttonSize);
     _imp->toggleGammaButton->setIconSize(buttonIconSize);
     _imp->toggleGammaButton->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("Viewer gamma correction: switch between gamma=1.0 and user setting."), NATRON_NAMESPACE::WhiteSpaceNormal) );
-    _imp->secondRowLayout->addWidget(_imp->toggleGammaButton);
+    secondBar->addButton(_imp->toggleGammaButton, tr("Neutral Gamma"));
 
     _imp->gammaBox = new SpinBox(_imp->secondSettingsRow, SpinBox::eSpinBoxTypeDouble);
     QString gammaTt = NATRON_NAMESPACE::convertFromPlainText(tr("Viewer gamma correction level (applied after the gain and the display transform)."), NATRON_NAMESPACE::WhiteSpaceNormal);
     _imp->gammaBox->setToolTip(gammaTt);
     QObject::connect( _imp->gammaBox, SIGNAL(valueChanged(double)), this, SLOT(onGammaSpinBoxValueChanged(double)) );
     _imp->gammaBox->setValue(1.0);
-    _imp->secondRowLayout->addWidget(_imp->gammaBox);
 
     _imp->gammaSlider = new ScaleSliderQWidget(0, 4, 1.0, false, ScaleSliderQWidget::eDataTypeDouble, getGui(), eScaleTypeLinear, _imp->secondSettingsRow);
     QObject::connect( _imp->gammaSlider, SIGNAL(editingFinished(bool)), this, SLOT(onGammaSliderEditingFinished(bool)) );
     _imp->gammaSlider->setToolTip(gammaTt);
     QObject::connect( _imp->gammaSlider, SIGNAL(positionChanged(double)), this, SLOT(onGammaSliderValueChanged(double)) );
-    _imp->secondRowLayout->addWidget(_imp->gammaSlider);
+    secondBar->addWidget(makeRowGroup(QList<QWidget*>() << _imp->gammaBox << _imp->gammaSlider, rowSpacing),
+                         new SpinBoxStandIn(_imp->gammaBox, tr("Gamma"), secondBar));
 
     _imp->viewerDisplay = new ComboBox(_imp->secondSettingsRow);
     _imp->viewerDisplay->setToolTip(QString::fromUtf8("<p><b>") + tr("Display:") + QString::fromUtf8("</b></p><p>") + tr("The display device the image is shown on, from the project's OpenColorIO config. "
                                                                                                                          "Images are converted from the project's working space to this display "
                                                                                                                          "through the selected view.")
                                     + QString::fromUtf8("</p>"));
-    _imp->secondRowLayout->addWidget(_imp->viewerDisplay);
+    secondBar->addWidget(_imp->viewerDisplay, makeComboStandIn(_imp->viewerDisplay, tr("Display"), secondBar));
 
     _imp->viewerView = new ComboBox(_imp->secondSettingsRow);
     _imp->viewerView->setToolTip(QString::fromUtf8("<p><b>") + tr("View:") + QString::fromUtf8("</b></p><p>") + tr("How the image is rendered for the selected display, for example a tone-mapped "
                                                                                                                    "or an un-tone-mapped view.")
                                  + QString::fromUtf8("</p>"));
-    _imp->secondRowLayout->addWidget(_imp->viewerView);
+    secondBar->addWidget(_imp->viewerView, makeComboStandIn(_imp->viewerView, tr("View"), secondBar));
 
     _imp->viewerLook = new ComboBox(_imp->secondSettingsRow);
     _imp->viewerLook->setToolTip(QString::fromUtf8("<p><b>") + tr("Look:") + QString::fromUtf8("</b></p><p>") + tr("A creative look from the config applied before the display transform. "
                                                                                                                    "None keeps the looks the view itself defines.")
                                  + QString::fromUtf8("</p>"));
-    _imp->secondRowLayout->addWidget(_imp->viewerLook);
+    secondBar->addWidget(_imp->viewerLook, makeComboStandIn(_imp->viewerLook, tr("Look"), secondBar));
 
     QIcon icCk;
     appPTR->getIcon(NATRON_PIXMAP_VIEWER_CHECKERBOARD_ENABLED, pixmapIconSize, &icCk);
@@ -918,7 +1105,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->checkerboardButton->setFixedSize(buttonSize);
     _imp->checkerboardButton->setIconSize(buttonIconSize);
     QObject::connect( _imp->checkerboardButton, SIGNAL(clicked(bool)), this, SLOT(onCheckerboardButtonClicked()) );
-    _imp->secondRowLayout->addWidget(_imp->checkerboardButton);
+    secondBar->addButton(_imp->checkerboardButton, tr("Checkerboard"));
 
     _imp->mapSiblingOverlaysButton = new Button(tr("Siblings"), _imp->secondSettingsRow);
     _imp->mapSiblingOverlaysButton->setObjectName(QString::fromUtf8(kViewerParamMapSiblingOverlays));
@@ -927,17 +1114,18 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->mapSiblingOverlaysButton->setChecked(true);
     _imp->mapSiblingOverlaysButton->setDown(true);
     QObject::connect(_imp->mapSiblingOverlaysButton, SIGNAL(clicked(bool)), this, SLOT(onMapSiblingOverlaysButtonClicked(bool)));
-    _imp->secondRowLayout->addWidget(_imp->mapSiblingOverlaysButton);
+    secondBar->addButton(_imp->mapSiblingOverlaysButton, tr("Siblings"));
 
     _imp->viewsComboBox = new ComboBox(_imp->secondSettingsRow);
     _imp->viewsComboBox->setToolTip( QString::fromUtf8("<p><b>") + tr("Active view:") + QString::fromUtf8("</b></p>") + tr(
                                          "Tells the viewer what view should be displayed.") );
-    _imp->secondRowLayout->addWidget(_imp->viewsComboBox);
-    _imp->viewsComboBox->hide();
+    _imp->viewsComboStandIn = makeComboStandIn(_imp->viewsComboBox, tr("Active View"), secondBar);
+    secondBar->addWidget(_imp->viewsComboBox, _imp->viewsComboStandIn);
+    _imp->viewsComboStandIn->setVisible(false);
 
     updateViewsMenu( gui->getApp()->getProject()->getProjectViewNames() );
 
-    _imp->secondRowLayout->addStretch();
+    secondBar->addStretch();
 
     QIcon colorPickerIcon;
     appPTR->getIcon(NATRON_PIXMAP_COLOR_PICKER, pixmapIconSize, &colorPickerIcon);
@@ -952,7 +1140,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->pickerButton->setIconSize(buttonIconSize);
     QObject::connect( _imp->pickerButton, SIGNAL(clicked(bool)), this, SLOT(onPickerButtonClicked(bool)) );
 
-    _imp->secondRowLayout->addWidget(_imp->pickerButton);
+    secondBar->addButton(_imp->pickerButton, tr("Info Bar"));
 
     /*3D view top bar*/
     _imp->sceneTopBar = new SceneTopBar(this);
@@ -968,6 +1156,18 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     QObject::connect(_imp->maxSamplesBox, SIGNAL(valueChanged(double)), this, SLOT(onMaxSamplesBoxChanged(double)));
     QObject::connect(_imp->refinementPausedButton, SIGNAL(clicked(bool)), this, SLOT(onRefinementPausedButtonClicked(bool)));
     QObject::connect(_imp->renderEverythingButton, SIGNAL(clicked(bool)), this, SLOT(onRenderEverythingButtonClicked(bool)));
+    QObject::connect(_imp->sceneTopBar->getPlateButton(), &QAbstractButton::clicked, this, [this](bool on) {
+        editViewerKnobs(tr("Plate Enabled"), [this, on]() { _imp->setViewerValue<bool>(kViewerParamPlateEnabled, on); });
+        refreshPlateControls();
+    });
+    QObject::connect(_imp->sceneTopBar->getPlateInputBox(), &QComboBox::activated, this, [this](int index) {
+        editViewerKnobs(tr("Plate Input"), [this, index]() { _imp->setViewerValue<int>(kViewerParamPlateInput, index); });
+        refreshPlateControls();
+    });
+    QSlider* plateOpacity = _imp->sceneTopBar->getPlateOpacitySlider();
+    QObject::connect(plateOpacity, &QSlider::valueChanged, this, [this, plateOpacity](int value) {
+        editViewerKnobs(tr("Plate Opacity"), [this, value]() { _imp->setViewerValue<double>(kViewerParamPlateOpacity, value / 100.); }, (quint64) reinterpret_cast<quintptr>(plateOpacity));
+    });
 
     // Before the GL viewer, whose context menu holds them too.
     const struct
@@ -1051,6 +1251,10 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
             }
             _imp->setViewerValue<int>(kViewerParamMarkerCategory, int(category));
             _imp->setViewerValue<double>(kViewerParamSdfAdaptivity, options.sdfAdaptivity);
+            _imp->setViewerValue<bool>(kViewerParamShowVisualisers, options.showVisualisers);
+            if (_imp->viewerNode && (_imp->viewerNode->getVisualisers() != options.visualisers)) {
+                _imp->setViewerValue<std::string>(kViewerParamVisualisers, geoVisualisersToJson(options.visualisers));
+            }
         });
         refreshSceneRenderFromKnobs();
     });
@@ -1066,10 +1270,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     /*Player buttons*/
     _imp->playerButtonsContainer = new QWidget(this);
-    _imp->playerLayout = new QHBoxLayout(_imp->playerButtonsContainer);
-    _imp->playerLayout->setSpacing(0);
-    _imp->playerLayout->setContentsMargins(0, 0, 0, 0);
-    _imp->playerButtonsContainer->setLayout(_imp->playerLayout);
+    OverflowBar* playerBar = makeRowBar(_imp->playerButtonsContainer, QString::fromUtf8("viewerPlayerRow"), QMargins(), 0, buttonSize);
 
     _imp->currentFrameBox = new SpinBox(_imp->playerButtonsContainer, SpinBox::eSpinBoxTypeInt);
     _imp->currentFrameBox->setValue(0);
@@ -1345,53 +1546,56 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
                             "<p><b>" + tr("Keyboard shortcut: %1").toStdString() + "</b></p>" +
                             "<p>" + tr("Press %2 to activate and drag a new region.").toStdString() + "</p>", _imp->enableViewerRoI);
 
+    playerBar->addButton(_imp->playBackInputButton, tr("Set In Point"));
+    playerBar->addWidget(_imp->playBackInputSpinbox, new SpinBoxStandIn(_imp->playBackInputSpinbox, tr("In Point"), playerBar));
 
-    _imp->playerLayout->addWidget(_imp->playBackInputButton);
-    _imp->playerLayout->addWidget(_imp->playBackInputSpinbox);
+    playerBar->addStretch();
 
-    _imp->playerLayout->addStretch();
+    {
+        QWidget* fpsGroup = makeRowGroup(QList<QWidget*>() << _imp->canEditFpsBox, 0);
+        QHBoxLayout* fpsLayout = static_cast<QHBoxLayout*>(fpsGroup->layout());
+        fpsLayout->addSpacing(TO_DPIX(5));
+        fpsLayout->addWidget(_imp->canEditFpsLabel);
+        fpsLayout->addWidget(_imp->fpsBox);
+        SpinBoxStandIn* fpsItem = new SpinBoxStandIn(_imp->fpsBox, tr("Frame Rate"), playerBar);
+        fpsItem->setEnabler(_imp->canEditFpsBox);
+        playerBar->addWidget(fpsGroup, fpsItem);
+    }
+    playerBar->addWidget(_imp->timeFormat, makeComboStandIn(_imp->timeFormat, tr("Time Format"), playerBar));
+    playerBar->addButton(_imp->turboButton, tr("Turbo Mode"));
+    playerBar->addButton(_imp->playbackMode_Button, tr("Playback Mode"));
+    playerBar->addSpacing(TO_DPIX(10));
+    playerBar->addButton(_imp->tripleSyncButton, tr("Sync Frame Ranges"));
 
-    _imp->playerLayout->addWidget(_imp->canEditFpsBox);
-    _imp->playerLayout->addSpacing( TO_DPIX(5) );
-    _imp->playerLayout->addWidget(_imp->canEditFpsLabel);
-    _imp->playerLayout->addWidget(_imp->fpsBox);
-    _imp->playerLayout->addWidget(_imp->timeFormat);
-    _imp->playerLayout->addWidget(_imp->turboButton);
-    _imp->playerLayout->addWidget(_imp->playbackMode_Button);
-    _imp->playerLayout->addSpacing( TO_DPIX(10) );
-    _imp->playerLayout->addWidget(_imp->tripleSyncButton);
+    playerBar->addStretch();
 
-    _imp->playerLayout->addStretch();
+    playerBar->addButton(_imp->firstFrame_Button, tr("First Frame"));
+    playerBar->addButton(_imp->play_Backward_Button, tr("Play Backward"));
+    playerBar->addWidget(_imp->currentFrameBox, new SpinBoxStandIn(_imp->currentFrameBox, tr("Current Frame"), playerBar));
+    playerBar->addButton(_imp->play_Forward_Button, tr("Play Forward"));
+    playerBar->addButton(_imp->lastFrame_Button, tr("Last Frame"));
 
-    _imp->playerLayout->addWidget(_imp->firstFrame_Button);
-    _imp->playerLayout->addWidget(_imp->play_Backward_Button);
-    _imp->playerLayout->addWidget(_imp->currentFrameBox);
-    _imp->playerLayout->addWidget(_imp->play_Forward_Button);
-    _imp->playerLayout->addWidget(_imp->lastFrame_Button);
+    playerBar->addSpacing(TO_DPIX(10));
 
-    _imp->playerLayout->addSpacing( TO_DPIX(10) );
+    playerBar->addButton(_imp->previousFrame_Button, tr("Previous Frame"));
+    playerBar->addButton(_imp->nextFrame_Button, tr("Next Frame"));
 
-    _imp->playerLayout->addWidget(_imp->previousFrame_Button);
-    _imp->playerLayout->addWidget(_imp->nextFrame_Button);
+    playerBar->addSpacing(TO_DPIX(10));
 
-    _imp->playerLayout->addSpacing( TO_DPIX(10) );
+    playerBar->addButton(_imp->previousKeyFrame_Button, tr("Previous Keyframe"));
+    playerBar->addButton(_imp->nextKeyFrame_Button, tr("Next Keyframe"));
+    playerBar->addSpacing(TO_DPIX(10));
 
-    _imp->playerLayout->addWidget(_imp->previousKeyFrame_Button);
-    _imp->playerLayout->addWidget(_imp->nextKeyFrame_Button);
-    _imp->playerLayout->addSpacing( TO_DPIX(10) );
+    playerBar->addButton(_imp->previousIncrement_Button, tr("Previous Increment"));
+    playerBar->addWidget(_imp->incrementSpinBox, new SpinBoxStandIn(_imp->incrementSpinBox, tr("Frame Increment"), playerBar));
+    playerBar->addButton(_imp->nextIncrement_Button, tr("Next Increment"));
+    playerBar->addSpacing(TO_DPIX(10));
 
-    _imp->playerLayout->addWidget(_imp->previousIncrement_Button);
-    _imp->playerLayout->addWidget(_imp->incrementSpinBox);
-    _imp->playerLayout->addWidget(_imp->nextIncrement_Button);
-    _imp->playerLayout->addSpacing( TO_DPIX(10) );
+    playerBar->addStretch();
+    playerBar->addStretch();
 
-
-    _imp->playerLayout->addStretch();
-    _imp->playerLayout->addStretch();
-
-    _imp->playerLayout->addWidget(_imp->playBackOutputSpinbox);
-    _imp->playerLayout->addWidget(_imp->playBackOutputButton);
-
+    playerBar->addWidget(_imp->playBackOutputSpinbox, new SpinBoxStandIn(_imp->playBackOutputSpinbox, tr("Out Point"), playerBar));
+    playerBar->addButton(_imp->playBackOutputButton, tr("Set Out Point"));
 
     /*=================================================*/
 
@@ -1477,6 +1681,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->staleCueTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&_imp->staleCueTimer, &QTimer::timeout, this, &ViewerTab::onStaleCueTimeout);
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleChanged, this, &ViewerTab::onViewerStaleChanged);
+    QObject::connect(_imp->viewerNode, &ViewerInstance::plateOverrideChanged, this, [this]() { refreshPlateControls(); });
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleProgressed, this, &ViewerTab::onViewerStaleProgressed);
 
     _imp->mustSetUpPlaybackButtonsTimer.setSingleShot(true);
@@ -1617,6 +1822,12 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->hide();
     QObject::connect(_imp->sceneViewport, &SceneViewport::outOfDateChanged, this, &ViewerTab::onSceneOutOfDateChanged);
     QObject::connect(_imp->sceneViewport, &SceneViewport::sceneProgressed, this, &ViewerTab::onSceneProgressed);
+    _imp->sceneViewport->setOverlayPenHandler([this](const SceneOverlayPenEvent& event) { return onSceneOverlayPen(event); });
+    // Overlays change with their knobs and their nodes' own state, which say so only to the 2D
+    // viewer's redraws, so the 3D view gathers them again a few times a second while shown.
+    _imp->sceneOverlayTimer = new QTimer(this);
+    _imp->sceneOverlayTimer->setInterval(100);
+    QObject::connect(_imp->sceneOverlayTimer, &QTimer::timeout, this, &ViewerTab::refreshSceneOverlays);
     const int index = _imp->viewerSubContainerLayout->indexOf(_imp->viewer);
     _imp->sceneBreadcrumbBar = new SceneBreadcrumbBar(_imp->sceneViewport, _imp->viewerSubContainer);
     _imp->sceneBreadcrumbBar->hide();
@@ -1647,9 +1858,97 @@ ViewerTab::createSceneViewport()
         return NodePtr();
     };
     _imp->sceneViewport->setTransformNodeProvider(openEditNode);
+    _imp->sceneViewport->setOpenNodesProvider([this]() -> std::vector<NodePtr> {
+        std::vector<NodePtr> nodes;
+        Gui* gui = getGui();
+        if (!gui) {
+            return nodes;
+        }
+        for (DockablePanel* dockable : gui->getVisiblePanels_mt_safe()) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (panelNode && panelNode->isActivated()) {
+                nodes.push_back(panelNode);
+            }
+        }
+
+        return nodes;
+    });
+    if (Gui* gui = getGui()) {
+        // The guides are asked for on paint, and a panel opening or closing paints nothing here.
+        SceneViewport* viewport = _imp->sceneViewport;
+        QObject::connect(gui, &Gui::settingsPanelsChanged, viewport, [viewport]() { viewport->update(); });
+    }
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });
+    _imp->sceneViewport->setPlateViewerNode(node->getNode());
+    // Texture paint, GeoAttribPaint and GeoPin each take the view's presses and set what it shows,
+    // so only the one whose settings panel was opened last is live.
+    enum SceneToolEnum {
+        eSceneToolNone,
+        eSceneToolTexturePaint,
+        eSceneToolAttribPaint,
+        eSceneToolGeoPin,
+    };
+    const std::function<NodePtr(SceneToolEnum)> sceneToolNode = [this](SceneToolEnum wanted) -> NodePtr {
+        Gui* gui = getGui();
+        if (!gui) {
+            return NodePtr();
+        }
+        const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
+        for (DockablePanel* dockable : panels) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (!panelNode || !panelNode->isActivated()) {
+                continue;
+            }
+            SceneToolEnum kind = eSceneToolNone;
+            if (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT) {
+                kind = eSceneToolAttribPaint;
+            } else if (panelNode->getPluginID() == PLUGINID_NATRON_GEOPIN) {
+                kind = eSceneToolGeoPin;
+            } else if (dynamic_cast<TexturePaintBase*>(panelNode->getEffectInstance().get())) {
+                kind = eSceneToolTexturePaint;
+            }
+            if (kind != eSceneToolNone) {
+                return (kind == wanted) ? panelNode : NodePtr();
+            }
+        }
+
+        return NodePtr();
+    };
+    const std::function<NodePtr()> paintNode = [sceneToolNode]() { return sceneToolNode(eSceneToolTexturePaint); };
+    _imp->sceneViewport->setPaintNodeProvider(paintNode);
+    _imp->sceneViewport->setAttribPaintNodeProvider([sceneToolNode]() { return sceneToolNode(eSceneToolAttribPaint); });
+    _imp->sceneViewport->setGeoPinNodeProvider([sceneToolNode]() { return sceneToolNode(eSceneToolGeoPin); });
+    if (Gui* gui = getGui()) {
+        if (GuiAppInstancePtr guiApp = gui->getApp()) {
+            QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
+            QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshGeoPinTarget, Qt::UniqueConnection);
+            // The viewer shows a GeoTexturePaint's binding on the geometry feeding it while its
+            // panel is open. While that applies, edits of that node re-render the viewer through
+            // the downstream walks, as the viewer registers itself with the node.
+            const auto refreshPreview = [this, paintNode]() {
+                if (!_imp->viewerNode) {
+                    return;
+                }
+                NodePtr previewNode = paintNode();
+                if (previewNode && !dynamic_cast<GeoTexturePaint*>(previewNode->getEffectInstance().get())) {
+                    previewNode.reset();
+                }
+                const NodePtr appliedBefore = _imp->viewerNode->getAppliedGeometryPaintPreview();
+                _imp->viewerNode->setGeometryPaintPreview(previewNode);
+                if (_imp->viewerNode->getAppliedGeometryPaintPreview() != appliedBefore) {
+                    _imp->viewerNode->renderCurrentFrame(true);
+                }
+            };
+            QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, this, refreshPreview);
+            refreshPreview();
+        }
+    }
     const auto budgetNode = [this]() -> NodePtr {
         return _imp->viewerNode ? _imp->viewerNode->getNode() : NodePtr();
     };
@@ -1749,6 +2048,9 @@ ViewerTab::createSceneViewport()
     _imp->sceneToolBar->setViewport(_imp->sceneViewport);
     _imp->sceneDisplayBar->setViewport(_imp->sceneViewport);
     _imp->groupList = new GeoGroupList(_imp->sceneViewport);
+    // Native, so that it shows above the scene view's present window rather than under it; its
+    // parent is native already, so no widget outside the view turns native with it.
+    _imp->groupList->setAttribute(Qt::WA_NativeWindow);
     _imp->groupList->setHighlightColours(_imp->bars.groupColours);
     _imp->groupList->setHighlightCallback([this]() {
         _imp->bars.groupColours = _imp->groupList->highlightColours();
@@ -1787,8 +2089,8 @@ ViewerTab::onActiveInputDataKindChanged()
 
     refreshCompositingOperatorFromKnob();
 
-    const DataKindEnum kind = node->getActiveInputDataKind();
-    const bool scene = (kind == eDataKindScene) || (kind == eDataKindGeometry);
+    const bool scene = node->getActiveInputDisplay() != ViewerInstance::eActiveDisplayImage;
+    refreshView3DButton();
     if (!scene && isShowingScene() && !getSceneViewedNode()) {
         // An empty input keeps the scene view and its stage: showing the image viewer builds its GL
         // context on the main thread, and a reconnect would flip straight back and reload.
@@ -1807,10 +2109,15 @@ ViewerTab::onActiveInputDataKindChanged()
         _imp->sceneBreadcrumbBar->show();
         _imp->sceneViewport->show();
         showEvaluatedScene(getTimeLine()->currentFrame(), false);
+        _imp->sceneOverlayTimer->start();
+        refreshSceneOverlays();
     } else {
+        _imp->sceneOverlayTimer->stop();
         _imp->sceneBreadcrumbBar->hide();
         _imp->sceneViewport->hide();
+        refreshSceneOverlays();
         // Lets go of the scene's layers; the viewport keeps its stage and engine for the next one.
+        _imp->sceneHandedOver = ScenePayload();
         _imp->sceneViewport->clearScene();
         _imp->viewer->show();
     }
@@ -1827,11 +2134,38 @@ ViewerTab::getSceneViewedNode() const
     if (!_imp->viewerNode) {
         return NodePtr();
     }
+    // The scene tools belong to the scene the image node reads: an edit cannot land downstream of the image node.
+    NodePtr sceneNode;
+    if (_imp->viewerNode->getActiveDisplaySceneNode(&sceneNode)) {
+        return sceneNode;
+    }
     int a = -1, b = -1;
     _imp->viewerNode->getActiveInputs(a, b);
     EffectInstancePtr input = (a >= 0) ? _imp->viewerNode->getInput(a) : EffectInstancePtr();
 
     return input ? input->getNode() : NodePtr();
+}
+
+void
+ViewerTab::onView3DButtonClicked(bool checked)
+{
+    editViewerKnobs(tr("View 3D"), [this, checked]() {
+        _imp->setViewerValue<bool>(kViewerParamView3D, checked);
+    });
+    refreshView3DButton();
+}
+
+void
+ViewerTab::refreshView3DButton()
+{
+    if (!_imp->view3DButton || !_imp->viewerNode) {
+        return;
+    }
+    const bool shown = _imp->viewerNode->getActiveInputDisplay() != ViewerInstance::eActiveDisplayImage;
+    QSignalBlocker blocker(_imp->view3DButton);
+    _imp->view3DButton->setChecked(shown);
+    _imp->view3DButton->setDown(shown);
+    _imp->view3DButton->setEnabled(_imp->viewerNode->canSwitchTo3D());
 }
 
 void
@@ -1921,14 +2255,21 @@ ViewerTab::showEvaluatedScene(int frame,
     SceneLoadSetPtr loadSet;
     SceneLoadReachPtr reach;
     const bool ok = _imp->viewerNode->getLastEvaluatedScene(0, &scene, &error, &loadSet, &reach);
+    {
+        std::string renderCamera;
+        if (_imp->viewerNode->getActiveInputDisplay() == ViewerInstance::eActiveDisplayImageScene) {
+            _imp->viewerNode->getLastEvaluatedSceneDisplay(0, &renderCamera, NULL);
+        }
+        _imp->sceneViewport->setRenderCameraPath(QString::fromStdString(renderCamera));
+    }
     if (!ok && error.empty()) {
         // Not evaluated yet: the evaluation the kind change started reports back here.
         return;
     }
     bool keptFrame = false;
     if (ok) {
-        const std::vector<std::shared_ptr<GeoSolverEnd>> solvers = GeoSolverEnd::upstreamOf(viewedNode);
-        for (const std::shared_ptr<GeoSolverEnd>& solver : solvers) {
+        const std::vector<std::shared_ptr<GeoSolverCache>> solvers = GeoSolverCache::upstreamOf(viewedNode);
+        for (const std::shared_ptr<GeoSolverCache>& solver : solvers) {
             keptFrame = keptFrame || solver->outputKeptFrame(frame);
         }
     }
@@ -1936,16 +2277,24 @@ ViewerTab::showEvaluatedScene(int frame,
         _imp->infoWidget[0]->setShowingKeptSimulationFrame(keptFrame);
     }
     if (!ok) {
+        _imp->sceneHandedOver = ScenePayload();
         _imp->sceneViewport->setError(QString::fromStdString(error));
         _imp->sceneCookErrorShown = true;
 
         return;
     }
+    QStringList messages;
+    for (const std::string& message : _imp->viewerNode->getLastEvaluatedSceneMessages(0)) {
+        messages << QString::fromStdString(message);
+    }
+    _imp->sceneViewport->setHudMessages(messages);
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
         const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
-        // A failed cook took the scene off the view, and the good cook after it may serve the
-        // very detail shown before the failure, from the cache: it is new to the view all the same.
-        if (!changed && onlyNewGeometry && !_imp->sceneCookErrorShown) {
+        // The geometry layer refreshes in place, but the layers stacked over it, such as a texture
+        // paint preview's binding, change the stack without changing the geometry. A failed cook
+        // took the scene off the view, and the good cook after it may serve the very detail shown
+        // before the failure, from the cache: it is new to the view all the same.
+        if (!changed && onlyNewGeometry && scene.isSameStack(_imp->sceneHandedOver) && !_imp->sceneCookErrorShown) {
             return;
         }
     }
@@ -1958,6 +2307,7 @@ ViewerTab::showEvaluatedScene(int frame,
         _imp->sceneViewport->cancelPendingLoads();
     }
     _imp->sceneViewport->setSceneEvaluatedFor(loadSet, reach);
+    _imp->sceneHandedOver = scene;
     _imp->sceneViewport->setScene(scene, frame, fps);
     _imp->sceneCookErrorShown = false;
 }
@@ -1989,6 +2339,21 @@ ViewerTab::commitWipeControls(const QPointF& center,
         _imp->setViewerValue<double>(kViewerParamWipeAmount, mixAmount);
         _imp->setViewerValue<double>(kViewerParamWipeAngle, angle);
     });
+    refreshWipeAndRoIFromKnobs();
+}
+
+void
+ViewerTab::setWipeControls(const QPointF& center,
+                           double mixAmount,
+                           double angle)
+{
+    {
+        ViewerKnobEdits edits(_imp->viewerNode ? _imp->viewerNode->getNode() : NodePtr());
+        _imp->setViewerValue<double>(kViewerParamWipeCenter, center.x(), 0);
+        _imp->setViewerValue<double>(kViewerParamWipeCenter, center.y(), 1);
+        _imp->setViewerValue<double>(kViewerParamWipeAmount, mixAmount);
+        _imp->setViewerValue<double>(kViewerParamWipeAngle, angle);
+    }
     refreshWipeAndRoIFromKnobs();
 }
 
@@ -2045,7 +2410,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
     } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)
-               || (name == kViewerParamSdfAdaptivity)) {
+               || (name == kViewerParamSdfAdaptivity) || (name == kViewerParamVisualisers) || (name == kViewerParamShowVisualisers)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
@@ -2056,6 +2421,10 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         }
     } else if (name == kViewerParamMapSiblingOverlays) {
         refreshMapSiblingOverlaysFromKnob();
+    } else if (name == kViewerParamView3D) {
+        refreshView3DButton();
+    } else if ((name == kViewerParamPlateEnabled) || (name == kViewerParamPlateInput) || (name == kViewerParamPlateOpacity)) {
+        refreshPlateControls();
     }
 }
 
@@ -2078,6 +2447,34 @@ ViewerTab::refreshAllFromViewerKnobs()
         _imp->sceneViewport->refreshPolygonBudget();
     }
     refreshMapSiblingOverlaysFromKnob();
+    refreshView3DButton();
+    refreshPlateControls();
+}
+
+void
+ViewerTab::refreshPlateControls()
+{
+    if (!_imp->sceneTopBar || !_imp->viewerNode) {
+        return;
+    }
+    Button* enabled = _imp->sceneTopBar->getPlateButton();
+    QComboBox* input = _imp->sceneTopBar->getPlateInputBox();
+    QSlider* opacity = _imp->sceneTopBar->getPlateOpacitySlider();
+    QSignalBlocker b0(enabled), b1(input), b2(opacity);
+    const NodePtr overrideOwner = _imp->viewerNode->getPlateOverrideOwner();
+    _imp->sceneTopBar->setPlateOverrideOwner(overrideOwner ? QString::fromStdString(overrideOwner->getLabel()) : QString());
+    const bool on = overrideOwner || _imp->viewerValue<bool>(kViewerParamPlateEnabled, false);
+    enabled->setChecked(on);
+    enabled->setDown(on);
+    const int count = _imp->viewerNode->getNode()->getNInputs();
+    if (input->count() != count) {
+        input->clear();
+        for (int i = 0; i < count; ++i) {
+            input->addItem(QString::number(i + 1));
+        }
+    }
+    input->setCurrentIndex(_imp->viewerValue<int>(kViewerParamPlateInput, 0));
+    opacity->setValue((int)std::lround(_imp->viewerValue<double>(kViewerParamPlateOpacity, 1.) * 100.));
 }
 
 void
@@ -2179,6 +2576,8 @@ ViewerTab::refreshSceneRenderFromKnobs()
     GeoDisplayOptions geoOptions;
     if (_imp->viewerNode) {
         geoOptions.markers = _imp->viewerNode->getMarkerOptions();
+        geoOptions.visualisers = _imp->viewerNode->getVisualisers();
+        geoOptions.showVisualisers = _imp->viewerNode->getShowVisualisers();
     }
     if (_imp->groupList) {
         geoOptions.highlightGroups = _imp->groupList->highlightGroups();
@@ -2276,6 +2675,9 @@ ViewerTab::refreshSceneRenderRow()
         // paints it, comes before any repaint asked for after this (SceneViewport::setRendererId()).
         _imp->mainLayout->activate();
         _imp->viewerLayout->activate();
+        if (showTool || showDisplay) {
+            requestRoomForSceneBars();
+        }
     }
 }
 
@@ -2355,7 +2757,11 @@ ViewerTab::refreshRefineSamplesLabel()
         return;
     }
     if (_imp->sceneViewport->getRenderer().getActiveRendererId() == kRenderDelegateStormId) {
-        _imp->refineSamplesLabel->clear();
+        // Unlike setText(), clear() repaints and relayouts the bar even on an empty label, and
+        // this runs on every frame the view shows.
+        if (!_imp->refineSamplesLabel->text().isEmpty()) {
+            _imp->refineSamplesLabel->clear();
+        }
 
         return;
     }

@@ -32,7 +32,9 @@
 
 #include "BaseTest.h"
 
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Deep/DeepMerge.h"
@@ -44,6 +46,7 @@
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/TypedPassthrough.h"
 #include "Engine/Plugin.h"
+#include "Engine/Settings.h"
 
 NATRON_NAMESPACE_USING
 
@@ -286,6 +289,16 @@ TEST(NodeCategoryDomain, VDBGroupingIsVDB)
     EXPECT_EQ(eNodeCategoryVDB, category);
 }
 
+TEST(NodeCategoryDomain, PyroGroupingIsVDB)
+{
+    NodeCategoryEnum category = eNodeCategoryOther;
+    std::list<std::string> grouping;
+
+    grouping.push_back(PLUGIN_GROUP_PYRO);
+    ASSERT_TRUE(Node::domainCategoryFromGrouping(grouping, &category));
+    EXPECT_EQ(eNodeCategoryVDB, category);
+}
+
 TEST(NodeCategoryDomain, NonDomainGroupingIsNotADomainCategory)
 {
     NodeCategoryEnum category = eNodeCategoryOther;
@@ -295,4 +308,41 @@ TEST(NodeCategoryDomain, NonDomainGroupingIsNotADomainCategory)
 
     grouping.push_back(PLUGIN_GROUP_FILTER);
     EXPECT_FALSE(Node::domainCategoryFromGrouping(grouping, &category));
+}
+
+// Pyro microsolvers are in the VDB domain, yet their pipes carry a network: the network edge
+// colour must win over the VDB one, and must differ from it and from the geometry colour.
+TEST_F(BaseTest, NetworkEdgesTakeTheirOwnColourOverTheVDBOne)
+{
+    SettingsPtr settings = appPTR->getCurrentSettings();
+    KnobColorPtr network = settings->getKnobByNameAndType<KnobColor>("networkEdges");
+    KnobColorPtr vdb = settings->getKnobByNameAndType<KnobColor>("VDBEdges");
+
+    ASSERT_TRUE(bool(network));
+    ASSERT_TRUE(bool(vdb));
+    float r = -1.f, g = -1.f, b = -1.f;
+    ASSERT_TRUE(settings->getEdgeKindColor(eDataKindNetwork, &r, &g, &b));
+    EXPECT_FLOAT_EQ((float)network->getValue(0), r);
+    EXPECT_FLOAT_EQ((float)network->getValue(1), g);
+    EXPECT_FLOAT_EQ((float)network->getValue(2), b);
+
+    r = g = b = -1.f;
+    ASSERT_TRUE(settings->getEdgeColor(eDataKindNetwork, eNodeCategoryVDB, &r, &g, &b));
+    EXPECT_FLOAT_EQ((float)network->getValue(0), r);
+    EXPECT_FLOAT_EQ((float)network->getValue(1), g);
+    EXPECT_FLOAT_EQ((float)network->getValue(2), b);
+
+    r = g = b = -1.f;
+    ASSERT_TRUE(settings->getEdgeColor(eDataKindGeometry, eNodeCategoryVDB, &r, &g, &b));
+    EXPECT_FLOAT_EQ((float)vdb->getValue(0), r);
+    EXPECT_FLOAT_EQ((float)vdb->getValue(1), g);
+    EXPECT_FLOAT_EQ((float)vdb->getValue(2), b);
+
+    float gr = 0.f, gg = 0.f, gb = 0.f;
+    ASSERT_TRUE(settings->getEdgeKindColor(eDataKindGeometry, &gr, &gg, &gb));
+    const double network0 = network->getDefaultValue(0);
+    const double network1 = network->getDefaultValue(1);
+    const double network2 = network->getDefaultValue(2);
+    EXPECT_FALSE((network0 == vdb->getDefaultValue(0)) && (network1 == vdb->getDefaultValue(1)) && (network2 == vdb->getDefaultValue(2)));
+    EXPECT_FALSE(((float)network0 == gr) && ((float)network1 == gg) && ((float)network2 == gb));
 }

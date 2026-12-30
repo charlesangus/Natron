@@ -58,7 +58,7 @@ void
 KeyMixOp::createKnobs(KnobHolder* holder,
                       const KnobPagePtr& page)
 {
-    KnobChoicePtr setBBoxKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Set BBox").toStdString());
+    KnobChoicePtr setBBoxKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Set Bbox").toStdString());
     setBBoxKnob->setName(kKeyMixParamSetBBox);
     setBBoxKnob->setHintToolTip(EffectInstance::tr("The output's region of definition.").toStdString());
     {

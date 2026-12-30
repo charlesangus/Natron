@@ -29,13 +29,15 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <vector>
 
 NATRON_NAMESPACE_ENTER
 
 /**
  * @brief Entry points into the scene caches for code that cannot include pxr headers: the
  * project and AppManager are compiled under Py_LIMITED_API. Implemented beside the caches they
- * reach (SceneQueryPool.cpp, HydraRenderImpl.cpp, LiveTextureStore.cpp, LiveTextureResolver.cpp).
+ * reach (SceneQueryPool.cpp, HydraRenderImpl.cpp, LiveTextureStore.cpp, LiveTextureResolver.cpp,
+ * SceneOverlayMaps.cpp).
  **/
 namespace SceneCaches {
 /**
@@ -43,6 +45,19 @@ namespace SceneCaches {
  * kept open. Borrowed stages are dropped when they come back past the pool's capacity. MT-safe.
  **/
 void releaseIdleQueryStages();
+
+/**
+ * @brief Appends the real path of every file layer OpenUSD still has open, layers waiting for
+ * SceneTeardown included. Opening such a file again gives that layer, not the file on disk. MT-safe.
+ **/
+void appendOpenFileLayerPaths(std::vector<std::string>* paths);
+
+/**
+ * @brief Stops the triangle hierarchies building for overlays on surfaces and drops them with
+ * the prepared overlay paths, which hold them and the 2D chains they map through, then waits up
+ * to waitMs for the stopped builds to end. Whether they all did. MT-safe.
+ **/
+bool releaseOverlayMaps(int waitMs);
 
 /**
  * @brief Drops every USDRender node's stage and Storm engine, and the GPU frames the Natron Utility

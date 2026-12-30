@@ -120,7 +120,7 @@ mergeInto(GeoComponentSelection* selection,
 } // anonymous namespace
 
 GeoGroupList::GeoGroupList(SceneViewport* viewport)
-    : QFrame(viewport)
+    : QFrame(viewport->overlayParent())
     , _viewport(viewport)
     , _tree(nullptr)
     , _poll(nullptr)

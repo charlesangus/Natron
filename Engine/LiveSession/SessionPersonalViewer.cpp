@@ -89,6 +89,14 @@ namespace {
         return RectD(x, y, x + w, y + h);
     }
 
+    // RectD::intersects counts rects that only share an edge.
+    bool
+    overlaps(const RectD& a,
+             const RectD& b)
+    {
+        return (a.x1 < b.x2) && (b.x1 < a.x2) && (a.y1 < b.y2) && (b.y1 < a.y2);
+    }
+
     std::string
     ownerOf(const NodePtr& viewer)
     {
@@ -142,21 +150,22 @@ namespace {
         return claimed;
     }
 
-    NodePtr
-    createPersonalViewer(const AppInstancePtr& app,
-                         const ProjectPtr& project,
-                         const NodesList& viewers,
-                         const QString& name)
+    QPointF
+    placementAmong(const ProjectPtr& project,
+                   const NodesList& viewers,
+                   const NodePtr& placed)
     {
         std::vector<RectD> viewerRects;
         for (const NodePtr& viewer : viewers) {
-            viewerRects.push_back(nodeRect(*viewer));
+            if (viewer != placed) {
+                viewerRects.push_back(nodeRect(*viewer));
+            }
         }
         RectD graphBounds;
         bool anyNode = false;
         const NodesList nodes = project->getNodes();
         for (const NodePtr& node : nodes) {
-            if (!node || !node->isActivated()) {
+            if (!node || !node->isActivated() || (node == placed)) {
                 continue;
             }
             const RectD rect = nodeRect(*node);
@@ -167,7 +176,17 @@ namespace {
                 anyNode = true;
             }
         }
-        const QPointF position = personalViewerPosition(viewerRects, graphBounds);
+
+        return personalViewerPosition(viewerRects, graphBounds);
+    }
+
+    NodePtr
+    createPersonalViewer(const AppInstancePtr& app,
+                         const ProjectPtr& project,
+                         const NodesList& viewers,
+                         const QString& name)
+    {
+        const QPointF position = placementAmong(project, viewers, NodePtr());
         const NodePtr wiring = viewers.empty() ? NodePtr() : viewers.front();
 
         // One scope makes the creation, position, inputs and owner a single recorded creation of the
@@ -262,6 +281,35 @@ ensurePersonalViewer(const AppInstancePtr& app,
     }
 
     return createPersonalViewer(app, project, viewers, owner);
+}
+
+bool
+placePersonalViewer(const NodePtr& viewer,
+                    const QString& name,
+                    QPointF* position)
+{
+    const QString owner = name.trimmed();
+    AppInstancePtr app = viewer ? viewer->getApp() : AppInstancePtr();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (owner.isEmpty() || !project || !isTopLevelViewer(viewer, project) || (findPersonalViewer(project, owner) != viewer)) {
+        return false;
+    }
+    const NodesList viewers = topLevelViewers(project);
+    const RectD rect = nodeRect(*viewer);
+    bool collides = false;
+    for (NodesList::const_iterator it = viewers.begin(); !collides && it != viewers.end(); ++it) {
+        collides = (*it != viewer) && overlaps(rect, nodeRect(**it));
+    }
+    if (!collides) {
+        return false;
+    }
+    const QPointF placed = placementAmong(project, viewers, viewer);
+    viewer->setPosition(placed.x(), placed.y());
+    if (position) {
+        *position = placed;
+    }
+
+    return true;
 }
 
 void

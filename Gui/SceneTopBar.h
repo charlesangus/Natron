@@ -35,20 +35,27 @@
 
 #include "Engine/EngineFwd.h"
 
+class QAction;
+class QComboBox;
 class QFrame;
 class QHBoxLayout;
+class QSlider;
 class QToolButton;
+class QWidgetAction;
 
 NATRON_NAMESPACE_ENTER
 
 class Button;
+class ClippingRow;
 class Label;
+class OverflowBar;
 class SceneViewport;
 class SpinBox;
 
 /**
  * @brief The 3D view's top bar: the renderer, look-through, view and clipping menus, the
- * progressive render controls, and the tool options of the scene node the viewer targets.
+ * progressive render controls, and the tool options of the scene node the viewer targets,
+ * including the UV view's Tear Off, Align, Straighten, Cut and Sew tools of the node edited there.
  **/
 class SceneTopBar
     : public QWidget {
@@ -70,6 +77,18 @@ public:
     Button* getRenderEverythingButton() const;
     Label* getRefineSamplesLabel() const;
 
+    // The plate controls, enabled only while the view looks through a camera.
+    Button* getPlateButton() const;
+    QComboBox* getPlateInputBox() const;
+    QSlider* getPlateOpacitySlider() const;
+
+    /**
+     * @brief The label of the node whose plate source override is in force, empty when none is.
+     * While one is, the plate button and input choice are disabled and the button's tooltip
+     * names the node.
+     **/
+    void setPlateOverrideOwner(const QString& owner);
+
     /**
      * @brief Adds the viewer controls of node to the tool options, after a divider and node's
      * label, which follows renames. The divider and label show while container does; the area
@@ -82,6 +101,10 @@ public:
 
     void removeToolOptions(QWidget* container);
 
+    // At least the buttons' height whatever is shown, so hiding controls never moves the view.
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -93,19 +116,50 @@ private:
     };
 
     void refreshToolOptions();
-    // Shows on the View button whether the view is in perspective or orthographic.
+    void fitToolOptions();
+    void refreshUVStandIns();
     void refreshView();
+    void refreshUVTools();
+    void refreshPlateEnabled();
 
     QPointer<SceneViewport> _viewport;
-    QToolButton* _menus[4];
-    Label* _maxSamplesLabel;
+    OverflowBar* _bar;
+    QToolButton* _menus[3];
+    Button* _plate;
+    QWidgetAction* _plateItem;
+    QComboBox* _plateInput;
+    QAction* _plateInputItem;
+    QSlider* _plateOpacity;
+    QWidgetAction* _plateOpacityItem;
+    QString _plateOverrideOwner;
+    bool _active;
     SpinBox* _maxSamples;
+    QWidgetAction* _maxSamplesItem;
+    QWidgetAction* _refinementPausedItem;
+    QWidgetAction* _renderEverythingItem;
+    QWidgetAction* _refineSamplesItem;
     Button* _refinementPaused;
     Button* _renderEverything;
     Label* _refineSamples;
-    QWidget* _toolOptions;
+    ClippingRow* _toolOptions;
     QHBoxLayout* _toolOptionsLayout;
     std::vector<ToolOptionsEntry> _toolOptionsEntries;
+    // The view's own tools for the GeoUVEdit or GeoUVFlatten it edits in UV mode, which have no
+    // parameters for the tool options to show.
+    OverflowBar* _uvBar;
+    Label* _uvToolsNode;
+    QAction* _uvToolsNodeItem;
+    QToolButton* _uvTearOff;
+    QAction* _uvTearOffItem;
+    QToolButton* _uvAlign;
+    QAction* _uvAlignItem;
+    QToolButton* _uvStraighten;
+    QAction* _uvStraightenItem;
+    QString _uvTearOffTip;
+    QToolButton* _uvSeamCut;
+    QAction* _uvSeamCutItem;
+    QToolButton* _uvSeamSew;
+    QAction* _uvSeamSewItem;
 };
 
 NATRON_NAMESPACE_EXIT

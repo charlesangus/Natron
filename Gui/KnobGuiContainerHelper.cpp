@@ -46,6 +46,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Gui/ClickableLabel.h"
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/FocusChain.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDensity.h"
@@ -743,6 +744,20 @@ KnobGuiContainerHelper::buildKnobRow(const KnobGuiPtr& ret,
             label->setText_overload(labelStr);
         }
         QObject::connect(label, SIGNAL(clicked(bool)), ret.get(), SIGNAL(labelClicked(bool)));
+        {
+            KnobGuiWPtr labelKnob = ret;
+
+            QObject::connect(label, &ClickableLabel::clicked, label, [labelKnob, label](bool) {
+                if (KnobGuiPtr knobGui = labelKnob.lock()) {
+                    selectEditModeKnobFromLabel(knobGui.get(), label->isFinishingDoubleClick());
+                }
+            });
+            QObject::connect(label, &KnobClickableLabel::doubleClicked, label, [labelKnob]() {
+                if (KnobGuiPtr knobGui = labelKnob.lock()) {
+                    engageEditModeFromLabel(knobGui.get());
+                }
+            });
+        }
 
         if (makeNewLine) {
             labelLayout->addWidget(label);
@@ -833,7 +848,18 @@ KnobGuiContainerHelper::buildKnobRow(const KnobGuiPtr& ret,
         ret->setSecret();
     }
 
-    if (knob->isNewLineActivated() && ret->shouldAddStretch()) {
+    // A knob earlier on the line that takes the spare width already ends at the row's right edge;
+    // a stretch after the last knob would split that width with it and leave a gap before the
+    // knobs that follow it.
+    bool lineFilled = false;
+    for (KnobsVec::const_iterator it = knobsOnSameLine.begin(); it != knobsOnSameLine.end(); ++it) {
+        KnobGuiPtr sibling = getKnobGui(*it);
+        if (sibling && (sibling != ret) && sibling->fillsRowWidth()) {
+            lineFilled = true;
+            break;
+        }
+    }
+    if (knob->isNewLineActivated() && ret->shouldAddStretch() && !lineFilled) {
         fieldLayout->addStretch();
     }
 

@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -51,8 +52,15 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/GpuWeight.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/InverseWarpChain.h"
+#include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobLayerSelect.h"
+#include "Engine/KnobShuffleMap.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Channel/Shuffle.h"
+#include "Engine/Nodes/Filter/MapInput.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/Image/Resampler.h"
@@ -387,7 +395,9 @@ renderGpu(GpuParityRuntime& runtime,
     wrap.dst.nComps = (uint32_t)c.nComps;
     wrap.output = wrapRect(c.window);
     wrap.nComps = (uint32_t)c.nComps;
-    gpu::GpuWrapView views[2];
+    // The field, the image sampled, the Map and the chain of concatenated nodes, of which these
+    // cases have only the first two.
+    gpu::GpuWrapView views[4];
     gpu::GpuWrapView& fieldView = views[0];
     if (fieldBuffer) {
         fieldView.buffer = fieldBuffer;
@@ -404,7 +414,7 @@ renderGpu(GpuParityRuntime& runtime,
         return false;
     }
     const gpu::GpuStatus recorded = gpu::recordWrappedInputs(*context, gpu::GpuKernelId::splinewarp, wrap, paramBuffer,
-                                                             std::span<const gpu::GpuWrapView>(views, 2));
+                                                             std::span<const gpu::GpuWrapView>(views, 4));
     EXPECT_TRUE(bool(recorded)) << recorded.message;
     if (!recorded) {
         return false;
@@ -692,12 +702,37 @@ linkBend(const SplineWarpContextPtr& ctx)
     return bool(ctx->linkWithAlignment(from, to, 0., false));
 }
 
+bool
+setChannelSelect(const NodePtr& node,
+                 const std::string& name,
+                 const std::string& value)
+{
+    KnobChannelSelect* select = node ? dynamic_cast<KnobChannelSelect*>(node->getKnobByName(name).get()) : NULL;
+
+    EXPECT_TRUE(select != NULL) << name;
+    if (!select) {
+        return false;
+    }
+    select->set(value);
+
+    return true;
+}
+
+// A vector is the averaged source coordinate minus the pixel centre, so float rounding follows the
+// coordinate's magnitude (up to the frame width in pixels), not the vector's, which can be near zero.
+ParityTolerance
+vectorLayerTolerance()
+{
+    return ParityTolerance::make(5e-5, 1e-6);
+}
+
 void
 expectFramesMatch(const EndToEndResult& result,
-                  const std::string& what)
+                  const std::string& what,
+                  const ParityTolerance& tolerance = ParityTolerance::resampling())
 {
     ASSERT_EQ(result.cpu.size(), result.gpu.size()) << what;
-    const ImageDiff diff = compareImages(result.cpu, result.gpu, ParityTolerance::resampling());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, tolerance);
     EXPECT_EQ(0u, diff.mismatches) << what << ": worst " << diff.worstAbsolute << ", first at float " << diff.firstMismatchIndex;
 }
 
@@ -792,6 +827,23 @@ protected:
         return node;
     }
 
+    // A parity source at (x, y), whose alpha bands give exact 0, exact 1 and a ramp, as warp's Map.
+    NodePtr connectMap(const NodePtr& warp,
+                       int x = 0,
+                       int y = 0,
+                       bool blackOutside = true)
+    {
+        NodePtr map = makeSource();
+        if (!map || !warp) {
+            return NodePtr();
+        }
+        setParitySourceOrigin(map, x, y);
+        setBlackOutside(map, blackOutside);
+        connectNodes(map, warp, kSplineWarpInputMap, true);
+
+        return map;
+    }
+
     // Renders warp alone through the scheduler, expecting it on the GPU and matching the CPU frame.
     void expectWarpRunsOnTheGpu(const NodePtr& source,
                                 const NodePtr& warp,
@@ -806,6 +858,63 @@ protected:
         EXPECT_TRUE(result.ranInRegion(warp)) << what;
         EXPECT_EQ(1u, result.gpuTasksPerNode.count(warp->getScriptName_mt_safe())) << what << ": the region fell back to the CPU";
         expectFramesMatch(result, what);
+    }
+
+    // Turns warp's Output UV or Output Vector on, writing to its default layer.
+    void enableDataLayer(const NodePtr& warp,
+                         SplineWarp::DataPlaneEnum kind)
+    {
+        ASSERT_TRUE(setKnobValues(warp, (kind == SplineWarp::eDataPlaneUV) ? kSplineWarpParamOutputUV : kSplineWarpParamOutputVector, { 1. }));
+    }
+
+    // Renders warp's data layer of kind, copied into the colour channels by a Shuffle that reads
+    // nothing else of warp, expecting the warp on the GPU and the frame matching the CPU's. The
+    // vector layer's two channels go to R and G.
+    void expectDataLayerRunsOnTheGpu(const NodePtr& source,
+                                     const NodePtr& warp,
+                                     SplineWarp::DataPlaneEnum kind,
+                                     const std::string& what,
+                                     unsigned mipmapLevel = 0)
+    {
+        const ImageLayerDesc layer = SplineWarp::defaultOutputDataLayer(kind);
+        NodePtr shuffle = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+        ASSERT_TRUE(shuffle != nullptr) << what;
+        connectNodes(warp, shuffle, Shuffle::eInputMain, true);
+        const std::pair<const char*, std::string> layers[] = {
+            { kShuffleParamIn1, layer.getLayerID() },
+            { kShuffleParamIn2, layer.getLayerID() },
+            { kShuffleParamOut1, kNatronColorViewRGBA },
+            { kShuffleParamOut2, std::string() },
+        };
+        for (const std::pair<const char*, std::string>& entry : layers) {
+            KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(entry.first));
+            ASSERT_TRUE(bool(knob)) << what << ": " << entry.first;
+            knob->setLayer(entry.second);
+        }
+        KnobShuffleMapPtr mapping = std::dynamic_pointer_cast<KnobShuffleMap>(shuffle->getKnobByName(kShuffleParamMapping));
+        ASSERT_TRUE(bool(mapping)) << what;
+        for (int c = 0; c < 4; ++c) {
+            mapping->setSource(1, c, (c < layer.getNumComponents()) ? ShuffleSource::makeInput(1, c) : ShuffleSource::makeZero());
+        }
+
+        const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ warp, shuffle }), shuffle, paritySourceWindow(source, kTime, mipmapLevel), kTime,
+                                                     GpuContextReady(), GpuFrameDone(), mipmapLevel);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << what << ": " << result.error;
+        EXPECT_TRUE(result.ranInRegion(warp)) << what;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(warp->getScriptName_mt_safe())) << what << ": the data layer fell back to the CPU";
+        // The vectors are non-zero where the warp moves a pixel; the UVs are non-zero everywhere.
+        float largest = 0.f;
+        for (std::size_t i = 0; i < result.cpu.size(); ++i) {
+            if ((i % 4) < 2) {
+                largest = std::max(largest, std::abs(result.cpu[i]));
+            }
+        }
+        EXPECT_GT(largest, (kind == SplineWarp::eDataPlaneUV) ? 0.5f : 0.25f) << what << ": the layer is empty";
+        expectFramesMatch(result, what, (kind == SplineWarp::eDataPlaneVector) ? vectorLayerTolerance() : ParityTolerance::resampling());
+        disconnectNodes(warp, shuffle, true);
     }
 };
 
@@ -841,7 +950,20 @@ TEST_F(NativeSplineWarpGpuTest, EligibilityFollowsTheSupportedSettings)
     EXPECT_EQ(supported, effect->canRenderOnGpu(draft)) << "draft";
     GpuQuery concatenated = q;
     concatenated.hasConcatenatedInput = true;
-    EXPECT_FALSE(effect->canRenderOnGpu(concatenated)) << "a transform concatenated from upstream";
+    concatenated.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix };
+    EXPECT_EQ(supported, effect->canRenderOnGpu(concatenated)) << "a transform concatenated from upstream";
+    concatenated.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix | InverseWarpChain::eGpuStepSplineWarp | InverseWarpChain::eGpuStepLens };
+    EXPECT_EQ(supported, effect->canRenderOnGpu(concatenated)) << "warps concatenated from upstream";
+    concatenated.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix | InverseWarpChain::eGpuStepUnsupported };
+    EXPECT_FALSE(effect->canRenderOnGpu(concatenated)) << "a warp with no GPU form concatenated from upstream";
+    concatenated.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix };
+    concatenated.mix = 0.5;
+    EXPECT_FALSE(effect->canRenderOnGpu(concatenated)) << "a mix over a transform concatenated from upstream";
+
+    ASSERT_TRUE(connectMap(warp) != nullptr);
+    concatenated.mix = 1.;
+    concatenated.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix | InverseWarpChain::eGpuStepSplineWarp | InverseWarpChain::eGpuStepLens };
+    EXPECT_EQ(supported, effect->canRenderOnGpu(concatenated)) << "warps concatenated from upstream, with a Map";
 }
 
 // A Filter, heavier the farther a link moves its curve at the rendered scale.
@@ -918,8 +1040,8 @@ TEST_F(NativeSplineWarpGpuTest, BoundaryFrameMatchesTheCpu)
     expectWarpRunsOnTheGpu(source, warp, "mesh with a boundary");
 }
 
-// A Transform concatenated into the warp resamples once on the CPU, the GPU path taking no
-// concatenated source; the frame matches the CPU one.
+// A Transform concatenated into the warp is sampled through on the GPU, which never renders it;
+// the frame matches the CPU one.
 TEST_F(NativeSplineWarpGpuTest, ConcatenatingATransformMatchesTheCpuFrame)
 {
     resetProject();
@@ -942,9 +1064,116 @@ TEST_F(NativeSplineWarpGpuTest, ConcatenatingATransformMatchesTheCpuFrame)
             return;
         }
         ASSERT_TRUE(result.ok) << result.error;
-        EXPECT_FALSE(result.ranInRegion(warp)) << (mesh ? "mesh" : "TPS");
-        expectFramesMatch(result, mesh ? "Transform -> SplineWarp (mesh)" : "Transform -> SplineWarp (TPS)");
+        const char* what = mesh ? "Transform -> SplineWarp (mesh)" : "Transform -> SplineWarp (TPS)";
+        EXPECT_TRUE(result.ranInRegion(warp)) << what;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(warp->getScriptName_mt_safe())) << what << ": the region fell back to the CPU";
+        EXPECT_EQ(0u, result.gpuTasksPerNode.count(transform->getScriptName_mt_safe())) << what << ": the concatenated Transform rendered";
+        EXPECT_TRUE(result.cpuFallbackReasons.empty()) << what;
+        expectFramesMatch(result, what);
     }
+}
+
+// A SplineWarp, its boundary on and off, concatenated into a second one is sampled through on
+// the GPU as a map chain, and only the second renders.
+TEST_F(NativeSplineWarpGpuTest, ConcatenatingASplineWarpMatchesTheCpuFrame)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    for (bool boundary : { false, true }) {
+        NodePtr first = makeWarp(source, false);
+        ASSERT_TRUE(bool(first));
+        ASSERT_TRUE(setKnobValues(first, kSplineWarpParamBoundaryBBox, { boundary ? 1. : 0. }));
+        NodePtr second = makeWarp(first, true);
+        ASSERT_TRUE(bool(second));
+        InputMatrixMap transforms;
+        second->getEffectInstance()->tryConcatenateTransforms(kTime, false, ViewIdx(0), RenderScale::identity, &transforms);
+        ASSERT_EQ(1u, transforms.count(kSplineWarpInputSource));
+        ASSERT_TRUE(bool(transforms[kSplineWarpInputSource].warpChain));
+
+        const RectI window = paritySourceWindow(source, kTime, 0);
+        const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ first, second }), second, window, kTime);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << result.error;
+        const char* what = boundary ? "SplineWarp (boundary) -> SplineWarp" : "SplineWarp -> SplineWarp";
+        EXPECT_TRUE(result.ranInRegion(second)) << what;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(second->getScriptName_mt_safe())) << what << ": the region fell back to the CPU";
+        EXPECT_EQ(0u, result.gpuTasksPerNode.count(first->getScriptName_mt_safe())) << what << ": the concatenated SplineWarp rendered";
+        EXPECT_TRUE(result.cpuFallbackReasons.empty()) << what;
+        expectFramesMatch(result, what);
+    }
+}
+
+// With a Map connected, a transform or SplineWarp concatenated into the warp is sampled through
+// after the Map scales the field, on the GPU as on the CPU, and only the warp renders.
+TEST_F(NativeSplineWarpGpuTest, ConcatenatingIntoAMappedSplineWarpMatchesTheCpuFrame)
+{
+    for (bool upstreamWarp : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        ASSERT_TRUE(bool(source));
+        NodePtr upstream;
+        if (upstreamWarp) {
+            upstream = makeWarp(source, false);
+        } else {
+            upstream = makeNode(PLUGINID_NATRON_TRANSFORM, PLUGIN_MAJOR_NATRON_TRANSFORM, source);
+            ASSERT_TRUE(bool(upstream));
+            ASSERT_TRUE(setKnobValues(upstream, kTransformNodeParamCenter, { 32., 24. }));
+            ASSERT_TRUE(setKnobValues(upstream, kTransformNodeParamRotate, { 12. }));
+            ASSERT_TRUE(setKnobValues(upstream, kTransformNodeParamScale, { 0.9, 0.9 }));
+        }
+        ASSERT_TRUE(bool(upstream));
+        NodePtr warp = makeWarp(upstream, true);
+        ASSERT_TRUE(bool(warp));
+        NodePtr map = connectMap(warp);
+        ASSERT_TRUE(bool(map));
+        InputMatrixMap transforms;
+        warp->getEffectInstance()->tryConcatenateTransforms(kTime, false, ViewIdx(0), RenderScale::identity, &transforms);
+        ASSERT_EQ(1u, transforms.count(kSplineWarpInputSource));
+
+        const RectI window = paritySourceWindow(source, kTime, 0);
+        const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ upstream, warp }), warp, window, kTime);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << result.error;
+        const char* what = upstreamWarp ? "SplineWarp -> SplineWarp with a Map" : "Transform -> SplineWarp with a Map";
+        EXPECT_TRUE(result.ranInRegion(warp)) << what;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(warp->getScriptName_mt_safe())) << what << ": the region fell back to the CPU";
+        EXPECT_EQ(0u, result.gpuTasksPerNode.count(upstream->getScriptName_mt_safe())) << what << ": the concatenated node rendered";
+        EXPECT_TRUE(result.cpuFallbackReasons.empty()) << what;
+        expectFramesMatch(result, what);
+    }
+}
+
+// A SplineWarp with a Map connected is not concatenated into the warp below it, whose chain would
+// sample through its field without the Map, so it renders itself.
+TEST_F(NativeSplineWarpGpuTest, MappedSplineWarpIsNotConcatenated)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    NodePtr first = makeWarp(source, false);
+    ASSERT_TRUE(bool(first));
+    NodePtr map = connectMap(first);
+    ASSERT_TRUE(bool(map));
+    NodePtr second = makeWarp(first, true);
+    ASSERT_TRUE(bool(second));
+    InputMatrixMap transforms;
+    second->getEffectInstance()->tryConcatenateTransforms(kTime, false, ViewIdx(0), RenderScale::identity, &transforms);
+    EXPECT_FALSE(transforms.count(kSplineWarpInputSource) && transforms[kSplineWarpInputSource].warpChain) << "the mapped SplineWarp offered its field";
+
+    const RectI window = paritySourceWindow(source, kTime, 0);
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ first, second }), second, window, kTime);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(first->getScriptName_mt_safe())) << "the mapped SplineWarp was concatenated or fell back to the CPU";
+    EXPECT_TRUE(result.ranInRegion(second));
+    expectFramesMatch(result, "SplineWarp with a Map -> SplineWarp");
 }
 
 // With motion blur the fields of every sub-frame average on the GPU as on the CPU.
@@ -1043,4 +1272,445 @@ TEST_F(NativeSplineWarpGpuTest, CropToFormatFrameMatchesTheCpu)
     ctx->setCookieCutter(cutter, true);
     ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamCropToFormat, { 1. }));
     expectWarpRunsOnTheGpu(source, warp, "crop and cookie cutter");
+}
+
+// The Map is read only while it is connected and its channel resolves, over the output grown by a
+// pixel for its gradient; a connected Map keeps the node on the GPU.
+TEST_F(NativeSplineWarpGpuTest, MapIsReadAroundTheOutput)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr warp = makeWarp(source, false);
+    ASSERT_TRUE(source && warp);
+    StagedImageEffect* effect = effectOf(warp);
+    ASSERT_TRUE(effect != NULL);
+    const ImageLayerDesc rgba = ImageLayerDesc::getRGBAComponents();
+    EXPECT_FALSE(effect->readsGpuInput(kSplineWarpInputMap, rgba, kTime, ViewIdx(0))) << "a disconnected Map";
+
+    ASSERT_TRUE(connectMap(warp) != nullptr);
+    EXPECT_TRUE(effect->readsGpuInput(kSplineWarpInputMap, rgba, kTime, ViewIdx(0))) << "a connected Map";
+    GpuQuery q;
+    q.time = kTime;
+    q.nComps = 4;
+    q.bitDepth = eImageBitDepthFloat;
+    EXPECT_TRUE(effect->canRenderOnGpu(q)) << "a connected Map";
+    const RectI rect(10, 20, 31, 47);
+    for (unsigned mipmapLevel = 0; mipmapLevel <= 1; ++mipmapLevel) {
+        const RenderScale scale = RenderScale::fromMipmapLevel(mipmapLevel);
+        const RectI mapRoI = effect->getGpuInputRoI(kSplineWarpInputMap, kTime, ViewIdx(0), rect, scale);
+        EXPECT_EQ(RectI(rect.x1 - 1, rect.y1 - 1, rect.x2 + 1, rect.y2 + 1), mapRoI) << "mipmap " << mipmapLevel;
+    }
+
+    KnobChannelSelectPtr channel = std::dynamic_pointer_cast<KnobChannelSelect>(warp->getKnobByName(kMapInputParamChannel));
+    ASSERT_TRUE(channel != nullptr);
+    channel->setNone();
+    EXPECT_FALSE(effect->readsGpuInput(kSplineWarpInputMap, rgba, kTime, ViewIdx(0))) << "Map Channel None";
+    EXPECT_TRUE(effect->canRenderOnGpu(q)) << "Map Channel None";
+#endif
+}
+
+// A connected Map under each filter and both solvers, then disconnected again.
+TEST_F(NativeSplineWarpGpuTest, ConnectedMapFrameMatchesTheCpu)
+{
+    for (bool mesh : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, mesh);
+        ASSERT_TRUE(source && warp);
+        NodePtr map = connectMap(warp);
+        ASSERT_TRUE(map != nullptr);
+        for (const Resampler::FilterSpec& filter : { Resampler::FilterSpec(Resampler::eFilterImpulse), Resampler::FilterSpec(Resampler::eFilterCubic),
+                                                     Resampler::FilterSpec(Resampler::eFilterParzen) }) {
+            ASSERT_TRUE(setKnobValues(warp, kResamplerParamFilterType, { (double)filter.filter }));
+            std::ostringstream what;
+            what << (mesh ? "mesh" : "TPS") << " with a Map, filter " << (int)filter.filter;
+            expectWarpRunsOnTheGpu(source, warp, what.str());
+        }
+        disconnectNodes(map, warp, true);
+        expectWarpRunsOnTheGpu(source, warp, mesh ? "mesh, Map disconnected" : "TPS, Map disconnected");
+    }
+}
+
+// A Map whose image covers part of the frame: beyond it a black pixel under Black and the nearest
+// edge pixel under Stretch, plain and inverted.
+TEST_F(NativeSplineWarpGpuTest, MapOutsideItsImageFrameMatchesTheCpu)
+{
+    for (bool blackOutside : { true, false }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, false);
+        ASSERT_TRUE(source && warp);
+        ASSERT_TRUE(connectMap(warp, 24, 16, blackOutside) != nullptr);
+        for (bool invert : { false, true }) {
+            ASSERT_TRUE(setKnobValues(warp, kMapInputParamInvert, { invert ? 1. : 0. }));
+            std::ostringstream what;
+            what << "Map in part of the frame, black outside " << blackOutside << " invert " << invert;
+            expectWarpRunsOnTheGpu(source, warp, what.str());
+        }
+    }
+}
+
+// A Map Channel that does not resolve, to None or to a layer the Map lacks, reads black on either
+// device, and inverted gives the whole warp.
+TEST_F(NativeSplineWarpGpuTest, UnresolvedMapChannelFrameMatchesTheCpu)
+{
+    for (bool none : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, false);
+        ASSERT_TRUE(source && warp);
+        ASSERT_TRUE(connectMap(warp) != nullptr);
+        if (none) {
+            KnobChannelSelectPtr channel = std::dynamic_pointer_cast<KnobChannelSelect>(warp->getKnobByName(kMapInputParamChannel));
+            ASSERT_TRUE(channel != nullptr);
+            channel->setNone();
+        } else {
+            ASSERT_TRUE(setChannelSelect(warp, kMapInputParamChannel, std::string(kParitySourceExtraLayerID) + ".R"));
+        }
+        for (bool invert : { false, true }) {
+            ASSERT_TRUE(setKnobValues(warp, kMapInputParamInvert, { invert ? 1. : 0. }));
+            std::ostringstream what;
+            what << (none ? "Map Channel None" : "Map Channel on an absent layer") << " invert " << invert;
+            expectWarpRunsOnTheGpu(source, warp, what.str());
+        }
+    }
+}
+
+// Invert Map, the smooth response and Map Gamma together, and the Map read from R.
+TEST_F(NativeSplineWarpGpuTest, RemappedMapFrameMatchesTheCpu)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr warp = makeWarp(source, false);
+    ASSERT_TRUE(source && warp);
+    ASSERT_TRUE(connectMap(warp) != nullptr);
+    ASSERT_TRUE(setKnobValues(warp, kMapInputParamInvert, { 1. }));
+    ASSERT_TRUE(setKnobValue(warp, kMapInputParamResponse, std::string(kMapInputParamResponseSmooth)));
+    ASSERT_TRUE(setKnobValues(warp, kMapInputParamGamma, { 2. }));
+    expectWarpRunsOnTheGpu(source, warp, "inverted Map, smooth, gamma 2");
+    ASSERT_TRUE(setKnobValues(warp, kMapInputParamGamma, { 0.45 }));
+    expectWarpRunsOnTheGpu(source, warp, "inverted Map, smooth, gamma 0.45");
+    ASSERT_TRUE(setChannelSelect(warp, kMapInputParamChannel, "rgba.R"));
+    expectWarpRunsOnTheGpu(source, warp, "inverted Map from R, smooth, gamma 0.45");
+}
+
+// Every sub-frame of a motion-blurred render is scaled by the one Map.
+TEST_F(NativeSplineWarpGpuTest, MotionBlurWithAMapFrameMatchesTheCpu)
+{
+    for (bool mesh : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, mesh);
+        ASSERT_TRUE(source && warp);
+        ASSERT_TRUE(connectMap(warp) != nullptr);
+        KnobDouble* amount = dynamic_cast<KnobDouble*>(warp->getKnobByName(kSplineWarpParamAmount).get());
+        ASSERT_TRUE(amount != NULL);
+        amount->setValueAtTime(kTime, 0., ViewSpec::all(), 0);
+        amount->setValueAtTime(kTime + 1., 1., ViewSpec::all(), 0);
+        ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamMotionBlur, { 1. }));
+        ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamShutter, { 1. }));
+        expectWarpRunsOnTheGpu(source, warp, mesh ? "motion blur with a Map, mesh" : "motion blur with a Map, TPS");
+    }
+}
+
+// The Mask and Mix blend the Map-scaled warp with the Source on either device.
+TEST_F(NativeSplineWarpGpuTest, MaskedAndMixedMapFrameMatchesTheCpu)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr warp = makeWarp(source, false);
+    ASSERT_TRUE(source && warp);
+    ASSERT_TRUE(connectMap(warp) != nullptr);
+    ASSERT_TRUE(setKnobValues(warp, kOfxMixParamName, { 0.4 }));
+    expectWarpRunsOnTheGpu(source, warp, "Map, mix 0.4");
+
+    NodePtr mask = makeSource();
+    ASSERT_TRUE(mask != nullptr);
+    setParitySourceOrigin(mask, 16, 8);
+    connectNodes(mask, warp, kSplineWarpInputMask, true);
+    ASSERT_TRUE(setChannelSelect(warp, "maskChannel_Mask", "rgba.A"));
+    ASSERT_TRUE(setKnobValues(warp, "enableMask_Mask", { 1. }));
+    expectWarpRunsOnTheGpu(source, warp, "Map, mask, mix 0.4");
+    ASSERT_TRUE(setKnobValues(warp, kOfxMixParamName, { 1. }));
+    expectWarpRunsOnTheGpu(source, warp, "Map, mask");
+}
+
+// The cookie cutter's outputMask plane is warped by the Map-scaled field on either device. A
+// Shuffle copies that plane into every colour channel, since the frame compares colour.
+TEST_F(NativeSplineWarpGpuTest, OutputMaskWithAMapFrameMatchesTheCpu)
+{
+    for (bool mesh : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, mesh);
+        ASSERT_TRUE(source && warp);
+        ASSERT_TRUE(connectMap(warp) != nullptr);
+        SplineWarpContextPtr ctx = contextOf(warp);
+        ASSERT_TRUE(bool(ctx));
+        BezierPtr cutter = makeQuad(ctx, 12., 8., 30.);
+        ASSERT_TRUE(bool(cutter));
+        ctx->setCookieCutter(cutter, true);
+
+        NodePtr shuffle = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+        ASSERT_TRUE(shuffle != nullptr);
+        connectNodes(warp, shuffle, Shuffle::eInputMain, true);
+        const std::pair<const char*, std::string> layers[] = {
+            { kShuffleParamIn1, kNatronColorViewRGBA },
+            { kShuffleParamIn2, kSplineWarpOutputMaskLayer },
+            { kShuffleParamOut1, kNatronColorViewRGBA },
+            { kShuffleParamOut2, std::string() },
+        };
+        for (const std::pair<const char*, std::string>& layer : layers) {
+            KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(layer.first));
+            ASSERT_TRUE(bool(knob)) << layer.first;
+            knob->setLayer(layer.second);
+        }
+        KnobShuffleMapPtr mapping = std::dynamic_pointer_cast<KnobShuffleMap>(shuffle->getKnobByName(kShuffleParamMapping));
+        ASSERT_TRUE(bool(mapping));
+        for (int c = 0; c < 4; ++c) {
+            mapping->setSource(1, c, ShuffleSource::makeInput(2, 0));
+        }
+
+        const std::string what = mesh ? "outputMask with a Map, mesh" : "outputMask with a Map, TPS";
+        const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ warp, shuffle }), shuffle, paritySourceWindow(source, kTime, 0), kTime);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << what << ": " << result.error;
+        EXPECT_TRUE(result.ranInRegion(warp)) << what;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(warp->getScriptName_mt_safe())) << what << ": the warp fell back to the CPU";
+        float largest = 0.f;
+        for (float v : result.cpu) {
+            largest = std::max(largest, v);
+        }
+        EXPECT_GT(largest, 0.5f) << what << ": the mask is empty";
+        expectFramesMatch(result, what);
+    }
+}
+
+// A data layer reads neither the Source nor the mask and is never masked or mixed, so it stays on
+// the GPU under a mix, over concatenated warps, and with a Map; a layer of more than four channels
+// stays on the CPU.
+TEST_F(NativeSplineWarpGpuTest, DataPlanesAreEligibleForTheGpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr warp = makeWarp(source, false);
+    ASSERT_TRUE(source && warp);
+    StagedImageEffect* effect = effectOf(warp);
+    ASSERT_TRUE(effect != NULL);
+    enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+    enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+    ASSERT_TRUE(setKnobValues(warp, kOfxMixParamName, { 0.4 }));
+
+    for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+        const ImageLayerDesc layer = SplineWarp::defaultOutputDataLayer(kind);
+        const std::string what = layer.getLayerID();
+        GpuQuery q;
+        q.time = kTime;
+        q.plane = layer;
+        q.nComps = layer.getNumComponents();
+        q.bitDepth = eImageBitDepthFloat;
+        q.mix = 0.4;
+        EXPECT_TRUE(effect->canRenderOnGpu(q)) << what << " under a mix";
+        GpuQuery concatenated = q;
+        concatenated.hasConcatenatedInput = true;
+        concatenated.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix | InverseWarpChain::eGpuStepSplineWarp };
+        EXPECT_TRUE(effect->canRenderOnGpu(concatenated)) << what << " over concatenated warps under a mix";
+        GpuQuery half = q;
+        half.bitDepth = eImageBitDepthHalf;
+        EXPECT_FALSE(effect->canRenderOnGpu(half)) << what << " in half floats";
+        GpuQuery wide = q;
+        wide.nComps = 5;
+        EXPECT_FALSE(effect->canRenderOnGpu(wide)) << what << " with five channels";
+        EXPECT_FALSE(effect->readsGpuInput(kSplineWarpInputSource, layer, kTime, ViewIdx(0))) << what;
+        EXPECT_FALSE(effect->readsGpuInput(kSplineWarpInputMask, layer, kTime, ViewIdx(0))) << what;
+    }
+    EXPECT_TRUE(effect->readsGpuInput(kSplineWarpInputSource, ImageLayerDesc::getRGBAComponents(), kTime, ViewIdx(0)));
+
+    ASSERT_TRUE(connectMap(warp) != nullptr);
+    const ImageLayerDesc uv = SplineWarp::defaultOutputDataLayer(SplineWarp::eDataPlaneUV);
+    EXPECT_TRUE(effect->readsGpuInput(kSplineWarpInputMap, uv, kTime, ViewIdx(0))) << "a connected Map scales the data layers";
+    GpuQuery q;
+    q.time = kTime;
+    q.plane = uv;
+    q.nComps = 4;
+    q.bitDepth = eImageBitDepthFloat;
+    EXPECT_TRUE(effect->canRenderOnGpu(q)) << "the UV layer with a Map";
+#endif
+}
+
+// Both layers under each solver and filter, the filter leaving them untouched, and at mipmap 1,
+// where the vectors stay in full-resolution pixels.
+TEST_F(NativeSplineWarpGpuTest, DataLayersMatchTheCpu)
+{
+    for (bool mesh : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, mesh);
+        ASSERT_TRUE(source && warp);
+        enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+        enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+        for (Resampler::FilterEnum filter : { Resampler::eFilterImpulse, Resampler::eFilterCubic }) {
+            ASSERT_TRUE(setKnobValues(warp, kResamplerParamFilterType, { (double)filter }));
+            for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+                std::ostringstream what;
+                what << (mesh ? "mesh" : "TPS") << ", filter " << (int)filter << ", " << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+                expectDataLayerRunsOnTheGpu(source, warp, kind, what.str());
+            }
+        }
+        for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+            std::ostringstream what;
+            what << (mesh ? "mesh" : "TPS") << ", mipmap 1, " << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+            expectDataLayerRunsOnTheGpu(source, warp, kind, what.str(), 1);
+        }
+    }
+}
+
+// The Map scales the coordinates the layers carry, plain and inverted; the mask and mix, which
+// the colour planes honour, leave the layers as they are on either device.
+TEST_F(NativeSplineWarpGpuTest, DataLayersWithAMapMatchTheCpu)
+{
+    for (bool mesh : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, mesh);
+        ASSERT_TRUE(source && warp);
+        ASSERT_TRUE(connectMap(warp) != nullptr);
+        enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+        enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+        for (bool invert : { false, true }) {
+            ASSERT_TRUE(setKnobValues(warp, kMapInputParamInvert, { invert ? 1. : 0. }));
+            for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+                std::ostringstream what;
+                what << (mesh ? "mesh" : "TPS") << " with a Map, invert " << invert << ", " << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+                expectDataLayerRunsOnTheGpu(source, warp, kind, what.str());
+            }
+        }
+    }
+
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr warp = makeWarp(source, false);
+    ASSERT_TRUE(source && warp);
+    ASSERT_TRUE(connectMap(warp) != nullptr);
+    enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+    enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+    NodePtr mask = makeSource();
+    ASSERT_TRUE(mask != nullptr);
+    setParitySourceOrigin(mask, 16, 8);
+    connectNodes(mask, warp, kSplineWarpInputMask, true);
+    ASSERT_TRUE(setChannelSelect(warp, "maskChannel_Mask", "rgba.A"));
+    ASSERT_TRUE(setKnobValues(warp, "enableMask_Mask", { 1. }));
+    ASSERT_TRUE(setKnobValues(warp, kOfxMixParamName, { 0.4 }));
+    expectDataLayerRunsOnTheGpu(source, warp, SplineWarp::eDataPlaneUV, "UV layer with a Map, mask and mix");
+    expectDataLayerRunsOnTheGpu(source, warp, SplineWarp::eDataPlaneVector, "vector layer with a Map, mask and mix");
+}
+
+// With motion blur both layers average the coordinates of every sub-frame, each scaled by the one
+// Map.
+TEST_F(NativeSplineWarpGpuTest, MotionBlurDataLayersMatchTheCpu)
+{
+    for (bool mapped : { false, true }) {
+        for (bool mesh : { false, true }) {
+            resetProject();
+            NodePtr source = makeSource();
+            NodePtr warp = makeWarp(source, mesh);
+            ASSERT_TRUE(source && warp);
+            if (mapped) {
+                ASSERT_TRUE(connectMap(warp) != nullptr);
+            }
+            enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+            enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+            KnobDouble* amount = dynamic_cast<KnobDouble*>(warp->getKnobByName(kSplineWarpParamAmount).get());
+            ASSERT_TRUE(amount != NULL);
+            amount->setValueAtTime(kTime, 0., ViewSpec::all(), 0);
+            amount->setValueAtTime(kTime + 1., 1., ViewSpec::all(), 0);
+            ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamMotionBlur, { 1. }));
+            ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamShutter, { 1. }));
+            SplineWarp* effect = dynamic_cast<SplineWarp*>(warp->getEffectInstance().get());
+            ASSERT_TRUE(effect != NULL);
+            ASSERT_GT(effect->getRenderTimes(kTime, ViewIdx(0)).size(), 1u);
+            for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+                std::ostringstream what;
+                what << "motion blur, " << (mesh ? "mesh" : "TPS") << (mapped ? " with a Map, " : ", ") << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+                expectDataLayerRunsOnTheGpu(source, warp, kind, what.str());
+            }
+        }
+    }
+}
+
+// A Source reaching past its format, cropped to it: under Black a coordinate outside the format
+// keeps its place and the UVs' alpha is 0 there, under Stretch it is clamped into the format.
+TEST_F(NativeSplineWarpGpuTest, CroppedDataLayersMatchTheCpu)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, -8, -8);
+    NodePtr warp = makeNode(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, source);
+    ASSERT_TRUE(bool(warp));
+    SplineWarpContextPtr ctx = contextOf(warp);
+    ASSERT_TRUE(bool(ctx));
+    // A translation by 3 pixels, so pixels near the format's left edge sample from outside it.
+    BezierPtr from = makeQuad(ctx, 20., 15., 16.);
+    BezierPtr to = makeQuad(ctx, 20., 15., 16., 3., 0.);
+    ASSERT_TRUE(from && to);
+    ASSERT_TRUE(bool(ctx->linkWithAlignment(from, to, 0., false)));
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamCropToFormat, { 1. }));
+    enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+    enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+    for (bool blackOutside : { true, false }) {
+        ASSERT_TRUE(setKnobValue(warp, kEdgeModeParam, std::string(blackOutside ? "black" : "stretch")));
+        for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+            std::ostringstream what;
+            what << "crop, black outside " << blackOutside << ", " << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+            expectDataLayerRunsOnTheGpu(source, warp, kind, what.str());
+        }
+    }
+    // With the Map scaling the coordinates before the crop.
+    ASSERT_TRUE(connectMap(warp, -8, -8) != nullptr);
+    ASSERT_TRUE(setKnobValue(warp, kEdgeModeParam, std::string("black")));
+    expectDataLayerRunsOnTheGpu(source, warp, SplineWarp::eDataPlaneUV, "crop with a Map, UV layer");
+}
+
+// With motion blur across the Black crop the UVs' alpha follows the averaged coordinate, 0 or 1,
+// on either device. The translation is not a whole number of pixels, so no averaged coordinate
+// falls on the format's edge, where float rounding could decide the two devices differently.
+TEST_F(NativeSplineWarpGpuTest, MotionBlurAcrossTheBlackCropMatchesTheCpu)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, -8, -8);
+    NodePtr warp = makeNode(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, source);
+    ASSERT_TRUE(bool(warp));
+    SplineWarpContextPtr ctx = contextOf(warp);
+    ASSERT_TRUE(bool(ctx));
+    BezierPtr from = makeQuad(ctx, 20., 15., 16.);
+    BezierPtr to = makeQuad(ctx, 20., 15., 16., 5.3, 0.);
+    ASSERT_TRUE(from && to);
+    ASSERT_TRUE(bool(ctx->linkWithAlignment(from, to, 0., false)));
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamCropToFormat, { 1. }));
+    ASSERT_TRUE(setKnobValue(warp, kEdgeModeParam, std::string("black")));
+    enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+    enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+    KnobDouble* amount = dynamic_cast<KnobDouble*>(warp->getKnobByName(kSplineWarpParamAmount).get());
+    ASSERT_TRUE(amount != NULL);
+    amount->setValueAtTime(kTime, 0., ViewSpec::all(), 0);
+    amount->setValueAtTime(kTime + 1., 1., ViewSpec::all(), 0);
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamMotionBlur, { 1. }));
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamShutter, { 1. }));
+    SplineWarp* effect = dynamic_cast<SplineWarp*>(warp->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_GT(effect->getRenderTimes(kTime, ViewIdx(0)).size(), 1u);
+    for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+        expectDataLayerRunsOnTheGpu(source, warp, kind, std::string("motion blur across the Black crop, ") + SplineWarp::defaultOutputDataLayer(kind).getLayerID());
+    }
 }

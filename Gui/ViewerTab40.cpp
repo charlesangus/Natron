@@ -136,7 +136,8 @@ ViewerTab::setViewerPaused(bool paused,
     _imp->pauseButton->setChecked(paused);
     _imp->pauseButton->setDown(paused);
     _imp->viewerNode->setViewerPaused(paused, allInputs);
-    abortRendering();
+    // Pausing stops the render in flight too, even a lone one, which an abort that keeps the oldest leaves running.
+    abortRendering(!paused);
     if ( !_imp->viewerNode->getApp()->getProject()->isLoadingProject() ) {
         if (!paused) {
             // Refresh the viewer
@@ -793,7 +794,7 @@ ViewerTab::onInternalNodeScriptNameChanged(const QString& /*name*/)
     // always running in the main thread
     std::string newName = _imp->viewerNode->getNode()->getFullyQualifiedName();
     if ( NATRON_PYTHON_NAMESPACE::isKeyword(newName) ) {
-        Dialogs::errorDialog(_imp->viewerNode->getNode()->getLabel(), newName + " is a Python keyword");
+        Notifications::error(_imp->viewerNode->getNode()->getLabel(), newName + " is a Python keyword");
 
         return;
     }

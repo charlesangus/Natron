@@ -71,6 +71,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/LineEdit.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/TabWidget.h"
 #include "Gui/UndoHistory.h"
 
@@ -245,7 +246,7 @@ CurveEditor::CurveEditor(Gui* gui,
     _imp->tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     _imp->tree->setColumnCount(1);
     _imp->tree->header()->close();
-    _imp->tree->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Expanding);
+    _imp->tree->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     _imp->tree->setAttribute(Qt::WA_MacShowFocusRect, 0);
 
     _imp->leftPaneLayout->addWidget(_imp->tree);
@@ -257,8 +258,9 @@ CurveEditor::CurveEditor(Gui* gui,
 
     _imp->mainLayout->addWidget(_imp->splitter);
 
-    _imp->expressionContainer = new QWidget(this);
-    _imp->expressionLayout = new QHBoxLayout(_imp->expressionContainer);
+    ClippingRow* expressionRow = new ClippingRow(this);
+    _imp->expressionContainer = expressionRow;
+    _imp->expressionLayout = new QHBoxLayout(expressionRow->content());
     _imp->expressionLayout->setContentsMargins(0, 0, 0, 0);
 
     _imp->knobLabel = new Label(_imp->expressionContainer);
@@ -657,7 +659,7 @@ NodeCurveEditorContext::NodeCurveEditorContext(QTreeWidget* tree,
     nameItem->setExpanded(true);
     nameItem->setText( 0, QString::fromUtf8( _node->getNode()->getLabel().c_str() ) );
 
-    QObject::connect( node->getNode().get(), SIGNAL(labelChanged(QString)), this, SLOT(onNameChanged(QString)) );
+    QObject::connect(node->getNode().get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onNameChanged(QString)));
     const std::list<std::pair<KnobIWPtr, KnobGuiPtr> > & knobs = node->getKnobs();
     bool hasAtLeast1KnobWithACurveShown = false;
     // A curve host's item rows go under this row too, so it stays shown for them.

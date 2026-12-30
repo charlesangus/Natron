@@ -63,7 +63,7 @@ GCC_ONLY_DIAG_ON(class-memaccess)
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief What a numeric knob's value stands for, which picks how global mode drags it.
+ * @brief What a numeric knob's value stands for, which picks how Edit Mode drags it.
  **/
 enum ValueRoleEnum {
     eValueRoleNone,
@@ -1157,6 +1157,27 @@ public:
     }
 
     /**
+     * @brief Marks the field as kernel source compiled against the catalogue context contextId, so the GUI
+     * can highlight it. Implies multi-line.
+     **/
+    void setAsKernelCode(const std::string& contextId)
+    {
+        _multiLine = true;
+        _kernelContext = contextId;
+        _isKernelCode = true;
+    }
+
+    bool isKernelCode() const
+    {
+        return _isKernelCode;
+    }
+
+    const std::string& getKernelContext() const
+    {
+        return _kernelContext;
+    }
+
+    /**
      * @brief Asks a multi-line field to be at least this many text lines tall in the GUI.
      * 0, the default, leaves the height to the layout.
      **/
@@ -1264,6 +1285,37 @@ public:
         return _geoGroupClasses;
     }
 
+    // What GeoGroupKnobs resolves the field with, for code that sees only the knob: the
+    // GeoSelectionClassEnum values it reads the group in, in Group Type order, the one a group
+    // naming no class reads as, and the choice knob outside the group knobs (an attribute class
+    // menu) whose option id fixes the class, or empty. Plain ints keep the geometry headers out.
+    void setGeoGroupRules(const std::vector<int>& classes,
+                          int fallback)
+    {
+        _geoGroupRuleClasses = classes;
+        _geoGroupRuleFallback = fallback;
+    }
+
+    const std::vector<int>& getGeoGroupRuleClasses() const
+    {
+        return _geoGroupRuleClasses;
+    }
+
+    int getGeoGroupRuleFallback() const
+    {
+        return _geoGroupRuleFallback;
+    }
+
+    void setGeoGroupClassKnob(const std::string& classKnob)
+    {
+        _geoGroupClassKnob = classKnob;
+    }
+
+    const std::string& getGeoGroupClassKnob() const
+    {
+        return _geoGroupClassKnob;
+    }
+
     virtual bool supportsInViewerContext() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return !_multiLine;
@@ -1283,6 +1335,8 @@ private:
 private:
     static const std::string _typeNameStr;
     bool _multiLine;
+    bool _isKernelCode = false;
+    std::string _kernelContext;
     int _preferredRows;
     bool _richText;
     bool _customHtmlText;
@@ -1293,6 +1347,9 @@ private:
     std::string _geoGroupTypeKnob;
     int _geoGroupInput = 0;
     unsigned int _geoGroupClasses = 0;
+    std::vector<int> _geoGroupRuleClasses;
+    int _geoGroupRuleFallback = 0;
+    std::string _geoGroupClassKnob;
 };
 
 /******************************KnobGroup**************************************/
@@ -1728,15 +1785,6 @@ public:
         return getColumnLabel(col);
     }
 
-    /**
-     * @brief The values a cell of column "col" may take, for a column edited by picking one of
-     * them; empty for a column of free text.
-     **/
-    virtual std::vector<std::string> getColumnChoices(int /*col*/) const
-    {
-        return std::vector<std::string>();
-    }
-
     virtual bool isCellEnabled(int row, int col, const QStringList& values) const = 0;
     virtual bool isCellBracketDecorated(int /*row*/,
                                         int /*col*/) const
@@ -1747,6 +1795,15 @@ public:
     virtual bool isColumnEditable(int /*col*/)
     {
         return true;
+    }
+
+    /**
+     * @brief The values a cell of column "col" may hold, edited with a menu. The id is the value
+     * the table stores, the label what the GUI shows. Empty means the cell is free text.
+     **/
+    virtual std::vector<ChoiceOption> getColumnChoices(int /*col*/) const
+    {
+        return std::vector<ChoiceOption>();
     }
 
     virtual bool useEditButton() const
@@ -1854,6 +1911,116 @@ private:
         return typeNameStatic();
     }
 
+    static const std::string _typeNameStr;
+};
+
+/**
+ * @brief A table of strings whose columns the holder sets right after creating the knob: each
+ * column has a label, a stable tag persisted in the table value, and the text a new row starts
+ * with. A column with choices is edited with a menu of them, the others in place. In a column
+ * of unique values a new row gets a numbered default when the default is taken.
+ **/
+class KnobRowTable
+    : public KnobTable {
+public:
+    struct Column {
+        Column(const std::string& label_,
+               const std::string& tag_,
+               const std::string& defaultValue_,
+               const std::vector<ChoiceOption>& choices_ = std::vector<ChoiceOption>(),
+               bool uniqueValues_ = false)
+            : label(label_)
+            , tag(tag_)
+            , defaultValue(defaultValue_)
+            , choices(choices_)
+            , uniqueValues(uniqueValues_)
+        {
+        }
+
+        std::string label;
+        std::string tag;
+        std::string defaultValue;
+        std::vector<ChoiceOption> choices;
+        bool uniqueValues;
+    };
+
+    static KnobHelper* BuildKnob(KnobHolder* holder,
+                                 const std::string& label,
+                                 int dimension,
+                                 bool declaredByPlugin = true)
+    {
+        return new KnobRowTable(holder, label, dimension, declaredByPlugin);
+    }
+
+    KnobRowTable(KnobHolder* holder,
+                 const std::string& description,
+                 int dimension,
+                 bool declaredByPlugin)
+        : KnobTable(holder, description, dimension, declaredByPlugin)
+    {
+    }
+
+    virtual ~KnobRowTable()
+    {
+    }
+
+    void setColumns(const std::vector<Column>& columns)
+    {
+        _columns = columns;
+    }
+
+    const std::vector<Column>& getColumns() const
+    {
+        return _columns;
+    }
+
+    virtual int getColumnsCount() const OVERRIDE FINAL
+    {
+        return (int)_columns.size();
+    }
+
+    virtual std::string getColumnLabel(int col) const OVERRIDE FINAL
+    {
+        return ((col >= 0) && (col < (int)_columns.size())) ? _columns[col].label : std::string();
+    }
+
+    virtual std::string getColumnTag(int col) const OVERRIDE FINAL
+    {
+        return ((col >= 0) && (col < (int)_columns.size())) ? _columns[col].tag : std::string();
+    }
+
+    virtual bool isCellEnabled(int /*row*/,
+                               int /*col*/,
+                               const QStringList& /*values*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual std::vector<ChoiceOption> getColumnChoices(int col) const OVERRIDE FINAL
+    {
+        return ((col >= 0) && (col < (int)_columns.size())) ? _columns[col].choices : std::vector<ChoiceOption>();
+    }
+
+    virtual bool useEditButton() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    /**
+     * @brief The row the GUI's Add button appends to the current table: each column's default,
+     * numbered from 1 in a column of unique values until no row holds it.
+     **/
+    std::vector<std::string> makeNewRow();
+
+    static const std::string& typeNameStatic() WARN_UNUSED_RETURN;
+
+private:
+    virtual const std::string& typeName() const OVERRIDE FINAL
+    {
+        return typeNameStatic();
+    }
+
+    std::vector<Column> _columns;
     static const std::string _typeNameStr;
 };
 
@@ -1976,7 +2143,7 @@ public:
 
     virtual std::string getColumnLabel(int col) const OVERRIDE FINAL;
     virtual std::string getColumnTag(int col) const OVERRIDE FINAL;
-    virtual std::vector<std::string> getColumnChoices(int col) const OVERRIDE FINAL;
+    virtual std::vector<ChoiceOption> getColumnChoices(int col) const OVERRIDE FINAL;
 
     virtual bool isCellEnabled(int /*row*/,
                                int /*col*/,

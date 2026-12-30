@@ -174,7 +174,7 @@ RFVSwitch::createRow(int index,
                      int pageIndex)
 {
     const std::string number = std::to_string(index);
-    const QString suffix = QLatin1Char(' ') + QString::number(index);
+    const QString suffix = QString::number(index);
     const auto place = [&page, &pageIndex](const KnobIPtr& knob) {
         if (pageIndex < 0) {
             page->addKnob(knob);

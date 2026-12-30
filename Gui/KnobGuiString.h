@@ -35,6 +35,7 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QMimeData>
 #include <QObject>
+#include <QPointer>
 #include <QStyledItemDelegate>
 #include <QTextEdit>
 CLANG_DIAG_ON(deprecated)
@@ -55,7 +56,16 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/LineEdit.h"
 #include "Gui/SceneSelectionActions.h"
 
+class QLabel;
+class QTimer;
+
 NATRON_NAMESPACE_ENTER
+
+class KernelCodeEdit;
+class KernelCodeWindow;
+class KernelCodeResizeHandle;
+class KernelCodeStatusLine;
+class KernelFindBar;
 
 class AnimatingTextEdit
     : public QTextEdit
@@ -227,6 +237,10 @@ public Q_SLOTS:
     ///if the knob is multiline
     void onTextChanged();
 
+    void onKernelEditHeightChanged(int height);
+
+    void onKernelExpandRequested();
+
     ///if the knob is multiline
     void onCurrentFontChanged(const QFont & font);
 
@@ -276,6 +290,10 @@ private:
 
     virtual bool shouldAddStretch() const OVERRIDE { return false; }
 
+    void syncKernelWindowState();
+    void queueKernelMirror(KernelCodeEdit* from);
+    void flushKernelMirror();
+
     virtual void createWidget(QHBoxLayout* layout) OVERRIDE FINAL;
     virtual void _hide() OVERRIDE FINAL;
     virtual void _show() OVERRIDE FINAL;
@@ -292,6 +310,7 @@ private:
 
     void restoreTextInfoFromString();
 
+    QString valueWithFontTag() const;
 
     QString addHtmlTags(QString text) const;
 
@@ -299,6 +318,8 @@ private:
      * @brief Removes the prepending and appending '\n' and ' ' from str except for the last character.
      **/
     static QString stripWhitespaces(const QString & str);
+
+    NodePtr getNode() const;
 
 private:
     KnobLineEdit *_lineEdit; //< if single line
@@ -311,7 +332,14 @@ private:
     Label* _label; // if label and the actual label is an icon
     QWidget* _container; //< only used when multiline is on
     QVBoxLayout* _mainLayout; //< only used when multiline is on
-    AnimatingTextEdit *_textEdit; //< if multiline
+    AnimatingTextEdit* _textEdit; //< if multiline and not kernel code
+    KernelCodeEdit* _kernelEdit; //< if kernel code
+    KernelCodeResizeHandle* _kernelHandle; //< under _kernelEdit
+    KernelFindBar* _kernelFind; //< between _kernelHandle and _kernelStatus
+    QPointer<KernelCodeWindow> _kernelWindow; //< the pop-out of _kernelEdit while open
+    KernelCodeStatusLine* _kernelStatus; //< the error line under _kernelFind
+    QTimer* _kernelMirrorTimer; //< copies the edited text to the other editor after a pause
+    QPointer<KernelCodeEdit> _kernelMirrorFrom; //< the editor whose text the timer copies
     QWidget* _richTextOptions;
     QHBoxLayout* _richTextOptionsLayout;
     QFontComboBox* _fontCombo;

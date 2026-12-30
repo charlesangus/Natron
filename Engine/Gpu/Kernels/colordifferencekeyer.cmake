@@ -1,0 +1,1 @@
+slang_add_kernel(colordifferencekeyer_wrapped Kernels/colordifferencekeyer.slang ENTRY colordifferencekeyer_wrapped REGISTRY NatronGpu)

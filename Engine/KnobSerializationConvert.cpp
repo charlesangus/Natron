@@ -104,6 +104,8 @@ createDetachedKnob(const std::string& typeName,
         ret = std::make_shared<KnobPath>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobLayers::typeNameStatic()) {
         ret = std::make_shared<KnobLayers>((KnobHolder*)NULL, std::string(), dimension, false);
+    } else if (typeName == KnobRowTable::typeNameStatic()) {
+        ret = std::make_shared<KnobRowTable>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobRenderVars::typeNameStatic()) {
         ret = std::make_shared<KnobRenderVars>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobAttributeRules::typeNameStatic()) {
@@ -429,10 +431,19 @@ void
 restoreDimensionsFoldState(KnobI* knob,
                            const Serialization::KnobSerialization& serialization)
 {
-    if ((serialization.dimension < 2) || serialization.dimensions.empty() || !canFoldDimensions(knob)) {
+    if (!canFoldDimensions(knob)) {
         return;
     }
-    knob->restoreDimensionsUnfoldedInGui(serialization.dimensions.size() > 1);
+    // Rows are saved as a flag of their own, which a knob left at its defaults may carry alone.
+    if (serialization.dimensionsInRows) {
+        knob->restoreDimensionsUnfoldedInGui(true, true);
+
+        return;
+    }
+    if ((serialization.dimension < 2) || serialization.dimensions.empty()) {
+        return;
+    }
+    knob->restoreDimensionsUnfoldedInGui(serialization.dimensions.size() > 1, false);
 }
 
 template <class K>
@@ -763,6 +774,30 @@ userKnobExtraToSerialization(KnobI& knob,
     }
 }
 
+namespace {
+// The value resetting the dimension gives: a normalized default is saved denormalized, as the
+// value it compares against is.
+double
+savedDoubleDefault(KnobDoubleBase* knob,
+                   int dimension)
+{
+    double value = knob->getDefaultValue(dimension);
+    KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob);
+    if (!isDouble) {
+        return value;
+    }
+    const bool valueNormalized = isDouble->getValueIsNormalized(dimension) != eValueIsNormalizedNone;
+    if (isDouble->getDefaultValuesAreNormalized() && !valueNormalized) {
+        return isDouble->denormalize(dimension, isDouble->getCurrentTime(), value);
+    }
+    if (!isDouble->getDefaultValuesAreNormalized() && valueNormalized) {
+        return isDouble->normalize(dimension, isDouble->getCurrentTime(), value);
+    }
+
+    return value;
+}
+} // anonymous namespace
+
 bool
 KnobHelper::toSerialization(Serialization::KnobSerialization* serialization)
 {
@@ -813,7 +848,7 @@ KnobHelper::toSerialization(Serialization::KnobSerialization* serialization)
             dimensionData.defaultValue = Serialization::KnobValueSerialization(std::in_place_type<bool>, isBool->getDefaultValue(i));
         } else if (isDoubleBase && !isParametric) {
             dimensionData.value = Serialization::KnobValueSerialization(std::in_place_type<double>, isDoubleBase->getValue(i));
-            dimensionData.defaultValue = Serialization::KnobValueSerialization(std::in_place_type<double>, isDoubleBase->getDefaultValue(i));
+            dimensionData.defaultValue = Serialization::KnobValueSerialization(std::in_place_type<double>, savedDoubleDefault(isDoubleBase, i));
         } else if (isChoice) {
             dimensionData.value = Serialization::KnobValueSerialization(std::in_place_type<int>, isChoice->getValue(i));
             dimensionData.defaultValue = Serialization::KnobValueSerialization(std::in_place_type<int>, isChoice->getDefaultValue(i));
@@ -872,6 +907,7 @@ KnobHelper::toSerialization(Serialization::KnobSerialization* serialization)
     if (savesOneDimensionForAll) {
         serialization->dimensions.resize(1);
     }
+    serialization->dimensionsInRows = canFoldDimensions(this) && !savesOneDimensionForAll && getDimensionsInRowsInGui() && !DefaultFoldStateSerializationScope::isActive();
 
     if (isParametric) {
         std::list<Curve> curves;
@@ -930,7 +966,7 @@ KnobHelper::toSerialization(Serialization::KnobSerialization* serialization)
     const bool holdsValue = serialization->parametricCurves || (!serialization->dimensions.empty() && serialization->dimensions.front().value);
     const bool savedAtDefault = holdsValue && AllKnobValuesSerializationScope::isActive();
 
-    return hasExpressionOrLink || (getIsPersistent() && (savedAtDefault || foldStateDiffersFromDefault || hasModificationsForSerialization()));
+    return hasExpressionOrLink || (getIsPersistent() && (savedAtDefault || foldStateDiffersFromDefault || serialization->dimensionsInRows || hasModificationsForSerialization()));
 } // KnobHelper::toSerialization
 
 namespace {
@@ -981,7 +1017,9 @@ KnobHelper::fromSerialization(const Serialization::KnobSerialization& savedSeria
     loadDetachedKnob(serialization, serializedKnob);
 
     // A plug-in knob's defaults belong to the plug-in and are not saved, so the live ones stay.
-    if (hasSavedDefaultValues(serialization)) {
+    // Normalized defaults are saved as the values a reset gives, which are not normalized.
+    const KnobDouble* isNormalizedDouble = dynamic_cast<const KnobDouble*>(this);
+    if (hasSavedDefaultValues(serialization) && !(isNormalizedDouble && isNormalizedDouble->getDefaultValuesAreNormalized())) {
         cloneDefaultValues(serializedKnob.get());
     }
 
@@ -1155,7 +1193,7 @@ void
 restoreDefaultDimensionsFoldState(KnobI* knob)
 {
     if (knob->hasDimensionsFoldState() && canFoldDimensions(knob)) {
-        knob->restoreDimensionsUnfoldedInGui(!areDimensionsFoldedByDefault(knob));
+        knob->restoreDimensionsUnfoldedInGui(!areDimensionsFoldedByDefault(knob), false);
     }
 }
 

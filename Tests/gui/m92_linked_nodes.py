@@ -10,7 +10,8 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
 
 The lines are found among the graph scene's items by their tool tips: "... are Linked Nodes" for
 the solid lines between Linked Nodes, "<------->" for the dashed lines of knob links and "(master)"
-for expression arrows; the badge by its "is a Linked Node" tool tip. Each set of Linked Nodes, and each
+for expression arrows. A node's badges share one item whose tool tip is only set under the cursor, so
+the badge is found with app.isLinkedNodeBadgeShown and sits on the node's bottom-left corner. Each set of Linked Nodes, and each
 knob link group, draws a line from each member to its nearest other member, joined into one tree of
 lines, so four Linked Nodes in a row draw three lines. An expression is a directed edge, so every
 reader draws one arrow straight to each node it reads, wherever the nodes are.
@@ -39,7 +40,7 @@ PARAM = "size"
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QMetaObject, QPoint, Qt, QTimer
+    from PySide6.QtCore import QMetaObject, QPoint, QPointF, QRect, Qt, QTimer
     from PySide6.QtGui import QCursor
     from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QWidget
 
@@ -104,21 +105,18 @@ try:
         """Saves the Linked Node badge of the node at 1:1 graph zoom, cropped, and enlarged four times
         without smoothing."""
         graph = root_graph()
-        node_pos = app.getNode(name).getPosition()
-        badges = []
-        for item in graph.items():
-            if item.isVisible() and "is a Linked Node" in item.toolTip().replace("&nbsp;", " "):
-                badges.append(item)
-        if not check(len(badges) > 0, "found a Linked Node badge to crop"):
+        node = app.getNode(name)
+        if not check(app.isLinkedNodeBadgeShown(node), "found a Linked Node badge to crop"):
             return
-        # The badge nearest the node's top-left corner sits on that node's bottom-left corner.
-        badge = min(badges, key=lambda it: abs(it.sceneBoundingRect().center().x() - node_pos[0])
-                    + abs(it.sceneBoundingRect().center().y() - node_pos[1]))
+        x, y = node.getPosition()[0:2]
+        h = node.getSize()[1]
+        center = QPointF(x, y + h)
         graph.resetTransform()
-        graph.centerOn(badge.sceneBoundingRect().center())
+        graph.centerOn(center)
         QApplication.processEvents()
         check(abs(graph.transform().m11() - 1.0) < 1e-9, "the graph is at 1:1 zoom for the badge crop")
-        r = graph.mapFromScene(badge.sceneBoundingRect()).boundingRect().adjusted(-40, -30, 40, 30)
+        c = graph.mapFromScene(center)
+        r = QRect(c.x() - 50, c.y() - 40, 100, 80)
         pix = graph.viewport().grab(r)
         path = os.path.join(gt.OUT, "m92_badge_1x.png")
         if pix.save(path):
@@ -146,8 +144,7 @@ try:
                 counts["knob"] += 1
             elif "(master)" in tip:
                 counts["expression"] += 1
-            elif "is a Linked Node" in tip:
-                counts["glyph"] += 1
+        counts["glyph"] = sum(1 for n in app.getChildren() if app.isLinkedNodeBadgeShown(n))
         return counts
 
     def line_items(kind):
@@ -352,7 +349,6 @@ try:
 
         gt.section("create linked node")
         a = create(BLUR, 0, 0).getScriptName()
-        app.getNode(a).setLabel("Original")
         yield ("sleep", SETTLE_MS)
         before = script_names()
         select_only(a)
@@ -505,7 +501,6 @@ try:
         gt.section("linked knob names on a Linked Node pair")
         gt.close_all_panels()
         p = create(BLUR, 0, 600, panel=True).getScriptName()
-        app.getNode(p).setLabel("PanelOriginal")
         yield ("sleep", SETTLE_MS)
         gt.require(panel_of(p) is not None, "the panel of %s is open" % p)
         check(link_state(p) == "plain" and linked_labels_in_panel(p) == 0,
@@ -533,9 +528,7 @@ try:
 
         gt.section("partially linked knob")
         u = create(BLUR, 0, 750, panel=True).getScriptName()
-        app.getNode(u).setLabel("PartSource")
         v = create(BLUR, 300, 750, panel=True).getScriptName()
-        app.getNode(v).setLabel("PartTarget")
         yield ("sleep", SETTLE_MS)
         gt.require(app.getNode(v).getParam(PARAM).linkTo(app.getNode(u).getParam(PARAM), 0, 0),
                    "link only the first dimension of %s.%s to %s" % (v, PARAM, u))
@@ -599,9 +592,7 @@ try:
         gt.section("paste link")
         gt.close_all_panels()
         s = create(BLUR, 0, 900, panel=True).getScriptName()
-        app.getNode(s).setLabel("LinkSource")
         t = create(BLUR, 300, 900, panel=True).getScriptName()
-        app.getNode(t).setLabel("LinkTarget")
         yield ("sleep", SETTLE_MS)
         gt.require(panel_of(s) is not None and panel_of(t) is not None, "the panels of %s and %s are open" % (s, t))
         set_value(s, 3.0)
@@ -643,12 +634,13 @@ try:
         gt.section("nearest-member lines and line styles")
         before = lines()
         r1 = create(BLUR, 0, 1500).getScriptName()
-        app.getNode(r1).setLabel("Row1")
+        gt.require(app.getNode(r1).setScriptName("Row1"), "rename %s to Row1" % r1)
+        r1 = "Row1"
         rows = [r1]
         for i in range(2, 5):
             n = app.getNode(r1).createLinkedNode()
             gt.require(n is not None, "createLinkedNode made Row%d" % i)
-            n.setLabel("Row%d" % i)
+            gt.require(n.setScriptName("Row%d" % i), "rename the linked node to Row%d" % i)
             n.setPosition(300 * (i - 1), 1500)
             rows.append(n.getScriptName())
         yield ("sleep", SETTLE_MS)
@@ -679,11 +671,13 @@ try:
         gt.section("direct expression arrows")
         before = lines()
         ctrl = create(BLUR, 0, 2500).getScriptName()
-        app.getNode(ctrl).setLabel("Ctrl")
+        gt.require(app.getNode(ctrl).setScriptName("Ctrl"), "rename %s to Ctrl" % ctrl)
+        ctrl = "Ctrl"
         readers = []
         for i in range(1, 5):
             n = create(BLUR, 300 * i, 2500).getScriptName()
-            app.getNode(n).setLabel("Reader%d" % i)
+            gt.require(app.getNode(n).setScriptName("Reader%d" % i), "rename %s to Reader%d" % (n, i))
+            n = "Reader%d" % i
             gt.require(app.getNode(n).getParam(PARAM).setExpression("%s.%s.getValue(0)" % (ctrl, PARAM), False, 0),
                        "set an expression on Reader%d reading Ctrl" % i)
             readers.append(n)

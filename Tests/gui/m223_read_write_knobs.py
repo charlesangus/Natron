@@ -211,7 +211,7 @@ try:
         state["write"] = write
         require(write.connectInput(0, constant), "connect the Constant to the Write")
         check(write.getParam("formatType") is None, "the Write has no formatType parameter")
-        check(write.getParam("clipToRoD") is not None, "the Write keeps clipToRoD")
+        check(write.getParam("clipToROD") is not None, "the Write keeps clipToROD")
 
         yield from open_panel(write)
         yield ("sleep", 800)
@@ -220,7 +220,7 @@ try:
         state["write_panel"] = panel
         labels = [t for t, _ in panel_rows(panel)]
         report("NOTE panel labels top to bottom: %r" % labels)
-        check("Clip To RoD" in labels, "the panel shows Clip To RoD")
+        check("Clip To ROD" in labels, "the panel shows Clip To ROD")
         gone = [t for t in labels if t in ("Format Type", "Format", "Size", "Pixel Aspect Ratio")]
         check(not gone, "the panel has no format widgets (%r)" % gone)
         rewrite = [b for b in visible_buttons(panel) if FILE_REWRITE_TOOLTIP in (b.toolTip() or "")]

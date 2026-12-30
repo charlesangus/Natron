@@ -54,7 +54,7 @@ OUT = os.environ.get("BENCH_OUT", "")
 TOPO = os.environ.get("BENCH_TOPO", "chain")
 
 # The label knob feeds no hash, so editing it costs the setValue path and nothing else.
-EXEMPT_KNOB = "userTextArea"
+EXEMPT_KNOB = "label"
 
 # Knobs a keystroke can edit, per plugin: (param, dimensions, base value). Values only need to
 # differ between consecutive edits.

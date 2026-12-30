@@ -1431,7 +1431,7 @@ try:
         until the next push and destroys then, is torn down here instead of inside the next rep's
         window."""
         target = app.getNode(st["target"])
-        label = target.getParam("userTextArea") if target is not None else None
+        label = target.getParam("label") if target is not None else None
         if label is None:
             raise RuntimeError("the target %s has no label knob to flush the undo history with" % st["target"])
         old = label.getValue()

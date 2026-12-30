@@ -223,6 +223,19 @@ public:
     }
 
     /**
+     * @brief Brackets a run of drawOverlayDrawList() calls that the viewport may draw with one
+     * shared GL state setup. Between the two the caller makes no GL calls of its own. Calls nest;
+     * only the outermost pair sets up and restores the state.
+     **/
+    virtual void beginDrawListBatch()
+    {
+    }
+
+    virtual void endDrawListBatch()
+    {
+    }
+
+    /**
      * @brief Returns the font height, i.e: the height of the highest letter for this font
      **/
     virtual int getWidgetFontHeight() const = 0;
@@ -231,6 +244,40 @@ public:
      * @brief Returns for a string the estimated pixel size it would take on the widget
      **/
     virtual int getStringWidthForCurrentFont(const std::string& string) const = 0;
+};
+
+/**
+ * @brief Holds a draw list batch open on an overlay support from construction until end() or
+ * destruction, whichever comes first.
+ **/
+class OverlayDrawListBatch {
+public:
+    OverlayDrawListBatch(const OverlayDrawListBatch&) = delete;
+    OverlayDrawListBatch& operator=(const OverlayDrawListBatch&) = delete;
+
+    explicit OverlayDrawListBatch(OverlaySupport* overlay)
+        : _overlay(overlay)
+    {
+        if (_overlay) {
+            _overlay->beginDrawListBatch();
+        }
+    }
+
+    ~OverlayDrawListBatch()
+    {
+        end();
+    }
+
+    void end()
+    {
+        if (_overlay) {
+            _overlay->endDrawListBatch();
+            _overlay = 0;
+        }
+    }
+
+private:
+    OverlaySupport* _overlay;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -36,8 +36,8 @@
 
 #define kGradeParamBlackPoint "blackPoint"
 #define kGradeParamWhitePoint "whitePoint"
-#define kGradeParamBlack "black"
-#define kGradeParamWhite "white"
+#define kGradeParamLift "lift"
+#define kGradeParamGain "gain"
 #define kGradeParamMultiply "multiply"
 #define kGradeParamOffset "offset"
 #define kGradeParamGamma "gamma"
@@ -54,10 +54,10 @@ inline constexpr InputSpec kGradeInputs[] = {
 };
 
 /**
- * @brief Grade: maps blackPoint/whitePoint to black (Lift)/white (Gain), then applies multiply,
+ * @brief Grade: maps blackPoint/whitePoint to lift/gain, then applies multiply,
  * offset and gamma, per channel:
- *   A = multiply * (white - black) / (whitePoint - blackPoint), or 0 when the points coincide
- *   B = offset + black - A * blackPoint
+ *   A = multiply * (gain - lift) / (whitePoint - blackPoint), or 0 when the points coincide
+ *   B = offset + lift - A * blackPoint
  *   output = pow(A * input + B, 1 / gamma)
  * where a gamma below 0.01 counts as 0.01 and values <= 0 are not raised to the power, reverse
  * applies the inverse, and clampBlack/clampWhite clamp the result to [0, 1]. Both clamps default
@@ -88,11 +88,11 @@ struct GradeOp {
         .description = "Modify the tonal spread of an image from the white and black points.\n"
                        "This node can also be used to match colors of 2 images: The darkest and lightest points of "
                        "the target image are converted to black and white using the blackpoint and whitepoint values. "
-                       "These 2 values are then moved to new values using the black(for dark point) and white(for white point). "
+                       "These 2 values are then moved to new values using the lift (for the dark point) and gain (for the light point). "
                        "You can also apply multiply/offset/gamma for other color fixing you may need.\n"
                        "Here is the formula used:\n"
-                       "A = multiply * (white - black) / (whitepoint - blackpoint)\n"
-                       "B = offset + black - A * blackpoint\n"
+                       "A = multiply * (gain - lift) / (whitepoint - blackpoint)\n"
+                       "B = offset + lift - A * blackpoint\n"
                        "output = pow(A * input + B, 1 / gamma).\n"
                        "\n"
                        "A special use for Grade is to generate a mask image with soft edges by thresholding an input image. "

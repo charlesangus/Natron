@@ -44,9 +44,12 @@
 #include "Engine/Ai/Segmentation.h"
 #include "Engine/EngineFwd.h"
 #include "Engine/RectD.h"
+#include "Global/GlobalDefines.h"
 
 NATRON_NAMESPACE_ENTER
 
+class ContentHasher;
+class OverlayDrawListPen;
 class RotoCurveInteract;
 // What a commit leaves behind: its prompts, the mask they gave at the inference resolution and where it sits.
 struct RotoObjectSelectSession;
@@ -149,7 +152,11 @@ public:
     // The prompts are for one frame: moving to another drops them.
     void onTimeChanged(double time);
 
-    void draw(double time);
+    // Text pinned to the viewport goes to viewportPen, which is drawn without the overlay's path
+    // transform.
+    void buildOverlay(OverlayDrawListPen& pen, OverlayDrawListPen& viewportPen);
+    // Appends to hasher everything buildOverlay() draws from.
+    void appendOverlaySignature(ContentHasher* hasher) const;
     bool penDown(double time, const QPointF& pos, bool negative);
     bool penMotion(const QPointF& pos);
     bool penUp();
@@ -217,6 +224,8 @@ private:
     bool currentKey(double time, SegmentationKey* key, std::optional<ModelKnob::Resolved>* model);
     void addPrompt(double time, const Prompt& prompt);
     void requestEncoding(double time, const SegmentationKey& key, const ModelKnob::Resolved& model);
+    // Whether the kept segmenter runs model's graphs with the options Preferences give them now.
+    bool segmenterServes(const SegmentationKey& key, const ModelKnob::Resolved& model) const;
     void onJobFinished(const std::shared_ptr<Job>& job);
     // Segments the prompts again, encoding the Source first when it has to.
     void refreshMask();
@@ -266,6 +275,8 @@ private:
     std::vector<float> _mask;
     // Canonical coordinates.
     std::vector<MaskTrace::Contour> _contours;
+    // Advanced on every change to _contours.
+    U64 _contoursGeneration = 0;
     std::string _message;
     // An encoding that failed is not retried until the prompts change.
     bool _hasFailed = false;

@@ -1433,6 +1433,7 @@ Retouch::drawOverlay(double time,
                      const RenderScale& /*renderScale*/,
                      ViewIdx /*view*/)
 {
+    _ui->drawCurvesOverlay(time);
     _ui->drawOverlay(time);
 
     RotoCurveContextPtr context = getNode()->getCurveContext();
@@ -1536,12 +1537,23 @@ Retouch::drawOverlay(double time,
                 viewport->getPixelScale(psx, psy);
                 radius = kSourceMarkRadiusPixels * psx;
             }
-            std::pair<double, double> viewportSize;
-            viewport->getViewportSize(viewportSize.first, viewportSize.second);
-            _ui->drawCloneSource(centre, offset, radius, 1., screenPixelRatio, viewportSize);
+            _ui->drawCloneSource(centre, offset, radius, 1.);
         }
     }
 } // Retouch::drawOverlay
+
+bool
+Retouch::onOverlayPressPicksDrawnItem(double time,
+                                      const QPointF& pos)
+{
+    const RotoToolEnum tool = _ui->getSelectedTool();
+    // onOverlayPenDown picks a brush or a source under these tools before the curve interact.
+    if (((tool == eRotoToolSelectAll) || (tool == eRotoToolSelectCurves) || (tool == eRotoToolSelectPoints)) && (pickSource(time, pos) || pickBrush(time, pos))) {
+        return true;
+    }
+
+    return _ui->pressPicksDrawnItem(time, pos);
+}
 
 bool
 Retouch::onOverlayPenDown(double time,
@@ -1750,10 +1762,10 @@ Retouch::onInteractViewportSelectionCleared()
 }
 
 void
-Retouch::onInteractViewportSelectionUpdated(const RectD& rectangle,
+Retouch::onInteractViewportSelectionUpdated(const ViewportSelection& selection,
                                             bool onRelease)
 {
-    _ui->onViewportSelectionUpdated(rectangle, onRelease);
+    _ui->onViewportSelectionUpdated(selection, onRelease);
 }
 
 RC::Params

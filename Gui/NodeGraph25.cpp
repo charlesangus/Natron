@@ -259,8 +259,7 @@ NodeGraph::event(QEvent* e)
     }
     if (e->type() == QEvent::ShortcutOverride) {
         QKeyEvent* cycleKey = static_cast<QKeyEvent*>(e);
-        const int key = cycleKey->key();
-        if (_imp->_portCycle && isPortCycleLive() && ((key == Qt::Key_Up) || (key == Qt::Key_Down) || (key == Qt::Key_Return) || (key == Qt::Key_Enter) || (key == Qt::Key_Escape))) {
+        if (_imp->_connectorCycle.takesShortcut(cycleKey)) {
             cycleKey->accept();
 
             return true;
@@ -353,6 +352,8 @@ NodeGraph::viewportEvent(QEvent* e)
 void
 NodeGraph::popCreateNodeDialog()
 {
+    // The create-node key never reaches keyPressEvent, where any other key ends the cycle.
+    _imp->_connectorCycle.end(true);
     TabMenuBridge::launch(this);
 }
 
@@ -491,26 +492,27 @@ viewerInputForKey(const char* group,
 void
 NodeGraph::keyPressEvent(QKeyEvent* e)
 {
-    NodeCollectionPtr collection = getGroup();
-    NodeGroup* isGroup = dynamic_cast<NodeGroup*>( collection.get() );
-    bool groupEdited = true;
+    const bool groupEdited = isGroupEdited();
 
-    if (isGroup) {
-        groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
+    Qt::KeyboardModifiers modifiers = e->modifiers();
+    Qt::Key key = (Qt::Key)e->key();
+
+    // Escape first cancels a gesture; only an idle one clears the comparison, which a locked
+    // group's graph shows too.
+    if ((key == Qt::Key_Escape) && (_imp->_evtState == eEventStateNone) && getGui() && getGui()->getGraphComparison()) {
+        getGui()->clearGraphComparison();
     }
 
     if (!groupEdited) {
         return;
     }
 
-    if (handlePortCycleKey(e)) {
+    if (_imp->_connectorCycle.handleKey(e)) {
         e->accept();
 
         return;
     }
 
-    Qt::KeyboardModifiers modifiers = e->modifiers();
-    Qt::Key key = (Qt::Key)e->key();
     // Shift or Alt can turn a digit into another symbol, depending on the keyboard layout.
     const Qt::Key digitKey = (Qt::Key)Gui::handleNativeKeys(e->key(), e->nativeScanCode(), e->nativeVirtualKey());
     int viewerInput = -1;
@@ -552,6 +554,14 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         createLinkedNodes();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphUnlinkNode, modifiers, key)) {
         unlinkSelectedNodes();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNextMergeConflict, modifiers, key)) {
+        goToNextMergeConflict();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphPreviousMergeConflict, modifiers, key)) {
+        goToPreviousMergeConflict();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNextComparisonChange, modifiers, key)) {
+        goToNextComparisonChange();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphPreviousComparisonChange, modifiers, key)) {
+        goToPreviousComparisonChange();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFrameNodes, modifiers, key)) {
         centerOnAllNodes();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSwitchInputs, modifiers, key)) {
@@ -659,6 +669,8 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         toggleKnobLinksVisible();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphShowGpuRegions, modifiers, key)) {
         toggleGpuRegionOverlay();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTemplateDisplay, modifiers, key)) {
+        toggleTemplateDisplayForSelection();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoPreview, modifiers, key)) {
         toggleAutoPreview();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoTurbo, modifiers, key)) {
@@ -667,8 +679,38 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         popFindDialog(QCursor::pos());
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphRenameNode, modifiers, key)) {
         renameNode();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack, modifiers, key)) {
+        navigateBack();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward, modifiers, key)) {
+        navigateForward();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAnchor, modifiers, key)) {
+        anchorShortcut();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs, modifiers, key)) {
+        toggleHideInputs();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelLarge, modifiers, key)) {
+        labelLarge();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelMedium, modifiers, key)) {
+        labelMedium();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelSmall, modifiers, key)) {
+        labelSmall();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAppendToLabel, modifiers, key)) {
+        appendToLabel();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor, modifiers, key)) {
+        createAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink, modifiers, key)) {
+        createAnchorLink();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateLocalLink, modifiers, key)) {
+        createLocalLink();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphJumpToAnchor, modifiers, key)) {
+        jumpToAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks, modifiers, key)) {
+        cycleAnchorLinks();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor, modifiers, key)) {
+        findAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor, modifiers, key)) {
+        linkToAnchor();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExtractNode, modifiers, key)) {
-        pushUndoCommand(new ExtractNodeUndoRedoCommand(this, _imp->_selection), _imp->_selection);
+        extractSelectedNode();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTogglePreview, modifiers, key)) {
         togglePreviewsForSelectedNodes();
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionZoomIn, Qt::NoModifier, key)) { // zoom in/out doesn't care about modifiers
@@ -722,6 +764,7 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
                         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, hint.x(), 0);
                         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, hint.y(), 1);
                         args.setProperty<bool>(kCreateNodeArgsPropDeferSettingsPanel, true);
+                        args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
                         getGui()->getApp()->createNode(args);
                         buildScheduledPanels();
 

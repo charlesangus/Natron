@@ -93,7 +93,7 @@ try:
                 report("NOTE showSelectedNodeSettingsPanel was not invoked (attempt %d)" % (attempt + 1))
             ok = yield ("until", lambda: node_panel(node) is not None, POLL_TIMEOUT_S / 2)
             if ok:
-                return True
+                return (yield from gt.wait_viewer_interface(node, POLL_TIMEOUT_S))
             report("NOTE %s's settings panel did not open (attempt %d)" % (node.getScriptName(), attempt + 1))
         return False
 
@@ -280,7 +280,7 @@ try:
         connect(adjust, 0, source)
         # Edge Mode options are Input (0), Black (1), Stretch (2).
         param(adjust, "edgeMode").setValue(2)
-        param(adjust, "numpixels").set(1200, 800)
+        param(adjust, "numPixels").set(1200, 800)
         show(adjust)
         yield from panel_shot(adjust, "m121-adjustbbox-panel.png")
         yield from expect_colour("red", "AdjustBBox grew the region of definition to the viewer centre, "
@@ -295,7 +295,7 @@ try:
         small = box(source)
         grown = (small[0] - 1200, small[1] - 800, small[2] + 1200, small[3] + 800)
         check(box(adjust) == grown, "AdjustBBox's region of definition is the Crop's box grown by 1200x800 (%r, wanted %r)" % (box(adjust), grown))
-        param(adjust, "numpixels").set(0, 0)
+        param(adjust, "numPixels").set(0, 0)
         ok = yield ("until", lambda: box(adjust) == small, POLL_TIMEOUT_S)
         check(ok, "Num Pixels 0 gives back the Crop's box (%r, wanted %r)" % (box(adjust), small))
         yield ("sleep", SETTLE_MS * 2)

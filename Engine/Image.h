@@ -33,6 +33,8 @@
 #include <cfloat>
 #include <list>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 
 #include "Global/GlobalDefines.h"
@@ -181,8 +183,8 @@ public:
 
     /**
      * @brief Same as ensureBounds() except that if a resize is needed, it will do the resize in the output image instead to avoid taking the
-     * write lock from this image. The output is created in this image's cache when it has one, and regions that
-     * renders under way had reserved in this image are left to render again in the output.
+     * write lock from this image. The output is created in this image's cache when it has one, and carries this image's
+     * bitmap as is.
      **/
     bool copyAndResizeIfNeeded(const RectI& newBounds, bool fillWithBlackAndTransparent, bool setBitmapTo1, ImagePtr* output);
 
@@ -192,6 +194,41 @@ public:
      * Returns true if *image was replaced.
      **/
     static bool ensureBoundsByCopy(ImagePtr* image, const RectI& newBounds, bool fillWithBlackAndTransparent = false, bool setBitmapTo1 = false);
+
+    /**
+     * @brief ensureBoundsByCopy() for a caller that holds a PublishLocker of *image.
+     **/
+    static bool ensureBoundsByCopyLocked(ImagePtr* image, const RectI& newBounds, bool fillWithBlackAndTransparent = false, bool setBitmapTo1 = false);
+
+    /**
+     * @brief The image the cache of image holds now for its key and params, or null. See Cache::currentEntryFor().
+     **/
+    static ImagePtr currentCachedImage(const ImagePtr& image, const CachePurgeStamp& stamp);
+
+    /**
+     * @brief Whether the cache of image was cleared or lost the entries of image's holder since stamp. See
+     * Cache::purgedSince().
+     **/
+    static bool cachePurgedSince(const ImagePtr& image, const CachePurgeStamp& stamp);
+
+    /**
+     * @brief Serialises, per cache key, the threads that replace a cached image with a grown copy and those that paste
+     * rendered pixels into one: a paste into an image between its copy and the swap that retires it would be lost.
+     * One mutex per hash rather than a fixed pool shared by hashes, so that a thread waiting on it never waits for an
+     * unrelated key's paste, which may itself wait on a read lock that thread holds.
+     **/
+    class PublishLocker {
+    public:
+        explicit PublishLocker(const Image& image);
+        ~PublishLocker();
+
+    private:
+        PublishLocker(const PublishLocker&) = delete;
+        PublishLocker& operator=(const PublishLocker&) = delete;
+
+        U64 _hash;
+        std::shared_ptr<std::mutex> _mutex;
+    };
 
     static void applyTextureMapping(const RectI& bounds, const RectI& roi);
 
@@ -498,8 +535,6 @@ private:
                                                 bool copyBitmap);
 
 public:
-
-
     /**
      * @brief Returns a list of portions of image that are not yet rendered within the
      * region of interest given. This internally uses the bitmap to know what portion
@@ -510,19 +545,6 @@ public:
      * Note that if the RoI is larger than the bounds of the image, the out of bounds portions
      * will be added to the resulting list of rectangles.
      **/
-#if NATRON_ENABLE_TRIMAP
-    void getRestToRender_trimap(const RectI & regionOfInterest,
-                                std::list<RectI>& ret,
-                                bool* isBeingRenderedElsewhere) const
-    {
-        if (!_useBitmap) {
-            return;
-        }
-        QReadLocker locker(&_entryLock);
-        _header->bitmap.minimalNonMarkedRects_trimap(regionOfInterest, ret, isBeingRenderedElsewhere);
-    }
-
-#endif
     void getRestToRender(const RectI & regionOfInterest,
                          std::list<RectI>& ret) const
     {
@@ -533,19 +555,6 @@ public:
         _header->bitmap.minimalNonMarkedRects(regionOfInterest, ret);
     }
 
-#if NATRON_ENABLE_TRIMAP
-    RectI getMinimalRect_trimap(const RectI & regionOfInterest,
-                                bool* isBeingRenderedElsewhere) const
-    {
-        if (!_useBitmap) {
-            return regionOfInterest;
-        }
-        QReadLocker locker(&_entryLock);
-
-        return _header->bitmap.minimalNonMarkedBbox_trimap(regionOfInterest, isBeingRenderedElsewhere);
-    }
-
-#endif
     RectI getMinimalRect(const RectI & regionOfInterest) const
     {
         if (!_useBitmap) {
@@ -556,25 +565,6 @@ public:
         return _header->bitmap.minimalNonMarkedBbox(regionOfInterest);
     }
 
-#if NATRON_ENABLE_TRIMAP
-    RectI getMinimalRectAndMarkForRendering_trimap(const RectI & regionOfInterest,
-                                                   bool* isBeingRenderedElsewhere)
-    {
-        if (!_useBitmap) {
-            return regionOfInterest;
-        }
-        RectI ret;
-        {
-            QReadLocker locker(&_entryLock);
-            ret = _header->bitmap.minimalNonMarkedBbox_trimap(regionOfInterest, isBeingRenderedElsewhere);
-        }
-        markForRendering(ret);
-
-        return ret;
-    }
-
-#endif
-
     void markForRendered(const RectI & roi)
     {
         if (!_useBitmap) {
@@ -584,20 +574,6 @@ public:
         const RectI intersection = _bounds.intersect(roi);
         _header->bitmap.markForRendered(intersection);
     }
-
-#if NATRON_ENABLE_TRIMAP
-    ///Fill with 2 the roi
-    void markForRendering(const RectI & roi)
-    {
-        if (!_useBitmap) {
-            return;
-        }
-        QWriteLocker locker(&_entryLock);
-        const RectI intersection = _bounds.intersect(roi);
-        _header->bitmap.markForRendering(intersection);
-    }
-
-#endif
 
     void clearBitmap(const RectI& roi)
     {

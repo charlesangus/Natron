@@ -126,7 +126,33 @@ struct SceneMetadata {
 };
 
 struct ScenePayloadImpl;
+struct SceneLayerEntry;
 class GeoViewerLayer;
+
+/**
+ * @brief The faces of a viewer's native geometry a material shows on, free of USD types so a
+ * scene index can serve it as bindings and the other delegates compose it as overs. Paths are
+ * the geometry conversion's prim paths. Immutable once in a payload.
+ **/
+struct GeoMaterialAssignment {
+    // Some faces of a mesh prim, by face index, bound through a face subset named subsetName.
+    struct Subset {
+        std::string mesh;
+        std::vector<int> faces;
+    };
+
+    std::string material;
+    // Mesh prims bound as a whole.
+    std::vector<std::string> meshes;
+    std::vector<Subset> subsets;
+    // The name of the face subset child each subset is.
+    std::string subsetName;
+    // Moves whenever any field above does.
+    U64 hash = 0;
+    // The same assignment as a layer of subset and binding overs, which the delegates that draw
+    // the composed stage stack after the geometry layer. Null when there is none.
+    std::shared_ptr<const SceneLayerEntry> overs;
+};
 
 /**
  * @brief What a scene-kind edge carries: an ordered stack of USD layers, strongest last, each one
@@ -157,7 +183,8 @@ public:
 
     ~ScenePayload();
 
-    // True when the stack holds no layer, even with regions open on it, and no native geometry.
+    // True when the stack holds no layer, even with regions open on it, no native geometry and no
+    // material assignment on it.
     bool isEmpty() const;
 
     std::size_t getNumLayers() const;
@@ -185,8 +212,8 @@ public:
     const SceneMetadata& getMetadata() const;
 
     /**
-     * @brief True if both hold the same layers, by identity, in the same order, and the same
-     * native geometry.
+     * @brief True if both hold the same layers, by identity, in the same order, the same native
+     * geometry, and material assignments of the same hash.
      **/
     bool isSameStack(const ScenePayload& other) const;
 
@@ -204,6 +231,15 @@ public:
         return _geometry;
     }
 
+    // The same stack, rules and geometry, carrying @p binding, null for none.
+    ScenePayload withGeometryBinding(const std::shared_ptr<const GeoMaterialAssignment>& binding) const;
+
+    // The material assignment on the native geometry, null for none.
+    const std::shared_ptr<const GeoMaterialAssignment>& getGeometryBinding() const
+    {
+        return _geometryBinding;
+    }
+
     // For Engine/Nodes/Scene/ only; null for the empty stack with no region open.
     const std::shared_ptr<const ScenePayloadImpl>& getImpl() const
     {
@@ -215,6 +251,7 @@ private:
     // Null when there are none.
     std::shared_ptr<const SceneDrawRules> _drawRules;
     std::shared_ptr<GeoViewerLayer> _geometry;
+    std::shared_ptr<const GeoMaterialAssignment> _geometryBinding;
 };
 
 NATRON_NAMESPACE_EXIT

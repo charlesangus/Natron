@@ -29,13 +29,16 @@
 #include "Global/Macros.h"
 
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_VDBWRITE "VDBWrite"
@@ -59,7 +62,8 @@ enum VDBWriteCompressionEnum {
 
 struct VDBWriteParams {
     std::string group;
-    GeoGroupTypeEnum groupType = eGeoGroupTypeGuess;
+    // Points or primitives; nullopt guesses the class from the group.
+    std::optional<GeoSelectionClassEnum> groupType;
     bool saveFloatAsHalf = false;
     VDBWriteCompressionEnum compression = eVDBWriteCompressionZip;
 };
@@ -94,6 +98,7 @@ public:
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBWrite.png",
         .isWriter = true,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -137,6 +142,11 @@ private:
     virtual void getFrameRange(double* first,
                                double* last) OVERRIDE FINAL;
     virtual bool dependsOnProjectFrameRange() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool servesDownstream() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -150,11 +160,11 @@ private:
     VDBWriteParams paramsAt(double time,
                             ViewIdx view) const;
     void refreshKnobVisibility();
-    void onRenderFinished(int retCode);
+    void onRenderFinished();
+    void onRenderFinishedOnItsThread(int retCode);
 
     KnobOutputFileWPtr _file;
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _saveFloatAsHalf;
     KnobChoiceWPtr _compression;
     KnobChoiceWPtr _frameRange;

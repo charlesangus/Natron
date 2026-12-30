@@ -69,6 +69,9 @@ struct NodeLayoutSerialization {
     float overlayG;
     float overlayB;
 
+    // Panel height in pixels the user set on a knob's editor, by knob script name.
+    std::map<std::string, int> knobHeights;
+
     NodeLayoutSerialization()
         : hasPosition(false)
         , x(0.)
@@ -84,7 +87,33 @@ struct NodeLayoutSerialization {
         , overlayR(0.f)
         , overlayG(0.f)
         , overlayB(0.f)
+        , knobHeights()
     {
+    }
+};
+
+/**
+ * @brief Where a node came from when it was brought in by a template import: the import's key
+ * in the project's template list and the ID of the node in that template. Both empty for a node
+ * the artist made.
+ **/
+struct NodeOriginSerialization {
+    std::string templateKey;
+    std::string nodeId;
+
+    bool isSet() const
+    {
+        return !templateKey.empty();
+    }
+
+    bool operator==(const NodeOriginSerialization& other) const
+    {
+        return templateKey == other.templateKey && nodeId == other.nodeId;
+    }
+
+    bool operator!=(const NodeOriginSerialization& other) const
+    {
+        return !(*this == other);
     }
 };
 
@@ -153,7 +182,7 @@ struct ViewerBarsSerialization {
 struct NodeSerialization {
     // The node's persistent ID, 32 lowercase hex characters, or empty when it is not known.
     std::string id;
-    std::string label;
+    NodeOriginSerialization origin;
     std::string scriptName;
     std::string pluginID;
     int pluginMajorVersion;
@@ -198,7 +227,7 @@ struct NodeSerialization {
 
     NodeSerialization()
         : id()
-        , label()
+        , origin()
         , scriptName()
         , pluginID()
         , pluginMajorVersion(-1)

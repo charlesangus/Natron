@@ -456,6 +456,8 @@ try:
         require(paint is not None and ctx is not None, "create a RotoPaint with its panel open", gt.plugin_problem("RotoPaint"))
         keep(paint)
         keep(ctx)
+        ok = yield from gt.wait_viewer_interface(paint)
+        require(ok, "the RotoPaint viewer interface is up")
         rg.activate()
         yield from settle()
         count = yield from check_row("RotoPaint", paint, scene.gen)

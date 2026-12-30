@@ -421,7 +421,7 @@ try:
             knob = utility_knob(settings, suffix)
             require(knob is not None, "the Natron Utility settings have a %s parameter" % suffix)
             knob.set(depth)
-        custom = settings.getParam("customAovs")
+        custom = settings.getParam("customAOVs")
         require(custom is not None, "the settings node has a Custom AOVs parameter")
         rows = [[aov, "raw", "", ""] for aov, _ in AOV_LAYERS]
         custom.setTable(rows)

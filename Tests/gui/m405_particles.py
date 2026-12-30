@@ -1,8 +1,8 @@
-"""A particle fountain in the GUI: ParticleEmit inside a particle solver block, gravity from a GeoWrangle,
+"""A particle fountain in the GUI: ParticleEmit inside a particle solver block, gravity from a GeoKernel,
 GeoToUSD and the 3D view.
 
 Graph: an empty point stream -> ParticleSolverBegin -> ParticleEmit (Source: a raised grid)
--> GeoWrangle (v@force = {0, -9.8, 0}) -> ParticleSolverEnd -> GeoToUSD -> Viewer1. The block's two
+-> GeoKernel (v@force = {0, -9.8, 0}) -> ParticleSolverEnd -> GeoToUSD -> Viewer1. The block's two
 ends and its ParticleEmit are made by app.createLoopPair("ParticleSolver", None, grid). The grid emits BIRTH_RATE particles a second
 upwards with a spread, each living about LIFE seconds, so by frame 48 early particles have died.
 The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and opening it
@@ -46,7 +46,7 @@ VELOCITY_VARIANCE = (1.5, 1.5, 1.5)
 GRID_HEIGHT = 0.5
 GRAVITY = "v@force = {0, -9.8, 0}; f@pscale = 0.04;"
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method.
+# GeoPrimitive's Type, GeoKernel's Run Over, ParticleSolverBegin's Method.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
@@ -123,8 +123,8 @@ try:
     # The solver block: an empty stream in, createLoopPair's begin and end, the body between them.
     empty = make("GeoPrimitive", 0, 0)
     param(empty, "type").setValue(SHAPE_CUBE)
-    clear = make("GeoWrangle", 0, 100)
-    require(clear.connectInput(0, empty), "connect the cube into the wrangle that removes its points")
+    clear = make("GeoKernel", 0, 100)
+    require(clear.connectInput(0, empty), "connect the cube into the kernel that removes its points")
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
 
@@ -141,12 +141,12 @@ try:
     param(source, "initialVelocity").set(*INITIAL_VELOCITY)
     param(source, "velocityVariance").set(*VELOCITY_VARIANCE)
 
-    gravity = make("GeoWrangle", 0, 400)
-    require(gravity.connectInput(0, source), "connect the ParticleEmit into the gravity wrangle")
+    gravity = make("GeoKernel", 0, 400)
+    require(gravity.connectInput(0, source), "connect the ParticleEmit into the gravity kernel")
     param(gravity, "runOver").setValue(RUN_OVER_POINTS)
     param(gravity, "snippet").setValue(GRAVITY)
     end.disconnectInput(0)
-    require(end.connectInput(0, gravity), "connect the gravity wrangle into the ParticleSolverEnd")
+    require(end.connectInput(0, gravity), "connect the gravity kernel into the ParticleSolverEnd")
 
     to_usd = make("GeoToUSD", 0, 600)
     require(to_usd.connectInput(0, end), "connect the ParticleSolverEnd into the GeoToUSD")
@@ -181,9 +181,9 @@ try:
                 return UsdGeom.Points(prim)
         return None
 
-    def primvar_values(points, name):
+    def primvar_values(points, name, frame):
         pv = UsdGeom.PrimvarsAPI(points.GetPrim()).GetPrimvar(name)
-        return list(pv.Get() or []) if pv and pv.IsDefined() else None
+        return list(pv.Get(Usd.TimeCode(frame)) or []) if pv and pv.IsDefined() else None
 
     def show(frame):
         """Moves the timeline to frame and waits for the scene view to show it."""
@@ -252,7 +252,7 @@ try:
         require(stage is not None, "the GeoToUSD flattens to a stage at frame %d" % frame)
         points = points_prim(stage)
         require(points is not None, "the stage at frame %d has a Points prim" % frame)
-        positions = points.GetPointsAttr().Get() or []
+        positions = points.GetPointsAttr().Get(Usd.TimeCode(frame)) or []
         n = len(positions)
         report("NOTE frame %d: %d points, about %d born" % (frame, n, born_by(frame)))
         check(n > 0, "frame %d: the Points prim holds particles (%d)" % (frame, n))
@@ -292,12 +292,12 @@ try:
         stage, points, n = check_stage(LAST_FRAME, "frame 48")
         emitted = born_by(LAST_FRAME)
         check(n < emitted, "frame 48: fewer particles than were born, so some died (%d of about %d)" % (n, emitted))
-        check(bool(points.GetVelocitiesAttr().HasAuthoredValue()) and len(points.GetVelocitiesAttr().Get() or []) == n,
+        check(bool(points.GetVelocitiesAttr().HasAuthoredValue()) and len(points.GetVelocitiesAttr().Get(Usd.TimeCode(LAST_FRAME)) or []) == n,
               "frame 48: the Points prim has velocities, one per point")
-        check(bool(points.GetWidthsAttr().HasAuthoredValue()) and len(points.GetWidthsAttr().Get() or []) in (1, n),
+        check(bool(points.GetWidthsAttr().HasAuthoredValue()) and len(points.GetWidthsAttr().Get(Usd.TimeCode(LAST_FRAME)) or []) in (1, n),
               "frame 48: the Points prim has widths authored")
-        ids = primvar_values(points, "id")
-        ages = primvar_values(points, "age")
+        ids = primvar_values(points, "id", LAST_FRAME)
+        ages = primvar_values(points, "age", LAST_FRAME)
         check(ids is not None and len(ids) == n, "frame 48: every point has an id (%s)" % (None if ids is None else len(ids)))
         check(ages is not None and len(ages) == n, "frame 48: every point has an age (%s)" % (None if ages is None else len(ages)))
         if ids:
@@ -309,7 +309,7 @@ try:
 
         section("frame 12")
         stage, points, n = check_stage(EARLY_FRAME, "frame 12")
-        velocities = points.GetVelocitiesAttr().Get() or []
+        velocities = points.GetVelocitiesAttr().Get(Usd.TimeCode(EARLY_FRAME)) or []
         check(len(velocities) == n and any(v[1] > 0.0 for v in velocities),
               "frame 12: some particles are still rising (%d velocities)" % len(velocities))
 

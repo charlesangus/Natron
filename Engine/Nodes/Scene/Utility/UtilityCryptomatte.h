@@ -50,7 +50,7 @@ struct WavefrontTile;
 // The Cryptomatte levels, in the order of their UtilityAov entries.
 const std::size_t kUtilityCryptomatteLevels = 3;
 
-// The id of a name at every Cryptomatte level, HydraRender::primPathHash() of it; never 0.
+// The id of a name at every Cryptomatte level, CryptomatteSupport::hashName() of it; never 0.
 std::uint32_t utilityCryptomatteHash(const std::string& name) WARN_UNUSED_RETURN;
 
 // Whether aov is a Cryptomatte level, and which; level is left as it is when it is not.

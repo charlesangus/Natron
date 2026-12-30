@@ -25,6 +25,7 @@
 
 #include "ColorTrackballTarget.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <list>
 #include <memory>
@@ -40,25 +41,27 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/EditModeKind.h"
 #include "Engine/EffectInstance.h"
-#include "Engine/GlobalModeKind.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Color/ColorCorrect.h"
 #include "Engine/Nodes/Color/Grade.h"
 
-#include "Gui/ColorGlobalModeHook.h"
-#include "Gui/ColorTrackballGlobalMode.h"
+#include "Gui/ColorEditModeHook.h"
 #include "Gui/DockablePanel.h"
+#include "Gui/EditModeController.h"
+#include "Gui/EditModeTarget.h"
 #include "Gui/Gui.h"
+#include "Gui/KnobEditMode.h"
 #include "Gui/KnobGuiColor.h"
 #include "Gui/KnobGuiContainerHelper.h"
 #include "Gui/KnobGuiValue.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
-#include "Gui/TransformGroupGlobalModeTarget.h"
-#include "Gui/ValueKnobGlobalModeTarget.h"
+#include "Gui/TransformGroupEditModeTarget.h"
+#include "Gui/ValueKnobEditModeTarget.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -69,9 +72,9 @@ colorKnobTouchTagPropertyName()
 }
 
 const char*
-globalModeKnobTouchTagPropertyName()
+editModeKnobTouchTagPropertyName()
 {
-    return "_natronGlobalModeKnobTouchTag";
+    return "_natronEditModeKnobTouchTag";
 }
 
 namespace {
@@ -103,7 +106,7 @@ pickTargetIndex(const std::string& pluginID,
     }
 
     if (pluginID == PLUGINID_NATRON_GRADE) {
-        int idx = findKnobIndex(knobs, kGradeParamWhite);
+        int idx = findKnobIndex(knobs, kGradeParamGain);
 
         if ((idx >= 0) && knobs[idx].visible && knobs[idx].enabled) {
             return idx;
@@ -174,9 +177,255 @@ topmostNodePanel(Gui* gui)
     return 0;
 }
 
+namespace {
+std::vector<EditModeKnobSelection*>&
+liveSelections()
+{
+    static std::vector<EditModeKnobSelection*> selections;
+
+    return selections;
+}
+} // namespace
+
+EditModeKnobSelection::EditModeKnobSelection(QObject* parent)
+    : QObject(parent)
+    , _selected()
+    , _connections()
+{
+    liveSelections().push_back(this);
+}
+
+EditModeKnobSelection::~EditModeKnobSelection()
+{
+    std::vector<EditModeKnobSelection*>& selections = liveSelections();
+
+    selections.erase(std::remove(selections.begin(), selections.end(), this), selections.end());
+    disconnectSelected();
+}
+
+bool
+EditModeKnobSelection::canSelect(KnobGui* knobGui)
+{
+    if (!knobGui || knobGui->isViewerUIKnob() || !isEditModeKnobIgnoringFolds(knobGui)) {
+        return false;
+    }
+
+    KnobGuiContainerI* container = knobGui->getContainer();
+
+    if (!container) {
+        return false;
+    }
+
+    QWidget* widget = container->getContainerWidget();
+
+    if (widget && widget->isHidden()) {
+        return false;
+    }
+
+    // Preferences and project settings build the same rows, but Edit Mode never targets them.
+    if (dynamic_cast<KnobGuiContainerHelper*>(container) && !dynamic_cast<NodeSettingsPanel*>(container)) {
+        return false;
+    }
+
+    DockablePanel* panel = dynamic_cast<DockablePanel*>(container);
+
+    return !panel || !panel->isClosed();
+}
+
+void
+EditModeKnobSelection::disconnectSelected()
+{
+    for (std::size_t i = 0; i < _connections.size(); ++i) {
+        QObject::disconnect(_connections[i]);
+    }
+    _connections.clear();
+}
+
+bool
+EditModeKnobSelection::selectKnob(KnobGui* knobGui)
+{
+    if (!canSelect(knobGui)) {
+        return false;
+    }
+
+    KnobGuiPtr owner = knobGui->weak_from_this().lock();
+
+    if (!owner) {
+        return false;
+    }
+    if (_selected.lock() == owner) {
+        return true;
+    }
+    if (KnobGuiPtr previous = _selected.lock()) {
+        previous->setEditModeSelected(false);
+    }
+    disconnectSelected();
+    _selected = owner;
+    owner->setEditModeSelected(true);
+
+    _connections.push_back(QObject::connect(knobGui, &QObject::destroyed, this, [this]() {
+        clear();
+    }));
+
+    KnobIPtr knob = knobGui->getKnob();
+    KnobSignalSlotHandlerPtr handler = knob ? knob->getSignalSlotHandler() : KnobSignalSlotHandlerPtr();
+
+    if (handler) {
+        _connections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::secretChanged, this, [this]() {
+            revalidate();
+        }));
+        _connections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::enabledChanged, this, [this]() {
+            revalidate();
+        }));
+    }
+    if (DockablePanel* panel = dynamic_cast<DockablePanel*>(knobGui->getContainer())) {
+        _connections.push_back(QObject::connect(panel, &DockablePanel::closeChanged, this, [this](bool) {
+            revalidate();
+        }));
+    }
+    Q_EMIT selectionChanged();
+
+    return true;
+} // EditModeKnobSelection::selectKnob
+
+void
+EditModeKnobSelection::clear()
+{
+    const bool had = !_selected.expired() || !_connections.empty();
+
+    if (KnobGuiPtr previous = _selected.lock()) {
+        previous->setEditModeSelected(false);
+    }
+    disconnectSelected();
+    _selected.reset();
+    if (had) {
+        Q_EMIT selectionChanged();
+    }
+}
+
+void
+EditModeKnobSelection::revalidate()
+{
+    KnobGuiPtr selected = _selected.lock();
+
+    if (!selected || !canSelect(selected.get())) {
+        clear();
+    }
+}
+
+KnobGui*
+EditModeKnobSelection::selectedKnob()
+{
+    revalidate();
+
+    return _selected.lock().get();
+}
+
+bool
+EditModeKnobSelection::handleLabelClick(KnobGui* knobGui,
+                                        bool panelInKnobEditMode,
+                                        bool keepSelected)
+{
+    if (panelInKnobEditMode) {
+        return false;
+    }
+
+    KnobGuiPtr selected = _selected.lock();
+
+    if (!keepSelected && knobGui && selected && (selected.get() == knobGui)) {
+        clear();
+
+        return false;
+    }
+
+    return selectKnob(knobGui);
+}
+
+void
+EditModeKnobSelection::handleFieldEdit(KnobGui* knobGui,
+                                       bool panelInKnobEditMode)
+{
+    if (!knobGui || panelInKnobEditMode) {
+        return;
+    }
+
+    KnobGuiPtr selected = _selected.lock();
+
+    if (selected && (selected->getKnob() != knobGui->getKnob()) && isEditModeKnobIgnoringFolds(knobGui)) {
+        clear();
+    }
+}
+
+void
+EditModeKnobSelection::handleUserEdit(KnobGui* knobGui)
+{
+    if (!knobGui || knobGui->isViewerUIKnob()) {
+        return;
+    }
+
+    Gui* gui = knobGui->getGui();
+    EditModeController* controller = EditModeController::existingFor(gui);
+
+    if (controller && controller->isEngaged()) {
+        return;
+    }
+
+    const bool panelInKnobEditMode = isKnobPanelInKnobEditMode(knobGui);
+    const std::vector<EditModeKnobSelection*>& selections = liveSelections();
+
+    for (std::size_t i = 0; i < selections.size(); ++i) {
+        KnobGuiPtr selected = selections[i]->_selected.lock();
+
+        if (selected && (selected->getGui() == gui)) {
+            selections[i]->handleFieldEdit(knobGui, panelInKnobEditMode);
+        }
+    }
+}
+
+void
+EditModeKnobSelection::handlePanelOpened(KnobGuiContainerI* opened)
+{
+    KnobGuiPtr selected = _selected.lock();
+
+    if (selected && (selected->getContainer() != opened)) {
+        clear();
+    }
+}
+
+void
+EditModeKnobSelection::handlePanelOpened(Gui* gui,
+                                         DockablePanel* opened)
+{
+    NodeSettingsPanel* nodePanel = dynamic_cast<NodeSettingsPanel*>(opened);
+
+    if (!gui || !nodePanel) {
+        return;
+    }
+
+    const std::vector<EditModeKnobSelection*> selections = liveSelections();
+
+    for (std::size_t i = 0; i < selections.size(); ++i) {
+        KnobGuiPtr selected = selections[i]->_selected.lock();
+
+        if (selected && (selected->getGui() == gui)) {
+            selections[i]->handlePanelOpened(nodePanel);
+        }
+    }
+}
+
+bool
+isKnobPanelInKnobEditMode(KnobGui* knobGui)
+{
+    DockablePanel* panel = knobGui ? dynamic_cast<DockablePanel*>(knobGui->getContainer()) : 0;
+    KnobEditMode* editor = panel ? panel->getKnobEditMode() : 0;
+
+    return editor && editor->isActive();
+}
+
 ColorKnobTouchTracker::ColorKnobTouchTracker(Gui* gui)
     : QObject(0)
     , _gui(gui)
+    , _selection()
     , _lastTouched()
 {
     QCoreApplication* app = QCoreApplication::instance();
@@ -315,7 +564,7 @@ ColorKnobTouchTracker::eventFilter(QObject* watched,
     QEvent::Type t = event->type();
 
     if ((t == QEvent::MouseButtonPress) || (t == QEvent::Wheel) || (t == QEvent::FocusIn)) {
-        if (KnobGui* owner = globalModeKnobAt(qobject_cast<QWidget*>(watched))) {
+        if (KnobGui* owner = editModeKnobAt(qobject_cast<QWidget*>(watched))) {
             touch(owner);
         }
     }
@@ -421,19 +670,16 @@ scrollWidgetIntoView(QWidget* widget)
     }
 }
 
+namespace {
 bool
-isGlobalModeKnob(KnobGui* knobGui)
+isEditModeKnobOfEligibleKind(KnobGui* knobGui)
 {
-    if (!knobGui || knobGui->isSecretRecursive()) {
-        return false;
-    }
-
     KnobIPtr knob = knobGui->getKnob();
 
-    if (ColorGlobalModeHookProvider* provider = dynamic_cast<ColorGlobalModeHookProvider*>(knobGui)) {
-        return knob && knob->isEnabled(0) && bool(provider->makeColorGlobalModeHook());
+    if (ColorEditModeHookProvider* provider = dynamic_cast<ColorEditModeHookProvider*>(knobGui)) {
+        return knob && knob->isEnabled(0) && bool(provider->makeColorEditModeHook());
     }
-    if (!isGlobalModeKnobEditable(knob)) {
+    if (!isEditModeKnobEditable(knob)) {
         return false;
     }
     if (KnobGuiColor* color = dynamic_cast<KnobGuiColor*>(knobGui)) {
@@ -443,9 +689,24 @@ isGlobalModeKnob(KnobGui* knobGui)
         return false;
     }
 
-    const GlobalModeKindEnum kind = classifyGlobalModeKind(knob);
+    const EditModeKindEnum kind = classifyEditModeKind(knob);
 
-    return (kind != eGlobalModeKindIneligible) && (kind != eGlobalModeKindColor);
+    return (kind != eEditModeKindIneligible) && (kind != eEditModeKindColor);
+}
+} // namespace
+
+bool
+isEditModeKnob(KnobGui* knobGui)
+{
+    return knobGui && !knobGui->isSecretRecursive() && isEditModeKnobOfEligibleKind(knobGui);
+}
+
+bool
+isEditModeKnobIgnoringFolds(KnobGui* knobGui)
+{
+    KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
+
+    return knob && !knob->getIsSecretRecursive() && isEditModeKnobOfEligibleKind(knobGui);
 }
 
 std::vector<KnobGui*>
@@ -469,8 +730,8 @@ restrictToPageOf(const std::vector<KnobGui*>& knobs,
 }
 
 std::vector<KnobGui*>
-orderedGlobalModeKnobs(DockablePanel* panel,
-                       KnobGui* samePageAs)
+orderedEditModeKnobs(DockablePanel* panel,
+                     KnobGui* samePageAs)
 {
     std::vector<KnobGui*> result;
 
@@ -483,7 +744,7 @@ orderedGlobalModeKnobs(DockablePanel* panel,
     for (KnobsGuiMapping::const_iterator it = mapping.begin(); it != mapping.end(); ++it) {
         KnobGui* knobGui = it->second.get();
 
-        if (isGlobalModeKnob(knobGui)) {
+        if (isEditModeKnob(knobGui)) {
             result.push_back(knobGui);
         }
     }
@@ -491,37 +752,37 @@ orderedGlobalModeKnobs(DockablePanel* panel,
     return samePageAs ? restrictToPageOf(result, samePageAs) : result;
 }
 
-std::shared_ptr<GlobalModeTarget>
-makeGlobalModeTarget(KnobGui* knobGui)
+std::shared_ptr<EditModeTarget>
+makeEditModeTarget(KnobGui* knobGui)
 {
     KnobGuiPtr owner = knobGui ? knobGui->weak_from_this().lock() : KnobGuiPtr();
 
     if (!owner) {
-        return std::shared_ptr<GlobalModeTarget>();
+        return std::shared_ptr<EditModeTarget>();
     }
-    if (ColorGlobalModeHookProvider* provider = dynamic_cast<ColorGlobalModeHookProvider*>(owner.get())) {
-        std::shared_ptr<ColorGlobalModeHook> hook = provider->makeColorGlobalModeHook();
+    if (ColorEditModeHookProvider* provider = dynamic_cast<ColorEditModeHookProvider*>(owner.get())) {
+        std::shared_ptr<ColorEditModeHook> hook = provider->makeColorEditModeHook();
 
-        return hook ? std::make_shared<ColorGlobalModeTarget>(hook) : std::shared_ptr<GlobalModeTarget>();
+        return hook ? std::make_shared<ColorEditModeTarget>(hook) : std::shared_ptr<EditModeTarget>();
     }
     if (KnobGuiColorPtr color = std::dynamic_pointer_cast<KnobGuiColor>(owner)) {
         if (!color->hasAdjustPanel()) {
-            return std::shared_ptr<GlobalModeTarget>();
+            return std::shared_ptr<EditModeTarget>();
         }
 
-        return std::make_shared<ColorGlobalModeTarget>(color);
+        return std::make_shared<ColorEditModeTarget>(color);
     }
 
     KnobIPtr knob = owner->getKnob();
 
     if (!knob || !dynamic_cast<KnobGuiValue*>(knobGui)) {
-        return std::shared_ptr<GlobalModeTarget>();
+        return std::shared_ptr<EditModeTarget>();
     }
 
-    const GlobalModeKindEnum kind = classifyGlobalModeKind(knob);
+    const EditModeKindEnum kind = classifyEditModeKind(knob);
 
-    if ((kind == eGlobalModeKindIneligible) || (kind == eGlobalModeKindColor)) {
-        return std::shared_ptr<GlobalModeTarget>();
+    if ((kind == eEditModeKindIneligible) || (kind == eEditModeKindColor)) {
+        return std::shared_ptr<EditModeTarget>();
     }
 
     EffectInstance* effect = dynamic_cast<EffectInstance*>(knob->getHolder());
@@ -529,18 +790,121 @@ makeGlobalModeTarget(KnobGui* knobGui)
 
     if (node) {
         const TransformInteractKnobs group = node->getTransformInteractKnobs(knob.get());
-        GlobalModeGroupMemberEnum member = eGlobalModeGroupMemberTranslate;
+        EditModeGroupMemberEnum member = eEditModeGroupMemberTranslate;
 
-        if (TransformGroupGlobalModeTarget::memberOf(group, knob.get(), &member)) {
-            return std::make_shared<TransformGroupGlobalModeTarget>(knobGui->getContainer(), group, member, knob.get());
+        if (TransformGroupEditModeTarget::memberOf(group, knob.get(), &member)) {
+            return std::make_shared<TransformGroupEditModeTarget>(knobGui->getContainer(), group, member, knob.get());
         }
     }
 
-    return std::make_shared<ValueKnobGlobalModeTarget>(owner);
-} // makeGlobalModeTarget
+    return std::make_shared<ValueKnobEditModeTarget>(owner);
+} // makeEditModeTarget
+
+bool
+isEditModeKnobBroken(KnobGui* knobGui)
+{
+    if (!knobGui || dynamic_cast<ColorEditModeHookProvider*>(knobGui) || dynamic_cast<KnobGuiColor*>(knobGui) || dynamic_cast<EditModePartsProvider*>(knobGui)) {
+        return false;
+    }
+
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(knobGui);
+    KnobIPtr knob = knobGui->getKnob();
+
+    if (!value || !knob || (knob->getDimension() < 2)) {
+        return false;
+    }
+    if (knobGui->isRowDeferred()) {
+        knobGui->ensureRowBuilt();
+    }
+
+    return value->areDimensionsBroken();
+}
+
+bool
+linkEditModeKnobDimensions(KnobGui* knobGui)
+{
+    if (!isEditModeKnobBroken(knobGui)) {
+        return false;
+    }
+
+    // Linking can rebuild the knob's row, so the GUI is kept alive through the call and the
+    // outcome is read off the knob, which outlives any rebuild.
+    KnobGuiPtr keepAlive = knobGui->weak_from_this().lock();
+    KnobIPtr knob = knobGui->getKnob();
+
+    dynamic_cast<KnobGuiValue*>(knobGui)->onDimensionSwitchClicked(false);
+
+    return knob && !knob->getDimensionsUnfoldedInGui();
+}
+
+int
+editModeKnobPartCount(KnobGui* knobGui)
+{
+    if (EditModePartsProvider* parts = dynamic_cast<EditModePartsProvider*>(knobGui)) {
+        return parts->getEditModePartCount();
+    }
+    if (!isEditModeKnobBroken(knobGui)) {
+        return 0;
+    }
+
+    KnobIPtr knob = knobGui->getKnob();
+
+    return knob ? knob->getDimension() : 0;
+}
+
+std::shared_ptr<EditModeTarget>
+makeEditModePartTarget(KnobGui* knobGui,
+                       int part)
+{
+    if (EditModePartsProvider* parts = dynamic_cast<EditModePartsProvider*>(knobGui)) {
+        return parts->makeEditModePartTarget(part);
+    }
+    if (!isEditModeKnobPartAvailable(knobGui, part)) {
+        return std::shared_ptr<EditModeTarget>();
+    }
+
+    std::shared_ptr<EditModeTarget> target = makeEditModeTarget(knobGui);
+
+    if (!target || !target->pinEditModePart(part)) {
+        return std::shared_ptr<EditModeTarget>();
+    }
+
+    return target;
+}
+
+bool
+isEditModeKnobPartAvailable(KnobGui* knobGui,
+                            int part)
+{
+    if ((part < 0) || (part >= editModeKnobPartCount(knobGui))) {
+        return false;
+    }
+    if (dynamic_cast<EditModePartsProvider*>(knobGui)) {
+        return true;
+    }
+
+    return isEditModeDimensionWritable(knobGui->getKnob(), part);
+}
+
+int
+nextAvailableEditModeKnobPart(KnobGui* knobGui,
+                              int from,
+                              int direction)
+{
+    const int step = (direction < 0) ? -1 : 1;
+    const int count = editModeKnobPartCount(knobGui);
+
+    for (int part = from; (part >= 0) && (part < count); part += step) {
+        if (isEditModeKnobPartAvailable(knobGui, part)) {
+            return part;
+        }
+    }
+
+    return -1;
+}
 
 KnobGui*
-globalModeKnobAt(QWidget* widget)
+editModeKnobAt(QWidget* widget)
 {
     for (QWidget* w = widget; w; w = w->parentWidget()) {
         QVariant colorTag = w->property(colorKnobTouchTagPropertyName());
@@ -549,7 +913,7 @@ globalModeKnobAt(QWidget* widget)
             return colorTag.value<QPointer<KnobGuiColor>>().data();
         }
 
-        QVariant valueTag = w->property(globalModeKnobTouchTagPropertyName());
+        QVariant valueTag = w->property(editModeKnobTouchTagPropertyName());
 
         if (valueTag.isValid()) {
             return valueTag.value<QPointer<KnobGui>>().data();
@@ -560,7 +924,7 @@ globalModeKnobAt(QWidget* widget)
 }
 
 void
-touchGlobalModeKnob(KnobGui* knobGui)
+touchEditModeKnob(KnobGui* knobGui)
 {
     Gui* gui = knobGui ? knobGui->getGui() : 0;
     ColorKnobTouchTracker* tracker = gui ? ColorKnobTouchTracker::instanceFor(gui) : 0;
@@ -570,35 +934,109 @@ touchGlobalModeKnob(KnobGui* knobGui)
     }
 }
 
-KnobGui*
-resolveGlobalModeKnob(Gui* gui,
-                      QWidget* hovered)
+EditModeKnobSelection*
+editModeKnobSelectionFor(KnobGui* knobGui)
 {
-    KnobGui* underPointer = globalModeKnobAt(hovered);
+    Gui* gui = knobGui ? knobGui->getGui() : 0;
+    ColorKnobTouchTracker* tracker = gui ? ColorKnobTouchTracker::instanceFor(gui) : 0;
 
-    if (underPointer && dynamic_cast<NodeSettingsPanel*>(underPointer->getContainer()) && isGlobalModeKnob(underPointer)) {
-        return underPointer;
+    return tracker ? tracker->getSelection() : 0;
+}
+
+void
+selectEditModeKnobFromLabel(KnobGui* knobGui,
+                            bool finishesDoubleClick)
+{
+    EditModeKnobSelection* selection = editModeKnobSelectionFor(knobGui);
+
+    if (!selection || !selection->handleLabelClick(knobGui, isKnobPanelInKnobEditMode(knobGui), finishesDoubleClick)) {
+        return;
     }
 
-    NodeSettingsPanel* panel = topmostNodePanel(gui);
+    if (EditModeController* mode = EditModeController::instanceFor(knobGui->getGui())) {
+        mode->moveToLabelKnob(knobGui);
+    }
+}
 
-    if (!panel) {
-        return 0;
+bool
+engageEditModeOn(Gui* gui,
+                 KnobGui* target)
+{
+    if (!target) {
+        return false;
+    }
+    if (KnobGuiColor* color = dynamic_cast<KnobGuiColor*>(target)) {
+        color->engageEditMode();
+
+        return true;
+    }
+
+    EditModeController* mode = gui ? EditModeController::instanceFor(gui) : 0;
+
+    return mode && mode->engage(makeEditModeTarget(target));
+}
+
+void
+engageEditModeFromLabel(KnobGui* knobGui)
+{
+    if (!knobGui || isKnobPanelInKnobEditMode(knobGui) || !EditModeKnobSelection::canSelect(knobGui)) {
+        return;
+    }
+    if (EditModeKnobSelection* selection = editModeKnobSelectionFor(knobGui)) {
+        selection->selectKnob(knobGui);
+    }
+    engageEditModeOn(knobGui->getGui(), knobGui);
+}
+
+KnobGui*
+rankEditModeKnobs(KnobGui* selected,
+                  KnobGui* hovered,
+                  KnobGui* lastTouched)
+{
+    if (selected) {
+        return selected;
+    }
+    if (isEditModeKnob(hovered)) {
+        return hovered;
+    }
+    if (isEditModeKnob(lastTouched)) {
+        return lastTouched;
+    }
+
+    return 0;
+}
+
+KnobGui*
+resolveEditModeKnob(Gui* gui,
+                    QWidget* hovered)
+{
+    KnobGui* underPointer = editModeKnobAt(hovered);
+
+    if (underPointer && !dynamic_cast<NodeSettingsPanel*>(underPointer->getContainer())) {
+        underPointer = 0;
     }
 
     ColorKnobTouchTracker* tracker = ColorKnobTouchTracker::instanceFor(gui);
-    KnobGui* touched = tracker ? tracker->lastTouchedAnyKind(panel) : 0;
+    KnobGui* selected = tracker ? tracker->getSelection()->selectedKnob() : 0;
+    NodeSettingsPanel* panel = topmostNodePanel(gui);
+    KnobGui* touched = (tracker && panel) ? tracker->lastTouchedAnyKind(panel) : 0;
 
-    if (isGlobalModeKnob(touched)) {
-        return touched;
+    if (KnobGui* ranked = rankEditModeKnobs(selected, underPointer, touched)) {
+        return ranked;
+    }
+    if (!panel) {
+        return 0;
     }
     if (KnobGuiColor* color = resolveColorTrackballTarget(gui)) {
         return color;
     }
 
-    const std::vector<KnobGui*> knobs = orderedGlobalModeKnobs(panel);
+    const std::vector<KnobGui*> knobs = orderedEditModeKnobs(panel);
 
     return knobs.empty() ? 0 : knobs.front();
-} // resolveGlobalModeKnob
+} // resolveEditModeKnob
 
 NATRON_NAMESPACE_EXIT
+
+NATRON_NAMESPACE_USING
+#include "moc_ColorTrackballTarget.cpp"

@@ -56,6 +56,8 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
@@ -628,7 +630,7 @@ namespace {
     layerReadsFile(const PXR_NS::SdfLayerHandle& layer,
                    int depth)
     {
-        if (!layer->IsAnonymous()) {
+        if (!isSessionLayer(layer)) {
             return true;
         }
         // Anonymous layers sublayer each other only as a stack's wrappers do, a few levels deep.
@@ -636,7 +638,7 @@ namespace {
             return false;
         }
         for (const std::string& path : layer->GetSubLayerPaths()) {
-            if (!PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(path)) {
+            if (!isSessionLayerIdentifier(path)) {
                 return true;
             }
             const PXR_NS::SdfLayerHandle sublayer = PXR_NS::SdfLayer::Find(path);
@@ -691,6 +693,39 @@ getLayers(const ScenePayload& payload)
     std::reverse(layers.begin(), layers.end());
 
     return layers;
+}
+
+ScenePayload
+withGeometryLayer(const ScenePayload& payload,
+                  bool openLayer,
+                  bool* layerStaged,
+                  std::string* error)
+{
+    const std::shared_ptr<GeoViewerLayer>& geometry = payload.getGeometry();
+    const std::shared_ptr<const GeoMaterialAssignment>& binding = payload.getGeometryBinding();
+    ScenePayload base = payload.withGeometry(std::shared_ptr<GeoViewerLayer>()).withGeometryBinding(std::shared_ptr<const GeoMaterialAssignment>());
+    ScenePayload geometryLayer;
+    if (geometry) {
+        if (!openLayer) {
+            geometry->closeLayer();
+        } else if (!geometry->openLayer(&geometryLayer, error)) {
+            geometryLayer = ScenePayload();
+            if (error && error->empty()) {
+                *error = "The viewer could not open its geometry layer.";
+            }
+        }
+    }
+    for (const SceneLayerEntry& entry : getLayers(geometryLayer)) {
+        base = appendEntry(base, entry);
+    }
+    if (openLayer && binding && binding->overs) {
+        base = appendEntry(base, *binding->overs);
+    }
+    if (layerStaged) {
+        *layerStaged = !geometryLayer.isEmpty();
+    }
+
+    return base;
 }
 
 ScenePayload
@@ -816,6 +851,18 @@ countRegionEntries(const ScenePayload& payload,
     }
 
     return count;
+}
+
+bool
+isSessionLayer(const PXR_NS::SdfLayerHandle& layer)
+{
+    return layer && (layer->IsAnonymous() || GeoLayers::isLayerIdentifier(layer->GetIdentifier()));
+}
+
+bool
+isSessionLayerIdentifier(const std::string& identifier)
+{
+    return PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(identifier) || GeoLayers::isLayerIdentifier(identifier);
 }
 
 bool
@@ -1611,7 +1658,7 @@ getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
         if (!visited.insert(current->GetIdentifier()).second) {
             continue;
         }
-        if (!current->IsAnonymous()) {
+        if (!isSessionLayer(current)) {
             closure.push_back(current);
         }
         const std::set<std::string> authoredPayloads = getAuthoredPayloadAssets(current);
@@ -1692,7 +1739,30 @@ namespace {
         // modification times, sdf/layer.h). All of them in one call: ReloadLayers wraps the
         // reloads in one change block (OpenUSD v26.08 sdf/layer.cpp), so each stage recomposes
         // once.
-        const bool reloaded = PXR_NS::SdfLayer::ReloadLayers(fileLayers, false);
+        //
+        // SdfLayer::Reload opens its own change block too (sdf/layer.cpp, _Reload), and the usdMtlx
+        // format reads a file by composing it on an in-memory UsdStage: inside any change block that
+        // stage never sees the prims it defines, DefinePrim fails and the layer comes back empty. So
+        // the .mtlx layers are read into fresh anonymous layers outside every block, then their
+        // content is transferred in. That re-read is unconditional: no modification-time check.
+        std::set<PXR_NS::SdfLayerHandle> others;
+        bool reloaded = true;
+        for (const PXR_NS::SdfLayerHandle& layer : fileLayers) {
+            if (layer && layer->GetFileFormat() && (layer->GetFileFormat()->GetFormatId() == "mtlx")) {
+                layer->UpdateAssetInfo();
+                const PXR_NS::SdfLayerRefPtr fresh = PXR_NS::SdfLayer::OpenAsAnonymous(layer->GetResolvedPath().GetPathString());
+                if (fresh) {
+                    layer->TransferContent(fresh);
+                } else {
+                    reloaded = false;
+                }
+            } else {
+                others.insert(layer);
+            }
+        }
+        if (!others.empty()) {
+            reloaded = PXR_NS::SdfLayer::ReloadLayers(others, false) && reloaded;
+        }
         // Counted even when some layers failed: the others may have reloaded.
         fileLayerReloadCount.fetch_add(1);
 
@@ -5185,6 +5255,8 @@ SceneLayerMemo::produce(const Key& key,
     edit.sublayerLinks = &sublayerLinks;
     LiveTextureSourceList liveTextures;
     edit.liveTextures = &liveTextures;
+    std::vector<std::shared_ptr<const GeoVDBGrid>> vdbGrids;
+    edit.vdbGrids = &vdbGrids;
     bool deferredProjections = false;
     edit.deferredProjections = &deferredProjections;
     std::shared_ptr<const SceneLayerDependencies> dependencies;
@@ -5217,6 +5289,9 @@ SceneLayerMemo::produce(const Key& key,
     entry.links = shareLinks(std::move(links));
     if (!liveTextures.empty()) {
         entry.liveTextures = std::make_shared<const LiveTextureSourceList>(std::move(liveTextures));
+    }
+    if (!vdbGrids.empty()) {
+        entry.vdbGrids = std::make_shared<const std::vector<std::shared_ptr<const GeoVDBGrid>>>(std::move(vdbGrids));
     }
     entry.deferredProjections = deferredProjections;
     entry.dependencies = dependencies;

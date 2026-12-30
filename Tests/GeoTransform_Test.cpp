@@ -200,7 +200,7 @@ TEST(GeoTransformTest, PackedTransformIsMultipliedAndBoundsMove)
 TEST(GeoTransformTest, AnEdgeGroupMovesExactlyTheEdgesPoints)
 {
     const GeoDetail input = shape(eGeoShapeCube);
-    for (GeoGroupTypeEnum type : { eGeoGroupTypeEdges, eGeoGroupTypeGuess }) {
+    for (std::optional<GeoSelectionClassEnum> type : { std::optional<GeoSelectionClassEnum>(eGeoSelectionClassEdges), std::optional<GeoSelectionClassEnum>() }) {
         GeoTransformParams params;
         params.group = "p0-1 p2-3";
         params.groupType = type;
@@ -218,7 +218,7 @@ TEST(GeoTransformTest, GuessWithAnEmptyGroupTransformsEverything)
 {
     const GeoDetail input = shape(eGeoShapeCube);
     GeoTransformParams params;
-    params.groupType = eGeoGroupTypeGuess;
+    params.groupType = std::nullopt;
     params.translate = { 0., 1., 0. };
     const GeoDetail out = transformed(input, params);
     input.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset p) {
@@ -411,7 +411,7 @@ TEST(GeoTransformTest, HeavyDetailMatchesAReferenceTransformAndLeavesTheInputAlo
 
     GeoTransformParams grouped = params;
     grouped.group = "every3";
-    grouped.groupType = eGeoGroupTypePoints;
+    grouped.groupType = eGeoSelectionClassPoints;
     const GeoDetail some = transformed(input, grouped);
     std::vector<char> inGroup(all.size(), 0);
     for (std::size_t i = 0; i < inGroup.size(); ++i) {
@@ -423,7 +423,7 @@ TEST(GeoTransformTest, HeavyDetailMatchesAReferenceTransformAndLeavesTheInputAlo
     // for bit with the blank group.
     GeoTransformParams star = params;
     star.group = "*";
-    star.groupType = eGeoGroupTypePoints;
+    star.groupType = eGeoSelectionClassPoints;
     const PointValues viaMasks = pointValues(transformed(input, star));
     const PointValues direct = pointValues(everything);
     EXPECT_TRUE(viaMasks.p == direct.p);

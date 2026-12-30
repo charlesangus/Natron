@@ -283,6 +283,7 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
 
     virtual void drawOverlay(double time, const RenderScale& renderScale, ViewIdx view) OVERRIDE FINAL;
+    virtual bool onOverlayPressPicksDrawnItem(double time, const QPointF& pos) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool onOverlayPenDown(double time,
                                   const RenderScale& renderScale,
                                   ViewIdx view,
@@ -322,7 +323,7 @@ private:
                                 KeyboardModifiers modifiers) OVERRIDE FINAL;
     virtual bool onOverlayFocusLost(double time, const RenderScale& renderScale, ViewIdx view) OVERRIDE FINAL;
     virtual void onInteractViewportSelectionCleared() OVERRIDE FINAL;
-    virtual void onInteractViewportSelectionUpdated(const RectD& rectangle, bool onRelease) OVERRIDE FINAL;
+    virtual void onInteractViewportSelectionUpdated(const ViewportSelection& selection, bool onRelease) OVERRIDE FINAL;
 
     RetouchCore::Params readParams(double time, ViewIdx view, float renderScale) const WARN_UNUSED_RETURN;
 

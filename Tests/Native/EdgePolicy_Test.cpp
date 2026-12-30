@@ -65,13 +65,13 @@
 #include "Engine/Nodes/Filter/DirBlur.h"
 #include "Engine/Nodes/Filter/EdgeBlur.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
-#include "Engine/Nodes/Filter/EdgeExtend.h"
 #include "Engine/Nodes/Filter/ErodeDilate.h"
 #include "Engine/Nodes/Filter/Glow.h"
 #include "Engine/Nodes/Filter/GodRays.h"
 #include "Engine/Nodes/Filter/IBlur.h"
 #include "Engine/Nodes/Filter/IDefocus.h"
 #include "Engine/Nodes/Filter/IErodeDilate.h"
+#include "Engine/Nodes/Filter/ImageKernel.h"
 #include "Engine/Nodes/Filter/Sharpen.h"
 #include "Engine/Nodes/Filter/VectorBlur.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
@@ -83,8 +83,10 @@
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/KeyMix.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Transform/AdjustBBox.h"
 #include "Engine/Nodes/Transform/AutoStraighten.h"
+#include "Engine/Nodes/Transform/CardProject25D.h"
 #include "Engine/Nodes/Transform/CornerPin.h"
 #include "Engine/Nodes/Transform/CornerPinKnobs.h"
 #include "Engine/Nodes/Transform/Crop.h"
@@ -99,6 +101,7 @@
 #include "Engine/Nodes/Transform/STMap.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
@@ -576,6 +579,10 @@ buildMatrixRows()
         NodePtr n = t.on(PLUGINID_NATRON_AUTOSTRAIGHTEN, PLUGIN_MAJOR_NATRON_AUTOSTRAIGHTEN, b);
         return orNull(n, n && setKnobValues(n, kAutoStraightenParamRotation, { 7. }) && setKnobValue(n, kAutoStraightenParamAutoCrop, std::string("off")));
     }));
+    rows.push_back(sourceRow("StillsCrop", PLUGINID_NATRON_STILLSCROP, PLUGIN_MAJOR_NATRON_STILLSCROP, ParityTolerance::make(1e-5, 1e-4), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
+        NodePtr n = t.on(PLUGINID_NATRON_STILLSCROP, PLUGIN_MAJOR_NATRON_STILLSCROP, b);
+        return orNull(n, n && setKnobValues(n, kStillsCropParamRotation, { 7. }) && setKnobValues(n, kStillsCropParamAutoCrop, { 0. }));
+    }));
     rows.push_back(sourceRow("SplineWarp", PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         NodePtr n = t.withInputs(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, { { kSplineWarpInputSource, b } });
         SplineWarpContextPtr ctx = n ? std::dynamic_pointer_cast<SplineWarpContext>(n->getCurveContext()) : SplineWarpContextPtr();
@@ -597,6 +604,24 @@ buildMatrixRows()
     }));
     rows.push_back(sourceRow("STMap", PLUGINID_NATRON_STMAP, PLUGIN_MAJOR_NATRON_STMAP, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         return t.withInputs(PLUGINID_NATRON_STMAP, PLUGIN_MAJOR_NATRON_STMAP, { { kSTMapInputSource, b }, { kSTMapInputUV, t.source(3, 5) } });
+    }));
+    {
+        MatrixRow kernel = sourceRow("ImageKernel", PLUGINID_NATRON_IMAGEKERNEL, PLUGIN_MAJOR_NATRON_IMAGEKERNEL, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
+            NodePtr n = t.on(PLUGINID_NATRON_IMAGEKERNEL, PLUGIN_MAJOR_NATRON_IMAGEKERNEL, b);
+            return orNull(n, n && setKnobValue(n, kImageKernelParamSnippet, std::string("@rgba = sample(0, @P + set(3.25, -2.5, 0));")) && setKnobValues(n, kImageKernelParamSampleRadius, { 4. }));
+        });
+        kernel.gpu = false;
+        rows.push_back(kernel);
+    }
+    // The card fills the camera's frame and is turned about its normal, so taps past the box are
+    // read through a real homography.
+    rows.push_back(sourceRow("CardProject25D", PLUGINID_NATRON_CARDPROJECT25D, PLUGIN_MAJOR_NATRON_CARDPROJECT25D, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
+        NodePtr n = t.withInputs(PLUGINID_NATRON_CARDPROJECT25D, PLUGIN_MAJOR_NATRON_CARDPROJECT25D, { { kCardProject25DInputSource, b }, { kCardProject25DInputRender, t.node(PLUGINID_NATRON_USDCAMERA, -1) } });
+        CardProject25D* card = n ? dynamic_cast<CardProject25D*>(n->getEffectInstance().get()) : NULL;
+        std::string error;
+        const bool placed = card && setKnobValues(n, kCardProject25DParamProjectionFrame, { kTime }) && setKnobValues(n, kCardProject25DParamFitMode, { 1. }) && card->placeInFrontOfCamera(&error);
+        EXPECT_TRUE(placed) << error;
+        return orNull(n, placed && setKnobValues(n, kCardProject25DParamRotate, { 0., 0., 7. }));
     }));
     rows.push_back(sourceRow("Blur", PLUGINID_NATRON_BLUR, PLUGIN_MAJOR_NATRON_BLUR, ParityTolerance::make(2e-6, 0.), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         NodePtr n = t.on(PLUGINID_NATRON_BLUR, PLUGIN_MAJOR_NATRON_BLUR, b);
@@ -665,9 +690,6 @@ buildMatrixRows()
     rows.push_back(sourceRow("Bloom", PLUGINID_NATRON_BLOOM, PLUGIN_MAJOR_NATRON_BLOOM, kFilterTolerance, Oracle::None, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         NodePtr n = t.on(PLUGINID_NATRON_BLOOM, PLUGIN_MAJOR_NATRON_BLOOM, b);
         return orNull(n, n && setKnobValues(n, kBloomParamSize, { 3., 3. }));
-    }));
-    rows.push_back(sourceRow("EdgeExtend", PLUGINID_NATRON_EDGEEXTEND, PLUGIN_MAJOR_NATRON_EDGEEXTEND, ParityTolerance::resampling(), Oracle::None, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
-        return t.on(PLUGINID_NATRON_EDGEEXTEND, PLUGIN_MAJOR_NATRON_EDGEEXTEND, b);
     }));
     // The matte EdgeBlur derives from its source always repeats its edge, so a box materialised black
     // gains a matte edge the Black read does not have.

@@ -445,7 +445,7 @@ DeepTransform::initializeKnobs()
     page->addKnob(resetCenterButton);
     _resetCenter = resetCenterButton;
 
-    KnobBoolPtr centerChanged = createKnob<KnobBool>(std::string(kDeepTransformParamCenterChanged));
+    KnobBoolPtr centerChanged = createKnob<KnobBool>(tr("Transform Center Changed"));
     centerChanged->setName(kDeepTransformParamCenterChanged);
     centerChanged->setDefaultValue(false);
     centerChanged->setSecretByDefault(true);

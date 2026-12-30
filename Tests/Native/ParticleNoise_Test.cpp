@@ -52,8 +52,8 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/NoiseCore.h"
 #include "Engine/Nodes/Geometry/GeoAttribNoise.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleForceCommon.h"
 #include "Engine/Nodes/Particles/ParticleNoise.h"
@@ -310,17 +310,17 @@ protected:
     NodePtr onePoint()
     {
         NodePtr cube = add(PLUGINID_NATRON_GEOPRIMITIVE);
-        NodePtr wrangle = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr kernel = add(PLUGINID_NATRON_GEOKERNEL);
 
-        if (!cube || !wrangle) {
+        if (!cube || !kernel) {
             return NodePtr();
         }
         setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
-        connectNodes(cube, wrangle, 0, true);
-        setString(wrangle, kGeoWrangleParamSnippet, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
-        setChoice(wrangle, kGeoWrangleParamRunOver, 0);
+        connectNodes(cube, kernel, 0, true);
+        setString(kernel, kGeoKernelParamSnippet, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+        setChoice(kernel, kGeoKernelParamRunOver, 0);
 
-        return wrangle;
+        return kernel;
     }
 
     // source -> ParticleSolverBegin -> body -> ParticleSolverEnd, the body a node of pluginID.
@@ -727,8 +727,8 @@ TEST_F(ParticleNoiseTest, KnobDefaultsLabelsAndVisibility)
         { kParticleNoiseParamWeightedStrength, "Weighted Strength", 0, 0., true },
         { kParticleNoiseParamMetric, "Metric", 0, (double)NoiseCore::defaultNoiseParams().cellularMetric, false },
         { kParticleNoiseParamOutput, "Output", 0, (double)NoiseCore::defaultNoiseParams().cellularOutput, false },
-        { kParticleNoiseParamRank0, "Rank 0", 0, 0., false },
-        { kParticleNoiseParamRank1, "Rank 1", 0, 1., false },
+        { kParticleNoiseParamRank0, "Rank0", 0, 0., false },
+        { kParticleNoiseParamRank1, "Rank1", 0, 1., false },
         { kParticleNoiseParamJitter, "Jitter", 0, (double)NoiseCore::defaultNoiseParams().jitter, false },
         { kParticleNoiseParamSmoothness, "Smoothness", 0, (double)NoiseCore::defaultNoiseParams().smoothness, false },
         { kParticleNoiseParamWarpType, "Warp Type", 0, (double)NoiseCore::kNoiseWarpNone, true },

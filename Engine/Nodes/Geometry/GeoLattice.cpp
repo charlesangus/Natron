@@ -85,7 +85,7 @@ selectRestPoints(const GeoDetail& rest,
                  std::string* error)
 {
     GeoElementMask restMask;
-    if (!geoSelectElements(rest, eGeoAttribClassPoint, restGroup, &restMask, error)) {
+    if (!geoSelectGroupAs(rest, restGroup, eGeoSelectionClassPoints, &restMask, error)) {
         return false;
     }
     selected->clear();
@@ -612,7 +612,7 @@ geoLattice(GeoDetailBuilder& builder,
         }
         std::string error;
         GeoElementMask mask;
-        if (!geoSelectElements(builder.detail(), eGeoAttribClassPoint, params.group, &mask, &error)) {
+        if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPoints, &mask, &error)) {
             return fail(error);
         }
         const std::vector<Vec3> positions = geoPointPositions(builder.detail());
@@ -723,10 +723,8 @@ GeoLattice::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoLatticeParamGroup,
-                                 tr("The points to deform: a group pattern read over the points (group names, globs, point numbers, "
-                                    "@attr comparisons, ! and ^). Empty is every point."),
-                                 std::string());
+    _group.declare(this, page, kGeoLatticeParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points to deform."));
 
     geoOpsAddSeparator(this, page, "modeSeparator");
     std::vector<ChoiceOption> modes;
@@ -770,10 +768,8 @@ GeoLattice::initializeKnobs()
 
     const KnobGroupPtr pointsGroup = geoOpsAddGroup(this, page, tr("Points"), "points", true);
     _pointsGroup = pointsGroup;
-    _restGroup = geoOpsAddStringKnob(this, pointsGroup, tr("Rest Group"), kGeoLatticeParamRestGroup,
-                                     tr("The rest points that capture, a group pattern read over the Rest Lattice's points; the deformed "
-                                        "points with the same numbers drive them. Empty is every point."),
-                                     std::string());
+    _restGroup.declare(this, pointsGroup, kGeoLatticeParamRestGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                       tr("The rest points that capture, read over the Rest Lattice's points; the deformed points with the same numbers drive them."));
     std::vector<ChoiceOption> kernels;
     kernels.push_back(ChoiceOption("wyvill", tr("Wyvill").toStdString(),
                                    tr("1 - 4/9 t^6 + 17/9 t^4 - 22/9 t^2, with t the distance over the Radius.").toStdString()));
@@ -855,7 +851,7 @@ GeoLattice::readParams(double time,
 {
     using GeoAttribOps::valueAt;
     GeoLatticeParams p;
-    p.group = valueAt<KnobString, std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     for (int d = 0; d < 3; ++d) {
         const std::size_t i = (std::size_t)d;
         p.divisions[i] = valueAt<KnobInt, int>(_divisions, p.divisions[i], time, view, d);
@@ -870,7 +866,7 @@ GeoLattice::readParams(double time,
     if (mode >= (int)eGeoLatticeModeLattice && mode <= (int)eGeoLatticeModePoints) {
         p.mode = (GeoLatticeModeEnum)mode;
     }
-    p.restGroup = valueAt<KnobString, std::string>(_restGroup, p.restGroup, time, view);
+    p.restGroup = _restGroup.pattern(time, view);
     const int kernel = valueAt<KnobChoice, int>(_kernelFunction, (int)p.kernel, time, view);
     if (kernel >= (int)eGeoCaptureKernelWyvill && kernel <= (int)eGeoCaptureKernelHart) {
         p.kernel = (GeoCaptureKernelEnum)kernel;

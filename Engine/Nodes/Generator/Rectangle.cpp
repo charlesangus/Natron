@@ -59,8 +59,8 @@ RectangleOp::createKnobs(KnobHolder* holder,
     cornerRadius = corner;
     softness = ShapeGenerator::addSoftnessKnob(holder, page, "How far inside the edge, in canonical pixels, the rectangle fades from colour 1 to colour 0. At 0 the edge is hard but antialiased.");
     falloff = ShapeGenerator::addFalloffKnob(holder, page, "The curve the edge follows across its softness.", ShapeFalloff::kFalloffQuadratic);
-    color0 = ShapeGenerator::addColorKnob(holder, page, kRectangleParamColor0, "Color 0", "The colour outside the rectangle.", ShapeGenerator::kColor0Default);
-    color1 = ShapeGenerator::addColorKnob(holder, page, kRectangleParamColor1, "Color 1", "The colour inside the rectangle.", ShapeGenerator::kColor1Default);
+    color0 = ShapeGenerator::addColorKnob(holder, page, kRectangleParamColor0, "Color0", "The colour outside the rectangle.", ShapeGenerator::kColor0Default);
+    color1 = ShapeGenerator::addColorKnob(holder, page, kRectangleParamColor1, "Color1", "The colour inside the rectangle.", ShapeGenerator::kColor1Default);
 }
 
 RectangleOp::Params

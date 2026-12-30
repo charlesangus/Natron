@@ -388,7 +388,7 @@ try:
     def send_mouse(etype, pos, button, buttons):
         graph = root_graph()
         require(graph is not None, "a visible node graph")
-        QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(pos[0], pos[1]), button, buttons,
+        QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(pos[0], pos[1]), graph.viewport().mapToGlobal(QPointF(pos[0], pos[1])), button, buttons,
                                                              Qt.NoModifier))
         QApplication.processEvents()
 
@@ -864,8 +864,9 @@ try:
         require(stub_item is not None, "the Blur's output nub item is found")
         check(stub_item.zValue() > through.zValue(),
               "a node's output nub is drawn above the pipes (z %g over %g)" % (stub_item.zValue(), through.zValue()))
-        into_dot = (dc[0], dc[1] - 70.0)
-        out_of_dot = (dc[0] + 80.0, dc[1])
+        # Near the Dot, clear of the plate its pipes' labels sit on at their middles.
+        into_dot = (dc[0], dc[1] - 35.0)
+        out_of_dot = (dc[0] + 40.0, dc[1])
         app.selectNode(dot, False)
         yield ("sleep", SETTLE_MS)
         for where, pt in (("into", into_dot), ("out of", out_of_dot)):

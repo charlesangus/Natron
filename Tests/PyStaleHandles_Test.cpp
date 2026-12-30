@@ -108,10 +108,10 @@ TEST_F(PyStaleHandlesTest, StaleEffectRaises)
     makeStaleHandles();
     run("assert raisesNoLongerExists(lambda: n.getScriptName()), 'getScriptName'\n"
         "assert raisesNoLongerExists(lambda: n.getLabel()), 'getLabel'\n"
-        "assert raisesNoLongerExists(lambda: n.setLabel('x')), 'setLabel'\n"
         "assert raisesNoLongerExists(lambda: n.getParam('size')), 'getParam'\n"
         "assert raisesNoLongerExists(lambda: n.getParams()), 'getParams'\n"
         "assert raisesNoLongerExists(lambda: n.getInput(0)), 'getInput'\n"
+        "assert raisesNoLongerExists(lambda: n.getContainerGroup()), 'getContainerGroup'\n"
         "assert raisesNoLongerExists(lambda: n.getPosition()), 'getPosition'\n"
         "assert raisesNoLongerExists(lambda: n.getPluginID()), 'getPluginID'\n"
         "assert raisesNoLongerExists(lambda: n.createIntParam('stale', 'Stale')), 'createIntParam'\n"

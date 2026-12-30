@@ -94,7 +94,7 @@ try:
         if os.environ.get("NATRON_GPU", "").strip().lower() == "off":
             return False, "NATRON_GPU=off"
         settings = NatronEngine.natron.getSettings()
-        mode = settings.getParam("gpuComputeMode")
+        mode = settings.getParam("GPUComputeMode")
         mode_label = mode.getOption(mode.get()).lower() if mode is not None else ""
         if "off" in mode_label:
             return False, "the GPU compute preference is %r" % mode_label

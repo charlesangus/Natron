@@ -72,6 +72,26 @@ struct ConnectorHit {
 };
 
 /**
+ * @brief A node's run of variadic inputs, which shows the inputs up to its last connected one,
+ * then one spare to connect next. Every field is -1 when the node has no variadic input.
+ **/
+struct VariadicRun {
+    int first = -1;
+    int last = -1;
+    int lastConnected = -1;
+    // -1 when every input of the run is connected.
+    int spare = -1;
+
+    bool hides(int inputNb) const
+    {
+        return (first >= 0) && (inputNb >= first) && (inputNb <= last) && (inputNb > lastConnected) && (inputNb != spare);
+    }
+};
+
+// Reads the connections the graph draws, so that every node style agrees on the spare.
+VariadicRun variadicRun(const NodePtr& node);
+
+/**
  * @brief How one node places its connectors: the anchor and direction of each input and named
  * output, and which of them lies under a point. Each NodeGui owns one; Edge takes both of its ends
  * from the layouts of the nodes it joins.
@@ -111,6 +131,33 @@ public:
     virtual bool hasOutputEdge() const
     {
         return true;
+    }
+
+    /**
+     * @brief Whether an unconnected input or output is drawn as a dangling edge. When not, its
+     * connector stands for it, and its edge is only drawn while a gesture carries it.
+     **/
+    virtual bool drawsDanglingEdges() const
+    {
+        return true;
+    }
+
+    /**
+     * @brief Whether the layout draws input inputNb at all; the edge of one it does not draw is
+     * hidden.
+     **/
+    virtual bool showsInput(int /*inputNb*/) const
+    {
+        return true;
+    }
+
+    /**
+     * @brief Whether connecting or disconnecting an input can move the node's connectors, so that
+     * the node lays its inputs out again after every connection change.
+     **/
+    virtual bool layoutFollowsConnections() const
+    {
+        return false;
     }
 
     /**

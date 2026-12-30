@@ -9,9 +9,10 @@ The node shares the resampling Filter list and its Lobes, Bicubic B and Bicubic 
 
 The settings panel has three pages:
 
-- **Warp:** what applies to the whole warp: `amount`, `invert`, `layerAmount`, `linkAmount`, `boundaryBBox`, `cropToFormat`,
-  `outputMask`, `edgeMode`, and the mask and mix every staged node has.
-- **Transform:** what transforms the items selected in the curve list: the selected curve's or layer's `translate`, `rotate`, `scale` with `uniform`, `skewx`, `skewy`,
+- **Warp:** what applies to the whole warp: `amount`, `invert`, `layerAmount`, `linkAmount`, `boundaryBbox`, `cropToFormat`,
+  `outputMask`, `outputUV` with `outputUVLayer`, `outputVector` with `outputVectorLayer`, `edgeMode`, the `map` group, closed by default, holding the Map's `mapChannel`, `invertMap`, `mapResponse` and `mapGamma`, and the mask and
+  mix every staged node has.
+- **Transform:** what transforms the items selected in the curve list: the selected curve's or layer's `translate`, `rotate`, `scale` with `uniform`, `skewX`, `skewY`,
   `skewOrder`, `center` and `extraMatrix`. Whether dragging the transform handle updates the
   viewer while it moves is the "Refresh viewer only when editing is finished" preference.
 - **Render:** `solver`, `smoothness`, `curveResolution`, `boundaryCurveResolution`,
@@ -34,7 +35,7 @@ its role.
 
 Links and boundaries are made from a curve's context menu in the panel:
 
-- **Duplicate and Link** copies the one selected curve onto itself, links the original as the
+- **Duplicate And Link** copies the one selected curve onto itself, links the original as the
   source and the copy as the destination, and selects the copy. Nothing moves until the copy is
   edited. It is refused on a curve that is already linked or a boundary.
 - **Link** links two selected unlinked curves, the first selected as the source. The points of the
@@ -42,13 +43,13 @@ Links and boundaries are made from a curve's context menu in the panel:
   to best match the source's shape, so curves drawn separately, from different starting points or
   in opposite directions, can be linked. Refine the pairing with correspondences.
 - **Unlink** removes the links of the selected curves. The curves stay, with no role.
-- **Swap Source/Destination** swaps the two curves of each selected link, keeping how their
+- **Swap Source And Destination** swaps the two curves of each selected link, keeping how their
   points pair.
 - **Toggle Boundary** makes every selected curve a boundary, or none of them when they all are.
   Boundaries must be closed and unlinked.
 - **Toggle Cookie Cutter** makes every selected closed curve a cookie cutter, or none of them
   when they all are.
-- **Link Transform to First** makes every other selected curve or layer take the first one's
+- **Link Transform To First** makes every other selected curve or layer take the first one's
   transform in place of its own; the Transform Link column names it. **Unlink Transform** ends
   the links of the selected items, which keep the values they followed.
 
@@ -69,7 +70,7 @@ auto-keying on, adding or moving a correspondence sets a key at the current fram
 **Boundaries and feather:** with at least one boundary, nothing outside every boundary's feather
 moves. Inside a boundary's curve the warp is whole; between the curve and its feather points it
 eases to nothing along the curve's Feather Fall-off.
-A boundary with no feather cuts the warp off at the curve. Boundary BBox (on by default) holds the
+A boundary with no feather cuts the warp off at the curve. Boundary Bbox (on by default) holds the
 Source format's edges still without masking anything, so the warp fades toward them but the image
 edges stay put. Boundary Curve Resolution is the distance, in full-resolution pixels, between
 samples along each boundary's feather and the format's edges.
@@ -115,6 +116,110 @@ curve's shape, or its destination curve's with Invert on.
 **Crop To Format:** `cropToFormat` (on by default) samples the Source only inside its format,
 counting what is outside as black, and keeps the output inside the format. Off, the warp can pull
 in the Source's pixels outside the format, and the whole region of definition is warped.
+
+**Map:** the optional Map input (input 3, after the Mask) scales the warp per pixel. With m the
+Map value and c the centre of output pixel (x, y), the pixel samples the Source at
+`c + m * (s - c)` instead of s, where the warp alone sends it. The filter footprint follows:
+the Jacobian becomes `I + m * (J - I) + (s - c) ⊗ ∇m`, ∇m being the Map's gradient from its
+neighbouring pixels. Map Channel picks one channel of any of the Map's layers (alpha by default)
+and Invert Map inverts it; the value is clamped to [0, 1] and remapped by Map Gamma and Map
+Response as in IBlur (`Engine/Nodes/Filter/docs/IBlur.md`). Where m is 0 the pixel is the Source
+pixel exactly; where m is 1 and the Map is flat the warp is the unmapped one. With no Map
+connected the whole warp applies and the output is bit for bit the node's without the input.
+A Map Channel that does not resolve, None or a layer the Map lacks, reads black everywhere: no
+warp, or the whole warp with Invert Map on.
+
+- The Map is sampled in output space, at the pixel being written, not where that pixel comes from
+  in the Source. Outside its image the Map follows its own edge mode: under Stretch it repeats its
+  nearest edge pixel, under Black it reads as a black pixel, inverted and remapped like any other
+  (no warp unless Invert Map is on).
+- The gradient makes the Map be read one pixel past the render window. A hard Map edge between
+  black and white tears the image along it where the warp is large; soften the Map to bend the
+  image instead.
+- The Map scales where the Source is sampled, before Crop To Format and before the transforms and
+  warps above the Source are folded in. The cookie cutter mask on `outputMask` is scaled the same
+  way. With the Map connected the node is not folded into a consumer below it, which would sample
+  through its field without the Map.
+- Overlays drawn through the node follow the Map: a point moves by its displacement scaled by the
+  Map value at the point.
+- The host mask and mix apply after the Map, blending the Map-scaled warp with the Source: the Map
+  changes geometry, the mask changes pixels.
+- With motion blur the Map is read once, at the render time, and scales every sub-frame.
+- The Map never makes the node an identity, and it leaves the region of definition as it is: a
+  partly scaled warp lands between each point and its full destination.
+- The GPU reads the Map as an extra input and remaps it with `mapremap.slang`, the CPU's remap
+  operation for operation. One case differs: under Stretch, a render window that misses the Map's
+  image entirely reads black on the GPU, as IDistort's Map does, rather than repeating the edge
+  pixel.
+
+**STMap and IDistort outputs:** the node can write its warp as data, so that the warp can be
+baked, reused over another plate of the same format, or applied further down the graph. Each
+output is off by default and adds a layer to the output beside the warped Source:
+
+- **Output UV** (`outputUV`) writes, to the layer **Output UV Layer** (`outputUVLayer`) picks,
+  where each output pixel samples the Source, normalised to the Source's format: U and V, then
+  B = 0 and A. The default layer is `SplineWarpUV`, four channels U, V, B, A. Fed to an
+  [STMap](STMap.md) over the same Source, with Channel U set to `SplineWarpUV.U` and Channel V to
+  `SplineWarpUV.V`, it rebuilds the warp. The conventions are STMap's: (0, 0) is the bottom-left
+  corner of the Source's format F at the render scale, (1, 1) its top-right corner: a sample point
+  s gives U = (s.x − F.x1) / F.width and V = (s.y − F.y1) / F.height, so a pixel the warp leaves in
+  place holds U = (x + 0.5 − F.x1) / F.width and V = (y + 0.5 − F.y1) / F.height. F falls back to
+  the Source's region of definition when the Source has no format. U and V do not depend on the
+  render scale.
+- **Output Vector** (`outputVector`) writes, to the layer **Output Vector Layer**
+  (`outputVectorLayer`) picks, how far each output pixel samples the Source from its own centre:
+  X = s.x − (x + 0.5) and Y = s.y − (y + 0.5), s being the sample point, in full-resolution pixels
+  at any render scale. The default layer is `SplineWarpVector`, two channels X and Y. Fed to an
+  [IDistort](IDistort.md) over the same Source, with Channel U set to `SplineWarpVector.X`,
+  Channel V to `SplineWarpVector.Y`, UV Offset 0 and UV Scale 1, it rebuilds the warp: IDistort
+  samples at the pixel centre plus the offset times the render scale. These are backward vectors;
+  the layer is not the `forward` or `backward` motion layer.
+
+Each layer selector is enabled while its knob is on. It lists the project's layers, and
+"New layer..." makes a new one, which then holds the data. The colour layer is refused, and so are
+`outputMask`'s layer and, for Output Vector, Output UV's layer: one layer holds one output. The
+UVs go to the first four channels of the layer chosen, the vectors to its first two; other
+channels get 0. On a one-channel layer only U, or X, is kept. The default layers are added to the
+project's layers while they are selected.
+
+Both layers carry this node's warp as the colour output shows it: the links and their amounts,
+Amount, Invert, the boundaries, the Map, Crop To Format and the draft field during a drag. With
+motion blur each coordinate is the average of the sub-frames' coordinates. With Output Warped off
+the UVs are each pixel's own centre and the vectors 0. Turning either output on stops the node
+being folded into a consumer below it, and stops it being an identity.
+
+- The host mask and mix, and the channel checkboxes, do not apply to the data layers: every
+  channel of them is written, unblended. The Map scales them, as it scales the warp.
+- Transforms and warps above the Source that the node would fold into its resample are left out:
+  the coordinates are relative to the Source input as it arrives, as STMap and IDistort see it.
+- Crop To Format under Black: where the warp samples outside the format, the UVs keep that outside
+  coordinate and A is 0. A is 1 only for a coordinate inside the format's pixels, its left and
+  bottom edges included and its right and top edges not; with motion blur it is decided on the
+  averaged coordinate, so it is always 0 or 1. STMap's UV Alpha (on by default) reads that A, as it reads the fourth
+  channel of any four-channel layer, and blacks those pixels out as the warp does. IDistort has no
+  alpha to gate on, so its rebuild shows the Source's pixels there, or its edge mode past them.
+  Under Stretch both layers hold the coordinate clamped into the format, which both rebuilds
+  reproduce.
+- BBox Union can grow the output past the Source's region of definition. IDistort's output keeps
+  its Source's region of definition, so its rebuild loses what lies outside it. STMap covers its UV
+  input's format by default; Format From UV RoD keeps the rest.
+- The rebuilds match the warp exactly with the Impulse filter. With a filter they match where the
+  footprints agree: STMap and IDistort size theirs from neighbouring pixels' coordinates, the warp
+  from its field's Jacobian, which differs near pins, boundaries and folds.
+- Both layers render on the GPU as on the CPU. They read no Source, so they stay on the GPU under a
+  mix or over warps concatenated from upstream.
+
+Tolerance:
+
+| Node (ID) | Class | Test constant | Notes |
+|---|---|---|---|
+| SplineWarp (SplineWarp) | exact | `ParityTolerance::exact()` | Map: a black Map against the Source, a white Map and a disconnected Map against no Map, a Map of 0.5 (impulse) against `Resampler::interpolate()` halfway, the Map outside its image, Invert Map, an unresolved channel, two tiles against the whole window, a Mask after the Map against the Source and the unmasked render (`NativeSplineWarpMap_Test.cpp`) |
+| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()`, exact for impulse | Map: mip 1 against the downscaled full-resolution render, a Ramp Map at mip 1 against `Resampler::interpolateSuper()` with the Map-scaled Jacobian, Mix 0.5 after the Map, a black Map with motion blur against the Source (`NativeSplineWarpMap_Test.cpp`) |
+| SplineWarp (SplineWarp) | measured | `kWarpTolerance` (1e-4, CPU) | Map: a Map of 0.5 with motion blur against the warp moved halfway, whose coordinates round differently (`NativeSplineWarpMap_Test.cpp`) |
+| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()` | the GPU against the CPU with a Map under each filter and solver, disconnected again, outside its image under Black and Stretch, inverted, an unresolved channel, gamma with Smooth and from another channel, motion blur, Mask and Mix, the outputMask plane, a Transform or SplineWarp concatenated into a mapped warp, a mapped SplineWarp above another one (`NativeSplineWarpGpu_Test.cpp`) |
+| SplineWarp (SplineWarp) | exact | `ParityTolerance::exact()` | Output UV and Output Vector, impulse: STMap of the UV layer and IDistort of the vector layer against the warp, on both solvers, with Amount 0.5, Invert and a Map of 0.5, at mip 1, and the Black crop's A = 0 pixels through STMap's UV Alpha, the format's right and top edges included; under motion blur A is 0 or 1 by the averaged coordinate (`NativeSplineWarpOutputs_Test.cpp`) |
+| SplineWarp (SplineWarp) | measured | `kCubicTolerance` (2e-3) and `kCoordTolerance` (1e-4), CPU | Output UV and Output Vector, cubic: the rebuilds against the warp where the footprints agree; elsewhere the warp and the rebuild each against `Resampler::interpolateSuper()` of the Source with its own Jacobian; a translation's constant vectors at mip 0 and 1; motion blur against the hand-averaged coordinates of the sub-frames (`NativeSplineWarpOutputs_Test.cpp`) |
+| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()` | Output UV and Output Vector, the GPU against the CPU: both solvers under Impulse and Cubic, at mip 1, with a Map plain and inverted, under a mask and mix, with motion blur with and without a Map, and Crop To Format under Black and Stretch, with motion blur across the Black crop (`NativeSplineWarpGpu_Test.cpp`) |
 
 **Transform page:** every curve and layer has its own transform, applied before the warp: a
 transformed destination curve moves the warp with it. The page shows and edits the selected item's
@@ -167,6 +272,12 @@ step. Correspondences keep their keys.
 
 ## Notes
 
+- SplineWarp concatenates: transforms and warps above the Source fold into its resample, and a
+  consumer below it samples through its field, so the image is resampled once. A mask, a mix below
+  1, a partial channel selection or motion blur over a non-matrix chain stops it, and a connected
+  Map stops the consumer below. The GPU does the
+  same with `warpchain.slang`, and the consumer weighs what SplineWarp would have
+  (`Tests/Native/NativeSplineWarpGpu_Test.cpp`, `Tests/WarpChainGpuPlacement_Test.cpp`).
 - `curveResolution` and `boundaryCurveResolution` are distances in pixels between samples (default
   4).
 - `solver` defaults to Thin Plate Spline; Mesh is the triangle mesh solver.

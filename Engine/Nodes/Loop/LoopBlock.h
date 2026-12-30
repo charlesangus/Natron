@@ -42,16 +42,19 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief The end node of a loop block: an image loop, a geometry for-each or a geometry solver.
- * The node graph draws a hull around each block, knobs of its body can be driven from its
- * variables, and its driven-knob table lists them, whatever the kind of block.
+ * @brief A node of a block the node graph draws a hull around: the end of an image loop, a
+ * geometry for-each, a geometry solver or a kernel loop, or the begin of a kernel loop. The hull
+ * takes its colour from the block's name and encloses what the end's body inputs lead up to.
  **/
-class LoopBlockEnd {
+class LoopBlockOutline {
 public:
-    virtual ~LoopBlockEnd();
+    virtual ~LoopBlockOutline();
 
-    /** @brief The block of node's effect, or null when node does not end one. */
-    static LoopBlockEnd* of(const NodePtr& node) WARN_UNUSED_RETURN;
+    /** @brief node's effect when it ends a block the node graph outlines, else null. */
+    static LoopBlockOutline* endOf(const NodePtr& node) WARN_UNUSED_RETURN;
+
+    /** @brief Whether node begins a block the node graph outlines, of any kind. */
+    static bool isBegin(const NodePtr& node) WARN_UNUSED_RETURN;
 
     /** @brief The name of the loops.<name>.* variables the block sets; empty when it sets none. */
     virtual std::string getBlockLoopName() const = 0;
@@ -61,6 +64,38 @@ public:
 
     /** @brief The knob holding the block's name. */
     virtual KnobStringPtr getBlockNameKnob() const = 0;
+
+    /**
+     * @brief The inputs of the end its block's body feeds: its first by default, the others being
+     * fed from outside the block.
+     **/
+    virtual std::vector<int> getBlockBodyInputs() const;
+
+protected:
+    // One effect class can make both the begins and the ends of a kind, or nodes of no block.
+    virtual bool endsOutlinedBlock() const
+    {
+        return true;
+    }
+
+    virtual bool beginsOutlinedBlock() const
+    {
+        return false;
+    }
+};
+
+/**
+ * @brief The end node of a loop block the render runs: an image loop, a geometry for-each or a
+ * geometry solver. Knobs of its body can be driven from its variables, and its driven-knob table
+ * lists them, whatever the kind of block.
+ **/
+class LoopBlockEnd
+    : public LoopBlockOutline {
+public:
+    virtual ~LoopBlockEnd();
+
+    /** @brief The block of node's effect, or null when node does not end one. */
+    static LoopBlockEnd* of(const NodePtr& node) WARN_UNUSED_RETURN;
 
     /** @brief The variables each iteration sets as loop.* and loops.<name>.*. */
     virtual const std::vector<std::string>& getBlockVariables() const = 0;
@@ -142,7 +177,8 @@ const std::vector<std::string>& allVariables() WARN_UNUSED_RETURN;
 
 /**
  * @brief current when no other block end in end's group is named so, else the first free
- * loop<N>. Block names share the loops.<name>.* variables, so they are unique across kinds.
+ * loop<N>. Block names share the loops.<name>.* variables, so they are unique across kinds, and
+ * every end the node graph outlines counts, kernel loops included.
  **/
 std::string freeName(const NodePtr& end,
                      const std::string& current) WARN_UNUSED_RETURN;

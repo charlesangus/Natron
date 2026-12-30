@@ -1283,11 +1283,11 @@ ColorEqualizer::initializeKnobs()
         double maximum;
         const char* hint;
     } groups[3] = {
-        { kColorEqualizerTabHue, "Hue", kColorEqualizerParamHuePrefix, "Hue", _hue, defaults.hue, -180., 180.,
+        { kColorEqualizerTabHue, "Hue Nodes", kColorEqualizerParamHuePrefix, "Hue", _hue, defaults.hue, -180., 180.,
           "The hue shift, in degrees, of the colours of this node's hue." },
-        { kColorEqualizerTabSaturation, "Saturation", kColorEqualizerParamSaturationPrefix, "Saturation", _saturation, defaults.saturation, 0., 2.,
+        { kColorEqualizerTabSaturation, "Saturation Nodes", kColorEqualizerParamSaturationPrefix, "Saturation", _saturation, defaults.saturation, 0., 2.,
           "The saturation gain of the colours of this node's hue: 1 leaves them, 0 removes it; darktable's 0 % is 1." },
-        { kColorEqualizerTabBrightness, "Brightness", kColorEqualizerParamBrightnessPrefix, "Brightness", _brightness, defaults.brightness, 0., 2.,
+        { kColorEqualizerTabBrightness, "Brightness Nodes", kColorEqualizerParamBrightnessPrefix, "Brightness", _brightness, defaults.brightness, 0., 2.,
           "The brightness gain of the colours of this node's hue: 1 leaves them; darktable's 0 % is 1." },
     };
     for (const auto& g : groups) {

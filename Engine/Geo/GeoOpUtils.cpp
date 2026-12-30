@@ -229,6 +229,47 @@ compareValues(const T& a,
     return false;
 }
 
+// The group a comparison of a group_<name> attribute reads, found as selectByCompare() finds attributes; null when
+// an attribute of that name exists or no such group does.
+const GeoElementGroup*
+comparedGroup(const GeoDetail& detail,
+              GeoAttribClassEnum cls,
+              const std::string& attribute,
+              bool* viaPoint)
+{
+    *viaPoint = false;
+    const std::string_view name = geoGroupAttributeName(attribute);
+    if (name.empty() || cls == eGeoAttribClassDetail || detail.findAttribute(cls, attribute)) {
+        return nullptr;
+    }
+    if (const GeoElementGroup* group = detail.findGroup(cls, name)) {
+        return group;
+    }
+    if (cls == eGeoAttribClassVertex && !detail.findAttribute(eGeoAttribClassPoint, attribute)) {
+        *viaPoint = true;
+        return detail.findGroup(eGeoAttribClassPoint, name);
+    }
+
+    return nullptr;
+}
+
+bool
+evalGroupCompare(const GeoElementGroup& group,
+                 GeoOffset offset,
+                 const GeoAttribCompare& compare)
+{
+    if (compare.component != 0) {
+        return false;
+    }
+    char* end = nullptr;
+    const double value = std::strtod(compare.value.c_str(), &end);
+    if (compare.value.empty() || end != compare.value.c_str() + compare.value.size()) {
+        return false;
+    }
+
+    return compareValues<double>(group.contains(offset) ? 1. : 0., value, compare.op);
+}
+
 bool
 selectByCompare(const GeoDetail& detail,
                 GeoAttribClassEnum cls,
@@ -241,6 +282,16 @@ selectByCompare(const GeoDetail& detail,
         return false;
     }
     const GeoIndexMap& map = detail.indexMap(cls);
+    bool viaPoint = false;
+    if (const GeoElementGroup* group = comparedGroup(detail, cls, compare.attribute, &viaPoint)) {
+        map.forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
+            if (evalGroupCompare(*group, viaPoint ? detail.vertexPoint(offset) : offset, compare)) {
+                out[std::size_t(offset)] = 1;
+            }
+        });
+
+        return true;
+    }
     if (const GeoAttribute* a = detail.findAttribute(cls, compare.attribute)) {
         map.forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
             if (geoEvalAttribCompare(*a, std::size_t(offset), compare)) {
@@ -639,6 +690,17 @@ geoParseAttribCompare(std::string_view text,
     return fail();
 }
 
+std::string_view
+geoGroupAttributeName(std::string_view attributeName)
+{
+    constexpr std::string_view prefix = "group_";
+    if (attributeName.size() <= prefix.size() || attributeName.substr(0, prefix.size()) != prefix) {
+        return std::string_view();
+    }
+
+    return attributeName.substr(prefix.size());
+}
+
 bool
 geoEvalAttribCompare(const GeoAttribute& attribute,
                      std::size_t offset,
@@ -889,6 +951,61 @@ geoPromotedDesc(const GeoAttributeDesc& a,
     }
 
     return out;
+}
+
+std::vector<std::size_t>
+geoVertexSourceOffsets(const GeoDetail& detail,
+                       GeoAttribClassEnum cls,
+                       std::span<const std::size_t> vertices)
+{
+    std::vector<std::size_t> sources(vertices.size(), 0);
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        switch (cls) {
+        case eGeoAttribClassVertex:
+            sources[i] = vertices[i];
+            break;
+        case eGeoAttribClassPoint:
+            sources[i] = std::size_t(detail.vertexPoint(GeoOffset(vertices[i])));
+            break;
+        case eGeoAttribClassPrimitive:
+            sources[i] = std::size_t(detail.vertexPrimitive(GeoOffset(vertices[i])));
+            break;
+        case eGeoAttribClassDetail:
+            break;
+        }
+    }
+
+    return sources;
+}
+
+bool
+geoSpreadAttribute(GeoDetailBuilder& builder,
+                   GeoAttribClassEnum from,
+                   GeoAttribClassEnum to,
+                   std::string_view name)
+{
+    const bool toVertices = (to == eGeoAttribClassVertex) && (from != eGeoAttribClassVertex);
+    const bool fromDetail = (from == eGeoAttribClassDetail) && (to != eGeoAttribClassDetail);
+    if (!toVertices && !fromDetail) {
+        return false;
+    }
+    const GeoDetail& detail = builder.detail();
+    const GeoAttribute* found = detail.findAttribute(from, name);
+    if (!found || detail.findAttribute(to, name)) {
+        return false;
+    }
+    const GeoAttribute source = *found;
+    const std::vector<std::size_t> targets = geoLiveOffsets(detail.indexMap(to));
+    const std::vector<std::size_t> sources = toVertices ? geoVertexSourceOffsets(detail, from, targets) : std::vector<std::size_t>(targets.size(), 0);
+    GeoAttribute& added = builder.addAttribute(to, source.desc());
+    // A default can only be set on an empty attribute; the size is restored before finish() checks it.
+    const std::size_t size = added.size();
+    added.resize(0);
+    geoAdoptDefault(source, added);
+    added.resize(size);
+    geoCopyAttributeElements(source, sources, added, targets);
+
+    return true;
 }
 
 void
@@ -1493,134 +1610,65 @@ geoSelectEdges(const GeoDetail& detail,
     return true;
 }
 
-namespace {
-
-struct GuessTerm {
-    bool classified = false;
-    GeoGroupTypeEnum type = eGeoGroupTypePoints;
-};
-
-GuessTerm
-classifyTerm(const GeoDetail& detail,
-             std::string_view token)
-{
-    GuessTerm term;
-    if (token.empty() || token == "*") {
-        return term;
-    }
-    const auto set = [&](GeoGroupTypeEnum type) {
-        term.classified = true;
-        term.type = type;
-    };
-    if (token.front() == '@') {
-        GeoAttribCompare compare;
-        std::string ignored;
-        if (!geoParseAttribCompare(token, &compare, &ignored)) {
-            return term;
-        }
-        if (detail.findAttribute(eGeoAttribClassPrimitive, compare.attribute)) {
-            set(eGeoGroupTypePrimitives);
-        } else if (detail.findAttribute(eGeoAttribClassPoint, compare.attribute)) {
-            set(eGeoGroupTypePoints);
-        }
-
-        return term;
-    }
-    if (token.size() > 1 && token.front() == 'p' && std::isdigit((unsigned char)token[1])) {
-        set(eGeoGroupTypeEdges);
-
-        return term;
-    }
-    if (std::isdigit((unsigned char)token.front())) {
-        return term;
-    }
-    const auto matches = [&](const std::vector<std::string>& names) {
-        return std::any_of(names.begin(), names.end(), [&](const std::string& n) {
-            return geoGlobMatch(token, n);
-        });
-    };
-    if (matches(detail.groupNames(eGeoAttribClassPrimitive))) {
-        set(eGeoGroupTypePrimitives);
-    } else if (matches(detail.groupNames(eGeoAttribClassPoint))) {
-        set(eGeoGroupTypePoints);
-    } else if (matches(detail.edgeGroupNames())) {
-        set(eGeoGroupTypeEdges);
-    }
-
-    return term;
-}
-
-const char*
-groupTypeName(GeoGroupTypeEnum type)
-{
-    switch (type) {
-    case eGeoGroupTypePoints:
-        return "points";
-    case eGeoGroupTypePrimitives:
-        return "primitives";
-    case eGeoGroupTypeEdges:
-        return "edges";
-    case eGeoGroupTypeGuess:
-        break;
-    }
-
-    return "guess";
-}
-
-} // anonymous namespace
-
 bool
-geoGuessGroupType(const GeoDetail& detail,
-                  std::string_view pattern,
-                  std::span<const GeoGroupTypeEnum> allowed,
-                  GeoGroupTypeEnum fallback,
-                  GeoGroupTypeEnum* type,
-                  std::string* error)
+geoEditEdgePattern(const GeoDetail& detail,
+                   const std::string& pattern,
+                   std::span<const GeoEdge> add,
+                   std::span<const GeoEdge> remove,
+                   std::string* out,
+                   std::string* error)
 {
-    const auto isAllowed = [&](GeoGroupTypeEnum t) {
-        return std::find(allowed.begin(), allowed.end(), t) != allowed.end();
-    };
-    bool found = false;
-    GeoGroupTypeEnum resolved = fallback;
-    std::string firstTerm;
-    for (std::string_view token : geoSplitPattern(pattern)) {
-        std::string_view bare = token;
-        if (!bare.empty() && bare.front() == '^') {
-            bare.remove_prefix(1);
-        }
-        if (!bare.empty() && bare.front() == '!') {
-            bare.remove_prefix(1);
-        }
-        const GuessTerm term = classifyTerm(detail, bare);
-        if (!term.classified) {
-            continue;
-        }
-        if (!isAllowed(term.type)) {
-            if (error) {
-                *error = "\"" + std::string(token) + "\" selects " + groupTypeName(term.type) + ", which this node does not take";
+    const std::vector<std::string_view> tokens = geoSplitPattern(pattern);
+    std::set<GeoEdge> current;
+    if (!tokens.empty() && !geoSelectEdges(detail, pattern, &current, error)) {
+        return false;
+    }
+    const std::set<GeoEdge> removing(remove.begin(), remove.end());
+    std::set<GeoEdge> edited = current;
+    std::vector<GeoEdge> added;
+    std::vector<GeoEdge> removed;
+    if (!add.empty()) {
+        const std::set<GeoEdge> all = geoAllEdges(detail);
+        for (const GeoEdge& e : add) {
+            if (all.count(e) && !removing.count(e) && edited.insert(e).second) {
+                added.push_back(e);
             }
-
-            return false;
-        }
-        if (!found) {
-            found = true;
-            resolved = term.type;
-            firstTerm = std::string(token);
-        } else if (term.type != resolved) {
-            if (error) {
-                *error = "the group mixes " + std::string(groupTypeName(resolved)) + " (\"" + firstTerm + "\") and " + groupTypeName(term.type) + " (\"" + std::string(token) + "\"); set the group type instead of guessing";
-            }
-
-            return false;
         }
     }
-    if (!found && !isAllowed(fallback) && !allowed.empty()) {
-        resolved = allowed.front();
+    for (const GeoEdge& e : removing) {
+        if (edited.erase(e)) {
+            removed.push_back(e);
+        }
     }
-    *type = resolved;
+    if (added.empty() && removed.empty()) {
+        *out = pattern;
+
+        return true;
+    }
+    const std::vector<GeoEdge> editedList(edited.begin(), edited.end());
+    const std::string rewritten = geoEncodeEdgePattern(detail, editedList, true);
+    const std::vector<GeoEdge> currentList(current.begin(), current.end());
+    const std::string canonical = geoEncodeEdgePattern(detail, currentList, true);
+    if (edited.empty() || (tokens == geoSplitPattern(canonical))) {
+        *out = rewritten;
+
+        return true;
+    }
+    std::string text = pattern;
+    if (!added.empty()) {
+        std::sort(added.begin(), added.end());
+        text += " " + geoEncodeEdgePattern(detail, added, false);
+    }
+    if (!removed.empty()) {
+        for (std::string_view path : geoSplitPattern(geoEncodeEdgePattern(detail, removed, false))) {
+            text += " ^";
+            text += path;
+        }
+    }
+    *out = text;
 
     return true;
-}
+} // geoEditEdgePattern
 
 namespace {
 

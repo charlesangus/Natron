@@ -40,6 +40,7 @@
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
+#include "GLTestSupport.h"
 #include "GlHostWrapTestEffect.h"
 #include "NativeParity.h"
 #include "RenderBothWays.h"
@@ -76,43 +77,23 @@ const char* const kGLRenderingDisabledMessage = "OpenGL loaded, but OpenGL rende
 
 const double kTime = 1.;
 
-// Without OpenGL the tests print a skip line and pass, so that ctest runs without a display stay green;
-// NATRON_TEST_REQUIRE_GL=1 turns that into a failure, so a run meant to exercise GL cannot pass vacuously.
 bool
 skipWithoutOpenGL(const char* testName,
                   bool available,
                   const char* failureMessage = kNoOpenGLMessage)
 {
-    if (available) {
-        return false;
-    }
-    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
-    if (require && (std::strcmp(require, "1") == 0)) {
-        ADD_FAILURE() << failureMessage;
-
-        return true;
-    }
-    std::cout << "[  SKIPPED ] GlHostWrap." << testName
-              << ": OpenGL not available; run under Tests/gui/run-gl-tests.sh with NATRON_TEST_REQUIRE_GL=1"
-              << std::endl;
-
-    return true;
+    return skipTestWithoutOpenGL("GlHostWrap", testName, available, failureMessage);
 }
 
-// Forces GL rendering on in the GPU context pool and in the project, and raises the thread pool to at least 2 threads,
+// Forces GL rendering on in the GPU context pool and raises the thread pool to at least 2 threads,
 // restoring all of it however the test exits. Under Mesa llvmpipe the pool reports GL rendering disabled, which
 // leaves nothing for these tests to exercise.
 class OpenGLRenderingGuard {
 public:
-    explicit OpenGLRenderingGuard(const ProjectPtr& project)
-        : _projectKnob(project->getKnobByNameAndType<KnobChoice>("gpuRendering"))
-        , _savedProject(_projectKnob ? _projectKnob->getValue() : 0)
-        , _savedPoolSize(QThreadPool::globalInstance()->maxThreadCount())
+    OpenGLRenderingGuard()
+        : _savedPoolSize(QThreadPool::globalInstance()->maxThreadCount())
     {
         appPTR->getGPUContextPool()->setRenderingEnabledForTests(true);
-        if (_projectKnob) {
-            _projectKnob->setValue(0);
-        }
         if (_savedPoolSize < 2) {
             QThreadPool::globalInstance()->setMaxThreadCount(2);
         }
@@ -121,23 +102,13 @@ public:
     ~OpenGLRenderingGuard()
     {
         QThreadPool::globalInstance()->setMaxThreadCount(_savedPoolSize);
-        if (_projectKnob) {
-            _projectKnob->setValue(_savedProject);
-        }
         appPTR->getGPUContextPool()->setRenderingEnabledForTests(std::nullopt);
-    }
-
-    bool isValid() const
-    {
-        return bool(_projectKnob);
     }
 
     OpenGLRenderingGuard(const OpenGLRenderingGuard&) = delete;
     OpenGLRenderingGuard& operator=(const OpenGLRenderingGuard&) = delete;
 
 private:
-    KnobChoicePtr _projectKnob;
-    int _savedProject;
     int _savedPoolSize;
 };
 
@@ -287,12 +258,9 @@ protected:
         channelSet->setLayer(0, kNatronColorViewRGBA, &channels);
     }
 
-    void setGpuRendering(const NodePtr& effect,
-                         bool enabled)
+    void setGpuRendering(bool enabled)
     {
-        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(effect->getKnobByName("enableGPURendering"));
-        ASSERT_TRUE(bool(knob));
-        knob->setValueFromID(enabled ? "Enabled" : "Disabled", 0);
+        appPTR->getGPUContextPool()->setRenderingEnabledForTests(enabled);
     }
 
     // Renders the graph on the GPU and again on the CPU and requires the same pixels. Returns the CPU render, for
@@ -304,8 +272,7 @@ protected:
         if (skipWithoutOpenGL(testName, appPTR->isOpenGLLoaded())) {
             return;
         }
-        OpenGLRenderingGuard guard(getApp()->getProject());
-        ASSERT_TRUE(guard.isValid());
+        OpenGLRenderingGuard guard;
         if (skipWithoutOpenGL(testName, appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
             return;
         }
@@ -316,7 +283,7 @@ protected:
         GpuPlacementOffGuard cpuPlacement;
         appPTR->getGPUContextPool()->clear();
 
-        ASSERT_NO_FATAL_FAILURE(setGpuRendering(setup.effect, true));
+        ASSERT_NO_FATAL_FAILURE(setGpuRendering(true));
         GlHostWrapTestEffect::glRenders() = 0;
         GlHostWrapTestEffect::cpuRenders() = 0;
         const Rendered gl = renderFrame(setup.effect, window);
@@ -326,7 +293,7 @@ protected:
         ASSERT_EQ(eStorageModeRAM, gl.storage) << "the GL pass output is not in RAM";
         ASSERT_TRUE(gl.ok);
 
-        ASSERT_NO_FATAL_FAILURE(setGpuRendering(setup.effect, false));
+        ASSERT_NO_FATAL_FAILURE(setGpuRendering(false));
         GlHostWrapTestEffect::glRenders() = 0;
         const Rendered cpu = renderFrame(setup.effect, window);
         ASSERT_TRUE(cpu.error.empty()) << "CPU pass: " << cpu.error;

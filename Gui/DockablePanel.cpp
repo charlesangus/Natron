@@ -62,6 +62,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/ViewIdx.h"
 
 #include "Gui/Button.h"
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/CurveGui.h"
 #include "Gui/DockablePanelPrivate.h"
 #include "Gui/DockablePanelTabWidget.h"
@@ -329,8 +330,8 @@ DockablePanel::DockablePanel(Gui* gui,
             _imp->_editButton->setIconSize(mediumIconSize);
             _imp->_editButton->setCheckable(true);
             _imp->_editButton->setFocusPolicy(Qt::NoFocus);
-            _imp->_editButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Edit the user parameters of this panel: "
-                                                                                    "add them from the palette, select one to change its "
+            _imp->_editButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Knob Edit Mode: edit the user parameters of this panel. "
+                                                                                    "Add them from the palette, select one to change its "
                                                                                     "properties, drag to reorder. Drag a parameter in from "
                                                                                     "another panel to link to it, or Ctrl-drag it for an "
                                                                                     "independent copy; a drag from one dimension adds the "
@@ -929,7 +930,7 @@ DockablePanel::onLineEditNameEditingFinished()
     }
     if ( NATRON_PYTHON_NAMESPACE::isKeyword(newName.toStdString()) ) {
         _imp->_nameLineEdit->setText(oldName);
-        Dialogs::errorDialog(_imp->_pluginLabel.toStdString(), newName.toStdString() + " is a Python keyword");
+        Notifications::error(_imp->_pluginLabel.toStdString(), newName.toStdString() + " is a Python keyword");
 
         return;
     }
@@ -1477,6 +1478,8 @@ DockablePanel::openFloating()
     }
     if (wasClosed) {
         setClosedInternal(false);
+    } else if (_imp->_gui) {
+        EditModeKnobSelection::handlePanelOpened(_imp->_gui, this);
     }
     if (_imp->_minimized) {
         if (_imp->_minimize) {
@@ -1948,7 +1951,7 @@ DockablePanel::onRightClickMenuRequested(const QPoint & pos)
     const bool isProject = dynamic_cast<Project*>(_imp->_holder) != 0;
     if (isProject) {
         Menu menu(this);
-        QAction* userParams = new QAction(tr("Edit parameters"), &menu);
+        QAction* userParams = new QAction(tr("Knob Edit Mode"), &menu);
         userParams->setCheckable(true);
         userParams->setChecked(_imp->_editMode && _imp->_editMode->isActive());
         userParams->setEnabled(canEditUserKnobs());
@@ -1959,7 +1962,7 @@ DockablePanel::onRightClickMenuRequested(const QPoint & pos)
     } else if (isEffect) {
         Menu menu(this);
         //menu.setFont( QFont(appFont,appFontSize) );
-        QAction* userParams = new QAction(tr("Edit parameters"), &menu);
+        QAction* userParams = new QAction(tr("Knob Edit Mode"), &menu);
         userParams->setCheckable(true);
         userParams->setChecked(_imp->_editMode && _imp->_editMode->isActive());
         userParams->setEnabled(canEditUserKnobs());

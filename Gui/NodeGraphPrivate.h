@@ -60,11 +60,13 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Gui/ConnectorCycle.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/NodeGraphItemGrid.h"
 #include "Gui/NodeGraphPickUp.h"
 #include "Gui/NodeGraphShake.h"
 #include "Gui/NodeGraphUndoRedo.h" // NodeGuiPtr
+#include "Gui/NodeGraphViewHistory.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -260,6 +262,7 @@ public:
 };
 
 class GpuRegionOverlay;
+class NodeGraphDiffOverlay;
 // An empty item that only parents a kind of item apart from the nodes, at the nodes' origin.
 // Qt keeps an item's children in one list that it renumbers or re-sorts as children come, go or
 // change z, so the edges and arrows of a large graph would make every such change to the nodes
@@ -303,6 +306,8 @@ public:
     QPointF _lastSelectionStartPointScene;
     EventStateEnum _evtState;
     Edge* _arrowSelected;
+    // The node showCarriedEdge() keeps an edge drawn for, null when there is none.
+    NodeGuiWPtr _carriedEdgeNode;
     mutable QMutex _nodesMutex;
     IndexedNodeGuiList _nodes;
     IndexedNodeGuiList _nodesTrash;
@@ -314,6 +319,12 @@ public:
     LoopBlockOverlay* _loopBlocks;
     bool _selectionChangeScheduled = false;
     GpuRegionOverlay* _gpuRegions;
+    NodeGraphDiffOverlay* _diffOverlay;
+    MergeConflictPreview* mergePreview = nullptr;
+    MergePopover* mergePopover = nullptr;
+    NodeGraphMergeBar* mergeBar = nullptr;
+    // The node Next and Previous step from: the last one they went to.
+    std::string mergeCursorId;
     NodeGraphLowDetailLayer* lowDetailEdgeLayer;
     NodeGraphLowDetailLayer* lowDetailNodeLayer;
     QGraphicsItem* edgeLayer = nullptr;
@@ -408,23 +419,21 @@ public:
     // The folded port node listing the ports the dragged pipe can reach.
     NodeGuiWPtr _revealedPortNode;
 
-    // After a shift-drop created a node, the connection moves among the ports of that node that can
-    // take it until the user confirms or cancels. The wire is a part of entry, which must stay the
-    // undo history's newest entry while the cycle lasts.
-    struct PortCycle {
-        NodeGuiWPtr created;
-        std::vector<ConnectorHit> ports;
-        std::size_t current = 0;
-        PortWireCommand* wire = nullptr;
-        const QUndoCommand* entry = nullptr;
-        NodeGuiWPtr liftedNode;
-        int liftedInput = -1;
-    };
-    std::optional<PortCycle> _portCycle;
+    // After a gesture created a node, the connection moves among that node's connectors that can
+    // take it until the user confirms or cancels.
+    ConnectorCycle _connectorCycle { _publicInterface };
+    // Ends the cycle as soon as the undo history changes under it.
+    QMetaObject::Connection _connectorCycleHistoryConnection;
+    // While the plain Tab menu's choice runs with one node selected; and the node it created that
+    // recorded a cycle, which starts once the choice's undo entry is closed.
+    bool _tabCreationCycleArmed = false;
+    NodeGuiWPtr _tabCreationCycleNode;
     // The edge a click at the cursor would pick up, highlighted while no button is down. Held by
     // node and input number (-1 for the output stub), like the picked-up arrow.
     NodeGuiWPtr _hoverEdgeNode;
     int _hoverEdgeInput = -1;
+    // The vertical node whose connector name is shown under the cursor.
+    NodeGuiWPtr _connectorNameNode;
 
     NodeGuiPtr _backdropResized; //< the backdrop being resized
     UndoGesture _dragGesture; //< from a press to its release, so one resize drag is one undo step
@@ -442,6 +451,7 @@ public:
     bool _bendPointsVisible;
     bool _knobLinksVisible;
     double _accumDelta;
+    NodeGraphViewHistory _viewHistory;
     bool _detailsVisible;
     QPointF _deltaSinceMousePress; //< mouse delta since last press
     // Where each node a drag has moved stood when the drag first moved it. Backdrop contents move
@@ -449,6 +459,9 @@ public:
     // the undo, Alt's snap-back and Escape all work from these rather than from one delta.
     std::map<NodeGuiPtr, QPointF> _dragPickupPositions;
     bool _hasMovedOnce;
+    // Set by a plain press on an already-selected item of a multi-selection; a release without a drag
+    // collapses the selection to it.
+    NodeGuiWPtr _clickCollapseItem;
     // Weak because a Viewer destroyed outright has already dropped its node when its tab goes,
     // so neither the tab removal nor the tab's destructor can tell which group's graph to clear.
     QPointer<ViewerTab> lastSelectedViewer;
@@ -604,6 +617,18 @@ public:
                             std::list<std::pair<std::string, NodeGuiPtr> > *newNodes);
 
     /**
+     * @brief The fully qualified name of the graph's group, empty for the project's top level.
+     **/
+    std::string groupPath() const;
+
+    /**
+     * @brief Creates one Link per Anchor of clipboard, side by side around scenePos, each connected to
+     * the anchor it names at this graph's level as Link::reconnectToAnchor finds it, else left an
+     * orphan that warns. Pushes no undo command.
+     **/
+    void pasteAnchorsAsLinks(const NodeClipBoard& clipboard, const QPointF& scenePos, NodesGuiList* links);
+
+    /**
      * @brief Create a new node given the serialization of another one
      * @param sourceNode[in] The node internalSerialization was made from, if known.
      * @param offset[in] The offset applied to the new node position relative to the serialized node's position.
@@ -611,14 +636,24 @@ public:
      * @param linkedNodes[out] If not null, each new node that is to become a Linked Node of its source node,
      * children of a group included, is appended to it with that source node, for the caller to link once
      * every node is created. Dots are copied but not linked.
+     * @param anchorIds[in] How the new Anchors, children of a group included, take their anchor IDs.
      **/
+    enum PasteAnchorIdsEnum {
+        // Every new Anchor takes a new ID.
+        ePasteAnchorIdsFresh,
+        // A new Anchor keeps its saved ID unless a live anchor holds it.
+        ePasteAnchorIdsKeep,
+        // As ePasteAnchorIdsKeep, except that the source node, which the new node replaces, does not count.
+        ePasteAnchorIdsReplace
+    };
     NodeGuiPtr pasteNode(const Serialization::NodeSerializationPtr& internalSerialization,
                          const NodePtr& sourceNode,
                          const QPointF& offset,
                          const NodeCollectionPtr& group,
                          const std::string& parentName,
                          std::list<std::pair<NodePtr, NodePtr>>* linkedNodes,
-                         std::map<std::string, std::string>* oldNewScriptNamesMapping);
+                         std::map<std::string, std::string>* oldNewScriptNamesMapping,
+                         PasteAnchorIdsEnum anchorIds);
 
     /**
      * @brief This is called once all nodes of a clipboard have been pasted to try to restore connections between them

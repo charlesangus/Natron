@@ -52,6 +52,8 @@ HOMOGRAPHY = (1.05, 0.04, 40.0,
 POINT_DRAG = (24.0, -18.0)
 HANDLE_DRAG_FRACTION = 0.4
 BOX_DRAG = 60.0
+# kTransformArrowOffsetFromPoint: how far out from the box edge a mid handle's arrow is drawn.
+BOX_ARROW_OFFSET_PX = 15.0
 RUBBER_MARGIN = 60.0
 
 try:
@@ -159,9 +161,12 @@ try:
         gt.shot("follow-overlay-%s.png" % label.lower())
         report("NOTE caption follow-overlay-%s.png: %s with every point selected; the box, points and handles sit on the drawn curve" % (label.lower(), label))
         cx, cy = (l + r) / 2.0, (b + t) / 2.0
+        # The box edge can lie within the curve's pick distance, and a press near the curve drags
+        # every selected point; the handle's arrow, further out, is clear of it.
+        grip = r + BOX_ARROW_OFFSET_PX * vmap.pixel_scale()
         # Without Shift a mid handle scales about the box's centre; Shift pins the opposite edge.
-        ratio = (r + BOX_DRAG - cx) / (r - cx)
-        rg.drag(gl, vmap.to_widget(r, cy), vmap.to_widget(r + BOX_DRAG, cy))
+        ratio = (grip + BOX_DRAG - cx) / (grip - cx)
+        rg.drag(gl, vmap.to_widget(grip, cy), vmap.to_widget(grip + BOX_DRAG, cy))
         yield ("sleep", SETTLE_MS)
         after = shown_all(bez)
         worst = 0.0
@@ -210,6 +215,8 @@ try:
 
         gt.section("setup Roto")
         node, ctx = open_node(viewer, "Roto", None)
+        ok = yield from gt.wait_viewer_interface(node)
+        require(ok, "the Roto viewer interface is up")
         bez = make_shape(ctx, CENTRE_X, CENTRE_Y, HALF, HANDLE)
         key_homography(bez)
         gl, vmap = yield from calibrated()
@@ -220,6 +227,8 @@ try:
         plate = keep(app.createNode("Roto"))
         require(plate is not None, "create the plate Roto")
         node, ctx = open_node(viewer, "SplineWarp", plate)
+        ok = yield from gt.wait_viewer_interface(node)
+        require(ok, "the SplineWarp viewer interface is up")
         warp = keep(node.getSplineWarp())
         require(warp is not None, "the SplineWarp has links")
         source = make_shape(ctx, SOURCE_X, SOURCE_Y, SOURCE_HALF, SOURCE_HALF / 3.0)

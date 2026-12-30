@@ -173,3 +173,17 @@ TEST(NodeGraphPickUp, HeldOutputStubKeepsPanning)
     EXPECT_EQ(ePickUpPressPassThrough, decidePickUpPress(ePickUpButtonMiddle, ePickUpClickTargetOther, true));
     EXPECT_EQ(ePickUpPressPassThrough, decidePickUpPress(ePickUpButtonLeft, ePickUpClickTargetNavigator, true));
 }
+
+TEST(NodeGraphPickUp, ShiftLeftClickOnEmptySpaceCreates)
+{
+    EXPECT_EQ(ePickUpPressCreate, decidePickUpPress(ePickUpButtonLeft, ePickUpClickTargetOther, false, true));
+    EXPECT_EQ(ePickUpPressCreate, decidePickUpPress(ePickUpButtonLeft, ePickUpClickTargetOther, true, true));
+}
+
+TEST(NodeGraphPickUp, ShiftOnlyChangesALeftClickOnEmptySpace)
+{
+    EXPECT_EQ(ePickUpPressConnect, decidePickUpPress(ePickUpButtonLeft, ePickUpClickTargetNode, false, true));
+    EXPECT_EQ(ePickUpPressCancel, decidePickUpPress(ePickUpButtonLeft, ePickUpClickTargetHoldingNode, false, true));
+    EXPECT_EQ(ePickUpPressCancel, decidePickUpPress(ePickUpButtonRight, ePickUpClickTargetOther, false, true));
+    EXPECT_EQ(ePickUpPressPassThrough, decidePickUpPress(ePickUpButtonLeft, ePickUpClickTargetNavigator, false, true));
+}

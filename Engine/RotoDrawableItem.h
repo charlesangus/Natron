@@ -181,6 +181,16 @@ public:
     void getTransformAtTime(double time, Transform::Matrix3x3* matrix) const;
 
     /**
+     * @brief getTransformAtTime() for overlays, memoized while time, the item's knobs generation,
+     * its ancestor layers and their knobs generations stay the same. Evaluated in full on every call
+     * when one of those transform knobs has an expression, a link, a driver or another read outside
+     * itself, or when the context composes more than the layers' transforms.
+     * Returns an id of the result: an equal id means the same matrix, and a full evaluation always
+     * gets a new id. Main thread.
+     **/
+    U64 getOverlayTransformAtTime(double time, Transform::Matrix3x3* matrix) const;
+
+    /**
      * @brief The transform the item's own knobs make.
      **/
     void getLocalTransformAtTime(double time, Transform::Matrix3x3* matrix) const;

@@ -1,0 +1,1 @@
+slang_add_kernel(cryptomatte_keyer_wrapped Kernels/cryptomatte_keyer.slang ENTRY cryptomatte_keyer_wrapped REGISTRY NatronGpu)

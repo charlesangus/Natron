@@ -72,7 +72,7 @@ private:
 };
 
 /**
- * @brief Duplicate and Link: a copy of a curve, inserted just above it in its layer and selected,
+ * @brief Duplicate And Link: a copy of a curve, inserted just above it in its layer and selected,
  * becomes the destination of a link from the curve, paired as the copy was made so nothing moves.
  **/
 class SplineWarpDuplicateAndLinkUndoCommand

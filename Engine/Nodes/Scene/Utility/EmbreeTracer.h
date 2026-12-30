@@ -52,6 +52,10 @@ public:
     virtual void occluded(const RayBatch& rays,
                           std::uint8_t* blocked,
                           const OcclusionFilter* filter = nullptr) const OVERRIDE;
+    virtual void setPointMode(PointShape shape,
+                              bool additive) OVERRIDE;
+    virtual void accumulatePoints(const RayBatch& rays,
+                                  const PointVisitor& visit) const OVERRIDE;
     virtual Stats stats() const OVERRIDE;
     virtual Outcome status() const OVERRIDE;
 

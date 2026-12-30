@@ -91,12 +91,13 @@ private:
                        "operation slots has an Operation (None, Set, Remove or Rename), a Key with its "
                        "prefix, for example exr/owner, and, for Set, a Type (Integer, Float or String) "
                        "and a Value, which can be animated or driven by an expression. Rename moves the "
-                       "value of Key to New Key, replacing any value already there. Slots are applied in "
+                       "value of Key to Rename To, replacing any value already there. Slots are applied in "
                        "order, so a later slot sees the result of an earlier one. The image itself is "
                        "passed through unchanged.",
         .grouping = PLUGIN_GROUP_METADATA,
         .majorVersion = PLUGIN_MAJOR_NATRON_METADATAMODIFY,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/MetadataModify.png",
         .inputs = kMetadataModifyInputs,
     };
 

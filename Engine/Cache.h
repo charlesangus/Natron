@@ -512,6 +512,10 @@ private:
     // read a file the clear removed, and must not land in RAM the clear emptied.
     std::atomic<std::uint64_t> _clearGeneration { 0 };
     std::atomic<int> _clearsUnderWay { 0 };
+    // Counts removals of a holder's entries. _holderPurgedAt maps a holder to the count after its last removal and is
+    // guarded by _lock, which the removal holds while it takes the entries out.
+    std::atomic<std::uint64_t> _holderPurges { 0 };
+    std::map<std::string, std::uint64_t> _holderPurgedAt;
     std::atomic<int> _publishPauses { 0 };
     std::size_t _maximumCacheSize;     // maximum size allowed for the cache
 
@@ -1159,7 +1163,8 @@ private:
     void createInternal(const typename PayloadType::key_type& key,
                         const std::shared_ptr<typename PayloadType::param_t>& params,
                         ImageLockerHelper<PayloadType>* entryLocker,
-                        std::shared_ptr<PayloadType>* returnValue) const
+                        std::shared_ptr<PayloadType>* returnValue,
+                        bool seal = true) const
     {
         //_lock must not be taken here
 
@@ -1281,12 +1286,91 @@ private:
                 if (entryLocker) {
                     entryLocker->lock(*returnValue);
                 }
-                sealEntry(*returnValue, _isTiled ? false : true);
+                if (seal) {
+                    sealEntry(*returnValue, _isTiled ? false : true);
+                }
             }
         }
     } // createInternal
 
 public:
+    /**
+     * @brief Makes an entry for key and params as getOrCreate() does on a miss, room in the cache included, but leaves
+     * it out of the cache: no other thread can reach it until publishOrGetExisting() caches it.
+     **/
+    template <typename PayloadType>
+    void createUnpublished(const typename PayloadType::key_type& key,
+                           const std::shared_ptr<typename PayloadType::param_t>& params,
+                           std::shared_ptr<PayloadType>* returnValue) const
+    {
+        createInternal<PayloadType>(key, params, NULL, returnValue, false);
+    }
+
+    /**
+     * @brief Taken before a render reads its inputs, for publishOrGetExisting() and currentEntryFor().
+     **/
+    CachePurgeStamp purgeStamp() const
+    {
+        CachePurgeStamp stamp;
+        stamp.clearGeneration = _clearGeneration.load();
+        stamp.holderPurges = _holderPurges.load();
+
+        return stamp;
+    }
+
+    /**
+     * @brief Caches entry, made by createUnpublished(), unless an entry with its key and params is already in memory:
+     * that entry is returned instead and entry stays out of the cache. Neither happens when the cache was cleared or
+     * the entries of entry's holder were removed since stamp was taken: the result is then null and *published false.
+     **/
+    template <typename PayloadType>
+    std::shared_ptr<PayloadType> publishOrGetExisting(const std::shared_ptr<PayloadType>& entry,
+                                                      const CachePurgeStamp& stamp,
+                                                      bool* published) const
+    {
+        *published = false;
+        QMutexLocker getlocker(&_getLock);
+        QMutexLocker locker(&_lock);
+        if (purgedSinceLocked(entry->getKeyHolderID(), stamp)) {
+            return std::shared_ptr<PayloadType>();
+        }
+        const std::shared_ptr<PayloadType> existing = findInMemory<PayloadType>(entry->getKey(), entry->getParams().get());
+        if (existing) {
+            return existing;
+        }
+        sealEntry(entry, _isTiled ? false : true);
+        *published = true;
+
+        return std::shared_ptr<PayloadType>();
+    }
+
+    /**
+     * @brief The entry in memory with the key and params of entry: entry itself, a grown copy that took its place, an
+     * unrelated entry cached after it left, or null. Null too when the cache was cleared or the entries of entry's
+     * holder were removed since stamp was taken.
+     **/
+    EntryTypePtr currentEntryFor(const EntryTypePtr& entry,
+                                 const CachePurgeStamp& stamp) const
+    {
+        QMutexLocker locker(&_lock);
+        if (purgedSinceLocked(entry->getKeyHolderID(), stamp)) {
+            return EntryTypePtr();
+        }
+
+        return findInMemory<EntryType>(entry->getKey(), entry->getParams().get());
+    }
+
+    /**
+     * @brief Whether the cache was cleared or the entries of entry's holder were removed since stamp was taken.
+     **/
+    bool purgedSince(const EntryTypePtr& entry,
+                     const CachePurgeStamp& stamp) const
+    {
+        QMutexLocker locker(&_lock);
+
+        return purgedSinceLocked(entry->getKeyHolderID(), stamp);
+    }
+
     /**
      * @brief Puts newEntry, a grown copy of entryToBeEvicted, in its place. When entryToBeEvicted is gone and another
      * entry with its key and params took its place, that entry stays and newEntry is not cached: two copies would cost
@@ -2203,6 +2287,7 @@ private:
         CacheContainer newMemCache, newDiskCache;
         {
             QMutexLocker locker(&_lock);
+            _holderPurgedAt[holderID] = _holderPurges.fetch_add(1) + 1;
 
             for (ConstCacheIterator memIt = _memoryCache.begin(); memIt != _memoryCache.end(); ++memIt) {
                 const std::list<StoredEntryPtr>& entries = getValueFromIterator(memIt);
@@ -2492,6 +2577,18 @@ private:
     bool clearedSince(std::uint64_t generation) const
     {
         return (_clearsUnderWay.load() > 0) || (_clearGeneration.load() != generation);
+    }
+
+    // Under _lock.
+    bool purgedSinceLocked(const std::string& holderID,
+                           const CachePurgeStamp& since) const
+    {
+        if (clearedSince(since.clearGeneration)) {
+            return true;
+        }
+        const std::map<std::string, std::uint64_t>::const_iterator found = _holderPurgedAt.find(holderID);
+
+        return (found != _holderPurgedAt.end()) && (found->second > since.holderPurges);
     }
 
     // Under _lock. A lookup in the middle of a demotion takes the entry back at no I/O cost.

@@ -473,7 +473,7 @@ DenoiseProfiled::initializeKnobs()
     page->addKnob(rgbCurves);
     _rgbCurves = rgbCurves;
 
-    KnobParametricPtr y0u0v0Curves = createKnob<KnobParametric>(tr("Y0U0V0 Curves").toStdString(), kY0U0V0CurveCount);
+    KnobParametricPtr y0u0v0Curves = createKnob<KnobParametric>(tr("Y0 U0 V0 Curves").toStdString(), kY0U0V0CurveCount);
     y0u0v0Curves->setName(kDenoiseProfiledParamY0U0V0Curves);
     y0u0v0Curves->setHintToolTip(tr("How strongly each wavelet band is denoised, from the coarsest on the left to the finest on "
                                     "the right, for luma (Y0) and chroma (U0V0). 0.5 is neutral.")

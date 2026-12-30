@@ -114,7 +114,7 @@ protected:
     }
 };
 
-// Constant -> Blur (size keyed at 0 and 10) -> Grade, with Grade's white reading the Blur's size.
+// Constant -> Blur (size keyed at 0 and 10) -> Grade, with Grade's gain reading the Blur's size.
 struct BlurChain {
     NodePtr constant;
     NodePtr blur;
@@ -141,7 +141,7 @@ TEST_F(NodeConvertTest, BlurToIBlurAndBackKeepsValuesAnimationConnectionsAndName
     size->setValueAtTime(10, 13., ViewSpec::all(), 0);
     size->setValue(5., ViewSpec::all(), 1);
 
-    const KnobIPtr white = c.grade->getKnobByName(kGradeParamWhite);
+    const KnobIPtr white = c.grade->getKnobByName(kGradeParamGain);
     ASSERT_TRUE(white != nullptr);
     ASSERT_NO_THROW(white->setExpression(0, c.blur->getScriptName() + "." kBlurParamSize ".getValue(1)", false, true));
 
@@ -345,7 +345,7 @@ TEST_F(NodeConvertTest, ConvertKeepsUserKnobsTheirAnimationAndExpressions)
     gain->setValueAtTime(10, 4., ViewSpec::all(), 0);
     ASSERT_NO_THROW(twice->setExpression(0, "thisNode.userGain.getValueAtTime(frame) * 2", false, true));
 
-    const KnobIPtr white = grade->getKnobByName(kGradeParamWhite);
+    const KnobIPtr white = grade->getKnobByName(kGradeParamGain);
     ASSERT_TRUE(white != nullptr);
     ASSERT_NO_THROW(white->setExpression(0, blur->getScriptName() + ".userGain.getValueAtTime(frame)", false, true));
     std::shared_ptr<Knob<double>> whiteValue = std::dynamic_pointer_cast<Knob<double>>(white);
@@ -410,7 +410,7 @@ TEST_F(NodeConvertTest, ConvertRenamesUserKnobsNamedLikeTheReplacementsKnobs)
     gamma->setValueAtTime(10, 4., ViewSpec::all(), 0);
     ASSERT_NO_THROW(twice->setExpression(0, "thisNode." kMapInputParamGamma ".getValueAtTime(frame) * 2", false, true));
 
-    const KnobIPtr white = grade->getKnobByName(kGradeParamWhite);
+    const KnobIPtr white = grade->getKnobByName(kGradeParamGain);
     ASSERT_TRUE(white != nullptr);
     const std::string whiteExpression = blur->getScriptName() + "." kMapInputParamGamma ".getValueAtTime(frame)";
     ASSERT_NO_THROW(white->setExpression(0, whiteExpression, false, true));

@@ -317,7 +317,7 @@ TEST(GeoDisplace, RecomputeNormalsReplacesVertexNormalsOnTheVertices)
 TEST(GeoDisplace, EdgesDisplaceOnlyTheirEndpoints)
 {
     const GeoDetail grid = flatGrid(2);
-    for (GeoGroupTypeEnum type : { eGeoGroupTypeEdges, eGeoGroupTypeGuess }) {
+    for (std::optional<GeoSelectionClassEnum> type : { std::optional<GeoSelectionClassEnum>(eGeoSelectionClassEdges), std::optional<GeoSelectionClassEnum>() }) {
         GeoDisplaceParams params;
         params.group = "p0-1-2";
         params.groupType = type;

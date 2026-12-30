@@ -1135,7 +1135,7 @@ EdgeDetectOp::createKnobs(KnobHolder* holder,
     page->addKnob(filterKnob);
     filter = filterKnob;
 
-    KnobChoicePtr multiChannelKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Multi-Channel"));
+    KnobChoicePtr multiChannelKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Multi Channel"));
     multiChannelKnob->setName(kEdgeDetectParamMultiChannel);
     multiChannelKnob->setHintToolTip(EffectInstance::tr("Operation used to combine multi-channel (e.g. color) gradients into an edge detector. This parameter has no effect if a single channel (e.g. alpha) is processed."));
     {
@@ -1176,14 +1176,14 @@ EdgeDetectOp::createKnobs(KnobHolder* holder,
     page->addKnob(erodeSizeKnob);
     erodeSize = erodeSizeKnob;
 
-    KnobBoolPtr nmsKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Non-Maxima Suppression"));
+    KnobBoolPtr nmsKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Non Maxima Suppression"));
     nmsKnob->setName(kEdgeDetectParamNMS);
     nmsKnob->setHintToolTip(EffectInstance::tr("Perform non-maxima suppression (after edge detection and erosion): only values that are maximal in the direction orthogonal to the contour are kept. For multi-channel images, the contour direction estimation depends on the multi-channel operation."));
     nmsKnob->setDefaultValue(false);
     page->addKnob(nmsKnob);
     nms = nmsKnob;
 
-    KnobBoolPtr expandRoDKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Expand RoD"));
+    KnobBoolPtr expandRoDKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Expand ROD"));
     expandRoDKnob->setName(kEdgeDetectParamExpandRoD);
     expandRoDKnob->setHintToolTip(EffectInstance::tr("Expand the source region of definition by 1.5*size (3.6*sigma)."));
     expandRoDKnob->setDefaultValue(true);

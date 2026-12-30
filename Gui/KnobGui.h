@@ -111,6 +111,13 @@ public:
 
     bool isViewerUIKnob() const;
 
+    /**
+     * @brief Highlights the knob's label as the one Edit Mode is aimed at.
+     **/
+    void setEditModeSelected(bool selected);
+
+    bool isEditModeSelected() const;
+
     bool triggerNewLine() const;
 
     void turnOffNewLine();
@@ -174,6 +181,12 @@ public:
                    const std::vector<KnobIPtr>& knobsOnSameLine);
 
     virtual bool shouldAddStretch() const { return true; }
+
+    /**
+     * @brief True when the knob's own widgets take the row's spare width, ending at the row's
+     * right edge, so the knobs after it on the line sit flush right.
+     **/
+    virtual bool fillsRowWidth() const { return false; }
 
     /**
      * @brief Records cmd in the undo history and runs it, or only runs it for an edit that
@@ -370,11 +383,9 @@ public:
     bool isSecretRecursive() const;
 
     KnobIPtr createDuplicateOnNode(EffectInstance* effect,
-                                  bool makeAlias,
-                                  const KnobPagePtr& page,
-                                  const KnobGroupPtr& group,
-                                  int indexInParent);
-
+                                   const KnobPagePtr& page,
+                                   const KnobGroupPtr& group,
+                                   int indexInParent);
 
     static bool shouldSliderBeVisible(int sliderMin,
                                       int sliderMax)

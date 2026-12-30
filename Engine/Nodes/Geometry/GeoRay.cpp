@@ -147,7 +147,7 @@ geoRay(GeoDetailBuilder& builder,
     };
 
     GeoElementMask mask;
-    if (!geoSelectElements(builder.detail(), eGeoAttribClassPoint, params.group, &mask, errorMessage)) {
+    if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPoints, &mask, errorMessage)) {
         return false;
     }
     const std::shared_ptr<const GeoBVH> bvh = collision.bvh();
@@ -428,12 +428,8 @@ GeoRay::initializeKnobs()
         return knob;
     };
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoRayParamGroup);
-    group->setHintToolTip(tr("The points to cast rays from: a group pattern (group names, globs, point numbers, @attr comparisons, ! and ^). Empty is every point.").toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoRayParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points to cast rays from."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "methodSeparator");
     {
@@ -577,7 +573,7 @@ GeoRay::readParams(double time,
             *out = knob->getValueAtTime(time, 0, view);
         }
     };
-    if (const KnobStringPtr knob = _group.lock()) {
+    if (const KnobStringPtr knob = _group.groupKnob()) {
         p.group = knob->getValueAtTime(time, 0, view);
     }
     if (const KnobStringPtr knob = _importAttributes.lock()) {

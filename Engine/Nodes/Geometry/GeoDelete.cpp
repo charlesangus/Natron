@@ -59,11 +59,8 @@ valueAt(const std::weak_ptr<Knob<T>>& knob,
 
 namespace {
 
-bool
-isBlank(const std::string& text)
-{
-    return text.find_first_not_of(" \t\r\n") == std::string::npos;
-}
+const GeoGroupSelectionRules kGroupRules { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives, eGeoSelectionClassEdges },
+                                           eGeoSelectionClassPrimitives };
 } // anonymous namespace
 
 bool
@@ -72,29 +69,19 @@ GeoDelete::deleteElements(GeoDetailBuilder& builder,
                           std::string* error)
 {
     const GeoDetail& detail = builder.detail();
-    GeoGroupTypeEnum groupType = params.groupType;
-    if (groupType == eGeoGroupTypeGuess) {
-        groupType = eGeoGroupTypePrimitives;
-        if (!isBlank(params.group)) {
-            const GeoGroupTypeEnum allowed[] = { eGeoGroupTypePoints, eGeoGroupTypeEdges, eGeoGroupTypePrimitives };
-            if (!geoGuessGroupType(detail, params.group, allowed, eGeoGroupTypePrimitives, &groupType, error)) {
-                return false;
-            }
-        }
-    }
-    const GeoAttribClassEnum cls = groupType == eGeoGroupTypePrimitives ? eGeoAttribClassPrimitive : eGeoAttribClassPoint;
-    GeoElementMask selected(detail.elementOffsetSize(cls), 0);
-    if (groupType == eGeoGroupTypeEdges) {
-        std::set<GeoEdge> edges;
-        if (!geoSelectEdges(detail, params.group, &edges, error)) {
-            return false;
-        }
-        const std::vector<GeoEdge> edgeList(edges.begin(), edges.end());
-        selected = geoPromoteEdgesToPoints(detail, edgeList);
-        selected.resize(detail.elementOffsetSize(cls), 0);
-    } else if (!geoSelectElements(detail, cls, params.group, &selected, error)) {
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(detail, params.group, params.groupType, kGroupRules, &selection, error)) {
         return false;
     }
+    GeoSelectionClassEnum groupClass = params.groupType.value_or(eGeoSelectionClassPrimitives);
+    if (!selection.everything()) {
+        groupClass = selection.groupClass();
+    }
+    // Points and edges delete points, so a primitive using any of them goes too; only a
+    // primitive selection deletes primitives alone.
+    const GeoAttribClassEnum cls = groupClass == eGeoSelectionClassPrimitives ? eGeoAttribClassPrimitive : eGeoAttribClassPoint;
+    GeoElementMask selected = selection.elements(detail, cls);
+    selected.resize(detail.elementOffsetSize(cls), 0);
     if (params.deleteNonSelected) {
         detail.indexMap(cls).forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
             selected[std::size_t(offset)] = !selected[std::size_t(offset)];
@@ -149,36 +136,9 @@ GeoDelete::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoDeleteParamGroup);
-    group->setHintToolTip(tr("The elements to delete: element numbers and ranges (0-10, 0-20:2), group names or globs, "
-                             "* for everything, @attribute comparisons (@P.x<0), and the prefixes ! (everything the "
-                             "term does not select) and ^ (remove the term's elements). Blank means every element, so Delete Non "
-                             "Selected with a blank group keeps everything.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
-
-    KnobChoicePtr groupType = AppManager::createKnob<KnobChoice>(this, tr("Group Type").toStdString());
-    groupType->setName(kGeoDeleteParamGroupType);
-    groupType->setHintToolTip(tr("Whether the group pattern selects points, edges or primitives.").toStdString());
-    std::vector<ChoiceOption> types;
-    types.push_back(ChoiceOption("points", tr("Points").toStdString(),
-                                 tr("Deleting a point also deletes the primitives that use it.").toStdString()));
-    types.push_back(ChoiceOption("primitives", tr("Primitives").toStdString(), ""));
-    types.push_back(ChoiceOption("edges", tr("Edges").toStdString(),
-                                 tr("Deletes the points the selected edges use, and the primitives that use those points.")
-                                     .toStdString()));
-    types.push_back(ChoiceOption("guess", tr("Guess from Group").toStdString(),
-                                 tr("The class the group pattern names: edge paths mean edges, a group name means the class that has it, "
-                                    "and plain numbers mean primitives.")
-                                     .toStdString()));
-    groupType->populateChoices(types);
-    groupType->setDefaultValue((int)eGeoGroupTypeGuess);
-    groupType->setAnimationEnabled(false);
-    page->addKnob(groupType);
-    _groupType = groupType;
+    _group.declare(this, page, kGeoDeleteParamGroup, kGeoDeleteParamGroupType, kGroupRules,
+                   tr("The elements to delete. Deleting points or edges deletes the points and every primitive using any of "
+                      "them; Delete Non Selected with a blank group keeps everything."));
 
     KnobBoolPtr nonSelected = AppManager::createKnob<KnobBool>(this, tr("Delete Non Selected").toStdString());
     nonSelected->setName(kGeoDeleteParamDeleteNonSelected);
@@ -202,11 +162,11 @@ GeoDelete::initializeKnobs()
 void
 GeoDelete::updateVisibility()
 {
-    const KnobChoicePtr groupType = _groupType.lock();
+    const KnobChoicePtr groupType = _group.typeKnob();
     const KnobBoolPtr unused = _deleteUnusedPoints.lock();
     if (groupType && unused) {
-        const int type = groupType->getValue();
-        unused->setSecret(type == eGeoGroupTypePoints || type == eGeoGroupTypeEdges);
+        const std::string type = groupType->getEntry(groupType->getValue()).id;
+        unused->setSecret(type == geoSelectionClassId(eGeoSelectionClassPoints) || type == geoSelectionClassId(eGeoSelectionClassEdges));
     }
 }
 
@@ -223,7 +183,7 @@ GeoDelete::knobChanged(KnobI* k,
                        double /*time*/,
                        bool /*originatedFromMainThread*/)
 {
-    const KnobChoicePtr groupType = _groupType.lock();
+    const KnobChoicePtr groupType = _group.typeKnob();
     if (groupType && k == groupType.get()) {
         updateVisibility();
 
@@ -239,11 +199,8 @@ GeoDelete::renderGeometry(const GeoRenderActionArgs& args,
                           std::string* errorMessage)
 {
     GeoDeleteParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
-    const int groupType = valueAt<int>(_groupType, (int)p.groupType, args.time, args.view);
-    if (groupType >= eGeoGroupTypePoints && groupType <= eGeoGroupTypeGuess) {
-        p.groupType = (GeoGroupTypeEnum)groupType;
-    }
+    p.group = _group.pattern(args.time, args.view);
+    p.groupType = _group.type(args.time, args.view);
     p.deleteNonSelected = valueAt<bool>(_deleteNonSelected, p.deleteNonSelected, args.time, args.view);
     p.deleteUnusedPoints = valueAt<bool>(_deleteUnusedPoints, p.deleteUnusedPoints, args.time, args.view);
 

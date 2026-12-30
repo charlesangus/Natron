@@ -57,7 +57,6 @@ ImageKey::ImageKey()
     : KeyHelper<U64>()
     , _nodeHashKey(0)
     , _time(0)
-    , _pixelAspect(1)
     , _view(0)
     , _draftMode(false)
     , _frameVaryingOrAnimated(false)
@@ -73,13 +72,11 @@ ImageKey::ImageKey(const CacheEntryHolder* holder,
                    bool frameVaryingOrAnimated,
                    double time,
                    ViewIdx view,
-                   double pixelAspect,
                    bool draftMode,
                    bool fullScaleWithDownscaleInputs)
     : KeyHelper<U64>(holder)
     , _nodeHashKey(nodeHashKey)
     , _time(time)
-    , _pixelAspect(pixelAspect)
     , _view(view)
     , _draftMode(draftMode)
     , _frameVaryingOrAnimated(frameVaryingOrAnimated)
@@ -111,6 +108,17 @@ ImageKey::nonDraft() const
     ImageKey key(*this);
 
     key._draftMode = false;
+    key.resetHash();
+
+    return key;
+}
+
+ImageKey
+ImageKey::withFullScale(bool fullScaleWithDownscaleInputs) const
+{
+    ImageKey key(*this);
+
+    key._fullScaleWithDownscaleInputs = fullScaleWithDownscaleInputs;
     key.resetHash();
 
     return key;
@@ -157,14 +165,25 @@ ImageKey::forEachServingKey(unsigned int coarsestMipmapLevel,
     const bool probeRGBA = layer.isColorLayer() && ((nComps == 1) || (nComps == 3));
     const ImageLayerDesc* layers[] = { &layer, probeRGBA ? &ImageLayerDesc::getRGBAComponents() : nullptr };
 
+    // A request without the full-scale flag comes from a node whose flagged entries are its level-0
+    // renders, made from level-0 inputs: finer than the request, they serve it as well as an
+    // unflagged entry would. At the request's own level only the exact flag answers.
+    const ImageKey fullScaleKey = withFullScale(true);
+    const ImageKey* const flags[] = { this, _fullScaleWithDownscaleInputs ? nullptr : &fullScaleKey };
+
     for (unsigned int mipmapLevel = coarsestMipmapLevel;; --mipmapLevel) {
-        for (const ImageLayerDesc* candidate : layers) {
-            if (!candidate) {
+        for (const ImageKey* flagKey : flags) {
+            if (!flagKey || ((flagKey != this) && (mipmapLevel == coarsestMipmapLevel))) {
                 continue;
             }
-            for (int d = firstDepth; d < nDepths; ++d) {
-                if (visitor(forEntry(mipmapLevel, *candidate, depths[d]))) {
-                    return true;
+            for (const ImageLayerDesc* candidate : layers) {
+                if (!candidate) {
+                    continue;
+                }
+                for (int d = firstDepth; d < nDepths; ++d) {
+                    if (visitor(flagKey->forEntry(mipmapLevel, *candidate, depths[d]))) {
+                        return true;
+                    }
                 }
             }
         }
@@ -182,7 +201,6 @@ ImageKey::fillHash(Hash64* hash) const
         hash->append(_time);
     }
     hash->append(_view);
-    hash->append(_pixelAspect);
     hash->append(_draftMode);
     hash->append(_fullScaleWithDownscaleInputs);
     hash->append(_mipmapLevel);
@@ -199,7 +217,7 @@ ImageKey::operator==(const ImageKey & other) const
         return false;
     }
 
-    return _nodeHashKey == other._nodeHashKey && _view == other._view && _pixelAspect == other._pixelAspect && _draftMode == other._draftMode && _fullScaleWithDownscaleInputs == other._fullScaleWithDownscaleInputs && _mipmapLevel == other._mipmapLevel && _bitDepth == other._bitDepth && _layer == other._layer;
+    return _nodeHashKey == other._nodeHashKey && _view == other._view && _draftMode == other._draftMode && _fullScaleWithDownscaleInputs == other._fullScaleWithDownscaleInputs && _mipmapLevel == other._mipmapLevel && _bitDepth == other._bitDepth && _layer == other._layer;
 }
 
 NATRON_NAMESPACE_EXIT

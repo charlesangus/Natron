@@ -4,6 +4,10 @@ import edgesample;
 // kernels with their own bindings (resample.slang, and coordmap.slang's callers under pixelwrap.slang)
 // share them. Sample positions are carried in two floats, so that the filter taps and the integer
 // cells the CPU picks with its double positions are the same here.
+//
+// Every function kernelimage.slang reaches has a single return, and srcAt's component loop a constant
+// bound: that module's GLSL is pasted into generated shaders, where lavapipe crashes on early returns
+// inside inlined functions and on push-constant-bounded loops filling an array.
 
 static const uint kFilterImpulse = 0;
 static const uint kFilterBox = 1;
@@ -184,28 +188,31 @@ bool isFiniteBits(float v)
 Pos toPos(FF a)
 {
     Pos p;
+    p.f = 0.0;
     if (!isFiniteBits(a.hi) || abs(a.hi) > kPosLimit)
     {
         // Bits at most +Inf's: positive and not NaN.
         p.i = (asuint(a.hi) <= 0x7f800000u) ? int(kPosLimit) : -int(kPosLimit);
-        p.f = 0.0;
-        return p;
     }
-    // Past 2^24 the low half can exceed 1 and floats no longer step by 1, so the carry is taken
-    // in ints.
-    const float fl = floor(a.hi);
-    precise float f = (a.hi - fl) + a.lo;
-    const float carry = floor(f);
-    precise float frac = f - carry;
-    const int i = int(fl) + int(carry);
-    if (i > int(kPosLimit) || i < -int(kPosLimit))
+    else
     {
-        p.i = i > 0 ? int(kPosLimit) : -int(kPosLimit);
-        p.f = 0.0;
-        return p;
+        // Past 2^24 the low half can exceed 1 and floats no longer step by 1, so the carry is taken
+        // in ints.
+        const float fl = floor(a.hi);
+        precise float f = (a.hi - fl) + a.lo;
+        const float carry = floor(f);
+        precise float frac = f - carry;
+        const int i = int(fl) + int(carry);
+        if (i > int(kPosLimit) || i < -int(kPosLimit))
+        {
+            p.i = i > 0 ? int(kPosLimit) : -int(kPosLimit);
+        }
+        else
+        {
+            p.i = i;
+            p.f = frac;
+        }
     }
-    p.i = i;
-    p.f = frac;
     return p;
 }
 
@@ -250,8 +257,12 @@ float4 srcAt(ResampleSource src, int x, int y)
 {
     float4 v = float4(0.0, 0.0, 0.0, 0.0);
     const uint base = src.offset + uint(y - src.y1) * src.stride + uint(x - src.x1) * src.nComps;
-    for (uint c = 0; c < src.nComps && c < 4; ++c)
-        v[c] = src.buf[base + c];
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c)
+    {
+        if (c < src.nComps)
+            v[c] = src.buf[base + c];
+    }
     return v;
 }
 
@@ -271,13 +282,11 @@ float4 pixel(ResampleSource src, int x, int y, inout bool any)
 bool cellPixel(ResampleSource src, int2 cell, out float4 result)
 {
     result = float4(0.0, 0.0, 0.0, 0.0);
-    if (!src.valid)
-        return false;
     int2 sampled;
-    if (!edgePixel(cell, int4(src.x1, src.y1, src.x2, src.y2), src.edgeMode, sampled))
-        return false;
-    result = srcAt(src, sampled.x, sampled.y);
-    return true;
+    const bool found = edgePixel(cell, int4(src.x1, src.y1, src.x2, src.y2), src.edgeMode, sampled) && src.valid;
+    if (found)
+        result = srcAt(src, sampled.x, sampled.y);
+    return found;
 }
 
 
@@ -453,25 +462,34 @@ int usableLobes(int lobes)
 
 float filterRadius(FilterSpec spec)
 {
+    float radius = 2.0;
     switch (spec.filter)
     {
     case kFilterImpulse:
     case kFilterBox:
-        return 0.5;
+        radius = 0.5;
+        break;
     case kFilterBilinear:
     case kFilterCubic:
-        return 1.0;
+        radius = 1.0;
+        break;
     case kFilterGaussian:
-        return 1.5;
+        radius = 1.5;
+        break;
     case kFilterLanczos3:
-        return 3.0;
+        radius = 3.0;
+        break;
     case kFilterLanczos4:
-        return 4.0;
+        radius = 4.0;
+        break;
     case kFilterSinc:
-        return float(usableLobes(spec.lobes));
+        radius = float(usableLobes(spec.lobes));
+        break;
     default:
-        return 2.0;
+        radius = 2.0;
+        break;
     }
+    return radius;
 }
 
 // Vulkan only bounds sin() and cos() to an absolute 2^-11, which is the size of the outer lobes and
@@ -494,37 +512,51 @@ float cosPi(float t)
 // two floats first, as pi x in floats would lose the distance to that zero.
 float sincPi(FF x)
 {
-    if (x.hi == 0.0 && x.lo == 0.0)
-        return 1.0;
-    const float n = floor(x.hi + 0.5);
-    const FF rem = ffAddF(x, -n);
-    const float s = sinPi(rem.hi + rem.lo);
-    return ((int(n) & 1) != 0 ? -s : s) / (kFilterPi * (x.hi + x.lo));
+    float v = 1.0;
+    if (!(x.hi == 0.0 && x.lo == 0.0))
+    {
+        const float n = floor(x.hi + 0.5);
+        const FF rem = ffAddF(x, -n);
+        const float s = sinPi(rem.hi + rem.lo);
+        v = ((int(n) & 1) != 0 ? -s : s) / (kFilterPi * (x.hi + x.lo));
+    }
+    return v;
 }
 
 float legacyValue(uint filter, float Ip, float Ic, float In, float Ia, float d)
 {
+    float v = 0.0;
     switch (filter)
     {
     case kFilterBilinear:
-        return Ic + d * (In - Ic);
+        v = Ic + d * (In - Ic);
+        break;
     case kFilterCubic:
-        return Ic + d * d * ((-3.0 * Ic + 3.0 * In) + d * (2.0 * Ic - 2.0 * In));
+        v = Ic + d * d * ((-3.0 * Ic + 3.0 * In) + d * (2.0 * Ic - 2.0 * In));
+        break;
     case kFilterKeys:
-        return Ic + d * ((-Ip + In) + d * ((2.0 * Ip - 5.0 * Ic + 4.0 * In - Ia) + d * (-Ip + 3.0 * Ic - 3.0 * In + Ia))) / 2.0;
+        v = Ic + d * ((-Ip + In) + d * ((2.0 * Ip - 5.0 * Ic + 4.0 * In - Ia) + d * (-Ip + 3.0 * Ic - 3.0 * In + Ia))) / 2.0;
+        break;
     case kFilterSimon:
-        return Ic + d * ((-3.0 * Ip + 3.0 * In) + d * ((6.0 * Ip - 9.0 * Ic + 6.0 * In - 3.0 * Ia) + d * (-3.0 * Ip + 5.0 * Ic - 5.0 * In + 3.0 * Ia))) / 4.0;
+        v = Ic + d * ((-3.0 * Ip + 3.0 * In) + d * ((6.0 * Ip - 9.0 * Ic + 6.0 * In - 3.0 * Ia) + d * (-3.0 * Ip + 5.0 * Ic - 5.0 * In + 3.0 * Ia))) / 4.0;
+        break;
     case kFilterRifman:
-        return Ic + d * ((-Ip + In) + d * ((2.0 * Ip - 2.0 * Ic + In - Ia) + d * (-Ip + Ic - In + Ia)));
+        v = Ic + d * ((-Ip + In) + d * ((2.0 * Ip - 2.0 * Ic + In - Ia) + d * (-Ip + Ic - In + Ia)));
+        break;
     case kFilterMitchell:
-        return (Ip + 16.0 * Ic + In + d * ((-9.0 * Ip + 9.0 * In) + d * ((15.0 * Ip - 36.0 * Ic + 27.0 * In - 6.0 * Ia) + d * (-7.0 * Ip + 21.0 * Ic - 21.0 * In + 7.0 * Ia)))) / 18.0;
+        v = (Ip + 16.0 * Ic + In + d * ((-9.0 * Ip + 9.0 * In) + d * ((15.0 * Ip - 36.0 * Ic + 27.0 * In - 6.0 * Ia) + d * (-7.0 * Ip + 21.0 * Ic - 21.0 * In + 7.0 * Ia)))) / 18.0;
+        break;
     case kFilterParzen:
-        return (Ip + 4.0 * Ic + In + d * ((-3.0 * Ip + 3.0 * In) + d * ((3.0 * Ip - 6.0 * Ic + 3.0 * In) + d * (-Ip + 3.0 * Ic - 3.0 * In + Ia)))) / 6.0;
+        v = (Ip + 4.0 * Ic + In + d * ((-3.0 * Ip + 3.0 * In) + d * ((3.0 * Ip - 6.0 * Ic + 3.0 * In) + d * (-Ip + 3.0 * Ic - 3.0 * In + Ia)))) / 6.0;
+        break;
     case kFilterNotch:
-        return (Ip + 2.0 * Ic + In + d * ((-2.0 * Ip + 2.0 * In) + d * ((Ip - Ic - In + Ia)))) / 4.0;
+        v = (Ip + 2.0 * Ic + In + d * ((-2.0 * Ip + 2.0 * In) + d * ((Ip - Ic - In + Ia)))) / 4.0;
+        break;
     default:
-        return 0.0;
+        v = 0.0;
+        break;
     }
+    return v;
 }
 
 float blackmanHarris(float t)
@@ -542,41 +574,59 @@ float taperedToEdge(float v, float edge)
 float filterValue(FilterSpec spec, FF a, bool onZero)
 {
     const float af = a.hi + a.lo;
+    float v = 0.0;
     switch (spec.filter)
     {
     case kFilterLanczos2:
     case kFilterLanczos3:
     case kFilterLanczos4:
-        return onZero ? 0.0 : sincPi(a) * sincPi(ffDivF(a, filterRadius(spec)));
+        v = onZero ? 0.0 : sincPi(a) * sincPi(ffDivF(a, filterRadius(spec)));
+        break;
     case kFilterSinc:
     {
         // 0.5 + 0.5 cos(2 theta) as cos^2(theta), which keeps its accuracy approaching the edge.
         const float c = cosPi(af / (2.0 * filterRadius(spec)));
-        return onZero ? 0.0 : sincPi(a) * c * c;
+        v = onZero ? 0.0 : sincPi(a) * c * c;
+        break;
     }
     case kFilterBlackmanHarris:
-        return taperedToEdge(blackmanHarris(af * 0.5), blackmanHarris(1.0));
+        v = taperedToEdge(blackmanHarris(af * 0.5), blackmanHarris(1.0));
+        break;
     case kFilterGaussian:
-        return taperedToEdge(exp(-2.0 * af * af), exp(-4.5));
+        v = taperedToEdge(exp(-2.0 * af * af), exp(-4.5));
+        break;
     case kFilterBicubic:
     {
         const float B = spec.B;
         const float C = spec.C;
         if (af < 1.0)
-            return (6.0 - 2.0 * B + af * af * ((-18.0 + 12.0 * B + 6.0 * C) + af * (12.0 - 9.0 * B - 6.0 * C))) / 6.0;
-        // Factored at the edge, as Resampler.cpp's mitchellNetravali, from the two-float distance.
-        const FF edge = ffAddF(ffNeg(a), 2.0);
-        const float e = edge.hi + edge.lo;
-        return e * e * (B * e + 6.0 * C * (e - 1.0)) / 6.0;
+        {
+            v = (6.0 - 2.0 * B + af * af * ((-18.0 + 12.0 * B + 6.0 * C) + af * (12.0 - 9.0 * B - 6.0 * C))) / 6.0;
+        }
+        else
+        {
+            // Factored at the edge, as Resampler.cpp's mitchellNetravali, from the two-float distance.
+            const FF edge = ffAddF(ffNeg(a), 2.0);
+            const float e = edge.hi + edge.lo;
+            v = e * e * (B * e + 6.0 * C * (e - 1.0)) / 6.0;
+        }
+        break;
     }
     default:
     {
         if (af < 1.0)
-            return legacyValue(spec.filter, 0.0, 1.0, 0.0, 0.0, af);
-        const FF d = ffAddF(a, -1.0);
-        return legacyValue(spec.filter, 1.0, 0.0, 0.0, 0.0, d.hi + d.lo);
+        {
+            v = legacyValue(spec.filter, 0.0, 1.0, 0.0, 0.0, af);
+        }
+        else
+        {
+            const FF d = ffAddF(a, -1.0);
+            v = legacyValue(spec.filter, 1.0, 0.0, 0.0, 0.0, d.hi + d.lo);
+        }
+        break;
     }
     }
+    return v;
 }
 
 // A tap inside the support that floats round to zero weight, but the CPU's doubles do not, still
@@ -595,6 +645,7 @@ static const float kEdgeZeroBand = 1.4901161193847656e-08;
 
 bool inEdgeZeroBand(FilterSpec spec, FF a)
 {
+    bool inBand = false;
     switch (spec.filter)
     {
     case kFilterKeys:
@@ -605,11 +656,13 @@ bool inEdgeZeroBand(FilterSpec spec, FF a)
     case kFilterBicubic:
     {
         const FF edge = ffAddF(ffNeg(a), filterRadius(spec));
-        return edge.hi + edge.lo < kEdgeZeroBand;
+        inBand = edge.hi + edge.lo < kEdgeZeroBand;
+        break;
     }
     default:
-        return false;
+        break;
     }
+    return inBand;
 }
 
 // Resampler::FilterSpec::weight(offset / scale). The support is an open interval.
@@ -617,20 +670,23 @@ float tapWeight(FilterSpec spec, FF offset, FF scale)
 {
     const FF off = ffLess(offset, ffMake(0.0, 0.0)) ? ffNeg(offset) : offset;
     const FF a = (scale.hi == 1.0 && scale.lo == 0.0) ? off : ffDiv(off, scale);
-    if (!ffLess(a, ffMake(filterRadius(spec), 0.0)) || inEdgeZeroBand(spec, a))
-        return 0.0;
-    // The quotient may be noisy on a device whose division is not correctly rounded, so whether it
-    // lies on an integer is read from the product, which is exact.
-    const float n = floor(a.hi + 0.5);
-    const FF rem = ffAddF(a, -n);
-    bool onInteger = false;
-    if (n >= 1.0 && abs(rem.hi) < 9.31322574615479e-10)
+    float w = 0.0;
+    if (ffLess(a, ffMake(filterRadius(spec), 0.0)) && !inEdgeZeroBand(spec, a))
     {
-        const FF diff = ffAdd(off, ffNeg(ffMulF(scale, n)));
-        onInteger = diff.hi == 0.0 && diff.lo == 0.0;
+        // The quotient may be noisy on a device whose division is not correctly rounded, so whether it
+        // lies on an integer is read from the product, which is exact.
+        const float n = floor(a.hi + 0.5);
+        const FF rem = ffAddF(a, -n);
+        bool onInteger = false;
+        if (n >= 1.0 && abs(rem.hi) < 9.31322574615479e-10)
+        {
+            const FF diff = ffAdd(off, ffNeg(ffMulF(scale, n)));
+            onInteger = diff.hi == 0.0 && diff.lo == 0.0;
+        }
+        const float value = filterValue(spec, a, onInteger);
+        w = (value == 0.0 && !onInteger && !bicubicOuterLobeIsZero(spec, a)) ? kCountedWeight : value;
     }
-    const float w = filterValue(spec, a, onInteger);
-    return (w == 0.0 && !onInteger && !bicubicOuterLobeIsZero(spec, a)) ? kCountedWeight : w;
+    return w;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -712,9 +768,10 @@ int readOffset(int v, int lo, int hiExclusive, uint edgeMode)
 // bounded by the support.
 int runPieces(float u0, float u1, float radius)
 {
-    if (!(u0 < u1))
-        return 0;
-    return max(int(ceil(min(u1, radius + 1.0)) - floor(max(u0, -radius - 1.0))), 0);
+    int pieces = 0;
+    if (u0 < u1)
+        pieces = max(int(ceil(min(u1, radius + 1.0)) - floor(max(u0, -radius - 1.0))), 0);
+    return pieces;
 }
 
 void buildAxisTaps(FilterSpec spec, TapAxis a, int lo, int hiExclusive, uint edgeMode, out AxisTaps t)
@@ -848,13 +905,17 @@ void buildAxisTaps(FilterSpec spec, TapAxis a, int lo, int hiExclusive, uint edg
 float4 readAlongRow(ResampleSource src, int row, int nearRead, int farRead, float frac)
 {
     const float4 black = float4(0.0, 0.0, 0.0, 0.0);
-    if (row < 0)
-        return black;
-    const float4 a = nearRead >= 0 ? srcRel(src, nearRead, row) : black;
-    if (frac == 0.0)
-        return a;
-    const float4 b = farRead >= 0 ? srcRel(src, farRead, row) : black;
-    return a * (1.0 - frac) + b * frac;
+    float4 v = black;
+    if (row >= 0)
+    {
+        v = nearRead >= 0 ? srcRel(src, nearRead, row) : black;
+        if (frac != 0.0)
+        {
+            const float4 b = farRead >= 0 ? srcRel(src, farRead, row) : black;
+            v = v * (1.0 - frac) + b * frac;
+        }
+    }
+    return v;
 }
 
 // Black reads count towards the clamp range, zero-weight taps do not. NaN source values are ignored
@@ -862,65 +923,68 @@ float4 readAlongRow(ResampleSource src, int row, int nearRead, int farRead, floa
 bool kernelSample(ResampleSource src, FilterSpec spec, bool clampOn, TapAxis ax, TapAxis ay, out float4 result)
 {
     result = float4(0.0, 0.0, 0.0, 0.0);
-    if (!src.valid)
-        return false;
-    AxisTaps tx;
-    AxisTaps ty;
-    buildAxisTaps(spec, ax, src.x1, src.x2, src.edgeMode, tx);
-    buildAxisTaps(spec, ay, src.y1, src.y2, src.edgeMode, ty);
-    if (!tx.any || !ty.any)
-        return false;
-
-    const float inf = asfloat(0x7f800000u);
-    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
-    float4 lowest = float4(inf, inf, inf, inf);
-    float4 highest = -lowest;
-    [loop]
-    for (int j = 0; j < ty.count; ++j)
+    bool any = false;
+    if (src.valid)
     {
-        const float wy = ty.weight[j];
-        if (wy == 0.0)
-            continue;
-        const float fracY = ty.frac[j];
-        float4 rowAcc = float4(0.0, 0.0, 0.0, 0.0);
-        [loop]
-        for (int i = 0; i < tx.count; ++i)
+        AxisTaps tx;
+        AxisTaps ty;
+        buildAxisTaps(spec, ax, src.x1, src.x2, src.edgeMode, tx);
+        buildAxisTaps(spec, ay, src.y1, src.y2, src.edgeMode, ty);
+        any = tx.any && ty.any;
+        if (any)
         {
-            const float wx = tx.weight[i];
-            if (wx == 0.0)
-                continue;
-            float4 v = readAlongRow(src, ty.nearRead[j], tx.nearRead[i], tx.farRead[i], tx.frac[i]);
-            if (fracY != 0.0)
-                v = v * (1.0 - fracY) + readAlongRow(src, ty.farRead[j], tx.nearRead[i], tx.farRead[i], tx.frac[i]) * fracY;
-            rowAcc += wx * v;
+            const float inf = asfloat(0x7f800000u);
+            float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+            float4 lowest = float4(inf, inf, inf, inf);
+            float4 highest = -lowest;
+            [loop]
+            for (int j = 0; j < ty.count; ++j)
+            {
+                const float wy = ty.weight[j];
+                if (wy == 0.0)
+                    continue;
+                const float fracY = ty.frac[j];
+                float4 rowAcc = float4(0.0, 0.0, 0.0, 0.0);
+                [loop]
+                for (int i = 0; i < tx.count; ++i)
+                {
+                    const float wx = tx.weight[i];
+                    if (wx == 0.0)
+                        continue;
+                    float4 v = readAlongRow(src, ty.nearRead[j], tx.nearRead[i], tx.farRead[i], tx.frac[i]);
+                    if (fracY != 0.0)
+                        v = v * (1.0 - fracY) + readAlongRow(src, ty.farRead[j], tx.nearRead[i], tx.farRead[i], tx.frac[i]) * fracY;
+                    rowAcc += wx * v;
+                    if (clampOn)
+                    {
+                        [ForceUnroll]
+                        for (int c = 0; c < 4; ++c)
+                        {
+                            if (v[c] < lowest[c])
+                                lowest[c] = v[c];
+                            if (highest[c] < v[c])
+                                highest[c] = v[c];
+                        }
+                    }
+                }
+                acc += wy * rowAcc;
+            }
+            result = acc;
             if (clampOn)
             {
                 [ForceUnroll]
                 for (int c = 0; c < 4; ++c)
                 {
-                    if (v[c] < lowest[c])
-                        lowest[c] = v[c];
-                    if (highest[c] < v[c])
-                        highest[c] = v[c];
+                    if (lowest[c] <= highest[c])
+                    {
+                        const float capped = highest[c] < acc[c] ? highest[c] : acc[c];
+                        result[c] = lowest[c] < capped ? capped : lowest[c];
+                    }
                 }
             }
         }
-        acc += wy * rowAcc;
     }
-    result = acc;
-    if (clampOn)
-    {
-        [ForceUnroll]
-        for (int c = 0; c < 4; ++c)
-        {
-            if (lowest[c] <= highest[c])
-            {
-                const float capped = highest[c] < acc[c] ? highest[c] : acc[c];
-                result[c] = lowest[c] < capped ? capped : lowest[c];
-            }
-        }
-    }
-    return true;
+    return any;
 }
 
 ///////////////////////////////////////////////////////////////////////////////

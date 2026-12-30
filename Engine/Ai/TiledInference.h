@@ -30,6 +30,7 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "Engine/Ai/InferenceSession.h"
@@ -79,16 +80,20 @@ struct AiTiledRunInfo {
     // The tile edge the successful pass used, and how many tiles it ran.
     int tile = 0;
     int tiles = 0;
-    // Out of memory: the tile was halved, then the run moved to the CPU.
+    // Out of memory: the tile was halved on the device the run ended on.
     bool halved = false;
+    // The run went to the CPU, now or in an earlier run of the same GPU session.
     bool cpuFallback = false;
 };
 
 /**
  * @brief Runs a one-input, one-output image model over roi in overlapping tiles. Out of memory,
- * the whole pass restarts once with half the tile, then on the CPU, and then the AiOutOfMemory
- * propagates. Throws AiAborted when abort fires and AiError for any other failure, including an
- * output not shaped as the spec says.
+ * the whole pass is run once more with half the tile; a GPU session out of memory at that size
+ * hands the pass to the CPU at the spec's tile, and any other session lets the AiOutOfMemory
+ * propagate. A GPU session handed to the CPU sends every later run straight to the CPU, so frames
+ * match and the failing allocations are not repeated. Throws
+ * AiAborted when abort fires and AiError for any other failure, including an output not shaped as
+ * the spec says.
  **/
 AiTiledRunInfo runTiled(const std::shared_ptr<InferenceSession>& session,
                         const RectI& roi,
@@ -99,10 +104,38 @@ AiTiledRunInfo runTiled(const std::shared_ptr<InferenceSession>& session,
                         const AiTileFinish& finish = AiTileFinish());
 
 /**
+ * @brief The CPU session that takes over from gpuSession once it ran out of memory: its ONNX
+ * counterpart with OpenVINO when it has one, the model itself on the CPU otherwise. Recorded as
+ * gpuSession's cpuFallback(), so later runs skip the GPU, and failure is logged once per model and
+ * device. Throws what InferenceSession::open() throws, AiAborted included.
+ **/
+std::shared_ptr<InferenceSession> aiOpenCpuFallback(const InferenceSession& gpuSession,
+                                                    const std::string& failure,
+                                                    const AiAbortPredicate& abort = AiAbortPredicate());
+
+/**
  * @brief The starts of tiles of at most `tile` pixels covering [0, length), each sharing at least
  * `overlap` pixels with the next, spread evenly and the last flush with the end.
  **/
 std::vector<int> tileStarts(int length, int tile, int overlap);
+
+/**
+ * @brief c mirrored into [lo, hi), which must not be empty, without repeating the edge pixel, as
+ * numpy's "reflect": lo - 1 maps to lo + 1 and hi to hi - 2. A one-pixel range maps every c to lo.
+ **/
+int aiReflectInto(int c, int lo, int hi);
+
+// Reads n pixels from (x, y) into dst, as aiReadReflectedRow() asks.
+typedef std::function<void(int x, int y, int n, float* dst)> AiRowReader;
+
+/**
+ * @brief Reads row y of the span [x1, x1 + width) of an image that exists only within frame,
+ * mirroring coordinates outside frame into it with aiReflectInto(), into dst as `channels`
+ * interleaved floats per pixel. readRow(x, y, n, dst) reads n such pixels from (x, y), a span
+ * that lies within frame. For a pack whose RoI reaches past the image, so a model sees the
+ * mirrored image around a tile at its edge rather than its own zero padding.
+ **/
+void aiReadReflectedRow(const RectI& frame, int x1, int y, int width, int channels, const AiRowReader& readRow, float* dst);
 
 NATRON_NAMESPACE_EXIT
 

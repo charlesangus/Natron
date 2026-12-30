@@ -1,6 +1,6 @@
 # LensDistortion
 
-Adds or removes lens distortion with one of eight models: Nuke, PFBarrel, 3DE Classic, 3DE4
+Adds or removes lens distortion with one of eight models: Radial, PFBarrel, 3DE Classic, 3DE4
 Anamorphic Degree 6, 3DE4 Radial Fisheye Degree 8, 3DE4 Radial Standard Degree 4, 3DE4 Anamorphic
 Standard Degree 4 and PanoTools. Only the selected model's parameters are shown. `direction`
 Distort applies the distortion and Undistort removes it. For each output pixel the node solves the
@@ -16,7 +16,7 @@ one, as STMap expects), blue is 0, and alpha is 1 where the model has a solution
 Feeding that map to STMap reproduces the Image output.
 
 The model is defined over the reference format, which the extent knobs choose: by default the
-Source format (its region of definition under `useRoD`, or when it has no format), otherwise a
+Source format (its region of definition under `useSourceROD`, or when it has no format), otherwise a
 format, a rectangle, or the project format. `overscan` makes the output format that much larger,
 in percent of the reference width and height, split evenly between opposite sides, so that what
 the distortion pushes out of the frame is kept. The region of definition is where the edges of the
@@ -24,13 +24,26 @@ Source land, sampled at 11 points per edge as openfx-misc does. With `cropToForm
 where the Source stayed inside its format are cropped to the output format.
 
 A pixel where the model has no solution (outside its domain, or where the solve does not converge)
-is black, never NaN. **Strong Nuke distortion on an anamorphic format leaves black corners**: the
+is black, never NaN. **Strong Radial-model distortion on an anamorphic format leaves black corners**: the
 distort direction has no solution there. 3DE4 Radial Fisheye reports rays at or past 90 degrees from
 the axis as having no solution, unlike ldpk, which clamps them.
 
 Filtering uses the model's analytic Jacobian, so strong distortion is filtered by its real local
 scale. openfx-misc used an identity Jacobian. The impulse filter, and draft renders, skip it and
 take the nearest pixel.
+
+With Image output the node concatenates. Transforms and warps above the Source (Transform,
+CornerPin, SplineWarp, another LensDistortion) fold into its resample, and a consumer below it
+(Transform, CornerPin, SplineWarp, IDistort, STMap, ITransform, ICornerPin, another LensDistortion)
+samples through its model, so the image is resampled once with the filter of the node lowest in
+the chain. It does neither with STMap output, a mask, a mix below 1, a partial channel selection,
+or a pixel aspect ratio other than the Source's. Through a chain a point with no solution has no
+source and reads as outside the image; with `cropToFormat` points outside the node's region read
+black or stretch from its edge, as they do when it renders on its own. A warp above it over an
+infinite region of definition fails the render with an error; crop the image above the warp.
+The GPU does the same, in either role: `warpchain.slang` evaluates the chain per pixel in two-float
+pairs, and a node lower in the chain weighs what the folded nodes would have, so placement sees
+the work it does (`Tests/WarpChainGpuPlacement_Test.cpp`).
 
 Choosing a PFBarrel `.pfb` file sets C3, C5, Center and Squeeze from it. A file with several keys
 sets keyframes, each with its own values. openfx-misc gave every key the first key's values and

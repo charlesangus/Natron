@@ -62,6 +62,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/FloatPaneTrace.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/GeoSpreadsheetPanel.h"
 #include "Gui/Gui.h"
@@ -73,7 +74,9 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/Histogram.h"
 #include "Gui/LiveSessionUsersPanel.h"
 #include "Gui/Menu.h"
+#include "Gui/MessagesPanel.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PropertiesBinWrapper.h"
 #include "Gui/PythonPanels.h"
@@ -402,6 +405,19 @@ TabWidget::createMenu(const QPoint& globalPos)
     appPTR->getIcon(NATRON_PIXMAP_MAXIMIZE_WIDGET, NATRON_MEDIUM_BUTTON_ICON_SIZE, &pixM);
     appPTR->getIcon(NATRON_PIXMAP_CLOSE_WIDGET, NATRON_MEDIUM_BUTTON_ICON_SIZE, &pixC);
     appPTR->getIcon(NATRON_PIXMAP_TAB_WIDGET_LAYOUT_BUTTON_ANCHOR, NATRON_MEDIUM_BUTTON_ICON_SIZE, &pixA);
+    // The tab bar can be squeezed to nothing in a narrow pane, so every tab is reachable from here.
+    for (int i = 0; i < _imp->tabBar->count(); ++i) {
+        QAction* tabAction = new QAction(_imp->tabBar->tabIcon(i), _imp->tabBar->tabText(i), &menu);
+        tabAction->setCheckable(true);
+        tabAction->setChecked(i == _imp->tabBar->currentIndex());
+        QObject::connect(tabAction, &QAction::triggered, this, [this, i]() {
+            _imp->tabBar->setCurrentIndex(i);
+        });
+        menu.addAction(tabAction);
+    }
+    if (_imp->tabBar->count() > 0) {
+        menu.addSeparator();
+    }
     QAction* splitVerticallyAction = new QAction(pixV, tr("Split vertical"), &menu);
     QObject::connect( splitVerticallyAction, SIGNAL(triggered()), this, SLOT(onSplitVertically()) );
     menu.addAction(splitVerticallyAction);
@@ -449,10 +465,12 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction( tr("Properties bin here"), this, SLOT(movePropertiesBinHere()) );
     menu.addAction( tr("Script editor here"), this, SLOT(moveScriptEditorHere()) );
     menu.addAction( tr("Progress Panel here"), this, SLOT(moveProgressPanelHere()) );
+    menu.addAction(tr("Messages here"), this, SLOT(moveMessagesPanelHere()));
     menu.addAction(tr("Scene Graph here"), this, SLOT(moveSceneGraphHere()));
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
     menu.addAction(tr("Session Users here"), this, SLOT(moveLiveSessionUsersHere()));
     menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
+    menu.addAction(tr("Stills Library here"), this, SLOT(movePhotoLibraryHere()));
     menu.addAction(tr("Asset Gallery here"), this, SLOT(moveAssetGalleryHere()));
 
     std::map<NATRON_PYTHON_NAMESPACE::PyPanel*, std::string> userPanels = _imp->gui->getPythonPanels();
@@ -588,13 +606,9 @@ getOtherSplitWidget(Splitter* parentSplitter,
  * Otherwise if the parent is a floating window we will insert it as embedded widget of the window.
  **/
 void
-TabWidget::closeSplitterAndMoveOtherSplitToParent(Splitter* container)
+TabWidget::closeSplitterAndMoveOtherSplitToParent(Splitter* container,
+                                                  QWidget* otherSplit)
 {
-    QWidget* otherSplit = 0;
-
-    /*identifying the other split*/
-    getOtherSplitWidget(container, this, otherSplit);
-
     Splitter* parentSplitter = dynamic_cast<Splitter*>( container->parentWidget() );
     QWidget* parent = container->parentWidget();
     FloatingWidget* parentWindow = 0;
@@ -697,7 +711,9 @@ TabWidget::closePane()
 
     Splitter* container = dynamic_cast<Splitter*>( parentWidget() );
     if (container) {
-        closeSplitterAndMoveOtherSplitToParent(container);
+        QWidget* otherSplit = 0;
+        getOtherSplitWidget(container, this, otherSplit);
+        closeSplitterAndMoveOtherSplitToParent(container, otherSplit);
     }
 } // closePane
 
@@ -714,22 +730,43 @@ TabWidget::floatPane(QPoint* position)
         parent = parent->parentWidget();
     }
 
-    // Read the size before closing the splitter: the relayout can shrink this pane below its toolbars.
+    // Read the size while still docked: the resizable scroll area may resize this pane to its
+    // viewport, which is not laid out until the window is shown.
     const QSize dockedSize = size();
+    FloatPaneTrace::Laps trace;
     FloatingWidget* floatingW = new FloatingWidget(_imp->gui, _imp->gui);
+    trace.lap("FloatingWidget-construct");
     Splitter* parentSplitter = dynamic_cast<Splitter*>( parentWidget() );
-    //setParent(0);
+    QWidget* otherSplit = 0;
     if (parentSplitter) {
-        closeSplitterAndMoveOtherSplitToParent(parentSplitter);
+        getOtherSplitWidget(parentSplitter, this, otherSplit);
     }
 
-    floatingW->setWidget(this, dockedSize);
+    // This pane goes straight from the splitter into the window, before the splitter is
+    // collapsed: collapsing first would carry it along with the container into Gui and then move
+    // it again, re-polishing the whole viewer subtree twice. The window is a child of Gui, so the
+    // GL widgets never lose a top-level window.
+    floatingW->embedWidget(this);
+    trace.lap("embedWidget");
+
+    if (parentSplitter) {
+        closeSplitterAndMoveOtherSplitToParent(parentSplitter, otherSplit);
+    }
+    trace.lap("closeSplitterAndMoveOtherSplitToParent");
+
+    floatingW->showEmbeddedWidget(dockedSize);
+    trace.lap("showEmbeddedWidget");
 
     if (position) {
         floatingW->move(*position);
     }
     _imp->gui->registerFloatingWindow(floatingW);
     _imp->gui->checkNumberOfNonFloatingPanes();
+    trace.lap("register-and-count");
+    trace.total("floatPane-total");
+    if (FloatPaneTrace::enabled() && qApp) {
+        qApp->setProperty("natronFloatPaneTrace", trace.summary());
+    }
 }
 
 void
@@ -889,6 +926,12 @@ TabWidget::moveProgressPanelHere()
 }
 
 void
+TabWidget::moveMessagesPanelHere()
+{
+    moveTab(_imp->gui->getMessagesPanel(), _imp->gui->getMessagesPanel(), this);
+}
+
+void
 TabWidget::moveSceneGraphHere()
 {
     moveTab(_imp->gui->getSceneGraphPanel(), _imp->gui->getSceneGraphPanel(), this);
@@ -898,6 +941,12 @@ void
 TabWidget::moveGeoSpreadsheetHere()
 {
     moveTab(_imp->gui->getGeoSpreadsheetPanel(), _imp->gui->getGeoSpreadsheetPanel(), this);
+}
+
+void
+TabWidget::movePhotoLibraryHere()
+{
+    moveTab(_imp->gui->getPhotoLibraryPanel(), _imp->gui->getPhotoLibraryPanel(), this);
 }
 
 void
@@ -1460,7 +1509,15 @@ TabBar::TabBar(TabWidget* tabWidget,
 {
     setTabsClosable(true);
     setMouseTracking(true);
+    setUsesScrollButtons(true);
+    setElideMode(Qt::ElideNone);
     QObject::connect( this, SIGNAL(tabCloseRequested(int)), tabWidget, SLOT(closeTab(int)) );
+}
+
+QSize
+TabBar::minimumSizeHint() const
+{
+    return QSize(0, QTabBar::minimumSizeHint().height());
 }
 
 void
@@ -2192,7 +2249,7 @@ TabWidget::onTabScriptNameChanged(PanelWidget* tab,
 
     std::string paneName = objectName_mt_safe().toStdString();
     if ( NATRON_PYTHON_NAMESPACE::isKeyword(newName) ) {
-        Dialogs::errorDialog(paneName, newName + " is a Python keyword");
+        Notifications::error(paneName, newName + " is a Python keyword");
 
         return;
     }
@@ -2261,10 +2318,24 @@ TabWidgetPrivate::removeTabToPython(PanelWidget* widget,
         return;
     }
 
+    // A destroyed viewer's tab leaves its pane later in the event loop, so a new node that has
+    // already taken the freed script name owns the binding by now; deleting it would make
+    // closing the new tab throw.
+    {
+        QMutexLocker l(&tabWidgetStateMutex);
+        for (std::size_t i = 0; i < tabs.size(); ++i) {
+            if (tabs[i].second && (tabs[i].second->getScriptName() == tabName)) {
+                return;
+            }
+        }
+    }
+
     std::string paneName = _publicInterface->objectName_mt_safe().toStdString();
     std::string appID = gui->getApp()->getAppIDString();
+    std::string paneVar = appID + "." + paneName;
     std::stringstream ss;
-    ss << "del " << appID << "." << paneName << "." << tabName;
+    ss << "if hasattr(" << paneVar << ", '" << tabName << "'):\n"
+       << "    del " << paneVar << "." << tabName << "\n";
 
     std::string err;
     std::string script = ss.str();

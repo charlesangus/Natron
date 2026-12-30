@@ -125,7 +125,7 @@ try:
         return viewer.getParam("lockedInput%d" % (input_nb + 1)).get()
 
     def label(viewer):
-        return viewer.getParam("userTextArea").get()
+        return viewer.getParam("label").get()
 
     def is_lock_grey(viewer):
         colour = viewer.getColor()
@@ -198,7 +198,7 @@ try:
             viewer.getParam("aInput").set(0)
             viewer.getParam("bInput").set(0)
             viewer.getParam("operation").set(WIPE_NONE)
-            viewer.getParam("userTextArea").set("")
+            viewer.getParam("label").set("")
             viewer.resetColor()
             host.clearSelection()
             QApplication.processEvents()
@@ -326,34 +326,31 @@ try:
         # ---- menus are keyed by input number ---------------------------------------------------
         gt.section("menus")
         reset_viewer()
-        source0.setLabel("Same")
-        source1.setLabel("Same")
+        name0 = name_of(source0)
+        name1 = name_of(source1)
         yield ("sleep", STEP_MS)
         menu_a = input_menu("A")
         if check(menu_a is not None, "found the A input menu"):
             items = menu_items(menu_a)
-            check(items[1:] == ["Same (Input 1)", "Same (Input 2)"],
-                  "duplicate labels name their input (got %r)" % items)
-            pick_menu_item(menu_a, "Same (Input 2)")
+            check(items[1:] == [name0, name1], "the menu names each connected input (got %r)" % items)
+            pick_menu_item(menu_a, name1)
             yield ("sleep", STEP_MS)
             check(active(viewer)[0] == 1, "picking the second entry sets input 2")
-            check(menu_current(menu_a) == "Same (Input 2)", "the menu shows the picked entry")
-            pick_menu_item(menu_a, "Same (Input 1)")
+            check(menu_current(menu_a) == name1, "the menu shows the picked entry")
+            pick_menu_item(menu_a, name0)
             yield ("sleep", STEP_MS)
             check(active(viewer)[0] == 0, "picking the first entry sets input 1")
-            gt.shot("m338-duplicate-labels.png")
-            source1.setLabel("Renamed")
+            gt.shot("m338-input-names.png")
+            check(source1.setScriptName("Renamed"), "renamed %s to Renamed" % name1)
             yield ("sleep", STEP_MS)
             items = menu_items(menu_a)
-            check(items[1:] == ["Same", "Renamed"], "renaming relabels only that entry (got %r)" % items)
-            source1.setLabel("Same")
+            check(items[1:] == [name0, "Renamed"], "renaming relabels only that entry (got %r)" % items)
+            source1.setScriptName(name1)
             yield ("sleep", STEP_MS)
             viewer.disconnectInput(1)
             yield ("sleep", STEP_MS)
             items = menu_items(menu_a)
-            check(items[1:] == ["Same"], "disconnecting removes only that entry (got %r)" % items)
-        source0.setLabel(name_of(source0))
-        source1.setLabel(name_of(source1))
+            check(items[1:] == [name0], "disconnecting removes only that entry (got %r)" % items)
 
         # ---- one node on several inputs -------------------------------------------------------
         gt.section("multi-pipe")
@@ -545,7 +542,7 @@ try:
         # ---- label and colour -----------------------------------------------------------------
         gt.section("decoration")
         reset_viewer()
-        viewer.getParam("userTextArea").set("Hero shot")
+        viewer.getParam("label").set("Hero shot")
         select(source2)
         press("graph", 2, Qt.AltModifier)
         yield ("sleep", STEP_MS)

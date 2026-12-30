@@ -245,7 +245,7 @@ TEST_F(NativeCropGpuTest, InputRegionIsTheNodesRegionOfInterest)
             ASSERT_TRUE(createGraph(c, false, &source, &node));
             StagedImageEffect* effect = effectOf(node);
             ASSERT_TRUE(effect != NULL);
-            const double sourcePar = source->getEffectInstance()->getTimeInvariantMetadata()->getPixelAspectRatio(-1);
+            const double sourcePar = effect->getTimeInvariantMetadata()->getPixelAspectRatio(0);
 
             const RectI rect(10, 20, 31, 47);
             for (unsigned mipmapLevel = 0; mipmapLevel <= 1; ++mipmapLevel) {

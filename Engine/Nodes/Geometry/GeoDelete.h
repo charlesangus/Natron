@@ -28,11 +28,13 @@
 
 #include "Global/Macros.h"
 
+#include <optional>
 #include <string>
 
 #include "Engine/EngineFwd.h"
-#include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEODELETE "GeoDelete"
@@ -47,7 +49,8 @@ NATRON_NAMESPACE_ENTER
 /** @brief What GeoDelete removes; the defaults are the knobs' defaults. */
 struct GeoDeleteParams {
     std::string group;
-    GeoGroupTypeEnum groupType = eGeoGroupTypeGuess;
+    // The class the group is read in; nullopt guesses it from the group.
+    std::optional<GeoSelectionClassEnum> groupType;
     bool deleteNonSelected = false;
     bool deleteUnusedPoints = true;
 };
@@ -112,8 +115,7 @@ private:
 
     void updateVisibility();
 
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _deleteNonSelected;
     KnobBoolWPtr _deleteUnusedPoints;
 };

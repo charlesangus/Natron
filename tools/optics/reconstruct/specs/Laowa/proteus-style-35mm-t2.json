@@ -1,0 +1,76 @@
+{
+  "vendor": "Venus Laowa",
+  "name": "proteus-style-35mm-t2",
+  "mode": "optimise",
+  "seed": "tools/optics/reconstruct/seeds/reconstructed/orion-style-40mm-t2.zmx",
+  "targets": {
+    "efl": 35,
+    "squeeze": 2.0,
+    "tstop": 2.0,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 52,
+    "length": 182,
+    "frontDiameter": 91,
+    "gate": [
+      25.92,
+      21.6
+    ],
+    "closeFocus": 550
+  },
+  "variables": {
+    "curvx": [
+      1,
+      2,
+      5,
+      6
+    ],
+    "curv": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ],
+    "thick": [
+      2,
+      4,
+      6,
+      12,
+      13,
+      14,
+      16,
+      18
+    ]
+  },
+  "seedCharacter": "The 40 mm 2x front-anamorphic reconstruction in this library (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
+  "bounds": {
+    "minRadius": 8.75
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 1150,
+  "sources": [
+    "https://www.laowacine.com",
+    "https://patents.google.com/patent/US12379576B2/en"
+  ],
+  "meta": {
+    "product": "Laowa Proteus-style 35mm T2 2x",
+    "basis": "this library's Orion-style 40 mm reconstruction, re-optimised to the published data",
+    "imageCircle": 33.7,
+    "frame": "25.92x21.6",
+    "squeeze": 2.0,
+    "efl": 35,
+    "fnum": 1.818,
+    "blades": 10,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (Laowa Proteus 2x spec sheet): 35 mm, T2, 2x, Super 35, image area 25.92 x 21.6 mm (matches the stated angle of view H73 / V34.3 deg), 17 elements in 14 groups, 182 mm long, 114 mm front (clear taken as 0.8 of it), MOD 550 mm, 10 blades. This design has 11 elements; no diagram is published. The 50 mm Master Anamorphic patent design does not scale to 35 mm, so the 40 mm 2x design is used instead."
+  }
+}

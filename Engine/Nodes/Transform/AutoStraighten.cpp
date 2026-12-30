@@ -1384,6 +1384,13 @@ AutoStraighten::drawOverlay(double time,
 }
 
 bool
+AutoStraighten::onOverlayPressPicksDrawnItem(double time,
+                                             const QPointF& pos)
+{
+    return _ui->pressPicksDrawnItem(time, pos);
+}
+
+bool
 AutoStraighten::onOverlayPenDown(double time,
                                  const RenderScale& /*renderScale*/,
                                  ViewIdx /*view*/,
@@ -1465,10 +1472,10 @@ AutoStraighten::onInteractViewportSelectionCleared()
 }
 
 void
-AutoStraighten::onInteractViewportSelectionUpdated(const RectD& rectangle,
+AutoStraighten::onInteractViewportSelectionUpdated(const ViewportSelection& selection,
                                                    bool onRelease)
 {
-    _ui->onViewportSelectionUpdated(rectangle, onRelease);
+    _ui->onViewportSelectionUpdated(selection, onRelease);
 }
 
 bool
@@ -1571,7 +1578,7 @@ AutoStraighten::getPreferredMetadataAt(double time,
     const Ashift::CropModeEnum crop = autoCrop ? (Ashift::CropModeEnum)autoCrop->getValueAtTime(time, 0, view) : Ashift::eCropLargest;
     const Geometry g = computeGeometry(source, par, getModel(time, view), crop);
 
-    metadata.setOutputFormat(g.output);
+    metadata.setDerivedOutputFormat(g.output);
     metadata.setEdgeMode(resolvedEdgeMode(time, view));
 
     return eStatusOK;

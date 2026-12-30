@@ -37,8 +37,12 @@
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QApplication>
 #include <QMouseEvent>
+#include <QPainterPath>
+#include <QPolygonF>
 #include <QToolTip>
+#include <QTransform>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
@@ -50,13 +54,16 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Utils.h" // convertFromPlainText
 
 #include "Gui/BackdropGui.h"
+#include "Gui/ConnectorLayout.h"
 #include "Gui/Edge.h"
 #include "Gui/EdgeGeometry.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/NodeGraphKiss.h"
+#include "Gui/NodeGraphPickUp.h"
 #include "Gui/NodeGraphSplice.h"
 #include "Gui/NodeGui.h"
+#include "Gui/RadialLayout.h"
 
 #include "Global/QtCompat.h"
 
@@ -116,6 +123,30 @@ squaredDistanceToSegment(const QPointF& p,
     return cx * cx + cy * cy;
 }
 
+// The pipe as drawn, in scene coordinates: its curve flattened into segments, or its line.
+std::vector<QLineF>
+pipeSceneSegments(const Edge* pipe)
+{
+    std::vector<QLineF> segments;
+    if (pipe->isPipe()) {
+        const QTransform toScene = pipe->sceneTransform();
+        for (const QPolygonF& polygon : pipe->getPipePolygons()) {
+            for (int i = 1; i < polygon.size(); ++i) {
+                segments.push_back(toScene.map(QLineF(polygon[i - 1], polygon[i])));
+            }
+        }
+        if (!segments.empty()) {
+            return segments;
+        }
+    }
+    QLineF segment = pipe->line();
+    segment.setP1(pipe->mapToScene(segment.p1()));
+    segment.setP2(pipe->mapToScene(segment.p2()));
+    segments.push_back(segment);
+
+    return segments;
+}
+
 // The pipe is already connected, so canConnectInput() on its destination stops at
 // eCanConnectInput_inputAlreadyConnected before checking cycles or data kinds; those are
 // checked separately here for the exit that would replace the pipe's source.
@@ -127,6 +158,9 @@ canSpliceIntoPipe(const NodePtr& destNode,
                   int entryInput,
                   const NodePtr& exitNode)
 {
+    if (destNode->isInputLocked(pipeInput) || entryNode->isInputLocked(entryInput)) {
+        return false;
+    }
     Node::CanConnectInputReturnValue destRet = destNode->canConnectInput(exitNode, pipeInput);
     if ((destRet != Node::eCanConnectInput_ok) && (destRet != Node::eCanConnectInput_inputAlreadyConnected)) {
         return false;
@@ -340,22 +374,25 @@ NodeGraph::checkForSpliceHint()
 
         // Every test a pipe has to pass is cheap next to finding whether its destination is on
         // screen, which tests the destination's items' shapes, so the cheap ones go first.
-        QLineF segment = pipe->line();
-        segment.setP1(pipe->mapToScene(segment.p1()));
-        segment.setP2(pipe->mapToScene(segment.p2()));
+        const std::vector<QLineF> segments = pipeSceneSegments(pipe);
 
         bool touches = false;
-        for (std::size_t r = 0; r < selectedRects.size(); ++r) {
-            if (segmentTouchesRect(segment, selectedRects[r])) {
-                touches = true;
-                break;
+        for (std::size_t r = 0; (r < selectedRects.size()) && !touches; ++r) {
+            for (std::size_t k = 0; k < segments.size(); ++k) {
+                if (segmentTouchesRect(segments[k], selectedRects[r])) {
+                    touches = true;
+                    break;
+                }
             }
         }
         if (!touches) {
             continue;
         }
 
-        const double distSq = squaredDistanceToSegment(selectionCentre, segment);
+        double distSq = squaredDistanceToSegment(selectionCentre, segments.front());
+        for (std::size_t k = 1; k < segments.size(); ++k) {
+            distSq = std::min(distSq, squaredDistanceToSegment(selectionCentre, segments[k]));
+        }
         if (bestPipe && (distSq >= bestDistSq)) {
             continue;
         }
@@ -456,6 +493,52 @@ kissConnectionIsOk(Node::CanConnectInputReturnValue ret)
     return (ret == Node::eCanConnectInput_ok) || (ret == Node::eCanConnectInput_differentPars) || (ret == Node::eCanConnectInput_differentFPS);
 }
 
+// Of the free inputs drawn on gui, the one whose connector lies nearest scenePoint, among those
+// source can feed when it is given; -1 for none.
+int
+nearestFreeConnector(NodeGui* gui,
+                     const QPointF& scenePoint,
+                     const NodePtr& source)
+{
+    ConnectorLayout* layout = gui->getConnectorLayout();
+    NodePtr node = gui->getNode();
+    if (!layout || !node) {
+        return -1;
+    }
+    const std::vector<Edge*>& arrows = gui->getInputsArrows();
+    int best = -1;
+    double bestDist2 = 0.;
+    for (int i = 0; i < (int)arrows.size(); ++i) {
+        if (!arrows[i] || arrows[i]->hasSource() || !layout->showsInput(i)) {
+            continue;
+        }
+        if (node->isInputLocked(i) || (source && !kissConnectionIsOk(node->canConnectInput(source, i)))) {
+            continue;
+        }
+        const QPointF delta = gui->mapToScene(layout->inputAnchor(i, gui).point) - scenePoint;
+        const double dist2 = QPointF::dotProduct(delta, delta);
+        if ((best < 0) || (dist2 < bestDist2)) {
+            best = i;
+            bestDist2 = dist2;
+        }
+    }
+
+    return best;
+}
+
+// Where pipes leave gui's output: the middle of a classic body's bottom edge, or the output connector.
+QPointF
+kissOutputPoint(NodeGui* gui)
+{
+    if (gui->usesRadialLayout()) {
+        const QRectF body = gui->mapToScene(gui->bodyRect()).boundingRect();
+
+        return QPointF(body.center().x(), body.bottom());
+    }
+
+    return gui->mapToScene(gui->getConnectorLayout()->outputAnchor(std::string(), gui).point);
+}
+
 } // anonymous namespace
 
 void
@@ -543,6 +626,10 @@ NodeGraph::updateKissPreview()
             if ((freeInput >= 0) && !gui->getInputArrow(freeInput)) {
                 freeInput = -1;
             }
+            // The plan then settles on the connector nearest the dragged output.
+            if (!gui->usesRadialLayout()) {
+                freeInput = nearestFreeConnector(gui, point, NodePtr());
+            }
             const QRectF body = gui->mapToScene(gui->bodyRect()).boundingRect();
             const KissNodeId id = reinterpret_cast<KissNodeId>(gui);
             nodesById[id] = gui->shared_from_this();
@@ -568,23 +655,30 @@ NodeGraph::updateKissPreview()
         nodesById[id] = gui;
         EffectInstancePtr effect = node->getEffectInstance();
 
+        const ConnectorLayout* layout = gui->getConnectorLayout();
+        // A node without dangling edges hides its free inputs' edges; their ports are where they
+        // are reached.
+        const bool portInputs = !layout->drawsDanglingEdges() && layout->hasOutputEdge();
         const std::vector<Edge*>& arrows = gui->getInputsArrows();
         for (std::size_t i = 0; i < arrows.size(); ++i) {
             Edge* arrow = arrows[i];
-            if (!arrow || !arrow->isVisible() || arrow->hasSource()) {
+            if (!arrow || arrow->hasSource()) {
+                continue;
+            }
+            const bool atPort = portInputs && layout->showsInput(arrow->getInputNumber());
+            if (!arrow->isVisible() && !atPort) {
                 continue;
             }
             if (effect && effect->isInputRotoBrush(arrow->getInputNumber())) {
                 continue;
             }
-            const QPointF tip = arrow->mapToScene(arrow->line().p2());
+            const QPointF tip = atPort ? gui->mapToScene(layout->inputAnchor(arrow->getInputNumber(), gui.get()).point) : arrow->mapToScene(arrow->line().p2());
             inputs.push_back(KissInputTip(id, arrow->getInputNumber(), tip.x(), tip.y()));
             inputNear.push_back(targetsNear(tip));
         }
 
         if (feedingNodes.find(gui.get()) == feedingNodes.end()) {
-            const QRectF body = gui->mapToScene(gui->bodyRect()).boundingRect();
-            const QPointF output(body.center().x(), body.bottom());
+            const QPointF output = kissOutputPoint(gui.get());
             outputs.push_back(KissOutput(id, output.x(), output.y()));
             outputNear.push_back(targetsNear(output));
         }
@@ -602,10 +696,10 @@ NodeGraph::updateKissPreview()
             return false;
         }
         if (p.end == eKissEndInput) {
-            return kissConnectionIsOk(dragged->canConnectInput(target, p.inputNb));
+            return !dragged->isInputLocked(p.inputNb) && kissConnectionIsOk(dragged->canConnectInput(target, p.inputNb));
         }
 
-        return kissConnectionIsOk(target->canConnectInput(dragged, p.inputNb));
+        return !target->isInputLocked(p.inputNb) && kissConnectionIsOk(target->canConnectInput(dragged, p.inputNb));
     });
     if (!plan.isValid()) {
         clearKissPreview();
@@ -616,6 +710,15 @@ NodeGraph::updateKissPreview()
     NodeGuiPtr dragged = nodesById[plan.draggedId];
     NodeGuiPtr target = nodesById[plan.targetId];
     const bool fromOutput = (plan.end == eKissEndOutput);
+    if (fromOutput && !target->usesRadialLayout()) {
+        const int nearest = nearestFreeConnector(target.get(), kissOutputPoint(dragged.get()), dragged->getNode());
+        if (nearest < 0) {
+            clearKissPreview();
+
+            return;
+        }
+        plan.inputNb = nearest;
+    }
     Edge* preview = _imp->_kissPreviewEdge;
     const bool unchanged = (_imp->_kissDragged == dragged) && (_imp->_kissTarget == target) && (_imp->_kissInput == plan.inputNb) && (_imp->_kissFromOutput == fromOutput) && preview->isVisible();
     if (unchanged) {
@@ -800,13 +903,16 @@ NodeGraph::extendCutLine(const QPointF& scenePos)
             continue;
         }
         EffectInstancePtr destEffect = destNode->getEffectInstance();
-        if (destEffect && destEffect->isInputRotoBrush(pipe->getInputNumber())) {
+        // A locked pipe stays unhighlighted, which is how the cut shows it will not break it.
+        if (destNode->isInputLocked(pipe->getInputNumber()) || (destEffect && destEffect->isInputRotoBrush(pipe->getInputNumber()))) {
             continue;
         }
-        QLineF segment = pipe->line();
-        segment.setP1(pipe->mapToScene(segment.p1()));
-        segment.setP2(pipe->mapToScene(segment.p2()));
-        if (!segmentsIntersect(step, segment)) {
+        const std::vector<QLineF> segments = pipeSceneSegments(pipe);
+        bool crossed = false;
+        for (std::size_t k = 0; (k < segments.size()) && !crossed; ++k) {
+            crossed = segmentsIntersect(step, segments[k]);
+        }
+        if (!crossed) {
             continue;
         }
         if (_imp->_cutPipes[NodeGuiWPtr(destGui)].insert(pipe->getInputNumber()).second) {
@@ -1041,16 +1147,21 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
     QPointF newPos = mapToScene( e->pos() );
     QPointF lastMousePosScene = mapToScene(_imp->_lastMousePos.x(), _imp->_lastMousePos.y());
 
-    _imp->_hasMovedOnce = true;
+    const bool hadMovedBefore = _imp->_hasMovedOnce;
+    // A press on a node becomes a drag only past the drag distance, so a click with a slight hand
+    // wobble neither nudges the selection nor counts as a drag on release.
+    if ((_imp->_evtState != eEventStateDraggingNode)
+        || isDragDistance((e->pos() - _imp->_pressPos).manhattanLength(), TO_DPIX(QApplication::startDragDistance()))) {
+        _imp->_hasMovedOnce = true;
+    }
 
     bool mustUpdate = true;
     NodeCollectionPtr collection = getGroup();
     NodeGroup* isGroup = dynamic_cast<NodeGroup*>( collection.get() );
     bool isGroupEditable = true;
-    bool groupEdited = true;
+    const bool groupEdited = isGroupEdited();
     if (isGroup) {
         isGroupEditable = isGroup->isSubGraphEditable();
-        groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
     }
     if (!groupEdited && isGroupEditable) {
         ///check if user is nearby unlock
@@ -1080,12 +1191,7 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
     ///Apply actions
     switch (_imp->_evtState) {
     case eEventStateDraggingArrow: {
-        QPointF np = _imp->_arrowSelected->mapFromScene(newPos);
-        if ( _imp->_arrowSelected->isOutputEdge() ) {
-            _imp->_arrowSelected->dragDest(np);
-        } else {
-            _imp->_arrowSelected->dragSource(np);
-        }
+        dragArrowEnd(_imp->_arrowSelected, _imp->_arrowSelected->isOutputEdge(), e->pos());
         checkAndStartAutoScrollTimer(newPos);
         mustUpdate = true;
         if (_imp->cursorSet) {
@@ -1098,6 +1204,13 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
         // The moved items repaint their own old and new rectangles, and the navigator is redrawn
         // only if growNodesBoundsForDrag() widened what it frames.
         mustUpdate = false;
+        if (!_imp->_hasMovedOnce) {
+            break;
+        }
+        // The moves held back under the drag distance are applied in one step.
+        if (!hadMovedBefore) {
+            lastMousePosScene = mapToScene(_imp->_pressPos);
+        }
         bool controlDown = modifierHasControl(e);
         bool shiftdown = modifierHasShift(e);
         moveSelectedNodesBy(shiftdown, controlDown, lastMousePosScene, newPos, sceneR, true);
@@ -1201,33 +1314,10 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
                 hoverEdge = nearbyEdge;
             }
 
-            switch (nearbyItemCode) {
-            case eNearbyItemNode:
-            case eNearbyItemBackdropFrame:
-            case eNearbyItemEdgeBendPoint: {
-                _imp->cursorSet = true;
-                setCursor( QCursor(Qt::OpenHandCursor) );
-                break;
-            }
-            case eNearbyItemBackdropResizeHandle: {
-                _imp->cursorSet = true;
-                setCursor( QCursor(Qt::SizeFDiagCursor) );
-                break;
-            }
-            case eNearbyItemNone: {
-                _imp->cursorSet = true;
-                setCursor( QCursor(Qt::CrossCursor) );
-                break;
-            }
-            case eNearbyItemNodeEdge:
-            default: {
-                if (_imp->cursorSet) {
-                    _imp->cursorSet = false;
-                    unsetCursor();
-                }
-                break;
-            }
-            }
+            // Hovering keeps the crosshair except over a backdrop's resize handle, where the diagonal
+            // arrow says which gesture a press starts.
+            _imp->cursorSet = true;
+            setCursor(QCursor(nearbyItemCode == eNearbyItemBackdropResizeHandle ? Qt::SizeFDiagCursor : Qt::CrossCursor));
         }
         break;
     }
@@ -1238,6 +1328,8 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
 
     // A held arrow follows the cursor, so the search would find the arrow itself.
     setHoverEdge((e->buttons() == Qt::NoButton && !hasPickedUpArrow()) ? hoverEdge : 0);
+    // Also while a pipe is carried, so the connector it would land on is named before the drop.
+    refreshConnectorNameHover(e->pos());
 
     // Runs after the switch so that a pan or zoom done by this same move is already applied.
     dragPickedUpArrowToCursor();

@@ -199,8 +199,8 @@ try:
         switch.setPosition(100, 240)
         viewer.setPosition(100, 360)
 
-        channels = remove.getParam("channels")
-        require(channels is not None, "RemoveLayers has a channels selector")
+        channels = remove.getParam("layers")
+        require(channels is not None, "RemoveLayers has a layers selector")
         channels.setLayer("alpha")
         require(remove.connectInput(0, hd), "connect RemoveLayers to the HD Constant")
         require(switch.connectInput(0, remove), "connect Switch input 0 to RemoveLayers (RGB HD)")

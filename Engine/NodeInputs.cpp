@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "Engine/AbortableRenderInfo.h"
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupInput.h"
@@ -186,8 +187,7 @@ applyNodeRedirectionsUpstream(const NodePtr& node,
         return applyNodeRedirectionsUpstream(isPrecomp->getOutputNode(), useGuiInput);
     }
 
-    GroupInput* isInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
-    if (isInput) {
+    if (actsAsGroupInput(node->getEffectInstance().get())) {
         //The node is a group input,  jump to the corresponding input of the group
         NodeCollectionPtr collection = node->getGroup();
         assert(collection);
@@ -417,12 +417,9 @@ NodePtr
 Node::getBuilderOfResultNode() const
 {
     const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
-    if (!network || !network->layout().builderResult) {
-        return NodePtr();
-    }
-    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(getGroup().get());
+    const NetworkBuilder* builder = network ? dynamic_cast<const NetworkBuilder*>(getGroup().get()) : nullptr;
 
-    return builder ? builder->getNode() : NodePtr();
+    return (builder && builder->isResultNode(*network)) ? builder->getNode() : NodePtr();
 }
 
 NodePtr
@@ -719,6 +716,37 @@ Node::initializeInputs()
     Q_EMIT inputsInitialized();
 } // Node::initializeInputs
 
+void
+Node::reorderInputSlots(const std::vector<int>& sourceSlots)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    {
+        QMutexLocker l(&_imp->inputsMutex);
+        const InputsV oldInputs = _imp->inputs;
+        const InputsV oldGuiInputs = _imp->guiInputs;
+        const std::vector<bool> oldVisibility = _imp->inputsVisibility;
+        const int newCount = (int)sourceSlots.size();
+        _imp->inputs.assign(newCount, NodeWPtr());
+        _imp->guiInputs.assign(newCount, NodeWPtr());
+        _imp->inputsVisibility.assign(newCount, true);
+        for (int i = 0; i < newCount; ++i) {
+            const int source = sourceSlots[i];
+            if (source < 0) {
+                continue;
+            }
+            if (source < (int)oldInputs.size()) {
+                _imp->inputs[i] = oldInputs[source];
+            }
+            if (source < (int)oldGuiInputs.size()) {
+                _imp->guiInputs[i] = oldGuiInputs[source];
+            }
+            if (source < (int)oldVisibility.size()) {
+                _imp->inputsVisibility[i] = oldVisibility[source];
+            }
+        }
+    }
+    markHashDirty();
+}
 
 bool
 Node::isInputConnected(int inputNb) const
@@ -986,6 +1014,17 @@ checkCanConnectNoMultiRes(const Node* output,
     return Node::eCanConnectInput_ok;
 }
 
+bool
+Node::isInputLocked(int inputNumber) const
+{
+    if ((inputNumber != 0) || !_imp->effect) {
+        return false;
+    }
+    const std::string pluginID = _imp->effect->getPluginID();
+
+    return (pluginID == PLUGINID_NATRON_LINK) || (pluginID == PLUGINID_NATRON_LOCALLINK);
+}
+
 Node::CanConnectInputReturnValue
 Node::canConnectInput(const NodePtr& input,
                       int inputNumber,
@@ -1014,6 +1053,19 @@ Node::canConnectInput(const NodePtr& input,
 
     if ( getParentMultiInstance() || input->getParentMultiInstance() ) {
         return eCanConnectInput_inputAlreadyConnected;
+    }
+
+    {
+        const std::string pluginID = _imp->effect->getPluginID();
+        const bool isLink = (pluginID == PLUGINID_NATRON_LINK);
+        if (isLink || (pluginID == PLUGINID_NATRON_LOCALLINK)) {
+            if (isLink && !Anchor::isAnchor(input)) {
+                return eCanConnectInput_linkRefused;
+            }
+            if (input->getGroup() != getGroup()) {
+                return eCanConnectInput_linkRefused;
+            }
+        }
     }
 
     ///Applying this connection would create cycles in the graph
@@ -1083,12 +1135,35 @@ Node::canConnectInput(const NodePtr& input,
     }
 
     // Unlike kinds, this judges the two nodes alone, so it holds while loading too.
-    if (NetworkNode::checkInputConnection(input, *this, inputNumber) != NetworkNode::eConnectionOk) {
+    if (NetworkPorts::checkInputConnection(input, *this, inputNumber) != NetworkPorts::eConnectionOk) {
         return eCanConnectInput_incompatiblePorts;
+    }
+
+    if (refusesInputNode(input, inputNumber)) {
+        return eCanConnectInput_refusedNode;
     }
 
     return eCanConnectInput_ok;
 } // Node::canConnectInput
+
+bool
+Node::refusesInputNode(const NodePtr& input,
+                       int inputNumber,
+                       std::string* reason) const
+{
+    // Not getInput(): it would follow an Input of a builder out to what feeds the builder.
+    NodePtr source = input;
+    while (source && (source->getPluginID() == PLUGINID_NATRON_DOT)) {
+        source = source->getRealInput(0);
+    }
+    // A placeholder for a missing plug-in cannot say what that plug-in was, and its saved edges
+    // must load and save back unchanged.
+    if (!source || (source->getPluginID() == PLUGINID_NATRON_MISSING_PLUGIN)) {
+        return false;
+    }
+
+    return _imp->effect->refusesInputNode(inputNumber, *source, reason);
+}
 
 bool
 Node::connectInput(const NodePtr & input,
@@ -1160,7 +1235,7 @@ Node::connectInput(const NodePtr & input,
     }
 
     ///Get notified when the input name has changed
-    QObject::connect(input.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
+    QObject::connect(input.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
 
     ///Notify the GUI
     if (GraphEditRecorder::isActive()) {
@@ -1251,7 +1326,7 @@ Node::replaceInputInternal(const NodePtr& input, int inputNumber, bool queueWhil
     }
     if (curIn) {
         if (!feedsAnyInput(_imp->guiInputs, curIn.get())) {
-            QObject::disconnect(curIn.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
+            QObject::disconnect(curIn.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
         }
         curIn->disconnectOutput(useGuiInputs, this);
     }
@@ -1259,7 +1334,7 @@ Node::replaceInputInternal(const NodePtr& input, int inputNumber, bool queueWhil
     stampDownstreamViewersOfEdit(this);
 
     ///Get notified when the input name has changed
-    QObject::connect(input.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
+    QObject::connect(input.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
 
     ///Notify the GUI
     if (GraphEditRecorder::isActive()) {
@@ -1430,9 +1505,14 @@ Node::connectOutput(bool useGuiValues,
     assert(output);
 
     {
+        bool queued = false;
+        std::unique_lock<QMutex> renderStarts;
+        if (useGuiValues) {
+            renderStarts = _imp->lockOutputEditStarts(&queued);
+        }
         QMutexLocker l(&_imp->outputsMutex);
         _imp->everConnectedAsInput = true;
-        if (!useGuiValues) {
+        if (!queued) {
             _imp->outputs.push_back(output);
             _imp->guiOutputs.push_back(output);
         } else {
@@ -1484,7 +1564,7 @@ Node::disconnectInput(int inputNumber)
     }
 
     if (!feedsAnyInput(_imp->guiInputs, inputShared.get())) {
-        QObject::disconnect(inputShared.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
+        QObject::disconnect(inputShared.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
     }
     inputShared->disconnectOutput(useGuiValues, this);
 
@@ -1655,8 +1735,13 @@ Node::disconnectOutput(bool useGuiValues,
     assert(output);
     int ret = -1;
     {
+        bool queued = false;
+        std::unique_lock<QMutex> renderStarts;
+        if (useGuiValues) {
+            renderStarts = _imp->lockOutputEditStarts(&queued);
+        }
         QMutexLocker l(&_imp->outputsMutex);
-        if (!useGuiValues) {
+        if (!queued) {
             int ret = 0;
             for (NodesWList::iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it, ++ret) {
                 if (it->lock().get() == output) {
@@ -1795,7 +1880,8 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
     QMutexLocker l(&_imp->inputsLabelsMutex);
     assert(inputs.size() == _imp->inputLabels.size());
     for (std::size_t i = 0; (i < inputs.size()) && (i < _imp->inputLabels.size()); ++i) {
-        if (inputs[i]) {
+        // A node outside the project is not in the file, so its name could never be resolved on load.
+        if (inputs[i] && inputs[i]->isPartOfProject()) {
             inputNames.insert(std::make_pair(_imp->inputLabels[i], inputs[i]->getScriptName_mt_safe()));
         }
     }
@@ -2043,7 +2129,7 @@ Node::getPreferredInputForConnection(const std::optional<DataKindEnum>& upstream
 NodePtr
 Node::getPreferredInputNode() const
 {
-    GroupInput* isInput = dynamic_cast<GroupInput*>( _imp->effect.get() );
+    const bool isInput = actsAsGroupInput(_imp->effect.get());
     PrecompNode* isPrecomp = dynamic_cast<PrecompNode*>( _imp->effect.get() );
 
     if (isInput) {
@@ -2572,6 +2658,14 @@ EffectInstance::getOverriddenContextVariables(int /*inputNb*/) const
     return RenderContextReadSet();
 }
 
+bool
+EffectInstance::getInputContextForKey(int /*inputNb*/,
+                                      const RenderContextPtr& /*base*/,
+                                      RenderContextPtr* /*out*/) const
+{
+    return false;
+}
+
 void
 Node::getContextReadSuccessors(std::vector<NodePtr>* successors,
                                std::vector<RenderContextReadSet>* overridden) const
@@ -2642,7 +2736,7 @@ Node::appendOwnContextReads(RenderContextReadSet* reads) const
 RenderContextReadSetConstPtr
 Node::getMemoizedContextReads(U64 generation) const
 {
-    std::lock_guard<std::mutex> l(_imp->contextReadsMutex);
+    std::shared_lock<std::shared_mutex> l(_imp->contextReadsMutex);
 
     if (_imp->contextReadsGeneration != generation) {
         return RenderContextReadSetConstPtr();
@@ -2655,7 +2749,7 @@ void
 Node::setMemoizedContextReads(U64 generation,
                               const RenderContextReadSetConstPtr& reads) const
 {
-    std::lock_guard<std::mutex> l(_imp->contextReadsMutex);
+    std::lock_guard<std::shared_mutex> l(_imp->contextReadsMutex);
 
     _imp->contextReadsGeneration = generation;
     _imp->contextReads = reads;
@@ -2677,7 +2771,7 @@ Node::getUpstreamContextReadSet() const
     static const RenderContextReadSetConstPtr emptyReads = std::make_shared<const RenderContextReadSet>();
 
     // Tarjan's strongly connected components, iteratively so that a deep graph cannot overflow
-    // the stack. Expressions and Feedback LoopBegins can make the graph cyclic. An edge of a cycle
+    // the stack. Expressions and Feedback Loop Begins can make the graph cyclic. An edge of a cycle
     // can override variables, as the LoopEnd of a loop nested in a Feedback body does, so the nodes
     // of a cycle read different sets: each component is solved to its least fixed point. Every
     // node walked gets its memo, so asking each node of a graph in turn walks the graph once.
@@ -2947,5 +3041,229 @@ Node::getUpstreamPathVariableFiles() const
 
     return visits[0].closure;
 } // Node::getUpstreamPathVariableFiles
+
+namespace {
+
+// The nodes whose getUpstreamKeyOverlays() walk runs on this thread, which a cycle through an
+// expression would otherwise enter again.
+thread_local std::vector<const Node*> keyOverlayWalks;
+
+/**
+ * @brief Whether effect keys by the context it gives input inputNb: it sets a project variable
+ * there that the input reads and a path upstream of the input spells a project variable, or the
+ * input is itself keyed by such contexts farther up, which this one may change.
+ **/
+bool
+keysByInputContext(const EffectInstance& effect,
+                   int inputNb,
+                   const NodePtr& input,
+                   const Project* project)
+{
+    if (!input || !project) {
+        return false;
+    }
+    if ((std::find(keyOverlayWalks.begin(), keyOverlayWalks.end(), input.get()) == keyOverlayWalks.end()) && !input->getUpstreamKeyOverlays()->empty()) {
+        return true;
+    }
+    const RenderContextReadSetConstPtr reads = input->getUpstreamContextReadSet();
+    if (!reads || reads->empty()) {
+        return false;
+    }
+    // Held by name: names() refers into the set, which a temporary would take away before the loop.
+    const RenderContextReadSet overridden = effect.getOverriddenContextVariables(inputNb);
+    bool setsRead = false;
+    for (const RenderContextName& name : overridden.names()) {
+        if (name.ns.empty() && (reads->readsAll() || reads->contains(name)) && RFV::findDeclaredVariable(project, name.name)) {
+            setsRead = true;
+            break;
+        }
+    }
+
+    return setsRead && !input->getUpstreamPathVariableFiles()->empty();
+}
+} // anonymous namespace
+
+Node::KeyOverlaysPtr
+Node::getUpstreamKeyOverlays() const
+{
+    const U64 generation = getRenderContextReadsGeneration();
+    const auto memoOf = [generation](const Node* node) {
+        std::lock_guard<std::mutex> l(node->_imp->keyOverlaysMutex);
+
+        return (node->_imp->keyOverlaysGeneration == generation) ? node->_imp->keyOverlays : KeyOverlaysPtr();
+    };
+    if (KeyOverlaysPtr memo = memoOf(this)) {
+        return memo;
+    }
+
+    static const KeyOverlaysPtr noOverlays = std::make_shared<const std::vector<KeyOverlay>>();
+
+    struct WalkScope {
+        explicit WalkScope(const Node* node)
+        {
+            keyOverlayWalks.push_back(node);
+        }
+
+        ~WalkScope()
+        {
+            keyOverlayWalks.pop_back();
+        }
+    };
+    const WalkScope walking(this);
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+
+    // Tarjan's strongly connected components, iteratively, as getUpstreamPathVariableFiles() walks,
+    // and with the same sharing of lists along a chain.
+    struct Visit {
+        const Node* node;
+        NodePtr hold;
+        std::vector<NodePtr> successors;
+        std::size_t next;
+        std::size_t index;
+        std::size_t lowlink;
+        bool onStack;
+        std::vector<KeyOverlay> own;
+        std::vector<KeyOverlaysPtr> below;
+        KeyOverlaysPtr closure;
+    };
+    std::vector<Visit> visits;
+    std::unordered_map<const Node*, std::size_t> visitOf;
+    std::vector<std::size_t> callStack;
+    std::vector<std::size_t> componentStack;
+
+    auto open = [&](const Node* node,
+                    const NodePtr& hold) {
+        const std::size_t v = visits.size();
+        visits.emplace_back();
+        Visit& visit = visits.back();
+        visit.node = node;
+        visit.hold = hold;
+        visit.next = 0;
+        visit.index = v;
+        visit.lowlink = v;
+        visit.onStack = true;
+        std::vector<NodePtr> successors;
+        std::vector<RenderContextReadSet> overridden;
+        node->getContextReadSuccessors(&successors, &overridden);
+        std::set<const Node*> keyed;
+        if (const EffectInstancePtr effect = node->_imp->effectForWorker()) {
+            for (U32 i = 0, n = node->getInputSlotCount(); i < n; ++i) {
+                const NodePtr input = node->getInput(i);
+                if (!input || (input.get() == node) || !effect->getInputContextForKey((int)i, RenderContextPtr(), nullptr)) {
+                    continue;
+                }
+                // What lies beyond is keyed by the input's own key under the context given.
+                keyed.insert(input.get());
+                const std::shared_ptr<const Node> self = node->weak_from_this().lock();
+                if (self && keysByInputContext(*effect, (int)i, input, project.get())) {
+                    KeyOverlay overlay;
+                    overlay.node = std::const_pointer_cast<Node>(self);
+                    overlay.inputNb = (int)i;
+                    visit.own.push_back(overlay);
+                }
+            }
+        }
+        for (NodePtr& successor : successors) {
+            if (successor && !keyed.count(successor.get())) {
+                visit.successors.push_back(std::move(successor));
+            }
+        }
+        visitOf[node] = v;
+        callStack.push_back(v);
+        componentStack.push_back(v);
+    };
+    const auto addBelow = [](Visit* visit,
+                             const KeyOverlaysPtr& overlays) {
+        if (overlays && !overlays->empty()) {
+            visit->below.push_back(overlays);
+        }
+    };
+
+    open(this, NodePtr());
+    while (!callStack.empty()) {
+        const std::size_t v = callStack.back();
+        if (visits[v].next < visits[v].successors.size()) {
+            const NodePtr w = visits[v].successors[visits[v].next++];
+            std::unordered_map<const Node*, std::size_t>::const_iterator found = visitOf.find(w.get());
+            if (found == visitOf.end()) {
+                if (KeyOverlaysPtr memo = memoOf(w.get())) {
+                    addBelow(&visits[v], memo);
+                } else {
+                    open(w.get(), w);
+                }
+            } else if (visits[found->second].onStack) {
+                visits[v].lowlink = std::min(visits[v].lowlink, visits[found->second].index);
+            } else {
+                addBelow(&visits[v], visits[found->second].closure);
+            }
+            continue;
+        }
+
+        callStack.pop_back();
+        if (visits[v].lowlink == visits[v].index) {
+            std::size_t first = componentStack.size();
+            do {
+                --first;
+            } while (componentStack[first] != v);
+            std::size_t nOwn = 0;
+            std::vector<KeyOverlaysPtr> below;
+            for (std::size_t i = first; i < componentStack.size(); ++i) {
+                const Visit& member = visits[componentStack[i]];
+                nOwn += member.own.size();
+                for (const KeyOverlaysPtr& overlays : member.below) {
+                    if (std::find(below.begin(), below.end(), overlays) == below.end()) {
+                        below.push_back(overlays);
+                    }
+                }
+            }
+            KeyOverlaysPtr closure;
+            if ((nOwn == 0) && below.empty()) {
+                closure = noOverlays;
+            } else if ((nOwn == 0) && (below.size() == 1)) {
+                closure = below.front();
+            } else {
+                std::vector<KeyOverlay> overlays;
+                std::set<std::pair<const Node*, int>> seen;
+                const auto add = [&overlays, &seen](const KeyOverlay& overlay) {
+                    const NodePtr node = overlay.node.lock();
+                    if (node && seen.insert(std::make_pair(node.get(), overlay.inputNb)).second) {
+                        overlays.push_back(overlay);
+                    }
+                };
+                for (std::size_t i = first; i < componentStack.size(); ++i) {
+                    for (const KeyOverlay& overlay : visits[componentStack[i]].own) {
+                        add(overlay);
+                    }
+                }
+                for (const KeyOverlaysPtr& list : below) {
+                    for (const KeyOverlay& overlay : *list) {
+                        add(overlay);
+                    }
+                }
+                closure = std::make_shared<const std::vector<KeyOverlay>>(std::move(overlays));
+            }
+            for (std::size_t i = first; i < componentStack.size(); ++i) {
+                Visit& member = visits[componentStack[i]];
+                member.closure = closure;
+                member.onStack = false;
+                member.below.clear();
+                std::lock_guard<std::mutex> l(member.node->_imp->keyOverlaysMutex);
+                member.node->_imp->keyOverlaysGeneration = generation;
+                member.node->_imp->keyOverlays = closure;
+            }
+            componentStack.resize(first);
+        }
+        if (!callStack.empty()) {
+            Visit& parent = visits[callStack.back()];
+            parent.lowlink = std::min(parent.lowlink, visits[v].lowlink);
+            if (!visits[v].onStack) {
+                addBelow(&parent, visits[v].closure);
+            }
+        }
+    }
+
+    return visits[0].closure;
+} // Node::getUpstreamKeyOverlays
 
 NATRON_NAMESPACE_EXIT

@@ -565,7 +565,7 @@ protected:
             return node;
         }
         KnobDouble* bbox = dynamic_cast<KnobDouble*>(node->getKnobByName("bbox").get());
-        KnobBool* useBBoxKnob = dynamic_cast<KnobBool*>(node->getKnobByName("useBBox").get());
+        KnobBool* useBBoxKnob = dynamic_cast<KnobBool*>(node->getKnobByName("useBbox").get());
         KnobDouble* zRange = dynamic_cast<KnobDouble*>(node->getKnobByName("zRange").get());
         KnobBool* useZRangeKnob = dynamic_cast<KnobBool*>(node->getKnobByName("useZRange").get());
         KnobBool* reformatKnob = dynamic_cast<KnobBool*>(node->getKnobByName("reformat").get());
@@ -2195,7 +2195,7 @@ TEST_F(DeepNodesTest, DeepExpressionIsRegisteredAndInstantiable)
     EXPECT_EQ("Color", grouping.back());
 
     static const char* const knobNames[] = { "expression0", "expression1", "expression2", "expression3", "expressionZ", "expressionZBack" };
-    static const char* const knobLabels[] = { "R", "G", "B", "A", "Z", "ZBack" };
+    static const char* const knobLabels[] = { "R", "G", "B", "A", "Expression Z", "Expression Z Back" };
     for (std::size_t c = 0; c < 6; ++c) {
         KnobString* knob = dynamic_cast<KnobString*>(expression->getKnobByName(knobNames[c]).get());
         ASSERT_TRUE(knob != NULL) << knobNames[c];

@@ -9,10 +9,10 @@ ones documented in `tools/ci/local/README.md`.
 The jobs run in the published dev image,
 `ghcr.io/charlesangus/natron-dev:<content hash>`, which the workflow's
 `dev-image` job builds and pushes first when that tag is not yet in the
-registry. The tag is a hash of the `Dockerfile` and the Slang and glslang
-pins, so it is the same image `tools/ci/local/devshell.sh` pulls (or builds
-locally when the pull fails). Slang and glslang come from the image
-(`SLANG_ROOT`, `GLSLANG_ROOT`), so a run downloads neither. See "Published
+registry. The tag is a hash of the `Dockerfile` and the Slang
+pin, so it is the same image `tools/ci/local/devshell.sh` pulls (or builds
+locally when the pull fails). Slang comes from the image
+(`SLANG_ROOT`), so a run downloads nothing. See "Published
 image" in `tools/ci/local/README.md`.
 
 ## Local or remote
@@ -111,6 +111,33 @@ tools/ci/remote/build.sh <fast|release> --from-run <run-id> --gui "<script> ..."
   preset's. Remotely the args travel as the workflow's space-separated
   `cmake_args` input, so `build.sh` rejects an arg containing whitespace, and
   the run name gains a `cmake:<args>` marker.
+- The ctest job runs two shards, split by recorded cost rather than count.
+  `tools/ci/local/test.sh` calls `tools/ci/local/ctest-costs.py assign`, which
+  weights each suite by its seconds in `Tests/ctest-costs.tsv` (divided by
+  `NATRON_CTEST_JOBS` unless the suite is `RUN_SERIAL`; suites missing from the
+  table count at the median) and deals them greedily, longest first, to the
+  shard with the least load. Every shard derives the same partition from the
+  same tree. Without the table the split falls back to `ctest -I <i>,,2`.
+  The step's log prints each shard's predicted seconds, and the job summary
+  compares that with the elapsed time and lists the shard's five slowest
+  suites; a shard that uses more than 75% of its step timeout emits a
+  warning.
+
+  To refresh the table after suites are added or change cost, run a full
+  `--tests` gate, then regenerate from its downloaded logs (the `ctest logs:`
+  directory `build.sh` prints, holding `ctest-shard<i>.log`):
+
+  ```sh
+  python3 tools/ci/local/ctest-costs.py record <ctest-logs-dir> [<more-dirs-or-logs>...]
+  ```
+
+  This rewrites `Tests/ctest-costs.tsv` (`name<TAB>seconds`, sorted by name),
+  taking each suite's first recorded time and the median across several logs
+  when given. A directory argument contributes only its `ctest-shard<i>.log`
+  files, so the combined `ctest.log`, shuffled-seed logs and stall-log
+  directories are never counted; pass one directory per gate and do not
+  point it at a shuffled-seed run. Use a release gate for the numbers the caps are sized for
+  (debug runs are slower), and commit the table.
 - The ctest suite has one entry per gtest suite, not per case, so `ctest -R`
   matches suite names (`'^NativeGoldenTest$'`). To run a single case, call the
   test binary with `--gtest_filter=Suite.Case`.
@@ -134,8 +161,9 @@ download. The script prints the run URL, the `AppImage:` path and, with
 succeeded and, if requested, the AppImage was downloaded; otherwise it exits
 with the run's failure status (or 1).
 
-A push to `main` also triggers the workflow as a `fast` build with no tests
-and no AppImage. It only keeps the ccache warm for branch runs.
+The workflow also runs once a day on `main` as a `fast` build with no tests
+and no AppImage. It only keeps main's objects warm in the remote ccache below,
+which branch runs read from.
 
 ## Polling and the shared run watcher
 
@@ -170,8 +198,9 @@ Without the variable, each `build.sh` polls its own run.
 
 ## Shared remote ccache
 
-The build job layers a shared ccache remote storage server on top of the
-`actions/cache` ccache restore. The repo secret `CCACHE_REMOTE_STORAGE` holds
+The build job runs ccache against a shared remote storage server only
+(`remote_only`, nothing stored locally) when the secret is usable; otherwise
+it uses a local-only cache for that job, sized for one whole build. The repo secret `CCACHE_REMOTE_STORAGE` holds
 the URL only, in the form `https://USER:PASS@cache.example.com`, without a
 `url=` key or quotes. The workflow tolerates a leading `url=`, quotes and
 surrounding whitespace, but a value that is not an `http://` or `https://`
@@ -195,9 +224,11 @@ tools/ci/remote/build.sh fast --no-remote-ccache
 gh workflow run remote-build.yml --ref <branch> -f remote_ccache=false
 ```
 
-Runs where the secret is empty, such as fork PRs, and runs where the server is
-down or slow, build with the local ccache only; the build never fails because
-of the cache.
+Runs where the secret is empty or rejected, such as fork PRs, and runs with
+`remote_ccache=false`, build with a local-only ccache. When the server is down
+or slow during the build, remote-only stays on: every compile runs, nothing is
+cached for that job, and the summary shows the remote errors and timeouts. The
+build never fails because of the cache.
 
 A branch whose history predates remote storage support never writes to it, so
 builds of objects only such branches have compiled find nothing remotely (0

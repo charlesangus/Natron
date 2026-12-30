@@ -119,6 +119,9 @@ std::string networkTargetLabel(const std::string& target);
 struct PortConversions {
     // (from, to): an output of class from may feed a port of class to.
     std::vector<std::pair<PortTypeClass, PortTypeClass>> classes;
+    // (from, to): an output of type name from may feed a port of type name to. For types that
+    // share the Custom class, which a class pair cannot tell apart.
+    std::vector<std::pair<std::string, std::string>> types;
     // A texture output feeds any varying port: it evaluates to a value at every point.
     bool textureFeedsVarying = false;
 };
@@ -155,8 +158,8 @@ std::string portNoSharedTargetReason();
 
 /**
  * @brief Whether output, of a node built for outputTargets, may feed input, of a node built for
- * inputTargets: the nodes must share a target, and on at least one shared target output must
- * convert to input. When it may not, *reason, if given, says why: "no shared target", or
+ * inputTargets: the nodes must share a target, among output's own targets when it lists any,
+ * and on at least one shared target output must convert to input. When it may not, *reason, if given, says why: "no shared target", or
  * "<output type> cannot feed <input type>".
  **/
 bool canConnectPorts(const std::vector<std::string>& outputTargets,

@@ -32,6 +32,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoDelete.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
@@ -40,7 +41,6 @@
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -484,21 +484,21 @@ protected:
         return PXR_NS::UsdStage::Open(root);
     }
 
-    // GeoWrangle(geometry) running @p snippet over primitives.
-    NodePtr wrangled(const NodePtr& geometry,
-                     const std::string& snippet)
+    // GeoKernel(geometry) running @p snippet over primitives.
+    NodePtr processed(const NodePtr& geometry,
+                      const std::string& snippet)
     {
-        NodePtr wrangle = add(PLUGINID_NATRON_GEOWRANGLE);
-        if (!wrangle) {
+        NodePtr kernel = add(PLUGINID_NATRON_GEOKERNEL);
+        if (!kernel) {
             return NodePtr();
         }
-        if (KnobString* k = knob<KnobString>(wrangle, kGeoWrangleParamSnippet)) {
+        if (KnobString* k = knob<KnobString>(kernel, kGeoKernelParamSnippet)) {
             k->setValue(snippet);
         }
-        setChoice(wrangle, kGeoWrangleParamRunOver, 1);
-        connectNodes(geometry, wrangle, 0, true);
+        setChoice(kernel, kGeoKernelParamRunOver, 1);
+        connectNodes(geometry, kernel, 0, true);
 
-        return wrangle;
+        return kernel;
     }
 
     // GeoMerge(first, second).
@@ -947,7 +947,7 @@ TEST_F(GeoComponentRoundTripTest, AMergedSphereLandsUnderTheRootInItsFrame)
     if (KnobChoice* type = knob<KnobChoice>(shape, kGeoPrimitiveParamType)) {
         type->setValueFromID("sphere", 0);
     }
-    const NodePtr sphere = wrangled(shape, "s@path = \"sphere\";");
+    const NodePtr sphere = processed(shape, "s@path = \"sphere\";");
     ASSERT_TRUE(sphere != nullptr);
     const NodePtr merge = merged(toGeo, sphere);
     ASSERT_TRUE(merge != nullptr);
@@ -978,7 +978,7 @@ TEST_F(GeoComponentRoundTripTest, RenamingThePathDefinesTheGeometryAtTheNewPath)
     NodePtr reader;
     const NodePtr toGeo = chain("/set/chair", &reader);
     ASSERT_TRUE(toGeo != nullptr);
-    const NodePtr renamed = wrangled(toGeo, "s@path = \"/set/chair/seat2\";");
+    const NodePtr renamed = processed(toGeo, "s@path = \"/set/chair/seat2\";");
     ASSERT_TRUE(renamed != nullptr);
     const NodePtr toUSD = toUsd(renamed, reader);
     ASSERT_TRUE(toUSD != nullptr);
@@ -1204,7 +1204,7 @@ protected:
         if (KnobChoice* type = knob<KnobChoice>(shape, kGeoPrimitiveParamType)) {
             type->setValueFromID("sphere", 0);
         }
-        const NodePtr sphere = wrangled(shape, std::string("s@path = \"") + kNewMesh + "\";");
+        const NodePtr sphere = processed(shape, std::string("s@path = \"") + kNewMesh + "\";");
         const NodePtr merge = sphere ? merged(lifted, sphere) : NodePtr();
         if (!merge) {
             return NodePtr();
@@ -1557,4 +1557,408 @@ TEST_F(GeoComponentMetricsTest, TheViewerDrawsTheComponentWhereItIs)
         }
     }
     expectSamePointSet(std::vector<PXR_NS::GfVec3d>(std::begin(kComponentPoints), std::end(kComponentPoints)), drawn, 1e-6);
+}
+
+namespace {
+// Meshes storing their normals and st at different interpolations, so that one read puts them on
+// vertices: Uniform comes first, its two faces' corners the detail's first eight vertices. Face's
+// own tint varies per corner, while the others inherit the set's constant one.
+const char* const kMixedInterpolationScene = "#usda 1.0\n"
+                                             "(\n"
+                                             "    metersPerUnit = 0.01\n"
+                                             "    upAxis = \"Y\"\n"
+                                             ")\n"
+                                             "\n"
+                                             "def Xform \"set\"\n"
+                                             "{\n"
+                                             "    color3f[] primvars:tint = [(0.25, 0.5, 0.75)] (\n"
+                                             "        interpolation = \"constant\"\n"
+                                             "    )\n"
+                                             "\n"
+                                             "    def Mesh \"uniform\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4, 4]\n"
+                                             "        int[] faceVertexIndices = [0, 1, 4, 3, 1, 2, 5, 4]\n"
+                                             "        point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 1, 0), (1, 1, 0), (2, 1, 0)]\n"
+                                             "        normal3f[] normals = [(0, 0, 1), (0, 1, 0)] (\n"
+                                             "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "        texCoord2f[] primvars:st = [(0, 0), (1, 0)] (\n"
+                                             "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "        custom float[] weight = [1, 1, 1, 1, 1, 1]\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def Mesh \"face\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4]\n"
+                                             "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                             "        point3f[] points = [(0, 2, 0), (1, 2, 0), (1, 3, 0), (0, 3, 0)]\n"
+                                             "        normal3f[] normals = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "        color3f[] primvars:tint = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def Mesh \"soft\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4]\n"
+                                             "        int[] faceVertexIndices = [1, 2, 3, 0]\n"
+                                             "        point3f[] points = [(0, 4, 0), (1, 4, 0), (1, 5, 0), (0, 5, 0)]\n"
+                                             "        normal3f[] normals = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, -1)] (\n"
+                                             "            interpolation = \"vertex\"\n"
+                                             "        )\n"
+                                             "        texCoord2f[] primvars:st = [(0, 0), (0.25, 0), (0.5, 0), (0.75, 0)] (\n"
+                                             "            interpolation = \"vertex\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "}\n";
+
+const char* const kMixedMeshes[] = { "/set/uniform", "/set/face", "/set/soft" };
+
+// Whether @p layer authors the property @p name on the prim at @p path.
+bool
+authors(const PXR_NS::SdfLayerRefPtr& layer,
+        const char* path,
+        const PXR_NS::TfToken& name)
+{
+    const PXR_NS::SdfPrimSpecHandle spec = layer->GetPrimAtPath(PXR_NS::SdfPath(path));
+
+    return spec && spec->GetAttributes().get(name);
+}
+} // anonymous namespace
+
+class GeoMixedInterpolationRoundTripTest
+    : public GeoComponentRoundTripTest {
+protected:
+    virtual const char* sceneText() const OVERRIDE
+    {
+        return kMixedInterpolationScene;
+    }
+
+    // The three meshes read together, then @p snippet run over their vertices, then written over the set.
+    NodePtr editedOverTheSet(const std::string& snippet)
+    {
+        NodePtr reader;
+        const NodePtr toGeo = chain("/set/uniform /set/face /set/soft", &reader);
+        if (!toGeo) {
+            return NodePtr();
+        }
+        NodePtr geometry = toGeo;
+        if (!snippet.empty()) {
+            geometry = processed(toGeo, snippet);
+            if (!geometry) {
+                return NodePtr();
+            }
+            setChoice(geometry, kGeoKernelParamRunOver, 2);
+        }
+
+        return toUsd(geometry, reader);
+    }
+
+    // The normals the stage composes on @p path, and their interpolation.
+    static PXR_NS::VtVec3fArray normalsOf(const PXR_NS::UsdStageRefPtr& stage,
+                                          const char* path,
+                                          PXR_NS::TfToken* interpolation)
+    {
+        const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+        PXR_NS::VtVec3fArray normals;
+        EXPECT_TRUE(mesh.GetNormalsAttr().Get(&normals, PXR_NS::UsdTimeCode(1.))) << path;
+        *interpolation = mesh.GetNormalsInterpolation();
+
+        return normals;
+    }
+};
+
+TEST_F(GeoMixedInterpolationRoundTripTest, TheReadPutsNormalsAndStOnVertices)
+{
+    const NodePtr toGeo = chain("/set/uniform /set/face /set/soft");
+    ASSERT_TRUE(toGeo != nullptr);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    for (const char* name : { "N", "uv" }) {
+        EXPECT_TRUE(detail->findAttribute(eGeoAttribClassVertex, name) != nullptr) << name;
+        EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPoint, name) == nullptr) << name;
+        EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, name) == nullptr) << name;
+    }
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, AnUneditedRoundTripAuthorsNoNormalsOrSt)
+{
+    const NodePtr toUSD = editedOverTheSet(std::string());
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    for (const char* mesh : kMixedMeshes) {
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::UsdGeomTokens->normals)) << mesh;
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::TfToken("primvars:st"))) << mesh;
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::UsdGeomTokens->points)) << mesh;
+    }
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, EditingOneCornerWritesThatMeshsNormalsPerCorner)
+{
+    const NodePtr toUSD = editedOverTheSet("if (@vtxnum == 0) { v@N = {1, 0, 0}; }");
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    EXPECT_TRUE(authors(geo, "/set/uniform", PXR_NS::UsdGeomTokens->normals));
+    EXPECT_FALSE(authors(geo, "/set/face", PXR_NS::UsdGeomTokens->normals));
+    EXPECT_FALSE(authors(geo, "/set/soft", PXR_NS::UsdGeomTokens->normals));
+    for (const char* mesh : kMixedMeshes) {
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::TfToken("primvars:st"))) << mesh;
+    }
+
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &lease);
+    ASSERT_TRUE(after);
+    PXR_NS::TfToken interpolation;
+    const PXR_NS::VtVec3fArray normals = normalsOf(after, "/set/uniform", &interpolation);
+    EXPECT_EQ(interpolation, PXR_NS::UsdGeomTokens->faceVarying);
+    ASSERT_EQ(normals.size(), std::size_t(8));
+    EXPECT_EQ(normals[0], PXR_NS::GfVec3f(1.f, 0.f, 0.f));
+    for (std::size_t i = 1; i < 4; ++i) {
+        EXPECT_EQ(normals[i], PXR_NS::GfVec3f(0.f, 0.f, 1.f)) << "corner " << i;
+    }
+    for (std::size_t i = 4; i < 8; ++i) {
+        EXPECT_EQ(normals[i], PXR_NS::GfVec3f(0.f, 1.f, 0.f)) << "corner " << i;
+    }
+    const PXR_NS::VtVec3fArray face = normalsOf(after, "/set/face", &interpolation);
+    EXPECT_EQ(interpolation, PXR_NS::UsdGeomTokens->faceVarying);
+    EXPECT_EQ(face.size(), std::size_t(4));
+    const PXR_NS::VtVec3fArray soft = normalsOf(after, "/set/soft", &interpolation);
+    EXPECT_EQ(interpolation, PXR_NS::UsdGeomTokens->vertex);
+    EXPECT_EQ(soft.size(), std::size_t(4));
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, EditingAFaceEvenlyWritesNormalsPerFace)
+{
+    const NodePtr toUSD = editedOverTheSet("if (@vtxnum < 4) { v@N = {1, 0, 0}; }");
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    EXPECT_TRUE(authors(geo, "/set/uniform", PXR_NS::UsdGeomTokens->normals));
+    EXPECT_FALSE(authors(geo, "/set/face", PXR_NS::UsdGeomTokens->normals));
+    EXPECT_FALSE(authors(geo, "/set/soft", PXR_NS::UsdGeomTokens->normals));
+
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &lease);
+    ASSERT_TRUE(after);
+    PXR_NS::TfToken interpolation;
+    const PXR_NS::VtVec3fArray normals = normalsOf(after, "/set/uniform", &interpolation);
+    EXPECT_EQ(interpolation, PXR_NS::UsdGeomTokens->uniform);
+    ASSERT_EQ(normals.size(), std::size_t(2));
+    EXPECT_EQ(normals[0], PXR_NS::GfVec3f(1.f, 0.f, 0.f));
+    EXPECT_EQ(normals[1], PXR_NS::GfVec3f(0.f, 1.f, 0.f));
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, AnInheritedConstantSpreadOverVerticesIsNotAuthored)
+{
+    NodePtr reader;
+    const NodePtr toGeo = chain("/set/uniform /set/face /set/soft", &reader);
+    ASSERT_TRUE(toGeo != nullptr);
+    setBool(toGeo, kUSDToGeoParamImportInheritedPrimvars, true);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassVertex, "tint") != nullptr);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassDetail, "tint") == nullptr);
+
+    const NodePtr toUSD = toUsd(toGeo, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    for (const char* mesh : kMixedMeshes) {
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::TfToken("primvars:tint"))) << mesh;
+    }
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, APrimvarReadFromOneMeshIsNotAuthoredOnTheOthers)
+{
+    const NodePtr toUSD = editedOverTheSet(std::string());
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    for (const char* mesh : kMixedMeshes) {
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::TfToken("primvars:tint"))) << mesh;
+    }
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, APrimvarSetToItsDefaultEverywhereIsAuthored)
+{
+    const NodePtr toUSD = editedOverTheSet("v@tint = {0, 0, 0};");
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    for (const char* mesh : kMixedMeshes) {
+        EXPECT_TRUE(authors(geo, mesh, PXR_NS::TfToken("primvars:tint"))) << mesh;
+    }
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, ACustomAttributeSetToItsDefaultOnItsOwnPrimIsAuthored)
+{
+    NodePtr reader;
+    const NodePtr toGeo = chain("/set/uniform /set/face /set/soft", &reader);
+    ASSERT_TRUE(toGeo != nullptr);
+    KnobString* importAttributes = knob<KnobString>(toGeo, kUSDToGeoParamImportAttributes);
+    ASSERT_TRUE(importAttributes != NULL);
+    importAttributes->setValue("weight");
+    const NodePtr kernel = processed(toGeo, "f@weight = 2; if (@ptnum < 6) { f@weight = 0; }");
+    ASSERT_TRUE(kernel != nullptr);
+    setChoice(kernel, kGeoKernelParamRunOver, 0);
+    const NodePtr toUSD = toUsd(kernel, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+    KnobString* customAttributes = knob<KnobString>(toUSD, kGeoToUSDParamCustomAttributes);
+    ASSERT_TRUE(customAttributes != NULL);
+    customAttributes->setValue("weight");
+
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    EXPECT_TRUE(authors(geo, "/set/uniform", PXR_NS::TfToken("weight")));
+
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &lease);
+    ASSERT_TRUE(after);
+    const PXR_NS::UsdAttribute attribute = after->GetPrimAtPath(PXR_NS::SdfPath("/set/uniform")).GetAttribute(PXR_NS::TfToken("weight"));
+    PXR_NS::VtFloatArray weight;
+    ASSERT_TRUE(attribute.Get(&weight, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(weight.size(), std::size_t(6));
+    for (std::size_t i = 0; i < weight.size(); ++i) {
+        EXPECT_EQ(weight[i], 0.f) << "point " << i;
+    }
+}
+
+namespace {
+// The tint the mesh at @p path composes, its own or inherited.
+PXR_NS::VtVec3fArray
+tintOf(const PXR_NS::UsdStageRefPtr& stage,
+       const char* path)
+{
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+    EXPECT_TRUE(prim.IsValid()) << path;
+    PXR_NS::VtVec3fArray tint;
+    if (prim) {
+        const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(prim).FindPrimvarWithInheritance(PXR_NS::TfToken("tint"));
+        EXPECT_TRUE(primvar.ComputeFlattened(&tint, PXR_NS::UsdTimeCode(1.))) << path;
+    }
+
+    return tint;
+}
+
+// The normal of every face corner of the mesh at @p path, whatever interpolation it is stored at.
+std::vector<PXR_NS::GfVec3f>
+cornerNormalsOf(const PXR_NS::UsdStageRefPtr& stage,
+                const char* path)
+{
+    const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+    EXPECT_TRUE(bool(mesh)) << path;
+    PXR_NS::VtIntArray counts;
+    PXR_NS::VtIntArray indices;
+    PXR_NS::VtVec3fArray normals;
+    mesh.GetFaceVertexCountsAttr().Get(&counts, PXR_NS::UsdTimeCode(1.));
+    mesh.GetFaceVertexIndicesAttr().Get(&indices, PXR_NS::UsdTimeCode(1.));
+    EXPECT_TRUE(mesh.GetNormalsAttr().Get(&normals, PXR_NS::UsdTimeCode(1.))) << path;
+    const PXR_NS::TfToken interpolation = mesh.GetNormalsInterpolation();
+    std::vector<PXR_NS::GfVec3f> out;
+    std::size_t corner = 0;
+    for (std::size_t face = 0; face < counts.size(); ++face) {
+        for (int j = 0; j < counts[face]; ++j, ++corner) {
+            std::size_t at = corner;
+            if (interpolation == PXR_NS::UsdGeomTokens->uniform) {
+                at = face;
+            } else if ((interpolation == PXR_NS::UsdGeomTokens->vertex) || (interpolation == PXR_NS::UsdGeomTokens->varying)) {
+                at = corner < indices.size() ? std::size_t(indices[corner]) : normals.size();
+            } else if (interpolation == PXR_NS::UsdGeomTokens->constant) {
+                at = 0;
+            }
+            out.push_back(at < normals.size() ? normals[at] : PXR_NS::GfVec3f(0.f));
+        }
+    }
+
+    return out;
+}
+
+void
+expectCornerNormalsNear(const std::vector<PXR_NS::GfVec3f>& expected,
+                        const std::vector<PXR_NS::GfVec3f>& actual,
+                        const char* path)
+{
+    ASSERT_EQ(expected.size(), actual.size()) << path;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_GT(actual[i].GetLength(), 0.5f) << path << " corner " << i;
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(expected[i][c], actual[i][c], 1e-5) << path << " corner " << i << " component " << c;
+        }
+    }
+}
+
+const char* const kMergedMeshes[] = { "/set/face", "/set/uniform" };
+} // anonymous namespace
+
+TEST_F(GeoMixedInterpolationRoundTripTest, MergingFaceVaryingAndUniformNormalsGoesBackUnedited)
+{
+    NodePtr reader;
+    const NodePtr face = chain("/set/face", &reader);
+    const NodePtr uniform = chain("/set/uniform");
+    ASSERT_TRUE(face && uniform);
+    const NodePtr merge = merged(face, uniform);
+    ASSERT_TRUE(merge != nullptr);
+    const GeoDetailConstPtr detail = evaluate(merge);
+    ASSERT_TRUE(detail != nullptr);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassVertex, "N") != nullptr);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, "N") == nullptr);
+
+    const NodePtr toUSD = toUsd(merge, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    for (const char* mesh : kMergedMeshes) {
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::UsdGeomTokens->normals)) << mesh;
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::TfToken("primvars:st"))) << mesh;
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::UsdGeomTokens->points)) << mesh;
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::TfToken("primvars:tint"))) << mesh;
+    }
+
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &lease);
+    ASSERT_TRUE(after);
+    for (const char* mesh : kMergedMeshes) {
+        expectCornerNormalsNear(cornerNormalsOf(_stage, mesh), cornerNormalsOf(after, mesh), mesh);
+        EXPECT_EQ(tintOf(_stage, mesh), tintOf(after, mesh)) << mesh;
+    }
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, MergingFaceVaryingAndUniformNormalsCreatesPrimsWithTheirOwnNormals)
+{
+    const NodePtr face = chain("/set/face");
+    const NodePtr uniform = chain("/set/uniform");
+    ASSERT_TRUE(face && uniform);
+    const NodePtr merge = merged(face, uniform);
+    ASSERT_TRUE(merge != nullptr);
+    const NodePtr toUSD = toUsdAlone(merge);
+    ASSERT_TRUE(toUSD != nullptr);
+    setChoice(toUSD, kGeoToUSDParamMode, 1);
+
+    const ScenePayload result = evaluateScene(toUSD);
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &lease);
+    ASSERT_TRUE(after);
+    for (const char* mesh : kMergedMeshes) {
+        const PXR_NS::UsdPrim prim = after->GetPrimAtPath(PXR_NS::SdfPath(mesh));
+        ASSERT_TRUE(prim.IsValid()) << mesh;
+        EXPECT_TRUE(prim.IsA<PXR_NS::UsdGeomMesh>()) << mesh;
+        expectCornerNormalsNear(cornerNormalsOf(_stage, mesh), cornerNormalsOf(after, mesh), mesh);
+    }
 }

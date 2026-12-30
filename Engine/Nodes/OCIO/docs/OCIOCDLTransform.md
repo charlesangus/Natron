@@ -11,7 +11,7 @@ RGB, `direction` forward or inverse. Alpha is left as it is. The default values 
 with no processor.
 
 - **Values.** `slope`, `offset`, `power` and `saturation`, or, with `readFromFile`, the CDL of
-  the `.cc`, `.ccc` or `.cdl` in `file`, picked by `cccId` (the `cccIdMenu` lists the file's
+  the `.cc`, `.ccc` or `.cdl` in `file`, picked by `CCCId` (the `CCCIdMenu` lists the file's
   ids). The knobs then show the file's values. `reload` reads the file again.
 - **Export.** `exportCC` writes the knobs' CDL, at the current time, to a `.cc`.
 - **Errors.** A file that cannot be read is a persistent error, and the input passes through.

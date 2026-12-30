@@ -32,9 +32,11 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <set>
 #include <stdexcept>
 
 #include <QApplication>
+#include <QHBoxLayout>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QKeyEvent>
@@ -62,8 +64,11 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGui.h"
 #include "Gui/NodeViewerContext.h"
 #include "Gui/RenderStatsDialog.h"
+#include "Gui/SceneDisplayBar.h"
+#include "Gui/SceneToolBar.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SpinBox.h"
+#include "Gui/Splitter.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/TabWidget.h"
 #include "Gui/TimeLineGui.h"
@@ -161,11 +166,8 @@ ViewerTab::updateViewsMenu(const std::vector<std::string>& viewNames)
         _imp->viewsComboBox->addItem( QString::fromUtf8( viewNames[i].c_str() ) );
     }
 
-
-    if (viewNames.size() == 1) {
-        _imp->viewsComboBox->hide();
-    } else {
-        _imp->viewsComboBox->show();
+    if (_imp->viewsComboStandIn) {
+        _imp->viewsComboStandIn->setVisible(viewNames.size() != 1);
     }
     refreshViewsMenuFromKnob();
     getGui()->updateViewsActions( viewNames.size() );
@@ -334,14 +336,18 @@ ViewerTab::pausePlayback()
 {
     Gui* gui = getGui();
     if (!gui) {
-        abortRendering();
+        abortRendering(false);
 
         return;
     }
     const std::list<ViewerTab*> tabs = gui->getViewersList();
     std::list<ViewerTab*> playing;
+    std::set<ViewerTab*> stoppedFrameRenders;
     for (ViewerTab* tab : tabs) {
         ViewerInstance* viewer = tab->getInternalNode();
+        if (viewer && !viewer->getRenderEngine()->isDoingSequentialRender() && viewer->getRenderEngine()->hasThreadsWorking()) {
+            stoppedFrameRenders.insert(tab);
+        }
         if (viewer && viewer->getRenderEngine()->isDoingSequentialRender()) {
             // Taken before the abort: stopping, the scheduler can move the timeline back to the 2D viewer's
             // last image, depending on whether the abort beat its restart check.
@@ -354,14 +360,18 @@ ViewerTab::pausePlayback()
             playing.push_back(tab);
         }
     }
-    abortRendering();
+    // An explicit stop: a lone frame render is the oldest one, which an abort that keeps it would leave running.
+    abortRendering(false);
     for (ViewerTab* tab : playing) {
         // A pause never resumes: with a restart allowed, the render of the paused frame would play on.
         tab->getInternalNode()->getRenderEngine()->setPlaybackAutoRestartEnabled(false);
     }
     if (playing.empty()) {
         for (ViewerTab* tab : tabs) {
-            tab->renderTimelineFrameIfStale(true);
+            // Rendering the frame again would undo the stop of its render.
+            if (!stoppedFrameRenders.count(tab)) {
+                tab->renderTimelineFrameIfStale(true);
+            }
         }
     }
 }
@@ -462,7 +472,7 @@ ViewerTab::renderTimelineFrameWhereStale()
 }
 
 void
-ViewerTab::abortRendering()
+ViewerTab::abortRendering(bool keepOldestRender)
 {
     if (_imp->play_Forward_Button) {
         _imp->play_Forward_Button->setDown(false);
@@ -482,7 +492,7 @@ ViewerTab::abortRendering()
         for (std::list<ViewerTab*>::const_iterator it = activeNodes.begin(); it != activeNodes.end(); ++it) {
             ViewerInstance* viewer = (*it)->getInternalNode();
             if (viewer) {
-                viewer->getRenderEngine()->abortRenderingNoRestart();
+                viewer->getRenderEngine()->abortRenderingNoRestart(keepOldestRender);
             }
         }
     }
@@ -919,7 +929,7 @@ ViewerTab::launchTabMenu()
     if (!graph) {
         return;
     }
-    TabMenuBridge::launch(graph);
+    TabMenuBridge::launch(graph, this);
 }
 
 void
@@ -949,6 +959,9 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
     }
     //qDebug() << "ViewerTab::keyPressed:" << e->text() << "modifiers:" << e->modifiers();
     gui->setActiveViewer(this);
+
+    // A key drops a press waiting for its overlay's pen map, then acts as usual.
+    cancelHeldPenForKeyEvent(e);
 
     bool accept = true;
     Qt::KeyboardModifiers modifiers = e->modifiers();
@@ -1268,6 +1281,10 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
         takeClickFocus();
         e->accept();
     } else {
+        const bool isModifier = (key == Qt::Key_Control) || (key == Qt::Key_Shift) || (key == Qt::Key_Alt) || (key == Qt::Key_Meta);
+        if (isModifier && !(_imp->viewer->isColorSpaceInsetUnderPointer() && !colorSpaceKeepsKey())) {
+            gui->setModifierKeyEventViewer(this, e);
+        }
         handleUnCaughtKeyPressEvent(e);
         QWidget::keyPressEvent(e);
     }
@@ -1285,6 +1302,10 @@ ViewerTab::keyReleaseEvent(QKeyEvent* e)
     if (notifyOverlaysKeyUp(RenderScale::fromMipmapLevel(mipmapLevel), e)) {
         _imp->viewer->redraw();
     } else {
+        const int key = e->key();
+        if ((key == Qt::Key_Control) || (key == Qt::Key_Shift) || (key == Qt::Key_Alt) || (key == Qt::Key_Meta)) {
+            getGui()->setModifierKeyEventViewer(this, e);
+        }
         handleUnCaughtKeyUpEvent(e);
         QWidget::keyReleaseEvent(e);
     }
@@ -1322,11 +1343,58 @@ ViewerTab::onViewerChannelsChanged(int i)
 bool
 ViewerTab::event(QEvent* e)
 {
+    if (e->type() == QEvent::ShortcutOverride) {
+        // A key taken as a shortcut never reaches keyPressEvent, yet must drop a held press too.
+        cancelHeldPenForKeyEvent(static_cast<QKeyEvent*>(e));
+    }
     if ((e->type() == QEvent::ShortcutOverride) && claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }
+    // Bars shown while the tab was hidden, or a tab moved into a new layout's pane, get their
+    // room once the tab is on screen.
+    if ((e->type() == QEvent::Show) && _imp->sceneToolBar && _imp->sceneDisplayBar
+        && (_imp->sceneToolBar->isVisibleTo(this) || _imp->sceneDisplayBar->isVisibleTo(this))) {
+        requestRoomForSceneBars();
+    }
 
     return QWidget::event(e);
+}
+
+void
+ViewerTab::requestRoomForSceneBars()
+{
+    _imp->sceneBarsRoomPending = true;
+    QTimer::singleShot(0, this, [this]() {
+        makeRoomForSceneBars();
+    });
+}
+
+void
+ViewerTab::makeRoomForSceneBars()
+{
+    if (!_imp->sceneBarsRoomPending || !isVisible() || (height() <= 0)) {
+        return;
+    }
+    _imp->sceneBarsRoomPending = false;
+    int missing = 0;
+    const QWidget* bars[] = { _imp->sceneToolBar, _imp->sceneDisplayBar };
+    for (const QWidget* bar : bars) {
+        if (bar && bar->isVisibleTo(this)) {
+            missing = std::max(missing, bar->sizeHint().height() - bar->height());
+        }
+    }
+    QWidget* child = this;
+    QWidget* parent = parentWidget();
+    while (parent) {
+        Splitter* splitter = dynamic_cast<Splitter*>(parent);
+        if (splitter && (splitter->orientation() == Qt::Vertical)) {
+            splitter->offerRoom(child, missing);
+
+            return;
+        }
+        child = parent;
+        parent = parent->parentWidget();
+    }
 }
 
 bool
@@ -1373,11 +1441,22 @@ ViewerTab::disconnectViewer()
 QSize
 ViewerTab::minimumSizeHint() const
 {
-    if ( !_imp->playerButtonsContainer->isVisible() ) {
-        return QSize(500, 200);
+    // The rows clip and the side bars fold, so the tab can shrink to the side bars' own minimums
+    // around a view of a few pixels; below the rows' heights the layout squeezes them and they clip.
+    const int view = TO_DPIX(8);
+    int width = view;
+    int height = TO_DPIY(8);
+    for (int i = 0; i < _imp->viewerLayout->count(); ++i) {
+        QWidget* bar = _imp->viewerLayout->itemAt(i)->widget();
+        if (!bar || (bar == _imp->viewerSubContainer) || !bar->isVisibleTo(this)) {
+            continue;
+        }
+        const QSize barMinimum = bar->minimumSizeHint().expandedTo(bar->minimumSize());
+        width += barMinimum.width();
+        height = std::max(height, barMinimum.height());
     }
 
-    return QWidget::minimumSizeHint();
+    return QSize(width, height);
 }
 
 QSize

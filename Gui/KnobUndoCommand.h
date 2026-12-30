@@ -383,8 +383,8 @@ private:
  * It is not used by the GUI
  **/
 class MultipleKnobEditsUndoCommand
-    : public QUndoCommand
-{
+    : public QUndoCommand,
+      public UndoGestureMember {
     Q_DECLARE_TR_FUNCTIONS(MultipleKnobEditsUndoCommand)
 
 private:
@@ -484,6 +484,51 @@ public:
 private:
     // Whether a link paste links the given dimension of the target.
     bool isLinkPasteTarget(int dimension) const;
+};
+
+/**
+ * @brief Copies one knob's value or animation onto another's, as one undo step. Components are
+ * matched as a paste matches them (KnobI::getPasteSourceDimension), and a target dimension driven
+ * by an expression is left alone. A value copy takes the source's value at the current frame and
+ * writes it as a typed value would, so an animated target gets a key there. An animation copy
+ * gives the target the source's curve; from a dimension with no keys, or onto a knob that cannot
+ * animate, it copies the value instead and removes the target's keys, so the target ends up like
+ * the source. Undo gives the target back its values, keys and expressions exactly.
+ **/
+class CopyKnobCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(CopyKnobCommand)
+
+public:
+    CopyKnobCommand(const KnobIPtr& target,
+                    int targetDimension,
+                    const KnobIPtr& source,
+                    int sourceDimension,
+                    bool animation,
+                    QUndoCommand* parent = 0);
+
+    virtual ~CopyKnobCommand();
+
+    /**
+     * @brief Whether source can be copied onto target: the same types a link accepts, and two
+     * different knobs.
+     **/
+    static bool canCopy(const KnobIPtr& target, const KnobIPtr& source);
+
+    virtual void undo() OVERRIDE FINAL;
+    virtual void redo() OVERRIDE FINAL;
+
+private:
+    UndoKnobRef _target;
+    UndoKnobRef _source;
+    int _targetDimension;
+    int _sourceDimension;
+    bool _animation;
+    KnobIPtr _original;
+    // Later redos replay this rather than copy again: the source, and the frame a value copy
+    // keys, may have changed since.
+    KnobIPtr _copied;
+    std::vector<int> _dimensions;
 };
 
 /**

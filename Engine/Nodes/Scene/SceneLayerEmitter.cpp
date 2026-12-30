@@ -31,6 +31,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Knob.h"
 #include "Engine/Node.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
@@ -108,6 +109,10 @@ extraHashSourcesUpToDate(const EffectInstance& effect)
 
     return true;
 }
+
+// A write is in flight only from its store through its hash marks. Past this the layer is shown
+// unmemoized rather than holding the memo's lock longer.
+const U64 kWriteSettleLimitMicroseconds = 20000;
 } // anon namespace
 
 bool
@@ -153,9 +158,19 @@ SceneLayerEmitter::emitLayer(const EffectInstance& effect,
     const SceneLayerMemo::KeyCheckFunc keyStillValid = [keyed, reads, valuesPredateKey](const SceneLayerMemo::Key& authoredUnder) {
         SceneLayerMemo::Key now;
 
+        if (valuesPredateKey) {
+            return false;
+        }
+        // A write whose value the author read may not have marked any hash yet, so the key below
+        // would still name the state before it. Once none is in flight, every such write has
+        // marked, and the recomputed key differs if it reached this layer. Waiting only for writes
+        // in flight, rather than for none to have begun, keeps reuse while knobs elsewhere change.
+        if (!KnobContentWrite::awaitNoneInFlight(kWriteSettleLimitMicroseconds)) {
+            return false;
+        }
         // Checked rather than refreshed: this runs under the memo's lock, and a refresh runs the
         // hash-change handlers of every node it recomputes.
-        return !valuesPredateKey && extraHashSourcesUpToDate(*keyed) && computeKey(*keyed, reads, &now, 0) && (now == authoredUnder);
+        return extraHashSourcesUpToDate(*keyed) && computeKey(*keyed, reads, &now, 0) && (now == authoredUnder);
     };
 
     _memo.setOwner(effect.getNode());

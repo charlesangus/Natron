@@ -30,7 +30,9 @@
 #include <atomic>
 #include <cassert>
 #include <cstring> // strlen
+#include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <list>
 #include <map>
@@ -94,9 +96,11 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectTemplate.h"
 #include "Engine/RFV.h"
 #include "Engine/Settings.h"
 #include "Engine/TLSHolder.h"
@@ -194,6 +198,9 @@ public:
 
     //When a node tree is created
     int _creatingTree;
+
+    // The toolset scripts running, each of which also counts in _creatingGroup and _creatingTree.
+    int _runningToolsets;
     mutable QMutex draftEditsMutex;
     std::list<NodeWPtr> draftEdits;
     mutable QMutex renderQueueMutex;
@@ -270,11 +277,17 @@ public:
 
     std::shared_ptr<UndoRecorderI> undoRecorder;
     int replayingUndo;
+    int applyingGraphOps;
 
     // The project knobs declared as attributes of the app object, by name.
     std::map<std::string, KnobIWPtr> pythonProjectParams;
 
     bool quitRequested = false; //< quit() or quitNow() has been called, main thread only
+
+    std::unique_ptr<TakeName> currentTake;
+    // Weak, so switching or closing the Library's catalog releases its file lock even while windows that
+    // opened a take from it stay open.
+    std::weak_ptr<PhotoCatalog> photoCatalog;
 
     AppInstancePrivate(int appID,
                        AppInstance* app)
@@ -287,6 +300,7 @@ public:
         , _creatingInternalNode(false)
         , _creatingNodeQueue()
         , _creatingTree(0)
+        , _runningToolsets(0)
         , renderQueueMutex()
         , renderQueue()
         , activeRenders()
@@ -301,6 +315,7 @@ public:
         , creationContext()
         , undoRecorder()
         , replayingUndo(0)
+        , applyingGraphOps(0)
         , pythonProjectParams()
     {
     }
@@ -567,8 +582,16 @@ AppInstance::getRecordingUndoRecorder() const
     if (!_imp->undoRecorder || (QThread::currentThread() != qApp->thread())) {
         return std::shared_ptr<UndoRecorderI>();
     }
-    if (_imp->replayingUndo || isCreatingNodeTree() || isCreatingPythonGroup()) {
+    if (_imp->replayingUndo) {
         return std::shared_ptr<UndoRecorderI>();
+    }
+    {
+        // A toolset's network is the user's edit, unlike a loaded project or a PyPlug's contents;
+        // anything those build from within a toolset still counts beyond the toolset's own share.
+        QMutexLocker k(&_imp->creatingGroupMutex);
+        if ((_imp->_creatingTree > _imp->_runningToolsets) || (_imp->_creatingGroup > _imp->_runningToolsets)) {
+            return std::shared_ptr<UndoRecorderI>();
+        }
     }
     if (_imp->_currentProject && (_imp->_currentProject->isLoadingProject() || _imp->_currentProject->isProjectClosing())) {
         return std::shared_ptr<UndoRecorderI>();
@@ -595,6 +618,23 @@ bool
 AppInstance::isReplayingUndo() const
 {
     return _imp->replayingUndo > 0;
+}
+
+void
+AppInstance::setApplyingGraphOps(bool applying)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (applying) {
+        ++_imp->applyingGraphOps;
+    } else if (_imp->applyingGraphOps > 0) {
+        --_imp->applyingGraphOps;
+    }
+}
+
+bool
+AppInstance::isApplyingGraphOps() const
+{
+    return _imp->applyingGraphOps > 0;
 }
 
 void
@@ -787,7 +827,7 @@ AppInstance::newVersionCheckDownloaded()
                .arg( QString::fromUtf8("<a href=\"https://natrongithub.github.io/#download\">"
                                        "natrongithub.github.io</a>") )
                + pclose;
-        Dialogs::informationDialog( tr("New version").toStdString(), text.toStdString(), true );
+        Notifications::info(tr("New version").toStdString(), text.toStdString(), true);
     }
 } // AppInstance::newVersionCheckDownloaded
 
@@ -1123,7 +1163,7 @@ AppInstance::loadPythonScript(const QFileInfo& file)
         CreatingNodeTreeFlag_RAII createNodeTree( shared_from_this() );
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {
             if ( !err.empty() ) {
-                Dialogs::errorDialog(tr("Python").toStdString(), err);
+                Notifications::error(tr("Python").toStdString(), err);
             }
 
             return false;
@@ -1240,7 +1280,6 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
                         group->initNodeName(plugin->getLabelWithoutSuffix().toStdString(), &containerName);
                     }
                     containerNode->setScriptName(containerName);
-                    containerNode->setLabel(containerName);
                 } catch (...) {
                 }
             }
@@ -1273,10 +1312,20 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
         ss << ")\n";
         std::string err;
         std::string output;
-        // The nodes the script builds undo with the container's creation, not one by one.
-        UndoSuppressGuard noUndo(shared_from_this());
+        // The nodes a group's script builds undo with the container's creation, not one by one. A
+        // toolset has no container, so its nodes are recorded into the creation's step instead,
+        // which needs the recorder to tell its build from a PyPlug's.
+        std::unique_ptr<UndoSuppressGuard> noUndo;
+        std::unique_ptr<FlagIncrementer> runningToolset;
+        if (istoolsetScript) {
+            runningToolset.reset(new FlagIncrementer(&_imp->_runningToolsets, &_imp->creatingGroupMutex));
+        } else {
+            noUndo.reset(new UndoSuppressGuard(shared_from_this()));
+        }
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {
-            Dialogs::errorDialog(tr("Group plugin creation error").toStdString(), err);
+            // The notification alone is lost when nobody reads it, as in a scripted session.
+            std::cerr << "Error running " << moduleName.toStdString() << ".createInstance: " << err << std::endl;
+            Notifications::error(tr("Group plugin creation error").toStdString(), err);
             if (containerNode) {
                 containerNode->destroyNode(false, false);
             }
@@ -1336,6 +1385,7 @@ AppInstance::createReader(const std::string& filename,
                           CreateNodeArgs& args)
 {
     args.addParamDefaultValue<std::string>(kOfxImageEffectFileParamName, filename);
+    args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
     const std::string readerID = appPTR->getReaderPluginIDForFile(filename, getProject());
     if (!readerID.empty()) {
         args.setProperty<std::string>(kCreateNodeArgsPropPluginID, readerID);
@@ -1559,6 +1609,23 @@ AppInstancePrivate::applyNodeCreationContext(const Plugin* plugin,
     creationContext.positionPending = false;
 }
 
+// A Group without its Output or Input is not a usable group, so its creation fails as a whole.
+static void
+abortGroupInitialNodes(const NodePtr& group,
+                       const char* childPluginID,
+                       bool isSilentCreation)
+{
+    const QString text = AppInstance::tr("ERROR: The group %1 could not create its %2 node and was not created.")
+                             .arg(QString::fromUtf8(group->getScriptName_mt_safe().c_str()))
+                             .arg(QString::fromUtf8(childPluginID));
+    std::cerr << text.toStdString() << std::endl;
+    appPTR->writeToErrorLog_mt_safe(AppInstance::tr("Node creation"), QDateTime::currentDateTime(), text);
+    group->destroyNode(true, false);
+    if (!isSilentCreation) {
+        Notifications::error(AppInstance::tr("Error while creating node").toStdString(), text.toStdString(), false, false);
+    }
+}
+
 NodePtr
 AppInstance::createNodeInternal(CreateNodeArgs& args,
                                 CreateNodeStatusEnum* status)
@@ -1639,7 +1706,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             const std::string message = tr("A network builder holds network nodes only: %1 cannot be created inside it.").arg(argsPluginID).toStdString();
             std::cerr << message << std::endl;
             if (!isSilentCreation) {
-                errorDialog(title, message, false);
+                Notifications::error(title, message);
             }
 
             return node;
@@ -1649,7 +1716,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             *status = eCreateNodeStatusRefused;
             std::cerr << refusal << std::endl;
             if (!isSilentCreation) {
-                errorDialog("Cannot create node", refusal, false);
+                Notifications::error("Cannot create node", refusal);
             }
 
             return node;
@@ -1677,8 +1744,8 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 return node;
             } catch (const std::exception& e) {
                 if (!isSilentCreation) {
-                    Dialogs::errorDialog(tr("Plugin error").toStdString(),
-                                     tr("Cannot create PyPlug:").toStdString() + e.what(), false );
+                    Notifications::error(tr("Plugin error").toStdString(),
+                                         tr("Cannot create PyPlug:").toStdString() + e.what());
                 } else {
                     std::cerr << tr("Cannot create PyPlug").toStdString() + ": " + e.what() << std::endl;
                 }
@@ -1703,8 +1770,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 ofxDesc = appPTR->getPluginContextAndDescribe(ofxPlugin, &ctx);
             } catch (const std::exception& e) {
                 if (!isSilentCreation) {
-                    errorDialog(tr("Error while creating node").toStdString(), tr("Failed to create an instance of %1:").arg(argsPluginID).toStdString()
-                            + '\n' + e.what(), false);
+                    Notifications::error(tr("Error while creating node").toStdString(), tr("Failed to create an instance of %1:").arg(argsPluginID).toStdString() + '\n' + e.what());
                 } else {
                     std::cerr << tr("Failed to create an instance of %1:").arg(argsPluginID).toStdString() + '\n' + e.what() << std::endl;
                 }
@@ -1791,7 +1857,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             std::string message = title + " " + foundPluginID + ": " + e.what();
             std::cerr << message.c_str() << std::endl;
             if (!isSilentCreation) {
-                errorDialog(title, message, false);
+                Notifications::error(title, message);
             }
         }
 
@@ -1819,7 +1885,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 std::string title("Error while creating node");
                 std::string message = title + " " + foundPluginID + ": " + e.what();
                 qDebug() << message.c_str();
-                errorDialog(title, message, false);
+                Notifications::error(title, message);
             }
             return NodePtr();
         }
@@ -1854,12 +1920,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropAddUndoRedoCommand, false);
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 output = createNode(args);
-                try {
-                    output->setLabel("Output");
-                } catch (...) {
-                }
+                if (!output) {
+                    abortGroupInitialNodes(node, PLUGINID_NATRON_OUTPUT, isSilentCreation);
 
-                assert(output);
+                    return NodePtr();
+                }
             }
             {
                 CreateNodeArgs args(PLUGINID_NATRON_INPUT, isGrp);
@@ -1867,7 +1932,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropAddUndoRedoCommand, false);
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 input = createNode(args);
-                assert(input);
+                if (!input) {
+                    abortGroupInitialNodes(node, PLUGINID_NATRON_INPUT, isSilentCreation);
+
+                    return NodePtr();
+                }
             }
             if ( input && output && !output->getInput(0) ) {
                 output->connectInput(input, 0);
@@ -1884,6 +1953,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isGrp.get());
             if (builder) {
                 builder->populateNewGraph();
+                onNetworkBuilderPopulated(node, serialization, autoConnect);
             }
         }
     }
@@ -1909,6 +1979,9 @@ AppInstance::createNode(CreateNodeArgs & args)
     if (step) {
         NodeCreationStageLog::Scope stage("undoStepCommit");
         step.reset();
+    }
+    if (node && args.getProperty<bool>(kCreateNodeArgsPropNewFileReader)) {
+        KnobFile::refreshStaleStampsOfNodes(NodesList(1, node));
     }
 
     return node;
@@ -2008,6 +2081,7 @@ AppInstance::exportDocs(const QString path)
         groups << QString::fromUtf8(PLUGIN_GROUP_3D);
         groups << QString::fromUtf8(PLUGIN_GROUP_USD);
         groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT);
+        groups << QString::fromUtf8(PLUGIN_GROUP_PYRO);
         groups << QString::fromUtf8(PLUGIN_GROUP_PARTICLES);
         groups << QString::fromUtf8(PLUGIN_GROUP_DEEP);
         groups << QString::fromUtf8(PLUGIN_GROUP_METADATA);
@@ -2397,6 +2471,13 @@ AppInstancePrivate::makeRenderProcess(RenderQueueItem* item)
 {
     item->process = std::make_shared<ProcessHandler>(item->savePath, item->work.writer, item->work.firstFrame, item->work.lastFrame, item->work.frameStep);
     QObject::connect(item->process.get(), SIGNAL(processFinished(int)), _publicInterface, SLOT(onBackgroundRenderProcessFinished()));
+    // Queued because retiring can destroy the handler that is still emitting; the weak pointer
+    // keeps a later handler at the same address from being taken for this one.
+    const std::weak_ptr<ProcessHandler> weakProcess = item->process;
+    OutputEffectInstance* writer = item->work.writer;
+    const QString writerName = QString::fromUtf8(writer->getScriptName_mt_safe().c_str());
+    AppInstance* app = _publicInterface;
+    QObject::connect(item->process.get(), &ProcessHandler::processFailedToStart, _publicInterface, [weakProcess, writer, writerName, app]() { app->retireFailedRenderProcess(writer, weakProcess, writerName); }, Qt::QueuedConnection);
 }
 
 void
@@ -2574,8 +2655,8 @@ AppInstancePrivate::validateRenderOptions(const AppInstance::RenderWork& w,
         }
 
         if (firstFrameD > lastFrameD) {
-            Dialogs::errorDialog(w.writer->getNode()->getLabel_mt_safe(),
-                                 tr("First frame index in the sequence is greater than the last frame index.").toStdString(), false );
+            Notifications::error(w.writer->getNode()->getLabel_mt_safe(),
+                                 tr("First frame index in the sequence is greater than the last frame index.").toStdString());
 
             return false;
         }
@@ -2718,6 +2799,20 @@ AppInstance::startNextQueuedRender(OutputEffectInstance* finishedWriter,
 }
 
 void
+AppInstance::retireFailedRenderProcess(OutputEffectInstance* writer,
+                                       const std::weak_ptr<ProcessHandler>& process,
+                                       const QString& writerName)
+{
+    {
+        const ProcessHandlerPtr handler = process.lock();
+        if (handler) {
+            startNextQueuedRender(writer, handler.get());
+        }
+    }
+    Notifications::error(writerName.toStdString(), tr("The render process failed to start.").toStdString());
+}
+
+void
 AppInstance::onBackgroundRenderProcessFinished()
 {
     ProcessHandler* proc = qobject_cast<ProcessHandler*>( sender() );
@@ -2830,7 +2925,7 @@ AppInstance::declareCurrentAppVariable_Python()
     std::stringstream ss;
 
     ss << "app" << _imp->_appID + 1 << " = " << NATRON_ENGINE_PYTHON_MODULE_NAME << ".natron.getInstance(" << _imp->_appID << ") \n";
-    if (appPTR->isBackground()) {
+    if (appPTR->isBackground() && _imp->_appID == 0) {
         ss << "app = app1\n";
         ss << "root = app\n";
     }
@@ -2924,6 +3019,14 @@ AppInstance::isCreatingPythonGroup() const
     return _imp->_creatingGroup;
 }
 
+bool
+AppInstance::isCreatingPythonGroupContents() const
+{
+    QMutexLocker k(&_imp->creatingGroupMutex);
+
+    return _imp->_creatingGroup > _imp->_runningToolsets;
+}
+
 void
 AppInstance::appendToScriptEditor(const std::string& str)
 {
@@ -2976,12 +3079,7 @@ AppInstance::execOnProjectCreatedCallback()
 
         return;
     }
-    std::string appID = getAppIDString();
-    std::string script;
-    if (appID != "app") {
-        script = script + "app = " + appID + "\nroot = " + appID;
-    }
-    script = script + "\n" + cb + "(" + appID + ")\n";
+    std::string script = moduleCallbackScript(cb + "(" + getAppIDString() + ")");
     std::string err;
     std::string output;
     if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &err, &output) ) {
@@ -2993,16 +3091,47 @@ AppInstance::execOnProjectCreatedCallback()
     }
 } // AppInstance::execOnProjectCreatedCallback
 
+bool
+AppInstance::rebindsAppVariable() const
+{
+    return !isBackground();
+}
+
 std::string
 AppInstance::getAppIDString() const
 {
     if ( appPTR->isBackground() ) {
-        return "app";
+        // `app` is the first background app's alias; a later one has only its own variable.
+        if (getAppID() == 0) {
+            return "app";
+        }
+
+        return "app" + std::to_string(getAppID() + 1);
     } else {
         QString appID =  QString( QString::fromUtf8("app%1") ).arg(getAppID() + 1);
 
         return appID.toStdString();
     }
+}
+
+std::string
+AppInstance::moduleCallbackScript(const std::string& statement) const
+{
+    const std::string appID = getAppIDString();
+    if (appID == "app") {
+        return "\n" + statement + "\n";
+    }
+    if (!appPTR->isBackground() && !rebindsAppVariable()) {
+        return "\n" + statement + "\n";
+    }
+    std::string script = "app = " + appID + "\nroot = " + appID + "\n";
+    if (!appPTR->isBackground()) {
+        return script + statement + "\n";
+    }
+
+    // The first app's own node declarations run `app.<name>`, so the alias must come back even
+    // when the callback raises; the exception still propagates to the caller unchanged.
+    return script + "try:\n    " + statement + "\nfinally:\n    app = app1\n    root = app\n";
 }
 
 void
@@ -3026,6 +3155,13 @@ AppInstance::onGroupCreationFinished(const NodePtr& node,
 
         isGrp->forceComputeInputDependentDataOnAllTrees();
     }
+}
+
+void
+AppInstance::onNetworkBuilderPopulated(const NodePtr& node,
+                                       const Serialization::NodeSerializationPtr& serialization, bool autoConnect)
+{
+    AppInstance::onGroupCreationFinished(node, serialization, autoConnect);
 }
 
 bool
@@ -3269,7 +3405,7 @@ AppInstance::loadProject(const std::string& filename)
     Project::OpenTarget target;
     QString refusal;
     if (!Project::classifyOpenTarget(QString::fromUtf8(filename.c_str()), &target, &refusal)) {
-        Dialogs::errorDialog(tr("Project loader").toStdString(), refusal.toStdString());
+        Notifications::error(tr("Project loader").toStdString(), refusal.toStdString());
 
         return AppInstancePtr();
     }
@@ -3288,6 +3424,44 @@ AppInstance::loadProject(const std::string& filename)
     project->resetProject();
 
     return AppInstancePtr();
+}
+
+bool
+AppInstance::getCurrentTake(TakeName* take) const
+{
+    const ProjectPtr project = getProject();
+    if (!project) {
+        return false;
+    }
+    const std::string file = (project->getProjectPath() + project->getProjectFilename()).toStdString();
+    if (file.empty()) {
+        return false;
+    }
+    if (_imp->currentTake && std::filesystem::path(_imp->currentTake->format()).lexically_normal() == std::filesystem::path(file).lexically_normal()) {
+        *take = *_imp->currentTake;
+
+        return true;
+    }
+
+    return parseTakeProjectFile(file, take);
+}
+
+void
+AppInstance::setCurrentTake(const TakeName& take)
+{
+    _imp->currentTake.reset(new TakeName(take));
+}
+
+std::shared_ptr<PhotoCatalog>
+AppInstance::getPhotoCatalog() const
+{
+    return _imp->photoCatalog.lock();
+}
+
+void
+AppInstance::setPhotoCatalog(const std::shared_ptr<PhotoCatalog>& catalog)
+{
+    _imp->photoCatalog = catalog;
 }
 
 ///Close the current project but keep the window
@@ -3545,6 +3719,15 @@ AppInstance::getInvalidExpressionRechecksCount() const
     QMutexLocker k(&_imp->invalidExprKnobsMutex);
 
     return _imp->invalidExprRechecks;
+}
+
+bool
+AppInstance::runTemplateEdit(const QString& /*text*/,
+                             const std::function<bool(TemplateEdit*)>& edit)
+{
+    TemplateEdit templateEdit;
+
+    return edit(&templateEdit);
 }
 
 NATRON_NAMESPACE_EXIT

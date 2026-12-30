@@ -196,7 +196,7 @@ try:
         return shape_row_probe(names)[0]
 
     def mouse(view, kind, x, y, button, buttons):
-        QApplication.sendEvent(view, QMouseEvent(kind, QPointF(x, y), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(view, QMouseEvent(kind, QPointF(x, y), view.mapToGlobal(QPointF(x, y)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def key_xs(y):
@@ -259,10 +259,10 @@ try:
         gt.section("Add Key while rendering")
         seek(16)
         yield ("sleep", RENDER_MS)
-        select_all = node.getParam("selectAllAction")
+        select_all = node.getParam("selectAll")
         require(select_all is not None, "the Roto node has the select-all action")
         select_all.trigger()
-        add_key = node.getParam("addKeyframeButton")
+        add_key = node.getParam("addKeyframe")
         require(add_key is not None, "the Roto node has the Add Key button")
         edited_before = rg.point(bez, 3, 21.0)
         bez.movePointByIndex(3, 21.0, EDIT[0], EDIT[1])
@@ -368,6 +368,8 @@ try:
         require(node is not None, "create Roto", gt.plugin_problem("Roto"))
         require(ctx is not None, "Roto has a roto context")
         _keep["node"] = node
+        ok = yield from gt.wait_viewer_interface(node)
+        require(ok, "the Roto viewer interface is up")
         seek(1)
         # Built unviewed: a shape keyed during a render is the bug under test, not a baseline.
         viewer.disconnectInput(0)
@@ -389,12 +391,9 @@ try:
         vmap = rg.ViewerMap(gl)
         require(vmap.ok, "calibrated the viewer")
 
-        for cmd in insert_step(node, bez, gl, vmap):
-            yield cmd
-        for cmd in add_key_step(node, bez):
-            yield cmd
-        for cmd in dope_sheet_step(node, bez):
-            yield cmd
+        yield from insert_step(node, bez, gl, vmap)
+        yield from add_key_step(node, bez)
+        yield from dope_sheet_step(node, bez)
         faulthandler.cancel_dump_traceback_later()
 
     gt.run(steps())

@@ -262,7 +262,7 @@ try:
     graph = {}
 
     def build_graph():
-        """Constant -> Grade -> Viewer1, with the Grade's white animated so the Curve Editor, the
+        """Constant -> Grade -> Viewer1, with the Grade's gain animated so the Curve Editor, the
         Dope Sheet and the timeline have keys to draw. The Constant is a dark blue, which neither
         text test counts (grey text, or red-green difference) as text in the viewer."""
         if graph:
@@ -273,7 +273,7 @@ try:
             colour.setValue(v, d)
         grade = create(GRADE_ID, 0, 150, opened=True)
         require(grade.connectInput(0, constant), "connect the Grade to the Constant")
-        white = grade.getParam("white")
+        white = grade.getParam("gain")
         for d in range(white.getNumDimensions()):
             white.setValueAtTime(1.0, 1, d)
             white.setValueAtTime(1.5, 25, d)

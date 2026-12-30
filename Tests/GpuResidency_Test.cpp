@@ -62,7 +62,9 @@
 #include "OfxTestPlugins/natronTest/NatronTestPluginIDs.h"
 #include "RenderBothWays.h"
 
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -378,7 +380,9 @@ protected:
         }
         GpuContextOptions options;
         options.mode = GpuResolvedMode::Force;
+#ifdef NATRON_HAVE_GPU
         options.device = gputest::cpuFallbackSelector();
+#endif
         // The context outlives SetUp() and logs again when it recovers from a device loss.
         std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
         options.infoLog = [unavailable](const std::string& line) {
@@ -423,7 +427,9 @@ protected:
         }
         GpuContextOptions options;
         options.mode = GpuResolvedMode::Force;
+#ifdef NATRON_HAVE_GPU
         options.device = gputest::cpuFallbackSelector();
+#endif
         options.memoryBudgetMB = memoryBudgetMB;
         options.infoLog = [](const std::string&) { };
         std::unique_ptr<GpuContext> own(new GpuContext(options));
@@ -447,7 +453,9 @@ protected:
     {
         GpuContextOptions options;
         options.mode = GpuResolvedMode::Force;
+#ifdef NATRON_HAVE_GPU
         options.device = gputest::cpuFallbackSelector();
+#endif
         options.infoLog = [](const std::string&) { };
         options.beforeInit = [gate] {
             gate.wait();

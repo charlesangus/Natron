@@ -187,7 +187,7 @@ TEST(GeoDictOps, DeleteThenDefragmentKeepsTheSurvivorsDicts)
     group.add(builder.detail().primitiveMap().offsetFromIndex(2));
     GeoDeleteParams params;
     params.group = "gone";
-    params.groupType = eGeoGroupTypePrimitives;
+    params.groupType = eGeoSelectionClassPrimitives;
     std::string error;
     ASSERT_TRUE(GeoDelete::deleteElements(builder, params, &error)) << error;
     builder.defragment();
@@ -253,7 +253,7 @@ TEST(GeoDictOps, TransformLeavesTheDictsAndTheirTableShared)
               &out.findAttribute(eGeoAttribClassPrimitive, kMeta)->dictTable());
 }
 
-TEST(GeoDictOps, AWrangleThatDoesNotTouchTheDictKeepsItShared)
+TEST(GeoDictOps, AKernelThatDoesNotTouchTheDictKeepsItShared)
 {
     const GeoDetail input = dictCube(0);
     const GeoDetail* inputs[] = { &input };
@@ -265,7 +265,7 @@ TEST(GeoDictOps, AWrangleThatDoesNotTouchTheDictKeepsItShared)
               &result.detail.findAttribute(eGeoAttribClassPrimitive, kMeta)->dictTable());
 }
 
-TEST(GeoDictOps, AWrangleReadingTheDictFailsNamingIt)
+TEST(GeoDictOps, AKernelReadingTheDictFailsNamingIt)
 {
     const GeoDetail input = dictCube(0);
     const GeoDetail* inputs[] = { &input };

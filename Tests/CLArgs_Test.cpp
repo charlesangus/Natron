@@ -115,6 +115,31 @@ TEST(CLArgs, WriterArgWithoutFilenameLeavesFilenameEmpty)
     EXPECT_EQ(QString::fromUtf8("/tmp/project.ntpz"), cl.getScriptFilename());
 }
 
+// A Write inside a group is named by its group-qualified name, as the render process is started with.
+TEST(CLArgs, GroupQualifiedWriterArgKeepsTheDottedName)
+{
+    CLArgs cl(makeArgs({ "NatronRenderer", "-b", "-w", "Group1.Write1", "/tmp/project.ntpz" }), /*forceBackground=*/true);
+
+    ASSERT_FALSE(cl.getError().has_value());
+    ASSERT_EQ(1u, cl.getWriterArgs().size());
+    const CLArgs::WriterArg& w = cl.getWriterArgs().front();
+    EXPECT_EQ(QString::fromUtf8("Group1.Write1"), w.name);
+    EXPECT_TRUE(w.filename.isEmpty());
+    EXPECT_EQ(QString::fromUtf8("/tmp/project.ntpz"), cl.getScriptFilename());
+}
+
+TEST(CLArgs, NestedGroupQualifiedWriterArgKeepsTheDottedName)
+{
+    CLArgs cl(makeArgs({ "NatronRenderer", "-b", "-w", "Outer.Inner.Write1", "/tmp/project.ntpz" }), /*forceBackground=*/true);
+
+    ASSERT_FALSE(cl.getError().has_value());
+    ASSERT_EQ(1u, cl.getWriterArgs().size());
+    const CLArgs::WriterArg& w = cl.getWriterArgs().front();
+    EXPECT_EQ(QString::fromUtf8("Outer.Inner.Write1"), w.name);
+    EXPECT_TRUE(w.filename.isEmpty());
+    EXPECT_EQ(QString::fromUtf8("/tmp/project.ntpz"), cl.getScriptFilename());
+}
+
 TEST(CLArgs, FrameRangeSimple)
 {
     CLArgs cl(makeArgs({ "NatronRenderer", "/tmp/project.ntpz", "10-20" }), /*forceBackground=*/true);

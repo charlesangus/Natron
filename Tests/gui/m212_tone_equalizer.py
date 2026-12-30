@@ -68,7 +68,7 @@ try:
         return None
 
     def move(widget, pos):
-        QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseMove, QPointF(pos), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseMove, QPointF(pos), widget.mapToGlobal(QPointF(pos)), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
         QApplication.processEvents()
 
     def wheel(widget, pos, notches, modifiers=Qt.NoModifier):

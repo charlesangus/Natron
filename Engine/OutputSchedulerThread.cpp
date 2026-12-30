@@ -157,6 +157,11 @@ evaluateAndWriteGeometryFrame(const OutputEffectInstancePtr& writer,
     }
     std::string writeError;
     if (writer->writeGeometryFrame(time, view, detail, &writeError) == eStatusFailed) {
+        if (writer->aborted()) {
+            *retCode = EffectInstance::eRenderRoIRetCodeAborted;
+
+            return true;
+        }
         *error = writeError.empty() ? std::string("Error caught while writing") : writeError;
 
         return false;
@@ -2267,7 +2272,16 @@ DefaultScheduler::runWriterView(WriterFrame& frame,
             // whole output, which it then writes.
             std::string error;
             if (!evaluateAndWriteGeometryFrame(output, time, view, &frame.retCode, &error)) {
-                frame.fail(error);
+                frame.fail(error.empty() ? output->getScriptName_mt_safe() + ": frame " + QString::number(time).toStdString() + " was not written" : error);
+            } else if ((frame.retCode != EffectInstance::eRenderRoIRetCodeOk) && !isBeingAborted() && !isStoppingAdmittedFrames() && !abortInfo->isAborted()) {
+                // Nobody stopped this render or its frame, so an upstream node gave up on the frame on its own: left as
+                // an abort, the frame would go missing without a word. A solver walk the user cancelled from the
+                // progress panel aborts the frame itself, and stays quiet like any other cancel.
+                frame.fail(output->getScriptName_mt_safe() + ": frame " + QString::number(time).toStdString() + " was not written: the evaluation of its input stopped before it finished.");
+            }
+            if (frame.failed) {
+                // The scheduler only prints failures in background mode, so the node is where a GUI render shows it.
+                output->setPersistentMessage(eMessageTypeError, frame.failureMessage);
             }
 
             return false;
@@ -3944,6 +3958,17 @@ ViewerCurrentFrameRequestScheduler::renderCurrentFrame(bool enableRenderStats,
     RotoStrokeItemPtr curStroke;
     bool isDrawing = false;
     _imp->viewer->getApp()->getActiveRotoDrawingStroke(&rotoPaintNode, &curStroke, &isDrawing);
+    if (rotoPaintNode) {
+        // A paint node this viewer does not show (texture painting feeds the scene, not the viewer) must not have
+        // its stroke and neat renders taken here: its pen events would then wait on this viewer's unrelated frames.
+        std::list<ViewerInstance*> viewers;
+        rotoPaintNode->hasViewersConnected(&viewers);
+        if (std::find(viewers.begin(), viewers.end(), _imp->viewer) == viewers.end()) {
+            rotoPaintNode.reset();
+            curStroke.reset();
+            isDrawing = false;
+        }
+    }
 
     bool isRotoNeatRender = false;
     if (!isDrawing) {

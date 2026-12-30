@@ -39,12 +39,15 @@
 #define kShaderGroupCycles "Shader/Cycles"
 #define kShaderGroupMoonRay "Shader/MoonRay"
 #define kShaderGroupPreview "Shader/USD Preview"
+#define kShaderGroupMaterialX "Shader/MaterialX"
 
 // The target name of each renderer, as network layouts and builders list it.
 #define kShaderTargetCycles "cycles"
 #define kShaderTargetMoonRay "moonray"
 // USD's UsdPreviewSurface family, authored on the universal render context every renderer reads.
 #define kShaderTargetPreview "preview"
+// MaterialX nodes, authored on the mtlx render context.
+#define kShaderTargetMaterialX "mtlx"
 
 NATRON_NAMESPACE_ENTER
 
@@ -82,8 +85,8 @@ bool parseShaderManifest(const QByteArray& manifest,
 void registerShaderPortTypeTables();
 
 /**
- * @brief Registers a plug-in for every node of the built-in manifests, once, and returns how many
- * are registered. A node's layout is built when the first node of it is: a manifest error in one
+ * @brief Registers a plug-in for every node of the built-in manifests and every node name of the
+ * MaterialX library, once, and returns how many are registered. A node's layout is built when the first node of it is: a manifest error in one
  * node is reported then, and that node has no layout. Main thread.
  **/
 std::size_t registerBuiltinShaderPlugins();

@@ -59,6 +59,16 @@ public:
                      GpuRasterBlend blend, std::shared_ptr<GpuRasterPipeline>& out,
                      GpuRasterDepth depth = GpuRasterDepth::None);
 
+    // The kernel of `desc`, an offline kernel, keyed on its SPIR-V words and every other field of it, so that each
+    // caller on this device shares one pipeline build. Concurrent requests for one description share the build, and
+    // a failed build is not kept, so the next request retries. Kept in memory until clearMemory(), outside the
+    // bound on get()'s kernels, never on disk.
+    GpuStatus kernel(const GpuKernelDesc& desc, std::shared_ptr<GpuKernel>& out);
+
+    // As kernel() on `cache` when it is not null, which must be for `device`; else a kernel of the caller's own.
+    static GpuStatus kernel(GpuPipelineCache* cache, GpuDevice& device, const GpuKernelDesc& desc,
+                            std::shared_ptr<GpuKernel>& out);
+
     // Drops every in-memory kernel and raster pipeline; the disk entries stay.
     void clearMemory();
 
@@ -69,6 +79,9 @@ public:
         size_t diskWrites = 0;
         size_t invalidEntries = 0;
         size_t rasterBuilds = 0;
+        // Pipelines kernel() built, and requests it served with one already built or being built.
+        size_t kernelBuilds = 0;
+        size_t kernelHits = 0;
     };
     Stats stats() const;
 
@@ -114,6 +127,8 @@ private:
     using RasterKey = std::tuple<uint64_t, uint32_t, VkFormat, GpuRasterBlend, GpuRasterDepth>;
     std::map<RasterKey, std::shared_ptr<GpuRasterPipeline>> rasters_;
     std::map<RasterKey, std::shared_future<RasterResult>> rasterInflight_;
+    std::unordered_map<std::string, std::shared_ptr<GpuKernel>> kernels_;
+    std::unordered_map<std::string, std::shared_future<Result>> kernelInflight_;
     Stats stats_;
 };
 

@@ -36,7 +36,7 @@ REMESH_EDGE_LENGTH = 0.25
 try:
     from PySide6.QtWidgets import QToolButton
 
-    from guitest import check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    from guitest import check, finish, node_error, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     def make(plugin):
         node = app.createNode(plugin)
@@ -152,10 +152,8 @@ try:
         """Counts node's primitives and vertices, checks it reports no error and takes the screenshot picture."""
         primitives = yield from count(node, "Primitives")
         vertices = yield from count(node, "Vertices")
-        message = node.getPersistentMessage() or ""
-        # Python sees only the message text, not its severity, so the one informational message a
-        # successful cook leaves (GeoRemesh's summary) is recognised by its wording.
-        check(not message or message.startswith("Remeshed "), "%s cooks without error (%r)" % (node.getScriptName(), message))
+        message = node_error(node)
+        check(not message, "%s cooks without error (%r)" % (node.getScriptName(), message))
         report("NOTE %s: %d primitives, %d vertices" % (node.getScriptName(), primitives, vertices))
         shot(picture)
         return primitives, vertices

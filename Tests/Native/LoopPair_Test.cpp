@@ -310,7 +310,7 @@ INSTANTIATE_TEST_CASE_P(Kinds, LoopPairTest, ::testing::Values(ExpectedPair { "G
 
 TEST(LoopPairKinds, ListsEachKindOnce)
 {
-    EXPECT_EQ(4u, loopPairKinds().size());
+    EXPECT_EQ(6u, loopPairKinds().size());
     for (const LoopPairKind& kind : loopPairKinds()) {
         EXPECT_TRUE(findLoopPairKind(kind.name) == &kind) << kind.name;
     }

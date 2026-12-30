@@ -30,6 +30,8 @@
 
 #include <cstdint>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -64,10 +66,16 @@ GCC_DIAG_SUGGEST_OVERRIDE_OFF
 GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
-    enum ColorTrackballFeedbackEnum {
-        eColorTrackballFeedbackCrosshairReveal = 0,
-        eColorTrackballFeedbackWidgetCursor,
-        eColorTrackballFeedbackCrosshairOnly
+    enum EditModeFeedbackEnum {
+        eEditModeFeedbackCrosshairReveal = 0,
+        eEditModeFeedbackWidgetCursor,
+        eEditModeFeedbackCrosshairOnly
+    };
+
+    enum EditModeHintDisplayEnum {
+        eEditModeHintDisplayBasic = 0,
+        eEditModeHintDisplayAdvanced,
+        eEditModeHintDisplayExpert
     };
 
     enum ColorTrackballWheelWidthEnum {
@@ -111,6 +119,15 @@ public:
         eViewer3DSnapModeIncrements
     };
 
+    // What drags in the viewer's UV view snap to while snapping is on; any number may be on at once.
+    enum ViewerUVSnapTargetEnum {
+        eViewerUVSnapTargetGrid = 0,
+        eViewerUVSnapTargetPixel,
+        eViewerUVSnapTargetTileEdge,
+        eViewerUVSnapTargetPoint,
+        eViewerUVSnapTargetCount
+    };
+
     // What lights the 3D viewer's shaded mode, in the order of SceneViewportRenderer's lighting modes.
     enum Viewer3DLightingEnum {
         // The stage's lights when it has any, else a light at the camera.
@@ -125,6 +142,37 @@ public:
     enum OutputStyleEnum {
         eOutputStyleArrow = 0,
         eOutputStyleNub
+    };
+
+    enum PipeShapeEnum {
+        ePipeShapeStraight = 0,
+        ePipeShapeBezier
+    };
+
+    enum VerticalInputNamesEnum {
+        eVerticalInputNamesAlways = 0,
+        eVerticalInputNamesHover
+    };
+
+    // How the node graph draws the nodes of a family; the values are the choices' indices.
+    enum NodeStyleEnum {
+        eNodeStyleClassic = 0,
+        eNodeStyleVertical
+    };
+
+    // Where a node whose body has no room for an icon column shows its plug-in icon; the values are
+    // the choices' indices.
+    enum ShapedNodeIconPlacementEnum {
+        eShapedNodeIconPlacementCentred = 0,
+        eShapedNodeIconPlacementBeside,
+        eShapedNodeIconPlacementNone
+    };
+
+    // The families of nodes that each have their own style preference.
+    enum NodeFamilyEnum {
+        eNodeFamilyImage = 0,
+        eNodeFamilyUsd,
+        eNodeFamilyGeometry
     };
 
     // When the 3D viewer draws boxes in place of the scene.
@@ -272,6 +320,8 @@ public:
 
     bool isSnapToNodeEnabled() const;
 
+    bool isCreateLinkWithAnchorEnabled() const;
+
     bool isCheckForUpdatesEnabled() const;
 
     void setCheckUpdatesEnabled(bool enabled);
@@ -300,6 +350,14 @@ public:
 
     OutputStyleEnum getOutputStyle() const;
 
+    PipeShapeEnum getPipeShape() const;
+
+    VerticalInputNamesEnum getVerticalInputNames() const;
+
+    NodeStyleEnum getNodeStyle(NodeFamilyEnum family) const;
+
+    ShapedNodeIconPlacementEnum getShapedNodeIconPlacement() const;
+
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
     void getWriterColor(float *r, float *g, float *b) const;
@@ -323,17 +381,19 @@ public:
     void getEdgeSceneColor(float* r, float* g, float* b) const;
     void getEdgeRawColor(float* r, float* g, float* b) const;
     void getEdgeVDBColor(float* r, float* g, float* b) const;
+    void getEdgeNetworkColor(float* r, float* g, float* b) const;
 
     /**
      * @brief The colour an edge should tint itself with for the given data kind, if any. Returns
-     * false for eDataKindImage, eDataKindPolymorphic and eDataKindNetwork, which have no knob of
-     * their own and stay untinted (the edge keeps its own default colour), leaving r/g/b untouched.
+     * false for eDataKindImage and eDataKindPolymorphic, which have no knob of their own and stay
+     * untinted (the edge keeps its own default colour), leaving r/g/b untouched.
      **/
     bool getEdgeKindColor(DataKindEnum kind, float* r, float* g, float* b) const;
 
     /**
      * @brief Like getEdgeKindColor(), but a source node category with an edge colour of its own
-     * (VDB) wins over the data kind it outputs.
+     * (VDB) wins over the data kind it outputs, except for eDataKindNetwork: a network edge carries
+     * no data of the category's domain.
      **/
     bool getEdgeColor(DataKindEnum kind, NodeCategoryEnum sourceCategory, float* r, float* g, float* b) const;
 
@@ -365,13 +425,30 @@ public:
 
     std::string getDefaultLayoutFile() const;
 
+    /// The absolute path of the photo template chosen as Photo Default Template: empty for the
+    /// built-in take, or when the chosen template's file is gone, which goes to the error log once
+    /// per template. The choice keeps naming the template, so it comes back with the file.
+    std::string getPhotoDefaultTemplate() const;
+
+    // Whether the Photo Library renders take thumbnails nobody is looking at.
+    bool getPhotoBackgroundThumbnails() const;
+    void setPhotoBackgroundThumbnails(bool enabled);
+
+    /// Fills the Photo Default Template menu from listPhotoTemplates(), after "Built-in Take". A
+    /// chosen template whose file is gone stays chosen as a "<name> (missing)" entry.
+    void refreshPhotoTemplates();
+
 #ifdef Q_OS_WIN
     bool getEnableConsoleWindow() const;
 #endif
 
     bool useCursorPositionIncrements() const;
 
-    ColorTrackballFeedbackEnum getColorTrackballFeedback() const;
+    EditModeFeedbackEnum getEditModeFeedback() const;
+
+    EditModeHintDisplayEnum getEditModeHintDisplay() const;
+
+    bool getEditModeRotateClockwise() const;
 
     ColorTrackballWheelWidthEnum getColorTrackballWheelWidth() const;
 
@@ -394,25 +471,23 @@ public:
     // "AI" pane
     bool isAiEnabled() const;
 
-    // The aiDevice choice, or NATRON_AI_DEVICE when that names one of its entries.
+    // The AIDevice choice, or NATRON_AI_DEVICE when that names one of its entries.
     AiDeviceEnum getAiDevice() const;
 
     /**
-     * @brief env, when it is the id of an aiDevice entry (auto, cpu, cuda, migraphx, rocm,
-     * openvino; any case), else setting.
+     * @brief env, when it is the id of an AIDevice entry (auto, cpu or vulkan; any case), else
+     * setting, or eAiDeviceAuto when setting names no AiDeviceEnum value.
      **/
     static AiDeviceEnum resolveAiDevice(AiDeviceEnum setting, const char* env);
 
     int getAiGpuIndex() const;
 
-    // 0 lets ONNX Runtime choose.
+    // 0 lets the inference engine choose.
     int getAiThreads() const;
 
-    std::string getAiOrtLibraryPath() const;
-
     /**
-     * @brief Re-reads the ONNX Runtime the AI nodes would use into the read-only aiDetectedProviders
-     * line. Loads the library if AI is enabled and nothing has loaded it yet.
+     * @brief Re-reads ncnn and OpenVINO into the read-only AIDetectedProviders lines.
+     * Loads the libraries if AI is enabled and nothing has loaded them yet.
      **/
     void refreshAiDetectedProviders();
 
@@ -428,6 +503,7 @@ public:
     int getViewerTilesPowerOf2() const;
     int getCheckerboardTileSize() const;
     StaleCueStyleEnum getStaleCueStyle() const;
+    bool isViewerMessagesCollapsed() const;
     int getStaleCueDelayMs() const;
     int getStaleCueHoldMs() const;
 
@@ -466,6 +542,15 @@ public:
     void setViewer3DSnapRotateStep(double step);
     double getViewer3DSnapScaleStep() const;
     void setViewer3DSnapScaleStep(double step);
+    // The UV view's snap targets, the grid spacing in uv units and the texture resolution pixel
+    // snapping uses, 0 by 0 to take the UV view's texture. Snapping on or off is getViewer3DSnap(). The setters save.
+    bool getViewerUVSnapTarget(ViewerUVSnapTargetEnum target) const;
+    void setViewerUVSnapTarget(ViewerUVSnapTargetEnum target, bool on);
+    double getViewerUVSnapGridSpacing() const;
+    void setViewerUVSnapGridSpacing(double spacing);
+    int getViewerUVSnapPixelWidth() const;
+    int getViewerUVSnapPixelHeight() const;
+    void setViewerUVSnapPixelResolution(int width, int height);
     // A new Viewer node's polygon budget knobs start from these.
     bool getViewer3DPolygonBudget() const;
     double getViewer3DPolygonLimit() const;
@@ -659,6 +744,8 @@ private:
     void initializeKnobsGPU();
     void initializeKnobsAi();
     void initializeKnobsProjectSetup();
+    // keepId stays listed, as missing, when no template has it.
+    void populatePhotoTemplates(const std::string& keepId);
     void initializeKnobsDocumentation();
     void initializeKnobsUserInterface();
     void initializeKnobsColorManagement();
@@ -725,7 +812,6 @@ private:
     KnobChoicePtr _aiDevice;
     KnobIntPtr _aiGpuIndex;
     KnobIntPtr _aiThreads;
-    KnobPathPtr _aiOrtLibraryPath;
     KnobStringPtr _aiDetectedProviders;
     KnobStringPtr _aiDefaultModels;
 
@@ -752,9 +838,15 @@ private:
     KnobBoolPtr _renderOnEditingFinished;
     KnobIntPtr _maxPanelsOpened;
     KnobBoolPtr _useCursorPositionIncrements;
-    KnobChoicePtr _colorTrackballFeedback;
+    KnobChoicePtr _editModeFeedback;
+    KnobChoicePtr _editModeHintDisplay;
+    KnobBoolPtr _editModeRotateClockwise;
     KnobChoicePtr _colorTrackballWheelWidth;
     KnobFilePtr _defaultLayoutFile;
+    KnobChoicePtr _photoDefaultTemplate;
+    KnobBoolPtr _photoBackgroundThumbnails;
+    mutable std::mutex _photoTemplatesLoggedMissingMutex;
+    mutable std::set<std::string> _photoTemplatesLoggedMissing;
 #ifdef Q_OS_WIN
     KnobBoolPtr _enableConsoleWindow;
 #endif
@@ -801,6 +893,7 @@ private:
     KnobIntPtr _powerOf2Tiling;
     KnobIntPtr _checkerboardTileSize;
     KnobChoicePtr _staleCueStyle;
+    KnobBoolPtr _viewerMessagesCollapsed;
     KnobIntPtr _staleCueDelay;
     KnobIntPtr _staleCueHold;
     KnobColorPtr _checkerboardColor1;
@@ -820,6 +913,13 @@ private:
     KnobDoublePtr _viewer3DSnapTranslateStep;
     KnobDoublePtr _viewer3DSnapRotateStep;
     KnobDoublePtr _viewer3DSnapScaleStep;
+    KnobBoolPtr _viewerUVSnapGrid;
+    KnobBoolPtr _viewerUVSnapPixel;
+    KnobBoolPtr _viewerUVSnapTileEdge;
+    KnobBoolPtr _viewerUVSnapPoint;
+    KnobDoublePtr _viewerUVSnapGridSpacing;
+    KnobIntPtr _viewerUVSnapPixelWidth;
+    KnobIntPtr _viewerUVSnapPixelHeight;
     KnobBoolPtr _viewer3DPolygonBudget;
     KnobDoublePtr _viewer3DPolygonLimit;
     KnobBoolPtr _viewer3DLoadBudget;
@@ -841,6 +941,7 @@ private:
     KnobBoolPtr _autoScroll;
     KnobBoolPtr _autoTurbo;
     KnobBoolPtr _snapNodesToConnections;
+    KnobBoolPtr _createLinkWithAnchor;
     KnobIntPtr _maxUndoSteps;
     KnobIntPtr _pipeWidth;
     KnobDoublePtr _arrowheadWidth;
@@ -848,6 +949,13 @@ private:
     KnobIntPtr _disconnectedArrowLength;
     KnobIntPtr _outputStubLength;
     KnobChoicePtr _outputStyle;
+    KnobSeparatorPtr _nodeStylesSeparator;
+    KnobChoicePtr _pipeShape;
+    KnobChoicePtr _imageNodeStyle;
+    KnobChoicePtr _usdNodeStyle;
+    KnobChoicePtr _geometryNodeStyle;
+    KnobChoicePtr _verticalInputNames;
+    KnobChoicePtr _shapedNodeIconPlacement;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;
@@ -955,6 +1063,7 @@ private:
     KnobColorPtr _edgeSceneColor;
     KnobColorPtr _edgeRawColor;
     KnobColorPtr _edgeVDBColor;
+    KnobColorPtr _edgeNetworkColor;
     KnobColorPtr _linkLineColor;
     KnobColorPtr _expressionLineColor;
     std::vector<ChoiceOption> _knownHostNames;

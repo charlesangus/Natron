@@ -177,7 +177,7 @@ try:
         mapping = create(PLUGIN_CONSTANT, 400, 0)
         param(mapping, "color").set(0.5, 0.5, 0.5, 0.5)
         stmap = create(PLUGIN_STMAP, 200, 200)
-        param(stmap, "uvOffset").set(0.1, 0.05)
+        param(stmap, "UVOffset").set(0.1, 0.05)
         require(stmap.connectInput(STMAP_INPUT_SOURCE, checker), "the CheckerBoard feeds the STMap's Source")
         require(stmap.connectInput(STMAP_INPUT_UV, uv), "the ramp feeds the STMap's UV")
         require(stmap.connectInput(STMAP_INPUT_MAP, mapping), "the Constant feeds the STMap's Map")

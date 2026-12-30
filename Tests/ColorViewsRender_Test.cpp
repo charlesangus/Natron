@@ -333,7 +333,7 @@ TEST_F(ColorViewsRenderTest, GradeRgbGain2DoublesRgbAndKeepsAlpha)
     ASSERT_TRUE(bool(grade));
     ASSERT_TRUE(bool(channels));
 
-    KnobColor* gain = dynamic_cast<KnobColor*>(grade->getKnobByName("white").get());
+    KnobColor* gain = dynamic_cast<KnobColor*>(grade->getKnobByName("gain").get());
     ASSERT_TRUE(gain != NULL);
     gain->setValues(2., 2., 2., 2., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
     channels->setLayer(0, kNatronColorViewRGB, NULL);
@@ -356,7 +356,7 @@ TEST_F(ColorViewsRenderTest, GradeAlphaChangesOnlyAlpha)
     ASSERT_TRUE(bool(grade));
     ASSERT_TRUE(bool(channels));
 
-    KnobColor* gain = dynamic_cast<KnobColor*>(grade->getKnobByName("white").get());
+    KnobColor* gain = dynamic_cast<KnobColor*>(grade->getKnobByName("gain").get());
     ASSERT_TRUE(gain != NULL);
     gain->setValues(2., 2., 2., 2., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
     channels->setLayer(0, kNatronColorViewAlpha, NULL);
@@ -646,7 +646,7 @@ TEST_F(ColorViewsRenderTest, GradeAlphaOverAlphaStaysAlphaOnly)
     ASSERT_TRUE(bool(channels));
     EffectInstancePtr effect = grade->getEffectInstance();
 
-    KnobColor* gain = dynamic_cast<KnobColor*>(grade->getKnobByName("white").get());
+    KnobColor* gain = dynamic_cast<KnobColor*>(grade->getKnobByName("gain").get());
     ASSERT_TRUE(gain != NULL);
     gain->setValues(2., 2., 2., 2., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
     channels->setLayer(0, kNatronColorViewAlpha, NULL);
@@ -830,7 +830,7 @@ TEST_F(ColorViewsRenderTest, InfoTextsNameTheStorageView)
     KnobChannelSetPtr channels;
     NodePtr grade = createEffectOnReader(kGradePluginID, "flat-rgb-only.exr", &channels);
     ASSERT_TRUE(bool(grade));
-    KnobButtonPtr refreshInfo = std::dynamic_pointer_cast<KnobButton>(grade->getKnobByName("refreshButton"));
+    KnobButtonPtr refreshInfo = std::dynamic_pointer_cast<KnobButton>(grade->getKnobByName("refreshInfo"));
     KnobStringPtr nodeInfos = std::dynamic_pointer_cast<KnobString>(grade->getKnobByName("nodeInfos"));
     ASSERT_TRUE(bool(refreshInfo));
     ASSERT_TRUE(bool(nodeInfos));
@@ -945,7 +945,7 @@ TEST_F(ColorViewsRenderTest, GradeAlphaOnlyGainDoublesTheSoleChannel)
     ASSERT_TRUE(bool(channels));
     channels->setLayer(0, kNatronColorViewAlpha, NULL);
 
-    KnobColor* gain = dynamic_cast<KnobColor*>(grade->getKnobByName("white").get());
+    KnobColor* gain = dynamic_cast<KnobColor*>(grade->getKnobByName("gain").get());
     ASSERT_TRUE(gain != NULL);
     gain->setValues(2., 2., 2., 2., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
 
@@ -1211,7 +1211,7 @@ protected:
             return NodePtr();
         }
         halveChannels->setLayer(0, kNatronColorViewAlpha, NULL);
-        KnobColor* white = dynamic_cast<KnobColor*>(halve->getKnobByName("white").get());
+        KnobColor* white = dynamic_cast<KnobColor*>(halve->getKnobByName("gain").get());
         if (!white) {
             return NodePtr();
         }

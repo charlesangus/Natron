@@ -127,7 +127,7 @@ try:
         app.addRFVKnob(param)
         declared = app.getProjectParam(name)
         require(declared is not None and declared.getParent() is not None
-                and declared.getParent().getScriptName() == "rfvVariables",
+                and declared.getParent().getScriptName() == "projectVariables",
                 "%s is a project variable" % name)
         ids = list(declared.getOptions())
         check(ids == list(options), "%s has the options %r (got %r)" % (name, options, ids))
@@ -137,7 +137,7 @@ try:
         return count, [node.getParam("input%d" % i).getValue() for i in range(count)]
 
     def shown_row_labels(panel):
-        return [w.text() for w in panel.findChildren(QLabel) if w.isVisible() and w.text().startswith("Input ")]
+        return [w.text() for w in panel.findChildren(QLabel) if w.isVisible() and w.text().startswith("Input") and w.text()[5:6].isdigit()]
 
     def steps():
         ok = yield ("until", lambda: graph_view() is not None, STARTUP_TIMEOUT_S)
@@ -173,9 +173,9 @@ try:
         yield ("sleep", SETTLE_MS)
         labels = shown_row_labels(node_panel(switch))
         for i in range(len(SMALL_OPTIONS)):
-            check(any(t.startswith("Input %d" % i) for t in labels), "the panel shows row Input %d" % i)
-        check(not any(t.startswith("Input %d" % len(SMALL_OPTIONS)) for t in labels),
-              "the panel hides row Input %d (shown %r)" % (len(SMALL_OPTIONS), labels))
+            check(any(t.startswith("Input%d" % i) for t in labels), "the panel shows row Input%d" % i)
+        check(not any(t.startswith("Input%d" % len(SMALL_OPTIONS)) for t in labels),
+              "the panel hides row Input%d (shown %r)" % (len(SMALL_OPTIONS), labels))
         check(switch.getPersistentMessage() == "", "no warning when every option fits (got %r)" % switch.getPersistentMessage())
         gt.shot("m267-after.png")
 
@@ -193,12 +193,12 @@ try:
         check(switch.getMaxInputCount() == 2 * FIRST_ROWS,
               "the node grew to %d inputs (got %d)" % (2 * FIRST_ROWS, switch.getMaxInputCount()))
         ok = yield ("until", lambda: node_panel(switch) is not None
-                    and any(t.startswith("Input %d" % (BIG_COUNT - 1)) for t in shown_row_labels(node_panel(switch))),
+                    and any(t.startswith("Input%d" % (BIG_COUNT - 1)) for t in shown_row_labels(node_panel(switch))),
                     POLL_TIMEOUT_S)
         labels = shown_row_labels(node_panel(switch))
-        check(ok, "the rebuilt panel shows row Input %d (shown %r)" % (BIG_COUNT - 1, labels))
-        check(not any(t.startswith("Input %d" % BIG_COUNT) for t in labels),
-              "the panel hides row Input %d (shown %r)" % (BIG_COUNT, labels))
+        check(ok, "the rebuilt panel shows row Input%d (shown %r)" % (BIG_COUNT - 1, labels))
+        check(not any(t.startswith("Input%d" % BIG_COUNT) for t in labels),
+              "the panel hides row Input%d (shown %r)" % (BIG_COUNT, labels))
         check(switch.getPersistentMessage() == "", "no warning when every option fits (got %r)" % switch.getPersistentMessage())
         yield ("sleep", SETTLE_MS)
         gt.shot("m267-twenty.png")
@@ -217,10 +217,10 @@ try:
         check(ok, "Match Variable filled all %d rows (got %d)" % (MAX_ROWS, count))
         check(rows == ["o%d" % i for i in range(MAX_ROWS)], "the rows are the first %d options" % MAX_ROWS)
         ok = yield ("until", lambda: node_panel(switch) is not None
-                    and any(t.startswith("Input %d" % (MAX_ROWS - 1)) for t in shown_row_labels(node_panel(switch))),
+                    and any(t.startswith("Input%d" % (MAX_ROWS - 1)) for t in shown_row_labels(node_panel(switch))),
                     POLL_TIMEOUT_S)
-        gt.report("NOTE the panel showed row Input %d %.2f s after the press" % (MAX_ROWS - 1, time.monotonic() - started))
-        check(ok, "the rebuilt panel shows row Input %d" % (MAX_ROWS - 1))
+        gt.report("NOTE the panel showed row Input%d %.2f s after the press" % (MAX_ROWS - 1, time.monotonic() - started))
+        check(ok, "the rebuilt panel shows row Input%d" % (MAX_ROWS - 1))
         ok = yield ("until", lambda: "left out" in switch.getPersistentMessage(), POLL_TIMEOUT_S)
         message = switch.getPersistentMessage()
         check(ok, "the node's warning names the options left out (got %r)" % message)

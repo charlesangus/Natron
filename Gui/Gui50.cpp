@@ -25,38 +25,38 @@
 
 #include "Gui.h"
 
-#include <cassert>
 #include <algorithm> // min, max
-#include <map>
+#include <cassert>
 #include <list>
 #include <locale>
-#include <utility>
+#include <map>
 #include <stdexcept>
+#include <utility>
 
-#include <QtGlobal> // for Q_OS_*
 #include <QDebug>
 #include <QThread>
 #include <QTimer>
+#include <QtGlobal> // for Q_OS_*
 
 #include <QApplication> // qApp
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
-#include <QMimeData>
 #include <QKeyEvent>
+#include <QMimeData>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
-#include <QMenuBar>
-#include <QToolButton>
-#include <QProgressDialog>
+#include <QCheckBox>
 #include <QClipboard>
-#include <QVBoxLayout>
-#include <QTreeWidget>
-#include <QThread>
+#include <QCursor>
+#include <QLineEdit>
+#include <QMenuBar>
+#include <QProgressDialog>
 #include <QTabBar>
 #include <QTextEdit>
-#include <QLineEdit>
-#include <QCursor>
-#include <QCheckBox>
+#include <QThread>
+#include <QToolButton>
 #include <QTreeView>
+#include <QTreeWidget>
+#include <QVBoxLayout>
 #ifdef Q_WS_X11
 #include <QX11Info>
 #endif
@@ -77,13 +77,14 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/ActionShortcuts.h"
 #include "Gui/AssetGalleryCreate.h"
 #include "Gui/AssetGalleryModel.h"
-#include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/ComboBox.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/CurveWidget.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/EditModeController.h"
+#include "Gui/EditModeHoldTracker.h"
 #include "Gui/ExportGroupTemplateDialog.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
@@ -113,8 +114,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include <ofxImageEffect.h>
 
 #if defined(Q_OS_WIN)
-#include <winuser.h>
 #include <wingdi.h>
+#include <winuser.h>
 #endif
 
 
@@ -354,6 +355,30 @@ Gui::setLastKeyUpVisitedClickFocus(bool visited)
     _imp->keyUpEventHasVisitedFocusWidget = visited;
 }
 
+void
+Gui::setModifierKeyEventViewer(ViewerTab* viewer,
+                               const QKeyEvent* event)
+{
+    _imp->modifierKeyEventViewer = viewer;
+    _imp->modifierKeyEvent = event;
+    _imp->modifierKeyEventType = event ? (int)event->type() : 0;
+    _imp->modifierKeyEventKey = event ? event->key() : 0;
+}
+
+// The viewer the event went through before it reached the Gui, if it is the event that viewer marked.
+static ViewerTab*
+takeModifierKeyEventViewer(GuiPrivate* imp,
+                           const QKeyEvent* e)
+{
+    const bool same = (imp->modifierKeyEvent == e) && (imp->modifierKeyEventType == (int)e->type()) && (imp->modifierKeyEventKey == e->key());
+    ViewerTab* viewer = same ? imp->modifierKeyEventViewer : 0;
+
+    imp->modifierKeyEventViewer = 0;
+    imp->modifierKeyEvent = 0;
+
+    return viewer;
+}
+
 /// Handle the viewer keys separately: use the nativeVirtualKey so that they work
 /// on any keyboard, including French AZERTY (where numbers are shifted)
 int
@@ -536,6 +561,7 @@ Gui::keyPressEvent(QKeyEvent* e)
         return;
     }
 
+    ViewerTab* reachedViewer = takeModifierKeyEventViewer(_imp.get(), e);
     QWidget* w = qApp->widgetAt( QCursor::pos() );
     PanelWidget* routingPanel = getKeyRoutingPanel();
     Qt::Key key = (Qt::Key)Gui::handleNativeKeys( e->key(), e->nativeScanCode(), e->nativeVirtualKey() );
@@ -680,25 +706,20 @@ Gui::keyPressEvent(QKeyEvent* e)
         bool isModifier = key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_Meta;
         if (isModifier) {
             const std::list<ViewerTab*>& viewers = getViewersList();
-            bool viewerTabHasFocus = false;
-            for (std::list<ViewerTab*>::const_iterator it = viewers.begin(); it != viewers.end(); ++it) {
-                if ((*it)->hasFocus() || (routingPanel == *it)) {
-                    viewerTabHasFocus = true;
-                    break;
-                }
-            }
             //Plug-ins did not yet receive a keyDown event for this modifier, send it
-            if ((!viewers.empty() && (!viewerTabHasFocus || !_imp->keyPressEventHasVisitedFocusWidget))) {
+            if (!viewers.empty() && !reachedViewer) {
                 //Increment a recursion counter because the handler of the focus widget might toss it back to us
                 ++_imp->currentPanelFocusEventRecursion;
                 //If a panel as the click focus, try to send the event to it
                 QKeyEvent* ev = new QKeyEvent(QEvent::KeyPress, key, modifiers);
                 qApp->notify(viewers.front(), ev);
                 --_imp->currentPanelFocusEventRecursion;
+                reachedViewer = viewers.front();
             }
         }
 
-        if (routingPanel && !_imp->keyPressEventHasVisitedFocusWidget) {
+        // Interacts count modifier presses, so a viewer that already has this one must not get it again.
+        if (routingPanel && !_imp->keyPressEventHasVisitedFocusWidget && !(isModifier && (routingPanel == reachedViewer))) {
             //Increment a recursion counter because the handler of the focus widget might toss it back to us
             ++_imp->currentPanelFocusEventRecursion;
             // Send the event to the panel under the pointer, or to the click focus panel when there is none
@@ -711,6 +732,8 @@ Gui::keyPressEvent(QKeyEvent* e)
             QMainWindow::keyPressEvent(e);
         }
     }
+    _imp->modifierKeyEventViewer = 0;
+    _imp->modifierKeyEvent = 0;
 } // Gui::keyPressEvent
 
 void
@@ -720,6 +743,7 @@ Gui::keyReleaseEvent(QKeyEvent* e)
         return;
     }
 
+    ViewerTab* reachedViewer = takeModifierKeyEventViewer(_imp.get(), e);
     Qt::Key key = (Qt::Key)e->key();
     Qt::KeyboardModifiers modifiers = e->modifiers();
     PanelWidget* releasePanel = getKeyReleaseRoutingPanel(e->key());
@@ -731,25 +755,19 @@ Gui::keyReleaseEvent(QKeyEvent* e)
     bool isModifier = key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_Meta;
     if (isModifier) {
         const std::list<ViewerTab*>& viewers = getViewersList();
-        bool viewerTabHasFocus = false;
-        for (std::list<ViewerTab*>::const_iterator it = viewers.begin(); it != viewers.end(); ++it) {
-            if ((*it)->hasFocus() || ((releasePanel == *it) && !_imp->keyUpEventHasVisitedFocusWidget)) {
-                viewerTabHasFocus = true;
-                break;
-            }
-        }
         //Plug-ins did not yet receive a keyUp event for this modifier, send it
-        if (!viewers.empty() && !viewerTabHasFocus) {
+        if (!viewers.empty() && !reachedViewer) {
             //Increment a recursion counter because the handler of the focus widget might toss it back to us
             ++_imp->currentPanelFocusEventRecursion;
             //If a panel as the click focus, try to send the event to it
             QKeyEvent* ev = new QKeyEvent(QEvent::KeyRelease, key, modifiers);
             qApp->notify(viewers.front(), ev);
             --_imp->currentPanelFocusEventRecursion;
+            reachedViewer = viewers.front();
         }
     }
 
-    if (releasePanel && !_imp->keyUpEventHasVisitedFocusWidget) {
+    if (releasePanel && !_imp->keyUpEventHasVisitedFocusWidget && !(isModifier && (releasePanel == reachedViewer))) {
         //Increment a recursion counter because the handler of the focus widget might toss it back to us
         ++_imp->currentPanelFocusEventRecursion;
         //If a panel as the click focus, try to send the event to it
@@ -763,6 +781,8 @@ Gui::keyReleaseEvent(QKeyEvent* e)
     }
     // Only after the dispatch: the panel's uncaught-release handler looks the target up again.
     _imp->keyPressTargets.erase(e->key());
+    _imp->modifierKeyEventViewer = 0;
+    _imp->modifierKeyEvent = 0;
 }
 
 TabWidget*
@@ -997,9 +1017,22 @@ Gui::onCloseTabTriggered()
 }
 
 void
-Gui::onColorTrackballActionTriggered()
+Gui::onEditModeActionTriggered()
 {
-    ColorTrackballGlobalMode* mode = ColorTrackballGlobalMode::instanceFor(this);
+    EditModeController* mode = EditModeController::instanceFor(this);
+
+    if (!mode) {
+        toggleEditModeAt(QCursor::pos());
+
+        return;
+    }
+    mode->getHoldTracker()->begin(_imp->actionEditMode->shortcuts(), QCursor::pos());
+}
+
+void
+Gui::toggleEditModeAt(const QPoint& globalPos)
+{
+    EditModeController* mode = EditModeController::instanceFor(this);
 
     if (mode && mode->isEngaged()) {
         mode->exit();
@@ -1007,19 +1040,13 @@ Gui::onColorTrackballActionTriggered()
         return;
     }
 
-    KnobGui* target = resolveGlobalModeKnob(this, QApplication::widgetAt(QCursor::pos()));
+    engageEditModeAt(globalPos);
+}
 
-    if (!target) {
-        return;
-    }
-    if (KnobGuiColor* color = dynamic_cast<KnobGuiColor*>(target)) {
-        color->engageGlobalMode();
-
-        return;
-    }
-    if (mode) {
-        mode->engage(makeGlobalModeTarget(target));
-    }
+void
+Gui::engageEditModeAt(const QPoint& globalPos)
+{
+    engageEditModeOn(this, resolveEditModeKnob(this, QApplication::widgetAt(globalPos)));
 }
 
 void
@@ -1048,7 +1075,7 @@ Gui::exportGroupAsPythonScript(NodeCollection* collection)
     }
 
     if (!hasOutput) {
-        Dialogs::errorDialog( tr("Export").toStdString(), tr("To export as group, at least one Output node must exist.").toStdString() );
+        Notifications::error(tr("Export").toStdString(), tr("To export as group, at least one Output node must exist.").toStdString());
 
         return;
     }
@@ -1383,7 +1410,7 @@ Gui::handleOpenFilesFromUrls(const QList<QUrl>& urls,
             const std::map<int, SequenceParsing::FileNameContent>& frames = sequence->getFrameIndexes();
             std::string readerPluginID = appPTR->getReaderPluginIDForFile(frames.empty() ? std::string() : frames.begin()->second.absoluteFileName(), getApp()->getProject());
             if ( readerPluginID.empty() ) {
-                Dialogs::errorDialog("Reader", "No plugin capable of decoding " + extLower + " was found.");
+                Notifications::error("Reader", "No plugin capable of decoding " + extLower + " was found.");
             } else {
 
 
@@ -1392,7 +1419,7 @@ Gui::handleOpenFilesFromUrls(const QList<QUrl>& urls,
                 args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, graphScenePos.x(), 0);
                 args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, graphScenePos.y(), 1);
                 args.addParamDefaultValue<std::string>(kOfxImageEffectFileParamName, pattern);
-
+                args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
 
                 NodePtr n = getApp()->createNode(args);
 

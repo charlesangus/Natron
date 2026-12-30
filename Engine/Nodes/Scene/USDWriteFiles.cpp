@@ -26,10 +26,12 @@
 #include "USDWriteFiles.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -44,20 +46,27 @@
 #include <QString>
 #include <QStringList>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Scene/VdbMapStore.h"
+#include "Engine/SceneLoadSet.h"
 
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primRange.h>
 
 #include <OpenImageIO/imageio.h>
@@ -67,12 +76,12 @@ NATRON_NAMESPACE_ENTER
 using namespace UsdExportLayout;
 
 namespace {
-// Whether an authored asset path names a file: not empty, not an anonymous layer, and not a URI
-// whose scheme an asset resolver handles.
+// Whether an authored asset path names a file: not empty, not a layer that lives only in the
+// session, and not a URI whose scheme an asset resolver handles.
 bool
 isFilesystemPath(const std::string& path)
 {
-    if (path.empty() || PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(path)) {
+    if (path.empty() || SceneOps::isSessionLayerIdentifier(path)) {
         return false;
     }
     const std::size_t colon = path.find(':');
@@ -277,9 +286,63 @@ struct LiveTextureExport {
     LiveTextureSource source;
     // A frame whose URI it is.
     double frame = 0.;
+    // For a UDIM set, holds kLiveTextureUdimToken where each tile's file has its tile number.
     QString path;
     bool needed = false;
 };
+
+// What sets a tile file's name apart from any other texture's: <stem>.udim.<tile>[.<frame>].exr.
+#define kTileFileMarker ".udim."
+
+// The file in a textures directory listing the tile files exports to it wrote, one name a line.
+#define kTileManifestName ".natron-udim-tiles"
+
+// The tile files a manifest lists, by name; none when it cannot be read.
+std::set<QString>
+readTileManifest(const QString& manifest)
+{
+    std::set<QString> names;
+    QFile file(manifest);
+
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return names;
+    }
+    const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString& line : lines) {
+        names.insert(line.trimmed());
+    }
+
+    return names;
+}
+
+// Writes names to manifest, or removes it when there are none. False when it cannot.
+bool
+writeTileManifest(const QString& manifest,
+                  const std::set<QString>& names)
+{
+    if (names.empty()) {
+        return !QFileInfo::exists(manifest) || QFile::remove(manifest);
+    }
+    QFile file(manifest);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        return false;
+    }
+    QByteArray text;
+    for (const QString& name : names) {
+        text += name.toUtf8() + '\n';
+    }
+
+    return file.write(text) == text.size();
+}
+
+// Whether name, an entry of a manifest, is a tile file directly in its directory.
+bool
+isTileFileName(const QString& name)
+{
+    static const QRegularExpression tileFile(QString::fromUtf8("^[^/\\\\]+") + QRegularExpression::escape(QString::fromUtf8(kTileFileMarker)) + QString::fromUtf8("[0-9]{4}(\\.-?[0-9]+)?\\.exr$"));
+
+    return tileFile.match(name).hasMatch();
+}
 
 // Letters, digits, '_', '-' and '.' kept, anything else '_': a node's name as a file name.
 QString
@@ -299,7 +362,9 @@ fileNameOf(const std::string& name)
 /**
  * @brief Every URI sources author over their frames, keyed to the file in directory it is
  * exported to: <node>_<layer>.exr for a source that does not vary, else <node>_<layer>.<frame>.exr,
- * the frame padded to 4 digits.
+ * the frame padded to 4 digits. A UDIM set has a file per tile, <node>_<layer>.udim.<tile>.exr or
+ * <node>_<layer>.udim.<tile>.<frame>.exr, which its path names with the token for the tile. The
+ * tiles are those the set declares at that frame.
  **/
 std::map<std::string, LiveTextureExport>
 planLiveTextureExports(const LiveTextureSourceList& sources,
@@ -308,19 +373,113 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
     std::map<std::string, LiveTextureExport> exports;
 
     for (const LiveTextureSource& source : sources) {
-        const QString stem = QDir(directory).filePath(fileNameOf(source.nodeName) + QLatin1Char('_') + fileNameOf(source.layer));
+        const QString stemName = fileNameOf(source.nodeName) + QLatin1Char('_') + fileNameOf(source.layer);
+        const QString stem = QDir(directory).filePath(stemName);
         const double first = std::ceil(source.firstFrame);
         const double last = source.varying ? std::max(first, std::floor(source.lastFrame)) : first;
         for (double frame = first; frame <= last; frame += 1.) {
             LiveTextureExport e;
             e.source = source;
             e.frame = frame;
-            e.path = source.varying ? QString::fromUtf8("%1.%2.exr").arg(stem).arg((int)source.getSourceFrame(frame), 4, 10, QLatin1Char('0')) : stem + QString::fromUtf8(".exr");
+            const QString base = source.isUdim() ? stem + QString::fromUtf8(kTileFileMarker kLiveTextureUdimToken) : stem;
+            e.path = source.varying ? QString::fromUtf8("%1.%2.exr").arg(base).arg((int)source.getSourceFrame(frame), 4, 10, QLatin1Char('0')) : base + QString::fromUtf8(".exr");
             exports.insert(std::make_pair(source.getUri(frame), e));
         }
     }
 
     return exports;
+}
+
+// A VDB map the written file refers to, and the file beside it its grid is copied to.
+struct VdbMapExport {
+    GeoVDBGridConstPtr grid;
+    std::string name;
+    QString path;
+};
+
+/**
+ * @brief The file in directory the grid of uri is exported to, <node>_<grid>.vdb, with the URI's
+ * version appended when another URI of the same node and grid already took that name.
+ **/
+QString
+vdbMapExportPath(const std::string& uri,
+                 const std::string& gridName,
+                 const QString& directory,
+                 const std::map<std::string, VdbMapExport>& planned)
+{
+    std::string node;
+    std::string grid;
+    U64 version = 0;
+    if (!VdbMapStore::parseUri(uri, &node, &grid, &version)) {
+        node.clear();
+    }
+    const QString stem = QDir(directory).filePath(fileNameOf(node) + QLatin1Char('_') + fileNameOf(gridName));
+    const QString plain = stem + QString::fromUtf8(".vdb");
+    for (const std::pair<const std::string, VdbMapExport>& other : planned) {
+        if (other.second.path == plain) {
+            return stem + QLatin1Char('_') + QString::fromUtf8("%1").arg((qulonglong)version, 16, 16, QLatin1Char('0')) + QString::fromUtf8(".vdb");
+        }
+    }
+
+    return plain;
+}
+
+/**
+ * @brief Where the volume file at path is copied beside the written file without the grid of ones
+ * MoonRay alone reads (kGeoVDBOnesGridName), which only the files of served volumes hold:
+ * <directory>/<file name>. Empty for any other file, which is referenced as it is. Each file is
+ * looked at once, its answer kept in planned. Only an export of live textures copies; otherwise
+ * the file is referenced in the node cache, where no field binds the grid of ones.
+ **/
+QString
+strippedVolumePath(const QString& path,
+                   const QString& directory,
+                   std::map<QString, QString>* planned)
+{
+    const std::map<QString, QString>::const_iterator known = planned->find(path);
+    if (known != planned->end()) {
+        return known->second;
+    }
+    QString exported;
+    std::vector<std::string> names;
+    std::string error;
+    if (path.endsWith(QString::fromUtf8(".vdb"), Qt::CaseInsensitive) && geoVDBFileGridNames(path.toStdString(), &names, &error)
+        && (std::find(names.begin(), names.end(), std::string(kGeoVDBOnesGridName)) != names.end())) {
+        exported = QDir(directory).filePath(QFileInfo(path).fileName());
+    }
+    (*planned)[path] = exported;
+
+    return exported;
+}
+
+/*
+ * Writes the grids of the volume file at source to path, all but the grid of ones, stored with the
+ * source's compression and each grid's half-float flag as read. Reading and writing stop once
+ * aborted says so, which is the thread's export abort when the export runs under one.
+ */
+bool
+writeStrippedVolume(const QString& source,
+                    const QString& path,
+                    std::string* error)
+{
+    const GeoVDBAbortFunc aborted = LiveTextureStore::currentExportAbort();
+    GeoVDBWriteOptions options;
+    if (!geoVDBFileCompression(source.toStdString(), &options.compression, error)) {
+        return false;
+    }
+    std::vector<GeoVDBGridBaseConstPtr> grids;
+    if (!geoReadVDBFile(source.toStdString(), "*", &grids, error, aborted)) {
+        return false;
+    }
+    std::vector<GeoVDBNamedGrid> named;
+    for (const GeoVDBGridBaseConstPtr& grid : grids) {
+        const std::string name = geoVDBGridName(*grid);
+        if (name != kGeoVDBOnesGridName) {
+            named.push_back(GeoVDBNamedGrid { grid.get(), name });
+        }
+    }
+
+    return geoWriteVDBFile(named, path.toStdString(), options, error, aborted);
 }
 
 // Writes buffer to path as half-float RGBA OpenEXR, top row first.
@@ -573,6 +732,18 @@ struct ProjectionSpecs {
     WrittenSpecs prims;
 };
 
+// The meshes whose projection is baked into files, to bake once the export's overs are authored.
+struct TextureBake {
+    std::vector<PXR_NS::SdfPath> meshes;
+    // The group each of meshes bakes its files with, for MaterialBake::groupPathPatterns().
+    std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> groups;
+    // Of meshes, those of projections that change over the frame range.
+    std::set<PXR_NS::SdfPath> varyingMeshes;
+    // Whether any does, so that every time of the range is baked into its framePaths entry, the
+    // first with every mesh, which the other projections read at all times.
+    bool varies = false;
+};
+
 struct ProjectionBake {
     std::vector<UnbakedProjection> unbaked;
     std::set<std::string> behind;
@@ -591,6 +762,7 @@ struct ProjectionBake {
     // projection: a renderer reading the export takes the baked surface, or the Storm shader of a
     // kept one, which it ignores, rather than a network nothing outside Natron maintains.
     ProjectionSpecs networks;
+    TextureBake texture;
 };
 
 /**
@@ -601,12 +773,22 @@ struct ProjectionBake {
  * a gprim that is not a mesh or lies inside an instance keeps its Storm shader, with a deferred
  * camera's values written out for it: overs cannot reach below an instance. When writes is set,
  * a projection whose material and bound gprims it writes none of is left alone.
+ *
+ * With texture.enabled, a mesh with st of its own keeps it, and its material's surface becomes an
+ * unlit UsdPreviewSurface reading its group's files (MaterialBake::groupPathPatterns() of
+ * texture.path over result->texture.groups) through st instead, which result->texture lists it
+ * for the caller to bake. The group is the mesh, or with texture.perMaterial its material. A
+ * material whose meshes do not all read one group's files keeps its own surface for the meshes
+ * given the projection's st, and binds each group baked to texture, for the purposes its meshes
+ * showed the material under, to a material of its own beside it holding the surface reading the
+ * group's files: <material>_<mesh>_bakedTexture per mesh, <material>_bakedTexture per material.
  **/
 void
 bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                 const PXR_NS::SdfLayerRefPtr& output,
                 const std::vector<double>& times,
                 const WrittenSpecLocator& locator,
+                const TextureBakeSettings& texture,
                 const WrittenPrimFunc& writes,
                 ProjectionBake* result)
 {
@@ -629,6 +811,8 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
     std::map<PXR_NS::SdfPath, std::vector<PXR_NS::UsdPrim>> bound;
     // Every material a gprim shows under any purpose, where bound holds the one it bakes from.
     std::map<PXR_NS::SdfPath, std::vector<PXR_NS::UsdPrim>> users;
+    // The purposes each gprim shows each material under, by material and then gprim.
+    std::map<PXR_NS::SdfPath, std::map<PXR_NS::SdfPath, std::vector<PXR_NS::TfToken>>> purposesOf;
     for (const PXR_NS::UsdPrim& prim : scene->Traverse(everyPrim)) {
         if (!prim.IsA<PXR_NS::UsdGeomGprim>()) {
             continue;
@@ -648,6 +832,7 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                 if (used.insert(material.GetPath()).second) {
                     users[material.GetPath()].push_back(prim);
                 }
+                purposesOf[material.GetPath()][prim.GetPath()].push_back(purpose);
             }
         }
     }
@@ -659,6 +844,26 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
         return;
     }
     const PXR_NS::TfToken st("st");
+    // The files' readers, whose file the bake's times and meshes decide once every material is seen.
+    struct TextureReader {
+        PXR_NS::UsdShadeShader files;
+        bool varies;
+        PXR_NS::SdfPath mesh;
+    };
+    std::vector<TextureReader> textureReaders;
+    // Names for the materials of meshes that may be baked to texture, unique among them all.
+    std::map<PXR_NS::SdfPath, std::string> textureNames;
+    if (texture.enabled) {
+        std::vector<PXR_NS::SdfPath> candidates;
+        for (const std::pair<const PXR_NS::SdfPath, std::vector<PXR_NS::UsdPrim>>& entry : bound) {
+            for (const PXR_NS::UsdPrim& prim : entry.second) {
+                if (prim.IsA<PXR_NS::UsdGeomMesh>()) {
+                    candidates.push_back(prim.GetPath());
+                }
+            }
+        }
+        textureNames = MaterialBake::pathFileNames(candidates);
+    }
     for (const std::pair<const PXR_NS::SdfPath, PXR_NS::UsdShadeShader>& entry : projections) {
         const PXR_NS::SdfPath& materialPath = entry.first;
         const PXR_NS::UsdShadeShader& shader = entry.second;
@@ -773,6 +978,13 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
             continue;
         }
 
+        std::vector<PXR_NS::UsdPrim> projected;
+        std::vector<PXR_NS::UsdPrim> textured;
+        for (const PXR_NS::UsdPrim& prim : gprims) {
+            const bool ownUVs = texture.enabled && prim.IsA<PXR_NS::UsdGeomMesh>() && hasValue(PXR_NS::UsdGeomPrimvarsAPI(prim).GetPrimvar(st));
+            (ownUVs ? textured : projected).push_back(prim);
+        }
+
         QStringList ignored;
         const auto differs = [&shader](const char* name, int defaultValue) {
             const PXR_NS::UsdShadeInput input = shader.GetInput(PXR_NS::TfToken(name));
@@ -789,7 +1001,8 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
         if (differs("outside", (int)USDProject3D::eOutsideBlack)) {
             ignored.push_back(QString::fromUtf8("Outside"));
         }
-        if (!ignored.isEmpty()) {
+        // The files hold the projection as it shows live, which honours them.
+        if (!ignored.isEmpty() && !projected.empty()) {
             result->ignoredControls[materialPath.GetString()] = ignored;
         }
 
@@ -810,7 +1023,7 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
             return input && input.GetAttr().ValueMightBeTimeVarying();
         };
         const bool cameraVaries = mightVary(matrixInput) || mightVary(windowInput);
-        for (const PXR_NS::UsdPrim& prim : gprims) {
+        for (const PXR_NS::UsdPrim& prim : projected) {
             const PXR_NS::UsdGeomMesh mesh(prim);
             const PXR_NS::UsdGeomPrimvar framePrimvar = frameOf(prim);
             const bool hasFrame = hasValue(framePrimvar);
@@ -910,27 +1123,184 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
             }
         }
 
-        // The plate's texture, already reading st, feeds an unlit preview surface in place of the
-        // projection shader. The plate holds straight colour, which the presence opacity mode
-        // multiplies by the plate's alpha as the live projection does.
-        const PXR_NS::UsdShadeMaterial material(out->OverridePrim(materialPath));
-        PXR_NS::UsdShadeShader surface = PXR_NS::UsdShadeShader::Define(out, materialPath.AppendChild(PXR_NS::TfToken("BakedSurface")));
-        PXR_NS::UsdShadeInput emissive;
-        bool ok = material && surface && surface.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdPreviewSurface")))
-            && SceneNodeAuthoring::authorUnlitSurfaceInputs(surface, &emissive);
         PXR_NS::UsdShadeConnectableAPI plateSource;
         PXR_NS::TfToken plateOutput;
         PXR_NS::UsdShadeAttributeType plateType;
         const PXR_NS::UsdShadeInput plate = shader.GetInput(PXR_NS::TfToken("plate"));
-        if (ok && plate && plate.GetConnectedSource(&plateSource, &plateOutput, &plateType)) {
-            PXR_NS::UsdShadeShader texture(out->OverridePrim(plateSource.GetPath()));
-            const PXR_NS::UsdShadeOutput rgb = texture ? texture.CreateOutput(PXR_NS::TfToken("rgb"), PXR_NS::SdfValueTypeNames->Float3) : PXR_NS::UsdShadeOutput();
-            ok = rgb && emissive.ConnectToSource(rgb) && SceneNodeAuthoring::connectOpacityToAlpha(surface, texture);
-        } else if (ok) {
-            ok = emissive.Set(PXR_NS::GfVec3f(0.f));
+        const bool plateConnected = plate && plate.GetConnectedSource(&plateSource, &plateOutput, &plateType);
+        const PXR_NS::UsdShadeMaterial material(out->OverridePrim(materialPath));
+        bool ok = bool(material);
+        if (ok && !projected.empty()) {
+            // The plate's texture, already reading st, feeds an unlit preview surface in place of the
+            // projection shader. The plate holds straight colour, which the presence opacity mode
+            // multiplies by the plate's alpha as the live projection does.
+            PXR_NS::UsdShadeShader surface = PXR_NS::UsdShadeShader::Define(out, materialPath.AppendChild(PXR_NS::TfToken("BakedSurface")));
+            PXR_NS::UsdShadeInput emissive;
+            ok = surface && surface.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdPreviewSurface")))
+                && SceneNodeAuthoring::authorUnlitSurfaceInputs(surface, &emissive);
+            if (ok && plateConnected) {
+                PXR_NS::UsdShadeShader plateTexture(out->OverridePrim(plateSource.GetPath()));
+                const PXR_NS::UsdShadeOutput rgb = plateTexture ? plateTexture.CreateOutput(PXR_NS::TfToken("rgb"), PXR_NS::SdfValueTypeNames->Float3) : PXR_NS::UsdShadeOutput();
+                ok = rgb && emissive.ConnectToSource(rgb) && SceneNodeAuthoring::connectOpacityToAlpha(surface, plateTexture);
+            } else if (ok) {
+                ok = emissive.Set(PXR_NS::GfVec3f(0.f));
+            }
+            const PXR_NS::UsdShadeOutput surfaceOutput = ok ? surface.CreateOutput(PXR_NS::TfToken("surface"), PXR_NS::SdfValueTypeNames->Token) : PXR_NS::UsdShadeOutput();
+            ok = surfaceOutput && material.CreateSurfaceOutput().ConnectToSource(surfaceOutput);
         }
-        const PXR_NS::UsdShadeOutput surfaceOutput = ok ? surface.CreateOutput(PXR_NS::TfToken("surface"), PXR_NS::SdfValueTypeNames->Token) : PXR_NS::UsdShadeOutput();
-        ok = surfaceOutput && material.CreateSurfaceOutput().ConnectToSource(surfaceOutput);
+        if (ok && !textured.empty()) {
+            // What the projection reads as it shows live, any of which changing calls for a bake per frame.
+            bool projectionVaries = cameraVaries;
+            for (const PXR_NS::UsdShadeInput& input : shader.GetInputs()) {
+                projectionVaries = projectionVaries || mightVary(input);
+            }
+            if (plateConnected) {
+                projectionVaries = projectionVaries || mightVary(PXR_NS::UsdShadeShader(plateSource.GetPrim()).GetInput(PXR_NS::TfToken("file")));
+            }
+
+            // The meshes reading one set of files: each mesh, or with perMaterial all of them, which a
+            // change to any re-bakes together.
+            struct TexturedGroup {
+                std::vector<PXR_NS::UsdPrim> meshes;
+                bool varies;
+            };
+            std::vector<TexturedGroup> groups;
+            for (const PXR_NS::UsdPrim& prim : textured) {
+                const PXR_NS::UsdGeomPrimvar framePrimvar = frameOf(prim);
+                const bool varies = projectionVaries || meshMightVary(PXR_NS::UsdGeomMesh(prim)) || (hasValue(framePrimvar) && framePrimvar.ValueMightBeTimeVarying());
+                if (texture.perMaterial && !groups.empty()) {
+                    groups.front().meshes.push_back(prim);
+                    groups.front().varies = groups.front().varies || varies;
+                } else {
+                    groups.push_back(TexturedGroup { { prim }, varies });
+                }
+            }
+            const bool ownMaterials = !projected.empty() || (groups.size() > 1);
+            const std::map<PXR_NS::SdfPath, std::vector<PXR_NS::TfToken>>& purposes = purposesOf[materialPath];
+            for (const TexturedGroup& group : groups) {
+                PXR_NS::UsdShadeMaterial target = material;
+                if (ownMaterials) {
+                    const std::string base = materialPath.GetName() + (texture.perMaterial ? std::string() : "_" + textureNames[group.meshes.front().GetPath()]) + "_bakedTexture";
+                    PXR_NS::SdfPath ownPath = materialPath.GetParentPath().AppendChild(PXR_NS::TfToken(base));
+                    for (int n = 2; scene->GetPrimAtPath(ownPath) || out->GetPrimAtPath(ownPath); ++n) {
+                        ownPath = materialPath.GetParentPath().AppendChild(PXR_NS::TfToken(base + std::to_string(n)));
+                    }
+                    target = PXR_NS::UsdShadeMaterial::Define(out, ownPath);
+                    std::map<std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>, std::vector<PXR_NS::SdfPath>> overridden;
+                    for (const PXR_NS::UsdPrim& prim : group.meshes) {
+                        const std::map<PXR_NS::SdfPath, std::vector<PXR_NS::TfToken>>::const_iterator shown = purposes.find(prim.GetPath());
+                        const PXR_NS::UsdPrim over = target ? out->OverridePrim(prim.GetPath()) : PXR_NS::UsdPrim();
+                        if (!over || (shown == purposes.end())) {
+                            ok = false;
+                            break;
+                        }
+                        // A collection binding of the material, on the mesh or an ancestor, wins over the mesh's direct
+                        // binding however it is bound, so the mesh leaves those collections for the one it is bound to now.
+                        for (const PXR_NS::TfToken& purpose : shown->second) {
+                            for (PXR_NS::UsdPrim holder = prim; holder && !holder.IsPseudoRoot(); holder = holder.GetParent()) {
+                                for (const PXR_NS::UsdRelationship& rel : PXR_NS::UsdShadeMaterialBindingAPI(holder).GetCollectionBindingRels(purpose)) {
+                                    const PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding collectionBinding(rel);
+                                    if (!collectionBinding.IsValid() || (collectionBinding.GetMaterialPath() != materialPath)) {
+                                        continue;
+                                    }
+                                    const PXR_NS::UsdCollectionAPI collection = collectionBinding.GetCollection();
+                                    if (collection.ComputeMembershipQuery().IsPathIncluded(prim.GetPath())) {
+                                        const PXR_NS::UsdPrim collectionOwner = out->OverridePrim(collection.GetCollectionPath().GetPrimPath());
+                                        ok = ok && collectionOwner
+                                            && PXR_NS::UsdCollectionAPI(collectionOwner, collection.GetName()).CreateExcludesRel().AddTarget(prim.GetPath());
+                                    }
+                                }
+                            }
+                        }
+                        const PXR_NS::UsdShadeMaterialBindingAPI binding = PXR_NS::UsdShadeMaterialBindingAPI::Apply(over);
+                        for (const PXR_NS::TfToken& purpose : shown->second) {
+                            ok = ok && binding.Bind(target, PXR_NS::UsdShadeTokens->fallbackStrength, purpose);
+                            // An ancestor's strongerThanDescendants direct binding beats the mesh's own, and the topmost
+                            // such ancestor wins, so a collection binding on it, which beats its direct one, takes the mesh.
+                            PXR_NS::SdfPath strongest;
+                            for (PXR_NS::UsdPrim holder = prim.GetParent(); holder && !holder.IsPseudoRoot(); holder = holder.GetParent()) {
+                                const PXR_NS::UsdShadeMaterialBindingAPI holderBinding(holder);
+                                const PXR_NS::UsdRelationship rel = holderBinding.GetDirectBindingRel(purpose);
+                                if (rel && (holderBinding.GetDirectBinding(purpose).GetMaterialPath() == materialPath)
+                                    && (PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(rel) == PXR_NS::UsdShadeTokens->strongerThanDescendants)) {
+                                    strongest = holder.GetPath();
+                                }
+                            }
+                            if (!strongest.IsEmpty()) {
+                                overridden[std::make_pair(strongest, purpose)].push_back(prim.GetPath());
+                            }
+                        }
+                    }
+                    for (const std::pair<const std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>, std::vector<PXR_NS::SdfPath>>& holder : overridden) {
+                        const PXR_NS::UsdPrim holderOver = ok ? out->OverridePrim(holder.first.first) : PXR_NS::UsdPrim();
+                        if (!holderOver) {
+                            ok = false;
+                            break;
+                        }
+                        const PXR_NS::TfToken& purpose = holder.first.second;
+                        const std::string stem = (purpose == PXR_NS::UsdShadeTokens->allPurpose) ? target.GetPath().GetName() : target.GetPath().GetName() + "_" + purpose.GetString();
+                        // A name already used for a collection or collection binding on the ancestor would keep that
+                        // collection's members, which include meshes that are not baked.
+                        const auto nameTaken = [&holder, &purpose, &scene, &out](const PXR_NS::TfToken& candidate) {
+                            for (const PXR_NS::UsdPrim& existing : { scene->GetPrimAtPath(holder.first.first), out->GetPrimAtPath(holder.first.first) }) {
+                                if (existing
+                                    && (existing.HasAPI<PXR_NS::UsdCollectionAPI>(candidate)
+                                        || existing.HasRelationship(PXR_NS::TfToken("collection:" + candidate.GetString() + ":includes"))
+                                        || PXR_NS::UsdShadeMaterialBindingAPI(existing).GetCollectionBindingRel(candidate, purpose))) {
+                                    return true;
+                                }
+                            }
+
+                            return false;
+                        };
+                        PXR_NS::TfToken name(stem);
+                        for (int n = 2; nameTaken(name); ++n) {
+                            name = PXR_NS::TfToken(stem + std::to_string(n));
+                        }
+                        PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(holderOver, name);
+                        for (const PXR_NS::SdfPath& meshPath : holder.second) {
+                            ok = ok && collection && collection.CreateIncludesRel().AddTarget(meshPath);
+                        }
+                        ok = ok && collection && PXR_NS::UsdShadeMaterialBindingAPI::Apply(holderOver).Bind(collection, target, name, PXR_NS::UsdShadeTokens->strongerThanDescendants, purpose);
+                    }
+                    if (!ok) {
+                        break;
+                    }
+                }
+                // The files hold the projection's straight colour with its alpha, which the surface reads as opacity.
+                const PXR_NS::SdfPath targetPath = (ok && target) ? target.GetPath() : PXR_NS::SdfPath();
+                PXR_NS::UsdShadeShader surface = targetPath.IsEmpty() ? PXR_NS::UsdShadeShader() : PXR_NS::UsdShadeShader::Define(out, targetPath.AppendChild(PXR_NS::TfToken("BakedSurface")));
+                PXR_NS::UsdShadeShader reader = surface ? PXR_NS::UsdShadeShader::Define(out, targetPath.AppendChild(PXR_NS::TfToken("BakedTextureReader"))) : PXR_NS::UsdShadeShader();
+                PXR_NS::UsdShadeShader files = reader ? PXR_NS::UsdShadeShader::Define(out, targetPath.AppendChild(PXR_NS::TfToken("BakedTexture"))) : PXR_NS::UsdShadeShader();
+                const PXR_NS::UsdShadeInput varname = reader ? reader.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String) : PXR_NS::UsdShadeInput();
+                const PXR_NS::UsdShadeOutput coordinates = reader ? reader.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float2) : PXR_NS::UsdShadeOutput();
+                const PXR_NS::UsdShadeInput filesSt = files ? files.CreateInput(st, PXR_NS::SdfValueTypeNames->Float2) : PXR_NS::UsdShadeInput();
+                const PXR_NS::UsdShadeOutput rgb = files ? files.CreateOutput(PXR_NS::TfToken("rgb"), PXR_NS::SdfValueTypeNames->Float3) : PXR_NS::UsdShadeOutput();
+                PXR_NS::UsdShadeInput emissive;
+                ok = files && surface.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdPreviewSurface")))
+                    && reader.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdPrimvarReader_float2")))
+                    && files.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdUVTexture")))
+                    && varname && varname.Set(st.GetString())
+                    && coordinates && filesSt && filesSt.ConnectToSource(coordinates)
+                    && SceneNodeAuthoring::authorUnlitSurfaceInputs(surface, &emissive)
+                    && rgb && emissive.ConnectToSource(rgb) && SceneNodeAuthoring::connectOpacityToAlpha(surface, files);
+                const PXR_NS::UsdShadeOutput surfaceOutput = ok ? surface.CreateOutput(PXR_NS::TfToken("surface"), PXR_NS::SdfValueTypeNames->Token) : PXR_NS::UsdShadeOutput();
+                ok = surfaceOutput && target.CreateSurfaceOutput().ConnectToSource(surfaceOutput);
+                if (!ok) {
+                    break;
+                }
+
+                for (const PXR_NS::UsdPrim& prim : group.meshes) {
+                    result->texture.meshes.push_back(prim.GetPath());
+                    result->texture.groups[prim.GetPath()] = texture.perMaterial ? materialPath : prim.GetPath();
+                    if (group.varies) {
+                        result->texture.varyingMeshes.insert(prim.GetPath());
+                    }
+                }
+                result->texture.varies = result->texture.varies || group.varies;
+                textureReaders.push_back(TextureReader { files, group.varies, group.meshes.front().GetPath() });
+            }
+        }
         const PXR_NS::UsdPrim projection = ok ? out->OverridePrim(shader.GetPath()) : PXR_NS::UsdPrim();
         if (!projection || !projection.SetActive(false)) {
             result->failed = materialPath.GetString();
@@ -938,6 +1308,34 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
             return;
         }
         recordSpecs(gprims, &result->baked);
+    }
+
+    const std::map<PXR_NS::SdfPath, std::string> stillPatterns = MaterialBake::groupPathPatterns(texture.path, result->texture.groups);
+    std::vector<std::map<PXR_NS::SdfPath, std::string>> framePatterns;
+    if (!textureReaders.empty() && result->texture.varies) {
+        for (const std::string& framePath : texture.framePaths) {
+            framePatterns.push_back(MaterialBake::groupPathPatterns(framePath, result->texture.groups));
+        }
+    }
+    for (TextureReader& reader : textureReaders) {
+        const PXR_NS::UsdShadeInput file = reader.files.CreateInput(PXR_NS::TfToken("file"), PXR_NS::SdfValueTypeNames->Asset);
+        bool ok = bool(file);
+        if (!result->texture.varies) {
+            const std::map<PXR_NS::SdfPath, std::string>::const_iterator pattern = stillPatterns.find(reader.mesh);
+            ok = ok && (pattern != stillPatterns.end()) && file.Set(PXR_NS::SdfAssetPath(pattern->second));
+        } else if (!reader.varies) {
+            ok = ok && !framePatterns.empty() && framePatterns.front().count(reader.mesh) && file.Set(PXR_NS::SdfAssetPath(framePatterns.front().at(reader.mesh)));
+        } else {
+            for (std::size_t i = 0; ok && (i < times.size()) && (i < framePatterns.size()); ++i) {
+                const std::map<PXR_NS::SdfPath, std::string>::const_iterator pattern = framePatterns[i].find(reader.mesh);
+                ok = (pattern != framePatterns[i].end()) && file.Set(PXR_NS::SdfAssetPath(pattern->second), PXR_NS::UsdTimeCode(times[i]));
+            }
+        }
+        if (!ok) {
+            result->failed = reader.files.GetPath().GetString();
+
+            return;
+        }
     }
 } // bakeProjections
 
@@ -1197,7 +1595,8 @@ namespace UsdExport {
 bool
 writeScene(const ScenePayload& scene,
            const ExportSettings& settings,
-           ExportReport* report)
+           ExportReport* report,
+           const std::function<bool()>& cancelled)
 {
     const auto fail = [report](const QString& message) {
         report->error = message;
@@ -1218,14 +1617,23 @@ writeScene(const ScenePayload& scene,
     const SceneMetadata& metadata = scene.getMetadata();
     const double startTime = SceneOps::frameToTimeCode(scene, settings.firstFrame, fps);
     const double endTime = SceneOps::frameToTimeCode(scene, settings.lastFrame, fps);
+    const TextureBakeSettings& textureBake = settings.textureBake;
 
     const bool exportLiveTextures = settings.exportLiveTextures;
-    const QString texturesDir = QDir::cleanPath(QDir(outputDir).filePath(settings.texturesDirectory.isEmpty() ? outputInfo.completeBaseName() + QString::fromUtf8("_textures") : settings.texturesDirectory));
+    const QString texturesDir = QDir::cleanPath(QDir(outputDir).filePath(settings.texturesDirectory.isEmpty() ? outputInfo.fileName() + QString::fromUtf8("_textures") : settings.texturesDirectory));
     std::map<std::string, LiveTextureExport> liveTextures = planLiveTextureExports(SceneOps::getLiveTextures(scene), texturesDir);
     // natron:// URIs written as they are, which only this session resolves.
     std::set<std::string> unexportedLiveTextures;
     // natron:// URIs no live texture of the scene authors, such as those of a file written earlier.
     std::set<std::string> staleLiveTextures;
+    std::map<std::string, VdbMapExport> vdbMaps;
+    // By the volume file referenced, its copy without the grid of ones, empty when it is kept.
+    std::map<QString, QString> strippedVolumes;
+    // natronvdb:// URIs whose grid this session no longer holds, or never had (a missing grid).
+    std::set<std::string> staleVdbMaps;
+    // natronvdb:// URIs written as they are, which only this session resolves.
+    std::set<std::string> unexportedVdbMaps;
+    std::set<std::string> missingTilesWarnings;
     // The textures of image inputs whose node was deleted, which nothing can render, and the nodes
     // that author them. Written without them, their materials show their own colour.
     std::set<std::string> deletedSourceUris;
@@ -1308,7 +1716,7 @@ writeScene(const ScenePayload& scene,
                     return writtenLayersReach(writtenLayers, path);
                 };
             }
-            bakeProjections(SceneOps::compose(scene), stacks[0].layout.output, times, plan.layout->locator, writes, &projectionBake);
+            bakeProjections(SceneOps::compose(scene), stacks[0].layout.output, times, plan.layout->locator, textureBake, writes, &projectionBake);
             stacks[0].layout.output->SetSubLayerPaths(std::vector<std::string>());
             if (projectionBake.failed.empty()) {
                 const std::map<std::size_t, std::vector<PXR_NS::SdfPath>> properties = getStrippableSpecs(projectionBake.baked.properties, projectionBake.kept.properties, projectionBake.networks.properties);
@@ -1355,6 +1763,9 @@ writeScene(const ScenePayload& scene,
 
                         return assetPath;
                     }
+                    if (live->second.source.isUdim() && !live->second.source.missingTilesWarning.empty()) {
+                        missingTilesWarnings.insert(live->second.source.missingTilesWarning);
+                    }
                     if (!exportLiveTextures) {
                         unexportedLiveTextures.insert(assetPath);
 
@@ -1364,8 +1775,34 @@ writeScene(const ScenePayload& scene,
 
                     return rewriteAssetPath(live->second.path.toStdString(), dir, pathMode);
                 }
+                if (assetPath.compare(0, std::string(kVdbMapScheme "://").size(), kVdbMapScheme "://") == 0) {
+                    std::map<std::string, VdbMapExport>::const_iterator planned = vdbMaps.find(assetPath);
+                    if (planned == vdbMaps.end()) {
+                        VdbMapExport e;
+                        if (!VdbMapStore::instance().find(assetPath, &e.grid, &e.name)) {
+                            staleVdbMaps.insert(assetPath);
+
+                            return assetPath;
+                        }
+                        if (!exportLiveTextures) {
+                            unexportedVdbMaps.insert(assetPath);
+
+                            return assetPath;
+                        }
+                        e.path = vdbMapExportPath(assetPath, e.name, texturesDir, vdbMaps);
+                        planned = vdbMaps.insert(std::make_pair(assetPath, e)).first;
+                    }
+
+                    return rewriteAssetPath(planned->second.path.toStdString(), dir, pathMode);
+                }
                 const QString referenced = referencedFilePath(assetPath);
                 if (!referenced.isEmpty()) {
+                    if (exportLiveTextures) {
+                        const QString stripped = strippedVolumePath(referenced, texturesDir, &strippedVolumes);
+                        if (!stripped.isEmpty()) {
+                            return rewriteAssetPath(stripped.toStdString(), dir, pathMode);
+                        }
+                    }
                     keep.insert(referenced);
                 }
 
@@ -1489,7 +1926,60 @@ writeScene(const ScenePayload& scene,
         if (!plan.errors.empty()) {
             return fail(plan.errors.front().message);
         }
+        // A layer that lives only in this session would be a dangling link in the file, which
+        // nothing could open again: the write fails rather than leave one.
+        for (const Written& w : written) {
+            for (const std::string& path : w.layer->GetSubLayerPaths()) {
+                if (SceneOps::isSessionLayerIdentifier(path)) {
+                    return fail(USDWrite::tr("Cannot write %1: it would sublayer %2, a layer that exists only in this session.")
+                                    .arg(w.path, QString::fromStdString(path)));
+                }
+            }
+            for (const PXR_NS::SdfPath& prim : primSpecPaths(w.layer)) {
+                std::vector<std::string> assets;
+                PXR_NS::SdfReferenceListOp references;
+                if (w.layer->HasField(prim, PXR_NS::SdfFieldKeys->References, &references)) {
+                    for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
+                        assets.push_back(reference.GetAssetPath());
+                    }
+                }
+                PXR_NS::SdfPayloadListOp payloads;
+                if (w.layer->HasField(prim, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
+                    for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
+                        assets.push_back(payload.GetAssetPath());
+                    }
+                }
+                for (const std::string& asset : assets) {
+                    if (SceneOps::isSessionLayerIdentifier(asset)) {
+                        return fail(USDWrite::tr("Cannot write %1: %2 would reference %3, a layer that exists only in this session.")
+                                        .arg(w.path, QString::fromStdString(prim.GetString()), QString::fromStdString(asset)));
+                    }
+                }
+            }
+        }
     }
+    QStringList tileWarnings;
+    // A <UDIM> path is resolved by looking for each tile's file on disk, so a file left by an
+    // earlier export, of a tile the set no longer declares or that failed this time, would show.
+    // Only the tile files exports to texturesDir recorded are removed: never a file of the user's.
+    const QString tileManifest = QDir(texturesDir).filePath(QString::fromUtf8(kTileManifestName));
+    const std::set<QString> recordedTiles = readTileManifest(tileManifest);
+    std::set<QString> writtenTiles;
+    // Recorded before the files naming them are written, so that a later export removes them even
+    // if this one fails.
+    const auto recordWrittenTiles = [&]() {
+        if (writtenTiles.empty()) {
+            return;
+        }
+        std::set<QString> names = recordedTiles;
+        names.insert(writtenTiles.begin(), writtenTiles.end());
+        writeTileManifest(tileManifest, names);
+    };
+    const auto failAfterTiles = [&](const QString& message) {
+        recordWrittenTiles();
+
+        return fail(message);
+    };
     // Before the files that name them, so that a failure leaves the earlier files whole, and after
     // the scene's layers are let go: a render may need to write to a scene of its own.
     for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
@@ -1497,9 +1987,32 @@ writeScene(const ScenePayload& scene,
             continue;
         }
         if (!QDir().mkpath(texturesDir)) {
-            return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
+            return failAfterTiles(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
         }
         LiveTextureStore& store = LiveTextureStore::instance();
+        if (live.second.source.isUdim()) {
+            store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame);
+            for (const int tile : live.second.source.getTiles(live.second.frame)) {
+                const std::string tileUri = live.second.source.getTileUri(live.second.frame, tile);
+                const LiveTextureBufferConstPtr tileBuffer = store.find(tileUri);
+                const std::string failure = store.getFailure(tileUri);
+                if (!tileBuffer || !failure.empty()) {
+                    tileWarnings.push_back(USDWrite::tr("The UDIM tile %1 of the live texture %2 could not be rendered, so its file is not written%3")
+                                               .arg(tile)
+                                               .arg(QString::fromStdString(live.first))
+                                               .arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
+                    continue;
+                }
+                QString tilePath = live.second.path;
+                tilePath.replace(QString::fromUtf8(kLiveTextureUdimToken), QString::number(tile));
+                std::string tileError;
+                if (!writeLiveTextureFile(tileBuffer, tilePath, &tileError)) {
+                    return failAfterTiles(USDWrite::tr("Cannot write %1: %2").arg(tilePath).arg(QString::fromStdString(tileError)));
+                }
+                writtenTiles.insert(QFileInfo(tilePath).fileName());
+            }
+            continue;
+        }
         LiveTextureBufferConstPtr buffer = store.find(live.first);
         if (!buffer) {
             store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame);
@@ -1508,11 +2021,114 @@ writeScene(const ScenePayload& scene,
         if (!buffer) {
             const std::string failure = store.getFailure(live.first);
 
-            return fail(USDWrite::tr("The live texture %1 could not be rendered%2").arg(QString::fromStdString(live.first)).arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
+            return failAfterTiles(USDWrite::tr("The live texture %1 could not be rendered%2").arg(QString::fromStdString(live.first)).arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
         }
         std::string writeError;
         if (!writeLiveTextureFile(buffer, live.second.path, &writeError)) {
-            return fail(USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError)));
+            return failAfterTiles(USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError)));
+        }
+    }
+    for (const std::string& missing : missingTilesWarnings) {
+        tileWarnings.push_back(QString::fromStdString(missing));
+    }
+    recordWrittenTiles();
+
+    const auto stop = [report]() {
+        report->cancelled = true;
+
+        return false;
+    };
+    const auto isCancelled = [&cancelled]() { return cancelled && cancelled(); };
+    // After the scene's layers are let go, as the live textures' export is, and before the files
+    // naming them are written.
+    QStringList bakeWarnings;
+    if (!projectionBake.texture.meshes.empty()) {
+        const TextureBake& bake = projectionBake.texture;
+        const std::size_t bakeCount = bake.varies ? std::min(textureBake.framePaths.size(), (std::size_t)(settings.lastFrame - settings.firstFrame + 1)) : 1;
+        std::vector<std::string> warnings;
+        for (std::size_t i = 0; i < bakeCount; ++i) {
+            if (isCancelled()) {
+                return stop();
+            }
+            const int frame = settings.firstFrame + (int)i;
+            const std::string pattern = bake.varies ? textureBake.framePaths[i] : textureBake.path;
+            // Named over every baked group, as bakeProjections() named the files the export reads.
+            const std::map<PXR_NS::SdfPath, std::string> meshPatterns = MaterialBake::groupPathPatterns(pattern, bake.groups);
+            for (const std::pair<const PXR_NS::SdfPath, std::string>& meshPattern : meshPatterns) {
+                const QString directory = QFileInfo(QString::fromStdString(meshPattern.second)).absolutePath();
+                if (!QDir().mkpath(directory)) {
+                    return fail(USDWrite::tr("Cannot create the directory %1.").arg(directory));
+                }
+            }
+            LiveTextureStore::instance().prepare(SceneOps::getLiveTextures(scene), frame, cancelled);
+            if (isCancelled()) {
+                return stop();
+            }
+            std::string error;
+            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, SceneLoadSet::everything(), &error);
+            const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+            if (!stage) {
+                return fail(error.empty() ? USDWrite::tr("USD could not compose the scene to bake the projections from.") : QString::fromStdString(error));
+            }
+            MaterialBake::TilesArgs args;
+            args.stage = stage;
+            args.time = PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(scene, frame, fps));
+            args.size = textureBake.resolution;
+            args.pathPattern = pattern;
+            args.purposes.insert(kMaterialBakePurposeDiffuseColor);
+            // Rings beyond the UV islands, so that a renderer filtering the files finds no black at their seams.
+            args.padding = 4;
+            // The surface reads the alpha as opacity as well, which the premultiplied colour would darken twice.
+            args.unpremultiplyDiffuse = true;
+            args.cancelled = isCancelled;
+            for (const PXR_NS::SdfPath& mesh : bake.meshes) {
+                if ((i == 0) || bake.varyingMeshes.count(mesh)) {
+                    args.meshes.push_back(mesh);
+                }
+            }
+            args.meshPatterns = meshPatterns;
+            std::unique_ptr<MaterialBake::Backend> backend = MaterialBake::createPreviewSurfaceBackend();
+            std::vector<MaterialBake::BakedFile> files;
+            std::vector<std::string> frameWarnings;
+            if (!MaterialBake::bakeTiles(*backend, args, &files, &frameWarnings, &error)) {
+                if (error.empty() || isCancelled()) {
+                    return stop();
+                }
+
+                return fail(USDWrite::tr("The projections could not be baked to texture: %1").arg(QString::fromStdString(error)));
+            }
+            for (const std::string& warning : frameWarnings) {
+                if (std::find(warnings.begin(), warnings.end(), warning) == warnings.end()) {
+                    warnings.push_back(warning);
+                }
+            }
+        }
+        for (const std::string& warning : warnings) {
+            bakeWarnings.push_back(QString::fromStdString(warning));
+        }
+    }
+
+    for (const std::pair<const std::string, VdbMapExport>& vdb : vdbMaps) {
+        if (!QDir().mkpath(texturesDir)) {
+            return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
+        }
+        // Written beside the layer only: going through the disk cache would write a large grid twice
+        // and charge the cache for a file no render reads.
+        std::string writeError;
+        if (!geoWriteVDBFile(*vdb.second.grid->grid(), vdb.second.name, vdb.second.path.toStdString(), &writeError)) {
+            return fail(USDWrite::tr("The VDB grid %1 could not be written: %2").arg(QString::fromStdString(vdb.first)).arg(QString::fromStdString(writeError)));
+        }
+    }
+    for (const std::pair<const QString, QString>& volume : strippedVolumes) {
+        if (volume.second.isEmpty()) {
+            continue;
+        }
+        if (!QDir().mkpath(texturesDir)) {
+            return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
+        }
+        std::string writeError;
+        if (!writeStrippedVolume(volume.first, volume.second, &writeError)) {
+            return fail(USDWrite::tr("The volume file %1 could not be written: %2").arg(volume.second).arg(QString::fromStdString(writeError)));
         }
     }
     // Layers already open on the files, such as a USDRead's of them, would go on showing what
@@ -1555,6 +2171,20 @@ writeScene(const ScenePayload& scene,
         report->files.push_back(w.path);
     }
     const QStringList removedSidecars = removeStaleSidecars(outputInfo, keep);
+    std::set<QString> keptTiles = writtenTiles;
+    for (const QString& name : recordedTiles) {
+        if ((writtenTiles.count(name) != 0) || !isTileFileName(name)) {
+            continue;
+        }
+        const QString stale = QDir(texturesDir).filePath(name);
+        if (QFileInfo::exists(stale) && !QFile::remove(stale)) {
+            keptTiles.insert(name);
+            tileWarnings.push_back(USDWrite::tr("%1 is left from an earlier export and could not be removed, so it shows as a tile of its set.").arg(stale));
+        }
+    }
+    if ((recordedTiles != keptTiles) && !writeTileManifest(tileManifest, keptTiles)) {
+        tileWarnings.push_back(USDWrite::tr("%1 could not be written, so the next export may leave this one's tile files behind.").arg(tileManifest));
+    }
     std::string reloadError;
     if (!reloadOpenLayers(replaced, &reloadError)) {
         return fail(USDWrite::tr("%1 was written, but the scene could not read it again: %2").arg(outputPath).arg(QString::fromStdString(reloadError)));
@@ -1562,6 +2192,8 @@ writeScene(const ScenePayload& scene,
     mark.Clear();
 
     QStringList& warnings = report->warnings;
+    warnings.append(tileWarnings);
+    warnings.append(bakeWarnings);
     if (!unexportedLiveTextures.empty()) {
         warnings.push_back(USDWrite::tr("%1 names %2 live textures, such as %3, which only this Natron session can read: "
                                         "turn on Export Live Textures to write them beside it.")
@@ -1579,6 +2211,20 @@ writeScene(const ScenePayload& scene,
                                .arg(outputInfo.fileName())
                                .arg((int)staleLiveTextures.size())
                                .arg(QString::fromStdString(*staleLiveTextures.begin())));
+    }
+    if (!unexportedVdbMaps.empty()) {
+        warnings.push_back(USDWrite::tr("%1 names %2 VDB maps of grids made in the node graph, such as %3, which only this Natron session can read: "
+                                        "turn on Export Live Textures to write them beside it.")
+                               .arg(outputInfo.fileName())
+                               .arg((int)unexportedVdbMaps.size())
+                               .arg(QString::fromStdString(*unexportedVdbMaps.begin())));
+    }
+    if (!staleVdbMaps.empty()) {
+        warnings.push_back(USDWrite::tr("%1 names %2 VDB maps, such as %3, whose grid is no longer available: "
+                                        "they cannot be exported, and read the map's default value.")
+                               .arg(outputInfo.fileName())
+                               .arg((int)staleVdbMaps.size())
+                               .arg(QString::fromStdString(*staleVdbMaps.begin())));
     }
     for (const UnbakedProjection& unbaked : projectionBake.unbaked) {
         const QString material = QString::fromStdString(unbaked.material);
@@ -1641,6 +2287,109 @@ writeScene(const ScenePayload& scene,
 
     return true;
 } // writeScene
+
+bool
+sampleSessionLayers(const ScenePayload& scene,
+                    ExportSettings* settings,
+                    ExportReport* report,
+                    const std::function<bool()>& cancelled)
+{
+    settings->sessionLayerSamples.clear();
+    const auto isCancelled = [&cancelled]() {
+        return cancelled && cancelled();
+    };
+
+    // Every session layer reached: a layer of copied geometry can be sampled too.
+    std::vector<std::string> sessionLayers;
+    {
+        SceneWriteBarrier::ReadScope reading;
+        std::set<std::string> seen;
+        std::vector<PXR_NS::SdfLayerRefPtr> pending;
+        const auto reach = [&](const std::string& identifier,
+                               const PXR_NS::SdfLayerRefPtr& layer) {
+            if (!SceneOps::isSessionLayerIdentifier(identifier) || !seen.insert(identifier).second) {
+                return;
+            }
+            sessionLayers.push_back(identifier);
+            if (GeoLayers::isLayerIdentifier(identifier)) {
+                return;
+            }
+            if (layer) {
+                pending.push_back(layer);
+            } else if (const PXR_NS::SdfLayerRefPtr found = PXR_NS::SdfLayer::Find(identifier)) {
+                pending.push_back(found);
+            }
+        };
+        for (const SceneLayerEntry& entry : SceneOps::getLayers(scene)) {
+            if (entry.layer) {
+                reach(entry.layer->GetIdentifier(), entry.layer);
+            }
+        }
+        // Only session layers are followed: a file cannot name one.
+        while (!pending.empty()) {
+            const PXR_NS::SdfLayerRefPtr layer = pending.back();
+            pending.pop_back();
+            for (const std::string& path : layer->GetSubLayerPaths()) {
+                reach(path, PXR_NS::SdfLayerRefPtr());
+            }
+            for (const PXR_NS::SdfPath& prim : primSpecPaths(layer)) {
+                PXR_NS::SdfReferenceListOp references;
+                if (layer->HasField(prim, PXR_NS::SdfFieldKeys->References, &references)) {
+                    for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
+                        reach(reference.GetAssetPath(), PXR_NS::SdfLayerRefPtr());
+                    }
+                }
+                PXR_NS::SdfPayloadListOp payloads;
+                if (layer->HasField(prim, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
+                    for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
+                        reach(payload.GetAssetPath(), PXR_NS::SdfLayerRefPtr());
+                    }
+                }
+            }
+        }
+    }
+    if (sessionLayers.empty()) {
+        return true;
+    }
+
+    std::vector<double> frames;
+    std::vector<double> timeCodes;
+    for (int frame = settings->firstFrame; frame <= settings->lastFrame; ++frame) {
+        frames.push_back(frame);
+        timeCodes.push_back(SceneOps::frameToTimeCode(scene, frame, settings->fps));
+    }
+    const SceneMetadata& metadata = scene.getMetadata();
+    for (const std::string& identifier : sessionLayers) {
+        if (isCancelled()) {
+            report->cancelled = true;
+
+            return false;
+        }
+        PXR_NS::SdfLayerRefPtr sampled;
+        std::string error;
+        if (!GeoLayers::sampledLayer(identifier, frames, timeCodes, (int)settings->view, cancelled, &sampled, &error)) {
+            if (isCancelled()) {
+                report->cancelled = true;
+
+                return false;
+            }
+            report->error = USDWrite::tr("The geometry of %1 could not be written over frames %2 to %3: %4")
+                                .arg(QString::fromStdString(identifier))
+                                .arg(settings->firstFrame)
+                                .arg(settings->lastFrame)
+                                .arg(QString::fromStdString(error));
+
+            return false;
+        }
+        if (sampled) {
+            // Authored at the scene's time codes, the samples map one to one under its layers.
+            sampled->SetTimeCodesPerSecond(metadata.timeCodesPerSecond);
+            settings->sessionLayerSamples[identifier] = sampled;
+        }
+    }
+
+    return true;
+} // sampleSessionLayers
 } // namespace UsdExport
 
 NATRON_NAMESPACE_EXIT

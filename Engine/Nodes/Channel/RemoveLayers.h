@@ -42,7 +42,7 @@
 #define PLUGINID_NATRON_REMOVELAYERS "RemoveLayers"
 
 #define kRemoveLayersParamOperation "operation"
-#define kRemoveLayersParamChannels "channels"
+#define kRemoveLayersParamChannels "layers"
 
 NATRON_NAMESPACE_ENTER
 
@@ -157,6 +157,7 @@ public:
         .grouping = PLUGIN_GROUP_CHANNEL,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/RemoveLayers.png",
         .inputs = kRemoveLayersInputs,
     };
 

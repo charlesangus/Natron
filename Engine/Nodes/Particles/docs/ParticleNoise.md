@@ -80,7 +80,7 @@ where scale is the value of Scale Attribute, 1 without one.
 - **Output** (`output`) is what Cellular's value is made of: F1, F2, F2 - F1, Cell Value, Distance
   to Edge, Smooth F1, or one of the ranked forms F[Rank 1], F[Rank 0] + F[Rank 1], F[Rank 1] -
   F[Rank 0], F[Rank 0] * F[Rank 1] and F[Rank 0] / F[Rank 1]. It is shown when Type is Cellular.
-- **Rank 0** (`rank0`) and **Rank 1** (`rank1`) are the ranks of the feature distances the ranked
+- **Rank0** (`rank0`) and **Rank1** (`rank1`) are the ranks of the feature distances the ranked
   outputs use, 0 being the nearest. The lower of the two is always read as Rank 0. They are shown
   when Type is Cellular and Output is a ranked form.
 - **Jitter** (`jitter`) is how far Cellular's feature points stray from their cell centres, from 0

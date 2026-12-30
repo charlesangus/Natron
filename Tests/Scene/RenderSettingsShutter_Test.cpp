@@ -127,8 +127,8 @@ protected:
         BaseTest::TearDown();
     }
 
-    // A camera node with a closed shutter feeding a render settings node, with no Camera chosen,
-    // whose override opens it from -0.25 to 0.25; renderer renders the moving cube through it.
+    // A camera node with a closed shutter feeding a render settings node that chooses it as its
+    // Camera, whose override opens it from -0.25 to 0.25; renderer renders the moving cube through it.
     // False after a gtest failure.
     bool measure(const std::string& renderer,
                  const std::map<std::string, VtValue>& settings,
@@ -149,15 +149,17 @@ protected:
 
             return false;
         }
+        KnobChoice* cameraKnob = dynamic_cast<KnobChoice*>(renderSettings->getKnobByName(kUSDRenderSettingsParamCamera).get());
         KnobBool* overrideShutter = dynamic_cast<KnobBool*>(renderSettings->getKnobByName(kUSDRenderSettingsParamOverrideShutter).get());
         KnobDouble* shutterOpen = ShutterTestRender::doubleKnob(renderSettings, kUSDRenderSettingsParamShutterOpen);
         KnobDouble* shutterClose = ShutterTestRender::doubleKnob(renderSettings, kUSDRenderSettingsParamShutterClose);
         KnobBool* disableMotionBlur = dynamic_cast<KnobBool*>(renderSettings->getKnobByName(kUSDRenderSettingsParamDisableMotionBlur).get());
-        if (!overrideShutter || !shutterOpen || !shutterClose || !disableMotionBlur) {
-            ADD_FAILURE() << "the render settings node lacks a shutter knob";
+        if (!cameraKnob || !overrideShutter || !shutterOpen || !shutterClose || !disableMotionBlur) {
+            ADD_FAILURE() << "the render settings node lacks a camera or shutter knob";
 
             return false;
         }
+        cameraKnob->setActiveEntry(ChoiceOption(ShutterTestRender::kCamera, ShutterTestRender::kCamera, ""));
         const std::string body = ShutterTestRender::movingCube(kSpeed);
         const auto renderWidth = [&](int* width) {
             ScenePayload scene;

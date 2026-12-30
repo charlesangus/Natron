@@ -1341,11 +1341,8 @@ KnobEditMode::addKnob(const QString& entryId,
     if (!holder || !entry || !_imp->active) {
         return KnobIPtr();
     }
-    UserKnobSpec spec;
-    spec.typeName = entry->typeName;
-    spec.dimension = entry->dimension;
-    spec.name = uniqueKnobName(holder, entry->baseName, true);
-    spec.label = knobEditReadableLabel(spec.name);
+    const std::string name = uniqueKnobName(holder, entry->baseName, true);
+    UserKnobSpec spec = newUserKnobSpec(entry->typeName, entry->dimension, name, knobEditReadableLabel(name), entry->isLabel);
     const bool isPage = entry->typeName == KnobPage::typeNameStatic();
     KnobIPtr target = parent;
     KnobGroup* isRFVGroup = dynamic_cast<KnobGroup*>(parent.get());
@@ -1360,21 +1357,10 @@ KnobEditMode::addKnob(const QString& entryId,
         spec.parentName = target->getName();
         spec.index = index;
     }
-    if (entry->typeName == KnobChoice::typeNameStatic()) {
-        Serialization::KnobChoiceExtraSerialization choice;
-        choice.entries.push_back("Option 1");
-        choice.entries.push_back("Option 2");
-        choice.helpStrings.resize(choice.entries.size());
-        spec.extra = choice;
-    } else if (entry->isLabel) {
-        Serialization::KnobTextExtraSerialization text;
-        text.isLabel = true;
-        spec.extra = text;
-    }
     std::string error;
     KnobIPtr knob = createUserKnob(holder, spec, &error);
     if (!knob) {
-        Dialogs::errorDialog(tr("Add parameter").toStdString(), error);
+        Notifications::error(tr("Add parameter").toStdString(), error);
 
         return KnobIPtr();
     }
@@ -1428,7 +1414,7 @@ KnobEditMode::moveKnob(const KnobIPtr& knob,
     spec.index = index;
     std::string error;
     if (!applySpec(holder, knob, spec, &error)) {
-        Dialogs::errorDialog(tr("Move parameter").toStdString(), error);
+        Notifications::error(tr("Move parameter").toStdString(), error);
 
         return false;
     }
@@ -1499,7 +1485,7 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
             knob = source->createDuplicateOnHolder(holder, page, group, (page || group) ? index : -1, true, name,
                                                    source->getLabel(), source->getHintToolTip(), true, true);
         } catch (const std::exception& e) {
-            Dialogs::errorDialog(tr("Add parameter").toStdString(), e.what());
+            Notifications::error(tr("Add parameter").toStdString(), e.what());
             reported = true;
         }
         if (!knob && !reported) {
@@ -1680,7 +1666,7 @@ KnobEditMode::pasteClipboard()
     const std::list<KnobIPtr> created = pasteUserKnobs(holder, text, parent, index, &error);
     if (created.empty()) {
         if (!error.empty()) {
-            Dialogs::errorDialog(tr("Paste parameters").toStdString(), error);
+            Notifications::error(tr("Paste parameters").toStdString(), error);
         }
 
         return;
@@ -1705,7 +1691,7 @@ KnobEditMode::duplicateSelection()
     const std::list<KnobIPtr> created = pasteUserKnobs(holder, text, parent, index, &error);
     if (created.empty()) {
         if (!error.empty()) {
-            Dialogs::errorDialog(tr("Duplicate parameter").toStdString(), error);
+            Notifications::error(tr("Duplicate parameter").toStdString(), error);
         }
 
         return;
@@ -1750,7 +1736,7 @@ KnobEditMode::showContextMenu(const QPoint& globalPos,
     QAction* link = addAfter->addAction(tr("Link knob..."));
     QObject::connect(link, &QAction::triggered, this, [this]() { showLinkChooser(); });
     menu.addSeparator();
-    QAction* editParams = menu.addAction(tr("Edit parameters"));
+    QAction* editParams = menu.addAction(tr("Knob Edit Mode"));
     editParams->setCheckable(true);
     editParams->setChecked(true);
     QObject::connect(editParams, &QAction::triggered, this, [this]() { setActive(false); });

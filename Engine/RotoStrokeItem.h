@@ -29,8 +29,11 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <memory>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 // clang-format off
 CLANG_DIAG_OFF(deprecated-declarations)
@@ -126,10 +129,25 @@ public:
 
     virtual RectD getBoundingBox(double time, bool useGuiCurves) const OVERRIDE FINAL;
 
-    ///bbox is in canonical coords
+    /**
+     * @brief bbox is in canonical coords. With settledOnly, the last point of the last stroke is
+     * left out with the segment that reaches it: the next appendPoint() moves that point's tangent
+     * and so reshapes the segment, while everything before it keeps its shape. A last stroke of a
+     * single point keeps it: that press point is where the grown stroke lays its first dab.
+     **/
     void evaluateStroke(unsigned int mipmapLevel, double time,
-                        std::list<std::list<std::pair<Point, double> > >* strokes,
-                        RectD* bbox = 0) const;
+                        std::list<std::list<std::pair<Point, double>>>* strokes,
+                        RectD* bbox = 0,
+                        bool settledOnly = false) const;
+
+    /**
+     * @brief As evaluateStroke(), without copying the sub-strokes: one that did not change since the
+     * last call is the same list, which nothing changes.
+     **/
+    void evaluateSharedStroke(unsigned int mipmapLevel, double time,
+                              std::vector<std::shared_ptr<const std::list<std::pair<Point, double>>>>* strokes,
+                              RectD* bbox = 0,
+                              bool settledOnly = false) const;
 
     std::list<CurvePtr> getXControlPoints() const;
     std::list<CurvePtr> getYControlPoints() const;

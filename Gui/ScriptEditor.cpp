@@ -54,6 +54,7 @@
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDefines.h"
 #include "Gui/GuiMacros.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/ScriptTextEdit.h"
 #include "Gui/SequenceFileDialog.h"
 
@@ -113,7 +114,7 @@ ScriptEditor::ScriptEditor(Gui* gui)
     , PanelWidget(this, gui)
     , _imp( new ScriptEditorPrivate() )
 {
-    _imp->mainLayout = new QVBoxLayout(this);
+    _imp->mainLayout = new QVBoxLayout(makeScrollingPanelBody(this));
     _imp->buttonsContainer = new QWidget(this);
     _imp->buttonsContainerLayout = new QHBoxLayout(_imp->buttonsContainer);
     _imp->buttonsContainerLayout->setContentsMargins(0, 0, 0, 0);
@@ -342,7 +343,7 @@ ScriptEditor::sourceScript(const QString& filename)
         _imp->inputEdit->setPlainText(content);
         onExecScriptClicked();
     } else {
-        Dialogs::errorDialog( tr("Operation failed").toStdString(), tr("Failed to open ").toStdString() + filename.toStdString() );
+        Notifications::error(tr("Operation failed").toStdString(), tr("Failed to open ").toStdString() + filename.toStdString());
     }
 }
 
@@ -383,7 +384,7 @@ ScriptEditor::onLoadScriptClicked()
             QString content = ts.readAll();
             _imp->inputEdit->setPlainText(content);
         } else {
-            Dialogs::errorDialog( tr("Operation failed").toStdString(), tr("Failure to open the file").toStdString() );
+            Notifications::error(tr("Operation failed").toStdString(), tr("Failure to open the file").toStdString());
         }
     }
 }
@@ -407,7 +408,7 @@ ScriptEditor::onSaveScriptClicked()
             QTextStream ts(&file);
             ts << _imp->inputEdit->toPlainText();
         } else {
-            Dialogs::errorDialog( tr("Operation failed").toStdString(), tr("Failure to save the file").toStdString() );
+            Notifications::error(tr("Operation failed").toStdString(), tr("Failure to save the file").toStdString());
         }
     }
 }

@@ -142,7 +142,7 @@ TEST_F(NativeGradeTest, MultiplyOffset)
     ASSERT_TRUE(setKnobOnBoth(pair, "multiply", { 1.5, 0.75, 2., 1.25 }));
     ASSERT_TRUE(setKnobOnBoth(pair, "offset", { 0.1, -0.05, 0.2, 0. }));
     ASSERT_TRUE(setKnobOnBoth(pair, "blackPoint", { 0.05 }));
-    ASSERT_TRUE(setKnobOnBoth(pair, "white", { 1.1 }));
+    ASSERT_TRUE(setKnobOnBoth(pair, "gain", { 1.1 }));
     ASSERT_TRUE(setKnobOnBoth(pair, "clampBlack", { 1. }));
     expectParity(pair, "multiply-offset", true);
 }
@@ -152,7 +152,7 @@ TEST_F(NativeGradeTest, Reverse)
     ParityPair pair = makePair();
     ASSERT_TRUE(setKnobOnBoth(pair, "reverse", { 1. }));
     ASSERT_TRUE(setKnobOnBoth(pair, "multiply", { 1.5 }));
-    ASSERT_TRUE(setKnobOnBoth(pair, "black", { 0.1 }));
+    ASSERT_TRUE(setKnobOnBoth(pair, "lift", { 0.1 }));
     ASSERT_TRUE(setKnobOnBoth(pair, "gamma", { 0.8 }));
     ASSERT_TRUE(setKnobOnBoth(pair, "clampBlack", { 0. }));
     expectParity(pair, "reverse", true);
@@ -279,8 +279,8 @@ TEST_F(NativeGradeTest, ColorKnobRoles)
     const RoleCheck kGradeRoles[] = {
         { kGradeParamBlackPoint, eColorKnobRoleOffset },
         { kGradeParamWhitePoint, eColorKnobRoleGain },
-        { kGradeParamBlack, eColorKnobRoleOffset },
-        { kGradeParamWhite, eColorKnobRoleGain },
+        { kGradeParamLift, eColorKnobRoleOffset },
+        { kGradeParamGain, eColorKnobRoleGain },
         { kGradeParamMultiply, eColorKnobRoleGain },
         { kGradeParamOffset, eColorKnobRoleOffset },
         { kGradeParamGamma, eColorKnobRolePower },

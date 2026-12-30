@@ -29,6 +29,9 @@
 #include <atomic>
 #include <cstring>
 #include <iterator>
+#include <map>
+#include <mutex>
+#include <string>
 
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
@@ -143,13 +146,6 @@ struct ValueEquals {
     }
 };
 
-bool
-entryNameLess(const RenderContext::Entry& a,
-              const RenderContext::Entry& b)
-{
-    return a.first < b.first;
-}
-
 } // namespace
 
 RenderContextName
@@ -200,9 +196,21 @@ RenderContextName::choiceLabels(const std::string& name)
 }
 
 RenderContextName
+RenderContextName::udimTile()
+{
+    return RenderContextName("udim", "tile");
+}
+
+RenderContextName
 RenderContextName::fileStamps()
 {
     return RenderContextName("fileStamps", std::string());
+}
+
+RenderContextName
+RenderContextName::overriddenFileStamps()
+{
+    return RenderContextName("overriddenFileStamps", std::string());
 }
 
 RenderContextName
@@ -212,6 +220,18 @@ RenderContextName::oneUse(const std::string& owner,
     return RenderContextName("oneUse." + owner, name);
 }
 
+RenderContextName
+RenderContextName::viewerDisplay()
+{
+    return RenderContextName("viewer", "display");
+}
+
+bool
+RenderContextName::isOneUse() const
+{
+    return ns.compare(0, 7, "oneUse.") == 0;
+}
+
 bool
 renderContextHasOneUseVariables(const RenderContextPtr& context)
 {
@@ -219,7 +239,7 @@ renderContextHasOneUseVariables(const RenderContextPtr& context)
         return false;
     }
     for (const RenderContext::Entry& entry : context->entries()) {
-        if (entry.first.ns.compare(0, 7, "oneUse.") == 0) {
+        if (entry.first.isOneUse()) {
             return true;
         }
     }
@@ -409,6 +429,70 @@ RenderContextReadSet::contains(const RenderContextName& name) const
     return _readsAll || std::binary_search(_names.begin(), _names.end(), name);
 }
 
+namespace {
+std::mutex g_viewerDisplayReadersMutex;
+std::map<std::string, int> g_viewerDisplayReaders;
+std::atomic<U64> g_viewerDisplayState { 0 };
+
+// Called with g_viewerDisplayReadersMutex held.
+void
+updateViewerDisplayState()
+{
+    if (g_viewerDisplayReaders.empty()) {
+        g_viewerDisplayState = 0;
+
+        return;
+    }
+    ContentHasher h;
+    for (std::map<std::string, int>::const_iterator it = g_viewerDisplayReaders.begin(); it != g_viewerDisplayReaders.end(); ++it) {
+        h.appendString(it->first);
+        h.appendI64(it->second);
+    }
+    const U64 state = h.finalize();
+    g_viewerDisplayState = state ? state : 1;
+}
+} // anonymous namespace
+
+void
+addViewerDisplayReader(const std::string& id)
+{
+    std::lock_guard<std::mutex> lock(g_viewerDisplayReadersMutex);
+    ++g_viewerDisplayReaders[id];
+    updateViewerDisplayState();
+}
+
+void
+removeViewerDisplayReader(const std::string& id)
+{
+    std::lock_guard<std::mutex> lock(g_viewerDisplayReadersMutex);
+    std::map<std::string, int>::iterator it = g_viewerDisplayReaders.find(id);
+    if (it == g_viewerDisplayReaders.end()) {
+        return;
+    }
+    if (--it->second <= 0) {
+        g_viewerDisplayReaders.erase(it);
+    }
+    updateViewerDisplayState();
+}
+
+bool
+viewerDisplayHasReaders()
+{
+    return g_viewerDisplayState.load() != 0;
+}
+
+U64
+getViewerDisplayState()
+{
+    return g_viewerDisplayState.load();
+}
+
+RenderContextPtr
+withViewerDisplay(const RenderContextPtr& context)
+{
+    return RenderContext::Builder(context).set(RenderContextName::viewerDisplay(), RenderContextValue((std::int64_t)getViewerDisplayState())).build();
+}
+
 bool
 renderContextsInUse()
 {
@@ -537,18 +621,17 @@ RenderContext::restrictTo(const RenderContextReadSet& reads) const
     if (isEmpty() || reads.empty()) {
         return empty();
     }
-    std::vector<Entry> kept;
-    for (const Entry& entry : _entries) {
-        if (reads.contains(entry.first)) {
-            kept.push_back(entry);
-        }
-    }
-    if (kept.size() == _entries.size()) {
+    const auto isRead = [&reads](const Entry& entry) { return reads.contains(entry.first); };
+    const std::size_t numKept = (std::size_t)std::count_if(_entries.begin(), _entries.end(), isRead);
+    if (numKept == _entries.size()) {
         return shared_from_this();
     }
-    if (kept.empty()) {
+    if (numKept == 0) {
         return empty();
     }
+    std::vector<Entry> kept;
+    kept.reserve(numKept);
+    std::copy_if(_entries.begin(), _entries.end(), std::back_inserter(kept), isRead);
 
     return create(std::move(kept));
 }
@@ -556,8 +639,8 @@ RenderContext::restrictTo(const RenderContextReadSet& reads) const
 const RenderContextValue*
 RenderContext::find(const RenderContextName& name) const
 {
-    Entry probe(name, RenderContextValue());
-    std::vector<Entry>::const_iterator it = std::lower_bound(_entries.begin(), _entries.end(), probe, entryNameLess);
+    std::vector<Entry>::const_iterator it = std::lower_bound(_entries.begin(), _entries.end(), name,
+                                                             [](const Entry& entry, const RenderContextName& wanted) { return entry.first < wanted; });
     if ((it == _entries.end()) || (it->first != name)) {
         return 0;
     }

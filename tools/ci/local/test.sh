@@ -11,7 +11,7 @@
 #
 # Usage:
 #   tools/ci/local/test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
-#   [NATRON_REPEAT_TIMEOUT=<s>] tools/ci/local/test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--gdb] [debug|release|fast]
+#   [NATRON_REPEAT_TIMEOUT=<s>] tools/ci/local/test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]
 #   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] [NATRON_CTEST_SHARD=<i>/<n>] tools/ci/local/test.sh ctest ...
 #   [GTEST_SHUFFLE=1] [GTEST_RANDOM_SEED=<n>] [GTEST_REPEAT=<n>] tools/ci/local/test.sh ctest ...
 #
@@ -44,10 +44,16 @@
 #                              suite, e.g. '^NativeBlurTest$'); a regex that
 #                              matches nothing fails the run instead of passing
 #                              it empty. Forwarded into the container when set.
-#   NATRON_CTEST_SHARD      -> ctest only: run shard <i> of <n>, every n-th
-#                              ctest entry starting at the i-th (`ctest -I
-#                              i,,n`), so n jobs on the same build tree run
-#                              the whole suite between them. Numbering is the
+#   NATRON_CTEST_SHARD      -> ctest only: run shard <i> of <n> so n jobs on the
+#                              same build tree run the whole suite between them.
+#                              With Tests/ctest-costs.tsv the entries are split
+#                              by recorded cost (tools/ci/local/ctest-costs.py
+#                              assign; RUN_SERIAL entries count in full, the rest
+#                              at cost / NATRON_CTEST_JOBS, unknown entries at
+#                              the median) and passed as `ctest -I
+#                              0,0,0,<numbers>`. Without the table, or if that
+#                              fails, every n-th entry starting at the i-th
+#                              (`ctest -I i,,n`), logged. Numbering is the
 #                              tree's full test list, so with NATRON_CTEST_REGEX
 #                              a shard runs only the matches that fall in it.
 #                              Forwarded into the container when set.
@@ -70,7 +76,11 @@
 #                              NatronRenderer | head -n1` from the build dir).
 #   repeat <name> <N>      -> runs one ctest case N times, P instances at a time
 #                              (--parallel P, default 4), while `ctest -j 4 -E <name>`
-#                              runs the rest of the suite in the background as load.
+#                              runs the rest of the suite in the background as load
+#                              (--no-load skips it, for timing runs). The names in
+#                              NATRON_REPEAT_ENV_NAMES (space-separated) are unset for
+#                              the load, so variables meant for the iterations do not
+#                              reach the other tests.
 #                              <name> is a regex that must match exactly one ctest
 #                              test; the matched name and command line are printed.
 #                              The command comes from `ctest --show-only=json-v1`
@@ -81,6 +91,13 @@
 #                              (the SIGSEGV handler's instruction pointer is enough
 #                              for addr2line) and exits non-zero. Every iteration's
 #                              output stays in <build dir>/Testing/repeat/<name>/.
+#                              NATRON_REPEAT_GTEST_EXCLUDE=<Suite.Case[:Suite.Case...]>
+#                              appends those cases to the negative part of every
+#                              --gtest_filter in the test's command.
+#                              NATRON_REPEAT_KEEP_GOING=1 runs all N iterations, keeps
+#                              every failing iteration's log, prints how many iterations
+#                              each case FAILED in (a crash or timeout counts as failed)
+#                              and exits non-zero if any iteration failed.
 #                              Each iteration may run S seconds (--timeout S, else
 #                              NATRON_REPEAT_TIMEOUT, else 900) rather than the test's
 #                              ctest TIMEOUT, which is sized for an unloaded machine.
@@ -145,10 +162,11 @@ USE_GDB=0
 REPEAT_NAME=""
 REPEAT_COUNT=""
 REPEAT_PARALLEL=4
+REPEAT_NO_LOAD=0
 REPEAT_TIMEOUT_OVERRIDE="${NATRON_REPEAT_TIMEOUT:-900}"
 ORIG_ARGS=("$@")
 USAGE="usage: test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
-       test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--gdb] [debug|release|fast]"
+       test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]"
 
 while [[ $# -gt 0 ]]; do
     arg="$1"
@@ -170,6 +188,9 @@ while [[ $# -gt 0 ]]; do
             fi
             REPEAT_PARALLEL="$1"
             shift
+            ;;
+        --no-load)
+            REPEAT_NO_LOAD=1
             ;;
         --timeout)
             if [[ $# -eq 0 || ! "$1" =~ ^[1-9][0-9]*$ ]]; then
@@ -316,8 +337,76 @@ case "${SUBCOMMAND}" in
                 echo "test.sh: ERROR: NATRON_CTEST_SHARD must be <i>/<n> with 1 <= i <= n, got '${NATRON_CTEST_SHARD}'" >&2
                 exit 1
             fi
-            CTEST_FILTER+=(-I "${BASH_REMATCH[1]},,${BASH_REMATCH[2]}")
+            SHARD_INDEX="${BASH_REMATCH[1]}"
+            SHARD_COUNT="${BASH_REMATCH[2]}"
+            COSTS_TSV="${REPO_ROOT}/Tests/ctest-costs.tsv"
+            SHARD_NUMBERS=""
+            if [[ -f "${COSTS_TSV}" ]]; then
+                # Every shard job runs this on the same tree and gets the same partition.
+                if SHARD_NUMBERS="$(python3 "${SCRIPT_DIR}/ctest-costs.py" assign \
+                        --shard "${NATRON_CTEST_SHARD}" --jobs "${CTEST_JOBS}" \
+                        --costs "${COSTS_TSV}" --build-dir "${BUILD_DIR}")" \
+                    && [[ -n "${SHARD_NUMBERS}" ]]; then
+                    # Start, End and Stride of 0 select nothing by range, leaving only the listed numbers.
+                    CTEST_FILTER+=(-I "0,0,0,${SHARD_NUMBERS}")
+                else
+                    SHARD_NUMBERS=""
+                    echo "test.sh: cost-balanced sharding failed; falling back to the count stride" >&2
+                fi
+            else
+                echo "test.sh: ${COSTS_TSV} not found; sharding by count stride" >&2
+            fi
+            if [[ -z "${SHARD_NUMBERS}" ]]; then
+                CTEST_FILTER+=(-I "${SHARD_INDEX},,${SHARD_COUNT}")
+            fi
         fi
+        # Every test process writes its running case and any stall dump here as it happens (see
+        # Tests/TestWatchdog.h); only the files of processes that did not finish cleanly remain.
+        if [[ -z "${NATRON_TEST_STALL_LOG_DIR:-}" ]]; then
+            NATRON_TEST_STALL_LOG_DIR="${BUILD_DIR}/Testing/stall-logs"
+            rm -f "${BUILD_DIR}/Testing/stall-logs/"*.log
+        fi
+        mkdir -p "${NATRON_TEST_STALL_LOG_DIR}" "${BUILD_DIR}/Testing/Temporary"
+        export NATRON_TEST_STALL_LOG_DIR
+        # A directory set by the caller is shared by every run in its step, so only the logs
+        # written since this run began are this run's.
+        STALL_LOGS_SINCE="${BUILD_DIR}/Testing/Temporary/stall-logs-since"
+        touch "${STALL_LOGS_SINCE}"
+        list_stall_logs() {
+            local stall_logs
+            stall_logs=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name '*.log' ! -name '*.late-exit.log' -newer "${STALL_LOGS_SINCE}" -print | sort)
+            if [[ -n "${stall_logs}" ]]; then
+                echo "test.sh: watchdog logs of test processes that did not finish cleanly:"
+                echo "${stall_logs}"
+            fi
+        }
+        # A crashed render process (MoonRay's mcrt, run by execComp) leaves its core only where
+        # the kernel's core_pattern says. In a container that setting is the host's and read-only,
+        # so a pattern that pipes to a host handler loses the core: say so.
+        ulimit -c 2097152 2>/dev/null || true
+        core_pattern_file=/proc/sys/kernel/core_pattern
+        # The pattern applies to every process on the machine, so it is set only on a GitHub
+        # runner, which the job throws away, and put back when this run ends even there.
+        if [[ "${GITHUB_ACTIONS:-}" == "true" && -w "${core_pattern_file}" ]]; then
+            core_pattern_before=$(cat "${core_pattern_file}" 2>/dev/null || true)
+            if [[ -n "${core_pattern_before}" ]] \
+                && echo "${NATRON_TEST_STALL_LOG_DIR}/core.%e.%p" > "${core_pattern_file}" 2>/dev/null; then
+                # shellcheck disable=SC2317,SC2329
+                restore_core_pattern() {
+                    printf '%s\n' "${core_pattern_before}" > "${core_pattern_file}" 2>/dev/null || true
+                }
+                trap restore_core_pattern EXIT
+            fi
+        fi
+        echo "test.sh: core size limit $(ulimit -c) KiB, core_pattern: $(cat "${core_pattern_file}" 2>/dev/null || echo unknown)"
+        list_cores() {
+            local cores
+            cores=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name 'core.*' -newer "${STALL_LOGS_SINCE}" -print | sort)
+            if [[ -n "${cores}" ]]; then
+                echo "test.sh: core files of crashed processes:"
+                echo "${cores}"
+            fi
+        }
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
         RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"
@@ -325,7 +414,13 @@ case "${SUBCOMMAND}" in
         if [[ "${CTEST_JOBS}" -eq 1 ]]; then
             echo "== test.sh: ctest -V (${BUILD_TYPE}) =="
             echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest -V --timeout ${CTEST_TIMEOUT_SECONDS}${CTEST_FILTER[*]:+ ${CTEST_FILTER[*]}}"
-            exec xvfb-run --auto-servernum ctest -V --timeout "${CTEST_TIMEOUT_SECONDS}" ${CTEST_FILTER[@]+"${CTEST_FILTER[@]}"}
+            set +e
+            xvfb-run --auto-servernum ctest -V --timeout "${CTEST_TIMEOUT_SECONDS}" ${CTEST_FILTER[@]+"${CTEST_FILTER[@]}"}
+            rc=$?
+            set -e
+            list_stall_logs
+            list_cores
+            exit "${rc}"
         fi
 
         echo "== test.sh: ctest -j ${CTEST_JOBS} (${BUILD_TYPE}) =="
@@ -414,6 +509,8 @@ case "${SUBCOMMAND}" in
                 fi
             fi
         fi
+        list_stall_logs
+        list_cores
         exit "${rc}"
         ;;
 
@@ -480,6 +577,28 @@ PY
         # shellcheck disable=SC1090
         source "${SELECTION}"
         rm -f "${SELECTION}"
+        # Each ctest entry carries its own --gtest_filter, which wins over GTEST_FILTER, so the
+        # exclusion has to be appended to that argument.
+        if [[ -n "${NATRON_REPEAT_GTEST_EXCLUDE:-}" ]]; then
+            filter_seen=0
+            for idx in "${!REPEAT_CMD[@]}"; do
+                if [[ "${REPEAT_CMD[idx]}" == --gtest_filter=* ]]; then
+                    filter_seen=1
+                    if [[ "${REPEAT_CMD[idx]#--gtest_filter=}" == *-* ]]; then
+                        REPEAT_CMD[idx]="${REPEAT_CMD[idx]}:${NATRON_REPEAT_GTEST_EXCLUDE}"
+                    else
+                        REPEAT_CMD[idx]="${REPEAT_CMD[idx]}-${NATRON_REPEAT_GTEST_EXCLUDE}"
+                    fi
+                fi
+            done
+            if [[ "${filter_seen}" -eq 0 ]]; then
+                REPEAT_CMD+=("--gtest_filter=-${NATRON_REPEAT_GTEST_EXCLUDE}")
+            fi
+        fi
+        KEEP_GOING=0
+        if [[ "${NATRON_REPEAT_KEEP_GOING:-}" == "1" ]]; then
+            KEEP_GOING=1
+        fi
         REPEAT_TIMEOUT="${REPEAT_TIMEOUT_OVERRIDE}"
         # The watchdog fires WATCHDOG_LEAD seconds before ctest's own TIMEOUT so the stacks are
         # taken from a hung process that is still alive; a short timeout gets half of itself as lead.
@@ -489,6 +608,7 @@ PY
         # ctest TIMEOUT, the dump would freeze an iteration that is still inside its repeat budget.
         REPEAT_ENV+=("NATRON_TEST_CTEST_TIMEOUT_S=${WATCHDOG_SECONDS}")
         echo "== test.sh: repeat ${REPEAT_TEST} x ${REPEAT_COUNT}, ${REPEAT_PARALLEL} at a time, ${REPEAT_TIMEOUT} s each (${BUILD_TYPE}) =="
+        # shellcheck disable=SC2153
         echo "+ cd ${REPEAT_CWD} && env ${REPEAT_ENV[*]} ${REPEAT_CMD[*]}"
 
         LOG_DIR="${BUILD_DIR}/Testing/repeat/${REPEAT_TEST//[^A-Za-z0-9_.-]/_}"
@@ -502,12 +622,18 @@ PY
         LOAD_STARTED=0
         LOAD_RESTARTS=1
         start_load() {
-            setsid ctest -j 4 -E "${REPEAT_EXCLUDE}" --timeout 300 >> "${LOG_DIR}/load.log" 2>&1 < /dev/null &
+            local unset_args=() name
+            for name in ${NATRON_REPEAT_ENV_NAMES:-}; do
+                unset_args+=(-u "${name}")
+            done
+            setsid env ${unset_args[@]+"${unset_args[@]}"} ctest -j 4 -E "${REPEAT_EXCLUDE}" --timeout 300 >> "${LOG_DIR}/load.log" 2>&1 < /dev/null &
             LOAD_PID=$!
             LOAD_STARTED=${SECONDS}
         }
         : > "${LOG_DIR}/load.log"
-        start_load
+        if [[ "${REPEAT_NO_LOAD}" -eq 0 ]]; then
+            start_load
+        fi
 
         ITER_PIDS=()
         stop_iterations() {
@@ -671,25 +797,67 @@ PY
                 wait -n || true
                 check_load
             done
-            if find_failure; then
+            if [[ "${KEEP_GOING}" -eq 0 ]] && find_failure; then
                 break
             fi
             run_iteration "${i}" &
             ITER_PIDS+=("$!")
             i=$((i + 1))
         done
-        while [[ -z "${FAILED_ITER}" && "$(live_iterations)" -gt 0 ]]; do
+        while [[ ( "${KEEP_GOING}" -eq 1 || -z "${FAILED_ITER}" ) && "$(live_iterations)" -gt 0 ]]; do
             wait -n || true
             check_load
-            find_failure || true
+            if [[ "${KEEP_GOING}" -eq 0 ]]; then
+                find_failure || true
+            fi
         done
-        if [[ -n "${FAILED_ITER}" ]]; then
+        if [[ -n "${FAILED_ITER}" && "${KEEP_GOING}" -eq 0 ]]; then
             stop_iterations
         fi
         for pid in "${ITER_PIDS[@]}"; do
             wait "${pid}" 2>/dev/null || true
         done
         find_failure || true
+
+        if [[ "${KEEP_GOING}" -eq 1 ]]; then
+            # A crash or timeout prints no FAILED line, so an iteration is failed by its exit status
+            # (or a missing one), and its cases are counted from the FAILED lines it did print.
+            failed_iters=0
+            unattributed=0
+            CASE_LIST="$(mktemp)"
+            for ((n = 1; n <= REPEAT_COUNT; n++)); do
+                rc_file="${LOG_DIR}/iter-${n}.rc"
+                if [[ -s "${rc_file}" && "$(<"${rc_file}")" == "0" ]]; then
+                    continue
+                fi
+                failed_iters=$((failed_iters + 1))
+                echo "== iteration ${n} failed (exit $(cat "${rc_file}" 2> /dev/null || echo none)): ${LOG_DIR}/iter-${n}.log =="
+                if [[ -s "${LOG_DIR}/iter-${n}.stacks" ]]; then
+                    echo "   thread stacks: ${LOG_DIR}/iter-${n}.stacks"
+                fi
+                cases="$(sed -n 's/^\[  FAILED  \] \([^ ,.]*\.[^ ,]*\).*/\1/p' "${LOG_DIR}/iter-${n}.log" 2> /dev/null | sort -u)"
+                if [[ -n "${cases}" ]]; then
+                    echo "${cases}" >> "${CASE_LIST}"
+                else
+                    unattributed=$((unattributed + 1))
+                fi
+            done
+            echo "== test.sh: ${REPEAT_TEST}: ${failed_iters} of ${REPEAT_COUNT} iterations failed =="
+            if [[ -s "${CASE_LIST}" ]]; then
+                sort "${CASE_LIST}" | uniq -c | sort -k1,1nr -k2 | while read -r count name; do
+                    echo "FAILED ${count} of ${REPEAT_COUNT}: ${name}"
+                done
+            fi
+            if [[ "${unattributed}" -gt 0 ]]; then
+                echo "FAILED ${unattributed} of ${REPEAT_COUNT}: (no FAILED line: crash, timeout or killed)"
+            fi
+            rm -f "${CASE_LIST}"
+            if [[ "${failed_iters}" -gt 0 ]]; then
+                exit 1
+            fi
+            echo "== test.sh: ${REPEAT_TEST} passed ${REPEAT_COUNT} of ${REPEAT_COUNT} iterations =="
+            exit 0
+        fi
 
         if [[ -n "${FAILED_ITER}" ]]; then
             echo "test.sh: ERROR: ${REPEAT_TEST} failed in iteration ${FAILED_ITER} of ${REPEAT_COUNT} (exit ${FAILED_RC})" >&2

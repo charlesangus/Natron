@@ -441,6 +441,82 @@ TEST_F(USDShaderTweakImageTest, StormShowsTheSwappedImage)
     EXPECT_GT(rgb[1], 5. * rgb[2]) << "card colour " << rgb[0] << ", " << rgb[1] << ", " << rgb[2];
 }
 
+// A file texture goes through the automatic GPU texture budget, which a software renderer would
+// otherwise refuse everything: a card whose diffuse texture is a green PNG draws green, not the
+// material's diffuse colour.
+TEST_F(USDShaderTweakImageTest, StormDrawsAFileTextureUnderTheAutomaticBudget)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    static const unsigned char kGreenPng[] = { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08, 0x02, 0x00, 0x00, 0x00, 0x26, 0x93, 0x09, 0x29, 0x00, 0x00, 0x00, 0x0f, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0xf8, 0xcf, 0x80, 0x40, 0xc4, 0x71, 0x00, 0x9e, 0xa3, 0x0f, 0xf1, 0x65, 0xb7, 0x64, 0x08, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82 };
+    const QString texturePath = _dir.filePath(QString::fromUtf8("green.png"));
+    ASSERT_TRUE(_dir.isValid());
+    {
+        QFile file(texturePath);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ((qint64)sizeof(kGreenPng), file.write(reinterpret_cast<const char*>(kGreenPng), (qint64)sizeof(kGreenPng)));
+    }
+    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPREVIEWSURFACE));
+    NodePtr card = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCARD));
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(material && card && camera && light && merge && settings && render);
+    getKnob<KnobFile>(material, kUSDPreviewSurfaceParamDiffuseTexture)->setValue(texturePath.toStdString());
+    getKnob<KnobString>(card, kSceneParamPrimPath)->setValue(std::string("/Card"));
+    getKnob<KnobString>(camera, kSceneParamPrimPath)->setValue(std::string("/Cam"));
+    KnobDoublePtr translate = getKnob<KnobDouble>(camera, kSceneParamTranslate);
+    ASSERT_TRUE(translate != nullptr);
+    translate->setValue(10., ViewSpec::all(), 2);
+    getKnob<KnobString>(light, kSceneParamPrimPath)->setValue(std::string("/Key"));
+
+    connectNodes(material, card, 0, true);
+    connectNodes(card, merge, 0, true);
+    connectNodes(camera, merge, 1, true);
+    connectNodes(light, merge, 2, true);
+    connectNodes(merge, settings, 0, true);
+    connectNodes(settings, render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/Cam", kStormWidth, kStormHeight));
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    bool rendered = false;
+    appPTR->clearAllCaches();
+    std::thread worker([&]() {
+        rendered = renderNodePlanesDirect(render, 1., ViewIdx(0), 0, RectI(0, 0, kStormWidth, kStormHeight), layers, &planes, &error, false /*byPassCache*/);
+    });
+    worker.join();
+    appPTR->clearAllCaches();
+    ASSERT_TRUE(rendered) << error;
+    ASSERT_EQ(1u, planes.size());
+    ASSERT_EQ((std::size_t)kStormWidth * (std::size_t)kStormHeight * 4u, planes[0].pixels.size());
+
+    int count = 0;
+    double rgb[3] = { 0., 0., 0. };
+    for (std::size_t i = 0; i < (std::size_t)kStormWidth * (std::size_t)kStormHeight; ++i) {
+        const float* pixel = &planes[0].pixels[i * 4];
+        if (pixel[3] <= 0.5f) {
+            continue;
+        }
+        ++count;
+        for (int k = 0; k < 3; ++k) {
+            rgb[k] += pixel[k];
+        }
+    }
+    ASSERT_GT(count, 500);
+    for (int k = 0; k < 3; ++k) {
+        rgb[k] /= count;
+    }
+    EXPECT_GT(rgb[1], 0.1) << "card colour " << rgb[0] << ", " << rgb[1] << ", " << rgb[2];
+    EXPECT_GT(rgb[1], 5. * rgb[0]) << "card colour " << rgb[0] << ", " << rgb[1] << ", " << rgb[2];
+    EXPECT_GT(rgb[1], 5. * rgb[2]) << "card colour " << rgb[0] << ", " << rgb[1] << ", " << rgb[2];
+}
+
 class USDShaderTweakImageCyclesTest
     : public CyclesShaderTestUtils::CyclesShaderTest {
 protected:

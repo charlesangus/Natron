@@ -69,9 +69,9 @@ public:
     virtual ~KnobGuiValue() OVERRIDE;
 
     /**
-     * @brief The knob's own row of fields, which global mode outlines while it edits the knob.
+     * @brief The knob's own row of fields, which Edit Mode outlines while it edits the knob.
      **/
-    QWidget* getGlobalModeRowWidget() const;
+    QWidget* getEditModeRowWidget() const;
 
     virtual void removeSpecificGui() OVERRIDE FINAL;
     virtual KnobIPtr getKnob() const OVERRIDE FINAL;
@@ -88,6 +88,21 @@ public:
      * GUI rebuilt for it starts the same way. Nothing else ever folds an unfolded knob.
      **/
     void setDimensionsFolded(bool folded);
+
+    /**
+     * @brief Shows the unfolded dimensions one per row, each with its own slider, or side by
+     * side on one row, the way the rows button asks; showing them in rows unfolds a folded knob.
+     * Like setDimensionsFolded(), it pushes no undo command and records the layout on the knob.
+     * Does nothing for a knob without a rows button: a grid, matrix or rectangle row, one sharing
+     * its line, or an integer knob with no slider range to give each row.
+     **/
+    void setDimensionsInRows(bool inRows);
+
+    /**
+     * @brief Whether the knob's dimension-switch button has unfolded its slider to show every
+     * dimension apart. A sliderless knob's dimensions are never broken.
+     **/
+    bool areDimensionsBroken() const;
 
     /**
      * @brief Gives every other dimension dimension 0's value at the current time, as folding
@@ -119,6 +134,8 @@ public Q_SLOTS:
     void onDecimalsChanged(int deci, int index = 0);
 
     void onDimensionSwitchClicked(bool);
+
+    void onDimensionRowsClicked(bool);
 
     void onDimensionsFoldStateRestored();
 
@@ -174,18 +191,8 @@ protected:
     }
 
     /**
-     * @brief When true, and the row has a below-row column and a dimension-switch button,
-     * unfolding the knob shows one line per extra dimension below the row, each with its
-     * label, spinbox and its own slider, and the row's slider then drives dimension 0 only.
-     **/
-    virtual bool wantsPerDimensionSliders() const
-    {
-        return false;
-    }
-
-    /**
-     * @brief The slider driving one dimension on its own: the row's slider for dimension 0 and
-     * the line's slider for the others. Null when the knob has no per-dimension lines.
+     * @brief The slider driving one dimension on its own in rows: the row's slider for dimension
+     * 0 and the line's slider for the others. Null when the knob has no rows.
      **/
     ScaleSliderQWidget* getDimensionSlider(int dimension) const;
 
@@ -195,7 +202,7 @@ protected:
     QWidget* getDimensionLinesWidget() const;
 
     /**
-     * @brief The below-row column's own layout (the row, the per-dimension lines when there
+     * @brief The below-row column's own layout (the row, the rows of dimensions when there
      * are any, and the subclass's below-row widget, top to bottom), or null for a knob with no
      * below-row widget and so no column of its own. Lets a subclass place extra widgets at a
      * specific position in that column from outside createBelowRowWidget().
@@ -255,15 +262,21 @@ private:
 
     void expandAllDimensions();
     void foldAllDimensions();
+    void placeDimensionWidgetsInRows(bool inRows);
     void setDimensionLabelVisible(std::size_t index, bool visible);
     bool areAllDimensionsEqual() const;
     bool areAllDimensionCurvesEqual() const;
 
     void sliderEditingEnd(double d);
 
-    void createDimensionLines(QHBoxLayout* containerLayout,
-                              const std::vector<QWidget*>& boxContainers,
-                              int labelSlotWidth,
+    /**
+     * @brief The range dimension's slider shows for the display range mini..maxi (as the knob
+     * holds it, maybe normalized), in the units the GUI shows. A knob offering rows that has no
+     * usable range gets one picked from its value role, so each row can show a slider.
+     **/
+    void getSliderRange(int dimension, double mini, double maxi, double* sliderMin, double* sliderMax);
+
+    void createDimensionLines(int horizontalSpacing,
                               const std::vector<double>& displayMins,
                               const std::vector<double>& displayMaxs,
                               const std::vector<double>& mins,
@@ -289,6 +302,7 @@ private:
     void setMinimum(int);
 
     virtual bool shouldAddStretch() const OVERRIDE FINAL;
+    virtual bool fillsRowWidth() const OVERRIDE FINAL;
     virtual void setEnabled() OVERRIDE FINAL;
     virtual void setReadOnly(bool readOnly, int dimension) OVERRIDE FINAL;
     virtual void updateGUI(int dimension) OVERRIDE FINAL;

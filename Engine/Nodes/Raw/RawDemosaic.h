@@ -48,10 +48,10 @@
 
 #define kRawDemosaicParamBayerMethod "method"
 #define kRawDemosaicParamXTransMethod "xtransMethod"
-#define kRawDemosaicParamGreenEq "greenEquilibration"
+#define kRawDemosaicParamGreenEq "matchGreens"
 #define kRawDemosaicParamEdgeThreshold "edgeThreshold"
 #define kRawDemosaicParamColorSmoothing "colorSmoothing"
-#define kRawDemosaicParamLmmseRefine "lmmseRefine"
+#define kRawDemosaicParamLmmseRefine "LMMSERefine"
 #define kRawDemosaicParamDualThreshold "dualThreshold"
 #define kRawDemosaicParamCaptureSharpen "captureSharpen"
 #define kRawDemosaicParamCaptureIterations "captureIterations"

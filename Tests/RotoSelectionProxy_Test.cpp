@@ -1257,7 +1257,7 @@ TEST_F(RotoSelectionProxyTest, ALayerListsItsKeyedTransformKnobs)
             }
         }
     }
-    for (const char* name : { "translate", "rotate", "scale", "uniform", "skewx", "skewy", "skewOrder", "center", "extraMatrix" }) {
+    for (const char* name : { "translate", "rotate", "scale", "uniform", "skewX", "skewY", "skewOrder", "center", "extraMatrix" }) {
         EXPECT_EQ(1u, names.count(name)) << name;
     }
     EXPECT_EQ((std::set<double> { 4., 12. }), keyed);

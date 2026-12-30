@@ -31,17 +31,20 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Color/ColorCorrect.h"
 #include "Engine/Nodes/Color/Grade.h"
+#include "Engine/ViewIdx.h"
 
-#include "Gui/ColorTrackballGlobalMode.h"
+#include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
 #include "Gui/ColorTrackballTarget.h"
+#include "Gui/EditModeController.h"
 #include "Gui/KnobGuiColor.h"
 
-#include "GlobalModeTestSupport.h"
+#include "EditModeTestSupport.h"
 
 NATRON_NAMESPACE_USING
 
@@ -70,8 +73,8 @@ gradeKnobs()
 
     knobs.push_back(makeKnobInfo(kGradeParamBlackPoint));
     knobs.push_back(makeKnobInfo(kGradeParamWhitePoint));
-    knobs.push_back(makeKnobInfo(kGradeParamBlack));
-    knobs.push_back(makeKnobInfo(kGradeParamWhite));
+    knobs.push_back(makeKnobInfo(kGradeParamLift));
+    knobs.push_back(makeKnobInfo(kGradeParamGain));
     knobs.push_back(makeKnobInfo(kGradeParamMultiply));
     knobs.push_back(makeKnobInfo(kGradeParamOffset));
     knobs.push_back(makeKnobInfo(kGradeParamGamma));
@@ -104,7 +107,7 @@ TEST(ColorTrackballTarget, GradeWithNothingTouchedPicksGain)
     int idx = pickTargetIndex(PLUGINID_NATRON_GRADE, knobs, -1);
 
     ASSERT_GE(idx, 0);
-    EXPECT_EQ(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_EQ(std::string(kGradeParamGain), knobs[idx].scriptName);
 }
 
 TEST(ColorTrackballTarget, ColorCorrectWithNothingTouchedPicksMasterGain)
@@ -158,7 +161,7 @@ TEST(ColorTrackballTarget, TouchedSecretKnobFallsThroughToPluginFallback)
     int idx = pickTargetIndex(PLUGINID_NATRON_GRADE, knobs, touchedIndex);
 
     ASSERT_GE(idx, 0);
-    EXPECT_EQ(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_EQ(std::string(kGradeParamGain), knobs[idx].scriptName);
 }
 
 TEST(ColorTrackballTarget, TouchedDisabledKnobFallsThroughToPluginFallback)
@@ -171,7 +174,7 @@ TEST(ColorTrackballTarget, TouchedDisabledKnobFallsThroughToPluginFallback)
     int idx = pickTargetIndex(PLUGINID_NATRON_GRADE, knobs, touchedIndex);
 
     ASSERT_GE(idx, 0);
-    EXPECT_EQ(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_EQ(std::string(kGradeParamGain), knobs[idx].scriptName);
 }
 
 TEST(ColorTrackballTarget, OutOfRangeTouchedIndexIsIgnored)
@@ -180,7 +183,7 @@ TEST(ColorTrackballTarget, OutOfRangeTouchedIndexIsIgnored)
     int idx = pickTargetIndex(PLUGINID_NATRON_GRADE, knobs, (int)knobs.size());
 
     ASSERT_GE(idx, 0);
-    EXPECT_EQ(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_EQ(std::string(kGradeParamGain), knobs[idx].scriptName);
 }
 
 TEST(ColorTrackballTarget, SecretGainFallsThroughToFirstVisibleKnob)
@@ -188,7 +191,7 @@ TEST(ColorTrackballTarget, SecretGainFallsThroughToFirstVisibleKnob)
     std::vector<ColorKnobInfo> knobs = gradeKnobs();
 
     for (std::size_t i = 0; i < knobs.size(); ++i) {
-        if (knobs[i].scriptName == kGradeParamWhite) {
+        if (knobs[i].scriptName == kGradeParamGain) {
             knobs[i].visible = false;
         }
     }
@@ -217,7 +220,7 @@ TEST(ColorTrackballTarget, DisabledGainFallsThroughToFirstEnabledKnob)
     std::vector<ColorKnobInfo> knobs = gradeKnobs();
 
     for (std::size_t i = 0; i < knobs.size(); ++i) {
-        if ((knobs[i].scriptName == kGradeParamWhite) || (knobs[i].scriptName == kGradeParamBlackPoint)) {
+        if ((knobs[i].scriptName == kGradeParamGain) || (knobs[i].scriptName == kGradeParamBlackPoint)) {
             knobs[i].enabled = false;
         }
     }
@@ -226,7 +229,7 @@ TEST(ColorTrackballTarget, DisabledGainFallsThroughToFirstEnabledKnob)
 
     ASSERT_GE(idx, 0);
     EXPECT_TRUE(knobs[idx].enabled);
-    EXPECT_NE(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_NE(std::string(kGradeParamGain), knobs[idx].scriptName);
     EXPECT_NE(std::string(kGradeParamBlackPoint), knobs[idx].scriptName);
 }
 
@@ -244,11 +247,11 @@ TEST(ColorTrackballTarget, AllDisabledKnobsPickNone)
 namespace {
 
 class ColorTrackballTargetLabelsTest
-    : public GlobalModeNodeTest {
+    : public EditModeNodeTest {
 protected:
     virtual void SetUp() OVERRIDE
     {
-        GlobalModeNodeTest::SetUp();
+        EditModeNodeTest::SetUp();
         _grade = create(PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
         ASSERT_TRUE(bool(_grade));
 
@@ -256,7 +259,7 @@ protected:
 
         ASSERT_TRUE(bool(std::dynamic_pointer_cast<KnobColor>(multiply)));
         _knobGui = std::make_shared<KnobGuiColor>(multiply, &container());
-        _target.reset(new ColorGlobalModeTarget(_knobGui));
+        _target.reset(new ColorEditModeTarget(_knobGui));
     }
 
     virtual void TearDown() OVERRIDE
@@ -264,12 +267,12 @@ protected:
         _target.reset();
         _knobGui.reset();
         _grade.reset();
-        GlobalModeNodeTest::TearDown();
+        EditModeNodeTest::TearDown();
     }
 
     NodePtr _grade;
     KnobGuiColorPtr _knobGui;
-    std::unique_ptr<ColorGlobalModeTarget> _target;
+    std::unique_ptr<ColorEditModeTarget> _target;
 };
 
 } // namespace
@@ -278,7 +281,7 @@ TEST_F(ColorTrackballTargetLabelsTest, SGivesHueAndSatLabels)
 {
     const QString minus(QChar(0x2212));
 
-    _target->setMode(eColorGlobalModeS);
+    _target->setMode(eColorEditModeS);
 
     const ColorTrackballRevealLabels labels = _target->directionLabels();
 
@@ -290,8 +293,8 @@ TEST_F(ColorTrackballTargetLabelsTest, SGivesHueAndSatLabels)
 
 TEST_F(ColorTrackballTargetLabelsTest, CGivesNoLabels)
 {
-    _target->setMode(eColorGlobalModeS);
-    _target->setMode(eColorGlobalModeC);
+    _target->setMode(eColorEditModeS);
+    _target->setMode(eColorEditModeC);
 
     const ColorTrackballRevealLabels labels = _target->directionLabels();
 
@@ -303,7 +306,7 @@ TEST_F(ColorTrackballTargetLabelsTest, CGivesNoLabels)
 
 TEST_F(ColorTrackballTargetLabelsTest, TAndVMatchTheRevealLabels)
 {
-    for (ColorGlobalModeEnum mode : { eColorGlobalModeT, eColorGlobalModeV }) {
+    for (ColorEditModeEnum mode : { eColorEditModeT, eColorEditModeV }) {
         _target->setMode(mode);
 
         const ColorTrackballRevealLabels expected = colorTrackballRevealDirectionLabels(mode);
@@ -314,4 +317,41 @@ TEST_F(ColorTrackballTargetLabelsTest, TAndVMatchTheRevealLabels)
         EXPECT_EQ(expected.top, labels.top);
         EXPECT_EQ(expected.bottom, labels.bottom);
     }
+}
+
+TEST_F(ColorTrackballTargetLabelsTest, HudValueShowsRgbaAtThreeDecimals)
+{
+    KnobColorPtr multiply = std::dynamic_pointer_cast<KnobColor>(_grade->getKnobByName(kGradeParamMultiply));
+
+    ASSERT_TRUE(bool(multiply));
+    ASSERT_EQ(4, multiply->getDimension());
+
+    const double v[4] = { 0.5, 0.25, 1., 0.75 };
+
+    for (int c = 0; c < 4; ++c) {
+        multiply->setValue(v[c], ViewSpec::all(), c);
+    }
+
+    ColorTrackballHudState state;
+
+    state.gear = 0.1;
+    _target->fillHudState(&state);
+    EXPECT_EQ(QString::fromUtf8("R 0.500   G 0.250   B 1.000   A 0.750"), colorTrackballHudValueText(state.values));
+}
+
+TEST_F(ColorTrackballTargetLabelsTest, HudValueOfAnRgbKnobHasNoAlpha)
+{
+    KnobColorPtr tint = _grade->getEffectInstance()->createColorKnob("tint", "Tint", 3);
+
+    ASSERT_TRUE(bool(tint));
+    tint->setValue(0.2, ViewSpec::all(), 0);
+    tint->setValue(0.4, ViewSpec::all(), 1);
+    tint->setValue(0.6, ViewSpec::all(), 2);
+
+    KnobGuiColorPtr gui = std::make_shared<KnobGuiColor>(tint, &container());
+    ColorEditModeTarget target(gui);
+    ColorTrackballHudState state;
+
+    target.fillHudState(&state);
+    EXPECT_EQ(QString::fromUtf8("R 0.200   G 0.400   B 0.600"), colorTrackballHudValueText(state.values));
 }

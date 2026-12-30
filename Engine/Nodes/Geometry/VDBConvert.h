@@ -40,9 +40,9 @@
 
 #define kVDBConvertParamGroup "group"
 #define kVDBConvertParamConvertTo "convertTo"
-#define kVDBConvertParamVDBClass "vdbClass"
-#define kVDBConvertParamVDBType "vdbType"
-#define kVDBConvertParamVDBPrecision "vdbPrecision"
+#define kVDBConvertParamVDBClass "VDBClass"
+#define kVDBConvertParamVDBType "VDBType"
+#define kVDBConvertParamVDBPrecision "VDBPrecision"
 #define kVDBConvertParamIsovalue "isovalue"
 #define kVDBConvertParamFogIsovalue "fogIsovalue"
 #define kVDBConvertParamPruneTolerance "pruneTolerance"
@@ -124,6 +124,7 @@ public:
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBConvert.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kVDBConvertInputs,

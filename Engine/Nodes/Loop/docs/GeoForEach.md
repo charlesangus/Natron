@@ -31,7 +31,7 @@ closes, or that several do, outputs its input and shows a warning.
   - **Fetch Input**: Source, the same in every iteration.
 
 Several GeoForEachBegins may open one loop, each with its own Method. For example, one extracts
-the piece and another fetches the metadata, which a GeoWrangle reads on its second input.
+the piece and another fetches the metadata, which a GeoKernel reads on its second input.
 
 Outside a cook of the loop, for example when a GeoForEachBegin is viewed on its own:
 
@@ -96,7 +96,7 @@ Each iteration sets these context variables, as `loop.*` and as `loops.<name>.*`
 | `svalue` | empty | empty | the string value, or empty |
 
 Knob drivers read these variables, so a GeoTransform with its translate driven by
-`loop.iteration` moves each iteration's geometry by a different amount. A GeoWrangle reading
+`loop.iteration` moves each iteration's geometry by a different amount. A GeoKernel reading
 `detail(1, "iteration")` from a Fetch Metadata GeoForEachBegin sees the same values.
 
 Each distinct piece and each iteration cooks, and is cached, separately. The nodes in the body

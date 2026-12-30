@@ -28,8 +28,8 @@
 #include <cassert>
 #include <stdexcept>
 
-#include <QtGlobal> // for Q_OS_*
 #include <QDebug>
+#include <QtGlobal> // for Q_OS_*
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QAction>
@@ -50,16 +50,18 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Global/StrUtils.h"
 
 #include "Gui/ActionShortcuts.h"
-#include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/EditModeController.h"
+#include "Gui/EditModeHoldTracker.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiPrivate.h"
 #include "Gui/KnobGuiColor.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/RenderStatsDialog.h"
 #include "Gui/ThemedIcon.h"
@@ -173,7 +175,7 @@ Gui::reloadProject()
     ProjectPtr proj = getApp()->getProject();
 
     if ( !proj->hasProjectBeenSavedByUser() ) {
-        Dialogs::errorDialog( tr("Reload project").toStdString(), tr("This project has not been saved yet").toStdString() );
+        Notifications::error(tr("Reload project").toStdString(), tr("This project has not been saved yet").toStdString());
 
         return;
     }
@@ -218,7 +220,8 @@ Gui::notifyGuiClosing()
 bool
 Gui::abortProject(bool quitApp,
                   bool warnUserIfSaveNeeded,
-                  bool blocking)
+                  bool blocking,
+                  bool keepLayout)
 {
     GuiAppInstancePtr app = getApp();
 
@@ -231,7 +234,7 @@ Gui::abortProject(bool quitApp,
     // stop viewers before anything else
     std::list<ViewerTab*> viewers = getViewersList();
     for (std::list<ViewerTab*>::iterator it = viewers.begin(); it != viewers.end(); ++it) {
-        (*it)->abortRendering();
+        (*it)->abortRendering(false);
     }
 
     // A joined client's work is in the host's project, so there is nothing of its own to save.
@@ -281,7 +284,9 @@ Gui::abortProject(bool quitApp,
             }
         }
         centerAllNodeGraphsWithTimer();
-        restoreDefaultLayoutUnlessKept();
+        if (!keepLayout) {
+            restoreDefaultLayoutUnlessKept();
+        }
         setGuiAboutToClose(false);
     }
 
@@ -357,7 +362,7 @@ Gui::createNodeGUI(NodePtr node,
         throw std::logic_error("");
     }
     NodeGuiPtr nodeGui = graph->createNodeGUI(node, args);
-    QObject::connect( node.get(), SIGNAL(labelChanged(QString)), this, SLOT(onNodeNameChanged(QString)) );
+    QObject::connect(node.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onNodeNameChanged(QString)));
     assert(nodeGui);
 
     return nodeGui;
@@ -518,6 +523,16 @@ Gui::createMenuActions()
 
     _imp->actionSaveAndIncrementVersion = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionSaveAndIncrVersion, kShortcutDescActionSaveAndIncrVersion, this);
     QObject::connect( _imp->actionSaveAndIncrementVersion, SIGNAL(triggered()), this, SLOT(saveAndIncrVersion()) );
+
+    _imp->actionVersionUpTake = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionVersionUpTake, kShortcutDescActionVersionUpTake, this);
+    _imp->actionVersionUpTake->setVisible(false);
+    _imp->actionVersionUpTake->setEnabled(false);
+    QObject::connect(_imp->actionVersionUpTake, SIGNAL(triggered()), this, SLOT(versionUpTake()));
+
+    _imp->actionSaveAsTake = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionSaveAsTake, kShortcutDescActionSaveAsTake, this);
+    _imp->actionSaveAsTake->setVisible(false);
+    _imp->actionSaveAsTake->setEnabled(false);
+    QObject::connect(_imp->actionSaveAsTake, SIGNAL(triggered()), this, SLOT(saveAsTake()));
 
     _imp->actionHostLiveSession = new QAction(tr("Host Live Session..."), this);
     _imp->actionHostLiveSession->setObjectName(QString::fromUtf8("actionHostLiveSession"));
@@ -707,18 +722,20 @@ Gui::createMenuActions()
     // as registerFloatingWindow() adds it), not an application one: every open project has its
     // own Gui and action, and two application shortcuts on one key are ambiguous, so neither
     // would fire. The action has no menu home; the per-row target button shows it in the UI.
-    _imp->actionColorTrackball = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionColorTrackball, kShortcutDescActionColorTrackball, this);
-    _imp->actionColorTrackball->setShortcutContext(Qt::WindowShortcut);
-    QObject::connect(_imp->actionColorTrackball, SIGNAL(triggered()), this, SLOT(onColorTrackballActionTriggered()));
-    addAction(_imp->actionColorTrackball);
+    _imp->actionEditMode = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionEditMode, kShortcutDescActionEditMode, this);
+    _imp->actionEditMode->setShortcutContext(Qt::WindowShortcut);
+    // Held, the shortcut opens the pie; repeats would read as fresh taps.
+    _imp->actionEditMode->setAutoRepeat(false);
+    QObject::connect(_imp->actionEditMode, SIGNAL(triggered()), this, SLOT(onEditModeActionTriggered()));
+    addAction(_imp->actionEditMode);
     // Every binding the user gave the action both engages the mode and, let through the mode's
     // own app-wide filter, exits it. QAction::changed() keeps this current across a rebind.
     {
-        ActionWithShortcut* action = _imp->actionColorTrackball;
-        ColorTrackballGlobalMode* mode = ColorTrackballGlobalMode::instanceFor(this);
+        ActionWithShortcut* action = _imp->actionEditMode;
+        EditModeController* mode = EditModeController::instanceFor(this);
         auto syncBindings = [action, mode]() {
             QList<QKeySequence> bindings;
-            const std::list<QKeySequence> bound = appPTR->getKeySequenceForAction(QString::fromUtf8(kShortcutGroupGlobal), QString::fromUtf8(kShortcutIDActionColorTrackball));
+            const std::list<QKeySequence> bound = appPTR->getKeySequenceForAction(QString::fromUtf8(kShortcutGroupGlobal), QString::fromUtf8(kShortcutIDActionEditMode));
 
             for (std::list<QKeySequence>::const_iterator it = bound.begin(); it != bound.end(); ++it) {
                 if (!it->isEmpty()) {
@@ -735,6 +752,23 @@ Gui::createMenuActions()
         };
         QObject::connect(action, &QAction::changed, action, syncBindings);
         syncBindings();
+
+        EditModeHoldTracker* tracker = mode->getHoldTracker();
+
+        QObject::connect(tracker, &EditModeHoldTracker::tapped, this, [this](const QPoint& origin) {
+            toggleEditModeAt(origin);
+        });
+        QObject::connect(tracker, &EditModeHoldTracker::held, mode, [mode](const QPoint& origin, const QPoint& pointer) {
+            mode->openPie(origin, pointer);
+        });
+        QObject::connect(tracker, &EditModeHoldTracker::released, this, [this, mode](const QPoint& origin) {
+            if (mode->releasePie() == EditModeController::ePieReleaseCentre) {
+                engageEditModeAt(origin);
+            }
+        });
+        QObject::connect(tracker, &EditModeHoldTracker::cancelled, mode, [mode]() {
+            mode->cancelPie();
+        });
     }
 
     _imp->menubar->addAction( _imp->menuFile->menuAction() );
@@ -763,8 +797,32 @@ Gui::createMenuActions()
     _imp->menuFile->addAction(_imp->actionSave_project);
     _imp->menuFile->addAction(_imp->actionSaveAs_project);
     _imp->menuFile->addAction(_imp->actionSaveAndIncrementVersion);
+    _imp->menuFile->addAction(_imp->actionVersionUpTake);
+    _imp->menuFile->addAction(_imp->actionSaveAsTake);
     _imp->menuFile->addAction(_imp->actionExportAsGroup);
     _imp->menuFile->addSeparator();
+    {
+        QAction* importTemplateAction = new QAction(tr("Import Template..."), this);
+        importTemplateAction->setObjectName(QString::fromUtf8("actionImportTemplate"));
+        QObject::connect(importTemplateAction, SIGNAL(triggered()), this, SLOT(importTemplate()));
+
+        QAction* defineTemplateAction = new QAction(tr("Define Template"), this);
+        defineTemplateAction->setObjectName(QString::fromUtf8("actionDefineTemplate"));
+        QObject::connect(defineTemplateAction, SIGNAL(triggered()), this, SLOT(defineTemplate()));
+        _imp->menuFile->addAction(defineTemplateAction);
+        _imp->menuFile->addAction(importTemplateAction);
+
+        _imp->menuUpdateFromTemplate = new Menu(tr("Update Template to Latest"), _imp->menuFile);
+        _imp->menuUpdateFromTemplate->setObjectName(QString::fromUtf8("menuUpdateFromTemplate"));
+        QObject::connect(_imp->menuUpdateFromTemplate, SIGNAL(aboutToShow()), this, SLOT(onUpdateFromTemplateMenuAboutToShow()));
+        _imp->menuFile->addAction(_imp->menuUpdateFromTemplate->menuAction());
+        onUpdateFromTemplateMenuAboutToShow();
+
+        QAction* compareAction = new QAction(tr("Compare with File..."), this);
+        compareAction->setObjectName(QString::fromUtf8("actionCompareWithFile"));
+        QObject::connect(compareAction, SIGNAL(triggered()), this, SLOT(compareWithFile()));
+        _imp->menuFile->addAction(compareAction);
+    }
     _imp->menuFile->addAction(_imp->actionHostLiveSession);
     _imp->menuFile->addAction(_imp->actionJoinLiveSession);
     _imp->menuFile->addAction(_imp->actionLeaveLiveSession);
@@ -829,6 +887,12 @@ Gui::createMenuActions()
 
     _imp->menuDisplay->addAction(_imp->actionProject_settings);
     _imp->menuDisplay->addAction(_imp->actionShowErrorLog);
+    QAction* actionShowMessages = new QAction(tr("Messages"), _imp->menuDisplay);
+    actionShowMessages->setObjectName(QString::fromUtf8("actionShowMessages"));
+    QObject::connect(actionShowMessages, &QAction::triggered, this, [this]() {
+        showMessagesPanel();
+    });
+    _imp->menuDisplay->addAction(actionShowMessages);
 #ifdef __NATRON_WIN32__
     _imp->menuDisplay->addAction(_imp->actionShowWindowsConsole);
 #endif
@@ -921,7 +985,7 @@ Gui::openHelpDocumentation()
         QDesktopServices::openUrl( QUrl(remoteUrl) );
         break;
     case 2:
-        Dialogs::informationDialog(tr("Missing documentation").toStdString(), tr("Missing documentation, please go to settings and select local or online documentation source.").toStdString(), true);
+        Notifications::info(tr("Missing documentation").toStdString(), tr("Missing documentation, please go to settings and select local or online documentation source.").toStdString(), true);
         break;
     }
 #else

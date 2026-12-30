@@ -102,7 +102,7 @@ try:
         return None
 
     def send_mouse(widget, etype, pos, button, buttons):
-        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def press(widget, pos):
@@ -280,16 +280,18 @@ try:
         require(rp is not None, "create RotoPaint", gt.plugin_problem("RotoPaint"))
         require(rp.getRotoContext() is not None, "the RotoPaint node has a roto context")
         _keep["rp"] = rp
-        rp.getParam("sizeSpinbox").setValue(BRUSH_PX)
-        rp.getParam("hardnessSpinbox").setValue(1.0)
-        rp.getParam("opacitySpinbox").setValue(1.0)
-        colour = rp.getParam("strokeColorButton")
+        rp.getParam("strokeSize").setValue(BRUSH_PX)
+        rp.getParam("strokeHardness").setValue(1.0)
+        rp.getParam("strokeOpacity").setValue(1.0)
+        colour = rp.getParam("strokeColor")
         for dim, v in enumerate((1.0, 0.0, 0.0)):
             colour.setValue(v, dim)
         if viewer.getInput(0) is not None:
             viewer.disconnectInput(0)
         require(viewer.connectInput(0, rp), "the Viewer shows the RotoPaint")
         QApplication.processEvents()
+        ok = yield from gt.wait_viewer_interface(rp)
+        require(ok, "the RotoPaint viewer interface is up")
         yield ("sleep", RENDER_MS)
 
         gl = viewer_gl()

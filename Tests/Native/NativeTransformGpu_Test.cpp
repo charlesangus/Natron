@@ -61,6 +61,7 @@
 #include "Engine/GpuRegionStrips.h"
 #include "Engine/GpuWeight.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/InverseWarpChain.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LibraryBinary.h"
@@ -241,7 +242,15 @@ TEST_F(NativeTransformGpuTest, EligibilityFollowsTheSupportedSettings)
             EXPECT_EQ(supported, effect->canRenderOnGpu(q)) << name << " draft";
             q.draftMode = false;
             q.hasConcatenatedInput = true;
-            EXPECT_FALSE(effect->canRenderOnGpu(q)) << name << " a transform concatenated from upstream";
+            q.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix };
+            EXPECT_EQ(supported, effect->canRenderOnGpu(q)) << name << " a transform concatenated from upstream";
+            q.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix | InverseWarpChain::eGpuStepSplineWarp | InverseWarpChain::eGpuStepLens };
+            EXPECT_EQ(supported, effect->canRenderOnGpu(q)) << name << " warps concatenated from upstream";
+            q.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix | InverseWarpChain::eGpuStepUnsupported };
+            EXPECT_FALSE(effect->canRenderOnGpu(q)) << name << " a warp with no GPU form concatenated from upstream";
+            q.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix };
+            q.mix = 0.5;
+            EXPECT_FALSE(effect->canRenderOnGpu(q)) << name << " a mix over a transform concatenated from upstream";
         }
         if (masked) {
             GpuQuery q = eligibleQuery();
@@ -264,7 +273,10 @@ TEST_F(NativeTransformGpuTest, EligibilityFollowsTheSupportedSettings)
         {
             GpuQuery q = eligibleQuery();
             q.hasConcatenatedInput = true;
-            EXPECT_FALSE(effect->canRenderOnGpu(q)) << name << " directional blur with a transform concatenated from upstream";
+            q.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix };
+            EXPECT_EQ(supported, effect->canRenderOnGpu(q)) << name << " directional blur with a transform concatenated from upstream";
+            q.concatenatedSteps = { InverseWarpChain::eGpuStepSplineWarp };
+            EXPECT_FALSE(effect->canRenderOnGpu(q)) << name << " directional blur with a warp concatenated from upstream";
         }
     }
 }
@@ -642,7 +654,9 @@ TEST_P(NativeTransformGpuFilterTest, ResamplingMatchesTheCpuRender)
     EXPECT_GT(nCompared, 0);
 }
 
-INSTANTIATE_TEST_CASE_P(Filters, NativeTransformGpuFilterTest, ::testing::Range(0, (int)Resampler::eFilterBicubic + 1));
+// Two instantiations, each registered as its own ctest test, so that each runs in about half the time.
+INSTANTIATE_TEST_CASE_P(FiltersFirstHalf, NativeTransformGpuFilterTest, ::testing::Range(0, ((int)Resampler::eFilterBicubic + 1) / 2));
+INSTANTIATE_TEST_CASE_P(FiltersSecondHalf, NativeTransformGpuFilterTest, ::testing::Range(((int)Resampler::eFilterBicubic + 1) / 2, (int)Resampler::eFilterBicubic + 1));
 
 namespace {
 
@@ -1154,8 +1168,10 @@ TEST_F(NativeTransformGpuTest, RotatedStripsMatchTheWholeRegionExactly)
 // so it stays on the CPU and renders as the CPU frame does.
 TEST_F(NativeTransformGpuTest, FilterParameterKnobsReachTheCpuAndGpuRenders)
 {
+#ifdef NATRON_HAVE_GPU
     std::unique_ptr<GpuParityRuntime> runtime;
     const bool hasGpu = createRuntime(runtime);
+#endif
     resetProject();
     NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
     ASSERT_TRUE(bool(source));
@@ -1183,6 +1199,7 @@ TEST_F(NativeTransformGpuTest, FilterParameterKnobsReachTheCpuAndGpuRenders)
     ASSERT_TRUE(bool(last));
     EXPECT_TRUE(sincLobesChangeTheRender(last, window, kTime));
 
+#ifdef NATRON_HAVE_GPU
     if (!hasGpu) {
         return;
     }
@@ -1204,9 +1221,12 @@ TEST_F(NativeTransformGpuTest, FilterParameterKnobsReachTheCpuAndGpuRenders)
     ASSERT_TRUE(setKnobValues(bicubic, kResamplerParamBicubicC, { 0.5 }));
     expectGpuMatchesCpu(*runtime, source, NodePtr(), bicubic, "bicubic b0 c0.5", &nCompared);
     EXPECT_GT(nCompared, 0);
+#endif
 }
 
-TEST_F(NativeTransformGpuTest, ConcatenatedTransformStaysOnTheCpu)
+// The second Transform resamples the source once through the concatenated matrix on the GPU,
+// which never renders the first.
+TEST_F(NativeTransformGpuTest, ConcatenatedTransformRendersOnTheGpu)
 {
     NodePtr source = createNode(QString::fromUtf8(kTestPluginIDParitySource));
     NodePtr first = makeNode();
@@ -1228,11 +1248,13 @@ TEST_F(NativeTransformGpuTest, ConcatenatedTransformStaysOnTheCpu)
         return;
     }
     ASSERT_TRUE(result.ok) << result.error;
-    EXPECT_FALSE(result.ranInRegion(second));
+    EXPECT_TRUE(result.ranInRegion(second));
+    EXPECT_EQ(0u, result.gpuTasksPerNode.count(first->getScriptName_mt_safe())) << "the concatenated Transform rendered";
+    EXPECT_TRUE(result.cpuFallbackReasons.empty());
 
     ASSERT_EQ(result.cpu.size(), result.gpu.size());
-    const ImageDiff diff = compareImages(result.cpu, result.gpu, ParityTolerance::exact());
-    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex;
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, ParityTolerance::resampling());
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
 }
 
 #define kFilterSpecOpPluginID "test.natron.built-in.GpuFilterSpecResampleOp"
@@ -1487,6 +1509,7 @@ protected:
     }
 };
 
+#ifdef NATRON_HAVE_GPU
 // Each new filter, through the FilterSpec the op reports, with and without Clamp and black outside,
 // on every scale above, against the CPU render over the same windows and mipmap levels as the
 // Transform sweep.
@@ -1556,3 +1579,4 @@ TEST_F(NativeFilterSpecGpuTest, MotionBlurMatchesTheCpuRenderWithAFilterSpec)
     expectGpuMatchesCpu(*runtime, source, NodePtr(), node, "sinc-lobes8 directional-blur", &nCompared, ParityTolerance::iir(), &exceptions);
     EXPECT_GT(nCompared, 0);
 }
+#endif // NATRON_HAVE_GPU

@@ -197,13 +197,25 @@ namespace YamlDetail {
                  const std::string& fullName,
                  BlobSink& sink,
                  std::set<std::string>* usedPaths,
-                 bool withIdentity)
+                 bool withIdentity,
+                 bool withOrigin)
         {
             em << YAML::BeginMap;
             if (withIdentity && !node.id.empty()) {
                 emitKey(em, "id");
                 em << YAML::Value;
                 emitString(em, node.id);
+            }
+            if (withOrigin && node.origin.isSet()) {
+                emitKey(em, "origin");
+                em << YAML::Value << YAML::Flow << YAML::BeginMap;
+                emitKey(em, "template");
+                em << YAML::Value;
+                emitString(em, node.origin.templateKey);
+                emitKey(em, "node");
+                em << YAML::Value;
+                emitString(em, node.origin.nodeId);
+                em << YAML::EndMap;
             }
             emitKey(em, "plugin");
             em << YAML::Value;
@@ -213,11 +225,6 @@ namespace YamlDetail {
             emitInt(em, node.pluginMajorVersion);
             emitInt(em, node.pluginMinorVersion);
             em << YAML::EndSeq;
-            if (node.label != node.scriptName) {
-                emitKey(em, "label");
-                em << YAML::Value;
-                emitString(em, node.label);
-            }
             if (withIdentity && !node.cacheID.empty()) {
                 emitKey(em, "cacheID");
                 em << YAML::Value;
@@ -245,6 +252,16 @@ namespace YamlDetail {
             }
             if (node.layout.hasOverlayColor) {
                 emitFloatTriple(em, "overlay", node.layout.overlayR, node.layout.overlayG, node.layout.overlayB);
+            }
+            if (!node.layout.knobHeights.empty()) {
+                emitKey(em, "knobHeights");
+                em << YAML::Value << YAML::Flow << YAML::BeginMap;
+                for (const std::pair<const std::string, int>& entry : node.layout.knobHeights) {
+                    emitKey(em, entry.first);
+                    em << YAML::Value;
+                    emitInt(em, entry.second);
+                }
+                em << YAML::EndMap;
             }
             if (!node.knobs.empty()) {
                 emitKey(em, "knobs");
@@ -295,7 +312,7 @@ namespace YamlDetail {
             if (!node.children.empty()) {
                 emitKey(em, "children");
                 em << YAML::Value;
-                emitNodeMap(em, node.children, fullName, sink, usedPaths, withIdentity);
+                emitNodeMap(em, node.children, fullName, sink, usedPaths, withIdentity, withOrigin);
             }
             em << YAML::EndMap;
         }
@@ -314,6 +331,15 @@ namespace YamlDetail {
             if (YAML::Node id = reader.get("id")) {
                 data.id = readString(id, context + ".id");
             }
+            if (YAML::Node origin = reader.get("origin")) {
+                MapReader originReader(origin, context + ".origin", warnings);
+                data.origin.templateKey = readString(originReader.get("template"), context + ".origin.template");
+                data.origin.nodeId = readString(originReader.get("node"), context + ".origin.node");
+                originReader.finish();
+                if (data.origin.templateKey.empty()) {
+                    fail(origin, context + ".origin", "an origin needs a template key");
+                }
+            }
             data.pluginID = readString(reader.get("plugin"), context + ".plugin");
             if (data.pluginID.empty()) {
                 fail(node, context, "a node needs a plugin ID");
@@ -324,11 +350,6 @@ namespace YamlDetail {
             }
             data.pluginMajorVersion = readInt(version[0], context + ".version");
             data.pluginMinorVersion = readInt(version[1], context + ".version");
-            if (YAML::Node label = reader.get("label")) {
-                data.label = readString(label, context + ".label");
-            } else {
-                data.label = scriptName;
-            }
             if (YAML::Node cacheID = reader.get("cacheID")) {
                 data.cacheID = readString(cacheID, context + ".cacheID");
             }
@@ -363,6 +384,12 @@ namespace YamlDetail {
                 data.layout.overlayR = values[0];
                 data.layout.overlayG = values[1];
                 data.layout.overlayB = values[2];
+            }
+            if (YAML::Node heights = reader.get("knobHeights")) {
+                MapReader heightsReader(heights, context + ".knobHeights", warnings);
+                for (const std::pair<std::string, YAML::Node>& entry : heightsReader.entries()) {
+                    data.layout.knobHeights[entry.first] = readInt(entry.second, context + ".knobHeights." + entry.first);
+                }
             }
             if (YAML::Node knobs = reader.get("knobs")) {
                 data.knobs = readKnobMap(knobs, context + ".knobs", warnings);
@@ -409,7 +436,8 @@ namespace YamlDetail {
                 const std::string& parentFullName,
                 BlobSink& sink,
                 std::set<std::string>* usedPaths,
-                bool withIdentity)
+                bool withIdentity,
+                bool withOrigin)
     {
         const std::vector<NodeSerializationPtr> sorted = sortedByScriptName(nodes, parentFullName);
         if (sorted.empty()) {
@@ -422,7 +450,7 @@ namespace YamlDetail {
             emitKey(em, node->scriptName);
             em << YAML::Value;
             const std::string fullName = parentFullName.empty() ? node->scriptName : parentFullName + "." + node->scriptName;
-            emitNode(em, *node, fullName, sink, usedPaths, withIdentity);
+            emitNode(em, *node, fullName, sink, usedPaths, withIdentity, withOrigin);
         }
         em << YAML::EndMap;
     }

@@ -47,13 +47,14 @@ public:
 
     U64 _nodeHashKey;
     double _time;
-    double _pixelAspect;
     int /*ViewIdx*/ _view; // store it locally as an int for easier serialization
     bool _draftMode;
     bool _frameVaryingOrAnimated;
 
-    //When true that means the image has been computed based on inputs using a mipmaplevel != 0
-    //hence it is probably not very high quality, even though the mipmap level is 0
+    // Set when the node rendered at full scale and pulled its inputs at the requested level rather
+    // than at scale one: a level-0 render of a node that supports render scale, or any render of one
+    // that does not. Exact keys stay apart, but forEachServingKey lets a finer flagged entry serve an
+    // unflagged request: its inputs were at least as fine as the request's would be.
     bool _fullScaleWithDownscaleInputs;
 
     unsigned int _mipmapLevel;
@@ -67,7 +68,6 @@ public:
              bool frameVaryingOrAnimated,
              double time,
              ViewIdx view,
-             double pixelAspect,
              bool draftMode,
              bool fullScaleWithDownscaleInputs);
 
@@ -95,9 +95,10 @@ public:
      * @brief Calls visitor with each key whose entry can answer a request, best first, until it
      * returns true, and returns whether it did. Levels run from coarsestMipmapLevel down to
      * finestMipmapLevel; within a level, layer before the RGBA that holds its channels, and within
-     * a layer, bitdepth before deeper ones.
+     * a layer, bitdepth before deeper ones. At levels finer than coarsestMipmapLevel, a key without
+     * the full-scale flag also visits the flagged key, after its own.
      *
-     * A miss costs one lookup per combination: at most 2 layers and 4 depths per level.
+     * A miss costs one lookup per combination: at most 2 flags, 2 layers and 4 depths per level.
      **/
     bool forEachServingKey(unsigned int coarsestMipmapLevel,
                            unsigned int finestMipmapLevel,
@@ -126,6 +127,9 @@ public:
 
     template<class Archive>
     void serialize(Archive & ar, const unsigned int version);
+
+private:
+    ImageKey withFullScale(bool fullScaleWithDownscaleInputs) const;
 };
 
 NATRON_NAMESPACE_EXIT

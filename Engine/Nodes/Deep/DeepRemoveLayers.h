@@ -42,7 +42,7 @@
 #define PLUGINID_NATRON_DEEPREMOVELAYERS "DeepRemoveLayers"
 
 #define kDeepRemoveLayersParamOperation "operation"
-#define kDeepRemoveLayersParamChannels "channels"
+#define kDeepRemoveLayersParamChannels "layers"
 
 NATRON_NAMESPACE_ENTER
 

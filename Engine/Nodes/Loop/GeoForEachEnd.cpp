@@ -44,12 +44,14 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/FrameArgsOverlay.h"
 #include "Engine/IsolatedJob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Loop/GeoForEachBegin.h"
+#include "Engine/Nodes/Loop/GeoForEachBench.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
@@ -84,10 +86,11 @@ feedbackRegistry()
     return registry;
 }
 
-// A helper of the merge's parallel cooks sets up its own frame instead of inheriting the calling
-// thread's TLS: the calling thread cooks iterations too, pushing and popping each body effect's
-// frame args while a helper's inherited copy would be reading them. It borrows the render's abort
-// state, so a body node polling aborted() stops mid-iteration on the helper as on the caller.
+// A helper of the merge's parallel cooks reads the frame args the calling thread had when it handed
+// the iterations out: the links of that chain never change, whatever the calling thread pushes for
+// the iterations it cooks itself. It does not inherit the calling thread's TLS, which those
+// iterations do write. It borrows the render's abort state, so a body node polling aborted() stops
+// mid-iteration on the helper as on the caller.
 struct LoopAbortState {
     bool isRenderResponseToUserInteraction = false;
     AbortableRenderInfoPtr abortInfo;
@@ -100,11 +103,14 @@ public:
                          const IsolatedJob* job,
                          int runnablePriority,
                          bool scheduledTask,
+                         const FrameArgsOverlayPtr& frameArgsHead,
                          const LoopAbortState& abort)
         : _frame(frameContext, 1, runnablePriority, scheduledTask)
         , _previousJob(IsolatedJob::exchangeCurrent(job))
         , _abort(abort.isRenderResponseToUserInteraction, abort.abortInfo, abort.treeRoot)
     {
+        // _frame puts the head it found back when it ends.
+        FrameArgsOverlay::exchangeHead(frameArgsHead);
     }
 
     ~HelperIterationScope()
@@ -121,7 +127,282 @@ private:
     EffectInstance::InheritedAbortScope _abort;
 };
 
+thread_local GeoForEachCook* tCurrentCook = NULL;
+thread_local GeoForEachIteration* tCurrentIteration = NULL;
+
+// Whether context holds anything base does not.
+bool
+differsFromBase(const RenderContextPtr& context,
+                const RenderContextPtr& base)
+{
+    if (!context || (context == base)) {
+        return false;
+    }
+    for (const RenderContext::Entry& entry : context->entries()) {
+        const RenderContextValue* shared = base ? base->find(entry.first) : NULL;
+        if (!shared || !renderContextValuesEqual(entry.second, *shared)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 } // anonymous namespace
+
+GeoForEachCook::GeoForEachCook(const GeoForEachEnd* end,
+                               const GeoForEachEnd::Settings& settings,
+                               const std::string& loopName,
+                               const RenderContextPtr& base)
+    : _settings(settings)
+    , _pieceVariables(GeoForEachEnd::pieceVariables(loopName))
+    , _base(base)
+    , _graphGeneration(LoopEnd::getGraphGeneration())
+    , _enclosing(tCurrentCook)
+    , _enclosingIteration(tCurrentIteration)
+{
+    for (const NodePtr& node : end->getBegins()) {
+        const EffectInstancePtr effect = node->getEffectInstance();
+        const GeoForEachBegin* begin = dynamic_cast<const GeoForEachBegin*>(effect.get());
+        if (begin && (begin->pairedEnd().get() == end)) {
+            _begins.push_back(effect);
+        }
+    }
+}
+
+GeoForEachCook::Scope::Scope(GeoForEachCook* cook)
+    : _previous(tCurrentCook)
+{
+    tCurrentCook = cook;
+}
+
+GeoForEachCook::Scope::~Scope()
+{
+    tCurrentCook = _previous;
+}
+
+GeoForEachCook*
+GeoForEachCook::current()
+{
+    return tCurrentCook;
+}
+
+GeoForEachCook*
+GeoForEachCook::of(const GeoForEachBegin* begin)
+{
+    for (GeoForEachCook* cook = tCurrentCook; cook; cook = cook->_enclosing) {
+        for (const EffectInstancePtr& opens : cook->_begins) {
+            if (opens.get() == begin) {
+                return (cook->_graphGeneration == LoopEnd::getGraphGeneration()) ? cook : NULL;
+            }
+        }
+    }
+
+    return NULL;
+}
+
+bool
+GeoForEachCook::variesPerIteration(const RenderContextPtr& context) const
+{
+    return differsFromBase(context, _base);
+}
+
+GeoDetailConstPtr
+GeoForEachCook::findIn(const KeptInputs& kept,
+                       const EffectInstancePtr& input,
+                       const RenderContextPtr& context,
+                       double time,
+                       ViewIdx view,
+                       bool byPassCache)
+{
+    const U64 contextKey = context ? context->hash() : 0;
+    const auto range = kept.equal_range(input.get());
+    for (auto it = range.first; it != range.second; ++it) {
+        const KeptInput& candidate = it->second;
+        if ((candidate.contextKey == contextKey) && (candidate.time == time) && (candidate.view == view) && (candidate.byPassCache == byPassCache)) {
+            return candidate.detail;
+        }
+    }
+
+    return GeoDetailConstPtr();
+}
+
+GeoDetailConstPtr
+GeoForEachCook::findInput(const EffectInstancePtr& input,
+                          const RenderContextPtr& context,
+                          double time,
+                          ViewIdx view,
+                          bool byPassCache) const
+{
+    return findIn(_inputs, input, context, time, view, byPassCache);
+}
+
+void
+GeoForEachCook::keepInput(const EffectInstancePtr& input,
+                          const RenderContextPtr& context,
+                          double time,
+                          ViewIdx view,
+                          bool byPassCache,
+                          const GeoDetailConstPtr& detail)
+{
+    if (_sealed || !detail || variesPerIteration(context)) {
+        return;
+    }
+    // Evaluating the input keeps it itself when it belongs to an enclosing iteration.
+    if (findInput(input, context, time, view, byPassCache)) {
+        return;
+    }
+    _inputs.emplace(input.get(), KeptInput { input, context ? context->hash() : 0, time, view, byPassCache, detail });
+}
+
+GeoDetailConstPtr
+GeoForEachCook::findEnclosingOutput(const EffectInstancePtr& effect,
+                                    const RenderContextPtr& context,
+                                    double time,
+                                    ViewIdx view,
+                                    bool byPassCache) const
+{
+    GeoDetailConstPtr found = findInput(effect, context, time, view, byPassCache);
+    if (!found && _sealed) {
+        std::lock_guard<std::mutex> lock(_lateMutex);
+        found = findIn(_late, effect, context, time, view, byPassCache);
+    }
+
+    return found;
+}
+
+void
+GeoForEachCook::keepEnclosingOutput(const EffectInstancePtr& effect,
+                                    const RenderContextPtr& context,
+                                    double time,
+                                    ViewIdx view,
+                                    bool byPassCache,
+                                    const GeoDetailConstPtr& detail)
+{
+    if (!_sealed) {
+        keepInput(effect, context, time, view, byPassCache, detail);
+
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_lateMutex);
+    if (!findIn(_late, effect, context, time, view, byPassCache)) {
+        _late.emplace(effect.get(), KeptInput { effect, context ? context->hash() : 0, time, view, byPassCache, detail });
+    }
+}
+
+const GeoPiecePartition*
+GeoForEachCook::findPartition(const GeoDetailConstPtr& detail) const
+{
+    for (const KeptPartition& kept : _partitions) {
+        if (kept.detail == detail) {
+            return kept.partition.get();
+        }
+    }
+
+    return NULL;
+}
+
+void
+GeoForEachCook::keepPartition(const GeoDetailConstPtr& detail,
+                              const GeoPiecePartitionConstPtr& partition)
+{
+    // A loop nested in this one's first iteration may ask from several threads, on all of which that
+    // loop is the current one.
+    if (!_sealed && (tCurrentCook == this)) {
+        _partitions.push_back(KeptPartition { detail, partition });
+    }
+}
+
+GeoForEachIteration::GeoForEachIteration(GeoForEachCook* cook,
+                                         GeoForEachIteration* enclosing,
+                                         const RenderContextPtr& base,
+                                         const RenderContextPtr& context)
+    : _cook(cook)
+    , _previous(tCurrentIteration)
+    , _enclosing((enclosing == tCurrentIteration) ? enclosing : NULL)
+    , _base(base)
+    , _context(context)
+{
+    tCurrentIteration = this;
+}
+
+GeoForEachIteration::~GeoForEachIteration()
+{
+    tCurrentIteration = _previous;
+}
+
+GeoForEachIteration*
+GeoForEachIteration::current()
+{
+    return tCurrentIteration;
+}
+
+bool
+GeoForEachIteration::agreesWith(const RenderContextPtr& context) const
+{
+    for (const RenderContext::Entry& entry : context->entries()) {
+        if (!entry.first.isOneUse()) {
+            continue;
+        }
+        const RenderContextValue* own = _context ? _context->find(entry.first) : NULL;
+        if (!own || !renderContextValuesEqual(entry.second, *own)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+GeoForEachIteration::handles(const RenderContextPtr& context) const
+{
+    for (const GeoForEachIteration* it = this; it && it->agreesWith(context); it = it->_enclosing) {
+        if (it->_cook || differsFromBase(context, it->_base)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+GeoDetailConstPtr
+GeoForEachIteration::find(const Output& output) const
+{
+    for (const GeoForEachIteration* it = this; it && it->agreesWith(output.context); it = it->_enclosing) {
+        if (differsFromBase(output.context, it->_base)) {
+            for (const Kept& kept : it->_kept) {
+                if ((kept.effect == output.effect.get()) && (kept.nodeHash == output.nodeHash) && (kept.time == output.time) && (kept.view == output.view) && (kept.byPassCache == output.byPassCache)) {
+                    return kept.detail;
+                }
+            }
+
+            return GeoDetailConstPtr();
+        }
+        if (it->_cook) {
+            if (GeoDetailConstPtr kept = it->_cook->findEnclosingOutput(output.effect, output.context, output.time, output.view, output.byPassCache)) {
+                return kept;
+            }
+        }
+    }
+
+    return GeoDetailConstPtr();
+}
+
+void
+GeoForEachIteration::keep(const Output& output,
+                          const GeoDetailConstPtr& detail)
+{
+    for (GeoForEachIteration* it = this; it && it->agreesWith(output.context); it = it->_enclosing) {
+        if (differsFromBase(output.context, it->_base)) {
+            it->_kept.push_back(Kept { output.effect.get(), output.nodeHash, output.time, output.view, output.byPassCache, detail });
+
+            return;
+        }
+        if (it->_cook) {
+            it->_cook->keepEnclosingOutput(output.effect, output.context, output.time, output.view, output.byPassCache, detail);
+        }
+    }
+}
 
 GeoForEachEnd::GeoForEachEnd(NodePtr node)
     : NativeEffectBase(node)
@@ -173,6 +454,24 @@ GeoForEachEnd::hiddenVariable(const std::string& loopName,
                               const std::string& name)
 {
     return RenderContextName("geoForEach." + loopName, name);
+}
+
+GeoForEachEnd::PieceVariables
+GeoForEachEnd::pieceVariables(const std::string& loopName)
+{
+    return PieceVariables { RenderContextName::oneUse("geoForEach." + loopName, kGeoForEachHiddenPiece),
+                            hiddenVariable(loopName, kGeoForEachHiddenPiece) };
+}
+
+const RenderContextValue*
+GeoForEachEnd::PieceVariables::find(const RenderContextPtr& context) const
+{
+    if (!context) {
+        return NULL;
+    }
+    const RenderContextValue* found = context->find(oneUse);
+
+    return found ? found : context->find(kept);
 }
 
 const std::vector<std::string>&
@@ -239,7 +538,7 @@ GeoForEachEnd::getBlockPreviewContext(const RenderContextPtr& base,
         count = wanted + 1;
     }
 
-    return iterationContext(base ? base : RenderContext::empty(), getLoopName(), iteration, count, time, false, GeoDetailConstPtr());
+    return iterationContext(base ? base : RenderContext::empty(), getLoopName(), iteration, count, time, ePieceNamingNone, GeoDetailConstPtr());
 }
 
 GeoForEachEnd::Settings
@@ -304,6 +603,14 @@ GeoForEachEnd::readSettings() const
     }
 
     return s;
+}
+
+GeoForEachIterationEnum
+GeoForEachEnd::getIterationMethod() const
+{
+    KnobChoicePtr iterationMethod = _iterationMethod.lock();
+
+    return iterationMethod ? (GeoForEachIterationEnum)iterationMethod->getValue() : Settings().iteration;
 }
 
 void
@@ -653,7 +960,9 @@ GeoForEachEnd::getOverriddenContextVariables(int inputNb) const
         overridden.add(RenderContextName::loop(name));
         overridden.add(RenderContextName::loops(loopName, name));
     }
-    overridden.add(hiddenVariable(loopName, kGeoForEachHiddenPiece));
+    const PieceVariables piece = pieceVariables(loopName);
+    overridden.add(piece.oneUse);
+    overridden.add(piece.kept);
     overridden.add(hiddenVariable(loopName, kGeoForEachHiddenFeedback));
 
     return overridden;
@@ -699,26 +1008,46 @@ GeoForEachEnd::fail(const std::string& message,
     return eStatusFailed;
 }
 
+GeoForEachEnd::IterationNames
+GeoForEachEnd::iterationNames(const std::string& loopName)
+{
+    IterationNames out;
+    for (const std::string& name : loopVariables()) {
+        out.loop.push_back(RenderContextName::loop(name));
+        out.loops.push_back(RenderContextName::loops(loopName, name));
+    }
+    out.piece = pieceVariables(loopName);
+    out.feedback = hiddenVariable(loopName, kGeoForEachHiddenFeedback);
+
+    return out;
+}
+
 RenderContextPtr
 GeoForEachEnd::iterationContext(const RenderContextPtr& base,
                                 const std::string& loopName,
                                 const Iteration& iteration,
                                 std::int64_t count,
                                 double frame,
-                                bool pieces,
+                                PieceNamingEnum pieceNaming,
+                                const GeoDetailConstPtr& feedback) const
+{
+    return iterationContext(base, iterationNames(loopName), iteration, count, frame, pieceNaming, feedback);
+}
+
+RenderContextPtr
+GeoForEachEnd::iterationContext(const RenderContextPtr& base,
+                                const IterationNames& names,
+                                const Iteration& iteration,
+                                std::int64_t count,
+                                double frame,
+                                PieceNamingEnum pieceNaming,
                                 const GeoDetailConstPtr& feedback) const
 {
     const double t = (count > 1) ? (double)iteration.index / (double)(count - 1) : 0.;
     RenderContext::Builder builder(base);
-    const RenderContextName names[2][8] = {
-        { RenderContextName::loop("iteration"), RenderContextName::loop("numiterations"), RenderContextName::loop("count"), RenderContextName::loop("t"),
-          RenderContextName::loop("value"), RenderContextName::loop("ivalue"), RenderContextName::loop("svalue"), RenderContextName::loop("frame") },
-        { RenderContextName::loops(loopName, "iteration"), RenderContextName::loops(loopName, "numiterations"), RenderContextName::loops(loopName, "count"),
-          RenderContextName::loops(loopName, "t"), RenderContextName::loops(loopName, "value"), RenderContextName::loops(loopName, "ivalue"),
-          RenderContextName::loops(loopName, "svalue"), RenderContextName::loops(loopName, "frame") },
-    };
 
-    for (const RenderContextName(&set)[8] : names) {
+    for (const std::vector<RenderContextName>* prefixed : { &names.loop, &names.loops }) {
+        const std::vector<RenderContextName>& set = *prefixed;
         builder.set(set[0], iteration.index)
             .set(set[1], count)
             .set(set[2], count)
@@ -728,15 +1057,15 @@ GeoForEachEnd::iterationContext(const RenderContextPtr& base,
             .set(set[6], iteration.svalue)
             .set(set[7], frame);
     }
-    if (pieces) {
-        builder.set(hiddenVariable(loopName, kGeoForEachHiddenPiece), iteration.piece);
-    } else {
-        builder.erase(hiddenVariable(loopName, kGeoForEachHiddenPiece));
+    builder.erase(names.piece.oneUse);
+    builder.erase(names.piece.kept);
+    if (pieceNaming != ePieceNamingNone) {
+        builder.set((pieceNaming == ePieceNamingOneUse) ? names.piece.oneUse : names.piece.kept, iteration.piece);
     }
     if (feedback) {
-        builder.set(hiddenVariable(loopName, kGeoForEachHiddenFeedback), (std::int64_t)publishFeedback(feedback));
+        builder.set(names.feedback, (std::int64_t)publishFeedback(feedback));
     } else {
-        builder.erase(hiddenVariable(loopName, kGeoForEachHiddenFeedback));
+        builder.erase(names.feedback);
     }
 
     return builder.build();
@@ -889,9 +1218,16 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     const LoopEndCooks::Scope running(&_cooks);
     const Settings s = readSettings();
     const std::string loopName = getLoopName();
+    const IterationNames names = iterationNames(loopName);
     const bool pieces = (s.iteration == eGeoForEachIteratePieces);
     const RenderContextPtr base = getCurrentRenderContext();
     EffectInstancePtr body = getInput(0);
+    const int benchThreads = GeoForEachBench::enabled() ? appPTR->getNCPUsAvailableForEffect() : 0;
+    GeoForEachBench::Stopwatch benchTotal;
+    GeoForEachBench::Stopwatch benchStage;
+    if (benchThreads > 0) {
+        GeoForEachBench::reset();
+    }
 
     if (!body || !body->producesGeometryData()) {
         return fail(tr("connect the loop body to Source.").toStdString(), errorMessage);
@@ -919,6 +1255,9 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
                 break;
             }
         }
+        if (benchThreads > 0) {
+            GeoForEachBench::print("source", benchThreads, benchStage.lap());
+        }
         if (!pieceSource) {
             return fail(tr("there is no geometry to split into pieces: connect the Piece input, or set a GeoForEachBegin "
                            "of this loop to Extract Piece or Point.")
@@ -927,6 +1266,9 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
         std::string partitionError;
         const GeoPiecePartitionConstPtr partition = GeoForEachPieces::partition(*pieceSource, s.pieces, &partitionError);
+        if (benchThreads > 0) {
+            GeoForEachBench::print("partition", benchThreads, benchStage.lap());
+        }
         if (!partition) {
             return fail(partitionError, errorMessage);
         }
@@ -993,6 +1335,10 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
     }
 
+    if (benchThreads > 0) {
+        GeoForEachBench::print("setup", benchThreads, benchStage.lap());
+    }
+
     if (run.empty()) {
         postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + (pieces ? tr("there are no pieces to iterate over.") : tr("there are no iterations.")).toStdString());
         *outputDetail = std::make_shared<const GeoDetail>();
@@ -1003,6 +1349,7 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     if ((s.gather == eGeoForEachGatherFeedback) && !s.singlePass) {
         // Holding previous keeps it findable by the next iteration's Fetch Feedback.
         GeoDetailConstPtr previous;
+        GeoForEachIteration* const enclosing = GeoForEachIteration::current();
         for (std::size_t k : run) {
             if (previous && !s.stopAttribute.empty()) {
                 const GeoAttribute* stop = previous->findAttribute(eGeoAttribClassDetail, s.stopAttribute);
@@ -1014,7 +1361,8 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
                     }
                 }
             }
-            const RenderContextPtr context = iterationContext(base, loopName, iterations[k], numIterations, args.time, pieces, previous);
+            const RenderContextPtr context = iterationContext(base, names, iterations[k], numIterations, args.time, pieces ? ePieceNamingKept : ePieceNamingNone, previous);
+            GeoForEachIteration open(NULL, enclosing, base, context);
             GeoDetailConstPtr result;
             std::string iterationError;
             const RenderRoIRetCode code = body->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view, args.byPassCache, context), &result, &iterationError);
@@ -1038,22 +1386,35 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     std::vector<GeoDetailConstPtr> results(run.size());
     std::vector<std::string> errors(run.size());
     std::vector<RenderRoIRetCode> codes(run.size(), eRenderRoIRetCodeOk);
+    GeoForEachCook shared(this, s, loopName, base);
+    // Single Pass cooks one iteration, so it has no other thread to wait on for the caches.
+    const PieceNamingEnum pieceNaming = !pieces ? ePieceNamingNone : (s.singlePass ? ePieceNamingKept : ePieceNamingOneUse);
     // Each iteration builds its own context as it starts, so an abort is not held up behind a
     // context for every iteration: at the largest counts that alone takes seconds.
     const auto cook = [&](std::size_t j) {
-        const RenderContextPtr context = iterationContext(base, loopName, iterations[run[j]], numIterations, args.time, pieces, GeoDetailConstPtr());
+        GeoForEachBench::ScopedTimer contextTimer(GeoForEachBench::eCounterContext);
+        const RenderContextPtr context = iterationContext(base, names, iterations[run[j]], numIterations, args.time, pieceNaming, GeoDetailConstPtr());
+        contextTimer.stop();
+        const GeoForEachCook::Scope cooking(&shared);
+        GeoForEachIteration open(&shared, shared.enclosingIteration(), base, context);
+        const GeoForEachBench::ScopedTimer evaluateTimer(GeoForEachBench::eCounterEvaluate);
         codes[j] = body->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view, args.byPassCache, context), &results[j], &errors[j]);
     };
 
     // The first iteration cooks alone, so what every iteration shares upstream of the
     // GeoForEachBegins is cooked once before the others start.
     cook(0);
+    shared.seal();
+    if (benchThreads > 0) {
+        GeoForEachBench::print("first", benchThreads, benchStage.lap());
+    }
     if ((codes[0] == eRenderRoIRetCodeOk) && (run.size() > 1)) {
         QThread* const callingThread = QThread::currentThread();
         const FrameRenderContext* const frameContext = AppTLS::currentFrameContext();
         const IsolatedJob* const job = IsolatedJob::current();
         const int runnablePriority = AppTLS::currentRunnablePriority();
         const bool scheduledTask = AppTLS::isRunningScheduledTask();
+        const FrameArgsOverlayPtr frameArgsHead = FrameArgsOverlay::currentHead();
         LoopAbortState abort;
         if (!getAbortState(&abort.isRenderResponseToUserInteraction, &abort.abortInfo, &abort.treeRoot)) {
             abort = LoopAbortState();
@@ -1062,7 +1423,8 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
         parallelForCancellable((int)run.size() - 1, appPTR->getNCPUsAvailableForEffect(), cancel, [&](int i) {
             std::optional<HelperIterationScope> helperScope;
             if (QThread::currentThread() != callingThread) {
-                helperScope.emplace(frameContext, job, runnablePriority, scheduledTask, abort);
+                const GeoForEachBench::ScopedTimer helperTimer(GeoForEachBench::eCounterHelperScope);
+                helperScope.emplace(frameContext, job, runnablePriority, scheduledTask, frameArgsHead, abort);
             }
             const std::size_t j = (std::size_t)i + 1;
             // On a helper, cancel.check() only sees the abort once the calling thread has polled
@@ -1074,6 +1436,9 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
             }
             cook(j);
         });
+    }
+    if (benchThreads > 0) {
+        GeoForEachBench::print("body", benchThreads, benchStage.lap());
     }
     if (aborted()) {
         return eStatusFailed;
@@ -1092,12 +1457,19 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     if (!merged) {
         return eStatusFailed;
     }
+    if (benchThreads > 0) {
+        GeoForEachBench::print("merge", benchThreads, benchStage.lap());
+    }
     if (warnings.empty()) {
         postMessage(eMessageTypeInfo, std::string());
     } else {
         postMessage(eMessageTypeWarning, getScriptName_mt_safe() + ": " + warnings.front());
     }
     *outputDetail = std::make_shared<const GeoDetail>(std::move(*merged));
+    if (benchThreads > 0) {
+        GeoForEachBench::print("total", benchThreads, benchTotal.lap());
+        GeoForEachBench::printCounters(benchThreads);
+    }
 
     return eStatusOK;
 } // GeoForEachEnd::renderGeometry

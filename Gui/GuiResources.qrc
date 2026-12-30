@@ -51,6 +51,7 @@
         <file alias="LICENSE-libpng.txt">../tools/license/components/LICENSE-libpng.txt</file>
         <file alias="LICENSE-libspeex.txt">../tools/license/components/LICENSE-libspeex.txt</file>
         <file alias="LICENSE-libtess.txt">../tools/license/components/LICENSE-libtess.txt</file>
+        <file alias="LICENSE-mikktspace.txt">../tools/license/components/LICENSE-mikktspace.txt</file>
         <file alias="LICENSE-Lucide.txt">../tools/license/components/LICENSE-Lucide.txt</file>
         <file alias="LICENSE-libtheora.txt">../tools/license/components/LICENSE-libtheora.txt</file>
         <file alias="LICENSE-libtiff.txt">../tools/license/components/LICENSE-libtiff.txt</file>
@@ -68,7 +69,7 @@
         <file alias="LICENSE-hoedown.txt">../tools/license/components/LICENSE-hoedown.txt</file>
         <file alias="LICENSE-yaml-cpp.txt">../tools/license/components/LICENSE-yaml-cpp.txt</file>
         <file alias="LICENSE-FastNoise2.txt">../tools/license/components/LICENSE-FastNoise2.txt</file>
-        <file alias="LICENSE-onnxruntime.txt">../tools/license/components/LICENSE-onnxruntime.txt</file>
+        <file alias="LICENSE-ncnn.txt">../tools/license/components/LICENSE-ncnn.txt</file>
         <file>Resources/Fonts/DroidSans-Bold.ttf</file>
         <file>Resources/Fonts/DroidSans.ttf</file>
         <file>Resources/Icons/lucide/aperture.svg</file>
@@ -79,6 +80,7 @@
         <file>Resources/Icons/lucide/arrow-right-to-line.svg</file>
         <file>Resources/Icons/lucide/arrow-right.svg</file>
         <file>Resources/Icons/lucide/arrow-up.svg</file>
+        <file>Resources/Icons/lucide/bell.svg</file>
         <file>Resources/Icons/lucide/blend.svg</file>
         <file>Resources/Icons/lucide/bold.svg</file>
         <file>Resources/Icons/lucide/box.svg</file>
@@ -277,6 +279,13 @@
         <file>Resources/Icons/natron/link-cursor.svg</file>
         <file>Resources/Icons/natron/link-mult-cursor.svg</file>
         <file>Resources/Icons/natron/look-through.svg</file>
+        <file>Resources/Icons/natron/kernel-arithmetic.svg</file>
+        <file>Resources/Icons/natron/kernel-constant.svg</file>
+        <file>Resources/Icons/natron/kernel-context.svg</file>
+        <file>Resources/Icons/natron/kernel-logic.svg</file>
+        <file>Resources/Icons/natron/kernel-noise.svg</file>
+        <file>Resources/Icons/natron/kernel-trigonometry.svg</file>
+        <file>Resources/Icons/natron/kernel-vector.svg</file>
         <file>Resources/Icons/natron/loop.svg</file>
         <file>Resources/Icons/natron/marker-break.svg</file>
         <file>Resources/Icons/natron/marker-c.svg</file>
@@ -305,10 +314,14 @@
         <file>Resources/Icons/natron/particle-render.svg</file>
         <file>Resources/Icons/natron/particle-speed-limit.svg</file>
         <file>Resources/Icons/natron/particle-wind.svg</file>
-        <file>Resources/Icons/natron/particle-wrangle.svg</file>
+        <file>Resources/Icons/natron/particle-kernel.svg</file>
         <file>Resources/Icons/natron/pick-edges.svg</file>
         <file>Resources/Icons/natron/pick-points.svg</file>
         <file>Resources/Icons/natron/pick-primitives.svg</file>
+        <file>Resources/Icons/natron/pick-vertices.svg</file>
+        <file>Resources/Icons/natron/uv-tear-off.svg</file>
+        <file>Resources/Icons/natron/uv-cut.svg</file>
+        <file>Resources/Icons/natron/uv-sew.svg</file>
         <file>Resources/Icons/natron/play-reverse.svg</file>
         <file>Resources/Icons/natron/point-markers.svg</file>
         <file>Resources/Icons/natron/point-numbers.svg</file>
@@ -333,6 +346,7 @@
         <file>Resources/Icons/natron/select-feather.svg</file>
         <file>Resources/Icons/natron/select-points.svg</file>
         <file>Resources/Icons/natron/show-grid.svg</file>
+        <file>Resources/Icons/natron/show-visualisers.svg</file>
         <file>Resources/Icons/natron/smooth-s.svg</file>
         <file>Resources/Icons/natron/snap.svg</file>
         <file>Resources/Icons/natron/tint-backfaces.svg</file>
@@ -341,7 +355,10 @@
         <file>Resources/Icons/natron/track-range.svg</file>
         <file>Resources/Icons/natron/transform-combined.svg</file>
         <file>Resources/Icons/natron/transform-space.svg</file>
+        <file>Resources/Icons/natron/uv-align.svg</file>
+        <file>Resources/Icons/natron/uv-straighten.svg</file>
         <file>Resources/Icons/natron/vdb.svg</file>
+        <file>Resources/Icons/natron/pyro.svg</file>
         <file>Resources/Icons/natron/vertex-markers.svg</file>
         <file>Resources/Icons/natron/vertex-numbers.svg</file>
         <file>Resources/Icons/natron/view-orthographic.svg</file>

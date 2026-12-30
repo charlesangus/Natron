@@ -35,6 +35,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoAttribReduce.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
 
@@ -59,7 +60,7 @@
 #define kGeoFuseParamGridType "gridType"
 #define kGeoFuseParamGridSpacing "gridSpacing"
 #define kGeoFuseParamGridLines "gridLines"
-#define kGeoFuseParamGridPower2 "gridPower2"
+#define kGeoFuseParamGridPower2 "gridPowerTwo"
 #define kGeoFuseParamGridOffset "gridOffset"
 #define kGeoFuseParamGridRounding "gridRounding"
 #define kGeoFuseParamGridTolerance "gridTolerance"
@@ -281,9 +282,9 @@ private:
     void updateVisibility();
     GeoFuseParams readParams(double time, ViewSpec view) const;
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _useTargetGroup;
-    KnobStringWPtr _targetGroup;
+    GeoGroupKnobs _targetGroup;
     KnobBoolWPtr _modifyTarget;
     KnobStringWPtr _positionAttribute;
     KnobChoiceWPtr _snapTo;

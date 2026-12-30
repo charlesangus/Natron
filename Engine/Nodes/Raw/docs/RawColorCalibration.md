@@ -40,39 +40,39 @@ setting and gamut compression in `Tests/Native/NativeRawColorCalibrationGpu_Test
 
 | darktable param | Knob | Notes |
 | --- | --- | --- |
-| | **Override File Defaults** (`catOverride`), off | first on the CAT tab; see Defaults |
+| | **Override** (`catOverride`), off | first on the CAT tab; see Defaults |
 | `adaptation` (CAT16) | **Adaptation** (`adaptation`): `linearBradford`, `cat16`, `nonLinearBradford`, `xyz`, `none` | CAT tab; disabled and CAT16 for the camera illuminant |
 | | **CCT** label (`approxCct`) | `_update_approx_cct()`'s text; not saved |
 | `illuminant` (D) | **Illuminant** (`illuminant`): `pipe`, `a`, `d`, `e`, `f`, `led`, `blackBody`, `custom`, `camera` | `camera` (as shot in camera) is listed for raw input only |
-| `illum_fluo` (F3) | **F Source** (`illumFluo`): `f1` to `f12` | shown for F |
-| `illum_led` (B5) | **LED Source** (`illumLed`): `b1` to `b5`, `bh1`, `rgb1`, `v1`, `v2` | shown for LED |
+| `illum_fluo` (F3) | **F Source** (`fSource`): `f1` to `f12` | shown for F |
+| `illum_led` (B5) | **LED Source** (`LEDSource`): `b1` to `b5`, `bh1`, `rgb1`, `v1`, `v2` | shown for LED |
 | `temperature` (5003) | **Temperature** (`temperature`), 1667 to 25000 K, slider 3000 to 7000 | shown for D and black body |
-| | **Hue** (`illumHue`), 0 to 360, and **Chroma** (`illumChroma`), 0 to 300, slider 0 to 100 | darktable's `illum_x`/`illum_y` sliders: the Luv hue and chroma of x, y; not saved; shown for custom |
-| `x`, `y` (0.333) | `illumX`, `illumY`, hidden | what a project saves for the custom illuminant |
-| `gamut` (1) | **Gamut Compression** (`gamut`), 0 to 12, slider 0 to 4 | |
-| `clip` (on) | **Clip Negative RGB from Gamut** (`clip`) | |
+| | **Hue** (`hue`), 0 to 360, and **Chroma** (`chroma`), 0 to 300, slider 0 to 100 | darktable's `illum_x`/`illum_y` sliders: the Luv hue and chroma of x, y; not saved; shown for custom |
+| `x`, `y` (0.333) | `illuminantX`, `illuminantY`, hidden | what a project saves for the custom illuminant |
+| `gamut` (1) | **Gamut Compression** (`gamutCompression`), 0 to 12, slider 0 to 4 | |
+| `clip` (on) | **Clip Negative RGB** (`clipNegativeRGB`) | |
 | `red`, `green`, `blue` (identity) | **Input R/G/B** (`redR` ... `blueB`), -2 to 2, on the R, G and B tabs | |
 | `normalize_R/G/B` (off) | **Normalize Channels** (`redNormalize`, `greenNormalize`, `blueNormalize`) | |
 | `saturation` (0) | **Input R/G/B** (`saturationR` ...), slider -1 to 1, Colorfulness tab | |
 | `normalize_sat` (off) | **Normalize Channels** (`saturationNormalize`) | |
-| `version` (v3) | **Saturation Algorithm** (`saturationVersion`): `v1`, `v2`, `v3` | as darktable, shown only when a project saved v1 or v2 |
+| `version` (v3) | **Version** (`saturationVersion`): `v1`, `v2`, `v3` | as darktable, shown only when a project saved v1 or v2 |
 | `lightness` (0) | **Input R/G/B** (`lightnessR` ...), slider -1 to 1, Brightness tab | |
 | `normalize_light` (off) | **Normalize Channels** (`lightnessNormalize`) | |
 | `grey` (0) | **Input R/G/B** (`greyR` ...), slider 0 to 1, Gray tab | |
 | `normalize_grey` (off) | **Normalize Channels** (`greyNormalize`) | |
 | | **Preset** (`preset`) and **Apply** (`applyPreset`) | above the tabs; see Presets |
-| conf `use_mixing` (on) | **Take Channel Mixing Into Account** (`spotUseMixing`) | Area Color Mapping group of the CAT tab; per node |
-| GUI `spot_mode` (correction) | **Area Mode** (`spotMode`): `correction`, `measure` | per node, saved |
+| conf `use_mixing` (on) | **Use Mixing** (`spotUseMixing`) | Spot group of the CAT tab; per node |
+| GUI `spot_mode` (correction) | **Mode** (`spotMode`): `correction`, `measure` | per node, saved |
 | GUI `Lch_origin` | **Input** label (`spotInput`) | the picked L, h, c; not saved |
-| conf `lightness` (50) | **Target Lightness** (`spotLightness`), 0 to 100 | per node |
-| conf `hue` (0) | **Target Hue** (`spotHue`), 0 to 360 | per node |
-| conf `chroma` (0) | **Target Chroma** (`spotChroma`), 0 to 128 | per node |
-| colour picker box | **Area Bottom Left** (`spotBottomLeft`), **Area Size** (`spotSize`) | drawn as a rectangle on the viewer; 2% to 98% of the input's format until moved |
+| conf `lightness` (50) | **Lightness** (`spotLightness`), 0 to 100 | per node |
+| conf `hue` (0) | **Hue** (`spotHue`), 0 to 360 | per node |
+| conf `chroma` (0) | **Chroma** (`spotChroma`), 0 to 128 | per node |
+| colour picker box | **Bottom Left** (`spotBottomLeft`), **Size** (`spotSize`) | drawn as a rectangle on the viewer; 2% to 98% of the input's format until moved |
 | colour picker | **Pick** (`pick`) | |
 
 ## Defaults
 
-`reload_defaults()`: with **Override File Defaults** off the adaptation, illuminant, temperature
+`reload_defaults()`: with **Override** off the adaptation, illuminant, temperature
 and x, y come from the input and are shown, greyed out, on the knobs; turning it on keeps the
 shown values for editing. darktable's rules:
 
@@ -117,12 +117,12 @@ and B, and takes the mean to XYZ (D50) through the working space's matrix. It is
 the values it writes stay until the next pick, and nothing re-reads the input at render.
 
 - **Measure** adapts the mean from the illuminant the node uses (the file's while Override File
-  Defaults is off) to D50, mixes it by the R, G and B rows when Take Channel Mixing Into Account
+  Defaults is off) to D50, mixes it by the R, G and B rows when Use Mixing
   is on, and writes its lightness, hue and chroma into the targets.
 - **Correction** solves target / input = D50 / illuminant in the adaptation's LMS space, both at
-  Y = 1, after undoing the R, G and B mix on the target when Take Channel Mixing Into Account is
+  Y = 1, after undoing the R, G and B mix on the target when Use Mixing is
   on. It writes the result as a custom illuminant (x, y, and the nearest temperature) and turns
-  Override File Defaults on so that it is used. Only the chromaticity is matched: the lightness
+  Override on so that it is used. Only the chromaticity is matched: the lightness
   target does not change the illuminant.
 - As `_spot_settings_changed_callback()` does, editing the area mode, the mixing toggle or a
   target in correction mode maps the last pick of the session to the new target.
@@ -192,11 +192,11 @@ Generated by `python3 -I tools/raw/parity-audit.py --write-docs` from
 | param normalize_light "normalize channels" | lightnessNormalize | FALSE | off | mapped |
 | param normalize_grey "normalize channels" | greyNormalize | FALSE | off | mapped |
 | param illuminant | illuminant | DT_ILLUMINANT_D; from the image for raw input (reload_defaults) | from the image | mapped |
-| param illum_fluo "F source" | illumFluo | DT_ILLUMINANT_FLUO_F3 | f3 | mapped |
-| param illum_led "LED source" | illumLed | DT_ILLUMINANT_LED_B5 | b5 | mapped |
+| param illum_fluo "F source" | fSource | DT_ILLUMINANT_FLUO_F3 | f3 | mapped |
+| param illum_led "LED source" | LEDSource | DT_ILLUMINANT_LED_B5 | b5 | mapped |
 | param adaptation | adaptation | DT_ADAPTATION_CAT16; from the image (reload_defaults) | from the image | mapped |
-| param x | illumX, illumHue (saved as illumX, shown as the Luv hue) | 0.333; from the image for raw input | from the image | mapped |
-| param y | illumY, illumChroma (saved as illumY, shown as the Luv chroma) | 0.333; from the image for raw input | from the image | mapped |
+| param x | illuminantX, hue (saved as illuminantX, shown as the Luv hue) | 0.333; from the image for raw input | from the image | mapped |
+| param y | illuminantY, chroma (saved as illuminantY, shown as the Luv chroma) | 0.333; from the image for raw input | from the image | mapped |
 | param temperature | temperature | 5003; from the image for raw input | from the image | mapped |
 | param gamut "gamut compression" | gamut | 1.0 | 1.0 | mapped |
 | param clip "clip negative RGB from gamut" | clip | TRUE | on | mapped |
@@ -213,27 +213,27 @@ Generated by `python3 -I tools/raw/parity-audit.py --write-docs` from
 | enum DT_ILLUMINANT_BB "Planckian (black body)" | illuminant=blackBody |  |  | mapped |
 | enum DT_ILLUMINANT_CUSTOM "custom" | illuminant=custom |  |  | mapped |
 | enum DT_ILLUMINANT_CAMERA "as shot in camera" | illuminant=camera (raw input only) |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F1 "F1 (Daylight 6430 K) – medium CRI" | illumFluo=f1 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F2 "F2 (Cool White 4230 K) – medium CRI" | illumFluo=f2 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F3 "F3 (White 3450 K) – medium CRI" | illumFluo=f3 | default |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F4 "F4 (Warm White 2940 K) – medium CRI" | illumFluo=f4 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F5 "F5 (Daylight 6350 K) – medium CRI" | illumFluo=f5 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F6 "F6 (Lite White 4150 K) – medium CRI" | illumFluo=f6 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F7 "F7 (D65 simulator 6500 K) – high CRI" | illumFluo=f7 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F8 "F8 (D50 simulator 5000 K) – high CRI" | illumFluo=f8 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F9 "F9 (Cool White Deluxe 4150 K) – high CRI" | illumFluo=f9 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F10 "F10 (Tuned RGB 5000 K) – low CRI" | illumFluo=f10 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F11 "F11 (Tuned RGB 4000 K) – low CRI" | illumFluo=f11 |  |  | mapped |
-| enum DT_ILLUMINANT_FLUO_F12 "F12 (Tuned RGB 3000 K) – low CRI" | illumFluo=f12 |  |  | mapped |
-| enum DT_ILLUMINANT_LED_B1 "B1 (Blue 2733 K)" | illumLed=b1 |  |  | mapped |
-| enum DT_ILLUMINANT_LED_B2 "B2 (Blue 2998 K)" | illumLed=b2 |  |  | mapped |
-| enum DT_ILLUMINANT_LED_B3 "B3 (Blue 4103 K)" | illumLed=b3 |  |  | mapped |
-| enum DT_ILLUMINANT_LED_B4 "B4 (Blue 5109 K)" | illumLed=b4 |  |  | mapped |
-| enum DT_ILLUMINANT_LED_B5 "B5 (Blue 6598 K)" | illumLed=b5 | default |  | mapped |
-| enum DT_ILLUMINANT_LED_BH1 "BH1 (Blue-Red hybrid 2851 K)" | illumLed=bh1 |  |  | mapped |
-| enum DT_ILLUMINANT_LED_RGB1 "RGB1 (RGB 2840 K)" | illumLed=rgb1 |  |  | mapped |
-| enum DT_ILLUMINANT_LED_V1 "V1 (Violet 2724 K)" | illumLed=v1 |  |  | mapped |
-| enum DT_ILLUMINANT_LED_V2 "V2 (Violet 4070 K)" | illumLed=v2 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F1 "F1 (Daylight 6430 K) – medium CRI" | fSource=f1 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F2 "F2 (Cool White 4230 K) – medium CRI" | fSource=f2 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F3 "F3 (White 3450 K) – medium CRI" | fSource=f3 | default |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F4 "F4 (Warm White 2940 K) – medium CRI" | fSource=f4 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F5 "F5 (Daylight 6350 K) – medium CRI" | fSource=f5 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F6 "F6 (Lite White 4150 K) – medium CRI" | fSource=f6 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F7 "F7 (D65 simulator 6500 K) – high CRI" | fSource=f7 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F8 "F8 (D50 simulator 5000 K) – high CRI" | fSource=f8 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F9 "F9 (Cool White Deluxe 4150 K) – high CRI" | fSource=f9 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F10 "F10 (Tuned RGB 5000 K) – low CRI" | fSource=f10 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F11 "F11 (Tuned RGB 4000 K) – low CRI" | fSource=f11 |  |  | mapped |
+| enum DT_ILLUMINANT_FLUO_F12 "F12 (Tuned RGB 3000 K) – low CRI" | fSource=f12 |  |  | mapped |
+| enum DT_ILLUMINANT_LED_B1 "B1 (Blue 2733 K)" | LEDSource=b1 |  |  | mapped |
+| enum DT_ILLUMINANT_LED_B2 "B2 (Blue 2998 K)" | LEDSource=b2 |  |  | mapped |
+| enum DT_ILLUMINANT_LED_B3 "B3 (Blue 4103 K)" | LEDSource=b3 |  |  | mapped |
+| enum DT_ILLUMINANT_LED_B4 "B4 (Blue 5109 K)" | LEDSource=b4 |  |  | mapped |
+| enum DT_ILLUMINANT_LED_B5 "B5 (Blue 6598 K)" | LEDSource=b5 | default |  | mapped |
+| enum DT_ILLUMINANT_LED_BH1 "BH1 (Blue-Red hybrid 2851 K)" | LEDSource=bh1 |  |  | mapped |
+| enum DT_ILLUMINANT_LED_RGB1 "RGB1 (RGB 2840 K)" | LEDSource=rgb1 |  |  | mapped |
+| enum DT_ILLUMINANT_LED_V1 "V1 (Violet 2724 K)" | LEDSource=v1 |  |  | mapped |
+| enum DT_ILLUMINANT_LED_V2 "V2 (Violet 4070 K)" | LEDSource=v2 |  |  | mapped |
 | enum DT_ADAPTATION_LINEAR_BRADFORD "linear Bradford (ICC v4)" | adaptation=linearBradford |  |  | mapped |
 | enum DT_ADAPTATION_CAT16 "CAT16 (CIECAM16)" | adaptation=cat16 | default |  | mapped |
 | enum DT_ADAPTATION_FULL_BRADFORD "non-linear Bradford" | adaptation=nonLinearBradford |  |  | mapped |
@@ -266,11 +266,11 @@ Generated by `python3 -I tools/raw/parity-audit.py --write-docs` from
 | gui recompute button | calibrate (Calibrate computes and accepts in one step) |  |  | mapped |
 | gui delta E label | checkerReport |  |  | mapped |
 | gui CCT label | approxCct |  |  | mapped |
-| gui illuminant hue slider | illumHue |  |  | mapped |
-| gui illuminant chroma slider | illumChroma |  |  | mapped |
+| gui illuminant hue slider | hue |  |  | mapped |
+| gui illuminant chroma slider | chroma |  |  | mapped |
 | gui input color label | spotInput |  |  | mapped |
 | gui color swatches | N/A: cosmetic GUI: the illuminant, origin and target swatches; the CCT and Input labels give their values |  |  | N/A |
-| gui notebook pages | catTab, redTab, greenTab, blueTab, colorfulnessTab, brightnessTab, grayTab |  |  | mapped |
+| gui notebook pages | CAT, red, green, blue, saturation, lightness, grey |  |  | mapped |
 | | catOverride | | | EXTRA: while off, illuminant, adaptation, temperature and x/y show the file-derived defaults; darktable stores them in its params instead |
 | | checkerCornerEnable | | | EXTRA: hidden; the corner-pin viewer interact for the chart corners needs it (checkerCornerEnable1 to 4) |
 | | checkerOverlayPoints | | | EXTRA: hidden; the corner-pin viewer interact for the chart corners needs it |

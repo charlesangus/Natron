@@ -79,6 +79,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Lut.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/OutputSchedulerThread.h"
@@ -108,10 +109,12 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/LiveSessionUsersPanel.h"
 #include "Gui/Menu.h"
 #include "Gui/MessageBox.h"
+#include "Gui/MessagesPanel.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/PreferencesPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
@@ -160,6 +163,8 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , actionSaveAs_project(0)
     , actionExportAsGroup(0)
     , actionSaveAndIncrementVersion(0)
+    , actionVersionUpTake(0)
+    , actionSaveAsTake(0)
     , actionHostLiveSession(0)
     , actionJoinLiveSession(0)
     , actionLeaveLiveSession(0)
@@ -193,7 +198,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , actionNextTab(0)
     , actionPrevTab(0)
     , actionCloseTab(0)
-    , actionColorTrackball(0)
+    , actionEditMode(0)
     , actionHelpWebsite(0)
     , actionHelpForum(0)
     , actionHelpIssues(0)
@@ -220,8 +225,14 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _curveEditor(0)
     , _progressPanel(0)
     , _sceneGraphPanel(0)
+    , mergeConflictBadged()
+    , menuUpdateFromTemplate(0)
+    , graphComparison()
+    , graphComparisonDescription()
     , _geoSpreadsheetPanel(0)
+    , _photoLibraryPanel(0)
     , _assetGalleryPanel(0)
+    , _messagesPanel(0)
     , _liveSessionPresence(0)
     , _liveSessionUsersPanel(0)
     , _dopeSheetEditor(0)
@@ -229,6 +240,9 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _toolbarMode(eToolbarModeUniversal)
     , _toolbarModeButton(0)
     , _toolbarModeFallback(false)
+    , _networkModeAction(0)
+    , _networkModeLabel()
+    , _networkModeIcon()
     , _propertiesBin(0)
     , _propertiesScrollArea(0)
     , _propertiesContainer(0)
@@ -276,6 +290,10 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , currentPanelFocusEventRecursion(0)
     , keyPressEventHasVisitedFocusWidget(false)
     , keyUpEventHasVisitedFocusWidget(false)
+    , modifierKeyEventViewer(0)
+    , modifierKeyEvent(0)
+    , modifierKeyEventType(0)
+    , modifierKeyEventKey(0)
     , applicationConsoleVisible(true)
 {
 }
@@ -482,6 +500,16 @@ GuiPrivate::createSceneGraphPanelGui()
 }
 
 void
+GuiPrivate::createPhotoLibraryPanelGui()
+{
+    _photoLibraryPanel = new PhotoLibraryPanel(_gui);
+    _photoLibraryPanel->setScriptName("photoLibrary");
+    _photoLibraryPanel->setLabel(tr("Stills Library").toStdString());
+    _photoLibraryPanel->setVisible(false);
+    _gui->registerTab(_photoLibraryPanel, _photoLibraryPanel);
+}
+
+void
 GuiPrivate::createLiveSessionUsersPanelGui()
 {
     _liveSessionPresence = new LiveSessionPresenceTracker(_gui);
@@ -510,6 +538,16 @@ GuiPrivate::createAssetGalleryPanelGui()
     _assetGalleryPanel->setLabel(tr("Asset Gallery").toStdString());
     _assetGalleryPanel->setVisible(false);
     _gui->registerTab(_assetGalleryPanel, _assetGalleryPanel);
+}
+
+void
+GuiPrivate::createMessagesPanelGui()
+{
+    _messagesPanel = new MessagesPanel(_gui);
+    _messagesPanel->setScriptName("messages");
+    _messagesPanel->setLabel(tr("Messages").toStdString());
+    _messagesPanel->setVisible(false);
+    _gui->registerTab(_messagesPanel, _messagesPanel);
 }
 
 TabWidget*
@@ -641,16 +679,16 @@ struct ToolbarModeDesc {
     // The nodes menu grouping whose submenus get the buttons, null for the Universal buttons.
     const char* grouping;
     // Further groupings the mode shows as one button each, after the grouping's own buttons.
-    const char* extraGroupings[2];
+    const char* extraGroupings[3];
     const char* lucideIcon;
     const char* shortcutID;
     const char* shortcutDescription;
 };
 
 const ToolbarModeDesc toolbarModes[] = {
-    { eToolbarModeUniversal, "universal", nullptr, { nullptr, nullptr }, "layout-grid", kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
-    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, { nullptr, nullptr }, "box", kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
-    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, { PLUGIN_GROUP_VDB, PLUGIN_GROUP_PARTICLES }, "shapes", kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
+    { eToolbarModeUniversal, "universal", nullptr, { nullptr, nullptr, nullptr }, "layout-grid", kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
+    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, { nullptr, nullptr, nullptr }, "box", kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
+    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, { PLUGIN_GROUP_VDB, PLUGIN_GROUP_PYRO, PLUGIN_GROUP_PARTICLES }, "shapes", kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
 };
 
 const ToolbarModeDesc&
@@ -735,6 +773,11 @@ GuiPrivate::createToolbarModeButton()
         });
         _toolbarModeActions.push_back(action);
     }
+    _networkModeAction = new QAction(menu);
+    _networkModeAction->setCheckable(true);
+    _networkModeAction->setVisible(false);
+    group->addAction(_networkModeAction);
+    menu->addAction(_networkModeAction);
     button->setMenu(menu);
 
     _toolBox->addWidget(button);
@@ -747,6 +790,21 @@ void
 GuiPrivate::refreshToolbarModeButton()
 {
     if (!_toolbarModeButton) {
+        return;
+    }
+    if (_networkModeAction) {
+        _networkModeAction->setVisible(!_networkModeLabel.isEmpty());
+    }
+    // Inside a network the toolbox lists its node types whatever the saved mode, which comes back
+    // on leaving it.
+    if (!_networkModeLabel.isEmpty() && _networkModeAction) {
+        const QString text = tr("Toolbar Mode: %1").arg(_networkModeLabel);
+        _networkModeAction->setText(text);
+        _networkModeAction->setIcon(_networkModeIcon);
+        _networkModeAction->setChecked(true);
+        _toolbarModeButton->setIcon(_networkModeIcon);
+        _toolbarModeButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(text, NATRON_NAMESPACE::WhiteSpaceNormal));
+
         return;
     }
     // The saved mode stays checked so that it comes back once its category has submenus.
@@ -954,20 +1012,62 @@ networkTargetIcon(const std::string& target)
     return QIcon(pixmap);
 }
 
+// The actions by category, each sorted by text; the node types with none are under the empty one.
+std::map<QString, std::vector<QAction*>>
+networkActionsByCategory(const std::vector<QAction*>& actions)
+{
+    std::map<QString, std::vector<QAction*>> byCategory;
+    for (QAction* action : actions) {
+        byCategory[action->property(kNodesMenuPropNetworkCategory).toString()].push_back(action);
+    }
+    for (std::pair<const QString, std::vector<QAction*>>& entry : byCategory) {
+        std::sort(entry.second.begin(), entry.second.end(), actionTextLessThan);
+    }
+
+    return byCategory;
+}
+
+// A category of target's node types with an icon of its own; null for none.
+const char*
+networkCategoryIconPath(const std::string& target,
+                        const QString& category)
+{
+    static const struct
+    {
+        const char* target;
+        const char* category;
+        const char* iconPath;
+    } kCategoryIcons[] = {
+        { kKernelTarget, "Arithmetic", NATRON_ICONS_PATH "natron/kernel-arithmetic.svg" },
+        { kKernelTarget, "Constant", NATRON_ICONS_PATH "natron/kernel-constant.svg" },
+        { kKernelTarget, "Context", NATRON_ICONS_PATH "natron/kernel-context.svg" },
+        { kKernelTarget, "Logic", NATRON_ICONS_PATH "natron/kernel-logic.svg" },
+        { kKernelTarget, "Matrix", NATRON_ICONS_PATH "lucide/table.svg" },
+        { kKernelTarget, "Noise", NATRON_ICONS_PATH "natron/kernel-noise.svg" },
+        { kKernelTarget, "Structure", NATRON_ICONS_PATH "natron/loop.svg" },
+        { kKernelTarget, "Trigonometry", NATRON_ICONS_PATH "natron/kernel-trigonometry.svg" },
+        { kKernelTarget, "Vector", NATRON_ICONS_PATH "natron/kernel-vector.svg" },
+    };
+
+    for (const auto& entry : kCategoryIcons) {
+        if ((target == entry.target) && (category == QLatin1String(entry.category))) {
+            return entry.iconPath;
+        }
+    }
+
+    return nullptr;
+}
+
 // One submenu per category, in alphabetical order, then the node types with none.
 QMenu*
 networkTargetMenu(QWidget* parent,
                   const QString& target,
                   const std::vector<QAction*>& actions)
 {
-    std::map<QString, std::vector<QAction*>> byCategory;
-    for (QAction* action : actions) {
-        byCategory[action->property(kNodesMenuPropNetworkCategory).toString()].push_back(action);
-    }
+    const std::map<QString, std::vector<QAction*>> byCategory = networkActionsByCategory(actions);
     QMenu* menu = new Menu(parent);
     menu->menuAction()->setProperty(kNodesMenuPropNetworkTargets, target);
-    for (std::pair<const QString, std::vector<QAction*>>& entry : byCategory) {
-        std::sort(entry.second.begin(), entry.second.end(), actionTextLessThan);
+    for (const std::pair<const QString, std::vector<QAction*>>& entry : byCategory) {
         if (entry.first.isEmpty()) {
             continue;
         }
@@ -1037,9 +1137,33 @@ GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets,
         if (ofTarget.empty()) {
             continue;
         }
-        QToolButton* button = addToolButton(networkTargetIcon(target), QString::fromStdString(networkTargetLabel(target)));
-        button->setMenu(networkTargetMenu(button, name, ofTarget));
+        if (listed.size() > 1) {
+            QToolButton* button = addToolButton(networkTargetIcon(target), QString::fromStdString(networkTargetLabel(target)));
+            button->setMenu(networkTargetMenu(button, name, ofTarget));
+            continue;
+        }
+        // With one target there is no target to pick, so its categories take the buttons.
+        for (const std::pair<const QString, std::vector<QAction*>>& entry : networkActionsByCategory(ofTarget)) {
+            const char* iconPath = entry.first.isEmpty() ? nullptr : networkCategoryIconPath(target, entry.first);
+            const QIcon icon = iconPath ? ThemedIcon::icon(QString::fromUtf8(iconPath), TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE))
+                                        : networkTargetIcon(target);
+            const QString label = entry.first.isEmpty() ? QString::fromStdString(networkTargetLabel(target)) : entry.first;
+            QToolButton* button = addToolButton(icon, label);
+            QMenu* menu = new Menu(button);
+            menu->menuAction()->setProperty(kNodesMenuPropNetworkTargets, name);
+            menu->menuAction()->setProperty(kNodesMenuPropGrouping, entry.first);
+            for (QAction* action : entry.second) {
+                addForwardingAction(menu, action);
+            }
+            button->setMenu(menu);
+        }
     }
+    QStringList labels;
+    for (const std::string& target : listed) {
+        labels.push_back(QString::fromStdString(networkTargetLabel(target)));
+    }
+    _networkModeLabel = labels.isEmpty() ? tr("Network") : labels.join(QString::fromUtf8(", "));
+    _networkModeIcon = networkTargetIcon(listed.empty() ? std::string() : listed.front());
 
     QAction* topLevel = nullptr;
     std::vector<QAction*> utilities;
@@ -1128,6 +1252,8 @@ GuiPrivate::rebuildNodesToolBox()
     std::optional<std::vector<std::string>> pluginIds;
     _nodesToolBoxContext = nodesToolBoxContext(&targets, &pluginIds);
     _toolbarModeFallback = false;
+    _networkModeLabel.clear();
+    _networkModeIcon = QIcon();
     if (!_nodesToolBoxContext.empty()) {
         addNetworkToolButtons(targets, pluginIds);
         refreshToolbarModeButton();

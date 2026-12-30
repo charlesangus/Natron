@@ -290,6 +290,7 @@ NATRON_VERSION_STRINGIZE__(major, minor)
 #define PLUGIN_GROUP_GEOMETRY_IO PLUGIN_GROUP_GEOMETRY_ROOT "/IO"
 #define PLUGIN_GROUP_GEOMETRY_USD PLUGIN_GROUP_GEOMETRY_ROOT "/USD"
 #define PLUGIN_GROUP_VDB "VDB"
+#define PLUGIN_GROUP_PYRO "Pyro"
 #define PLUGIN_GROUP_PARTICLES "Particles"
 #define PLUGIN_GROUP_DEEP "Deep"
 #define PLUGIN_GROUP_DEEP_COLOR PLUGIN_GROUP_DEEP "/Color"
@@ -307,11 +308,6 @@ NATRON_VERSION_STRINGIZE__(major, minor)
 #define PLUGIN_GROUP_OTHER "Other"
 #define PLUGIN_GROUP_DEFAULT "Misc"
 #define PLUGIN_GROUP_OFX "OFX"
-
-//Use this to use trimap instead of bitmap to avoid several threads computing the same area of an image at the same time.
-//When enabled the value of 2 is a code for a pixel being rendered but not yet available.
-//In this context, the reader of the bitmap should then wait for the pixel to be available.
-#define NATRON_ENABLE_TRIMAP 1
 
 // compiler_warning.h
 #define STRINGISE_IMPL(x) # x

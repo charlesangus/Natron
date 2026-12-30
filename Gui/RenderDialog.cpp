@@ -505,7 +505,7 @@ showRenderDialog(Gui* gui,
         try {
             gui->getApp()->startWritersRendering(eRenderModeBackground, works);
         } catch (const std::exception& e) {
-            Dialogs::errorDialog(RenderDialog::tr("Render").toStdString(), e.what());
+            Notifications::error(RenderDialog::tr("Render").toStdString(), e.what());
         }
     } else {
         gui->getApp()->renderForeground(works);

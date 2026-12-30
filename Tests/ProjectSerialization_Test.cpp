@@ -385,6 +385,20 @@ TEST_F(BaseTest, RoundTripKeepsNodeHashAndWritesNoKnobsAge)
     EXPECT_EQ(writerHash, writer2->getHashValue());
 }
 
+// An autosave thread can hold a node whose effect is gone: torn down, or not yet created.
+TEST_F(BaseTest, NodeWithoutEffectSerializesEmpty)
+{
+    NodePtr generator = createNode(_generatorPluginID);
+    ASSERT_TRUE(generator != nullptr);
+    generator->destroyNode(true, false);
+    ASSERT_TRUE(generator->getEffectInstance() == nullptr);
+
+    Serialization::NodeSerialization serialization;
+    generator->toSerialization(&serialization);
+    EXPECT_TRUE(serialization.pluginID.empty());
+    EXPECT_TRUE(serialization.knobs.empty());
+}
+
 static ImageLayerDesc
 makeThreeChannelLayer(const std::string& id)
 {
@@ -763,6 +777,36 @@ TEST_F(DimensionsFoldStateProjectTest, ExpandedKnobWithEqualValuesSavesEveryValu
     EXPECT_DOUBLE_EQ(5., reloaded->getValue(0));
     EXPECT_DOUBLE_EQ(5., reloaded->getValue(1));
     EXPECT_EQ(2u, savedDimensionCount(reloaded));
+}
+
+TEST_F(DimensionsFoldStateProjectTest, KnobInRowsAtDefaultIsSavedAndLoadsInRows)
+{
+    std::string blurName;
+    KnobDoublePtr size = createBlurSize(&blurName);
+    ASSERT_TRUE(bool(size));
+    size->setDimensionsInRowsInGui(true);
+    EXPECT_TRUE(size->getDimensionsUnfoldedInGui());
+
+    KnobDoublePtr reloaded = saveResetAndReload(blurName);
+    ASSERT_TRUE(bool(reloaded));
+    EXPECT_TRUE(reloaded->getDimensionsUnfoldedInGui());
+    EXPECT_TRUE(reloaded->getDimensionsInRowsInGui());
+    EXPECT_EQ(2u, savedDimensionCount(reloaded));
+}
+
+TEST_F(DimensionsFoldStateProjectTest, FoldingClearsRows)
+{
+    std::string blurName;
+    KnobDoublePtr size = createBlurSize(&blurName);
+    ASSERT_TRUE(bool(size));
+    size->setDimensionsInRowsInGui(true);
+    size->setDimensionsUnfoldedInGui(false);
+    EXPECT_FALSE(size->getDimensionsInRowsInGui());
+
+    KnobDoublePtr reloaded = saveResetAndReload(blurName);
+    ASSERT_TRUE(bool(reloaded));
+    EXPECT_FALSE(reloaded->getDimensionsUnfoldedInGui());
+    EXPECT_FALSE(reloaded->getDimensionsInRowsInGui());
 }
 
 TEST_F(DimensionsFoldStateProjectTest, ExpandedKnobWithDifferentValuesLoadsExpanded)

@@ -132,6 +132,28 @@ RotoCurveContext::onItemCreated(const RotoDrawableItemPtr& item,
 }
 
 void
+RotoCurveContext::onLayerCreated(const RotoLayerPtr& layer)
+{
+    NodePtr node = getNode();
+    EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+
+    if (effect) {
+        effect->onCurveLayerCreated(layer);
+    }
+}
+
+void
+RotoCurveContext::notifyItemsAboutToChange(const std::list<RotoItemPtr>& items)
+{
+    NodePtr node = getNode();
+    EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+
+    if (effect) {
+        effect->onCurveItemsAboutToChange(items);
+    }
+}
+
+void
 RotoCurveContext::addHostItemKnob(const KnobIPtr& knob)
 {
     if (knob) {
@@ -144,6 +166,7 @@ RotoCurveContext::makeLayerCopy(const RotoLayerPtr& source)
 {
     // clone() needs the layer owned by a shared_ptr, so it runs after construction.
     RotoLayerPtr copy(new RotoLayer(shared_from_this(), source->getScriptName(), RotoLayerPtr()));
+    onLayerCreated(copy);
     copy->clone(source.get());
 
     return copy;
@@ -258,6 +281,7 @@ RotoCurveContext::addLayerInternal(bool declarePython,
 
         item.reset(new RotoLayer(this_shared, name, RotoLayerPtr()));
         if (parentLayer) {
+            onLayerCreated(item);
             parentLayer->addItem(item, declarePython);
             indexInLayer = parentLayer->getItems().size() - 1;
         }
@@ -287,6 +311,8 @@ RotoCurveContext::addLayer()
 void
 RotoCurveContext::addLayer(const RotoLayerPtr& layer)
 {
+    // getBaseLayer() reads the list from render and bake threads.
+    QMutexLocker l(&_imp->rotoContextMutex);
     std::list<RotoLayerPtr>::iterator it = std::find(_imp->layers.begin(), _imp->layers.end(), layer);
 
     if (it == _imp->layers.end()) {
@@ -437,7 +463,16 @@ RotoCurveContext::getNode() const
 int
 RotoCurveContext::getTimelineCurrentTime() const
 {
-    return getNode()->getApp()->getTimeLine()->currentFrame();
+    const NodePtr node = getNode();
+    // The viewer draws and edits an overlay held downstream at the held frame, which it sets as
+    // the node's action time around those calls; the timeline's frame is another one.
+    const EffectInstancePtr effect = node->getEffectInstance();
+    double actionTime = 0.;
+    if (effect && effect->getActionScopeTime(&actionTime)) {
+        return (int)std::floor(actionTime + 0.5);
+    }
+
+    return node->getApp()->getTimeLine()->currentFrame();
 }
 
 std::string
@@ -676,6 +711,14 @@ RotoCurveContext::getLayers() const
     return _imp->layers;
 }
 
+RotoLayerPtr
+RotoCurveContext::getBaseLayer() const
+{
+    QMutexLocker l(&_imp->rotoContextMutex);
+
+    return _imp->layers.empty() ? RotoLayerPtr() : _imp->layers.front();
+}
+
 BezierPtr
 RotoCurveContext::isNearbyBezier(double x,
                                  double y,
@@ -683,7 +726,8 @@ RotoCurveContext::isNearbyBezier(double x,
                                  int* index,
                                  double* t,
                                  bool* feather,
-                                 const std::function<bool(const BezierPtr&)>& accept) const
+                                 const std::function<bool(const BezierPtr&)>& accept,
+                                 OverlayHitLookups* lookups) const
 {
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
@@ -696,7 +740,7 @@ RotoCurveContext::isNearbyBezier(double x,
             BezierPtr b = std::dynamic_pointer_cast<Bezier>(*it2);
             if (b && !b->isLockedRecursive() && (!accept || accept(b))) {
                 double param;
-                int i = b->isPointOnCurve(x, y, acceptance, &param, feather);
+                int i = b->isPointOnCurve(x, y, acceptance, &param, feather, lookups);
                 if (i != -1) {
                     nearbyBeziers.push_back(std::make_pair(b, std::make_pair(i, param)));
                 }
@@ -2847,18 +2891,27 @@ RotoCurveContext::getContentHash() const
 {
     // Renders walk the base layer only (getCurvesByRenderOrder()); the other entries of
     // _imp->layers are nested in it.
-    RotoLayerPtr base;
-    {
-        QMutexLocker l(&_imp->rotoContextMutex);
-        if (!_imp->layers.empty()) {
-            base = _imp->layers.front();
-        }
-    }
+    RotoLayerPtr base = getBaseLayer();
 
     ContentHasher h;
     h.appendBool(bool(base));
     if (base) {
         h.appendU64(base->getContentHash());
+    }
+    appendHostContentHash(h);
+
+    return h.finalize();
+}
+
+U64
+RotoCurveContext::getContentHashWithout(const RotoItem* skipped) const
+{
+    RotoLayerPtr base = getBaseLayer();
+
+    ContentHasher h;
+    h.appendBool(bool(base));
+    if (base) {
+        h.appendU64(base->getContentHashWithout(skipped));
     }
     appendHostContentHash(h);
 
@@ -3487,6 +3540,7 @@ RotoCurveContext::pasteSerialization(const Serialization::RotoContextSerializati
             }
             case Serialization::eRotoLayerChildTypeLayer: {
                 RotoLayerPtr copy(new RotoLayer(thisShared, kRotoLayerBaseName, RotoLayerPtr()));
+                onLayerCreated(copy);
                 copy->fromSerialization(it->layer);
                 item = copy;
                 break;

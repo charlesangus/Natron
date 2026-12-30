@@ -609,7 +609,7 @@ TEST_F(NativeLoopCrossFrameTest, BeforeTheStartFrameTheInputPassesThrough)
 }
 
 // Two LoopBegins open the trail: the one feeding back carries the frame before, the one the
-// LoopEnd's Feedback LoopBegins leaves unticked brings in the moving dot, so the trail matches
+// LoopEnd's Feedback Loop Begins leaves unticked brings in the moving dot, so the trail matches
 // the one-begin trail. With both feeding back the dot is never added again and frame 1's image
 // holds.
 TEST_F(NativeLoopCrossFrameTest, AnUntickedLoopBeginPassesItsInputThrough)

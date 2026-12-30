@@ -53,6 +53,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticleBirth.h"
 #include "Engine/Geo/GeoSdfCollide.h"
+#include "Engine/Geo/NanoVdbUpload.h"
 #include "Engine/Geo/ParticleGpuState.h"
 #include "Engine/GpuWeight.h"
 #include "Engine/KnobTypes.h"
@@ -65,7 +66,6 @@
 #include "Engine/Nodes/Particles/ParticleInteract.h"
 #include "Engine/ParallelRenderArgs.h"
 #ifdef NATRON_HAVE_GPU
-#include "Engine/Geo/NanoVdbUpload.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuContext.h"
@@ -1251,15 +1251,6 @@ ParticleSolverEnd::solveFrameOnGpu(const FrameSolve& solve,
         }
         _gpuRefused = false;
     }
-    const auto refuse = [&](const std::string& why) {
-        {
-            std::lock_guard<std::mutex> lock(_gpuRefusedLock);
-            _gpuRefusedHash = hash;
-            _gpuRefused = true;
-        }
-
-        return decline(eMessageTypeWarning, why);
-    };
 
     const NodePtr bodyNode = solve.body->getNode();
     const std::vector<NodePtr> begins = getBegins();
@@ -1319,6 +1310,20 @@ ParticleSolverEnd::solveFrameOnGpu(const FrameSolve& solve,
         }
 
         return now;
+    };
+    // A recording the stop cut short fails like any other, and the GPU would then be refused
+    // for this hash, sending every later walk of the series to the CPU.
+    const auto refuse = [&](const std::string& why) {
+        if (stopped()) {
+            return eFrameSolveStopped;
+        }
+        {
+            std::lock_guard<std::mutex> lock(_gpuRefusedLock);
+            _gpuRefusedHash = hash;
+            _gpuRefused = true;
+        }
+
+        return decline(eMessageTypeWarning, why);
     };
     {
         ActionContextScope scope(true, solve.context(0));
@@ -1578,6 +1583,11 @@ ParticleSolverEnd::solveFrameOnGpu(const FrameSolve& solve,
             profile->recordMs += particleProfileMsSince(recordStarted);
             if (recorded == eParticleGpuAborted) {
                 return eFrameSolveStopped;
+            }
+            if (recorded == eParticleGpuDeclined) {
+                const NodePtr node = step.effect->getNode();
+
+                return decline(eMessageTypeInfo, (node ? node->getFullyQualifiedName() : std::string("the body")) + ": " + error);
             }
             if (recorded != eParticleGpuDone) {
                 return refuse(error);

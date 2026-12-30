@@ -324,6 +324,11 @@ enum class KernelCoreFunction : std::int32_t {
     eTurbulenceNoise4, // anoise(vector4, int, float, float) -> float
     eTurbulenceNoise4ToVector, // anoise(vector4, int, float, float) -> vector
     eCurlNoise4, // curlnoise(vector4, int, float, float) -> vector
+    // fullnoise(vector4, int type, int seed, int fractal, int octaves, float lacunarity, float gain,
+    // float weightedstrength, int metric, int output, float jitter, float smoothness, int warp,
+    // float warpamount, float warpfrequency): the whole NoiseCore parameter set.
+    eFullNoise4, // fullnoise(...) -> float
+    eFullNoise4ToVector, // fullnoise(...) -> vector
 };
 
 struct KernelOperand {

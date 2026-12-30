@@ -53,3 +53,4 @@ Deps: M201 - Trimap Removal. Its publish helper and the private-image bookkeepin
 ## Decisions
 
 - 2026-12-18 — Filed from M201's review round 1 (finding 8, deferred by the M201 owner): it predates M201 and was out of its scope.
+- 2026-12-29 — Implemented in a725213330 (f58-planes, uncompiled; gated with F58). On-the-fly planes are one private `createUnpublishedImage` per plane per render, shared across threads/tiles, and publish with the main planes via `publishUnpublished` (so failure, abort, stale hash, refining pass and re-render all block them). The old `removeFromNodeCache` walk is gone. Tests call `renderRoI` directly on two threads, since the scheduler always requests every plane. Known gap kept: worker-thread temp images outside the calling thread's state are still not pasted (host frame threading).

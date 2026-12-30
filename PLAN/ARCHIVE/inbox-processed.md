@@ -5011,3 +5011,7 @@ Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in
 ### 2026-12-30T21:30:00Z — change-request
 - refs: F58
 - F58 - Cache Key Correctness's squash onto main (208dbaa36b, PR #891) deleted seven tests from Tests/CacheStress_Test.cpp with no replacement anywhere on main: NonHashedKnobSweep, ExpressionOutsideRange, RenderSettingEdit, AddLayersRegistryChange, DISABLED_WholeValueExpression_M72, ViewerABSwitch, ReadPinnedUntilReload, RawReadPinnedUntilReload. Their helpers (buildAddLayers, pinnedUntilReloadScript) remain with no callers, which points to a bad conflict resolution rather than an intended removal. Found by natron-executor-6 while merging main into F31 - Lens Flares. Suggest a follow-up milestone restoring them from 208dbaa36b^ (F31 also adds `HashSweep::applyBaseState(node);` to NonHashedKnobSweep, which should come back with it).
+
+### 2026-12-30T21:50:00Z — change-request
+- refs: M1168
+- New flake for M1168 - Gate Flakes Round 5 (or the next flake round): `MtlxParityCyclesTest.RandomNodesMatchTheirReferenceForConstantInputs` segfaulted (watchdog: fatal signal 11, phase 'start', after 111 s) and passed on retry. This was in a fast remote gate shard 1 for M1182 - Dev Loop Remote Tier, which changes only CI scripts and ctest property guards. Excerpt with the watchdog stacks: `.local/tmp/flake-evidence/mtlxparitycycles-segv-2026-12-30.txt` on the natron-executor-8 host. Filed by natron-executor-8.

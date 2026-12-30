@@ -60,7 +60,7 @@ Labs offer their ICC for proofing only and expect ordinary RGB files, usually sR
 
 ## Phase 1031.1: Engine
 
-- [ ] M1031.P1.T1 — Recipe model and JSON
+- [x] M1031.P1.T1 — Recipe model and JSON
   - files: new Engine/Output/OutputRecipe.{h,cpp}, Engine/CMakeLists.txt (an `Output/*` glob); new Tests/OutputRecipe_Test.cpp
   - approach:
     - A plain struct with the fields above, an ID (UUID), a revision number, and for each profile its built-in ID or its name plus SHA-256.
@@ -71,7 +71,7 @@ Labs offer their ICC for proofing only and expect ordinary RGB files, usually sR
   - verify: ctest OutputRecipe_Test: JSON round trip including unknown fields; damaged input gives problems and no crash; `resolveSize` for a 3:2 picture on 12 x 18 in at 300 ppi gives 5400 x 3600 in both orientations, and a square picture reports its border; every shipped recipe validates.
   - size: M
 
-- [ ] M1031.P1.T2 — Recipe and profile store
+- [x] M1031.P1.T2 — Recipe and profile store
   - files: new Engine/Output/OutputRecipeStore.{h,cpp}, Engine/Settings.{h,cpp} (`recipeFolders`, "Recipe Folders", Color Management page), Tests/OutputRecipeStore_Test.cpp
   - approach:
     - One JSON file per recipe in `<config>/OutputRecipes/`, ICC files in `<config>/OutputRecipes/Profiles/`, plus the shared folders in order.
@@ -85,7 +85,7 @@ Labs offer their ICC for proofing only and expect ordinary RGB files, usually sR
 
 ## Phase 1031.2: Editor
 
-- [ ] M1031.P2.T1 — Output Recipes editor
+- [x] M1031.P2.T1 — Output Recipes editor
   - files: new Gui/OutputRecipeDialog.{h,cpp}, Gui/CMakeLists.txt, the main menu code beside Preferences (`Gui/Gui*.cpp`)
   - approach:
     - "Output Recipes..." opens a window with the list on the left (Shipped, Mine, Shared) and the fields on the right. Advanced fields sit in a collapsed group.
@@ -97,7 +97,7 @@ Labs offer their ICC for proofing only and expect ordinary RGB files, usually sR
   - verify: a gtest opens the dialog offscreen, edits a shipped recipe, and finds the new copy in the store with the original unchanged.
   - size: L
 
-- [ ] M1031.P2.T2 — Editor GUI script and docs
+- [x] M1031.P2.T2 — Editor GUI script and docs
   - files: new Tests/gui/output_recipes.py; new docs/user/content/output-recipes.md; docs/design/icc-engine.md (link)
   - approach: The script duplicates a recipe, imports a synthetic ICC written by a ctest helper, sets a print size, saves, reopens and checks the values; it also covers a missing profile's message and the window size. The page explains file profile against proof profile, sizes, sharing and where the files live. Name no other application and no lab.
   - verify: Tests/gui/output_recipes.py passes under Xvfb; the page matches the labels; the doc checkers pass.
@@ -109,3 +109,4 @@ Labs offer their ICC for proofing only and expect ordinary RGB files, usually sR
 
 - 2026-12-23 — Named recipes the user can edit and keep in their own store; no actual printing (user; M951 - Photo Print Colour Management Research).
 - 2026-12-23 — The report's "Output Recipes" is split: the model, store and editor touch no F45 - Photo Library code and can start after M1028 - ICC Engine; the Render Output field, preset split and conversion do, and moved to M1032 - Recipe Driven Exports (planner).
+- 2026-12-29 — All tasks implemented in 98f71da9a7 (milestone/m1031-output-recipes). The user docs page is `docs/output-recipes.md` (no `docs/user/content/` tree exists). Lab Print recipes default to 8x12 in at 300 ppi. The GUI script writes its own small ICC file because ctest helpers aren't in the AppImage gate.

@@ -35,7 +35,7 @@ The `heavy` list is explicit and measured. It is seeded with every suite over 45
 
 ## Phase 1180.1: Label and exclude
 
-- [ ] M1180.P1.T1 — Register the heavy list in SuiteProperties.cmake
+- [x] M1180.P1.T1 — Register the heavy list in SuiteProperties.cmake
   - files: Tests/SuiteProperties.cmake
   - approach: Add a `_natron_heavy_suites` list holding every suite over 45 s in the debug log of job 163264014081. Put GPU-only suites under `if(NATRON_GPU)`, the way `_natron_core_hogging_suites` does. Run it through the same `NOT NATRON_GPU_BUILT` pruning and the same `FATAL_ERROR` membership check. Then `set_property(TEST ${_natron_heavy_suites} APPEND PROPERTY LABELS heavy)`. Add a comment block stating the rule: a suite is heavy when its debug PR CI time exceeds 45 s or it is a numerical reference or parity sweep, and it changes tier only by editing this list.
   - verify: On a GPU-on fast tree, `ctest -N -L heavy` lists 115 tests. `ctest -N -LE heavy` lists the total minus 115. `ctest -N -L gpu` lists the same tests as before the change. Configuring with `-DNATRON_GPU=OFF` succeeds.

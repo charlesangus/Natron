@@ -33,8 +33,6 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
-#include "Engine/ContentHasher.h"
-#include "Engine/FileStampRegistry.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -254,26 +252,20 @@ RFVSet::getOverriddenContextVariables(int inputNb) const
     return overridden;
 }
 
-void
-RFVSet::appendNodeContentHash(ContentHasher& h) const
+bool
+RFVSet::getInputContextForKey(int inputNb,
+                              const RenderContextPtr& base,
+                              RenderContextPtr* out) const
 {
-    const AppInstancePtr app = getApp();
-    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
-    const NodePtr node = getNode();
-    if (!project || !node) {
-        return;
+    if (inputNb != 0) {
+        return false;
     }
-    const RFVDeclarationsConstPtr declared = RFV::getDeclarationSnapshot(this);
-    bool setsProjectVariable = false;
-    for (const RFV::VariableDeclaration& declaration : *declared) {
-        if (RFV::findDeclaredVariable(project.get(), declaration.name)) {
-            setsProjectVariable = true;
-            break;
-        }
+    if (out) {
+        ActionContextScope acting(true, base);
+        *out = RFV::overlayDeclaredVariables(this, 0., ViewIdx(0), base);
     }
-    if (setsProjectVariable && !node->getUpstreamPathVariableFiles()->empty()) {
-        h.appendU64(FileStampRegistry::sessionStamp());
-    }
+
+    return true;
 }
 
 NATRON_NAMESPACE_EXIT

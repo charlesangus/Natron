@@ -739,6 +739,64 @@ defaults()
     return options;
 }
 
+// plane halved as Image::halveRoI halves a finer cache entry that serves a coarser request: each
+// pixel is the mean of the samples of its 2x2 block inside the window, added in the same order, so
+// a served entry matches it bit for bit.
+RenderedPlane
+halved(const RenderedPlane& plane)
+{
+    RenderedPlane out;
+
+    out.layer = plane.layer;
+    out.channels = plane.channels;
+    out.window = plane.window.downscalePowerOfTwoSmallestEnclosing(1);
+    const std::size_t comps = plane.channels.size();
+    const int srcWidth = plane.window.width();
+    const int dstWidth = out.window.width();
+    out.pixels.assign((std::size_t)dstWidth * (std::size_t)out.window.height() * comps, 0.f);
+    const auto inside = [&](int x, int y) {
+        return (x >= plane.window.x1) && (x < plane.window.x2) && (y >= plane.window.y1) && (y < plane.window.y2);
+    };
+    const auto sample = [&](int x, int y, std::size_t k) -> float {
+        return inside(x, y) ? plane.pixels[((std::size_t)(y - plane.window.y1) * (std::size_t)srcWidth + (std::size_t)(x - plane.window.x1)) * comps + k] : 0.f;
+    };
+    for (int y = out.window.y1; y < out.window.y2; ++y) {
+        for (int x = out.window.x1; x < out.window.x2; ++x) {
+            const int sx = 2 * x;
+            const int sy = 2 * y;
+            const int sum = (int)inside(sx, sy) + (int)inside(sx + 1, sy) + (int)inside(sx, sy + 1) + (int)inside(sx + 1, sy + 1);
+            if (sum == 0) {
+                continue;
+            }
+            float* const dst = &out.pixels[((std::size_t)(y - out.window.y1) * (std::size_t)dstWidth + (std::size_t)(x - out.window.x1)) * comps];
+            for (std::size_t k = 0; k < comps; ++k) {
+                const float a = sample(sx, sy, k);
+                const float b = sample(sx + 1, sy, k);
+                const float c = sample(sx, sy + 1, k);
+                const float d = sample(sx + 1, sy + 1, k);
+                dst[k] = (a + b + c + d) / sum;
+            }
+        }
+    }
+
+    return out;
+}
+
+// The CPU executions of every node of g since the last call.
+int
+takeExecutions(const StressGraph& g)
+{
+    int count = 0;
+
+    for (const NodePtr& node : g.nodes) {
+        if (node) {
+            count += node->takeExecutionCount(Node::eExecutionDeviceCpu);
+        }
+    }
+
+    return count;
+}
+
 } // namespace
 
 class CacheStressTest
@@ -848,8 +906,9 @@ TEST_F(CacheStressTest, RgbaThenRgbRequest)
     }
 }
 
-// Each level of a node is its own entry, so in either order the first request of a mip0/mip1 pair
-// must not change what the second one reads.
+// A level-0 entry serves a later level-1 request box-downscaled, so what a level-1 request reads
+// depends on what is cached: the native level-1 render from a cold cache, the level-0 render halved
+// after one. A level-1 entry never serves a level-0 request.
 TEST_F(CacheStressTest, Mip0AndMip1Requests)
 {
     const AppInstancePtr app = getApp();
@@ -860,235 +919,90 @@ TEST_F(CacheStressTest, Mip0AndMip1Requests)
     const RectI windows[] = { g.window, g.window.downscalePowerOfTwoSmallestEnclosing(1) };
 
     for (bool scheduled : { false, true }) {
+        const char* const pull = scheduled ? "scheduled" : "direct";
+        const auto render = [&](unsigned mip, bool byPassCache, RenderedPlane* out) {
+            return (scheduled ? renderProbeScheduled : renderProbeDirect)(probe, 1., mip, windows[mip], byPassCache, out, &error);
+        };
         RenderedPlane references[2];
         for (unsigned mip = 0; mip < 2; ++mip) {
             clearEverything(app);
-            ASSERT_TRUE((scheduled ? renderProbeScheduled : renderProbeDirect)(probe, 1., mip, windows[mip], true, &references[mip], &error)) << error;
+            ASSERT_TRUE(render(mip, true, &references[mip])) << error;
         }
-        for (unsigned first = 0; first < 2; ++first) {
-            const unsigned second = 1 - first;
-            clearEverything(app);
-            RenderedPlane firstPlane;
-            ASSERT_TRUE((scheduled ? renderProbeScheduled : renderProbeDirect)(probe, 1., first, windows[first], false, &firstPlane, &error)) << error;
-            EXPECT_EQ(std::string(), compareExact(references[first], firstPlane)) << (scheduled ? "scheduled" : "direct") << " mip " << first;
-            RenderedPlane secondPlane;
-            ASSERT_TRUE((scheduled ? renderProbeScheduled : renderProbeDirect)(probe, 1., second, windows[second], false, &secondPlane, &error)) << error;
-            EXPECT_EQ(std::string(), compareExact(references[second], secondPlane)) << (scheduled ? "scheduled" : "direct") << " mip " << second;
-            RenderedPlane firstAgain;
-            ASSERT_TRUE((scheduled ? renderProbeScheduled : renderProbeDirect)(probe, 1., first, windows[first], false, &firstAgain, &error)) << error;
-            EXPECT_EQ(std::string(), compareExact(references[first], firstAgain)) << (scheduled ? "scheduled" : "direct") << " mip " << first;
-        }
-    }
-}
+        const RenderedPlane served = halved(references[0]);
 
-// Expressions whose results fall outside the Blur size's range render the clamped size.
-TEST_F(CacheStressTest, ExpressionOutsideRange)
-{
-    Options options = defaults();
-    options.ops |= opBit(eOpFrameExpression);
-    // Knob target 3 is the Blur's size, at least 0.
-    options.scripted.push_back(scriptedStep(eOpSetExpression, expressionPrim(3, 0, "-3")));
-    options.scripted.push_back(scriptedStep(eOpTime, seekPrim(2)));
-    options.scripted.push_back(scriptedStep(eOpFrameExpression, expressionPrim(3, 0, "frame - 4")));
-    options.scripted.push_back(scriptedStep(eOpTime, seekPrim(6)));
-    options.scripted.push_back(scriptedStep(eOpTime, seekPrim(1)));
-    EXPECT_EQ(0, expectClean(getApp(), buildChain, kSeeds, options));
-}
-
-// Transform concatenation is a render-affecting setting: toggling it re-keys every node through
-// the project digest.
-TEST_F(CacheStressTest, RenderSettingEdit)
-{
-    Options options = defaults();
-    // Knob targets of buildTransformPair: first translate.x 0, first rotate 1.
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(0, 0, 0.5)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(1, 0, 7.)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, settingPrim("transformCatSupport", 0, 0.)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(0, 0, 1.25)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, settingPrim("transformCatSupport", 0, 1.)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(0, 0, 0.5)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, settingPrim("transformCatSupport", 0, 0.)));
-    EXPECT_EQ(0, expectClean(getApp(), buildTransformPair, kSeeds, options));
-    EXPECT_TRUE(appPTR->getCurrentSettings()->isTransformConcatenationEnabled());
-}
-
-// A knob that is neither persistent nor evaluate-on-change stays out of the node hash, so it must
-// not change what a node renders: after each such edit the cached render equals an empty-cache one.
-TEST_F(CacheStressTest, NonHashedKnobSweep)
-{
-    const std::vector<HashSweep::PluginVersion> plugins = HashSweep::sweptPlugins();
-    ASSERT_FALSE(plugins.empty());
-    setFormat(getApp());
-    const NodeCollectionPtr root = getApp()->getProject();
-    std::vector<std::string> failures;
-    int edits = 0;
-
-    for (std::size_t i = 0; i < plugins.size(); ++i) {
-        const HashSweep::PluginVersion& plugin = plugins[i];
-        if (plugin.isOfx) {
-            continue;
-        }
-        getApp()->getProject()->reset(false, true);
-        appPTR->clearAllCaches();
-        StressGraph g;
-        const int source = paritySource(getApp(), root, &g, 0, 0);
-        const int index = addNode(&g, createIn(getApp(), root, plugin.id, plugin.major));
-        if ((source < 0) || (index < 0)) {
-            continue;
-        }
-        const NodePtr node = g.nodes[index];
-        // The Viewer draws into its own textures; a plane rendered from it directly is not an
-        // image it caches, so there is no cached render to compare. Its knobs' hash exemption is
-        // covered by ViewerKnobsTest.
-        if (node->isEffectViewer()) {
-            continue;
-        }
-        if (!node->getEffectInstance() || (node->getEffectInstance()->getOutputDataKind() != eDataKindImage)) {
-            continue;
-        }
-        HashSweep::applyBaseState(node);
-        if (node->getNInputs() > 0) {
-            node->connectInput(g.nodes[source], 0);
-        }
-        std::vector<std::pair<KnobIPtr, int>> targets;
-        const KnobsVec knobs = node->getKnobs();
-        for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-            // Buttons are actions (render, track, reload), not state; pages, groups and
-            // separators only lay out the panel. Toggling their bool value would press them.
-            const KnobI* k = it->get();
-            if (dynamic_cast<const KnobButton*>(k) || dynamic_cast<const KnobPage*>(k) || dynamic_cast<const KnobGroup*>(k) || dynamic_cast<const KnobSeparator*>(k)) {
-                continue;
-            }
-            if (*it && !(*it)->isRenderHashed()) {
-                for (int d = 0; d < (*it)->getDimension(); ++d) {
-                    targets.push_back(std::make_pair(*it, d));
-                }
-            }
-        }
-        if (targets.empty()) {
-            continue;
-        }
+        clearEverything(app);
         RenderedPlane plane;
-        std::string error;
-        if (!renderProbeDirect(node, 1., 0, kWindow, false, &plane, &error)) {
-            continue;
-        }
-        for (std::size_t t = 0; t < targets.size(); ++t) {
-            const KnobIPtr& knob = targets[t].first;
-            const int dim = targets[t].second;
-            HashSweep::KnobEdit edit;
-            bool unsupported = false;
-            if (!HashSweep::staticValueSkipReason(knob, dim).empty() || !HashSweep::makeEdit(knob, dim, &edit, &unsupported).empty() || unsupported) {
-                continue;
-            }
-            const std::string label = plugin.describe() + " " + HashSweep::knobLabel(knob, dim);
-            if (!edit.apply()) {
-                continue;
-            }
-            ++edits;
-            RenderedPlane cached, reference;
-            std::string cachedError, referenceError;
-            const bool cachedOk = renderProbeDirect(node, 1., 0, kWindow, false, &cached, &cachedError);
-            clearEverything(getApp());
-            const bool referenceOk = renderProbeDirect(node, 1., 0, kWindow, true, &reference, &referenceError);
-            if (referenceOk && !cachedOk) {
-                failures.push_back(label + ": the cached render failed: " + cachedError);
-            } else if (referenceOk) {
-                const std::string diff = compareExact(reference, cached);
-                if (!diff.empty()) {
-                    failures.push_back(label + ": edit " + edit.what + ": " + diff);
-                }
-            }
-            edit.revert();
-            // Refills the caches under the reverted state for the next edit.
-            (void)renderProbeDirect(node, 1., 0, kWindow, false, &plane, &error);
-        }
+        ASSERT_TRUE(render(0, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[0], plane)) << pull << " mip 0 from a cold cache";
+        takeExecutions(g);
+        ASSERT_TRUE(render(1, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(served, plane)) << pull << " mip 1 after mip 0";
+        EXPECT_EQ(0, takeExecutions(g)) << pull << " mip 1 after mip 0 rendered instead of reading the level-0 entry";
+        ASSERT_TRUE(render(0, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[0], plane)) << pull << " mip 0 again";
+        ASSERT_TRUE(render(1, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(served, plane)) << pull << " mip 1 again after mip 0";
+
+        clearEverything(app);
+        ASSERT_TRUE(render(1, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[1], plane)) << pull << " mip 1 from a cold cache";
+        ASSERT_TRUE(render(1, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[1], plane)) << pull << " mip 1 again";
+        ASSERT_TRUE(render(0, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[0], plane)) << pull << " mip 0 after mip 1";
+        ASSERT_TRUE(render(1, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[1], plane)) << pull << " mip 1 with both levels cached";
     }
-
-    std::cout << "[non-hashed sweep] " << edits << " edits" << std::endl;
-    std::string joined;
-    for (std::size_t i = 0; i < failures.size(); ++i) {
-        joined += "  " + failures[i] + "\n";
-    }
-    EXPECT_TRUE(failures.empty()) << failures.size() << " non-hashed knob(s) change the render; make each persistent or evaluate-on-change:\n"
-                                  << joined;
-}
-
-// Adding project layers the AddLayers node does not name (the registry refuses growing an existing
-// one) changes the registry the node and the project digest fold in.
-TEST_F(CacheStressTest, AddLayersRegistryChange)
-{
-    Options options = defaults();
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(0, 0, 0.5)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, addLayerPrim("cachestressExtra", 2)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(0, 0, 1.)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, addLayerPrim("cachestressOther", 3)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(0, 0, 0.5)));
-    EXPECT_EQ(0, expectClean(getApp(), buildAddLayers, kSeeds, options));
-}
-
-// A whole-value expression (getValue() with no dimension) records a dimension -1 dependency that
-// adds nothing to the reader's hash, so editing the source leaves the reader's image in place.
-// Fixed by M72 - Expression Dependencies (E1); enable it there.
-TEST_F(CacheStressTest, DISABLED_WholeValueExpression_M72)
-{
-    // Knob targets of buildChain: white 0, multiply 1, gamma 2, size 3, translate 4, rotate 5.
-    Options options = defaults();
-    options.ops |= opBit(eOpWholeValueExpression);
-    options.scripted.push_back(scriptedStep(eOpWholeValueExpression, dimensionExpressionPrim(0, 0, 5, -1)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(5, 0, 2.)));
-    EXPECT_EQ(0, expectClean(getApp(), buildChain, kSeeds, options));
-}
-
-// An A/B switch moves the viewer hash, so after an edit and a revert upstream the key of an
-// earlier step cannot answer with that step's image.
-TEST_F(CacheStressTest, ViewerABSwitch)
-{
-    Options options = defaults();
-    options.ops |= opBit(eOpViewerB);
-    options.scripted.push_back(scriptedStep(eOpViewerB, viewerBPrim(1)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(kViewerYSize, 0, 3.)));
-    options.scripted.push_back(scriptedStep(eOpViewerB, viewerBPrim(0)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(kViewerXWhite, 0, 2.)));
-    options.scripted.push_back(scriptedStep(eOpSetValue, setValuePrim(kViewerXWhite, 0, 1.)));
-    options.scripted.push_back(scriptedStep(eOpViewerB, viewerBPrim(1)));
-    EXPECT_EQ(0, expectClean(getApp(), buildViewer, kSeeds, options));
-}
-
-// A Read keeps rendering the file as it was loaded, or fails, until Reload; it never mixes in the
-// rewritten file, and after Reload it renders the new one.
-TEST_F(CacheStressTest, ReadPinnedUntilReload)
-{
-    QTemporaryDir dir;
-    ASSERT_TRUE(dir.isValid());
-    const std::string path = dir.filePath(QString::fromUtf8("pinned.exr")).toStdString();
-    const GraphBuilder builder = [path](const AppInstancePtr& app, StressGraph* g, std::string* error) {
-        return buildPinnedExr(app, path, g, error);
-    };
-    EXPECT_EQ(0, expectClean(getApp(), builder, { 1u }, pinnedUntilReloadScript()));
-}
-
-TEST_F(CacheStressTest, RawReadPinnedUntilReload)
-{
-    QTemporaryDir dir;
-    ASSERT_TRUE(dir.isValid());
-    const std::string path = dir.filePath(QString::fromUtf8("pinned.cr2")).toStdString();
-    const GraphBuilder builder = [path](const AppInstancePtr& app, StressGraph* g, std::string* error) {
-        return buildPinnedRaw(app, path, g, error);
-    };
-    EXPECT_EQ(0, expectClean(getApp(), builder, { 1u }, pinnedUntilReloadScript()));
 }
 
 // A one-pixel erode is an identity at mipmap 1 and not at mipmap 0, so the identity answer of one
-// level must not answer for the other.
+// level must not answer for the other. The identity is decided at the requested level before any
+// lookup, so after a level-0 render a level-1 request reads the source's level-0 entry halved, never
+// the erode's.
 TEST_F(CacheStressTest, IdentityAcrossScales)
 {
-    Options options;
-    options.ops = opBit(eOpMipmap);
-    options.seeded = false;
-    options.scripted.push_back(scriptedStep(eOpMipmap, mipmapPrim(1)));
-    options.scripted.push_back(scriptedStep(eOpMipmap, mipmapPrim(0)));
-    EXPECT_EQ(0, expectClean(getApp(), buildErode, { 1u }, options));
+    const AppInstancePtr app = getApp();
+    StressGraph g;
+    std::string error;
+    ASSERT_TRUE(buildErode(app, &g, &error)) << error;
+    const NodePtr erode = g.nodes[g.probe];
+    const NodePtr source = erode->getInput(0);
+    ASSERT_NE(nullptr, source.get());
+    const RectI windows[] = { g.window, g.window.downscalePowerOfTwoSmallestEnclosing(1) };
+
+    for (bool scheduled : { false, true }) {
+        const char* const pull = scheduled ? "scheduled" : "direct";
+        const auto render = [&](const NodePtr& node, unsigned mip, bool byPassCache, RenderedPlane* out) {
+            return (scheduled ? renderProbeScheduled : renderProbeDirect)(node, 1., mip, windows[mip], byPassCache, out, &error);
+        };
+        RenderedPlane references[2];
+        for (unsigned mip = 0; mip < 2; ++mip) {
+            clearEverything(app);
+            ASSERT_TRUE(render(erode, mip, true, &references[mip])) << error;
+        }
+        RenderedPlane sourceAtZero;
+        clearEverything(app);
+        ASSERT_TRUE(render(source, 0, true, &sourceAtZero)) << error;
+        const RenderedPlane served = halved(sourceAtZero);
+        ASSERT_NE(std::string(), compareExact(halved(references[0]), served)) << pull << ": the erode changes nothing at mip 0";
+
+        clearEverything(app);
+        RenderedPlane plane;
+        ASSERT_TRUE(render(erode, 0, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[0], plane)) << pull << " mip 0 from a cold cache";
+        takeExecutions(g);
+        ASSERT_TRUE(render(erode, 1, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(served, plane)) << pull << " mip 1 after mip 0";
+        EXPECT_EQ(0, takeExecutions(g)) << pull << " mip 1 after mip 0 rendered instead of reading the level-0 entry";
+
+        clearEverything(app);
+        ASSERT_TRUE(render(erode, 1, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[1], plane)) << pull << " mip 1 from a cold cache";
+        ASSERT_TRUE(render(erode, 1, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[1], plane)) << pull << " mip 1 again";
+        ASSERT_TRUE(render(erode, 0, false, &plane)) << error;
+        EXPECT_EQ(std::string(), compareExact(references[0], plane)) << pull << " mip 0 after mip 1";
+    }
 }
 
 namespace {

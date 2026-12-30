@@ -433,10 +433,19 @@ void
 restoreDimensionsFoldState(KnobI* knob,
                            const Serialization::KnobSerialization& serialization)
 {
-    if ((serialization.dimension < 2) || serialization.dimensions.empty() || !canFoldDimensions(knob)) {
+    if (!canFoldDimensions(knob)) {
         return;
     }
-    knob->restoreDimensionsUnfoldedInGui(serialization.dimensions.size() > 1);
+    // Rows are saved as a flag of their own, which a knob left at its defaults may carry alone.
+    if (serialization.dimensionsInRows) {
+        knob->restoreDimensionsUnfoldedInGui(true, true);
+
+        return;
+    }
+    if ((serialization.dimension < 2) || serialization.dimensions.empty()) {
+        return;
+    }
+    knob->restoreDimensionsUnfoldedInGui(serialization.dimensions.size() > 1, false);
 }
 
 template <class K>
@@ -900,6 +909,7 @@ KnobHelper::toSerialization(Serialization::KnobSerialization* serialization)
     if (savesOneDimensionForAll) {
         serialization->dimensions.resize(1);
     }
+    serialization->dimensionsInRows = canFoldDimensions(this) && !savesOneDimensionForAll && getDimensionsInRowsInGui() && !DefaultFoldStateSerializationScope::isActive();
 
     if (isParametric) {
         std::list<Curve> curves;
@@ -958,7 +968,7 @@ KnobHelper::toSerialization(Serialization::KnobSerialization* serialization)
     const bool holdsValue = serialization->parametricCurves || (!serialization->dimensions.empty() && serialization->dimensions.front().value);
     const bool savedAtDefault = holdsValue && AllKnobValuesSerializationScope::isActive();
 
-    return hasExpressionOrLink || (getIsPersistent() && (savedAtDefault || foldStateDiffersFromDefault || hasModificationsForSerialization()));
+    return hasExpressionOrLink || (getIsPersistent() && (savedAtDefault || foldStateDiffersFromDefault || serialization->dimensionsInRows || hasModificationsForSerialization()));
 } // KnobHelper::toSerialization
 
 namespace {
@@ -1185,7 +1195,7 @@ void
 restoreDefaultDimensionsFoldState(KnobI* knob)
 {
     if (knob->hasDimensionsFoldState() && canFoldDimensions(knob)) {
-        knob->restoreDimensionsUnfoldedInGui(!areDimensionsFoldedByDefault(knob));
+        knob->restoreDimensionsUnfoldedInGui(!areDimensionsFoldedByDefault(knob), false);
     }
 }
 

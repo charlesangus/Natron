@@ -25,6 +25,10 @@ set(_natron_serial_suites
     TrimapPublishBenchTest
     # Holds frames for most of a one-second no-progress limit, which a loaded machine's stalls would use up.
     NatronUtilityGpuPhase
+    # Bounds the median of a hover hit-test at 5 ms, which a busy neighbour's preemption can exceed.
+    RotoHoverSpeed24PointsEmptySpace
+    # Bounds a 100,000-image query at 200 ms of wall time, which competing threads stretch.
+    PhotoFilterPerf
 )
 
 # Each suite below keeps every core busy for minutes: whole-frame darktable-parity denoises of

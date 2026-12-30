@@ -217,7 +217,7 @@ natron/marker-linear.svg | Natron custom ("marker-linear", diamond key marker) |
 natron/marker-node-root.svg | Natron custom ("marker-node-root", closed-tab key marker) | GPL-2.0-or-later
 natron/marker-r.svg | Natron custom ("marker-r", ring with an R inside) | GPL-2.0-or-later
 natron/marker-z.svg | Natron custom ("marker-z", ring with a Z inside) | GPL-2.0-or-later
-natron/normals.svg | Natron custom ("normals", curved surface with two arrows standing off it) | GPL-2.0-or-later
+natron/normals.svg | Natron custom ("normals", two points with an arrow standing up from each) | GPL-2.0-or-later
 natron/open-close-curve.svg | Natron custom ("open-close-curve", solid arc completed by a dashed arc) | GPL-2.0-or-later
 natron/out-point.svg | Natron custom ("out-point", mirrored in-point) | GPL-2.0-or-later
 natron/particle-attract.svg | Natron custom ("particle-attract", Lucide magnet with dots drawn toward it, Lucide-grid) | GPL-2.0-or-later

@@ -58,7 +58,8 @@
 // - with NATRON_TEST_STALL_LOG_DIR set, a file there, <binary>-<pid>.log, that names each test as
 //   it starts and ends and receives every watchdog report and stack dump as it is written. ctest
 //   holds a running suite's output until it ends, so a job killed by its step bound loses it; the
-//   file survives. It is removed once the tests finish without a stall dump;
+//   file survives. It is removed once the tests finish without a stall dump, and renamed
+//   <binary>-<pid>.late-exit.log when they finish passing after one;
 // - one stack dump, the process left running, when it has not finished exiting some time after
 //   the last test, for a hang in process teardown (NATRON_TEST_EXIT_WATCHDOG_S, default 60,
 //   0 disables);
@@ -276,6 +277,23 @@ public:
         close(fd);
         if (!w.stallDumped) {
             unlink(runLogPath().path);
+        } else if (::testing::UnitTest::GetInstance()->Passed()) {
+            markLateExit(runLogPath().path);
+        }
+    }
+
+    // A dump from a process whose tests then all passed was a slow run, not a hang: the file keeps
+    // its stacks under a name the gate summaries skip.
+    static void markLateExit(const char* path)
+    {
+        char renamed[4096 + 16];
+        const std::size_t length = std::strlen(path);
+        if (length < 4 || std::strcmp(path + length - 4, ".log") != 0) {
+            return;
+        }
+        const int n = std::snprintf(renamed, sizeof(renamed), "%.*s.late-exit.log", static_cast<int>(length - 4), path);
+        if (n > 0 && n < static_cast<int>(sizeof(renamed))) {
+            rename(path, renamed);
         }
     }
 

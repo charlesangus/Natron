@@ -44,10 +44,16 @@
 #                              suite, e.g. '^NativeBlurTest$'); a regex that
 #                              matches nothing fails the run instead of passing
 #                              it empty. Forwarded into the container when set.
-#   NATRON_CTEST_SHARD      -> ctest only: run shard <i> of <n>, every n-th
-#                              ctest entry starting at the i-th (`ctest -I
-#                              i,,n`), so n jobs on the same build tree run
-#                              the whole suite between them. Numbering is the
+#   NATRON_CTEST_SHARD      -> ctest only: run shard <i> of <n> so n jobs on the
+#                              same build tree run the whole suite between them.
+#                              With Tests/ctest-costs.tsv the entries are split
+#                              by recorded cost (tools/ci/local/ctest-costs.py
+#                              assign; RUN_SERIAL entries count in full, the rest
+#                              at cost / NATRON_CTEST_JOBS, unknown entries at
+#                              the median) and passed as `ctest -I
+#                              0,0,0,<numbers>`. Without the table, or if that
+#                              fails, every n-th entry starting at the i-th
+#                              (`ctest -I i,,n`), logged. Numbering is the
 #                              tree's full test list, so with NATRON_CTEST_REGEX
 #                              a shard runs only the matches that fall in it.
 #                              Forwarded into the container when set.
@@ -331,7 +337,28 @@ case "${SUBCOMMAND}" in
                 echo "test.sh: ERROR: NATRON_CTEST_SHARD must be <i>/<n> with 1 <= i <= n, got '${NATRON_CTEST_SHARD}'" >&2
                 exit 1
             fi
-            CTEST_FILTER+=(-I "${BASH_REMATCH[1]},,${BASH_REMATCH[2]}")
+            SHARD_INDEX="${BASH_REMATCH[1]}"
+            SHARD_COUNT="${BASH_REMATCH[2]}"
+            COSTS_TSV="${REPO_ROOT}/Tests/ctest-costs.tsv"
+            SHARD_NUMBERS=""
+            if [[ -f "${COSTS_TSV}" ]]; then
+                # Every shard job runs this on the same tree and gets the same partition.
+                if SHARD_NUMBERS="$(python3 "${SCRIPT_DIR}/ctest-costs.py" assign \
+                        --shard "${NATRON_CTEST_SHARD}" --jobs "${CTEST_JOBS}" \
+                        --costs "${COSTS_TSV}" --build-dir "${BUILD_DIR}")" \
+                    && [[ -n "${SHARD_NUMBERS}" ]]; then
+                    # Start, End and Stride of 0 select nothing by range, leaving only the listed numbers.
+                    CTEST_FILTER+=(-I "0,0,0,${SHARD_NUMBERS}")
+                else
+                    SHARD_NUMBERS=""
+                    echo "test.sh: cost-balanced sharding failed; falling back to the count stride" >&2
+                fi
+            else
+                echo "test.sh: ${COSTS_TSV} not found; sharding by count stride" >&2
+            fi
+            if [[ -z "${SHARD_NUMBERS}" ]]; then
+                CTEST_FILTER+=(-I "${SHARD_INDEX},,${SHARD_COUNT}")
+            fi
         fi
         # Every test process writes its running case and any stall dump here as it happens (see
         # Tests/TestWatchdog.h); only the files of processes that did not finish cleanly remain.
@@ -347,7 +374,7 @@ case "${SUBCOMMAND}" in
         touch "${STALL_LOGS_SINCE}"
         list_stall_logs() {
             local stall_logs
-            stall_logs=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name '*.log' -newer "${STALL_LOGS_SINCE}" -print | sort)
+            stall_logs=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name '*.log' ! -name '*.late-exit.log' -newer "${STALL_LOGS_SINCE}" -print | sort)
             if [[ -n "${stall_logs}" ]]; then
                 echo "test.sh: watchdog logs of test processes that did not finish cleanly:"
                 echo "${stall_logs}"

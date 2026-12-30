@@ -49,6 +49,12 @@ namespace {
     }
 
     bool
+    inRows(const KnobSerialization* knob)
+    {
+        return knob && knob->dimensionsInRows;
+    }
+
+    bool
     sameUserDefinition(const KnobSerialization& a,
                        const KnobSerialization& b)
     {
@@ -241,7 +247,7 @@ isDefaultDimension(const KnobDimensionSerialization& dimension)
 bool
 isDefaultKnob(const KnobSerialization& knob)
 {
-    if (knob.isUserKnob || knob.parametricCurves || knob.stringAnimation || knob.choiceOptionID) {
+    if (knob.isUserKnob || knob.parametricCurves || knob.stringAnimation || knob.choiceOptionID || knob.dimensionsInRows) {
         return false;
     }
 
@@ -268,7 +274,7 @@ sameKnobState(const KnobSerialization* a,
         }
     }
 
-    return extrasOf(a) == extrasOf(b);
+    return (extrasOf(a) == extrasOf(b)) && (inRows(a) == inRows(b));
 }
 
 bool
@@ -374,6 +380,9 @@ ScalarKnobMergeHandler::merge(const KnobSerialization* base,
             conflicts->push_back(valueConflict(name, -1, base, mine, theirs));
         }
     }
+
+    // The rows layout is a view preference, so differing changes keep mine without a conflict.
+    result.dimensionsInRows = (pick(inRows(base), inRows(mine), inRows(theirs)) == Pick::eTheirs) ? inRows(theirs) : inRows(mine);
 
     // A merge that leaves a folded knob as it was keeps its folded form.
     if ((folded->dimensions.size() == 1) && (count > 1)

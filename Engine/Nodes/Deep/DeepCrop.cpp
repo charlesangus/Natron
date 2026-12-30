@@ -74,6 +74,10 @@ DeepCrop::initializeKnobs()
 
     KnobDoublePtr zRange = createKnob<KnobDouble>(tr("Z Range"), 2);
     zRange->setName("zRange");
+    for (int d = 0; d < 2; ++d) {
+        zRange->setDisplayMinimum(0., d);
+        zRange->setDisplayMaximum(10., d);
+    }
     zRange->setAnimationEnabled(false);
     zRange->setDefaultValue(0., 0);
     zRange->setDefaultValue(1e30, 1);

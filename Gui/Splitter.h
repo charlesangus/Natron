@@ -78,10 +78,20 @@ public:
 
     void getChildren_mt_safe(std::list<QWidget*> & children) const;
 
+    /**
+     * @brief Gives child, one of this splitter's widgets, up to extra more pixels along the
+     * splitter, taken from the other widgets down to their minimum sizes, unless the user dragged a
+     * handle or the sizes were restored from a saved layout. Only the first call can resize: the
+     * sizes it leaves are the user's to change, and later calls keep them.
+     **/
+    void offerRoom(QWidget* child, int extra);
+
 private:
 
     virtual bool event(QEvent* e) OVERRIDE FINAL;
     mutable QMutex _lock;
+    // Set once the sizes are the user's: dragged, restored from a saved layout, or already offered.
+    bool _sizesKept;
 };
 
 NATRON_NAMESPACE_EXIT

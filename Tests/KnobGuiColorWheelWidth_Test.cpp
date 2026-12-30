@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QColor>
 #include <QGridLayout>
@@ -42,7 +43,6 @@
 #include <QMouseEvent>
 #include <QPoint>
 #include <QRect>
-#include <QToolButton>
 #include <QUndoCommand>
 #include <QUndoStack>
 #include <QWidget>
@@ -246,7 +246,9 @@ protected:
         _page.reset(new QWidget());
         _page->setFixedWidth(width);
         QGridLayout* grid = new QGridLayout(_page.get());
-        grid->setContentsMargins(0, 0, 0, 0);
+        // A settings page keeps a layout margin at its right edge, which the block's frame
+        // reaches into.
+        grid->setContentsMargins(0, 0, blockPadX(), 0);
         grid->setSpacing(0);
 
         _container.reset(new WheelWidthTestContainer(_page.get()));
@@ -299,9 +301,9 @@ protected:
         return panel()->getWheel();
     }
 
-    QToolButton* toggle() const
+    QAbstractButton* toggle() const
     {
-        return _page->findChild<QToolButton*>(QString::fromUtf8("ColorSelectorButton"));
+        return _page->findChild<QAbstractButton*>(QString::fromUtf8("ColorSelectorButton"));
     }
 
     // The column of lines beside the wheel, from the top of its first line to the bottom of
@@ -440,7 +442,7 @@ TEST_F(KnobGuiColorWheelWidth, WhenTheColumnHeightAndTheLinesCannotBothFitThePan
 TEST_F(KnobGuiColorWheelWidth, TheOpenToggleIsTheClosedIconFlippedAndNeverASwatch)
 {
     build(600);
-    QToolButton* button = toggle();
+    QAbstractButton* button = toggle();
     ASSERT_TRUE(button);
     ASSERT_FALSE(_gui->isAdjustPanelExpanded());
 
@@ -500,7 +502,7 @@ TEST_F(KnobGuiColorWheelWidth, AnOpenPanelAndItsRowSitInOneSunkenBlock)
     build(600);
     EXPECT_TRUE(!_gui->getOpenBackdrop() || !_gui->getOpenBackdrop()->isVisible());
     EXPECT_EQ(QMargins(blockPadX(), 0, 0, 0), _label->contentsMargins());
-    EXPECT_EQ(QMargins(0, 0, blockPadX(), 0), _field->contentsMargins());
+    EXPECT_EQ(QMargins(), _field->contentsMargins());
     const QRect closedField = rectIn(_field, _page.get());
 
     setExpanded(true);
@@ -525,14 +527,14 @@ TEST_F(KnobGuiColorWheelWidth, AnOpenPanelAndItsRowSitInOneSunkenBlock)
 
     // The cells along the block's edges are padded inside its frame, and the block ends with
     // the row gap below its frame. Neither the label nor the row has a layout bottom margin
-    // here, so the gap comes from their padding. The label's left and the field's right keep
-    // their padding while the block is hidden too.
+    // here, so the gap comes from their padding. The label's left keeps its padding while the
+    // block is hidden too; on the right the frame reaches past the cells instead.
     const int padX = blockPadX();
     const int padY = blockPadY();
     const int gap = blockRowGap();
     EXPECT_EQ(QMargins(padX, padY, 0, 0), _label->contentsMargins());
-    EXPECT_EQ(QMargins(0, padY, padX, 0), _field->contentsMargins());
-    EXPECT_EQ(QMargins(padX, 0, padX, padY + gap), _gui->getFullWidthRowWidget()->contentsMargins());
+    EXPECT_EQ(QMargins(0, padY, 0, 0), _field->contentsMargins());
+    EXPECT_EQ(QMargins(padX, 0, 0, padY + gap), _gui->getFullWidthRowWidget()->contentsMargins());
     const QRect panelRect = rectIn(panel(), _page.get());
     EXPECT_GE(panelRect.left() - block.left(), padX) << "inner margin, left";
     EXPECT_GE(block.right() - panelRect.right(), padX) << "inner margin, right";
@@ -547,7 +549,7 @@ TEST_F(KnobGuiColorWheelWidth, AnOpenPanelAndItsRowSitInOneSunkenBlock)
     EXPECT_FALSE(_label->property("_natronColorAdjustOpen").toBool());
     EXPECT_FALSE(_field->property("_natronColorAdjustOpen").toBool());
     EXPECT_EQ(QMargins(padX, 0, 0, 0), _label->contentsMargins());
-    EXPECT_EQ(QMargins(0, 0, padX, 0), _field->contentsMargins());
+    EXPECT_EQ(QMargins(), _field->contentsMargins());
     EXPECT_EQ(QMargins(), _gui->getFullWidthRowWidget()->contentsMargins());
 }
 
@@ -621,10 +623,10 @@ TEST_F(KnobGuiColorWheelWidth, EditModeOnAClosedKnobShowsTheBlockAroundItsRowAlo
     EXPECT_LE(block.bottom(), std::max(label.bottom(), field.bottom()) + 1) << "the row alone";
     EXPECT_TRUE(_label->property("_natronColorAdjustOpen").toBool());
     EXPECT_TRUE(_field->property("_natronColorAdjustOpen").toBool());
-    // The row is the block's first and last row: padded on every side but the one it shares
-    // with the label, and followed by the row gap.
+    // The row is the block's first and last row: padded above and below, and followed by the
+    // row gap.
     EXPECT_EQ(QMargins(blockPadX(), blockPadY(), 0, blockPadY() + blockRowGap()), _label->contentsMargins());
-    EXPECT_EQ(QMargins(0, blockPadY(), blockPadX(), blockPadY() + blockRowGap()), _field->contentsMargins());
+    EXPECT_EQ(QMargins(0, blockPadY(), 0, blockPadY() + blockRowGap()), _field->contentsMargins());
 
     const BackdropColors engaged = backdropColors(backdrop);
     EXPECT_EQ(ThemedIcon::themeSelectionColor().rgb(), engaged.edge.rgb());
@@ -636,7 +638,7 @@ TEST_F(KnobGuiColorWheelWidth, EditModeOnAClosedKnobShowsTheBlockAroundItsRowAlo
     EXPECT_FALSE(_label->property("_natronColorAdjustOpen").toBool());
     EXPECT_FALSE(_field->property("_natronColorAdjustOpen").toBool());
     EXPECT_EQ(QMargins(blockPadX(), 0, 0, 0), _label->contentsMargins());
-    EXPECT_EQ(QMargins(0, 0, blockPadX(), 0), _field->contentsMargins());
+    EXPECT_EQ(QMargins(), _field->contentsMargins());
 }
 
 // Edit Mode highlights a knob first and then opens it, and a knob switch does the reverse on

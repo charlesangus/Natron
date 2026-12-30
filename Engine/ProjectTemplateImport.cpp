@@ -40,6 +40,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GraphOpApply.h"
+#include "Engine/KnobFile.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/ProjectPrivate.h"
@@ -425,6 +426,7 @@ Project::importTemplate(const QString& filePath,
     if (!problems.isEmpty()) {
         setError(problems.join(QString::fromUtf8("; ")));
     }
+    KnobFile::refreshStaleStampsOfNodes(created);
 
     return created;
 }

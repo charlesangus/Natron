@@ -109,6 +109,10 @@ PyroMicrosolverNode::addControlFieldKnobs(const KnobPagePtr& page,
 
     KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Control Range").toStdString(), 2);
     range->setName(kPyroMicrosolverParamControlRange);
+    for (int d = 0; d < 2; ++d) {
+        range->setDisplayMinimum(0., d);
+        range->setDisplayMaximum(10., d);
+    }
     range->setHintToolTip(tr("The values of Control Field mapped to 0 and 1; values outside are clamped. With both equal, "
                              "values from the first one up map to 1 and the rest to 0.")
                               .toStdString());

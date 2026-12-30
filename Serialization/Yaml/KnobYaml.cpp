@@ -36,7 +36,7 @@ namespace YamlDetail {
 
         // A map holding any of these is a knob with knob-level data; any other map is the form of a
         // single dimension.
-        const char* const kKnobLevelKeys[] = { "secret", "alias", "option", "strings", "curves", "user" };
+        const char* const kKnobLevelKeys[] = { "secret", "alias", "rows", "option", "strings", "curves", "user" };
 
         const char* const kCurveInTable = "table";
 
@@ -1114,7 +1114,7 @@ namespace YamlDetail {
         const bool writesOption = knob.choiceOptionID && !knob.choiceOptionID->empty() && !form.choiceShortForm;
         const bool writesStrings = knob.stringAnimation && !knob.stringAnimation->empty() && !form.stringCurveImplied;
         const bool writesParametric = knob.parametricCurves && !knob.parametricCurves->empty();
-        const bool hasKnobLevelData = knob.secret || knob.masterIsAlias || writesOption || writesStrings || writesParametric || knob.isUserKnob;
+        const bool hasKnobLevelData = knob.secret || knob.masterIsAlias || knob.dimensionsInRows || writesOption || writesStrings || writesParametric || knob.isUserKnob;
 
         if (!hasKnobLevelData) {
             emitDimensions(em, knob, form, options);
@@ -1144,6 +1144,11 @@ namespace YamlDetail {
         }
         if (knob.masterIsAlias) {
             emitKey(em, "alias");
+            em << YAML::Value;
+            emitBool(em, true);
+        }
+        if (knob.dimensionsInRows) {
+            emitKey(em, "rows");
             em << YAML::Value;
             emitBool(em, true);
         }
@@ -1208,6 +1213,9 @@ namespace YamlDetail {
             }
             if (YAML::Node alias = reader.get("alias")) {
                 knob.masterIsAlias = readBool(alias, context + ".alias");
+            }
+            if (YAML::Node rows = reader.get("rows")) {
+                knob.dimensionsInRows = readBool(rows, context + ".rows");
             }
             if (YAML::Node option = reader.get("option")) {
                 knob.choiceOptionID = readString(option, context + ".option");

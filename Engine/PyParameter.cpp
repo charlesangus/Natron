@@ -2889,6 +2889,27 @@ StringParamBase::get(double frame) const
     return QString::fromUtf8( knob->getValueAtTime(frame, 0).c_str() );
 }
 
+namespace {
+std::string
+resolvedFilePath(const KnobStringBasePtr& knob)
+{
+    KnobFile* file = dynamic_cast<KnobFile*>(knob.get());
+
+    return file ? file->getResolvedPath() : std::string();
+}
+
+void
+refreshNewFilePath(const KnobStringBasePtr& knob,
+                   const std::string& previousResolvedPath)
+{
+    KnobFile* file = dynamic_cast<KnobFile*>(knob.get());
+
+    if (file) {
+        file->refreshStaleStampOnNewPath(previousResolvedPath);
+    }
+}
+} // namespace
+
 void
 StringParamBase::set(const QString& x)
 {
@@ -2903,7 +2924,9 @@ StringParamBase::set(const QString& x)
         return;
     }
 
+    const std::string previousResolvedPath = resolvedFilePath(knob);
     knob->setValue(x.toStdString(), ViewSpec::current(), 0);
+    refreshNewFilePath(knob, previousResolvedPath);
 }
 
 void
@@ -2921,7 +2944,9 @@ StringParamBase::set(const QString& x,
         return;
     }
 
+    const std::string previousResolvedPath = resolvedFilePath(knob);
     knob->setValueAtTime(frame, x.toStdString(), ViewSpec::current(), 0);
+    refreshNewFilePath(knob, previousResolvedPath);
 }
 
 QString
@@ -2949,7 +2974,9 @@ StringParamBase::setValue(const QString& value)
         return;
     }
 
+    const std::string previousResolvedPath = resolvedFilePath(knob);
     knob->setValue(value.toStdString(), ViewSpec::current(), 0);
+    refreshNewFilePath(knob, previousResolvedPath);
 }
 
 QString

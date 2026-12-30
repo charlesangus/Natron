@@ -3134,6 +3134,21 @@ guideNearPointer(MarkerGuideEnum guide,
     return s.shown[marker] && (s.visibility[marker] == eViewerMarkerVisibilityNearPointer);
 }
 
+bool
+anyLabelShown(const GeoDisplayOptions& options)
+{
+    const ViewerMarkerSettings& displayed = options.markers.resolved(eViewerMarkerCategoryDisplayed);
+    const ViewerMarkerSettings& selected = options.markers.resolved(eViewerMarkerCategorySelected);
+    for (int k = 0; k < eLabelCount; ++k) {
+        const ViewerMarkerEnum marker = kLabelKinds[k].marker;
+        if (displayed.shown[marker] || selected.shown[marker]) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 std::vector<double>
 labelKey(LabelKindEnum kind,
          const MarkerContext& ctx,
@@ -4409,15 +4424,23 @@ GeoDisplay::prepareEdits()
     GeoDisplayOptions options;
     GeoComponentSelection componentSelection;
     U64 componentVersion = 0;
+    bool labelShown = false;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         options = _imp->options;
-        componentSelection = _imp->componentSelection;
+        labelShown = anyLabelShown(options);
+        if (labelShown) {
+            componentSelection = _imp->componentSelection;
+        }
         componentVersion = _imp->componentVersion;
     }
     if (convert && convert->detail()) {
         _imp->prepareSurfaceColours(convert, fromIndex ? index : nullptr, options);
-        _imp->prepareLabels(convert->detail(), options, componentSelection, componentVersion);
+        if (labelShown) {
+            _imp->prepareLabels(convert->detail(), options, componentSelection, componentVersion);
+        } else {
+            _imp->preparedLabels.reset();
+        }
     } else {
         _imp->preparedLabels.reset();
     }
@@ -4480,6 +4503,7 @@ GeoDisplay::editGeometry(SceneStage& stage,
         edited = true;
     }
     if (index && !fromIndex && index->convert()) {
+        _imp->retire(index->servedPrims());
         index->update(nullptr);
         edited = true;
     }
@@ -4539,6 +4563,7 @@ GeoDisplay::editGeometry(SceneStage& stage,
             const auto beforeAdding = [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
                 _imp->removeSurfacesUnder(*index, added);
             };
+            _imp->retire(index->servedPrims());
             if (prepared && (preparedIndex == index) && (preparedDetail == detail)) {
                 index->commit(*prepared, beforeAdding);
             } else {

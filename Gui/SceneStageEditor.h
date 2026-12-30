@@ -116,7 +116,8 @@ public:
     /**
      * @brief Releases what editStage() last replaced, so that freeing it does not hold the
      * exclusive lock. Runs on the thread syncing, after the exclusive lock editStage() ran under
-     * is released, with no stage lock held.
+     * is released, with no stage lock held but still inside the sync's SceneWriteBarrier read
+     * scope, so what it frees still delays a pending scene writer.
      **/
     virtual void finishEdits()
     {

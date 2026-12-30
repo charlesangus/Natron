@@ -13,8 +13,9 @@ After each switch, within SWITCH_TIMEOUT_S:
   - natronSceneFrameHolds no longer has renderThreadBusy;
   - a refining renderer publishes new frames (natronSceneRefineFrames rises) and draws at least
     one sample (natronSceneDrawnSamples >= 1); Storm reports no samples (natronSceneSamples -1)
-    and draws new frames (natronSceneStormPaints rises);
-  - OLD_RENDER_S after it lands, the HUD no longer shows the samples line it showed before the
+    and draws a frame begun after the pick (natronSceneStormPaints rises past its count from before
+    the pick);
+  - within OLD_RENDER_S of it landing, the HUD stops showing the samples line it showed before the
     switch, so the old render is not what is still on screen.
 A switch that does not land reports the view's state, takes a screenshot and dumps the Python
 stacks, then ends the run.
@@ -210,6 +211,11 @@ try:
                                       list(storm_frames[-1]) if storm_frames else None, num("natronSceneRefineFrames", 0),
                                       prop("natronSceneRefining"), prop("natronSceneRendererError")))
 
+    def last_storm_start_s():
+        """When the last Storm frame began, in time.time()'s seconds, or 0 if none has."""
+        storm_frames = prop("natronSceneStormFrames") or []
+        return float(storm_frames[-1][0]) / 1000.0 if storm_frames else 0.0
+
     def dump_stacks(name):
         """Writes every Python thread's stack to name in the output directory, or the reason it
         could not."""
@@ -252,6 +258,9 @@ try:
         old_line = samples_line(hud())
         report("NOTE %s: %s -> %s at samples %r, HUD %r" % (where, old[0], label, num("natronSceneSamples"), hud()))
         started = time.time()
+        # Storm's one frame after a switch can be drawn while the menu is still closing, and a
+        # still scene owes no other: the count from before the pick is what it must pass.
+        paints = num("natronSceneStormPaints", 0)
         picked = yield from pick(new)
         require(picked, "%s: the Renderer submenu still offers %s" % (where, label))
 
@@ -265,11 +274,12 @@ try:
         if not ok:
             yield from stuck("%s: renderThreadBusy clearing on %s" % (where, label))
         if renderer_id == STORM[2]:
-            paints = num("natronSceneStormPaints", 0)
-            ok = yield ("until", lambda: num("natronSceneSamples") == -1 and num("natronSceneStormPaints", 0) > paints, left())
+            ok = yield ("until", lambda: (num("natronSceneSamples") == -1 and num("natronSceneStormPaints", 0) > paints
+                                          and last_storm_start_s() >= started), left())
             if not ok:
-                yield from stuck("%s: Storm drawing a new frame with no samples counter (paints %r -> %r)"
-                                 % (where, paints, num("natronSceneStormPaints", 0)))
+                yield from stuck("%s: Storm drawing a new frame with no samples counter (paints %r -> %r, last frame "
+                                 "%.2fs after the pick began)" % (where, paints, num("natronSceneStormPaints", 0),
+                                                                 last_storm_start_s() - started))
         else:
             frames = num("natronSceneRefineFrames", 0)
             ok = yield ("until", lambda: num("natronSceneRefineFrames", 0) > frames and num("natronSceneDrawnSamples") >= 1, left())
@@ -280,11 +290,14 @@ try:
         check(not prop("natronSceneRendererError"), "%s: no renderer error on %s (%r)" % (where, label, prop("natronSceneRendererError")))
         check(True, "%s: %s -> %s lands and shows %s's result (%.1fs)" % (where, old[0], label, label, landed - started))
         if old_line:
-            yield ("sleep", int(OLD_RENDER_S * 1000))
-            view().update()
-            yield ("sleep", SETTLE_MS)
-            check(samples_line(hud()) != old_line,
-                  "%s: %ds after %s lands the HUD no longer shows %s's %r (%s)"
+            # The new render's count can pass through the old one's, so a single look at the end
+            # of the window may find the same text; a frozen old render never shows another.
+            def moved_on():
+                view().update()
+                return samples_line(hud()) != old_line
+
+            ok = yield ("until", moved_on, OLD_RENDER_S)
+            check(ok, "%s: within %ds of %s landing the HUD stops showing %s's %r (%s)"
                   % (where, OLD_RENDER_S, label, old[0], old_line, state_text()))
 
     def steps():

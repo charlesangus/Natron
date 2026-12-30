@@ -1185,7 +1185,7 @@ future core work has solid ground to build on.
 | M1119 | MoonRay Mesh Light Geometry Release | done |  |  |  |  |  | [M1119-moonray-mesh-light-geometry-release.md](PLAN/MILESTONES/M1119-moonray-mesh-light-geometry-release.md) |
 | M1120 | Time-Varying Removed Attribute Blocks | todo |  |  |  |  |  | [M1120-time-varying-removed-attribute-blocks.md](PLAN/MILESTONES/M1120-time-varying-removed-attribute-blocks.md) |
 | M1121 | Deleted Attributes Across Merged Reads | todo |  |  |  |  |  | [M1121-deleted-attributes-across-merged-reads.md](PLAN/MILESTONES/M1121-deleted-attributes-across-merged-reads.md) |
-| M1122 | Asset Cache Restore | doing | - | natron-executor-4 | E2 |  |  | [M1122-asset-cache-restore.md](PLAN/MILESTONES/M1122-asset-cache-restore.md) |
+| M1122 | Asset Cache Restore | done | - | natron-executor-4 | E2 |  |  | [M1122-asset-cache-restore.md](PLAN/MILESTONES/M1122-asset-cache-restore.md) |
 | M1123 | Analytic Logo Mark Bounds | todo |  |  |  |  |  | [M1123-analytic-logo-mark-bounds.md](PLAN/MILESTONES/M1123-analytic-logo-mark-bounds.md) |
 | M1124 | Edit Mode Folded Knob Stepping | todo |  |  |  |  |  | [M1124-edit-mode-folded-knob-stepping.md](PLAN/MILESTONES/M1124-edit-mode-folded-knob-stepping.md) |
 | M1125 | Storm MaterialX Default Texcoords | todo |  |  |  |  |  | [M1125-storm-materialx-default-texcoords.md](PLAN/MILESTONES/M1125-storm-materialx-default-texcoords.md) |

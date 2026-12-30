@@ -1909,11 +1909,18 @@ TEST_F(USDRenderCyclesTest, MenusStartOnTheDeclaredDefault)
         const PXR_NS::VtValue& declaredDefault = declared[c.key];
         EXPECT_EQ(declaredDefault.GetTypeName(), c.defaultValue.GetTypeName()) << c.key;
         if (c.engineDefault) {
-            // Cycles' own merge threshold, 0.001, splits a curved surface into several samples a
-            // pixel, so Natron sends the compaction's Merge Distance to every engine.
-            EXPECT_EQ(std::string(kCyclesDeepMergeDistanceKey), c.key);
-            EXPECT_EQ(PXR_NS::VtValue(0.001f), declaredDefault);
-            EXPECT_EQ(PXR_NS::VtValue(compactionDefaults.mergeDistance), c.defaultValue);
+            if (c.key == kCyclesDeepMergeDistanceKey) {
+                // Cycles' own merge threshold, 0.001, splits a curved surface into several samples a
+                // pixel, so Natron sends the compaction's Merge Distance to every engine.
+                EXPECT_EQ(PXR_NS::VtValue(0.001f), declaredDefault);
+                EXPECT_EQ(PXR_NS::VtValue(compactionDefaults.mergeDistance), c.defaultValue);
+            } else {
+                // Cycles clamps indirect light at 10 of its own accord, which dims a bright dome seen
+                // through glass, so Natron turns the clamp off on every engine.
+                EXPECT_EQ(std::string("cycles:integrator:sample_clamp_indirect"), c.key);
+                EXPECT_EQ(PXR_NS::VtValue(10.f), declaredDefault);
+                EXPECT_EQ(PXR_NS::VtValue(0.f), c.defaultValue);
+            }
             continue;
         }
         if (c.choices.empty()) {

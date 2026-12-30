@@ -239,7 +239,7 @@ try:
             return None
         text = app.getNode(name).getParam(param).getLabel()
         for w in p.findChildren(QWidget):
-            if gt.class_name(w) == "ClickableLabel" and w.isVisible() \
+            if gt.is_a(w, "ClickableLabel") and w.isVisible() \
                     and re.sub("<[^>]*>", "", w.text()).strip() == text:
                 keep_alive.append(w)
                 return w
@@ -258,7 +258,7 @@ try:
         if p is None:
             return 0
         return len([w for w in p.findChildren(QWidget)
-                    if gt.class_name(w) == "ClickableLabel" and w.isVisible() and w.property("linked")])
+                    if gt.is_a(w, "ClickableLabel") and w.isVisible() and w.property("linked")])
 
     def label_tip(name, param=PARAM):
         w = name_label(name, param)

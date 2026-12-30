@@ -31,7 +31,7 @@ try:
     from PySide6.QtCore import QMetaObject, QPoint
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QScrollArea, QTabWidget
 
-    from guitest import check, close_all_panels, class_name, finish, plugin_problem, report, require, run, section, shot, widgets_of
+    from guitest import check, close_all_panels, finish, is_a, plugin_problem, report, require, run, section, shot, widgets_of
 
     def G(name, is_open, *children):
         return {"name": name, "open": is_open, "children": list(children)}
@@ -204,7 +204,7 @@ try:
         found = []
         for w in page.findChildren(QLabel):
             try:
-                if class_name(w) != "ClickableLabel":
+                if not is_a(w, "ClickableLabel"):
                     continue
                 text = w.text().replace("&", "").strip()
             except RuntimeError:

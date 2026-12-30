@@ -60,6 +60,7 @@
 #include <pxr/usd/sdf/types.h>
 
 #include "BaseTest.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
@@ -452,9 +453,12 @@ protected:
         return writeScene("primvar.usda", text, &scene) && renderScene(renderer, scene, rgba);
     }
 
+    // With reportedClamp, the caches are kept through the render so that the engine stays to report
+    // the indirect clamp it renders with.
     bool renderScene(const std::string& renderer,
                      const std::string& scene,
-                     std::vector<float>* rgba)
+                     std::vector<float>* rgba,
+                     PXR_NS::VtValue* reportedClamp = nullptr)
     {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
@@ -498,11 +502,19 @@ protected:
         layers.push_back(ImageLayerDesc::getRGBAComponents());
         std::vector<RenderedPlane> planes;
         std::string error;
+        if (reportedClamp) {
+            appPTR->clearAllCaches();
+        }
         TestWatchdog::setPhase("render");
-        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error);
+        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error, !reportedClamp);
         TestWatchdog::setPhase("test body");
         if (!ok) {
             ADD_FAILURE() << error;
+
+            return false;
+        }
+        if (reportedClamp && !HydraRender::engineSetting(dynamic_cast<USDRender*>(node->getEffectInstance().get()), kSampleClampIndirectKey, reportedClamp)) {
+            ADD_FAILURE() << "the USDRender node has no engine after its render";
 
             return false;
         }
@@ -686,10 +698,22 @@ TEST_F(USDRenderCyclesPreviewRefractionTest, AnIndirectClampOfTenStillLimitsTheL
     const std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n" + kBrightDomeScene;
     std::string scene;
     ASSERT_TRUE(writeScene("bright-dome-clamped.usda", text, &scene));
+    std::vector<float> unclamped;
+    PXR_NS::VtValue offClamp;
+    ASSERT_TRUE(renderScene(kCyclesRendererId, scene, &unclamped, &offClamp));
+    EXPECT_EQ(PXR_NS::VtValue(0.f), offClamp);
+    HydraRender::releaseAllCpuEngines();
     _sampleClampIndirect = 10.;
-    std::vector<float> rgba;
-    ASSERT_TRUE(renderScene(kCyclesRendererId, scene, &rgba));
-    EXPECT_LE(brightestThroughTheBall(rgba), 12.f);
+    std::vector<float> clamped;
+    PXR_NS::VtValue tenClamp;
+    ASSERT_TRUE(renderScene(kCyclesRendererId, scene, &clamped, &tenClamp));
+    EXPECT_EQ(PXR_NS::VtValue(10.f), tenClamp);
+    // Only light after a bounce is limited: the dome's reflection off the glass's own surface is
+    // direct light and stays, so the clamp is measured against the unclamped render, not as an
+    // absolute bound.
+    const float off = brightestThroughTheBall(unclamped);
+    const float ten = brightestThroughTheBall(clamped);
+    EXPECT_LT(ten, 0.5f * off) << "clamped " << ten << ", unclamped " << off;
 }
 
 // Edits of the glass on one live engine, each on top of the fixture as a downstream node's layer.

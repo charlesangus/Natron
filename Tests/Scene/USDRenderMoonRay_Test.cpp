@@ -2078,7 +2078,8 @@ TEST_F(USDRenderMoonRayTest, SampleClampingValueReachesTheSceneVariables)
     std::vector<RenderedPlane> planes;
     ASSERT_TRUE(renderAll(node, &planes, true));
     EXPECT_EQ(0u, settings->values(kMoonRayRendererId).count(key));
-    EXPECT_EQ(PXR_NS::VtValue(10.f), moonRayReported(node, key));
+    // The delegate reports only the scene variables it was given.
+    EXPECT_TRUE(moonRayReported(node, key).IsEmpty());
 
     clamp->setValue(0.);
     const std::string off = tmp.path().toStdString() + "/sample-clamping-off.rdla";

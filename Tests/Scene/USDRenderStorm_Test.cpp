@@ -3361,6 +3361,30 @@ meanAround(const std::vector<float>& rgba,
         }
     }
 }
+
+class FixedTextureBudget {
+public:
+    explicit FixedTextureBudget(int megabytes)
+        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobInt>("GPUTextureBudget"))
+        , _previous(_knob ? _knob->getValue() : 0)
+    {
+        EXPECT_TRUE(_knob != nullptr) << "the settings have no GPUTextureBudget";
+        if (_knob) {
+            _knob->setValue(megabytes);
+        }
+    }
+
+    ~FixedTextureBudget()
+    {
+        if (_knob) {
+            _knob->setValue(_previous);
+        }
+    }
+
+private:
+    KnobIntPtr _knob;
+    int _previous;
+};
 } // anonymous namespace
 
 class USDRenderStormLayeredTest
@@ -3409,31 +3433,6 @@ protected:
 
         return rgba;
     }
-
-private:
-    class FixedTextureBudget {
-    public:
-        explicit FixedTextureBudget(int megabytes)
-            : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobInt>("GPUTextureBudget"))
-            , _previous(_knob ? _knob->getValue() : 0)
-        {
-            EXPECT_TRUE(_knob != nullptr) << "the settings have no GPUTextureBudget";
-            if (_knob) {
-                _knob->setValue(megabytes);
-            }
-        }
-
-        ~FixedTextureBudget()
-        {
-            if (_knob) {
-                _knob->setValue(_previous);
-            }
-        }
-
-    private:
-        KnobIntPtr _knob;
-        int _previous;
-    };
 };
 
 // The universal surface is plain red: green on the left proves Storm renders the glslfx surface,
@@ -3659,6 +3658,205 @@ TEST_F(USDRenderStormTest, AFloatParameterFeedsAColourInputAsGrey)
     EXPECT_GT(two[0], 4. * one[0]) << "frame 1 " << one[0] << ", frame 2 " << two[0];
     EXPECT_NEAR(two[0], two[1], 0.05);
     EXPECT_NEAR(two[0], two[2], 0.05);
+}
+
+namespace {
+// Two cards with no st primvar, so their textures are read at one coordinate for every pixel: one
+// with the texture as its diffuse colour, one with it as its normal, under a disk light shining on
+// both from in front.
+const char* const kConstantCoordinateCards = R"usda(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Scope "Looks"
+    {
+        def Material "TexturedDiffuse"
+        {
+            token outputs:surface.connect = </World/Looks/TexturedDiffuse/Surface.outputs:surface>
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/TexturedDiffuse/Texture.outputs:rgb>
+                token outputs:surface
+            }
+            def Shader "Texture"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./ramp.png@
+                float2 inputs:st.connect = </World/Looks/TexturedDiffuse/Reader.outputs:result>
+                float3 outputs:rgb
+            }
+            def Shader "Reader"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                string inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+        def Material "TexturedNormal"
+        {
+            token outputs:surface.connect = </World/Looks/TexturedNormal/Surface.outputs:surface>
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.5, 0.5, 0.5)
+                normal3f inputs:normal.connect = </World/Looks/TexturedNormal/Texture.outputs:rgb>
+                token outputs:surface
+            }
+            def Shader "Texture"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./ramp.png@
+                float2 inputs:st.connect = </World/Looks/TexturedNormal/Reader.outputs:result>
+                float3 outputs:rgb
+            }
+            def Shader "Reader"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                string inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+    }
+
+    def Mesh "DiffuseCard" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-5, -2, 0), (-1, -2, 0), (-1, 2, 0), (-5, 2, 0)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/TexturedDiffuse>
+    }
+
+    def Mesh "NormalCard" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(1, -2, 0), (5, -2, 0), (5, 2, 0), (1, 2, 0)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/TexturedNormal>
+    }
+
+    def DiskLight "Key" (
+        prepend apiSchemas = ["ShapingAPI"]
+    )
+    {
+        float inputs:intensity = 20
+        float inputs:radius = 1
+        float inputs:shaping:cone:angle = 180
+        double3 xformOp:translate = (0, 0, 5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 41.91
+        float verticalAperture = 20.955
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)usda";
+
+// A 64 texel square 8-bit RGB texture at path, red rising with x and green with y, blue full.
+void
+writeRampTexture(const std::string& path)
+{
+    const int size = 64;
+    OIIO::ImageSpec spec(size, size, 3, OIIO::TypeDesc::UINT8);
+    std::vector<unsigned char> pixels;
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            pixels.push_back((unsigned char)(x * 4));
+            pixels.push_back((unsigned char)(y * 4));
+            pixels.push_back(255);
+        }
+    }
+    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
+    ASSERT_TRUE(out != nullptr);
+    ASSERT_TRUE(out->open(path, spec)) << out->geterror();
+    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::UINT8, pixels.data())) << out->geterror();
+    ASSERT_TRUE(out->close()) << out->geterror();
+}
+} // anonymous namespace
+
+// Software GL returns NaN from an anisotropic texture read whose coordinate does not change across
+// the pixel: the diffuse card would be NaN and the normal card black, its normal NaN.
+TEST_F(USDRenderStormTest, TexturesReadAtOneCoordinateShadeFinitePixels)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    writeRampTexture((dir.path() + QString::fromUtf8("/ramp.png")).toStdString());
+    if (HasFatalFailure()) {
+        return;
+    }
+    const QString scene = dir.path() + QString::fromUtf8("/cards.usda");
+    {
+        QFile file(scene);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_GT(file.write(kConstantCoordinateCards), 0);
+    }
+
+    NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    KnobFile* file = read ? knob<KnobFile>(read, kUSDReadParamFile) : nullptr;
+    ASSERT_TRUE(file != nullptr && settings != nullptr && render != nullptr);
+    file->setValue(scene.toStdString());
+    connectNodes(read, settings, 0, true);
+    connectNodes(settings, render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight));
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    bool rendered = false;
+    {
+        // Software GL reports a few MB free, under the automatic budget's headroom, which would
+        // leave the texture unloaded and the cards on its fallback.
+        const FixedTextureBudget budget(256);
+        rendered = renderOffMainThread(render, 1., &planes, &error);
+    }
+    ASSERT_TRUE(rendered) << error;
+    ASSERT_EQ(3u, planes.size());
+    const std::vector<float>& rgba = planes[0].pixels;
+    const std::vector<float>& primId = planes[2].pixels;
+    const std::size_t count = (std::size_t)kWidth * (std::size_t)kHeight;
+    ASSERT_EQ(count * 4u, rgba.size());
+    ASSERT_EQ(count, primId.size());
+
+    int nonFinite = 0;
+    for (std::size_t i = 0; i < rgba.size(); ++i) {
+        if (!std::isfinite(rgba[i])) {
+            ++nonFinite;
+        }
+    }
+    EXPECT_EQ(0, nonFinite) << "non-finite colour channels";
+
+    const char* const cards[] = { "/World/DiffuseCard", "/World/NormalCard" };
+    for (const char* card : cards) {
+        const std::uint32_t id = bitsOf(HydraRender::hashToFloat(HydraRender::primPathHash(card)));
+        int pixels = 0;
+        double sum = 0.;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (bitsOf(primId[i]) == id && std::isfinite(rgba[i * 4]) && std::isfinite(rgba[i * 4 + 1]) && std::isfinite(rgba[i * 4 + 2])) {
+                ++pixels;
+                sum += rgba[i * 4] + rgba[i * 4 + 1] + rgba[i * 4 + 2];
+            }
+        }
+        EXPECT_GT(pixels, 1000) << card << " has too few finite pixels";
+        EXPECT_GT(pixels ? sum / pixels : 0., 0.05) << card << " is not lit";
+    }
 }
 
 namespace {

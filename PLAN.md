@@ -1234,7 +1234,7 @@ future core work has solid ground to build on.
 | M1169 | Node Load Failure Crash | todo |  |  |  |  |  | [M1169-node-load-failure-crash.md](PLAN/MILESTONES/M1169-node-load-failure-crash.md) |
 | M1170 | Set Overlay Key Memo And Cycle Key | todo |  |  |  |  |  | [M1170-set-overlay-key-memo-and-cycle-key.md](PLAN/MILESTONES/M1170-set-overlay-key-memo-and-cycle-key.md) |
 | M1171 | Reset Keeps Other Projects' Stamps | todo |  |  |  |  |  | [M1171-reset-keeps-other-projects-stamps.md](PLAN/MILESTONES/M1171-reset-keeps-other-projects-stamps.md) |
-| M1172 | GUI Scripts Read Time-Sampled Geometry | doing | - | natron-executor-4 |  |  |  | [M1172-gui-scripts-read-time-sampled-geometry.md](PLAN/MILESTONES/M1172-gui-scripts-read-time-sampled-geometry.md) |
+| M1172 | GUI Scripts Read Time-Sampled Geometry | done | - | natron-executor-4 |  |  |  | [M1172-gui-scripts-read-time-sampled-geometry.md](PLAN/MILESTONES/M1172-gui-scripts-read-time-sampled-geometry.md) |
 | M1168 | Gate Flakes Round 5 | doing |  | natron-executor-4 |  |  |  | [M1168-gate-flakes-round-5.md](PLAN/MILESTONES/M1168-gate-flakes-round-5.md) |
 | M1173 | MoonRay Closure Shaders | todo | - |  | E9 | F71 |  | [M1173-moonray-closure-shaders.md](PLAN/MILESTONES/M1173-moonray-closure-shaders.md) |
 | M1174 | MoonRay Closure Translation | todo | M1173 |  | E9 | F71 |  | [M1174-moonray-closure-translation.md](PLAN/MILESTONES/M1174-moonray-closure-translation.md) |

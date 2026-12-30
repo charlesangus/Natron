@@ -391,3 +391,44 @@ jobs:
             echo "::error::ctest (fast, GPU on, heavy suites) failed"
             exit 1
           fi
+
+  nightly_issue:
+    name: Nightly failure issue
+    needs: [check, release, dev-image, nightly_gpu_off, nightly_heavy_gpu]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5.0.1
+        with:
+          ref: ${{ needs.check.outputs.sha || github.sha }}
+          lfs: false
+
+      - name: Download failed-test lists
+        if: needs.check.outputs.moved == 'true'
+        uses: actions/download-artifact@v7.0.0
+        continue-on-error: true
+        with:
+          pattern: nightly-ctest-*
+          path: nightly-logs
+
+      - name: Open, update or close the nightly-failure issue
+        env:
+          MOVED: ${{ needs.check.outputs.moved }}
+          RESULTS: check=${{ needs.check.result }},release=${{ needs.release.result }},dev-image=${{ needs.dev-image.result }},gpu-off=${{ needs.nightly_gpu_off.result }},heavy-gpu=${{ needs.nightly_heavy_gpu.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          tools/ci/nightly-issue.sh \
+            --moved "$MOVED" \
+            --results "$RESULTS" \
+            --run-url "$RUN_URL" \
+            --sha "$SHA" \
+            --artifacts-dir nightly-logs \
+            --repo "$GITHUB_REPOSITORY"

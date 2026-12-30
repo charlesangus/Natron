@@ -23,8 +23,14 @@ indent() {
 fail_missing_tool() {
 	echo "git pre-commit hook:"
 	echo "       $1"
-	echo "       Install the pinned version CI uses:"
-	echo "       $PIN_INSTALL_CMD"
+	if [ "${NATRON_IN_CONTAINER:-}" = "1" ]; then
+		echo "       The dev container's image predates the pin. With no build using the container, run"
+		echo "       tools/ci/local/devshell.sh --recreate to pick up the current image."
+	else
+		echo "       Install the pinned version CI uses:"
+		echo "       $PIN_INSTALL_CMD"
+		echo "       With Docker reachable, the hook runs in the dev container (tools/ci/local/devshell.sh) instead."
+	fi
 	exit 1
 }
 
@@ -36,34 +42,104 @@ if ! git diff --cached --name-only --diff-filter=ACMR "${PATHSPEC[@]}" |
 	exit 0
 fi
 
-if ! command -v python3 >/dev/null 2>&1; then
-	fail_missing_tool "python3 not found."
-fi
+abs_path() {
+	case "$1" in
+	/*) printf '%s' "$1" ;;
+	*) printf '%s/%s' "$PWD" "$1" ;;
+	esac
+}
 
-# Prefer the pinned clang-format shipped by the pip "clang-format" package
-# (same one CI resolves), so the hook can't silently drift onto a
-# differently-versioned clang-format that happens to be on PATH.
-CF_BINARY="$(python3 -c 'import clang_format, os; print(os.path.join(os.path.dirname(clang_format.__file__), "data", "bin", "clang-format"))' 2>/dev/null)"
-if [ -z "$CF_BINARY" ] || [ ! -x "$CF_BINARY" ]; then
-	CF_BINARY="$(command -v clang-format)"
-fi
-if [ -z "$CF_BINARY" ]; then
-	fail_missing_tool "Did not find the pinned clang-format module."
-fi
+# Runs this same hook in the dev container, whose image ships the pin. git
+# passes the index (a temporary one for `commit -a` and partial commits) and
+# the worktree's git dir through GIT_* variables, and `docker exec` inherits
+# none of the host environment, so they are forwarded explicitly; the
+# container mounts the main checkout at its host path, so the absolute paths
+# resolve the same there. Returns only when the container can't be used.
+run_in_dev_container() {
+	[ "${NATRON_IN_CONTAINER:-}" = "1" ] && return 1
+	command -v docker >/dev/null 2>&1 || return 1
+	timeout 10 docker info >/dev/null 2>&1 || return 1
 
-# A version other than the pin can silently re-stage output CI's clang-format
-# rejects, so check the binary directly rather than trusting module/PATH
-# resolution to have found the right release.
-cf_version="$("$CF_BINARY" --version 2>/dev/null)"
-case "$cf_version" in
-*" $PIN_VERSION"*) ;;
-*)
-	fail_missing_tool "Found clang-format \"$cf_version\", not the pinned $PIN_VERSION."
-	;;
-esac
+	local common_dir devshell var hook
+	local -a env_args
+	# The container's mounts are fixed by the devshell.sh that created it,
+	# and only the main checkout's mount covers every lane worktree and the
+	# shared git dir.
+	common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+	devshell="$(dirname "$common_dir")/tools/ci/local/devshell.sh"
+	if [ -z "$common_dir" ] || [ ! -x "$devshell" ]; then
+		devshell="$(git rev-parse --show-toplevel)/tools/ci/local/devshell.sh"
+	fi
+	[ -x "$devshell" ] || return 1
 
-if ! command -v git-clang-format >/dev/null 2>&1; then
-	fail_missing_tool "Did not find git-clang-format on PATH (it ships with the pip \"clang-format\" package)."
+	env_args=(NATRON_IN_CONTAINER=1)
+	while IFS= read -r var; do
+		case "$var" in
+		GIT_EXEC_PATH) ;;
+		GIT_DIR | GIT_WORK_TREE | GIT_INDEX_FILE | GIT_COMMON_DIR | GIT_OBJECT_DIRECTORY)
+			env_args+=("$var=$(abs_path "${!var}")")
+			;;
+		*) env_args+=("$var=${!var}") ;;
+		esac
+	done < <(compgen -e | grep '^GIT_')
+	hook="$(abs_path "$0")"
+
+	echo "-----> Pinned clang-format not found on the host; running this hook in the dev container"
+	echo "       (the first container start can take a while)"
+	# A commit must never wait on an image build; a failed pull falls through
+	# to the missing-tool message.
+	# A separate probe keeps a devshell or mount failure distinguishable from
+	# the hook's own verdict, which shares exit status 1.
+	if ! NATRON_DEVSHELL_NO_BUILD=1 "$devshell" env "${env_args[@]}" bash -c \
+		'cd -- "$1" && [ -x "$2" ] && [ -f "${GIT_INDEX_FILE:-$(git rev-parse --git-path index)}" ] && git rev-parse --git-dir >/dev/null' \
+		_ "$PWD" "$hook" </dev/null; then
+		echo "       The dev container could not run the hook."
+		return 1
+	fi
+	NATRON_DEVSHELL_NO_BUILD=1 "$devshell" env "${env_args[@]}" bash -c 'cd -- "$1" && exec "$2"' _ "$PWD" "$hook" </dev/null
+	exit $?
+}
+
+resolve_pinned_tools() {
+	if ! command -v python3 >/dev/null 2>&1; then
+		missing_reason="python3 not found."
+		return 1
+	fi
+
+	# Prefer the pinned clang-format shipped by the pip "clang-format" package
+	# (same one CI resolves), so the hook can't silently drift onto a
+	# differently-versioned clang-format that happens to be on PATH.
+	CF_BINARY="$(python3 -c 'import clang_format, os; print(os.path.join(os.path.dirname(clang_format.__file__), "data", "bin", "clang-format"))' 2>/dev/null)"
+	if [ -z "$CF_BINARY" ] || [ ! -x "$CF_BINARY" ]; then
+		CF_BINARY="$(command -v clang-format)"
+	fi
+	if [ -z "$CF_BINARY" ]; then
+		missing_reason="Did not find the pinned clang-format module."
+		return 1
+	fi
+
+	# A version other than the pin can silently re-stage output CI's
+	# clang-format rejects, so check the binary directly rather than trusting
+	# module/PATH resolution to have found the right release.
+	local cf_version
+	cf_version="$("$CF_BINARY" --version 2>/dev/null)"
+	case "$cf_version" in
+	*" $PIN_VERSION"*) ;;
+	*)
+		missing_reason="Found clang-format \"$cf_version\", not the pinned $PIN_VERSION."
+		return 1
+		;;
+	esac
+
+	if ! command -v git-clang-format >/dev/null 2>&1; then
+		missing_reason="Did not find git-clang-format on PATH (it ships with the pip \"clang-format\" package)."
+		return 1
+	fi
+}
+
+if ! resolve_pinned_tools; then
+	run_in_dev_container
+	fail_missing_tool "$missing_reason"
 fi
 
 matches_ext() {

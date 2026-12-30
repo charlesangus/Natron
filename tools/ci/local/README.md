@@ -35,6 +35,17 @@ This prevents formatting issues from reaching CI, using the same `clang-format==
 image already ships that pinned clang-format and `git-clang-format`, so nothing
 needs installing inside the container.
 
+The `pip install` line is only needed on hosts without Docker. When the host
+lacks the pin and `docker info` succeeds, a commit that stages C/C++ re-runs
+the hook inside the dev container through the main checkout's `devshell.sh`
+(starting the container if needed, so the first such commit can be slow). It
+runs in the same directory, as your user, with git's `GIT_*` variables
+forwarded, so it formats and re-stages into the same index, including the
+temporary one `git commit -a` and partial commits use, and from lane
+worktrees too. Commits with no staged C/C++ never start the container. If
+Docker is unreachable or the container can't run the hook, the hook fails with
+the install instructions above.
+
 ## 1. Build the image
 
 `Dockerfile` is `FROM aswf/ci-vfxall:2027-clang21.1`, and that base image

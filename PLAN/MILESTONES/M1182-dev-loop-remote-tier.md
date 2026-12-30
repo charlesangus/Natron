@@ -34,7 +34,7 @@ Suites are the `--tests` regex plus every suite defined in a test source the bra
 
 ## Phase 1182.1: Selection and preflight
 
-- [ ] M1182.P1.T1 — Add related-tests.py
+- [x] M1182.P1.T1 — Add related-tests.py
   - files: tools/ci/local/related-tests.py (new)
   - approach: `related-tests.py [--root <checkout>] [--base <ref>] [--tests <regex>] [--compdb <path>]`.
     - Changed files: `git diff --name-only $(git merge-base <base> HEAD)`, plus working-tree and untracked files. Default base: `origin/main`, or the Feature branch for a `feature/*` base.
@@ -98,3 +98,4 @@ After the merge, file an `info` inbox entry asking `/cat-plan` to add `--quick` 
 - 2026-12-30 — One job, own cap (user): a quick run holds one slot and stays outside the ≤ 2 gates per PM budget, but at most one is in flight per branch.
 - 2026-12-30 — No selection means build only (user): with no tests selected, build the Tests target and say so, without refusing or running a smoke set.
 - 2026-12-30 — Fail fast locally, then remotely (user): local syntax-check plus clang-format before dispatch, so a typo costs no slot. The remote job repeats format and shellcheck first.
+- 2026-12-30 — Suite regex tail is `([./].*)?$` (PM): also matches per-case ctest names (`Suite.Case`, `Inst/Suite/0`) as well as per-suite ones.

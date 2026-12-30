@@ -92,7 +92,8 @@ private:
  **/
 class MtlxExpansion {
 public:
-    MtlxExpansion(std::string name, MtlxNode source, MtlxNetwork& network, std::set<std::string>& usedNames);
+    MtlxExpansion(std::string name, MtlxNode source, MtlxNetwork& network, std::set<std::string>& usedNames,
+                  std::map<std::string, MtlxConnection>* shared = nullptr);
 
     const std::string& name() const
     {
@@ -127,6 +128,15 @@ public:
      * modified copy; they never change the original, which other nodes may share.
      **/
     const MtlxNode* nativeNode(const std::string& name) const;
+
+    /**
+     * @brief The connection an earlier expansion of the same material stored under key with share(),
+     * or null. Expansions that compute the same value from the same inputs use it to build the
+     * native nodes for that value once. Always null for an expansion made without a shared store.
+     **/
+    const MtlxConnection* shared(const std::string& key) const;
+
+    void share(const std::string& key, const MtlxConnection& connection);
 
     const std::map<std::string, MtlxConnection>& outputs() const
     {
@@ -171,6 +181,7 @@ private:
     MtlxNode _source;
     MtlxNetwork& _network;
     std::set<std::string>& _usedNames;
+    std::map<std::string, MtlxConnection>* _shared;
     bool _ownNameUsed = false;
     std::map<std::string, MtlxConnection> _outputs;
     std::map<std::string, std::vector<MtlxConnection>> _trailing;
@@ -218,10 +229,16 @@ struct MtlxInputMapping {
  * direct keeps the node whole even when MaterialX implements it as a nodegraph, so a renderer's own
  * surface shader can stand in for the graph. A node mapped without direct is part of the atomic set:
  * the translator inlines nodegraphs until every node is in it.
+ *
+ * readers, when not empty, lists the only nodedefs whose nodes may read this node's outputs, for a
+ * node whose native form exists only as part of its reader's. Read by any other node, or by a
+ * terminal, the node makes the material untranslatable with readerError as the reason.
  **/
 struct MtlxNodeMapping {
     std::string target;
     bool direct = false;
+    std::set<std::string> readers;
+    std::string readerError;
     std::map<std::string, MtlxInputMapping> inputs;
     std::map<std::string, std::string> outputs;
     std::map<std::string, MtlxParameter> constants;

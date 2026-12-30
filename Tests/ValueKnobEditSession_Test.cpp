@@ -42,18 +42,18 @@
 #include "Gui/KnobGuiValue.h"
 #include "Gui/ValueKnobEditSession.h"
 
-#include "GlobalModeTestSupport.h"
+#include "EditModeTestSupport.h"
 
 NATRON_NAMESPACE_USING
 
 namespace {
 
 class ValueKnobEditSessionTest
-    : public GlobalModeNodeTest {
+    : public EditModeNodeTest {
 protected:
     virtual void SetUp() OVERRIDE
     {
-        GlobalModeNodeTest::SetUp();
+        EditModeNodeTest::SetUp();
         _transform = create(PLUGINID_NATRON_TRANSFORM, PLUGIN_MAJOR_NATRON_TRANSFORM);
         ASSERT_TRUE(bool(_transform));
     }
@@ -61,7 +61,7 @@ protected:
     virtual void TearDown() OVERRIDE
     {
         _transform.reset();
-        GlobalModeNodeTest::TearDown();
+        EditModeNodeTest::TearDown();
     }
 
     NodePtr _transform;
@@ -321,7 +321,7 @@ TEST_F(ValueKnobEditSessionTest, UniformScaleStrokeKeepsTheRowFolded)
 
     new QVBoxLayout(&page);
 
-    GlobalModeTestContainer panel(&page);
+    EditModeTestContainer panel(&page);
     KnobGuiPtr gui = std::make_shared<KnobGuiDouble>(scale, &panel);
 
     gui->initialize();

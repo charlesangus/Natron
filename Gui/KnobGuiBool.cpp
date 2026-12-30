@@ -290,17 +290,21 @@ KnobGuiBool::onLabelChangedInternal()
 }
 
 void
-KnobGuiBool::onLabelClicked(bool b)
+KnobGuiBool::onLabelClicked(bool /*b*/)
 {
     if ( _checkBox->getReadOnly() ) {
         return;
     }
-    _checkBox->setChecked(b);
     KnobBoolPtr knob = _knob.lock();
     if (!knob) {
         return;
     }
-    pushUndoCommand( new KnobUndoCommand<bool>(shared_from_this(), knob->getValue(0), b, 0, false) );
+    // The label's own toggle state never follows the knob, which the checkbox, an undo or a
+    // script also change.
+    const bool oldValue = knob->getValue(0);
+    const bool newValue = !oldValue;
+    _checkBox->setChecked(newValue);
+    pushUndoCommand(new KnobUndoCommand<bool>(shared_from_this(), oldValue, newValue, 0, false));
 }
 
 void

@@ -58,6 +58,8 @@
 #include <QStringList>
 #include <QTemporaryDir>
 
+#include "Engine/Geo/GeoOpenVDB.h"
+
 #include "BaseTest.h"
 #include "SceneTestEffect.h"
 #include "UdimTilesTestEffect.h"
@@ -65,14 +67,18 @@
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Geometry/GeoToUSD.h"
+#include "Engine/Nodes/Geometry/VDBRead.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Metadata/MetadataModify.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
@@ -90,6 +96,7 @@
 #include "Engine/Nodes/Scene/USDLayerBreak.h"
 #include "Engine/Nodes/Scene/USDLayerEnd.h"
 #include "Engine/Nodes/Scene/USDLight.h"
+#include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
@@ -101,12 +108,14 @@
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
+#include "Engine/Nodes/Scene/VdbMapStore.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "Tests/Scene/CyclesTestUtils.h"
 #include "Tests/Scene/LiveViewerRender.h"
+#include "Tests/Scene/ShaderBuilderTestUtils.h"
 
 #include <OpenImageIO/imageio.h>
 
@@ -1367,6 +1376,169 @@ TEST_F(USDWriteLiveTextureTest, WithoutExportTheUrisAreWrittenWithAWarning)
     writer->getPersistentMessage(&message, &type, false);
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_TRUE(message.contains(QString::fromStdString(uri))) << message.toStdString();
+}
+
+// A MoonRay OpenVdbMap reading the density grid of a VDBRead, on the albedo of a DwaBaseMaterial.
+class USDWriteVdbMapTest
+    : public USDWriteTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        VdbMapStore::instance().clear();
+        USDWriteTest::TearDown();
+    }
+
+    NodePtr createMaterial(const QString& vdbPath)
+    {
+        geoInitializeOpenVDB();
+        openvdb::FloatGrid::Ptr density = openvdb::FloatGrid::create(0.f);
+        density->setName("density");
+        density->setGridClass(openvdb::GRID_FOG_VOLUME);
+        density->tree().setValue(openvdb::Coord(1, 2, 3), 0.5f);
+        openvdb::GridPtrVec grids { density };
+        openvdb::io::File out(vdbPath.toStdString());
+        out.write(grids);
+        out.close();
+
+        NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_VDBREAD));
+        NodePtr builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
+        if (!read || !builder) {
+            ADD_FAILURE() << "VDBRead or USDMaterialBuilder is not registered";
+
+            return NodePtr();
+        }
+        read->setScriptName("Smoke1");
+        builder->setScriptName("Material1");
+        getKnob<KnobFile>(read, kVDBReadParamFile)->setValue(vdbPath.toStdString());
+        KnobStringBase* primPath = getKnob<KnobStringBase>(builder, kSceneParamPrimPath);
+        EXPECT_TRUE(primPath != NULL);
+        if (primPath) {
+            primPath->setValue(std::string("/Material1"));
+        }
+        const NodeCollectionPtr graph = builderGraph(builder);
+        const NodePtr output = builderOutput(builder);
+        const NodePtr dwa = createShaderNode(getApp(), "DwaBaseMaterial", graph);
+        _map = createShaderNode(getApp(), "OpenVdbMap", graph);
+        const NodePtr input = createShaderNode(getApp(), PLUGINID_NATRON_INPUT, graph);
+        if (!output || !dwa || !_map || !input || !shaderEffect(_map)->showPort("texture")) {
+            ADD_FAILURE() << "The MoonRay OpenVdbMap network could not be built";
+
+            return NodePtr();
+        }
+        const KnobStringBasePtr gridName = std::dynamic_pointer_cast<KnobStringBase>(shaderEffect(_map)->getAttributeKnob("grid_name"));
+        EXPECT_TRUE(gridName != nullptr);
+        if (gridName) {
+            gridName->setValue(std::string("density"));
+        }
+        EXPECT_TRUE(connectShaderPort(_map, dwa, "albedo"));
+        EXPECT_TRUE(connectShaderPort(dwa, output, "moonray_surface"));
+        EXPECT_TRUE(connectShaderPort(input, _map, "texture"));
+        EXPECT_TRUE(builder->connectInput(read, 0));
+
+        return builder;
+    }
+
+    PXR_NS::UsdAttribute textureOf(const PXR_NS::UsdStageRefPtr& stage) const
+    {
+        const PXR_NS::UsdPrim map = stage ? stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1/moonray/" + _map->getScriptName())) : PXR_NS::UsdPrim();
+
+        EXPECT_TRUE(map.IsValid());
+
+        return map ? map.GetAttribute(PXR_NS::TfToken("inputs:texture")) : PXR_NS::UsdAttribute();
+    }
+
+    NodePtr _map;
+};
+
+TEST_F(USDWriteVdbMapTest, TheGridIsExportedBesideTheLayer)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(tmp.path() + QString::fromUtf8("/smoke.vdb"));
+    ASSERT_TRUE(bool(material));
+    const USDWrite::ExportModeEnum modes[] = { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattened };
+    for (USDWrite::ExportModeEnum mode : modes) {
+        const QString name = QString::fromUtf8(mode == USDWrite::eExportModeLayered ? "layered" : "flattened");
+        const QString path = tmp.path() + QString::fromUtf8("/out/") + name + QString::fromUtf8(".usda");
+        NodePtr writer = createWriter(material, path, mode, 1, 1);
+        ASSERT_TRUE(writer && getWriter(writer));
+        const QStringList cached = fileNames(QString::fromStdString(geoVDBCacheDirectory()));
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+        EXPECT_FALSE(writer->hasPersistentMessage()) << name.toStdString();
+        // The sidecar is written directly, not through the disk cache.
+        EXPECT_EQ(cached, fileNames(QString::fromStdString(geoVDBCacheDirectory()))) << name.toStdString();
+
+        const QString texturesDir = path + QString::fromUtf8("_textures");
+        EXPECT_EQ(QStringList() << QString::fromUtf8("Smoke1_density.vdb"), fileNames(texturesDir));
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage));
+        const PXR_NS::UsdAttribute texture = textureOf(stage);
+        ASSERT_TRUE(bool(texture));
+        PXR_NS::SdfAssetPath asset;
+        ASSERT_TRUE(texture.Get(&asset));
+        EXPECT_EQ("./" + name.toStdString() + ".usda_textures/Smoke1_density.vdb", asset.GetAssetPath());
+        const std::string exported = asset.GetResolvedPath();
+        EXPECT_EQ(cleanAbsolute(texturesDir + QString::fromUtf8("/Smoke1_density.vdb")).toStdString(), QDir::cleanPath(QString::fromStdString(exported)).toStdString());
+
+        GeoVDBGridBaseConstPtr grid;
+        std::string error;
+        ASSERT_TRUE(geoReadVDBGrid(exported, "density", &grid, &error)) << error;
+        const openvdb::FloatGrid::ConstPtr density = openvdb::GridBase::constGrid<openvdb::FloatGrid>(grid);
+        ASSERT_TRUE(density != nullptr);
+        EXPECT_EQ(0.5f, density->tree().getValue(openvdb::Coord(1, 2, 3)));
+    }
+}
+
+TEST_F(USDWriteVdbMapTest, AGridNoLongerHeldWarnsAsSuch)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(tmp.path() + QString::fromUtf8("/smoke.vdb"));
+    ASSERT_TRUE(bool(material));
+    const QString earlier = tmp.path() + QString::fromUtf8("/earlier.usda");
+    NodePtr earlierWriter = createWriter(material, earlier, USDWrite::eExportModeLayered, 1, 1);
+    ASSERT_TRUE(earlierWriter && getWriter(earlierWriter));
+    getKnob<KnobBool>(earlierWriter, kUSDWriteParamExportLiveTextures)->setValue(false);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(earlierWriter, 1, 1));
+
+    VdbMapStore::instance().clear();
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    ASSERT_TRUE(bool(reader));
+    getKnob<KnobFile>(reader, kUSDReadParamFile)->setValue(earlier.toStdString());
+    NodePtr writer = createWriter(reader, tmp.path() + QString::fromUtf8("/later.usda"), USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+
+    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/later.usda_textures")).exists());
+    ASSERT_TRUE(writer->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    writer->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8(kVdbMapScheme "://"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("no longer available"))) << message.toStdString();
+}
+
+TEST_F(USDWriteVdbMapTest, AGridLeftUnexportedWarnsAsAVdbMap)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(tmp.path() + QString::fromUtf8("/smoke.vdb"));
+    ASSERT_TRUE(bool(material));
+    NodePtr writer = createWriter(material, tmp.path() + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    getKnob<KnobBool>(writer, kUSDWriteParamExportLiveTextures)->setValue(false);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+
+    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/scene.usda_textures")).exists());
+    ASSERT_TRUE(writer->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    writer->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("1 VDB maps"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8(kVdbMapScheme "://"))) << message.toStdString();
+    EXPECT_FALSE(message.contains(QString::fromUtf8("live textures,"))) << message.toStdString();
 }
 
 class USDWriteProjectionTest
@@ -4610,4 +4782,112 @@ TEST_F(USDWriteTest, DrawRulesReachDownstreamInInputOrderAndNeverReachAWrite)
             EXPECT_FALSE(file.second.contains("DrawRuleOwn")) << file.first.toStdString();
         }
     }
+}
+
+namespace {
+// The file the only OpenVDBAsset of the stage at path reads, resolved; empty when there is none.
+std::string
+exportedFieldFile(const QString& path)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    EXPECT_TRUE(bool(stage));
+    if (!stage) {
+        return std::string();
+    }
+    PXR_NS::UsdPrim field;
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        if (prim.GetTypeName() == PXR_NS::TfToken("OpenVDBAsset")) {
+            EXPECT_FALSE(field.IsValid()) << "a second field " << prim.GetPath().GetString();
+            field = prim;
+        }
+    }
+    EXPECT_TRUE(field.IsValid());
+    if (!field.IsValid()) {
+        return std::string();
+    }
+    PXR_NS::SdfAssetPath asset;
+    EXPECT_TRUE(field.GetAttribute(PXR_NS::TfToken("filePath")).Get(&asset, PXR_NS::UsdTimeCode(1.)));
+
+    return asset.GetResolvedPath();
+}
+} // namespace
+
+// A volume served from a VDBRead references a file of the node cache that also holds the grid of
+// ones MoonRay's Blackbody emission reads. An export of live textures copies the file beside the
+// layer without it; otherwise the layer references the cache file as it is.
+TEST_F(USDWriteTest, AServedVolumeIsExportedWithoutTheOnesGrid)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr density = openvdb::FloatGrid::create(0.f);
+    density->setName("density");
+    density->setGridClass(openvdb::GRID_FOG_VOLUME);
+    density->tree().setValue(openvdb::Coord(1, 2, 3), 0.5f);
+    const std::string vdbPath = (tmp.path() + QString::fromUtf8("/smoke.vdb")).toStdString();
+    {
+        openvdb::GridPtrVec grids { density };
+        openvdb::io::File out(vdbPath);
+        out.write(grids);
+        out.close();
+    }
+    NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_VDBREAD));
+    NodePtr toUSD = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTOUSD));
+    ASSERT_TRUE(read && toUSD);
+    getKnob<KnobFile>(read, kVDBReadParamFile)->setValue(vdbPath);
+    KnobStringBase* prefix = getKnob<KnobStringBase>(toUSD, kGeoToUSDParamPathPrefix);
+    ASSERT_TRUE(prefix != NULL);
+    prefix->setValue(std::string("/geo"));
+    ASSERT_TRUE(toUSD->connectInput(read, kGeoToUSDInputGeometry));
+
+    const QString copiedPath = tmp.path() + QString::fromUtf8("/copied/scene.usda");
+    NodePtr copier = createWriter(toUSD, copiedPath, USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(copier && getWriter(copier));
+    KnobBool* copies = getKnob<KnobBool>(copier, kUSDWriteParamExportLiveTextures);
+    ASSERT_TRUE(copies != NULL);
+    copies->setValue(true);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(copier, 1, 1));
+    EXPECT_FALSE(copier->hasPersistentMessage());
+
+    const std::string copied = exportedFieldFile(copiedPath);
+    ASSERT_FALSE(copied.empty());
+    const QString texturesDir = cleanAbsolute(tmp.path() + QString::fromUtf8("/copied/scene.usda_textures"));
+    EXPECT_EQ(texturesDir.toStdString(), QFileInfo(QString::fromStdString(copied)).absolutePath().toStdString());
+
+    std::vector<std::string> names;
+    std::string error;
+    ASSERT_TRUE(geoVDBFileGridNames(copied, &names, &error)) << error;
+    EXPECT_EQ(std::vector<std::string> { "density" }, names);
+    GeoVDBGridBaseConstPtr grid;
+    ASSERT_TRUE(geoReadVDBGrid(copied, "density", &grid, &error)) << error;
+    const openvdb::FloatGrid::ConstPtr stored = openvdb::GridBase::constGrid<openvdb::FloatGrid>(grid);
+    ASSERT_TRUE(stored != nullptr);
+    EXPECT_EQ(0.5f, stored->tree().getValue(openvdb::Coord(1, 2, 3)));
+
+    const QString referencedPath = tmp.path() + QString::fromUtf8("/referenced/scene.usda");
+    NodePtr referencer = createWriter(toUSD, referencedPath, USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(referencer && getWriter(referencer));
+    KnobBool* references = getKnob<KnobBool>(referencer, kUSDWriteParamExportLiveTextures);
+    ASSERT_TRUE(references != NULL);
+    references->setValue(false);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(referencer, 1, 1));
+
+    const std::string cached = exportedFieldFile(referencedPath);
+    ASSERT_FALSE(cached.empty());
+    EXPECT_FALSE(QFileInfo(QString::fromStdString(cached)).absolutePath().startsWith(cleanAbsolute(tmp.path() + QString::fromUtf8("/referenced"))))
+        << cached;
+    names.clear();
+    ASSERT_TRUE(geoVDBFileGridNames(cached, &names, &error)) << error;
+    // OpenVDB lists a file's grids by name, not in the order they are stored.
+    EXPECT_EQ((std::vector<std::string> { kGeoVDBOnesGridName, "density" }), names);
+
+    // The copy is stored as the file it is made from.
+    int sourceCompression = -1;
+    int copiedCompression = -2;
+    ASSERT_TRUE(geoVDBFileCompression(cached, &sourceCompression, &error)) << error;
+    ASSERT_TRUE(geoVDBFileCompression(copied, &copiedCompression, &error)) << error;
+    EXPECT_EQ(sourceCompression, copiedCompression);
+    GeoVDBGridBaseConstPtr source;
+    ASSERT_TRUE(geoReadVDBGrid(cached, "density", &source, &error)) << error;
+    EXPECT_EQ(source->saveFloatAsHalf(), stored->saveFloatAsHalf());
 }

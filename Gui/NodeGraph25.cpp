@@ -686,8 +686,38 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         popFindDialog(QCursor::pos());
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphRenameNode, modifiers, key)) {
         renameNode();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack, modifiers, key)) {
+        navigateBack();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward, modifiers, key)) {
+        navigateForward();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAnchor, modifiers, key)) {
+        anchorShortcut();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs, modifiers, key)) {
+        toggleHideInputs();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelLarge, modifiers, key)) {
+        labelLarge();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelMedium, modifiers, key)) {
+        labelMedium();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelSmall, modifiers, key)) {
+        labelSmall();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAppendToLabel, modifiers, key)) {
+        appendToLabel();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor, modifiers, key)) {
+        createAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink, modifiers, key)) {
+        createAnchorLink();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateLocalLink, modifiers, key)) {
+        createLocalLink();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphJumpToAnchor, modifiers, key)) {
+        jumpToAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks, modifiers, key)) {
+        cycleAnchorLinks();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor, modifiers, key)) {
+        findAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor, modifiers, key)) {
+        linkToAnchor();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExtractNode, modifiers, key)) {
-        pushUndoCommand(new ExtractNodeUndoRedoCommand(this, _imp->_selection), _imp->_selection);
+        extractSelectedNode();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTogglePreview, modifiers, key)) {
         togglePreviewsForSelectedNodes();
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionZoomIn, Qt::NoModifier, key)) { // zoom in/out doesn't care about modifiers

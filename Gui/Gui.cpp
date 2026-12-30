@@ -28,8 +28,8 @@
 #include <cassert>
 #include <stdexcept>
 
-#include <QtGlobal> // for Q_OS_*
 #include <QDebug>
+#include <QtGlobal> // for Q_OS_*
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QAction>
@@ -50,10 +50,11 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Global/StrUtils.h"
 
 #include "Gui/ActionShortcuts.h"
-#include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/EditModeController.h"
+#include "Gui/EditModeHoldTracker.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiPrivate.h"
@@ -724,18 +725,20 @@ Gui::createMenuActions()
     // as registerFloatingWindow() adds it), not an application one: every open project has its
     // own Gui and action, and two application shortcuts on one key are ambiguous, so neither
     // would fire. The action has no menu home; the per-row target button shows it in the UI.
-    _imp->actionColorTrackball = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionColorTrackball, kShortcutDescActionColorTrackball, this);
-    _imp->actionColorTrackball->setShortcutContext(Qt::WindowShortcut);
-    QObject::connect(_imp->actionColorTrackball, SIGNAL(triggered()), this, SLOT(onColorTrackballActionTriggered()));
-    addAction(_imp->actionColorTrackball);
+    _imp->actionEditMode = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionEditMode, kShortcutDescActionEditMode, this);
+    _imp->actionEditMode->setShortcutContext(Qt::WindowShortcut);
+    // Held, the shortcut opens the pie; repeats would read as fresh taps.
+    _imp->actionEditMode->setAutoRepeat(false);
+    QObject::connect(_imp->actionEditMode, SIGNAL(triggered()), this, SLOT(onEditModeActionTriggered()));
+    addAction(_imp->actionEditMode);
     // Every binding the user gave the action both engages the mode and, let through the mode's
     // own app-wide filter, exits it. QAction::changed() keeps this current across a rebind.
     {
-        ActionWithShortcut* action = _imp->actionColorTrackball;
-        ColorTrackballGlobalMode* mode = ColorTrackballGlobalMode::instanceFor(this);
+        ActionWithShortcut* action = _imp->actionEditMode;
+        EditModeController* mode = EditModeController::instanceFor(this);
         auto syncBindings = [action, mode]() {
             QList<QKeySequence> bindings;
-            const std::list<QKeySequence> bound = appPTR->getKeySequenceForAction(QString::fromUtf8(kShortcutGroupGlobal), QString::fromUtf8(kShortcutIDActionColorTrackball));
+            const std::list<QKeySequence> bound = appPTR->getKeySequenceForAction(QString::fromUtf8(kShortcutGroupGlobal), QString::fromUtf8(kShortcutIDActionEditMode));
 
             for (std::list<QKeySequence>::const_iterator it = bound.begin(); it != bound.end(); ++it) {
                 if (!it->isEmpty()) {
@@ -752,6 +755,23 @@ Gui::createMenuActions()
         };
         QObject::connect(action, &QAction::changed, action, syncBindings);
         syncBindings();
+
+        EditModeHoldTracker* tracker = mode->getHoldTracker();
+
+        QObject::connect(tracker, &EditModeHoldTracker::tapped, this, [this](const QPoint& origin) {
+            toggleEditModeAt(origin);
+        });
+        QObject::connect(tracker, &EditModeHoldTracker::held, mode, [mode](const QPoint& origin, const QPoint& pointer) {
+            mode->openPie(origin, pointer);
+        });
+        QObject::connect(tracker, &EditModeHoldTracker::released, this, [this, mode](const QPoint& origin) {
+            if (mode->releasePie() == EditModeController::ePieReleaseCentre) {
+                engageEditModeAt(origin);
+            }
+        });
+        QObject::connect(tracker, &EditModeHoldTracker::cancelled, mode, [mode]() {
+            mode->cancelPie();
+        });
     }
 
     _imp->menubar->addAction( _imp->menuFile->menuAction() );

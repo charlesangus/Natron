@@ -256,6 +256,9 @@ KnobGui::createGUI(QWidget* fieldContainer,
     _imp->field = fieldContainer;
     _imp->labelContainer = labelContainer;
     _imp->descriptionLabel = label;
+    if (label) {
+        label->setEditModeSelected(_imp->editModeSelected);
+    }
     _imp->warningIndicator = 0;
     _imp->warningIconSize = label ? warningIconSize : 0;
     _imp->isOnNewLine = isOnNewLine;

@@ -125,6 +125,7 @@
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/Backdrop.h"
 #include "Engine/CLArgs.h"
@@ -136,6 +137,7 @@
 #include "Engine/FileSystemModel.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Link.h"
 #include "Engine/MallocDefaults.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuDevice.h"
@@ -2182,10 +2184,23 @@ AppManager::setApplicationsCachesMaximumMemoryPercent(double p)
     if (!_imp->_nodeCache) {
         return;
     }
-    size_t maxCacheRAM = p * getSystemTotalRAM_conditionnally();
+    setApplicationsCachesMaximumMemoryBytes(static_cast<U64>(p * getSystemTotalRAM_conditionnally()));
+}
 
-    _imp->_nodeCache->setMaximumCacheSize(maxCacheRAM);
+void
+AppManager::setApplicationsCachesMaximumMemoryBytes(U64 bytes)
+{
+    if (!_imp->_nodeCache) {
+        return;
+    }
+    _imp->_nodeCache->setMaximumCacheSize(bytes);
     _imp->_nodeCache->setMaximumInMemorySize(1);
+}
+
+U64
+AppManager::getApplicationsCachesMaximumMemoryBytes() const
+{
+    return _imp->_nodeCache ? _imp->_nodeCache->getMaximumSize() : 0;
 }
 
 void
@@ -2406,6 +2421,9 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<GroupInput>(QString::fromUtf8(NATRON_IMAGES_PATH "input_icon.png"), false, false);
     registerBuiltInPlugin<NodeGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, false);
     registerBuiltInPlugin<Dot>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
+    registerBuiltInPlugin<Anchor>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
+    registerBuiltInPlugin<Link>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
+    registerBuiltInPlugin<LocalLink>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
     registerBuiltInPlugin<DiskCacheNode>(QString::fromUtf8(NATRON_IMAGES_PATH "diskcache_icon.png"), false, false);
     registerBuiltInPlugin<RotoPaint>(QString::fromUtf8(NATRON_ICONS_PATH "lucide/brush.svg"), false, false);
     registerBuiltInPlugin<RotoNode>(QString::fromUtf8(NATRON_IMAGES_PATH "rotoNodeIcon.png"), false, false);

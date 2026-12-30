@@ -31,6 +31,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/VolumeFields.h"
 
 NATRON_NAMESPACE_USING
@@ -91,6 +92,21 @@ TEST(VolumeFields, BoundsFollowTheActiveVoxels)
             EXPECT_NEAR(0.5, density->boundsMax[i], 1.5 * voxel) << files[frame] << " axis " << i;
         }
     }
+}
+
+TEST(VolumeFields, AFieldWithNoGridNameNeverBindsTheMoonRayOnesGrid)
+{
+    std::vector<VolumeFields::Grid> grids(3);
+    grids[0].name = "density";
+    grids[1].name = kGeoVDBOnesGridName;
+    grids[2].name = "temperature";
+    const std::vector<const VolumeFields::Grid*> every = VolumeFields::boundGrids(grids, std::string(), -1);
+    ASSERT_EQ(2u, every.size());
+    EXPECT_EQ(std::string("density"), every[0]->name);
+    EXPECT_EQ(std::string("temperature"), every[1]->name);
+    const std::vector<const VolumeFields::Grid*> named = VolumeFields::boundGrids(grids, kGeoVDBOnesGridName, -1);
+    ASSERT_EQ(1u, named.size());
+    EXPECT_EQ(&grids[1], named[0]);
 }
 
 TEST(VolumeFields, AMissingFileIsAnError)

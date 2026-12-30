@@ -277,6 +277,16 @@ GuiApplicationManager::~GuiApplicationManager()
     // main() ends the process with _exit right after this, which would cut a presenting thread off
     // mid-swap.
     ScenePresentWindow::stopAll();
+    // An exception out of the event loop reaches here with projects still open. ~AppManager would
+    // close them only after this class is gone, and their widgets' destructors reach back into it
+    // (the shortcut registry freed below, for one).
+    while (getNumInstances() > 0) {
+        AppInstancePtr front = getAppInstances().front();
+        if (!front) {
+            break;
+        }
+        front->quitNow();
+    }
     for (AppShortcuts::iterator it = _imp->_actionShortcuts.begin(); it != _imp->_actionShortcuts.end(); ++it) {
         for (GroupShortcuts::iterator it2 = it->second.begin(); it2 != it->second.end(); ++it2) {
             delete it2->second;
@@ -466,7 +476,7 @@ pixmapEnumToPath(PixmapEnum e)
     case NATRON_PIXMAP_COLOR_ADJUST_DROPDOWN:
         path = NATRON_ICONS_PATH "lucide/chevrons-down.svg";
         break;
-    case NATRON_PIXMAP_COLOR_GLOBAL_TRACKBALL:
+    case NATRON_PIXMAP_COLOR_EDIT_MODE:
         path = NATRON_ICONS_PATH "lucide/expand.svg";
         break;
     case NATRON_PIXMAP_OVERLAY:
@@ -502,6 +512,9 @@ pixmapEnumToPath(PixmapEnum e)
         break;
     case NATRON_PIXMAP_VDB_GROUPING:
         path = NATRON_ICONS_PATH "natron/vdb.svg";
+        break;
+    case NATRON_PIXMAP_PYRO_GROUPING:
+        path = NATRON_ICONS_PATH "natron/pyro.svg";
         break;
     case NATRON_PIXMAP_PARTICLES_GROUPING:
         path = NATRON_ICONS_PATH "natron/particle-group.svg";
@@ -1396,7 +1409,10 @@ GuiApplicationManager::onPluginLoaded(Plugin* plugin)
     plugin->setHasShortcut(hasShortcut);
 
     if ( hasShortcut && plugin->getIsUserCreatable() ) {
-        _imp->addKeybind(shortcutGrouping.toStdString(), pluginID.toStdString(), pluginLabel.toStdString(), Qt::NoModifier, symbol, /*modifiersMask=*/Qt::ShiftModifier);
+        // Shift+M and Shift+B are the Large and Small label tools, so Merge and Blur must not ignore Shift.
+        const bool shiftIsLabel = (symbol == Qt::Key_M) || (symbol == Qt::Key_B);
+        _imp->addKeybind(shortcutGrouping.toStdString(), pluginID.toStdString(), pluginLabel.toStdString(), Qt::NoModifier, symbol,
+                         /*modifiersMask=*/shiftIsLabel ? Qt::KeyboardModifiers(Qt::NoModifier) : Qt::KeyboardModifiers(Qt::ShiftModifier));
     }
 
     const std::list<PluginActionShortcut>& shortcuts =  plugin->getShortcuts();
@@ -1494,6 +1510,7 @@ const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_USD,
     PLUGIN_GROUP_GEOMETRY_ROOT,
     PLUGIN_GROUP_VDB,
+    PLUGIN_GROUP_PYRO,
     PLUGIN_GROUP_PARTICLES,
     PLUGIN_GROUP_DEEP,
     PLUGIN_GROUP_METADATA,
@@ -1540,6 +1557,8 @@ getIconForGrouping(QIcon* icon,
         e = NATRON_PIXMAP_3D_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_VDB)) {
         e = NATRON_PIXMAP_VDB_GROUPING;
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_PYRO)) {
+        e = NATRON_PIXMAP_PYRO_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_PARTICLES)) {
         e = NATRON_PIXMAP_PARTICLES_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {

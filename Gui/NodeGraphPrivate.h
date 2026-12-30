@@ -66,6 +66,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraphPickUp.h"
 #include "Gui/NodeGraphShake.h"
 #include "Gui/NodeGraphUndoRedo.h" // NodeGuiPtr
+#include "Gui/NodeGraphViewHistory.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -450,6 +451,7 @@ public:
     bool _bendPointsVisible;
     bool _knobLinksVisible;
     double _accumDelta;
+    NodeGraphViewHistory _viewHistory;
     bool _detailsVisible;
     QPointF _deltaSinceMousePress; //< mouse delta since last press
     // Where each node a drag has moved stood when the drag first moved it. Backdrop contents move
@@ -612,6 +614,18 @@ public:
                             std::list<std::pair<std::string, NodeGuiPtr> > *newNodes);
 
     /**
+     * @brief The fully qualified name of the graph's group, empty for the project's top level.
+     **/
+    std::string groupPath() const;
+
+    /**
+     * @brief Creates one Link per Anchor of clipboard, side by side around scenePos, each connected to
+     * the anchor it names at this graph's level as Link::reconnectToAnchor finds it, else left an
+     * orphan that warns. Pushes no undo command.
+     **/
+    void pasteAnchorsAsLinks(const NodeClipBoard& clipboard, const QPointF& scenePos, NodesGuiList* links);
+
+    /**
      * @brief Create a new node given the serialization of another one
      * @param sourceNode[in] The node internalSerialization was made from, if known.
      * @param offset[in] The offset applied to the new node position relative to the serialized node's position.
@@ -619,14 +633,24 @@ public:
      * @param linkedNodes[out] If not null, each new node that is to become a Linked Node of its source node,
      * children of a group included, is appended to it with that source node, for the caller to link once
      * every node is created. Dots are copied but not linked.
+     * @param anchorIds[in] How the new Anchors, children of a group included, take their anchor IDs.
      **/
+    enum PasteAnchorIdsEnum {
+        // Every new Anchor takes a new ID.
+        ePasteAnchorIdsFresh,
+        // A new Anchor keeps its saved ID unless a live anchor holds it.
+        ePasteAnchorIdsKeep,
+        // As ePasteAnchorIdsKeep, except that the source node, which the new node replaces, does not count.
+        ePasteAnchorIdsReplace
+    };
     NodeGuiPtr pasteNode(const Serialization::NodeSerializationPtr& internalSerialization,
                          const NodePtr& sourceNode,
                          const QPointF& offset,
                          const NodeCollectionPtr& group,
                          const std::string& parentName,
                          std::list<std::pair<NodePtr, NodePtr>>* linkedNodes,
-                         std::map<std::string, std::string>* oldNewScriptNamesMapping);
+                         std::map<std::string, std::string>* oldNewScriptNamesMapping,
+                         PasteAnchorIdsEnum anchorIds);
 
     /**
      * @brief This is called once all nodes of a clipboard have been pasted to try to restore connections between them

@@ -853,6 +853,10 @@ NetworkNode::getInputDataKind(int inputNb) const
     const std::optional<PortDescriptor> port = getInputPortDescriptor(inputNb);
     const NetworkAttribute* attribute = port ? findAttribute(port->attribute) : nullptr;
 
+    if (attribute && attribute->vdb) {
+        return eDataKindGeometry;
+    }
+
     return (attribute && attribute->image) ? eDataKindImage : eDataKindNetwork;
 }
 
@@ -1327,6 +1331,31 @@ NetworkNode::checkGroupInputConnection(const Node& source,
     const NetworkAttribute* attribute = port ? findAttribute(port->attribute) : nullptr;
 
     return (attribute && attribute->image) ? eConnectionOk : eConnectionNotAnImage;
+}
+
+bool
+NetworkNode::refusesInputNode(int inputNb,
+                              const Node& upstream,
+                              std::string* reason) const
+{
+    // Only a network-kind input judges its upstream: a geometry (VDB) or image port takes
+    // what its own kind takes.
+    if (getInputDataKind(inputNb) != eDataKindNetwork) {
+        return false;
+    }
+    // An Input of a builder is the one non-network node that stands in for a network node's
+    // output; checkGroupInputConnection() judges which ports it feeds.
+    if ((upstream.getPluginID() == PLUGINID_NATRON_INPUT) || dynamic_cast<const NetworkNode*>(upstream.getEffectInstance().get())) {
+        return false;
+    }
+    if (upstream.getEffectiveOutputDataKind() != eDataKindNetwork) {
+        return false;
+    }
+    if (reason) {
+        *reason = tr("it takes network nodes of its own kind only").toStdString();
+    }
+
+    return true;
 }
 
 StatusEnum

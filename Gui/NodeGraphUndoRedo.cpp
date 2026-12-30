@@ -1991,6 +1991,8 @@ RenameNodeUndoRedoCommand::undo()
 
         return;
     }
+    // Before the rename back, which the adopted links would otherwise follow.
+    _adoptions.restoreOrphans();
     node->setName(_oldName);
 }
 
@@ -2004,7 +2006,10 @@ RenameNodeUndoRedoCommand::redo()
 
         return;
     }
+    const NodePtr internalNode = node->getNode();
+    _adoptions.recordOrphans(internalNode);
     node->setName(_newName);
+    _adoptions.keepAdoptedBy(internalNode);
 }
 
 TemplateDisplayUndoRedoCommand::TemplateDisplayUndoRedoCommand(const NodeCollectionPtr& group,

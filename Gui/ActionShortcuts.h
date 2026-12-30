@@ -228,8 +228,8 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionCloseTab "closeTab"
 #define kShortcutDescActionCloseTab "Close Tab"
 
-#define kShortcutIDActionColorTrackball "colorTrackball"
-#define kShortcutDescActionColorTrackball "Engage Global Mode on the Hovered or Last-Touched Knob"
+#define kShortcutIDActionEditMode "editMode"
+#define kShortcutDescActionEditMode "Edit Mode on the Selected, Hovered or Last-Touched Knob"
 
 /////////VIEWER SHORTCUTS
 #define kShortcutIDActionLuminance "luminance"
@@ -793,6 +793,48 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionGraphExpandGroup "expandGroup"
 #define kShortcutDescActionGraphExpandGroup "Expand Group"
+
+#define kShortcutIDActionGraphAnchor "anchor"
+#define kShortcutDescActionGraphAnchor "Anchor"
+
+#define kShortcutIDActionGraphCreateAnchor "createAnchor"
+#define kShortcutDescActionGraphCreateAnchor "Create Anchor"
+
+#define kShortcutIDActionGraphCreateAnchorLink "createAnchorLink"
+#define kShortcutDescActionGraphCreateAnchorLink "Create Link"
+
+#define kShortcutIDActionGraphCreateLocalLink "createLocalLink"
+#define kShortcutDescActionGraphCreateLocalLink "Create Local Link"
+
+#define kShortcutIDActionGraphJumpToAnchor "jumpToAnchor"
+#define kShortcutDescActionGraphJumpToAnchor "Jump To Anchor"
+
+#define kShortcutIDActionGraphCycleAnchorLinks "cycleAnchorLinks"
+#define kShortcutDescActionGraphCycleAnchorLinks "Cycle Anchor Links"
+
+#define kShortcutIDActionGraphFindAnchor "findAnchor"
+#define kShortcutDescActionGraphFindAnchor "Find Anchor"
+
+#define kShortcutIDActionGraphLinkToAnchor "linkToAnchor"
+#define kShortcutDescActionGraphLinkToAnchor "Link To Anchor"
+
+#define kShortcutIDActionGraphLabelLarge "labelLarge"
+#define kShortcutDescActionGraphLabelLarge "Label Large"
+
+#define kShortcutIDActionGraphLabelMedium "labelMedium"
+#define kShortcutDescActionGraphLabelMedium "Label Medium"
+
+#define kShortcutIDActionGraphLabelSmall "labelSmall"
+#define kShortcutDescActionGraphLabelSmall "Label Small"
+
+#define kShortcutIDActionGraphAppendToLabel "appendToLabel"
+#define kShortcutDescActionGraphAppendToLabel "Append To Label"
+
+#define kShortcutIDActionGraphNavigateBack "navigateBack"
+#define kShortcutDescActionGraphNavigateBack "Navigate Back"
+
+#define kShortcutIDActionGraphNavigateForward "navigateForward"
+#define kShortcutDescActionGraphNavigateForward "Navigate Forward"
 
 #define kShortcutIDActionGraphConnectSelectedToLast "connectSelectedToLast"
 #define kShortcutDescActionGraphConnectSelectedToLast "Connect Later-Selected Nodes into First Selected"

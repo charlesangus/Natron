@@ -2,8 +2,8 @@
 
 The native plug-in IDs are read from the NodeSpecs under Engine/Nodes (Python has no view of the
 native registry): the braced NodeSpec literals that are not internal-use-only and the spec.id
-assignments of the specs built in code, each PLUGINID_* macro resolved through the #defines under
-Engine. Every PLUGINID_* defined under Engine/Nodes must be found that way or be listed in
+assignments and makeSpec() helper calls of the specs built in code, each PLUGINID_* macro resolved
+through the #defines under Engine. Every PLUGINID_* defined under Engine/Nodes must be found that way or be listed in
 NOT_NODESPEC, so a spec written in a form the scan misses fails the test. No nodes-menu action of such
 an ID that is registered in this build may have a null icon; IDs the menu does not list (deprecated or
 hidden nodes) are reported. KNOWN_MISSING lists the native nodes that have no icon yet; they are
@@ -34,15 +34,14 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip", "CardProject25D", "Cryptomatte",
-    "EdgeClamp", "EdgeDetail", "EdgeDistort", "EdgePushVector", "EdgeSmear",
-    "USDMaterialSettings", "USDRenderGeometrySettings",
-    "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
-    "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
-    "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",
-    "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDTexturePaint", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
-    "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF",
-    "VDBWrite", "VolumeKernel",
+    "AddLayers", "AppendClip", "CardProject25D", "Cryptomatte", "EdgeClamp", "EdgeDetail", "EdgeDistort",
+    "EdgePushVector", "EdgeSmear", "GeoPin", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
+    "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
+    "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers",
+    "RenderOutput", "Shuffle", "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDMaterialSettings",
+    "USDRenderGeometrySettings", "USDTexturePaint", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
+    "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF", "VDBWrite",
+    "VolumeKernel",
 })
 
 # These register through a shader or kernel layout or a getPluginID() override, not a NodeSpec.
@@ -73,6 +72,7 @@ SHOT_SUBMENU = "Modify"
 SPEC_BLOCK = re.compile(r"NodeSpec\s+\w+\s*=\s*\{(.*?)\n\s*\};", re.S)
 SPEC_ID = re.compile(r"\.id\s*=\s*([A-Z_0-9]+|\"[^\"]+\")")
 SPEC_ASSIGN = re.compile(r"\bspec\.id\s*=\s*(PLUGINID_\w+|\"[^\"]+\")")
+SPEC_HELPER = re.compile(r"\bmakeSpec\(\s*(PLUGINID_\w+|\"[^\"]+\")")
 SPEC_INTERNAL = re.compile(r"\.internal\s*=\s*true")
 PLUGINID_DEFINE = re.compile(r'#define\s+(PLUGINID_\w+)\s+"([^"]+)"')
 
@@ -107,6 +107,9 @@ def native_plugin_ids():
             named.add(idm.group(1))
             if not SPEC_INTERNAL.search(body):
                 add(f.name, idm.group(1))
+        for m in SPEC_HELPER.finditer(text):
+            named.add(m.group(1))
+            add(f.name, m.group(1))
         for m in SPEC_ASSIGN.finditer(text):
             named.add(m.group(1))
             add(f.name, m.group(1))
@@ -188,8 +191,10 @@ try:
             sub.popup(geo_menu.mapToGlobal(geo_menu.actionGeometry(modify_action).topRight()))
             yield ("sleep", SETTLE_MS)
         shown = [a for a in sub.actions() if a.property(PROP_ID)]
-        check(sub.isVisible() and bool(shown) and not any(a.icon().isNull() for a in shown),
-              "the %s submenu is open with an icon on each of its %d nodes" % (SHOT_SUBMENU, len(shown)))
+        drawn = [a for a in shown if str(a.property(PROP_ID)) not in KNOWN_MISSING]
+        check(sub.isVisible() and bool(drawn) and not any(a.icon().isNull() for a in drawn),
+              "the %s submenu is open with an icon on each of its %d nodes not in KNOWN_MISSING (%d shown)"
+              % (SHOT_SUBMENU, len(drawn), len(shown)))
         gt.shot("node-icons-geometry.png")
 
         gt.section("columns")

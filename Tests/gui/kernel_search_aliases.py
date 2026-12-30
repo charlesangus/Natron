@@ -25,15 +25,21 @@ PROP_OWNED = "natronPluginOwned"
 PROP_ID = "natronPluginID"
 PROP_ALIASES = "natronSearchAliases"
 
-# (plug-in ID, menu label, its search aliases, the old names typed in the Tab menu)
+# (plug-in ID, menu label, its search aliases, the old names typed in the Tab menu, the plug-in
+# ID of a node selected when the Tab menu opens or None)
+# A Pyro microsolver is a network node, which the Tab menu lists with nothing selected or with a
+# network node selected, so PyroFieldKernel is searched both ways.
 KERNELS = [
-    ("GeoKernel", "GeoKernel", ["geowrangle", "wrangle"], ["geowrangle", "GeoWrangle"]),
-    ("ImageKernel", "ImageKernel", ["imagewrangle", "wrangle"], ["imagewrangle"]),
-    ("VolumeKernel", "VolumeKernel", ["volumewrangle", "wrangle"], ["volumewrangle"]),
-    ("ParticleKernel", "ParticleKernel", ["particlewrangle", "wrangle"], ["particlewrangle"]),
-    ("GeoKernelGraph", "Geo Kernel Graph", ["geovop", "vop"], ["geovop"]),
-    ("ParticleKernelGraph", "Particle Kernel Graph", ["particlevop", "vop"], ["particlevop"]),
+    ("GeoKernel", "GeoKernel", ["geowrangle", "wrangle"], ["geowrangle", "GeoWrangle"], None),
+    ("ImageKernel", "ImageKernel", ["imagewrangle", "wrangle"], ["imagewrangle"], None),
+    ("VolumeKernel", "VolumeKernel", ["volumewrangle", "wrangle"], ["volumewrangle"], None),
+    ("ParticleKernel", "ParticleKernel", ["particlewrangle", "wrangle"], ["particlewrangle"], None),
+    ("PyroFieldKernel", "PyroFieldKernel", ["pyrofieldwrangle", "wrangle"], ["pyrofieldwrangle"], None),
+    ("PyroFieldKernel", "PyroFieldKernel", ["pyrofieldwrangle", "wrangle"], ["pyrofieldwrangle"], "PyroDisturb"),
+    ("GeoKernelGraph", "Geo Kernel Graph", ["geovop", "vop"], ["geovop"], None),
+    ("ParticleKernelGraph", "Particle Kernel Graph", ["particlevop", "vop"], ["particlevop"], None),
 ]
+
 
 try:
     import faulthandler
@@ -83,9 +89,14 @@ try:
     def row_name(entry):
         return entry.split("[")[0].strip()
 
-    def search_tab(graph, typed, plugin_id, label):
-        names = script_names()
+    def search_tab(graph, typed, plugin_id, label, selected_id):
         app.clearSelection()
+        if selected_id:
+            selected = app.createNode(selected_id)
+            require(selected is not None, "a %s is created to select" % selected_id)
+            app.clearSelection()
+            app.selectNode(selected, False)
+        names = script_names()
         QApplication.processEvents()
         win = main_window()
         win.activateWindow()
@@ -139,7 +150,7 @@ try:
         gt.section("nodes menu")
         actions = plugin_actions(NatronGui.natron.nodesMenu(), {})
         registered = set(i.lower() for i in NatronGui.natron.getPluginIDs())
-        for plugin_id, _label, aliases, _typed in KERNELS:
+        for plugin_id, _label, aliases, _typed, _selected in KERNELS:
             found = actions.get(plugin_id, [])
             if not check(bool(found), "the nodes menu lists %s" % plugin_id):
                 continue
@@ -150,10 +161,10 @@ try:
             for alias in aliases:
                 check(alias not in registered, "no plug-in is registered as %s" % alias)
 
-        for plugin_id, label, _aliases, typed_names in KERNELS:
+        for plugin_id, label, _aliases, typed_names, selected_id in KERNELS:
             for typed in typed_names:
                 gt.section("tab menu: %s" % typed)
-                yield from search_tab(graph, typed, plugin_id, label)
+                yield from search_tab(graph, typed, plugin_id, label, selected_id)
                 gt.close_all_panels()
 
         faulthandler.cancel_dump_traceback_later()

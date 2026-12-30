@@ -35,7 +35,7 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
-#include "Engine/GlobalModeKind.h"
+#include "Engine/EditModeKind.h"
 
 class QPaintEvent;
 class QPainter;
@@ -45,16 +45,18 @@ NATRON_NAMESPACE_ENTER
 struct ColorTrackballRevealLabels;
 
 /**
- * @brief The reveal's pill texts for a value kind: +X/−X/+Y/−Y for positions, CCW/CW for
- * rotation, Scale up/down, Larger/Smaller for size, ±Skew X/Y for skew and +/− otherwise.
+ * @brief The reveal's pill texts for a value kind: +X/−X/+Y/−Y for positions, Clockwise and
+ * Counter-clockwise for rotation (right and top name the way right-or-up travel turns, from the
+ * Edit Mode Rotate Clockwise preference), Scale up/down, Larger/Smaller for size, ±Skew X/Y for
+ * skew and +/− otherwise.
  **/
-ColorTrackballRevealLabels valueModeRevealDirectionLabels(GlobalModeKindEnum kind);
+ColorTrackballRevealLabels valueModeRevealDirectionLabels(EditModeKindEnum kind, bool turnClockwise = true);
 
 /**
  * @brief Draws kind's glyph inside a ring of the colour wheel's proportions centred on centre.
  * compact is the small widget-cursor variant: thicker strokes and no fine detail.
  **/
-void drawValueModeGlyph(QPainter& p, GlobalModeKindEnum kind, const QPointF& centre, double outerRadius, double innerRadius, double discRadius, bool compact);
+void drawValueModeGlyph(QPainter& p, EditModeKindEnum kind, const QPointF& centre, double outerRadius, double innerRadius, double discRadius, bool compact);
 
 /**
  * @brief The reveal's disc for a numeric knob: the colour wheel's ring in neutral greys, so
@@ -67,8 +69,8 @@ public:
     explicit ValueModeDiscWidget(QWidget* parent = nullptr);
     virtual ~ValueModeDiscWidget() OVERRIDE;
 
-    void setKind(GlobalModeKindEnum kind);
-    GlobalModeKindEnum getKind() const
+    void setKind(EditModeKindEnum kind);
+    EditModeKindEnum getKind() const
     {
         return _kind;
     }
@@ -89,7 +91,7 @@ protected:
     virtual void paintEvent(QPaintEvent* e) OVERRIDE FINAL;
 
 private:
-    GlobalModeKindEnum _kind;
+    EditModeKindEnum _kind;
     double _dx;
     double _dy;
     bool _compact;

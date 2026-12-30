@@ -1750,7 +1750,7 @@ KnobEditMode::showContextMenu(const QPoint& globalPos,
     QAction* link = addAfter->addAction(tr("Link knob..."));
     QObject::connect(link, &QAction::triggered, this, [this]() { showLinkChooser(); });
     menu.addSeparator();
-    QAction* editParams = menu.addAction(tr("Edit parameters"));
+    QAction* editParams = menu.addAction(tr("Knob Edit Mode"));
     editParams->setCheckable(true);
     editParams->setChecked(true);
     QObject::connect(editParams, &QAction::triggered, this, [this]() { setActive(false); });

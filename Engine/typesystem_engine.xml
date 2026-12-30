@@ -1359,6 +1359,17 @@
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
         </modify-function>
+        <modify-function signature="getContainerGroup()const">
+            <inject-documentation format="target">
+                Returns the Group node that contains this node, or None when it is at the project root.
+            </inject-documentation>
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedNode"/>
+            </inject-code>
+            <modify-argument index="return">
+                <define-ownership class="target" owner="target"/>
+            </modify-argument>
+        </modify-function>
         <modify-function signature="getParam(QString)const">
             <inject-code class="target" position="beginning">
                 <insert-template name="rejectDeletedNode"/>

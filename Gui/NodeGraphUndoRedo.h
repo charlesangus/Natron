@@ -47,6 +47,7 @@
 #include "Gui/GuiFwd.h"
 #include "Gui/UndoGesture.h"
 
+#include "Engine/Link.h"
 #include "Engine/ProjectMerge.h"
 #include "Serialization/Ops/GraphOp.h"
 #include "Serialization/SerializationFwd.h"
@@ -611,6 +612,7 @@ private:
 
     NodeGuiWPtr _node;
     QString _oldName, _newName;
+    LinkAdoptions _adoptions;
 };
 
 /**

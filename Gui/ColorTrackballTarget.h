@@ -48,10 +48,10 @@ class QWidget;
 
 NATRON_NAMESPACE_ENTER
 
-class GlobalModeTarget;
+class EditModeTarget;
 
 /**
- * @brief One colour knob candidate for global-mode targeting: its script name (to match the
+ * @brief One colour knob candidate for Edit Mode targeting: its script name (to match the
  * Grade/ColorCorrect fallback knobs by name) and whether it is currently a legal target
  * (not secret, recursively, and not disabled on its first dimension).
  **/
@@ -73,7 +73,7 @@ const char* colorKnobTouchTagPropertyName();
  * @brief The same for every KnobGuiValue's row, with a QPointer<KnobGui> as the value. A
  * colour knob carries both; its colour tag wins.
  **/
-const char* globalModeKnobTouchTagPropertyName();
+const char* editModeKnobTouchTagPropertyName();
 
 /**
  * @brief The fallback chain from the Design notes: the last-touched knob if it is still a
@@ -97,6 +97,92 @@ std::vector<KnobGuiColor*> orderedColorKnobs(DockablePanel* panel);
  * the one last brought to the top of the properties bin.
  **/
 NodeSettingsPanel* topmostNodePanel(Gui* gui);
+
+/**
+ * @brief The one knob the user picked as the Edit Mode target by clicking its label. It outranks
+ * the hovered and last-touched knobs, so it is dropped as soon as it stops being a target the
+ * user would expect: its panel closes, the knob goes away, is hidden or disabled, or another
+ * eligible knob's field is edited.
+ **/
+class EditModeKnobSelection
+    : public QObject {
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
+    Q_OBJECT
+    GCC_DIAG_SUGGEST_OVERRIDE_ON
+
+public:
+    explicit EditModeKnobSelection(QObject* parent = 0);
+
+    virtual ~EditModeKnobSelection() OVERRIDE;
+
+    /**
+     * @brief Selects knobGui and highlights its label. False, changing nothing, for a knob that
+     * cannot be selected (see canSelect()).
+     **/
+    bool selectKnob(KnobGui* knobGui);
+
+    void clear();
+
+    /**
+     * @brief The selected knob, or null. A selection that can no longer be selected is dropped
+     * rather than returned.
+     **/
+    KnobGui* selectedKnob();
+
+    /**
+     * @brief A click on knobGui's label. While its panel is in Knob Edit Mode the click belongs to
+     * that editor and the selection is left alone. A click on the selected knob's label deselects
+     * it unless keepSelected is set. Returns whether knobGui is now selected.
+     **/
+    bool handleLabelClick(KnobGui* knobGui, bool panelInKnobEditMode, bool keepSelected = false);
+
+    /**
+     * @brief The user edited knobGui's value: another eligible knob drops the selection, except in
+     * a panel in Knob Edit Mode.
+     **/
+    void handleFieldEdit(KnobGui* knobGui, bool panelInKnobEditMode);
+
+    /**
+     * @brief Passes a user edit of knobGui's value to every selection on knobGui's Gui. An edit
+     * made while that Gui's Edit Mode is engaged is the mode's own stroke and drops nothing.
+     **/
+    static void handleUserEdit(KnobGui* knobGui);
+
+    /**
+     * @brief A panel was opened or brought to the front: a selection in any other panel is
+     * dropped, so that Edit Mode follows the panel the user just asked for.
+     **/
+    void handlePanelOpened(KnobGuiContainerI* opened);
+
+    /**
+     * @brief Passes a node settings panel's opening to every selection on gui. Other panels,
+     * such as the project settings, leave the selection alone.
+     **/
+    static void handlePanelOpened(Gui* gui, DockablePanel* opened);
+
+    /**
+     * @brief Whether knobGui could be selected: an eligible Edit Mode knob outside the viewer,
+     * in a node's settings panel that is open. A knob in a folded group still counts, as it does
+     * in the pie.
+     **/
+    static bool canSelect(KnobGui* knobGui);
+
+Q_SIGNALS:
+    void selectionChanged();
+
+private:
+    void revalidate();
+    void disconnectSelected();
+
+    KnobGuiWPtr _selected;
+    std::vector<QMetaObject::Connection> _connections;
+};
+
+/**
+ * @brief Whether knobGui's panel is in Knob Edit Mode, where a label click selects the user knob
+ * for editing.
+ **/
+bool isKnobPanelInKnobEditMode(KnobGui* knobGui);
 
 /**
  * @brief Tracks, per properties-bin panel, which colour knob was last touched there: a wheel or
@@ -139,16 +225,22 @@ public:
 
     virtual ~ColorKnobTouchTracker();
 
+    EditModeKnobSelection* getSelection()
+    {
+        return &_selection;
+    }
+
 private:
     explicit ColorKnobTouchTracker(Gui* gui);
 
     Gui* _gui;
+    EditModeKnobSelection _selection;
     std::map<KnobGuiContainerI*, KnobGuiWPtr> _lastTouched;
     std::map<KnobGuiContainerI*, KnobGuiWPtr> _lastTouchedAnyKind;
 };
 
 /**
- * @brief The current global-mode target on this Gui: the topmost node panel's last-touched
+ * @brief The current Edit Mode target on this Gui: the topmost node panel's last-touched
  * colour knob, falling back through pickTargetIndex, or null when the topmost node has no
  * usable colour knob.
  **/
@@ -166,17 +258,23 @@ void revealKnobInPanel(DockablePanel* panel, const KnobIPtr& knob);
 void scrollWidgetIntoView(QWidget* widget);
 
 /**
- * @brief Whether knobGui can take global mode: a colour knob with an adjustment panel, or a
+ * @brief Whether knobGui can take Edit Mode: a colour knob with an adjustment panel, or a
  * numeric value knob of an eligible kind, in either case visible and enabled.
  **/
-bool isGlobalModeKnob(KnobGui* knobGui);
+bool isEditModeKnob(KnobGui* knobGui);
 
 /**
- * @brief Every knob in the panel that can take global mode, colour or numeric, in declaration
+ * @brief As isEditModeKnob, except that a knob inside a folded group still counts: only a knob
+ * that is itself hidden, or sits in a hidden group, is left out.
+ **/
+bool isEditModeKnobIgnoringFolds(KnobGui* knobGui);
+
+/**
+ * @brief Every knob in the panel that can take Edit Mode, colour or numeric, in declaration
  * order, which is the order Ctrl+Up and Ctrl+Down step through. When samePageAs is given, only the
  * knobs on its settings page are returned, so stepping stays on the page of the engaged knob.
  **/
-std::vector<KnobGui*> orderedGlobalModeKnobs(DockablePanel* panel, KnobGui* samePageAs = 0);
+std::vector<KnobGui*> orderedEditModeKnobs(DockablePanel* panel, KnobGui* samePageAs = 0);
 
 /**
  * @brief The entries of knobs that sit on the same top-level settings page as reference, in
@@ -189,24 +287,91 @@ std::vector<KnobGui*> restrictToPageOf(const std::vector<KnobGui*>& knobs, KnobG
  * group with knobGui's member active for one of its node's transform interact knobs, or a lone
  * value target. Null for anything else.
  **/
-std::shared_ptr<GlobalModeTarget> makeGlobalModeTarget(KnobGui* knobGui);
+std::shared_ptr<EditModeTarget> makeEditModeTarget(KnobGui* knobGui);
 
 /**
- * @brief The global-mode knob whose row holds widget, found through the touch tags, or null.
+ * @brief Whether knobGui is a multi-dimension value knob, not a colour, whose dimension-switch
+ * button has its dimensions broken apart. Builds a deferred row to find out.
  **/
-KnobGui* globalModeKnobAt(QWidget* widget);
+bool isEditModeKnobBroken(KnobGui* knobGui);
+
+/**
+ * @brief Links a broken knobGui's dimensions again the way its dimension-switch button does:
+ * one undoable step that gives every dimension dimension 0's value. False when knobGui is not
+ * broken, and so nothing changed.
+ **/
+bool linkEditModeKnobDimensions(KnobGui* knobGui);
+
+/**
+ * @brief How many separate targets knobGui offers: its EditModePartsProvider parts, one per
+ * dimension while it is broken, or 0 when one target drives the whole knob.
+ **/
+int editModeKnobPartCount(KnobGui* knobGui);
+
+/**
+ * @brief The target for one of the editModeKnobPartCount() parts of knobGui, null when there is
+ * no such part.
+ **/
+std::shared_ptr<EditModeTarget> makeEditModePartTarget(KnobGui* knobGui, int part);
+
+/**
+ * @brief Whether part is one of knobGui's editModeKnobPartCount() parts that can take a target. A
+ * broken knob's disabled, expression-driven or linked dimension keeps its index but cannot.
+ **/
+bool isEditModeKnobPartAvailable(KnobGui* knobGui, int part);
+
+/**
+ * @brief The first available part of knobGui from part from on, stepping towards direction's
+ * sign, or -1 when there is none.
+ **/
+int nextAvailableEditModeKnobPart(KnobGui* knobGui, int from, int direction);
+
+/**
+ * @brief The Edit Mode knob whose row holds widget, found through the touch tags, or null.
+ **/
+KnobGui* editModeKnobAt(QWidget* widget);
 
 /**
  * @brief Records knobGui as last touched on its Gui's tracker.
  **/
-void touchGlobalModeKnob(KnobGui* knobGui);
+void touchEditModeKnob(KnobGui* knobGui);
 
 /**
- * @brief The knob Ctrl+E engages: the eligible knob under the pointer when it sits in a node
- * panel, else the topmost node panel's last-touched eligible knob of any kind, else the colour
- * fallback of resolveColorTrackballTarget, else the panel's first eligible knob.
+ * @brief The selection of knobGui's Gui, or null without one.
  **/
-KnobGui* resolveGlobalModeKnob(Gui* gui, QWidget* hovered);
+EditModeKnobSelection* editModeKnobSelectionFor(KnobGui* knobGui);
+
+/**
+ * @brief A click on knobGui's label, passed on to its Gui's selection. finishesDoubleClick marks
+ * the second click of a double-click, which engages Edit Mode on the knob and so must keep it
+ * selected rather than toggle it off.
+ **/
+void selectEditModeKnobFromLabel(KnobGui* knobGui, bool finishesDoubleClick = false);
+
+/**
+ * @brief A double-click on knobGui's label: selects it and engages Edit Mode on it as Ctrl+E
+ * does. Nothing for a knob that cannot be selected, or in a panel in Knob Edit Mode.
+ **/
+void engageEditModeFromLabel(KnobGui* knobGui);
+
+/**
+ * @brief Engages Edit Mode on target, or moves an engaged mode onto it. False when target cannot
+ * take it.
+ **/
+bool engageEditModeOn(Gui* gui, KnobGui* target);
+
+/**
+ * @brief The first of selected, hovered and lastTouched that is an eligible knob, or null. The
+ * selection is taken as it is: EditModeKnobSelection::selectedKnob() has already dropped a stale one.
+ **/
+KnobGui* rankEditModeKnobs(KnobGui* selected, KnobGui* hovered, KnobGui* lastTouched);
+
+/**
+ * @brief The knob Ctrl+E engages: the selected knob, else the eligible knob under the pointer when
+ * it sits in a node panel, else the topmost node panel's last-touched eligible knob of any kind,
+ * else the colour fallback of resolveColorTrackballTarget, else the panel's first eligible knob.
+ **/
+KnobGui* resolveEditModeKnob(Gui* gui, QWidget* hovered);
 
 NATRON_NAMESPACE_EXIT
 

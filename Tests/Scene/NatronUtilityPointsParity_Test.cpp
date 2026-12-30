@@ -158,22 +158,74 @@ protected:
     }
 };
 
-// The four spheres of different widths SpheresCoverAsInCycles compares. The stage carries no displayColor and no
-// material because the Cycles delegate corrupts the heap syncing coloured points.
+// A material that shows the prim's displayColor as emission, so that colour reaches the image without any light.
+const char* const kEmitDisplayColorMaterial = R"(
+def Material "EmitDisplayColor" {
+    token outputs:surface.connect = </EmitDisplayColor/Surface.outputs:surface>
+    def Shader "Surface" {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor = (0, 0, 0)
+        color3f inputs:emissiveColor.connect = </EmitDisplayColor/Color.outputs:result>
+        token outputs:surface
+    }
+    def Shader "Color" {
+        uniform token info:id = "UsdPrimvarReader_float3"
+        string inputs:varname = "displayColor"
+        float3 outputs:result
+    }
+}
+)";
+
+// Ordered as the points of sphereStage().
+const double kSphereColors[4][3] = { { 1., 0.1, 0.1 }, { 0.1, 1., 0.1 }, { 0.1, 0.1, 1. }, { 1., 0.8, 0.1 } };
+
+// The four spheres of different widths SpheresCoverAsInCycles compares, each of its own vertex displayColor,
+// under a material that emits it.
 std::string
-sphereStage()
+sphereStage(const std::string& extraPrims = std::string())
 {
-    return R"(#usda 1.0
-def Points "Dots" {
+    std::string colors;
+
+    for (const double* color : kSphereColors) {
+        colors += std::string(colors.empty() ? "" : ", ") + "(" + std::to_string(color[0]) + ", " + std::to_string(color[1]) + ", " + std::to_string(color[2]) + ")";
+    }
+
+    return std::string(R"(#usda 1.0
+def Points "Dots" (prepend apiSchemas = ["MaterialBindingAPI"]) {
     point3f[] points = [(-16, -16, 0), (16, -16, 0), (-16, 16, 0), (16, 16, 0)]
     float[] widths = [20, 16, 12, 8] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [)")
+        + colors + R"(] (interpolation = "vertex")
+    rel material:binding = </EmitDisplayColor>
+}
+)" + kEmitDisplayColorMaterial
+        + extraPrims;
+}
+
+// Two more prims for the stage: a sphere of one constant displayColor, which the delegate takes by a path of its
+// own, and a prim whose displayColor is one entry short of its points, which it has to drop rather than overrun.
+std::string
+constantAndShortPrims()
+{
+    return R"(
+def Points "Constant" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    point3f[] points = [(0, 0, 0)]
+    float[] widths = [6] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(0.9, 0.2, 0.9)] (interpolation = "constant")
+    rel material:binding = </EmitDisplayColor>
+}
+def Points "Short" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    point3f[] points = [(0, 28, 0), (0, -28, 0), (-28, 0, 0)]
+    float[] widths = [4, 4, 4] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(0.2, 0.9, 0.9), (0.9, 0.9, 0.2)] (interpolation = "vertex")
+    rel material:binding = </EmitDisplayColor>
 }
 )";
 }
 
 // Renders usda in Cycles as SpheresCoverAsInCycles does, then waits for its stage and engine to be gone,
 // so that whatever their teardown trips on fails this case rather than the next render.
-void
+std::vector<float>
 expectCyclesRendersAndReleases(const std::string& usda)
 {
     const int size = 64;
@@ -190,18 +242,43 @@ expectCyclesRendersAndReleases(const std::string& usda)
     const std::vector<float> cycles = renderStage(usda, frustum, size, kRenderDelegateCyclesId, settings);
 
     EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(60000));
-    ASSERT_FALSE(cycles.empty());
-    EXPECT_GT(sumOver(cycles, size, 0, 0, size)[3], 0.);
+    EXPECT_FALSE(cycles.empty());
+    if (!cycles.empty()) {
+        EXPECT_GT(sumOver(cycles, size, 0, 0, size)[3], 0.);
+    }
+
+    return cycles;
 }
 
 } // anon namespace
 
-TEST_F(NatronUtilityPointsParity, PlainSpheresRenderInCyclesAndReleaseCleanly)
+TEST_F(NatronUtilityPointsParity, ColouredPointsRenderInCyclesAndReleaseCleanly)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
     }
-    expectCyclesRendersAndReleases(sphereStage());
+    const std::string usda = sphereStage(constantAndShortPrims());
+
+    for (int pass = 0; pass < 5; ++pass) {
+        SCOPED_TRACE("pass " + std::to_string(pass));
+        const std::vector<float> cycles = expectCyclesRendersAndReleases(usda);
+
+        if (cycles.empty()) {
+            continue;
+        }
+        EXPECT_GT(sumOver(cycles, 64, 0, 0, 64)[0] + sumOver(cycles, 64, 0, 0, 64)[1] + sumOver(cycles, 64, 0, 0, 64)[2], 0.);
+
+        // Row 0 is the bottom of the frame, so the Constant sphere sits on the centre pixels.
+        const std::array<double, 4> constant = sumOver(cycles, 64, 30, 30, 4);
+
+        ASSERT_GT(constant[3], 0.);
+        EXPECT_NEAR(0.9, constant[0] / constant[3], 0.1);
+        EXPECT_NEAR(0.2, constant[1] / constant[3], 0.1);
+        EXPECT_NEAR(0.9, constant[2] / constant[3], 0.1);
+        EXPECT_GT(sumOver(cycles, 64, 28, 0, 8)[3], 0.);
+        EXPECT_GT(sumOver(cycles, 64, 28, 56, 8)[3], 0.);
+        EXPECT_GT(sumOver(cycles, 64, 0, 28, 8)[3], 0.);
+    }
 }
 
 // Each renderer gives its own pixel filter to an edge, so spheres are compared over the quarter of the frame each
@@ -246,6 +323,11 @@ TEST_F(NatronUtilityPointsParity, SpheresCoverAsInCycles)
         EXPECT_NEAR(a[3], b[3], 0.05 * area);
         ASSERT_GT(a[3], 0.);
         ASSERT_GT(b[3], 0.);
+        for (std::size_t c = 0; c < 3; ++c) {
+            // Per unit of coverage so edge pixels weigh as they cover; 0.05 allows for edge filters and emission noise.
+            EXPECT_NEAR(a[c] / a[3], b[c] / b[3], 0.05) << "channel " << c;
+            EXPECT_NEAR(kSphereColors[sphere][c], a[c] / a[3], 0.05) << "Cycles channel " << c;
+        }
     }
 }
 

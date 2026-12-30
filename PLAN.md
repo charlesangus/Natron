@@ -1248,6 +1248,7 @@ future core work has solid ground to build on.
 | M1182 | Dev Loop Remote Tier | doing | - | natron-executor-8 | E2 |  |  | [M1182-dev-loop-remote-tier.md](PLAN/MILESTONES/M1182-dev-loop-remote-tier.md) |
 | M1183 | Release Ctest Summary Arguments | todo |  |  |  |  |  | [M1183-release-ctest-summary-arguments.md](PLAN/MILESTONES/M1183-release-ctest-summary-arguments.md) |
 | M1184 | Pinned Clang-Format In Dev Image | doing | - | natron-executor-1 | E2 |  |  | [M1184-pinned-clang-format-in-dev-image.md](PLAN/MILESTONES/M1184-pinned-clang-format-in-dev-image.md) |
+| M1185 | Restore Dropped Cache Stress Tests | todo |  |  |  |  |  | [M1185-restore-dropped-cache-stress-tests.md](PLAN/MILESTONES/M1185-restore-dropped-cache-stress-tests.md) |
 
 # Epics
 

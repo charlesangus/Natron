@@ -1543,11 +1543,6 @@ TEST_F(CacheEquivalenceTest, NoRenderScaleReaderTakesItsInputFromALevelZeroEntry
     ASSERT_NE(nullptr, twinSource.get());
     setParitySourceNoise(source, true);
     setParitySourceNoise(twinSource, true);
-    // The source is otherwise frame varying with a single reader, which the admission policy may
-    // leave out of the cache, and then nothing would be there to serve.
-    KnobBoolPtr forceCaching = knobOf<KnobBool>(source, "forceCaching");
-    ASSERT_TRUE(bool(forceCaching));
-    forceCaching->setValue(true);
 
     // Served data is the level-0 render box-downscaled, which a cold level-1 render of the noise
     // would not reproduce. A source without render scale renders level 0 and downscales it the same

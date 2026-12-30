@@ -586,7 +586,10 @@ runResampleCpu(EffectInstance& effect,
             }
             if (matrix) {
                 const double srcPar = plane.src->getPixelAspectRatio();
-                Resampler::buildSamplingTransforms(request.transform, args.time, request.settings.invert, blur, s.x, s.y, false, srcPar, dstPar, &plane.transforms);
+                // A concatenated input transform already maps the source's pixels to the input clip's,
+                // so this node's own matrix starts from the clip's ratio, which may not be the source's.
+                const double ownSrcPar = plane.inputTransform ? effect.getRenderMetadata(args.time, args.view)->getPixelAspectRatio(sourceInput) : srcPar;
+                Resampler::buildSamplingTransforms(request.transform, args.time, request.settings.invert, blur, s.x, s.y, false, ownSrcPar, dstPar, &plane.transforms);
                 if (chain && !plane.inputTransform) {
                     // acceptsInverseWarpChain() declines the blurs that average several matrices.
                     if (plane.transforms.invTransforms.size() != 1) {

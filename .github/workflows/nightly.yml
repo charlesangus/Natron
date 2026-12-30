@@ -424,8 +424,10 @@ jobs:
           RESULTS: check=${{ needs.check.result }},release=${{ needs.release.result }},dev-image=${{ needs.dev-image.result }},gpu-off=${{ needs.nightly_gpu_off.result }},heavy-gpu=${{ needs.nightly_heavy_gpu.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ needs.check.outputs.sha }}
+          # A manual run on another branch must not touch the real issue.
+          DRY_RUN: ${{ github.ref != 'refs/heads/main' && '--dry-run' || '' }}
         run: |
-          tools/ci/nightly-issue.sh \
+          tools/ci/nightly-issue.sh $DRY_RUN \
             --moved "$MOVED" \
             --results "$RESULTS" \
             --run-url "$RUN_URL" \

@@ -165,6 +165,60 @@ The workflow also runs once a day on `main` as a `fast` build with no tests
 and no AppImage. It only keeps main's objects warm in the remote ccache below,
 which branch runs read from.
 
+## Dev loop
+
+```
+tools/ci/remote/build.sh fast --quick [--tests <regex>]
+```
+
+`--quick` is the cheap tier for the edit-build-test loop on a branch. It never
+replaces the full gate: run the gate (`--tests`, plus whatever the milestone
+calls for) before opening a PR.
+
+- Selection: `tools/ci/local/related-tests.py` picks every gtest suite defined
+  in a `Tests/**/*.cpp` the branch changed (committed since the merge base,
+  modified, or untracked), plus the suites `--tests <regex>` matches. Each
+  changed test file maps to `Tests` or `GuiTests` through the object path in
+  the main checkout's `build/fast/compile_commands.json`; a file missing from
+  it selects both. Only those targets are built. With a `--tests` regex and no
+  changed test file both targets are built, since the regex cannot say which
+  binary holds the suites. With no selection at all, only `Tests` is built and
+  no suite runs.
+- Local preflight, before anything is dispatched: `syntax-check.py` (skipped
+  with a warning when the compile DB is missing) and `git clang-format --diff`
+  against the merge base with `origin/main`. The latter needs `clang-format`
+  and `git-clang-format`; set `NATRON_CLANG_FORMAT` to a binary (21.1.8 is the
+  pinned version, and a different one only warns). A failure aborts the run.
+- Remote lint: a `Quick · lint` job on a bare runner repeats the clang-format
+  check and runs shellcheck on the changed scripts CI lints. The build job
+  waits for it, so a lint failure ends the run before anything compiles.
+- Cost: one runner for the build job, plus the short lint runner ahead of it.
+  Only one quick run per branch may be in flight; a second is refused (the
+  script never cancels the first). Quick runs sit outside the two-gates-per-PM
+  budget.
+- Skipped: GUI scripts, the AppImage, ctest shards, repeats and golden
+  recording. It is the `fast` preset, which builds with `NDEBUG`, so debug
+  asserts are not exercised; PR CI is the check for those. The options
+  `--gui`, `--appimage`, `--repeat-test`, `--record-goldens`,
+  `--ctest-regex`, `--shuffle-seeds`, `--debug-symbols`, `--from-run` and
+  `--attach` are rejected, as are the `release` and `debug` presets.
+
+Examples:
+
+```
+# the suites defined in the test files this branch changed
+tools/ci/remote/build.sh fast --quick
+
+# those suites plus one more
+tools/ci/remote/build.sh fast --quick --tests '^NativeBlurTest$'
+
+# several suites by regex, whether or not their tests changed
+tools/ci/remote/build.sh fast --quick --tests '^(NativeBlurTest|NativeMergeTest)$'
+```
+
+The run title carries `[quick]`, and the run id is printed and watched like
+any other. A build-only run downloads no ctest logs.
+
 ## Polling and the shared run watcher
 
 The core API quota is 5,000 calls an hour, shared by every gate on the

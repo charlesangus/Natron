@@ -37,7 +37,8 @@
 #                        needs git-clang-format and clang-format (set NATRON_CLANG_FORMAT to
 #                        a binary; 21.1.8 is the pinned version). It refuses to dispatch
 #                        while a quick run of this branch is queued or in progress, and
-#                        never cancels it. Nothing selected means nothing runs and exit 1.
+#                        never cancels it. Nothing selected builds the Tests target and runs
+#                        no suite.
 #                        Takes none of --gui, --appimage, --repeat-test, --record-goldens,
 #                        --ctest-regex, --from-run, --attach, --debug-symbols or
 #                        --shuffle-seeds, and no release or debug preset. The run title

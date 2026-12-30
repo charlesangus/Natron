@@ -25,7 +25,7 @@ PR CI's debug ctest leg runs `ctest -j 4` with no cost data, so ctest schedules 
   - approach: `costdata --build-dir <dir> [--table Tests/ctest-costs.tsv]` lists the build's tests with `ctest --show-only=json-v1`, the same call `assign` makes. It then writes `Testing/Temporary/CTestCostData.txt` in ctest's format: one `<name> 1 <seconds>` line per test, then a `---` line, with no failed-test list after it. Tests missing from the table get the table's median. It overwrites any existing file. Stdlib only, matching the rest of the script.
   - verify: In a configured build tree, after `costdata`, `ctest -N` still lists every test. The file holds one line per test from `ctest -N`, plus the `---` line. `ctest -j 4 -R '^(RawLargeTest|AbortableRenderInfoTest)$'` starts RawLargeTest first.
   - size: M
-- [ ] M1179.P1.T2 — Write the cost data before every parallel ctest run
+- [x] M1179.P1.T2 — Write the cost data before every parallel ctest run
   - files: tools/ci/local/test.sh (the ctest block around lines 322-361 on main, before the `ctest -j` invocation), its header comment
   - approach: when `NATRON_CTEST_JOBS` > 1 and `Tests/ctest-costs.tsv` exists, run `ctest-costs.py costdata --build-dir <build dir>` before ctest. On failure, print `::warning::` and carry on. Leave the shard `-I` path alone; `assign` already balances shards, and the cost file only orders tests inside each shard. Document it in the header next to `NATRON_CTEST_JOBS`.
   - verify: `tools/ci/local/test.sh ctest fast` with `NATRON_CTEST_JOBS=4` and `NATRON_CTEST_REGEX` matching about 20 suites, including RawLargeTest and two short ones: RawLargeTest starts in the first wave. With the table renamed away, the run still passes and prints the warning.

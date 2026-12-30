@@ -2,6 +2,8 @@
 
 > Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
 
+Blocked on: elaboration at claim time; which of the listed variables Natron already drives (camera, frame rate, motion blur) needs checking first.
+
 The user expects every MoonRay scene variable an artist would tune for a final render to be a knob (2026-12-29, answering M995 - Indirect Clamp Off By Default: "I thought we were already exposing all relevant renderer settings?"). `Engine/Nodes/Scene/MoonRaySettings.cpp` exposes a hand-picked set. M995's implementer listed what scene_rdl2 `lib/scene/rdl2/SceneVariables.cc` (pin d3da03498c) declares that is not exposed yet:
 
 - Sampling and adaptive: `sampling_mode` (enum), `min_adaptive_samples` 16, `max_adaptive_samples` 4096, `target_adaptive_error` 10, `light_sampling_mode` (enum), `light_sampling_quality` 0.5, `lock_frame_noise` false.

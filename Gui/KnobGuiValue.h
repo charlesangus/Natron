@@ -302,6 +302,7 @@ private:
     void setMinimum(int);
 
     virtual bool shouldAddStretch() const OVERRIDE FINAL;
+    virtual bool fillsRowWidth() const OVERRIDE FINAL;
     virtual void setEnabled() OVERRIDE FINAL;
     virtual void setReadOnly(bool readOnly, int dimension) OVERRIDE FINAL;
     virtual void updateGUI(int dimension) OVERRIDE FINAL;

@@ -390,6 +390,12 @@ KnobGuiValue::shouldAddStretch() const
     return isSliderDisabled() && !_imp->packsOwnRow;
 }
 
+bool
+KnobGuiValue::fillsRowWidth() const
+{
+    return _imp->packsOwnRow;
+}
+
 KnobGuiValue::KnobGuiValue(KnobIPtr knob,
                            KnobGuiContainerI *container)
     : KnobGui(knob, container)

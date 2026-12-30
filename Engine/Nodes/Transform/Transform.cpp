@@ -63,8 +63,6 @@ TransformOp::createKnobs(KnobHolder* holder,
     for (int d = 0; d < 2; ++d) {
         translateKnob->setMinimum(-DBL_MAX, d);
         translateKnob->setMaximum(DBL_MAX, d);
-        translateKnob->setDisplayMinimum(-10000., d);
-        translateKnob->setDisplayMaximum(10000., d);
         translateKnob->setIncrement(10., d);
         translateKnob->setDefaultValue(0., d);
     }

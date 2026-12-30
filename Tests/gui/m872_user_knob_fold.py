@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -9,7 +10,7 @@ import knob_edit_common as cm
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QVBoxLayout, QWidget
 
 FOLD_TOOLTIP = "Switch between a single value for all dimensions and multiple values."
 ROWS_TOOLTIP = "Show each dimension on a row of its own, with its own slider."
@@ -17,6 +18,8 @@ PLAIN = "m872Plain"
 COLOR = "m872Color"
 # A button's right edge may sit this far left of the row's: the page's own spacing.
 FLUSH_SLACK = 6
+# Room between two neighbouring widgets on one line: the line's spacing and the knob's own.
+ADJACENT_SLACK = 4
 
 
 def knob_boxes(name, knob):
@@ -163,6 +166,87 @@ def check_flush_right(name, knob):
           "the fold button of %s sits at the right end of its row (%r px short)" % (knob, gap))
 
 
+def right_in_panel(name, w):
+    p = cm.panel_of(name)
+    return w.mapTo(p, QPoint(w.width(), 0)).x()
+
+
+def left_in_panel(name, w):
+    return w.mapTo(cm.panel_of(name), QPoint(0, 0)).x()
+
+
+def color_row_child(name, knob, cls, object_name=None):
+    # The swatch and the adjust toggle sit in the colour knob's own row, beside its fields.
+    row = row_of(name, knob)
+    if row is None:
+        return None
+    _row_wrappers[(name, knob)] = row
+    for w in row.findChildren(cls):
+        try:
+            if not w.isVisible():
+                continue
+            if object_name is not None and w.objectName() != object_name:
+                continue
+            if object_name is None and gt.class_name(w) != "ColorPickerLabel":
+                continue
+            return w
+        except RuntimeError:
+            continue
+    return None
+
+
+def project_width():
+    fmt = cm.natron_app().getProjectParam("outputFormat")
+    if fmt is None:
+        return None
+    options = [str(o) for o in fmt.getOptions()]
+    index = fmt.getValue()
+    if not 0 <= index < len(options):
+        return None
+    m = re.search(r"(\d+)\s*x\s*(\d+)", options[index])
+    return float(m.group(1)) if m else None
+
+
+def button_with_text(name, text):
+    p = cm.panel_of(name)
+    if p is None:
+        return None
+    for b in p.findChildren(QAbstractButton):
+        try:
+            if b.isVisible() and b.text() == text:
+                return b
+        except RuntimeError:
+            continue
+    return None
+
+
+def check_line_ends_with(name, knob, trailing):
+    # The knob's column and the trailing button share one line widget; the button ends the line
+    # and the knob's fold button ends right against it.
+    fold = fold_button(name, knob)
+    if not check(fold is not None and trailing is not None, "%s and the button after it on its line show" % knob):
+        return
+    line = trailing.parentWidget()
+    _row_wrappers[(name, knob, "trailing line")] = line
+    trailing_right = trailing.x() + trailing.width()
+    others = [w for w in line.children()
+              if isinstance(w, QWidget) and w is not trailing and not w.isWindow() and w.isVisible()]
+    check(all(w.x() + w.width() <= trailing.x() for w in others),
+          "%s is the rightmost widget on the line of %s" % (trailing.text(), knob))
+    limit = line.width()
+    if line.layout() is not None:
+        limit -= line.layout().contentsMargins().right()
+    check(0 <= limit - trailing_right <= FLUSH_SLACK,
+          "%s sits at the right end of its line (%d px short)" % (trailing.text(), limit - trailing_right))
+    gap = left_in_panel(name, trailing) - right_in_panel(name, fold)
+    check(0 <= gap <= ADJACENT_SLACK,
+          "the fold button of %s ends right against %s (%d px apart)" % (knob, trailing.text(), gap))
+    rows = rows_button(name, knob)
+    if rows is not None:
+        check(rows.x() < fold.x() and right_in_panel(name, rows) <= left_in_panel(name, fold),
+              "the rows button of %s sits just left of its fold button" % knob)
+
+
 def slider_shown(name, knob):
     return sliders_shown(name, knob) > 0
 
@@ -238,11 +322,19 @@ def steps():
     check(distinct_rows(transform, "translate") == 2, "in rows, each field of the translate of %s has a row of its own" % transform)
     yield ("sleep", 300)
     gt.shot("m872-transform-translate-rows.png")
-    check_row_sliders(transform, "translate", translate, 2, (-10000.0, 10000.0))
+    width = project_width()
+    gt.require(width is not None and width > 0, "read the project format's width (%r)" % width)
+    check_row_sliders(transform, "translate", translate, 2, (-width, width))
     check_flush_right(transform, "translate")
     gt.require(set_in_rows(transform, "translate", False), "clicked the rows button of the translate of %s again" % transform)
     ok = yield ("until", lambda: not is_in_rows(transform, "translate") and sliders_shown(transform, "translate") == 0, 5.0)
     check(ok, "out of rows, the translate of %s shows no slider again" % transform)
+
+    gt.section("center shares its line with reset center")
+    ok = yield ("until", lambda: fold_button(transform, "center") is not None and button_with_text(transform, "Reset Center") is not None, 5.0)
+    gt.require(ok, "the center of %s shows its fold button and Reset Center" % transform)
+    gt.shot("m872-transform-center.png")
+    check_line_ends_with(transform, "center", button_with_text(transform, "Reset Center"))
     gt.close_all_panels()
     yield ("sleep", 300)
 
@@ -282,6 +374,27 @@ def steps():
     gt.section("flush right")
     for knob in (float_name, PLAIN, COLOR):
         check_flush_right(name, knob)
+    plain_fold = fold_button(name, PLAIN)
+    color_fold = fold_button(name, COLOR)
+    if check(plain_fold is not None and color_fold is not None, "%s and %s both show their fold buttons" % (PLAIN, COLOR)):
+        check(right_in_panel(name, color_fold) == right_in_panel(name, plain_fold),
+              "the Color's fold button ends where the 2D Double's does (%d, %d)"
+              % (right_in_panel(name, color_fold), right_in_panel(name, plain_fold)))
+        check(color_fold.size() == plain_fold.size(), "the Color's fold button is the 2D Double's size (%r, %r)"
+              % (color_fold.size(), plain_fold.size()))
+
+    gt.section("color buttons match the rows button")
+    color_rows = rows_button(name, COLOR)
+    adjust = color_row_child(name, COLOR, QAbstractButton, "ColorSelectorButton")
+    swatch = color_row_child(name, COLOR, QLabel)
+    if check(color_rows is not None and adjust is not None and swatch is not None,
+             "the Color shows its rows button, adjust toggle and swatch"):
+        check(adjust.height() == color_rows.height() and adjust.width() == color_rows.width(),
+              "the adjust toggle is the rows button's size (%r, %r)" % (adjust.size(), color_rows.size()))
+        check(gt.class_name(adjust) == gt.class_name(color_rows),
+              "the adjust toggle is drawn as the rows button is (%s, %s)" % (gt.class_name(adjust), gt.class_name(color_rows)))
+        check(swatch.height() == color_rows.height(),
+              "the swatch is the rows button's height (%d, %d)" % (swatch.height(), color_rows.height()))
 
     gt.section("fold without a display range")
     gt.require(set_folded(name, PLAIN, True), "clicked the fold button of %s" % PLAIN)

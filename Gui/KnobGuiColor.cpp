@@ -330,6 +330,33 @@ private:
     int _bottomGap;
 };
 
+// Places the backdrop over its cells and on into the page's right margin by the block's padding,
+// so the cells' contents keep the right edge every other row's contents end at while the frame
+// still leaves its inner margin beside them.
+class BackdropLayoutItem
+    : public QWidgetItem {
+public:
+    BackdropLayoutItem(QWidget* backdrop,
+                       int rightOverhang)
+        : QWidgetItem(backdrop)
+        , _rightOverhang(rightOverhang)
+    {
+    }
+
+    virtual void setGeometry(const QRect& r) OVERRIDE
+    {
+        QRect extended = r;
+        QWidget* page = widget() ? widget()->parentWidget() : 0;
+        if (page) {
+            extended.setRight(std::max(r.right(), std::min(r.right() + _rightOverhang, page->rect().right())));
+        }
+        QWidgetItem::setGeometry(extended);
+    }
+
+private:
+    int _rightOverhang;
+};
+
 } // namespace
 
 ColorPickerLabel::ColorPickerLabel(KnobGuiColor* knob,
@@ -416,61 +443,32 @@ ColorPickerLabel::setColor(const QColor & color)
 {
     _currentColor = color;
 
-    if (_pickingEnabled && _knob) {
-        //draw the picker on top of the label
-        QPixmap pickerIcon;
-        appPTR->getIcon(NATRON_PIXMAP_COLOR_PICKER, &pickerIcon);
-        QImage pickerImg = pickerIcon.toImage();
-        QImage img(pickerIcon.width(), pickerIcon.height(), QImage::Format_ARGB32);
-        img.fill( color.rgb() );
+    // Drawn with the outline and corner radius mainstyle.qss gives the push buttons beside it.
+    const int side = TO_DPIX(NATRON_MEDIUM_BUTTON_SIZE);
+    const qreal ratio = devicePixelRatioF();
+    QPixmap pix(QSize(side, side) * ratio);
+    pix.setDevicePixelRatio(ratio);
+    pix.fill(Qt::transparent);
+    {
+        QPainter p(&pix);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF frame = QRectF(0, 0, side, side).adjusted(0.5, 0.5, -0.5, -0.5);
+        const qreal radius = TO_DPIX(3);
+        p.setPen(QPen(Qt::black, 1.));
+        p.setBrush(QColor(color.rgb()));
+        p.drawRoundedRect(frame, radius, radius);
 
-
-        int h = pickerIcon.height();
-        int w = pickerIcon.width();
-        for (int i = 0; i < h; ++i) {
-            const QRgb* data = (QRgb*)pickerImg.scanLine(i);
-            if ( (i == 0) || (i == h - 1) ) {
-                for (int j = 0; j < w; ++j) {
-                    img.setPixel( j, i, qRgb(0, 0, 0) );
-                }
-            } else {
-                for (int j = 0; j < w; ++j) {
-                    if ( (j == 0) || (j == w - 1) ) {
-                        img.setPixel( j, i, qRgb(0, 0, 0) );
-                    } else {
-                        int alpha = qAlpha(data[j]);
-                        if (alpha > 0) {
-                            img.setPixel(j, i, data[j]);
-                        }
-                    }
-                }
+        if (_pickingEnabled && _knob) {
+            QPixmap pickerIcon;
+            appPTR->getIcon(NATRON_PIXMAP_COLOR_PICKER, &pickerIcon);
+            if (!pickerIcon.isNull()) {
+                const int inset = TO_DPIX(3);
+                p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                p.drawPixmap(QRect(inset, inset, side - 2 * inset, side - 2 * inset), pickerIcon);
             }
         }
-        QPixmap pix = QPixmap::fromImage(img); //.scaled(20, 20);
-        setPixmap(pix);
-    } else {
-        QImage img(NATRON_MEDIUM_BUTTON_SIZE, NATRON_MEDIUM_BUTTON_SIZE, QImage::Format_ARGB32);
-        int h = img.height();
-        int w = img.width();
-        QRgb c = color.rgb();
-        for (int i = 0; i < h; ++i) {
-            if ( (i == 0) || (i == h - 1) ) {
-                for (int j = 0; j < w; ++j) {
-                    img.setPixel( j, i, qRgb(0, 0, 0) );
-                }
-            } else {
-                for (int j = 0; j < w; ++j) {
-                    if ( (j == 0) || (j == w - 1) ) {
-                        img.setPixel( j, i, qRgb(0, 0, 0) );
-                    } else {
-                        img.setPixel(j, i, c);
-                    }
-                }
-            }
-        }
-        QPixmap pix = QPixmap::fromImage(img);
-        setPixmap(pix);
     }
+    setPixmap(pix);
 } // ColorPickerLabel::setColor
 
 KnobGuiColor::KnobGuiColor(KnobIPtr knob,
@@ -492,7 +490,6 @@ KnobGuiColor::KnobGuiColor(KnobIPtr knob,
     , _openBackdrop()
     , _openBlockWidgets()
     , _paddedLabelCell()
-    , _paddedFieldCell()
     , _editModeHighlighted(false)
 {
     KnobColorPtr k = _knob.lock();
@@ -923,12 +920,13 @@ KnobGuiColor::refreshOpenBackdrop()
     // The cells along the block's edges are padded so their contents sit inside the frame by the
     // margin a settings panel keeps inside its own edge. The row above already ends with the row
     // gap; the block ends with one too, outside its frame, taken from the cells' own bottom gap
-    // when they have one. The label and field cells keep their side padding at all times
-    // (reserveOpenBlockSidePadding()), so only the full-width row gains any here.
+    // when they have one. The label cell keeps its left padding at all times
+    // (reserveOpenBlockSidePadding()), so only the full-width row gains any here. No cell is
+    // padded on the right: the frame reaches past the cells instead (BackdropLayoutItem), which
+    // keeps the row's buttons in line with every other row's.
     const int padX = TO_DPIX(NATRON_DENSITY_PANEL_MARGIN);
     const int padY = TO_DPIY(NATRON_DENSITY_PANEL_MARGIN);
     const int rowGap = TO_DPIY(NATRON_DENSITY_ROW_GAP);
-    const int lastColumn = std::max(1, grid->columnCount()) - 1;
 
     // Rows are found afresh each time: knobs created later can shift the page's grid.
     for (int i = 0; i < grid->count(); ++i) {
@@ -952,9 +950,6 @@ KnobGuiColor::refreshOpenBackdrop()
         if ((col == 0) && (w != _paddedLabelCell.data())) {
             pad.setLeft(padX);
         }
-        if ((col + cs - 1 >= lastColumn) && (w != _paddedFieldCell.data())) {
-            pad.setRight(padX);
-        }
         cell.blockMargins = cell.restMargins + pad;
         _openBlockWidgets.push_back(cell);
     }
@@ -969,29 +964,24 @@ KnobGuiColor::refreshOpenBackdrop()
     AdjustPanelBackdrop* backdrop = static_cast<AdjustPanelBackdrop*>(_openBackdrop.data());
     backdrop->setHighlighted(_editModeHighlighted);
     backdrop->setBottomGap(rowGap);
-    grid->addWidget(_openBackdrop.data(), firstRow, 0, lastRow - firstRow + 1, std::max(1, grid->columnCount()));
+    grid->addItem(new BackdropLayoutItem(_openBackdrop.data(), padX), firstRow, 0, lastRow - firstRow + 1, std::max(1, grid->columnCount()));
     _openBackdrop->lower();
     _openBackdrop->show();
     setOpenBlockTagged(true);
 } // KnobGuiColor::refreshOpenBackdrop
 
-// The block's side padding is kept by the label's left and the field's right whether or not the
-// block shows: padding them only while it shows would narrow the field and move the row's
-// buttons, the open toggle among them, out from under the cursor that clicked it.
+// The block's left padding is kept by the label whether or not the block shows: padding it only
+// while it shows could widen the label column and move the row's fields and buttons, the open
+// toggle among them, out from under the cursor that clicked it.
 void
 KnobGuiColor::reserveOpenBlockSidePadding()
 {
     const int padX = TO_DPIX(NATRON_DENSITY_PANEL_MARGIN);
     QWidget* label = getLabelContainer();
-    QWidget* field = getFieldContainer();
 
     if (label && (label != _paddedLabelCell.data())) {
         label->setContentsMargins(label->contentsMargins() + QMargins(padX, 0, 0, 0));
         _paddedLabelCell = label;
-    }
-    if (field && (field != _paddedFieldCell.data())) {
-        field->setContentsMargins(field->contentsMargins() + QMargins(0, 0, padX, 0));
-        _paddedFieldCell = field;
     }
 }
 
@@ -1134,7 +1124,9 @@ KnobGuiColor::addExtraWidgets(QHBoxLayout* containerLayout)
         containerLayout->addSpacing( TO_DPIX(5) );
     }
 
-    _colorSelectorButton = new QToolButton( containerLayout->widget() );
+    // Built like the rows and dimension buttons that end the row, so the trailing buttons read
+    // as one set.
+    _colorSelectorButton = new Button(containerLayout->widget());
     _colorSelectorButton->setObjectName(QString::fromUtf8("ColorSelectorButton"));
     _colorSelectorButton->setFixedSize(medSize);
 
@@ -1143,19 +1135,17 @@ KnobGuiColor::addExtraWidgets(QHBoxLayout* containerLayout)
         appPTR->getIcon(NATRON_PIXMAP_COLOR_ADJUST_DROPDOWN, NATRON_MEDIUM_BUTTON_ICON_SIZE, &dropdownIcon);
         _colorSelectorButton->setIcon(dropdownIcon);
         _colorSelectorButton->setIconSize(medIconSize);
-        _colorSelectorButton->setArrowType(Qt::NoArrow);
-        _colorSelectorButton->setAutoRaise(false);
         _colorSelectorButton->setCheckable(true);
         _colorSelectorButton->setChecked(false);
         _colorSelectorButton->setFocusPolicy(Qt::NoFocus);
-        QObject::connect(_colorSelectorButton, &QToolButton::toggled, this, &KnobGuiColor::onAdjustPanelToggled);
+        QObject::connect(_colorSelectorButton, &QAbstractButton::toggled, this, &KnobGuiColor::onAdjustPanelToggled);
         // The panel starts collapsed with nothing to undo, so the full toggle and its layout
         // flush are not needed here, once per colour knob, while the panel is being built.
         _adjustPanelHost->setVisible(false);
         refreshAdjustPanelToolTip(false);
         containerLayout->addWidget(_colorSelectorButton);
 
-        _editModeButton = new QToolButton(containerLayout->widget());
+        _editModeButton = new Button(containerLayout->widget());
         _editModeButton->setObjectName(QString::fromUtf8("ColorEditModeButton"));
         _editModeButton->setFixedSize(medSize);
         QIcon editModeIcon;
@@ -1164,10 +1154,9 @@ KnobGuiColor::addExtraWidgets(QHBoxLayout* containerLayout)
         _editModeButton->setIconSize(medIconSize);
         _editModeButton->setCheckable(true);
         _editModeButton->setChecked(false);
-        _editModeButton->setAutoRaise(false);
         _editModeButton->setFocusPolicy(Qt::NoFocus);
         _editModeButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Engage Edit Mode (Ctrl+E) on this knob: press C (hue+saturation trackball), S (hue on x, saturation on y), T (temperature/tint) or V (value) to pick what a click-drag anywhere adjusts, until Esc or Enter accepts, or the shortcut is pressed again."), NATRON_NAMESPACE::WhiteSpaceNormal));
-        QObject::connect(_editModeButton, &QToolButton::clicked, this, &KnobGuiColor::engageEditMode);
+        QObject::connect(_editModeButton, &QAbstractButton::clicked, this, &KnobGuiColor::engageEditMode);
         containerLayout->addWidget(_editModeButton);
 
         // The panel has a row of its own, from the label column to the row's last button.
@@ -1181,9 +1170,6 @@ KnobGuiColor::addExtraWidgets(QHBoxLayout* containerLayout)
     appPTR->getIcon(NATRON_PIXMAP_COLORWHEEL, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &colorSelectorPix);
     _colorSelectorButton->setIcon(colorSelectorPix);
     _colorSelectorButton->setIconSize(medIconSize);
-    _colorSelectorButton->setPopupMode(QToolButton::InstantPopup);
-    _colorSelectorButton->setArrowType(Qt::NoArrow);
-    _colorSelectorButton->setAutoRaise(false);
     _colorSelectorButton->setCheckable(false);
     _colorSelectorButton->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("Open Color Selector"), NATRON_NAMESPACE::WhiteSpaceNormal) );
     _colorSelectorButton->setFocusPolicy(Qt::NoFocus);

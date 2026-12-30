@@ -301,8 +301,8 @@ private:
     KnobColorWPtr _knob;
     ColorPickerLabel *_colorLabel;
     ColorSelectorWidget *_colorSelector;
-    QToolButton *_colorSelectorButton;
-    QToolButton* _editModeButton;
+    Button* _colorSelectorButton;
+    Button* _editModeButton;
     std::vector<double> _lastColor;
     bool _useSimplifiedUI;
     // Holds the panel in the row's below-row slot; only the holder exists until the panel is first needed.
@@ -324,7 +324,6 @@ private:
     std::vector<OpenBlockCell> _openBlockWidgets;
     // The label and field cells that keep the block's side padding at all times.
     QPointer<QWidget> _paddedLabelCell;
-    QPointer<QWidget> _paddedFieldCell;
     bool _editModeHighlighted;
 };
 

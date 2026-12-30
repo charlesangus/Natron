@@ -1005,7 +1005,7 @@ future core work has solid ground to build on.
 | M934 | LensFlare GPU Depth Visibility | todo | M467 |  | E3 |  |  | [M934-lensflare-gpu-depth-visibility.md](PLAN/MILESTONES/M934-lensflare-gpu-depth-visibility.md) |
 | M935 | Island Ray Cast Timing Bench | todo | - |  | E9 | F60 |  | [M935-island-ray-cast-timing-bench.md](PLAN/MILESTONES/M935-island-ray-cast-timing-bench.md) |
 | M936 | 3D View Shows Only Current-Camera Frames | todo | - |  | E9 |  | response | [M936-3d-view-shows-only-current-camera-frames.md](PLAN/MILESTONES/M936-3d-view-shows-only-current-camera-frames.md) |
-| M937 | Texture Paint Sharpen Button | doing | - | natron-executor-2 | E9 | F59 |  | [M937-texture-paint-sharpen-button.md](PLAN/MILESTONES/M937-texture-paint-sharpen-button.md) |
+| M937 | Texture Paint Sharpen Button | doing | - | natron-executor-2 | E9 | F59 | response | [M937-texture-paint-sharpen-button.md](PLAN/MILESTONES/M937-texture-paint-sharpen-button.md) |
 | M938 | Paint Preview Follows Upstream Rewiring | doing | - | natron-executor-2 | E9 | F59 |  | [M938-paint-preview-follows-upstream-rewiring.md](PLAN/MILESTONES/M938-paint-preview-follows-upstream-rewiring.md) |
 | M939 | Cubic Curve Slopes Independent Of Edit Order | todo | M369 |  | E14 |  |  | [M939-cubic-curve-slopes-independent-of-edit-order.md](PLAN/MILESTONES/M939-cubic-curve-slopes-independent-of-edit-order.md) |
 | M940 | Read Stamps In Downstream Cache Keys | done | - | natron-executor-3 | E14 | F58 |  | [M940-read-stamps-in-downstream-cache-keys.md](PLAN/MILESTONES/M940-read-stamps-in-downstream-cache-keys.md) |

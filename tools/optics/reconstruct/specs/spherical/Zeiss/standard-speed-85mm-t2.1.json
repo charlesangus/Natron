@@ -1,0 +1,61 @@
+{
+  "vendor": "Zeiss",
+  "name": "standard-speed-85mm-t2.1",
+  "mode": "optimise",
+  "targets": {
+    "efl": 85,
+    "tstop": 2.1,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      24.89,
+      18.66
+    ]
+  },
+  "seed": "archive:Nikon/Nikon AF Nikkor 85mm f1.8D",
+  "seedCharacter": "A 6/6 Gauss; chosen as a Zeiss-era layout at a similar aperture.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.cinelenswiki.com/",
+    "JP 1995-209571 Example 2"
+  ],
+  "meta": {
+    "product": "Zeiss-style Standard Speed 85mm T2.1",
+    "basis": "JP 1995-209571 Example 2 (Nikon AF Nikkor 85mm f/1.8D), scaled to the published focal length and T-stop and re-optimised",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 31.1,
+    "frame": "24.89x18.66",
+    "notes": "Super 35, Planar/Distagon types; counts are not published, so the element count here is the starting design's."
+  }
+}

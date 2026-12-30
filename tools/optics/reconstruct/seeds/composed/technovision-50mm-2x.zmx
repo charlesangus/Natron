@@ -1,0 +1,132 @@
+#META product: Assembly: Technovision-style 50mm f/2 2x
+#META confidence: reconstructed
+#META basis: US 2,821,110 Ex. I + Speed Panchro 50mm f/2 (US 1,955,591)
+#META method: composed
+#META source: https://www.scheimpflug.com/post/a-history-of-technovision, https://cinelenswiki.com/mfg:technovision, https://patents.google.com/patent/US2821110A/en, https://patents.google.com/patent/US1955591A/en
+#META character: Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.
+#META efl: 50
+#META fnum: 2
+#META squeeze: 2
+#META notes: stop: from F#; Traced: fY 50 mm, fX 25.1 mm, squeeze 1.992, F# 2 in y, BFD 33.94 mm. X/Y focus split -2.22e-05 mm at infinity and -0.378 mm at 5 m; focus is by image-plane shift only.; seed character: Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim.; Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 2,821,110 Ex. I + Speed Panchro 50mm f/2 (US 1,955,591)
+UNIT MM X W X CM MR CPMM
+FNUM 2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 388.77
+  PARM 2 0
+  DISZ 8.9501
+  GLAS ___BLANK 1 0 1.6751 31.9 0 0 0 0 0 0
+  DIAM 46.513 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -116.03
+  PARM 2 0
+  DISZ 4.4034
+  GLAS ___BLANK 1 0 1.5091 64.4 0 0 0 0 0 0
+  DIAM 45.648 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 40.814
+  PARM 2 0
+  DISZ 98.792
+  DIAM 39.809 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -210.72
+  PARM 2 0
+  DISZ 4.1886
+  GLAS ___BLANK 1 0 1.6743 32 0 0 0 0 0 0
+  DIAM 17.855 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 541.16
+  PARM 2 0
+  DISZ 7.1959
+  GLAS ___BLANK 1 0 1.5093 64.5 0 0 0 0 0 0
+  DIAM 17.267 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -64.67
+  PARM 2 0
+  DISZ 3
+  DIAM 16.483 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.02609467147 0 0 0 0 ""
+  DISZ 4.0023
+  GLAS ___BLANK 1 0 1.61 53.3 0 0 0 0 0 0
+  DIAM 14.594 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.005062778453 0 0 0 0 ""
+  DISZ 0.25015
+  DIAM 14.042 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.04984547902 0 0 0 0 ""
+  DISZ 7.5044
+  GLAS ___BLANK 1 0 1.615 56.1 0 0 0 0 0 0
+  DIAM 12.187 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.01931247586 0 0 0 0 ""
+  DISZ 2.2013
+  GLAS ___BLANK 1 0 1.6134 36.9 0 0 0 0 0 0
+  DIAM 10.092 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.07777259294 0 0 0 0 ""
+  DISZ 5.5032
+  DIAM 8.5105 1 0 0 1 ""
+SURF 12
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 5.5032
+  DIAM 8.1863 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV -0.06447868979 0 0 0 0 ""
+  DISZ 2.2513
+  GLAS ___BLANK 1 0 1.6469 33.7 0 0 0 0 0 0
+  DIAM 7.9075 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV 0.03997601439 0 0 0 0 ""
+  DISZ 7.8546
+  GLAS ___BLANK 1 0 1.6437 48.3 0 0 0 0 0 0
+  DIAM 9.2337 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV -0.04816491667 0 0 0 0 ""
+  DISZ 0.25015
+  DIAM 10.652 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV 0.01427735184 0 0 0 0 ""
+  DISZ 4.0524
+  GLAS ___BLANK 1 0 1.6234 56.3 0 0 0 0 0 0
+  DIAM 11.994 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV -0.01979061529 0 0 0 0 ""
+  DISZ 33.938
+  DIAM 12.195 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

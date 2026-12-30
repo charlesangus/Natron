@@ -845,11 +845,15 @@ TEST_F(USDRenderGeometrySettingsTest, TheDefaultHoldoutLooksLikeNoMaterialInEach
     setHoldout(node, true);
     PXR_NS::UsdStageRefPtr stage = composeOutput(node);
     ASSERT_TRUE(stage != nullptr);
-    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(defaultHoldoutUnder(PXR_NS::SdfPath::AbsoluteRootPath())));
-    ASSERT_TRUE(material.GetPrim().IsValid());
+    const PXR_NS::UsdPrim materialPrim = stage->GetPrimAtPath(defaultHoldoutUnder(PXR_NS::SdfPath::AbsoluteRootPath()));
+    ASSERT_TRUE(materialPrim.IsValid());
+    const PXR_NS::UsdShadeMaterial material(materialPrim);
 
-    EXPECT_FALSE(material.GetSurfaceOutput(PXR_NS::TfToken("moonray")).HasConnectedSource());
-    EXPECT_FALSE(material.GetSurfaceOutput(PXR_NS::TfToken("cycles")).HasConnectedSource());
+    // An output that was never authored is invalid, and asking an invalid output for its source throws.
+    for (const char* const context : { "moonray", "cycles" }) {
+        const PXR_NS::UsdShadeOutput contextOutput = material.GetSurfaceOutput(PXR_NS::TfToken(context));
+        EXPECT_TRUE(!contextOutput || !contextOutput.HasConnectedSource()) << context;
+    }
     const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
     ASSERT_EQ("UsdPreviewSurface", shaderIdOf(surface));
     EXPECT_FALSE(surface.GetInput(PXR_NS::TfToken("diffuseColor")).HasConnectedSource());
@@ -891,7 +895,9 @@ def Xform "World"
     EXPECT_NE(plain, painted);
     EXPECT_TRUE(holdoutConfig(stage, painted));
 
-    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(painted));
+    const PXR_NS::UsdPrim paintedPrim = stage->GetPrimAtPath(painted);
+    ASSERT_TRUE(paintedPrim.IsValid());
+    const PXR_NS::UsdShadeMaterial material(paintedPrim);
     const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
     ASSERT_EQ("UsdPreviewSurface", shaderIdOf(surface));
     const char* const readers[][3] = { { "diffuseColor", "UsdPrimvarReader_float3", "displayColor" }, { "opacity", "UsdPrimvarReader_float", "displayOpacity" } };

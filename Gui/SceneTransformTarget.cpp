@@ -856,16 +856,23 @@ isIdentityMatrix(const double* m)
 }
 
 bool
-isIdentityDrag(const SceneTransformDrag& drag)
+isIdentityPrimDelta(const SceneTransformDrag& drag,
+                    std::size_t i)
 {
     if (!(std::abs(drag.uniformScale - 1.) <= 1e-9)) {
         return false;
     }
-    if (drag.primDeltas.empty()) {
-        return isIdentityMatrix(drag.delta);
-    }
-    for (const std::array<double, 16>& delta : drag.primDeltas) {
-        if (!isIdentityMatrix(delta.data())) {
+
+    return isIdentityMatrix((i < drag.primDeltas.size()) ? drag.primDeltas[i].data() : drag.delta);
+}
+
+bool
+isIdentityDrag(const SceneTransformDrag& drag)
+{
+    const std::size_t count = std::max<std::size_t>(1, std::max(drag.prims.size(), drag.primDeltas.size()));
+
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!isIdentityPrimDelta(drag, i)) {
             return false;
         }
     }
@@ -896,9 +903,12 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
         history->openStep(text);
     }
     bool written = false;
-    std::vector<const SceneTransformPrim*> rest;
-    for (const SceneTransformPrim& prim : drag.prims) {
-        rest.push_back(&prim);
+    std::vector<const SceneTransformPrim*> selected, rest;
+    for (std::size_t i = 0; i < drag.prims.size(); ++i) {
+        selected.push_back(&drag.prims[i]);
+        if (!isIdentityPrimDelta(drag, i)) {
+            rest.push_back(&drag.prims[i]);
+        }
     }
 
     switch (policy) {
@@ -965,9 +975,11 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
     case Settings::eViewer3DTransformTargetAlwaysEdit: {
         // A new node per edit, but a node already moving exactly these prims, the one whose
         // panel is open (as the drag that made it leaves it) or the viewed one, is that edit.
+        // Matched against the whole selection, so a selected prim the drag left in place does
+        // not send the edit to a new node.
         NodePtr open = _context.openEditNode ? _context.openEditNode() : NodePtr();
-        const NodePtr reused = matchesExactly(open, rest, shown) ? open : matchesExactly(viewed, rest, shown) ? viewed
-                                                                                                              : NodePtr();
+        const NodePtr reused = matchesExactly(open, selected, shown) ? open : matchesExactly(viewed, selected, shown) ? viewed
+                                                                                                                      : NodePtr();
         if (reused) {
             written = editExistingNode(reused, rest, drag, history, text, shown);
             rest.clear();

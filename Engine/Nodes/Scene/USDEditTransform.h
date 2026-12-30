@@ -190,6 +190,9 @@ public:
     // How many times a stage was read to find the matches or the ops they hold.
     U64 getStageReadCount() const;
 
+    // How many times a shown scene's stage was read for the handle target, outside evaluation.
+    U64 getShownStageReadCount() const;
+
     const SceneTransformKnobs& getTransformKnobs() const
     {
         return _transform;

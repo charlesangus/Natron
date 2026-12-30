@@ -727,13 +727,17 @@ GeoTransform::getGeoNodeHandles(double time,
     return true;
 }
 
-bool
-GeoTransform::dragPreviewDelta(const GeoTransformParams& from,
-                               const GeoTransformParams& to,
-                               std::array<double, 16>* delta)
+/**
+ * @brief The transform taking geometry placed by @p from to where @p to places it, in
+ * GfMatrix4d's row-vector layout. False when either transform is missing or @p from's is singular.
+ **/
+static bool
+dragPreviewDelta(const GeoTransformParams& from,
+                 const GeoTransformParams& to,
+                 std::array<double, 16>* delta)
 {
-    const std::optional<GeoMatrix4> m0 = matrix(from);
-    const std::optional<GeoMatrix4> m1 = matrix(to);
+    const std::optional<GeoMatrix4> m0 = GeoTransform::matrix(from);
+    const std::optional<GeoMatrix4> m1 = GeoTransform::matrix(to);
     if (!m0 || !m1) {
         return false;
     }

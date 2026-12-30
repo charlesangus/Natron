@@ -1199,3 +1199,38 @@ TEST(SceneTransformIdentityDragTest, PerPrimDeltasOverrideTheSharedDelta)
     drag.primDeltas.push_back(identityArray());
     EXPECT_TRUE(isIdentityDrag(drag));
 }
+
+TEST(SceneTransformIdentityDragTest, PrimsPastThePerPrimDeltasTakeTheSharedDelta)
+{
+    SceneTransformDrag drag = makeIdentityDrag(2);
+
+    drag.delta[12] = 3.;
+    drag.primDeltas.push_back(identityArray());
+    EXPECT_FALSE(isIdentityDrag(drag));
+    EXPECT_TRUE(isIdentityPrimDelta(drag, 0));
+    EXPECT_FALSE(isIdentityPrimDelta(drag, 1));
+}
+
+TEST(SceneTransformIdentityDragTest, OnlyTheMovedPrimsOfAMixedDragChange)
+{
+    SceneTransformDrag drag = makeIdentityDrag(3);
+
+    drag.primDeltas.push_back(identityArray());
+    drag.primDeltas.push_back(identityArray());
+    drag.primDeltas.push_back(identityArray());
+    drag.primDeltas[1][12] = 0.5;
+    EXPECT_FALSE(isIdentityDrag(drag));
+    EXPECT_TRUE(isIdentityPrimDelta(drag, 0));
+    EXPECT_FALSE(isIdentityPrimDelta(drag, 1));
+    EXPECT_TRUE(isIdentityPrimDelta(drag, 2));
+}
+
+TEST(SceneTransformIdentityDragTest, AUniformScaleChangesEveryPrim)
+{
+    SceneTransformDrag drag = makeIdentityDrag(2);
+
+    drag.primDeltas.push_back(identityArray());
+    drag.uniformScale = 2.;
+    EXPECT_FALSE(isIdentityPrimDelta(drag, 0));
+    EXPECT_FALSE(isIdentityPrimDelta(drag, 1));
+}

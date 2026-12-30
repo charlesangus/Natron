@@ -4,9 +4,11 @@ handles of a USDEditTransform renamed away and back, whose authored op follows i
 Graph: GeoPrimitive -> GeoToUSD (Path Prefix /geo) -> USDEditTransform Edit (pattern /geo/mesh_0)
 -> Viewer1. With Edit's panel open and the node handle tool picked, it:
   - checks the handles draw under the node's first name;
-  - renames Edit to RenamedEdit, then back to Edit, checking the handles draw after each rename;
-  - drags the first handle (press, two moves, release) under each name: the translate knob
-    changes and the handles move.
+  - renames Edit to RenamedEdit and straight back to Edit, with no drag between, so the rename
+    back is served from the viewer's cached stage, checking the handles draw after each rename;
+  - then drags the first handle (press, two moves, release): the translate knob changes and the
+    handles move;
+  - does the rename there and back and the drag once more.
 
 Handles are read from natronSceneTransformHandles (handle, x, y). Run through
 Tests/gui/run-gui-test.sh at 1920x1080. The screenshot (m864-*.png) and results.txt go to
@@ -169,15 +171,17 @@ try:
         ok = yield from wait_handles("under its first name")
         require(ok, "the handles draw before any rename")
 
-        for name, what in ((OTHER_NAME, "after a rename"), (FIRST_NAME, "after renaming back"),
-                           (OTHER_NAME, "after renaming away again"), (FIRST_NAME, "after renaming back again")):
-            section("renamed " + name)
-            edit.setScriptName(name)
-            check(edit.getScriptName() == name, "the USDEditTransform is named %s (%r)" % (name, edit.getScriptName()))
-            ok = yield from wait_handles(what)
+        # No drag between a rename and the rename back: the knobs are unchanged, so the rename
+        # back reuses the stage cached under the first name instead of cooking again.
+        for again in ("", " again"):
+            for name, what in ((OTHER_NAME, "after renaming away" + again), (FIRST_NAME, "after renaming back" + again)):
+                section("renamed " + name + again)
+                edit.setScriptName(name)
+                check(edit.getScriptName() == name, "the USDEditTransform is named %s (%r)" % (name, edit.getScriptName()))
+                ok = yield from wait_handles(what)
             if ok:
-                yield from drag_first_handle(what)
-                yield from wait_handles("after the drag " + what)
+                yield from drag_first_handle("after renaming back" + again)
+                yield from wait_handles("after the drag after renaming back" + again)
         shot("m864-handles-after-rename.png")
 
     run(steps())

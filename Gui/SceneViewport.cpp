@@ -16274,6 +16274,10 @@ struct SceneViewport::Implementation {
     // The drag moves the served geometry by the node's answer instead of writing as it goes,
     // and why or why not, decided at its press.
     bool geoDragPreviews = false;
+    // Whether this drag has moved the served geometry, still set when the node stops answering
+    // mid-drag, so the release keeps that preview until its written scene is shown.
+    bool geoDragPreviewShown = false;
+    bool geoDragPreviewDecided = false;
     GeoDragPreviewEnum geoDragPreviewReason = eGeoDragPreviewNotStorm;
     // The last edits text read, decoded, as each paint looks at it.
     std::string componentCacheText;
@@ -26037,7 +26041,6 @@ SceneViewport::paintOverlay(QPainter& painter)
             setProperty("natronGeoIndexDirtied", dirtied);
         }
         {
-            // The world-space delta the served geometry is previewed by, row by row, empty when none.
             QVariantList preview;
             std::array<double, 16> delta {};
             if (_imp->renderer.getGeoDragPreview(&delta)) {
@@ -26046,7 +26049,7 @@ SceneViewport::paintOverlay(QPainter& painter)
                 }
             }
             setProperty("natronGeoDragPreview", preview);
-            setProperty("natronGeoDragPreviewReason", QString::fromUtf8(geoDragPreviewReasonName(_imp->geoDragPreviewReason)));
+            setProperty("natronGeoDragPreviewReason", _imp->geoDragPreviewDecided ? QString::fromUtf8(geoDragPreviewReasonName(_imp->geoDragPreviewReason)) : QString());
         }
         setProperty("natronGeoSdfMeshes", _imp->geoDisplay->getSdfSurfaceCount());
         setProperty("natronGeoSdfPending", _imp->geoDisplay->getSdfPendingCount());
@@ -27739,6 +27742,7 @@ SceneViewport::dragHandle(const QPoint& pos)
             _imp->geoDragPreviewReason = eGeoDragPreviewNodeRefuses;
             _imp->renderer.clearTransformPreviewAfter(_imp->requestedSerial);
         } else {
+            _imp->geoDragPreviewShown = true;
             if (busy || previewBusy) {
                 _imp->handleMoveOwed = true;
                 _imp->handleMovePos = pos;
@@ -27793,7 +27797,7 @@ SceneViewport::endHandleDrag()
     bool editedPivot = false;
     const bool components = _imp->renderer.isComponentTransformDrag();
     const bool geo = _imp->renderer.isGeoTransformDrag();
-    const bool geoPreviewed = geo && _imp->geoDragPreviews;
+    const bool geoPreviewed = geo && (_imp->geoDragPreviews || _imp->geoDragPreviewShown);
 
     if (components) {
         _imp->componentWriteTimer->stop();
@@ -27817,7 +27821,8 @@ SceneViewport::endHandleDrag()
             }
         } else if (_imp->renderer.isSelectionTransformDrag()) {
             SceneTransformDrag drag;
-            if (_imp->renderer.getTransformDrag(change, _imp->frame, &drag)) {
+            // A drag that ends where it started is left as a cancelled one is: not recorded either.
+            if (_imp->renderer.getTransformDrag(change, _imp->frame, &drag) && !isIdentityDrag(drag)) {
                 _imp->transformRecorder.commit(drag);
                 QVariantList delta;
                 for (int i = 0; i < 16; ++i) {
@@ -27855,6 +27860,7 @@ SceneViewport::endHandleDrag()
     _imp->geoDragDetail.reset();
     _imp->geoDragSelection = GeoComponentSelection();
     _imp->geoDragPreviews = false;
+    _imp->geoDragPreviewShown = false;
     if (written && !components && (!geo || geoPreviewed) && (_imp->syncedSerial <= serial)) {
         // The preview stays until the scene with the written drag is shown.
         _imp->renderer.clearTransformPreviewAfter(serial);
@@ -28043,6 +28049,8 @@ SceneViewport::beginGeoDrag()
         inputs.nodeAnswers = !_imp->geoDragCreates && native && native->getGeoDragPreview(_imp->frame, {}, &identity);
         _imp->geoDragPreviewReason = geoDragPreviewEligibility(inputs);
         _imp->geoDragPreviews = (_imp->geoDragPreviewReason == eGeoDragPreviewYes);
+        _imp->geoDragPreviewShown = false;
+        _imp->geoDragPreviewDecided = true;
     }
     if (_imp->geoDragCreates) {
         return;

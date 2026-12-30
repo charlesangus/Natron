@@ -5,7 +5,7 @@ Graph: GeoPrimitive Cube (cube) into GeoScatter Scatter (enough points to make a
 GeoTransform Xform, Viewer1 on Xform, Storm drawing. The view publishes natronGeoDragPreview, the
 world-space delta the served geometry is moved by (16 doubles, row-vector layout, so the
 translation is elements 12-14; empty when none), and natronGeoDragPreviewReason, why the last
-drag previewed or not ("yes", "not-viewed", "node-refuses", ...). natronGeoIndexDirtied counts the
+geometry drag previewed or not ("yes", "not-viewed", "node-refuses", ...; empty before any). natronGeoIndexDirtied counts the
 prims dirtied at exactly the points, at points and extent, at the xform only, at a topology and at
 anything else. With NATRON_SCENE_RECORD_PRESENTS set every presented frame is recorded as
 [serial, branch, backgroundFraction, epochMs] (see m626_geo_drag_coverage.py).

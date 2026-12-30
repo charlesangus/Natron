@@ -365,9 +365,11 @@ private:
 
     std::shared_ptr<const Snapshot> snapshot() const;
 
-    // The snapshot and the bindings resolved against it, read in one step.
+    // The snapshot, the bindings resolved against it and, when @p preview is given, the preview
+    // transform, read in one step.
     void served(std::shared_ptr<const Snapshot>* snapshot,
-                std::shared_ptr<const Bindings>* bindings) const;
+                std::shared_ptr<const Bindings>* bindings,
+                std::shared_ptr<const PXR_NS::GfMatrix4d>* preview = nullptr) const;
 
     // @p assignment as @p snapshot serves it; null when it reaches no prim.
     std::shared_ptr<const Bindings> resolveBindings(const Snapshot& snapshot,
@@ -379,7 +381,6 @@ private:
                                                 bool adopt,
                                                 bool diffDirties) const;
 
-    // Serves @p preview (none when null) and dirties the xform of every prim it moves.
     void servePreview(std::shared_ptr<const PXR_NS::GfMatrix4d> preview);
 
     void publish(const Prepared& prepared,

@@ -194,6 +194,7 @@ struct USDEditTransform::Implementation {
     // Most recently evaluated first.
     std::list<Result> results;
     U64 opReadCount = 0;
+    U64 shownOpReadCount = 0;
     PrimPatternCache patternMatches;
     // Under lock.
     ShownOps shownOps;
@@ -337,7 +338,7 @@ struct USDEditTransform::Implementation {
         lease.release();
 
         std::lock_guard<std::mutex> l(lock);
-        ++opReadCount;
+        ++shownOpReadCount;
         shownOps.valid = true;
         shownOps.stack = stack;
         shownOps.baseOpName = baseOpName;
@@ -514,6 +515,14 @@ USDEditTransform::getStageReadCount() const
     std::lock_guard<std::mutex> l(_imp->lock);
 
     return _imp->patternMatches.getQueryCount() + _imp->opReadCount;
+}
+
+U64
+USDEditTransform::getShownStageReadCount() const
+{
+    std::lock_guard<std::mutex> l(_imp->lock);
+
+    return _imp->shownOpReadCount;
 }
 
 bool

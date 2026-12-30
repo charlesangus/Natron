@@ -1653,12 +1653,16 @@ GeoSceneIndex::snapshot() const
 
 void
 GeoSceneIndex::served(std::shared_ptr<const Snapshot>* snapshot,
-                      std::shared_ptr<const Bindings>* bindings) const
+                      std::shared_ptr<const Bindings>* bindings,
+                      std::shared_ptr<const GfMatrix4d>* preview) const
 {
     std::lock_guard<std::mutex> lock(_mutex);
 
     *snapshot = _snapshot;
     *bindings = _bindings;
+    if (preview) {
+        *preview = _preview;
+    }
 }
 
 std::shared_ptr<const GeoSceneIndex::Bindings>
@@ -1940,12 +1944,7 @@ GeoSceneIndex::GetPrim(const SdfPath& primPath) const
     std::shared_ptr<const Snapshot> s;
     std::shared_ptr<const Bindings> b;
     std::shared_ptr<const GfMatrix4d> preview;
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        s = _snapshot;
-        b = _bindings;
-        preview = _preview;
-    }
+    served(&s, &b, &preview);
     const Prim* prim = s->find(primPath);
     if (!prim) {
         const Bindings::Subset* subset = b ? b->findSubset(primPath) : nullptr;

@@ -168,15 +168,6 @@ public:
                                    const std::vector<GeoHandleKnobValue>& values,
                                    std::array<double, 16>* delta) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    /**
-     * @brief The transform taking geometry placed by @p from to where @p to places it, as
-     * getGeoDragPreview() answers it: GfMatrix4d's row-vector layout. False when either transform
-     * is missing or @p from's is singular.
-     **/
-    static bool dragPreviewDelta(const GeoTransformParams& from,
-                                 const GeoTransformParams& to,
-                                 std::array<double, 16>* delta);
-
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;

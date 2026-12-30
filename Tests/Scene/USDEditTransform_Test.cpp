@@ -350,12 +350,12 @@ TEST_F(USDEditTransformTest, TheHandlesReadTheShownStageOnceItsEvaluationIsDropp
         (void)evaluateElsewhere(_transform);
     }
     _transform->setScriptName("Lift");
-    const U64 before = editEffect()->getStageReadCount();
+    const U64 before = editEffect()->getShownStageReadCount();
     EXPECT_EQ(std::string("xformOp:transform:Lift"), handleOp(lifted));
-    EXPECT_EQ(before + 1, editEffect()->getStageReadCount());
+    EXPECT_EQ(before + 1, editEffect()->getShownStageReadCount());
     // The stage is read once per shown scene and name.
     EXPECT_EQ(std::string("xformOp:transform:Lift"), handleOp(lifted));
-    EXPECT_EQ(before + 1, editEffect()->getStageReadCount());
+    EXPECT_EQ(before + 1, editEffect()->getShownStageReadCount());
 
     // A scene without the op has no target.
     EXPECT_EQ(std::string(), handleOp(evaluate(_world)));

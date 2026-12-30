@@ -177,7 +177,9 @@ try:
         nodes_before = len(app.getChildren())
         undo_before = undo_text()
         require(drag_x(v, True), "the translate tool draws the X arrow on the box")
-        yield ("sleep", SETTLE_MS)
+        # A release while the stage is busy is deferred until it is free.
+        yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        yield settle()
         check(len(app.getChildren()) == nodes_before, "a zero-net drag adds no node (%d -> %d)" % (nodes_before, len(app.getChildren())))
         check(edit_nodes() == [], "and no USDEditTransform exists")
         check(viewer_input() == "Read", "and the Viewer still shows Read (got %r)" % (viewer_input(),))
@@ -186,6 +188,7 @@ try:
         yield settle()
 
         require(drag_x(v, False), "the X arrow is drawn on the box after the zero-net drag")
+        yield ("until", lambda: len(edit_nodes()) == 1, POLL_TIMEOUT_S)
         created = edit_nodes()
         check(len(created) == 1, "a real drag inserts one USDEditTransform (got %d)" % len(created))
         if len(created) == 1:

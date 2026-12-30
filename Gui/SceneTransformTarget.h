@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -124,6 +125,12 @@ struct SceneTransformDrag {
  * float noise from a round trip through a decomposition is treated as no change.
  **/
 bool isIdentityDrag(const SceneTransformDrag& drag);
+
+/**
+ * @brief Whether drag leaves prims[i] unchanged, by the same tolerance: its delta is
+ * primDeltas[i] when there is one, else delta, and uniformScale, which applies to every prim, is 1.
+ **/
+bool isIdentityPrimDelta(const SceneTransformDrag& drag, std::size_t i);
 
 class SceneTransformTarget {
 public:

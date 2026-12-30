@@ -41,10 +41,10 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExpression.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKernel.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
-#include "Engine/Nodes/Network/CurveNet/CurveNetWrangle.h"
 #include "Engine/Project.h"
 
 using CurveNetOperatorTest::makeCurve;
@@ -111,7 +111,7 @@ TEST_F(CurveNetExpression, RoundRobin)
     }
 }
 
-TEST_F(CurveNetExpression, MatchesWrangle)
+TEST_F(CurveNetExpression, MatchesKernel)
 {
     const std::string expression = "@V * 2 + @opinput1_V - @Time + curveSample(0, curveName(), @I + 1) * 0.25";
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", { 0.5, -1.25, 3., 8.5 }, 24., 2.), makeCurve("ty", { 4., 2. }, 48.) });
@@ -120,27 +120,27 @@ TEST_F(CurveNetExpression, MatchesWrangle)
     CurveNetSampleSet expressed;
     cookOk({ input, second }, &expressed);
 
-    CreateNodeArgs args(PLUGINID_CURVE_WRANGLE, getApp()->getProject());
+    CreateNodeArgs args(PLUGINID_CURVE_KERNEL, getApp()->getProject());
     args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
     args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
     args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
     args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
-    const NodePtr wrangleNode = getApp()->createNode(args);
-    ASSERT_TRUE(wrangleNode != nullptr);
-    CurveNetNode* wrangle = dynamic_cast<CurveNetNode*>(wrangleNode->getEffectInstance().get());
-    ASSERT_TRUE(wrangle != nullptr);
-    KnobString* snippet = dynamic_cast<KnobString*>(wrangle->getAttributeKnob(kCurveNetWrangleParamSnippet).get());
+    const NodePtr kernelNode = getApp()->createNode(args);
+    ASSERT_TRUE(kernelNode != nullptr);
+    CurveNetNode* kernel = dynamic_cast<CurveNetNode*>(kernelNode->getEffectInstance().get());
+    ASSERT_TRUE(kernel != nullptr);
+    KnobString* snippet = dynamic_cast<KnobString*>(kernel->getAttributeKnob(kCurveNetKernelParamSnippet).get());
     ASSERT_TRUE(snippet != nullptr);
     snippet->setValue("@V = " + expression + ";");
     CurveNetCookSettings settings;
     std::string error;
-    ASSERT_TRUE(wrangle->resolveCookSettings(&settings, &error)) << error;
-    CurveNetSampleSet wrangled;
-    ASSERT_TRUE(wrangle->cook(CurveNetCookContext(settings, { input, second }), &wrangled, &error)) << error;
+    ASSERT_TRUE(kernel->resolveCookSettings(&settings, &error)) << error;
+    CurveNetSampleSet byKernel;
+    ASSERT_TRUE(kernel->cook(CurveNetCookContext(settings, { input, second }), &byKernel, &error)) << error;
 
-    ASSERT_EQ(namesOf(wrangled), namesOf(expressed));
-    for (std::size_t c = 0; c < wrangled.curveCount(); ++c) {
-        const std::vector<double>& expected = wrangled.curve(c).samples();
+    ASSERT_EQ(namesOf(byKernel), namesOf(expressed));
+    for (std::size_t c = 0; c < byKernel.curveCount(); ++c) {
+        const std::vector<double>& expected = byKernel.curve(c).samples();
         const std::vector<double>& actual = expressed.curve(c).samples();
         ASSERT_EQ(expected.size(), actual.size());
         for (std::size_t i = 0; i < expected.size(); ++i) {

@@ -68,6 +68,15 @@ class CurveNetCookable;
  *  - Waiting becomes Queued when the last input and dependency is cooked. The worker finishing that
  *    one submits it, so a chain cooks without going through the main thread and independent
  *    branches run side by side. No worker ever waits for a job.
+ *  - A node with cook dependencies is the exception: the main thread submits it once they are
+ *    published and the subscribers told, since a render inside its cook reads their published
+ *    sets, not the results their jobs hand over. Should the node's hash have moved meanwhile, as
+ *    it does when a knob it folds takes one of those sets, the next refresh cooks it again
+ *    instead. A dependency whose result was neither published nor shown sends the node back to
+ *    that refresh. A dependency's cook left running through edits that keep coming (see
+ *    Failures) is waited for like any other. Its set is only shown, never published, yet the node
+ *    is cooked against it all the same; the node's result is only shown too, and its cook is left
+ *    running through its own edits.
  *  - A worker takes Queued to Cooking and Cooking to Finished, and posts to the main thread.
  *  - The main thread publishes: it caches the set under the hash noted at the start, posts or clears
  *    the node's error, or else the warnings of the cook that made the set, and calls the
@@ -323,6 +332,14 @@ public:
      **/
     static void quitCooksOf(const CurveNetCookable* node,
                             bool wait);
+
+    /**
+     * @brief The jobs of node, in every project, that are not Finished: waiting for their inputs
+     * or dependencies, queued or cooking. With submittedOnly, only those handed to the pool. A job
+     * leaves the count once its cook has returned and its result is posted. Any thread. For tests.
+     **/
+    static int unfinishedCooksOf(const CurveNetCookable* node,
+                                 bool submittedOnly) WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether a subscription's extra demand is cooked apart from the project range, into

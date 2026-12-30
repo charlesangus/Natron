@@ -139,6 +139,8 @@ struct Job {
     std::chrono::steady_clock::time_point cookingSince;
     std::vector<CurveNetSampleSetConstPtr> inputs;
     std::size_t missingInputs = 0;
+    // Has cook dependencies: the main thread submits it, never the worker finishing the last one.
+    bool awaitsPublish = false;
     std::vector<std::pair<std::weak_ptr<Job>, std::size_t>> dependents;
     Outcome outcome = Outcome::Cancelled;
     CurveNetSampleSetConstPtr result;
@@ -193,7 +195,7 @@ finishLocked(const JobPtr& job,
             if (entry.second != kNotAnInput) {
                 dependent->inputs[entry.second] = current->result;
             }
-            if (--dependent->missingInputs == 0) {
+            if ((--dependent->missingInputs == 0) && !dependent->awaitsPublish) {
                 dependent->phase = Phase::Queued;
                 ready->push_back(dependent);
             }
@@ -329,9 +331,24 @@ struct Task {
     U64 pass = 0; //< the last refresh that wanted it
     bool retired = false;
     bool leftRunning = false; //< kept for a hash it no longer matches
+    bool collected = false; //< finished, and its outcome taken by the main thread
+    bool published = false; //< collected, and its set cached under the hash it was cooked for
+    bool shown = false; //< collected unpublished, its set shown through edits that kept coming
+    bool againstShown = false; //< submitted against a dependency's shown set, so its own is only shown
+    std::vector<std::shared_ptr<Task>> awaited; //< of the cook dependencies, until it is submitted
 };
 
 typedef std::shared_ptr<Task> TaskPtr;
+
+// A dependency may hold the last reference to a deleted node, so its tasks go to a list the
+// caller keeps until it has left its loop over the tasks.
+static void
+releaseAwaited(Task& task,
+               std::vector<TaskPtr>& released)
+{
+    released.insert(released.end(), task.awaited.begin(), task.awaited.end());
+    task.awaited.clear();
+}
 
 struct Failure {
     std::string error;
@@ -382,6 +399,7 @@ struct Resolved {
     bool launched = false; //< whether it was allowed to start cooks
     CurveNetSampleSetConstPtr set;
     TaskPtr task;
+    TaskPtr leftRunning; //< blocking it: a cook left running for a hash it no longer matches
     std::string error;
     NodePtr failedNode; //< or the node whose user cancel stands
 };
@@ -571,6 +589,7 @@ struct CurveNetCookScheduler::Implementation
     CurveNetDemand demandOf(const Node* node) const;
     SubscriberPtr subscriberOf(U64 id) const;
     void collectFinished();
+    void submitPublishedDependents();
     void retireUnwanted();
     void updateMessages(const std::vector<Record>& dropped);
     void notify();
@@ -644,6 +663,7 @@ CurveNetCookScheduler::Implementation::deliver()
         refresh();
     }
     notify();
+    submitPublishedDependents();
     updateProgressTasks();
 }
 
@@ -931,6 +951,7 @@ void
 CurveNetCookScheduler::Implementation::collectFinished()
 {
     // Released last, outside the loop: a node may go with its task.
+    std::vector<TaskPtr> released;
     std::vector<TaskPtr> finished;
 
     for (std::vector<TaskPtr>::iterator it = tasks.begin(); it != tasks.end();) {
@@ -946,11 +967,14 @@ CurveNetCookScheduler::Implementation::collectFinished()
         const Job& job = *task->job;
         const bool marked = task->node->getHashMarkCount() != task->marks;
         Record* const record = taskRecord(task);
+        task->collected = true;
+        releaseAwaited(*task, released);
         if (record) {
             record->task.reset();
         }
         if (job.outcome == Outcome::Cooked) {
-            if (!marked) {
+            if (!marked && !task->againstShown) {
+                task->published = true;
                 // What lookup() finds under the content hash alone holds every frame it was cooked for.
                 if ((task->hash != task->key) && (task->laneKey == 1.)) {
                     cache->insert(task->hash, job.result);
@@ -967,15 +991,83 @@ CurveNetCookScheduler::Implementation::collectFinished()
                 // Edits that keep coming would otherwise show nothing at all. It may be older than
                 // the hash, so it is shown but never found again by one, and the restarts still
                 // count: the next cook is left running at once rather than cancelled.
+                task->shown = true;
                 record->set = job.result;
                 record->setKey = 0;
                 record->setHash = 0;
                 record->setWarning = joinedWarnings(job.warnings);
             }
         } else if ((job.outcome == Outcome::Failed) && record) {
-            noteFailure(record, task->key, job.error, marked);
+            noteFailure(record, task->key, job.error, marked || task->againstShown);
         }
     }
+}
+
+void
+CurveNetCookScheduler::Implementation::submitPublishedDependents()
+{
+    std::vector<TaskPtr> waiting;
+    {
+        std::lock_guard<std::mutex> lock(jobTable().mutex);
+        for (const TaskPtr& task : tasks) {
+            if (!task->awaited.empty() && !task->retired && (task->job->phase == Phase::Waiting) && (task->job->missingInputs == 0)) {
+                waiting.push_back(task);
+            }
+        }
+    }
+
+    std::vector<TaskPtr> released;
+    std::vector<JobPtr> superseded;
+    std::vector<JobPtr> ready;
+    for (const TaskPtr& task : waiting) {
+        bool collected = true;
+        bool unpublished = false;
+        bool shownOnly = false;
+        for (const TaskPtr& awaited : task->awaited) {
+            collected = collected && awaited->collected;
+            if (awaited->collected && !awaited->published) {
+                shownOnly = shownOnly || awaited->shown;
+                unpublished = unpublished || !awaited->shown;
+            }
+        }
+        if (!collected) {
+            continue;
+        }
+        // Outside the table's mutex, which is never held while calling out of this file. A node
+        // whose hash moved, as it does when a knob takes a dependency's new set, is cooked again
+        // by the next refresh, which finds that set published. A set shown through edits that keep
+        // coming is never published while they go on, so the node cooks against it now and its
+        // result is shown the same way.
+        if (unpublished || (!shownOnly && (task->node->getContentHash() != task->hash))) {
+            task->retired = true;
+            releaseAwaited(*task, released);
+            superseded.push_back(task->job);
+            if (Record* const record = taskRecord(task)) {
+                record->task.reset();
+            }
+            continue;
+        }
+        releaseAwaited(*task, released);
+        task->againstShown = shownOnly;
+        task->leftRunning = task->leftRunning || shownOnly;
+        ready.push_back(task->job);
+    }
+    cancelJobs(superseded);
+    if (!superseded.empty()) {
+        requestRefresh();
+    }
+    {
+        std::lock_guard<std::mutex> lock(jobTable().mutex);
+        for (std::vector<JobPtr>::iterator it = ready.begin(); it != ready.end();) {
+            if ((*it)->phase == Phase::Waiting) {
+                (*it)->phase = Phase::Queued;
+                ++it;
+            } else {
+                it = ready.erase(it);
+            }
+        }
+    }
+    submit(ready);
 }
 
 void
@@ -1119,7 +1211,11 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
     bool leaveRunning = false;
     if (record->task && !record->task->job->cancelled->load()) {
         join = (record->task->key == key) && (record->task->marks == marks);
-        leaveRunning = !join && (record->restarts >= kMaxRepeatedRestarts) && (phaseOf(record->task->job) == Phase::Cooking);
+        const Phase phase = phaseOf(record->task->job);
+        // A cook started against a dependency's shown set is kept from the moment it is submitted,
+        // and once it has finished too, until the next refresh collects it and shows its set.
+        const bool leftRunningStarted = record->task->leftRunning && (phase != Phase::Waiting);
+        leaveRunning = !join && (((record->restarts >= kMaxRepeatedRestarts) && (phase == Phase::Cooking)) || leftRunningStarted);
     }
 
     // Walked even when nothing is to be started, so that the inputs' records and cooks are kept.
@@ -1149,13 +1245,21 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
     dependencies.reserve(dependencyNodes.size());
     for (const NodePtr& dependency : dependencyNodes) {
         dependencies.push_back(resolveDependency(dependency, launchInputs));
-        note(dependencies.back());
+        Resolved& resolved = dependencies.back();
+        // Its set is shown once it finishes, while the edits that left it running go on and publish
+        // nothing, so the node waits for that cook instead of for one that does not exist yet.
+        if ((resolved.kind == Resolved::eBlocked) && resolved.leftRunning) {
+            resolved.kind = Resolved::eCooking;
+            resolved.task = resolved.leftRunning;
+        }
+        note(resolved);
     }
     if (join || leaveRunning) {
         record->task->pass = pass;
         record->task->leftRunning = record->task->leftRunning || leaveRunning;
         result.kind = join ? Resolved::eCooking : Resolved::eBlocked;
         result.task = join ? record->task : TaskPtr();
+        result.leftRunning = join ? TaskPtr() : record->task;
 
         return result;
     }
@@ -1189,6 +1293,8 @@ CurveNetCookScheduler::Implementation::passInputThrough(const NodePtr& node,
     record->restarts = 0;
 
     Resolved result = (node->getNInputs() > 0) ? resolve(networkInputOf(*node, 0), launch) : Resolved();
+    // Its own record shows nothing of that cook's set, which a render inside a dependent reads.
+    result.leftRunning.reset();
     if (result.kind == Resolved::eAbsent) {
         result.kind = Resolved::eReady;
         result.set = emptySet;
@@ -1304,6 +1410,8 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
             if (!dependency.task) {
                 continue;
             }
+            job.awaitsPublish = true;
+            task->awaited.push_back(dependency.task);
             Job& needed = *dependency.task->job;
             if (needed.phase != Phase::Finished) {
                 needed.dependents.push_back({ task->job, kNotAnInput });
@@ -1314,7 +1422,7 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
         }
         if (upstreamFailed) {
             finishLocked(task->job, Outcome::UpstreamFailed, &ready);
-        } else if (job.missingInputs == 0) {
+        } else if ((job.missingInputs == 0) && !job.awaitsPublish) {
             job.phase = Phase::Queued;
             ready.push_back(task->job);
         }
@@ -1329,6 +1437,7 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
 void
 CurveNetCookScheduler::Implementation::retireUnwanted()
 {
+    std::vector<TaskPtr> released;
     std::vector<JobPtr> unwanted;
 
     for (const TaskPtr& task : tasks) {
@@ -1336,6 +1445,7 @@ CurveNetCookScheduler::Implementation::retireUnwanted()
             continue;
         }
         task->retired = true;
+        releaseAwaited(*task, released);
         unwanted.push_back(task->job);
         if (Record* const record = taskRecord(task)) {
             record->task.reset();
@@ -1350,12 +1460,14 @@ CurveNetCookScheduler::Implementation::cancelByUser(const NodePtr& node)
     if (!node || stopped) {
         return;
     }
+    std::vector<TaskPtr> released;
     std::vector<JobPtr> jobs;
     for (const TaskPtr& task : tasks) {
         if ((task->node != node) || task->retired) {
             continue;
         }
         task->retired = true;
+        releaseAwaited(*task, released);
         jobs.push_back(task->job);
         if (Record* const record = taskRecord(task)) {
             record->task.reset();
@@ -1895,6 +2007,23 @@ CurveNetCookScheduler::quitCooksOf(const CurveNetCookable* node,
     if (wait) {
         waitForJobs(jobs);
     }
+}
+
+int
+CurveNetCookScheduler::unfinishedCooksOf(const CurveNetCookable* node,
+                                         bool submittedOnly)
+{
+    JobTable& table = jobTable();
+    std::lock_guard<std::mutex> lock(table.mutex);
+    int count = 0;
+
+    for (const JobPtr& job : table.unfinished) {
+        if ((job->node == node) && (!submittedOnly || (job->phase != Phase::Waiting))) {
+            ++count;
+        }
+    }
+
+    return count;
 }
 
 NATRON_NAMESPACE_EXIT

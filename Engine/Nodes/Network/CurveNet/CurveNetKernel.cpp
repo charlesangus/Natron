@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "CurveNetWrangle.h"
+#include "CurveNetKernel.h"
 
 #include <algorithm>
 #include <cctype>
@@ -54,30 +54,30 @@ NATRON_NAMESPACE_ENTER
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-const char* const kWranglePage = "Controls";
+const char* const kKernelPage = "Controls";
 
 NetworkNodeLayout
-wrangleLayout()
+kernelLayout()
 {
     NetworkNodeLayout layout;
-    layout.pluginId = PLUGINID_CURVE_WRANGLE;
-    layout.label = "Wrangle";
+    layout.pluginId = PLUGINID_CURVE_KERNEL;
+    layout.label = "Curve Kernel";
     layout.description = "Runs a snippet of kernel code once for every sample of each curve, with @V the sample's value. "
                          "Its user parameters are read with ch and its relatives, at every sample when they are "
                          "animated. Kernel arithmetic is single precision: a sample the snippet changes comes out within "
                          "float rounding of its result (about 7 significant digits); a sample it leaves unchanged "
                          "keeps its full precision.";
     layout.grouping = "Curves";
-    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetWrangle.png";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetKernel.png";
     layout.category = "Kernels";
     layout.targets = { kCurveNetTarget };
-    layout.pages = { kWranglePage };
-    layout.searchAliases = { "kernel", "snippet", "code", "script" };
-    layout.buildEffect = &CurveNetWrangle::BuildEffect;
-    const std::string page = kWranglePage;
+    layout.pages = { kKernelPage };
+    layout.searchAliases = { "curvewrangle", "wrangle", "snippet", "code", "script" };
+    layout.buildEffect = &CurveNetKernel::BuildEffect;
+    const std::string page = kKernelPage;
     layout.attributes = {
         CurveNetOperator::scopeAttribute(page),
-        CurveNetGenerator::curveNameAttribute(kCurveNetWrangleParamSnippet, page, std::string(),
+        CurveNetGenerator::curveNameAttribute(kCurveNetKernelParamSnippet, page, std::string(),
                                               "The kernel code to run for every sample. @V is the sample's value, @I its "
                                               "index, @C the curve's index, @Frame and @Time where the sample is, "
                                               "@NumSamples and @NumCurves the counts, and @opinput1_V the value of the "
@@ -100,32 +100,32 @@ isBlank(const std::string& source)
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 EffectInstance*
-CurveNetWrangle::BuildEffect(NodePtr node)
+CurveNetKernel::BuildEffect(NodePtr node)
 {
-    return new CurveNetWrangle(node);
+    return new CurveNetKernel(node);
 }
 
-CurveNetWrangle::CurveNetWrangle(NodePtr node)
+CurveNetKernel::CurveNetKernel(NodePtr node)
     : CurveNetNode(node)
 {
 }
 
-CurveNetWrangle::~CurveNetWrangle()
+CurveNetKernel::~CurveNetKernel()
 {
 }
 
 void
-CurveNetWrangle::initializeKnobs()
+CurveNetKernel::initializeKnobs()
 {
     CurveNetNode::initializeKnobs();
 
-    const KnobIPtr snippetKnob = getAttributeKnob(kCurveNetWrangleParamSnippet);
+    const KnobIPtr snippetKnob = getAttributeKnob(kCurveNetKernelParamSnippet);
     if (KnobString* snippet = dynamic_cast<KnobString*>(snippetKnob.get())) {
         snippet->setAsMultiLine();
     }
 
     KnobButtonPtr createParameters = AppManager::createKnob<KnobButton>(this, tr("Create Parameters").toStdString());
-    createParameters->setName(kCurveNetWrangleParamCreateParameters);
+    createParameters->setName(kCurveNetKernelParamCreateParameters);
     createParameters->setHintToolTip(tr("Add a user parameter for each name the snippet reads with ch, chf, chi, chv, chs "
                                         "or chramp that the node does not have yet: a float for ch and chf, an integer "
                                         "for chi, a 3D float for chv, a string for chs and a curve for chramp.")
@@ -140,11 +140,11 @@ CurveNetWrangle::initializeKnobs()
 }
 
 bool
-CurveNetWrangle::knobChanged(KnobI* k,
-                             ValueChangedReasonEnum reason,
-                             ViewSpec view,
-                             double time,
-                             bool originatedFromMainThread)
+CurveNetKernel::knobChanged(KnobI* k,
+                            ValueChangedReasonEnum reason,
+                            ViewSpec view,
+                            double time,
+                            bool originatedFromMainThread)
 {
     const bool handled = CurveNetNode::knobChanged(k, reason, view, time, originatedFromMainThread);
 
@@ -161,10 +161,10 @@ CurveNetWrangle::knobChanged(KnobI* k,
 }
 
 std::vector<std::string>
-CurveNetWrangle::createParameters()
+CurveNetKernel::createParameters()
 {
     std::string snippet;
-    if (!readText(kCurveNetWrangleParamSnippet, &snippet, nullptr)) {
+    if (!readText(kCurveNetKernelParamSnippet, &snippet, nullptr)) {
         return std::vector<std::string>();
     }
 
@@ -172,14 +172,14 @@ CurveNetWrangle::createParameters()
 }
 
 bool
-CurveNetWrangle::resolveCookSettings(CurveNetCookSettings* settings,
-                                     std::string* error) const
+CurveNetKernel::resolveCookSettings(CurveNetCookSettings* settings,
+                                    std::string* error) const
 {
     if (!CurveNetNode::resolveCookSettings(settings, error)) {
         return false;
     }
     std::string snippet;
-    if (!readText(kCurveNetWrangleParamSnippet, &snippet, error)) {
+    if (!readText(kCurveNetKernelParamSnippet, &snippet, error)) {
         return false;
     }
 
@@ -205,9 +205,9 @@ CurveNetWrangle::resolveCookSettings(CurveNetCookSettings* settings,
 }
 
 bool
-CurveNetWrangle::cook(const CurveNetCookContext& context,
-                      CurveNetSampleSet* out,
-                      std::string* error)
+CurveNetKernel::cook(const CurveNetCookContext& context,
+                     CurveNetSampleSet* out,
+                     std::string* error)
 {
     std::shared_ptr<const Setup> setup;
     {
@@ -244,12 +244,12 @@ CurveNetWrangle::cook(const CurveNetCookContext& context,
 }
 
 void
-registerCurveNetWranglePlugin()
+registerCurveNetKernelPlugin()
 {
     static std::once_flag once;
 
     std::call_once(once, []() {
-        if (const NetworkNodeLayout* layout = NetworkNode::addLayout(wrangleLayout())) {
+        if (const NetworkNodeLayout* layout = NetworkNode::addLayout(kernelLayout())) {
             (void)NetworkNode::registerPlugin(*layout);
         }
     });

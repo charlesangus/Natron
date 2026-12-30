@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Network_CurveNet_CurveNetWrangle_h
-#define Engine_Nodes_Network_CurveNet_CurveNetWrangle_h
+#ifndef Engine_Nodes_Network_CurveNet_CurveNetKernel_h
+#define Engine_Nodes_Network_CurveNet_CurveNetKernel_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -37,10 +37,10 @@
 #include "Engine/Nodes/Network/CurveNet/CurveKernelCook.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 
-#define PLUGINID_CURVE_WRANGLE "curve_Wrangle"
+#define PLUGINID_CURVE_KERNEL "curve_Kernel"
 
-#define kCurveNetWrangleParamSnippet "snippet"
-#define kCurveNetWrangleParamCreateParameters "createParameters"
+#define kCurveNetKernelParamSnippet "snippet"
+#define kCurveNetKernelParamCreateParameters "createParameters"
 
 NATRON_NAMESPACE_ENTER
 
@@ -49,14 +49,14 @@ NATRON_NAMESPACE_ENTER
  * input, with @V the sample's value. Its user parameters are read with ch and its relatives, at
  * every sample when they are animated.
  **/
-class CurveNetWrangle
+class CurveNetKernel
     : public CurveNetNode {
 public:
     static EffectInstance* BuildEffect(NodePtr node);
 
-    explicit CurveNetWrangle(NodePtr node);
+    explicit CurveNetKernel(NodePtr node);
 
-    virtual ~CurveNetWrangle();
+    virtual ~CurveNetKernel();
 
     /**
      * @brief Also compiles the snippet against the user parameters it reads, for the cook that
@@ -99,8 +99,8 @@ private:
 };
 
 // Registers the plug-in, once however often it is called; registerCurveNetPortTypes() comes first.
-void registerCurveNetWranglePlugin();
+void registerCurveNetKernelPlugin();
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Network_CurveNet_CurveNetWrangle_h
+#endif // Engine_Nodes_Network_CurveNet_CurveNetKernel_h

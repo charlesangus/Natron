@@ -193,6 +193,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGeometry.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKernel.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKeyed.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
@@ -215,7 +216,6 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
-#include "Engine/Nodes/Network/CurveNet/CurveNetWrangle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelGroup.h"
@@ -2488,7 +2488,7 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetBlendPlugin();
     registerCurveNetLayerMixPlugin();
     registerCurveNetKeyedPlugin();
-    registerCurveNetWranglePlugin();
+    registerCurveNetKernelPlugin();
     registerCurveNetExpressionPlugin();
     registerCurveNetViewerPlugin();
     (void)registerBuiltinKernelPlugins();

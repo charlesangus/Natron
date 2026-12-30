@@ -64,7 +64,7 @@ class Follower;
 /**
  * @brief A curve kernel built from a network of kernel nodes, sitting in a curve network. Its
  * ports are in and in1, standing for the Input 0 and Input 1 nodes inside, and out. The kernel
- * runs once for each sample of each curve of in whose name Scope matches, as a Curve Wrangle
+ * runs once for each sample of each curve of in whose name Scope matches, as a Curve Kernel
  * snippet does (CurveKernelBinding); the other curves pass through. The graph ends in a curve
  * Output whose V input, when connected, is the sample's new value.
  *

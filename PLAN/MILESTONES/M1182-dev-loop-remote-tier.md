@@ -71,7 +71,7 @@ Suites are the `--tests` regex plus every suite defined in a test source the bra
     5. `summary.sh` for the result.
   - verify: actionlint passes. A dispatch with `quick=false` runs the unchanged job graph (compare `gh run view --json jobs` names with a pre-change gate). A dispatch with `quick=true` shows only dev-image, assets-lookup and quick.
   - size: L
-- [ ] M1182.P2.T3 — Document the dev loop
+- [x] M1182.P2.T3 — Document the dev loop
   - files: tools/ci/remote/README.md, tools/ci/remote/build.sh header
   - approach: Add a "Dev loop" section covering:
     - When to use `--quick`, and that it never replaces the gate.

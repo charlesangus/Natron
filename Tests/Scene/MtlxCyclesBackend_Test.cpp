@@ -1468,6 +1468,53 @@ TEST(MtlxCyclesFidelity, EachNormalMapReadingOneHeightToNormalGetsItsOwnBumpAndS
     EXPECT_NE(base, coat);
 }
 
+namespace {
+// An image height through an ND_bump into the surface's normal input, besides any heighttonormal
+// pairing heightNetwork() adds for the inputs named.
+HdMaterialNetwork2
+bumpNetwork(float scale,
+            const std::vector<std::string>& pairedInputs = {})
+{
+    HdMaterialNetwork2 network = heightNetwork(pairedInputs);
+    HdMaterialNode2 bump;
+    bump.nodeTypeId = TfToken("ND_bump_vector3");
+    bump.parameters[TfToken("scale")] = VtValue(scale);
+    bump.inputConnections[TfToken("height")] = { wire("Image") };
+    network.nodes[SdfPath("/Mat/Bump")] = bump;
+    network.nodes[SdfPath("/Mat/Surface")].inputConnections[TfToken("normal")] = { wire("Bump") };
+    return network;
+}
+} // anon namespace
+
+TEST(MtlxCyclesFidelity, BumpIsScaledByTheMeasuredUvUnitLikeMaterialX)
+{
+    HdMaterialNetwork2 network = bumpNetwork(0.01f);
+    const MtlxTranslation translation = translateNetwork(network);
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(3, countNodes(translation, "cycles_bump"));
+    EXPECT_EQ(2, probeBumpsOf(translation));
+    const std::vector<const MtlxNode*> bumps = mainBumpsOf(translation);
+    ASSERT_EQ(1u, bumps.size());
+    EXPECT_EQ(1.f, floatParameterOf(*bumps.front(), "strength", 0.f));
+    const MtlxNode* distance = sourceOf(translation, *bumps.front(), "distance");
+    ASSERT_TRUE(distance != nullptr);
+    EXPECT_EQ("multiply", stringParameterOf(*distance, "math_type"));
+    EXPECT_NEAR(6.25e-4f, floatParameterOf(*distance, "value1", 0.f), 1e-9f);
+    const MtlxNode* unit = sourceOf(translation, *distance, "value2");
+    ASSERT_TRUE(unit != nullptr);
+    EXPECT_EQ("multiply_add", stringParameterOf(*unit, "math_type"));
+}
+
+TEST(MtlxCyclesFidelity, BumpSharesTheUvUnitProbeWithAHeightToNormalPairing)
+{
+    HdMaterialNetwork2 network = bumpNetwork(0.01f, { "coat_normal" });
+    const MtlxTranslation translation = translateNetwork(network);
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(2u, mainBumpsOf(translation).size());
+    EXPECT_EQ(2, probeBumpsOf(translation));
+    EXPECT_EQ(1, countMath(translation, "inversesqrt"));
+}
+
 TEST(MtlxCyclesFidelity, HeightToNormalReadByAnythingButANormalMapIsUntranslatable)
 {
     HdMaterialNetwork2 network = heightNetwork({});

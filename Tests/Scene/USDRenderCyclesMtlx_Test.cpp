@@ -1785,8 +1785,10 @@ protected:
         }
         EXPECT_NEAR(risingFactor(expected, tiling), rising, kRisingTolerance * std::fabs(risingFactor(expected, tiling))) << label;
 
-        const int distance = std::abs((int)peakColumn(expected) - (int)peakColumn(measured));
-        const int wrapped = std::min(distance, kBumpSize - distance);
+        // Every period holds an equal peak, so noise alone picks which one is the brightest.
+        const int period = (int)(kBumpSize / tiling);
+        const int distance = std::abs((int)peakColumn(expected) - (int)peakColumn(measured)) % period;
+        const int wrapped = std::min(distance, period - distance);
         EXPECT_LE(wrapped, (int)(kBumpSize / (8. * tiling))) << label << ": the brightest column is " << peakColumn(measured) << ", expected " << peakColumn(expected);
     }
 

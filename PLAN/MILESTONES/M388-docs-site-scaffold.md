@@ -112,6 +112,12 @@ Context:
   - verify: as P2.T4; the Edit Mode steps were followed in the running app.
   - size: M
 
+- [ ] M388.P2.T6 — Second UI Tour pass: wider feature survey, clean Edit Mode shots
+  - files: `docs/user/content/getting-started/ui-tour.md`, `docs/user/content/getting-started/first-comp.md`, `tools/docs/screenshots/scenes/*.py`, `docs/user/content/img/getting-started/*.png`
+  - approach: A consultant surveys the fork's differentiating features (user's list: USD stage structure following the graph, Kiss mode, vertical nodes, port nodes, the Tab menu, native geometry/pyro/particles; plus whatever else the source and the done milestones show). An implementer restructures the UI Tour around the chosen set, adds scenes, and reshoots both Edit Mode scenes so the trackball sits over a plain image, not the ColorWheel.
+  - verify: `capture.sh` writes every getting-started scene; `tools/docs/build.sh --out build/docs/site` passes; rendered pages sent to the user.
+  - size: L
+
 **Verification gate:**
 - `tools/docs/build.sh` passes in both modes, and the `Docs` check is green on the PR.
 - The in-app build loads no external URL.
@@ -132,3 +138,4 @@ Context:
 - 2026-12-22 — Toolchain kept (user): keep Material for MkDocs for 1.0, then move to Zensical once its versioning (native, or the mike fork published) and plugin support (awesome-pages) settle, before 2027-05-05. The move is M946 - Docs Toolchain Successor. Starlight and Sphinx+MyST were weighed and declined. Zensical builds the existing `mkdocs.yml`, so the pages are untouched.
 - 2026-12-30 — Getting-started feedback (user): Install approved. UI Tour should cover what sets the app apart, its new UI additions and where it does better, for a reader who already knows a node compositor and a 3D package (P2.T4). First Comp text must match its images (read an image or use a placeholder) and should show off colour Edit Mode on the Grade (P2.T5). Other products stay unnamed in the docs per the standing docs rule.
 - 2026-12-30 — P2.T4/T5 landed together in f258356acd (shared scene helpers and README). Captured locally under Xvfb against main nightly 52670026094; all 11 getting-started scenes pass and stay under 300 KB; strict build passes. Edit Mode's reveal and hint block are frameless top-level windows that the window grab missed; the harness now composites them. ui-tour-gpu needed a larger viewer: regions need at least 256x256 rendered pixels.
+- 2026-12-30 — Second-round feedback (user): the Edit Mode trackball drawn over the ColorWheel reads as doubled; reshoot it over a plain image. UI Tour needs a deeper survey of differentiating features, including USD stage structure following the node graph automatically, Kiss mode, vertical nodes, port nodes, the improved Tab menu, and native geometry, pyro and particles (P2.T6).

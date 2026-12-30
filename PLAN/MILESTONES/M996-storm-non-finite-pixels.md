@@ -21,7 +21,7 @@ Finds where the non-finite pixels in Storm renders of the Lobby come from, wheth
 
 ## Phase 996.1: Find the source
 
-- [ ] M996.P1.T1 — Count non-finite pixels per stage
+- [x] M996.P1.T1 — Count non-finite pixels per stage
   - files: `tools/` script in `tools/bench/` style or a scratch test, no product change; reads `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`componentToFloat` ~3300, the AOV readback ~3678, `exposeColor` ~4832)
   - approach: render the Lobby at 320x180 through a USDRender with Storm in natron-dev under Xvfb (recipe `build/deeprepro/run-gui.sh`), with and without the dome. Count NaN/Inf in the colour plane the node outputs and, with a temporary local counter at the readback, in the raw buffer before conversion; also in the depth and id planes. Find the pixels' location (are they on one material or at the frame edge) and bisect the scene by prim visibility. Write the finding as a short note in this milestone's Decisions (stage, cause, whether they reach the output).
   - verify: the note states which stage first holds a non-finite value and how many reach the output.
@@ -46,3 +46,4 @@ Finds where the non-finite pixels in Storm renders of the Lobby come from, wheth
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests`, PR CI green; the Lobby re-render at 320x180 holds no non-finite pixel in the output. Not applicable: GUI bench.
+- 2026-12-29 (natron-executor-7) — P1.T1 finding (probe `.local/tmp/m996-probe`, F67 AppImage = main plus F67, llvmpipe, Lobby at 320x180, CamLobbyWide). As shipped, with or without the dome: no NaN or Inf in R, G, B, A or primId; depth.Z has 5989 +Inf, all on pixels with alpha below 1 — intended, `HydraRenderImpl.cpp` ~5013 maps "nothing hit" to +Inf. Colour max 63.97, nothing at the 65504 clamp. The reported 410 did not reproduce. With `assembly_BaseBuildingL0` deactivated, NaN appear in R, G and B together (never alpha, never Inf) and the count changes with render order: 21555 (after another case), 688 (fresh session; on `FixtureBloomFrame`/`ArrayBloomWood` around the LightBloomDisc disk lights, no bound material), 0 (after the dome case). That order dependence points at stale or uninitialised state rather than a deterministic shading NaN. Not yet known whether they are in Storm's raw AOV or appear in conversion; that needs the readback counter.

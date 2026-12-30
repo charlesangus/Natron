@@ -551,7 +551,7 @@ future core work has solid ground to build on.
 | M375 | No CPU Vulkan Auto-Select | done | - | bosley-native-nodes | E5 |  | | [M375-no-cpu-vulkan-auto-select.md](PLAN/MILESTONES/M375-no-cpu-vulkan-auto-select.md) |
 | M400 | Pointer Direction Badges | done | - | | E10 |  | | [M400-pointer-direction-badges.md](PLAN/MILESTONES/M400-pointer-direction-badges.md) |
 | M425 | No ONNX Runtime Telemetry | done | - | bosley-native-nodes | E16 |  | | [M425-no-onnx-runtime-telemetry.md](PLAN/MILESTONES/M425-no-onnx-runtime-telemetry.md) |
-| M426 | UDIM Textures In Delegates | todo | M311, M343 | | E9 | F56 | | [M426-udim-textures-in-delegates.md](PLAN/MILESTONES/M426-udim-textures-in-delegates.md) |
+| M426 | UDIM Textures In Delegates | doing | M311, M343 |  natron-executor-7 | E9 | F56 | | [M426-udim-textures-in-delegates.md](PLAN/MILESTONES/M426-udim-textures-in-delegates.md) |
 | M432 | Overlays Off The Render Path | done | - | | E23 |  | | [M432-overlays-off-the-render-path.md](PLAN/MILESTONES/M432-overlays-off-the-render-path.md) |
 | M433 | Overlay Point Maps | done | - | | E23 | F25 | | [M433-overlay-point-maps.md](PLAN/MILESTONES/M433-overlay-point-maps.md) |
 | M434 | Interacts On The Overlay Draw List | done | - | bosley-executor | E23 | F25 | | [M434-interacts-on-the-overlay-draw-list.md](PLAN/MILESTONES/M434-interacts-on-the-overlay-draw-list.md) |
@@ -981,8 +981,8 @@ future core work has solid ground to build on.
 | M910 | Input RoI Pixel Aspect | doing | M366 | natron-executor-3 | E14 | F58 |  | [M910-input-roi-pixel-aspect.md](PLAN/MILESTONES/M910-input-roi-pixel-aspect.md) |
 | M911 | No-Render-Scale Cache Reuse | doing | M366 | natron-executor-3 | E14 | F58 |  | [M911-no-render-scale-cache-reuse.md](PLAN/MILESTONES/M911-no-render-scale-cache-reuse.md) |
 | M912 | Natron Utility Black Frame | todo | - |  | E19 | F57 |  | [M912-natron-utility-black-frame.md](PLAN/MILESTONES/M912-natron-utility-black-frame.md) |
-| M913 | Override Shutter With Active Render Settings | todo | M750 |  | E9 | F56 |  | [M913-override-shutter-with-active-render-settings.md](PLAN/MILESTONES/M913-override-shutter-with-active-render-settings.md) |
-| M914 | Cycles Coloured Points Heap Corruption | todo | M852 |  | E9 | F56 |  | [M914-cycles-coloured-points-heap-corruption.md](PLAN/MILESTONES/M914-cycles-coloured-points-heap-corruption.md) |
+| M913 | Override Shutter With Active Render Settings | doing | M750 |  natron-executor-7 | E9 | F56 |  | [M913-override-shutter-with-active-render-settings.md](PLAN/MILESTONES/M913-override-shutter-with-active-render-settings.md) |
+| M914 | Cycles Coloured Points Heap Corruption | doing | M852 |  natron-executor-7 | E9 | F56 |  | [M914-cycles-coloured-points-heap-corruption.md](PLAN/MILESTONES/M914-cycles-coloured-points-heap-corruption.md) |
 | M915 | Unpublished On-The-Fly Planes | doing | M201 | natron-executor-3 | E14 | F58 |  | [M915-unpublished-on-the-fly-planes.md](PLAN/MILESTONES/M915-unpublished-on-the-fly-planes.md) |
 | M916 | Tests Link Runner OOM | done | M768 | natron-executor-4 | E2 |  |  | [M916-tests-link-runner-oom.md](PLAN/MILESTONES/M916-tests-link-runner-oom.md) |
 | M917 | NodeGroup Input Order Survives Load | todo | M482 |  | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
@@ -1327,7 +1327,7 @@ future core work has solid ground to build on.
 | F53 | Anchors And Links | landed | natron-executor-2 |  | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |
 | F54 | Kernel Code Editor | landed | natron-executor-2 |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 | F55 | MoonRay Fixes | open |  |  | feature/f55-moonray-fixes | Fix MoonRay subdivision holes, shading-error warnings, the startup stall, denoised grain, deep-behind-fog mismatch and second-VDB emission on one build and one UAT. |
-| F56 | Delegate Render Fixes | open |  |  | feature/f56-delegate-render-fixes | Ship the Cycles and Storm delegate render fixes (UDIM, connected IOR, volumes, non-finite pixels, shutter, fallbacks, re-render and renderer-switch bugs) on one build and one UAT. |
+| F56 | Delegate Render Fixes | open | natron-executor-7 |  | feature/f56-delegate-render-fixes | Ship the Cycles and Storm delegate render fixes (UDIM, connected IOR, volumes, non-finite pixels, shutter, fallbacks, re-render and renderer-switch bugs) on one build and one UAT. |
 | F57 | Utility Renderer Batch | open |  |  | feature/f57-utility-renderer-batch | Ship the Nucleon Utility follow-ups (displacement, volumes, normal maps, motion samples, exposure, memory and readback fixes) together, cutting rebase churn in the renderer. |
 | F58 | Cache Key Correctness | open | natron-executor-3 |  | feature/f58-cache-key-correctness | Make cache keys and hashes correct across planes, stamps, RoI and render scale, in one change set over the shared hash and cache paths. |
 | F59 | 3D Viewer Interaction Follow-ups | open | natron-executor-2 |  | feature/f59-3d-viewer-interaction-follow-ups | Ship the 3D viewer interaction fixes — handles, drags, picks, purposes, paint preview and labels — on one build and one UAT. |

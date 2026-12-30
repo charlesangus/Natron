@@ -370,7 +370,7 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     // The shaders whose inputs, values or outputs differ from MaterialX's go through an expansion that
     // keeps the shader and adapts around it: whole categories, single classes, and every class with a
     // matrix44 input. inside and outside each run the other's shader.
-    const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "place2d", "cloverleaf", "ramptb", "splittb", "ramp4" };
+    const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "place2d", "cloverleaf", "ramptb", "splittb", "ramp4", "normalmap" };
     const std::set<std::string> adaptedClasses = { "ND_texcoord_vector2", "ND_hsvadjust_color4", "ND_mix_vector2_vector2", "ND_adobergb_to_lin_rec709_color3",
                                                    "ND_lin_adobergb_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3", "ND_transformmatrix_vector2M3" };
     for (const std::string& shaderClass : mtlxMoonRayInstalledShaderClasses()) {
@@ -384,7 +384,11 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
             adapted = adapted || input->getType() == "matrix44";
         }
         std::string target = shaderClass;
-        if (category == "inside" || category == "outside") {
+        if (shaderClass == "ND_heighttonormal_vector3") {
+            // No MoonRay shader exists for it: the expansion builds it from shifted UV copies of the height.
+            adapted = true;
+            target.clear();
+        } else if (category == "inside" || category == "outside") {
             target = "ND_" + std::string(category == "inside" ? "outside" : "inside") + shaderClass.substr(3 + category.size());
         }
         EXPECT_EQ(target, mapping->target);

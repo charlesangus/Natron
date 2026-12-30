@@ -583,8 +583,8 @@ public:
 
     // MoonRay's shading normals are NormalMap scene objects bound to input_normal and
     // independent_clearcoat_normal, which a Map cannot stand in for, so a normalmap node feeding
-    // the surface's normal input hands its colour to an RgbToNormalMap instead. Returns whether
-    // the input was taken that way.
+    // the surface's normal input hands its decoded normal to an RgbToNormalMap instead. Returns
+    // whether the input was taken that way.
     bool bindNormalMap(const char* input,
                        const char* attribute = "input_normal",
                        const char* dial = "input_normal_dial")
@@ -598,19 +598,34 @@ public:
         if (!map || map->nodeDef.compare(0, 13, "ND_normalmap_") != 0) {
             return false;
         }
+        if (!_classes.count(map->nodeDef)) {
+            if (_missing.empty()) {
+                _missing = map->nodeDef;
+            }
+            _normalMapped.insert(input);
+            return true;
+        }
+        // MoonRay takes what a NormalMap returns as a render-space normal, so the tangent-space
+        // colour goes through MoonRay's own normalmap first, which decodes it against the shading
+        // normal and dPds. Its scale stays 1 because the dial below carries the scale.
+        MtlxNode decoder;
+        decoder.nodeDef = map->nodeDef;
+        decoder.category = "normalmap";
+        decoder.type = "vector3";
+        const auto colour = map->connections.find("in");
+        const auto value = map->parameters.find("in");
+        if (colour != map->connections.end()) {
+            decoder.connections["in"] = colour->second;
+        } else if (value != map->parameters.end()) {
+            decoder.parameters["in"] = MtlxParameter { value->second.value, "vector3", value->second.colorSpace };
+        }
+        decoder.parameters["scale"] = map->nodeDef == "ND_normalmap_vector2" ? MtlxParameter { VtValue(GfVec2f(1.f)), "vector2", std::string() }
+                                                                             : MtlxParameter { VtValue(1.f), "float", std::string() };
         MtlxNode converter;
         converter.nodeDef = "RgbToNormalMap";
         converter.category = "RgbToNormalMap";
         converter.type = "vector3";
-        const auto colour = map->connections.find("in");
-        if (colour != map->connections.end()) {
-            converter.connections["input"] = colour->second;
-        } else {
-            const auto value = map->parameters.find("in");
-            if (value != map->parameters.end()) {
-                converter.parameters["input"] = MtlxParameter { value->second.value, "color3", value->second.colorSpace };
-            }
-        }
+        converter.connections["input"] = MtlxConnection { e.addNode(std::string(input) + "_decode", std::move(decoder)), "out" };
         // The dial is one strength for both tangent axes, so a vector2 scale with unequal
         // components takes their mean.
         float scale = 1.f;

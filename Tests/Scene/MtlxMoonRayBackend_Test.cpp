@@ -375,10 +375,19 @@ TEST(MtlxMoonRayBackend, NormalMapFeedsTheMaterialsNormalMap)
     const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
     ASSERT_NE(nullptr, converter);
     EXPECT_EQ("RgbToNormalMap", converter->nodeDef);
-    const MtlxNode* colour = upstreamOf(translation, *converter, "input");
+    // MoonRay reads an RgbToNormalMap's colour as a render-space normal, so the tangent-space
+    // colour reaches it decoded by MoonRay's normalmap.
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_float", decoder->nodeDef);
+    ASSERT_EQ(1u, decoder->parameters.count("scale"));
+    EXPECT_EQ(1.f, decoder->parameters.at("scale").value.Get<float>());
+    EXPECT_EQ(0u, decoder->connections.count("normal"));
+    EXPECT_EQ(0u, decoder->connections.count("tangent"));
+    const MtlxNode* colour = upstreamOf(translation, *decoder, "in");
     ASSERT_NE(nullptr, colour);
     EXPECT_EQ("ND_noise3d_vector3", colour->nodeDef);
-    EXPECT_EQ(0, countNodes(translation, "ND_normalmap_float"));
+    EXPECT_EQ(1, countNodes(translation, "ND_normalmap_float"));
     for (const MtlxApproximation& approximation : translation.approximations) {
         EXPECT_NE("normal", approximation.input);
     }
@@ -400,10 +409,13 @@ TEST(MtlxMoonRayBackend, OpenPbrGeometryNormalMapFeedsTheMaterialsNormalMap)
     const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
     ASSERT_NE(nullptr, converter);
     EXPECT_EQ("RgbToNormalMap", converter->nodeDef);
-    const MtlxNode* colour = upstreamOf(translation, *converter, "input");
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_float", decoder->nodeDef);
+    const MtlxNode* colour = upstreamOf(translation, *decoder, "in");
     ASSERT_NE(nullptr, colour);
     EXPECT_EQ("ND_noise3d_vector3", colour->nodeDef);
-    EXPECT_EQ(0, countNodes(translation, "ND_normalmap_float"));
+    EXPECT_EQ(1, countNodes(translation, "ND_normalmap_float"));
     EXPECT_EQ(nullptr, upstreamOf(translation, *material, "independent_clearcoat_normal"));
     for (const MtlxApproximation& approximation : translation.approximations) {
         EXPECT_NE("geometry_normal", approximation.input);
@@ -452,6 +464,12 @@ TEST(MtlxMoonRayBackend, ScaledNormalMapIsNotedAsApproximate)
     ASSERT_NE(nullptr, material);
     ASSERT_EQ(1u, material->parameters.count("input_normal_dial"));
     EXPECT_EQ(0.5f, material->parameters.at("input_normal_dial").value.Get<float>());
+    const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
+    ASSERT_NE(nullptr, converter);
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    ASSERT_EQ(1u, decoder->parameters.count("scale"));
+    EXPECT_EQ(1.f, decoder->parameters.at("scale").value.Get<float>()) << "the scale is applied twice";
 }
 
 TEST(MtlxMoonRayBackend, UnevenVector2NormalMapScaleIsNotedAndAveraged)
@@ -1138,7 +1156,10 @@ TEST(MtlxMoonRayBackend, HeightFromAnImageCopiesOnlyItsUvDrivenNodes)
     const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
     ASSERT_NE(nullptr, converter);
     EXPECT_EQ("RgbToNormalMap", converter->nodeDef);
-    const MtlxNode* encoded = upstreamOf(translation, *converter, "input");
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_float", decoder->nodeDef);
+    const MtlxNode* encoded = upstreamOf(translation, *decoder, "in");
     ASSERT_NE(nullptr, encoded);
     EXPECT_EQ("ND_add_vector3FA", encoded->nodeDef);
     EXPECT_EQ(0u, material->parameters.count("input_normal_dial"));
@@ -1172,8 +1193,10 @@ TEST(MtlxMoonRayBackend, ConstantHeightAddsNoNodes)
     EXPECT_EQ(0u, material->parameters.count("input_normal_dial"));
     const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
     ASSERT_NE(nullptr, converter);
-    ASSERT_EQ(1u, converter->parameters.count("input"));
-    EXPECT_EQ(GfVec3f(0.5f, 0.5f, 1.f), converter->parameters.at("input").value.Get<GfVec3f>());
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    ASSERT_EQ(1u, decoder->parameters.count("in"));
+    EXPECT_EQ(GfVec3f(0.5f, 0.5f, 1.f), decoder->parameters.at("in").value.Get<GfVec3f>());
 }
 
 TEST(MtlxMoonRayBackend, HeightFromNoiseOnPositionIsUnsupported)

@@ -110,3 +110,4 @@ Let the user pick a group in the project and run it on each viewer's image befor
 - 2026-12-30 — (user) Screenshot feedback: the toolbar control sits after the gamma slider and before the viewer transform (display/view) knobs. It is a toggle button (process on/off), not a picker; choosing which process is infrequent and lives on the Viewer node properties panel.
 - 2026-12-30 — (user) The toggle must be an icon button, not text; present icon options before choosing.
 - 2026-12-30 — (user) Toggle icon: option A, a monitor with two linked node boxes inside (Lucide-style 24-unit SVG, single icon, checked state drawn in the selection colour).
+- 2026-12-30 — (user) Final screenshots (toolbar toggle off/on, process in use) accepted.

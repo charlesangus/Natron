@@ -60,6 +60,8 @@ const SdfPath kBoundMesh("/boundMesh");
 const SdfPath kVolume("/volume");
 const SdfPath kPoints("/points");
 const SdfPath kTranslucentMesh("/translucentMesh");
+const SdfPath kColoredMesh("/coloredMesh");
+const SdfPath kColoredTranslucentMesh("/coloredTranslucentMesh");
 
 HdContainerDataSourceHandle
 boundTo(const SdfPath& material,
@@ -73,15 +75,32 @@ boundTo(const SdfPath& material,
 }
 
 HdContainerDataSourceHandle
+withPrimvars(bool color,
+             bool opacity)
+{
+    std::vector<TfToken> names;
+    std::vector<HdDataSourceBaseHandle> values;
+    const auto add = [&](const TfToken& name, const VtValue& value) {
+        names.push_back(name);
+        values.push_back(HdPrimvarSchema::Builder()
+                             .SetPrimvarValue(HdRetainedSampledDataSource::New(value))
+                             .SetInterpolation(HdRetainedTypedSampledDataSource<TfToken>::New(HdPrimvarSchemaTokens->constant))
+                             .Build());
+    };
+    if (color) {
+        add(HdTokens->displayColor, VtValue(GfVec3f(1.f, 0.f, 0.f)));
+    }
+    if (opacity) {
+        add(HdTokens->displayOpacity, VtValue(0.5f));
+    }
+
+    return HdRetainedContainerDataSource::New(HdPrimvarsSchema::GetSchemaToken(), HdPrimvarsSchema::BuildRetained(names.size(), names.data(), values.data()));
+}
+
+HdContainerDataSourceHandle
 withDisplayOpacity()
 {
-    const HdDataSourceBaseHandle opacity = HdPrimvarSchema::Builder()
-                                               .SetPrimvarValue(HdRetainedSampledDataSource::New(VtValue(0.5f)))
-                                               .SetInterpolation(HdRetainedTypedSampledDataSource<TfToken>::New(HdPrimvarSchemaTokens->constant))
-                                               .Build();
-    const TfToken name = HdTokens->displayOpacity;
-
-    return HdRetainedContainerDataSource::New(HdPrimvarsSchema::GetSchemaToken(), HdPrimvarsSchema::BuildRetained(1, &name, &opacity));
+    return withPrimvars(false, true);
 }
 
 SdfPath
@@ -147,7 +166,9 @@ TEST(NoMaterialFallback, BindsUnboundGeometryOnly)
                       { kBoundMesh, HdPrimTypeTokens->mesh, boundTo(kLook, HdTokens->full) },
                       { kVolume, HdPrimTypeTokens->volume, HdRetainedContainerDataSource::New() },
                       { kPoints, HdPrimTypeTokens->points, HdRetainedContainerDataSource::New() },
-                      { kTranslucentMesh, HdPrimTypeTokens->mesh, withDisplayOpacity() } });
+                      { kTranslucentMesh, HdPrimTypeTokens->mesh, withDisplayOpacity() },
+                      { kColoredMesh, HdPrimTypeTokens->mesh, withPrimvars(true, false) },
+                      { kColoredTranslucentMesh, HdPrimTypeTokens->mesh, withPrimvars(true, true) } });
     const HdSceneIndexBaseRefPtr filter = NoMaterialFallback::New(scene);
     ASSERT_TRUE(filter != nullptr);
 
@@ -155,6 +176,8 @@ TEST(NoMaterialFallback, BindsUnboundGeometryOnly)
     EXPECT_EQ(boundMaterial(filter, kUnboundMesh, HdTokens->preview), NoMaterialFallback::getMaterialPath());
     EXPECT_EQ(boundMaterial(filter, kPoints), NoMaterialFallback::getMaterialPath());
     EXPECT_EQ(boundMaterial(filter, kTranslucentMesh), NoMaterialFallback::getOpacityMaterialPath());
+    EXPECT_EQ(boundMaterial(filter, kColoredMesh), NoMaterialFallback::getColorMaterialPath());
+    EXPECT_EQ(boundMaterial(filter, kColoredTranslucentMesh), NoMaterialFallback::getColorOpacityMaterialPath());
 
     // A binding for a purpose the renderer may not draw with still counts as bound.
     EXPECT_TRUE(boundMaterial(filter, kBoundMesh).IsEmpty());
@@ -191,16 +214,35 @@ TEST(NoMaterialFallback, ListsAndAnnouncesTheMaterials)
     scene->AddPrims({ { kPoints, HdPrimTypeTokens->points, HdRetainedContainerDataSource::New() } });
     EXPECT_EQ(recorder.added.size(), count + 1);
 
-    const HdSceneIndexPrim prim = filter->GetPrim(material);
+    const SdfPath& colorMaterial = NoMaterialFallback::getColorMaterialPath();
+    const HdSceneIndexPrim prim = filter->GetPrim(colorMaterial);
     EXPECT_EQ(prim.primType, HdPrimTypeTokens->material);
     HdMaterialSchema schema = HdMaterialSchema::GetFromParent(prim.dataSource);
-    const HdMaterialNodeSchema reader = schema.GetMaterialNetwork().GetNodes().Get(material.AppendChild(TfToken("displayColorReader")).GetToken());
+    const HdMaterialNodeSchema reader = schema.GetMaterialNetwork().GetNodes().Get(colorMaterial.AppendChild(TfToken("displayColorReader")).GetToken());
     const HdTokenDataSourceHandle identifier = reader.GetNodeIdentifier();
     ASSERT_TRUE(identifier != nullptr);
     EXPECT_EQ(identifier->GetTypedValue(0.f), TfToken("UsdPrimvarReader_float3"));
     const HdSampledDataSourceHandle fallback = reader.GetParameters().Get(TfToken("fallback")).GetValue();
     ASSERT_TRUE(fallback != nullptr);
     EXPECT_EQ(fallback->GetValue(0.f), VtValue(GfVec3f(NoMaterialFallback::kDiffuseGrey)));
+}
+
+TEST(NoMaterialFallback, ShadesAPrimWithoutDisplayColorWithAConstant)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    const HdSceneIndexBaseRefPtr filter = NoMaterialFallback::New(scene);
+    ASSERT_TRUE(filter != nullptr);
+
+    for (const SdfPath& path : { NoMaterialFallback::getMaterialPath(), NoMaterialFallback::getOpacityMaterialPath() }) {
+        const HdSceneIndexPrim prim = filter->GetPrim(path);
+        const HdMaterialNetworkSchema network = HdMaterialSchema::GetFromParent(prim.dataSource).GetMaterialNetwork();
+        EXPECT_FALSE(bool(network.GetNodes().Get(path.AppendChild(TfToken("displayColorReader")).GetToken())));
+        const HdMaterialNodeSchema surface = network.GetNodes().Get(path.AppendChild(TfToken("surface")).GetToken());
+        const HdSampledDataSourceHandle diffuse = surface.GetParameters().Get(TfToken("diffuseColor")).GetValue();
+        ASSERT_TRUE(diffuse != nullptr);
+        EXPECT_EQ(diffuse->GetValue(0.f), VtValue(GfVec3f(NoMaterialFallback::kDiffuseGrey)));
+        EXPECT_FALSE(bool(surface.GetInputConnections().Get(TfToken("diffuseColor"))));
+    }
 }
 
 TEST(NoMaterialFallback, WidensBindingAndOpacityDirties)
@@ -220,6 +262,10 @@ TEST(NoMaterialFallback, WidensBindingAndOpacityDirties)
 
     recorder.rebound.clear();
     scene->DirtyPrims({ { kUnboundMesh, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayColor) } });
+    EXPECT_EQ(recorder.rebound.count(kUnboundMesh), 1u);
+
+    recorder.rebound.clear();
+    scene->DirtyPrims({ { kUnboundMesh, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->points) } });
     EXPECT_TRUE(recorder.rebound.empty());
 
     scene->AddPrims({ { kBoundMesh, HdPrimTypeTokens->mesh, HdRetainedContainerDataSource::New() } });

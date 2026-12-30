@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
@@ -103,8 +104,11 @@ namespace {
     }
 
     // Nodes are keyed by their full path, as the connections and the surface terminal name them.
+    // A reader of a missing primvar yields black in Cycles whatever its fallback says, so prims
+    // without displayColor get a constant diffuseColor instead of a reader.
     HdContainerDataSourceHandle
     buildMaterial(const SdfPath& material,
+                  bool readsColor,
                   bool readsOpacity)
     {
         const SdfPath surface = material.AppendChild(TfToken("surface"));
@@ -114,23 +118,38 @@ namespace {
 
         const HdDataSourceBaseHandle color = connection(colorReader, result);
         const HdDataSourceBaseHandle opacity = connection(opacityReader, result);
-        const TfToken inputNames[] = { TfToken("diffuseColor"), TfToken("opacity") };
-        const HdDataSourceBaseHandle inputs[] = { HdRetainedSmallVectorDataSource::New(1, &color), HdRetainedSmallVectorDataSource::New(1, &opacity) };
+        std::vector<TfToken> inputNames;
+        std::vector<HdDataSourceBaseHandle> inputs;
+        std::vector<TfToken> nodeNames { surface.GetToken() };
+        std::vector<HdDataSourceBaseHandle> nodes;
+        if (readsColor) {
+            inputNames.push_back(TfToken("diffuseColor"));
+            inputs.push_back(HdRetainedSmallVectorDataSource::New(1, &color));
+            nodeNames.push_back(colorReader.GetToken());
+            nodes.push_back(primvarReader("UsdPrimvarReader_float3", HdTokens->displayColor, VtValue(GfVec3f(kDiffuseGrey))));
+        }
+        if (readsOpacity) {
+            inputNames.push_back(TfToken("opacity"));
+            inputs.push_back(HdRetainedSmallVectorDataSource::New(1, &opacity));
+            nodeNames.push_back(opacityReader.GetToken());
+            nodes.push_back(primvarReader("UsdPrimvarReader_float", HdTokens->displayOpacity, VtValue(1.f)));
+        }
+        HdContainerDataSourceHandle parameters = HdRetainedContainerDataSource::New();
+        if (!readsColor) {
+            const TfToken diffuse("diffuseColor");
+            const HdDataSourceBaseHandle value = parameter(VtValue(GfVec3f(kDiffuseGrey)));
+            parameters = HdRetainedContainerDataSource::New(1, &diffuse, &value);
+        }
         const HdDataSourceBaseHandle surfaceNode = HdMaterialNodeSchema::Builder()
                                                        .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("UsdPreviewSurface")))
-                                                       .SetParameters(HdRetainedContainerDataSource::New())
-                                                       .SetInputConnections(HdRetainedContainerDataSource::New(readsOpacity ? 2 : 1, inputNames, inputs))
+                                                       .SetParameters(parameters)
+                                                       .SetInputConnections(HdRetainedContainerDataSource::New(inputNames.size(), inputNames.data(), inputs.data()))
                                                        .Build();
 
-        const TfToken nodeNames[] = { surface.GetToken(), colorReader.GetToken(), opacityReader.GetToken() };
-        const HdDataSourceBaseHandle nodes[] = {
-            surfaceNode,
-            primvarReader("UsdPrimvarReader_float3", HdTokens->displayColor, VtValue(GfVec3f(kDiffuseGrey))),
-            primvarReader("UsdPrimvarReader_float", HdTokens->displayOpacity, VtValue(1.f)),
-        };
+        nodes.insert(nodes.begin(), surfaceNode);
         const TfToken terminal("surface");
         const HdDataSourceBaseHandle network = HdMaterialNetworkSchema::Builder()
-                                                   .SetNodes(HdRetainedContainerDataSource::New(readsOpacity ? 3 : 2, nodeNames, nodes))
+                                                   .SetNodes(HdRetainedContainerDataSource::New(nodeNames.size(), nodeNames.data(), nodes.data()))
                                                    .SetTerminals(HdRetainedContainerDataSource::New(terminal, connection(surface, terminal)))
                                                    .Build();
         const TfToken context = HdMaterialSchemaTokens->universalRenderContext;
@@ -175,6 +194,18 @@ namespace {
         return bool(HdPrimvarsSchema::GetFromParent(primSource).GetPrimvar(HdTokens->displayOpacity));
     }
 
+    bool
+    hasDisplayColor(const HdContainerDataSourceHandle& primSource)
+    {
+        return bool(HdPrimvarsSchema::GetFromParent(primSource).GetPrimvar(HdTokens->displayColor));
+    }
+
+    bool
+    isFallbackMaterial(const SdfPath& path)
+    {
+        return (path == getMaterialPath()) || (path == getOpacityMaterialPath()) || (path == getColorMaterialPath()) || (path == getColorOpacityMaterialPath());
+    }
+
     class FallbackFilter;
     typedef TfRefPtr<FallbackFilter> FallbackFilterRefPtr;
 
@@ -194,6 +225,12 @@ namespace {
             if (path == getOpacityMaterialPath()) {
                 return { HdPrimTypeTokens->material, _opacityMaterial };
             }
+            if (path == getColorMaterialPath()) {
+                return { HdPrimTypeTokens->material, _colorMaterial };
+            }
+            if (path == getColorOpacityMaterialPath()) {
+                return { HdPrimTypeTokens->material, _colorOpacityMaterial };
+            }
             if (path == getScopePath()) {
                 return { TfToken(), HdRetainedContainerDataSource::New() };
             }
@@ -201,18 +238,20 @@ namespace {
             if (!takesFallback(prim.primType) || !prim.dataSource || hasBinding(prim.dataSource)) {
                 return prim;
             }
-            prim.dataSource = HdOverlayContainerDataSource::New(hasDisplayOpacity(prim.dataSource) ? _opacityBindings : _bindings, prim.dataSource);
+            const bool opacity = hasDisplayOpacity(prim.dataSource);
+            const HdContainerDataSourceHandle& bindings = hasDisplayColor(prim.dataSource) ? (opacity ? _colorOpacityBindings : _colorBindings) : (opacity ? _opacityBindings : _bindings);
+            prim.dataSource = HdOverlayContainerDataSource::New(bindings, prim.dataSource);
 
             return prim;
         }
 
         SdfPathVector GetChildPrimPaths(const SdfPath& path) const override
         {
-            if ((path == getMaterialPath()) || (path == getOpacityMaterialPath())) {
+            if (isFallbackMaterial(path)) {
                 return SdfPathVector();
             }
             if (path == getScopePath()) {
-                return SdfPathVector { getMaterialPath(), getOpacityMaterialPath() };
+                return SdfPathVector { getMaterialPath(), getOpacityMaterialPath(), getColorMaterialPath(), getColorOpacityMaterialPath() };
             }
             SdfPathVector children = _GetInputSceneIndex()->GetChildPrimPaths(path);
             if (path.IsAbsoluteRootPath() && (std::find(children.begin(), children.end(), getScopePath()) == children.end())) {
@@ -249,6 +288,8 @@ namespace {
             added.emplace_back(getScopePath(), TfToken());
             added.emplace_back(getMaterialPath(), HdPrimTypeTokens->material);
             added.emplace_back(getOpacityMaterialPath(), HdPrimTypeTokens->material);
+            added.emplace_back(getColorMaterialPath(), HdPrimTypeTokens->material);
+            added.emplace_back(getColorOpacityMaterialPath(), HdPrimTypeTokens->material);
             _SendPrimsAdded(added);
         }
 
@@ -270,8 +311,11 @@ namespace {
                            const HdSceneIndexObserver::DirtiedPrimEntries& entries) override
         {
             // Whether the fallback binding is overlaid, and which, follows any purpose's binding
-            // and displayOpacity, so a dirty of either dirties all of materialBindings.
-            static const HdDataSourceLocatorSet kDependencies = { HdMaterialBindingsSchema::GetDefaultLocator(), HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity) };
+            // and the displayOpacity and displayColor primvars, so a dirty of any dirties all of
+            // materialBindings.
+            static const HdDataSourceLocatorSet kDependencies = { HdMaterialBindingsSchema::GetDefaultLocator(),
+                                                                  HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity),
+                                                                  HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayColor) };
             static const HdDataSourceLocator& kBindings = HdMaterialBindingsSchema::GetDefaultLocator();
             bool widened = false;
             for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
@@ -297,18 +341,26 @@ namespace {
     private:
         explicit FallbackFilter(const HdSceneIndexBaseRefPtr& input)
             : HdSingleInputFilteringSceneIndexBase(input)
-            , _material(buildMaterial(getMaterialPath(), false))
-            , _opacityMaterial(buildMaterial(getOpacityMaterialPath(), true))
+            , _material(buildMaterial(getMaterialPath(), false, false))
+            , _opacityMaterial(buildMaterial(getOpacityMaterialPath(), false, true))
+            , _colorMaterial(buildMaterial(getColorMaterialPath(), true, false))
+            , _colorOpacityMaterial(buildMaterial(getColorOpacityMaterialPath(), true, true))
             , _bindings(buildBindings(getMaterialPath()))
             , _opacityBindings(buildBindings(getOpacityMaterialPath()))
+            , _colorBindings(buildBindings(getColorMaterialPath()))
+            , _colorOpacityBindings(buildBindings(getColorOpacityMaterialPath()))
         {
             SetDisplayName("Natron: fallback material for unbound geometry");
         }
 
         const HdContainerDataSourceHandle _material;
         const HdContainerDataSourceHandle _opacityMaterial;
+        const HdContainerDataSourceHandle _colorMaterial;
+        const HdContainerDataSourceHandle _colorOpacityMaterial;
         const HdContainerDataSourceHandle _bindings;
         const HdContainerDataSourceHandle _opacityBindings;
+        const HdContainerDataSourceHandle _colorBindings;
+        const HdContainerDataSourceHandle _colorOpacityBindings;
         mutable std::mutex _mutex;
         bool _announced = false;
     };
@@ -326,6 +378,22 @@ const SdfPath&
 getOpacityMaterialPath()
 {
     static const SdfPath path = getScopePath().AppendChild(TfToken("NoMaterialOpacity"));
+
+    return path;
+}
+
+const SdfPath&
+getColorMaterialPath()
+{
+    static const SdfPath path = getScopePath().AppendChild(TfToken("NoMaterialColor"));
+
+    return path;
+}
+
+const SdfPath&
+getColorOpacityMaterialPath()
+{
+    static const SdfPath path = getScopePath().AppendChild(TfToken("NoMaterialColorOpacity"));
 
     return path;
 }

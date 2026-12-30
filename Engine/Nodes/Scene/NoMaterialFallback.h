@@ -41,9 +41,11 @@ NATRON_NAMESPACE_ENTER
  * Each render delegate has its own look for unbound geometry, at levels far apart under the same
  * light. This filter binds every mesh, basis curve, NURBS and point prim that has no non-empty
  * binding for any purpose to a material the filter itself holds: a UsdPreviewSurface at its
- * defaults whose diffuseColor reads displayColor, kDiffuseGrey where the primvar is missing. A
- * prim with displayOpacity is bound to getOpacityMaterialPath() instead, whose opacity reads it
- * too; the plain material leaves opacity unconnected, as a connected opacity makes Storm draw the
+ * defaults. A prim with a displayColor primvar gets a material whose diffuseColor reads it
+ * (getColorMaterialPath()); any other gets a constant kDiffuseGrey, as Cycles reads black from a
+ * reader whose primvar is missing. A prim with displayOpacity is bound to the variant whose
+ * opacity reads it too (getOpacityMaterialPath(), getColorOpacityMaterialPath()); the others
+ * leave opacity unconnected, as a connected opacity makes Storm draw the
  * prim as translucent. Natron Utility shades unbound geometry through the same network itself.
  *
  * The materials and the bindings exist only in the render index: the stage, USDWrite and the
@@ -56,6 +58,10 @@ const float kDiffuseGrey = 0.5f;
 const PXR_NS::SdfPath& getMaterialPath();
 
 const PXR_NS::SdfPath& getOpacityMaterialPath();
+
+const PXR_NS::SdfPath& getColorMaterialPath();
+
+const PXR_NS::SdfPath& getColorOpacityMaterialPath();
 
 // Puts the filter on every Storm, Cycles and MoonRay render index made from now on. Once per
 // process; MT-safe.

@@ -288,6 +288,27 @@ public:
     std::shared_ptr<const GeoMaterialAssignment> materialBindings() const;
 
     /**
+     * @brief Moves the served geometry by the world-space @p delta, row vectors as GfMatrix4d
+     * applies it: every prim outside a prototype that carries an xform, other than a typeless one,
+     * serves its flattened world matrix times @p delta, with resetXformStack. Prims inside a
+     * prototype follow their instancer. The delta is never baked into the built prims, so it
+     * stays across update() and commit(), which serve their new prims moved and send the notices
+     * they would send without it.
+     *
+     * Notices: setting a new delta, changing it or clearing it dirties each moved prim at xform
+     * alone, and those dirties count in dirtyCounts().xform. Setting the delta served now sends
+     * nothing. Needs the stage lock held exclusively, like update().
+     **/
+    void setPreviewTransform(const PXR_NS::GfMatrix4d& delta);
+    void clearPreviewTransform();
+
+    /** @brief Whether a preview transform is set. Any thread. */
+    bool hasPreviewTransform() const;
+
+    /** @brief The preview transform set now, the identity when none is. Any thread. */
+    PXR_NS::GfMatrix4d previewTransform() const;
+
+    /**
      * @brief How many prims update() has removed and added since this scene index was made,
      * whether sent as notices or, before anything observed it, left for the first observer to
      * find. Either rising once it is observed means Hydra rebuilt prims rather than editing them
@@ -358,6 +379,9 @@ private:
                                                 bool adopt,
                                                 bool diffDirties) const;
 
+    // Serves @p preview (none when null) and dirties the xform of every prim it moves.
+    void servePreview(std::shared_ptr<const PXR_NS::GfMatrix4d> preview);
+
     void publish(const Prepared& prepared,
                  const std::function<void(const PXR_NS::HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding);
 
@@ -369,6 +393,7 @@ private:
     std::shared_ptr<const Snapshot> _snapshot;
     std::shared_ptr<const GeoMaterialAssignment> _assignment;
     std::shared_ptr<const Bindings> _bindings;
+    std::shared_ptr<const PXR_NS::GfMatrix4d> _preview;
     std::atomic<std::size_t> _removedNotices { 0 };
     std::atomic<std::size_t> _addedNotices { 0 };
     std::atomic<std::size_t> _generation { 0 };

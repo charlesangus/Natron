@@ -61,7 +61,7 @@ Suites are the `--tests` regex plus every suite defined in a test source the bra
   - approach: Accept `--target <name>`, repeatable, and pass the names to the build step as `cmake --build <dir> --target a b`, or the ninja equivalent the script uses. Without it, nothing changes.
   - verify: `tools/ci/local/build.sh fast --tests --target Tests` in the devshell builds `build/fast/Tests/Tests` and leaves the app binary untouched (mtime unchanged). Without `--target`, the full build is unchanged.
   - size: M
-- [ ] M1182.P2.T2 — Add the quick path to remote-build.yml
+- [x] M1182.P2.T2 — Add the quick path to remote-build.yml
   - files: .github/workflows/remote-build.yml (inputs near line 74; jobs `remote-build`, `package`, `ctest`, `results`, `gui-matrix`, `gui`)
   - approach: Add inputs `quick` (boolean) and `build_targets` (string). When `quick` is true, skip package, ctest, results, gui-matrix and gui (`if: ${{ !inputs.quick }}`), and add one `quick` job that needs `[dev-image, assets-lookup]`. Its steps:
     1. Format check on changed lines vs the merge base, plus shellcheck on changed shell scripts. Reuse checks.yml's commands, and fail fast.

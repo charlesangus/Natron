@@ -1009,7 +1009,7 @@ future core work has solid ground to build on.
 | M938 | Paint Preview Follows Upstream Rewiring | doing | - | natron-executor-2 | E9 | F59 |  | [M938-paint-preview-follows-upstream-rewiring.md](PLAN/MILESTONES/M938-paint-preview-follows-upstream-rewiring.md) |
 | M939 | Cubic Curve Slopes Independent Of Edit Order | todo | M369 |  | E14 |  |  | [M939-cubic-curve-slopes-independent-of-edit-order.md](PLAN/MILESTONES/M939-cubic-curve-slopes-independent-of-edit-order.md) |
 | M940 | Read Stamps In Downstream Cache Keys | done | - | natron-executor-3 | E14 | F58 |  | [M940-read-stamps-in-downstream-cache-keys.md](PLAN/MILESTONES/M940-read-stamps-in-downstream-cache-keys.md) |
-| M941 | Geometry Labels Only When Shown | todo | M868 |  | E9 | F59 |  | [M941-geometry-labels-only-when-shown.md](PLAN/MILESTONES/M941-geometry-labels-only-when-shown.md) |
+| M941 | Geometry Labels Only When Shown | doing | M868 | natron-executor-2 | E9 | F59 |  | [M941-geometry-labels-only-when-shown.md](PLAN/MILESTONES/M941-geometry-labels-only-when-shown.md) |
 | M942 | Knob YAML Rejects Unknown Keys | todo | - |  | E14 |  |  | [M942-knob-yaml-rejects-unknown-keys.md](PLAN/MILESTONES/M942-knob-yaml-rejects-unknown-keys.md) |
 | M943 | Reserved Project Knob Names | todo | - |  | E14 |  |  | [M943-reserved-project-knob-names.md](PLAN/MILESTONES/M943-reserved-project-knob-names.md) |
 | M944 | Polyhedral Keyer | todo | M317 |  | E3 | F63 |  | [M944-polyhedral-keyer.md](PLAN/MILESTONES/M944-polyhedral-keyer.md) |
@@ -1226,7 +1226,7 @@ future core work has solid ground to build on.
 | M1160 | Curve Cook Test Flakes | doing | M489, M490 | natron-executor-5 | E26 | F32 |  | [M1160-curve-cook-test-flakes.md](PLAN/MILESTONES/M1160-curve-cook-test-flakes.md) |
 | M1161 | Zero Shutter Warning | todo | - |  | E9 |  |  | [M1161-zero-shutter-warning.md](PLAN/MILESTONES/M1161-zero-shutter-warning.md) |
 | M1162 | GPU Map Range Recording | todo | M294 |  | E5 |  |  | [M1162-gpu-map-range-recording.md](PLAN/MILESTONES/M1162-gpu-map-range-recording.md) |
-| M1163 | Node Transforms In Viewer | todo | - |  | E9 | F59 |  | [M1163-node-transforms-in-viewer.md](PLAN/MILESTONES/M1163-node-transforms-in-viewer.md) |
+| M1163 | Node Transforms In Viewer | doing | - | natron-executor-2 | E9 | F59 |  | [M1163-node-transforms-in-viewer.md](PLAN/MILESTONES/M1163-node-transforms-in-viewer.md) |
 | M1164 | Double-Click Edit Targets | todo | M1163 |  | E9 | F59 |  | [M1164-double-click-edit-targets.md](PLAN/MILESTONES/M1164-double-click-edit-targets.md) |
 | M1165 | Expose Remaining MoonRay Settings | todo |  |  |  |  |  | [M1165-expose-remaining-moonray-settings.md](PLAN/MILESTONES/M1165-expose-remaining-moonray-settings.md) |
 | M1166 | Material Graph Names And Layout | doing | - | natron-executor-7 | E9 | F67 |  | [M1166-material-graph-names-and-layout.md](PLAN/MILESTONES/M1166-material-graph-names-and-layout.md) |

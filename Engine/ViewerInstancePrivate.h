@@ -813,6 +813,9 @@ public:
     NodeWPtr geometryPaintPreview;
     // geometryPaintPreview while it applies; the node this viewer is registered with.
     NodeWPtr geometryPaintPreviewApplied;
+    // LoopEnd::getGraphGeneration() at the last refreshGeometryPaintPreview(), 0 for never; while it
+    // has not moved, no rewiring can have changed whether the preview applies. Main thread only.
+    U64 geometryPaintPreviewCheckedGeneration = 0;
 
     // Keeps the nodes' memoized layers for this viewer's evaluations apart from other evaluators'.
     const U64 sceneContextId = SceneEvaluationContext::makeId();

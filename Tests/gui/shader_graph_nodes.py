@@ -122,7 +122,7 @@ try:
         root.centerOn(centre)
         QApplication.processEvents()
         pos = QPointF(root.mapFromScene(centre))
-        event = QMouseEvent(QEvent.MouseButtonDblClick, pos, Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier)
+        event = QMouseEvent(QEvent.MouseButtonDblClick, pos, root.viewport().mapToGlobal(pos), Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier)
         QApplication.sendEvent(root.viewport(), event)
         QApplication.processEvents()
         return show_graph_tab(group.getLabel())
@@ -168,7 +168,7 @@ try:
     def hover(graph, scene_pos):
         """Moves the mouse over scene_pos with no button down and returns the graph's cursor."""
         pos = QPointF(graph.mapFromScene(scene_pos))
-        event = QMouseEvent(QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+        event = QMouseEvent(QEvent.MouseMove, pos, graph.viewport().mapToGlobal(pos), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
         QApplication.sendEvent(graph.viewport(), event)
         QApplication.processEvents()
         return graph.cursor().shape()

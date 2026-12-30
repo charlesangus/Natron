@@ -283,6 +283,7 @@ public:
         , userColor { 0., 0., 0. }
         , overlayColorSet(false)
         , overlayColor { 0., 0., 0. }
+        , knobGuiHeights()
         , nativeOverlays()
         , transformInteracts()
         , nodeCreated(false)
@@ -372,6 +373,14 @@ public:
      * it only while writing the input arrays: nothing called under it may emit or call out.
      **/
     std::unique_lock<QMutex> lockRenderStarts(bool* rendering);
+
+    /**
+     * @brief lockRenderStarts() for an edit of the outputs, which an output whose input edit was
+     * queued makes on this node whether or not a render holds this node too. Only a render holding
+     * this node dequeues it, so the edit is queued only then: otherwise nothing would ever commit
+     * it and the walks downstream, which read the committed outputs, would miss it for good.
+     **/
+    std::unique_lock<QMutex> lockOutputEditStarts(bool* queued);
 
     Node* _publicInterface;
     NodeCollectionWPtr group;
@@ -658,6 +667,7 @@ public:
     double userColor[3];
     bool overlayColorSet;
     double overlayColor[3];
+    std::map<std::string, int> knobGuiHeights;
     std::list<HostOverlayKnobsPtr> nativeOverlays;
     std::list<TransformInteractWeakKnobs> transformInteracts;
     bool nodeCreated;

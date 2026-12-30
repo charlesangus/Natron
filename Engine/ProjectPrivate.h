@@ -84,6 +84,7 @@ public:
     std::atomic<qint64> projectCreationTime;
     std::list<Format> builtinFormats;
     std::list<Format> additionalFormats; //< added by the user
+    int automaticFormat = -1; //< index in additionalFormats of the one setProjectFormat() added, or -1; under formatMutex
     std::atomic<U64> formatsGeneration { 0 }; //< moves whenever builtinFormats or additionalFormats change
     mutable QRecursiveMutex formatMutex;
 
@@ -116,6 +117,7 @@ public:
     KnobChoicePtr viewerView;
     ProjectColorManagementPtr colorManagement;
     bool suppressColorManagementRefresh; // main thread only
+    int autoSaveSuppressions = 0; //< see Project::AutoSaveSuppressor; main thread only
     U64 loadedOCIOConfigStamp = 0; //< stamp of the config file last loaded, 0 for a built-in one; main thread only
     mutable QMutex ocioConfigErrorMutex;
     std::string ocioConfigError; // non-empty while the OCIO override cannot be loaded
@@ -145,6 +147,8 @@ public:
     TimeLinePtr timeline; // global timeline
     bool autoSetProjectFormat;
     bool layersKnobRefreshQueued; // main thread only
+    mutable QMutex serializationFilterMutex;
+    std::function<void(Serialization::ProjectSerialization*)> serializationFilter;
     mutable QMutex isLoadingProjectMutex;
     bool isLoadingProject; //< true when the project is loading
     bool isLoadingProjectInternal; //< true when loading the internal project (not gui)
@@ -222,6 +226,7 @@ public:
 
     bool restoreFromSerializedData(qint64 creationDate,
                                    const std::list<Format>& serializedAdditionalFormats,
+                                   int serializedAutomaticFormat,
                                    const std::list<LayerRegistryEntry>& serializedLayers,
                                    const std::list<Serialization::KnobSerialization>& projectSerializedValues,
                                    const std::list<Serialization::GroupKnobSerialization>& userPages,

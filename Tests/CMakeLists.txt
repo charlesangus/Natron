@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h ImageFileTestUtils.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h Native/PyroMicrosolverTestSupport.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -32,6 +32,7 @@ set(Tests_SOURCES
     AddLayers_Test.cpp
     AddLayersRender_Test.cpp
     BaseTest.cpp
+    ImageFileTestUtils.cpp
     CacheDiskTier_Test.cpp
     CacheDiskTierProcess_Test.cpp
     CacheHostTier_Test.cpp
@@ -97,6 +98,7 @@ set(Tests_SOURCES
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
+    GeoAttribDelete_Test.cpp
     GeoAttribPromote_Test.cpp
     GeoAttribRamp_Test.cpp
     GeoAttribOps_Test.cpp
@@ -137,6 +139,8 @@ set(Tests_SOURCES
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
+    GeoPinSolve_Test.cpp
+    GeoPin_Test.cpp
     GeoPolyBevel_Test.cpp
     GeoPolyReduce_Test.cpp
     GeoRemesh_Test.cpp
@@ -157,12 +161,15 @@ set(Tests_SOURCES
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
+    GeoUVEditOps_Test.cpp
+    GeoUVEdit_Test.cpp
     GeoUVFlatten_Test.cpp
     GeoUVFlattenSolver_Test.cpp
     GeoUVIslands_Test.cpp
     GeoUVLayout_Test.cpp
     GeoUVPack_Test.cpp
     GeoUVProject_Test.cpp
+    GeoUVView_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
     VDBConvert_Test.cpp
@@ -172,13 +179,14 @@ set(Tests_SOURCES
     VDBSdfOps_Test.cpp
     VDBWrite_Test.cpp
     GeoVDBDisplayMesh_Test.cpp
-    GeoWrangleParams_Test.cpp
-    GeoWrangle_Test.cpp
-    VolumeWrangle_Test.cpp
+    GeoKernelParams_Test.cpp
+    GeoKernel_Test.cpp
+    VolumeKernel_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
-    GlobalModeKind_Test.cpp
-    GlobalModeStroke_Test.cpp
+    EditModeKind_Test.cpp
+    EditModeStroke_Test.cpp
+    EditModeRuler_Test.cpp
     GpuContext_Test.cpp
     GpuMemberTiming_Test.cpp
     GpuPlacement_Test.cpp
@@ -284,11 +292,22 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
-    Gpu/GeoWrangleGpu_Test.cpp
+    Gpu/SparseTileFieldGpu_Test.cpp
+    Gpu/PyroAdvectGpu_Test.cpp
+    Gpu/PyroPressureGpu_Test.cpp
+    Gpu/PyroProjectGpu_Test.cpp
+    Gpu/GeoKernelGpu_Test.cpp
     Ai/AiSettings_Test.cpp
-    Ai/OrtLoader_Test.cpp
-    Ai/OrtTelemetry_Test.cpp
+    PhotoMetadata_Test.cpp
+    PhotoCatalog_Test.cpp
+    PhotoExport_Test.cpp
+    PhotoFilter_Test.cpp
+    PhotoTakes_Test.cpp
+    PhotoTemplates_Test.cpp
+    PhotoThumbnailRenderer_Test.cpp
     Ai/InferenceSession_Test.cpp
+    Ai/NcnnBackend_Test.cpp
+    Ai/OpenVinoBackend_Test.cpp
     Ai/TiledInference_Test.cpp
     Ai/ModelRegistry_Test.cpp
     Ai/ModelDownloader_Test.cpp
@@ -329,6 +348,7 @@ set(Tests_SOURCES
     Serialization/ProjectEquivalence.cpp
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
+    PyContainerGroup_Test.cpp
     PyLinks_Test.cpp
     PyStaleHandles_Test.cpp
     PyPlugExport_Test.cpp
@@ -365,6 +385,7 @@ set(Tests_SOURCES
     RequestPassPixelRoI_Test.cpp
     RotoFeatherBanding_Test.cpp
     RotoFeatherDrag_Test.cpp
+    RenderOutput_Test.cpp
     RotoLayer_Test.cpp
     SchedulerAbortLatency_Test.cpp
     SchedulerEquivalence_Test.cpp
@@ -429,6 +450,7 @@ list(APPEND Tests_SOURCES ${Tests_SCENE_SOURCES})
 # They include OpenUSD's headers, which need the full Python API (see Engine/CMakeLists.txt).
 set_source_files_properties(${Tests_SCENE_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 add_executable(Tests ${Tests_HEADERS} ${Tests_SOURCES})
+add_dependencies(Tests NatronRenderer)
 target_link_libraries(Tests
     PRIVATE
         NatronEngine
@@ -440,6 +462,9 @@ target_link_libraries(Tests
         openMVG
         rawspeed::rawspeed
         lensfun::lensfun
+        Exiv2::exiv2lib
+        SQLite::SQLite3
+        Qt::Gui
         # The scene tests inspect payloads through USD directly; NatronEngine links it privately.
         ${NATRON_USD_ENGINE_LIBRARIES}
         # Scene/StormVolumeDefaultMaterial_Test.cpp writes the .vdb files it reads.
@@ -462,9 +487,6 @@ unset(_natron_mtlx_lib)
 # MtlxParity.cpp probes the X display itself, since MaterialX exits the process without one.
 target_link_libraries(Tests PRIVATE ${X11_LIBRARIES})
 natron_link_embedded_python(Tests)
-# Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
-# executable only exports what a linked library happens to reference unless told to.
-target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=getaddrinfo,--export-dynamic-symbol=connect")
 # TestExitReport.cpp replaces these for the libraries too.
 target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 if(NATRON_GPU)
@@ -484,6 +506,10 @@ if(NATRON_GPU)
     # Markesteijn green minima and maxima are held to.
     slang_add_kernel(raw_test_markesteijn_minmax_serial ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels/demosaic_markesteijn.slang ENTRY markesteijn_minmax_serial)
     target_link_libraries(Tests PRIVATE raw_test_markesteijn_minmax_serial)
+    # Native/PyroMicrosolverStep_Test registers this at run time as its test microsolvers' kernel.
+    # -fp-mode precise keeps slangc from contracting a * b + c, which the C++ twin never fuses.
+    slang_add_kernel(pyro_microsolver_test_add ${CMAKE_CURRENT_SOURCE_DIR}/Gpu/kernels/pyro_microsolver_test.slang ENTRY pyro_microsolver_test_add FLAGS -fp-mode precise)
+    target_link_libraries(Tests PRIVATE pyro_microsolver_test_add)
 endif()
 # Compiler, build type and the flags that set optimisation and FMA contraction, so fast
 # (Release at -O1), release (RelWithDebInfo) and debug builds stamp distinct goldens.
@@ -517,8 +543,6 @@ target_compile_definitions(Tests
         NATRON_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/.."
         NATRON_TESTS_PYTHON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/python"
         NATRON_TESTS_CIMG_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/../build/assets/CImg/CImg.h"
-        # Tests/Ai loads this ONNX Runtime directly, whatever the Preferences say.
-        NATRON_TESTS_ONNXRUNTIME_DIR="${NATRON_ONNXRUNTIME_ROOT}"
         NATRON_TEST_OFX_PLUGIN_DIR="${NATRON_TEST_OFX_PLUGIN_DIR}"
         NATRON_TESTS_NATRON_MERGE="$<TARGET_FILE:natron-merge>"
 )
@@ -553,7 +577,10 @@ set(GuiTests_SOURCES
     ColorKnobUndoMerge_Test.cpp
     ColorModeDiscWidget_Test.cpp
     ColorPickerLabel_Test.cpp
-    ColorTrackballGlobalMode_Test.cpp
+    EditModeController_Test.cpp
+    EditModeHoldTracker_Test.cpp
+    EditModePieMenu_Test.cpp
+    EditModePieModel_Test.cpp
     ColorTrackballHud_Test.cpp
     ColorTrackballReveal_Test.cpp
     ColorTrackballTarget_Test.cpp
@@ -569,18 +596,26 @@ set(GuiTests_SOURCES
     GeoDisplayMarkers_Test.cpp
     GeoSpreadsheetModel_Test.cpp
     GeoTransformHandles_Test.cpp
-    GlobalModeTargeting_Test.cpp
+    EditModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
+    HotboxMenu_Test.cpp
+    KernelCodeEditEditing_Test.cpp
+    KernelCodeEditSync_Test.cpp
+    KernelCompletion_Test.cpp
+    KernelSyntaxHighlighter_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp
+    KnobLabelGestures_Test.cpp
     KnobUndoHash_Test.cpp
+    PhotoLibraryModel_Test.cpp
     LayerChannelRow_Test.cpp
     MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
+    NodeGraphAnchorCycle_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
     NodeGraphItemGrid_Test.cpp
@@ -590,7 +625,9 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGraphViewHistory_Test.cpp
     NodeGuiForcedBadge_Test.cpp
+    NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
@@ -618,11 +655,11 @@ set(GuiTests_SOURCES
     TabMenuBridge_Test.cpp
     TextRenderer_Test.cpp
     ThemedIcon_Test.cpp
-    TransformGroupGlobalModeTarget_Test.cpp
+    TransformGroupEditModeTarget_Test.cpp
     UndoHistory_Test.cpp
     USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
-    ValueKnobGlobalModeTarget_Test.cpp
+    ValueKnobEditModeTarget_Test.cpp
     VerticalLayout_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp
@@ -634,6 +671,8 @@ set(GuiTests_SOURCES
 # QAbstractItemModelTester checks the item models.
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
+# PhotoLibraryModel_Test renders takes through it.
+add_dependencies(GuiTests NatronRenderer)
 # Build their scenes with OpenUSD, whose headers need the full Python API.
 set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp SceneViewportCamera_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
@@ -644,6 +683,7 @@ target_link_libraries(GuiTests
         Qt::Widgets
         Qt::Test
         Python3::Python
+        Exiv2::exiv2lib
         ${NATRON_USD_ENGINE_LIBRARIES}
         usdVol
 )

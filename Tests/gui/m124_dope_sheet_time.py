@@ -132,7 +132,7 @@ try:
         return rect.center().y() if rect.isValid() and rect.height() > 0 else None
 
     def mouse(view, kind, x, y, button, buttons):
-        QApplication.sendEvent(view, QMouseEvent(kind, QPointF(x, y), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(view, QMouseEvent(kind, QPointF(x, y), view.mapToGlobal(QPointF(x, y)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def zoom_out(view):

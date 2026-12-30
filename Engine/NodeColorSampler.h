@@ -137,7 +137,8 @@ bool renderNodeImageOverWindow(const NodePtr& node,
  *
  * Returns false, leaving rgba untouched, for a null, deactivated, disabled or deep node, a node with
  * a mandatory input disconnected, a pixelRect that misses the region of definition, or a failed render.
- * abortInfo stops the render as for renderNodeImage(), and the call then returns false.
+ * abortInfo stops the render as for renderNodeImage(), and the call then returns false. node renders
+ * under context, as for renderNodeImageOverWindow().
  **/
 bool sampleNodeColor(const NodePtr& node,
                      double time,
@@ -146,7 +147,8 @@ bool sampleNodeColor(const NodePtr& node,
                      const RectI& pixelRect,
                      const ImageLayerDesc& layer,
                      float rgba[4],
-                     const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr());
+                     const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr(),
+                     const RenderContextPtr& context = RenderContextPtr());
 
 /**
  * @brief The channels of layer (RGBA unless given) of the pixel of node's input inputNb that holds

@@ -48,7 +48,7 @@ file(GLOB_RECURSE NatronEngineNodes_HEADERS Nodes/*.h)
 file(GLOB_RECURSE NatronEngineNodes_SOURCES Nodes/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineNodes_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineNodes_SOURCES})
-# Engine/Ai/ is the ONNX Runtime inference layer the AI nodes share.
+# Engine/Ai/ is the inference layer the AI nodes share, behind InferenceBackend.
 file(GLOB NatronEngineAi_HEADERS Ai/*.h)
 file(GLOB NatronEngineAi_SOURCES Ai/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineAi_HEADERS})
@@ -88,6 +88,16 @@ file(GLOB NatronEngineGeo_HEADERS Geo/*.h)
 file(GLOB NatronEngineGeo_SOURCES Geo/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineGeo_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineGeo_SOURCES})
+# Engine/Geo/Sparse/ is the sparse tile grid the volume solvers run on.
+file(GLOB NatronEngineGeoSparse_HEADERS Geo/Sparse/*.h)
+file(GLOB NatronEngineGeoSparse_SOURCES Geo/Sparse/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineGeoSparse_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineGeoSparse_SOURCES})
+# Engine/Geo/Pyro/ is the pyro library: sourcing and rasterising points into volumes.
+file(GLOB NatronEngineGeoPyro_HEADERS Geo/Pyro/*.h)
+file(GLOB NatronEngineGeoPyro_SOURCES Geo/Pyro/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineGeoPyro_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineGeoPyro_SOURCES})
 # Engine/Kernel/ is the context-neutral kernel language front end and bytecode; no Geo types.
 file(GLOB NatronEngineKernel_HEADERS Kernel/*.h)
 file(GLOB NatronEngineKernel_SOURCES Kernel/*.cpp)
@@ -97,6 +107,10 @@ file(GLOB NatronEngineOptics_HEADERS Optics/*.h)
 file(GLOB NatronEngineOptics_SOURCES Optics/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineOptics_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineOptics_SOURCES})
+file(GLOB NatronEnginePhoto_HEADERS Photo/*.h)
+file(GLOB NatronEnginePhoto_SOURCES Photo/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEnginePhoto_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEnginePhoto_SOURCES})
 # Engine/Flow/ is the optical-flow library. It knows nothing of nodes, images or Qt.
 file(GLOB NatronEngineFlow_HEADERS Flow/*.h)
 file(GLOB NatronEngineFlow_SOURCES Flow/*.cpp)
@@ -111,6 +125,10 @@ file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometr
 set_source_files_properties(${NatronEngineGeometry_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # Releases the Python lock only if its caller holds it, which the limited API cannot ask.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# The segmentation prompt encodings must match their float32 reference bit for bit, and a fused
+# multiply-add moves click-disk edges. GCC ignores #pragma STDC FP_CONTRACT and, in the gnu++
+# dialect CMake picks, contracts across statements, so only the flag holds.
+set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Ai/Segmentation.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 # Its camera menus list the scene inputs' cameras through the USD menu helpers.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Transform/CardProject25D.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 
@@ -262,27 +280,36 @@ qt_add_resources(NatronEngine KernelCatalogue
 set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribCreate.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribDelete.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribPromote.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoFuse.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyExtrude.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoBoolean.md
-    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoWrangle.md
-    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Filter/docs/ImageWrangle.md
-    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeWrangle.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoKernel.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Filter/docs/ImageKernel.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeKernel.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBSmoothSDF.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBReshapeSDF.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBCombine.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBAnalysis.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBActivate.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBRename.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBVectorMerge.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBVectorSplit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBWrite.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeVisualize.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeBlur.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeSharpen.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPython.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoEdit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribPaint.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoToUSD.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVFlatten.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVLayout.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVEdit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTexturePaint.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTransform.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPin.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVProject.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrimitive.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribTransfer.md
@@ -314,6 +341,22 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Particles/docs/ParticleKernelGraph.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroBuoyancy.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroDiffuse.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroDissipate.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroDisturb.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroFieldForce.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroFieldKernel.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroMerge.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSharpen.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroShred.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSolver.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSource.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSpeedLimit.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroTurbulence.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroVortexConfine.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroWind.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/VolumeRasterizeAttributes.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDOpenPBR.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
@@ -350,17 +393,19 @@ target_link_libraries(NatronEngine
         Freetype::Freetype
         OpenColorIO::OpenColorIO
         $<$<BOOL:${NATRON_GPU}>:NatronGpu>
-        onnxruntime::headers
         CDT
         predicates
         # Public: Geo/GeoVDB.h names openvdb's types, and the tests and the GUI include it.
         OpenVDB::openvdb
     PRIVATE
         ${SHIBOKEN_LIB}
+        ncnn
+        openvino::runtime
         ${PYSIDE_LIB}
         OpenImageIO::OpenImageIO
         LCMS2::LCMS2
         Qt::Core
+        Qt::Gui
         Qt::Concurrent
         Qt::Network
         Python3::Module
@@ -374,6 +419,8 @@ target_link_libraries(NatronEngine
         tess
         rawspeed::rawspeed
         lensfun::lensfun
+        Exiv2::exiv2lib
+        SQLite::SQLite3
         ZLIB::ZLIB
         ${CMAKE_DL_LIBS}
         ${NATRON_USD_ENGINE_LIBRARIES}
@@ -475,6 +522,8 @@ target_include_directories(NatronEngine
         ../libs/SequenceParsing
         ../libs/xxhash
         ${X11_INCLUDE_DIR}
+        # ncnn's exported target only adds include/ncnn, and the sources include <ncnn/...>.
+        ${NATRON_NCNN_ROOT}/include
 )
 if(NATRON_GPU)
     target_compile_definitions(NatronEngine PUBLIC NATRON_HAVE_GPU=1)

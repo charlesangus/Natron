@@ -73,9 +73,10 @@ NATRON_NAMESPACE_ENTER
 struct GpuImageView;
 class RectI;
 class UtilityDeviceResource;
+#endif
+
 class MtlxColour;
 class Project;
-#endif
 
 struct SceneStageSnapshot;
 

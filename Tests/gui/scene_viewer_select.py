@@ -243,7 +243,21 @@ try:
         shot("scene-select-frame-ball.png")
         centre = v.rect().center()
         check(click(v, centre) == [BALL], "after F, a click at the centre picks the ball (got %r)" % (selection(),))
-        check(click(v, corner) == [], "a click in the corner clears the selection (got %r)" % (selection(),))
+        # After F the box can fill a corner, so the corner to click is found by trying each; a click
+        # on a prim there selects it, and the ball is picked again before the next attempt.
+        inset_corners = [QPoint(2, 2), QPoint(v.width() - 3, 2), QPoint(2, v.height() - 3), QPoint(v.width() - 3, v.height() - 3)]
+        tried = []
+        cleared_at = None
+        for candidate in inset_corners:
+            picked = click(v, candidate)
+            tried.append(((candidate.x(), candidate.y()), picked))
+            if picked == []:
+                cleared_at = candidate
+                break
+            click(v, centre)
+        report("NOTE corner clicks after F: %r" % (tried,))
+        if check(cleared_at is not None, "after F at least one view corner is empty space to click (corners picked %r)" % (tried,)):
+            check(selection() == [], "a click in an empty corner clears the selection (got %r)" % (selection(),))
         key(v, Qt.Key_F)
         yield settle()
         check(same_camera(framed_all, camera()), "F with nothing selected frames everything, as A does (%r)" % (camera(),))

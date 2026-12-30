@@ -47,6 +47,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QMutex>
 #include <QPainterPath>
 #include <QPen>
+#include <QPointer>
 #include <QRectF>
 #include <QSize>
 GCC_ONLY_DIAG_OFF(class-memaccess)
@@ -65,12 +66,14 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Gui/GuiFwd.h"
 #include "Gui/LiveSessionUserMark.h"
+#include "Gui/NodeShape.h"
 
 #include "Serialization/SerializationFwd.h"
 
 NATRON_NAMESPACE_ENTER
 
 class NodeGuiDecorations;
+class NodeGuiTileGlyph;
 
 /**
  * @brief What the colour of a node's device badge says: placement chose the device, the node's Execution forced it,
@@ -306,7 +309,34 @@ private:
     QPainterPath _shape;
 };
 
-///A richer text item which allows text alignmenent
+/**
+ * @brief The emblem in the left end of an Anchor or Link tile: a dark disc with the kind's symbol
+ * drawn over it. It takes no mouse input and has no shape, so clicks and rubber bands reach the
+ * node under it.
+ **/
+class NodeGuiTileGlyph
+    : public QGraphicsItem {
+public:
+    NodeGuiTileGlyph(NodeGraph* graph,
+                     QGraphicsItem* parent,
+                     NodeShape::GlyphEnum glyph);
+
+    virtual ~NodeGuiTileGlyph();
+
+    void setDisc(const QPointF& center, double radius);
+
+    virtual QRectF boundingRect() const OVERRIDE FINAL;
+    virtual QPainterPath shape() const OVERRIDE FINAL;
+    virtual void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget) OVERRIDE FINAL;
+
+private:
+    NodeGraph* _graph;
+    NodeShape::GlyphEnum _glyph;
+    QPointF _center;
+    double _radius;
+};
+
+/// A richer text item which allows text alignmenent
 class TextItem
     : public QGraphicsTextItem
 {
@@ -440,14 +470,29 @@ public:
        it wraps.*/
     QRectF outlineBoundingRect() const;
 
+    /**
+     * @brief The tile's look and layout, built once by buildNodeShape() when the item is
+     * initialized; NodeGui draws, lays out and hit-tests the node from it. A restyle builds a new
+     * item, so the shape never changes under an item.
+     **/
+    const NodeShape& nodeShape() const { return _shape; }
+
+    // The body's outline for outlineBoundingRect(), in the same units.
+    NodeShape::Body outlineBody() const;
+
     /*The message caption hangs below the body, outside boundingRect(), so that edges keep
        attaching to the body; collision, placement and selection go through these instead.*/
     QRectF withMessageCaption(const QRectF& localRect) const;
     QRectF sceneFootprint() const;
     double messageCaptionDrop() const;
 
-    // sceneFootprint() and the name, which can reach past it when drawn beside the body.
+    // sceneFootprint() and the name and plug-in icon, which can reach past it when drawn beside
+    // the body.
     QRectF sceneFootprintWithName() const;
+
+    QRectF nameSceneRect() const;
+
+    bool pluginIconSceneRect(QRectF* rect) const;
 
     /*this function does the painting, using QPainter, you can overload it to change the aspect of
        the node.*/
@@ -778,15 +823,17 @@ public:
     static QPen missingPluginOutline();
 
     /**
-     * @brief Which item draws a node: a DotGui, a BackdropGui, a PortNodeGui, a VerticalNodeGui
-     * or a plain NodeGui.
+     * @brief Which item draws a node: a DotGui, a BackdropGui, an AnchorGui, a LinkGui, a
+     * PortNodeGui, a VerticalNodeGui or a plain NodeGui.
      **/
     enum StyleEnum {
         eStyleClassic = 0,
         eStylePorts,
         eStyleVertical,
         eStyleDot,
-        eStyleBackdrop
+        eStyleBackdrop,
+        eStyleAnchor,
+        eStyleLink
     };
 
     /**
@@ -799,6 +846,9 @@ public:
 
     // The style of the item this is, as styleFor() names it.
     StyleEnum getStyle() const;
+
+    // Whether the shaped node icon placement preference has changed since this item was built.
+    bool isIconPlacementStale() const;
 
     /**
      * @brief Recomputes the data-kind colour of this node's input and output edges; @p force
@@ -836,20 +886,11 @@ protected:
 
     virtual bool canResize() { return true; }
 
-    virtual bool mustFrameName() const { return false; }
+    NodeGuiTileGlyph* getTileGlyphItem() const { return _tileGlyph; }
 
-    virtual bool mustAddResizeHandle() const { return false; }
+    bool hasFramedName() const;
 
-    virtual bool wantsLabelWrap() const { return true; }
-
-    // The rounding of the body's corners, in pixels at zoom 1, read once when the body is made.
-    virtual int bodyCornerRadius() const { return 0; }
-
-    /**
-     * @brief True when the name and label sit to the right of the body rather than on it, read
-     * against the graph's background, with the message caption under them.
-     **/
-    virtual bool placesNameBesideBody() const { return false; }
+    bool placesNameBesideBody() const;
 
     NodeGraphTextItem* getNameItem() const { return _nameItem; }
 
@@ -870,21 +911,33 @@ protected:
         eNodeBadgeMergeConflict,
         eNodeBadgeChangeMarker,
         eNodeBadgeForcedFallback,
+        eNodeBadgeAnchorTarget,
     };
 
     static double badgeDiameter(NodeBadgeEnum badge);
 
-    /**
-     * @brief Where badge's centre sits, in node coordinates, for a body filling bbox. The default
-     * puts each on the body's edges and corners.
-     **/
-    virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const;
+    // Between packed badges, and between them and what sits beside them on the body.
+    static constexpr double kPackedBadgeGap = 2.;
 
-    /**
-     * @brief Whether badgeCenter() depends on which badges are shown, so that showing or hiding
-     * one has to place the others again.
-     **/
-    virtual bool packsShownBadges() const { return false; }
+    // The order packed badges are placed in, nearest the body first.
+    static constexpr NodeBadgeEnum kPackedBadgeOrder[] = {
+        eNodeBadgeMessage,
+        eNodeBadgeTemplate,
+        eNodeBadgeAnchorTarget,
+        eNodeBadgeLinkedNode,
+        eNodeBadgeExpression,
+        eNodeBadgePassThrough,
+        eNodeBadgeAvailableViews,
+        eNodeBadgeStreamIssues,
+        eNodeBadgeMergeConflict,
+        eNodeBadgeChangeMarker,
+        // Outermost, so that the overlay's device badges, stepping outwards from it, cover no other badge.
+        eNodeBadgeForcedFallback,
+    };
+
+    // Where badge's centre sits, in node coordinates, for a body filling bbox, as the shape's
+    // badge layout places it.
+    QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const;
 
     // Whether badge is on, also while the whole node is hidden.
     bool isBadgeShown(NodeBadgeEnum badge) const;
@@ -960,6 +1013,9 @@ public Q_SLOTS:
     void onPreviewKnobToggled();
 
     void refreshTemplateIndicator();
+
+    // Shows the anchor badge while a Local Link takes its input from this node.
+    void refreshAnchorTargetIndicator();
 
     void onDisabledKnobToggled(bool disabled);
 
@@ -1086,6 +1142,7 @@ public Q_SLOTS:
     void onParentMultiInstancePositionChanged(int x, int y);
 
     void refreshEdgesVisility();
+    void refreshLinkOutputsVisility();
 
     void onPreviewImageComputed();
 
@@ -1116,20 +1173,13 @@ private:
     void buildPanel(bool reselect);
     void connectSettingsPanel();
     void runPanelViewerStep();
+    void setPanelViewerStepPending(bool pending, QObject* gui);
     void showViewerInterfaceIfPanelShown();
 
 protected:
-    virtual bool canMakePreview()
-    {
-        return true;
-    }
-
     virtual void applyBrush(const QBrush & brush);
 
-    /**
-     * @brief True when the user colour is painted as the body instead of as a border.
-     **/
-    virtual bool drawsUserColorAsBody() const { return false; }
+    bool drawsUserColorAsBody() const;
 
     /**
      * @brief False for a subclass that draws its own selection look instead of the state
@@ -1138,11 +1188,6 @@ protected:
     virtual bool showsSelectionInStateIndicator() const { return true; }
 
     virtual void selectionLookChanged(bool /*selected*/) { }
-
-    /**
-     * @brief True when the node's pipes are drawn in the selected colour while it is selected.
-     **/
-    virtual bool selectionColorsEdges() const { return true; }
 
     /**
      * @brief Called whenever the node's colours are refreshed, for a subclass whose label is not
@@ -1169,6 +1214,9 @@ public:
      * not, named "badge:<kind>" and "icon:<kind>"; for GUI tests.
      **/
     std::vector<DecorationRect> getDecorationSceneRects() const;
+
+    // The point size the title's first line is drawn at; -1 when the node has no name item.
+    double getNameFontPointSize() const;
 
     // The halo drawn behind the pipes, or NULL when the node has none.
     NodeGraphRectItem* getStateIndicator() const
@@ -1224,10 +1272,6 @@ private:
 
     void refreshCurrentBrush();
 
-    /**
-     * @brief A Backdrop has no category colour to keep showing underneath, so the colour the
-     * user sets is its body colour itself rather than a separate user colour.
-     **/
     bool colorIsBody() const;
 
     QColor getDrawnBodyColor() const;
@@ -1237,6 +1281,23 @@ private:
     void refreshUserColorBorder();
 
     void refreshUserColorBorderGeometry();
+
+    void placeTileGlyph(const QRectF& bbox);
+
+    // The plug-in icon item, with the frame behind it when tileShape puts the icon in a column.
+    void createPluginIconItems(const NodeShape& tileShape);
+
+    // Each kind of tile returns its own shape.
+    virtual NodeShape buildNodeShape() const;
+
+    // The icon placement the preferences ask of this node's shape, none when it is not shaped.
+    NodeShape::IconPlacementEnum iconPlacementFromSettings() const;
+
+    // The shaped node icon placement preference's value, or -1 for a node that is not shaped.
+    int iconPlacementPreference() const;
+
+    // Where the icon and label of a shaped tile whose body fills bbox go.
+    NodeShape::ContentLayout shapedContentLayout(const NodeShape& tileShape, const QRectF& bbox) const;
 
     void refreshRemoteUsersGeometry();
     void refreshMessageGeometry(const QRectF& bbox);
@@ -1283,6 +1344,10 @@ private:
     bool _panelOpenedBeforeDeactivate;
     NodeGraphPixmapItem* _pluginIcon;
     QGraphicsRectItem* _pluginIconFrame;
+    // Resolved when the item is built, so that its items and its shape agree until a restyle.
+    NodeShape::IconPlacementEnum _iconPlacement;
+    int _iconPlacementPreference;
+    NodeShape _shape;
     QGraphicsPixmapItem* _presetIcon;
     NodeGraphTextItem *_nameItem;
     QGraphicsRectItem *_nameFrame;
@@ -1310,7 +1375,7 @@ private:
     std::vector<unsigned int> _previewData;
     int _previewW, _previewH;
     NodeGuiMessageBadge* _messageBadge;
-    QGraphicsRectItem* _messageBorder;
+    NodeGraphRectItem* _messageBorder;
     QGraphicsSimpleTextItem* _messageCaption;
     QString _messageCaptionLine;
     NodeGuiIndicatorPtr _forcedFallbackBadge;
@@ -1342,6 +1407,7 @@ private:
     QString _deferredLabel;
     NodeGuiIndicatorPtr _streamIssuesWarning;
     NodeGuiDisabledCross* _disabledCross;
+    NodeGuiTileGlyph* _tileGlyph;
     NodeGuiDecorations* _indicatorLayer;
     /*the graphical input arrows*/
     std::vector<Edge*> _inputEdges;
@@ -1361,6 +1427,9 @@ private:
     bool _floatPanelOnBuild;
     // Set from the panel's build until its viewer interface, installed after the panel's first frame, is.
     bool _panelViewerStepPending = false;
+    // Where the pending step is published for GUI test scripts, and under which node name.
+    QPointer<QObject> _panelViewerPendingGui;
+    QString _panelViewerPendingName;
     mutable QMutex _currentColorMutex; //< protects _currentColor, _hasUserColor and _userColor
     QColor _currentColor; //< accessed by the serialization thread
     bool _hasUserColor;
@@ -1437,6 +1506,7 @@ private:
     NodeGuiIndicatorPtr _expressionIndicator;
     NodeGuiIndicatorPtr _linkedNodeIndicator;
     NodeGuiIndicatorPtr _templateIndicator;
+    NodeGuiIndicatorPtr _anchorTargetIndicator;
     QPoint _magnecEnabled; //<enabled in X or/and Y
     QPointF _magnecDistance; //for x and for  y
     QPoint _updateDistanceSinceLastMagnec; //for x and for y

@@ -427,6 +427,9 @@ public:
         std::function<bool()> _outer;
     };
 
+    // The abort check the innermost ExportAbortScope of this thread set, empty outside any.
+    static std::function<bool()> currentExportAbort();
+
     // The name of the node whose image a file from exportToSharedMemory() holds, empty for any other.
     std::string getSourceOfFile(const std::string& path) const;
 

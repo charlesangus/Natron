@@ -25,17 +25,24 @@
 
 #include "SceneTopBar.h"
 
+#include <QComboBox>
+#include <QCoreApplication>
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QKeySequence>
 #include <QMenu>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QToolButton>
 
 #include "Engine/AppManager.h"
 #include "Engine/Node.h"
 #include "Engine/Utils.h" // convertFromPlainText
 #include "Engine/ViewerInstance.h"
+#include "Gui/ActionShortcuts.h"
 #include "Gui/Button.h"
+#include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/Label.h"
 #include "Gui/SceneBarCommon.h"
@@ -44,8 +51,21 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+
+QString
+uvTearOffTip()
+{
+    return QCoreApplication::translate("SceneTopBar", "Tear Off: moving selected edges or faces in the UV view moves only their own corners, tearing them "
+                                                      "away from the faces around them, instead of dragging the shared corners along. Hold Shift as a drag "
+                                                      "starts to flip it for that drag. Acts on the GeoUVEdit whose settings panel is open.");
+}
+
+} // namespace
+
 SceneTopBar::SceneTopBar(QWidget* parent)
     : QWidget(parent)
+    , _active(false)
 {
     setObjectName(QString::fromUtf8("sceneTopBar"));
     // At least the buttons' height whatever is shown, so hiding controls never moves the view.
@@ -83,6 +103,29 @@ SceneTopBar::SceneTopBar(QWidget* parent)
         _menus[i] = button;
         layout->addWidget(button);
     }
+
+    _plate = new Button(tr("Plate"), this);
+    _plate->setObjectName(QString::fromUtf8("scenePlate"));
+    _plate->setFocusPolicy(Qt::NoFocus);
+    _plate->setCheckable(true);
+    _plate->setChecked(false);
+    _plate->setDown(false);
+    layout->addWidget(_plate);
+
+    _plateInput = new QComboBox(this);
+    _plateInput->setObjectName(QString::fromUtf8("scenePlateInput"));
+    _plateInput->setFocusPolicy(Qt::NoFocus);
+    _plateInput->setToolTip(tr("Plate Input: the viewer input whose image is the plate."));
+    layout->addWidget(_plateInput);
+
+    _plateOpacity = new QSlider(Qt::Horizontal, this);
+    _plateOpacity->setObjectName(QString::fromUtf8("scenePlateOpacity"));
+    _plateOpacity->setRange(0, 100);
+    _plateOpacity->setValue(100);
+    _plateOpacity->setFixedWidth(TO_DPIX(70));
+    _plateOpacity->setToolTip(tr("Plate Opacity: how opaque the plate is behind the scene, from 0 to 1."));
+    layout->addWidget(_plateOpacity);
+    refreshPlateEnabled();
 
     layout->addWidget(SceneBar::makeSeparator(this, false));
 
@@ -135,8 +178,105 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     _toolOptionsLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), 0, 0, 0);
     _toolOptionsLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
     layout->addWidget(_toolOptions);
+
+    _uvTools = new QWidget(this);
+    _uvTools->setObjectName(QString::fromUtf8("sceneUVToolOptions"));
+    QHBoxLayout* uvToolsLayout = new QHBoxLayout(_uvTools);
+    uvToolsLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), 0, 0, 0);
+    uvToolsLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+    uvToolsLayout->addWidget(SceneBar::makeSeparator(_uvTools, false));
+    _uvToolsNode = new Label(QString(), _uvTools);
+    _uvToolsNode->setObjectName(QString::fromUtf8("sceneUVToolOptionsNode"));
+    uvToolsLayout->addWidget(_uvToolsNode);
+    _uvTearOff = SceneBar::makeIconButton(_uvTools, "uvTearOff", "natron/uv-tear-off.svg", true);
+    _uvTearOffTip = QString::fromStdString(SceneBar::tipWithShortcut(uvTearOffTip()));
+    SceneBar::setShortcutTip(_uvTearOff, kShortcutGroupViewer3D, kShortcutIDActionViewer3DUVTearOff, _uvTearOffTip.toStdString());
+    QObject::connect(_uvTearOff, &QToolButton::toggled, this, [this](bool on) {
+        if (_viewport) {
+            _viewport->setUVTearOff(on);
+        }
+        refreshUVTools();
+    });
+    uvToolsLayout->addWidget(_uvTearOff);
+    const struct
+    {
+        QToolButton** button;
+        const char* name;
+        const char* icon;
+        QString tip;
+        bool straighten;
+    } uvOperations[] = {
+        { &_uvAlign, "sceneUVAlign", "natron/uv-align.svg",
+          tr("UV Align: moves the selected uvs to the smallest, the largest or the middle u or v of the selection, "
+             "as one undoable edit of the GeoUVEdit whose settings panel is open. Acts in the UV view."),
+          false },
+        { &_uvStraighten, "sceneUVStraighten", "natron/uv-straighten.svg",
+          tr("UV Straighten: moves the points of the selected open chain of edges, or of the edges between the selected "
+             "points or vertices, onto the line fitted through them. UV Straighten keeps the length of each edge of the chain, "
+             "UV Straighten Evenly spaces the points equally between the ends. A chain along a UV seam is refused. One undoable edit of the GeoUVEdit whose settings "
+             "panel is open; a chain that branches or closes is refused. Acts in the UV view."),
+          true },
+    };
+    for (const auto& entry : uvOperations) {
+        QToolButton* button = SceneBar::makeIconButton(_uvTools, entry.name, entry.icon, false);
+        button->setToolTip(entry.tip);
+        QMenu* menu = new QMenu(button);
+        menu->setObjectName(QString::fromUtf8(entry.name) + QString::fromUtf8("Menu"));
+        button->setMenu(menu);
+        button->setPopupMode(QToolButton::InstantPopup);
+        const bool straighten = entry.straighten;
+        QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, straighten]() {
+            menu->clear();
+            if (_viewport) {
+                _viewport->refreshActionShortcuts();
+                const QList<QAction*>& actions = straighten ? _viewport->getUVStraightenActions() : _viewport->getUVAlignActions();
+                if (straighten) {
+                    menu->addActions(actions);
+                } else {
+                    menu->addActions(actions.mid(0, 3));
+                    menu->addSeparator();
+                    menu->addActions(actions.mid(3));
+                }
+            }
+        });
+        *entry.button = button;
+        uvToolsLayout->addWidget(button);
+    }
+
+    const struct
+    {
+        QToolButton** button;
+        const char* name;
+        const char* icon;
+        const char* tool;
+        QString tip;
+    } seamTools[] = {
+        { &_uvSeamCut, "uvSeamCut", "natron/uv-cut.svg", "cut",
+          tr("Cut: adds the edges clicked, in the 3D view or the UV view, to the Seams of the GeoUVFlatten whose settings panel is open, "
+             "so that the flatten splits the surface along them. With Quick Selection off (right-click the viewer), select edges and press Enter instead. "
+             "Each cut is one undoable edit of Seams.") },
+        { &_uvSeamSew, "uvSeamSew", "natron/uv-sew.svg", "sew",
+          tr("Sew: takes the seam edges clicked, on either side of the split in the UV view or in the 3D view, out of the Seams of the GeoUVFlatten "
+             "whose settings panel is open, joining the surface there again. With Quick Selection off (right-click the viewer), select edges and press Enter instead. "
+             "Each sew is one undoable edit of Seams.") },
+    };
+    for (const auto& entry : seamTools) {
+        QToolButton* button = SceneBar::makeIconButton(_uvTools, entry.name, entry.icon, true);
+        button->setToolTip(entry.tip);
+        const QString tool = QString::fromLatin1(entry.tool);
+        QObject::connect(button, &QToolButton::clicked, this, [this, tool](bool on) {
+            if (_viewport) {
+                _viewport->setUVSeamTool(on ? tool : QString());
+            }
+            refreshUVTools();
+        });
+        *entry.button = button;
+        uvToolsLayout->addWidget(button);
+    }
+    layout->addWidget(_uvTools);
     layout->addStretch();
     _toolOptions->hide();
+    _uvTools->hide();
 
     setActive(false, false);
 }
@@ -164,27 +304,119 @@ SceneTopBar::refreshView()
     QString view = tr("Free");
     if (_viewport) {
         view = _viewport->getViewDescription();
-        if (!_viewport->getRenderer().getLookThroughCamera().empty()) {
+        if (_viewport->isUVMode()) {
+            icon = "lucide/layout-grid.svg";
+        } else if (!_viewport->getRenderer().getLookThroughCamera().empty()) {
             icon = "natron/look-through.svg";
         } else if (_viewport->getRenderer().getViewMode() != SceneViewportRenderer::eViewModePerspective) {
             icon = "natron/view-orthographic.svg";
         }
     }
     SceneBar::setIcon(_menus[1], icon);
-    _menus[1]->setToolTip(tr("View: %1").arg(view));
+    GuiApplicationManager* manager = dynamic_cast<GuiApplicationManager*>(AppManager::instance());
+    const std::list<QKeySequence> uvKeys = manager ? manager->getKeySequenceForAction(QString::fromUtf8(kShortcutGroupViewer3D), QString::fromUtf8(kShortcutIDActionViewer3DToggleUVView))
+                                                   : std::list<QKeySequence>();
+    const QString uvKey = uvKeys.empty() ? QString() : uvKeys.front().toString(QKeySequence::NativeText);
+    _menus[1]->setToolTip(uvKey.isEmpty() ? tr("View: %1").arg(view) : tr("View: %1. %2 switches between the 3D view and the UV view.").arg(view, uvKey));
+    refreshPlateEnabled();
+    refreshUVTools();
+}
+
+void
+SceneTopBar::refreshUVTools()
+{
+    const bool live = _active && _viewport;
+    const bool edit = live && _viewport->isUVMode() && _viewport->isUVEditOpen();
+    const bool seams = live && _viewport->isUVSeamToolAvailable();
+    const NodePtr node = (edit || seams) ? _viewport->uvToolNode() : NodePtr();
+    const QString name = node ? QString::fromStdString(node->getLabel()) : QString();
+    if (_uvToolsNode->text() != name) {
+        _uvToolsNode->setText(name);
+    }
+    {
+        const bool tears = edit && _viewport->canUVTearOff();
+        _uvTearOff->setVisible(edit);
+        _uvTearOff->setEnabled(tears);
+        const QSignalBlocker blocker(_uvTearOff);
+        _uvTearOff->setChecked(tears && _viewport->getUVTearOff());
+        const QString why = (edit && !tears) ? (QLatin1Char(' ') + SceneViewport::uvTearOffUnavailableReason()) : QString();
+        const QString tip = QString::fromStdString(SceneBar::tipWithShortcut(uvTearOffTip() + why));
+        if (tip != _uvTearOffTip) {
+            _uvTearOffTip = tip;
+            _uvTearOff->setToolTip(tip);
+        }
+    }
+    _uvAlign->setVisible(edit);
+    _uvStraighten->setVisible(edit);
+    {
+        const QString tool = _viewport ? _viewport->getUVSeamTool() : QString();
+        _uvSeamCut->setVisible(seams);
+        _uvSeamSew->setVisible(seams);
+        const QSignalBlocker cutBlocker(_uvSeamCut);
+        const QSignalBlocker sewBlocker(_uvSeamSew);
+        _uvSeamCut->setChecked(seams && (tool == QLatin1String("cut")));
+        _uvSeamSew->setChecked(seams && (tool == QLatin1String("sew")));
+    }
+    _uvTools->setVisible(edit || seams);
+}
+
+void
+SceneTopBar::refreshPlateEnabled()
+{
+    const bool enabled = _active && _viewport && !_viewport->getRenderer().getLookThroughCamera().empty();
+    const bool overridden = !_plateOverrideOwner.isEmpty();
+    // The override shows its source whatever Plate Enabled and Plate Input say, so they are shown
+    // as in force and left alone while it lasts.
+    _plate->setEnabled(enabled && !overridden);
+    _plateInput->setEnabled(enabled && !overridden);
+    _plateOpacity->setEnabled(enabled);
+    const QString tip = overridden ? tr("Plate: shown for %1 while its settings panel is open").arg(_plateOverrideOwner)
+                                   : tr("Plate: show the plate input behind the scene while looking through a camera");
+    _plate->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tip, NATRON_NAMESPACE::WhiteSpaceNormal));
+}
+
+void
+SceneTopBar::setPlateOverrideOwner(const QString& owner)
+{
+    if (owner == _plateOverrideOwner) {
+        return;
+    }
+    _plateOverrideOwner = owner;
+    refreshPlateEnabled();
 }
 
 void
 SceneTopBar::setActive(bool shown,
                        bool progressive)
 {
+    _active = shown;
     for (QToolButton* button : _menus) {
         button->setEnabled(shown && _viewport);
     }
+    refreshPlateEnabled();
+    refreshUVTools();
     _maxSamplesLabel->setVisible(progressive);
     _maxSamples->setVisible(progressive);
     _refinementPaused->setVisible(progressive);
     _refineSamples->setVisible(progressive);
+}
+
+Button*
+SceneTopBar::getPlateButton() const
+{
+    return _plate;
+}
+
+QComboBox*
+SceneTopBar::getPlateInputBox() const
+{
+    return _plateInput;
+}
+
+QSlider*
+SceneTopBar::getPlateOpacitySlider() const
+{
+    return _plateOpacity;
 }
 
 SpinBox*

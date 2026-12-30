@@ -136,7 +136,7 @@ try:
         return ((wx - ox) / sx, (wy - oy) / sy)
 
     def mouse(kind, wx, wy, button, buttons):
-        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(wx, wy), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(wx, wy), held["gl"].mapToGlobal(QPointF(wx, wy)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def key(k, mods=Qt.NoModifier):
@@ -620,7 +620,7 @@ try:
             viewer.seek(frame)
             # The press is sent without processing events after it, so that the hold cannot end before
             # it is read.
-            QApplication.sendEvent(held["gl"], QMouseEvent(QEvent.MouseButtonPress, QPointF(press_at[0], press_at[1]),
+            QApplication.sendEvent(held["gl"], QMouseEvent(QEvent.MouseButtonPress, QPointF(press_at[0], press_at[1]), held["gl"].mapToGlobal(QPointF(press_at[0], press_at[1])),
                                                            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
             held_after_press = viewer.hasHeldOverlayPress()
             path = viewer.getLastOverlayPressPath()
@@ -739,6 +739,8 @@ try:
         open_panel(warp)
         ok = yield ("until", lambda: panel_of(warp) is not None and panel_of(roto) is not None, POLL_TIMEOUT_S)
         gt.require(ok, "%s: the Roto and SplineWarp panels are both open" % label)
+        ok = yield from gt.wait_viewer_interface(warp, POLL_TIMEOUT_S)
+        gt.require(ok, "%s: the SplineWarp viewer interface is up" % label)
         yield ("sleep", RENDER_MS)
         yield from wait_cue_clear(label)
 
@@ -800,6 +802,8 @@ try:
         open_panel(roto)
         ok = yield ("until", lambda: panel_of(roto) is not None and panel_of(warp) is not None, POLL_TIMEOUT_S)
         gt.require(ok, "%s: reopened the Roto panel with the SplineWarp panel open" % label)
+        ok = yield from gt.wait_viewer_interface(roto, POLL_TIMEOUT_S)
+        gt.require(ok, "%s: the Roto viewer interface is up" % label)
         yield ("sleep", SETTLE_MS)
         activate()
         key(Qt.Key_Q)

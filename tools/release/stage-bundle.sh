@@ -63,6 +63,23 @@ elif [[ -n "${NATRON_STAGE_SYMBOLS_DIR:-}" ]]; then
     SYMBOLS_DIR="$(cd "$NATRON_STAGE_SYMBOLS_DIR" && pwd)"
 fi
 
+# GCC 14 emits DWARF 5, whose split units GNU dwp (binutils) cannot package; it crashes or
+# rejects them. llvm-dwp handles DWARF 5 and compressed .dwo sections, and ships beside
+# clang and ld.lld when it is not on PATH.
+DWP=""
+if [[ -n "$SYMBOLS_DIR" ]]; then
+    DWP="$(command -v llvm-dwp || true)"
+    for sibling in clang ld.lld; do
+        [[ -z "$DWP" ]] || break
+        sibling="$(command -v "$sibling" || true)"
+        if [[ -n "$sibling" && -x "$(dirname "$(readlink -f "$sibling")")/llvm-dwp" ]]; then
+            DWP="$(dirname "$(readlink -f "$sibling")")/llvm-dwp"
+        fi
+    done
+    [[ -n "$DWP" ]] || DWP="$(command -v dwp || true)"
+    echo "  split-DWARF packager: ${DWP:-none found (no llvm-dwp or dwp; .dwo debug info is not kept)}"
+fi
+
 if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]]; then
     echo "error: $BUILD_DIR does not look like a CMake build directory (no CMakeCache.txt)" >&2
     exit 1
@@ -214,7 +231,7 @@ STRIP_BYTES_AFTER=0
 # also gets SYMBOLS_DIR/<name>.bin.syms, nm's address-sorted listing, which
 # heavy_scene_stack_window.py --symbols applies to frames by absolute address.
 keep_symbols() {
-    local target="$1" build_id name notes header
+    local target="$1" build_id name notes header dwp_file dwp_err dwp_rc
 
     # Each reader gets the whole output before it looks at it: an awk that
     # exits, or a grep -q that stops, on the first match closes the pipe while
@@ -226,6 +243,20 @@ keep_symbols() {
         mkdir -p "$SYMBOLS_DIR/.build-id/${build_id:0:2}"
         objcopy --only-keep-debug --strip-debug "$target" "$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug" \
             || echo "  warning: no symbol file for ${target#"$STAGE_DIR"/}" >&2
+        # -gsplit-dwarf keeps the line tables and address index in the binary's skeleton units; the
+        # type and variable DIEs sit in .dwo files that a tarball of the symbols dir would not otherwise carry. gdb reads the
+        # package next to the debug file.
+        if [[ -n "$DWP" ]] \
+            && [[ "$(LC_ALL=C readelf --debug-dump=info "$target" 2>/dev/null | grep -c 'DW_AT_GNU_dwo_name\|DW_AT_dwo_name' || true)" -gt 0 ]]; then
+            dwp_file="$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug.dwp"
+            dwp_rc=0
+            dwp_err="$("$DWP" -e "$target" -o "$dwp_file" 2>&1)" || dwp_rc=$?
+            if [[ "$dwp_rc" -ne 0 ]]; then
+                rm -f -- "$dwp_file"
+                echo "  warning: no dwp for ${target#"$STAGE_DIR"/} ($DWP exited $dwp_rc):" >&2
+                head -20 <<< "$dwp_err" | sed 's/^/    /' >&2
+            fi
+        fi
     fi
     if [[ "$(dirname "$target")" == "$STAGE_DIR/bin" && "$target" != *.bin ]] \
         && header="$(LC_ALL=C readelf -h "$target" 2>/dev/null || true)" \
@@ -532,19 +563,55 @@ else
     echo "warning: Run tools/ci/local/fetch-assets.sh and stage again." >&2
 fi
 
-# Engine/Ai dlopen()s ONNX Runtime from <bin>/../lib/onnxruntime by path, so
-# nothing links it and the ldd walk alone would never stage it. It ships as
-# published, like the GPU builds the loader accepts in its place.
-ORT_ASSETS="$ASSETS_DIR/onnxruntime"
-if ! compgen -G "$ORT_ASSETS/lib/libonnxruntime.so.*.*" > /dev/null; then
-    echo "error: no ONNX Runtime library under $ORT_ASSETS/lib" >&2
+# libopenvino.so is linked, but the core dlopen()s the CPU plugin and the ONNX and IR frontends
+# from the directory it was loaded from, so the ldd walk never reaches them. OpenVINO's own TBB is
+# never staged: the walk pulls in the image's oneTBB, the one USD, OpenVDB and MoonRay already use.
+OPENVINO_ASSETS="$ASSETS_DIR/openvino"
+OPENVINO_LIBS="$OPENVINO_ASSETS/runtime/lib/intel64"
+section "Staging OpenVINO from $OPENVINO_ASSETS"
+for openvino_pattern in libopenvino.so libopenvino_intel_cpu_plugin.so libopenvino_onnx_frontend.so libopenvino_ir_frontend.so; do
+    if ! compgen -G "$OPENVINO_LIBS/$openvino_pattern*" > /dev/null; then
+        echo "error: no $openvino_pattern under $OPENVINO_LIBS" >&2
+        echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+        exit 1
+    fi
+    cp -a "$OPENVINO_LIBS"/$openvino_pattern* "$STAGE_DIR/lib/"
+    for openvino_file in "$STAGE_DIR"/lib/$openvino_pattern*; do
+        [[ -L "$openvino_file" ]] || stage_elf "$openvino_file"
+    done
+done
+for openvino_licence in "$OPENVINO_ASSETS/LICENSE" "$OPENVINO_ASSETS"/licenses/*.txt; do
+    if [[ ! -f "$openvino_licence" ]]; then
+        echo "error: no OpenVINO licence at $openvino_licence" >&2
+        echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+        exit 1
+    fi
+done
+mkdir -p "$STAGE_DIR/lib/openvino/licenses"
+cp "$OPENVINO_ASSETS/LICENSE" "$STAGE_DIR/lib/openvino/"
+cp "$OPENVINO_ASSETS"/licenses/*.txt "$STAGE_DIR/lib/openvino/licenses/"
+
+# ncnn links statically into the Engine, so only its licence ships.
+NCNN_ASSETS="$ASSETS_DIR/ncnn"
+if [ ! -f "$NCNN_ASSETS/LICENSE.txt" ]; then
+    echo "error: no ncnn licence at $NCNN_ASSETS/LICENSE.txt" >&2
     echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
     exit 1
 fi
-section "Staging ONNX Runtime from $ORT_ASSETS"
-mkdir -p "$STAGE_DIR/lib/onnxruntime"
-cp -a "$ORT_ASSETS"/lib/libonnxruntime.so* "$STAGE_DIR/lib/onnxruntime/"
-cp "$ORT_ASSETS/LICENSE" "$ORT_ASSETS/ThirdPartyNotices.txt" "$STAGE_DIR/lib/onnxruntime/"
+section "Staging ncnn licence from $NCNN_ASSETS"
+mkdir -p "$STAGE_DIR/lib/ncnn"
+cp "$NCNN_ASSETS/LICENSE.txt" "$STAGE_DIR/lib/ncnn/"
+
+# glslang links statically into the Engine (shader compiler) and into ncnn.
+GLSLANG_ASSETS="$ASSETS_DIR/glslang"
+if [ ! -f "$GLSLANG_ASSETS/LICENSE.txt" ]; then
+    echo "error: no glslang licence at $GLSLANG_ASSETS/LICENSE.txt" >&2
+    echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+    exit 1
+fi
+section "Staging glslang licence from $GLSLANG_ASSETS"
+mkdir -p "$STAGE_DIR/lib/glslang"
+cp "$GLSLANG_ASSETS/LICENSE.txt" "$STAGE_DIR/lib/glslang/"
 
 # MoonRay (tools/ci/local/build-moonray.sh) keeps its own prefix: its libraries are private to it,
 # and it finds its scene DSOs, session definitions and render process by path, which
@@ -757,6 +824,15 @@ drop_shared_ofx_libraries() {
 
 section "Resolving plugin libraries against the shared lib/"
 drop_shared_ofx_libraries
+
+# OpenVINO, USD, OpenVDB and MoonRay share one oneTBB; a second copy would run two task schedulers
+# in one process.
+section "Checking that one oneTBB is staged"
+mapfile -t tbb_files < <(find "$STAGE_DIR" -type f -name 'libtbb.so*' 2>/dev/null)
+if [[ ! -e "$STAGE_DIR/lib/libtbb.so.12" || "${#tbb_files[@]}" -ne 1 ]]; then
+    echo "error: expected one oneTBB at lib/libtbb.so.12, found ${#tbb_files[@]}: ${tbb_files[*]}" >&2
+    exit 1
+fi
 
 # The GCC runtime is the one piece of the closure the bundle must not simply
 # impose. A library reached through DT_RUNPATH is resident by SONAME for the

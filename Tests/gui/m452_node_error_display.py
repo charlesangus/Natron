@@ -160,7 +160,7 @@ try:
     def send_mouse(etype, scene_pos, button, buttons):
         view = graph_view()
         pos = view.mapFromScene(scene_pos)
-        QApplication.sendEvent(view.viewport(), QMouseEvent(etype, QPointF(pos), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(view.viewport(), QMouseEvent(etype, QPointF(pos), view.viewport().mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def rubber_band(scene_rect):
@@ -321,7 +321,19 @@ try:
             yield ("sleep", SETTLE_MS)
             _pix, img = viewport_image()
             x, y, w, h = node_box(read_long)
-            below = QRectF(x - w, y + h + 1.0, 3 * w, caption_rect.bottom() - (y + h) + 2.0)
+            low_zoom = switch_zoom * LOW_DETAIL_FACTOR
+            border_bottom = QRectF(items["nodeMessageBorder"].sceneBoundingRect()).bottom() if "nodeMessageBorder" in items else y + h
+            # The error border hugs the box's bottom edge and its antialiased fringe spills a pixel beyond,
+            # so the caption's rows start below both.
+            top = max(y + h, border_bottom) + 2.0 / low_zoom
+            below = QRectF(x - w, top, 3 * w, max(caption_rect.bottom() - top, 0.0) + 2.0)
+            report("NOTE zoomed out: box bottom %.1f, border bottom %.1f, caption %.1f..%.1f, checked from %.1f"
+                   % (y + h, border_bottom, caption_rect.top(), caption_rect.bottom(), top))
+            tl = graph_view().mapFromScene(below.topLeft())
+            br = graph_view().mapFromScene(below.bottomRight())
+            crop = _pix.copy(min(tl.x(), br.x()), min(tl.y(), br.y()), abs(br.x() - tl.x()) + 1, abs(br.y() - tl.y()) + 1)
+            crop_path = os.path.join(gt.OUT, "m452_zoomed_out_below.png")
+            report(("SHOT " if crop.save(crop_path) else "NOTE could not save ") + crop_path)
             in_caption = count_colour(img, below, ERROR_COLOUR)
             on_badge = count_colour(img, badge_rect.adjusted(-2, -2, 2, 2), ERROR_COLOUR)
             report("NOTE zoomed out: %d caption pixels, %d badge pixels" % (in_caption, on_badge))

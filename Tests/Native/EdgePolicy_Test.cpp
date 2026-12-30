@@ -71,7 +71,7 @@
 #include "Engine/Nodes/Filter/IBlur.h"
 #include "Engine/Nodes/Filter/IDefocus.h"
 #include "Engine/Nodes/Filter/IErodeDilate.h"
-#include "Engine/Nodes/Filter/ImageWrangle.h"
+#include "Engine/Nodes/Filter/ImageKernel.h"
 #include "Engine/Nodes/Filter/Sharpen.h"
 #include "Engine/Nodes/Filter/VectorBlur.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
@@ -101,6 +101,7 @@
 #include "Engine/Nodes/Transform/STMap.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
@@ -578,6 +579,10 @@ buildMatrixRows()
         NodePtr n = t.on(PLUGINID_NATRON_AUTOSTRAIGHTEN, PLUGIN_MAJOR_NATRON_AUTOSTRAIGHTEN, b);
         return orNull(n, n && setKnobValues(n, kAutoStraightenParamRotation, { 7. }) && setKnobValue(n, kAutoStraightenParamAutoCrop, std::string("off")));
     }));
+    rows.push_back(sourceRow("StillsCrop", PLUGINID_NATRON_STILLSCROP, PLUGIN_MAJOR_NATRON_STILLSCROP, ParityTolerance::make(1e-5, 1e-4), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
+        NodePtr n = t.on(PLUGINID_NATRON_STILLSCROP, PLUGIN_MAJOR_NATRON_STILLSCROP, b);
+        return orNull(n, n && setKnobValues(n, kStillsCropParamRotation, { 7. }) && setKnobValues(n, kStillsCropParamAutoCrop, { 0. }));
+    }));
     rows.push_back(sourceRow("SplineWarp", PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         NodePtr n = t.withInputs(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, { { kSplineWarpInputSource, b } });
         SplineWarpContextPtr ctx = n ? std::dynamic_pointer_cast<SplineWarpContext>(n->getCurveContext()) : SplineWarpContextPtr();
@@ -601,12 +606,12 @@ buildMatrixRows()
         return t.withInputs(PLUGINID_NATRON_STMAP, PLUGIN_MAJOR_NATRON_STMAP, { { kSTMapInputSource, b }, { kSTMapInputUV, t.source(3, 5) } });
     }));
     {
-        MatrixRow wrangle = sourceRow("ImageWrangle", PLUGINID_NATRON_IMAGEWRANGLE, PLUGIN_MAJOR_NATRON_IMAGEWRANGLE, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
-            NodePtr n = t.on(PLUGINID_NATRON_IMAGEWRANGLE, PLUGIN_MAJOR_NATRON_IMAGEWRANGLE, b);
-            return orNull(n, n && setKnobValue(n, kImageWrangleParamSnippet, std::string("@rgba = sample(0, @P + set(3.25, -2.5, 0));")) && setKnobValues(n, kImageWrangleParamSampleRadius, { 4. }));
+        MatrixRow kernel = sourceRow("ImageKernel", PLUGINID_NATRON_IMAGEKERNEL, PLUGIN_MAJOR_NATRON_IMAGEKERNEL, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
+            NodePtr n = t.on(PLUGINID_NATRON_IMAGEKERNEL, PLUGIN_MAJOR_NATRON_IMAGEKERNEL, b);
+            return orNull(n, n && setKnobValue(n, kImageKernelParamSnippet, std::string("@rgba = sample(0, @P + set(3.25, -2.5, 0));")) && setKnobValues(n, kImageKernelParamSampleRadius, { 4. }));
         });
-        wrangle.gpu = false;
-        rows.push_back(wrangle);
+        kernel.gpu = false;
+        rows.push_back(kernel);
     }
     // The card fills the camera's frame and is turned about its normal, so taps past the box are
     // read through a real homography.

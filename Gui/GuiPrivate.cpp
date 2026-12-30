@@ -114,6 +114,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/PreferencesPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
@@ -162,6 +163,8 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , actionSaveAs_project(0)
     , actionExportAsGroup(0)
     , actionSaveAndIncrementVersion(0)
+    , actionVersionUpTake(0)
+    , actionSaveAsTake(0)
     , actionHostLiveSession(0)
     , actionJoinLiveSession(0)
     , actionLeaveLiveSession(0)
@@ -195,7 +198,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , actionNextTab(0)
     , actionPrevTab(0)
     , actionCloseTab(0)
-    , actionColorTrackball(0)
+    , actionEditMode(0)
     , actionHelpWebsite(0)
     , actionHelpForum(0)
     , actionHelpIssues(0)
@@ -227,6 +230,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , graphComparison()
     , graphComparisonDescription()
     , _geoSpreadsheetPanel(0)
+    , _photoLibraryPanel(0)
     , _assetGalleryPanel(0)
     , _messagesPanel(0)
     , _liveSessionPresence(0)
@@ -286,6 +290,10 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , currentPanelFocusEventRecursion(0)
     , keyPressEventHasVisitedFocusWidget(false)
     , keyUpEventHasVisitedFocusWidget(false)
+    , modifierKeyEventViewer(0)
+    , modifierKeyEvent(0)
+    , modifierKeyEventType(0)
+    , modifierKeyEventKey(0)
     , applicationConsoleVisible(true)
 {
 }
@@ -492,6 +500,16 @@ GuiPrivate::createSceneGraphPanelGui()
 }
 
 void
+GuiPrivate::createPhotoLibraryPanelGui()
+{
+    _photoLibraryPanel = new PhotoLibraryPanel(_gui);
+    _photoLibraryPanel->setScriptName("photoLibrary");
+    _photoLibraryPanel->setLabel(tr("Stills Library").toStdString());
+    _photoLibraryPanel->setVisible(false);
+    _gui->registerTab(_photoLibraryPanel, _photoLibraryPanel);
+}
+
+void
 GuiPrivate::createLiveSessionUsersPanelGui()
 {
     _liveSessionPresence = new LiveSessionPresenceTracker(_gui);
@@ -661,16 +679,16 @@ struct ToolbarModeDesc {
     // The nodes menu grouping whose submenus get the buttons, null for the Universal buttons.
     const char* grouping;
     // Further groupings the mode shows as one button each, after the grouping's own buttons.
-    const char* extraGroupings[2];
+    const char* extraGroupings[3];
     const char* lucideIcon;
     const char* shortcutID;
     const char* shortcutDescription;
 };
 
 const ToolbarModeDesc toolbarModes[] = {
-    { eToolbarModeUniversal, "universal", nullptr, { nullptr, nullptr }, "layout-grid", kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
-    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, { nullptr, nullptr }, "box", kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
-    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, { PLUGIN_GROUP_VDB, PLUGIN_GROUP_PARTICLES }, "shapes", kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
+    { eToolbarModeUniversal, "universal", nullptr, { nullptr, nullptr, nullptr }, "layout-grid", kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
+    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, { nullptr, nullptr, nullptr }, "box", kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
+    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, { PLUGIN_GROUP_VDB, PLUGIN_GROUP_PYRO, PLUGIN_GROUP_PARTICLES }, "shapes", kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
 };
 
 const ToolbarModeDesc&

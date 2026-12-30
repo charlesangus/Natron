@@ -110,21 +110,21 @@ try:
                     lp.activate()
                     p = QPointF(gl.rect().center())
                     for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
-                        QApplication.sendEvent(gl, QMouseEvent(kind, p, Qt.LeftButton, buttons, Qt.NoModifier))
+                        QApplication.sendEvent(gl, QMouseEvent(kind, QPointF(p), gl.mapToGlobal(QPointF(p)), Qt.LeftButton, buttons, Qt.NoModifier))
                         QApplication.processEvents()
                     return True
         return False
 
     def pan(widget, dx, dy, steps=6):
         start = QPointF(widget.rect().center())
-        QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseMove, start, Qt.NoButton, Qt.NoButton, Qt.NoModifier))
-        QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseButtonPress, start, Qt.MiddleButton, Qt.MiddleButton, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseMove, QPointF(start), widget.mapToGlobal(QPointF(start)), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseButtonPress, QPointF(start), widget.mapToGlobal(QPointF(start)), Qt.MiddleButton, Qt.MiddleButton, Qt.NoModifier))
         for i in range(1, steps + 1):
             p = QPointF(start.x() + dx * i / steps, start.y() + dy * i / steps)
-            QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseMove, p, Qt.NoButton, Qt.MiddleButton, Qt.NoModifier))
+            QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseMove, QPointF(p), widget.mapToGlobal(QPointF(p)), Qt.NoButton, Qt.MiddleButton, Qt.NoModifier))
             QApplication.processEvents()
         end = QPointF(start.x() + dx, start.y() + dy)
-        QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseButtonRelease, end, Qt.MiddleButton, Qt.NoButton, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseButtonRelease, QPointF(end), widget.mapToGlobal(QPointF(end)), Qt.MiddleButton, Qt.NoButton, Qt.NoModifier))
         QApplication.processEvents()
 
     def frame():

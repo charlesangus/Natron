@@ -132,7 +132,7 @@ try:
         QApplication.processEvents()
 
     def send_mouse(widget, etype, pos, button, buttons):
-        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def drag_by(graph, effect, dx, dy):

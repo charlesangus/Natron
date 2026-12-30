@@ -399,6 +399,12 @@ public:
 
     GeoSpreadsheetPanel* getGeoSpreadsheetPanel() const;
 
+    // The Library panel, "photoLibrary", which closing only hides.
+    PhotoLibraryPanel* getPhotoLibraryPanel() const;
+
+    // Shows the Library panel in the pane of the first viewer, or the first pane when there is none.
+    void ensurePhotoLibraryVisible();
+
     AssetGalleryPanel* getAssetGalleryPanel() const;
 
     MessagesPanel* getMessagesPanel() const;
@@ -607,8 +613,9 @@ public:
     /**
      * @brief Close project right away, without any user interaction.
      * @param quitApp If true, the application will exit, otherwise the main window will stay active.
+     * @param keepLayout If true, the panes stay as they are instead of going back to the default layout.
      **/
-    bool abortProject(bool quitApp, bool warnUserIfSaveNeeded, bool blocking);
+    bool abortProject(bool quitApp, bool warnUserIfSaveNeeded, bool blocking, bool keepLayout = false);
 
     void setGuiAboutToClose(bool about);
 
@@ -630,6 +637,10 @@ public:
 
     void setLastKeyPressVisitedClickFocus(bool visited);
     void setLastKeyUpVisitedClickFocus(bool visited);
+    // A viewer passing a modifier key event on to the Gui calls this first, so that the Gui does not
+    // hand the same press or release to a viewer's overlays a second time. Only that event matches:
+    // a mark left by an event that never reached the Gui is ignored.
+    void setModifierKeyEventViewer(ViewerTab* viewer, const QKeyEvent* event);
 
     /// Handle the viewer keys separately: use the nativeVirtualKey so that they work
     /// on any keyboard, including French AZERTY (where numbers are shifted)
@@ -676,6 +687,9 @@ Q_SIGNALS:
     // A node or a connection of a node graph came or went.
     void nodeGraphTopologyChanged();
 
+    // A settings panel was opened or closed.
+    void settingsPanelsChanged();
+
     void s_doProgressStartOnMainThread(KnobHolder* effect, const QString &message, const QString &messageid, bool canCancel);
 
     void s_doProgressEndOnMainThread(KnobHolder* effect);
@@ -711,6 +725,8 @@ public Q_SLOTS:
     bool saveProjectAs();
     void exportProjectAsGroup();
     void saveAndIncrVersion();
+    void versionUpTake();
+    void saveAsTake();
 
     /**
      * @brief Asks for a template file and imports it into the graph last worked in.
@@ -793,6 +809,9 @@ public Q_SLOTS:
 
     void onProjectNameChanged(const QString & filePath, bool modified);
 
+    /// Shows Version Up and Save As Take, and the image, take and version in the window title, while the project is a photo take.
+    void updateTakeUi();
+
     void onNodeNameChanged(const QString & name);
 
     void onViewerImageChanged(int texIndex, bool hasImageBackend);
@@ -834,10 +853,22 @@ public Q_SLOTS:
     void onCloseTabTriggered();
 
     /**
-     * @brief Ctrl+E, application-wide: exits the global colour trackball mode if it is
-     * engaged, else resolves and engages its target, or does nothing when there is none.
+     * @brief Ctrl+E, application-wide: hands the press to the Edit Mode's hold tracker, which
+     * answers a tap with toggleEditModeAt() and a hold with the Edit Mode pie.
      **/
-    void onColorTrackballActionTriggered();
+    void onEditModeActionTriggered();
+
+    /**
+     * @brief Exits the Edit Mode if it is engaged, else resolves its target under globalPos and
+     * engages it, or does nothing when there is none.
+     **/
+    void toggleEditModeAt(const QPoint& globalPos);
+
+    /**
+     * @brief Engages the Edit Mode on the knob a tap would target with the mode off, or moves an
+     * engaged mode onto it; never exits. Does nothing when there is no such knob.
+     **/
+    void engageEditModeAt(const QPoint& globalPos);
 
     void onUserCommandTriggered();
 

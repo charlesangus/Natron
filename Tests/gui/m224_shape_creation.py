@@ -177,6 +177,8 @@ try:
             require(node is not None, "create %s" % label, gt.plugin_problem(plugin_id))
             require(ctx is not None, "%s has a roto context" % label)
             _keep[label] = node
+            ok = yield from gt.wait_viewer_interface(node)
+            require(ok, "the roto viewer interface is up")
             yield ("sleep", RENDER_MS)
             gl = rg.viewer_gl()
             require(gl is not None, "the viewer is visible")

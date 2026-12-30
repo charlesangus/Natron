@@ -74,6 +74,15 @@ public:
                     const QString& message,
                     const ProcessHandlerPtr& process = ProcessHandlerPtr() );
 
+    /**
+     * @brief Adds a running task that belongs to no node, such as work done in another process
+     * for a panel. Its owner reports progress with updateProgressBar() and setMessage(), ends it
+     * with endStandaloneTask(), and learns of a cancel from its taskCanceled() signal.
+     **/
+    ProgressTaskInfoPtr startStandaloneTask(const QString& name, const QString& message);
+
+    void endStandaloneTask(const ProgressTaskInfoPtr& task);
+
     void onTaskRestarted( const NodePtr& node,
                           const ProcessHandlerPtr& process = ProcessHandlerPtr() );
 

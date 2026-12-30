@@ -102,9 +102,9 @@ try:
 
     def click(graph, scene_pos):
         pos = QPointF(graph.mapFromScene(QPointF(scene_pos[0], scene_pos[1])))
-        QApplication.sendEvent(graph.viewport(), QMouseEvent(QEvent.MouseButtonPress, pos, Qt.LeftButton,
+        QApplication.sendEvent(graph.viewport(), QMouseEvent(QEvent.MouseButtonPress, QPointF(pos), graph.viewport().mapToGlobal(QPointF(pos)), Qt.LeftButton,
                                                              Qt.LeftButton, Qt.NoModifier))
-        QApplication.sendEvent(graph.viewport(), QMouseEvent(QEvent.MouseButtonRelease, pos, Qt.LeftButton,
+        QApplication.sendEvent(graph.viewport(), QMouseEvent(QEvent.MouseButtonRelease, QPointF(pos), graph.viewport().mapToGlobal(QPointF(pos)), Qt.LeftButton,
                                                              Qt.NoButton, Qt.NoModifier))
         QApplication.processEvents()
 

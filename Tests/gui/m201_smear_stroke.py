@@ -96,6 +96,8 @@ try:
         require(rp.connectInput(0, checker), "connect the RotoPaint to the CheckerBoard")
         rp.getParam("strokeHardness").setValue(1.0)
         rp.getParam("strokeOpacity").setValue(1.0)
+        ok = yield from gt.wait_viewer_interface(rp)
+        require(ok, "the RotoPaint viewer interface is up")
         yield ("sleep", RENDER_MS)
 
         gl = rg.viewer_gl()

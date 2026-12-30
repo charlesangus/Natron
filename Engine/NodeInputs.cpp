@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "Engine/AbortableRenderInfo.h"
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupInput.h"
@@ -1013,6 +1014,17 @@ checkCanConnectNoMultiRes(const Node* output,
     return Node::eCanConnectInput_ok;
 }
 
+bool
+Node::isInputLocked(int inputNumber) const
+{
+    if ((inputNumber != 0) || !_imp->effect) {
+        return false;
+    }
+    const std::string pluginID = _imp->effect->getPluginID();
+
+    return (pluginID == PLUGINID_NATRON_LINK) || (pluginID == PLUGINID_NATRON_LOCALLINK);
+}
+
 Node::CanConnectInputReturnValue
 Node::canConnectInput(const NodePtr& input,
                       int inputNumber,
@@ -1041,6 +1053,19 @@ Node::canConnectInput(const NodePtr& input,
 
     if ( getParentMultiInstance() || input->getParentMultiInstance() ) {
         return eCanConnectInput_inputAlreadyConnected;
+    }
+
+    {
+        const std::string pluginID = _imp->effect->getPluginID();
+        const bool isLink = (pluginID == PLUGINID_NATRON_LINK);
+        if (isLink || (pluginID == PLUGINID_NATRON_LOCALLINK)) {
+            if (isLink && !Anchor::isAnchor(input)) {
+                return eCanConnectInput_linkRefused;
+            }
+            if (input->getGroup() != getGroup()) {
+                return eCanConnectInput_linkRefused;
+            }
+        }
     }
 
     ///Applying this connection would create cycles in the graph
@@ -1114,8 +1139,31 @@ Node::canConnectInput(const NodePtr& input,
         return eCanConnectInput_incompatiblePorts;
     }
 
+    if (refusesInputNode(input, inputNumber)) {
+        return eCanConnectInput_refusedNode;
+    }
+
     return eCanConnectInput_ok;
 } // Node::canConnectInput
+
+bool
+Node::refusesInputNode(const NodePtr& input,
+                       int inputNumber,
+                       std::string* reason) const
+{
+    // Not getInput(): it would follow an Input of a builder out to what feeds the builder.
+    NodePtr source = input;
+    while (source && (source->getPluginID() == PLUGINID_NATRON_DOT)) {
+        source = source->getRealInput(0);
+    }
+    // A placeholder for a missing plug-in cannot say what that plug-in was, and its saved edges
+    // must load and save back unchanged.
+    if (!source || (source->getPluginID() == PLUGINID_NATRON_MISSING_PLUGIN)) {
+        return false;
+    }
+
+    return _imp->effect->refusesInputNode(inputNumber, *source, reason);
+}
 
 bool
 Node::connectInput(const NodePtr & input,
@@ -1457,9 +1505,14 @@ Node::connectOutput(bool useGuiValues,
     assert(output);
 
     {
+        bool queued = false;
+        std::unique_lock<QMutex> renderStarts;
+        if (useGuiValues) {
+            renderStarts = _imp->lockOutputEditStarts(&queued);
+        }
         QMutexLocker l(&_imp->outputsMutex);
         _imp->everConnectedAsInput = true;
-        if (!useGuiValues) {
+        if (!queued) {
             _imp->outputs.push_back(output);
             _imp->guiOutputs.push_back(output);
         } else {
@@ -1682,8 +1735,13 @@ Node::disconnectOutput(bool useGuiValues,
     assert(output);
     int ret = -1;
     {
+        bool queued = false;
+        std::unique_lock<QMutex> renderStarts;
+        if (useGuiValues) {
+            renderStarts = _imp->lockOutputEditStarts(&queued);
+        }
         QMutexLocker l(&_imp->outputsMutex);
-        if (!useGuiValues) {
+        if (!queued) {
             int ret = 0;
             for (NodesWList::iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it, ++ret) {
                 if (it->lock().get() == output) {
@@ -1822,7 +1880,8 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
     QMutexLocker l(&_imp->inputsLabelsMutex);
     assert(inputs.size() == _imp->inputLabels.size());
     for (std::size_t i = 0; (i < inputs.size()) && (i < _imp->inputLabels.size()); ++i) {
-        if (inputs[i]) {
+        // A node outside the project is not in the file, so its name could never be resolved on load.
+        if (inputs[i] && inputs[i]->isPartOfProject()) {
             inputNames.insert(std::make_pair(_imp->inputLabels[i], inputs[i]->getScriptName_mt_safe()));
         }
     }

@@ -57,7 +57,7 @@ def view_point(graph, item):
 
 
 def send(graph, etype, pos, button, buttons):
-    QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(pos), button, buttons, Qt.NoModifier))
+    QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(pos), graph.viewport().mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
     QApplication.processEvents()
 
 

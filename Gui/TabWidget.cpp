@@ -76,6 +76,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/Menu.h"
 #include "Gui/MessagesPanel.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PropertiesBinWrapper.h"
 #include "Gui/PythonPanels.h"
@@ -456,6 +457,7 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
     menu.addAction(tr("Session Users here"), this, SLOT(moveLiveSessionUsersHere()));
     menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
+    menu.addAction(tr("Stills Library here"), this, SLOT(movePhotoLibraryHere()));
     menu.addAction(tr("Asset Gallery here"), this, SLOT(moveAssetGalleryHere()));
 
     std::map<NATRON_PYTHON_NAMESPACE::PyPanel*, std::string> userPanels = _imp->gui->getPythonPanels();
@@ -926,6 +928,12 @@ void
 TabWidget::moveGeoSpreadsheetHere()
 {
     moveTab(_imp->gui->getGeoSpreadsheetPanel(), _imp->gui->getGeoSpreadsheetPanel(), this);
+}
+
+void
+TabWidget::movePhotoLibraryHere()
+{
+    moveTab(_imp->gui->getPhotoLibraryPanel(), _imp->gui->getPhotoLibraryPanel(), this);
 }
 
 void
@@ -2289,10 +2297,24 @@ TabWidgetPrivate::removeTabToPython(PanelWidget* widget,
         return;
     }
 
+    // A destroyed viewer's tab leaves its pane later in the event loop, so a new node that has
+    // already taken the freed script name owns the binding by now; deleting it would make
+    // closing the new tab throw.
+    {
+        QMutexLocker l(&tabWidgetStateMutex);
+        for (std::size_t i = 0; i < tabs.size(); ++i) {
+            if (tabs[i].second && (tabs[i].second->getScriptName() == tabName)) {
+                return;
+            }
+        }
+    }
+
     std::string paneName = _publicInterface->objectName_mt_safe().toStdString();
     std::string appID = gui->getApp()->getAppIDString();
+    std::string paneVar = appID + "." + paneName;
     std::stringstream ss;
-    ss << "del " << appID << "." << paneName << "." << tabName;
+    ss << "if hasattr(" << paneVar << ", '" << tabName << "'):\n"
+       << "    del " << paneVar << "." << tabName << "\n";
 
     std::string err;
     std::string script = ss.str();

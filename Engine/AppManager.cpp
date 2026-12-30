@@ -121,8 +121,11 @@
 #include "Global/StrUtils.h"
 
 #include "Engine/AbortWatchdog.h"
+#include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/Backdrop.h"
 #include "Engine/CLArgs.h"
@@ -134,6 +137,7 @@
 #include "Engine/FileSystemModel.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Link.h"
 #include "Engine/MallocDefaults.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuDevice.h"
@@ -153,6 +157,7 @@
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OneViewNode.h"
 #include "Engine/OverlayMapFetch.h"
+#include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/ProcessHandler.h" // ProcessInputChannel
@@ -1007,6 +1012,9 @@ AppManager::~AppManager()
         _imp->renderScheduler.reset();
     }
 
+    setTeardownStage("releasing the AI sessions");
+    InferenceBackend::shutdown();
+
     setTeardownStage("stopping the caches");
     _imp->dropDeviceTier();
     ///Kill caches now because decreaseNCacheFilesOpened can be called
@@ -1230,9 +1238,9 @@ printModelList()
         const std::shared_ptr<const ModelRegistry> registry = ModelRegistry::process();
         std::cout << "id\ttask\tstatus\tsize\tweights licence\ttraining-data licence\tosaid" << std::endl;
         for (const AiModelEntry& entry : registry->models()) {
-            const bool installed = registry->resolve(entry.id).status == AiModelStatus::eInstalled;
+            const bool installed = registry->status(entry.id) == AiModelStatus::eInstalled;
             std::cout << entry.id << '\t' << aiModelTaskName(entry.task) << '\t' << (installed ? "Installed" : "Missing")
-                      << '\t' << entry.size << '\t' << entry.weightsLicence << '\t' << entry.trainingDataLicence
+                      << '\t' << entry.downloadSize() << '\t' << entry.weightsLicence << '\t' << entry.trainingDataLicence
                       << '\t' << entry.osaid << std::endl;
         }
     } catch (const ModelRegistryError& e) {
@@ -1411,6 +1419,8 @@ AppManager::loadInternal(const CLArgs& cl)
             }
         }
     }
+
+    InferenceSession::prepareFormatChoice();
 
     ///basically show a splashScreen load fonts etc...
     return initGui(cl);
@@ -1711,10 +1721,14 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
     } else {
         onLoadCompleted();
 
+        const bool photoWorker = !cl.getPhotoThumbnailWorker().isEmpty();
+        bool workerOk = true;
+        if (photoWorker) {
+            workerOk = runPhotoThumbnailWorker(cl.getPhotoThumbnailWorker()) == 0;
+        }
+
         ///In background project auto-run the rendering is finished at this point, just exit the instance
-        if ( ( (_imp->_appType == eAppTypeBackgroundAutoRun) ||
-               ( _imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) ||
-               ( _imp->_appType == eAppTypeInterpreter) ) && mainInstance ) {
+        if ((photoWorker || (_imp->_appType == eAppTypeBackgroundAutoRun) || (_imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) || (_imp->_appType == eAppTypeInterpreter)) && mainInstance) {
             bool wasKilled = true;
             const AppInstanceVec& instances = appPTR->getAppInstances();
             for (AppInstanceVec::const_iterator it = instances.begin(); it != instances.end(); ++it) {
@@ -1740,7 +1754,7 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
             }
         }
 
-        return true;
+        return workerOk;
     }
 } // AppManager::loadInternalAfterInitGui
 
@@ -2133,10 +2147,27 @@ AppManager::writeToOutputPipe(const QString & longMessage,
 void
 AppManager::setApplicationsCachesMaximumMemoryPercent(double p)
 {
-    size_t maxCacheRAM = p * getSystemTotalRAM_conditionnally();
+    // A --setting is applied before the caches exist; they are then made with the new value.
+    if (!_imp->_nodeCache) {
+        return;
+    }
+    setApplicationsCachesMaximumMemoryBytes(static_cast<U64>(p * getSystemTotalRAM_conditionnally()));
+}
 
-    _imp->_nodeCache->setMaximumCacheSize(maxCacheRAM);
+void
+AppManager::setApplicationsCachesMaximumMemoryBytes(U64 bytes)
+{
+    if (!_imp->_nodeCache) {
+        return;
+    }
+    _imp->_nodeCache->setMaximumCacheSize(bytes);
     _imp->_nodeCache->setMaximumInMemorySize(1);
+}
+
+U64
+AppManager::getApplicationsCachesMaximumMemoryBytes() const
+{
+    return _imp->_nodeCache ? _imp->_nodeCache->getMaximumSize() : 0;
 }
 
 void
@@ -2288,6 +2319,9 @@ AppManager::registerBuiltInEffect(const EffectInstancePtr& node,
     std::list<PluginActionShortcut> shortcuts;
     node->getPluginShortcuts(&shortcuts);
     p->setShorcuts(shortcuts);
+    std::vector<std::string> searchAliases;
+    node->getPluginSearchAliases(&searchAliases);
+    p->setSearchAliases(searchAliases);
 
     PluginOpenGLRenderSupport glSupport = node->supportsOpenGLRender();
     p->setOpenGLRenderSupport(glSupport);
@@ -2354,6 +2388,9 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<GroupInput>(QString::fromUtf8(NATRON_IMAGES_PATH "input_icon.png"), false, false);
     registerBuiltInPlugin<NodeGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, false);
     registerBuiltInPlugin<Dot>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
+    registerBuiltInPlugin<Anchor>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
+    registerBuiltInPlugin<Link>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
+    registerBuiltInPlugin<LocalLink>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
     registerBuiltInPlugin<DiskCacheNode>(QString::fromUtf8(NATRON_IMAGES_PATH "diskcache_icon.png"), false, false);
     registerBuiltInPlugin<RotoPaint>(QString::fromUtf8(NATRON_ICONS_PATH "lucide/brush.svg"), false, false);
     registerBuiltInPlugin<RotoNode>(QString::fromUtf8(NATRON_IMAGES_PATH "rotoNodeIcon.png"), false, false);
@@ -2362,9 +2399,9 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<TrackerNode>(QString::fromUtf8(NATRON_IMAGES_PATH "trackerNodeIcon.png"), false, false);
     registerBuiltInPlugin<USDMaterialBuilder>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
-    registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png"), false, false);
+    registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoKernel.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());
-    registerBuiltInPlugin<ParticleKernelGraph>(QString::fromUtf8(NATRON_ICONS_PATH "natron/particle-wrangle.svg"), false, false);
+    registerBuiltInPlugin<ParticleKernelGraph>(QString::fromUtf8(NATRON_ICONS_PATH "natron/particle-kernel.svg"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_PARTICLEKERNELGRAPH, ParticleKernelGraph::builderTargets());
     registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);

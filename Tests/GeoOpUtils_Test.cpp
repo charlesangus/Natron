@@ -34,6 +34,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Nodes/Geometry/GeoGroup.h"
 
@@ -262,6 +263,58 @@ TEST(GeoOpUtilsTest, PointPathSelectsOnlyRealEdges)
     EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(1, 2) }), decodeEdges(d, "* ^p0-1"));
 }
 
+std::string
+editedEdges(const GeoDetail& d,
+            const std::string& pattern,
+            const std::vector<GeoEdge>& add,
+            const std::vector<GeoEdge>& remove)
+{
+    std::string out;
+    std::string error;
+    EXPECT_TRUE(geoEditEdgePattern(d, pattern, add, remove, &out, &error)) << error;
+
+    return out;
+}
+
+TEST(GeoOpUtilsTest, EditEdgePatternRewritesEncodedPatterns)
+{
+    const GeoDetail d = detailWithEdges(10, { GeoEdge(0, 1), GeoEdge(1, 2), GeoEdge(2, 3), GeoEdge(5, 6) });
+    EXPECT_EQ("p1-2", editedEdges(d, "", { GeoEdge(1, 2) }, {}));
+    EXPECT_EQ("p0-1-2", editedEdges(d, "p1-2", { GeoEdge(0, 1) }, {}));
+    EXPECT_EQ("p0-1 p2-3", editedEdges(d, "p0-1-2-3", {}, { GeoEdge(1, 2) }));
+    EXPECT_EQ("", editedEdges(d, "p1-2", {}, { GeoEdge(1, 2) }));
+}
+
+TEST(GeoOpUtilsTest, EditEdgePatternKeepsOtherTerms)
+{
+    GeoDetailBuilder builder;
+    builder.appendPoints(6);
+    for (int i = 0; i < 5; ++i) {
+        const GeoOffset pts[2] = { i, i + 1 };
+        builder.appendPrimitive(eGeoPrimitivePolyline, pts);
+    }
+    builder.addEdgeGroup("rim").add(std::vector<GeoEdge>({ GeoEdge(0, 1), GeoEdge(1, 2) }));
+    const GeoDetail d = builder.finish();
+    const std::string cut = editedEdges(d, "rim", { GeoEdge(3, 4) }, {});
+    EXPECT_EQ("rim p3-4", cut);
+    EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(0, 1), GeoEdge(1, 2), GeoEdge(3, 4) }), decodeEdges(d, cut));
+    const std::string sewn = editedEdges(d, "rim", {}, { GeoEdge(0, 1) });
+    EXPECT_EQ("rim ^p0-1", sewn);
+    EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(1, 2) }), decodeEdges(d, sewn));
+    EXPECT_EQ("", editedEdges(d, "rim", {}, { GeoEdge(0, 1), GeoEdge(1, 2) }));
+}
+
+TEST(GeoOpUtilsTest, EditEdgePatternIgnoresNonEdgesAndNoOps)
+{
+    const GeoDetail d = detailWithEdges(10, { GeoEdge(0, 1), GeoEdge(1, 2) });
+    EXPECT_EQ(" p0-1 ", editedEdges(d, " p0-1 ", { GeoEdge(0, 1), GeoEdge(4, 7) }, { GeoEdge(1, 2) }));
+    EXPECT_EQ("p0-1", editedEdges(d, "p0-1", { GeoEdge(1, 2) }, { GeoEdge(1, 2) }));
+    std::string out;
+    std::string error;
+    EXPECT_FALSE(geoEditEdgePattern(d, "p0-", {}, {}, &out, &error));
+    EXPECT_FALSE(error.empty());
+}
+
 namespace {
 struct SubsetFixture {
     std::vector<std::int32_t> top = { 0, 1, 2, 3, 4 };
@@ -320,4 +373,113 @@ TEST(GeoOpUtilsTest, DomainRefusesAttributeTests)
     error.clear();
     EXPECT_EQ((std::vector<int> { -1 }), f.select("0-3 !@P.y>0", &error));
     EXPECT_FALSE(error.empty());
+}
+
+namespace {
+
+// Five points and four triangles; primitive group "top" holds primitives 1 and 2, point group "pin" holds point 4.
+GeoDetail
+detailWithGroups()
+{
+    GeoDetailBuilder builder;
+    builder.appendPoints(5);
+    const GeoOffset tris[4][3] = { { 0, 1, 2 }, { 1, 2, 3 }, { 2, 3, 4 }, { 0, 3, 4 } };
+    for (const auto& tri : tris) {
+        builder.appendPrimitive(eGeoPrimitivePolygon, tri);
+    }
+    GeoElementGroup& top = builder.addGroup(eGeoAttribClassPrimitive, "top");
+    top.add(1);
+    top.add(2);
+    builder.addGroup(eGeoAttribClassPoint, "pin").add(4);
+
+    return builder.finish();
+}
+
+std::vector<int>
+selected(const GeoDetail& detail,
+         GeoAttribClassEnum cls,
+         const std::string& pattern)
+{
+    GeoElementMask mask;
+    std::string error;
+    EXPECT_TRUE(geoSelectElements(detail, cls, pattern, &mask, &error)) << pattern << ": " << error;
+    std::vector<int> rows;
+    for (std::size_t i = 0; i < mask.size(); ++i) {
+        if (mask[i]) {
+            rows.push_back(int(i));
+        }
+    }
+
+    return rows;
+}
+
+} // namespace
+
+TEST(GeoOpUtilsTest, GroupMembershipComparesLikeAnAttribute)
+{
+    const GeoDetail d = detailWithGroups();
+    const GeoAttribClassEnum prim = eGeoAttribClassPrimitive;
+    EXPECT_EQ((std::vector<int> { 1, 2 }), selected(d, prim, "@group_top=1"));
+    EXPECT_EQ((std::vector<int> { 1, 2 }), selected(d, prim, "@group_top == 1"));
+    EXPECT_EQ((std::vector<int> { 0, 3 }), selected(d, prim, "@group_top!=1"));
+    EXPECT_EQ((std::vector<int> { 0, 3 }), selected(d, prim, "@group_top=0"));
+    EXPECT_EQ((std::vector<int> { 1, 2 }), selected(d, prim, "@group_top>0"));
+    EXPECT_EQ((std::vector<int> { 0, 3 }), selected(d, prim, "!@group_top=1"));
+    EXPECT_EQ((std::vector<int> {}), selected(d, prim, "@group_missing=1"));
+    EXPECT_EQ((std::vector<int> { 4 }), selected(d, eGeoAttribClassPoint, "@group_pin=1"));
+    EXPECT_EQ((std::vector<int> {}), selected(d, eGeoAttribClassPoint, "@group_top=1"));
+
+    std::vector<int> pinVertices;
+    d.vertexMap().forEachLive([&](GeoIndex, GeoOffset vertex) {
+        if (d.vertexPoint(vertex) == 4) {
+            pinVertices.push_back(int(vertex));
+        }
+    });
+    EXPECT_EQ(pinVertices, selected(d, eGeoAttribClassVertex, "@group_pin=1"));
+}
+
+TEST(GeoOpUtilsTest, ARealGroupAttributeWinsOverTheGroup)
+{
+    GeoDetailBuilder builder(detailWithGroups());
+    GeoAttributeDesc desc;
+    desc.name = "group_top";
+    desc.storage = eGeoStorageInt32;
+    GeoAttribute& a = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    a.set<std::int32_t>(0, 1);
+    a.set<std::int32_t>(3, 1);
+    const GeoDetail d = builder.finish();
+    EXPECT_EQ((std::vector<int> { 0, 3 }), selected(d, eGeoAttribClassPrimitive, "@group_top=1"));
+    EXPECT_EQ((std::vector<int> { 1, 2 }), selected(d, eGeoAttribClassPrimitive, "top"));
+}
+
+TEST(GeoOpUtils, GuessGroupTypeReadsGroupMembershipTerms)
+{
+    const GeoDetail d = detailWithGroups();
+    GeoGroupSelectionRules rules;
+    rules.classes = { eGeoSelectionClassPoints, eGeoSelectionClassEdges, eGeoSelectionClassPrimitives };
+    rules.fallback = eGeoSelectionClassPoints;
+    GeoGroupSelection selection;
+    std::string error;
+    ASSERT_TRUE(geoResolveGroupSelection(d, "@group_top=1", std::nullopt, rules, &selection, &error)) << error;
+    EXPECT_EQ(eGeoSelectionClassPrimitives, selection.groupClass());
+    rules.fallback = eGeoSelectionClassPrimitives;
+    ASSERT_TRUE(geoResolveGroupSelection(d, "@group_pin=1", std::nullopt, rules, &selection, &error)) << error;
+    EXPECT_EQ(eGeoSelectionClassPoints, selection.groupClass());
+}
+
+TEST(GeoOpUtils, GuessGroupTypeFindsAVertexGroupByItsExactName)
+{
+    GeoDetailBuilder builder;
+    builder.appendPoints(3);
+    const GeoOffset tri[] = { 0, 1, 2 };
+    builder.appendPrimitive(eGeoPrimitivePolygon, tri);
+    builder.addGroup(eGeoAttribClassVertex, "seam").add(0);
+    const GeoDetail d = builder.finish();
+    GeoGroupSelectionRules rules;
+    rules.classes = { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives };
+    rules.fallback = eGeoSelectionClassPoints;
+    GeoGroupSelection selection;
+    std::string error;
+    ASSERT_TRUE(geoResolveGroupSelection(d, "@group_seam=1", std::nullopt, rules, &selection, &error)) << error;
+    EXPECT_EQ(eGeoSelectionClassVertices, selection.groupClass());
 }

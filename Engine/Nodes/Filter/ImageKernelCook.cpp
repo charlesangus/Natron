@@ -39,7 +39,7 @@
 #include "Engine/Format.h"
 #include "Engine/Kernel/KernelParser.h"
 #include "Engine/NodeMetadata.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
@@ -172,7 +172,7 @@ ImageKernelCook::compile(const KnobHolder* holder,
     std::shared_ptr<Compiled> compiled = std::make_shared<Compiled>();
     compiled->layouts = layouts;
     compiled->inputs.resize(layouts.size());
-    if (!holder || geoWrangleCheckParameterNames(*holder, source, parameters, &compiled->error)) {
+    if (!holder || geoKernelCheckParameterNames(*holder, source, parameters, &compiled->error)) {
         const ImageKernelBinding binding(compiled->layouts, &parameters);
         std::shared_ptr<KernelProgram> program = std::make_shared<KernelProgram>();
         if (kernelCompile(source, binding, *program, compiled->error)) {

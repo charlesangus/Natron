@@ -70,7 +70,7 @@ try:
 
     def park_cursor():
         gl = held["gl"]
-        QApplication.sendEvent(gl, QMouseEvent(QEvent.MouseMove, QPointF(4.0, gl.height() - 4.0), Qt.NoButton,
+        QApplication.sendEvent(gl, QMouseEvent(QEvent.MouseMove, QPointF(4.0, gl.height() - 4.0), gl.mapToGlobal(QPointF(4.0, gl.height() - 4.0)), Qt.NoButton,
                                                Qt.NoButton, Qt.NoModifier))
         QApplication.processEvents()
 
@@ -144,7 +144,7 @@ try:
         primitives = node.getParam("interactPrimitives")
         gt.require(primitives is not None, "the Overlay node has an Interact Primitives parameter")
         primitives.setValue(True)
-        QApplication.sendEvent(gl, QMouseEvent(QEvent.MouseMove, QPointF(4.0, gl.height() - 4.0), Qt.NoButton,
+        QApplication.sendEvent(gl, QMouseEvent(QEvent.MouseMove, QPointF(4.0, gl.height() - 4.0), gl.mapToGlobal(QPointF(4.0, gl.height() - 4.0)), Qt.NoButton,
                                                Qt.NoButton, Qt.NoModifier))
         yield ("sleep", SETTLE_MS)
 

@@ -35,8 +35,10 @@
 
 #include "Engine/EngineFwd.h"
 
+class QComboBox;
 class QFrame;
 class QHBoxLayout;
+class QSlider;
 class QToolButton;
 
 NATRON_NAMESPACE_ENTER
@@ -48,7 +50,8 @@ class SpinBox;
 
 /**
  * @brief The 3D view's top bar: the renderer, look-through, view and clipping menus, the
- * progressive render controls, and the tool options of the scene node the viewer targets.
+ * progressive render controls, and the tool options of the scene node the viewer targets,
+ * including the UV view's Tear Off, Align, Straighten, Cut and Sew tools of the node edited there.
  **/
 class SceneTopBar
     : public QWidget {
@@ -69,6 +72,18 @@ public:
     Button* getRefinementPausedButton() const;
     Button* getRenderEverythingButton() const;
     Label* getRefineSamplesLabel() const;
+
+    // The plate controls, enabled only while the view looks through a camera.
+    Button* getPlateButton() const;
+    QComboBox* getPlateInputBox() const;
+    QSlider* getPlateOpacitySlider() const;
+
+    /**
+     * @brief The label of the node whose plate source override is in force, empty when none is.
+     * While one is, the plate button and input choice are disabled and the button's tooltip
+     * names the node.
+     **/
+    void setPlateOverrideOwner(const QString& owner);
 
     /**
      * @brief Adds the viewer controls of node to the tool options, after a divider and node's
@@ -94,9 +109,16 @@ private:
 
     void refreshToolOptions();
     void refreshView();
+    void refreshUVTools();
+    void refreshPlateEnabled();
 
     QPointer<SceneViewport> _viewport;
     QToolButton* _menus[3];
+    Button* _plate;
+    QComboBox* _plateInput;
+    QSlider* _plateOpacity;
+    QString _plateOverrideOwner;
+    bool _active;
     Label* _maxSamplesLabel;
     SpinBox* _maxSamples;
     Button* _refinementPaused;
@@ -105,6 +127,16 @@ private:
     QWidget* _toolOptions;
     QHBoxLayout* _toolOptionsLayout;
     std::vector<ToolOptionsEntry> _toolOptionsEntries;
+    // The view's own tools for the GeoUVEdit or GeoUVFlatten it edits in UV mode, which have no
+    // parameters for the tool options to show.
+    QWidget* _uvTools;
+    Label* _uvToolsNode;
+    QToolButton* _uvTearOff;
+    QToolButton* _uvAlign;
+    QToolButton* _uvStraighten;
+    QString _uvTearOffTip;
+    QToolButton* _uvSeamCut;
+    QToolButton* _uvSeamSew;
 };
 
 NATRON_NAMESPACE_EXIT

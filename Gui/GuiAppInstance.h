@@ -214,6 +214,8 @@ public Q_SLOTS:
     ///Close the current project but keep the window
     virtual bool resetProject()  OVERRIDE FINAL;
 
+    virtual bool resetProjectKeepingLayout() OVERRIDE FINAL;
+
     ///Reset + close window, quit if last window
     virtual bool closeProject()  OVERRIDE FINAL;
 
@@ -292,6 +294,7 @@ public:
 
 private:
     virtual void onGroupCreationFinished(const NodePtr& node, const Serialization::NodeSerializationPtr& serialization, bool autoConnect) OVERRIDE FINAL;
+    virtual void onNetworkBuilderPopulated(const NodePtr& node, const Serialization::NodeSerializationPtr& serialization, bool autoConnect) OVERRIDE FINAL;
     virtual void createNodeGui(const NodePtr &node,
                                const NodePtr&  parentMultiInstance,
                                const CreateNodeArgs& args) OVERRIDE FINAL;

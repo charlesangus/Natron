@@ -32,6 +32,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -51,8 +52,9 @@
 
 #include "Global/StrUtils.h"
 
+#include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/AssetGalleryScan.h"
@@ -70,6 +72,7 @@
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/OSGLContext.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/Photo/PhotoTemplates.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
@@ -535,7 +538,7 @@ Settings::setGpuStatus(const std::string& status)
 
 namespace {
 // Indexed by AiDeviceEnum.
-const char* const kAiDeviceIDs[] = { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino" };
+const char* const kAiDeviceIDs[] = { "auto", "cpu", "vulkan" };
 }
 
 void
@@ -546,7 +549,7 @@ Settings::initializeKnobsAi()
 
     _aiEnabled = AppManager::createKnob<KnobBool>(this, tr("AI Enabled"));
     _aiEnabled->setName("AIEnabled");
-    _aiEnabled->setHintToolTip(tr("Whether the AI nodes may run. While this is off, ONNX Runtime is never loaded and the AI "
+    _aiEnabled->setHintToolTip(tr("Whether the AI nodes may run. While this is off, no inference engine is loaded and the AI "
                                   "nodes report that AI is disabled in Preferences."));
     _aiPage->addKnob(_aiEnabled);
 
@@ -555,54 +558,48 @@ Settings::initializeKnobsAi()
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceAuto], tr("Auto").toStdString(),
-                                       tr("The first of CUDA, MIGraphX, ROCm and CPU that ONNX Runtime offers.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(), std::string()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCuda], tr("CUDA").toStdString(),
-                                       tr("NVIDIA GPUs. Needs an ONNX Runtime CUDA build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceMigraphx], tr("MIGraphX").toStdString(),
-                                       tr("AMD GPUs. Needs an ONNX Runtime MIGraphX build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceRocm], tr("ROCm").toStdString(),
-                                       tr("AMD GPUs. Needs an ONNX Runtime ROCm build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceOpenvino], tr("OpenVINO").toStdString(),
-                                       tr("Intel CPUs and GPUs. Needs an ONNX Runtime OpenVINO build.").toStdString()));
+                                       tr("A model that comes in the ncnn format runs with ncnn and Vulkan on the GPU %1 computes "
+                                          "on, unless that is a software device such as lavapipe or GPU compute is off. Every other "
+                                          "model, and every model without such a GPU, runs on the CPU with OpenVINO.")
+                                           .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
+                                           .toStdString()));
+        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(),
+                                       tr("Every model runs on the CPU with OpenVINO.").toStdString()));
+        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceVulkan], tr("Vulkan").toStdString(),
+                                       tr("Any Vulkan GPU, software devices such as lavapipe included. A model in the ncnn format "
+                                          "runs with ncnn on the GPU AI Gpu Index counts to; every other model runs on the CPU "
+                                          "with OpenVINO.")
+                                           .toStdString()));
         assert(entries.size() == sizeof(kAiDeviceIDs) / sizeof(kAiDeviceIDs[0]));
         _aiDevice->populateChoices(entries);
     }
-    _aiDevice->setHintToolTip(tr("The ONNX Runtime execution provider the AI nodes run on. A provider the loaded ONNX Runtime "
-                                 "does not offer falls back to the CPU. The NATRON_AI_DEVICE environment variable (auto, cpu, "
-                                 "cuda, migraphx, rocm or openvino) takes precedence over this setting."));
+    _aiDevice->setHintToolTip(tr("The device the AI nodes run on. A model in the ncnn format runs with ncnn and Vulkan when "
+                                 "the choice finds a Vulkan GPU, and in the ONNX format on the CPU with OpenVINO otherwise. A "
+                                 "model that fails to open with Vulkan, or runs out of GPU memory, runs on the CPU with "
+                                 "OpenVINO. The NATRON_AI_DEVICE environment variable (auto, cpu or vulkan) takes precedence "
+                                 "over this setting."));
     _aiPage->addKnob(_aiDevice);
 
     _aiGpuIndex = AppManager::createKnob<KnobInt>(this, tr("AI Gpu Index"));
     _aiGpuIndex->setName("AIGpuIndex");
-    _aiGpuIndex->setHintToolTip(tr("The index, as the GPU's own driver counts them, of the GPU the AI nodes run on."));
+    _aiGpuIndex->setHintToolTip(tr("The Vulkan device the AI nodes run on under Vulkan, counting every Vulkan device in the "
+                                   "order of the GPU device menu. Auto ignores it."));
     _aiGpuIndex->setMinimum(0);
     _aiGpuIndex->disableSlider();
     _aiPage->addKnob(_aiGpuIndex);
 
     _aiThreads = AppManager::createKnob<KnobInt>(this, tr("AI Threads"));
     _aiThreads->setName("AIThreads");
-    _aiThreads->setHintToolTip(tr("The number of CPU threads ONNX Runtime uses for each inference on the CPU. 0 lets ONNX Runtime "
+    _aiThreads->setHintToolTip(tr("The number of CPU threads each inference on the CPU uses. 0 lets the inference engine "
                                   "choose."));
     _aiThreads->setMinimum(0);
     _aiThreads->disableSlider();
     _aiPage->addKnob(_aiThreads);
 
-    _aiOrtLibraryPath = AppManager::createKnob<KnobPath>(this, tr("AI Ort Library Path"));
-    _aiOrtLibraryPath->setName("AIOrtLibraryPath");
-    _aiOrtLibraryPath->setMultiPath(false);
-    _aiOrtLibraryPath->setHintToolTip(tr("An ONNX Runtime library to use instead of the one %1 finds itself: the library file, or "
-                                         "the directory of an unpacked ONNX Runtime release. When empty, %1 uses the one installed "
-                                         "in %2, then the one it ships with. A library that has loaded stays in use until %1 is "
-                                         "restarted.")
-                                          .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
-                                          .arg(StandardPaths::writableLocation(StandardPaths::eStandardLocationData) + QString::fromUtf8("/onnxruntime")));
-    _aiPage->addKnob(_aiOrtLibraryPath);
-
     _aiDetectedProviders = AppManager::createKnob<KnobString>(this, tr("AI Detected Providers"));
     _aiDetectedProviders->setName("AIDetectedProviders");
-    _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, or why the AI nodes "
-                                            "cannot run."));
+    _aiDetectedProviders->setHintToolTip(tr("ncnn and the devices it runs on, then OpenVINO and the devices it reports, or why "
+                                            "each cannot run."));
     _aiDetectedProviders->setIsPersistent(false);
     _aiDetectedProviders->setAsLabel();
     _aiPage->addKnob(_aiDetectedProviders);
@@ -617,21 +614,63 @@ Settings::initializeKnobsAi()
 void
 Settings::refreshAiDetectedProviders()
 {
-    const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
     std::string text;
+    std::vector<std::string> lines;
 
-    if (ort->available()) {
-        text = "ONNX Runtime " + ort->versionString() + ": ";
-        for (std::size_t i = 0; i < ort->providers().size(); ++i) {
-            text += (i == 0 ? "" : ", ") + ort->providers()[i];
+    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::ncnn(), InferenceBackend::openvino() }) {
+        std::string line;
+        if (backend->available()) {
+            line = backend->name() + ": ";
+            const std::vector<std::string> providers = backend->detectedProviders();
+            for (std::size_t i = 0; i < providers.size(); ++i) {
+                line += (i == 0 ? "" : ", ") + providers[i];
+            }
+        } else {
+            line = backend->unavailableReason();
         }
-    } else {
-        text = ort->unavailableReason();
+        // While AI is disabled every backend gives the same reason.
+        if (std::find(lines.begin(), lines.end(), line) == lines.end()) {
+            text += (text.empty() ? "" : "\n") + line;
+            lines.push_back(line);
+        }
     }
     // A Settings knob change invalidates every node's hash, so an unchanged line is not rewritten.
     if (_aiDetectedProviders->getValue() != text) {
         _aiDetectedProviders->setValue(text);
     }
+}
+
+void
+Settings::refreshPhotoTemplates()
+{
+    populatePhotoTemplates(_photoDefaultTemplate->getActiveEntry().id);
+}
+
+void
+Settings::populatePhotoTemplates(const std::string& keepId)
+{
+    std::vector<ChoiceOption> entries;
+    entries.push_back(ChoiceOption(kPhotoBuiltinTemplateId,
+                                   tr("Built-in Take").toStdString(),
+                                   tr("Camera raw files get the Develop RAW chain and a bake Write; other images are read as they are.").toStdString()));
+    bool kept = keepId.empty() || (keepId == kPhotoBuiltinTemplateId);
+    for (const PhotoTemplate& t : listPhotoTemplates()) {
+        entries.push_back(ChoiceOption(t.id, t.name, t.path));
+        kept = kept || (t.id == keepId);
+    }
+    if (!kept) {
+        QString name = QString::fromStdString(keepId);
+        const QString extension = QString::fromUtf8("." NATRON_PROJECT_FILE_EXT);
+        if (name.endsWith(extension)) {
+            name.chop(extension.size());
+        }
+        entries.push_back(ChoiceOption(keepId,
+                                       tr("%1 (missing)").arg(name).toStdString(),
+                                       tr("%1 is no longer in the templates folder; new takes start from the built-in take until it is back.")
+                                           .arg(QString::fromStdString(photoTemplatesFolderPath() + "/" + keepId))
+                                           .toStdString()));
+    }
+    _photoDefaultTemplate->populateChoices(entries);
 }
 
 void
@@ -677,6 +716,25 @@ Settings::initializeKnobsProjectSetup()
                                           "profile found from the file. It is left out when Develop RAW Demosaic uses the neural "
                                           "denoise, which already denoises."));
     _projectsPage->addKnob(_developRawDenoise);
+
+    _photoDefaultTemplate = AppManager::createKnob<KnobChoice>(this, tr("Photo Default Template"));
+    _photoDefaultTemplate->setName("photoDefaultTemplate");
+    _photoDefaultTemplate->setMatchesExactID(true);
+    _photoDefaultTemplate->setHintToolTip(tr("The take a photo starts from when it gets one without being asked: a double-click on a photo "
+                                             "with no take, export of images that have no take, and Copy Develop from a photo with no take. "
+                                             "Built-in Take is the take %1 builds itself; the other entries are the projects saved in "
+                                             "~/.%1/PhotoTemplates, which New Take also offers. A "
+                                             "template's Read node whose file is empty or {image} is pointed at the photo, or its only Read "
+                                             "node when none is.")
+                                              .arg(QString::fromUtf8(NATRON_APPLICATION_NAME)));
+    refreshPhotoTemplates();
+    _projectsPage->addKnob(_photoDefaultTemplate);
+    _photoBackgroundThumbnails = AppManager::createKnob<KnobBool>(this, tr("Photo Background Thumbnails"));
+    _photoBackgroundThumbnails->setName("photoBackgroundThumbnails");
+    _photoBackgroundThumbnails->setHintToolTip(tr("If checked, the Stills Library renders the thumbnails of takes that have none in the "
+                                                  "background, on one low-priority process, and pauses while a viewer renders. "
+                                                  "Otherwise only the tiles on screen are rendered."));
+    _projectsPage->addKnob(_photoBackgroundThumbnails);
 
     _autoPreviewEnabledForNewProjects = AppManager::createKnob<KnobBool>(this, tr("Enable Auto Preview New Projects"));
     _autoPreviewEnabledForNewProjects->setName("enableAutoPreviewNewProjects");
@@ -766,32 +824,64 @@ Settings::initializeKnobsUserInterface()
                                                      "Shift (x10) or Control (/10) while incrementing.") );
     _uiPage->addKnob(_useCursorPositionIncrements);
 
-    _colorTrackballFeedback = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Feedback"));
-    _colorTrackballFeedback->setName("colorTrackballFeedback");
+    _editModeFeedback = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Feedback"));
+    _editModeFeedback->setName("editModeFeedback");
     {
         std::vector<ChoiceOption> entries;
-        assert(entries.size() == (int)eColorTrackballFeedbackCrosshairReveal);
+        assert(entries.size() == (int)eEditModeFeedbackCrosshairReveal);
         entries.push_back(ChoiceOption("crosshairReveal",
                                        tr("Crosshair + reveal").toStdString(),
                                        tr("Show a crosshair cursor with a following HUD, and reveal the mode's graphic at the press point.").toStdString()));
-        assert(entries.size() == (int)eColorTrackballFeedbackWidgetCursor);
+        assert(entries.size() == (int)eEditModeFeedbackWidgetCursor);
         entries.push_back(ChoiceOption("widgetCursor",
                                        tr("Widget cursor").toStdString(),
                                        tr("Replace the cursor with the mode's widget, which follows the pointer and freezes on press.").toStdString()));
-        assert(entries.size() == (int)eColorTrackballFeedbackCrosshairOnly);
+        assert(entries.size() == (int)eEditModeFeedbackCrosshairOnly);
         entries.push_back(ChoiceOption("crosshairOnly",
                                        tr("Crosshair only").toStdString(),
                                        tr("Show a crosshair cursor with a following HUD and never show the mode's graphic, not even during a stroke.").toStdString()));
-        _colorTrackballFeedback->populateChoices(entries);
+        _editModeFeedback->populateChoices(entries);
     }
-    _colorTrackballFeedback->setHintToolTip(tr("How the color trackball and global mode (on color and value knobs) show what a drag will do. \n"
-                                               "Crosshair + reveal shows a crosshair cursor with a following HUD and reveals the "
-                                               "mode's graphic at the press point. \n"
-                                               "Widget cursor replaces the cursor with the mode's widget, which follows the pointer "
-                                               "and freezes on press. \n"
-                                               "Crosshair only shows the crosshair cursor and following HUD and never shows the "
-                                               "mode's graphic, on engage, on press or during a stroke."));
-    _uiPage->addKnob(_colorTrackballFeedback);
+    _editModeFeedback->setHintToolTip(tr("How the color trackball and Edit Mode (on color and value knobs) show what a drag will do. \n"
+                                         "Crosshair + reveal shows a crosshair cursor with a following HUD and reveals the "
+                                         "mode's graphic at the press point. \n"
+                                         "Widget cursor replaces the cursor with the mode's widget, which follows the pointer "
+                                         "and freezes on press. \n"
+                                         "Crosshair only shows the crosshair cursor and following HUD and never shows the "
+                                         "mode's graphic, on engage, on press or during a stroke."));
+    _uiPage->addKnob(_editModeFeedback);
+
+    _editModeHintDisplay = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Hint Display"));
+    _editModeHintDisplay->setName("editModeHintDisplay");
+    {
+        std::vector<ChoiceOption> entries;
+        assert(entries.size() == (int)eEditModeHintDisplayBasic);
+        entries.push_back(ChoiceOption("basic",
+                                       tr("Basic").toStdString(),
+                                       tr("Show the knob's name, its keys, the rate, the gear keys and the accept and knob-switch keys.").toStdString()));
+        assert(entries.size() == (int)eEditModeHintDisplayAdvanced);
+        entries.push_back(ChoiceOption("advanced",
+                                       tr("Advanced").toStdString(),
+                                       tr("Show the knob's name, its keys and the rate.").toStdString()));
+        assert(entries.size() == (int)eEditModeHintDisplayExpert);
+        entries.push_back(ChoiceOption("expert",
+                                       tr("Expert").toStdString(),
+                                       tr("Show only the knob's name, with no direction labels round the graphic.").toStdString()));
+        _editModeHintDisplay->populateChoices(entries);
+    }
+    _editModeHintDisplay->setHintToolTip(tr("How much the Edit Mode's hint block explains. The live value always shows. \n"
+                                            "Basic shows the knob's name, its keys, the rate, the gear keys and the accept and "
+                                            "knob-switch keys. \n"
+                                            "Advanced shows the knob's name, its keys and the rate. \n"
+                                            "Expert shows only the knob's name, and drops the direction labels round the "
+                                            "graphic."));
+    _uiPage->addKnob(_editModeHintDisplay);
+
+    _editModeRotateClockwise = AppManager::createKnob<KnobBool>(this, tr("Edit Mode Rotate Clockwise"));
+    _editModeRotateClockwise->setName("editModeRotateClockwise");
+    _editModeRotateClockwise->setHintToolTip(tr("When checked, dragging right or up in Edit Mode turns the image clockwise. \n"
+                                                "When unchecked, dragging right or up turns it counter-clockwise."));
+    _uiPage->addKnob(_editModeRotateClockwise);
 
     _colorTrackballWheelWidth = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Wheel Width"));
     _colorTrackballWheelWidth->setName("colorTrackballWheelWidth");
@@ -1162,6 +1252,12 @@ Settings::initializeKnobsNodeGraphColors()
     _edgeVDBColor->setHintToolTip(tr("The color used to tint node graph edges leaving a VDB node."));
     _nodegraphColorsTab->addKnob(_edgeVDBColor);
 
+    _edgeNetworkColor = AppManager::createKnob<KnobColor>(this, tr("Network Edges"), 3);
+    _edgeNetworkColor->setName("networkEdges");
+    _edgeNetworkColor->setSimplified(true);
+    _edgeNetworkColor->setHintToolTip(tr("The color used to tint node graph edges joining network nodes, such as Pyro microsolvers, connected or not."));
+    _nodegraphColorsTab->addKnob(_edgeNetworkColor);
+
     _linkLineColor = AppManager::createKnob<KnobColor>(this, tr("Link Line Color"), 3);
     _linkLineColor->setName("linkLineColor");
     _linkLineColor->setSimplified(true);
@@ -1487,6 +1583,49 @@ Settings::initializeKnobsViewers()
     _viewer3DSnapScaleStep->setDisplayMinimum(0.01);
     _viewer3DSnapScaleStep->setDisplayMaximum(1.);
     _viewersTab->addKnob(_viewer3DSnapScaleStep);
+    _viewerUVSnapGrid = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Grid"));
+    _viewerUVSnapGrid->setName("viewerUVSnapGrid");
+    _viewerUVSnapGrid->setHintToolTip(tr("Whether handle and pin drags in the viewer's UV view, while snapping is on, land on the uv grid "
+                                         "spaced as the Viewer UV Snap Grid Spacing says."));
+    _viewersTab->addKnob(_viewerUVSnapGrid);
+    _viewerUVSnapPixel = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Pixel"));
+    _viewerUVSnapPixel->setName("viewerUVSnapPixel");
+    _viewerUVSnapPixel->setHintToolTip(tr("Whether handle and pin drags in the UV view, while snapping is on, land on the pixel corners of the texture: "
+                                          "the Viewer UV Snap Pixel Width and Height when set, else the image the UV view shows. "
+                                          "With neither, drags land on the grid instead."));
+    _viewersTab->addKnob(_viewerUVSnapPixel);
+    _viewerUVSnapTileEdge = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Tile Edge"));
+    _viewerUVSnapTileEdge->setName("viewerUVSnapTileEdge");
+    _viewerUVSnapTileEdge->setHintToolTip(tr("Whether handle and pin drags in the UV view, while snapping is on, land on a UDIM tile edge "
+                                             "they come within a few screen pixels of."));
+    _viewersTab->addKnob(_viewerUVSnapTileEdge);
+    _viewerUVSnapPoint = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Point"));
+    _viewerUVSnapPoint->setName("viewerUVSnapPoint");
+    _viewerUVSnapPoint->setHintToolTip(tr("Whether GeoUVEdit handle drags in the UV view, while snapping is on, land on a uv the drag does not move "
+                                          "when they come within a few screen pixels of it. It wins over the other targets. GeoUVFlatten "
+                                          "pin drags do not snap to uvs."));
+    _viewersTab->addKnob(_viewerUVSnapPoint);
+    _viewerUVSnapGridSpacing = AppManager::createKnob<KnobDouble>(this, tr("Viewer UV Snap Grid Spacing"));
+    _viewerUVSnapGridSpacing->setName("viewerUVSnapGridSpacing");
+    _viewerUVSnapGridSpacing->setHintToolTip(tr("The spacing, in uv units, of the grid UV view drags snap to."));
+    _viewerUVSnapGridSpacing->setMinimum(1e-6);
+    _viewerUVSnapGridSpacing->setDisplayMinimum(0.001);
+    _viewerUVSnapGridSpacing->setDisplayMaximum(1.);
+    _viewersTab->addKnob(_viewerUVSnapGridSpacing);
+    _viewerUVSnapPixelWidth = AppManager::createKnob<KnobInt>(this, tr("Viewer UV Snap Pixel Width"));
+    _viewerUVSnapPixelWidth->setName("viewerUVSnapPixelWidth");
+    _viewerUVSnapPixelWidth->setHintToolTip(tr("The texture width in pixels that UV view drags snap to the pixels of. "
+                                               "0, with Viewer UV Snap Pixel Height 0, takes the image the UV view shows; 0 with the height set takes the height."));
+    _viewerUVSnapPixelWidth->setMinimum(0);
+    _viewerUVSnapPixelWidth->setDisplayMaximum(8192);
+    _viewersTab->addKnob(_viewerUVSnapPixelWidth);
+    _viewerUVSnapPixelHeight = AppManager::createKnob<KnobInt>(this, tr("Viewer UV Snap Pixel Height"));
+    _viewerUVSnapPixelHeight->setName("viewerUVSnapPixelHeight");
+    _viewerUVSnapPixelHeight->setHintToolTip(tr("The texture height in pixels that UV view drags snap to the pixels of. "
+                                                "0, with Viewer UV Snap Pixel Width 0, takes the image the UV view shows; 0 with the width set takes the width."));
+    _viewerUVSnapPixelHeight->setMinimum(0);
+    _viewerUVSnapPixelHeight->setDisplayMaximum(8192);
+    _viewersTab->addKnob(_viewerUVSnapPixelHeight);
 
     _viewer3DPolygonBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Polygon Budget"));
     _viewer3DPolygonBudget->setName("viewer3DPolygonBudget");
@@ -1669,6 +1808,11 @@ Settings::initializeKnobsNodeGraph()
                                                 "with the inputs and output nodes.") );
     _nodegraphTab->addKnob(_snapNodesToConnections);
 
+    _createLinkWithAnchor = AppManager::createKnob<KnobBool>(this, tr("Create Link With Anchor"));
+    _createLinkWithAnchor->setName("createLinkWithAnchor");
+    _createLinkWithAnchor->setHintToolTip(tr("When checked, creating an anchor also creates one link under it."));
+    _nodegraphTab->addKnob(_createLinkWithAnchor);
+
     _maxUndoSteps = AppManager::createKnob<KnobInt>(this, tr("Max Undo Steps"));
     _maxUndoSteps->setName("maxUndoSteps");
     _maxUndoSteps->disableSlider();
@@ -1810,6 +1954,20 @@ Settings::initializeKnobsNodeGraph()
             _nodegraphTab->addKnob(*family.knob);
         }
     }
+
+    _shapedNodeIconPlacement = AppManager::createKnob<KnobChoice>(this, tr("Shaped Node Icon Placement"));
+    _shapedNodeIconPlacement->setName("shapedNodeIconPlacement");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("centred", "Centred", tr("The icon in the middle of the body, the name beside it on the right.").toStdString()));
+        entries.push_back(ChoiceOption("beside", "Beside", tr("The icon beside the body on the left, the name inside it.").toStdString()));
+        entries.push_back(ChoiceOption("none", "None", tr("No icon, the name inside the body.").toStdString()));
+        _shapedNodeIconPlacement->populateChoices(entries);
+    }
+    _shapedNodeIconPlacement->setHintToolTip(tr("Where a node whose body is not a box, such as the diamond of a Switch, shows its "
+                                                "plug-in icon. Other nodes keep the icon in a column down the left of the body. "
+                                                "Changing it redraws the open graphs; node positions are kept."));
+    _nodegraphTab->addKnob(_shapedNodeIconPlacement);
 
     _tabMenuSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Tab menu"));
     _tabMenuSeparator->setName("tabMenuSeparator");
@@ -2169,6 +2327,8 @@ Settings::setDefaultValues()
     _developRawOnRead->setDefaultValue(true);
     _developRawDemosaic->setDefaultValue(0);
     _developRawDenoise->setDefaultValue(false);
+    _photoDefaultTemplate->setDefaultValue(0);
+    _photoBackgroundThumbnails->setDefaultValue(true);
     _autoPreviewEnabledForNewProjects->setDefaultValue(true, 0);
     _fixPathsOnProjectPathChanged->setDefaultValue(true);
 
@@ -2182,7 +2342,9 @@ Settings::setDefaultValues()
     _renderOnEditingFinished->setDefaultValue(false);
     _maxPanelsOpened->setDefaultValue(10, 0);
     _useCursorPositionIncrements->setDefaultValue(true);
-    _colorTrackballFeedback->setDefaultValue((int)eColorTrackballFeedbackCrosshairReveal);
+    _editModeFeedback->setDefaultValue((int)eEditModeFeedbackCrosshairReveal);
+    _editModeHintDisplay->setDefaultValue((int)eEditModeHintDisplayBasic);
+    _editModeRotateClockwise->setDefaultValue(true);
     _colorTrackballWheelWidth->setDefaultValue((int)eColorTrackballWheelWidthThird);
     //_defaultLayoutFile
 #ifdef Q_OS_WIN
@@ -2230,6 +2392,13 @@ Settings::setDefaultValues()
     _viewer3DSnapTranslateStep->setDefaultValue(0.1);
     _viewer3DSnapRotateStep->setDefaultValue(15.);
     _viewer3DSnapScaleStep->setDefaultValue(0.1);
+    _viewerUVSnapGrid->setDefaultValue(true);
+    _viewerUVSnapPixel->setDefaultValue(false);
+    _viewerUVSnapTileEdge->setDefaultValue(false);
+    _viewerUVSnapPoint->setDefaultValue(false);
+    _viewerUVSnapGridSpacing->setDefaultValue(0.125);
+    _viewerUVSnapPixelWidth->setDefaultValue(0);
+    _viewerUVSnapPixelHeight->setDefaultValue(0);
     _viewer3DPolygonBudget->setDefaultValue(true);
     _viewer3DPolygonLimit->setDefaultValue(20000000);
     _viewer3DLoadBudget->setDefaultValue(false);
@@ -2250,6 +2419,7 @@ Settings::setDefaultValues()
     _autoScroll->setDefaultValue(false);
     _autoTurbo->setDefaultValue(false);
     _snapNodesToConnections->setDefaultValue(true);
+    _createLinkWithAnchor->setDefaultValue(true);
     _maxUndoSteps->setDefaultValue(200, 0);
     _pipeWidth->setDefaultValue(4);
     _arrowheadWidth->setDefaultValue(5.5);
@@ -2261,6 +2431,7 @@ Settings::setDefaultValues()
     _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
     _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
+    _shapedNodeIconPlacement->setDefaultValue((int)eShapedNodeIconPlacementCentred);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -2476,6 +2647,9 @@ Settings::setDefaultValues()
     _edgeVDBColor->setDefaultValue(158. / 255., 0);
     _edgeVDBColor->setDefaultValue(178. / 255., 1);
     _edgeVDBColor->setDefaultValue(198. / 255., 2);
+    _edgeNetworkColor->setDefaultValue(230. / 255., 0); // Okabe-Ito orange
+    _edgeNetworkColor->setDefaultValue(159. / 255., 1);
+    _edgeNetworkColor->setDefaultValue(0. / 255., 2);
     _linkLineColor->setDefaultValue(70. / 255., 0); // also the colour of linked parameter names
     _linkLineColor->setDefaultValue(140. / 255., 1);
     _linkLineColor->setDefaultValue(255. / 255., 2);
@@ -2767,6 +2941,9 @@ Settings::restoreKnobsFromSettings(const std::vector<KnobI*>& knobs)
 
                         if (found >= 0) {
                             isChoice->setValue(found, ViewSpec::all(), j);
+                        } else if (!_restoringSettings && knobs[i]->getIsPersistent()) {
+                            // A stored entry this version no longer offers reads as the default, like one never saved.
+                            knobs[i]->resetToDefaultValueWithoutSecretNessAndEnabledNess(j);
                         }
                     } else {
                         isInt->setValue(settings.value(qDimName).toInt(), ViewSpec::all(), j);
@@ -2804,6 +2981,12 @@ Settings::restoreSettings(bool useDefault)
 
     // call restoreKnobsFromSettings only if --no-settings is not part of the command-line arguments
     if (!useDefault) {
+        // A saved template whose file is gone needs its entry before the restore, or the restore
+        // finds nothing to match and the choice falls back to the built-in take.
+        {
+            QSettings saved(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+            populatePhotoTemplates(saved.value(QString::fromUtf8("photoDefaultTemplate")).toString().toStdString());
+        }
         const KnobsVec& knobs = getKnobs();
         restoreKnobsFromSettings(knobs);
     }
@@ -2954,9 +3137,14 @@ Settings::onKnobValueChanged(KnobI* k,
         QString path = QString::fromUtf8(_diskCachePath->getValue().c_str());
         qputenv(NATRON_DISK_CACHE_PATH_ENV_VAR, path.toUtf8());
         appPTR->refreshDiskCacheLocation();
-    } else if ((k == _aiEnabled.get()) || (k == _aiOrtLibraryPath.get())) {
+    } else if (k == _aiEnabled.get()) {
         if (!_restoringSettings) {
+            InferenceSession::prepareFormatChoice();
             refreshAiDetectedProviders();
+        }
+    } else if ((k == _aiDevice.get()) || (k == _aiGpuIndex.get())) {
+        if (!_restoringSettings) {
+            InferenceSession::prepareFormatChoice();
         }
     } else if (k == _wipeDiskCache.get()) {
         appPTR->wipeAndCreateDiskCacheStructure();
@@ -3253,6 +3441,85 @@ Settings::setViewer3DSnapScaleStep(double step)
 {
     _viewer3DSnapScaleStep->setValue(step);
     saveSetting(_viewer3DSnapScaleStep.get());
+}
+
+bool
+Settings::getViewerUVSnapTarget(ViewerUVSnapTargetEnum target) const
+{
+    switch (target) {
+    case eViewerUVSnapTargetGrid:
+        return _viewerUVSnapGrid->getValue();
+    case eViewerUVSnapTargetPixel:
+        return _viewerUVSnapPixel->getValue();
+    case eViewerUVSnapTargetTileEdge:
+        return _viewerUVSnapTileEdge->getValue();
+    case eViewerUVSnapTargetPoint:
+        return _viewerUVSnapPoint->getValue();
+    case eViewerUVSnapTargetCount:
+        break;
+    }
+
+    return false;
+}
+
+void
+Settings::setViewerUVSnapTarget(ViewerUVSnapTargetEnum target,
+                                bool on)
+{
+    KnobBoolPtr knob;
+    switch (target) {
+    case eViewerUVSnapTargetGrid:
+        knob = _viewerUVSnapGrid;
+        break;
+    case eViewerUVSnapTargetPixel:
+        knob = _viewerUVSnapPixel;
+        break;
+    case eViewerUVSnapTargetTileEdge:
+        knob = _viewerUVSnapTileEdge;
+        break;
+    case eViewerUVSnapTargetPoint:
+        knob = _viewerUVSnapPoint;
+        break;
+    case eViewerUVSnapTargetCount:
+        return;
+    }
+    knob->setValue(on);
+    saveSetting(knob.get());
+}
+
+double
+Settings::getViewerUVSnapGridSpacing() const
+{
+    return _viewerUVSnapGridSpacing->getValue();
+}
+
+void
+Settings::setViewerUVSnapGridSpacing(double spacing)
+{
+    _viewerUVSnapGridSpacing->setValue(spacing);
+    saveSetting(_viewerUVSnapGridSpacing.get());
+}
+
+int
+Settings::getViewerUVSnapPixelWidth() const
+{
+    return _viewerUVSnapPixelWidth->getValue();
+}
+
+int
+Settings::getViewerUVSnapPixelHeight() const
+{
+    return _viewerUVSnapPixelHeight->getValue();
+}
+
+void
+Settings::setViewerUVSnapPixelResolution(int width,
+                                         int height)
+{
+    _viewerUVSnapPixelWidth->setValue(width);
+    saveSetting(_viewerUVSnapPixelWidth.get());
+    _viewerUVSnapPixelHeight->setValue(height);
+    saveSetting(_viewerUVSnapPixelHeight.get());
 }
 
 bool
@@ -3808,6 +4075,12 @@ Settings::isSnapToNodeEnabled() const
 }
 
 bool
+Settings::isCreateLinkWithAnchorEnabled() const
+{
+    return _createLinkWithAnchor->getValue();
+}
+
+bool
 Settings::isCheckForUpdatesEnabled() const
 {
     return _checkForUpdates->getValue();
@@ -4128,6 +4401,16 @@ Settings::getEdgeVDBColor(float* r,
 }
 
 void
+Settings::getEdgeNetworkColor(float* r,
+                              float* g,
+                              float* b) const
+{
+    *r = _edgeNetworkColor->getValue(0);
+    *g = _edgeNetworkColor->getValue(1);
+    *b = _edgeNetworkColor->getValue(2);
+}
+
+void
 Settings::getLinkLineColor(float* r,
                            float* g,
                            float* b) const
@@ -4190,9 +4473,11 @@ Settings::getEdgeKindColor(DataKindEnum kind,
     case eDataKindGeometry:
         getNative3DGroupColor(r, g, b);
         return true;
+    case eDataKindNetwork:
+        getEdgeNetworkColor(r, g, b);
+        return true;
     case eDataKindImage:
     case eDataKindPolymorphic:
-    case eDataKindNetwork:
     default:
         return false;
     }
@@ -4205,7 +4490,7 @@ Settings::getEdgeColor(DataKindEnum kind,
                        float* g,
                        float* b) const
 {
-    if (sourceCategory == eNodeCategoryVDB) {
+    if ((sourceCategory == eNodeCategoryVDB) && (kind != eDataKindNetwork)) {
         getEdgeVDBColor(r, g, b);
         return true;
     }
@@ -4269,6 +4554,12 @@ Settings::getNodeStyle(NodeFamilyEnum family) const
     }
 }
 
+Settings::ShapedNodeIconPlacementEnum
+Settings::getShapedNodeIconPlacement() const
+{
+    return (ShapedNodeIconPlacementEnum)_shapedNodeIconPlacement->getValue();
+}
+
 std::string
 Settings::getHostName() const
 {
@@ -4299,6 +4590,37 @@ Settings::setRenderOnEditingFinishedOnly(bool render)
     saveSetting(_renderOnEditingFinished.get());
 }
 
+bool
+Settings::getPhotoBackgroundThumbnails() const
+{
+    return _photoBackgroundThumbnails->getValue();
+}
+
+void
+Settings::setPhotoBackgroundThumbnails(bool enabled)
+{
+    _photoBackgroundThumbnails->setValue(enabled);
+    saveSetting(_photoBackgroundThumbnails.get());
+}
+
+std::string
+Settings::getPhotoDefaultTemplate() const
+{
+    const std::string id = _photoDefaultTemplate->getActiveEntry().id;
+    const std::string path = photoTemplatePath(id);
+    if (path.empty() && !id.empty() && (id != kPhotoBuiltinTemplateId)) {
+        std::lock_guard<std::mutex> lock(_photoTemplatesLoggedMissingMutex);
+        if (_photoTemplatesLoggedMissing.insert(id).second) {
+            appPTR->writeToErrorLog_mt_safe(QString::fromUtf8("Photo Default Template"),
+                                            QDateTime::currentDateTime(),
+                                            tr("The photo template %1 is missing; new takes start from the built-in take.")
+                                                .arg(QString::fromStdString(photoTemplatesFolderPath() + "/" + id)));
+        }
+    }
+
+    return path;
+}
+
 std::string
 Settings::getDefaultLayoutFile() const
 {
@@ -4319,10 +4641,22 @@ Settings::useCursorPositionIncrements() const
     return _useCursorPositionIncrements->getValue();
 }
 
-Settings::ColorTrackballFeedbackEnum
-Settings::getColorTrackballFeedback() const
+Settings::EditModeFeedbackEnum
+Settings::getEditModeFeedback() const
 {
-    return (ColorTrackballFeedbackEnum)_colorTrackballFeedback->getValue();
+    return (EditModeFeedbackEnum)_editModeFeedback->getValue();
+}
+
+Settings::EditModeHintDisplayEnum
+Settings::getEditModeHintDisplay() const
+{
+    return (EditModeHintDisplayEnum)_editModeHintDisplay->getValue();
+}
+
+bool
+Settings::getEditModeRotateClockwise() const
+{
+    return _editModeRotateClockwise->getValue();
 }
 
 Settings::ColorTrackballWheelWidthEnum
@@ -4392,8 +4726,14 @@ Settings::resolveAiDevice(AiDeviceEnum setting,
             }
         }
     }
+    switch (setting) {
+    case eAiDeviceAuto:
+    case eAiDeviceCpu:
+    case eAiDeviceVulkan:
+        return setting;
+    }
 
-    return setting;
+    return eAiDeviceAuto;
 }
 
 AiDeviceEnum
@@ -4412,12 +4752,6 @@ int
 Settings::getAiThreads() const
 {
     return std::max(0, _aiThreads->getValue());
-}
-
-std::string
-Settings::getAiOrtLibraryPath() const
-{
-    return _aiOrtLibraryPath->getValue();
 }
 
 std::string

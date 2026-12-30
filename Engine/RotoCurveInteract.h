@@ -578,6 +578,7 @@ public:
     bool iSelectingwithCtrlA;
     int shiftDown;
     int ctrlDown;
+    bool ctrlSwitchedMode; //< Ctrl press toggled transformMode; the release must toggle it back
     int altDown;
     // Set when the viewer hands this interact an Alt+left press it would otherwise pan with.
     bool altPressClaimed;

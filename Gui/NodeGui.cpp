@@ -36,6 +36,7 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QAbstractTextDocumentLayout>
 #include <QAction>
 #include <QApplication>
 #include <QCursor>
@@ -49,6 +50,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPainter>
 #include <QPainterPath>
 #include <QStringList>
+#include <QTextBlock>
 #include <QTextBlockFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -78,10 +80,12 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Nodes/Merge/Switch.h"
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Nodes/RFV/RFVSwitch.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/Plugin.h"
@@ -98,6 +102,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Global/Enums.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AnchorGui.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
@@ -114,6 +119,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/KnobGuiString.h"
 #include "Gui/Label.h"
 #include "Gui/LineEdit.h"
+#include "Gui/LinkGui.h"
 #include "Gui/Menu.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NearestMemberLines.h"
@@ -166,6 +172,8 @@ static const double kStateIndicatorZ = 14;
 
 #define NATRON_PLUGIN_ICON_SIZE 20
 #define PLUGIN_ICON_OFFSET 2
+// Logical px kept clear around a plug-in icon in the middle of a shaped body.
+#define NATRON_SHAPED_ICON_MARGIN 4
 
 // Logical px that a wrapped label's continuation lines sit right of its first line.
 #define NATRON_NODE_LABEL_WRAP_INDENT 8
@@ -258,6 +266,38 @@ makeRingIcon(double diameter)
     return ring;
 }
 
+// The symbols are laid out in units of the disc's radius, around its centre.
+static QPainterPath
+anchorGlyphPath(double s)
+{
+    QPainterPath path;
+    path.addEllipse(QPointF(0., -0.52 * s), 0.13 * s, 0.13 * s);
+    path.moveTo(0., -0.39 * s);
+    path.lineTo(0., 0.6 * s);
+    path.moveTo(-0.3 * s, -0.2 * s);
+    path.lineTo(0.3 * s, -0.2 * s);
+    const QRectF arms(-0.5 * s, -0.42 * s, s, s);
+    path.arcMoveTo(arms, 200.);
+    const QPointF leftTip = path.currentPosition();
+    path.arcTo(arms, 200., 140.);
+    const QPointF rightTip = path.currentPosition();
+    path.moveTo(leftTip);
+    path.lineTo(leftTip + QPointF(-0.06 * s, -0.2 * s));
+    path.moveTo(rightTip);
+    path.lineTo(rightTip + QPointF(0.06 * s, -0.2 * s));
+
+    return path;
+}
+
+/**
+ * @brief An anchor centred on (0,0), sized for a badge of the given diameter and meant to be stroked.
+ **/
+static QPainterPath
+makeAnchorIcon(double diameter)
+{
+    return anchorGlyphPath(0.75 * diameter / 2.);
+}
+
 static QColor
 missingPluginColor()
 {
@@ -271,6 +311,29 @@ NodeGui::missingPluginOutline()
     outline.setJoinStyle(Qt::MiterJoin);
 
     return outline;
+}
+
+static const double kTileOutlineWidth = 2.;
+
+// A tint of the body's own colour, so a tile carries its anchor's colour out to its edge while
+// the outline still parts it from the graph's background.
+static QPen
+tileOutlinePen(const QColor& body,
+               bool dotted)
+{
+    const QColor towards = (body.lightnessF() > 0.55) ? QColor(0, 0, 0) : QColor(255, 255, 255);
+    const double mix = 0.45;
+    const QColor edge = QColor::fromRgbF(body.redF() + (towards.redF() - body.redF()) * mix,
+                                         body.greenF() + (towards.greenF() - body.greenF()) * mix,
+                                         body.blueF() + (towards.blueF() - body.blueF()) * mix);
+    QPen pen(edge, TO_DPIX(kTileOutlineWidth));
+    pen.setJoinStyle(Qt::RoundJoin);
+    if (dotted) {
+        pen.setCapStyle(Qt::FlatCap);
+        pen.setDashPattern(QList<qreal>() << 1.5 << 1.5);
+    }
+
+    return pen;
 }
 
 // Shared by the message badge, border and caption and the state indicator; both read on the
@@ -320,6 +383,24 @@ insetDiagonal(const QPointF& from,
         return QLineF(line.center(), line.center());
     }
     const QPointF step = (to - from) * (inset / length);
+
+    return QLineF(from + step, to - step);
+}
+
+// Ends on a slanted outline: pulling each end in by the pen's width keeps the corners of its
+// flat cap off the outline for any slant up to 60 degrees from the stroke.
+static QLineF
+insetSegment(const QPointF& from,
+             const QPointF& to,
+             qreal penWidth)
+{
+    const QLineF line(from, to);
+    const qreal length = line.length();
+
+    if (2. * penWidth >= length) {
+        return QLineF(line.center(), line.center());
+    }
+    const QPointF step = (to - from) * (penWidth / length);
 
     return QLineF(from + step, to - step);
 }
@@ -435,6 +516,26 @@ takeUserLabelFontColor(QString* html,
     return false;
 } // takeUserLabelFontColor
 
+// Qt reads a font tag's size as an HTML size step and draws any size over 6 at 2.4 times the
+// text item's font. An anchor's title size is meant in points, which the item font already
+// carries, so the attribute is cut out of the HTML.
+static void
+removeLabelFontSizeAttribute(QString* html)
+{
+    const QString sizeTag = QString::fromUtf8(kFontSizeTag);
+    const int fontTagStart = html->indexOf(sizeTag);
+    if (fontTagStart == -1) {
+        return;
+    }
+    const int valueStart = fontTagStart + sizeTag.size();
+    const int valueEnd = html->indexOf(QLatin1Char('"'), valueStart);
+    if (valueEnd == -1) {
+        return;
+    }
+    const int attrStart = fontTagStart + QString::fromUtf8("<font").size();
+    html->remove(attrStart, valueEnd + 1 - attrStart);
+}
+
 // Only a user colour close to the body in both luminance and hue is pushed away from it: a pure
 // hue difference at matched luminance is already visible and must keep the user's exact colour.
 static QColor
@@ -472,6 +573,9 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _panelOpenedBeforeDeactivate(false)
     , _pluginIcon(NULL)
     , _pluginIconFrame(NULL)
+    , _iconPlacement(NodeShape::eIconPlacementNone)
+    , _iconPlacementPreference(-1)
+    , _shape()
     , _presetIcon(NULL)
     , _nameItem(NULL)
     , _nameFrame(NULL)
@@ -495,6 +599,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _stateIndicatorSelected(false)
     , _streamIssuesWarning()
     , _disabledCross(NULL)
+    , _tileGlyph(NULL)
     , _indicatorLayer(NULL)
     , _inputEdges()
     , _outputEdge(NULL)
@@ -517,6 +622,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _expressionIndicator()
     , _linkedNodeIndicator()
     , _templateIndicator()
+    , _anchorTargetIndicator()
     , _magnecEnabled()
     , _magnecDistance()
     , _updateDistanceSinceLastMagnec()
@@ -540,6 +646,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
 
 NodeGui::~NodeGui()
 {
+    setPanelViewerStepPending(false, 0);
     delete _stateIndicator;
 }
 
@@ -577,6 +684,7 @@ NodeGui::initialize(NodeGraph* dag,
     QObject::connect( internalNode.get(), SIGNAL(outputsChanged()), this, SLOT(refreshOutputEdgeVisibility()) );
     QObject::connect( internalNode.get(), SIGNAL(previewKnobToggled()), this, SLOT(onPreviewKnobToggled()) );
     QObject::connect(internalNode.get(), SIGNAL(templateDisplayChanged()), this, SLOT(refreshTemplateIndicator()));
+    QObject::connect(internalNode.get(), SIGNAL(outputsChanged()), this, SLOT(refreshAnchorTargetIndicator()));
     QObject::connect( internalNode.get(), SIGNAL(disabledKnobToggled(bool)), this, SLOT(onDisabledKnobToggled(bool)) );
     // Whatever can key the Disable knob or give it an expression makes the node follow the timeline.
     KnobBoolPtr disabledKnob = internalNode->getDisabledKnob();
@@ -617,6 +725,9 @@ NodeGui::initialize(NodeGraph* dag,
         QObject::connect( isInspector, SIGNAL(refreshOptionalState()), this, SLOT(refreshDashedStateOfEdges()) );
     }
 
+    _iconPlacementPreference = iconPlacementPreference();
+    _iconPlacement = iconPlacementFromSettings();
+    _shape = buildNodeShape();
     createGui();
 
     NodePtr parent = internalNode->getParentMultiInstance();
@@ -856,6 +967,21 @@ nodeFamilyOf(const NodePtr& node,
     return effect->getOutputDataKind() == eDataKindGeometry ? Settings::eNodeFamilyGeometry : Settings::eNodeFamilyImage;
 }
 
+namespace {
+bool
+isSwitchPlugin(const std::string& pluginID)
+{
+    return (pluginID == PLUGINID_NATRON_SWITCH) || (pluginID == PLUGINID_NATRON_RFVSWITCH);
+}
+
+// The shape of node's classic item before its plug-in icon is placed.
+NodeShape
+classicItemShape(const NodePtr& node)
+{
+    return (node && isSwitchPlugin(node->getPluginID())) ? NodeShape::diamond() : NodeShape::classic();
+}
+} // anonymous namespace
+
 NodeGui::StyleEnum
 NodeGui::styleFor(const NodePtr& node)
 {
@@ -869,12 +995,22 @@ NodeGui::styleFor(const NodePtr& node)
     if (dynamic_cast<Backdrop*>(effect.get())) {
         return eStyleBackdrop;
     }
+    const std::string pluginID = node->getPluginID();
+    if (pluginID == PLUGINID_NATRON_ANCHOR) {
+        return eStyleAnchor;
+    }
+    if (pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK) {
+        return eStyleLink;
+    }
     if (networkPortsOf(node)) {
         return eStylePorts;
     }
     if (dynamic_cast<NetworkBuilder*>(node->getGroup().get())) {
         // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
         return dynamic_cast<MissingPluginNode*>(effect.get()) ? eStylePorts : eStyleClassic;
+    }
+    if (isSwitchPlugin(pluginID)) {
+        return eStyleClassic;
     }
     switch (appPTR->getCurrentSettings()->getNodeStyle(nodeFamilyOf(node, effect))) {
     case Settings::eNodeStyleVertical:
@@ -893,6 +1029,12 @@ NodeGui::getStyle() const
     }
     if (dynamic_cast<const BackdropGui*>(this)) {
         return eStyleBackdrop;
+    }
+    if (dynamic_cast<const AnchorGui*>(this)) {
+        return eStyleAnchor;
+    }
+    if (dynamic_cast<const LinkGui*>(this)) {
+        return eStyleLink;
     }
     if (dynamic_cast<const PortNodeGui*>(this)) {
         return eStylePorts;
@@ -920,6 +1062,14 @@ NodeGui::getCategoryColor(const NodePtr& internalNode,
 
     if (internalNode->isBackdropNode()) {
         settings->getDefaultBackdropColor(&r, &g, &b);
+    } else if (internalNode->getPluginID() == PLUGINID_NATRON_LOCALLINK) {
+        color->setRgb(0xcc, 0x55, 0x00);
+
+        return true;
+    } else if (internalNode->getPluginID() == PLUGINID_NATRON_ANCHOR || internalNode->getPluginID() == PLUGINID_NATRON_LINK) {
+        color->setRgb(0x6f, 0x33, 0x99);
+
+        return true;
     } else {
         settings->getNodeCategoryColor(internalNode->getNodeCategory(), &r, &g, &b);
     }
@@ -954,6 +1104,7 @@ NodeGui::restoreStateAfterCreation()
     onPersistentMessageChanged();
     onKnobsLinksChanged();
     refreshTemplateIndicator();
+    refreshAnchorTargetIndicator();
 
     // A partner whose GUI was created first could not draw its line to this node yet, and this node can
     // be nearer to a partner than the one that partner's lines join.
@@ -983,6 +1134,38 @@ NodeGui::ensurePanelCreated(bool minimized, bool hideUnmodified)
         _settingsPanel->restoreMinimizedState(true);
     }
 } // NodeGui::ensurePanelCreated
+
+// GUI test scripts wait until a node's name leaves this list: the viewer interface its panel adds one
+// event-loop step after opening re-fits the viewer. A name appears once per pending step.
+static const char* const kPanelViewerPendingProperty = "natronPanelViewerPending";
+
+void
+NodeGui::setPanelViewerStepPending(bool pending,
+                                   QObject* gui)
+{
+    if (pending == _panelViewerStepPending) {
+        return;
+    }
+    _panelViewerStepPending = pending;
+    QObject* owner = pending ? gui : _panelViewerPendingGui.data();
+    if (pending) {
+        NodePtr node = getNode();
+        _panelViewerPendingName = node ? QString::fromUtf8(node->getScriptName_mt_safe().c_str()) : QString();
+        _panelViewerPendingGui = gui;
+    } else {
+        _panelViewerPendingGui.clear();
+    }
+    if (!owner) {
+        return;
+    }
+    QStringList names = owner->property(kPanelViewerPendingProperty).toStringList();
+    if (pending) {
+        names.append(_panelViewerPendingName);
+    } else {
+        names.removeOne(_panelViewerPendingName);
+    }
+    owner->setProperty(kPanelViewerPendingProperty, names);
+}
 
 void
 NodeGui::ensurePanelCreatedFloating()
@@ -1043,7 +1226,7 @@ NodeGui::buildPanel(bool reselect)
     }
     // The viewer interface reflows the viewer, which costs a heavy node's toolbar tens of milliseconds:
     // an open panel is shown before it. The selection below must not install it either.
-    _panelViewerStepPending = (_settingsPanel != 0);
+    setPanelViewerStepPending(_settingsPanel != 0, gui);
     {
         NodeCreationStageLog::Scope finishStage("panelTailFinish");
         // Ensure panel for all children if multi-instance
@@ -1100,7 +1283,7 @@ NodeGui::buildPanel(bool reselect)
         }
         // Closed or minimized while it waited: reopening installs it.
         if (!self->isSettingsPanelVisible()) {
-            self->_panelViewerStepPending = false;
+            self->setPanelViewerStepPending(false, 0);
 
             return;
         }
@@ -1130,7 +1313,8 @@ NodeGui::runPanelViewerStep()
     if (!_panelViewerStepPending) {
         return;
     }
-    _panelViewerStepPending = false;
+    // Scripts run on this thread, so they cannot see the name gone before the interface is installed.
+    setPanelViewerStepPending(false, 0);
     if (!_settingsPanel || !_graph || !_graph->getGui()) {
         return;
     }
@@ -1299,24 +1483,24 @@ NodeGui::createGui()
     if (!node) {
         return; // throw exception instead?
     }
-    const int cornerRadiusPx = bodyCornerRadius();
-    _boundingBox = new NodeGraphRectItem(this, cornerRadiusPx);
+    const NodeShape& tileShape = nodeShape();
+    _boundingBox = new NodeGraphRectItem(this, tileShape.body);
     _boundingBox->setZValue(depth);
     if (node->getPluginID() == PLUGINID_NATRON_MISSING_PLUGIN) {
         _boundingBox->setPen(missingPluginOutline());
     }
 
-    _userColorBorder = new NodeGraphRectItem(this, cornerRadiusPx);
+    _userColorBorder = new NodeGraphRectItem(this, tileShape.body);
     _userColorBorder->setZValue(depth + 1.5);
     _userColorBorder->setPen(Qt::NoPen);
     _userColorBorder->setBrush(Qt::NoBrush);
 
-    if ( mustFrameName() ) {
+    if (tileShape.labelPlacement == NodeShape::eLabelFramedHeader) {
         _nameFrame = new QGraphicsRectItem(this);
         _nameFrame->setZValue(depth + 1);
     }
 
-    if ( mustAddResizeHandle() ) {
+    if (tileShape.resizeHandle) {
         _resizeHandle = new QGraphicsPolygonItem(this);
         _resizeHandle->setZValue(depth + 1);
     }
@@ -1324,16 +1508,8 @@ NodeGui::createGui()
     const QString& iconFilePath = node->getPlugin()->getIconFilePath();
     BackdropGui* isBd = dynamic_cast<BackdropGui*>(this);
 
-    if ( !isBd && !iconFilePath.isEmpty() && appPTR->getCurrentSettings()->isPluginIconActivatedOnNodeGraph() ) {
-        _pluginIcon = new NodeGraphPixmapItem(getDagGui(), this);
-        _pluginIcon->setHiddenAtLowDetail(true);
-        _pluginIcon->setZValue(depth + 1);
-        _pluginIconFrame = new QGraphicsRectItem(this);
-        _pluginIconFrame->setZValue(depth);
-        int r, g, b;
-        appPTR->getCurrentSettings()->getPluginIconFrameColor(&r, &g, &b);
-        _pluginIconFrame->setBrush( QColor(r, g, b) );
-
+    if (tileShape.hasPluginIcon() && !iconFilePath.isEmpty() && appPTR->getCurrentSettings()->isPluginIconActivatedOnNodeGraph()) {
+        createPluginIconItems(tileShape);
 
         int size = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
         QPixmap pix;
@@ -1376,7 +1552,7 @@ NodeGui::createGui()
     _nameItem->setZValue(depth + 1);
 
     if (!isBd) {
-        _messageBorder = new NodeGraphRectItem(this, cornerRadiusPx);
+        _messageBorder = new NodeGraphRectItem(this, tileShape.body);
         _messageBorder->setZValue(depth + 1.6);
         _messageBorder->setBrush(Qt::NoBrush);
         _messageBorder->hide();
@@ -1404,7 +1580,7 @@ NodeGui::createGui()
     // A backdrop's halo stays its child, just under its body: a sibling would have to stack under
     // every backdrop sharing the depth, so that a backdrop nested in another would hide it.
     const bool haloIsSibling = (depth > kPipesZ);
-    _stateIndicator = new NodeGraphRectItem(haloIsSibling ? parentItem() : this, cornerRadiusPx);
+    _stateIndicator = new NodeGraphRectItem(haloIsSibling ? parentItem() : this, tileShape.body);
     _stateIndicator->setZValue(haloIsSibling ? kStateIndicatorZ : depth - 1);
     _stateIndicator->setAcceptedMouseButtons(Qt::NoButton);
     _stateIndicator->hide();
@@ -1474,6 +1650,12 @@ NodeGui::createGui()
                                                                               NATRON_NAMESPACE::WhiteSpaceNormal));
         _templateIndicator->setActive(false);
     }
+    _anchorTargetIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeAnchorIcon(linkDiam), bbox.topLeft(), linkDiam,
+                                                      QColor(111, 51, 153), QColor(255, 255, 255)));
+    _anchorTargetIndicator->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("A Local Link takes its image from this node."),
+                                                                              NATRON_NAMESPACE::WhiteSpaceNormal));
+    _anchorTargetIndicator->setActive(false);
+    refreshAnchorTargetIndicator();
 
     onAvailableViewsChanged();
 
@@ -1497,7 +1679,34 @@ NodeGui::createGui()
     _disabledCross = new NodeGuiDisabledCross(getDagGui(), this, crossPen);
     _disabledCross->setZValue(depth + 1);
     _disabledCross->hide();
+
+    if (tileShape.hasGlyph()) {
+        _tileGlyph = new NodeGuiTileGlyph(getDagGui(), this, tileShape.glyph);
+        _tileGlyph->setZValue(depth + 1);
+        // Lets scripts find the glyph among the node's other children.
+        _tileGlyph->setData(0, QString::fromUtf8("nodeTileGlyph"));
+    }
+    placeTileGlyph(_boundingBox->rect());
 } // NodeGui::createGui
+
+void
+NodeGui::createPluginIconItems(const NodeShape& tileShape)
+{
+    if (_pluginIcon) {
+        return;
+    }
+    _pluginIcon = new NodeGraphPixmapItem(getDagGui(), this);
+    _pluginIcon->setHiddenAtLowDetail(true);
+    _pluginIcon->setZValue(getBaseDepth() + 1);
+    if (tileShape.iconArea != NodeShape::eIconAreaPluginColumn) {
+        return;
+    }
+    _pluginIconFrame = new QGraphicsRectItem(this);
+    _pluginIconFrame->setZValue(getBaseDepth());
+    int r, g, b;
+    appPTR->getCurrentSettings()->getPluginIconFrameColor(&r, &g, &b);
+    _pluginIconFrame->setBrush(QColor(r, g, b));
+}
 
 void
 NodeGui::onSettingsPanelColorChanged(const QColor & color)
@@ -1531,7 +1740,7 @@ NodeGui::beginEditKnobs()
 void
 NodeGui::togglePreview_internal(bool refreshPreview)
 {
-    if ( !canMakePreview() ) {
+    if (!nodeShape().preview) {
         return;
     }
     NodePtr node = getNode();
@@ -1588,6 +1797,25 @@ NodeGui::onPreviewKnobToggled()
 }
 
 void
+NodeGui::refreshAnchorTargetIndicator()
+{
+    NodePtr node = getNode();
+    if (!_anchorTargetIndicator || !node) {
+        return;
+    }
+    bool targeted = false;
+    for (const NodeWPtr& weakOutput : node->getGuiOutputs()) {
+        const NodePtr output = weakOutput.lock();
+        // A Local Link has one input, so being among this node's outputs means it reads this node.
+        if (output && (output->getPluginID() == PLUGINID_NATRON_LOCALLINK)) {
+            targeted = true;
+            break;
+        }
+    }
+    setIndicatorActive(eNodeBadgeAnchorTarget, targeted);
+}
+
+void
 NodeGui::refreshTemplateIndicator()
 {
     if (!_templateIndicator) {
@@ -1628,7 +1856,7 @@ NodeGui::removeSettingsPanel(NodeSettingsPanel* panel)
         return;
     }
     _settingsPanel = NULL;
-    _panelViewerStepPending = false;
+    setPanelViewerStepPending(false, 0);
 }
 
 void
@@ -1648,7 +1876,7 @@ NodeGui::resizeToContent(bool adjustToTextSize,
     const QRectF bbox = bodyRect();
     int width = bbox.width();
     int height = bbox.height();
-    const bool layoutFromDefaultSize = node && !node->hasSize() && !mustFrameName();
+    const bool layoutFromDefaultSize = node && !node->hasSize() && !hasFramedName();
     if (layoutFromDefaultSize) {
         if (_previewPixmap && _previewPixmap->isVisible()) {
             getSizeWithPreview(&width, &height);
@@ -1661,7 +1889,7 @@ NodeGui::resizeToContent(bool adjustToTextSize,
 
     // Before the first name layout the width is a placeholder, and a project load or node-tree
     // creation restores positions that were saved against the final size.
-    if (!hadContentLayout || oldWidth <= 0 || mustFrameName() || !node) {
+    if (!hadContentLayout || oldWidth <= 0 || hasFramedName() || !node) {
         return;
     }
     AppInstancePtr app = node->getApp();
@@ -1678,7 +1906,7 @@ NodeGui::resizeToContent(bool adjustToTextSize,
 int
 NodeGui::getFrameNameHeight() const
 {
-    if ( mustFrameName() ) {
+    if (hasFramedName()) {
         return _nameFrame->rect().height();
     } else {
         return bodyRect().height();
@@ -1688,7 +1916,7 @@ NodeGui::getFrameNameHeight() const
 bool
 NodeGui::isNearbyNameFrame(const QPointF& pos) const
 {
-    if ( !mustFrameName() ) {
+    if (!hasFramedName()) {
         return _boundingBox->boundingRect().contains(pos);
     } else {
         QRectF headerBbox = _nameFrame->boundingRect();
@@ -1701,7 +1929,7 @@ NodeGui::isNearbyNameFrame(const QPointF& pos) const
 bool
 NodeGui::isNearbyResizeHandle(const QPointF& pos) const
 {
-    if ( !mustAddResizeHandle() ) {
+    if (!_resizeHandle) {
         return false;
     }
 
@@ -1715,8 +1943,20 @@ NodeGui::adjustSizeToContent(int* w,
                              int* h,
                              bool adjustToTextSize)
 {
+    const NodeShape& tileShape = nodeShape();
+    if (tileShape.isShaped()) {
+        // The body holds only what goes in its middle, whatever size it was given.
+        _nameItem->setTextWidth(-1);
+        const double icon = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
+        const QSizeF size = tileShape.shapedBodySize(QSizeF(icon, icon), _nameItem->boundingRect().size(), TO_DPIX(NATRON_SHAPED_ICON_MARGIN));
+        *w = (int)std::ceil(size.width());
+        *h = (int)std::ceil(size.height());
+
+        return;
+    }
     bool labelWrapped = false;
-    if (wantsLabelWrap()) {
+    int unwrappedWidth = 0;
+    if (tileShape.labelFit == NodeShape::eLabelFitWrap) {
         _nameItem->setTextWidth(-1);
         const qreal naturalWidth = _nameItem->document()->idealWidth();
         const int iconWidth = getPluginIconWidth();
@@ -1731,6 +1971,11 @@ NodeGui::adjustSizeToContent(int* w,
             _nameItem->setTextWidth(contentWidth);
             labelWrapped = true;
         }
+    } else if (tileShape.labelFit == NodeShape::eLabelFitWiden) {
+        _nameItem->setTextWidth(-1);
+        const qreal padding = 2. * _nameItem->document()->documentMargin();
+        unwrappedWidth = (int)std::ceil(_nameItem->document()->idealWidth() + padding) + getPluginIconWidth();
+        *w = std::max(*w, unwrappedWidth);
     }
 
     QRectF labelBbox = _nameItem->boundingRect();
@@ -1756,13 +2001,31 @@ NodeGui::adjustSizeToContent(int* w,
         int iconsHeight = _pluginIcon->boundingRect().height() + _presetIcon->boundingRect().height();
         *h = std::max(*h, iconsHeight);
     }
+    if (unwrappedWidth > 0) {
+        double lead, trail;
+        tileShape.labelInsets(*h, &lead, &trail);
+        *w = std::max(*w, unwrappedWidth + (int)std::ceil(lead + trail));
+    }
+}
+
+NodeShape::ContentLayout
+NodeGui::shapedContentLayout(const NodeShape& tileShape,
+                             const QRectF& bbox) const
+{
+    const double icon = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
+    const QSizeF label = _nameItem ? _nameItem->boundingRect().size() : QSizeF();
+    const bool hasIcon = _pluginIcon && _pluginIcon->isVisible();
+    const bool hasPreset = _presetIcon && _presetIcon->isVisible();
+
+    return tileShape.layOutShapedContent(bbox, hasIcon ? QSizeF(icon, icon) : QSizeF(), label, TO_DPIX(NATRON_NAME_BESIDE_BODY_GAP),
+                                         hasPreset ? QSizeF(icon, icon) : QSizeF());
 }
 
 int
 NodeGui::getPluginIconWidth() const
 {
-    // A body with its name beside it holds the icon alone, so the icon takes no width from text.
-    if (placesNameBesideBody()) {
+    // Only a column takes width from the label; an icon centred in the body shares it with no text.
+    if (nodeShape().iconArea != NodeShape::eIconAreaPluginColumn) {
         return 0;
     }
 
@@ -1799,14 +2062,21 @@ NodeGui::refreshPreviewAndLabelPosition(const QRectF& bbox)
     double height = bbox.height();
 
     {
+        const NodeShape& tileShape = nodeShape();
         int nameWidth = labelBbox.width();
-        double textX = bbox.x() + iconWidth + ((bbox.width() - iconWidth) / 2) - (nameWidth / 2);
+        double lead, trail;
+        tileShape.labelInsets(bbox.height(), &lead, &trail);
+        double textX = bbox.x() + iconWidth + lead + ((bbox.width() - iconWidth - lead - trail) / 2) - (nameWidth / 2);
         //double textY = topLeft.y() + labelHeight * 0.1;
         double textY;
-        if (placesNameBesideBody()) {
+        if (tileShape.isShaped()) {
+            const QPointF topLeft = shapedContentLayout(tileShape, bbox).label.topLeft();
+            textX = topLeft.x();
+            textY = topLeft.y();
+        } else if (tileShape.labelPlacement == NodeShape::eLabelBeside) {
             textX = bbox.right() + TO_DPIX(NATRON_NAME_BESIDE_BODY_GAP);
             textY = bbox.center().y() - labelHeight / 2;
-        } else if (mustFrameName()) {
+        } else if (tileShape.labelPlacement == NodeShape::eLabelFramedHeader) {
             double frameHeight = 1.5 * labelHeight;
             QRectF nameFrameBox(bbox.x(), bbox.y(), bbox.width(), frameHeight);
             _nameFrame->setRect(nameFrameBox);
@@ -1857,15 +2127,27 @@ NodeGui::resize(int width,
 
     int iconSize = TO_DPIY(NATRON_PLUGIN_ICON_SIZE);
     int iconOffsetX = TO_DPIX(PLUGIN_ICON_OFFSET);
-    if (hasPluginIcon) {
+    const NodeShape& tileShape = nodeShape();
+    const bool hasPresetIcon = _presetIcon && _presetIcon->isVisible();
+    if (tileShape.isShaped()) {
+        const NodeShape::ContentLayout content = shapedContentLayout(tileShape, bbox);
+        if (hasPluginIcon) {
+            _pluginIcon->setPos(content.icon.center() - _pluginIcon->boundingRect().center());
+        }
+        if (hasPresetIcon) {
+            _presetIcon->setPos(content.preset.center() - _presetIcon->boundingRect().center());
+        }
+    } else if (hasPluginIcon) {
         _pluginIcon->setX(topLeft.x() + iconOffsetX);
         int iconsYOffset = _presetIcon  && _presetIcon->isVisible() ? (height - 2 * iconSize) / 3. : (height - iconSize) / 2.;
         _pluginIcon->setY(topLeft.y() + iconsYOffset);
-        _pluginIconFrame->setRect(topLeft.x(), topLeft.y(), iconWidth, height);
-        _pluginIconFrame->setVisible(iconWidth > 0);
+        if (_pluginIconFrame) {
+            _pluginIconFrame->setRect(topLeft.x(), topLeft.y(), iconWidth, height);
+            _pluginIconFrame->setVisible(iconWidth > 0);
+        }
     }
 
-    if ( _presetIcon  && _presetIcon->isVisible() ) {
+    if (hasPresetIcon && !tileShape.isShaped()) {
         int iconsYOffset =  (height - 2 * iconSize) / 3.;
         _presetIcon->setX(topLeft.x() + iconOffsetX);
         _presetIcon->setY(topLeft.y() + iconsYOffset * 2 + iconSize);
@@ -1873,8 +2155,7 @@ NodeGui::resize(int width,
 
     height = refreshPreviewAndLabelPosition(bbox);
 
-
-    if ( mustAddResizeHandle() ) {
+    if (_resizeHandle) {
         QPolygonF poly;
         poly.push_back( QPointF( bottomRight.x() - TO_DPIX(20), bottomRight.y() ) );
         poly.push_back(bottomRight);
@@ -1886,9 +2167,18 @@ NodeGui::resize(int width,
 
     refreshUserColorBorderGeometry();
     refreshMessageGeometry(_boundingBox->rect());
+    placeTileGlyph(bbox);
 
-    _disabledCross->setLines(insetDiagonal(bbox.bottomLeft(), bbox.topRight(), kDisabledCrossPenWidth),
-                             insetDiagonal(bbox.topLeft(), bbox.bottomRight(), kDisabledCrossPenWidth));
+    if (tileShape.body.kind() == NodeShape::eBodyPath) {
+        // The rect's corners lie outside the outline: the cross ends where it leaves the body.
+        const QPointF c = bbox.center();
+        const NodeShape::Body& body = tileShape.body;
+        _disabledCross->setLines(insetSegment(body.exit(bbox, c, bbox.bottomLeft()), body.exit(bbox, c, bbox.topRight()), kDisabledCrossPenWidth),
+                                 insetSegment(body.exit(bbox, c, bbox.topLeft()), body.exit(bbox, c, bbox.bottomRight()), kDisabledCrossPenWidth));
+    } else {
+        _disabledCross->setLines(insetDiagonal(bbox.bottomLeft(), bbox.topRight(), kDisabledCrossPenWidth),
+                                 insetDiagonal(bbox.topLeft(), bbox.bottomRight(), kDisabledCrossPenWidth));
+    }
 
     resizeExtraContent(width, height, forceSize);
 
@@ -2456,7 +2746,7 @@ NodeGui::initializeInputs()
     NodeGuiPtr thisShared = shared_from_this();
     for (U32 i = 0; i < inputs.size(); ++i) {
         Edge* edge = new Edge(i, thisShared, edgeParent());
-        edge->setUseSelected(getIsSelected() && selectionColorsEdges());
+        edge->setUseSelected(getIsSelected() && nodeShape().selectionColorsEdges);
         if ( ( node && node->getEffectInstance()->isInputRotoBrush(i) ) || !isVisible() ) {
             edge->setActive(false);
             edge->hide();
@@ -2491,11 +2781,7 @@ NodeGui::initializeInputs()
 bool
 NodeGui::contains(const QPointF &point) const
 {
-    QRectF bbox = outlineBoundingRect();
-
-    bbox.adjust(-5, -5, 5, 5);
-
-    return bbox.contains(point);
+    return outlineBody().contains(outlineBoundingRect(), point, 5.);
 }
 
 bool
@@ -2553,6 +2839,27 @@ NodeGui::outlineBoundingRect() const
 }
 
 void
+NodeGui::refreshLinkOutputsVisility()
+{
+    NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    const NodesWList& outputs = node->getGuiOutputs();
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        NodePtr output = it->lock();
+        NodeGuiPtr outputGui = output ? std::dynamic_pointer_cast<NodeGui>(output->getNodeGui()) : NodeGuiPtr();
+        if (!outputGui) {
+            continue;
+        }
+        const std::string pluginID = output->getPluginID();
+        if (pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK) {
+            outputGui->refreshEdgesVisility();
+        }
+    }
+}
+
+void
 NodeGui::refreshEdgesVisility()
 {
     std::vector<bool> edgesVisibility( _inputEdges.size() );
@@ -2604,6 +2911,7 @@ NodeGui::refreshEdgesVisility()
             _inputEdges[i]->setVisible(edgesVisibility[i]);
             hasChanged = true;
         }
+        _inputEdges[i]->refreshLinkPenData();
     }
     if (hasChanged) {
         update();
@@ -2657,18 +2965,85 @@ void
 NodeGui::applyBrush(const QBrush & brush)
 {
     _boundingBox->setBrush(brush);
-    if ( mustFrameName() ) {
+    const NodeShape::OutlineEnum outline = nodeShape().outline;
+    if (outline != NodeShape::eOutlineDefault) {
+        _boundingBox->setPen(tileOutlinePen(brush.color(), outline == NodeShape::eOutlineTintDotted));
+    }
+    if (_nameFrame) {
         _nameFrame->setBrush(brush);
     }
-    if ( mustAddResizeHandle() ) {
+    if (_resizeHandle) {
         _resizeHandle->setBrush(brush);
     }
+}
+
+NodeShape
+NodeGui::buildNodeShape() const
+{
+    return classicItemShape(getNode()).withIconPlacement(_iconPlacement);
+}
+
+int
+NodeGui::iconPlacementPreference() const
+{
+    const NodePtr node = getNode();
+
+    return (node && classicItemShape(node).isShaped()) ? (int)appPTR->getCurrentSettings()->getShapedNodeIconPlacement() : -1;
+}
+
+NodeShape::IconPlacementEnum
+NodeGui::iconPlacementFromSettings() const
+{
+    const NodePtr node = getNode();
+    if (!node || !classicItemShape(node).isShaped()) {
+        return NodeShape::eIconPlacementNone;
+    }
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    // Without an icon to show, a centred placement would leave the body empty and the label outside.
+    // Like the icon of every other node, whether icons show at all is read once, when the item is built.
+    const Plugin* plugin = node->getPlugin();
+    if (!plugin || plugin->getIconFilePath().isEmpty() || !settings->isPluginIconActivatedOnNodeGraph()) {
+        return NodeShape::eIconPlacementNone;
+    }
+    switch (settings->getShapedNodeIconPlacement()) {
+    case Settings::eShapedNodeIconPlacementCentred:
+        return NodeShape::eIconPlacementCentred;
+    case Settings::eShapedNodeIconPlacementBeside:
+        return NodeShape::eIconPlacementBeside;
+    case Settings::eShapedNodeIconPlacementNone:
+    default:
+        return NodeShape::eIconPlacementNone;
+    }
+}
+
+bool
+NodeGui::isIconPlacementStale() const
+{
+    return _iconPlacementPreference != iconPlacementPreference();
+}
+
+bool
+NodeGui::hasFramedName() const
+{
+    return nodeShape().labelPlacement == NodeShape::eLabelFramedHeader;
+}
+
+bool
+NodeGui::placesNameBesideBody() const
+{
+    return nodeShape().labelPlacement == NodeShape::eLabelBeside;
+}
+
+bool
+NodeGui::drawsUserColorAsBody() const
+{
+    return nodeShape().userColor == NodeShape::eUserColorFillsBody;
 }
 
 bool
 NodeGui::colorIsBody() const
 {
-    return dynamic_cast<const BackdropGui*>(this) != NULL;
+    return nodeShape().userColor == NodeShape::eUserColorIsBodyColor;
 }
 
 QColor
@@ -2744,6 +3119,24 @@ NodeGui::refreshUserColorBorder()
 }
 
 void
+NodeGui::placeTileGlyph(const QRectF& bbox)
+{
+    if (!_tileGlyph) {
+        return;
+    }
+    QPointF center;
+    double radius;
+    nodeShape().glyphDisc(bbox, &center, &radius);
+    _tileGlyph->setDisc(center, radius);
+}
+
+NodeShape::Body
+NodeGui::outlineBody() const
+{
+    return nodeShape().body.scaled(scale());
+}
+
+void
 NodeGui::refreshUserColorBorderGeometry()
 {
     if (!_userColorBorder || !_stateIndicator || !_boundingBox) {
@@ -2755,13 +3148,12 @@ NodeGui::refreshUserColorBorderGeometry()
     // The border's outer edge sits on _userColorBorder's own rect (NodeGraphRectItem::setInsetBorder
     // strokes inward from it), so growing that rect by the border's width, rather than the body's
     // rect, moves the whole ring outside the footprint instead of eating into it.
-    _userColorBorder->setRect(bbox.adjusted(-borderWidth, -borderWidth, borderWidth, borderWidth));
+    _userColorBorder->setGrownRect(bbox, borderWidth);
 
     // The selection halo grows by the same amount so it keeps sitting outside the border instead
     // of the two overlapping.
     const double indicatorOffset = (double)TO_DPIX(NATRON_STATE_INDICATOR_OFFSET) + borderWidth;
-    _stateIndicator->setRect(bbox.x() - indicatorOffset, bbox.y() - indicatorOffset,
-                             bbox.width() + indicatorOffset * 2, bbox.height() + indicatorOffset * 2);
+    _stateIndicator->setGrownRect(bbox, indicatorOffset);
     refreshRemoteUsersGeometry();
 }
 
@@ -2828,7 +3220,7 @@ NodeGui::refreshMessageGeometry(const QRectF& bbox)
         return;
     }
     const double half = TO_DPIX(NATRON_MESSAGE_BORDER_WIDTH) / 2.;
-    _messageBorder->setRect(bbox.adjusted(half, half, -half, -half));
+    _messageBorder->setGrownRect(bbox, -half);
 
     _messageBadge->setCenter(badgeCenter(eNodeBadgeMessage, bbox));
 
@@ -2866,6 +3258,7 @@ NodeGui::badgeDiameter(NodeBadgeEnum badge)
     case eNodeBadgeTemplate:
     case eNodeBadgeMergeConflict:
     case eNodeBadgeChangeMarker:
+    case eNodeBadgeAnchorTarget:
         return TO_DPIX(NATRON_LINK_BADGE_DIAMETER);
     case eNodeBadgeForcedFallback:
         return placementBadgeDiameter();
@@ -2883,32 +3276,70 @@ QPointF
 NodeGui::badgeCenter(NodeBadgeEnum badge,
                      const QRectF& bbox) const
 {
+    if (nodeShape().badgeLayout == NodeShape::eBadgesPackedLeft) {
+        // Outwards from the middle of the left edge; a hidden badge takes no room.
+        const double centreY = std::floor(bbox.center().y());
+        const double gap = TO_DPIX(kPackedBadgeGap);
+        double centreX = std::floor(bbox.left());
+        bool nearest = true;
+
+        for (NodeBadgeEnum candidate : kPackedBadgeOrder) {
+            if ((candidate != badge) && !isBadgeShown(candidate)) {
+                continue;
+            }
+            const double radius = badgeDiameter(candidate) / 2.;
+            if (!nearest) {
+                // Whole pixels, as letter badges are laid out on them.
+                centreX = std::floor(centreX - gap - radius);
+            }
+            if (candidate == badge) {
+                return QPointF(centreX, centreY);
+            }
+            nearest = false;
+            // From here on the outer edge of the badges placed so far.
+            centreX -= radius;
+        }
+    }
+
     const int iconWidth = getPluginIconWidth();
     const int width = (int)bbox.width();
     const int midNodeX = (int)(bbox.left() + iconWidth + (width - iconWidth) / 2);
+    const NodeShape::Body& body = nodeShape().body;
+    // A path body leaves the rect's corners empty: corner badges sit where the outline heads for them.
+    auto corner = [&body, &bbox](const QPointF& rectCorner) {
+        return (body.kind() == NodeShape::eBodyPath) ? body.exit(bbox, bbox.center(), rectCorner) : rectCorner;
+    };
 
     switch (badge) {
     case eNodeBadgeMessage: {
         // One expression badge's width in from the corner, so the two stay side by side.
         const double expressionRadius = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER) / 2.;
+        const QPointF topRight = corner(bbox.topRight());
 
-        return QPointF(bbox.right() - expressionRadius - badgeDiameter(eNodeBadgeMessage) / 2., bbox.top());
+        return QPointF(topRight.x() - expressionRadius - badgeDiameter(eNodeBadgeMessage) / 2., topRight.y());
     }
     case eNodeBadgeStreamIssues:
         return QPointF(midNodeX, 0);
     case eNodeBadgeExpression:
-        return bbox.topRight();
+        return corner(bbox.topRight());
     case eNodeBadgeAvailableViews:
-        return bbox.topLeft();
+        return corner(bbox.topLeft());
     case eNodeBadgeLinkedNode:
-        return bbox.bottomLeft();
+        return corner(bbox.bottomLeft());
     case eNodeBadgePassThrough:
-        return bbox.bottomRight();
+        return corner(bbox.bottomRight());
     case eNodeBadgeMergeConflict:
     case eNodeBadgeChangeMarker:
-        return mergeConflictBadgeCenter(bbox.topRight());
+        return mergeConflictBadgeCenter(corner(bbox.topRight()));
     case eNodeBadgeForcedFallback:
         return placementBadgeCenter(bbox, placementBadgeDiameter(), 0);
+    case eNodeBadgeAnchorTarget: {
+        // Beside the views badge on the top edge, mirroring the merge conflict badge: input pipes
+        // meet an edge's middle in either flow direction, so the corners' neighbourhood stays free.
+        const QPointF topLeft = corner(bbox.topLeft());
+
+        return QPointF(2. * topLeft.x() - mergeConflictBadgeCenter(topLeft).x(), topLeft.y());
+    }
     case eNodeBadgeTemplate:
     default:
         return QPointF(midNodeX, bbox.bottom());
@@ -2937,6 +3368,8 @@ NodeGui::badgeIndicator(NodeBadgeEnum badge) const
         return _changeMarkerIndicator.get();
     case eNodeBadgeForcedFallback:
         return _forcedFallbackBadge.get();
+    case eNodeBadgeAnchorTarget:
+        return _anchorTargetIndicator.get();
     case eNodeBadgeMessage:
     default:
         return NULL;
@@ -2968,6 +3401,7 @@ NodeGui::placeIndicators(const QRectF& bbox,
         eNodeBadgeMergeConflict,
         eNodeBadgeChangeMarker,
         eNodeBadgeForcedFallback,
+        eNodeBadgeAnchorTarget,
     };
     for (NodeBadgeEnum badge : badges) {
         NodeGuiIndicator* indicator = badgeIndicator(badge);
@@ -2992,7 +3426,8 @@ NodeGui::setIndicatorActive(NodeBadgeEnum badge,
 void
 NodeGui::onShownBadgesChanged()
 {
-    if (!packsShownBadges()) {
+    // Badges on the body's edges each keep their own spot; packed ones move as others come and go.
+    if (nodeShape().badgeLayout != NodeShape::eBadgesPackedLeft) {
         return;
     }
     // Not resize(): the body and its pipes stay as they are, and it would raise the node.
@@ -3001,6 +3436,30 @@ NodeGui::onShownBadgesChanged()
         // The badges reach outside the body, so the area the graph finds this node in changes.
         _graph->noteNodeGeometryChanged(this);
     }
+}
+
+double
+NodeGui::getNameFontPointSize() const
+{
+    if (!_nameItem) {
+        return -1.;
+    }
+    const QFont font = _nameItem->font();
+    const double fontHeight = QFontMetricsF(font).height();
+    QTextDocument* doc = _nameItem->document();
+    // Markup in the HTML can resize the text away from the item's font, so the size is read off
+    // the laid-out first line rather than the font.
+    doc->documentLayout()->documentSize();
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        const QTextLayout* layout = block.layout();
+        if (block.text().trimmed().isEmpty() || !layout || (layout->lineCount() == 0) || (fontHeight <= 0.)) {
+            continue;
+        }
+
+        return font.pointSizeF() * layout->lineAt(0).height() / fontHeight;
+    }
+
+    return font.pointSizeF();
 }
 
 std::vector<NodeGui::DecorationRect>
@@ -3017,6 +3476,7 @@ NodeGui::getDecorationSceneRects() const
         { "badge:mergeConflict", &_mergeConflictIndicator },
         { "badge:changeMarker", &_changeMarkerIndicator },
         { "badge:forcedFallback", &_forcedFallbackBadge },
+        { "badge:anchorTarget", &_anchorTargetIndicator },
     };
     for (const auto& indicator : indicators) {
         const NodeGuiIndicatorPtr& badge = *indicator.second;
@@ -3248,8 +3708,28 @@ NodeGui::sceneFootprintWithName() const
     if (_nameItem && _nameItem->isVisible()) {
         footprint |= _nameItem->sceneBoundingRect();
     }
+    if (_pluginIcon && _pluginIcon->isVisible() && (nodeShape().iconArea == NodeShape::eIconAreaPluginBeside)) {
+        footprint |= _pluginIcon->sceneBoundingRect();
+    }
+    if (_presetIcon && _presetIcon->isVisible() && nodeShape().isShaped()) {
+        footprint |= _presetIcon->sceneBoundingRect();
+    }
 
     return footprint;
+}
+
+QRectF
+NodeGui::nameSceneRect() const
+{
+    return _nameItem ? _nameItem->sceneBoundingRect() : QRectF();
+}
+
+bool
+NodeGui::pluginIconSceneRect(QRectF* rect) const
+{
+    *rect = _pluginIcon ? _pluginIcon->sceneBoundingRect() : QRectF();
+
+    return _pluginIcon && _pluginIcon->isVisible();
 }
 
 double
@@ -3303,6 +3783,7 @@ NodeGui::setUserSelected(bool b)
 
     if (changed) {
         refreshEdgesVisility();
+        refreshLinkOutputsVisility();
         refreshStateIndicator();
         if (_graph && _graph->getGui()) {
             _graph->getGui()->notifyLocalPresenceChanged();
@@ -3450,8 +3931,8 @@ NodeGui::showGui()
     if (viewer) {
         _graph->getGui()->activateViewerTab(viewer);
     } else {
-        NodeGuiPtr thisShared = shared_from_this();
-        _graph->getGui()->setNodeViewerInterface(thisShared);
+        // Only an open panel earns the node its viewer toolbar; a reactivated node whose panel is closed keeps none.
+        showViewerInterfaceIfPanelShown();
 
         OfxEffectInstance* ofxNode = dynamic_cast<OfxEffectInstance*>( node->getEffectInstance().get() );
         if (ofxNode) {
@@ -3836,7 +4317,7 @@ NodeGui::refreshStateIndicator()
     if (selectionChanged) {
         selectionLookChanged(isSelected);
     }
-    if (selectionChanged && selectionColorsEdges()) {
+    if (selectionChanged && nodeShape().selectionColorsEdges) {
         if (_outputEdge) {
             _outputEdge->setUseSelected(isSelected);
         }
@@ -4596,7 +5077,7 @@ NodeGui::destroyGuiItems(bool nodeDeleted)
     }
     delete _settingsPanel;
     _settingsPanel = 0;
-    _panelViewerStepPending = false;
+    setPanelViewerStepPending(false, 0);
 } // NodeGui::destroyGuiItems
 
 QSize
@@ -5266,6 +5747,89 @@ NodeGuiDisabledCross::paint(QPainter* painter,
     painter->drawLine(_lines[1]);
 }
 
+NodeGuiTileGlyph::NodeGuiTileGlyph(NodeGraph* graph,
+                                   QGraphicsItem* parent,
+                                   NodeShape::GlyphEnum glyph)
+    : QGraphicsItem(parent)
+    , _graph(graph)
+    , _glyph(glyph)
+    , _center(0., 0.)
+    , _radius(0.)
+{
+    setAcceptedMouseButtons(Qt::NoButton);
+    setAcceptHoverEvents(false);
+}
+
+NodeGuiTileGlyph::~NodeGuiTileGlyph()
+{
+}
+
+void
+NodeGuiTileGlyph::setDisc(const QPointF& center,
+                          double radius)
+{
+    if ((_center == center) && (_radius == radius)) {
+        return;
+    }
+    prepareGeometryChange();
+    _center = center;
+    _radius = std::max(0., radius);
+}
+
+QRectF
+NodeGuiTileGlyph::boundingRect() const
+{
+    return QRectF(_center.x() - _radius, _center.y() - _radius, 2. * _radius, 2. * _radius);
+}
+
+QPainterPath
+NodeGuiTileGlyph::shape() const
+{
+    return QPainterPath();
+}
+
+static QPainterPath
+linkGlyphPath(double s)
+{
+    QPainterPath path;
+    const double length = 0.74 * s;
+    const double thickness = 0.4 * s;
+    path.addRoundedRect(QRectF(-0.64 * s, -thickness / 2., length, thickness), thickness / 2., thickness / 2.);
+    path.addRoundedRect(QRectF(-0.1 * s, -thickness / 2., length, thickness), thickness / 2., thickness / 2.);
+
+    return QTransform().rotate(-45.).map(path);
+}
+
+void
+NodeGuiTileGlyph::paint(QPainter* painter,
+                        const QStyleOptionGraphicsItem* /*option*/,
+                        QWidget* /*widget*/)
+{
+    if (_radius <= 0.) {
+        return;
+    }
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(0, 0, 0, 115));
+    painter->drawEllipse(_center, _radius, _radius);
+
+    // Zoomed out or in the navigator the symbol is too small to read, and the disc alone still
+    // marks the tile.
+    const bool detailed = !_graph || (!_graph->isDoingNavigatorRender() && !_graph->isLowDetail());
+    if (detailed && (_glyph != NodeShape::eGlyphNone)) {
+        QPen pen(QColor(240, 240, 240));
+        pen.setWidthF(_radius * 0.16);
+        pen.setCapStyle(Qt::RoundCap);
+        pen.setJoinStyle(Qt::RoundJoin);
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        painter->translate(_center);
+        painter->drawPath((_glyph == NodeShape::eGlyphAnchor) ? anchorGlyphPath(_radius) : linkGlyphPath(_radius));
+    }
+    painter->restore();
+}
+
 NodeGuiMessageBadge::NodeGuiMessageBadge(NodeGraph* graph,
                                          QGraphicsItem* parent,
                                          double diameter)
@@ -5480,13 +6044,14 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     if (!_graph->getGui() || !_nameItem || !node) {
         return;
     }
-    const QString name = QString::fromUtf8(node->getScriptName().c_str());
+    const NodeShape& tileShape = nodeShape();
+    const QString name = tileShape.showsScriptName ? QString::fromUtf8(node->getScriptName().c_str()) : QString();
 
     NameItemInputs inputs;
     inputs.name = name;
     inputs.label = label;
     inputs.channelsExtraLabel = _channelsExtraLabel;
-    inputs.framed = mustFrameName();
+    inputs.framed = (tileShape.labelPlacement == NodeShape::eLabelFramedHeader);
     inputs.antialias = appPTR->getCurrentSettings()->isNodeGraphAntiAliasingEnabled();
     inputs.applicationFont = QApplication::font();
     if (_nameItemInputsSet && (inputs == _nameItemInputs)) {
@@ -5501,9 +6066,12 @@ NodeGui::setNameItemHtmlNow(const QString& label)
         return;
     }
 
-    const NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
+    NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
     _nameItemHasUserFontColor = text.hasUserFontColor;
     inputs.userFontColor = text.userFontColor;
+    if (node->getPluginID() == PLUGINID_NATRON_ANCHOR) {
+        removeLabelFontSizeAttribute(&text.html);
+    }
     const bool hadContentLayout = _nameItemInputsSet;
     _nameItemInputs = inputs;
     _nameItemInputsSet = true;
@@ -5511,7 +6079,7 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getNameBackgroundColor()));
     _nameItem->setFont(text.font);
     _nameItem->setHtml(text.html);
-    if (!mustFrameName()) {
+    if (!inputs.framed) {
         indentWrappedLabelLines(_nameItem);
     }
     _nameItem->adjustSize();
@@ -6044,6 +6612,12 @@ void
 NodeGui::onInternalNameChanged(const QString & s)
 {
     setNameItemHtml(_nodeLabel);
+    for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
+        _inputEdges[i]->refreshScriptData();
+    }
+    if (_outputEdge) {
+        _outputEdge->refreshScriptData();
+    }
 
     if (_settingsPanel) {
         _settingsPanel->setName(s);
@@ -6407,26 +6981,28 @@ NodeGui::setPluginIDAndVersion(const std::list<std::string>& /*grouping*/,
         getSettingPanel()->setPluginIcon(p);
     }
 
-    if (!_pluginIcon) {
-        _pluginIcon = new NodeGraphPixmapItem(getDagGui(), this);
-        _pluginIcon->setHiddenAtLowDetail(true);
-        _pluginIcon->setZValue(getBaseDepth() + 1);
-        _pluginIconFrame = new QGraphicsRectItem(this);
-        _pluginIconFrame->setZValue( getBaseDepth() );
-
-        int r, g, b;
-        currentSettings->getPluginIconFrameColor(&r, &g, &b);
-        _pluginIconFrame->setBrush( QColor(r, g, b) );
+    const NodeShape& tileShape = nodeShape();
+    if (!tileShape.hasPluginIcon()) {
+        return;
     }
+    createPluginIconItems(tileShape);
 
     if (_pluginIcon) {
         _pluginIcon->setPixmap(p);
         if ( !_pluginIcon->isVisible() ) {
             _pluginIcon->show();
-            _pluginIconFrame->show();
+            if (_pluginIconFrame) {
+                _pluginIconFrame->show();
+            }
         }
         double w, h;
         getSize(&w, &h);
+        if (tileShape.iconArea != NodeShape::eIconAreaPluginColumn) {
+            // The column alone widens the body; any other placement lays the icon out where it was.
+            resize(w, h);
+
+            return;
+        }
         w = TO_DPIX(NODE_WIDTH) + TO_DPIX(NATRON_PLUGIN_ICON_SIZE) + TO_DPIX(PLUGIN_ICON_OFFSET) * 2;
         resize(w, h);
 

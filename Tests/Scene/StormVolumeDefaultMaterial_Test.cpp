@@ -58,6 +58,7 @@
 #include <pxr/usdImaging/usdImaging/sceneIndices.h>
 #include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 
@@ -66,8 +67,8 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 
-// /Dense has a density field beside a vector one; /Smoky only smoke and temperature float fields
-// and a vector field named to sort before them, so it glows by its temperature; /Bound has a material of its own.
+// /Dense has a density field beside a vector one; /Smoky only smoke and flame float fields
+// and a vector field named to sort before them, so it glows by its flame; /Bound has a material of its own.
 const char kLayer[] = R"(#usda 1.0
 def Volume "Dense"
 {
@@ -93,7 +94,7 @@ def Volume "Smoky"
 {
     rel field:color = </Smoky/color>
     rel field:smoke = </Smoky/smoke>
-    rel field:temperature = </Smoky/temperature>
+    rel field:flame = </Smoky/flame>
 
     def OpenVDBAsset "color"
     {
@@ -109,10 +110,10 @@ def Volume "Smoky"
         token fieldDataType = "float"
     }
 
-    def OpenVDBAsset "temperature"
+    def OpenVDBAsset "flame"
     {
         asset filePath = @volume.vdb@
-        token fieldName = "temperature"
+        token fieldName = "flame"
         token fieldDataType = "float"
     }
 }
@@ -370,15 +371,15 @@ TEST(StormVolumeDefaultMaterial, UnboundVolumesAreBoundToTheDefaultReadingTheCho
     EXPECT_EQ(material, boundMaterial(filter, SdfPath("/Dense")));
     EXPECT_EQ(SdfPath("/Dense/density"), defaultField(filter, SdfPath("/Dense")));
     EXPECT_TRUE(emissionField(filter, SdfPath("/Dense")).IsEmpty());
-    // Its temperature field makes /Smoky glow.
+    // Its flame field makes /Smoky glow.
     EXPECT_EQ(StormVolumeDefaultMaterial::getEmissionMaterialPath(), boundMaterial(filter, SdfPath("/Smoky")));
     EXPECT_EQ(SdfPath("/Smoky/smoke"), defaultField(filter, SdfPath("/Smoky")));
-    EXPECT_EQ(SdfPath("/Smoky/temperature"), emissionField(filter, SdfPath("/Smoky")));
+    EXPECT_EQ(SdfPath("/Smoky/flame"), emissionField(filter, SdfPath("/Smoky")));
 
     // The volume's own field bindings are still there beside the one added.
     const HdVolumeFieldBindingSchema smokyFields = HdVolumeFieldBindingSchema::GetFromParent(filter->GetPrim(SdfPath("/Smoky")).dataSource);
     const TfTokenVector names = smokyFields.GetVolumeFieldBindingNames();
-    EXPECT_TRUE(std::find(names.begin(), names.end(), TfToken("temperature")) != names.end());
+    EXPECT_TRUE(std::find(names.begin(), names.end(), TfToken("flame")) != names.end());
     EXPECT_TRUE(std::find(names.begin(), names.end(), TfToken("smoke")) != names.end());
 }
 
@@ -523,13 +524,67 @@ TEST(StormVolumeDefaultMaterial, TheEmissionFieldIsChosenByNameNeverTheDensityFi
     };
     EXPECT_EQ(TfToken("FIRE"), StormVolumeDefaultMaterial::chooseEmissionField(cased, TfToken("density")));
 
-    // The only candidate is read as the density, so nothing glows.
+    // An emission name is never the density, though the lone flames field still glows.
     const std::vector<StormVolumeDefaultMaterial::Field> flamesOnly = {
         { TfToken("flames"), TfToken("float") },
     };
-    const TfToken density = StormVolumeDefaultMaterial::chooseField(flamesOnly);
-    EXPECT_EQ(TfToken("flames"), density);
-    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(flamesOnly, density).IsEmpty());
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(flamesOnly).IsEmpty());
+    EXPECT_EQ(TfToken("flames"), StormVolumeDefaultMaterial::chooseEmissionField(flamesOnly, TfToken()));
+}
+
+TEST(StormVolumeDefaultMaterial, AFireOfFlamesAloneGlowsWithoutASmoke)
+{
+    openvdb::initialize();
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeVdb(dir, "flames.vdb", openvdb::GridPtrVec { halfFloat("flames") });
+    const HdSceneIndexBaseRefPtr filter = volumeReading(file, { "flames" });
+
+    const SdfPath& material = StormVolumeDefaultMaterial::getFireOnlyMaterialPath();
+    EXPECT_EQ(material, boundMaterial(filter, SdfPath("/V")));
+    EXPECT_EQ(SdfPath("/V/flames"), emissionField(filter, SdfPath("/V")));
+    EXPECT_EQ(SdfPath("/V/flames"), defaultField(filter, SdfPath("/V")));
+    EXPECT_TRUE(contains(filter->GetChildPrimPaths(material.GetParentPath()), material));
+
+    const HdSceneIndexPrim prim = filter->GetPrim(material);
+    ASSERT_EQ(HdPrimTypeTokens->material, prim.primType);
+    const HdMaterialNetworkSchema network = HdMaterialSchema::GetFromParent(prim.dataSource).GetMaterialNetwork(TfTokenVector { TfToken("glslfx") });
+    ASSERT_TRUE(network.IsDefined());
+    const HdMaterialConnectionSchema terminal = network.GetTerminals().Get(HdMaterialSchemaTokens->volume);
+    ASSERT_TRUE(terminal.IsDefined());
+    const HdMaterialNodeSchema shader = network.GetNodes().Get(tokenOf(terminal.GetUpstreamNodePath()));
+    ASSERT_TRUE(shader.IsDefined());
+    const HdSampledDataSourceHandle density = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialParamDensity)).GetValue();
+    ASSERT_TRUE(bool(density));
+    EXPECT_EQ(VtValue(0.f), density->GetValue(0.f));
+    const HdSampledDataSourceHandle strength = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialParamEmissionStrength)).GetValue();
+    ASSERT_TRUE(bool(strength));
+    EXPECT_GT(strength->GetValue(0.f).Get<float>(), 0.f);
+}
+
+TEST(StormVolumeDefaultMaterial, TemperatureAndHeatNeverGlowByDefault)
+{
+    const std::vector<StormVolumeDefaultMaterial::Field> fields = {
+        { TfToken("density"), TfToken("float") },
+        { TfToken("temperature"), TfToken("float") },
+        { TfToken("heat"), TfToken("float") },
+    };
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(fields, StormVolumeDefaultMaterial::chooseField(fields)).IsEmpty());
+}
+
+TEST(StormVolumeDefaultMaterial, AFlameFieldGlowsAndIsNeverTheDensity)
+{
+    const std::vector<StormVolumeDefaultMaterial::Field> withDensity = {
+        { TfToken("density"), TfToken("float") },
+        { TfToken("flame"), TfToken("float") },
+    };
+    EXPECT_EQ(TfToken("flame"), StormVolumeDefaultMaterial::chooseEmissionField(withDensity, StormVolumeDefaultMaterial::chooseField(withDensity)));
+
+    const std::vector<StormVolumeDefaultMaterial::Field> flameOnly = {
+        { TfToken("flame"), TfToken("float") },
+        { TfToken("Emission"), TfToken() },
+    };
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(flameOnly).IsEmpty());
 }
 
 TEST(StormVolumeDefaultMaterial, ALevelSetIsNeverTheEmissionField)
@@ -540,9 +595,9 @@ TEST(StormVolumeDefaultMaterial, ALevelSetIsNeverTheEmissionField)
     fields[1].name = TfToken("flames");
     fields[1].dataType = TfToken("float");
     fields[1].isLevelSet = true;
-    fields[2].name = TfToken("heat");
+    fields[2].name = TfToken("fire");
     fields[2].dataType = TfToken("float");
-    EXPECT_EQ(TfToken("heat"), StormVolumeDefaultMaterial::chooseEmissionField(fields, TfToken("density")));
+    EXPECT_EQ(TfToken("fire"), StormVolumeDefaultMaterial::chooseEmissionField(fields, TfToken("density")));
 
     fields.resize(2);
     EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(fields, TfToken("density")).IsEmpty());
@@ -622,7 +677,7 @@ TEST(StormVolumeDefaultMaterial, TheEmissionMaterialGlowsThroughTheFireRamp)
     const HdSampledDataSourceHandle strength = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialParamEmissionStrength)).GetValue();
     ASSERT_TRUE(bool(strength));
     EXPECT_GT(strength->GetValue(0.f).Get<float>(), 0.f);
-    const HdSampledDataSourceHandle useRamp = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialParamUseEmissionRamp)).GetValue();
+    const HdSampledDataSourceHandle useRamp = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialStormUseEmissionRamp)).GetValue();
     ASSERT_TRUE(bool(useRamp));
     EXPECT_EQ(VtValue(1.f), useRamp->GetValue(0.f));
     for (int i = 0; i < USDVolumeMaterial::kStormRampStops; ++i) {
@@ -636,4 +691,43 @@ TEST(StormVolumeDefaultMaterial, TheEmissionMaterialGlowsThroughTheFireRamp)
     EXPECT_EQ(0.f, black[0] + black[1] + black[2]);
     EXPECT_GT(hottest[0], hottest[2]);
     EXPECT_GT(hottest[1], hottest[2]);
+}
+
+// The grid of ones served volume files carry for MoonRay is never bound, and is never chosen
+// even if it were.
+TEST(StormVolumeDefaultMaterial, TheMoonRayOnesGridNeverGlows)
+{
+    const std::vector<StormVolumeDefaultMaterial::Field> fields = {
+        { TfToken("density"), TfToken("float") },
+        { TfToken(kGeoVDBOnesGridName), TfToken("float") },
+        { TfToken(kGeoVDBOnesGridName), TfToken() },
+    };
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(fields, StormVolumeDefaultMaterial::chooseField(fields)).IsEmpty());
+
+    // Without a density, an untyped or float helper grid would otherwise be the fallback.
+    const std::vector<StormVolumeDefaultMaterial::Field> onesOnly = {
+        { TfToken(kGeoVDBOnesGridName), TfToken() },
+        { TfToken(kGeoVDBOnesGridName), TfToken("float") },
+    };
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(onesOnly).IsEmpty());
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(onesOnly, true).IsEmpty());
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(onesOnly, TfToken()).IsEmpty());
+    const std::vector<StormVolumeDefaultMaterial::Field> onesAndSmoke = {
+        { TfToken(kGeoVDBOnesGridName), TfToken("float") },
+        { TfToken("smoke"), TfToken() },
+    };
+    EXPECT_EQ(TfToken("smoke"), StormVolumeDefaultMaterial::chooseField(onesAndSmoke));
+
+    openvdb::initialize();
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    openvdb::Vec3SGrid::Ptr ones = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+    ones->setName(kGeoVDBOnesGridName);
+    ones->fill(openvdb::CoordBBox(openvdb::Coord(0), openvdb::Coord(7)), openvdb::Vec3s(1.f), true);
+    const std::string file = writeVdb(dir, "served.vdb", openvdb::GridPtrVec { halfFloat("density"), ones });
+    const HdSceneIndexBaseRefPtr filter = volumeReading(file, { "density" });
+
+    EXPECT_EQ(StormVolumeDefaultMaterial::getMaterialPath(), boundMaterial(filter, SdfPath("/V")));
+    EXPECT_EQ(SdfPath("/V/density"), defaultField(filter, SdfPath("/V")));
+    EXPECT_TRUE(emissionField(filter, SdfPath("/V")).IsEmpty());
 }

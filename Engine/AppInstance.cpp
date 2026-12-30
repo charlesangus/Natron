@@ -30,7 +30,9 @@
 #include <atomic>
 #include <cassert>
 #include <cstring> // strlen
+#include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <list>
 #include <map>
@@ -94,6 +96,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
 #include "Engine/Project.h"
@@ -195,6 +198,9 @@ public:
 
     //When a node tree is created
     int _creatingTree;
+
+    // The toolset scripts running, each of which also counts in _creatingGroup and _creatingTree.
+    int _runningToolsets;
     mutable QMutex draftEditsMutex;
     std::list<NodeWPtr> draftEdits;
     mutable QMutex renderQueueMutex;
@@ -278,6 +284,11 @@ public:
 
     bool quitRequested = false; //< quit() or quitNow() has been called, main thread only
 
+    std::unique_ptr<TakeName> currentTake;
+    // Weak, so switching or closing the Library's catalog releases its file lock even while windows that
+    // opened a take from it stay open.
+    std::weak_ptr<PhotoCatalog> photoCatalog;
+
     AppInstancePrivate(int appID,
                        AppInstance* app)
 
@@ -289,6 +300,7 @@ public:
         , _creatingInternalNode(false)
         , _creatingNodeQueue()
         , _creatingTree(0)
+        , _runningToolsets(0)
         , renderQueueMutex()
         , renderQueue()
         , activeRenders()
@@ -570,8 +582,16 @@ AppInstance::getRecordingUndoRecorder() const
     if (!_imp->undoRecorder || (QThread::currentThread() != qApp->thread())) {
         return std::shared_ptr<UndoRecorderI>();
     }
-    if (_imp->replayingUndo || isCreatingNodeTree() || isCreatingPythonGroup()) {
+    if (_imp->replayingUndo) {
         return std::shared_ptr<UndoRecorderI>();
+    }
+    {
+        // A toolset's network is the user's edit, unlike a loaded project or a PyPlug's contents;
+        // anything those build from within a toolset still counts beyond the toolset's own share.
+        QMutexLocker k(&_imp->creatingGroupMutex);
+        if ((_imp->_creatingTree > _imp->_runningToolsets) || (_imp->_creatingGroup > _imp->_runningToolsets)) {
+            return std::shared_ptr<UndoRecorderI>();
+        }
     }
     if (_imp->_currentProject && (_imp->_currentProject->isLoadingProject() || _imp->_currentProject->isProjectClosing())) {
         return std::shared_ptr<UndoRecorderI>();
@@ -1292,9 +1312,19 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
         ss << ")\n";
         std::string err;
         std::string output;
-        // The nodes the script builds undo with the container's creation, not one by one.
-        UndoSuppressGuard noUndo(shared_from_this());
+        // The nodes a group's script builds undo with the container's creation, not one by one. A
+        // toolset has no container, so its nodes are recorded into the creation's step instead,
+        // which needs the recorder to tell its build from a PyPlug's.
+        std::unique_ptr<UndoSuppressGuard> noUndo;
+        std::unique_ptr<FlagIncrementer> runningToolset;
+        if (istoolsetScript) {
+            runningToolset.reset(new FlagIncrementer(&_imp->_runningToolsets, &_imp->creatingGroupMutex));
+        } else {
+            noUndo.reset(new UndoSuppressGuard(shared_from_this()));
+        }
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {
+            // The notification alone is lost when nobody reads it, as in a scripted session.
+            std::cerr << "Error running " << moduleName.toStdString() << ".createInstance: " << err << std::endl;
             Notifications::error(tr("Group plugin creation error").toStdString(), err);
             if (containerNode) {
                 containerNode->destroyNode(false, false);
@@ -1922,6 +1952,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isGrp.get());
             if (builder) {
                 builder->populateNewGraph();
+                onNetworkBuilderPopulated(node, serialization, autoConnect);
             }
         }
     }
@@ -2046,6 +2077,7 @@ AppInstance::exportDocs(const QString path)
         groups << QString::fromUtf8(PLUGIN_GROUP_3D);
         groups << QString::fromUtf8(PLUGIN_GROUP_USD);
         groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT);
+        groups << QString::fromUtf8(PLUGIN_GROUP_PYRO);
         groups << QString::fromUtf8(PLUGIN_GROUP_PARTICLES);
         groups << QString::fromUtf8(PLUGIN_GROUP_DEEP);
         groups << QString::fromUtf8(PLUGIN_GROUP_METADATA);
@@ -2435,6 +2467,13 @@ AppInstancePrivate::makeRenderProcess(RenderQueueItem* item)
 {
     item->process = std::make_shared<ProcessHandler>(item->savePath, item->work.writer, item->work.firstFrame, item->work.lastFrame, item->work.frameStep);
     QObject::connect(item->process.get(), SIGNAL(processFinished(int)), _publicInterface, SLOT(onBackgroundRenderProcessFinished()));
+    // Queued because retiring can destroy the handler that is still emitting; the weak pointer
+    // keeps a later handler at the same address from being taken for this one.
+    const std::weak_ptr<ProcessHandler> weakProcess = item->process;
+    OutputEffectInstance* writer = item->work.writer;
+    const QString writerName = QString::fromUtf8(writer->getScriptName_mt_safe().c_str());
+    AppInstance* app = _publicInterface;
+    QObject::connect(item->process.get(), &ProcessHandler::processFailedToStart, _publicInterface, [weakProcess, writer, writerName, app]() { app->retireFailedRenderProcess(writer, weakProcess, writerName); }, Qt::QueuedConnection);
 }
 
 void
@@ -2756,6 +2795,20 @@ AppInstance::startNextQueuedRender(OutputEffectInstance* finishedWriter,
 }
 
 void
+AppInstance::retireFailedRenderProcess(OutputEffectInstance* writer,
+                                       const std::weak_ptr<ProcessHandler>& process,
+                                       const QString& writerName)
+{
+    {
+        const ProcessHandlerPtr handler = process.lock();
+        if (handler) {
+            startNextQueuedRender(writer, handler.get());
+        }
+    }
+    Notifications::error(writerName.toStdString(), tr("The render process failed to start.").toStdString());
+}
+
+void
 AppInstance::onBackgroundRenderProcessFinished()
 {
     ProcessHandler* proc = qobject_cast<ProcessHandler*>( sender() );
@@ -2868,7 +2921,7 @@ AppInstance::declareCurrentAppVariable_Python()
     std::stringstream ss;
 
     ss << "app" << _imp->_appID + 1 << " = " << NATRON_ENGINE_PYTHON_MODULE_NAME << ".natron.getInstance(" << _imp->_appID << ") \n";
-    if (appPTR->isBackground()) {
+    if (appPTR->isBackground() && _imp->_appID == 0) {
         ss << "app = app1\n";
         ss << "root = app\n";
     }
@@ -2962,6 +3015,14 @@ AppInstance::isCreatingPythonGroup() const
     return _imp->_creatingGroup;
 }
 
+bool
+AppInstance::isCreatingPythonGroupContents() const
+{
+    QMutexLocker k(&_imp->creatingGroupMutex);
+
+    return _imp->_creatingGroup > _imp->_runningToolsets;
+}
+
 void
 AppInstance::appendToScriptEditor(const std::string& str)
 {
@@ -3026,6 +3087,12 @@ AppInstance::execOnProjectCreatedCallback()
     }
 } // AppInstance::execOnProjectCreatedCallback
 
+bool
+AppInstance::rebindsAppVariable() const
+{
+    return !isBackground();
+}
+
 std::string
 AppInstance::getAppIDString() const
 {
@@ -3048,6 +3115,9 @@ AppInstance::moduleCallbackScript(const std::string& statement) const
 {
     const std::string appID = getAppIDString();
     if (appID == "app") {
+        return "\n" + statement + "\n";
+    }
+    if (!appPTR->isBackground() && !rebindsAppVariable()) {
         return "\n" + statement + "\n";
     }
     std::string script = "app = " + appID + "\nroot = " + appID + "\n";
@@ -3081,6 +3151,13 @@ AppInstance::onGroupCreationFinished(const NodePtr& node,
 
         isGrp->forceComputeInputDependentDataOnAllTrees();
     }
+}
+
+void
+AppInstance::onNetworkBuilderPopulated(const NodePtr& node,
+                                       const Serialization::NodeSerializationPtr& serialization, bool autoConnect)
+{
+    AppInstance::onGroupCreationFinished(node, serialization, autoConnect);
 }
 
 bool
@@ -3343,6 +3420,44 @@ AppInstance::loadProject(const std::string& filename)
     project->resetProject();
 
     return AppInstancePtr();
+}
+
+bool
+AppInstance::getCurrentTake(TakeName* take) const
+{
+    const ProjectPtr project = getProject();
+    if (!project) {
+        return false;
+    }
+    const std::string file = (project->getProjectPath() + project->getProjectFilename()).toStdString();
+    if (file.empty()) {
+        return false;
+    }
+    if (_imp->currentTake && std::filesystem::path(_imp->currentTake->format()).lexically_normal() == std::filesystem::path(file).lexically_normal()) {
+        *take = *_imp->currentTake;
+
+        return true;
+    }
+
+    return parseTakeProjectFile(file, take);
+}
+
+void
+AppInstance::setCurrentTake(const TakeName& take)
+{
+    _imp->currentTake.reset(new TakeName(take));
+}
+
+std::shared_ptr<PhotoCatalog>
+AppInstance::getPhotoCatalog() const
+{
+    return _imp->photoCatalog.lock();
+}
+
+void
+AppInstance::setPhotoCatalog(const std::shared_ptr<PhotoCatalog>& catalog)
+{
+    _imp->photoCatalog = catalog;
 }
 
 ///Close the current project but keep the window

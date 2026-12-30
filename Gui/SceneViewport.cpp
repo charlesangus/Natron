@@ -31,15 +31,18 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -89,6 +92,7 @@
 #include <QSurface>
 #include <QTabletEvent>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUndoCommand>
 #include <QVBoxLayout>
@@ -109,19 +113,30 @@
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoUVEditOps.h"
+#include "Engine/Geo/GeoUVIslands.h"
+#include "Engine/Geo/GeoUVView.h"
 #include "Engine/GpuContext.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LargeBuffer.h"
 #include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Geometry/GeoUVEdit.h"
+#include "Engine/Nodes/Geometry/GeoUVFlatten.h"
 #include "Engine/Nodes/Geometry/GeoUVProject.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
@@ -158,6 +173,7 @@
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityViewerInterop.h"
+#include "Engine/OutputSchedulerThread.h"
 #include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/Project.h"
 #include "Engine/RotoCurveContext.h"
@@ -186,6 +202,7 @@
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/errorMark.h>
 #include <pxr/base/tf/notice.h>
+#include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/tf/weakBase.h>
 #include <pxr/imaging/cameraUtil/conformWindow.h>
 #include <pxr/imaging/cameraUtil/framing.h>
@@ -212,6 +229,7 @@
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/pointBased.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
+#include <pxr/usd/usdGeom/primvarsAPI.h>
 #include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
@@ -227,12 +245,15 @@
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/GeoPinTool.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/MainThreadEventProbe.h"
 #include "Gui/Menu.h"
+#include "Gui/NodeGui.h"
+#include "Gui/NodeSettingsPanel.h"
 #include "Gui/NodeViewerContext.h"
 #include "Gui/PaintThroughHandles.h"
 #include "Gui/SceneDragWritePacer.h"
@@ -248,6 +269,8 @@
 #include "Gui/SceneStageEditor.h"
 #include "Gui/SceneTransformTarget.h"
 #include "Gui/SceneTransformWidget.h"
+#include "Gui/SceneUVChecker.h"
+#include "Gui/SceneUVView.h"
 #include "Gui/SelectionEngine.h"
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerTab.h"
@@ -520,6 +543,30 @@ deviceColorFragmentShader()
 }
 #endif
 
+// What both grading passes define around displayFunction: graded(), which needs a uniform gamma,
+// and finiteOnly().
+std::string
+gradeFunctions(const std::string& displayFunction)
+{
+    std::string source = displayFunction;
+    source += "\n"
+              "vec3 graded(vec3 linear) {\n"
+              "    vec3 shown = toDisplay(vec4(linear, 1.0)).rgb;\n"
+              "    if (gamma <= 0.0) {\n"
+              "        return vec3(greaterThanEqual(shown, vec3(1.0)));\n"
+              "    }\n"
+              "    return pow(max(shown, vec3(0.0)), vec3(1.0 / gamma));\n"
+              "}\n"
+              "\n"
+              // NaN reads as 0 and +-Inf as +-65504, so a bad pixel never reaches the display transform.
+              "vec4 finiteOnly(vec4 v) {\n"
+              "    v = vec4(isnan(v.x) ? 0.0 : v.x, isnan(v.y) ? 0.0 : v.y, isnan(v.z) ? 0.0 : v.z, isnan(v.w) ? 0.0 : v.w);\n"
+              "    return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
+              "}\n";
+
+    return source;
+}
+
 /**
  * @brief The pass that draws a rendered colour, Storm's colour AOV or a progressive delegate's
  * frame, onto the framebuffer, around displayFunction, which defines vec4 toDisplay(vec4). The
@@ -549,22 +596,8 @@ gradeFragmentShader(const std::string& displayFunction)
                          "uniform float gamma;\n"
                          "uniform float backgroundLinear;\n"
                          "\n";
-    source += displayFunction;
+    source += gradeFunctions(displayFunction);
     source += "\n"
-              "vec3 graded(vec3 linear) {\n"
-              "    vec3 shown = toDisplay(vec4(linear, 1.0)).rgb;\n"
-              "    if (gamma <= 0.0) {\n"
-              "        return vec3(greaterThanEqual(shown, vec3(1.0)));\n"
-              "    }\n"
-              "    return pow(max(shown, vec3(0.0)), vec3(1.0 / gamma));\n"
-              "}\n"
-              "\n"
-              // NaN reads as 0 and +-Inf as +-65504, so a bad pixel never reaches the display transform.
-              "vec4 finiteOnly(vec4 v) {\n"
-              "    v = vec4(isnan(v.x) ? 0.0 : v.x, isnan(v.y) ? 0.0 : v.y, isnan(v.z) ? 0.0 : v.z, isnan(v.w) ? 0.0 : v.w);\n"
-              "    return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
-              "}\n"
-              "\n"
               "void main() {\n"
               "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
               "    vec2 uv = gl_FragCoord.xy / viewSize;\n"
@@ -588,6 +621,49 @@ gradeFragmentShader(const std::string& displayFunction)
               "    ivec2 depthSize = textureSize(depthAov, 0);\n"
               "    ivec2 depthTexel = stretched ? ivec2(uv * vec2(depthSize)) : p;\n"
               "    gl_FragDepth = hasDepth ? texelFetch(depthAov, clamp(depthTexel, ivec2(0), depthSize - ivec2(1)), 0).r : 0.0;\n"
+              "}\n";
+
+    return source;
+}
+
+// The plate's quad, between the corners quad holds in normalized device coordinates.
+const char* const kPlateVertexShader = "#version 400 compatibility\n"
+                                       "uniform vec4 quad;\n"
+                                       "uniform vec4 texRange;\n"
+                                       "out vec2 uv;\n"
+                                       "void main() {\n"
+                                       "    vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));\n"
+                                       "    uv = mix(texRange.xy, texRange.zw, corner);\n"
+                                       "    gl_Position = vec4(mix(quad.xy, quad.zw, corner), 0.0, 1.0);\n"
+                                       "}\n";
+
+/**
+ * @brief The pass that draws the plate behind what is rendered: its unpremultiplied colour graded
+ * as gradeFragmentShader() grades a rendered pixel, so that the plate's colour shows as the 2D viewer
+ * shows it, and premultiplied by its alpha at the opacity for the blend over the background. The
+ * texture of an image without an alpha channel has one the upload made up, so useAlpha 0 covers
+ * fully at the opacity instead.
+ **/
+std::string
+plateFragmentShader(const std::string& displayFunction)
+{
+    std::string source = "#version 400 compatibility\n"
+                         "uniform sampler2D plate;\n"
+                         "uniform float gain;\n"
+                         "uniform float gamma;\n"
+                         "uniform float opacity;\n"
+                         "uniform int useAlpha;\n"
+                         "in vec2 uv;\n"
+                         "\n";
+    source += gradeFunctions(displayFunction);
+    source += "\n"
+              "void main() {\n"
+              "    vec4 c = finiteOnly(texture(plate, uv));\n"
+              "    float a = ((useAlpha != 0) ? clamp(c.a, 0.0, 1.0) : 1.0) * opacity;\n"
+              "    if (a <= 0.0) {\n"
+              "        discard;\n"
+              "    }\n"
+              "    gl_FragColor = vec4(graded(c.rgb * gain) * a, a);\n"
               "}\n";
 
     return source;
@@ -932,6 +1008,73 @@ private:
     TfNotice::Key _key;
 };
 
+/**
+ * @brief Counts the change notices of the stage shown that can change what the UV view read: a
+ * resync anywhere, since it can add, remove or retarget a mesh, and an info-only change of a prim
+ * the read took values from. Edits elsewhere, a camera or a light, leave the count, so the next
+ * read reuses the last one instead of walking the stage again.
+ **/
+class UVStageWatcher
+    : public TfWeakBase {
+public:
+    UVStageWatcher() = default;
+
+    ~UVStageWatcher()
+    {
+        TfNotice::Revoke(_key);
+    }
+
+    UVStageWatcher(const UVStageWatcher&) = delete;
+    UVStageWatcher& operator=(const UVStageWatcher&) = delete;
+
+    // Listens to stage from now on; the count moves when it is not the stage listened to so far.
+    unsigned long long attach(const UsdStageRefPtr& stage)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (get_pointer(stage) != get_pointer(_stage)) {
+            TfNotice::Revoke(_key);
+            _stage = stage;
+            if (stage) {
+                _key = TfNotice::Register(TfCreateWeakPtr(this), &UVStageWatcher::changed, UsdStageWeakPtr(stage));
+            }
+            _watched.clear();
+            ++_serial;
+        }
+
+        return _serial;
+    }
+
+    void watch(SdfPathSet paths)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _watched = std::move(paths);
+    }
+
+private:
+    void changed(const UsdNotice::ObjectsChanged& notice)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (!notice.GetResyncedPaths().empty()) {
+            ++_serial;
+
+            return;
+        }
+        for (const SdfPath& path : notice.GetChangedInfoOnlyPaths()) {
+            if (!path.IsAbsoluteRootPath() && (_watched.count(path.GetPrimPath()) > 0)) {
+                ++_serial;
+
+                return;
+            }
+        }
+    }
+
+    std::mutex _mutex;
+    UsdStageWeakPtr _stage;
+    TfNotice::Key _key;
+    SdfPathSet _watched;
+    unsigned long long _serial = 0;
+};
+
 // One instance per box: corner picks between its min and max, a 0 or 1 per axis. A marker is a
 // cross of fixed size on screen around boxMin, corner its arm in pixels over markerScale.
 const char* const kBoxVertexShader = "#version 330 core\n"
@@ -1050,6 +1193,19 @@ rulesTakeAway(const SceneDrawFilter::Rules& rules,
 } // anon namespace
 
 std::atomic<U64> engineConstructionCount(0);
+
+/**
+ * @brief The display overrides the stretch heat map or the uv checker shows meshes with: stage
+ * holds the mesh prims' by stage path, native the native geometry's by its convert's paths, which
+ * become scene index paths when the geometry is served from the scene index.
+ **/
+struct SceneUVOverrides {
+    SceneDisplayOverrides stage;
+    SceneDisplayOverrides native;
+    std::weak_ptr<const GeoUsdConvert> nativeConvert;
+    std::string checkerTexture;
+    double checkerOpacity = 1.;
+};
 
 struct SceneViewportRenderer::BudgetBoxesStamp {
     SceneDrawBoxes::BudgetPtr budget;
@@ -1512,6 +1668,21 @@ struct SceneViewportRenderer::Implementation {
     std::shared_ptr<const SceneDisplayOverrides> shownOverrides;
     SceneDrawFilter* overridesFilter = nullptr;
     std::shared_ptr<const SceneDisplayOverrides> filterOverrides;
+    // The stretch heat map's and the uv checker's overrides, and the merge with the editor's last
+    // made from them, kept so that the filter sees the same pointer until any changes. Need
+    // shownOverridesMutex.
+    std::shared_ptr<const SceneUVOverrides> stretchOverrides;
+    std::shared_ptr<const SceneUVOverrides> checkerOverrides;
+    std::shared_ptr<const SceneDisplayOverrides> mergedFromEditor;
+    std::shared_ptr<const SceneUVOverrides> mergedFromStretch;
+    std::shared_ptr<const SceneUVOverrides> mergedFromChecker;
+    bool mergedStretchMapped = false;
+    bool mergedCheckerMapped = false;
+    std::shared_ptr<const SceneDisplayOverrides> mergedOverrides;
+    // Bumped by each new stretch or checker overrides, and the count the last service took in: a
+    // frame is owed until they meet.
+    std::atomic<U64> uvOverridesPosted { 0 };
+    std::atomic<U64> uvOverridesAbsorbed { 0 };
     // The engine's render index, which its texture budget filter is found by; empty without one.
     std::string engineInstanceId;
     // Set by the render thread after a render, read by the main thread to ask for the frames that
@@ -1673,6 +1844,7 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<bool> everyLightHidden { false };
     StageNoticeCounter stageNotices;
     bool stageNoticesRegistered = false;
+    UVStageWatcher uvStageWatcher;
     const std::unique_ptr<SceneDrawTiming> drawTiming { SceneDrawTiming::enabledByEnvironment() ? new SceneDrawTiming : nullptr };
 
     // With drawTiming alone: from construction to destruction goes to the named span, in the
@@ -1745,6 +1917,14 @@ struct SceneViewportRenderer::Implementation {
     // The transform the camera at lookThroughOverridePath is drawn with instead of its prim's.
     std::string lookThroughOverridePath;
     GfMatrix4d lookThroughOverride = GfMatrix4d(1.);
+    // The camera setExternalLookThrough() gave, looked through while lookThrough is externalLabel.
+    std::string externalLabel;
+    GfCamera externalCamera;
+    // The overlay pass reads externalCamera off the main thread.
+    mutable std::mutex externalMutex;
+    // Whether lookThrough is externalLabel, kept apart because the overlay pass asks off the main
+    // thread while the main thread rewrites both strings.
+    std::atomic<bool> externalActive { false };
     // The selected prims, the current one last.
     std::vector<std::string> selected;
     // engineSelection's valid paths, which the selection pass draws, and whether the engine has yet
@@ -1897,6 +2077,28 @@ struct SceneViewportRenderer::Implementation {
     RenderSettingsPrim::Values stormSettings;
     U64 stormSettingsEngine = 0;
 
+    // What drawPlate() draws of the plate for one frame; nothing without a buffer.
+    struct PlateDraw {
+        std::shared_ptr<const LiveTextureBuffer> buffer;
+        // The corners of the quad in normalized device coordinates, x1, y1, x2, y2, and the
+        // texture coordinates at them.
+        std::array<float, 4> quad {};
+        std::array<float, 4> texture {};
+        float opacity = 0.f;
+        float gain = 1.f;
+        bool hasAlpha = true;
+
+        bool operator==(const PlateDraw& other) const = default;
+    };
+    // What setPlate() was last given, under plateMutex.
+    mutable std::mutex plateMutex;
+    SceneViewportRenderer::PlateImage plateImage;
+    // The plate's pass (plateFragmentShader()), built and released with the grade's.
+    GLuint plateProgram = 0;
+    // The plate's texture and the buffer it holds, shared like refineTexture.
+    GLuint plateTexture = 0;
+    std::shared_ptr<const LiveTextureBuffer> plateUploaded;
+
     // What a background frame draws, copied on the thread that owns these settings, and what it left.
     struct BackgroundFrame {
         int width = 0;
@@ -1908,6 +2110,7 @@ struct SceneViewportRenderer::Implementation {
         double gain = 1.;
         double gamma = 1.;
         float background[3] = { 0.f, 0.f, 0.f };
+        PlateDraw plate;
 
         // True while the fbo holds this frame's image and nothing has drawn over it.
         bool imageKept = false;
@@ -1939,13 +2142,14 @@ struct SceneViewportRenderer::Implementation {
         double gain = 1.;
         double gamma = 1.;
         float background[3] = { 0.f, 0.f, 0.f };
+        PlateDraw plate;
 
         bool operator==(const BackgroundView& other) const
         {
             return valid && other.valid && (width == other.width) && (height == other.height) && (viewMatrix == other.viewMatrix)
                 && (projection == other.projection) && (params == other.params) && (lightingMode == other.lightingMode)
                 && (displayProcessor == other.displayProcessor) && (gain == other.gain) && (gamma == other.gamma)
-                && std::equal(background, background + 3, other.background);
+                && std::equal(background, background + 3, other.background) && (plate == other.plate);
         }
     };
     BackgroundView backgroundView;
@@ -2718,10 +2922,15 @@ struct SceneViewportRenderer::Implementation {
         return std::max(freeCamera.distance, 1e-9) * 500.;
     }
 
+    bool looksThroughExternal() const
+    {
+        return externalActive.load();
+    }
+
     // Needs stageMutex when looking through a camera.
     UsdGeomCamera lookThroughCamera() const
     {
-        if (lookThrough.empty() || !SdfPath::IsValidPathString(lookThrough)) {
+        if (lookThrough.empty() || looksThroughExternal() || !SdfPath::IsValidPathString(lookThrough)) {
             return UsdGeomCamera();
         }
         const UsdStageRefPtr stage = currentStage();
@@ -2809,14 +3018,38 @@ struct SceneViewportRenderer::Implementation {
         return gfCamera;
     }
 
+    // The camera looked through at the shown time, prim or external. Needs stageMutex for a prim.
+    bool lookThroughView(GfCamera* camera) const
+    {
+        if (looksThroughExternal()) {
+            std::lock_guard<std::mutex> lock(externalMutex);
+            *camera = externalCamera;
+
+            return true;
+        }
+        const UsdGeomCamera prim = lookThroughCamera();
+        if (!prim) {
+            return false;
+        }
+        *camera = lookThroughGfCamera(prim);
+
+        return true;
+    }
+
+    // Needs stageMutex.
+    bool hasLookThroughView() const
+    {
+        return looksThroughExternal() || bool(lookThroughCamera());
+    }
+
     // Needs stageMutex.
     GfFrustum computeFrustum(int width,
                              int height) const
     {
         const double aspect = double(std::max(width, 1)) / double(std::max(height, 1));
 
-        if (UsdGeomCamera camera = lookThroughCamera()) {
-            GfCamera gfCamera = lookThroughGfCamera(camera);
+        GfCamera gfCamera;
+        if (lookThroughView(&gfCamera)) {
             // Keeps the camera's vertical aperture, as usdview does without a camera mask; the
             // fit engineCamera() gives is the same.
             CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
@@ -2847,6 +3080,66 @@ struct SceneViewportRenderer::Implementation {
         frustum.SetOrthographic(-halfHeight * aspect, halfHeight * aspect, -halfHeight, halfHeight, nearDepth, backOff + farClip);
 
         return frustum;
+    }
+
+    /**
+     * What drawPlate() draws behind a frame seen through view, a frustum of computeFrustum():
+     * nothing unless a camera is looked through. The film window is the camera's own frustum
+     * window, apertures and offsets as they are, which view conforms to the view's aspect around
+     * the same centre; the plate's format spans it across and keeps its own aspect, so that it
+     * shows as a render of the camera at that format would. Of the buffer, only what lies in the
+     * format is drawn. Needs stageMutex.
+     **/
+    PlateDraw platePass(const GfFrustum& view) const
+    {
+        PlateDraw draw;
+        SceneViewportRenderer::PlateImage image;
+        {
+            std::lock_guard<std::mutex> lock(plateMutex);
+            image = plateImage;
+        }
+        if (!image.buffer || !(image.opacity > 0.) || !(image.pixelAspect > 0.) || image.format.isNull() || image.window.isNull()) {
+            return draw;
+        }
+        GfCamera camera;
+        if (!lookThroughView(&camera)) {
+            return draw;
+        }
+        const RectI shown = image.window.intersect(image.format);
+        if (shown.isNull()) {
+            return draw;
+        }
+        const GfRange2d gate = camera.GetFrustum().GetWindow();
+        const GfRange2d screen = view.GetWindow();
+        const double gateWidth = gate.GetSize()[0];
+        const double plateAspect = (double(image.format.width()) * image.pixelAspect) / double(image.format.height());
+        const GfVec2d screenSize = screen.GetSize();
+        if (!(gateWidth > 0.) || !(screenSize[0] > 0.) || !(screenSize[1] > 0.)) {
+            return draw;
+        }
+        const double plateHeight = gateWidth / plateAspect;
+        const double plateBottom = gate.GetMidpoint()[1] - (plateHeight * 0.5);
+        const auto ndcX = [&](int x) {
+            const double film = gate.GetMin()[0] + ((double(x - image.format.x1) / double(image.format.width())) * gateWidth);
+
+            return float(((2. * (film - screen.GetMin()[0])) / screenSize[0]) - 1.);
+        };
+        const auto ndcY = [&](int y) {
+            const double film = plateBottom + ((double(y - image.format.y1) / double(image.format.height())) * plateHeight);
+
+            return float(((2. * (film - screen.GetMin()[1])) / screenSize[1]) - 1.);
+        };
+        draw.quad = { ndcX(shown.x1), ndcY(shown.y1), ndcX(shown.x2), ndcY(shown.y2) };
+        draw.texture = { float(double(shown.x1 - image.window.x1) / double(image.window.width())),
+                         float(double(shown.y1 - image.window.y1) / double(image.window.height())),
+                         float(double(shown.x2 - image.window.x1) / double(image.window.width())),
+                         float(double(shown.y2 - image.window.y1) / double(image.window.height())) };
+        draw.opacity = float(std::min(image.opacity, 1.));
+        draw.gain = float(displayTransform.gain);
+        draw.hasAlpha = image.hasAlpha;
+        draw.buffer = image.buffer;
+
+        return draw;
     }
 
     UsdImagingGLRenderParams renderParams() const
@@ -3366,6 +3659,11 @@ struct SceneViewportRenderer::Implementation {
         }
         releaseGrade();
         releaseSelectionTint();
+        if (plateTexture) {
+            glDeleteTextures(1, &plateTexture);
+            plateTexture = 0;
+        }
+        plateUploaded.reset();
         if (refineTexture) {
             glDeleteTextures(1, &refineTexture);
             glDeleteTextures(1, &refineDepthTexture);
@@ -3732,7 +4030,8 @@ struct SceneViewportRenderer::Implementation {
                              int width,
                              int height,
                              const GfFrustum& frustum,
-                             const UsdImagingGLRenderParams& params)
+                             const UsdImagingGLRenderParams& params,
+                             const PlateDraw& plate)
     {
         BackgroundFrame& frame = backgroundFrame;
         const bool kept = frame.imageKept;
@@ -3743,7 +4042,7 @@ struct SceneViewportRenderer::Implementation {
             && (frame.camera.frustum.ComputeViewMatrix() == frustum.ComputeViewMatrix())
             && (frame.camera.frustum.ComputeProjectionMatrix() == frustum.ComputeProjectionMatrix())
             && (frame.params == params)
-            && std::equal(frame.background, frame.background + 3, backgroundShown)
+            && std::equal(frame.background, frame.background + 3, backgroundShown) && (frame.plate == plate)
             && (frame.displayProcessor == displayProcessor) && (frame.gain == gradeGain()) && (frame.gamma == displayTransform.gamma)
             && (frame.editCount == sceneStage->getEditCount())
             && (frame.loadEditCount == sceneStage->getLoadEditCount())
@@ -3801,6 +4100,10 @@ struct SceneViewportRenderer::Implementation {
         if (gradeProgram) {
             glDeleteProgram(gradeProgram);
             gradeProgram = 0;
+        }
+        if (plateProgram) {
+            glDeleteProgram(plateProgram);
+            plateProgram = 0;
         }
         for (const GradeLut& lut : gradeLuts) {
             glDeleteTextures(1, &lut.id);
@@ -4028,6 +4331,7 @@ struct SceneViewportRenderer::Implementation {
                 uploadLuts(desc);
             }
             gradeProgram = linkProgram(kGradeVertexShader, gradeFragmentShader(displayFunction));
+            plateProgram = linkProgram(kPlateVertexShader, plateFragmentShader(displayFunction));
             gradeShader = desc;
         } catch (const std::exception& e) {
             *error = e.what();
@@ -4071,6 +4375,148 @@ struct SceneViewportRenderer::Implementation {
         }
         const HgiTextureHandle depth = engine->GetAovTexture(HdAovTokens->depth);
         drawGrade(fbo, width, height, (GLuint)color->GetRawResource(), depth ? (GLuint)depth->GetRawResource() : 0, false, processor, gain, gamma);
+    }
+
+    // The display transform's LUTs and uniforms, for program, a pass of buildGrade() in use.
+    void bindDisplayTransform(GLuint program)
+    {
+        for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
+            const GLint unit = kFirstLutUnit + (GLint)i;
+            glActiveTexture((GLenum)(GL_TEXTURE0 + unit));
+            glBindSampler((GLuint)unit, 0);
+            glBindTexture(gradeLuts[i].target, gradeLuts[i].id);
+            glUniform1i(glGetUniformLocation(program, gradeLuts[i].sampler.c_str()), unit);
+        }
+        if (gradeShader) {
+            for (unsigned i = 0; i < gradeShader->getNumUniforms(); ++i) {
+                OCIO_NAMESPACE::GpuShaderDesc::UniformData data;
+                const char* name = gradeShader->getUniform(i, data);
+                const GLint location = name ? glGetUniformLocation(program, name) : -1;
+                if (location < 0) {
+                    continue;
+                }
+                if (data.m_getDouble) {
+                    glUniform1f(location, (GLfloat)data.m_getDouble());
+                } else if (data.m_getBool) {
+                    glUniform1i(location, data.m_getBool() ? 1 : 0);
+                } else if (data.m_getFloat3) {
+                    glUniform3f(location, data.m_getFloat3()[0], data.m_getFloat3()[1], data.m_getFloat3()[2]);
+                } else if (data.m_vectorFloat.m_getSize && data.m_vectorFloat.m_getVector) {
+                    glUniform1fv(location, (GLsizei)data.m_vectorFloat.m_getSize(), (const GLfloat*)data.m_vectorFloat.m_getVector());
+                } else if (data.m_vectorInt.m_getSize && data.m_vectorInt.m_getVector) {
+                    glUniform1iv(location, (GLsizei)data.m_vectorInt.m_getSize(), (const GLint*)data.m_vectorInt.m_getVector());
+                }
+            }
+        }
+    }
+
+    void unbindDisplayTransform()
+    {
+        for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
+            glActiveTexture((GLenum)(GL_TEXTURE0 + kFirstLutUnit + i));
+            glBindTexture(gradeLuts[i].target, 0);
+        }
+        glActiveTexture(GL_TEXTURE0);
+    }
+
+    // Needs the GL context current and a context sharing the one of render(). Uploads draw's
+    // buffer when the texture holds another, and restores the pixel unpack state it changes.
+    bool uploadPlate(const PlateDraw& draw)
+    {
+        if (plateTexture && (plateUploaded == draw.buffer)) {
+            return true;
+        }
+        const LiveTextureBuffer& buffer = *draw.buffer;
+        if ((buffer.getWidth() <= 0) || (buffer.getHeight() <= 0)) {
+            return false;
+        }
+        GLint unpackBuffer = 0;
+        GLint alignment = 4;
+        GLint rowLength = 0;
+        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+        glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
+        if (!plateTexture) {
+            glGenTextures(1, &plateTexture);
+        }
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, plateTexture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, buffer.getWidth(), buffer.getHeight(), 0, GL_RGBA, GL_FLOAT, buffer.getRow(0));
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)unpackBuffer);
+        plateUploaded = draw.buffer;
+
+        return true;
+    }
+
+    /**
+     * Draws the plate as draw has it onto fbo's width by height pixels, over what is there and
+     * under what the grade puts there next: no depth test and no depth write, so the grid, guides
+     * and every draw mode's geometry go over it. Needs the GL context current; changes its program,
+     * vertex array and texture bindings, as drawGrade() does.
+     **/
+    void drawPlate(unsigned int fbo,
+                   int width,
+                   int height,
+                   const PlateDraw& draw,
+                   const OCIO_NAMESPACE::ConstProcessorRcPtr& processor,
+                   double gamma)
+    {
+        if (!draw.buffer) {
+            return;
+        }
+        ensureGrade(processor);
+        if (!plateProgram || !uploadPlate(draw)) {
+            return;
+        }
+
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, width, height);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_ALPHA_TEST);
+        glDisable(GL_FRAMEBUFFER_SRGB);
+        glDisable(GL_DEPTH_TEST);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+
+        glUseProgram(plateProgram);
+        glActiveTexture(GL_TEXTURE0);
+        glBindSampler(0, 0);
+        glBindTexture(GL_TEXTURE_2D, plateTexture);
+        glUniform1i(glGetUniformLocation(plateProgram, "plate"), 0);
+        glUniform4f(glGetUniformLocation(plateProgram, "quad"), draw.quad[0], draw.quad[1], draw.quad[2], draw.quad[3]);
+        glUniform4f(glGetUniformLocation(plateProgram, "texRange"), draw.texture[0], draw.texture[1], draw.texture[2], draw.texture[3]);
+        glUniform1f(glGetUniformLocation(plateProgram, "gain"), draw.gain);
+        glUniform1f(glGetUniformLocation(plateProgram, "gamma"), (GLfloat)gamma);
+        glUniform1f(glGetUniformLocation(plateProgram, "opacity"), draw.opacity);
+        glUniform1i(glGetUniformLocation(plateProgram, "useAlpha"), draw.hasAlpha ? 1 : 0);
+        bindDisplayTransform(plateProgram);
+
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+        unbindDisplayTransform();
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glUseProgram(0);
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
     }
 
     /**
@@ -4127,41 +4573,11 @@ struct SceneViewportRenderer::Implementation {
         glUniform1f(glGetUniformLocation(gradeProgram, "gain"), (GLfloat)gain);
         glUniform1f(glGetUniformLocation(gradeProgram, "gamma"), (GLfloat)gamma);
         glUniform1f(glGetUniformLocation(gradeProgram, "backgroundLinear"), kBackgroundLinear);
-        for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
-            const GLint unit = kFirstLutUnit + (GLint)i;
-            glActiveTexture((GLenum)(GL_TEXTURE0 + unit));
-            glBindSampler((GLuint)unit, 0);
-            glBindTexture(gradeLuts[i].target, gradeLuts[i].id);
-            glUniform1i(glGetUniformLocation(gradeProgram, gradeLuts[i].sampler.c_str()), unit);
-        }
-        if (gradeShader) {
-            for (unsigned i = 0; i < gradeShader->getNumUniforms(); ++i) {
-                OCIO_NAMESPACE::GpuShaderDesc::UniformData data;
-                const char* name = gradeShader->getUniform(i, data);
-                const GLint location = name ? glGetUniformLocation(gradeProgram, name) : -1;
-                if (location < 0) {
-                    continue;
-                }
-                if (data.m_getDouble) {
-                    glUniform1f(location, (GLfloat)data.m_getDouble());
-                } else if (data.m_getBool) {
-                    glUniform1i(location, data.m_getBool() ? 1 : 0);
-                } else if (data.m_getFloat3) {
-                    glUniform3f(location, data.m_getFloat3()[0], data.m_getFloat3()[1], data.m_getFloat3()[2]);
-                } else if (data.m_vectorFloat.m_getSize && data.m_vectorFloat.m_getVector) {
-                    glUniform1fv(location, (GLsizei)data.m_vectorFloat.m_getSize(), (const GLfloat*)data.m_vectorFloat.m_getVector());
-                } else if (data.m_vectorInt.m_getSize && data.m_vectorInt.m_getVector) {
-                    glUniform1iv(location, (GLsizei)data.m_vectorInt.m_getSize(), (const GLint*)data.m_vectorInt.m_getVector());
-                }
-            }
-        }
+        bindDisplayTransform(gradeProgram);
 
         glDrawArrays(GL_TRIANGLES, 0, 3);
 
-        for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
-            glActiveTexture((GLenum)(GL_TEXTURE0 + kFirstLutUnit + i));
-            glBindTexture(gradeLuts[i].target, 0);
-        }
+        unbindDisplayTransform();
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE0);
@@ -5946,6 +6362,75 @@ struct SceneViewportRenderer::Implementation {
         filterOverrides.reset();
     }
 
+    // Whether the native geometry overrides was built for is the one served from the scene index now.
+    bool nativeMapped(const std::shared_ptr<const SceneUVOverrides>& overrides) const
+    {
+        if (!overrides) {
+            return false;
+        }
+        const std::shared_ptr<const GeoUsdConvert> nativeConvert = overrides->nativeConvert.lock();
+
+        return nativeConvert && (geoSceneIndex->convert() == nativeConvert);
+    }
+
+    void mergeUVOverrides(const SceneUVOverrides& overrides,
+                          bool mapped,
+                          SceneDisplayOverrides* merged) const
+    {
+        for (const auto& entry : overrides.stage) {
+            (*merged)[entry.first] = entry.second;
+        }
+        for (const auto& entry : overrides.native) {
+            (*merged)[mapped ? geoSceneIndex->indexPath(entry.first) : entry.first] = entry.second;
+        }
+    }
+
+    // The editor's overrides with the uv checker's over them and the stretch heat map's over both;
+    // the editor's alone without either.
+    std::shared_ptr<const SceneDisplayOverrides> withUVOverrides(const std::shared_ptr<const SceneDisplayOverrides>& editorOverrides)
+    {
+        std::shared_ptr<const SceneUVOverrides> stretch;
+        std::shared_ptr<const SceneUVOverrides> checker;
+        {
+            std::lock_guard<std::mutex> lock(shownOverridesMutex);
+            stretch = stretchOverrides;
+            checker = checkerOverrides;
+        }
+        if (!stretch && !checker) {
+            return editorOverrides;
+        }
+        const bool stretchMapped = nativeMapped(stretch);
+        const bool checkerMapped = nativeMapped(checker);
+        {
+            std::lock_guard<std::mutex> lock(shownOverridesMutex);
+            if (mergedOverrides && (mergedFromEditor == editorOverrides) && (mergedFromStretch == stretch) && (mergedFromChecker == checker)
+                && (mergedStretchMapped == stretchMapped) && (mergedCheckerMapped == checkerMapped)) {
+                return mergedOverrides;
+            }
+        }
+        auto merged = std::make_shared<SceneDisplayOverrides>();
+        if (editorOverrides) {
+            *merged = *editorOverrides;
+        }
+        if (checker) {
+            mergeUVOverrides(*checker, checkerMapped, merged.get());
+            merged->checkerTexture = checker->checkerTexture;
+            merged->checkerOpacity = checker->checkerOpacity;
+        }
+        if (stretch) {
+            mergeUVOverrides(*stretch, stretchMapped, merged.get());
+        }
+        std::lock_guard<std::mutex> lock(shownOverridesMutex);
+        mergedFromEditor = editorOverrides;
+        mergedFromStretch = stretch;
+        mergedFromChecker = checker;
+        mergedStretchMapped = stretchMapped;
+        mergedCheckerMapped = checkerMapped;
+        mergedOverrides = merged;
+
+        return mergedOverrides;
+    }
+
     /**
      * Storm shows the editor's display overrides through the engine's filter; another renderer
      * through the progressive render's, the engine's then holding none. Same needs as
@@ -5954,7 +6439,8 @@ struct SceneViewportRenderer::Implementation {
     void serviceDisplayOverrides(SceneDrawFilter* filter)
     {
         const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
-        const std::shared_ptr<const SceneDisplayOverrides> overrides = editor ? editor->displayOverrides() : std::shared_ptr<const SceneDisplayOverrides>();
+        uvOverridesAbsorbed.store(uvOverridesPosted.load());
+        const std::shared_ptr<const SceneDisplayOverrides> overrides = withUVOverrides(editor ? editor->displayOverrides() : std::shared_ptr<const SceneDisplayOverrides>());
         const bool storm = (rendererId == kRenderDelegateStormId);
         const std::shared_ptr<const SceneDisplayOverrides> stormOverrides = storm ? overrides : std::shared_ptr<const SceneDisplayOverrides>();
         bool apply = false;
@@ -7230,7 +7716,7 @@ SceneViewportRenderer::setScene(const ScenePayload& payload,
         return false;
     }
     if (!_imp->framedOnce) {
-        frameScene();
+        applyFirstFraming(computeFrameBounds(std::vector<std::string>(), _imp->timeCode()));
     }
 
     return true;
@@ -7653,7 +8139,7 @@ SceneViewportRenderer::needsStageFrame() const
     return !_imp->engineHeld || (_imp->absorbedEditCount != _imp->stageEditCount) || (_imp->absorbedLoadEditCount != _imp->stageLoadEditCount)
         || (_imp->absorbedParamsKey != Implementation::paramsKey(_imp->currentRenderParams()))
         || (_imp->drawAbsorbed != _imp->drawPosted) || ((_imp->drawRevealing || _imp->drawFilling) && _imp->drawRevealStepDue && !_imp->yieldsToCamera()) || _imp->texturesOwed
-        || _imp->livePatchesOwed || _imp->warmOwed || _imp->budgetOwed();
+        || _imp->livePatchesOwed || _imp->warmOwed || _imp->budgetOwed() || (_imp->uvOverridesAbsorbed.load() != _imp->uvOverridesPosted.load());
 }
 
 void
@@ -7918,6 +8404,44 @@ SceneViewportRenderer::getDrawnBoxes() const
     return _imp->drawnBoxes;
 }
 
+void
+SceneViewportRenderer::setStretchOverrides(const std::shared_ptr<const SceneUVOverrides>& overrides)
+{
+    {
+        std::lock_guard<std::mutex> lock(_imp->shownOverridesMutex);
+        if (overrides == _imp->stretchOverrides) {
+            return;
+        }
+        _imp->stretchOverrides = overrides;
+        if (!overrides && !_imp->checkerOverrides) {
+            _imp->mergedFromEditor.reset();
+            _imp->mergedFromStretch.reset();
+            _imp->mergedFromChecker.reset();
+            _imp->mergedOverrides.reset();
+        }
+    }
+    _imp->uvOverridesPosted.fetch_add(1);
+}
+
+void
+SceneViewportRenderer::setCheckerOverrides(const std::shared_ptr<const SceneUVOverrides>& overrides)
+{
+    {
+        std::lock_guard<std::mutex> lock(_imp->shownOverridesMutex);
+        if (overrides == _imp->checkerOverrides) {
+            return;
+        }
+        _imp->checkerOverrides = overrides;
+        if (!overrides && !_imp->stretchOverrides) {
+            _imp->mergedFromEditor.reset();
+            _imp->mergedFromStretch.reset();
+            _imp->mergedFromChecker.reset();
+            _imp->mergedOverrides.reset();
+        }
+    }
+    _imp->uvOverridesPosted.fetch_add(1);
+}
+
 std::size_t
 SceneViewportRenderer::getShownOverrideCount() const
 {
@@ -8028,6 +8552,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     view.gain = _imp->gradeGain();
     view.gamma = _imp->displayTransform.gamma;
     std::copy(_imp->backgroundShown, _imp->backgroundShown + 3, view.background);
+    view.plate = _imp->platePass(frustum);
     if (!stageChanged && (view == _imp->backgroundView)) {
         return false;
     }
@@ -8045,6 +8570,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     frame.gain = view.gain;
     frame.gamma = _imp->displayTransform.gamma;
     std::copy(_imp->backgroundShown, _imp->backgroundShown + 3, frame.background);
+    frame.plate = view.plate;
     frame.imageKept = false;
     frame.tintOnly = !needsStageFrame() && _imp->aovsHold(width, height, frustum, frame.params);
     frame.stops = _imp->backgroundStops;
@@ -8089,6 +8615,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
 
     Implementation::bindFrameTarget(fbo, frame.width, frame.height);
     Implementation::clearFrameTarget(frame.background);
+    _imp->drawPlate(fbo, frame.width, frame.height, frame.plate, frame.displayProcessor, frame.gamma);
     // Another delegate renders on the refinement's own thread, and one the stage's render
     // settings prim names instead is switched to on the main thread before Storm compiles for it.
     if (_imp->rendererId != kRenderDelegateStormId) {
@@ -8795,6 +9322,19 @@ SceneViewportRenderer::isUsingOpenColorIO() const
     return (bool)_imp->displayProcessor;
 }
 
+OCIO_NAMESPACE::ConstProcessorRcPtr
+SceneViewportRenderer::getDisplayProcessor() const
+{
+    return _imp->displayProcessor;
+}
+
+void
+SceneViewportRenderer::setPlate(const PlateImage& plate)
+{
+    std::lock_guard<std::mutex> lock(_imp->plateMutex);
+    _imp->plateImage = plate;
+}
+
 void
 SceneViewportRenderer::setShowGrid(bool show)
 {
@@ -8905,6 +9445,7 @@ SceneViewportRenderer::setFreeCamera(const FreeCamera& camera)
     _imp->freeCamera.distance = std::max(camera.distance, 1e-9);
     _imp->framedOnce = true;
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
 }
 
 const SceneViewportRenderer::FreeCamera&
@@ -8917,6 +9458,7 @@ void
 SceneViewportRenderer::setViewMode(ViewModeEnum mode)
 {
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
     const ViewModeEnum previous = _imp->freeCamera.viewMode;
     const bool wasAxisView = (previous != eViewModePerspective) && (previous != eViewModeOrthographic);
     if (!wasAxisView && (mode != eViewModePerspective) && (mode != eViewModeOrthographic)) {
@@ -9024,22 +9566,29 @@ SceneViewportRenderer::getViewPose(int width,
     pose->aspect = aspect;
     storeMatrix(GfMatrix4d(1.), pose->parentToWorld);
     if (!_imp->lookThrough.empty()) {
-        std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
-        if (!lock.owns_lock()) {
-            setBusy(busy);
+        std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::defer_lock);
+        GfCamera gfCamera;
+        if (_imp->looksThroughExternal()) {
+            _imp->lookThroughView(&gfCamera);
+            CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
+            storeMatrix(gfCamera.GetTransform(), pose->cameraToWorld);
+        } else {
+            if (!lock.try_lock()) {
+                setBusy(busy);
 
-            return false;
+                return false;
+            }
+            const UsdGeomCamera camera = _imp->lookThroughCamera();
+            if (!camera) {
+                return false;
+            }
+            const UsdTimeCode time(_imp->timeCode());
+            gfCamera = _imp->lookThroughGfCamera(camera);
+            CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
+            UsdGeomXformCache xforms(time);
+            storeMatrix(_imp->hasLookThroughOverride() ? _imp->lookThroughOverride : xforms.GetLocalToWorldTransform(camera.GetPrim()), pose->cameraToWorld);
+            storeMatrix(xforms.GetParentToWorldTransform(camera.GetPrim()), pose->parentToWorld);
         }
-        const UsdGeomCamera camera = _imp->lookThroughCamera();
-        if (!camera) {
-            return false;
-        }
-        const UsdTimeCode time(_imp->timeCode());
-        GfCamera gfCamera = _imp->lookThroughGfCamera(camera);
-        CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
-        UsdGeomXformCache xforms(time);
-        storeMatrix(_imp->hasLookThroughOverride() ? _imp->lookThroughOverride : xforms.GetLocalToWorldTransform(camera.GetPrim()), pose->cameraToWorld);
-        storeMatrix(xforms.GetParentToWorldTransform(camera.GetPrim()), pose->parentToWorld);
         pose->orthographic = (gfCamera.GetProjection() == GfCamera::Orthographic);
         // Apertures are in tenths of a scene unit, as GfCamera::APERTURE_UNIT says.
         pose->viewHeight = pose->orthographic ? gfCamera.GetVerticalAperture() * GfCamera::APERTURE_UNIT
@@ -9150,6 +9699,7 @@ SceneViewportRenderer::adoptLookThrough()
         return false;
     }
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
 
     return true;
 }
@@ -9245,13 +9795,29 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
 void
 SceneViewportRenderer::applyFrameBounds(const FrameBounds& bounds)
 {
-    if (!bounds.selection) {
+    if (!bounds.selection || !bounds.empty) {
         _imp->lookThrough.clear();
+        _imp->externalActive = false;
     }
+    frameFreeCamera(bounds);
+}
+
+void
+SceneViewportRenderer::applyFirstFraming(const FrameBounds& bounds)
+{
+    if (_imp->looksThroughExternal()) {
+        frameFreeCamera(bounds);
+    } else {
+        applyFrameBounds(bounds);
+    }
+}
+
+void
+SceneViewportRenderer::frameFreeCamera(const FrameBounds& bounds)
+{
     if (bounds.empty) {
         return;
     }
-    _imp->lookThrough.clear();
     const GfRange3d range(GfVec3d(bounds.min[0], bounds.min[1], bounds.min[2]), GfVec3d(bounds.max[0], bounds.max[1], bounds.max[2]));
     const GfVec3d centre = range.GetMidpoint();
     double radius = range.GetSize().GetLength() * 0.5;
@@ -9363,10 +9929,163 @@ SceneViewportRenderer::getStageCameraPaths() const
     return summary ? summary->cameraPaths : std::vector<std::string>();
 }
 
+SceneUVStageRead
+SceneViewportRenderer::readUVMeshes(const std::string& chosen,
+                                    const std::vector<std::string>& otherNames,
+                                    const std::string& skipUnder,
+                                    const SceneUVStageRead& previous) const
+{
+    struct MeshRead {
+        std::string path;
+        std::vector<std::string> aliases;
+        VtIntArray counts;
+        VtIntArray indices;
+        VtVec2fArray values2;
+        VtVec3fArray values3;
+        VtIntArray valueIndices;
+        VtVec3fArray points;
+        GeoUVInterpolationEnum interpolation = eGeoUVInterpolationFaceVarying;
+    };
+    std::vector<MeshRead> reads;
+    SceneUVStageRead ret;
+    ret.chosen = chosen;
+    ret.otherNames = otherNames;
+    ret.skipUnder = skipUnder;
+    ret.valid = true;
+    {
+        SceneWriteBarrier::ReadScope read;
+        std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
+        const UsdStageRefPtr stage = _imp->currentStage();
+        ret.changeSerial = _imp->uvStageWatcher.attach(stage);
+        ret.timeCode = _imp->timeCode();
+        if (previous.valid && (previous.changeSerial == ret.changeSerial) && (previous.chosen == chosen) && (previous.otherNames == otherNames)
+            && (previous.skipUnder == skipUnder) && (!previous.timeVarying || (previous.timeCode == ret.timeCode))) {
+            ret.names = previous.names;
+            ret.attribute = previous.attribute;
+            ret.hash = previous.hash;
+            ret.timeVarying = previous.timeVarying;
+            ret.anyMesh = previous.anyMesh;
+            ret.unchanged = true;
+
+            return ret;
+        }
+        if (!stage) {
+            ret.hash = sceneUVMeshesHash(ret.meshes);
+
+            return ret;
+        }
+        const UsdTimeCode time(ret.timeCode);
+        const SdfPath skip = (!skipUnder.empty() && SdfPath::IsValidPathString(skipUnder)) ? SdfPath(skipUnder) : SdfPath();
+        const auto isTexcoord = [](const SdfValueTypeName& type) {
+            return (type == SdfValueTypeNames->TexCoord2fArray) || (type == SdfValueTypeNames->Float2Array) || (type == SdfValueTypeNames->TexCoord3fArray);
+        };
+        // Every instance of a prototype lays out the same uvs: one mesh read, the other instances
+        // its aliases, as the 3D viewer draws them all.
+        std::vector<std::pair<UsdGeomMesh, std::vector<std::string>>> meshes;
+        std::map<SdfPath, std::size_t> prototypes;
+        SdfPathSet watched;
+        std::set<std::string> found;
+        for (const UsdPrim& prim : stage->Traverse(UsdTraverseInstanceProxies())) {
+            if (!skip.IsEmpty() && prim.GetPath().HasPrefix(skip)) {
+                continue;
+            }
+            const UsdGeomMesh mesh(prim);
+            if (!mesh) {
+                continue;
+            }
+            watched.insert(prim.GetPath());
+            if (prim.IsInstanceProxy()) {
+                const SdfPath prototype = prim.GetPrimInPrototype().GetPath();
+                watched.insert(prototype);
+                const auto it = prototypes.find(prototype);
+                if (it != prototypes.end()) {
+                    meshes[it->second].second.push_back(prim.GetPath().GetString());
+                    continue;
+                }
+                prototypes.emplace(prototype, meshes.size());
+            }
+            meshes.emplace_back(mesh, std::vector<std::string>());
+            for (const UsdGeomPrimvar& primvar : UsdGeomPrimvarsAPI(prim).GetPrimvars()) {
+                if (isTexcoord(primvar.GetTypeName())) {
+                    found.insert(primvar.GetPrimvarName().GetString());
+                }
+            }
+        }
+        _imp->uvStageWatcher.watch(std::move(watched));
+        ret.anyMesh = !meshes.empty();
+        ret.names.assign(found.begin(), found.end());
+        ret.attribute = sceneUVSourceAttribute(chosen, ret.names, otherNames);
+        if (!ret.attribute.empty()) {
+            const TfToken name(ret.attribute);
+            for (auto& [mesh, aliases] : meshes) {
+                const UsdGeomPrimvar primvar = UsdGeomPrimvarsAPI(mesh.GetPrim()).GetPrimvar(name);
+                if (!primvar || !isTexcoord(primvar.GetTypeName())) {
+                    continue;
+                }
+                MeshRead entry;
+                const TfToken interpolation = primvar.GetInterpolation();
+                if (interpolation == UsdGeomTokens->faceVarying) {
+                    entry.interpolation = eGeoUVInterpolationFaceVarying;
+                } else if ((interpolation == UsdGeomTokens->vertex) || (interpolation == UsdGeomTokens->varying)) {
+                    entry.interpolation = eGeoUVInterpolationPoint;
+                } else {
+                    continue;
+                }
+                for (const UsdAttribute& attr : { primvar.GetAttr(), primvar.GetIndicesAttr(), mesh.GetFaceVertexCountsAttr(), mesh.GetFaceVertexIndicesAttr(), mesh.GetPointsAttr() }) {
+                    if (attr && attr.ValueMightBeTimeVarying()) {
+                        ret.timeVarying = true;
+                    }
+                }
+                const bool read2 = (primvar.GetTypeName() != SdfValueTypeNames->TexCoord3fArray) && primvar.Get(&entry.values2, time);
+                if (!read2 && !primvar.Get(&entry.values3, time)) {
+                    continue;
+                }
+                if (!mesh.GetFaceVertexCountsAttr().Get(&entry.counts, time) || !mesh.GetFaceVertexIndicesAttr().Get(&entry.indices, time)) {
+                    continue;
+                }
+                primvar.GetIndices(&entry.valueIndices, time);
+                mesh.GetPointsAttr().Get(&entry.points, time);
+                entry.path = mesh.GetPath().GetString();
+                entry.aliases = std::move(aliases);
+                reads.push_back(std::move(entry));
+            }
+        }
+    }
+    ret.meshes.reserve(reads.size());
+    for (MeshRead& entry : reads) {
+        GeoUVMeshInput input;
+        input.faceVertexCounts = std::span<const std::int32_t>(entry.counts.cdata(), entry.counts.size());
+        input.faceVertexIndices = std::span<const std::int32_t>(entry.indices.cdata(), entry.indices.size());
+        if (!entry.values2.empty()) {
+            input.values = std::span<const float>(entry.values2.cdata()->data(), entry.values2.size() * 2);
+            input.stride = 2;
+        } else {
+            input.values = std::span<const float>(entry.values3.empty() ? nullptr : entry.values3.cdata()->data(), entry.values3.size() * 3);
+            input.stride = 3;
+        }
+        input.indices = std::span<const std::int32_t>(entry.valueIndices.cdata(), entry.valueIndices.size());
+        input.interpolation = entry.interpolation;
+        if (!entry.points.empty()) {
+            input.positions = std::span<const float>(entry.points.cdata()->data(), entry.points.size() * 3);
+        }
+        SceneUVMesh mesh;
+        mesh.path = entry.path;
+        mesh.primvar = ret.attribute;
+        mesh.partPaths = std::move(entry.aliases);
+        mesh.data = geoExtractUVView(input);
+        mesh.faces = sceneUVFaceStretch(mesh.data, entry.counts.size());
+        ret.meshes.push_back(std::move(mesh));
+    }
+    ret.hash = sceneUVMeshesHash(ret.meshes);
+
+    return ret;
+} // SceneViewportRenderer::readUVMeshes
+
 void
 SceneViewportRenderer::setLookThroughCamera(const std::string& path)
 {
     _imp->lookThrough = path;
+    _imp->externalActive = !path.empty() && (path == _imp->externalLabel);
     const std::vector<std::string> paths = getStageCameraPaths();
     _imp->lookThroughSeen = std::find(paths.begin(), paths.end(), path) != paths.end();
     _imp->guideBatchesValid = false;
@@ -9382,7 +10101,7 @@ SceneViewportRenderer::getLookThroughCamera() const
 bool
 SceneViewportRenderer::dropMissingLookThroughCamera()
 {
-    if (_imp->lookThrough.empty()) {
+    if (_imp->lookThrough.empty() || _imp->looksThroughExternal()) {
         return false;
     }
     const std::vector<std::string> paths = getStageCameraPaths();
@@ -9414,6 +10133,42 @@ SceneViewportRenderer::hasLookThroughTransform() const
     return _imp->hasLookThroughOverride();
 }
 
+void
+SceneViewportRenderer::setExternalLookThrough(const std::string& label,
+                                              const ExternalCamera& camera)
+{
+    GfCamera gfCamera;
+    GfMatrix4d cameraToWorld;
+    std::copy(camera.cameraToWorld, camera.cameraToWorld + 16, cameraToWorld.data());
+    gfCamera.SetTransform(cameraToWorld);
+    gfCamera.SetProjection(GfCamera::Perspective);
+    gfCamera.SetFocalLength(float(camera.focalLength));
+    gfCamera.SetHorizontalAperture(float(camera.horizontalAperture));
+    gfCamera.SetVerticalAperture(float(camera.verticalAperture));
+    gfCamera.SetHorizontalApertureOffset(float(camera.horizontalApertureOffset));
+    gfCamera.SetVerticalApertureOffset(float(camera.verticalApertureOffset));
+    gfCamera.SetClippingRange(GfRange1f(float(camera.nearClip), float(camera.farClip)));
+    {
+        std::lock_guard<std::mutex> lock(_imp->externalMutex);
+        _imp->externalCamera = gfCamera;
+    }
+    if (_imp->looksThroughExternal() && (_imp->externalLabel == label)) {
+        return;
+    }
+    _imp->externalLabel = label;
+    _imp->lookThrough = label;
+    _imp->externalActive = !label.empty();
+    _imp->lookThroughSeen = true;
+    _imp->guideBatchesValid = false;
+    _imp->lookThroughOverridePath.clear();
+}
+
+bool
+SceneViewportRenderer::looksThroughExternal(const std::string& label) const
+{
+    return !label.empty() && _imp->looksThroughExternal() && (_imp->externalLabel == label);
+}
+
 SceneViewportRenderer::CameraExposure
 SceneViewportRenderer::getCameraExposure() const
 {
@@ -9438,6 +10193,27 @@ const std::vector<std::string>&
 SceneViewportRenderer::getSelectedPrims() const
 {
     return _imp->selected;
+}
+
+std::vector<std::string>
+SceneViewportRenderer::getSelectedPrimsIn(const std::shared_ptr<const GeoUsdConvert>& convert) const
+{
+    if (!convert || (_imp->geoSceneIndex->convert() != convert)) {
+        return _imp->selected;
+    }
+    const SdfPath& prefix = _imp->geoSceneIndex->prefix();
+    std::vector<std::string> ret;
+    for (const std::string& path : _imp->selected) {
+        if (!SdfPath::IsValidPathString(path)) {
+            continue;
+        }
+        const SdfPath mapped = nativePathFor(prefix, SdfPath(path));
+        if (!mapped.IsEmpty()) {
+            ret.push_back(mapped.GetString());
+        }
+    }
+
+    return ret;
 }
 
 void
@@ -9906,7 +10682,7 @@ SceneViewportRenderer::beginTransformDrag(int handle,
     _imp->dragPressPixel = GfVec2d(x, y);
     _imp->dragRotateTrack = SceneGizmo::RotateTrack();
     // As drawGrid() measures it.
-    _imp->dragGridSpacing = _imp->computeGridSpacing(_imp->lookThroughCamera() ? _imp->computeFrustum(width, height).GetPosition() : _imp->freeEye());
+    _imp->dragGridSpacing = _imp->computeGridSpacing(_imp->hasLookThroughView() ? _imp->computeFrustum(width, height).GetPosition() : _imp->freeEye());
     _imp->dragChange = 0.;
     _imp->dragSecond = 0.;
     _imp->dragChanged = false;
@@ -10272,15 +11048,18 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     _imp->sceneLit = _imp->usesSceneLights();
     UsdImagingGLRenderParams params = _imp->renderParams();
     const bool held = _imp->stageHeld;
-    const bool kept = !held && _imp->takeBackgroundImage(fbo, width, height, frustum, params);
+    const Implementation::PlateDraw plate = _imp->platePass(frustum);
+    const bool kept = !held && _imp->takeBackgroundImage(fbo, width, height, frustum, params, plate);
     const bool tintOnly = !held && !kept && _imp->aovsHold(width, height, frustum, params);
     Implementation::bindFrameTarget(fbo, width, height);
     bool converged = kept || held || tintOnly;
     if (held) {
         // The engine is not handed the stage either: it would take its prims in at full.
         Implementation::clearFrameTarget(_imp->backgroundShown);
+        _imp->drawPlate(fbo, width, height, plate, _imp->displayProcessor, _imp->displayTransform.gamma);
     } else if (tintOnly) {
         Implementation::clearFrameTarget(_imp->backgroundShown);
+        _imp->drawPlate(fbo, width, height, plate, _imp->displayProcessor, _imp->displayTransform.gamma);
         std::string what;
         bool failed = false;
         try {
@@ -10306,6 +11085,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         }
     } else if (!kept) {
         Implementation::clearFrameTarget(_imp->backgroundShown);
+        _imp->drawPlate(fbo, width, height, plate, _imp->displayProcessor, _imp->displayTransform.gamma);
         _imp->setCamera(camera, _imp->sceneLit);
         SceneDrawTiming* timing = _imp->drawTiming.get();
         const bool timed = timing && timing->frameStarting(std::chrono::steady_clock::now());
@@ -10377,7 +11157,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     SceneGizmo::Frame handleFrame;
     bool handleSelection = false;
     const bool handlesShown = _imp->drawsOverlays() && _imp->computeHandleFrame(&handleFrame, &handleSelection);
-    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, bool(_imp->lookThroughCamera()), true, false);
+    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, _imp->hasLookThroughView(), true, false);
 
     return converged ? eRenderStatusDone : eRenderStatusRefining;
 } // renderLocked
@@ -10411,7 +11191,7 @@ SceneViewportRenderer::drawOverlays(unsigned int fbo,
             readable = true;
             imp.feedBoxes();
             imp.feedStandInBoxes();
-            imp.overlayThroughCamera = bool(imp.lookThroughCamera());
+            imp.overlayThroughCamera = imp.hasLookThroughView();
             imp.overlayFrustum = imp.computeFrustum(width, height);
             imp.overlayFrustumSet = true;
             imp.overlayHandlesShown = imp.computeHandleFrame(&imp.overlayHandleFrame, &imp.overlayHandleSelection);
@@ -10557,6 +11337,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
     const GfFrustum& frustum = camera.frustum;
     const bool held = _imp->stageHeld;
+    _imp->drawPlate(fbo, width, height, _imp->platePass(frustum), _imp->displayProcessor, _imp->displayTransform.gamma);
     HydraRender::ProgressiveRender::Status status;
     if (!held) {
         // The prim's settings for the renderer first, so that its engine is made under them; the
@@ -10674,7 +11455,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     SceneGizmo::Frame handleFrame;
     bool handleSelection = false;
     const bool handlesShown = _imp->drawsOverlays() && _imp->computeHandleFrame(&handleFrame, &handleSelection);
-    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, bool(_imp->lookThroughCamera()), true, false);
+    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, _imp->hasLookThroughView(), true, false);
     if (held) {
         return eRenderStatusDone;
     }
@@ -11641,6 +12422,14 @@ matchesSnapHoldKey(Qt::KeyboardModifiers modifiers,
         || (lenient && matchesKeyBinding(kShortcutIDActionViewer3DSnapHold, modifiers & ~(Qt::ControlModifier | Qt::ShiftModifier), key));
 }
 
+// A snapped scale factor kept off zero, where the selection would collapse, but not off negative,
+// as an unsnapped drag past the pivot mirrors it.
+double
+awayFromZeroScale(double factor)
+{
+    return (std::abs(factor) < 0.001) ? std::copysign(0.001, factor) : factor;
+}
+
 // The transform widget's tools, their key actions, script names and menu labels.
 struct TransformToolEntry {
     SceneTransform::ToolEnum tool;
@@ -11942,6 +12731,47 @@ geoPickModeName(GeoComponentEnum mode)
     }
 
     return "objects";
+}
+
+// The UV align actions, by the mode uvAlign() takes.
+struct UVAlignEntry {
+    const char* actionID;
+    const char* description;
+    const char* mode;
+    GeoUVAxisEnum axis;
+    GeoUVAlignEnum align;
+};
+
+const UVAlignEntry kUVAlignEntries[] = {
+    { kShortcutIDActionViewer3DUVAlignUMin, kShortcutDescActionViewer3DUVAlignUMin, "uMin", eGeoUVAxisU, eGeoUVAlignMin },
+    { kShortcutIDActionViewer3DUVAlignUMax, kShortcutDescActionViewer3DUVAlignUMax, "uMax", eGeoUVAxisU, eGeoUVAlignMax },
+    { kShortcutIDActionViewer3DUVAlignUCentre, kShortcutDescActionViewer3DUVAlignUCentre, "uCentre", eGeoUVAxisU, eGeoUVAlignCentre },
+    { kShortcutIDActionViewer3DUVAlignVMin, kShortcutDescActionViewer3DUVAlignVMin, "vMin", eGeoUVAxisV, eGeoUVAlignMin },
+    { kShortcutIDActionViewer3DUVAlignVMax, kShortcutDescActionViewer3DUVAlignVMax, "vMax", eGeoUVAxisV, eGeoUVAlignMax },
+    { kShortcutIDActionViewer3DUVAlignVCentre, kShortcutDescActionViewer3DUVAlignVCentre, "vCentre", eGeoUVAxisV, eGeoUVAlignCentre },
+};
+
+/**
+ * The UV operation a key press asks for, or -1: an index into kUVAlignEntries, then one past
+ * them for Straighten and two past them for Straighten Evenly.
+ **/
+int
+uvOperationForKey(Qt::KeyboardModifiers modifiers,
+                  int key)
+{
+    for (std::size_t i = 0; i < std::size(kUVAlignEntries); ++i) {
+        if (matchesKeyBinding(kUVAlignEntries[i].actionID, modifiers, key)) {
+            return int(i);
+        }
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVStraighten, modifiers, key)) {
+        return int(std::size(kUVAlignEntries));
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVStraightenEvenly, modifiers, key)) {
+        return int(std::size(kUVAlignEntries)) + 1;
+    }
+
+    return -1;
 }
 
 namespace {
@@ -13125,6 +13955,108 @@ lifecycleHoldForTesting()
 
     return hold;
 }
+
+struct NodeGuideAsker {
+    std::string name;
+    QString label;
+    NodeWPtr node;
+    std::weak_ptr<NativeEffectBase> effect;
+};
+
+struct NodeGuideRequest {
+    U64 serial = 0;
+    double frame = 0.;
+    std::vector<NodeGuideAsker> askers;
+    std::shared_ptr<std::atomic<bool>> cancelled;
+};
+
+struct NodeGuideResult {
+    U64 serial = 0;
+    double frame = 0.;
+    std::vector<std::pair<std::string, GeoDetailConstPtr>> guides;
+    QStringList notes;
+    // The nodes asked, held until the result reaches the main thread so that the last reference
+    // to a node deleted meanwhile is released there, the thread its effect belongs to.
+    std::vector<NodePtr> heldNodes;
+    std::vector<std::shared_ptr<NativeEffectBase>> heldEffects;
+};
+
+/**
+ * @brief The guide requests of one view, run one at a time off the main thread. Only the latest
+ * request is kept waiting: a newer one replaces it and cancels the one running. Jobs hold this,
+ * never the view, so a view closing leaves them to finish cancelled.
+ **/
+struct NodeGuideWork {
+    std::mutex mutex;
+    std::optional<NodeGuideRequest> pending;
+    bool running = false;
+    std::shared_ptr<std::atomic<bool>> latestCancelled;
+    // Set on the main thread before the first job runs; jobs call it to post a result back.
+    std::function<void(std::shared_ptr<const NodeGuideResult>)> deliver;
+};
+
+// One thread shared by every view: a guide build reads the node's state at length, and the global
+// pool is the renders'. Main thread.
+QThreadPool*
+nodeGuidePool()
+{
+    static QPointer<QThreadPool> pool;
+    if (!pool) {
+        pool = new QThreadPool(qApp);
+        pool->setObjectName(QString::fromUtf8("NodeGuides"));
+        pool->setMaxThreadCount(1);
+    }
+
+    return pool.data();
+}
+
+void
+runNodeGuideWork(const std::shared_ptr<NodeGuideWork>& work)
+{
+    for (;;) {
+        NodeGuideRequest request;
+        {
+            std::lock_guard<std::mutex> lock(work->mutex);
+            if (!work->pending) {
+                work->running = false;
+
+                return;
+            }
+            request = std::move(*work->pending);
+            work->pending.reset();
+        }
+        std::shared_ptr<NodeGuideResult> result = std::make_shared<NodeGuideResult>();
+        result->serial = request.serial;
+        result->frame = request.frame;
+        for (const NodeGuideAsker& asker : request.askers) {
+            if (request.cancelled->load()) {
+                break;
+            }
+            const NodePtr node = asker.node.lock();
+            const std::shared_ptr<NativeEffectBase> effect = asker.effect.lock();
+            if (node) {
+                result->heldNodes.push_back(node);
+            }
+            if (effect) {
+                result->heldEffects.push_back(effect);
+            }
+            if (!node || !effect || node->isBeingDestroyed() || !node->isActivated()) {
+                continue;
+            }
+            GeoDetailConstPtr guide;
+            std::string note;
+            if (effect->getGeoNodeGuides(request.frame, request.cancelled.get(), &guide, &note) && guide) {
+                result->guides.emplace_back(asker.name, guide);
+            }
+            if (!note.empty()) {
+                result->notes.push_back(asker.label + QString::fromUtf8(": ") + QString::fromStdString(note));
+            }
+        }
+        // Delivered even when superseded, as only the main thread may release what it holds;
+        // the view drops it by its serial.
+        work->deliver(std::move(result));
+    }
+}
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 namespace {
@@ -13145,6 +14077,1048 @@ struct ScenePlaybackStageTimes {
 };
 
 constexpr int kPlaybackTimelineKept = 64;
+
+// What one UV read took from the native geometry, so that the next can reuse its layout.
+struct UVNativeRead {
+    std::shared_ptr<const GeoUsdConvert> convert;
+    GeoDetailConstPtr detail;
+    std::vector<std::string> names;
+    std::string attribute;
+    std::size_t hash = 0;
+    bool valid = false;
+};
+
+// One UV read: a part marked unchanged left its meshes empty, the ones shown are still current.
+struct UVReadResult {
+    UVNativeRead native;
+    std::vector<SceneUVMesh> nativeMeshes;
+    bool nativeUnchanged = false;
+    SceneUVStageRead stage;
+};
+
+// The polygons of the geometry a GeoUVEdit is edited on, with their uvs, as the GeoUVPicker
+// picking on them read them, so that what is picked, drawn and moved agree.
+struct UVEditMesh {
+    using Corner = GeoUVPicker::Corner;
+    using Face = GeoUVPicker::Face;
+    // A polygon edge, from a corner to the next round its face.
+    struct VertexEdge {
+        std::size_t a = 0;
+        std::size_t b = 0;
+    };
+
+    GeoDetailConstPtr detail;
+    std::string attribute;
+    GeoAttribClassEnum attributeClass = eGeoAttribClassVertex;
+    std::uint64_t topology = 0;
+    std::shared_ptr<GeoUVPicker> picker;
+    std::vector<VertexEdge> edges;
+
+    const std::vector<Corner>& corners() const
+    {
+        return picker->corners();
+    }
+
+    const std::vector<Face>& faces() const
+    {
+        return picker->faces();
+    }
+
+    GeoIndex element(const Corner& corner) const
+    {
+        return (attributeClass == eGeoAttribClassPoint) ? corner.point : corner.vertex;
+    }
+
+    const Corner* cornerOf(GeoIndex vertex) const
+    {
+        return picker->cornerOfVertex(vertex);
+    }
+
+    // The islands are found only once a selection needs them, being the costly part.
+    void readIslands()
+    {
+        picker->readIslands(*detail);
+    }
+};
+
+std::shared_ptr<const GeoUVSnapPoints>
+uvSnapPointsOf(const UVEditMesh& mesh,
+               const std::vector<GeoIndex>& moved,
+               bool takeMoved,
+               double cellSize)
+{
+    // One flag per element, so a uv shared by many corners is a target once.
+    std::vector<char> taken(std::size_t(std::max<GeoIndex>(0, mesh.detail->indexMap(mesh.attributeClass).size())), 0);
+    if (!takeMoved) {
+        for (GeoIndex element : moved) {
+            if ((element >= 0) && (std::size_t(element) < taken.size())) {
+                taken[std::size_t(element)] = 1;
+            }
+        }
+    }
+    std::vector<std::array<double, 2>> targets;
+    targets.reserve(mesh.corners().size());
+    for (const UVEditMesh::Corner& corner : mesh.corners()) {
+        const GeoIndex element = mesh.element(corner);
+        if ((element < 0) || (std::size_t(element) >= taken.size()) || taken[std::size_t(element)]) {
+            continue;
+        }
+        taken[std::size_t(element)] = 1;
+        targets.push_back({ corner.u, corner.v });
+    }
+
+    return std::make_shared<const GeoUVSnapPoints>(std::move(targets), cellSize);
+}
+
+GeoUVIslandOptions
+uvEditIslandOptions(const std::string& attribute)
+{
+    GeoUVIslandOptions options;
+    options.uvAttribute = attribute;
+
+    return options;
+}
+
+std::shared_ptr<UVEditMesh>
+buildUVEditMesh(const GeoDetailConstPtr& detail,
+                const std::string& attribute)
+{
+    const GeoUVEditTarget target = GeoUVEdit::resolveTarget(*detail, attribute);
+    if (!target.found) {
+        return nullptr;
+    }
+    std::shared_ptr<UVEditMesh> mesh = std::make_shared<UVEditMesh>();
+    mesh->detail = detail;
+    mesh->attribute = attribute;
+    mesh->attributeClass = target.attributeClass;
+    mesh->topology = GeoUVEdit::topologyFingerprint(*detail);
+    mesh->picker = std::make_shared<GeoUVPicker>(*detail, attribute, uvEditIslandOptions(attribute), false);
+    if (mesh->picker->onPoints() != (target.attributeClass == eGeoAttribClassPoint)) {
+        return nullptr;
+    }
+    for (const UVEditMesh::Face& face : mesh->faces()) {
+        for (std::size_t k = 0; k < face.count; ++k) {
+            mesh->edges.push_back(UVEditMesh::VertexEdge { face.first + k, face.first + ((k + 1) % face.count) });
+        }
+    }
+
+    return mesh;
+}
+
+// The edges of @p mesh, as places in its edges, on an island border: those of one face only,
+// and every side of an edge whose faces do not all meet its two points at the same uvs, within
+// the tolerance the UV editor's islands are joined by. @p sidesOut gets the places of each
+// edge by its points.
+std::vector<std::size_t>
+uvIslandBorderEdges(const UVEditMesh& mesh,
+                    std::map<GeoEdge, std::vector<std::size_t>>* sidesOut)
+{
+    const std::vector<UVEditMesh::Corner>& corners = mesh.corners();
+    std::map<GeoEdge, std::vector<std::size_t>>& byPoints = *sidesOut;
+    byPoints.clear();
+    for (std::size_t i = 0; i < mesh.edges.size(); ++i) {
+        byPoints[GeoEdge(GeoOffset(corners[mesh.edges[i].a].point), GeoOffset(corners[mesh.edges[i].b].point))].push_back(i);
+    }
+    const double tolerance = uvEditIslandOptions(mesh.attribute).tolerance;
+    const auto uvOfPoint = [&](const UVEditMesh::VertexEdge& edge, GeoIndex point) {
+        const UVEditMesh::Corner& c = (corners[edge.a].point == point) ? corners[edge.a] : corners[edge.b];
+
+        return std::array<double, 2> { c.u, c.v };
+    };
+    const auto same = [tolerance](const std::array<double, 2>& a, const std::array<double, 2>& b) {
+        return (std::abs(a[0] - b[0]) <= tolerance) && (std::abs(a[1] - b[1]) <= tolerance);
+    };
+    std::vector<std::size_t> borders;
+    for (const auto& entry : byPoints) {
+        const GeoIndex p0 = GeoIndex(entry.first.p0);
+        const GeoIndex p1 = GeoIndex(entry.first.p1);
+        const std::vector<std::size_t>& sides = entry.second;
+        bool joined = sides.size() > 1;
+        for (std::size_t k = 1; joined && (k < sides.size()); ++k) {
+            joined = same(uvOfPoint(mesh.edges[sides[0]], p0), uvOfPoint(mesh.edges[sides[k]], p0))
+                && same(uvOfPoint(mesh.edges[sides[0]], p1), uvOfPoint(mesh.edges[sides[k]], p1));
+        }
+        if (!joined) {
+            borders.insert(borders.end(), sides.begin(), sides.end());
+        }
+    }
+    std::sort(borders.begin(), borders.end());
+
+    return borders;
+}
+
+// Whether @p shown carries @p cooked's uvs unchanged: the attribute in the same class, with the
+// same first two components at every live element, numbered alike.
+bool
+uvAttributesAgree(const GeoDetail& cooked,
+                  const GeoDetail& shown,
+                  const std::string& attribute)
+{
+    const GeoUVEditTarget target = GeoUVEdit::resolveTarget(cooked, attribute);
+    if (!target.found) {
+        return false;
+    }
+    const GeoUVEditTarget other = GeoUVEdit::resolveTarget(shown, attribute);
+    if (!other.found || (other.attributeClass != target.attributeClass)) {
+        return false;
+    }
+    const GeoAttribute* a = cooked.findAttribute(target.attributeClass, attribute);
+    const GeoAttribute* b = shown.findAttribute(target.attributeClass, attribute);
+    if (!a || !b) {
+        return false;
+    }
+    const GeoIndexMap& aMap = cooked.indexMap(target.attributeClass);
+    const GeoIndexMap& bMap = shown.indexMap(target.attributeClass);
+    if (aMap.size() != bMap.size()) {
+        return false;
+    }
+    const auto read = [](const GeoAttribute& uv, GeoOffset offset, int component) {
+        return (uv.storage() == eGeoStorageFloat64) ? uv.get<double>(std::size_t(offset), component) : double(uv.get<float>(std::size_t(offset), component));
+    };
+    bool agree = true;
+    aMap.forEachLive([&](GeoIndex index, GeoOffset offset) {
+        if (!agree) {
+            return;
+        }
+        const GeoOffset otherOffset = bMap.offsetFromIndex(index);
+        if ((offset < 0) || (otherOffset < 0) || (std::size_t(offset) >= a->size()) || (std::size_t(otherOffset) >= b->size())) {
+            agree = false;
+
+            return;
+        }
+        for (int c = 0; c < 2; ++c) {
+            const double x = read(*a, offset, c);
+            const double y = read(*b, otherOffset, c);
+            if (!((x == y) || (std::isnan(x) && std::isnan(y)))) {
+                agree = false;
+
+                return;
+            }
+        }
+    });
+
+    return agree;
+} // uvAttributesAgree
+
+const GeoUVPicker&
+uvEditPicker(UVEditMesh* mesh,
+             GeoUVComponentEnum type)
+{
+    if (type == eGeoUVComponentIslands) {
+        mesh->readIslands();
+    }
+
+    return *mesh->picker;
+}
+
+// Keeps the cooked uv apart from the row's target, so that a pin the cook has not yet reached
+// draws a line to where it is going.
+struct UVPinMarker {
+    int row = -1;
+    GeoIndex primitive = -1;
+    int corner = 0;
+    GeoIndex vertex = -1;
+    GeoIndex point = -1;
+    std::array<double, 2> uv { 0., 0. };
+    std::array<double, 2> target { 0., 0. };
+};
+
+// The pins of @p rows that name a vertex of a polygon @p mesh holds, by row; a later row naming
+// the same vertex replaces an earlier one, as the cook reads them.
+std::vector<UVPinMarker>
+uvPinMarkers(const UVEditMesh& mesh,
+             const std::vector<GeoUVFlattenPinSpec>& rows)
+{
+    const GeoDetail& detail = *mesh.detail;
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    std::map<GeoIndex, UVPinMarker> byVertex;
+    for (std::size_t row = 0; row < rows.size(); ++row) {
+        const GeoUVFlattenPinSpec& spec = rows[row];
+        if ((spec.primitive < 0) || (spec.primitive >= primitives.size()) || (spec.vertex < 0)) {
+            continue;
+        }
+        const GeoOffset primitive = primitives.offsetFromIndex(spec.primitive);
+        if ((primitive < 0) || !primitives.isLive(primitive) || (detail.primitiveType(primitive) != eGeoPrimitivePolygon)) {
+            continue;
+        }
+        const GeoVertexRange range = detail.primitiveVertices(primitive);
+        if (spec.vertex >= range.count) {
+            continue;
+        }
+        const GeoIndex vertex = detail.vertexMap().indexFromOffset(range.start + spec.vertex);
+        const UVEditMesh::Corner* corner = mesh.cornerOf(vertex);
+        if (!corner) {
+            continue;
+        }
+        UVPinMarker marker;
+        marker.row = int(row);
+        marker.primitive = spec.primitive;
+        marker.corner = spec.vertex;
+        marker.vertex = vertex;
+        marker.point = corner->point;
+        marker.uv = { corner->u, corner->v };
+        marker.target = { spec.uv[0], spec.uv[1] };
+        byVertex[vertex] = marker;
+    }
+    std::vector<UVPinMarker> out;
+    out.reserve(byVertex.size());
+    for (const auto& entry : byVertex) {
+        out.push_back(entry.second);
+    }
+    std::sort(out.begin(), out.end(), [](const UVPinMarker& a, const UVPinMarker& b) { return a.row < b.row; });
+
+    return out;
+}
+
+// Edges are kept as polygon edges, by the vertex indices at their ends, so that a seam edge
+// selected on one side stays apart from its other side.
+struct UVEditSelection {
+    GeoUVComponentEnum type = eGeoUVComponentVertices;
+    std::set<GeoIndex> elements;
+    std::set<std::pair<GeoIndex, GeoIndex>> edges;
+
+    bool empty() const
+    {
+        return elements.empty() && edges.empty();
+    }
+
+    bool operator==(const UVEditSelection&) const = default;
+};
+
+enum UVSelectModeEnum {
+    eUVSelectReplace = 0,
+    eUVSelectAdd,
+    eUVSelectToggle,
+    eUVSelectRemove,
+};
+
+int
+uvSelectModeFromName(const QString& name)
+{
+    if (name == QLatin1String("add")) {
+        return eUVSelectAdd;
+    }
+    if (name == QLatin1String("toggle")) {
+        return eUVSelectToggle;
+    }
+    if (name == QLatin1String("remove")) {
+        return eUVSelectRemove;
+    }
+
+    return eUVSelectReplace;
+}
+
+const char*
+uvComponentName(GeoUVComponentEnum type)
+{
+    switch (type) {
+    case eGeoUVComponentPoints:
+        return "points";
+    case eGeoUVComponentVertices:
+        return "vertices";
+    case eGeoUVComponentEdges:
+        return "edges";
+    case eGeoUVComponentFaces:
+        return "faces";
+    case eGeoUVComponentIslands:
+        return "islands";
+    }
+
+    return "";
+}
+
+UVEditSelection
+uvEditSelectionFromPick(const UVEditMesh& mesh,
+                        const GeoUVSelection& picked,
+                        GeoUVComponentEnum type)
+{
+    UVEditSelection out;
+    out.type = type;
+    if (type != eGeoUVComponentEdges) {
+        out.elements.insert(picked.elements.begin(), picked.elements.end());
+
+        return out;
+    }
+    if (picked.edges.empty()) {
+        return out;
+    }
+    const std::set<GeoEdge> edges(picked.edges.begin(), picked.edges.end());
+    const std::set<GeoIndex> vertices(picked.vertices.begin(), picked.vertices.end());
+    for (const UVEditMesh::VertexEdge& edge : mesh.edges) {
+        const UVEditMesh::Corner& a = mesh.corners()[edge.a];
+        const UVEditMesh::Corner& b = mesh.corners()[edge.b];
+        if (edges.count(GeoEdge(a.point, b.point)) && vertices.count(a.vertex) && vertices.count(b.vertex)) {
+            out.edges.insert(std::minmax(a.vertex, b.vertex));
+        }
+    }
+
+    return out;
+}
+
+// The edges the seam tools act on.
+std::set<GeoEdge>
+seamToolEdges(const GeoComponentSelection& selection)
+{
+    return (selection.type == eGeoComponentEdges) ? std::set<GeoEdge>(selection.edges.begin(), selection.edges.end()) : std::set<GeoEdge>();
+}
+
+// The 3D view's pick mode for a UV component type.
+GeoComponentEnum
+uvComponentPickMode(GeoUVComponentEnum type)
+{
+    switch (type) {
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentVertices:
+        return eGeoComponentPoints;
+    case eGeoUVComponentEdges:
+        return eGeoComponentEdges;
+    case eGeoUVComponentFaces:
+        return eGeoComponentPrimitives;
+    case eGeoUVComponentIslands:
+        return eGeoComponentObjects;
+    }
+
+    return eGeoComponentObjects;
+}
+
+// The component selection the 3D view shows for selection: a vertex as its point, a side of an
+// edge as the edge. Islands are no component of the 3D view, which draws them apart.
+GeoComponentSelection
+uvEditComponents(const UVEditMesh& mesh,
+                 const UVEditSelection& selection)
+{
+    GeoComponentSelection out;
+    out.type = uvComponentPickMode(selection.type);
+    switch (selection.type) {
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentFaces:
+        out.elements.assign(selection.elements.begin(), selection.elements.end());
+        break;
+    case eGeoUVComponentVertices: {
+        const std::vector<GeoIndex> vertices(selection.elements.begin(), selection.elements.end());
+        out.elements = mesh.picker->pointsOfVertices(vertices);
+        break;
+    }
+    case eGeoUVComponentEdges: {
+        const std::vector<std::pair<GeoIndex, GeoIndex>> sides(selection.edges.begin(), selection.edges.end());
+        out.edges = mesh.picker->edgesOfSides(sides);
+        break;
+    }
+    case eGeoUVComponentIslands:
+        break;
+    }
+    out.normalize();
+
+    return out;
+}
+
+// The UV selection of type that components shows: a point takes every vertex of it, across seams
+// too, and an edge both of its sides.
+UVEditSelection
+uvEditSelectionFromComponents(const UVEditMesh& mesh,
+                              const GeoComponentSelection& components,
+                              GeoUVComponentEnum type)
+{
+    UVEditSelection out;
+    out.type = type;
+    if (components.type != uvComponentPickMode(type)) {
+        return out;
+    }
+    switch (type) {
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentFaces:
+        out.elements.insert(components.elements.begin(), components.elements.end());
+        break;
+    case eGeoUVComponentVertices: {
+        const std::vector<GeoIndex> vertices = mesh.picker->verticesOfPoints(components.elements);
+        out.elements.insert(vertices.begin(), vertices.end());
+        break;
+    }
+    case eGeoUVComponentEdges: {
+        const std::vector<std::pair<GeoIndex, GeoIndex>> sides = mesh.picker->sidesOfEdges(components.edges);
+        out.edges.insert(sides.begin(), sides.end());
+        break;
+    }
+    case eGeoUVComponentIslands:
+        break;
+    }
+
+    return out;
+}
+
+template <typename T>
+void
+combineUVSet(std::set<T>* current,
+             const std::set<T>& picked,
+             int mode)
+{
+    switch (mode) {
+    case eUVSelectAdd:
+        current->insert(picked.begin(), picked.end());
+        break;
+    case eUVSelectToggle:
+        for (const T& value : picked) {
+            if (!current->erase(value)) {
+                current->insert(value);
+            }
+        }
+        break;
+    case eUVSelectRemove:
+        for (const T& value : picked) {
+            current->erase(value);
+        }
+        break;
+    default:
+        *current = picked;
+        break;
+    }
+}
+
+bool
+uvFaceSelected(const UVEditMesh& mesh,
+               const UVEditSelection& selection,
+               std::size_t face)
+{
+    if (selection.type == eGeoUVComponentFaces) {
+        return selection.elements.count(mesh.faces()[face].primitive) > 0;
+    }
+    if (selection.type == eGeoUVComponentIslands) {
+        const int island = mesh.faces()[face].island;
+
+        return (island >= 0) && (selection.elements.count(island) > 0);
+    }
+
+    return false;
+}
+
+// The uv elements, in the edited class, that the selection moves, with their uvs. Unless
+// @p tearOff, edges and faces take along the corners continuous with theirs, so that moving them
+// does not tear the layout; a whole island has none outside it.
+void
+uvEditMovedElements(UVEditMesh* mesh,
+                    const UVEditSelection& selection,
+                    bool tearOff,
+                    std::vector<GeoIndex>* elements,
+                    std::vector<std::array<double, 2>>* uvs)
+{
+    std::map<GeoIndex, std::array<double, 2>> moved;
+    const auto take = [&](const UVEditMesh::Corner& corner) {
+        moved.emplace(mesh->element(corner), std::array<double, 2> { corner.u, corner.v });
+    };
+    const auto takeContinuous = [&](const std::vector<GeoIndex>& vertices) {
+        if (tearOff) {
+            for (GeoIndex vertex : vertices) {
+                if (const UVEditMesh::Corner* corner = mesh->cornerOf(vertex)) {
+                    take(*corner);
+                }
+            }
+
+            return;
+        }
+        for (GeoIndex vertex : mesh->picker->withCoincidentCorners(vertices)) {
+            if (const UVEditMesh::Corner* corner = mesh->cornerOf(vertex)) {
+                take(*corner);
+            }
+        }
+    };
+    switch (selection.type) {
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentVertices: {
+        const bool points = (selection.type == eGeoUVComponentPoints);
+        for (const UVEditMesh::Corner& corner : mesh->corners()) {
+            if (selection.elements.count(points ? corner.point : corner.vertex)) {
+                take(corner);
+            }
+        }
+        break;
+    }
+    case eGeoUVComponentEdges: {
+        mesh->readIslands();
+        std::vector<GeoIndex> vertices;
+        for (const std::pair<GeoIndex, GeoIndex>& edge : selection.edges) {
+            vertices.push_back(edge.first);
+            vertices.push_back(edge.second);
+        }
+        takeContinuous(vertices);
+        break;
+    }
+    case eGeoUVComponentFaces:
+    case eGeoUVComponentIslands: {
+        mesh->readIslands();
+        std::vector<GeoIndex> vertices;
+        const std::vector<UVEditMesh::Face>& faces = mesh->faces();
+        for (std::size_t f = 0; f < faces.size(); ++f) {
+            if (uvFaceSelected(*mesh, selection, f)) {
+                for (std::size_t k = 0; k < faces[f].count; ++k) {
+                    vertices.push_back(mesh->corners()[faces[f].first + k].vertex);
+                }
+            }
+        }
+        if (selection.type == eGeoUVComponentFaces) {
+            takeContinuous(vertices);
+        } else {
+            for (GeoIndex vertex : vertices) {
+                take(*mesh->cornerOf(vertex));
+            }
+        }
+        break;
+    }
+    }
+    elements->clear();
+    uvs->clear();
+    for (const auto& entry : moved) {
+        elements->push_back(entry.first);
+        uvs->push_back(entry.second);
+    }
+} // uvEditMovedElements
+
+bool
+uvAlignKeepsFaceShapes(GeoUVComponentEnum type)
+{
+    return (type == eGeoUVComponentFaces) || (type == eGeoUVComponentIslands);
+}
+
+// A group number for each of @p moved: the selected faces are joined into groups that share a
+// point at the same uv, and a moved corner of an unselected face follows the selected corner it
+// sits on.
+std::vector<int>
+uvAlignGroups(const UVEditMesh& mesh,
+              const UVEditSelection& selection,
+              const std::vector<GeoIndex>& moved)
+{
+    const std::vector<UVEditMesh::Face>& faces = mesh.faces();
+    const std::vector<UVEditMesh::Corner>& corners = mesh.corners();
+    const double tolerance = uvEditIslandOptions(mesh.attribute).tolerance;
+    std::vector<std::size_t> parent(faces.size());
+    for (std::size_t f = 0; f < parent.size(); ++f) {
+        parent[f] = f;
+    }
+    const auto root = [&parent](std::size_t f) {
+        while (parent[f] != f) {
+            parent[f] = parent[parent[f]];
+            f = parent[f];
+        }
+
+        return f;
+    };
+    struct Seen {
+        double u;
+        double v;
+        std::size_t face;
+    };
+    std::map<GeoIndex, std::vector<Seen>> seenAtPoint;
+    for (std::size_t f = 0; f < faces.size(); ++f) {
+        if (!uvFaceSelected(mesh, selection, f)) {
+            continue;
+        }
+        for (std::size_t k = 0; k < faces[f].count; ++k) {
+            const UVEditMesh::Corner& c = corners[faces[f].first + k];
+            std::vector<Seen>& seen = seenAtPoint[c.point];
+            for (const Seen& other : seen) {
+                if ((std::abs(other.u - c.u) <= tolerance) && (std::abs(other.v - c.v) <= tolerance)) {
+                    parent[root(f)] = root(other.face);
+                }
+            }
+            seen.push_back({ c.u, c.v, f });
+        }
+    }
+    std::map<GeoIndex, int> groupOfElement;
+    for (const UVEditMesh::Corner& c : corners) {
+        const auto it = seenAtPoint.find(c.point);
+        if (it == seenAtPoint.end()) {
+            continue;
+        }
+        for (const Seen& s : it->second) {
+            if ((std::abs(s.u - c.u) <= tolerance) && (std::abs(s.v - c.v) <= tolerance)) {
+                groupOfElement.emplace(mesh.element(c), int(root(s.face)));
+                break;
+            }
+        }
+    }
+    std::vector<int> groups;
+    groups.reserve(moved.size());
+    for (GeoIndex element : moved) {
+        const auto it = groupOfElement.find(element);
+        groups.push_back(it == groupOfElement.end() ? -1 : it->second);
+    }
+
+    return groups;
+}
+
+SceneUVComponentHighlight
+uvEditHighlight(const UVEditMesh& mesh,
+                const UVEditSelection& selection)
+{
+    SceneUVComponentHighlight out;
+    const auto pushCorner = [](std::vector<float>* to, const UVEditMesh::Corner& corner) {
+        to->push_back(float(corner.u));
+        to->push_back(float(corner.v));
+    };
+    switch (selection.type) {
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentVertices: {
+        const bool points = (selection.type == eGeoUVComponentPoints);
+        for (const UVEditMesh::Corner& corner : mesh.corners()) {
+            if (selection.elements.count(points ? corner.point : corner.vertex)) {
+                pushCorner(&out.points, corner);
+            }
+        }
+        break;
+    }
+    case eGeoUVComponentEdges:
+        for (const std::pair<GeoIndex, GeoIndex>& edge : selection.edges) {
+            const UVEditMesh::Corner* a = mesh.cornerOf(edge.first);
+            const UVEditMesh::Corner* b = mesh.cornerOf(edge.second);
+            if (a && b) {
+                pushCorner(&out.segments, *a);
+                pushCorner(&out.segments, *b);
+            }
+        }
+        break;
+    case eGeoUVComponentFaces:
+    case eGeoUVComponentIslands:
+        for (std::size_t f = 0; f < mesh.faces().size(); ++f) {
+            if (!uvFaceSelected(mesh, selection, f)) {
+                continue;
+            }
+            const UVEditMesh::Face& face = mesh.faces()[f];
+            // A fan from the first corner, as the UV view fills faces.
+            for (std::size_t k = 1; (k + 1) < face.count; ++k) {
+                pushCorner(&out.triangles, mesh.corners()[face.first]);
+                pushCorner(&out.triangles, mesh.corners()[face.first + k]);
+                pushCorner(&out.triangles, mesh.corners()[face.first + k + 1]);
+            }
+            for (std::size_t k = 0; k < face.count; ++k) {
+                pushCorner(&out.segments, mesh.corners()[face.first + k]);
+                pushCorner(&out.segments, mesh.corners()[face.first + ((k + 1) % face.count)]);
+            }
+        }
+        break;
+    }
+
+    return out;
+} // uvEditHighlight
+
+std::array<double, 2>
+uvHandleTransform(int handle,
+                  double change,
+                  double second,
+                  const std::array<double, 2>& pivot,
+                  const std::array<double, 2>& uv)
+{
+    const int axis = SceneGizmo::getHandleAxis(handle);
+    const double du = uv[0] - pivot[0];
+    const double dv = uv[1] - pivot[1];
+    switch (SceneGizmo::getHandleKind(handle)) {
+    case SceneGizmo::eHandleKindTranslate:
+        return (axis == 0) ? std::array<double, 2> { uv[0] + change, uv[1] } : std::array<double, 2> { uv[0], uv[1] + change };
+    case SceneGizmo::eHandleKindPlane:
+        return { uv[0] + change, uv[1] + second };
+    case SceneGizmo::eHandleKindRotate: {
+        const double radians = change * M_PI / 180.;
+        const double c = std::cos(radians);
+        const double s = std::sin(radians);
+
+        return { pivot[0] + c * du - s * dv, pivot[1] + s * du + c * dv };
+    }
+    case SceneGizmo::eHandleKindScale:
+        return (axis == 0) ? std::array<double, 2> { pivot[0] + change * du, uv[1] } : std::array<double, 2> { uv[0], pivot[1] + change * dv };
+    case SceneGizmo::eHandleKindUniformScale:
+        return { pivot[0] + change * du, pivot[1] + change * dv };
+    }
+
+    return uv;
+}
+
+// What a uv handle drag has done so far, as the message drawn over the view writes it.
+QString
+uvHandleMessage(int handle,
+                double change,
+                double second,
+                bool tearOff)
+{
+    QString text;
+    switch (SceneGizmo::getHandleKind(handle)) {
+    case SceneGizmo::eHandleKindTranslate:
+        text = (SceneGizmo::getHandleAxis(handle) == 0) ? QCoreApplication::translate("SceneViewport", "Move U %1").arg(change, 0, 'f', 4)
+                                                        : QCoreApplication::translate("SceneViewport", "Move V %1").arg(change, 0, 'f', 4);
+        break;
+    case SceneGizmo::eHandleKindPlane:
+        text = QCoreApplication::translate("SceneViewport", "Move %1, %2").arg(change, 0, 'f', 4).arg(second, 0, 'f', 4);
+        break;
+    case SceneGizmo::eHandleKindRotate:
+        text = QCoreApplication::translate("SceneViewport", "Rotate %1\u00b0").arg(change, 0, 'f', 2);
+        break;
+    case SceneGizmo::eHandleKindScale:
+        text = (SceneGizmo::getHandleAxis(handle) == 0) ? QCoreApplication::translate("SceneViewport", "Scale U x%1").arg(change, 0, 'f', 3)
+                                                        : QCoreApplication::translate("SceneViewport", "Scale V x%1").arg(change, 0, 'f', 3);
+        break;
+    case SceneGizmo::eHandleKindUniformScale:
+        text = QCoreApplication::translate("SceneViewport", "Scale x%1").arg(change, 0, 'f', 3);
+        break;
+    }
+    if (tearOff) {
+        text += QCoreApplication::translate("SceneViewport", " (Tear Off)");
+    }
+
+    return text;
+}
+
+// The UV view as the gizmo sees it: uv is world x and y, looked at down -z, in logical pixels.
+SceneGizmo::View
+uvGizmoView(const SceneUVView& view,
+            int width,
+            int height)
+{
+    const double w = std::max(1, width);
+    const double h = std::max(1, height);
+    const double sx = 2. * view.getPixelsPerUnit() / w;
+    const double sy = 2. * view.getPixelsPerUnit() / h;
+    // Any depth scale keeps the matrix invertible for the gizmo's pick rays.
+    const GfMatrix4d projection(sx, 0., 0., 0.,
+                                0., sy, 0., 0.,
+                                0., 0., -0.01, 0.,
+                                -view.getCentreU() * sx, -view.getCentreV() * sy, 0., 1.);
+
+    return SceneGizmo::View(GfMatrix4d(1.), projection, int(w), int(h));
+}
+
+SceneGizmo::Frame
+uvGizmoFrame(const std::array<double, 2>& pivot)
+{
+    SceneGizmo::Frame frame;
+    frame.origin = GfVec3d(pivot[0], pivot[1], 0.);
+    for (int i = 0; i < 3; ++i) {
+        GfVec3d axis(0.);
+        axis[i] = 1.;
+        frame.axes[i] = frame.rotateAxes[i] = frame.scaleAxes[i] = axis;
+    }
+
+    return frame;
+}
+
+// The handles that stay in the uv plane; in pivot mode only those that move the pivot.
+bool
+isUVPlaneHandle(int handle,
+                bool pivotMode)
+{
+    switch (SceneGizmo::getHandleKind(handle)) {
+    case SceneGizmo::eHandleKindTranslate:
+        return SceneGizmo::getHandleAxis(handle) != 2;
+    case SceneGizmo::eHandleKindPlane:
+        return SceneGizmo::getHandleAxis(handle) == 2;
+    case SceneGizmo::eHandleKindRotate:
+        return !pivotMode && (SceneGizmo::getHandleAxis(handle) == 2);
+    case SceneGizmo::eHandleKindScale:
+        return !pivotMode && (SceneGizmo::getHandleAxis(handle) != 2);
+    case SceneGizmo::eHandleKindUniformScale:
+        return !pivotMode;
+    }
+
+    return false;
+}
+
+// The Translate, Rotate and Scale tools each show their own handles; the others show them all.
+SceneGizmo::LayoutEnum
+uvGizmoLayout(int tool)
+{
+    const bool single = (tool == SceneTransform::eToolTranslate) || (tool == SceneTransform::eToolRotate) || (tool == SceneTransform::eToolScale);
+
+    return single ? SceneGizmo::eLayoutSingle : SceneGizmo::eLayoutCombined;
+}
+
+// The uv plane handles @p tool shows. Translate keeps the free move square and Scale the
+// uniform scale one; pivot mode shows only the handles that move the pivot, whatever the tool.
+bool
+isUVToolHandle(int handle,
+               bool pivotMode,
+               int tool)
+{
+    if (!isUVPlaneHandle(handle, pivotMode)) {
+        return false;
+    }
+    if (pivotMode || (uvGizmoLayout(tool) == SceneGizmo::eLayoutCombined)) {
+        return true;
+    }
+    const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(handle);
+    switch (tool) {
+    case SceneTransform::eToolTranslate:
+        return (kind == SceneGizmo::eHandleKindTranslate) || (kind == SceneGizmo::eHandleKindPlane);
+    case SceneTransform::eToolRotate:
+        return kind == SceneGizmo::eHandleKindRotate;
+    case SceneTransform::eToolScale:
+        return (kind == SceneGizmo::eHandleKindScale) || (kind == SceneGizmo::eHandleKindUniformScale);
+    default:
+        break;
+    }
+
+    return false;
+}
+
+// Where the uniform scale square sits, in handle lengths along each axis, and its half side:
+// off the pivot, which the free move square and the pivot drag cover, and inside the rotate ring.
+const double kUVUniformScaleOffset = -0.45;
+const double kUVUniformScaleHalfSide = 0.09;
+
+std::vector<SceneGizmo::HandleShape>
+uvGizmoShapes(const SceneGizmo::View& view,
+              const SceneGizmo::Frame& frame,
+              double scale,
+              bool pivotMode,
+              int tool)
+{
+    const double length = SceneGizmo::getHandleLength(view, frame, scale);
+    const SceneGizmo::LayoutEnum layout = uvGizmoLayout(tool);
+    std::vector<SceneGizmo::HandleShape> shapes = SceneGizmo::buildHandles(frame, length, layout);
+    if (layout == SceneGizmo::eLayoutSingle) {
+        for (const SceneGizmo::HandleShape& shape : SceneGizmo::buildHandles(frame, length, SceneGizmo::eLayoutCombined)) {
+            if (SceneGizmo::getHandleKind(shape.handle) == SceneGizmo::eHandleKindPlane) {
+                SceneGizmo::HandleShape plane = shape;
+                plane.rank = -1;
+                shapes.push_back(plane);
+            }
+        }
+    }
+    // The combined set's centre box is a dot on the pivot, too small to find among the move handles.
+    shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [](const SceneGizmo::HandleShape& shape) {
+                     return shape.handle == SceneGizmo::kUniformScaleHandle;
+                 }),
+                 shapes.end());
+    SceneGizmo::HandleShape uniform;
+    uniform.handle = SceneGizmo::kUniformScaleHandle;
+    uniform.rank = (layout == SceneGizmo::eLayoutCombined) ? 0 : -1;
+    uniform.closed = true;
+    uniform.filled = true;
+    const GfVec3d centre = frame.origin + (frame.axes[0] + frame.axes[1]) * (kUVUniformScaleOffset * length);
+    const double half = kUVUniformScaleHalfSide * length;
+    uniform.points = { centre + GfVec3d(half, half, 0.), centre + GfVec3d(-half, half, 0.), centre + GfVec3d(-half, -half, 0.), centre + GfVec3d(half, -half, 0.) };
+    shapes.push_back(uniform);
+    shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [pivotMode, tool](const SceneGizmo::HandleShape& shape) {
+                     return !isUVToolHandle(shape.handle, pivotMode, tool);
+                 }),
+                 shapes.end());
+
+    return shapes;
+}
+
+struct UVHandleName {
+    const char* name;
+    int handle;
+};
+
+const UVHandleName kUVHandleNames[] = {
+    { "translateU", SceneGizmo::eHandleKindTranslate * 3 + 0 },
+    { "translateV", SceneGizmo::eHandleKindTranslate * 3 + 1 },
+    { "translate", SceneGizmo::eHandleKindPlane * 3 + 2 },
+    { "rotate", SceneGizmo::eHandleKindRotate * 3 + 2 },
+    { "scaleU", SceneGizmo::eHandleKindScale * 3 + 0 },
+    { "scaleV", SceneGizmo::eHandleKindScale * 3 + 1 },
+    { "scale", SceneGizmo::kUniformScaleHandle },
+};
+
+QString
+uvHandleName(int handle)
+{
+    for (const UVHandleName& entry : kUVHandleNames) {
+        if (entry.handle == handle) {
+            return QString::fromLatin1(entry.name);
+        }
+    }
+
+    return QString();
+}
+
+// How near, in screen pixels, a drag comes to a tile edge or another uv before it snaps onto it.
+const double kUVSnapTolerancePixels = 8.;
+
+struct UVSnapTargetName {
+    Settings::ViewerUVSnapTargetEnum target;
+    const char* name;
+    const char* actionName;
+    const char* label;
+};
+
+const UVSnapTargetName kUVSnapTargets[] = {
+    { Settings::eViewerUVSnapTargetGrid, "grid", "snapUVGrid", QT_TRANSLATE_NOOP("SceneViewport", "Grid") },
+    { Settings::eViewerUVSnapTargetPixel, "pixel", "snapUVPixel", QT_TRANSLATE_NOOP("SceneViewport", "Pixel") },
+    { Settings::eViewerUVSnapTargetTileEdge, "tileEdge", "snapUVTileEdge", QT_TRANSLATE_NOOP("SceneViewport", "Tile Edge") },
+    { Settings::eViewerUVSnapTargetPoint, "point", "snapUVPoint", QT_TRANSLATE_NOOP("SceneViewport", "UV Point") },
+};
+
+QString
+uvSnapTargetName(GeoUVSnapTargetEnum target)
+{
+    switch (target) {
+    case eGeoUVSnapNone:
+        break;
+    case eGeoUVSnapGrid:
+        return QString::fromLatin1("grid");
+    case eGeoUVSnapPixel:
+        return QString::fromLatin1("pixel");
+    case eGeoUVSnapTileEdge:
+        return QString::fromLatin1("tileEdge");
+    case eGeoUVSnapPoint:
+        return QString::fromLatin1("point");
+    }
+
+    return QString();
+}
+
+// The GeoUVEdit or GeoUVFlatten whose settings panel was opened last among the panels shown and
+// that @p viewed is or depends on, else the one opened last: a tool's panel opened later in another
+// branch must not take the editing away from the tool that feeds the view. The upstream walk is
+// only paid when several tool panels are open.
+NodePtr
+openUVToolNode(const QWidget* widget,
+               const NodePtr& viewed)
+{
+    for (QWidget* w = widget->parentWidget(); w; w = w->parentWidget()) {
+        ViewerTab* tab = dynamic_cast<ViewerTab*>(w);
+        if (!tab) {
+            continue;
+        }
+        Gui* gui = tab->getGui();
+        if (!gui) {
+            return NodePtr();
+        }
+        std::vector<NodePtr> tools;
+        for (DockablePanel* dockable : gui->getVisiblePanels_mt_safe()) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr node = nodeGui ? nodeGui->getNode() : NodePtr();
+            const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
+            if (node && node->isActivated() && (dynamic_cast<const GeoUVEdit*>(effect) || dynamic_cast<const GeoUVFlatten*>(effect))) {
+                tools.push_back(node);
+            }
+        }
+        if (tools.size() > 1) {
+            for (const NodePtr& node : tools) {
+                if ((node == viewed) || (viewed && viewed->hashDependsOn(node.get(), nullptr, 0))) {
+                    return node;
+                }
+            }
+        }
+
+        return tools.empty() ? NodePtr() : tools.front();
+    }
+
+    return NodePtr();
+}
+
+// The uv attribute the tool @p node edits or pins; empty when it names none.
+std::string
+uvToolAttributeName(const NodePtr& node)
+{
+    const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
+    if (const GeoUVEdit* edit = dynamic_cast<const GeoUVEdit*>(effect)) {
+        return edit->getUVAttributeName();
+    }
+    if (const GeoUVFlatten* flatten = dynamic_cast<const GeoUVFlatten*>(effect)) {
+        return flatten->getUVAttributeName();
+    }
+
+    return std::string();
+}
 } // anon namespace
 
 struct SceneViewport::Implementation {
@@ -13311,6 +15285,10 @@ struct SceneViewport::Implementation {
     // The project frame shown, and its rate once a scene or frame was set.
     double frame = 0.;
     double framesPerSecond = 0.;
+    // Main thread: the frame changed after the last requestSync(). The payload asked for then may
+    // never have synced, as when a seek away is still cooking, so the same payload coming back at
+    // the frame it was asked for still needs a sync.
+    bool frameMovedSinceRequest = false;
 
     std::function<NodePtr()> transformNodeProvider;
     std::function<NodePtr()> paintNodeProvider;
@@ -13702,6 +15680,8 @@ struct SceneViewport::Implementation {
     // Painting the GeoAttribPaint node named by its provider.
     std::unique_ptr<GeoAttribPaintTool> attribPaint;
 
+    std::unique_ptr<GeoPinTool> geoPin;
+
     // What widget looks through, for the attribute paint tool.
     GeoAttribPaintTool::ViewState attribPaintView(const QWidget* widget)
     {
@@ -13998,6 +15978,68 @@ struct SceneViewport::Implementation {
     // The node whose baker paintGL() is connected to.
     NodeWPtr paintHostNode;
     std::vector<QMetaObject::Connection> paintConnections;
+
+    struct PlateFetch {
+        unsigned long long generation = 0;
+        // False when the fetch was aborted or its nodes are gone; the result is then dropped.
+        bool done = false;
+        // The URI is the one shown, so nothing was rendered.
+        bool unchanged = false;
+        std::string sourceName;
+        std::string uri;
+        LiveTextureBufferConstPtr buffer;
+        RectI format;
+        RectI window;
+        double pixelAspect = 1.;
+        bool hasAlpha = true;
+        double frame = 0.;
+    };
+    static PlateFetch fetchPlate(const NodeWPtr& weakSource,
+                                 const NodeWPtr& weakViewer,
+                                 double frame,
+                                 const std::string& shownUri,
+                                 unsigned long long generation,
+                                 const std::shared_ptr<std::atomic<unsigned long long>>& latest);
+
+    /**
+     * The plate's image as last fetched. buffer is empty when there is no plate: no source, not
+     * looking through a camera, or no image at the frame. The buffer holds window, in the source's
+     * full-scale pixels, and format is the part the film window fits: the source's format, whose
+     * pixels are pixelAspect wide. hasAlpha is false when the source's image has no alpha channel.
+     **/
+    struct Plate {
+        LiveTextureBufferConstPtr buffer;
+        RectI format;
+        RectI window;
+        double pixelAspect = 1.;
+        bool hasAlpha = true;
+        double opacity = 1.;
+        // The source's fully qualified name and the live texture URI buffer is stored under.
+        std::string sourceName;
+        std::string uri;
+        double frame = 0.;
+    };
+    NodeWPtr plateViewerNode;
+    std::vector<QMetaObject::Connection> plateViewerConnections;
+    Plate plate;
+    QFutureWatcher<PlateFetch>* plateWatcher = nullptr;
+    // Gathers the plateChanged() bursts an edit or a playback step emits into one refreshPlate().
+    QTimer* plateRefreshTimer = nullptr;
+    bool plateFetchRunning = false;
+    bool plateFetchAgain = false;
+    // What the running or last fetch was for: its source, the source's hash mark count
+    // (Node::getHashMarkCount()) and the frame. settled is set once that fetch finished unaborted.
+    NodeWPtr plateFetchNode;
+    U64 plateFetchMarks = 0;
+    double plateFetchFrame = 0.;
+    bool plateFetchSettled = false;
+    unsigned long long plateFetchCount = 0;
+    // Shared with the fetch on its pool thread, which is aborted once it no longer holds the fetch's generation.
+    std::shared_ptr<std::atomic<unsigned long long>> plateGeneration = std::make_shared<std::atomic<unsigned long long>>(0);
+    void abortPlateFetch()
+    {
+        plateGeneration->fetch_add(1);
+    }
     QTimer* paintRefreshTimer = nullptr;
     // What maybePreparePaint() last asked a node to ready, and the wait for a moved camera to stop.
     NodeWPtr prepareNode;
@@ -14170,6 +16212,22 @@ struct SceneViewport::Implementation {
     U64 previewSerial = 0;
 
     std::function<NodePtr()> viewedNodeProvider;
+    std::function<std::vector<NodePtr>()> openNodesProvider;
+    // What the node guides were last asked under: per node its address, hash marks and knobs
+    // content generation, then the frame and the synced serial.
+    std::vector<U64> nodeGuideKey;
+    // The part of nodeGuideKey the nodes make, without the frame and the sync.
+    std::vector<U64> nodeGuideNodesKey;
+    // The notes last shown over the view, forgotten when a node or its settings change, so the
+    // same note shown again for every frame played or scrubbed over does not flash anew.
+    QString nodeGuideNotes;
+    // The synced serial the guides were last asked under, and the sync the guides' own layer
+    // asked for: that sync lands with the guides already built.
+    U64 nodeGuideSyncedSerial = 0;
+    U64 nodeGuideOwnSync = 0;
+    // The latest guide request made; results of earlier ones are dropped.
+    U64 nodeGuideSerial = 0;
+    std::shared_ptr<NodeGuideWork> nodeGuideWork = std::make_shared<NodeGuideWork>();
     // The Viewer node holding the polygon budget knobs, and what runs an edit of them.
     std::function<NodePtr()> budgetNodeProvider;
     std::function<void(const QString&, const std::function<void()>&)> budgetEdit;
@@ -14484,6 +16542,8 @@ struct SceneViewport::Implementation {
     SceneLoadReachPtr requestedReach;
     SceneLoadSetPtr sentLoadSet;
     SceneLoadReachPtr sentReach;
+    // Main thread: GeoLayers::getEditCount() at the last requestSync().
+    U64 requestedGeoLayerEdits = 0;
 
     // The draw rules of the scene the worker last matched, and how many times they changed; the
     // load thread matches them again after each load, so a pattern finds what the load brought.
@@ -14641,6 +16701,193 @@ struct SceneViewport::Implementation {
     bool requestedLiveTextures = false;
     const std::shared_ptr<GeoDisplay> geoDisplay = std::make_shared<GeoDisplay>();
     GeoComponentEnum geoPickMode = eGeoComponentObjects;
+    bool uvPickVertices = false;
+    // Whether edges and faces move only their own corners; the drag under way may flip it.
+    bool uvTearOff = false;
+    bool uvHandleTearOff = false;
+    // UV mode leaves the renderer's view as it was, so that leaving it shows the scene as before.
+    bool uvMode = false;
+    // Whether the refinement was running when UV mode paused it, so that leaving does not undo a pause the user chose.
+    bool uvPausedRefinement = false;
+    SceneUVView uvView;
+    std::string uvAttribute;
+    // What the uv layouts shown, or being read, were read from: a read for other ones is owed.
+    // When to ask for a read. Most asks find nothing the meshes read depend on changed, and walk
+    // nothing: readUVMeshes() and the native reuse decide that from finer state.
+    struct UVReadKey {
+        U64 stageEdits = 0;
+        U64 loadEdits = 0;
+        U64 syncSerial = 0;
+        double timeCode = 0.;
+        std::string attribute;
+        // Held, so that a new detail never reuses the address of the one read.
+        GeoDetailConstPtr detail;
+        bool valid = false;
+
+        bool sameButTime(const UVReadKey& other) const
+        {
+            return (valid == other.valid) && (stageEdits == other.stageEdits) && (loadEdits == other.loadEdits) && (syncSerial == other.syncSerial) && (attribute == other.attribute) && (detail == other.detail);
+        }
+
+        bool operator==(const UVReadKey& other) const
+        {
+            return sameButTime(other) && (timeCode == other.timeCode);
+        }
+    };
+    UVReadKey uvReadKey;
+    QFutureWatcher<UVReadResult>* uvReadWatcher = nullptr;
+    // What the meshes shown were read from, their arrays left out.
+    UVNativeRead uvNativeRead;
+    SceneUVStageRead uvStageRead;
+    // The viewer input whose image lies on the 0-1 tile, 1-based, 0 for none, and its opacity.
+    int uvTextureInput = 0;
+    double uvTextureOpacity = 1.;
+    SceneUVStretchEnum uvStretch = eSceneUVStretchOff;
+    bool uvChecker = false;
+    double uvCheckerOpacity = kSceneUVCheckerOpacity;
+    // Draws and writes the checker tiles the uvs cover; a different tile set asked for while one
+    // runs is drawn after it. The job holds nothing of the viewport, so closing never waits on it.
+    QFutureWatcher<SceneUVCheckerImages>* checkerWatcher = nullptr;
+    bool checkerRunning = false;
+    SceneUVCheckerImages checkerImages;
+    // Builds the stretch heat map's overrides for 3D; a request while one runs builds again after
+    // it, and a generation bumped since it started drops its result.
+    QFutureWatcher<std::shared_ptr<const SceneUVOverrides>>* stretchWatcher = nullptr;
+    bool stretchRunning = false;
+    bool stretchAgain = false;
+    U64 stretchGeneration = 0;
+    U64 stretchRunningGeneration = 0;
+    NodeWPtr uvTextureViewer;
+    QMetaObject::Connection uvTextureConnection;
+    QFutureWatcher<SceneUVTextureFetch>* uvTextureWatcher = nullptr;
+    bool uvTextureRunning = false;
+    bool uvTextureAgain = false;
+    // What the running or last fetch was for, which a fetch for anything else aborts.
+    NodeWPtr uvTextureNode;
+    double uvTextureFrame = 0.;
+    // Shared with the fetch on its pool thread, which is aborted once it no longer holds the fetch's generation.
+    std::shared_ptr<std::atomic<unsigned long long>> uvTextureGeneration = std::make_shared<std::atomic<unsigned long long>>(0);
+    // The display transform the fetched image went through; a change fetches it again.
+    OCIO_NAMESPACE::ConstProcessorRcPtr uvDisplayProcessor;
+    double uvDisplayGain = 1.;
+    double uvDisplayGamma = 1.;
+    bool uvDisplayStale = false;
+    bool uvPanning = false;
+    QPointF uvLastPos;
+    // The pointer over the UV view, which its labels shown near the pointer follow.
+    bool uvPointerInside = false;
+    QPointF uvPointer;
+    // The GeoUVEdit edited in UV mode, the geometry it is edited on and what is selected of it.
+    NodeWPtr uvEditNode;
+    std::shared_ptr<UVEditMesh> uvEditMesh;
+    UVEditSelection uvEditSelection;
+    // The component selection uvEditSelection was last taken from or shown as. uvEditSelection
+    // holds what the 3D view cannot show, single vertices, edge sides and islands, so it is taken
+    // again only once the component selection moves away from this.
+    std::optional<GeoComponentSelection> uvEditSynced;
+    // The topology of the detail the 3D view showed last that the islands of uvEditMesh were drawn
+    // on, which they number the faces of only while it matches uvEditMesh's.
+    std::weak_ptr<const GeoDetail> uvIslandCheckedShown;
+    std::uint64_t uvIslandShownTopology = 0;
+    bool uvEditHighlightDirty = true;
+    // What the selection moves, by the edited class, and the centre of their uv bounds.
+    std::vector<GeoIndex> uvMovedElements;
+    std::vector<std::array<double, 2>> uvMovedUVs;
+    std::array<double, 2> uvSelectionCentre { 0., 0. };
+    // A pivot placed by hand holds until the selection changes.
+    bool uvPivotSet = false;
+    std::array<double, 2> uvPivot { 0., 0. };
+    bool uvPressing = false;
+    bool uvBoxing = false;
+    int uvPressMode = eUVSelectReplace;
+    QPointF uvPressPos;
+    QPointF uvBoxPos;
+    int uvHandle = SceneGizmo::kNoHandle;
+    SceneGizmo::View uvHandleView;
+    SceneGizmo::Frame uvHandleFrame;
+    SceneGizmo::RotateTrack uvHandleTrack;
+    GfVec2d uvHandlePress;
+    bool uvHandlePivotDrag = false;
+    bool uvHandleChanged = false;
+    bool uvHandleWriteOwed = false;
+    double uvHandleChange = 0.;
+    double uvHandleSecond = 0.;
+    std::string uvHandleBaseText;
+    GeoUVEditData uvHandleBase;
+    std::shared_ptr<UVEditMesh> uvHandleMesh;
+    std::vector<GeoIndex> uvHandleElements;
+    std::vector<std::array<double, 2>> uvHandleStart;
+    std::array<double, 2> uvHandlePivot { 0., 0. };
+    bool uvHandlePivotWasSet = false;
+    // The selected uvs farthest from the pivot at the press along u, along v and in all, which a
+    // snapped scale along u, along v, or a turn or uniform scale lands.
+    std::array<std::array<double, 2>, 3> uvHandleLeading {};
+    // The uvs the drag does not move, gathered at the drag's first snapped move while point
+    // snapping is on, as most drags never snap and the gathering costs a pass over every corner.
+    std::shared_ptr<const GeoUVSnapPoints> uvSnapPoints;
+    bool uvSnapPointsOwed = false;
+    // In pivot mode the selection stays put, so its own uvs are targets too.
+    bool uvSnapPointsTakeMoved = false;
+    QPointF uvHandleLastPos;
+    // The shown detail checked against the edited one, and whether their topologies agree.
+    // The last check that a view below the edit shows its last cook unchanged, and what it saw.
+    GeoDetailConstPtr uvEditShownDetail;
+    GeoDetailConstPtr uvEditCheckedDetail;
+    NodeWPtr uvEditCheckedViewed;
+    NodeWPtr uvEditCheckedNode;
+    std::string uvEditCheckedEdits;
+    std::string uvEditCheckedAttribute;
+    bool uvEditShownAgrees = false;
+    // The GeoUVFlatten whose pins are edited, the geometry they apply to and its pins as drawn.
+    NodeWPtr uvPinNode;
+    std::shared_ptr<UVEditMesh> uvPinMesh;
+    std::vector<UVPinMarker> uvPins;
+    std::string uvPinsText;
+    bool uvPinsDirty = true;
+    // The last check that a view below the flatten shows its last cook unchanged, and what it saw.
+    GeoDetailConstPtr uvPinShownDetail;
+    GeoDetailConstPtr uvPinCheckedDetail;
+    NodeWPtr uvPinCheckedViewed;
+    NodeWPtr uvPinCheckedNode;
+    std::string uvPinCheckedAttribute;
+    GeoDetailConstPtr uvPinAgreeingDetail;
+    // The Cut (1) or Sew (2) seam tool of the open GeoUVFlatten, 0 for neither, and whether a
+    // click applies it at once rather than picking edges for Enter to apply.
+    int uvSeamTool = 0;
+    bool uvSeamQuick = true;
+    bool uvSeamAvailableSynced = false;
+    bool uvSeamPressing = false;
+    // The geometry the Seams pattern is read on, and the seams it holds there, as point numbers.
+    NodeWPtr uvSeamNode;
+    GeoDetailConstPtr uvSeamDetail;
+    // The last check that a view below the flatten numbers its points as the flatten's cook does.
+    GeoDetailConstPtr uvSeamCheckedCook;
+    GeoDetailConstPtr uvSeamCheckedShown;
+    bool uvSeamCookAgrees = false;
+    std::string uvSeamText;
+    std::set<GeoEdge> uvSeamEdges;
+    // The flatten's uvs as the UV view draws them and the edges of it on an island border. The
+    // edges picked for the tools are the component selection's, in either view.
+    std::shared_ptr<UVEditMesh> uvSeamMesh;
+    std::vector<std::size_t> uvSeamBorders;
+    std::map<GeoEdge, std::vector<std::size_t>> uvSeamSides;
+    int uvPinSelected = -1;
+    int uvPinDrag = -1;
+    bool uvPinDragChanged = false;
+    bool uvPinWriteOwed = false;
+    std::string uvPinBaseText;
+    std::string uvPinStartText;
+    bool uvPinAdded = false;
+    QPointF uvPinPressPos;
+    QPointF uvPinLastPos;
+
+    bool handleDragging() const
+    {
+        return (handle != SceneGizmo::kNoHandle) || (uvHandle != SceneGizmo::kNoHandle) || (uvPinDrag >= 0);
+    }
+    std::array<double, 2> uvPinStart { 0., 0. };
+    std::array<double, 2> uvPinTarget { 0., 0. };
+    QVariantList uvPinMarkers3D;
     bool geometryContext = false;
     QList<QAction*> transformToolActions;
     QList<QAction*> transformSpaceActions;
@@ -14656,8 +16903,13 @@ struct SceneViewport::Implementation {
     QAction* showGridAction = nullptr;
     // Snapping, then its Grid and Increments modes.
     QList<QAction*> snapActions;
+    QList<QAction*> uvSnapActions;
+    QList<QAction*> uvAlignActions;
+    QList<QAction*> uvStraightenActions;
     // The display state displayStateChanged() last announced.
     QString displaySnapshot;
+    // isUVEditOpen() as displaySnapshot holds it; opening or closing a panel only repaints the view.
+    bool uvEditOpenSynced = false;
     std::function<void(QMenu*)> contextMenuExtender;
     int displayHighlightCount = 0;
     GeoComponentSelection componentSelection;
@@ -15004,7 +17256,8 @@ struct SceneViewport::Implementation {
     enum OverlayContentEnum {
         eOverlayContentNone,
         eOverlayContentStatus,
-        eOverlayContentFull
+        eOverlayContentFull,
+        eOverlayContentUV
     };
     OverlayContentEnum overlayContent = eOverlayContentNone;
     // The overlay image handed to the present window last, which the next is compared with, and
@@ -15964,6 +18217,142 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->prepareShownTimer = new QTimer(this);
     _imp->prepareShownTimer->setInterval(16);
     QObject::connect(_imp->prepareShownTimer, &QTimer::timeout, this, [this]() { checkPaintPrepareShown(); });
+    _imp->uvReadWatcher = new QFutureWatcher<UVReadResult>(this);
+    QObject::connect(_imp->uvReadWatcher, &QFutureWatcher<UVReadResult>::finished, this, [this]() {
+        if (_imp->closing) {
+            return;
+        }
+        UVReadResult result = _imp->uvReadWatcher->result();
+        const bool changed = !result.nativeUnchanged || !result.stage.unchanged;
+        if (changed) {
+            const SceneUVSource& current = _imp->uvView.getSource();
+            SceneUVSource source;
+            if (result.nativeUnchanged) {
+                for (const SceneUVMesh& mesh : current.meshes) {
+                    if (mesh.nativeConvert) {
+                        source.meshes.push_back(mesh);
+                    }
+                }
+            } else {
+                source.meshes = std::move(result.nativeMeshes);
+            }
+            if (result.stage.unchanged) {
+                for (const SceneUVMesh& mesh : current.meshes) {
+                    if (!mesh.nativeConvert) {
+                        source.meshes.push_back(mesh);
+                    }
+                }
+            } else {
+                for (SceneUVMesh& mesh : result.stage.meshes) {
+                    source.meshes.push_back(std::move(mesh));
+                }
+            }
+            source.attributes = result.native.names;
+            for (const std::string& name : result.stage.names) {
+                if (std::find(source.attributes.begin(), source.attributes.end(), name) == source.attributes.end()) {
+                    source.attributes.push_back(name);
+                }
+            }
+            source.attribute = result.native.attribute.empty() ? result.stage.attribute : result.native.attribute;
+            source.geometryShown = bool(result.native.detail) || result.stage.anyMesh;
+            source.geometryHash = result.native.hash ^ (result.stage.hash + 0x9e3779b97f4a7c15ULL + (result.native.hash << 6) + (result.native.hash >> 2));
+            _imp->uvView.setSource(std::move(source));
+        }
+        result.stage.meshes.clear();
+        _imp->uvNativeRead = std::move(result.native);
+        _imp->uvStageRead = std::move(result.stage);
+        _imp->uvView.setPending(false);
+        if (!_imp->uvView.isFramed()) {
+            _imp->uvView.frameTiles(width(), height());
+        }
+        if (_imp->uvMode) {
+            update();
+        }
+        if (changed) {
+            refreshStretchOverrides();
+            refreshCheckerOverrides();
+        }
+        publishUVState();
+        syncDisplayActions();
+    });
+    _imp->stretchWatcher = new QFutureWatcher<std::shared_ptr<const SceneUVOverrides>>(this);
+    QObject::connect(_imp->stretchWatcher, &QFutureWatcher<std::shared_ptr<const SceneUVOverrides>>::finished, this, [this]() {
+        _imp->stretchRunning = false;
+        if (_imp->closing) {
+            return;
+        }
+        if (_imp->stretchAgain) {
+            _imp->stretchAgain = false;
+            refreshStretchOverrides();
+
+            return;
+        }
+        if ((_imp->stretchRunningGeneration != _imp->stretchGeneration) || (_imp->uvStretch == eSceneUVStretchOff)) {
+            return;
+        }
+        _imp->renderer.setStretchOverrides(_imp->stretchWatcher->result());
+        publishUVState();
+        update();
+    });
+    _imp->checkerWatcher = new QFutureWatcher<SceneUVCheckerImages>(this);
+    QObject::connect(_imp->checkerWatcher, &QFutureWatcher<SceneUVCheckerImages>::finished, this, [this]() {
+        _imp->checkerRunning = false;
+        if (_imp->closing) {
+            return;
+        }
+        _imp->checkerImages = _imp->checkerWatcher->result();
+        _imp->uvView.setCheckerTiles(_imp->checkerImages.tiles);
+        refreshCheckerOverrides();
+        publishUVState();
+        update();
+    });
+    _imp->uvTextureWatcher = new QFutureWatcher<SceneUVTextureFetch>(this);
+    QObject::connect(_imp->uvTextureWatcher, &QFutureWatcher<SceneUVTextureFetch>::finished, this, [this]() {
+        SceneUVTextureFetch fetch = _imp->uvTextureWatcher->result();
+        _imp->uvTextureRunning = false;
+        if (!_imp->closing && fetch.done && (fetch.generation == _imp->uvTextureGeneration->load())) {
+            if (!fetch.unchanged) {
+                _imp->uvView.setTexture(std::move(fetch.texture));
+            }
+            publishUVState();
+            publishSnapState();
+            update();
+        }
+        if (_imp->uvTextureAgain) {
+            _imp->uvTextureAgain = false;
+            refreshUVTexture();
+        }
+    });
+    _imp->plateRefreshTimer = new QTimer(this);
+    _imp->plateRefreshTimer->setSingleShot(true);
+    _imp->plateRefreshTimer->setInterval(0);
+    QObject::connect(_imp->plateRefreshTimer, &QTimer::timeout, this, [this]() { refreshPlate(); });
+    _imp->plateWatcher = new QFutureWatcher<Implementation::PlateFetch>(this);
+    QObject::connect(_imp->plateWatcher, &QFutureWatcher<Implementation::PlateFetch>::finished, this, [this]() {
+        const Implementation::PlateFetch fetch = _imp->plateWatcher->result();
+        _imp->plateFetchRunning = false;
+        if (fetch.done && (fetch.generation == _imp->plateGeneration->load())) {
+            _imp->plateFetchSettled = true;
+            Implementation::Plate& plate = _imp->plate;
+            plate.frame = fetch.frame;
+            if (!fetch.unchanged) {
+                plate.buffer = fetch.buffer;
+                plate.format = fetch.format;
+                plate.window = fetch.window;
+                plate.pixelAspect = fetch.pixelAspect;
+                plate.hasAlpha = fetch.hasAlpha;
+                plate.sourceName = fetch.sourceName;
+                plate.uri = fetch.uri;
+                ++_imp->plateFetchCount;
+                update();
+            }
+            publishPlate();
+        }
+        if (_imp->plateFetchAgain) {
+            _imp->plateFetchAgain = false;
+            refreshPlate();
+        }
+    });
     _imp->paintJobWatcher = new QFutureWatcher<Implementation::PaintJob>(this);
     QObject::connect(_imp->paintJobWatcher, &QFutureWatcher<Implementation::PaintJob>::finished, this, [this]() {
         Implementation::PaintJob job = _imp->paintJobWatcher->result();
@@ -16361,6 +18750,9 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->geoDisplay->setServedVolumeListener([this, imp = _imp.get()]() {
         imp->postToView([this]() { update(); });
     });
+    _imp->geoDisplay->setUVLabelListener([this, imp = _imp.get()]() {
+        imp->postToView([this]() { update(); });
+    });
 #ifdef NATRON_HAVE_GPU
     // A view's GL hand-off keeps the GPU from being recreated; a hidden view never paints to let a lost one go.
     static std::once_flag lossReleaser;
@@ -16390,13 +18782,22 @@ SceneViewport::SceneViewport(QWidget* parent)
 SceneViewport::~SceneViewport()
 {
     Q_EMIT closing();
+    {
+        std::lock_guard<std::mutex> lock(_imp->nodeGuideWork->mutex);
+        _imp->nodeGuideWork->pending.reset();
+        if (_imp->nodeGuideWork->latestCancelled) {
+            _imp->nodeGuideWork->latestCancelled->store(true);
+        }
+    }
     _imp->attribPaint.reset();
+    _imp->geoPin.reset();
     _imp->closeView();
     _imp->renderer.watchLivePaint(std::function<void()>());
     _imp->drawStates.reset();
     _imp->renderer.setRefineListener(std::function<void()>());
     _imp->geoDisplay->setMeshListener(std::function<void()>());
     _imp->geoDisplay->setServedVolumeListener(std::function<void()>());
+    _imp->geoDisplay->setUVLabelListener(std::function<void()>());
     // Every thread is told before any is waited for: the worker's sync may wait for a frame, and
     // the load batch gives up on the files it is opening.
     {
@@ -16413,10 +18814,17 @@ SceneViewport::~SceneViewport()
     _imp->queueChanged.notify_all();
     _imp->loadWake.notify_all();
     _imp->closing = true;
+    if (_imp->uvReadWatcher) {
+        // Unlike the overlay job, the uv read reads the renderer's stage.
+        PythonUnlockedWhileWaiting unlocked;
+        _imp->uvReadWatcher->waitForFinished();
+    }
     // The overlay job holds nothing of the viewport, so it is only told to stop: it finishes on
     // its pool thread after the viewport is gone, and its watcher, destroyed with the viewport,
     // drops its result.
     _imp->abortPaintJob();
+    _imp->uvTextureGeneration->fetch_add(1);
+    _imp->abortPlateFetch();
     releaseView();
     if (_imp->renderLoop) {
         _imp->presentPacer.clear();
@@ -16441,6 +18849,8 @@ SceneViewport::requestSync(const ScenePayload& payload,
                            bool keepsFrame)
 {
     _imp->requestedError = error;
+    _imp->requestedGeoLayerEdits = GeoLayers::getEditCount();
+    _imp->frameMovedSinceRequest = false;
     _imp->composesInPlace = !payload.isEmpty() && error.isEmpty() && payload.isSameStack(_imp->requestedPayload);
     const SceneDrawRules& rules = payload.getDrawRules();
     const bool mayMatch = (rules != _imp->requestedPayload.getDrawRules()) || (!payload.isSameStack(_imp->requestedPayload) && SceneOps::drawRulesNeedStage(rules));
@@ -17113,8 +19523,7 @@ SceneViewport::onSynced(U64 serial,
         fallBackToFreeView();
     }
     if (ok && _imp->renderer.hasScene() && !_imp->renderer.isFramed()) {
-        applyFrameBounds(bounds);
-        endLockOutsideLookThrough();
+        applyFirstFraming(bounds);
     }
     // With natronSceneLastPaintMs, lets a benchmark time an edit to the frame that shows it.
     setProperty("natronSceneSyncedAtMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
@@ -17236,7 +19645,9 @@ publishStormFrame(QObject* view,
         frames.removeFirst();
     }
     view->setProperty("natronSceneStormFrames", frames);
-    view->setProperty("natronSceneStormPaints", QVariant::fromValue<qulonglong>(view->property("natronSceneStormPaints").toULongLong() + 1));
+    const qulonglong storm = view->property("natronSceneStormPaints").toULongLong() + 1;
+    view->setProperty("natronSceneStormPaints", QVariant::fromValue<qulonglong>(storm));
+    view->setProperty("natronSceneRenderCount", QVariant::fromValue<qulonglong>(storm + view->property("natronSceneRefineFrames").toULongLong()));
 }
 
 // The clock and precision a script's own wall time has, so a frame starting in the same
@@ -17259,7 +19670,7 @@ SceneViewport::startBackgroundFrame()
      * blank later.
      */
     const bool renderAhead = _imp->liveDeliveryOwed && _imp->presentPacer.mayRenderAhead();
-    if (!_imp->usesRenderThread || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
+    if (_imp->uvMode || !_imp->usesRenderThread || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
         return;
     }
     const int target = _imp->presentPacer.backTarget();
@@ -17585,8 +19996,7 @@ SceneViewport::onStageLoadsServiced(const SceneViewportRenderer::FrameBounds& bo
         fallBackToFreeView();
     }
     if (!bounds.empty && !_imp->renderer.isFramed()) {
-        applyFrameBounds(bounds);
-        endLockOutsideLookThrough();
+        applyFirstFraming(bounds);
     }
     onFrameHoldCleared();
     Q_EMIT stageLoadsChanged();
@@ -17678,7 +20088,11 @@ SceneViewport::serviceDeferredInput()
                 }
                 _imp->deferredSelections.pop_front();
                 publishDeferred(picked.empty() ? "missed" : "picked");
-                if (!picked.empty() || deferred.emptySelects) {
+                if ((_imp->uvSeamTool != 0) && _imp->uvSeamQuick && (picked.type == eGeoComponentEdges)) {
+                    if (!picked.edges.empty()) {
+                        applyUVSeamEdges(picked.edges);
+                    }
+                } else if (!picked.empty() || deferred.emptySelects) {
                     selectComponents(picked, deferred.mode);
                 }
                 continue;
@@ -17980,6 +20394,7 @@ SceneViewport::publishGeoMarkers(const GeoLabelPaint& paint)
                       QVariantList { entry.second.count, double(entry.second.width), QVariant::fromValue<qulonglong>(entry.second.version) });
     }
     setProperty("natronGeoGuides", guides);
+    setProperty("natronGeoNodeGuideLayer", QString::fromStdString(_imp->geoDisplay->getNodeGuideLayerIdentifier()));
     QVariantMap kinds;
     for (const auto& entry : paint.kinds) {
         kinds.insert(QString::fromStdString(entry.first), entry.second);
@@ -18926,13 +21341,14 @@ SceneViewport::setScene(const ScenePayload& payload,
     const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     // The very scene asked for last, which a node painting into textures that keep their address
     // evaluates to again, leaves nothing to sync: the textures were patched in place. A viewer
-    // geometry layer also keeps its stack across new details, but only a sync refreshes it.
+    // geometry layer also keeps its stack across new details, but only a sync refreshes it, and
+    // so does a served geometry layer edited in place under the same stack.
     const ScenePayload& requested = _imp->requestedPayload;
     const bool stageCurrent = (_imp->syncedSerial < _imp->requestedSerial) || (_imp->error.isEmpty() && _imp->renderer.hasScene());
     if (!payload.isEmpty() && payload.isSameStack(requested) && (payload.getStackHash() == requested.getStackHash()) && (payload.getDrawRules() == requested.getDrawRules())
-        && _imp->requestedError.isEmpty() && stageCurrent && (frame == _imp->frame) && (framesPerSecond == _imp->framesPerSecond) && (viewed == _imp->sceneNode.lock())
+        && _imp->requestedError.isEmpty() && stageCurrent && (frame == _imp->frame) && !_imp->frameMovedSinceRequest && (framesPerSecond == _imp->framesPerSecond) && (viewed == _imp->sceneNode.lock())
         && !_imp->previewAwaitsSync && !_imp->lockedMoveAwaitsSync && sameLoadSet(_imp->requestedLoadSet, _imp->sentLoadSet) && sameReach(_imp->requestedReach, _imp->sentReach)
-        && !payload.getGeometry()) {
+        && !payload.getGeometry() && (GeoLayers::getEditCount() == _imp->requestedGeoLayerEdits)) {
         _imp->requestedLoadSet.reset();
         _imp->requestedReach.reset();
 
@@ -18940,6 +21356,9 @@ SceneViewport::setScene(const ScenePayload& payload,
     }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
+    if (_imp->geoPin) {
+        _imp->geoPin->setFrame(frame);
+    }
     // The same stack as asked for last most likely leaves the stage as it is, so a frame rendering it
     // goes on. It still goes through the worker, which syncs what the stage really holds and
     // passes on what the scene was evaluated for.
@@ -18966,8 +21385,16 @@ SceneViewport::setFrame(double frame,
         _imp->previewTimer->stop();
         _imp->clearPreview();
     }
+    if (frame != _imp->frame) {
+        _imp->frameMovedSinceRequest = true;
+    }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
+    refreshUVTexture();
+    if (_imp->geoPin) {
+        _imp->geoPin->setFrame(frame);
+    }
+    refreshPlate();
     if (_imp->requestedLiveTextures) {
         // The same scene, through the worker, which renders the frame's textures first.
         requestSync(_imp->requestedPayload, _imp->requestedError);
@@ -19151,7 +21578,7 @@ SceneViewport::publishState()
     // The free camera's view (perspective, front, back, right, left, top or bottom), its clip
     // planes (automatic, near, far), whether the view is locked to the camera looked through, and
     // why the last move of a locked camera could not be made.
-    setProperty("natronSceneViewMode", QString::fromUtf8(viewModeName(_imp->renderer.getViewMode())));
+    setProperty("natronSceneViewMode", viewModeProperty());
     const SceneViewportRenderer::ClipPlanes& clip = _imp->renderer.getClipPlanes();
     setProperty("natronSceneClip", QVariantList { clip.automatic, clip.nearClip, clip.farClip });
     setProperty("natronSceneLockView", _imp->lockView);
@@ -19196,6 +21623,7 @@ SceneViewport::publishRefineState()
     setProperty("natronSceneMaxSamples", _imp->renderer.getMaxSamples());
     setProperty("natronSceneRestartCount", QVariant::fromValue<qulonglong>(status.restarts));
     setProperty("natronSceneRefineFrames", QVariant::fromValue<qulonglong>(status.frames));
+    setProperty("natronSceneRenderCount", QVariant::fromValue<qulonglong>(property("natronSceneStormPaints").toULongLong() + status.frames));
     setProperty("natronSceneUploadMs", _imp->renderer.getLastUploadMs());
     setProperty("natronSceneUploadPixels", _imp->renderer.getLastUploadPixels());
     // The lighting the view renders with, "scene" or "headlight": natronSceneLighting is the mode
@@ -19426,12 +21854,21 @@ void
 SceneViewport::setDisplayTransform(const SceneViewportRenderer::DisplayTransform& transform)
 {
     _imp->renderer.setDisplayTransform(transform);
+    const OCIO_NAMESPACE::ConstProcessorRcPtr processor = _imp->renderer.getDisplayProcessor();
+    if ((processor != _imp->uvDisplayProcessor) || (transform.gain != _imp->uvDisplayGain) || (transform.gamma != _imp->uvDisplayGamma)) {
+        _imp->uvDisplayProcessor = processor;
+        _imp->uvDisplayGain = transform.gain;
+        _imp->uvDisplayGamma = transform.gamma;
+        _imp->uvDisplayStale = true;
+        refreshUVTexture();
+    }
     update();
 }
 
 void
 SceneViewport::setLookThroughCamera(const QString& path)
 {
+    setUVMode(false);
     if (_imp->cameraLock.active) {
         endCameraLock();
     }
@@ -19446,6 +21883,31 @@ SceneViewport::setLookThroughCamera(const QString& path)
     }
     endLockOutsideLookThrough();
     _imp->lockMessage.clear();
+    refreshPlate();
+    publishState();
+    update();
+}
+
+void
+SceneViewport::lookThroughExternal(const QString& label,
+                                   const SceneViewportRenderer::ExternalCamera& camera)
+{
+    const std::string name = label.toStdString();
+    if (_imp->renderer.looksThroughExternal(name)) {
+        _imp->renderer.setExternalLookThrough(name, camera);
+        update();
+
+        return;
+    }
+    if (_imp->cameraLock.active) {
+        endCameraLock();
+    }
+    _imp->lockedMoveAwaitsSync = false;
+    _imp->renderer.setExternalLookThrough(name, camera);
+    // No node writes this camera back, so navigating must leave it rather than move it.
+    _imp->lockView = false;
+    _imp->lockMessage.clear();
+    refreshPlate();
     publishState();
     update();
 }
@@ -19795,6 +22257,14 @@ SceneViewport::getSelection() const
 void
 SceneViewport::setGeoPickMode(GeoComponentEnum mode)
 {
+    if (_imp->uvPickVertices) {
+        _imp->uvPickVertices = false;
+        setProperty("natronSceneUVPickVertices", false);
+        if (mode == _imp->geoPickMode) {
+            Q_EMIT geoPickModeChanged(int(mode));
+            update();
+        }
+    }
     if (mode == _imp->geoPickMode) {
         return;
     }
@@ -19841,6 +22311,70 @@ GeoComponentEnum
 SceneViewport::getGeoPickMode() const
 {
     return _imp->geoPickMode;
+}
+
+void
+SceneViewport::setUVPickVertices(bool on)
+{
+    if (on == getUVPickVertices()) {
+        _imp->uvPickVertices = on;
+
+        return;
+    }
+    if (on) {
+        setGeoPickMode(eGeoComponentPoints);
+    }
+    _imp->uvPickVertices = on;
+    setProperty("natronSceneUVPickVertices", on);
+    Q_EMIT geoPickModeChanged(int(_imp->geoPickMode));
+    if (_imp->uvMode) {
+        refreshUVEdit();
+        publishUVState();
+    }
+    update();
+}
+
+void
+SceneViewport::setUVTearOff(bool on)
+{
+    if ((on == _imp->uvTearOff) || (on && !canUVTearOff())) {
+        return;
+    }
+    _imp->uvTearOff = on;
+    _imp->uvEditHighlightDirty = true;
+    if (_imp->uvMode && (_imp->uvHandle == SceneGizmo::kNoHandle)) {
+        refreshUVEdit();
+    }
+    publishUVEditState();
+    syncDisplayActions();
+    update();
+}
+
+bool
+SceneViewport::getUVTearOff() const
+{
+    return _imp->uvTearOff;
+}
+
+bool
+SceneViewport::canUVTearOff() const
+{
+    // A uv kept per point is shared by every corner of the point, so there is nothing to tear.
+    return !_imp->uvEditMesh || (_imp->uvEditMesh->attributeClass != eGeoAttribClassPoint);
+}
+
+QString
+SceneViewport::uvTearOffUnavailableReason()
+{
+    return tr("Tear Off is not available: the uv edited is a point attribute, which keeps one uv for all the corners of a point, so there is nothing to tear.");
+}
+
+bool
+SceneViewport::getUVPickVertices() const
+{
+    // The reselect and component selection paths set the pick mode directly, and any mode but
+    // Points leaves vertices.
+    return _imp->uvPickVertices && (_imp->geoPickMode == eGeoComponentPoints);
 }
 
 void
@@ -20111,6 +22645,9 @@ SceneViewport::selectComponents(const GeoComponentSelection& picked,
     }
     selection.normalize();
     _imp->componentLead = picked;
+    // A pick in the 3D view takes every vertex and edge side of what it picks into the UV view,
+    // even when the components picked were selected already through one of them.
+    _imp->uvEditSynced.reset();
     setComponentSelection(selection);
 }
 
@@ -20217,6 +22754,7 @@ SceneViewport::applyPattern(const GeoDetail& detail,
     if (!componentSelectionFromPattern(detail, type, pattern, &selection, error)) {
         return false;
     }
+    _imp->uvEditSynced.reset();
     if (type == _imp->geoPickMode) {
         setComponentSelection(selection);
     } else {
@@ -20437,6 +22975,7 @@ SceneViewport::refreshComponentState()
         pattern = QString::fromStdString(componentSelectionPattern(*convert->detail(), selection));
     }
     setProperty("natronGeoSelection", pattern);
+    publishUVSeamState();
     update();
 } // SceneViewport::refreshComponentState
 
@@ -20453,14 +22992,50 @@ SceneViewport::refreshComponentHighlight()
             faces = GeoViewerLayer::componentHighlights(*convert, _imp->componentSelection);
         }
     }
+    bool active = pickable;
+    if (!pickable && !_imp->uvMode && (_imp->geoPickMode == eGeoComponentObjects)) {
+        faces = uvIslandHighlight();
+        active = !faces.empty();
+    }
     if (convert != _imp->highlightConvert) {
         // Indices into the geometry replaced name other components, or none.
         clearHover(false);
         scheduleHover(_imp->hoverThrottle.invalidate(_imp->hoverClock.elapsed()));
     }
     _imp->highlightConvert = convert;
-    _imp->renderer.setComponentHighlight(pickable, std::move(edges), std::move(faces));
+    _imp->renderer.setComponentHighlight(active, std::move(edges), std::move(faces));
     update();
+}
+
+std::vector<std::pair<std::string, std::vector<int>>>
+SceneViewport::uvIslandHighlight()
+{
+    const UVEditSelection& selection = _imp->uvEditSelection;
+    const std::shared_ptr<UVEditMesh> mesh = _imp->uvEditMesh;
+    if (!_imp->geometryContext || !mesh || (selection.type != eGeoUVComponentIslands) || selection.empty()) {
+        return {};
+    }
+    const NodePtr node = _imp->uvEditNode.lock();
+    const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+    const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
+    if (!node || !shown || (node != uvToolNode())) {
+        return {};
+    }
+    if (shown != mesh->detail) {
+        if (_imp->uvIslandCheckedShown.lock() != shown) {
+            _imp->uvIslandCheckedShown = shown;
+            _imp->uvIslandShownTopology = GeoUVEdit::topologyFingerprint(*shown);
+        }
+        if (_imp->uvIslandShownTopology != mesh->topology) {
+            return {};
+        }
+    }
+    GeoComponentSelection faces;
+    faces.type = eGeoComponentPrimitives;
+    const std::vector<GeoIndex> islands(selection.elements.begin(), selection.elements.end());
+    faces.elements = mesh->picker->primitivesOfIslands(islands);
+
+    return GeoViewerLayer::componentHighlights(*convert, faces);
 }
 
 void
@@ -20538,6 +23113,143 @@ SceneViewport::refreshAttribPaintTarget()
 }
 
 void
+SceneViewport::setGeoPinNodeProvider(const std::function<NodePtr()>& provider)
+{
+    if (!_imp->geoPin) {
+        _imp->geoPin = std::make_unique<GeoPinTool>(this);
+        _imp->geoPin->setUndoHistory([this]() { return _imp->undoHistory.data(); });
+        _imp->geoPin->setViewerNodeGetter([this]() { return _imp->plateViewerNode.lock(); });
+        _imp->geoPin->setFrame(_imp->frame);
+    }
+    _imp->geoPin->setProvider(provider);
+}
+
+void
+SceneViewport::refreshGeoPinTarget()
+{
+    if (_imp->geoPin) {
+        _imp->geoPin->followTarget();
+    }
+}
+
+bool
+SceneViewport::geoPinPress(double x,
+                           double y)
+{
+    return _imp->geoPin && _imp->geoPin->press(QPointF(x, y));
+}
+
+bool
+SceneViewport::geoPinMove(double x,
+                          double y)
+{
+    return _imp->geoPin && _imp->geoPin->move(QPointF(x, y));
+}
+
+bool
+SceneViewport::geoPinRelease()
+{
+    return _imp->geoPin && _imp->geoPin->release();
+}
+
+bool
+SceneViewport::geoPinAddAt(double x,
+                           double y)
+{
+    if (!_imp->geoPin) {
+        return false;
+    }
+    const int before = property("natronGeoPinPins").toList().size();
+    if (!_imp->geoPin->press(QPointF(x, y))) {
+        return false;
+    }
+    const bool added = property("natronGeoPinPins").toList().size() > before;
+    _imp->geoPin->release();
+
+    return added;
+}
+
+bool
+SceneViewport::geoPinDragTo(int id,
+                            double x,
+                            double y,
+                            int steps)
+{
+    if (!_imp->geoPin) {
+        return false;
+    }
+    _imp->geoPin->publish();
+    std::optional<QPointF> from;
+    for (const QVariant& value : property("natronGeoPinPins").toList()) {
+        const QVariantMap pin = value.toMap();
+        if (pin.value(QString::fromUtf8("id")).toInt() != id) {
+            continue;
+        }
+        QVariantList at = pin.value(QString::fromUtf8("keyWidget")).toList();
+        if (at.size() != 2) {
+            at = pin.value(QString::fromUtf8("projectedWidget")).toList();
+        }
+        if (at.size() == 2) {
+            from = QPointF(at[0].toDouble(), at[1].toDouble());
+        }
+    }
+    if (!from || !_imp->geoPin->press(*from) || (property("natronGeoPinSelected").toInt() != id)) {
+        if (from) {
+            _imp->geoPin->release();
+        }
+
+        return false;
+    }
+    const int count = std::max(1, steps);
+    for (int i = 1; i <= count; ++i) {
+        const double t = double(i) / double(count);
+        _imp->geoPin->move(*from + (QPointF(x, y) - *from) * t);
+    }
+    _imp->geoPin->release();
+
+    return true;
+}
+
+bool
+SceneViewport::geoPinSelect(int id)
+{
+    return _imp->geoPin && _imp->geoPin->selectPin(id);
+}
+
+bool
+SceneViewport::geoPinDeleteSelected()
+{
+    return _imp->geoPin && _imp->geoPin->deleteSelected();
+}
+
+void
+SceneViewport::geoPinRefresh()
+{
+    if (_imp->geoPin) {
+        _imp->geoPin->refresh();
+        _imp->geoPin->publish();
+    }
+}
+
+QVariantList
+SceneViewport::geoPinPixelToWidget(double px,
+                                   double py) const
+{
+    const std::optional<QPointF> at = _imp->geoPin ? _imp->geoPin->pixelToWidget({ px, py }) : std::nullopt;
+
+    return at ? QVariantList { at->x(), at->y() } : QVariantList();
+}
+
+QVariantList
+SceneViewport::geoPinWidgetToPixel(double x,
+                                   double y) const
+{
+    const std::optional<std::array<double, 2>> at = _imp->geoPin ? _imp->geoPin->widgetToPixel(QPointF(x, y)) : std::nullopt;
+
+    return at ? QVariantList { (*at)[0], (*at)[1] } : QVariantList();
+}
+
+void
 SceneViewport::setTransformTarget(const std::shared_ptr<SceneTransformTarget>& target)
 {
     _imp->transformTarget = target;
@@ -20546,7 +23258,7 @@ SceneViewport::setTransformTarget(const std::shared_ptr<SceneTransformTarget>& t
 void
 SceneViewport::setTransformTool(int tool)
 {
-    if (_imp->handle != SceneGizmo::kNoHandle) {
+    if ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->uvHandle != SceneGizmo::kNoHandle)) {
         return;
     }
     followOpenedPaintNode();
@@ -20566,6 +23278,9 @@ SceneViewport::setTransformTool(int tool)
         schedulePaintRefresh();
     }
     publishState();
+    if (_imp->uvMode) {
+        publishUVEditState();
+    }
     update();
 }
 
@@ -20741,6 +23456,149 @@ void
 SceneViewport::setViewedNodeProvider(const std::function<NodePtr()>& provider)
 {
     _imp->viewedNodeProvider = provider;
+}
+
+void
+SceneViewport::setOpenNodesProvider(const std::function<std::vector<NodePtr>()>& provider)
+{
+    _imp->openNodesProvider = provider;
+    update();
+}
+
+void
+SceneViewport::refreshNodeGuides()
+{
+    std::vector<NodePtr> candidates;
+    if (_imp->viewedNodeProvider) {
+        candidates.push_back(_imp->viewedNodeProvider());
+    }
+    if (_imp->openNodesProvider) {
+        const std::vector<NodePtr> open = _imp->openNodesProvider();
+        candidates.insert(candidates.end(), open.begin(), open.end());
+    }
+    std::vector<NodePtr> askerNodes;
+    NodeGuideRequest request;
+    std::vector<U64> key;
+    for (const NodePtr& node : candidates) {
+        if (!node || (std::find(askerNodes.begin(), askerNodes.end(), node) != askerNodes.end())) {
+            continue;
+        }
+        const std::shared_ptr<NativeEffectBase> effect = std::dynamic_pointer_cast<NativeEffectBase>(node->getEffectInstance());
+        if (!effect) {
+            continue;
+        }
+        askerNodes.push_back(node);
+        request.askers.push_back(NodeGuideAsker { node->getFullyQualifiedName(), QString::fromStdString(node->getLabel_mt_safe()), node, effect });
+        key.push_back(U64(reinterpret_cast<std::uintptr_t>(node.get())));
+        key.push_back(node->getHashMarkCount());
+        key.push_back(effect->getKnobsContentGeneration());
+    }
+    if (key != _imp->nodeGuideNodesKey) {
+        _imp->nodeGuideNodesKey = key;
+        _imp->nodeGuideNotes.clear();
+    }
+    if ((_imp->syncedSerial > _imp->nodeGuideSyncedSerial) && (_imp->syncedSerial != _imp->nodeGuideOwnSync)) {
+        _imp->nodeGuideSyncedSerial = _imp->syncedSerial;
+    }
+    if (!request.askers.empty()) {
+        // A solve ending after the frame was first asked about reaches the view as a new sync.
+        key.push_back(U64(std::llround(_imp->frame * 1024.)));
+        key.push_back(_imp->nodeGuideSyncedSerial);
+    }
+    if (key == _imp->nodeGuideKey) {
+        return;
+    }
+    _imp->nodeGuideKey.swap(key);
+    request.serial = ++_imp->nodeGuideSerial;
+    request.frame = _imp->frame;
+    request.cancelled = std::make_shared<std::atomic<bool>>(false);
+    const std::shared_ptr<NodeGuideWork>& work = _imp->nodeGuideWork;
+    if (!work->deliver) {
+        QPointer<SceneViewport> self(this);
+        work->deliver = [self](std::shared_ptr<const NodeGuideResult> result) {
+            QCoreApplication* app = QCoreApplication::instance();
+            if (!app) {
+                return;
+            }
+            QMetaObject::invokeMethod(app, [self, result = std::move(result)]() {
+                if (self) {
+                    self->applyNodeGuides(result->serial, result->frame, result->guides, result->notes);
+                } }, Qt::QueuedConnection);
+        };
+    }
+    if (request.askers.empty()) {
+        {
+            std::lock_guard<std::mutex> lock(work->mutex);
+            work->pending.reset();
+            if (work->latestCancelled) {
+                work->latestCancelled->store(true);
+            }
+        }
+        // Nothing to ask, and nothing to wait for: called from the paint, it applies once it ends.
+        const U64 serial = request.serial;
+        const double frame = request.frame;
+        QMetaObject::invokeMethod(this, [this, serial, frame]() { applyNodeGuides(serial, frame, std::vector<std::pair<std::string, GeoDetailConstPtr>>(), QStringList()); }, Qt::QueuedConnection);
+
+        return;
+    }
+    setProperty("natronGeoNodeGuidePending", true);
+    bool start = false;
+    {
+        std::lock_guard<std::mutex> lock(work->mutex);
+        if (work->latestCancelled) {
+            work->latestCancelled->store(true);
+        }
+        work->latestCancelled = request.cancelled;
+        work->pending = std::move(request);
+        if (!work->running) {
+            work->running = true;
+            start = true;
+        }
+    }
+    if (start) {
+        const std::shared_ptr<NodeGuideWork> job = work;
+        nodeGuidePool()->start([job]() { runNodeGuideWork(job); });
+    }
+} // SceneViewport::refreshNodeGuides
+
+void
+SceneViewport::applyNodeGuides(U64 serial,
+                               double frame,
+                               std::vector<std::pair<std::string, GeoDetailConstPtr>> guides,
+                               const QStringList& notes)
+{
+    if (serial != _imp->nodeGuideSerial) {
+        return;
+    }
+    setProperty("natronGeoNodeGuidePending", false);
+    setProperty("natronGeoNodeGuideFrame", frame);
+    setProperty("natronGeoNodeGuideNotes", notes);
+    const QString joined = notes.join(QLatin1Char('\n'));
+    if (!joined.isEmpty() && (joined != _imp->nodeGuideNotes)) {
+        showTransformMessage(joined);
+        _imp->nodeGuideNotes = joined;
+    }
+    const bool anyGuide = !guides.empty();
+    if (!_imp->geoDisplay->setNodeGuides(std::move(guides)) || _imp->requestedPayload.isEmpty()) {
+        return;
+    }
+    if (anyGuide && !_imp->geoDisplay->hasNodeGuideLayer()) {
+        // The layer joins the stack only through a sync of the payload.
+        const bool externalPending = _imp->syncedSerial < _imp->requestedSerial;
+        requestSync(_imp->requestedPayload, _imp->requestedError);
+        // A sync still pending is replaced by this one, so its landing must count as external.
+        if (!externalPending) {
+            _imp->nodeGuideOwnSync = _imp->requestedSerial;
+        }
+
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_imp->queueMutex);
+        _imp->pendingStageEdit = true;
+    }
+    _imp->queueChanged.notify_one();
+    update();
 }
 
 namespace {
@@ -21007,7 +23865,8 @@ SceneViewport::staleWork() const
     // A frame for the camera alone is left out, as is another delegate's refinement: neither
     // stands for work on what the view shows.
     const bool storm = (imp.renderer.getActiveRendererId() == kRenderDelegateStormId);
-    if (drawable && (imp.renderer.needsBackgroundFrame() || (imp.drawJobsQueued > 0) || (storm && (!imp.renderer.isFillComplete() || imp.renderer.isUploadingBudgetBoxes())))) {
+    // The paused render of the UV view never finishes, so it is no work to wait for.
+    if (drawable && !imp.uvMode && (imp.renderer.needsBackgroundFrame() || (imp.drawJobsQueued > 0) || (storm && (!imp.renderer.isFillComplete() || imp.renderer.isUploadingBudgetBoxes())))) {
         return eStaleWorkRendering;
     }
 
@@ -21174,8 +24033,21 @@ SceneViewport::applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds
 }
 
 void
+SceneViewport::applyFirstFraming(const SceneViewportRenderer::FrameBounds& bounds)
+{
+    if (_imp->renderer.looksThroughExternal(_imp->renderer.getLookThroughCamera())) {
+        _imp->renderer.applyFirstFraming(bounds);
+
+        return;
+    }
+    applyFrameBounds(bounds);
+    endLockOutsideLookThrough();
+}
+
+void
 SceneViewport::setViewMode(SceneViewportRenderer::ViewModeEnum mode)
 {
+    setUVMode(false);
     _imp->renderer.setViewMode(mode);
     endLockOutsideLookThrough();
     publishState();
@@ -22181,6 +25053,7 @@ SceneViewport::releaseView()
     }
     // Releasing the render thread's resources may have made another context current.
     const bool stillCurrent = current && makeCurrent();
+    imp->uvView.releaseGL(stillCurrent);
     imp->releaseComposeTarget(stillCurrent);
     if (stillCurrent) {
         doneCurrent();
@@ -22364,6 +25237,18 @@ SceneViewport::paintOverlayImage()
             break;
         case Implementation::eOverlayContentFull:
             paintOverlay(painter);
+            break;
+        case Implementation::eOverlayContentUV:
+            imp->uvView.paintOverlay(painter, width(), height());
+            syncUVSeamTool();
+            paintUVSeamOverlay(painter);
+            paintUVEditOverlay(painter);
+            paintUVPinOverlay(painter);
+            paintUVLabelOverlay(painter);
+            if (!imp->transformMessage.isEmpty()) {
+                painter.setPen(QColor(240, 170, 80));
+                painter.drawText(rect().adjusted(8, 6, -8, -48), Qt::AlignHCenter | Qt::AlignBottom, imp->transformMessage);
+            }
             break;
         }
         imp->staleCue.paint(painter);
@@ -22652,6 +25537,12 @@ SceneViewport::paintGL()
         _imp->overlayGLReleaseOwed = false;
         _imp->renderer.releaseOverlayGL();
     }
+    if (_imp->uvMode) {
+        paintUV();
+
+        return;
+    }
+    refreshUVSource();
     if (_imp->usesRenderThread && ((_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning)) {
         // A paint outside the hold, as a framebuffer grab: the render thread is making its context or
         // releasing GL objects the overlays and the refinement share, and the next paint after it
@@ -22750,6 +25641,7 @@ SceneViewport::paintGL()
         }
     };
     refreshTransformHandles();
+    refreshNodeGuides();
     followPaintNode();
     {
         // The free camera this paint draws with, for scripts: pivot x, y, z, distance, azimuth,
@@ -22757,7 +25649,7 @@ SceneViewport::paintGL()
         const SceneViewportRenderer::FreeCamera& camera = _imp->renderer.getFreeCamera();
         setProperty("natronSceneFreeCamera", QVariantList { camera.pivot[0], camera.pivot[1], camera.pivot[2], camera.distance, camera.azimuth, camera.elevation, camera.fovY });
         // A tumble turns an axis view to perspective, and keeps an orthographic one.
-        setProperty("natronSceneViewMode", QString::fromUtf8(viewModeName(camera.viewMode)));
+        setProperty("natronSceneViewMode", _imp->uvMode ? viewModeProperty() : QString::fromUtf8(viewModeName(camera.viewMode)));
         // Free navigation stops looking through a camera.
         setProperty("natronSceneLookThrough", QString::fromStdString(_imp->renderer.getLookThroughCamera()));
     }
@@ -23003,6 +25895,11 @@ SceneViewport::paintOverlay(QPainter& painter)
         double viewProjection[16];
         if (_imp->error.isEmpty() && rendererError.isEmpty() && !isComposing() && _imp->renderer.hasScene() && _imp->renderer.getDrawnView(viewProjection, nullptr, nullptr)) {
             _imp->geoDisplay->paintLabels(painter, viewProjection, width(), height(), &labelPaint);
+            paintUVSeams3D(painter, viewProjection);
+            paintUVPins3D(painter, viewProjection);
+        } else if (!_imp->uvPinMarkers3D.isEmpty()) {
+            _imp->uvPinMarkers3D.clear();
+            setProperty("natronSceneUVPinMarkers3D", QVariantList());
         }
         // Markers are sized in logical pixels, from what one spans at the pose's marker depth; a
         // stage camera busy elsewhere keeps the last size.
@@ -23203,6 +26100,9 @@ SceneViewport::paintOverlay(QPainter& painter)
         _imp->attribPaint->drawOverlay(painter, _imp->attribPaintView(this), _imp->cursorPos, _imp->cursorInside, _imp->attribPaintDisplayed());
     } else if (_imp->attribPaint) {
         _imp->attribPaint->publishInactive();
+    }
+    if (_imp->geoPin && _imp->geoPin->target()) {
+        _imp->geoPin->draw(painter);
     }
     if (!_imp->transformMessage.isEmpty()) {
         painter.setPen(QColor(240, 170, 80));
@@ -23936,6 +26836,9 @@ SceneViewport::pressSetsCloneSource(const QPointF& pos,
 void
 SceneViewport::mousePressEvent(QMouseEvent* e)
 {
+    if (uvMousePress(e)) {
+        return;
+    }
     // Another button pressed during a stroke or a paint-through handle drag starts nothing.
     if (_imp->painting || (_imp->throughHandle != PaintThroughHandles::eHandleNone)) {
         e->accept();
@@ -23963,6 +26866,24 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
                 || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, e->button()) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, e->button());
             if (!navigationBinding
                 && _imp->attribPaint->press(_imp->attribPaintView(this), e->position(), 1., paintTimestamp(e), _imp->frame, e->button(), e->modifiers(), false, _imp->attribPaintDisplayed())) {
+                clearGesture();
+                e->accept();
+
+                return;
+            }
+        }
+    }
+    if (_imp->geoPin) {
+        if (_imp->geoPin->isDragging()) {
+            e->accept();
+
+            return;
+        }
+        if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld) {
+            const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
+            const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, e->button())
+                || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, e->button()) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, e->button());
+            if (!navigationBinding && _imp->geoPin->press(e->position())) {
                 clearGesture();
                 e->accept();
 
@@ -24085,6 +27006,9 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
 {
     _imp->cursorPos = e->position();
     _imp->cursorInside = true;
+    if (uvMouseMove(e)) {
+        return;
+    }
     if (e->buttons() == Qt::NoButton) {
         followOpenedPaintNode();
     }
@@ -24106,6 +27030,17 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
         if (_imp->attribPaint->target()) {
             updateOverlay();
         }
+    }
+    if (_imp->geoPin && _imp->geoPin->isDragging()) {
+        // A release that went elsewhere still ends the drag.
+        if (!(e->buttons() & Qt::LeftButton)) {
+            _imp->geoPin->release();
+        } else {
+            _imp->geoPin->move(e->position());
+        }
+        e->accept();
+
+        return;
     }
     const QPoint pos = e->position().toPoint();
     if (_imp->overlayPenHeld) {
@@ -24218,9 +27153,20 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
 void
 SceneViewport::mouseReleaseEvent(QMouseEvent* e)
 {
+    if (uvMouseRelease(e)) {
+        return;
+    }
     if (_imp->attribPaint && _imp->attribPaint->isBusy()) {
         if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
             _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+        }
+        e->accept();
+
+        return;
+    }
+    if (_imp->geoPin && _imp->geoPin->isDragging()) {
+        if (!(e->buttons() & Qt::LeftButton)) {
+            _imp->geoPin->release();
         }
         e->accept();
 
@@ -24925,6 +27871,16 @@ SceneViewport::writeComponentDrag(const SceneTransform::Change& change,
 void
 SceneViewport::writeLiveDrag()
 {
+    if (_imp->uvHandle != SceneGizmo::kNoHandle) {
+        writeUVLiveDrag();
+
+        return;
+    }
+    if (_imp->uvPinDrag >= 0) {
+        writeUVPinLiveDrag();
+
+        return;
+    }
     if ((_imp->handle == SceneGizmo::kNoHandle) || !_imp->handleChanged || !_imp->dragWriteOwed) {
         return;
     }
@@ -25200,6 +28156,12 @@ SceneViewport::leaveEvent(QEvent* e)
     clearHover(false);
     _imp->hoverThrottle.left();
     _imp->cursorInside = false;
+    if (_imp->uvPointerInside) {
+        _imp->uvPointerInside = false;
+        if (_imp->uvMode && _imp->geoDisplay->labelsNearPointer()) {
+            update();
+        }
+    }
     if (_imp->geoDisplay->setPointer(false, 0., 0.)) {
         update();
     } else if (_imp->paintHostNode.lock() || (_imp->attribPaint && _imp->attribPaint->target())) {
@@ -25211,6 +28173,9 @@ SceneViewport::leaveEvent(QEvent* e)
 void
 SceneViewport::wheelEvent(QWheelEvent* e)
 {
+    if (uvWheel(e)) {
+        return;
+    }
     // X11 turns a vertical wheel horizontal while Alt is held.
     const QPoint angle = e->angleDelta();
     const double steps = ((angle.y() != 0) ? angle.y() : angle.x()) / 120.;
@@ -25292,10 +28257,22 @@ SceneViewport::event(QEvent* e)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key())
+            || matchesKeyBinding(kShortcutIDActionViewer3DToggleUVView, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
-            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
+            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
+            || (_imp->uvMode && matchesKeyBinding(kShortcutIDActionViewer3DUVRemovePin, k->modifiers(), k->key()) && (_imp->uvPinDrag < 0) && refreshUVPins()
+                && ((uvPinAtPixel(QPointF(mapFromGlobal(QCursor::pos()))) >= 0) || (_imp->uvPinSelected >= 0)))
+            || (_imp->uvMode && !_imp->uvEditNode.expired()
+                && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0)
+                    || matchesKeyBinding(kShortcutIDActionViewer3DUVPickVertices, k->modifiers(), k->key())
+                    || matchesKeyBinding(kShortcutIDActionViewer3DUVSelectAll, k->modifiers(), k->key())
+                    || matchesKeyBinding(kShortcutIDActionViewer3DUVInvertSelection, k->modifiers(), k->key())
+                    || (uvOperationForKey(k->modifiers(), k->key()) >= 0)))
+            || (_imp->uvMode && !_imp->uvEditNode.expired() && matchesKeyBinding(kShortcutIDActionViewer3DUVTearOff, k->modifiers(), k->key()))
+            || ((_imp->uvSeamTool != 0) && ((k->key() == Qt::Key_Return) || (k->key() == Qt::Key_Enter))
+                && (_imp->componentSelection.type == eGeoComponentEdges) && !_imp->componentSelection.edges.empty())
             || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())
-            || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle))) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
+            || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || _imp->handleDragging())) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
             e->accept();
 
             return true;
@@ -25391,9 +28368,29 @@ SceneViewport::event(QEvent* e)
 void
 SceneViewport::keyPressEvent(QKeyEvent* e)
 {
+    // Not while a button is held: the drag under way belongs to the view it started in.
+    if (matchesKeyBinding(kShortcutIDActionViewer3DToggleUVView, e->modifiers(), e->key()) && (QApplication::mouseButtons() == Qt::NoButton)) {
+        if (!e->isAutoRepeat()) {
+            setUVMode(!_imp->uvMode);
+        }
+        e->accept();
+
+        return;
+    }
+    if (uvSeamKeyPress(e) || uvKeyPress(e)) {
+        return;
+    }
     if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle) && !_imp->handleEndOwed) {
         _imp->dragModifiers = e->modifiers() | Qt::ControlModifier;
         dragHandle(_imp->handleLastPos);
+    }
+    // The UV view keeps the camera looked through, so the pin tool still counts as active there
+    // though its pins are neither drawn nor pickable.
+    if (((e->key() == Qt::Key_Delete) || (e->key() == Qt::Key_Backspace)) && (e->modifiers() == Qt::NoModifier) && !_imp->uvMode && _imp->geoPin && _imp->geoPin->isActive()
+        && _imp->geoPin->deleteSelected()) {
+        e->accept();
+
+        return;
     }
     NodePtr paintNode;
     if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, e->modifiers(), e->key()) && _imp->getPanelPaintNode(&paintNode)) {
@@ -25443,7 +28440,7 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 
         return;
     }
-    if (matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle)))) {
+    if (matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || _imp->handleDragging()))) {
         if (!e->isAutoRepeat()) {
             _imp->snapTapViewMode = viewModeForKey(e->modifiers(), e->key());
             _imp->snapHoldUsed = (_imp->handle != SceneGizmo::kNoHandle);
@@ -25661,7 +28658,7 @@ SceneViewport::keyReleaseEvent(QKeyEvent* e)
 
         return;
     }
-    if (_imp->snapHeld && matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle)))) {
+    if (_imp->snapHeld && matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || _imp->handleDragging()))) {
         if (!e->isAutoRepeat()) {
             setSnapHeld(false);
             if (!_imp->snapHoldUsed && (_imp->snapTapViewMode >= 0)) {
@@ -25709,6 +28706,9 @@ SceneViewport::focusOutEvent(QFocusEvent* e)
     bool attribPainting = false;
     if (_imp->attribPaint) {
         attribPainting = _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+    }
+    if (_imp->geoPin && _imp->geoPin->release()) {
+        attribPainting = true;
     }
     if (painting || attribPainting) {
         clearGesture();
@@ -25894,6 +28894,30 @@ SceneViewport::createDisplayActions()
         });
         _imp->snapActions.push_back(action);
     }
+    for (const UVSnapTargetName& entry : kUVSnapTargets) {
+        QAction* action = new QAction(tr(entry.label), this);
+        action->setObjectName(QString::fromUtf8(entry.actionName));
+        action->setCheckable(true);
+        const QString name = QString::fromLatin1(entry.name);
+        QObject::connect(action, &QAction::triggered, this, [this, name](bool on) { setUVSnapTarget(name, on); });
+        _imp->uvSnapActions.push_back(action);
+    }
+
+    for (const UVAlignEntry& entry : kUVAlignEntries) {
+        QAction* action = new QAction(shortcutText(entry.description), this);
+        action->setObjectName(QString::fromUtf8(entry.actionID));
+        action->setShortcutContext(Qt::WidgetShortcut);
+        const QString mode = QString::fromUtf8(entry.mode);
+        QObject::connect(action, &QAction::triggered, this, [this, mode]() { uvAlign(mode); });
+        _imp->uvAlignActions.push_back(action);
+    }
+    for (const bool even : { false, true }) {
+        QAction* action = new QAction(shortcutText(even ? kShortcutDescActionViewer3DUVStraightenEvenly : kShortcutDescActionViewer3DUVStraighten), this);
+        action->setObjectName(QString::fromUtf8(even ? kShortcutIDActionViewer3DUVStraightenEvenly : kShortcutIDActionViewer3DUVStraighten));
+        action->setShortcutContext(Qt::WidgetShortcut);
+        QObject::connect(action, &QAction::triggered, this, [this, even]() { uvStraighten(even); });
+        _imp->uvStraightenActions.push_back(action);
+    }
     refreshActionShortcuts();
 } // createDisplayActions
 
@@ -25914,6 +28938,12 @@ SceneViewport::refreshActionShortcuts()
     }
     if (!_imp->snapActions.isEmpty()) {
         _imp->snapActions[0]->setShortcut(keySequenceOf(kShortcutIDActionViewer3DToggleSnap));
+    }
+    for (QAction* action : _imp->uvAlignActions) {
+        action->setShortcut(keySequenceOf(action->objectName().toUtf8().constData()));
+    }
+    for (QAction* action : _imp->uvStraightenActions) {
+        action->setShortcut(keySequenceOf(action->objectName().toUtf8().constData()));
     }
 }
 
@@ -26004,7 +29034,11 @@ SceneViewport::syncDisplayActions()
         check(_imp->snapActions[1], snapMode == (int)Settings::eViewer3DSnapModeGrid);
         check(_imp->snapActions[2], snapMode == (int)Settings::eViewer3DSnapModeIncrements);
     }
+    for (int i = 0; (i < _imp->uvSnapActions.size()) && (i < int(std::size(kUVSnapTargets))); ++i) {
+        check(_imp->uvSnapActions[i], settings && settings->getViewerUVSnapTarget(kUVSnapTargets[i].target));
+    }
 
+    _imp->uvEditOpenSynced = isUVEditOpen();
     const QString snapshot = QStringList {
         QString::number(renderer.getDrawMode()),
         QString::number(renderer.getShowGrid()),
@@ -26027,6 +29061,16 @@ SceneViewport::syncDisplayActions()
         QString::number(quintptr(handleNode.get())),
         QString::number(snapOn),
         QString::number(snapMode),
+        QString::number(_imp->uvMode),
+        QString::fromStdString(_imp->uvView.getSource().attribute),
+        QString::number(_imp->uvView.getShowPoints()),
+        QString::number(_imp->uvChecker),
+        QString::number(_imp->uvStretch),
+        QString::number(_imp->uvEditOpenSynced),
+        QString::number(_imp->uvTearOff),
+        QString::number(canUVTearOff()),
+        QString::number(_imp->uvSeamTool),
+        QString::number(_imp->uvSeamAvailableSynced),
     }
                                  .join(QLatin1Char('\n'));
     if (snapshot == _imp->displaySnapshot) {
@@ -26065,6 +29109,187 @@ SceneViewport::getSnapActions() const
 {
     return _imp->snapActions;
 }
+
+const QList<QAction*>&
+SceneViewport::getUVAlignActions() const
+{
+    return _imp->uvAlignActions;
+}
+
+const QList<QAction*>&
+SceneViewport::getUVStraightenActions() const
+{
+    return _imp->uvStraightenActions;
+}
+
+const QList<QAction*>&
+SceneViewport::getUVSnapActions() const
+{
+    return _imp->uvSnapActions;
+}
+
+bool
+SceneViewport::setUVSnapTarget(const QString& target,
+                               bool on)
+{
+    for (const UVSnapTargetName& entry : kUVSnapTargets) {
+        if (target != QLatin1String(entry.name)) {
+            continue;
+        }
+        if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+            if (settings->getViewerUVSnapTarget(entry.target) != on) {
+                settings->setViewerUVSnapTarget(entry.target, on);
+            }
+        }
+        publishSnapState();
+        syncDisplayActions();
+
+        return true;
+    }
+
+    return false;
+}
+
+void
+SceneViewport::setUVSnapGridSpacing(double spacing)
+{
+    // A spacing that is not positive would turn the grid off, and Pixel's fallback with it.
+    if (!(spacing >= 1e-6)) {
+        spacing = 1e-6;
+    }
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        if (settings->getViewerUVSnapGridSpacing() != spacing) {
+            settings->setViewerUVSnapGridSpacing(spacing);
+        }
+    }
+    publishSnapState();
+}
+
+void
+SceneViewport::setUVSnapPixelResolution(int width,
+                                        int height)
+{
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        if ((settings->getViewerUVSnapPixelWidth() != width) || (settings->getViewerUVSnapPixelHeight() != height)) {
+            settings->setViewerUVSnapPixelResolution(std::max(0, width), std::max(0, height));
+        }
+    }
+    publishSnapState();
+}
+
+GeoUVSnapSettings
+SceneViewport::uvSnapSettings() const
+{
+    GeoUVSnapSettings snap;
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+    if (!settings) {
+        return snap;
+    }
+    snap.grid = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetGrid);
+    snap.gridSpacing = settings->getViewerUVSnapGridSpacing();
+    snap.pixel = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetPixel);
+    snap.pixelWidth = settings->getViewerUVSnapPixelWidth();
+    snap.pixelHeight = settings->getViewerUVSnapPixelHeight();
+    if ((snap.pixelWidth > 0) && (snap.pixelHeight <= 0)) {
+        snap.pixelHeight = snap.pixelWidth;
+    } else if ((snap.pixelHeight > 0) && (snap.pixelWidth <= 0)) {
+        snap.pixelWidth = snap.pixelHeight;
+    } else if ((snap.pixelWidth <= 0) && (snap.pixelHeight <= 0)) {
+        const SceneUVTexture& texture = _imp->uvView.getTexture();
+        const bool shown = (_imp->uvTextureInput > 0) && texture.pixels && (texture.width > 0) && (texture.height > 0);
+        snap.pixelWidth = shown ? texture.width : 0;
+        snap.pixelHeight = shown ? texture.height : 0;
+    }
+    snap.tileEdge = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetTileEdge);
+    snap.point = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetPoint);
+    snap.tolerance = kUVSnapTolerancePixels / std::max(1e-12, _imp->uvView.getPixelsPerUnit());
+
+    return snap;
+}
+
+void
+SceneViewport::snapUVHandleChange(double* change,
+                                  double* second)
+{
+    setProperty("natronSceneUVSnapped", QStringList());
+    const GeoUVSnapSettings settings = uvSnapSettings();
+    if (_imp->uvSnapPointsOwed && _imp->uvHandleMesh) {
+        _imp->uvSnapPointsOwed = false;
+        if (settings.point) {
+            _imp->uvSnapPoints = uvSnapPointsOf(*_imp->uvHandleMesh, _imp->uvHandleElements, _imp->uvSnapPointsTakeMoved, settings.tolerance);
+        }
+    }
+    const GeoUVSnapPoints* points = _imp->uvSnapPoints.get();
+    const int handle = _imp->uvHandle;
+    const int axis = SceneGizmo::getHandleAxis(handle);
+    const std::array<double, 2>& pivot = _imp->uvHandlePivot;
+    GeoUVSnapResult result;
+    switch (SceneGizmo::getHandleKind(handle)) {
+    case SceneGizmo::eHandleKindTranslate:
+        if (axis > 1) {
+            return;
+        }
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, pivot), settings, points, axis == 0, axis == 1);
+        *change = result.uv[axis] - pivot[axis];
+        break;
+    case SceneGizmo::eHandleKindPlane:
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, pivot), settings, points);
+        *change = result.uv[0] - pivot[0];
+        *second = result.uv[1] - pivot[1];
+        break;
+    case SceneGizmo::eHandleKindRotate: {
+        const std::array<double, 2>& leading = _imp->uvHandleLeading[2];
+        const double u0 = leading[0] - pivot[0];
+        const double v0 = leading[1] - pivot[1];
+        if ((u0 == 0.) && (v0 == 0.)) {
+            return;
+        }
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, leading), settings, points);
+        const double u1 = result.uv[0] - pivot[0];
+        const double v1 = result.uv[1] - pivot[1];
+        if ((u1 == 0.) && (v1 == 0.)) {
+            return;
+        }
+        // A turn cannot reach every target, so the leading uv turns to face it from the pivot.
+        const double degrees = (std::atan2(v1, u1) - std::atan2(v0, u0)) * 180. / M_PI;
+        *change = degrees + 360. * std::round((*change - degrees) / 360.);
+        break;
+    }
+    case SceneGizmo::eHandleKindScale: {
+        if (axis > 1) {
+            return;
+        }
+        const std::array<double, 2>& leading = _imp->uvHandleLeading[axis];
+        const double start = leading[axis] - pivot[axis];
+        if (std::abs(start) < 1e-12) {
+            return;
+        }
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, leading), settings, points, axis == 0, axis == 1);
+        *change = awayFromZeroScale((result.uv[axis] - pivot[axis]) / start);
+        break;
+    }
+    case SceneGizmo::eHandleKindUniformScale: {
+        const std::array<double, 2>& leading = _imp->uvHandleLeading[2];
+        const double u0 = leading[0] - pivot[0];
+        const double v0 = leading[1] - pivot[1];
+        const double length2 = u0 * u0 + v0 * v0;
+        if (length2 < 1e-24) {
+            return;
+        }
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, leading), settings, points);
+        *change = awayFromZeroScale(((result.uv[0] - pivot[0]) * u0 + (result.uv[1] - pivot[1]) * v0) / length2);
+        break;
+    }
+    }
+    QStringList landed;
+    for (GeoUVSnapTargetEnum target : result.targets) {
+        const QString name = uvSnapTargetName(target);
+        if (!name.isEmpty() && !landed.contains(name)) {
+            landed.push_back(name);
+        }
+    }
+    setProperty("natronSceneUVSnapped", landed);
+} // SceneViewport::snapUVHandleChange
 
 void
 SceneViewport::setSnap(bool snap)
@@ -26113,6 +29338,14 @@ SceneViewport::setSnapHeld(bool held)
             dragHandle(_imp->handleLastPos);
         }
     }
+    if (_imp->uvHandle != SceneGizmo::kNoHandle) {
+        _imp->snapHoldUsed = true;
+        dragUVHandle(_imp->uvHandleLastPos);
+    }
+    if (_imp->uvPinDrag >= 0) {
+        _imp->snapHoldUsed = true;
+        dragUVPin(_imp->uvPinLastPos);
+    }
     publishSnapState();
 }
 
@@ -26125,6 +29358,17 @@ SceneViewport::publishSnapState()
     setProperty("natronSceneSnap", isSnapping());
     setProperty("natronSceneSnapHeld", _imp->snapHeld);
     setProperty("natronSceneSnapMode", QString::fromUtf8(increments ? "increments" : "grid"));
+    QStringList targets;
+    for (const UVSnapTargetName& entry : kUVSnapTargets) {
+        if (settings && settings->getViewerUVSnapTarget(entry.target)) {
+            targets.push_back(QString::fromLatin1(entry.name));
+        }
+    }
+    setProperty("natronSceneUVSnapTargets", targets);
+    const GeoUVSnapSettings uv = uvSnapSettings();
+    setProperty("natronSceneUVSnapGridSpacing", uv.gridSpacing);
+    const bool pixels = (uv.pixelWidth > 0) && (uv.pixelHeight > 0);
+    setProperty("natronSceneUVSnapPixelResolution", pixels ? QVariantList { uv.pixelWidth, uv.pixelHeight } : QVariantList());
 }
 
 const QList<QAction*>&
@@ -26194,6 +29438,26 @@ SceneViewport::populateRendererMenu(QMenu* renderers)
     }
 } // populateRendererMenu
 
+namespace {
+// The GeoPin node's camera, which is no prim of the stage, so that a view navigated off it can
+// look through it again.
+void
+addGeoPinCameraAction(QMenu* menu,
+                      QActionGroup* group,
+                      GeoPinTool* tool)
+{
+    const QString label = tool ? tool->lookThroughLabel() : QString();
+    if (label.isEmpty()) {
+        return;
+    }
+    QAction* action = menu->addAction(label);
+    action->setCheckable(true);
+    action->setChecked(tool->looksThrough());
+    action->setActionGroup(group);
+    QObject::connect(action, &QAction::triggered, tool, [tool]() { tool->lookThroughAgain(); });
+}
+} // anonymous namespace
+
 void
 SceneViewport::populateLookThroughMenu(QMenu* lookThrough)
 {
@@ -26227,6 +29491,7 @@ SceneViewport::populateLookThroughMenu(QMenu* lookThrough)
             setLookThroughCamera(qpath);
         });
     }
+    addGeoPinCameraAction(lookThrough, cameras, _imp->geoPin.get());
     // Looking through a camera and locking to it in one pick.
     if (paths.size() > 1) {
         lookThrough->addSeparator();
@@ -26263,6 +29528,2803 @@ SceneViewport::populateViewMenu(QMenu* views)
     }
 }
 
+bool
+SceneViewport::isUVMode() const
+{
+    return _imp->uvMode;
+}
+
+QString
+SceneViewport::getUVAttribute() const
+{
+    return QString::fromStdString(_imp->uvAttribute);
+}
+
+bool
+SceneViewport::getShowUVPoints() const
+{
+    return _imp->uvView.getShowPoints();
+}
+
+void
+SceneViewport::setUVMode(bool on)
+{
+    if (on == _imp->uvMode) {
+        return;
+    }
+    if (on) {
+        closePaintSession();
+        // The UV view takes every press and release from here on, so a pin drag would never end.
+        if (_imp->geoPin) {
+            _imp->geoPin->release();
+        }
+    }
+    _imp->uvMode = on;
+    _imp->uvPanning = false;
+    if (on) {
+        _imp->uvPausedRefinement = !_imp->renderer.getRefineStatus().stopped;
+        if (_imp->uvPausedRefinement) {
+            _imp->renderer.setRefinementPaused(true);
+        }
+        _imp->renderer.stopBackgroundFrame();
+        refreshUVSource();
+        refreshUVTexture();
+    } else {
+        refreshUVTexture();
+        if (_imp->uvPausedRefinement) {
+            _imp->renderer.setRefinementPaused(false);
+            _imp->uvPausedRefinement = false;
+        }
+        publishRefineState();
+        onFrameHoldCleared();
+        refreshComponentHighlight();
+    }
+    publishState();
+    publishUVState();
+    syncDisplayActions();
+    update();
+}
+
+void
+SceneViewport::setUVAttribute(const QString& name)
+{
+    const std::string attribute = name.toStdString();
+    if (attribute == _imp->uvAttribute) {
+        return;
+    }
+    _imp->uvAttribute = attribute;
+    refreshUVSource();
+    publishUVState();
+    update();
+}
+
+int
+SceneViewport::getUVTextureInputCount() const
+{
+    const NodePtr viewer = _imp->uvTextureViewer.lock();
+    if (viewer) {
+        return viewer->getEffectInstance() ? viewer->getEffectInstance()->getNInputs() : 0;
+    }
+    for (const QWidget* w = parentWidget(); w; w = w->parentWidget()) {
+        if (const ViewerTab* tab = dynamic_cast<const ViewerTab*>(w)) {
+            const ViewerInstance* instance = tab->getInternalNode();
+            const NodePtr node = instance ? instance->getNode() : NodePtr();
+
+            return node ? node->getNInputs() : 0;
+        }
+    }
+
+    return 0;
+}
+
+int
+SceneViewport::getUVTextureInput() const
+{
+    return _imp->uvTextureInput;
+}
+
+double
+SceneViewport::getUVTextureOpacity() const
+{
+    return _imp->uvTextureOpacity;
+}
+
+void
+SceneViewport::setUVTextureInput(int input)
+{
+    input = std::max(0, std::min(input, getUVTextureInputCount()));
+    if (input == _imp->uvTextureInput) {
+        return;
+    }
+    _imp->uvTextureInput = input;
+    refreshUVTexture();
+    publishUVState();
+    publishSnapState();
+    update();
+}
+
+void
+SceneViewport::setUVTextureOpacity(double opacity)
+{
+    opacity = std::max(0., std::min(opacity, 1.));
+    if (opacity == _imp->uvTextureOpacity) {
+        return;
+    }
+    _imp->uvTextureOpacity = opacity;
+    _imp->uvView.setTextureOpacity(opacity);
+    publishUVState();
+    update();
+}
+
+namespace {
+
+// Applies a display transform to rows of RGBA floats on a pool thread, as the scene grade does a pixel: gain, the transform, then gamma.
+SceneUVDisplayFunction
+makeUVDisplayFunction(const OCIO_NAMESPACE::ConstProcessorRcPtr& processor,
+                      double gain,
+                      double gamma)
+{
+    OCIO_NAMESPACE::ConstCPUProcessorRcPtr cpu;
+    if (processor) {
+        cpu = processor->getDefaultCPUProcessor();
+    }
+
+    return [cpu, gain, gamma](float* rgba, int width, int rows) {
+        const std::size_t count = std::size_t(width) * std::size_t(rows);
+        for (std::size_t i = 0; i < count; ++i) {
+            float* p = rgba + i * 4;
+            for (int c = 0; c < 4; ++c) {
+                // NaN reads as 0 and +-Inf as +-65504, so a bad pixel never reaches the display transform.
+                p[c] = std::isnan(p[c]) ? 0.f : std::min(std::max(p[c], -65504.f), 65504.f);
+            }
+            for (int c = 0; c < 3; ++c) {
+                p[c] *= float(gain);
+            }
+        }
+        if (cpu) {
+            OCIO_NAMESPACE::PackedImageDesc image(rgba, width, rows, OCIO_NAMESPACE::CHANNEL_ORDERING_RGBA);
+            cpu->apply(image);
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            float* p = rgba + i * 4;
+            for (int c = 0; c < 3; ++c) {
+                float shown = p[c];
+                if (!cpu) {
+                    const float v = std::max(shown, 0.f);
+                    shown = (v <= 0.0031308f) ? v * 12.92f : 1.055f * std::pow(v, 1.f / 2.4f) - 0.055f;
+                }
+                if (gamma <= 0.) {
+                    p[c] = (shown >= 1.f) ? 1.f : 0.f;
+                } else {
+                    p[c] = std::pow(std::max(shown, 0.f), float(1. / gamma));
+                }
+            }
+        }
+    };
+}
+
+} // anonymous namespace
+
+void
+SceneViewport::refreshUVTexture()
+{
+    ViewerInstance* viewer = nullptr;
+    for (const QWidget* w = parentWidget(); w && !viewer; w = w->parentWidget()) {
+        if (const ViewerTab* tab = dynamic_cast<const ViewerTab*>(w)) {
+            viewer = tab->getInternalNode();
+        }
+    }
+    const NodePtr viewerNode = viewer ? viewer->getNode() : NodePtr();
+    if (viewerNode != _imp->uvTextureViewer.lock()) {
+        QObject::disconnect(_imp->uvTextureConnection);
+        _imp->uvTextureViewer = viewerNode;
+        if (viewer && viewer->getRenderEngine()) {
+            // An edit upstream of any input asks for a render of the current frame, which may give the image another content.
+            _imp->uvTextureConnection = QObject::connect(viewer->getRenderEngine().get(), &RenderEngine::currentFrameRenderRequestPosted, this, &SceneViewport::refreshUVTexture);
+        }
+    }
+    NodePtr source;
+    if (viewer && !_imp->closing && _imp->uvMode && (_imp->uvTextureInput > 0) && viewerNode && (_imp->uvTextureInput <= viewerNode->getNInputs())) {
+        const EffectInstancePtr connected = viewer->getInput(_imp->uvTextureInput - 1);
+        source = connected ? connected->getNode() : NodePtr();
+    }
+    _imp->uvView.setTextureOpacity(_imp->uvTextureOpacity);
+    if (!source) {
+        _imp->uvTextureGeneration->fetch_add(1);
+        _imp->uvTextureAgain = false;
+        _imp->uvTextureNode.reset();
+        if (_imp->uvView.getTexture().pixels || !_imp->uvView.getTexture().sourceName.empty()) {
+            _imp->uvView.setTexture(SceneUVTexture());
+            publishUVState();
+            update();
+        }
+
+        return;
+    }
+    const double frame = _imp->frame;
+    const bool other = (source != _imp->uvTextureNode.lock()) || (frame != _imp->uvTextureFrame) || _imp->uvDisplayStale;
+    if (_imp->uvTextureRunning) {
+        if (other) {
+            _imp->uvTextureGeneration->fetch_add(1);
+        }
+        _imp->uvTextureAgain = true;
+
+        return;
+    }
+    // A shown image of another display transform is not the one a fetch of the same uri would leave.
+    const std::string shownUri = (_imp->uvView.getTexture().pixels && !_imp->uvDisplayStale && (source == _imp->uvTextureNode.lock()) && (frame == _imp->uvTextureFrame))
+        ? _imp->uvView.getTexture().uri
+        : std::string();
+    _imp->uvDisplayStale = false;
+    _imp->uvTextureNode = source;
+    _imp->uvTextureFrame = frame;
+    _imp->uvTextureRunning = true;
+    const unsigned long long generation = _imp->uvTextureGeneration->load();
+    const std::shared_ptr<std::atomic<unsigned long long>> latest = _imp->uvTextureGeneration;
+    const NodeWPtr weakSource = source;
+    const NodeWPtr weakViewer = viewerNode;
+    const SceneUVDisplayFunction display = makeUVDisplayFunction(_imp->uvDisplayProcessor, _imp->uvDisplayGain, _imp->uvDisplayGamma);
+    _imp->uvTextureWatcher->setFuture(QtConcurrent::run([weakSource, weakViewer, frame, shownUri, display, generation, latest]() {
+        SceneUVTextureFetch fetch = sceneUVFetchTexture(weakSource, weakViewer, frame, shownUri, display, [latest, generation]() { return latest->load() != generation; });
+        fetch.generation = generation;
+
+        return fetch;
+    }));
+}
+
+void
+SceneViewport::setShowUVPoints(bool show)
+{
+    if (show == _imp->uvView.getShowPoints()) {
+        return;
+    }
+    _imp->uvView.setShowPoints(show);
+    syncDisplayActions();
+    publishUVState();
+    update();
+}
+
+void
+SceneViewport::frameUVTiles()
+{
+    _imp->uvView.frameTiles(width(), height());
+    publishUVState();
+    update();
+}
+
+void
+SceneViewport::populateUVAttributeMenu(QMenu* menu)
+{
+    resetMenu(menu);
+    const SceneUVSource& source = _imp->uvView.getSource();
+    const bool toolChooses = !uvToolSourceAttribute().empty();
+    if (toolChooses) {
+        QAction* note = menu->addAction(tr("Set by %1's UV Attribute").arg(QString::fromStdString(uvToolNode()->getLabel())));
+        note->setEnabled(false);
+        menu->addSeparator();
+    }
+    QActionGroup* names = new QActionGroup(menu);
+    for (const std::string& name : source.attributes) {
+        const QString qname = QString::fromStdString(name);
+        QAction* action = menu->addAction(qname);
+        action->setCheckable(true);
+        action->setChecked(name == source.attribute);
+        action->setEnabled(!toolChooses);
+        action->setActionGroup(names);
+        QObject::connect(action, &QAction::triggered, this, [this, qname]() {
+            setUVAttribute(qname);
+        });
+    }
+    if (source.attributes.empty()) {
+        QAction* none = menu->addAction(_imp->uvView.isPending() ? tr("Reading...") : tr("No UV Attribute"));
+        none->setEnabled(false);
+    }
+    menu->addSeparator();
+    QAction* points = menu->addAction(tr("Show Points"));
+    points->setCheckable(true);
+    points->setChecked(_imp->uvView.getShowPoints());
+    QObject::connect(points, &QAction::toggled, this, [this](bool show) {
+        setShowUVPoints(show);
+    });
+}
+
+namespace {
+const char* const kUVStretchNames[] = { "off", "area", "angle" };
+}
+
+QString
+SceneViewport::getUVStretchMode() const
+{
+    return QString::fromLatin1(kUVStretchNames[_imp->uvStretch]);
+}
+
+void
+SceneViewport::setUVStretchMode(const QString& mode)
+{
+    SceneUVStretchEnum value = eSceneUVStretchOff;
+    if (mode.compare(QLatin1String("area"), Qt::CaseInsensitive) == 0) {
+        value = eSceneUVStretchArea;
+    } else if (mode.compare(QLatin1String("angle"), Qt::CaseInsensitive) == 0) {
+        value = eSceneUVStretchAngle;
+    }
+    if (value == _imp->uvStretch) {
+        return;
+    }
+    _imp->uvStretch = value;
+    _imp->uvView.setStretchMode(value);
+    refreshUVSource();
+    refreshStretchOverrides();
+    publishUVState();
+    syncDisplayActions();
+    update();
+}
+
+namespace {
+GfVec3f
+stretchColour(const SceneUVFaceStretch& faces,
+              std::size_t face,
+              SceneUVStretchEnum mode)
+{
+    if ((face >= faces.faceCount()) || !faces.measured[face]) {
+        return GfVec3f(0.5f);
+    }
+    const GeoStretchColor c = (mode == eSceneUVStretchArea) ? geoStretchAreaColor(faces.areaRatio[face]) : geoStretchAngleColor(faces.angleDistortion[face]);
+
+    return GfVec3f(c.r, c.g, c.b);
+}
+
+struct StretchMeshInput {
+    std::string path;
+    std::shared_ptr<const SceneUVFaceStretch> faces;
+    std::shared_ptr<const GeoUsdConvert> nativeConvert;
+};
+
+std::shared_ptr<const SceneUVOverrides>
+buildStretchOverrides(const std::vector<StretchMeshInput>& meshes,
+                      SceneUVStretchEnum mode)
+{
+    auto out = std::make_shared<SceneUVOverrides>();
+    for (const StretchMeshInput& mesh : meshes) {
+        if (!mesh.faces) {
+            continue;
+        }
+        const SceneUVFaceStretch& faces = *mesh.faces;
+        if (!mesh.nativeConvert) {
+            if (!SdfPath::IsValidPathString(mesh.path)) {
+                continue;
+            }
+            SceneDisplayOverride entry;
+            entry.displayColor.resize(faces.faceCount());
+            GfVec3f* colours = entry.displayColor.data();
+            for (std::size_t face = 0; face < faces.faceCount(); ++face) {
+                colours[face] = stretchColour(faces, face, mode);
+            }
+            entry.interpolation = UsdGeomTokens->uniform;
+            out->stage[SdfPath(mesh.path)] = std::move(entry);
+            continue;
+        }
+        const GeoUsdConvert& convert = *mesh.nativeConvert;
+        const GeoDetailConstPtr detail = convert.detail();
+        if (!detail) {
+            continue;
+        }
+        // partitionElementValues() takes primitive values in dense order, the faces are by offset.
+        const GeoIndexMap& map = detail->indexMap(eGeoAttribClassPrimitive);
+        std::vector<GfVec3f> dense(std::size_t(map.size()), GfVec3f(0.5f));
+        for (GeoOffset offset = 0; offset < map.offsetSize(); ++offset) {
+            if (map.isLive(offset)) {
+                dense[std::size_t(map.indexFromOffset(offset))] = stretchColour(faces, std::size_t(offset), mode);
+            }
+        }
+        for (std::size_t part = 0; part < convert.partitionCount(); ++part) {
+            if (convert.partitionKind(part) != eGeoUsdPrimMesh) {
+                continue;
+            }
+            GeoUsdConvert::ElementValues values = convert.partitionElementValues(part, eGeoAttribClassPrimitive, dense);
+            if (values.interpolation.IsEmpty()) {
+                continue;
+            }
+            SceneDisplayOverride& entry = out->native[convert.partitionPath(part)];
+            entry.displayColor = std::move(values.values);
+            entry.interpolation = values.interpolation;
+        }
+        out->nativeConvert = mesh.nativeConvert;
+    }
+
+    return out;
+}
+} // anonymous namespace
+
+void
+SceneViewport::refreshStretchOverrides()
+{
+    if (!_imp->stretchWatcher || _imp->closing) {
+        return;
+    }
+    if (_imp->uvStretch == eSceneUVStretchOff) {
+        ++_imp->stretchGeneration;
+        _imp->stretchAgain = false;
+        _imp->renderer.setStretchOverrides(std::shared_ptr<const SceneUVOverrides>());
+        update();
+
+        return;
+    }
+    if (_imp->stretchRunning) {
+        _imp->stretchAgain = true;
+
+        return;
+    }
+    std::vector<StretchMeshInput> meshes;
+    for (const SceneUVMesh& mesh : _imp->uvView.getSource().meshes) {
+        meshes.push_back(StretchMeshInput { mesh.path, mesh.faces, mesh.nativeConvert });
+    }
+    const SceneUVStretchEnum mode = _imp->uvStretch;
+    _imp->stretchRunning = true;
+    _imp->stretchRunningGeneration = ++_imp->stretchGeneration;
+    _imp->stretchWatcher->setFuture(QtConcurrent::run([meshes = std::move(meshes), mode]() {
+        return buildStretchOverrides(meshes, mode);
+    }));
+}
+
+bool
+SceneViewport::getUVChecker() const
+{
+    return _imp->uvChecker;
+}
+
+void
+SceneViewport::setUVChecker(bool on)
+{
+    if (on == _imp->uvChecker) {
+        return;
+    }
+    _imp->uvChecker = on;
+    refreshUVSource();
+    refreshCheckerOverrides();
+    publishUVState();
+    syncDisplayActions();
+    update();
+}
+
+double
+SceneViewport::getUVCheckerOpacity() const
+{
+    return _imp->uvCheckerOpacity;
+}
+
+void
+SceneViewport::setUVCheckerOpacity(double opacity)
+{
+    opacity = std::max(0., std::min(opacity, 1.));
+    if (opacity == _imp->uvCheckerOpacity) {
+        return;
+    }
+    _imp->uvCheckerOpacity = opacity;
+    _imp->uvView.setCheckerOpacity(opacity);
+    if (_imp->uvChecker) {
+        refreshCheckerOverrides();
+    }
+    publishUVState();
+    update();
+}
+
+void
+SceneViewport::refreshCheckerOverrides()
+{
+    if (_imp->closing) {
+        return;
+    }
+    if (!_imp->uvChecker) {
+        _imp->renderer.setCheckerOverrides(std::shared_ptr<const SceneUVOverrides>());
+        _imp->uvView.setCheckerTiles(std::vector<int>());
+        _imp->checkerImages = SceneUVCheckerImages();
+        update();
+
+        return;
+    }
+    const std::vector<int> tiles = sceneUVCheckerTiles(_imp->uvView.getOccupiedSpans());
+    if ((tiles != _imp->checkerImages.tiles) && !_imp->checkerRunning && _imp->checkerWatcher) {
+        _imp->checkerRunning = true;
+        _imp->checkerWatcher->setFuture(QtConcurrent::run([tiles]() { return sceneUVWriteChecker(tiles); }));
+    }
+    // One entry a mesh, the texture coordinates staying on the prim, so this is cheap enough here.
+    auto out = std::make_shared<SceneUVOverrides>();
+    for (const SceneUVMesh& mesh : _imp->uvView.getSource().meshes) {
+        if (mesh.primvar.empty()) {
+            continue;
+        }
+        SceneDisplayOverride entry;
+        entry.checkerPrimvar = TfToken(mesh.primvar);
+        if (!mesh.nativeConvert) {
+            if (SdfPath::IsValidPathString(mesh.path)) {
+                out->stage[SdfPath(mesh.path)] = entry;
+            }
+            continue;
+        }
+        const GeoUsdConvert& convert = *mesh.nativeConvert;
+        for (std::size_t part = 0; part < convert.partitionCount(); ++part) {
+            if (convert.partitionKind(part) == eGeoUsdPrimMesh) {
+                out->native[convert.partitionPath(part)] = entry;
+            }
+        }
+        out->nativeConvert = mesh.nativeConvert;
+    }
+    out->checkerTexture = _imp->checkerImages.texture;
+    out->checkerOpacity = _imp->uvCheckerOpacity;
+    _imp->renderer.setCheckerOverrides(out);
+    update();
+}
+
+void
+SceneViewport::paintUV()
+{
+    refreshUVSource();
+    float background[3];
+    _imp->renderer.getBackgroundColor(background);
+    _imp->uvView.setSelection(_imp->renderer.getSelectedPrims(), _imp->renderer.getSelectedPrimsIn(_imp->uvNativeRead.convert));
+    refreshUVEdit();
+    refreshUVPins();
+    if (isUVEditOpen() != _imp->uvEditOpenSynced) {
+        QTimer::singleShot(0, this, [this]() { syncDisplayActions(); });
+    }
+    if (_imp->uvTextureInput > 0) {
+        const NodePtr viewerNode = _imp->uvTextureViewer.lock();
+        const EffectInstancePtr viewerEffect = viewerNode ? viewerNode->getEffectInstance() : EffectInstancePtr();
+        const EffectInstancePtr connected = (viewerEffect && (_imp->uvTextureInput <= viewerEffect->getNInputs())) ? viewerEffect->getInput(_imp->uvTextureInput - 1) : EffectInstancePtr();
+        // Another node on the input, which no render request announces.
+        if ((connected ? connected->getNode() : NodePtr()) != _imp->uvTextureNode.lock()) {
+            refreshUVTexture();
+        }
+    }
+    _imp->uvView.draw(width(), height(), background);
+    if (_imp->uvView.isCheckerPending()) {
+        QMetaObject::invokeMethod(this, [this]() { update(); }, Qt::QueuedConnection);
+    }
+    _imp->overlayContent = Implementation::eOverlayContentUV;
+}
+
+namespace {
+// The primvar a native uv attribute becomes when the geometry goes to USD, as GeoUsdConvert names it.
+std::string
+nativeUVPrimvarName(const GeoDetail& detail,
+                    const std::string& attribute,
+                    bool translateUvToSt)
+{
+    if (attribute.empty()) {
+        return std::string();
+    }
+    if ((attribute == "uv") && translateUvToSt) {
+        for (GeoAttribClassEnum cls : { eGeoAttribClassVertex, eGeoAttribClassPoint }) {
+            const GeoAttribute* uv = detail.findAttribute(cls, attribute);
+            if (uv && (uv->storage() == eGeoStorageFloat32) && ((uv->tupleSize() == 2) || (uv->tupleSize() == 3))) {
+                return "st";
+            }
+            if (uv) {
+                break;
+            }
+        }
+    }
+
+    return TfMakeValidIdentifier(attribute);
+}
+} // anonymous namespace
+
+void
+SceneViewport::refreshUVSource()
+{
+    if ((!_imp->uvMode && (_imp->uvStretch == eSceneUVStretchOff) && !_imp->uvChecker) || !_imp->uvReadWatcher || _imp->closing) {
+        return;
+    }
+    Implementation::UVReadKey key;
+    key.valid = true;
+    key.stageEdits = _imp->renderer.getStageEditCount();
+    key.loadEdits = _imp->renderer.getStageLoadEditCount();
+    key.syncSerial = _imp->renderer.getStageSyncSerial();
+    key.timeCode = _imp->renderer.getTimeCode();
+    key.attribute = uvToolSourceAttribute();
+    if (key.attribute.empty()) {
+        key.attribute = _imp->uvAttribute;
+    }
+    const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+    key.detail = convert ? convert->detail() : GeoDetailConstPtr();
+    if (key == _imp->uvReadKey) {
+        return;
+    }
+    if (_imp->uvReadWatcher->isRunning()) {
+        // The finished read asks for a paint, which comes back here for this one.
+        return;
+    }
+    // Playback over meshes that do not move needs no read at all.
+    if (key.sameButTime(_imp->uvReadKey) && _imp->uvStageRead.valid && !_imp->uvStageRead.timeVarying) {
+        _imp->uvReadKey = key;
+
+        return;
+    }
+    _imp->uvReadKey = key;
+    _imp->uvView.setPending(true);
+    const SceneViewportRenderer* renderer = &_imp->renderer;
+    const std::string chosen = key.attribute;
+    const UVNativeRead previousNative = _imp->uvNativeRead;
+    const SceneUVStageRead previousStage = _imp->uvStageRead;
+    _imp->uvReadWatcher->setFuture(QtConcurrent::run([renderer, convert, chosen, previousNative, previousStage]() {
+        UVReadResult result;
+        const GeoDetailConstPtr detail = convert ? convert->detail() : GeoDetailConstPtr();
+        std::string skipUnder;
+        if (detail) {
+            result.native.names = geoUVAttributeNames(*detail);
+            skipUnder = convert->options().rootPath.GetString();
+        }
+        result.stage = renderer->readUVMeshes(chosen, result.native.names, skipUnder, previousStage);
+        result.native.convert = convert;
+        result.native.detail = detail;
+        result.native.valid = true;
+        if (detail) {
+            result.native.attribute = sceneUVSourceAttribute(chosen, result.native.names, result.stage.names);
+        }
+        if (previousNative.valid && (previousNative.convert == convert) && (previousNative.detail == detail) && (previousNative.attribute == result.native.attribute)) {
+            result.nativeUnchanged = true;
+            result.native.hash = previousNative.hash;
+
+            return result;
+        }
+        if (detail && !result.native.attribute.empty()) {
+            SceneUVMesh mesh;
+            mesh.path = skipUnder;
+            mesh.primvar = nativeUVPrimvarName(*detail, result.native.attribute, convert->options().translateUvToSt);
+            mesh.data = geoExtractUVView(*detail, result.native.attribute);
+            mesh.faces = sceneUVFaceStretch(mesh.data, std::size_t(detail->indexMap(eGeoAttribClassPrimitive).offsetSize()));
+            mesh.nativeConvert = convert;
+            std::size_t primitives = 0;
+            for (std::size_t i = 0; i < convert->partitionCount(); ++i) {
+                for (std::size_t offset : convert->partitionPrimitives(i)) {
+                    primitives = std::max(primitives, offset + 1);
+                }
+            }
+            mesh.facePart.assign(primitives, -1);
+            for (std::size_t i = 0; i < convert->partitionCount(); ++i) {
+                mesh.partPaths.push_back(convert->partitionPath(i).GetString());
+                for (std::size_t offset : convert->partitionPrimitives(i)) {
+                    mesh.facePart[offset] = std::int32_t(i);
+                }
+            }
+            result.nativeMeshes.push_back(std::move(mesh));
+        }
+        result.native.hash = sceneUVMeshesHash(result.nativeMeshes);
+
+        return result;
+    }));
+    publishUVState();
+} // SceneViewport::refreshUVSource
+
+void
+SceneViewport::publishUVState()
+{
+    const SceneUVView& view = _imp->uvView;
+    const SceneUVSource& source = view.getSource();
+    setProperty("natronSceneUVMode", _imp->uvMode);
+    setProperty("natronSceneViewMode", viewModeProperty());
+    setProperty("natronSceneUVAttribute", QString::fromStdString(source.attribute));
+    QStringList attributes;
+    for (const std::string& name : source.attributes) {
+        attributes.push_back(QString::fromStdString(name));
+    }
+    setProperty("natronSceneUVAttributes", attributes);
+    // Runs of occupied tiles, [u tile, first v tile, last v tile] each: a tall layout spans more
+    // tiles than a list of them could hold.
+    QVariantList spans;
+    for (const GeoUDIMSpan& span : view.getOccupiedSpans()) {
+        spans.push_back(QVariantList { span.uTile, span.vFirst, span.vLast });
+    }
+    setProperty("natronSceneUVTileSpans", spans);
+    QStringList meshes;
+    for (const SceneUVMesh& mesh : source.meshes) {
+        meshes.push_back(QString::fromStdString(mesh.path));
+    }
+    setProperty("natronSceneUVMeshes", meshes);
+    setProperty("natronSceneUVSegments", QVariant::fromValue<qulonglong>(view.getSegmentCount()));
+    setProperty("natronSceneUVTriangles", QVariant::fromValue<qulonglong>(view.getTriangleCount()));
+    // Centre u, centre v and logical pixels per uv unit.
+    setProperty("natronSceneUVView", QVariantList { view.getCentreU(), view.getCentreV(), view.getPixelsPerUnit() });
+    setProperty("natronSceneUVPoints", view.getShowPoints());
+    setProperty("natronSceneUVStretchMode", getUVStretchMode());
+    setProperty("natronSceneUVChecker", _imp->uvChecker);
+    setProperty("natronSceneUVCheckerOpacity", _imp->uvCheckerOpacity);
+    {
+        QVariantList tiles;
+        for (int tile : _imp->checkerImages.tiles) {
+            tiles.push_back(tile);
+        }
+        setProperty("natronSceneUVCheckerTiles", tiles);
+        setProperty("natronSceneUVCheckerTexture", QString::fromStdString(_imp->checkerImages.texture));
+        setProperty("natronSceneUVCheckerDrawn", int(_imp->uvView.getCheckerTiles().size()));
+    }
+    setProperty("natronSceneUVPending", view.isPending());
+    const SceneUVTexture& texture = view.getTexture();
+    setProperty("natronSceneUVTextureInput", _imp->uvTextureInput);
+    setProperty("natronSceneUVTextureOpacity", _imp->uvTextureOpacity);
+    setProperty("natronSceneUVTextureSource", QString::fromStdString(texture.pixels ? texture.sourceName : std::string()));
+    setProperty("natronSceneUVTextureWidth", texture.pixels ? texture.width : 0);
+    setProperty("natronSceneUVTextureHeight", texture.pixels ? texture.height : 0);
+    publishUVEditState();
+}
+
+QString
+SceneViewport::viewModeProperty() const
+{
+    return _imp->uvMode ? QStringLiteral("uv") : QString::fromUtf8(viewModeName(_imp->renderer.getViewMode()));
+}
+
+bool
+SceneViewport::uvMousePress(QMouseEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    const bool pan = (e->button() == Qt::MiddleButton) || ((e->button() == Qt::LeftButton) && (e->modifiers() & Qt::AltModifier));
+    if (pan) {
+        _imp->uvPanning = true;
+        _imp->uvLastPos = e->position();
+    } else if ((e->button() == Qt::LeftButton) && (_imp->uvSeamTool != 0) && (_imp->uvHandle == SceneGizmo::kNoHandle) && (_imp->uvPinDrag < 0) && refreshUVSeams() && _imp->uvSeamMesh) {
+        const Qt::KeyboardModifiers modifiers = e->modifiers() & ~Qt::KeypadModifier;
+        int mode = eUVSelectReplace;
+        if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DUVRemoveFromSelection, modifiers, Qt::LeftButton)) {
+            mode = eUVSelectRemove;
+        } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DAddToSelection, modifiers, Qt::LeftButton)) {
+            mode = eUVSelectAdd;
+        } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DToggleSelection, modifiers, Qt::LeftButton)) {
+            mode = eUVSelectToggle;
+        }
+        _imp->uvSeamPressing = true;
+        _imp->uvPressing = true;
+        _imp->uvBoxing = false;
+        _imp->uvPressMode = mode;
+        _imp->uvPressPos = _imp->uvBoxPos = e->position();
+    } else if ((e->button() == Qt::LeftButton) && (_imp->uvHandle == SceneGizmo::kNoHandle) && refreshUVEdit()) {
+        if (!beginUVHandleDrag(e->position(), e->modifiers())) {
+            const Qt::KeyboardModifiers modifiers = e->modifiers() & ~Qt::KeypadModifier;
+            int mode = eUVSelectReplace;
+            if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DUVRemoveFromSelection, modifiers, Qt::LeftButton)) {
+                mode = eUVSelectRemove;
+            } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DAddToSelection, modifiers, Qt::LeftButton)) {
+                mode = eUVSelectAdd;
+            } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DToggleSelection, modifiers, Qt::LeftButton)) {
+                mode = eUVSelectToggle;
+            }
+            _imp->uvPressing = true;
+            _imp->uvBoxing = false;
+            _imp->uvPressMode = mode;
+            _imp->uvPressPos = _imp->uvBoxPos = e->position();
+        }
+    } else if ((e->button() == Qt::LeftButton) && (_imp->uvPinDrag < 0) && refreshUVPins()) {
+        int row = uvPinAtPixel(e->position());
+        std::optional<std::string> before;
+        if (row < 0) {
+            const SceneUVView& view = _imp->uvView;
+            const double scale = std::max(1e-12, view.getPixelsPerUnit());
+            row = pinUVVertexAt(view.getCentreU() + (e->position().x() - width() * 0.5) / scale, view.getCentreV() - (e->position().y() - height() * 0.5) / scale, &before);
+        }
+        if ((row < 0) || !beginUVPinDrag(e->position(), row, before ? &*before : nullptr)) {
+            if (_imp->uvPinSelected >= 0) {
+                _imp->uvPinSelected = -1;
+                publishUVPinState();
+                update();
+            }
+        }
+    } else if ((e->button() == Qt::LeftButton) && (_imp->uvHandle == SceneGizmo::kNoHandle) && (_imp->uvPinDrag < 0)) {
+        const QString why = uvToolRefusal();
+        if (!why.isEmpty()) {
+            showTransformMessage(why);
+        }
+    }
+    setFocus(Qt::MouseFocusReason);
+    e->accept();
+
+    return true;
+}
+
+bool
+SceneViewport::uvMouseMove(QMouseEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    _imp->uvPointer = e->position();
+    _imp->uvPointerInside = true;
+    if (_imp->geoDisplay->labelsNearPointer()) {
+        update();
+    }
+    if (_imp->uvPanning) {
+        const QPointF delta = e->position() - _imp->uvLastPos;
+        _imp->uvLastPos = e->position();
+        _imp->uvView.pan(delta.x(), delta.y());
+        publishUVState();
+        update();
+    } else if (_imp->uvHandle != SceneGizmo::kNoHandle) {
+        dragUVHandle(e->position());
+    } else if (_imp->uvPinDrag >= 0) {
+        dragUVPin(e->position());
+    } else if (_imp->uvPressing) {
+        if (!_imp->uvBoxing && ((e->position() - _imp->uvPressPos).manhattanLength() >= 4.)) {
+            _imp->uvBoxing = true;
+        }
+        if (_imp->uvBoxing) {
+            _imp->uvBoxPos = e->position();
+            update();
+        }
+    }
+    e->accept();
+
+    return true;
+}
+
+bool
+SceneViewport::uvMouseRelease(QMouseEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    if ((e->button() == Qt::LeftButton) && (_imp->uvHandle != SceneGizmo::kNoHandle)) {
+        dragUVHandle(e->position());
+        endUVHandleDrag(false);
+    } else if ((e->button() == Qt::LeftButton) && (_imp->uvPinDrag >= 0)) {
+        dragUVPin(e->position());
+        endUVPinDrag(false);
+    } else if ((e->button() == Qt::LeftButton) && _imp->uvPressing) {
+        _imp->uvPressing = false;
+        const SceneUVView& view = _imp->uvView;
+        const auto toUV = [&view, this](const QPointF& p) {
+            return std::array<double, 2> { view.getCentreU() + (p.x() - width() * 0.5) / view.getPixelsPerUnit(),
+                                           view.getCentreV() - (p.y() - height() * 0.5) / view.getPixelsPerUnit() };
+        };
+        const QString mode = (_imp->uvPressMode == eUVSelectAdd) ? QStringLiteral("add") : (_imp->uvPressMode == eUVSelectToggle) ? QStringLiteral("toggle")
+            : (_imp->uvPressMode == eUVSelectRemove)                                                                              ? QStringLiteral("remove")
+                                                                                                                                  : QStringLiteral("replace");
+        const bool seam = _imp->uvSeamPressing;
+        _imp->uvSeamPressing = false;
+        if (_imp->uvBoxing) {
+            const std::array<double, 2> a = toUV(_imp->uvPressPos);
+            const std::array<double, 2> b = toUV(e->position());
+            if (seam) {
+                uvSeamPickBox(a[0], a[1], b[0], b[1], mode);
+            } else {
+                uvSelectBox(a[0], a[1], b[0], b[1], mode);
+            }
+        } else {
+            const std::array<double, 2> at = toUV(e->position());
+            if (seam) {
+                uvSeamPickAt(at[0], at[1], mode);
+            } else {
+                uvSelectAt(at[0], at[1], mode);
+            }
+        }
+        _imp->uvBoxing = false;
+        update();
+    }
+    if (!(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
+        _imp->uvPanning = false;
+    }
+    e->accept();
+
+    return true;
+}
+
+bool
+SceneViewport::uvWheel(QWheelEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    const QPoint angle = e->angleDelta();
+    const int delta = (angle.y() != 0) ? angle.y() : angle.x();
+    if (delta != 0) {
+        const QPointF at = e->position();
+        _imp->uvView.zoomAt(std::pow(1.002, double(delta)), at.x(), at.y(), width(), height());
+        publishUVState();
+        update();
+    }
+    e->accept();
+
+    return true;
+}
+
+bool
+SceneViewport::uvKeyPress(QKeyEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DFrameSelection, e->modifiers(), e->key()) || matchesKeyBinding(kShortcutIDActionViewer3DFrameAll, e->modifiers(), e->key())) {
+        frameUVTiles();
+        e->accept();
+
+        return true;
+    }
+    if ((e->key() == Qt::Key_Escape) && (_imp->uvHandle != SceneGizmo::kNoHandle)) {
+        endUVHandleDrag(true);
+        e->accept();
+
+        return true;
+    }
+    if ((e->key() == Qt::Key_Escape) && (_imp->uvPinDrag >= 0)) {
+        endUVPinDrag(true);
+        e->accept();
+
+        return true;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVRemovePin, e->modifiers(), e->key()) && refreshUVPins()) {
+        const int under = uvPinAtPixel(QPointF(mapFromGlobal(QCursor::pos())));
+        if (removeUVPin((under >= 0) ? under : _imp->uvPinSelected)) {
+            e->accept();
+
+            return true;
+        }
+    }
+    if (!refreshUVEdit()) {
+        return false;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVTearOff, e->modifiers(), e->key())) {
+        if (canUVTearOff()) {
+            setUVTearOff(!getUVTearOff());
+        } else {
+            showTransformMessage(uvTearOffUnavailableReason());
+        }
+        e->accept();
+
+        return true;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVPickVertices, e->modifiers(), e->key())) {
+        setUVPickVertices(true);
+        e->accept();
+
+        return true;
+    }
+    const int pickMode = geoPickModeForKey(e->modifiers(), e->key());
+    if (pickMode >= 0) {
+        setGeoPickMode((GeoComponentEnum)pickMode);
+        refreshUVEdit();
+        publishUVState();
+        update();
+        e->accept();
+
+        return true;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVSelectAll, e->modifiers(), e->key())) {
+        uvSelectAll();
+        e->accept();
+
+        return true;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVInvertSelection, e->modifiers(), e->key())) {
+        uvInvertSelection();
+        e->accept();
+
+        return true;
+    }
+    const int operation = uvOperationForKey(e->modifiers(), e->key());
+    if (operation >= 0) {
+        if (operation < int(std::size(kUVAlignEntries))) {
+            uvAlign(QString::fromUtf8(kUVAlignEntries[operation].mode));
+        } else {
+            uvStraighten(operation > int(std::size(kUVAlignEntries)));
+        }
+        e->accept();
+
+        return true;
+    }
+
+    return false;
+}
+
+GeoUVComponentEnum
+SceneViewport::uvEditComponentType() const
+{
+    switch (_imp->geoPickMode) {
+    case eGeoComponentObjects:
+        return eGeoUVComponentIslands;
+    case eGeoComponentPoints:
+        return getUVPickVertices() ? eGeoUVComponentVertices : eGeoUVComponentPoints;
+    case eGeoComponentEdges:
+        return eGeoUVComponentEdges;
+    case eGeoComponentPrimitives:
+        return eGeoUVComponentFaces;
+    }
+
+    return eGeoUVComponentVertices;
+}
+
+bool
+SceneViewport::refreshUVEdit()
+{
+    // The 3D view keeps the edit's mesh and selection, so that its vertices, edge sides and
+    // islands are still selected on coming back.
+    if (!_imp->uvMode && !_imp->closing) {
+        return false;
+    }
+    NodePtr node = !_imp->closing ? uvToolNode() : NodePtr();
+    GeoUVEdit* effect = node ? dynamic_cast<GeoUVEdit*>(node->getEffectInstance().get()) : nullptr;
+    const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+    const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
+    GeoDetailConstPtr detail;
+    // Picks and handles sit on the tool's attribute, so it must be the one drawn.
+    if (effect && shown && uvDrawnFrom(effect->getUVAttributeName())) {
+        const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+        if (viewed == node) {
+            detail = shown;
+        } else if (viewed) {
+            // The handles are drawn on the edit's own last cook, and only while the view below
+            // shows that cook's uvs unchanged and the cook applied the edits stored now, so that
+            // what is dragged is what is seen.
+            const GeoUVEditCook cook = effect->getLastCook();
+            const KnobStringPtr editsKnob = effect->getEditsKnob();
+            const std::string edits = editsKnob ? editsKnob->getValue() : std::string();
+            const std::string attribute = effect->getUVAttributeName();
+            if (cook.output && ((cook.output != _imp->uvEditCheckedDetail) || (shown != _imp->uvEditShownDetail) || (viewed != _imp->uvEditCheckedViewed.lock()) || (node != _imp->uvEditCheckedNode.lock()) || (edits != _imp->uvEditCheckedEdits) || (attribute != _imp->uvEditCheckedAttribute))) {
+                _imp->uvEditCheckedDetail = cook.output;
+                _imp->uvEditShownDetail = shown;
+                _imp->uvEditCheckedViewed = viewed;
+                _imp->uvEditCheckedNode = node;
+                _imp->uvEditCheckedEdits = edits;
+                _imp->uvEditCheckedAttribute = attribute;
+                _imp->uvEditShownAgrees = (cook.edits == edits) && (cook.attribute == attribute)
+                    && viewed->hashDependsOn(node.get(), nullptr, 0)
+                    && (GeoUVEdit::topologyFingerprint(*cook.output) == GeoUVEdit::topologyFingerprint(*shown))
+                    && uvAttributesAgree(*cook.output, *shown, attribute);
+            }
+            if (cook.output && _imp->uvEditShownAgrees) {
+                detail = cook.output;
+            } else if ((_imp->uvHandle != SceneGizmo::kNoHandle) && _imp->uvEditMesh && (node == _imp->uvEditNode.lock())) {
+                // A drag writes edits ahead of the cooks; it carries on over the last cook that
+                // agreed, as it does over the shown one when the edit itself is viewed.
+                detail = _imp->uvEditMesh->detail;
+            }
+        }
+    }
+    if (!detail) {
+        node.reset();
+    }
+    if (node != _imp->uvEditNode.lock()) {
+        if (_imp->uvHandle != SceneGizmo::kNoHandle) {
+            endUVHandleDrag(true);
+        }
+        _imp->uvEditNode = node;
+        _imp->uvEditMesh.reset();
+        _imp->uvEditSelection = UVEditSelection();
+        _imp->uvEditSynced.reset();
+        _imp->uvPivotSet = false;
+        _imp->uvPressing = _imp->uvBoxing = false;
+        _imp->uvEditHighlightDirty = true;
+    }
+    const std::string attribute = effect ? effect->getUVAttributeName() : std::string();
+    if (!detail) {
+        if (_imp->uvEditMesh) {
+            _imp->uvEditMesh.reset();
+            _imp->uvEditHighlightDirty = true;
+        }
+    } else if (!_imp->uvEditMesh || (_imp->uvEditMesh->detail != detail) || (_imp->uvEditMesh->attribute != attribute)) {
+        const std::shared_ptr<UVEditMesh> previous = _imp->uvEditMesh;
+        _imp->uvEditMesh = buildUVEditMesh(detail, attribute);
+        const bool sameTopology = previous && _imp->uvEditMesh && (previous->topology == _imp->uvEditMesh->topology)
+            && (previous->attributeClass == _imp->uvEditMesh->attributeClass) && (previous->attribute == _imp->uvEditMesh->attribute);
+        // A drag moves the selection with what is continuous with it, which keeps every island
+        // whole, so the cooks of the drag need not find the islands again.
+        if (sameTopology && (_imp->uvHandle != SceneGizmo::kNoHandle)) {
+            _imp->uvEditMesh->picker->takeIslands(*previous->picker);
+        }
+        if (!sameTopology) {
+            if (!_imp->uvEditSelection.empty()) {
+                _imp->uvEditSelection = UVEditSelection();
+                _imp->uvPivotSet = false;
+            }
+            _imp->uvEditSynced.reset();
+        }
+        _imp->uvEditHighlightDirty = true;
+    }
+    const GeoUVComponentEnum type = uvEditComponentType();
+    if (_imp->uvEditSelection.type != type) {
+        _imp->uvEditSelection = UVEditSelection();
+        _imp->uvEditSelection.type = type;
+        _imp->uvEditSynced.reset();
+        _imp->uvPivotSet = false;
+        _imp->uvEditHighlightDirty = true;
+    }
+    if (_imp->uvEditMesh && (_imp->uvHandle == SceneGizmo::kNoHandle) && (_imp->uvEditSynced != _imp->componentSelection)) {
+        UVEditSelection taken = uvEditSelectionFromComponents(*_imp->uvEditMesh, _imp->componentSelection, type);
+        if (taken != _imp->uvEditSelection) {
+            _imp->uvEditSelection = std::move(taken);
+            _imp->uvPivotSet = false;
+            _imp->uvEditHighlightDirty = true;
+        }
+        _imp->uvEditSynced = _imp->componentSelection;
+    }
+    if (_imp->uvEditHighlightDirty) {
+        _imp->uvEditHighlightDirty = false;
+        _imp->uvMovedElements.clear();
+        _imp->uvMovedUVs.clear();
+        if (_imp->uvEditMesh) {
+            uvEditMovedElements(_imp->uvEditMesh.get(), _imp->uvEditSelection, _imp->uvTearOff, &_imp->uvMovedElements, &_imp->uvMovedUVs);
+            _imp->uvView.setComponentHighlight(uvEditHighlight(*_imp->uvEditMesh, _imp->uvEditSelection));
+        } else {
+            _imp->uvView.setComponentHighlight(SceneUVComponentHighlight());
+        }
+        // A point split by a seam sits at several uvs; the handle goes on the box of one corner per
+        // point so that it is not drawn between the two sides.
+        std::vector<std::array<double, 2>> centreUVs = _imp->uvMovedUVs;
+        if (_imp->uvEditMesh && (_imp->uvEditSelection.type == eGeoUVComponentPoints)) {
+            centreUVs.clear();
+            std::set<GeoIndex> seen;
+            for (const UVEditMesh::Corner& corner : _imp->uvEditMesh->corners()) {
+                if (_imp->uvEditSelection.elements.count(corner.point) && seen.insert(corner.point).second) {
+                    centreUVs.push_back({ corner.u, corner.v });
+                }
+            }
+        }
+        if (!centreUVs.empty()) {
+            std::array<double, 2> lo = centreUVs.front();
+            std::array<double, 2> hi = lo;
+            for (const std::array<double, 2>& uv : centreUVs) {
+                for (int i = 0; i < 2; ++i) {
+                    lo[i] = std::min(lo[i], uv[i]);
+                    hi[i] = std::max(hi[i], uv[i]);
+                }
+            }
+            _imp->uvSelectionCentre = { (lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5 };
+        }
+        publishUVEditState();
+    }
+
+    return _imp->uvEditMesh != nullptr;
+} // SceneViewport::refreshUVEdit
+
+void
+SceneViewport::uvEditSelectionChanged()
+{
+    _imp->uvPivotSet = false;
+    _imp->uvEditHighlightDirty = true;
+    if (_imp->uvEditMesh) {
+        const GeoComponentSelection shown = uvEditComponents(*_imp->uvEditMesh, _imp->uvEditSelection);
+        _imp->uvEditSynced = shown;
+        setComponentSelection(shown);
+    }
+    refreshUVEdit();
+    publishUVEditState();
+    update();
+}
+
+void
+SceneViewport::applyUVEditPick(const GeoUVSelection& picked,
+                               int mode)
+{
+    if (!_imp->uvEditMesh) {
+        return;
+    }
+    const UVEditSelection incoming = uvEditSelectionFromPick(*_imp->uvEditMesh, picked, _imp->uvEditSelection.type);
+    UVEditSelection next = _imp->uvEditSelection;
+    combineUVSet(&next.elements, incoming.elements, mode);
+    combineUVSet(&next.edges, incoming.edges, mode);
+    if (next == _imp->uvEditSelection) {
+        return;
+    }
+    _imp->uvEditSelection = std::move(next);
+    uvEditSelectionChanged();
+}
+
+bool
+SceneViewport::uvSelectBox(double u0,
+                           double v0,
+                           double u1,
+                           double v1,
+                           const QString& mode)
+{
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || !refreshUVEdit()) {
+        return false;
+    }
+    applyUVEditPick(uvEditPicker(_imp->uvEditMesh.get(), _imp->uvEditSelection.type).selectBox(_imp->uvEditSelection.type, u0, v0, u1, v1), uvSelectModeFromName(mode));
+
+    return true;
+}
+
+bool
+SceneViewport::uvSelectAt(double u,
+                          double v,
+                          const QString& mode)
+{
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || !refreshUVEdit()) {
+        return false;
+    }
+    const GeoUVPicker& picker = uvEditPicker(_imp->uvEditMesh.get(), _imp->uvEditSelection.type);
+    const double radius = SceneGizmo::kHitTolerancePixels / std::max(1e-12, _imp->uvView.getPixelsPerUnit());
+    GeoUVSelection picked;
+    switch (_imp->uvEditSelection.type) {
+    case eGeoUVComponentPoints:
+        picked = picker.pickPoint(u, v, radius);
+        break;
+    case eGeoUVComponentVertices:
+        picked = picker.pickVertex(u, v, radius);
+        break;
+    case eGeoUVComponentEdges:
+        picked = picker.pickEdge(u, v, radius);
+        break;
+    case eGeoUVComponentFaces:
+        picked = picker.pickFace(u, v);
+        break;
+    case eGeoUVComponentIslands:
+        picked = picker.pickIsland(u, v);
+        break;
+    }
+    applyUVEditPick(picked, uvSelectModeFromName(mode));
+
+    return true;
+}
+
+bool
+SceneViewport::uvSelectAll()
+{
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || !refreshUVEdit()) {
+        return false;
+    }
+    const double far = std::numeric_limits<double>::max();
+    applyUVEditPick(uvEditPicker(_imp->uvEditMesh.get(), _imp->uvEditSelection.type).selectBox(_imp->uvEditSelection.type, -far, -far, far, far), eUVSelectReplace);
+
+    return true;
+}
+
+bool
+SceneViewport::uvInvertSelection()
+{
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || !refreshUVEdit()) {
+        return false;
+    }
+    const double far = std::numeric_limits<double>::max();
+    const GeoUVSelection all = uvEditPicker(_imp->uvEditMesh.get(), _imp->uvEditSelection.type).selectBox(_imp->uvEditSelection.type, -far, -far, far, far);
+    const UVEditSelection every = uvEditSelectionFromPick(*_imp->uvEditMesh, all, _imp->uvEditSelection.type);
+    UVEditSelection next = every;
+    combineUVSet(&next.elements, _imp->uvEditSelection.elements, eUVSelectRemove);
+    combineUVSet(&next.edges, _imp->uvEditSelection.edges, eUVSelectRemove);
+    if (!(next == _imp->uvEditSelection)) {
+        _imp->uvEditSelection = std::move(next);
+        uvEditSelectionChanged();
+    }
+
+    return true;
+}
+
+bool
+SceneViewport::uvClearSelection()
+{
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || !refreshUVEdit()) {
+        return false;
+    }
+    if (!_imp->uvEditSelection.empty()) {
+        const GeoUVComponentEnum type = _imp->uvEditSelection.type;
+        _imp->uvEditSelection = UVEditSelection();
+        _imp->uvEditSelection.type = type;
+        uvEditSelectionChanged();
+    }
+
+    return true;
+}
+
+bool
+SceneViewport::setUVPivot(double u,
+                          double v)
+{
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || !refreshUVEdit()) {
+        return false;
+    }
+    _imp->uvPivotSet = true;
+    _imp->uvPivot = { u, v };
+    publishUVEditState();
+    update();
+
+    return true;
+}
+
+QVariantList
+SceneViewport::uvToPixel(double u,
+                         double v) const
+{
+    const SceneUVView& view = _imp->uvView;
+
+    return QVariantList { width() * 0.5 + (u - view.getCentreU()) * view.getPixelsPerUnit(), height() * 0.5 - (v - view.getCentreV()) * view.getPixelsPerUnit() };
+}
+
+QVariantList
+SceneViewport::uvEditUVs()
+{
+    if (!refreshUVEdit()) {
+        return QVariantList();
+    }
+    const UVEditMesh& mesh = *_imp->uvEditMesh;
+    std::map<GeoIndex, QVariantList> byElement;
+    for (const UVEditMesh::Corner& corner : mesh.corners()) {
+        byElement.emplace(mesh.element(corner), QVariantList { corner.u, corner.v });
+    }
+    const GeoIndex count = mesh.detail->indexMap(mesh.attributeClass).size();
+    QVariantList out;
+    out.reserve(int(count));
+    for (GeoIndex i = 0; i < count; ++i) {
+        const auto found = byElement.find(i);
+        out.push_back((found == byElement.end()) ? QVariantList() : found->second);
+    }
+
+    return out;
+}
+
+bool
+SceneViewport::isUVEditOpen() const
+{
+    return _imp->uvMode && !_imp->closing && _imp->uvEditMesh && !_imp->uvEditNode.expired();
+}
+
+NodePtr
+SceneViewport::uvToolNode() const
+{
+    return openUVToolNode(this, _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr());
+}
+
+std::string
+SceneViewport::uvToolSourceAttribute() const
+{
+    const NodePtr node = (_imp->uvMode && !_imp->closing) ? uvToolNode() : NodePtr();
+    const NodePtr viewed = (node && _imp->viewedNodeProvider) ? _imp->viewedNodeProvider() : NodePtr();
+    const bool feedsView = viewed && ((viewed == node) || viewed->hashDependsOn(node.get(), nullptr, 0));
+
+    return feedsView ? uvToolAttributeName(node) : std::string();
+}
+
+bool
+SceneViewport::uvDrawnFrom(const std::string& attribute) const
+{
+    return _imp->uvNativeRead.valid && !attribute.empty() && (_imp->uvNativeRead.attribute == attribute);
+}
+
+QString
+SceneViewport::uvToolRefusal() const
+{
+    const NodePtr node = (_imp->uvMode && !_imp->closing) ? uvToolNode() : NodePtr();
+    if (!node) {
+        return QString();
+    }
+    const QString name = QString::fromStdString(node->getLabel());
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    if (!viewed || ((viewed != node) && !viewed->hashDependsOn(node.get(), nullptr, 0))) {
+        return tr("%1 is not upstream of the viewed node, so the UV view does not show what it edits").arg(name);
+    }
+    const GeoUVFlatten* flatten = dynamic_cast<const GeoUVFlatten*>(node->getEffectInstance().get());
+    if (flatten && !flatten->arePinsEnabled()) {
+        return tr("Enable Pins is off on %1").arg(name);
+    }
+    const std::string attribute = uvToolAttributeName(node);
+    if (!uvDrawnFrom(attribute)) {
+        return tr("The viewed geometry has no uv attribute \"%1\" for %2 to edit").arg(QString::fromStdString(attribute)).arg(name);
+    }
+
+    return tr("The viewed node changes the uvs or topology %1 outputs, so they cannot be edited here").arg(name);
+}
+
+bool
+SceneViewport::refuseUVOperation(const QString& message)
+{
+    showTransformMessage(message);
+
+    return false;
+}
+
+bool
+SceneViewport::writeUVOperation(const std::vector<GeoIndex>& elements,
+                                const std::vector<std::array<double, 2>>& deltas,
+                                const QString& label)
+{
+    const NodePtr node = _imp->uvEditNode.lock();
+    GeoUVEdit* effect = node ? dynamic_cast<GeoUVEdit*>(node->getEffectInstance().get()) : nullptr;
+    const KnobStringPtr knob = effect ? effect->getEditsKnob() : KnobStringPtr();
+    if (!knob || !_imp->uvEditMesh) {
+        return false;
+    }
+    const std::string before = knob->getValue();
+    GeoUVEditData data;
+    std::string error;
+    if (!GeoUVEditData::decode(before, &data, &error) || !GeoUVEdit::addOffsets(&data, *_imp->uvEditMesh->detail, _imp->uvEditMesh->attributeClass, elements, deltas)) {
+        return false;
+    }
+    const std::string after = data.encode();
+    if (after == before) {
+        return true;
+    }
+    applySceneStringEdit(node, knob, before, after, _imp->undoHistory.data(), label.arg(QString::fromUtf8(node->getLabel().c_str())));
+
+    return true;
+}
+
+bool
+SceneViewport::uvAlign(const QString& mode)
+{
+    const UVAlignEntry* entry = nullptr;
+    for (const UVAlignEntry& candidate : kUVAlignEntries) {
+        if (mode == QLatin1String(candidate.mode)) {
+            entry = &candidate;
+        }
+    }
+    if (!entry) {
+        return false;
+    }
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0)) {
+        return false;
+    }
+    if (!refreshUVEdit()) {
+        return refuseUVOperation(tr("Align: open the settings panel of a GeoUVEdit whose geometry the UV view shows"));
+    }
+    if (_imp->uvMovedElements.empty()) {
+        return refuseUVOperation(tr("Align: nothing is selected"));
+    }
+    std::vector<GeoUVCornerValue> corners;
+    corners.reserve(_imp->uvMovedElements.size());
+    for (std::size_t i = 0; i < _imp->uvMovedElements.size(); ++i) {
+        corners.push_back({ _imp->uvMovedElements[i], _imp->uvMovedUVs[i][0], _imp->uvMovedUVs[i][1] });
+    }
+    const std::vector<GeoUVCornerValue> aligned = uvAlignKeepsFaceShapes(_imp->uvEditSelection.type)
+        ? geoAlignUVGroups(corners, uvAlignGroups(*_imp->uvEditMesh, _imp->uvEditSelection, _imp->uvMovedElements), entry->axis, entry->align)
+        : geoAlignUV(corners, entry->axis, entry->align);
+    std::vector<std::array<double, 2>> deltas;
+    deltas.reserve(aligned.size());
+    for (std::size_t i = 0; i < aligned.size(); ++i) {
+        deltas.push_back({ aligned[i].u - corners[i].u, aligned[i].v - corners[i].v });
+    }
+
+    return writeUVOperation(_imp->uvMovedElements, deltas, tr("Align UVs of %1"));
+}
+
+bool
+SceneViewport::uvStraighten(bool even)
+{
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0)) {
+        return false;
+    }
+    if (!refreshUVEdit()) {
+        return refuseUVOperation(tr("Straighten: open the settings panel of a GeoUVEdit whose geometry the UV view shows"));
+    }
+    UVEditMesh& mesh = *_imp->uvEditMesh;
+    const UVEditSelection& selection = _imp->uvEditSelection;
+    std::vector<GeoEdge> edges;
+    // The corners to move, which decide the side of a seam the chain is straightened on.
+    std::vector<GeoIndex> vertices;
+    switch (selection.type) {
+    case eGeoUVComponentEdges:
+        for (const std::pair<GeoIndex, GeoIndex>& edge : selection.edges) {
+            const UVEditMesh::Corner* a = mesh.cornerOf(edge.first);
+            const UVEditMesh::Corner* b = mesh.cornerOf(edge.second);
+            if (a && b) {
+                edges.push_back(GeoEdge(a->point, b->point));
+                vertices.push_back(edge.first);
+                vertices.push_back(edge.second);
+            }
+        }
+        break;
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentVertices: {
+        const bool points = (selection.type == eGeoUVComponentPoints);
+        for (const UVEditMesh::VertexEdge& edge : mesh.edges) {
+            const UVEditMesh::Corner& a = mesh.corners()[edge.a];
+            const UVEditMesh::Corner& b = mesh.corners()[edge.b];
+            if (points ? (selection.elements.count(a.point) && selection.elements.count(b.point))
+                       : (selection.elements.count(a.vertex) && selection.elements.count(b.vertex))) {
+                edges.push_back(GeoEdge(a.point, b.point));
+            }
+        }
+        if (!points) {
+            vertices.assign(selection.elements.begin(), selection.elements.end());
+        }
+        break;
+    }
+    case eGeoUVComponentFaces:
+    case eGeoUVComponentIslands:
+        return refuseUVOperation(tr("Straighten: select edges, points or vertices along a chain of edges"));
+    }
+    if (edges.empty()) {
+        return refuseUVOperation(tr("Straighten: the selection holds no edge; select at least three points along a chain of edges"));
+    }
+    GeoUVEdgeChain chain;
+    if (!geoOrderEdgeChain(edges, chain)) {
+        return refuseUVOperation(tr("Straighten: the selected edges branch or fall apart; select one chain of edges"));
+    }
+    if (chain.closed) {
+        return refuseUVOperation(tr("Straighten: the selected edges close into a loop; select an open chain of edges"));
+    }
+    if (chain.points.size() < 3) {
+        return refuseUVOperation(tr("Straighten: select at least three points along a chain of edges"));
+    }
+    if (selection.type == eGeoUVComponentPoints) {
+        vertices = geoUVChainEdgeVertices(*mesh.picker, chain);
+    }
+    // So that the corners taken along with the chain's stay within their island.
+    mesh.readIslands();
+    const std::vector<std::vector<GeoUVCornerValue>> chainCorners = geoUVChainCorners(*mesh.picker, chain, vertices);
+    if (geoUVChainCornersSplit(chainCorners)) {
+        return refuseUVOperation(tr("Straighten: the chain runs along a UV seam; select the edges or vertices on one side of it"));
+    }
+    const std::vector<GeoUVCornerValue> moved = geoStraightenUV(chainCorners, even);
+    if (moved.empty()) {
+        return refuseUVOperation(tr("Straighten: the selected points sit at one spot, so no line runs through them"));
+    }
+    std::map<GeoIndex, std::array<double, 2>> byElement;
+    for (const GeoUVCornerValue& value : moved) {
+        const UVEditMesh::Corner* corner = mesh.cornerOf(value.vertex);
+        if (corner) {
+            byElement.emplace(mesh.element(*corner), std::array<double, 2> { value.u - corner->u, value.v - corner->v });
+        }
+    }
+    std::vector<GeoIndex> elements;
+    std::vector<std::array<double, 2>> deltas;
+    elements.reserve(byElement.size());
+    deltas.reserve(byElement.size());
+    for (const auto& item : byElement) {
+        elements.push_back(item.first);
+        deltas.push_back(item.second);
+    }
+
+    return writeUVOperation(elements, deltas, tr("Straighten UVs of %1"));
+} // SceneViewport::uvStraighten
+
+QVariantList
+SceneViewport::uvHandlePixel(const QString& handle)
+{
+    if (!refreshUVEdit() || _imp->uvMovedElements.empty()) {
+        return QVariantList();
+    }
+    const bool pivotMode = _imp->renderer.isTransformPivotMode();
+    const int tool = _imp->renderer.getTransformTool();
+    for (const UVHandleName& entry : kUVHandleNames) {
+        if ((handle != QLatin1String(entry.name)) || !isUVToolHandle(entry.handle, pivotMode, tool)) {
+            continue;
+        }
+        const SceneGizmo::View view = uvGizmoView(_imp->uvView, width(), height());
+        const SceneGizmo::Frame frame = uvGizmoFrame(_imp->uvPivotSet ? _imp->uvPivot : _imp->uvSelectionCentre);
+        const double scale = _imp->renderer.getTransformHandleScale();
+        // A square is picked anywhere inside, so its centre is the surest place to press.
+        for (const SceneGizmo::HandleShape& shape : uvGizmoShapes(view, frame, scale, pivotMode, tool)) {
+            if ((shape.handle != entry.handle) || !shape.filled || shape.points.empty()) {
+                continue;
+            }
+            GfVec3d centre(0.);
+            for (const GfVec3d& p : shape.points) {
+                centre += p;
+            }
+            GfVec2d pixel;
+            if (SceneGizmo::project(view, centre / double(shape.points.size()), &pixel)) {
+                return QVariantList { pixel[0], pixel[1] };
+            }
+        }
+        GfVec2d pixel;
+        if (SceneGizmo::getHandlePixel(view, frame, entry.handle, &pixel, uvGizmoLayout(tool), scale)) {
+            return QVariantList { pixel[0], pixel[1] };
+        }
+    }
+
+    return QVariantList();
+}
+
+bool
+SceneViewport::beginUVHandleDrag(const QPointF& pos,
+                                 Qt::KeyboardModifiers modifiers)
+{
+    if (!_imp->uvEditMesh || _imp->uvMovedElements.empty()) {
+        return false;
+    }
+    const bool pivotMode = _imp->renderer.isTransformPivotMode();
+    const std::array<double, 2> pivot = _imp->uvPivotSet ? _imp->uvPivot : _imp->uvSelectionCentre;
+    const SceneGizmo::View view = uvGizmoView(_imp->uvView, width(), height());
+    const SceneGizmo::Frame frame = uvGizmoFrame(pivot);
+    const GfVec2d pixel(pos.x(), pos.y());
+    const int handle = SceneGizmo::hitTest(view, uvGizmoShapes(view, frame, _imp->renderer.getTransformHandleScale(), pivotMode, _imp->renderer.getTransformTool()), pixel);
+    if (handle == SceneGizmo::kNoHandle) {
+        return false;
+    }
+    if (!pivotMode) {
+        const NodePtr node = _imp->uvEditNode.lock();
+        GeoUVEdit* effect = node ? dynamic_cast<GeoUVEdit*>(node->getEffectInstance().get()) : nullptr;
+        const KnobStringPtr knob = effect ? effect->getEditsKnob() : KnobStringPtr();
+        if (!knob) {
+            return false;
+        }
+        std::string error;
+        GeoUVEditData base;
+        const std::string text = knob->getValue();
+        if (!GeoUVEditData::decode(text, &base, &error)) {
+            return false;
+        }
+        _imp->uvHandleBaseText = text;
+        _imp->uvHandleBase = std::move(base);
+    }
+    _imp->uvHandle = handle;
+    _imp->uvHandleView = view;
+    _imp->uvHandleFrame = frame;
+    _imp->uvHandleTrack = SceneGizmo::RotateTrack();
+    _imp->uvHandlePress = pixel;
+    _imp->uvHandlePivotDrag = pivotMode;
+    _imp->uvHandleChanged = false;
+    _imp->uvHandleWriteOwed = false;
+    _imp->uvHandleChange = 0.;
+    _imp->uvHandleSecond = 0.;
+    _imp->uvHandleMesh = _imp->uvEditMesh;
+    _imp->uvHandleTearOff = _imp->uvTearOff;
+    _imp->uvHandleElements = _imp->uvMovedElements;
+    _imp->uvHandleStart = _imp->uvMovedUVs;
+    // Shift held at the press flips Tear Off for this drag; Alt pans the view and Ctrl steps.
+    if (!pivotMode && (modifiers & Qt::ShiftModifier) && canUVTearOff()) {
+        _imp->uvHandleTearOff = !_imp->uvTearOff;
+        _imp->uvHandleElements.clear();
+        _imp->uvHandleStart.clear();
+        uvEditMovedElements(_imp->uvEditMesh.get(), _imp->uvEditSelection, _imp->uvHandleTearOff, &_imp->uvHandleElements, &_imp->uvHandleStart);
+    }
+    _imp->uvHandlePivot = pivot;
+    _imp->uvHandlePivotWasSet = _imp->uvPivotSet;
+    _imp->uvHandleLastPos = pos;
+    double farthest[3] = { -1., -1., -1. };
+    for (const std::array<double, 2>& uv : _imp->uvHandleStart) {
+        const double du = uv[0] - pivot[0];
+        const double dv = uv[1] - pivot[1];
+        const double distances[3] = { std::abs(du), std::abs(dv), du * du + dv * dv };
+        for (int i = 0; i < 3; ++i) {
+            if (distances[i] > farthest[i]) {
+                farthest[i] = distances[i];
+                _imp->uvHandleLeading[std::size_t(i)] = uv;
+            }
+        }
+    }
+    _imp->uvSnapPoints.reset();
+    _imp->uvSnapPointsOwed = true;
+    _imp->uvSnapPointsTakeMoved = pivotMode;
+    setProperty("natronSceneUVSnapped", QStringList());
+    _imp->dragWritePacer.reset();
+    publishUVEditState();
+    update();
+
+    return true;
+} // SceneViewport::beginUVHandleDrag
+
+void
+SceneViewport::dragUVHandle(const QPointF& pos)
+{
+    if (_imp->uvHandle == SceneGizmo::kNoHandle) {
+        return;
+    }
+    _imp->uvHandleLastPos = pos;
+    double change = 0.;
+    double second = 0.;
+    if (!SceneGizmo::computeDragChange(_imp->uvHandleView, _imp->uvHandleFrame, _imp->uvHandle, _imp->uvHandlePress, GfVec2d(pos.x(), pos.y()), &change, &second, SceneGizmo::SnapSettings(), &_imp->uvHandleTrack)) {
+        return;
+    }
+    if (isSnapping()) {
+        snapUVHandleChange(&change, &second);
+    } else {
+        setProperty("natronSceneUVSnapped", QStringList());
+    }
+    _imp->uvHandleChange = change;
+    _imp->uvHandleSecond = second;
+    _imp->uvHandleChanged = true;
+    if (_imp->uvHandlePivotDrag) {
+        _imp->uvPivot = uvHandleTransform(_imp->uvHandle, change, second, _imp->uvHandlePivot, _imp->uvHandlePivot);
+        _imp->uvPivotSet = true;
+        publishUVEditState();
+        update();
+
+        return;
+    }
+    _imp->uvHandleWriteOwed = true;
+    writeUVLiveDrag();
+    showTransformMessage(uvHandleMessage(_imp->uvHandle, change, second, _imp->uvHandleTearOff && canUVTearOff()));
+    update();
+}
+
+void
+SceneViewport::endUVHandleDrag(bool cancel)
+{
+    if (_imp->uvHandle == SceneGizmo::kNoHandle) {
+        return;
+    }
+    _imp->componentWriteTimer->stop();
+    if (cancel) {
+        _imp->uvHandleChanged = false;
+    }
+    const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(_imp->uvHandle);
+    const bool moves = (kind == SceneGizmo::eHandleKindTranslate) || (kind == SceneGizmo::eHandleKindPlane);
+    if (_imp->uvHandlePivotDrag) {
+        if (cancel) {
+            _imp->uvPivot = _imp->uvHandlePivot;
+            _imp->uvPivotSet = _imp->uvHandlePivotWasSet;
+        }
+    } else {
+        // Also when nothing changed, as Escape does, to take back what the drag wrote.
+        const bool written = writeUVDrag(true);
+        if (written && moves && _imp->uvPivotSet) {
+            _imp->uvPivot = uvHandleTransform(_imp->uvHandle, _imp->uvHandleChange, _imp->uvHandleSecond, _imp->uvHandlePivot, _imp->uvHandlePivot);
+        }
+    }
+    _imp->uvHandle = SceneGizmo::kNoHandle;
+    _imp->uvHandleWriteOwed = false;
+    _imp->uvHandleMesh.reset();
+    _imp->uvHandleElements.clear();
+    _imp->uvHandleStart.clear();
+    _imp->uvSnapPoints.reset();
+    _imp->uvHandleBase = GeoUVEditData();
+    _imp->uvHandleBaseText.clear();
+    publishUVEditState();
+    update();
+}
+
+bool
+SceneViewport::writeUVDrag(bool commit)
+{
+    const NodePtr node = _imp->uvEditNode.lock();
+    GeoUVEdit* effect = node ? dynamic_cast<GeoUVEdit*>(node->getEffectInstance().get()) : nullptr;
+    const KnobStringPtr knob = effect ? effect->getEditsKnob() : KnobStringPtr();
+    if (!knob || !_imp->uvHandleMesh) {
+        return false;
+    }
+    std::string text = _imp->uvHandleBaseText;
+    if (_imp->uvHandleChanged) {
+        std::vector<std::array<double, 2>> deltas;
+        deltas.reserve(_imp->uvHandleStart.size());
+        for (const std::array<double, 2>& start : _imp->uvHandleStart) {
+            const std::array<double, 2> moved = uvHandleTransform(_imp->uvHandle, _imp->uvHandleChange, _imp->uvHandleSecond, _imp->uvHandlePivot, start);
+            deltas.push_back({ moved[0] - start[0], moved[1] - start[1] });
+        }
+        GeoUVEditData data = _imp->uvHandleBase;
+        if (GeoUVEdit::addOffsets(&data, *_imp->uvHandleMesh->detail, _imp->uvHandleMesh->attributeClass, _imp->uvHandleElements, deltas)) {
+            text = data.encode();
+        }
+    }
+    if (!commit || (text == _imp->uvHandleBaseText)) {
+        if (knob->getValue() != text) {
+            knob->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+        }
+
+        return false;
+    }
+    applySceneStringEdit(node, knob, _imp->uvHandleBaseText, text, _imp->undoHistory.data(),
+                         tr("Edit UVs of %1").arg(QString::fromUtf8(node->getLabel().c_str())));
+
+    return true;
+}
+
+void
+SceneViewport::writeUVLiveDrag()
+{
+    if ((_imp->uvHandle == SceneGizmo::kNoHandle) || _imp->uvHandlePivotDrag || !_imp->uvHandleWriteOwed) {
+        return;
+    }
+    const std::int64_t now = dragWriteClockMs();
+    if (!_imp->dragWritePacer.mayWrite(_imp->syncedSerial, now)) {
+        const std::int64_t wait = _imp->dragWritePacer.nextWriteMs(_imp->syncedSerial) - now;
+        _imp->componentWriteTimer->start(int(std::clamp<std::int64_t>(wait, 0, kDragWriteSyncTimeoutMs)));
+
+        return;
+    }
+    _imp->componentWriteTimer->stop();
+    _imp->uvHandleWriteOwed = false;
+    _imp->dragWritePacer.noteWrite(_imp->requestedSerial, now);
+    writeUVDrag(false);
+}
+
+void
+SceneViewport::paintUVEditOverlay(QPainter& painter)
+{
+    if (_imp->uvBoxing) {
+        painter.save();
+        QPen pen(QColor(255, 220, 90));
+        pen.setStyle(Qt::DashLine);
+        painter.setPen(pen);
+        painter.setBrush(QColor(255, 220, 90, 30));
+        painter.drawRect(QRectF(_imp->uvPressPos, _imp->uvBoxPos).normalized());
+        painter.restore();
+    }
+    if (!_imp->uvEditMesh || _imp->uvMovedElements.empty()) {
+        return;
+    }
+    const bool dragging = (_imp->uvHandle != SceneGizmo::kNoHandle);
+    const bool pivotMode = dragging ? _imp->uvHandlePivotDrag : _imp->renderer.isTransformPivotMode();
+    std::array<double, 2> origin = _imp->uvPivotSet ? _imp->uvPivot : _imp->uvSelectionCentre;
+    if (dragging && !_imp->uvHandlePivotDrag && _imp->uvHandleChanged) {
+        origin = uvHandleTransform(_imp->uvHandle, _imp->uvHandleChange, _imp->uvHandleSecond, _imp->uvHandlePivot, _imp->uvHandlePivot);
+    } else if (dragging) {
+        origin = _imp->uvPivotSet ? _imp->uvPivot : _imp->uvHandlePivot;
+    }
+    const SceneGizmo::View view = uvGizmoView(_imp->uvView, width(), height());
+    const SceneGizmo::Frame frame = uvGizmoFrame(origin);
+    static const QColor axisColours[3] = { QColor(230, 64, 64), QColor(77, 204, 77), QColor(77, 115, 242) };
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (const SceneGizmo::HandleShape& shape : uvGizmoShapes(view, frame, _imp->renderer.getTransformHandleScale(), pivotMode, _imp->renderer.getTransformTool())) {
+        QPolygonF polygon;
+        for (const GfVec3d& p : shape.points) {
+            GfVec2d q;
+            if (SceneGizmo::project(view, p, &q)) {
+                polygon.push_back(QPointF(q[0], q[1]));
+            }
+        }
+        if (polygon.isEmpty()) {
+            continue;
+        }
+        const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(shape.handle);
+        QColor colour = (kind == SceneGizmo::eHandleKindUniformScale) ? QColor(220, 220, 220) : axisColours[SceneGizmo::getHandleAxis(shape.handle)];
+        if (dragging && (shape.handle == _imp->uvHandle)) {
+            colour = QColor(255, 217, 26);
+        }
+        painter.setPen(QPen(colour, 2.));
+        if (shape.filled || (kind == SceneGizmo::eHandleKindScale)) {
+            QColor fill = colour;
+            fill.setAlpha((kind == SceneGizmo::eHandleKindPlane) ? 90 : 255);
+            painter.setBrush(fill);
+            painter.drawPolygon(polygon);
+        } else if (shape.closed) {
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPolygon(polygon);
+        } else {
+            painter.drawPolyline(polygon);
+        }
+    }
+    if (pivotMode) {
+        GfVec2d q;
+        if (SceneGizmo::project(view, frame.origin, &q)) {
+            painter.setPen(QPen(QColor(255, 217, 26), 1.5));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawEllipse(QPointF(q[0], q[1]), 6., 6.);
+        }
+    }
+    painter.restore();
+} // SceneViewport::paintUVEditOverlay
+
+void
+SceneViewport::publishUVEditState()
+{
+    const NodePtr node = _imp->uvEditNode.lock();
+    const UVEditMesh* mesh = _imp->uvEditMesh.get();
+    setProperty("natronSceneUVEditNode", QString::fromStdString((node && mesh) ? node->getScriptName_mt_safe() : std::string()));
+    setProperty("natronSceneUVEditClass", mesh ? QString::fromLatin1((mesh->attributeClass == eGeoAttribClassPoint) ? "point" : "vertex") : QString());
+    const UVEditSelection& selection = _imp->uvEditSelection;
+    setProperty("natronSceneUVSelectionType", QString::fromLatin1(uvComponentName(selection.type)));
+    setProperty("natronSceneUVPickVertices", getUVPickVertices());
+    QVariantList listed;
+    if (selection.type == eGeoUVComponentEdges) {
+        std::set<std::pair<GeoIndex, GeoIndex>> pairs;
+        if (mesh) {
+            for (const std::pair<GeoIndex, GeoIndex>& edge : selection.edges) {
+                const UVEditMesh::Corner* a = mesh->cornerOf(edge.first);
+                const UVEditMesh::Corner* b = mesh->cornerOf(edge.second);
+                if (a && b) {
+                    pairs.insert(std::minmax(a->point, b->point));
+                }
+            }
+        }
+        for (const std::pair<GeoIndex, GeoIndex>& pair : pairs) {
+            listed.push_back(QVariantList { qlonglong(pair.first), qlonglong(pair.second) });
+        }
+    } else {
+        for (GeoIndex element : selection.elements) {
+            listed.push_back(qlonglong(element));
+        }
+    }
+    setProperty("natronSceneUVSelection", listed);
+    setProperty("natronSceneUVSelectionCount", int(listed.size()));
+    setProperty("natronSceneUVMovedCount", int(_imp->uvMovedElements.size()));
+    const bool visible = mesh && !_imp->uvMovedElements.empty();
+    setProperty("natronSceneUVHandleVisible", visible);
+    const std::array<double, 2> pivot = _imp->uvPivotSet ? _imp->uvPivot : _imp->uvSelectionCentre;
+    setProperty("natronSceneUVHandlePivot", visible ? QVariantList { pivot[0], pivot[1] } : QVariantList());
+    setProperty("natronSceneUVHandlePivotSet", _imp->uvPivotSet);
+    setProperty("natronSceneUVHandleDragging", (_imp->uvHandle != SceneGizmo::kNoHandle) ? uvHandleName(_imp->uvHandle) : QString());
+    setProperty("natronSceneUVTearOff", _imp->uvTearOff);
+    setProperty("natronSceneUVTearOffAvailable", canUVTearOff());
+    setProperty("natronSceneUVHandleTearOff", (_imp->uvHandle != SceneGizmo::kNoHandle) && _imp->uvHandleTearOff);
+    QStringList handles;
+    if (visible) {
+        const bool pivotMode = _imp->renderer.isTransformPivotMode();
+        const int tool = _imp->renderer.getTransformTool();
+        for (const UVHandleName& entry : kUVHandleNames) {
+            if (isUVToolHandle(entry.handle, pivotMode, tool)) {
+                handles.push_back(QString::fromLatin1(entry.name));
+            }
+        }
+    }
+    setProperty("natronSceneUVHandles", handles);
+} // SceneViewport::publishUVEditState
+
+bool
+SceneViewport::refreshUVPins()
+{
+    NodePtr node = !_imp->closing ? uvToolNode() : NodePtr();
+    GeoUVFlatten* effect = node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
+    const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+    const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
+    GeoDetailConstPtr detail;
+    // With Enable Pins off the cook ignores the table, so a pin placed or dragged would do nothing.
+    // In UV mode the markers sit on the flatten's attribute, so it must be the one drawn.
+    if (effect && shown && effect->arePinsEnabled() && (!_imp->uvMode || uvDrawnFrom(effect->getUVAttributeName()))) {
+        const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+        if (viewed == node) {
+            detail = shown;
+        } else if (viewed) {
+            // The pins are drawn on one of the flatten's recent cooks, and only while the view
+            // below shows that cook's uvs unchanged, so that a pin sits on the corner seen. An
+            // older cook counts too, as the cache serves one again after an undo.
+            const std::vector<GeoDetailConstPtr> cooks = effect->getCookedOutputs();
+            const GeoDetailConstPtr newest = cooks.empty() ? GeoDetailConstPtr() : cooks.front();
+            const std::string attribute = effect->getUVAttributeName();
+            if (newest && ((newest != _imp->uvPinCheckedDetail) || (shown != _imp->uvPinShownDetail) || (viewed != _imp->uvPinCheckedViewed.lock()) || (node != _imp->uvPinCheckedNode.lock()) || (attribute != _imp->uvPinCheckedAttribute))) {
+                _imp->uvPinCheckedDetail = newest;
+                _imp->uvPinShownDetail = shown;
+                _imp->uvPinCheckedViewed = viewed;
+                _imp->uvPinCheckedNode = node;
+                _imp->uvPinCheckedAttribute = attribute;
+                _imp->uvPinAgreeingDetail.reset();
+                if (viewed->hashDependsOn(node.get(), nullptr, 0)) {
+                    const std::uint64_t shownTopology = GeoUVEdit::topologyFingerprint(*shown);
+                    for (const GeoDetailConstPtr& cooked : cooks) {
+                        if ((GeoUVEdit::topologyFingerprint(*cooked) == shownTopology) && uvAttributesAgree(*cooked, *shown, attribute)) {
+                            _imp->uvPinAgreeingDetail = cooked;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (newest && _imp->uvPinAgreeingDetail) {
+                detail = _imp->uvPinAgreeingDetail;
+            } else if ((_imp->uvPinDrag >= 0) && _imp->uvPinMesh && (node == _imp->uvPinNode.lock())) {
+                // A drag writes pins ahead of the cooks; it carries on over the last cook that
+                // agreed, as it does over the shown one when the flatten itself is viewed.
+                detail = _imp->uvPinMesh->detail;
+            }
+        }
+    }
+    if (!detail) {
+        node.reset();
+        effect = nullptr;
+    }
+    if (node != _imp->uvPinNode.lock()) {
+        if (_imp->uvPinDrag >= 0) {
+            endUVPinDrag(true);
+        }
+        _imp->uvPinNode = node;
+        _imp->uvPinMesh.reset();
+        _imp->uvPinSelected = -1;
+        _imp->uvPinsDirty = true;
+    }
+    const std::string attribute = effect ? effect->getUVAttributeName() : std::string();
+    if (!detail) {
+        if (_imp->uvPinMesh) {
+            _imp->uvPinMesh.reset();
+            _imp->uvPinsDirty = true;
+        }
+    } else if (!_imp->uvPinMesh || (_imp->uvPinMesh->detail != detail) || (_imp->uvPinMesh->attribute != attribute)) {
+        _imp->uvPinMesh = buildUVEditMesh(detail, attribute);
+        _imp->uvPinsDirty = true;
+    }
+    const KnobRowTablePtr knob = (effect && _imp->uvPinMesh) ? effect->getPinsKnob() : KnobRowTablePtr();
+    const std::string text = knob ? knob->getValue() : std::string();
+    if (text != _imp->uvPinsText) {
+        _imp->uvPinsText = text;
+        _imp->uvPinsDirty = true;
+    }
+    if (_imp->uvPinsDirty) {
+        _imp->uvPinsDirty = false;
+        const std::vector<GeoUVFlattenPinSpec> rows = (effect && _imp->uvPinMesh) ? effect->getPins() : std::vector<GeoUVFlattenPinSpec>();
+        _imp->uvPins = _imp->uvPinMesh ? uvPinMarkers(*_imp->uvPinMesh, rows) : std::vector<UVPinMarker>();
+        if (_imp->uvPinSelected >= int(rows.size())) {
+            _imp->uvPinSelected = -1;
+        }
+        publishUVPinState();
+    }
+
+    return _imp->uvPinMesh != nullptr;
+} // SceneViewport::refreshUVPins
+
+int
+SceneViewport::uvPinAtPixel(const QPointF& pos) const
+{
+    int found = -1;
+    double best = SceneGizmo::kHitTolerancePixels * SceneGizmo::kHitTolerancePixels;
+    for (const UVPinMarker& pin : _imp->uvPins) {
+        const QVariantList at = uvToPixel(pin.uv[0], pin.uv[1]);
+        const double dx = at[0].toDouble() - pos.x();
+        const double dy = at[1].toDouble() - pos.y();
+        if ((dx * dx + dy * dy) <= best) {
+            best = dx * dx + dy * dy;
+            found = pin.row;
+        }
+    }
+
+    return found;
+}
+
+int
+SceneViewport::pinUVVertexAt(double u,
+                             double v,
+                             std::optional<std::string>* added)
+{
+    if (!refreshUVPins()) {
+        return -1;
+    }
+    const QVariantList at = uvToPixel(u, v);
+    const int existing = uvPinAtPixel(QPointF(at[0].toDouble(), at[1].toDouble()));
+    if (existing >= 0) {
+        return existing;
+    }
+    const NodePtr node = _imp->uvPinNode.lock();
+    GeoUVFlatten* effect = node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
+    const KnobRowTablePtr knob = effect ? effect->getPinsKnob() : KnobRowTablePtr();
+    if (!knob) {
+        return -1;
+    }
+    const UVEditMesh& mesh = *_imp->uvPinMesh;
+    const double radius = SceneGizmo::kHitTolerancePixels / std::max(1e-12, _imp->uvView.getPixelsPerUnit());
+    const GeoUVSelection picked = uvEditPicker(_imp->uvPinMesh.get(), eGeoUVComponentVertices).pickVertex(u, v, radius);
+    for (GeoIndex vertex : picked.elements) {
+        const int row = effect->findPinAtVertex(*mesh.detail, vertex);
+        if (row >= 0) {
+            return row;
+        }
+    }
+    const UVEditMesh::Corner* corner = picked.elements.empty() ? nullptr : mesh.cornerOf(picked.elements.front());
+    if (!corner) {
+        return -1;
+    }
+    const GeoDetail& detail = *mesh.detail;
+    const GeoOffset offset = detail.vertexMap().offsetFromIndex(corner->vertex);
+    const GeoOffset primitive = detail.vertexPrimitive(offset);
+    if (primitive < 0) {
+        return -1;
+    }
+    const GeoVertexRange range = detail.primitiveVertices(primitive);
+    int row = -1;
+    const std::string old = knob->getValue();
+    const std::string text = effect->pinsTextWithPin(old, detail.primitiveMap().indexFromOffset(primitive), int(offset - range.start), GeoUV { corner->u, corner->v }, &row);
+    if (row < 0) {
+        return -1;
+    }
+    if (added && (text != old)) {
+        *added = old;
+        knob->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+    } else if (text != old) {
+        applySceneStringEdit(node, knob, old, text, _imp->undoHistory.data(), tr("Pin a vertex of %1").arg(QString::fromUtf8(node->getLabel().c_str())));
+    }
+    refreshUVPins();
+
+    return row;
+} // SceneViewport::pinUVVertexAt
+
+bool
+SceneViewport::beginUVPinDrag(const QPointF& pos,
+                              int row,
+                              const std::string* before)
+{
+    const NodePtr node = _imp->uvPinNode.lock();
+    GeoUVFlatten* effect = node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
+    const KnobRowTablePtr knob = effect ? effect->getPinsKnob() : KnobRowTablePtr();
+    const std::vector<GeoUVFlattenPinSpec> pins = effect ? effect->getPins() : std::vector<GeoUVFlattenPinSpec>();
+    if (!knob || (row < 0) || (row >= int(pins.size())) || (pins[std::size_t(row)].primitive < 0)) {
+        return false;
+    }
+    _imp->uvPinSelected = row;
+    _imp->uvPinDrag = row;
+    _imp->uvPinDragChanged = false;
+    _imp->uvPinWriteOwed = false;
+    _imp->uvPinStartText = knob->getValue();
+    _imp->uvPinBaseText = before ? *before : _imp->uvPinStartText;
+    _imp->uvPinAdded = (_imp->uvPinBaseText != _imp->uvPinStartText);
+    _imp->uvPinPressPos = pos;
+    _imp->uvPinLastPos = pos;
+    _imp->uvPinStart = { pins[std::size_t(row)].uv[0], pins[std::size_t(row)].uv[1] };
+    _imp->uvPinTarget = _imp->uvPinStart;
+    _imp->dragWritePacer.reset();
+    publishUVPinState();
+    update();
+
+    return true;
+}
+
+void
+SceneViewport::dragUVPin(const QPointF& pos)
+{
+    if (_imp->uvPinDrag < 0) {
+        return;
+    }
+    _imp->uvPinLastPos = pos;
+    const double scale = std::max(1e-12, _imp->uvView.getPixelsPerUnit());
+    const QPointF delta = pos - _imp->uvPinPressPos;
+    std::array<double, 2> target { _imp->uvPinStart[0] + delta.x() / scale, _imp->uvPinStart[1] - delta.y() / scale };
+    if (isSnapping()) {
+        target = geoSnapUV(target, uvSnapSettings()).uv;
+    }
+    if (target == _imp->uvPinTarget) {
+        return;
+    }
+    _imp->uvPinTarget = target;
+    _imp->uvPinDragChanged = true;
+    _imp->uvPinWriteOwed = true;
+    writeUVPinLiveDrag();
+    update();
+}
+
+void
+SceneViewport::endUVPinDrag(bool cancel)
+{
+    if (_imp->uvPinDrag < 0) {
+        return;
+    }
+    _imp->componentWriteTimer->stop();
+    if (cancel) {
+        _imp->uvPinDragChanged = false;
+        _imp->uvPinStartText = _imp->uvPinBaseText;
+    }
+    // Also when nothing changed, as Escape does, to take back what the drag wrote.
+    writeUVPinDrag(true);
+    _imp->uvPinDrag = -1;
+    _imp->uvPinWriteOwed = false;
+    _imp->uvPinAdded = false;
+    _imp->uvPinBaseText.clear();
+    _imp->uvPinStartText.clear();
+    publishUVPinState();
+    update();
+}
+
+bool
+SceneViewport::writeUVPinDrag(bool commit)
+{
+    const NodePtr node = _imp->uvPinNode.lock();
+    GeoUVFlatten* effect = node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
+    const KnobRowTablePtr knob = effect ? effect->getPinsKnob() : KnobRowTablePtr();
+    if (!knob || (_imp->uvPinDrag < 0)) {
+        return false;
+    }
+    const std::string text = _imp->uvPinDragChanged ? effect->pinsTextWithMove(_imp->uvPinStartText, _imp->uvPinDrag, GeoUV { _imp->uvPinTarget[0], _imp->uvPinTarget[1] })
+                                                    : _imp->uvPinStartText;
+    if (!commit || (text == _imp->uvPinBaseText)) {
+        if (knob->getValue() != text) {
+            knob->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+        }
+
+        return false;
+    }
+    applySceneStringEdit(node, knob, _imp->uvPinBaseText, text, _imp->undoHistory.data(),
+                         (_imp->uvPinAdded ? tr("Pin a vertex of %1") : tr("Move a pin of %1")).arg(QString::fromUtf8(node->getLabel().c_str())));
+
+    return true;
+}
+
+void
+SceneViewport::writeUVPinLiveDrag()
+{
+    if ((_imp->uvPinDrag < 0) || !_imp->uvPinWriteOwed) {
+        return;
+    }
+    const std::int64_t now = dragWriteClockMs();
+    if (!_imp->dragWritePacer.mayWrite(_imp->syncedSerial, now)) {
+        const std::int64_t wait = _imp->dragWritePacer.nextWriteMs(_imp->syncedSerial) - now;
+        _imp->componentWriteTimer->start(int(std::clamp<std::int64_t>(wait, 0, kDragWriteSyncTimeoutMs)));
+
+        return;
+    }
+    _imp->componentWriteTimer->stop();
+    _imp->uvPinWriteOwed = false;
+    _imp->dragWritePacer.noteWrite(_imp->requestedSerial, now);
+    writeUVPinDrag(false);
+}
+
+bool
+SceneViewport::removeUVPin(int row)
+{
+    const NodePtr node = _imp->uvPinNode.lock();
+    GeoUVFlatten* effect = node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
+    const KnobRowTablePtr knob = effect ? effect->getPinsKnob() : KnobRowTablePtr();
+    if (!knob || (row < 0) || (_imp->uvPinDrag >= 0)) {
+        return false;
+    }
+    const std::string old = knob->getValue();
+    const std::string text = effect->pinsTextWithout(old, row);
+    if (text == old) {
+        return false;
+    }
+    applySceneStringEdit(node, knob, old, text, _imp->undoHistory.data(), tr("Remove a pin of %1").arg(QString::fromUtf8(node->getLabel().c_str())));
+    _imp->uvPinSelected = -1;
+    refreshUVPins();
+    publishUVPinState();
+    update();
+
+    return true;
+}
+
+bool
+SceneViewport::uvPinAt(double u,
+                       double v)
+{
+    if (!_imp->uvMode || (_imp->uvPinDrag >= 0)) {
+        return false;
+    }
+    const int row = pinUVVertexAt(u, v);
+    if (row < 0) {
+        return false;
+    }
+    _imp->uvPinSelected = row;
+    publishUVPinState();
+    update();
+
+    return true;
+}
+
+bool
+SceneViewport::uvMovePin(int row,
+                         double u,
+                         double v)
+{
+    if (!_imp->uvMode || (_imp->uvPinDrag >= 0) || !refreshUVPins()) {
+        return false;
+    }
+    if (!beginUVPinDrag(QPointF(), row)) {
+        return false;
+    }
+    _imp->uvPinTarget = { u, v };
+    _imp->uvPinDragChanged = true;
+    endUVPinDrag(false);
+
+    return true;
+}
+
+bool
+SceneViewport::uvDeletePinAt(double u,
+                             double v)
+{
+    if (!_imp->uvMode || (_imp->uvPinDrag >= 0) || !refreshUVPins()) {
+        return false;
+    }
+    const QVariantList at = uvToPixel(u, v);
+    const int under = uvPinAtPixel(QPointF(at[0].toDouble(), at[1].toDouble()));
+
+    return removeUVPin((under >= 0) ? under : _imp->uvPinSelected);
+}
+
+QVariantList
+SceneViewport::uvPinPixel(int row)
+{
+    if (!_imp->uvMode || !refreshUVPins()) {
+        return QVariantList();
+    }
+    for (const UVPinMarker& pin : _imp->uvPins) {
+        if (pin.row == row) {
+            return uvToPixel(pin.uv[0], pin.uv[1]);
+        }
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+SceneViewport::uvPinVertexUVs()
+{
+    QVariantList out;
+    if (!refreshUVPins()) {
+        return out;
+    }
+    const UVEditMesh& mesh = *_imp->uvPinMesh;
+    const GeoIndex count = mesh.detail->vertexMap().size();
+    out.reserve(int(count * 2));
+    for (GeoIndex vertex = 0; vertex < count; ++vertex) {
+        const UVEditMesh::Corner* corner = mesh.cornerOf(vertex);
+        out.push_back(corner ? QVariant(corner->u) : QVariant());
+        out.push_back(corner ? QVariant(corner->v) : QVariant());
+    }
+
+    return out;
+}
+
+bool
+SceneViewport::uvPinsBusy()
+{
+    return (_imp->uvPinDrag >= 0) || _imp->uvPinWriteOwed || (_imp->syncedSerial != _imp->requestedSerial);
+}
+
+void
+SceneViewport::paintUVPinOverlay(QPainter& painter)
+{
+    if (!_imp->uvPinMesh || _imp->uvPins.empty()) {
+        return;
+    }
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (const UVPinMarker& pin : _imp->uvPins) {
+        const QVariantList at = uvToPixel(pin.uv[0], pin.uv[1]);
+        const QPointF p(at[0].toDouble(), at[1].toDouble());
+        const bool picked = (pin.row == _imp->uvPinSelected);
+        const QVariantList asked = uvToPixel(pin.target[0], pin.target[1]);
+        const QPointF q(asked[0].toDouble(), asked[1].toDouble());
+        // Until the cook lands, the uv the pin asks for differs from the one drawn.
+        if ((q - p).manhattanLength() > 1.) {
+            painter.setPen(QPen(QColor(255, 140, 40), 1.5, Qt::DashLine));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawLine(p, q);
+            painter.drawEllipse(q, 6., 6.);
+        }
+        painter.setPen(QPen(QColor(20, 20, 20), 1.5));
+        painter.setBrush(picked ? QColor(255, 217, 26) : QColor(255, 110, 30));
+        QPolygonF diamond;
+        diamond << (p + QPointF(0., -7.)) << (p + QPointF(7., 0.)) << (p + QPointF(0., 7.)) << (p + QPointF(-7., 0.));
+        painter.drawPolygon(diamond);
+    }
+    painter.restore();
+}
+
+void
+SceneViewport::paintUVPins3D(QPainter& painter,
+                             const double viewProjection[16])
+{
+    QVariantList drawn;
+    const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+    const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
+    if (refreshUVPins() && shown && !_imp->uvPins.empty()) {
+        const GeoIndexMap& points = shown->pointMap();
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing);
+        for (const UVPinMarker& pin : _imp->uvPins) {
+            if ((pin.point < 0) || (pin.point >= points.size())) {
+                continue;
+            }
+            QPointF p;
+            if (!projectToPixel(viewProjection, shown->pointPosition(points.offsetFromIndex(pin.point)), width(), height(), &p)) {
+                continue;
+            }
+            painter.setPen(QPen(QColor(20, 20, 20), 1.5));
+            painter.setBrush((pin.row == _imp->uvPinSelected) ? QColor(255, 217, 26) : QColor(255, 110, 30));
+            QPolygonF diamond;
+            diamond << (p + QPointF(0., -7.)) << (p + QPointF(7., 0.)) << (p + QPointF(0., 7.)) << (p + QPointF(-7., 0.));
+            painter.drawPolygon(diamond);
+            drawn.push_back(QVariantList { pin.row, p.x(), p.y() });
+        }
+        painter.restore();
+    }
+    if (drawn != _imp->uvPinMarkers3D) {
+        _imp->uvPinMarkers3D = drawn;
+        setProperty("natronSceneUVPinMarkers3D", drawn);
+    }
+}
+
+bool
+SceneViewport::isUVSeamToolAvailable() const
+{
+    const NodePtr node = !_imp->closing ? uvToolNode() : NodePtr();
+
+    return node && dynamic_cast<const GeoUVFlatten*>(node->getEffectInstance().get());
+}
+
+void
+SceneViewport::setUVSeamTool(const QString& tool)
+{
+    const int wanted = (tool == QLatin1String("cut")) ? 1 : (tool == QLatin1String("sew")) ? 2
+                                                                                           : 0;
+    if ((wanted != 0) && !isUVSeamToolAvailable()) {
+        return;
+    }
+    if (wanted == _imp->uvSeamTool) {
+        return;
+    }
+    _imp->uvSeamTool = wanted;
+    _imp->uvSeamPressing = false;
+    // Seams are edges, so the 3D view picks edges for the tool.
+    if ((wanted != 0) && (_imp->geoPickMode != eGeoComponentEdges)) {
+        setGeoPickMode(eGeoComponentEdges);
+    }
+    publishUVSeamState();
+    syncDisplayActions();
+    update();
+}
+
+QString
+SceneViewport::getUVSeamTool() const
+{
+    return (_imp->uvSeamTool == 1) ? QStringLiteral("cut") : (_imp->uvSeamTool == 2) ? QStringLiteral("sew")
+                                                                                     : QString();
+}
+
+void
+SceneViewport::setUVSeamQuickSelection(bool on)
+{
+    if (on == _imp->uvSeamQuick) {
+        return;
+    }
+    _imp->uvSeamQuick = on;
+    publishUVSeamState();
+    update();
+}
+
+bool
+SceneViewport::getUVSeamQuickSelection() const
+{
+    return _imp->uvSeamQuick;
+}
+
+void
+SceneViewport::syncUVSeamTool()
+{
+    const bool available = isUVSeamToolAvailable();
+    if (!available && (_imp->uvSeamTool != 0)) {
+        _imp->uvSeamTool = 0;
+        _imp->uvSeamPressing = false;
+        publishUVSeamState();
+    }
+    if (available != _imp->uvSeamAvailableSynced) {
+        _imp->uvSeamAvailableSynced = available;
+        QTimer::singleShot(0, this, [this]() { syncDisplayActions(); });
+    }
+}
+
+bool
+SceneViewport::refreshUVSeams()
+{
+    NodePtr node = isUVSeamToolAvailable() ? uvToolNode() : NodePtr();
+    GeoUVFlatten* effect = node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
+    const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+    const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    // The pattern names points of the flatten's own geometry; a view below it is picked on only
+    // while it numbers the points alike.
+    GeoDetailConstPtr detail;
+    if (effect && shown && viewed) {
+        if (viewed == node) {
+            detail = shown;
+        } else if (viewed->hashDependsOn(node.get(), nullptr, 0)) {
+            const std::vector<GeoDetailConstPtr> cooks = effect->getCookedOutputs();
+            const GeoDetailConstPtr newest = cooks.empty() ? GeoDetailConstPtr() : cooks.front();
+            if (newest && ((newest != _imp->uvSeamCheckedCook) || (shown != _imp->uvSeamCheckedShown))) {
+                _imp->uvSeamCheckedCook = newest;
+                _imp->uvSeamCheckedShown = shown;
+                _imp->uvSeamCookAgrees = GeoUVEdit::topologyFingerprint(*newest) == GeoUVEdit::topologyFingerprint(*shown);
+            }
+            if (newest && _imp->uvSeamCookAgrees) {
+                detail = newest;
+            }
+        }
+    }
+    if (!detail) {
+        node.reset();
+        effect = nullptr;
+    }
+    const KnobStringPtr knob = effect ? effect->getSeamsKnob() : KnobStringPtr();
+    const std::string text = knob ? knob->getValue() : std::string();
+    bool changed = false;
+    if ((node != _imp->uvSeamNode.lock()) || (detail != _imp->uvSeamDetail) || (text != _imp->uvSeamText)) {
+        _imp->uvSeamNode = node;
+        _imp->uvSeamDetail = detail;
+        _imp->uvSeamText = text;
+        _imp->uvSeamEdges.clear();
+        std::set<GeoEdge> edges;
+        std::string error;
+        if (detail && (text.find_first_not_of(" \t\r\n") != std::string::npos) && geoSelectEdges(*detail, text, &edges, &error)) {
+            const std::vector<GeoEdge> numbers = edgesToNumbers(*detail, std::vector<GeoEdge>(edges.begin(), edges.end()));
+            _imp->uvSeamEdges.insert(numbers.begin(), numbers.end());
+        }
+        changed = true;
+    }
+    const std::string attribute = (effect && _imp->uvMode && uvDrawnFrom(effect->getUVAttributeName())) ? effect->getUVAttributeName() : std::string();
+    if (attribute.empty() || !shown) {
+        if (_imp->uvSeamMesh) {
+            _imp->uvSeamMesh.reset();
+            _imp->uvSeamBorders.clear();
+            _imp->uvSeamSides.clear();
+            changed = true;
+        }
+    } else if (!_imp->uvSeamMesh || (_imp->uvSeamMesh->detail != shown) || (_imp->uvSeamMesh->attribute != attribute)) {
+        _imp->uvSeamMesh = buildUVEditMesh(shown, attribute);
+        _imp->uvSeamSides.clear();
+        _imp->uvSeamBorders = _imp->uvSeamMesh ? uvIslandBorderEdges(*_imp->uvSeamMesh, &_imp->uvSeamSides) : std::vector<std::size_t>();
+        changed = true;
+    }
+    if (changed) {
+        publishUVSeamState();
+    }
+
+    return _imp->uvSeamDetail != nullptr;
+} // SceneViewport::refreshUVSeams
+
+bool
+SceneViewport::applyUVSeamEdges(const std::vector<GeoEdge>& numbers)
+{
+    if ((_imp->uvSeamTool == 0) || !refreshUVSeams()) {
+        showTransformMessage(tr("Cut and Sew act on the GeoUVFlatten whose settings panel is open, in a view of it or of a node below it with the same points."));
+
+        return false;
+    }
+    const NodePtr node = _imp->uvSeamNode.lock();
+    GeoUVFlatten* effect = node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
+    const KnobStringPtr knob = effect ? effect->getSeamsKnob() : KnobStringPtr();
+    if (!knob || numbers.empty()) {
+        return false;
+    }
+    const bool cut = (_imp->uvSeamTool == 1);
+    const std::vector<GeoEdge> edges = edgesFromNumbers(*_imp->uvSeamDetail, numbers);
+    const std::vector<GeoEdge> none;
+    const std::string before = knob->getValue();
+    std::string after;
+    std::string error;
+    if (!geoEditEdgePattern(*_imp->uvSeamDetail, before, cut ? std::span<const GeoEdge>(edges) : std::span<const GeoEdge>(none),
+                            cut ? std::span<const GeoEdge>(none) : std::span<const GeoEdge>(edges), &after, &error)) {
+        showTransformMessage(tr("Seams: %1").arg(QString::fromStdString(error)));
+
+        return false;
+    }
+    if (after == before) {
+        showTransformMessage(cut ? tr("Those edges are seams already.") : tr("No seam of Seams there to sew; a split made by Layout Seams or Preserve Seams stays."));
+
+        return false;
+    }
+    const QString label = cut ? tr("Cut Seams of %1") : tr("Sew Seams of %1");
+    applySceneStringEdit(node, knob, before, after, _imp->undoHistory.data(), label.arg(QString::fromUtf8(node->getLabel().c_str())));
+    if (_imp->componentSelection.type == eGeoComponentEdges) {
+        GeoComponentSelection none;
+        none.type = eGeoComponentEdges;
+        setComponentSelection(none);
+    }
+    refreshUVSeams();
+    publishUVSeamState();
+    update();
+
+    return true;
+} // SceneViewport::applyUVSeamEdges
+
+bool
+SceneViewport::applyUVSeamToEdges(const QVariantList& edges)
+{
+    std::vector<GeoEdge> numbers;
+    for (const QVariant& entry : edges) {
+        const QVariantList pair = entry.toList();
+        if (pair.size() == 2) {
+            numbers.push_back(GeoEdge(GeoOffset(pair[0].toLongLong()), GeoOffset(pair[1].toLongLong())));
+        }
+    }
+
+    return applyUVSeamEdges(numbers);
+}
+
+bool
+SceneViewport::applyUVSeamTool()
+{
+    const std::vector<GeoEdge> numbers = (_imp->componentSelection.type == eGeoComponentEdges) ? _imp->componentSelection.edges : std::vector<GeoEdge>();
+    if (numbers.empty()) {
+        return false;
+    }
+
+    return applyUVSeamEdges(numbers);
+}
+
+bool
+SceneViewport::takeUVSeamPick(const std::vector<GeoEdge>& numbers,
+                              int mode)
+{
+    if (_imp->uvSeamQuick) {
+        if (!numbers.empty()) {
+            applyUVSeamEdges(numbers);
+        }
+
+        return true;
+    }
+    std::set<GeoEdge> next;
+    if ((mode != eUVSelectReplace) && (_imp->componentSelection.type == eGeoComponentEdges)) {
+        next.insert(_imp->componentSelection.edges.begin(), _imp->componentSelection.edges.end());
+    }
+    for (const GeoEdge& edge : numbers) {
+        const bool has = next.count(edge) != 0;
+        if ((mode == eUVSelectRemove) || ((mode == eUVSelectToggle) && has)) {
+            next.erase(edge);
+        } else {
+            next.insert(edge);
+        }
+    }
+    GeoComponentSelection selection;
+    selection.type = eGeoComponentEdges;
+    selection.edges.assign(next.begin(), next.end());
+    setPickedComponents(selection);
+    publishUVSeamState();
+    update();
+
+    return true;
+}
+
+bool
+SceneViewport::uvSeamPickAt(double u,
+                            double v,
+                            const QString& mode)
+{
+    if ((_imp->uvSeamTool == 0) || !refreshUVSeams() || !_imp->uvSeamMesh) {
+        return false;
+    }
+    const double radius = SceneGizmo::kHitTolerancePixels / std::max(1e-12, _imp->uvView.getPixelsPerUnit());
+
+    return takeUVSeamPick(_imp->uvSeamMesh->picker->pickEdge(u, v, radius).edges, uvSelectModeFromName(mode));
+}
+
+bool
+SceneViewport::uvSeamPickBox(double u0,
+                             double v0,
+                             double u1,
+                             double v1,
+                             const QString& mode)
+{
+    if ((_imp->uvSeamTool == 0) || !refreshUVSeams() || !_imp->uvSeamMesh) {
+        return false;
+    }
+
+    return takeUVSeamPick(_imp->uvSeamMesh->picker->selectBox(eGeoUVComponentEdges, u0, v0, u1, v1).edges, uvSelectModeFromName(mode));
+}
+
+bool
+SceneViewport::uvSeamKeyPress(QKeyEvent* e)
+{
+    if ((_imp->uvSeamTool == 0) || ((e->key() != Qt::Key_Return) && (e->key() != Qt::Key_Enter)) || ((e->modifiers() & ~Qt::KeypadModifier) != Qt::NoModifier)) {
+        return false;
+    }
+    if ((_imp->componentSelection.type != eGeoComponentEdges) || _imp->componentSelection.edges.empty()) {
+        return false;
+    }
+    applyUVSeamTool();
+    e->accept();
+
+    return true;
+}
+
+void
+SceneViewport::publishUVSeamState()
+{
+    const auto list = [](const std::set<GeoEdge>& edges) {
+        QVariantList out;
+        for (const GeoEdge& edge : edges) {
+            out.push_back(QVariantList { qlonglong(edge.p0), qlonglong(edge.p1) });
+        }
+
+        return out;
+    };
+    const NodePtr node = _imp->uvSeamNode.lock();
+    setProperty("natronSceneUVSeamTool", getUVSeamTool());
+    setProperty("natronSceneUVSeamQuick", _imp->uvSeamQuick);
+    setProperty("natronSceneUVSeamNode", QString::fromStdString(node ? node->getScriptName_mt_safe() : std::string()));
+    setProperty("natronSceneUVSeams", list(_imp->uvSeamEdges));
+    setProperty("natronSceneUVSeamPicked", list(seamToolEdges(_imp->componentSelection)));
+    setProperty("natronSceneUVSeamBorderCount", int(_imp->uvSeamBorders.size()));
+}
+
+void
+SceneViewport::paintUVLabelOverlay(QPainter& painter)
+{
+    // An orthographic view of the uv plane: the UV view's centre at the middle of the widget, one
+    // uv unit across getPixelsPerUnit() logical pixels, v up.
+    const int w = width();
+    const int h = height();
+    const double ppu = _imp->uvView.getPixelsPerUnit();
+    double uvToClip[16] = {};
+    if ((w > 0) && (h > 0)) {
+        uvToClip[0] = 2. * ppu / w;
+        uvToClip[5] = 2. * ppu / h;
+        uvToClip[12] = -_imp->uvView.getCentreU() * uvToClip[0];
+        uvToClip[13] = -_imp->uvView.getCentreV() * uvToClip[5];
+        uvToClip[15] = 1.;
+    }
+    GeoLabelPaint labelPaint;
+    labelPaint.keepLabels = property("natronGeoPublishLabels").toBool();
+    _imp->geoDisplay->paintUVLabels(painter, _imp->uvView.getSource().attribute, uvToClip, w, h, _imp->uvPointerInside ? &_imp->uvPointer : nullptr, &labelPaint);
+    QVariantMap kinds;
+    for (const std::pair<const std::string, int>& kind : labelPaint.kinds) {
+        kinds.insert(QString::fromStdString(kind.first), kind.second);
+    }
+    QVariantList labels;
+    for (const GeoLabelPaint::Label& label : labelPaint.labels) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("kind"), QString::fromStdString(label.kind));
+        entry.insert(QStringLiteral("text"), label.text);
+        entry.insert(QStringLiteral("u"), _imp->uvView.getCentreU() + (label.x - w * 0.5) / std::max(1e-12, ppu));
+        entry.insert(QStringLiteral("v"), _imp->uvView.getCentreV() - (label.y - h * 0.5) / std::max(1e-12, ppu));
+        labels.push_back(entry);
+    }
+    setProperty("natronSceneUVLabels", labelPaint.painted);
+    setProperty("natronSceneUVLabelKinds", kinds);
+    setProperty("natronSceneUVLabelList", labels);
+}
+
+void
+SceneViewport::paintUVSeamOverlay(QPainter& painter)
+{
+    if (!isUVSeamToolAvailable() || !refreshUVSeams() || !_imp->uvSeamMesh) {
+        return;
+    }
+    const UVEditMesh& mesh = *_imp->uvSeamMesh;
+    const SceneUVView& view = _imp->uvView;
+    const double scale = view.getPixelsPerUnit();
+    const auto pixel = [&](std::size_t corner) {
+        const UVEditMesh::Corner& c = mesh.corners()[corner];
+
+        return QPointF(width() * 0.5 + (c.u - view.getCentreU()) * scale, height() * 0.5 - (c.v - view.getCentreV()) * scale);
+    };
+    const QRectF bounds = QRectF(rect()).adjusted(-4., -4., 4., 4.);
+    QVector<QLineF> lines;
+    const auto add = [&](const UVEditMesh::VertexEdge& edge) {
+        const QLineF line(pixel(edge.a), pixel(edge.b));
+        const QRectF box = QRectF(line.p1(), line.p2()).normalized();
+        if (box.intersects(bounds) || (box.width() == 0.) || (box.height() == 0.)) {
+            lines.push_back(line);
+        }
+    };
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (std::size_t index : _imp->uvSeamBorders) {
+        add(mesh.edges[index]);
+    }
+    painter.setPen(QPen(QColor(40, 255, 70), 2.));
+    painter.drawLines(lines);
+    // Seams and picks are few next to the mesh's edges, so they are looked up rather than the
+    // edges scanned for them.
+    const auto drawSet = [&](const std::set<GeoEdge>& edges, const std::set<GeoEdge>* skip, const QPen& pen) {
+        lines.clear();
+        for (const GeoEdge& points : edges) {
+            if (skip && skip->count(points)) {
+                continue;
+            }
+            const auto found = _imp->uvSeamSides.find(points);
+            if (found == _imp->uvSeamSides.end()) {
+                continue;
+            }
+            for (std::size_t index : found->second) {
+                add(mesh.edges[index]);
+            }
+        }
+        painter.setPen(pen);
+        painter.drawLines(lines);
+    };
+    const std::set<GeoEdge> picked = seamToolEdges(_imp->componentSelection);
+    drawSet(_imp->uvSeamEdges, &picked, QPen(QColor(255, 70, 50), 4.5, Qt::SolidLine, Qt::RoundCap));
+    drawSet(picked, nullptr, QPen(QColor(255, 217, 26), 3., Qt::SolidLine, Qt::RoundCap));
+    painter.restore();
+}
+
+void
+SceneViewport::paintUVSeams3D(QPainter& painter,
+                              const double viewProjection[16])
+{
+    syncUVSeamTool();
+    if (!_imp->uvSeamAvailableSynced || !refreshUVSeams() || _imp->uvSeamEdges.empty()) {
+        return;
+    }
+    const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+    const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
+    if (!shown) {
+        return;
+    }
+    const GeoIndexMap& points = shown->pointMap();
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor(255, 70, 50), 3., Qt::SolidLine, Qt::RoundCap));
+    for (const GeoEdge& edge : _imp->uvSeamEdges) {
+        if ((edge.p0 < 0) || (edge.p1 >= points.size())) {
+            continue;
+        }
+        QPointF a, b;
+        if (projectToPixel(viewProjection, shown->pointPosition(points.offsetFromIndex(edge.p0)), width(), height(), &a)
+            && projectToPixel(viewProjection, shown->pointPosition(points.offsetFromIndex(edge.p1)), width(), height(), &b)) {
+            painter.drawLine(a, b);
+        }
+    }
+    painter.restore();
+}
+
+void
+SceneViewport::publishUVPinState()
+{
+    const NodePtr node = _imp->uvPinNode.lock();
+    setProperty("natronSceneUVPinNode", QString::fromStdString((node && _imp->uvPinMesh) ? node->getScriptName_mt_safe() : std::string()));
+    // [row, primitive, place in the polygon, vertex, u, v, asked u, asked v] each.
+    QVariantList pins;
+    for (const UVPinMarker& pin : _imp->uvPins) {
+        pins.push_back(QVariantList { pin.row, qlonglong(pin.primitive), pin.corner, qlonglong(pin.vertex), pin.uv[0], pin.uv[1], pin.target[0], pin.target[1] });
+    }
+    setProperty("natronSceneUVPins", pins);
+    setProperty("natronSceneUVPinSelected", _imp->uvPinSelected);
+    setProperty("natronSceneUVPinDragging", _imp->uvPinDrag >= 0);
+}
+
 void
 SceneViewport::populateViewControlMenu(QMenu* menu)
 {
@@ -26270,28 +32332,31 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
     QActionGroup* views = new QActionGroup(menu);
     const std::string current = _imp->renderer.getLookThroughCamera();
     const SceneViewportRenderer::ViewModeEnum mode = _imp->renderer.getViewMode();
+    const bool uv = _imp->uvMode;
     QAction* free = menu->addAction(tr("Free Camera"));
     free->setCheckable(true);
-    free->setChecked(current.empty() && ((mode == SceneViewportRenderer::eViewModePerspective) || (mode == SceneViewportRenderer::eViewModeOrthographic)));
+    free->setChecked(!uv && current.empty() && ((mode == SceneViewportRenderer::eViewModePerspective) || (mode == SceneViewportRenderer::eViewModeOrthographic)));
     free->setActionGroup(views);
     free->setShortcut(keySequenceOf(kShortcutIDActionViewer3DPerspective));
     QObject::connect(free, &QAction::triggered, this, [this]() {
         setViewMode(SceneViewportRenderer::eViewModePerspective);
     });
     const std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
-    if (!paths.empty()) {
+    const bool geoPinCamera = _imp->geoPin && !_imp->geoPin->lookThroughLabel().isEmpty();
+    if (!paths.empty() || geoPinCamera) {
         menu->addSeparator();
     }
     for (const std::string& path : paths) {
         const QString qpath = QString::fromStdString(path);
         QAction* action = menu->addAction(qpath);
         action->setCheckable(true);
-        action->setChecked(current == path);
+        action->setChecked(!uv && (current == path));
         action->setActionGroup(views);
         QObject::connect(action, &QAction::triggered, this, [this, qpath]() {
             setLookThroughCamera(qpath);
         });
     }
+    addGeoPinCameraAction(menu, views, _imp->geoPin.get());
     menu->addSeparator();
     for (const ViewModeEntry& entry : kViewModes) {
         if (entry.mode == SceneViewportRenderer::eViewModePerspective) {
@@ -26299,7 +32364,7 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
         }
         QAction* action = menu->addAction(shortcutText(entry.label));
         action->setCheckable(true);
-        action->setChecked(current.empty() && (mode == entry.mode));
+        action->setChecked(!uv && current.empty() && (mode == entry.mode));
         action->setActionGroup(views);
         action->setShortcut(keySequenceOf(entry.actionID));
         const SceneViewportRenderer::ViewModeEnum target = entry.mode;
@@ -26307,11 +32372,27 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
             setViewMode(target);
         });
     }
+    menu->addSeparator();
+    QAction* uvAction = menu->addAction(tr("UV View"));
+    uvAction->setCheckable(true);
+    uvAction->setChecked(uv);
+    uvAction->setActionGroup(views);
+    uvAction->setShortcut(keySequenceOf(kShortcutIDActionViewer3DToggleUVView));
+    uvAction->setToolTip(tr("The uv layout of the geometry shown, over the UDIM tiles. With a GeoUVEdit's panel open, the "
+                            "handle on the selection moves, rotates and scales uvs: T shows only the move handles, R only "
+                            "the rotate ring, E only the scale handles, whose middle square scales evenly, and Y cycles "
+                            "back to the combined handle."));
+    QObject::connect(uvAction, &QAction::triggered, this, [this]() {
+        setUVMode(true);
+    });
 } // populateViewControlMenu
 
 QString
 SceneViewport::getViewDescription() const
 {
+    if (_imp->uvMode) {
+        return tr("UV");
+    }
     const std::string& camera = _imp->renderer.getLookThroughCamera();
     if (!camera.empty()) {
         return QString::fromStdString(camera);
@@ -26529,12 +32610,23 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
             QAction* action = pick->addAction(shortcutText(pickLabels[i]));
             action->setObjectName(QString::fromUtf8(entry.name));
             action->setCheckable(true);
-            action->setChecked(_imp->geoPickMode == entry.mode);
+            action->setChecked((_imp->geoPickMode == entry.mode) && !(_imp->uvMode && getUVPickVertices()));
             action->setShortcut(keySequenceOf(entry.actionID));
             action->setActionGroup(pickModes);
             const GeoComponentEnum mode = entry.mode;
             QObject::connect(action, &QAction::triggered, this, [this, mode]() {
                 setGeoPickMode(mode);
+            });
+        }
+        if (_imp->uvMode) {
+            QAction* vertices = pick->addAction(shortcutText(kShortcutDescActionViewer3DUVPickVertices));
+            vertices->setObjectName(QString::fromUtf8("vertices"));
+            vertices->setCheckable(true);
+            vertices->setChecked(getUVPickVertices());
+            vertices->setShortcut(keySequenceOf(kShortcutIDActionViewer3DUVPickVertices));
+            vertices->setActionGroup(pickModes);
+            QObject::connect(vertices, &QAction::triggered, this, [this]() {
+                setUVPickVertices(true);
             });
         }
         menu.addSeparator();
@@ -26548,6 +32640,18 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
                 runGeoSelectionAction(this, index);
             });
         }
+    }
+
+    if (isUVSeamToolAvailable()) {
+        menu.addSeparator();
+        QAction* quick = menu.addAction(tr("Quick Selection"));
+        quick->setObjectName(QStringLiteral("uvSeamQuickSelection"));
+        quick->setCheckable(true);
+        quick->setChecked(_imp->uvSeamQuick);
+        quick->setToolTip(tr("On, a click with Cut or Sew applies the tool to the edge clicked at once. Off, edges are selected first and Enter applies the tool to them."));
+        QObject::connect(quick, &QAction::toggled, this, [this](bool on) {
+            setUVSeamQuickSelection(on);
+        });
     }
 
     if (_imp->contextMenuExtender) {
@@ -26713,6 +32817,201 @@ SceneViewport::addPolygonBudgetMenu(QMenu* menu)
         });
     }
 } // addPolygonBudgetMenu
+
+void
+SceneViewport::setPlateViewerNode(const NodePtr& viewerNode)
+{
+    for (const QMetaObject::Connection& connection : _imp->plateViewerConnections) {
+        QObject::disconnect(connection);
+    }
+    _imp->plateViewerConnections.clear();
+    _imp->plateViewerNode = viewerNode;
+    ViewerInstance* viewer = viewerNode ? dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+    if (viewer) {
+        QTimer* timer = _imp->plateRefreshTimer;
+        _imp->plateViewerConnections.push_back(QObject::connect(viewer, &ViewerInstance::plateChanged, timer, [timer]() { timer->start(); }));
+        _imp->plateViewerConnections.push_back(QObject::connect(viewer, &ViewerInstance::plateOpacityChanged, this, [this]() { refreshPlateOpacity(); }));
+    }
+    refreshPlate();
+}
+
+void
+SceneViewport::refreshPlateOpacity()
+{
+    const NodePtr viewerNode = _imp->plateViewerNode.lock();
+    ViewerInstance* viewer = viewerNode ? dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+    const double opacity = viewer ? viewer->getPlateOpacity() : 1.;
+    if (opacity != _imp->plate.opacity) {
+        _imp->plate.opacity = opacity;
+        publishPlate();
+        update();
+    }
+}
+
+void
+SceneViewport::refreshPlate()
+{
+    if (_imp->plateRefreshTimer) {
+        _imp->plateRefreshTimer->stop();
+    }
+    refreshPlateOpacity();
+    const NodePtr viewerNode = _imp->plateViewerNode.lock();
+    ViewerInstance* viewer = viewerNode ? dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+    const NodePtr source = (viewer && !_imp->closing && !_imp->renderer.getLookThroughCamera().empty()) ? viewer->getPlateSourceNode() : NodePtr();
+    if (!source) {
+        _imp->abortPlateFetch();
+        _imp->plateFetchAgain = false;
+        _imp->plateFetchNode.reset();
+        _imp->plateFetchSettled = false;
+        if (_imp->plate.buffer || !_imp->plate.sourceName.empty()) {
+            Implementation::Plate cleared;
+            cleared.opacity = _imp->plate.opacity;
+            _imp->plate = cleared;
+            publishPlate();
+            update();
+        }
+
+        return;
+    }
+    const double frame = _imp->frame;
+    const U64 marks = source->getHashMarkCount();
+    const bool sameContent = (source == _imp->plateFetchNode.lock()) && (marks == _imp->plateFetchMarks);
+    const bool same = sameContent && (frame == _imp->plateFetchFrame);
+    if (_imp->plateFetchRunning) {
+        // A fetch of another frame of the same content is let finish and followed by this one, so
+        // that during playback, where every step would abort it, the newest finished frame shows.
+        if (!sameContent) {
+            _imp->abortPlateFetch();
+        }
+        if (!same) {
+            _imp->plateFetchAgain = true;
+        }
+
+        return;
+    }
+    if (same && _imp->plateFetchSettled) {
+        return;
+    }
+    _imp->plateFetchNode = source;
+    _imp->plateFetchMarks = marks;
+    _imp->plateFetchFrame = frame;
+    _imp->plateFetchSettled = false;
+    _imp->plateFetchRunning = true;
+    const unsigned long long generation = _imp->plateGeneration->load();
+    const NodeWPtr weakSource = source;
+    const NodeWPtr weakViewer = viewerNode;
+    const std::string shownUri = _imp->plate.buffer ? _imp->plate.uri : std::string();
+    const std::shared_ptr<std::atomic<unsigned long long>> latest = _imp->plateGeneration;
+    _imp->plateWatcher->setFuture(QtConcurrent::run([weakSource, weakViewer, frame, shownUri, generation, latest]() {
+        return Implementation::fetchPlate(weakSource, weakViewer, frame, shownUri, generation, latest);
+    }));
+}
+
+SceneViewport::Implementation::PlateFetch
+SceneViewport::Implementation::fetchPlate(const NodeWPtr& weakSource,
+                                          const NodeWPtr& weakViewer,
+                                          double frame,
+                                          const std::string& shownUri,
+                                          unsigned long long generation,
+                                          const std::shared_ptr<std::atomic<unsigned long long>>& latest)
+{
+    PlateFetch fetch;
+    fetch.generation = generation;
+    fetch.frame = frame;
+    const std::function<bool()> aborted = [latest, generation]() { return latest->load() != generation; };
+    const NodePtr sourceNode = weakSource.lock();
+    const NodePtr viewerNode = weakViewer.lock();
+    const EffectInstancePtr sourceEffect = sourceNode ? sourceNode->getEffectInstance() : EffectInstancePtr();
+    const EffectInstancePtr viewerEffect = viewerNode ? viewerNode->getEffectInstance() : EffectInstancePtr();
+    if (!sourceEffect || !viewerEffect || aborted()) {
+        return fetch;
+    }
+    LiveTextureSource source;
+    if (!SceneNodeAuthoring::getOwnLiveTextureSource(*sourceEffect, *viewerEffect, ImageLayerDesc::getRGBAComponents().getLayerID(), &source)) {
+        fetch.done = true;
+
+        return fetch;
+    }
+    // A frame without an image shows no plate, which is no failure to warn the viewer of.
+    source.consumer.reset();
+    source.consumerName.clear();
+    const double wholeFrame = std::floor(frame);
+    if ((wholeFrame < std::ceil(source.firstFrame)) || (wholeFrame > std::floor(source.lastFrame))) {
+        // The plate follows the frame past the project's range, where frame versions are not indexed.
+        source.firstFrame = std::min(source.firstFrame, wholeFrame);
+        source.lastFrame = std::max(source.lastFrame, wholeFrame);
+        source.frameVersions.reset();
+    }
+    fetch.sourceName = source.nodeName;
+    fetch.uri = source.getUri(frame);
+    if (!shownUri.empty() && (fetch.uri == shownUri)) {
+        fetch.done = true;
+        fetch.unchanged = true;
+
+        return fetch;
+    }
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.prepare(LiveTextureSourceList(1, source), frame, aborted);
+    if (aborted()) {
+        return fetch;
+    }
+    fetch.done = true;
+    fetch.buffer = store.find(fetch.uri);
+    const NodePtr rendered = source.node.lock();
+    if (!fetch.buffer || !rendered) {
+        fetch.buffer.reset();
+
+        return fetch;
+    }
+    const double sourceFrame = source.getSourceFrame(frame);
+    if (!getNodeImageWindow(rendered, sourceFrame, ViewIdx(0), &fetch.format, &fetch.window)) {
+        fetch.format = RectI(0, 0, fetch.buffer->getWidth(), fetch.buffer->getHeight());
+        fetch.window = fetch.format;
+    }
+    if ((fetch.window.width() != fetch.buffer->getWidth()) || (fetch.window.height() != fetch.buffer->getHeight())) {
+        // Stored from another window than the image has now: its corner is taken to be the format's.
+        fetch.window = RectI(fetch.format.x1, fetch.format.y1, fetch.format.x1 + fetch.buffer->getWidth(), fetch.format.y1 + fetch.buffer->getHeight());
+    }
+    if (const EffectInstancePtr renderedEffect = rendered->getEffectInstance()) {
+        const NodeMetadataConstPtr metadata = renderedEffect->getRenderMetadata(sourceFrame, ViewIdx(0));
+        if (metadata && (metadata->getPixelAspectRatio(-1) > 0.)) {
+            fetch.pixelAspect = metadata->getPixelAspectRatio(-1);
+        }
+        if (metadata) {
+            // The buffer is RGBA whatever the image held, so its channels are read from what the
+            // source stores: the storage count when it renders wider than its clip advertises. One
+            // channel is the alpha layout; two or three hold no alpha, and the 2D viewer shows two
+            // as red and green, opaque.
+            const int nComps = (metadata->getOutputStorageNComps() > 0) ? metadata->getOutputStorageNComps() : metadata->getNComps(-1);
+            fetch.hasAlpha = (nComps <= 0) || (nComps == 1) || (nComps >= 4);
+        }
+    }
+
+    return fetch;
+} // SceneViewport::Implementation::fetchPlate
+
+void
+SceneViewport::publishPlate()
+{
+    const Implementation::Plate& plate = _imp->plate;
+    SceneViewportRenderer::PlateImage image;
+    image.buffer = plate.buffer;
+    image.format = plate.format;
+    image.window = plate.window;
+    image.pixelAspect = plate.pixelAspect;
+    image.opacity = plate.opacity;
+    image.hasAlpha = plate.hasAlpha;
+    _imp->renderer.setPlate(image);
+    setProperty("natronPlateSource", QString::fromStdString(plate.buffer ? plate.sourceName : std::string()));
+    setProperty("natronPlateWidth", plate.buffer ? plate.buffer->getWidth() : 0);
+    setProperty("natronPlateHeight", plate.buffer ? plate.buffer->getHeight() : 0);
+    setProperty("natronPlateFormat", QVariantList { plate.format.x1, plate.format.y1, plate.format.x2, plate.format.y2 });
+    setProperty("natronPlatePixelAspect", plate.pixelAspect);
+    setProperty("natronPlateOpacity", plate.opacity);
+    setProperty("natronPlateHasAlpha", plate.buffer && plate.hasAlpha);
+    setProperty("natronPlateFrame", plate.frame);
+    setProperty("natronPlateFetches", QVariant::fromValue<qulonglong>(_imp->plateFetchCount));
+}
 
 NATRON_NAMESPACE_EXIT
 

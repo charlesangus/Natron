@@ -350,6 +350,12 @@ public:
     Effect* getInput(const QString& inputLabel) const;
 
     /**
+     * @brief Returns the Group node that contains this Effect, or None when it sits at the project root.
+     * @returns Pointer to an Effect, the caller is responsible for freeing it.
+     **/
+    Effect* getContainerGroup() const;
+
+    /**
      * @brief Returns the name of the Effect as used internally
      **/
     QString getScriptName() const;

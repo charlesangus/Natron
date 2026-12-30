@@ -36,6 +36,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QObject>
 #include <QString>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -81,11 +82,15 @@ fixtureEntry(const char* id,
         { QStringLiteral("id"), QString::fromLatin1(id) },
         { QStringLiteral("task"), QString::fromLatin1(task) },
         { QStringLiteral("name"), QString::fromLatin1(name) },
-        { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
-        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
-        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel")).toString() },
-        { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
-        { QStringLiteral("size"), kFixtureSize },
+        { QStringLiteral("packages"),
+          QJsonObject { { QStringLiteral("onnx"),
+                          QJsonObject {
+                              { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
+                              { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+                              { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel")).toString() },
+                              { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
+                              { QStringLiteral("size"), kFixtureSize },
+                          } } } },
         { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
         { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
         { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
@@ -102,7 +107,7 @@ protected:
         ASSERT_TRUE(_models.isValid());
         const QJsonArray models { fixtureEntry(kModelA, "Identity A"), fixtureEntry(kModelB, "Identity B"),
                                   fixtureEntry(kModelLinear, "Identity Linear", "denoise-linear") };
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(),
                                                                                     _models.path().toStdString())));
         AiModelTestEffect::downloader() = _downloader.get();
@@ -204,6 +209,49 @@ TEST_F(ModelKnobTest, KnobsListTheTaskModelsAndDefaultToTheTaskDefault)
     EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobButton>(download)));
 }
 
+TEST_F(ModelKnobTest, DownloadModelIsDisabledWhileTheModelIsInstalled)
+{
+    NodePtr node = createModelNode();
+    ASSERT_TRUE(bool(node));
+    KnobIPtr download = node->getKnobByName("downloadModel");
+    ASSERT_TRUE(bool(download));
+    EXPECT_TRUE(download->isEnabled(0));
+
+    std::string error;
+    ASSERT_TRUE(_downloader->download(kModelA, &error)) << error;
+    EXPECT_FALSE(download->isEnabled(0));
+
+    ASSERT_TRUE(_downloader->remove(kModelA, &error)) << error;
+    EXPECT_TRUE(download->isEnabled(0));
+
+    ASSERT_TRUE(_downloader->download(kModelA, &error)) << error;
+    EXPECT_FALSE(download->isEnabled(0));
+    // A node made while the model is installed starts with the button disabled.
+    NodePtr second = createModelNode();
+    ASSERT_TRUE(bool(second));
+    KnobIPtr secondDownload = second->getKnobByName("downloadModel");
+    ASSERT_TRUE(bool(secondDownload));
+    EXPECT_FALSE(secondDownload->isEnabled(0));
+
+    ASSERT_TRUE(_downloader->remove(kModelA, &error)) << error;
+    ASSERT_TRUE(download->isEnabled(0));
+    ASSERT_TRUE(secondDownload->isEnabled(0));
+    // A download started elsewhere, as from Preferences, disables every node's button as it starts.
+    // The listener is connected after the knobs, so it runs after they have reacted.
+    bool enabledAtStart = true;
+    {
+        QObject listener;
+        QObject::connect(_downloader.get(), &ModelDownloader::started, &listener, [&](const QString& id) {
+            if (id == QString::fromLatin1(kModelA)) {
+                enabledAtStart = download->isEnabled(0) || secondDownload->isEnabled(0);
+            }
+        });
+        ASSERT_TRUE(_downloader->download(kModelA, &error)) << error;
+    }
+    EXPECT_FALSE(enabledAtStart);
+    EXPECT_FALSE(download->isEnabled(0));
+}
+
 TEST_F(ModelKnobTest, MissingModelSetsTheErrorAndInstallingClearsItOnTheNextRender)
 {
     NodePtr node = createModelNode();
@@ -227,6 +275,9 @@ TEST_F(ModelKnobTest, MissingModelSetsTheErrorAndInstallingClearsItOnTheNextRend
     std::optional<ModelKnob::Resolved> resolved = modelKnobOf(node)->resolve();
     ASSERT_TRUE(resolved.has_value());
     EXPECT_EQ(resolved->entry->id, kModelA);
+    EXPECT_EQ(resolved->format, AiModelFormat::eOnnx);
+    ASSERT_TRUE(resolved->package != nullptr);
+    EXPECT_EQ(resolved->package->package, kFixturePackage);
     ASSERT_EQ(resolved->files.size(), 1u);
     EXPECT_NE(resolved->files[0].find("model.onnx"), std::string::npos);
 }

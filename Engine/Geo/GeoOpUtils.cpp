@@ -229,6 +229,47 @@ compareValues(const T& a,
     return false;
 }
 
+// The group a comparison of a group_<name> attribute reads, found as selectByCompare() finds attributes; null when
+// an attribute of that name exists or no such group does.
+const GeoElementGroup*
+comparedGroup(const GeoDetail& detail,
+              GeoAttribClassEnum cls,
+              const std::string& attribute,
+              bool* viaPoint)
+{
+    *viaPoint = false;
+    const std::string_view name = geoGroupAttributeName(attribute);
+    if (name.empty() || cls == eGeoAttribClassDetail || detail.findAttribute(cls, attribute)) {
+        return nullptr;
+    }
+    if (const GeoElementGroup* group = detail.findGroup(cls, name)) {
+        return group;
+    }
+    if (cls == eGeoAttribClassVertex && !detail.findAttribute(eGeoAttribClassPoint, attribute)) {
+        *viaPoint = true;
+        return detail.findGroup(eGeoAttribClassPoint, name);
+    }
+
+    return nullptr;
+}
+
+bool
+evalGroupCompare(const GeoElementGroup& group,
+                 GeoOffset offset,
+                 const GeoAttribCompare& compare)
+{
+    if (compare.component != 0) {
+        return false;
+    }
+    char* end = nullptr;
+    const double value = std::strtod(compare.value.c_str(), &end);
+    if (compare.value.empty() || end != compare.value.c_str() + compare.value.size()) {
+        return false;
+    }
+
+    return compareValues<double>(group.contains(offset) ? 1. : 0., value, compare.op);
+}
+
 bool
 selectByCompare(const GeoDetail& detail,
                 GeoAttribClassEnum cls,
@@ -241,6 +282,16 @@ selectByCompare(const GeoDetail& detail,
         return false;
     }
     const GeoIndexMap& map = detail.indexMap(cls);
+    bool viaPoint = false;
+    if (const GeoElementGroup* group = comparedGroup(detail, cls, compare.attribute, &viaPoint)) {
+        map.forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
+            if (evalGroupCompare(*group, viaPoint ? detail.vertexPoint(offset) : offset, compare)) {
+                out[std::size_t(offset)] = 1;
+            }
+        });
+
+        return true;
+    }
     if (const GeoAttribute* a = detail.findAttribute(cls, compare.attribute)) {
         map.forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
             if (geoEvalAttribCompare(*a, std::size_t(offset), compare)) {
@@ -637,6 +688,17 @@ geoParseAttribCompare(std::string_view text,
     }
 
     return fail();
+}
+
+std::string_view
+geoGroupAttributeName(std::string_view attributeName)
+{
+    constexpr std::string_view prefix = "group_";
+    if (attributeName.size() <= prefix.size() || attributeName.substr(0, prefix.size()) != prefix) {
+        return std::string_view();
+    }
+
+    return attributeName.substr(prefix.size());
 }
 
 bool
@@ -1492,6 +1554,66 @@ geoSelectEdges(const GeoDetail& detail,
 
     return true;
 }
+
+bool
+geoEditEdgePattern(const GeoDetail& detail,
+                   const std::string& pattern,
+                   std::span<const GeoEdge> add,
+                   std::span<const GeoEdge> remove,
+                   std::string* out,
+                   std::string* error)
+{
+    const std::vector<std::string_view> tokens = geoSplitPattern(pattern);
+    std::set<GeoEdge> current;
+    if (!tokens.empty() && !geoSelectEdges(detail, pattern, &current, error)) {
+        return false;
+    }
+    const std::set<GeoEdge> removing(remove.begin(), remove.end());
+    std::set<GeoEdge> edited = current;
+    std::vector<GeoEdge> added;
+    std::vector<GeoEdge> removed;
+    if (!add.empty()) {
+        const std::set<GeoEdge> all = geoAllEdges(detail);
+        for (const GeoEdge& e : add) {
+            if (all.count(e) && !removing.count(e) && edited.insert(e).second) {
+                added.push_back(e);
+            }
+        }
+    }
+    for (const GeoEdge& e : removing) {
+        if (edited.erase(e)) {
+            removed.push_back(e);
+        }
+    }
+    if (added.empty() && removed.empty()) {
+        *out = pattern;
+
+        return true;
+    }
+    const std::vector<GeoEdge> editedList(edited.begin(), edited.end());
+    const std::string rewritten = geoEncodeEdgePattern(detail, editedList, true);
+    const std::vector<GeoEdge> currentList(current.begin(), current.end());
+    const std::string canonical = geoEncodeEdgePattern(detail, currentList, true);
+    if (edited.empty() || (tokens == geoSplitPattern(canonical))) {
+        *out = rewritten;
+
+        return true;
+    }
+    std::string text = pattern;
+    if (!added.empty()) {
+        std::sort(added.begin(), added.end());
+        text += " " + geoEncodeEdgePattern(detail, added, false);
+    }
+    if (!removed.empty()) {
+        for (std::string_view path : geoSplitPattern(geoEncodeEdgePattern(detail, removed, false))) {
+            text += " ^";
+            text += path;
+        }
+    }
+    *out = text;
+
+    return true;
+} // geoEditEdgePattern
 
 namespace {
 

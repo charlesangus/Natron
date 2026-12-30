@@ -140,3 +140,5 @@ Findings that shaped the design:
 - 2026-12-29 — Reduce Target defaults to Follow Layer; shapes with no layer fall back to their own keys. Phase 4 code at a64b0f349f.
 - 2026-12-29 — Roto and RotoPaint have no node docs, so the follow layer is documented in SplineWarp.md, CurveNetExport.md and CurveNetKeyed.md. Phase 5 at d62b9c3330.
 - 2026-12-29 — Deleting a shape removes its follow layer nodes in the same undo step, and exports re-resolve when their bound item is gone. Otherwise a new shape with the deleted one's name would inherit a stale layer.
+
+**Shipped:** 2026-12-29 — PR #878 squash-merged into feature/f32-channel-networks as 1eaa730d26.

@@ -1694,12 +1694,73 @@ TEST_F(NativeZDefocusGpuTest, TracedKernelsInPiecesByFftMatchTheCpu)
     NodePtr zdefocus = makeZDefocus(source);
     ASSERT_TRUE(bool(source) && bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ZDefocus::setGpuPhaseTimes(true);
+    struct PhaseTimesReset {
+        ~PhaseTimesReset() { ZDefocus::setGpuPhaseTimes(false); }
+    } phaseTimesReset;
 
     if (expectParity(zdefocus, "traced, draft, kernels in pieces, by FFT")) {
         EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
         EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
         EXPECT_GT(ZDefocus::lastGpuFftKernelPieces(), ZDefocus::lastGpuFftCells()) << "no kernel was cut into pieces";
+        // The device's time by phase, read once the frame has run: every FFT and traced phase
+        // took some, and the phases add up to the whole.
+        const std::vector<std::pair<std::string, double>> times = ZDefocus::lastGpuPhaseTimes();
+        ASSERT_FALSE(times.empty()) << "the GPU recording reported no phase times";
+        EXPECT_EQ("total", times.back().first);
+        double sum = 0.;
+        for (const std::pair<std::string, double>& t : times) {
+            if (t.first == "total") {
+                continue;
+            }
+            sum += t.second;
+            if ((t.first == "fft_spectrum") || (t.first == "fft_blocks") || (t.first == "fft_blend") || (t.first == "traced_build") || (t.first == "gather")) {
+                EXPECT_GT(t.second, 0.) << t.first << " took no device time";
+            }
+        }
+        EXPECT_NEAR(times.back().second, sum, 1e-6 * std::max(1., sum)) << "the phases do not add up to the total";
     }
+}
+
+// The spot mesh's sums and splat over the kernels the cell mask marks, listed on the device, give
+// the pixels the dispatches over every kernel of the build do, bit for bit: a kernel's work writes
+// its own slots alone, and the splat stages only the samples that reach its tile, in order.
+TEST_F(NativeZDefocusGpuTest, TracedMeshesOverListedKernelsGiveTheSamePixelsAsOverAll)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    const FftKernelPieceGuard piece(5);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    struct MeshListsReset {
+        ~MeshListsReset() { ZDefocus::setGpuMeshLists(true); }
+    } meshListsReset;
+
+    std::vector<float> listed;
+    ZDefocus::setGpuMeshLists(true);
+    if (!expectParity(zdefocus, "traced, mesh over listed kernels", &listed)) {
+        return;
+    }
+    EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+    if (listed.empty()) {
+        return;
+    }
+    std::vector<float> all;
+    ZDefocus::setGpuMeshLists(false);
+    if (!expectParity(zdefocus, "traced, mesh over every kernel", &all)) {
+        return;
+    }
+    ASSERT_EQ(listed.size(), all.size());
+    std::size_t differ = 0;
+    std::size_t first = all.size();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (std::bit_cast<std::uint32_t>(listed[i]) != std::bit_cast<std::uint32_t>(all[i])) {
+            first = std::min(first, i);
+            ++differ;
+        }
+    }
+    EXPECT_EQ(0u, differ) << "the listed kernels' meshes differ from every kernel's, first at float " << first;
 }
 
 #ifdef NATRON_HAVE_GPU

@@ -86,9 +86,17 @@ struct FftParams {
 
 enum class FftEntry {
     Lines64,
+    Lines80,
+    Lines96,
     Lines128,
+    Lines160,
+    Lines192,
     Lines256,
+    Lines320,
+    Lines384,
     Lines512,
+    Lines640,
+    Lines768,
     Lines1024,
     Split,
     Merge,
@@ -101,10 +109,26 @@ linesEntry(int n)
     switch (n) {
     case 64:
         return FftEntry::Lines64;
+    case 80:
+        return FftEntry::Lines80;
+    case 96:
+        return FftEntry::Lines96;
     case 128:
         return FftEntry::Lines128;
+    case 160:
+        return FftEntry::Lines160;
+    case 192:
+        return FftEntry::Lines192;
+    case 320:
+        return FftEntry::Lines320;
+    case 384:
+        return FftEntry::Lines384;
     case 512:
         return FftEntry::Lines512;
+    case 640:
+        return FftEntry::Lines640;
+    case 768:
+        return FftEntry::Lines768;
     case 1024:
         return FftEntry::Lines1024;
     default:
@@ -158,7 +182,12 @@ recordLines(Rec& rec,
             FftParams p)
 {
     p.lines = (uint32_t)lines;
-    rec.dispatch(linesEntry(n), p, { (uint32_t)n / 4, (uint32_t)lines, 1 });
+    // zdefocus_fft.slang's kLines: the lines one workgroup transforms side by side.
+    const uint32_t perGroup = (n <= 64) ? 16 : (n <= 128) ? 8
+        : (n <= 256)                                      ? 4
+        : (n <= 512)                                      ? 2
+                                                          : 1;
+    rec.dispatch(linesEntry(n), p, { perGroup * (uint32_t)n / 4, ((uint32_t)lines + perGroup - 1) / perGroup, 1 });
     rec.barrier();
 }
 
@@ -412,12 +441,28 @@ kernelId(FftEntry entry)
     switch (entry) {
     case FftEntry::Lines64:
         return gpu::GpuKernelId::zdefocus_fft_lines_64;
+    case FftEntry::Lines80:
+        return gpu::GpuKernelId::zdefocus_fft_lines_80;
+    case FftEntry::Lines96:
+        return gpu::GpuKernelId::zdefocus_fft_lines_96;
     case FftEntry::Lines128:
         return gpu::GpuKernelId::zdefocus_fft_lines_128;
+    case FftEntry::Lines160:
+        return gpu::GpuKernelId::zdefocus_fft_lines_160;
+    case FftEntry::Lines192:
+        return gpu::GpuKernelId::zdefocus_fft_lines_192;
     case FftEntry::Lines256:
         return gpu::GpuKernelId::zdefocus_fft_lines_256;
+    case FftEntry::Lines320:
+        return gpu::GpuKernelId::zdefocus_fft_lines_320;
+    case FftEntry::Lines384:
+        return gpu::GpuKernelId::zdefocus_fft_lines_384;
     case FftEntry::Lines512:
         return gpu::GpuKernelId::zdefocus_fft_lines_512;
+    case FftEntry::Lines640:
+        return gpu::GpuKernelId::zdefocus_fft_lines_640;
+    case FftEntry::Lines768:
+        return gpu::GpuKernelId::zdefocus_fft_lines_768;
     case FftEntry::Lines1024:
         return gpu::GpuKernelId::zdefocus_fft_lines_1024;
     case FftEntry::Split:
@@ -655,4 +700,5 @@ TEST_P(ZDefocusFftGpu, ConvolutionMatchesPocketfft)
 
 INSTANTIATE_TEST_CASE_P(Sizes,
                         ZDefocusFftGpu,
-                        ::testing::Values(FftShape { 64, 64 }, FftShape { 128, 128 }, FftShape { 128, 64 }, FftShape { 256, 256 }, FftShape { 512, 512 }, FftShape { 1024, 1024 }, FftShape { 512, 256 }, FftShape { 256, 1024 }, FftShape { 256, 64 }, FftShape { 64, 256 }));
+                        ::testing::Values(FftShape { 64, 64 }, FftShape { 128, 128 }, FftShape { 128, 64 }, FftShape { 256, 256 }, FftShape { 512, 512 }, FftShape { 1024, 1024 }, FftShape { 512, 256 }, FftShape { 256, 1024 }, FftShape { 256, 64 }, FftShape { 64, 256 }, FftShape { 80, 96 },
+                                          FftShape { 160, 192 }, FftShape { 320, 64 }, FftShape { 96, 384 }, FftShape { 640, 80 }, FftShape { 768, 160 }));

@@ -72,7 +72,8 @@ layout(const Slice& slice,
     l.slotOffset = l.maskOffset + (uint32_t)count;
     l.slotStride = slotStride;
     l.meshOffset = l.slotOffset + (uint32_t)count * slotStride;
-    l.words = l.meshOffset + (uint32_t)count * (kMeshHeaderFloats + kMeshParts * kMeshPartFloats);
+    l.listOffset = l.meshOffset + (uint32_t)count * (kMeshHeaderFloats + kMeshParts * kMeshPartFloats);
+    l.words = l.listOffset + 1 + (uint32_t)count;
 
     return l;
 }

@@ -1728,7 +1728,11 @@ static const uint kFftPieceHeight = 22;
 // The block's scratch, whose first float zdefocus_fft_kernel sets to the slice's mark while the cell
 // is wanted and to 0 otherwise, so that zdefocus_fft.slang's passes skip a block of no kernel.
 static const uint kFftGuard = 23;
-static const uint kFftRecordWords = 24;
+// The batch's first block of the same cell piece, whose kernel spectrum every block of the piece
+// multiplies by; zdefocus_fft_kernel sets the float after the guard to it, and lays the piece only
+// for that block.
+static const uint kFftKernelSlab = 24;
+static const uint kFftRecordWords = 25;
 // A batch's header: its blocks, then the output rect, from the output's origin, their blends cover.
 static const uint kFftBatchCount = 0;
 static const uint kFftBatchX = 1;
@@ -1830,9 +1834,12 @@ void zdefocus_fft_kernel(uint3 tid : SV_DispatchThreadID)
     const uint r = fftRecord(tid.z);
     const uint kw = metaBuf[r + kFftPieceWidth];
     const bool wanted = fftCellWanted(r);
-    if (tid.x == 0u && tid.y == 0u)
+    const uint kernelSlab = metaBuf[r + kFftKernelSlab];
+    if (tid.x == 0u && tid.y == 0u) {
         workBuf[metaBuf[r + kFftGuard]] = wanted ? float(params.slice + 1u) : 0.0;
-    if (tid.x >= kw || tid.y >= metaBuf[r + kFftPieceHeight] || !wanted)
+        workBuf[metaBuf[r + kFftGuard] + 1u] = float(kernelSlab);
+    }
+    if (tid.x >= kw || tid.y >= metaBuf[r + kFftPieceHeight] || !wanted || kernelSlab != tid.z)
         return;
     const uint columns = metaBuf[params.runOffset];
     const uint slot = metaBuf[r + kFftSlots] + (metaBuf[r + kFftCellJ] * columns + metaBuf[r + kFftCellI]) * metaBuf[r + kFftSlotStride];

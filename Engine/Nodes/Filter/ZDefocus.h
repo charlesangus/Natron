@@ -36,6 +36,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -635,6 +636,14 @@ public:
     static void setTileSkipping(bool skip);
 
     /**
+     * @brief Whether GPU traced builds that skip tiles run the spot mesh's sums and splat over
+     * the kernels drawn alone, on unless a test turns it off to compare with dispatches over every
+     * kernel of the build.
+     **/
+    static bool gpuMeshLists() WARN_UNUSED_RETURN;
+    static void setGpuMeshLists(bool listed);
+
+    /**
      * @brief The FFT gather's mode, Auto unless NATRON_ZDEFOCUS_FFT is "always" or "never" or a
      * test sets it.
      **/
@@ -781,6 +790,16 @@ public:
 
     /// The probes of the last GPU recording with probes on, by slice, group and build, once the device has run it; empty when it rounded nothing.
     static std::vector<ZDefocusRoundProbe> lastGpuRoundProbes() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief With phase times on, as with NATRON_ZDEFOCUS_STATS set, each GPU recording of a
+     * gather stamps the device's clock between its phases and reads the stamps once the device has
+     * run the work. Turning them on or off drops what the last recording left.
+     **/
+    static void setGpuPhaseTimes(bool on);
+
+    /// The device milliseconds by phase of the last timed GPU recording of a gather, then "total"; empty when its work did not all run or the device keeps no timestamps.
+    static std::vector<std::pair<std::string, double>> lastGpuPhaseTimes() WARN_UNUSED_RETURN;
 
     /// The cell kernels every CPU render has gathered by FFT so far.
     static std::uint64_t fftCellsGathered() WARN_UNUSED_RETURN;

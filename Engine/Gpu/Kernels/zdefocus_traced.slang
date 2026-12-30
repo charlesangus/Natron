@@ -981,12 +981,17 @@ struct TracedParams
     uint meshOffset;
     // The kMeshTile x kMeshTile tiles zdefocus_traced_mesh_splat is dispatched per kernel.
     uint meshTiles;
+    // With kListed, of zdefocus_traced_list's count of the kernels drawn then their indices, in
+    // workBits, and the workgroups along y that the spot mesh entries take them in turn over.
+    uint listOffset;
+    uint listStride;
     uint padding0;
-    uint padding1;
-    uint padding2;
 };
 
 static const uint kSkipCells = 1;
+// The spot mesh sums and splat take their kernels from zdefocus_traced_list's list instead of
+// their workgroup's y, so that they need workgroups for the kernels drawn only.
+static const uint kListed = 2;
 
 [[vk::binding(1, 0)]] StructuredBuffer<float> queryBuf;
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> lookupBuf;
@@ -1123,6 +1128,37 @@ bool kernelWanted(uint k)
         wanted = workBuf[tp.maskOffset + k] == cellMark();
     }
     return wanted;
+}
+
+// Thread k lists kernel k when it is drawn, after workBits[tp.listOffset], which the host zeroes and
+// which ends as the count. The order is the device's, and no kernel's result depends on it.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void zdefocus_traced_list(uint3 id : SV_DispatchThreadID)
+{
+    if (kernelWanted(id.x))
+    {
+        uint n;
+        InterlockedAdd(workBits[tp.listOffset], 1u, n);
+        workBits[tp.listOffset + 1u + n] = id.x;
+    }
+}
+
+// The kernels the spot mesh entry's workgroup at y takes: every listed one from the y-th, listStride
+// apart, with kListed, and kernel y alone otherwise.
+uint meshKernelsEnd(uint y)
+{
+    return ((tp.flags & kListed) != 0u) ? workBits[tp.listOffset] : y + 1u;
+}
+
+uint meshKernelsStep()
+{
+    return ((tp.flags & kListed) != 0u) ? max(1u, tp.listStride) : 1u;
+}
+
+uint meshKernelAt(uint n)
+{
+    return ((tp.flags & kListed) != 0u) ? workBits[tp.listOffset + 1u + n] : n;
 }
 
 // The lookups of the kernels drawn; the others' are left as they are.
@@ -2567,13 +2603,8 @@ float positive(float v)
     return (v > 0.0) ? v : 0.0;
 }
 
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void zdefocus_traced_mesh_sums(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+void meshSums(uint k, uint part, uint tid)
 {
-    uint k = group.y;
-    uint part = group.x;
-    uint tid = local.x;
     if (kernelWanted(k) && (part < kMeshParts))
     {
         TracedKern K = setUpKernel(k);
@@ -2623,6 +2654,18 @@ void zdefocus_traced_mesh_sums(uint3 group : SV_GroupID, uint3 local : SV_GroupT
                 workBuf[at + 5] = b.z;
             }
         }
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void zdefocus_traced_mesh_sums(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+{
+    uint end = meshKernelsEnd(group.y);
+    uint step = meshKernelsStep();
+    for (uint n = group.y; n < end; n += step)
+    {
+        meshSums(meshKernelAt(n), group.x, local.x);
     }
 }
 
@@ -2720,7 +2763,8 @@ groupshared uint gsCellEnd[kBuildThreads];
 groupshared uint gsUnitEnd[kBuildThreads];
 groupshared uint gsUnitCell[kBuildThreads];
 groupshared uint gsUnitBlock[kBuildThreads];
-groupshared float4 gsSamples[kBuildThreads];
+// The samples staged for the tile's threads, up to a round's worth past a full one.
+groupshared float4 gsSamples[2 * kBuildThreads];
 
 // The workgroup's inclusive prefix sums of v.
 uint groupScan(uint tid, uint v)
@@ -2789,25 +2833,53 @@ float slack(MeshCell C)
     return kWindowSlack + 1e-6 * C.scale;
 }
 
-// The tile's weights: per round of cells, the cells whose hull reaches the tile, then their
-// blocks that do, then those blocks' samples, kBuildThreads at a time through groupshared, each
-// thread adding the ones whose tent covers its weight in the samples' order.
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void zdefocus_traced_mesh_splat(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+// Adds the first `staged` of gsSamples whose tent covers the thread's weight at (dx, dy), in order.
+void splatStaged(uint staged, int dx, int dy, inout Compensated acc, inout Compensated gaussAcc)
 {
-    uint k = group.y;
-    uint tile = group.x;
-    uint tid = local.x;
-    if (kernelWanted(k) && (tile < tp.meshTiles))
+    for (uint i = 0; i < kBuildThreads; ++i)
+    {
+        if (i < staged)
+        {
+            float4 s = gsSamples[i];
+            float fx = floor(s.x);
+            float fy = floor(s.y);
+            float ax = s.x - fx;
+            float ay = s.y - fy;
+            float wx = (float(dx) == fx) ? 1.0 - ax : ((float(dx) == fx + 1.0) ? ax : 0.0);
+            float wy = (float(dy) == fy) ? 1.0 - ay : ((float(dy) == fy + 1.0) ? ay : 0.0);
+            if ((wx != 0.0) && (wy != 0.0) && (s.z > 0.0))
+            {
+                acc = added(acc, s.z * wx * wy);
+                gaussAcc = added(gaussAcc, s.w * wx * wy);
+            }
+        }
+    }
+}
+
+// The tile's weights: per round of cells, the cells whose hull reaches the tile, then their
+// blocks that do, then those blocks' samples whose tent reaches a weight of the tile, staged
+// through groupshared kBuildThreads at a time, each thread adding the ones whose tent covers its
+// weight in the samples' order. A sample left out covers no weight of the tile, so each weight
+// adds what it would if every sample were staged, in the same order.
+void meshSplat(uint k, uint tile, uint tid)
+{
+    // The header before the set-up, so that the tiles past a kernel's own end skip it.
+    uint head = meshHeaderAt(k);
+    int hx = 0;
+    int hy = 0;
+    uint tilesX = 1;
+    bool drawing = kernelWanted(k) && (tile < tp.meshTiles);
+    if (drawing)
+    {
+        hx = int(workBuf[head + 1]);
+        hy = int(workBuf[head + 2]);
+        tilesX = tilesAcross(hx);
+        drawing = (uint(workBuf[head]) == kMeshDraw) && (tile < tilesX * tilesAcross(hy));
+    }
+    if (drawing)
     {
         TracedKern K = setUpKernel(k);
-        uint head = meshHeaderAt(k);
-        bool drawing = (K.path == kPathMesh) && (uint(workBuf[head]) == kMeshDraw);
-        int hx = int(workBuf[head + 1]);
-        int hy = int(workBuf[head + 2]);
-        uint tilesX = tilesAcross(hx);
-        if (drawing && (tile < tilesX * tilesAcross(hy)))
+        if (K.path == kPathMesh)
         {
             uint pass = uint(workBuf[head + 3]);
             float sum = workBuf[head + 4];
@@ -2824,6 +2896,7 @@ void zdefocus_traced_mesh_splat(uint3 group : SV_GroupID, uint3 local : SV_Group
             float2 hi = float2(float(min(x0 + int(kMeshTile) - 1, hx) + 1), float(min(y0 + int(kMeshTile) - 1, hy) + 1));
             Compensated acc = compensated();
             Compensated gaussAcc = compensated();
+            uint staged = 0;
             uint cells = (M.n - 1u) * (M.n - 1u);
             for (uint r = 0; r < kMeshCellRounds; ++r)
             {
@@ -2877,6 +2950,7 @@ void zdefocus_traced_mesh_splat(uint3 group : SV_GroupID, uint3 local : SV_Group
                     {
                         uint si = sb + tid;
                         float4 e = float4(0.0, 0.0, 0.0, 0.0);
+                        bool reaches = false;
                         if (si < batchSamples)
                         {
                             uint j = unitHolding(si);
@@ -2888,32 +2962,37 @@ void zdefocus_traced_mesh_splat(uint3 group : SV_GroupID, uint3 local : SV_Group
                             float v = (pass == 0u) ? S.v.x : ((pass == 1u) ? S.v.y : ((pass == 2u) ? S.v.z : S.v.w));
                             float g = (pass == 0u) ? S.g.x : ((pass == 1u) ? S.g.y : 0.0);
                             e = float4(S.p, positive(v), (v > 0.0) ? g : 0.0);
+                            // A weight takes the sample only at floor(p) or floor(p) + 1 on both axes.
+                            float fx = floor(e.x);
+                            float fy = floor(e.y);
+                            reaches = (e.z > 0.0) && (fx + 1.0 >= float(x0)) && (fx <= float(x0 + int(kMeshTile) - 1)) && (fy + 1.0 >= float(y0))
+                                && (fy <= float(y0 + int(kMeshTile) - 1));
                         }
-                        gsSamples[tid] = e;
-                        GroupMemoryBarrierWithGroupSync();
-                        uint batch = min(kBuildThreads, batchSamples - sb);
-                        for (uint i = 0; i < kBuildThreads; ++i)
+                        uint place = groupScan(tid, reaches ? 1u : 0u);
+                        uint reached = gsScan[kBuildThreads - 1u];
+                        if (reaches)
                         {
-                            if (i < batch)
-                            {
-                                float4 s = gsSamples[i];
-                                float fx = floor(s.x);
-                                float fy = floor(s.y);
-                                float ax = s.x - fx;
-                                float ay = s.y - fy;
-                                float wx = (float(dx) == fx) ? 1.0 - ax : ((float(dx) == fx + 1.0) ? ax : 0.0);
-                                float wy = (float(dy) == fy) ? 1.0 - ay : ((float(dy) == fy + 1.0) ? ay : 0.0);
-                                if ((wx != 0.0) && (wy != 0.0) && (s.z > 0.0))
-                                {
-                                    acc = added(acc, s.z * wx * wy);
-                                    gaussAcc = added(gaussAcc, s.w * wx * wy);
-                                }
-                            }
+                            gsSamples[staged + place - 1u] = e;
                         }
                         GroupMemoryBarrierWithGroupSync();
+                        staged += reached;
+                        if (staged >= kBuildThreads)
+                        {
+                            splatStaged(kBuildThreads, dx, dy, acc, gaussAcc);
+                            staged -= kBuildThreads;
+                            GroupMemoryBarrierWithGroupSync();
+                            float4 carried = gsSamples[kBuildThreads + tid];
+                            GroupMemoryBarrierWithGroupSync();
+                            if (tid < staged)
+                            {
+                                gsSamples[tid] = carried;
+                            }
+                            GroupMemoryBarrierWithGroupSync();
+                        }
                     }
                 }
             }
+            splatStaged(staged, dx, dy, acc, gaussAcc);
             if ((dx <= hx) && (dy <= hy))
             {
                 float d = slF(kSlDiscMix);
@@ -2925,6 +3004,18 @@ void zdefocus_traced_mesh_splat(uint3 group : SV_GroupID, uint3 local : SV_Group
                 workBuf[tp.slotOffset + k * tp.slotStride + kSlotHeader + at] = v;
             }
         }
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void zdefocus_traced_mesh_splat(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+{
+    uint end = meshKernelsEnd(group.y);
+    uint step = meshKernelsStep();
+    for (uint n = group.y; n < end; n += step)
+    {
+        meshSplat(meshKernelAt(n), group.x, local.x);
     }
 }
 

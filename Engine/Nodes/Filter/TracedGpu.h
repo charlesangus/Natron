@@ -86,8 +86,10 @@ const uint32_t kSlFilterAtStop = 256;
 // A slot is this header, [haloX, haloY, centreX, centreY, loX, hiX, loY, hiY], then the weights
 // row by row from the lowest offsets; haloX -1 leaves the kernel to the host.
 const uint32_t kSlotHeader = 8;
-// TracedParams::flags: build only the kernels the cell mask marks.
+// TracedParams::flags: build only the kernels the cell mask marks; the spot mesh sums and splat take
+// their kernels from zdefocus_traced_list's list at listOffset, listStride workgroups along y.
 const uint32_t kSkipCells = 1;
+const uint32_t kListed = 2;
 const uint32_t kBuildThreads = 256;
 const uint32_t kMapFloats = BokehApertureMap::kSize * BokehApertureMap::kSize;
 
@@ -107,7 +109,8 @@ struct Slice {
 };
 
 // Where a slice's data sits in the work buffer: the record at 0, then the iris map's four planes,
-// the front filter's image, the cell mask, the slots, and the spot mesh's scratch.
+// the front filter's image, the cell mask, the slots, the spot mesh's scratch, and the list of the
+// kernels drawn, its count then an index per kernel.
 struct Layout {
     uint32_t mapOffset = 0;
     uint32_t imageOffset = 0;
@@ -115,6 +118,7 @@ struct Layout {
     uint32_t slotOffset = 0;
     uint32_t slotStride = 0;
     uint32_t meshOffset = 0;
+    uint32_t listOffset = 0;
     uint32_t words = 0;
 };
 
@@ -157,9 +161,9 @@ struct TracedParams {
     int32_t jBase = 0;
     uint32_t meshOffset = 0;
     uint32_t meshTiles = 0;
+    uint32_t listOffset = 0;
+    uint32_t listStride = 0;
     uint32_t padding0 = 0;
-    uint32_t padding1 = 0;
-    uint32_t padding2 = 0;
 };
 static_assert(sizeof(TracedParams) == 112, "TracedParams mirrors the kernel's push constants");
 

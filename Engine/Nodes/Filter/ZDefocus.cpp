@@ -4093,6 +4093,22 @@ ZDefocus::setTileSkipping(bool skip)
 }
 
 namespace {
+std::atomic<bool> gpuMeshListsOn { true };
+}
+
+bool
+ZDefocus::gpuMeshLists()
+{
+    return gpuMeshListsOn.load(std::memory_order_relaxed);
+}
+
+void
+ZDefocus::setGpuMeshLists(bool listed)
+{
+    gpuMeshListsOn.store(listed, std::memory_order_relaxed);
+}
+
+namespace {
 
 ZDefocusFftMode
 fftModeFromEnvironment()
@@ -4138,6 +4154,8 @@ std::uint64_t lastGpuScratchEstimateSeen = 0;
 std::uint64_t lastGpuRoundedKernelsSeen = 0;
 std::string lastGpuRoundVariantSeen;
 std::vector<ZDefocusSliceChoice> lastGpuSliceChoicesSeen;
+std::atomic<bool> gpuPhaseTimesOn { false };
+std::vector<std::pair<std::string, double>> lastGpuPhaseTimesSeen;
 std::atomic<bool> gpuRoundProbesOn { false };
 std::mutex roundProbesMutex;
 std::vector<ZDefocusRoundProbe> roundProbesSeen;
@@ -4460,6 +4478,22 @@ ZDefocus::lastGpuRoundProbes()
     const std::lock_guard<std::mutex> lock(roundProbesMutex);
 
     return roundProbesSeen;
+}
+
+void
+ZDefocus::setGpuPhaseTimes(bool on)
+{
+    gpuPhaseTimesOn.store(on, std::memory_order_relaxed);
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+    lastGpuPhaseTimesSeen.clear();
+}
+
+std::vector<std::pair<std::string, double>>
+ZDefocus::lastGpuPhaseTimes()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastGpuPhaseTimesSeen;
 }
 
 ZDefocusFftStats
@@ -5038,12 +5072,28 @@ zdefocusKernelName(gpu::GpuKernelId kernel)
         return "fft_multiply";
     case gpu::GpuKernelId::zdefocus_fft_lines_64:
         return "fft_lines_64";
+    case gpu::GpuKernelId::zdefocus_fft_lines_80:
+        return "fft_lines_80";
+    case gpu::GpuKernelId::zdefocus_fft_lines_96:
+        return "fft_lines_96";
     case gpu::GpuKernelId::zdefocus_fft_lines_128:
         return "fft_lines_128";
+    case gpu::GpuKernelId::zdefocus_fft_lines_160:
+        return "fft_lines_160";
+    case gpu::GpuKernelId::zdefocus_fft_lines_192:
+        return "fft_lines_192";
     case gpu::GpuKernelId::zdefocus_fft_lines_256:
         return "fft_lines_256";
+    case gpu::GpuKernelId::zdefocus_fft_lines_320:
+        return "fft_lines_320";
+    case gpu::GpuKernelId::zdefocus_fft_lines_384:
+        return "fft_lines_384";
     case gpu::GpuKernelId::zdefocus_fft_lines_512:
         return "fft_lines_512";
+    case gpu::GpuKernelId::zdefocus_fft_lines_640:
+        return "fft_lines_640";
+    case gpu::GpuKernelId::zdefocus_fft_lines_768:
+        return "fft_lines_768";
     case gpu::GpuKernelId::zdefocus_fft_lines_1024:
         return "fft_lines_1024";
     case gpu::GpuKernelId::zdefocus_traced_cells:
@@ -5052,6 +5102,8 @@ zdefocusKernelName(gpu::GpuKernelId kernel)
         return "traced_lookup";
     case gpu::GpuKernelId::zdefocus_traced_build:
         return "traced_build";
+    case gpu::GpuKernelId::zdefocus_traced_list:
+        return "traced_list";
     case gpu::GpuKernelId::zdefocus_traced_mesh_sums:
         return "traced_mesh_sums";
     case gpu::GpuKernelId::zdefocus_traced_mesh_pass:
@@ -5162,6 +5214,210 @@ struct ZDefocusGpuTrace {
     }
 };
 
+// The phases ZDefocusGpuPhaseTimes splits a recording's device time into, in its line's order.
+enum class ZDefocusGpuPhase : unsigned char {
+    FftSpectrum,
+    FftBlocks,
+    FftBlend,
+    TracedLookup,
+    TracedBuild,
+    TracedMeshSums,
+    TracedMeshSplat,
+    Round,
+    RunsBlend,
+    Gather,
+    Other,
+    Count
+};
+
+const char* const kZDefocusGpuPhaseNames[(int)ZDefocusGpuPhase::Count] = { "fft_spectrum", "fft_blocks", "fft_blend", "traced_lookup", "traced_build", "traced_mesh_sums", "traced_mesh_splat", "round", "runs_blend", "gather", "other" };
+
+ZDefocusGpuPhase
+zdefocusGpuPhase(gpu::GpuKernelId kernel)
+{
+    switch (kernel) {
+    case gpu::GpuKernelId::zdefocus_fft_kernel:
+    case gpu::GpuKernelId::zdefocus_fft_split:
+        return ZDefocusGpuPhase::FftSpectrum;
+    case gpu::GpuKernelId::zdefocus_fft_stage:
+    case gpu::GpuKernelId::zdefocus_fft_multiply:
+        return ZDefocusGpuPhase::FftBlocks;
+    case gpu::GpuKernelId::zdefocus_fft_blend:
+        return ZDefocusGpuPhase::FftBlend;
+    case gpu::GpuKernelId::zdefocus_traced_cells:
+    case gpu::GpuKernelId::zdefocus_traced_lookup:
+        return ZDefocusGpuPhase::TracedLookup;
+    case gpu::GpuKernelId::zdefocus_traced_build:
+        return ZDefocusGpuPhase::TracedBuild;
+    case gpu::GpuKernelId::zdefocus_traced_list:
+    case gpu::GpuKernelId::zdefocus_traced_mesh_sums:
+        return ZDefocusGpuPhase::TracedMeshSums;
+    case gpu::GpuKernelId::zdefocus_traced_mesh_pass:
+    case gpu::GpuKernelId::zdefocus_traced_mesh_splat:
+    case gpu::GpuKernelId::zdefocus_traced_mesh_finish:
+        return ZDefocusGpuPhase::TracedMeshSplat;
+    case gpu::GpuKernelId::zdefocus_round_fast:
+    case gpu::GpuKernelId::zdefocus_round_fast_f64:
+    case gpu::GpuKernelId::zdefocus_round_accurate:
+    case gpu::GpuKernelId::zdefocus_round_accurate_f64:
+        return ZDefocusGpuPhase::Round;
+    case gpu::GpuKernelId::zdefocus_runs_blend:
+        return ZDefocusGpuPhase::RunsBlend;
+    case gpu::GpuKernelId::zdefocus_composite:
+        return ZDefocusGpuPhase::Gather;
+    default:
+        return ZDefocusGpuPhase::Other;
+    }
+}
+
+/**
+ * @brief The device's time per phase of one GPU recording of a gather, for NATRON_ZDEFOCUS_STATS
+ * and ZDefocus::setGpuPhaseTimes(). A timestamp goes in wherever the phase changes, so each
+ * phase's time is the sum of its stretches. The recording holds it, and it reads the stamps as
+ * it is released, once the device has run the work: it never waits for them, and a recording
+ * whose work did not all run reports nothing.
+ **/
+struct ZDefocusGpuPhaseTimes {
+    static constexpr uint32_t kPoolQueries = 4096;
+
+    gpu::GpuDevice* device = nullptr;
+    double periodNs = 1.;
+    uint64_t mask = ~0ull;
+    bool writeLine = false;
+    bool broken = false;
+    bool finished = false;
+    std::string where;
+    std::vector<VkQueryPool> pools;
+    // The phase of the stretch after each stamp but the last.
+    std::vector<ZDefocusGpuPhase> phases;
+    uint32_t stamps = 0;
+
+    ZDefocusGpuPhaseTimes() = default;
+    ZDefocusGpuPhaseTimes(const ZDefocusGpuPhaseTimes&) = delete;
+    ZDefocusGpuPhaseTimes& operator=(const ZDefocusGpuPhaseTimes&) = delete;
+
+    // Null when neither stats nor a test ask for the times, or the compute queue keeps no timestamps.
+    static std::shared_ptr<ZDefocusGpuPhaseTimes> create(gpu::GpuDevice& device,
+                                                         bool stats,
+                                                         std::string where)
+    {
+        if (!stats && !gpuPhaseTimesOn.load(std::memory_order_relaxed)) {
+            return std::shared_ptr<ZDefocusGpuPhaseTimes>();
+        }
+        uint32_t n = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(device.physicalDevice(), &n, nullptr);
+        std::vector<VkQueueFamilyProperties> families(n);
+        vkGetPhysicalDeviceQueueFamilyProperties(device.physicalDevice(), &n, families.data());
+        const uint32_t family = device.queueFamily(gpu::QueueKind::Compute);
+        const uint32_t validBits = (family < n) ? families[family].timestampValidBits : 0u;
+        if (validBits == 0) {
+            return std::shared_ptr<ZDefocusGpuPhaseTimes>();
+        }
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(device.physicalDevice(), &props);
+        auto times = std::make_shared<ZDefocusGpuPhaseTimes>();
+        times->device = &device;
+        times->periodNs = props.limits.timestampPeriod;
+        times->mask = (validBits >= 64) ? ~0ull : ((1ull << validBits) - 1);
+        times->writeLine = stats;
+        times->where = std::move(where);
+
+        return times;
+    }
+
+    void stamp(gpu::GpuRecordContext& ctx)
+    {
+        if (broken) {
+            return;
+        }
+        if (stamps / kPoolQueries == pools.size()) {
+            VkQueryPoolCreateInfo qi { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qi.queryCount = kPoolQueries;
+            VkQueryPool pool = VK_NULL_HANDLE;
+            if (vkCreateQueryPool(device->device(), &qi, nullptr, &pool) != VK_SUCCESS) {
+                broken = true;
+
+                return;
+            }
+            pools.push_back(pool);
+            ctx.resetQueries(pool, 0, kPoolQueries);
+        }
+        ctx.writeTimestamp(pools.back(), stamps % kPoolQueries);
+        ++stamps;
+    }
+
+    // Before a dispatch of `phase`.
+    void mark(gpu::GpuRecordContext& ctx,
+              ZDefocusGpuPhase phase)
+    {
+        if (finished || (!phases.empty() && (phases.back() == phase))) {
+            return;
+        }
+        stamp(ctx);
+        if (!broken) {
+            phases.push_back(phase);
+        }
+    }
+
+    // After the recording's last dispatch.
+    void finish(gpu::GpuRecordContext& ctx)
+    {
+        if (finished || phases.empty()) {
+            return;
+        }
+        stamp(ctx);
+        finished = !broken;
+    }
+
+    ~ZDefocusGpuPhaseTimes()
+    {
+        std::vector<uint64_t> ticks;
+        bool available = finished && (phases.size() + 1 == stamps);
+        for (std::size_t p = 0; available && (p < pools.size()); ++p) {
+            const uint32_t count = std::min<uint32_t>(kPoolQueries, stamps - (uint32_t)p * kPoolQueries);
+            std::vector<uint64_t> words(2 * (std::size_t)count);
+            const VkResult r = vkGetQueryPoolResults(device->device(), pools[p], 0, count, words.size() * sizeof(uint64_t), words.data(), 2 * sizeof(uint64_t),
+                                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+            for (uint32_t q = 0; available && (q < count); ++q) {
+                available = (r == VK_SUCCESS) && (words[2 * (std::size_t)q + 1] != 0);
+                ticks.push_back(words[2 * (std::size_t)q]);
+            }
+        }
+        for (VkQueryPool pool : pools) {
+            vkDestroyQueryPool(device->device(), pool, nullptr);
+        }
+        if (!available) {
+            return;
+        }
+        double ms[(int)ZDefocusGpuPhase::Count] = {};
+        double total = 0.;
+        for (std::size_t i = 0; i < phases.size(); ++i) {
+            const double stretch = (double)((ticks[i + 1] - ticks[i]) & mask) * periodNs * 1e-6;
+            ms[(int)phases[i]] += stretch;
+            total += stretch;
+        }
+        std::vector<std::pair<std::string, double>> times;
+        std::string line = "zdefocus gpu-time " + where + " stamps=" + std::to_string(stamps);
+        char field[64];
+        std::snprintf(field, sizeof(field), " gpu_total_ms=%.3f", total);
+        line += field;
+        for (int p = 0; p < (int)ZDefocusGpuPhase::Count; ++p) {
+            times.emplace_back(kZDefocusGpuPhaseNames[p], ms[p]);
+            std::snprintf(field, sizeof(field), " gpu_%s_ms=%.3f", kZDefocusGpuPhaseNames[p], ms[p]);
+            line += field;
+        }
+        times.emplace_back("total", total);
+        {
+            const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+            lastGpuPhaseTimesSeen = std::move(times);
+        }
+        if (writeLine) {
+            writeStatsLine(line);
+        }
+    }
+};
+
 // zdefocus_fft.slang's push constants and flags.
 struct ZDefocusFftGpuParams {
     uint32_t lines = 0;
@@ -5188,9 +5444,12 @@ const uint32_t kGpuFftInverse = 1;
 const uint32_t kGpuFftLoadReal = 2;
 const uint32_t kGpuFftStoreReal = 4;
 const uint32_t kGpuFftHasB = 8;
+// zdefocus_fft.slang's kSharedKernel: the kernel's passes run for the first block of each cell
+// piece only, and the multiply reads that block's spectrum.
+const uint32_t kGpuFftSharedKernel = 16;
 // zdefocus.slang's record of one FFT block, and the header of a batch of them: its blocks, then
 // the output rect, from the output's origin, that their blends cover.
-const std::size_t kGpuFftRecordWords = 24;
+const std::size_t kGpuFftRecordWords = 25;
 const std::size_t kGpuFftBatchWords = 5;
 // zdefocus_runs_blend's record of one run build, kRunsRecordWords of zdefocus.slang.
 const std::size_t kGpuRunsRecordWords = 11;
@@ -5255,7 +5514,8 @@ struct GpuFftSlabRef {
 };
 
 // The floats of one block's scratch from its base, each float2 run at an even float: the word that
-// holds the slice's mark while the block's cell is wanted, which the transforms check; the planes,
+// holds the slice's mark while the block's cell is wanted, which the transforms check, and the one
+// that names the batch's block holding the cell piece's kernel spectrum; the planes,
 // which the kernel's piece takes before the layer does; the packed spectrum; and the kernel piece's
 // half spectrum.
 struct GpuFftSlab {
@@ -5365,12 +5625,12 @@ struct GpuFftGroup {
 // each build adds stay a small share of it, and a working set that does not grow with the window.
 const uint64_t kGpuFftBuildBytes = 256ull << 20;
 
-// A traced kernel's floats in a build: its mask entry, slot and spot mesh scratch, its lookup and
-// its query.
+// A traced kernel's floats in a build: its mask entry, slot, spot mesh scratch and list entry, its
+// lookup and its query.
 uint64_t
 gpuFftKernelFloats(uint32_t slotStride)
 {
-    return 1 + (uint64_t)slotStride + TracedGpu::kMeshHeaderFloats + (uint64_t)TracedGpu::kMeshParts * TracedGpu::kMeshPartFloats + kTracedLookupFloats
+    return 2 + (uint64_t)slotStride + TracedGpu::kMeshHeaderFloats + (uint64_t)TracedGpu::kMeshParts * TracedGpu::kMeshPartFloats + kTracedLookupFloats
         + (uint64_t)TracedGpuQuery::kQueryFloats;
 }
 
@@ -5448,7 +5708,8 @@ gpuFftBlocks(int width,
              int maxPiece,
              GpuFftCell* cell)
 {
-    static const int kSizes[] = { 64, 128, 256, 512, 1024 };
+    // zdefocus_fft.slang's sizes: products of 4s, at most one 2, and at most one 3 or 5.
+    static const int kSizes[] = { 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 640, 768, 1024 };
     if ((width < 1) || (height < 1) || (capX < 0) || (capY < 0)) {
         return false;
     }
@@ -5594,18 +5855,51 @@ planGpuFftBatches(uint64_t budget,
     }
 }
 
+// The lines zdefocus_fft.slang's workgroup of n points transforms side by side: its kLines.
+uint32_t
+gpuFftLinesPerGroup(int n)
+{
+    if (n <= 64) {
+        return 16;
+    }
+    if (n <= 128) {
+        return 8;
+    }
+    if (n <= 256) {
+        return 4;
+    }
+
+    return (n <= 512) ? 2 : 1;
+}
+
 gpu::GpuKernelId
 gpuFftLines(int n)
 {
     switch (n) {
     case 64:
         return gpu::GpuKernelId::zdefocus_fft_lines_64;
+    case 80:
+        return gpu::GpuKernelId::zdefocus_fft_lines_80;
+    case 96:
+        return gpu::GpuKernelId::zdefocus_fft_lines_96;
     case 128:
         return gpu::GpuKernelId::zdefocus_fft_lines_128;
+    case 160:
+        return gpu::GpuKernelId::zdefocus_fft_lines_160;
+    case 192:
+        return gpu::GpuKernelId::zdefocus_fft_lines_192;
     case 256:
         return gpu::GpuKernelId::zdefocus_fft_lines_256;
+    case 320:
+        return gpu::GpuKernelId::zdefocus_fft_lines_320;
+    case 384:
+        return gpu::GpuKernelId::zdefocus_fft_lines_384;
     case 512:
         return gpu::GpuKernelId::zdefocus_fft_lines_512;
+    case 640:
+        return gpu::GpuKernelId::zdefocus_fft_lines_640;
+    case 768:
+        return gpu::GpuKernelId::zdefocus_fft_lines_768;
     default:
         break;
     }
@@ -5944,6 +6238,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const bool unmix = (gathers || splitOutput) && (params.edgeSplit == ZDefocusEdgeSplitMode::Unmix);
     const bool fill = gathers && params.fillBehind;
     const bool skipTiles = gathers && ZDefocus::tileSkipping();
+    const bool meshLists = ZDefocus::gpuMeshLists();
     ZDefocusGpuWorkShape workShape;
     workShape.width = (uint64_t)domain.width();
     workShape.height = (uint64_t)domain.height();
@@ -7093,8 +7388,12 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                     (uint32_t)batch.blend.height(),
                 };
                 meta.insert(meta.end(), header, header + kGpuFftBatchWords);
+                uint32_t kernelSlab = 0;
                 for (uint32_t z = 0; z < batch.count; ++z) {
                     const GpuFftSlabRef& ref = build.slabs[batch.first + z];
+                    if ((z > 0) && ((ref.cell != build.slabs[batch.first + z - 1].cell) || (ref.piece != build.slabs[batch.first + z - 1].piece))) {
+                        kernelSlab = z;
+                    }
                     const GpuFftCell& cell = job.cells[ref.cell];
                     const uint32_t kernelIndex = cell.heldJ * job.columns + cell.heldI - firstKernel;
                     const uint64_t slab = slabsOffset + (uint64_t)z * batch.slab.floats;
@@ -7131,6 +7430,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                         (uint32_t)pieceWidth,
                         (uint32_t)pieceHeight,
                         (uint32_t)slab,
+                        kernelSlab,
                     };
                     meta.insert(meta.end(), record, record + kGpuFftRecordWords);
                 }
@@ -7312,7 +7612,17 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             return failed("fft-upload", "fft-upload-oom");
         }
     }
+    const std::shared_ptr<ZDefocusGpuPhaseTimes> phaseTimes = ZDefocusGpuPhaseTimes::create(ctx.device(), stats.active, "window=" + std::to_string(stats.width) + "x" + std::to_string(stats.height) + " lens=" + stats.lens);
+    if (phaseTimes) {
+        ctx.hold(phaseTimes);
+    }
+    const auto timePhase = [&](ZDefocusGpuPhase phase) {
+        if (phaseTimes) {
+            phaseTimes->mark(ctx, phase);
+        }
+    };
     const auto pass = [&](gpu::GpuKernelId kernel, const ZDefocusGpuParams& p, uint32_t threadsX, uint32_t threadsY, uint32_t threadsZ = 1) {
+        timePhase(zdefocusGpuPhase(kernel));
         if (!dispatchZDefocus(ctx, kernel, buffers, p, threadsX, threadsY, threadsZ)) {
             return false;
         }
@@ -7362,18 +7672,25 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     if (!pass(gpu::GpuKernelId::zdefocus_groups, base, 1, 1)) {
         return failed("groups-pass", "groups-pass-oom");
     }
+    // The phase the line transforms recorded now are timed under.
+    ZDefocusGpuPhase fftLinesPhase = ZDefocusGpuPhase::FftBlocks;
     // Each FFT pass runs over `slabs` blocks along z, block z's scratch f.slabFloats past block 0's.
     const auto fftLines = [&](int n, uint32_t lines, uint32_t slabs, ZDefocusFftGpuParams f) {
         f.lines = lines;
-        if (!ctx.dispatch(gpuFftLines(n), { work, work, work }, f, { (uint32_t)n / 4, lines, slabs })) {
+        timePhase(fftLinesPhase);
+        const uint32_t perGroup = gpuFftLinesPerGroup(n);
+        const uint32_t threadsX = perGroup * (uint32_t)n / 4;
+        const uint32_t groupsY = (lines + perGroup - 1) / perGroup;
+        if (!ctx.dispatch(gpuFftLines(n), { work, work, work }, f, { threadsX, groupsY, slabs })) {
             return false;
         }
-        trace.dispatched(gpuFftLines(n), (uint32_t)n / 4, lines, slabs, traceSlice);
+        trace.dispatched(gpuFftLines(n), threadsX, groupsY, slabs, traceSlice);
         ctx.computeBarrier();
 
         return (bool)ctx.chargeWork(slabs * fftLinesWork(n, lines));
     };
     const auto fftPass = [&](gpu::GpuKernelId kernel, const ZDefocusFftGpuParams& f, uint32_t threadsX, uint32_t threadsY, uint32_t slabs) {
+        timePhase(zdefocusGpuPhase(kernel));
         if (!ctx.dispatch(kernel, { work, work, work }, f, { threadsX, threadsY, slabs })) {
             return false;
         }
@@ -7387,7 +7704,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const auto fftForward = [&](ZDefocusFftGpuParams f, uint32_t slabs, uint32_t realA, uint32_t realB, bool hasB, uint32_t realStride, uint32_t inWidth, uint32_t inHeight) {
         const uint32_t nx = f.nx;
         const uint32_t ny = f.ny;
-        f.flags = kGpuFftLoadReal | (hasB ? kGpuFftHasB : 0u);
+        const uint32_t shared = f.flags & kGpuFftSharedKernel;
+        f.flags = shared | kGpuFftLoadReal | (hasB ? kGpuFftHasB : 0u);
         f.realOffsetA = realA;
         f.realOffsetB = realB;
         f.realStride = realStride;
@@ -7398,7 +7716,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         if (!fftLines((int)nx, ny, slabs, f)) {
             return false;
         }
-        f.flags = 0;
+        f.flags = shared;
         f.lineStride = 1;
         f.elemStride = nx;
 
@@ -7473,6 +7791,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                 tp.meshOffset = base + build.layout.meshOffset;
                 tp.meshTiles = std::max(1u, TracedGpu::meshTiles(job.capX, job.capY));
                 const auto tracedPass = [&](gpu::GpuKernelId kernel, uint32_t threadsX, uint32_t threadsY, uint32_t threadsZ) {
+                    timePhase(zdefocusGpuPhase(kernel));
                     if (!ctx.dispatch(kernel, { lensBuffer, queryBuffer, lookupBuffer, work, work }, tp, { threadsX, threadsY, threadsZ })) {
                         return false;
                     }
@@ -7489,10 +7808,31 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                         return false;
                     }
                 }
-                if (!tracedPass(gpu::GpuKernelId::zdefocus_traced_lookup, kTracedLookupThreads, count, 1) || !tracedPass(gpu::GpuKernelId::zdefocus_traced_build, TracedGpu::kBuildThreads, count, 1)
-                    || !tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_sums, TracedGpu::kMeshParts * TracedGpu::kBuildThreads, count, 1)
+                if (!tracedPass(gpu::GpuKernelId::zdefocus_traced_lookup, kTracedLookupThreads, count, 1) || !tracedPass(gpu::GpuKernelId::zdefocus_traced_build, TracedGpu::kBuildThreads, count, 1)) {
+                    return false;
+                }
+                // The spot mesh's sums and splat take far more workgroups per kernel than the
+                // other passes, so with the cells skipped they run over the kernels the mask marks
+                // alone, listed on the device. The list's length stays on the device, so their
+                // workgroups along y are the build's cells the host kept, which the mask rarely
+                // exceeds; a workgroup takes every meshRows-th listed kernel, so a longer list still
+                // runs whole.
+                uint32_t meshRows = count;
+                if (skipTiles && meshLists) {
+                    const uint32_t zero = 0;
+                    const uint32_t cells = (uint32_t)(build.cellsEnd - build.cellsBegin);
+                    meshRows = std::clamp<uint32_t>(cells, 1, count);
+                    tp.flags |= TracedGpu::kListed;
+                    tp.listOffset = base + build.layout.listOffset;
+                    tp.listStride = meshRows;
+                    if (!ctx.uploadBuffer(*work, (uint64_t)tp.listOffset * sizeof(float), std::as_bytes(std::span<const uint32_t>(&zero, 1)))
+                        || !tracedPass(gpu::GpuKernelId::zdefocus_traced_list, count, 1, 1)) {
+                        return false;
+                    }
+                }
+                if (!tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_sums, TracedGpu::kMeshParts * TracedGpu::kBuildThreads, meshRows, 1)
                     || !tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_pass, TracedGpu::kBuildThreads, count, 1)
-                    || !tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_splat, tp.meshTiles * TracedGpu::kBuildThreads, count, 1)
+                    || !tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_splat, tp.meshTiles * TracedGpu::kBuildThreads, meshRows, 1)
                     || !tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_finish, TracedGpu::kBuildThreads, count, 1)
                     || !ctx.chargeWork((uint64_t)count * (job.layout.slotStride + kTracedLookupThreads))) {
                     return false;
@@ -7521,6 +7861,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                         rp.runStride = job.runStride;
                         rp.capX = job.capX;
                         rp.capY = job.capY;
+                        timePhase(ZDefocusGpuPhase::Round);
                         if (!ctx.dispatch(job.roundKernel, { work }, rp, { TracedGpu::kRoundThreads, rp.count, 1 })) {
                             return false;
                         }
@@ -7603,13 +7944,22 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                     f.slabFloats = (uint32_t)batch.slab.floats;
                     ZDefocusGpuParams q = p;
                     q.runCount = (uint32_t)batch.header;
-                    ZDefocusFftGpuParams split = f;
+                    // The blocks of one cell piece are consecutive, so their kernel spectrum is
+                    // transformed once, in the first of them, and every one multiplies by it.
+                    ZDefocusFftGpuParams kernelF = f;
+                    kernelF.flags = kGpuFftSharedKernel;
+                    ZDefocusFftGpuParams split = kernelF;
                     split.scale = 1.f / (float)points;
                     ZDefocusFftGpuParams multiply = f;
+                    multiply.flags = kGpuFftSharedKernel;
                     multiply.scale = 1.f;
+                    fftLinesPhase = ZDefocusGpuPhase::FftSpectrum;
                     if (!pass(gpu::GpuKernelId::zdefocus_fft_kernel, q, kw, kh, slabs) || !ctx.chargeWork((uint64_t)slabs * kw * kh)
-                        || !fftForward(f, slabs, planes, 0, false, kw, kw, kh) || !fftPass(gpu::GpuKernelId::zdefocus_fft_split, split, nx / 2 + 1, ny, slabs)
-                        || !pass(gpu::GpuKernelId::zdefocus_fft_stage, q, inWidth, inHeight, slabs) || !ctx.chargeWork((uint64_t)slabs * inWidth * inHeight * job.planes)) {
+                        || !fftForward(kernelF, slabs, planes, 0, false, kw, kw, kh) || !fftPass(gpu::GpuKernelId::zdefocus_fft_split, split, nx / 2 + 1, ny, slabs)) {
+                        return false;
+                    }
+                    fftLinesPhase = ZDefocusGpuPhase::FftBlocks;
+                    if (!pass(gpu::GpuKernelId::zdefocus_fft_stage, q, inWidth, inHeight, slabs) || !ctx.chargeWork((uint64_t)slabs * inWidth * inHeight * job.planes)) {
                         return false;
                     }
                     for (uint32_t a = 0; a < job.planes; a += 2) {
@@ -7705,10 +8055,14 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             }
         }
     }
+    timePhase(ZDefocusGpuPhase::Other);
     if (!dispatchZDefocus(ctx, gpu::GpuKernelId::zdefocus_finish, buffers, base, base.outWidth, base.outHeight)) {
         return failed("finish-pass", "finish-pass-oom");
     }
     trace.dispatched(gpu::GpuKernelId::zdefocus_finish, base.outWidth, base.outHeight, 1, -1);
+    if (phaseTimes) {
+        phaseTimes->finish(ctx);
+    }
     stats.commandBuffers = ctx.batchCount() - firstBatch + 1;
     stats.batchWork = ctx.batchWork();
     stats.ok = true;

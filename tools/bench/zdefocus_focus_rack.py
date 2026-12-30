@@ -274,7 +274,7 @@ def bake_lines(path, offset):
 
 def zdefocus_stats(lines):
     """The ZDefocus stats lines of one frame summed: counts and times add, maxima take the largest,
-    and the GPU's fallbacks are listed by reason."""
+    the GPU's fallbacks are listed by reason, and its per-phase device times (gpu_<phase>_ms) add."""
     total = {"renders": 0, "devices": [], "fallbacks": []}
     counted = ("kernels", "runs", "sampled", "fft_slices", "fft_cells", "fft_blocks", "fft_builds", "fft_pieces")
     added = ("build_cpu_ms", "gather_cpu_ms", "wall_ms", "build_ms", "record_ms", "fft_ms")
@@ -289,6 +289,14 @@ def zdefocus_stats(lines):
 
     for line in lines:
         words = line.split()
+        # A recording's device timestamps arrive once its frame has run, on a line of their own.
+        if len(words) >= 2 and words[0] == "zdefocus" and words[1] == "gpu-time":
+            for f in words[2:]:
+                key, _, text = f.partition("=")
+                value = number(text, float) if key.startswith("gpu_") and key.endswith("_ms") else None
+                if value is not None:
+                    total[key] = round(total.get(key, 0) + value, 3)
+            continue
         # Only a render's summary line starts with its device; the GPU recorder's per-batch and
         # per-phase lines (gpu-batch, gpu-phase) carry fields such as kernels=box*1,... too.
         if len(words) < 2 or words[0] != "zdefocus" or not words[1].startswith("device="):

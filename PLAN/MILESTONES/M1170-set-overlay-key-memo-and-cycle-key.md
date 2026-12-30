@@ -2,6 +2,8 @@
 
 > Stub — elaborate at claim.
 
+Blocked on: F58 - Cache Key Correctness landing on main.
+
 **Goal:** stop recomputing a Set input's key for every node below it, and give every member of a cycle one Set-overlay key.
 
 **Context:** deferred from the PR #889 review (F58 - Cache Key Correctness, M940 - Read Stamps In Downstream Cache Keys).

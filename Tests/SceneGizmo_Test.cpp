@@ -1106,6 +1106,12 @@ TEST_F(SceneGizmoDragTest, ASelectedEditTransformShowsItsOwnHandlesUnderEachTool
     EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved) << deferredInputState();
     EXPECT_EQ(1, _history.count());
 
+    // K keys the node whose op handles are shown, there being no selection handles to key.
+    EXPECT_FALSE(_translate->isAnimated(0));
+    EXPECT_TRUE(_viewport->keyTransforms());
+    EXPECT_TRUE(_translate->isAnimated(0));
+    EXPECT_EQ(2, _history.count());
+
     // Selected but matching no prim, it has no handles to show, so the picked prim keeps its own.
     KnobString* pattern = dynamic_cast<KnobString*>(_transform->getKnobByName(kUSDEditTransformParamPrimPattern).get());
     ASSERT_TRUE(pattern != nullptr);
@@ -1115,6 +1121,16 @@ TEST_F(SceneGizmoDragTest, ASelectedEditTransformShowsItsOwnHandlesUnderEachTool
     EXPECT_TRUE(_viewport->getRenderer().hasSelectionHandles());
     pattern->setValue(std::string("/Thing"));
     showScene();
+
+    // Persistent keeps the node's op handles, deselected or not.
+    _viewport->refreshTransformHandles();
+    _viewport->setTransformPersistent(true);
+    selection.clear();
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getRenderer().hasTransformHandles());
+    EXPECT_FALSE(_viewport->getRenderer().hasSelectionHandles());
+    _viewport->setTransformPersistent(false);
+    selection = { transform };
 
     // Not selected, the node's handles are the Node Handle tool's alone again, and the picked prim
     // gets the selection's.
@@ -1574,6 +1590,30 @@ TEST_F(SceneTransformOwnerTest, ACardThroughAMergeIsDraggable)
     expectTarget(resolveSceneNodeTarget(merge, merge, SceneEvaluationContext()), eSceneNodeTargetNoTransform, "");
 }
 
+TEST_F(SceneTransformOwnerTest, ACardHiddenOnOneBranchIsDraggableByTheOther)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    // An Xform with no Prim Path maps no input prim to its output.
+    NodePtr hiding = createSceneNode(_app, PLUGINID_NATRON_USDXFORMPRIM, "");
+    NodePtr merge = createPlainNode(_app, PLUGINID_NATRON_USDMERGE);
+    ASSERT_TRUE(card && hiding && merge);
+    ASSERT_TRUE(hiding->connectInput(card, 0));
+    ASSERT_TRUE(merge->connectInput(hiding, 0));
+    ASSERT_TRUE(merge->connectInput(card, 1));
+    expectTarget(resolveSceneNodeTarget(hiding, card, SceneEvaluationContext()), eSceneNodeTargetNotInScene, "");
+    expectTarget(resolveSceneNodeTarget(merge, card, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Card");
+}
+
+TEST_F(SceneTransformOwnerTest, ACardWithOnlyTranslateDisabledIsLocked)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    ASSERT_TRUE(bool(card));
+    KnobIPtr translate = card->getKnobByName(kSceneParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    translate->setAllDimensionsEnabled(false);
+    expectTarget(resolveSceneNodeTarget(card, card, SceneEvaluationContext()), eSceneNodeTargetLocked, "/Card");
+}
+
 TEST_F(SceneTransformOwnerTest, ACardInsideAGroupIsFoundFromOutsideIt)
 {
     CreateNodeArgs groupArgs(PLUGINID_NATRON_GROUP, _app->getProject());
@@ -1776,7 +1816,13 @@ TEST_F(SceneTransformOwnerTest, ADragNamingACardWritesItUnderEveryPreference)
         SceneTransformPrim prim;
         ASSERT_TRUE(describeNamedPrim(card, "/Card", card, &payload, &prim));
         UndoHistory history;
-        SceneTransformPolicyTarget target(makeHistoryContext(card, payload, &history));
+        SceneTransformPolicyTarget::Context context = makeHistoryContext(card, payload, &history);
+        // An open edit node gets no prims here, which must not hide the card's write.
+        const NodePtr open = _transform;
+        context.openEditNode = [open]() {
+            return open;
+        };
+        SceneTransformPolicyTarget target(context);
 
         const PXR_NS::GfVec3d before = getTranslate(card);
         const std::size_t nodeCount = _app->getProject()->getNodes().size();

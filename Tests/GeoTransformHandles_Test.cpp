@@ -538,6 +538,27 @@ TEST_F(GeoTransformHandlesTest, ASelectedNodeNotUpstreamOrDisabledMovesNothing)
     EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { viewed }, 0.)));
 }
 
+TEST_F(GeoTransformHandlesTest, ANodeFeedingADisabledMergesOtherInputMovesNothing)
+{
+    NodePtr left = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr right = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr passed = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr dropped = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr merge = create(PLUGINID_NATRON_GEOMERGE);
+    ASSERT_TRUE(left && right && passed && dropped && merge);
+    ASSERT_TRUE(passed->connectInput(left, 0));
+    ASSERT_TRUE(dropped->connectInput(right, 0));
+    const int through = merge->getDisabledInput();
+    ASSERT_TRUE((through == 0) || (through == 1));
+    ASSERT_TRUE(merge->connectInput(passed, through));
+    ASSERT_TRUE(merge->connectInput(dropped, 1 - through));
+    EXPECT_EQ(dropped, findSelectedGeoHandleNode(merge, std::vector<NodePtr> { dropped }, 0.));
+
+    merge->setNodeDisabled(true);
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(merge, std::vector<NodePtr> { dropped }, 0.)));
+    EXPECT_EQ(passed, findSelectedGeoHandleNode(merge, std::vector<NodePtr> { passed }, 0.));
+}
+
 TEST_F(GeoTransformHandlesTest, OwnerSearchStopsAtAMergeOfTwoBranches)
 {
     NodePtr left = create(PLUGINID_NATRON_GEOPRIMITIVE);

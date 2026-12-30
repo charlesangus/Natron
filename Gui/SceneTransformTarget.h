@@ -96,7 +96,8 @@ struct SceneTransformOp {
 /**
  * @brief A prim a drag moves, as it was when the drag began. node is the node selected in the
  * node graph whose knobs the drag writes for the prim, whatever the Preferences say; null for a
- * prim picked in the view, which the Preferences' policy places.
+ * prim picked in the view, which the Preferences' policy places. Never a USDEditTransform: its
+ * one transform applies in each matched prim's own frame, so its drags go through its op handles.
  **/
 struct SceneTransformPrim {
     std::string path;
@@ -233,6 +234,16 @@ void applySceneKnobEdits(const NodePtr& node,
                          const QString& text);
 
 /**
+ * @brief Keys every animatable transform knob (translate, rotate, scale and uniform scale) of
+ * node at the value it has at frame, recorded in history as one command labelled text. Returns
+ * whether node has any such knob.
+ **/
+bool keySceneNodeTransforms(const NodePtr& node,
+                            double frame,
+                            UndoHistory* history,
+                            const QString& text);
+
+/**
  * @brief The edits of node's transform knobs that move the result of its op, which space places in
  * the world, by the world delta (both Gf matrices stored row by row): op' = op * space * delta *
  * space^-1. uniformScale, the part of delta that is a centre-box drag, goes to the uniform scale
@@ -335,8 +346,8 @@ enum SceneNodeTargetStatusEnum {
     eSceneNodeTargetNotInScene,
     // The node has no transform knobs, or they are hidden because its prim has no transform.
     eSceneNodeTargetNoTransform,
-    // The node's translate, rotate and scale knobs are disabled, as a file camera's are while the
-    // file drives its transform.
+    // The node's translate knob is disabled, as a file camera's is while the file drives its
+    // transform, so a drag would write nothing.
     eSceneNodeTargetLocked,
     // Another node downstream, such as a Replace-mode USDEditTransform, discards the node's
     // transform.

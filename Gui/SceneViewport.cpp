@@ -1220,7 +1220,6 @@ struct SceneViewportRenderer::BudgetBoxesStamp {
     unsigned long long heldCount = 0;
 };
 
-// Whether the tool is one whose handles move the selection.
 static bool
 isMovingTransformTool(int tool)
 {
@@ -2338,7 +2337,9 @@ struct SceneViewportRenderer::Implementation {
     bool nodeTargetsActive = false;
     std::vector<std::string> nodeTargetPaths;
     std::vector<NodeWPtr> nodeTargetNodes;
+    // persistentOpHandles is opHandlesUnderTools when persistent was set.
     bool opHandlesUnderTools = false;
+    bool persistentOpHandles = false;
     bool detached = false;
     mutable bool hasDetachedOrigin = false;
     mutable GfVec3d detachedOrigin = GfVec3d(0.);
@@ -4920,7 +4921,7 @@ struct SceneViewportRenderer::Implementation {
         }
         // A selected USDEditTransform moves each prim it matches in that prim's own frame, which
         // only its op's handles preview.
-        if (opHandlesUnderTools && !persistent) {
+        if (opHandlesUnderToolsNow()) {
             return false;
         }
         const std::vector<UsdPrim> prims = transformablePrims();
@@ -5084,7 +5085,12 @@ struct SceneViewportRenderer::Implementation {
     // opHandlesUnderTools the tools moving the selection do too.
     bool opHandlesShownByTool() const
     {
-        return (transformTool == SceneTransform::eToolNodeHandle) || (opHandlesUnderTools && isMovingTransformTool(transformTool));
+        return (transformTool == SceneTransform::eToolNodeHandle) || (opHandlesUnderToolsNow() && isMovingTransformTool(transformTool));
+    }
+
+    bool opHandlesUnderToolsNow() const
+    {
+        return persistent ? persistentOpHandles : opHandlesUnderTools;
     }
 
     // Where an op's handles sit at the shown time, moved by a drag of them under way, while the
@@ -10673,6 +10679,7 @@ SceneViewportRenderer::setTransformPersistent(bool persistent)
     _imp->persistent = persistent;
     _imp->persistentPaths.clear();
     _imp->persistentNodes.clear();
+    _imp->persistentOpHandles = persistent && _imp->opHandlesUnderTools;
     if (persistent && _imp->nodeTargetsActive) {
         _imp->persistentPaths = _imp->nodeTargetPaths;
         _imp->persistentNodes = _imp->nodeTargetNodes;
@@ -23668,7 +23675,10 @@ SceneViewport::refreshSelectedNodeTargets()
     } else {
         _imp->renderer.clearNodeTransformTargets();
     }
-    _imp->selectedEditTransform = editTransform;
+    // While persistent the renderer keeps the op handles it had, so their node stays too.
+    if (!_imp->renderer.isTransformPersistent()) {
+        _imp->selectedEditTransform = editTransform;
+    }
     _imp->renderer.setTransformHandlesUnderTools(bool(editTransform));
     if (problem != _imp->nodeTargetProblem) {
         _imp->nodeTargetProblem = problem;
@@ -24052,7 +24062,11 @@ SceneViewport::keyTransforms()
     bool busy = false;
     bool keyed = false;
 
-    if (_imp->renderer.getSelectionTransformPrims(_imp->frame, &drag, &busy) && _imp->transformTarget) {
+    // The op handles of a selected USDEditTransform replace the selection's, so it is what K keys.
+    const NodePtr edit = isMovingTransformTool(_imp->renderer.getTransformTool()) ? _imp->selectedEditTransform.lock() : NodePtr();
+    if (edit) {
+        keyed = keySceneNodeTransforms(edit, _imp->frame, _imp->undoHistory.data(), tr("Key Transform of %1").arg(QString::fromStdString(edit->getLabel())));
+    } else if (_imp->renderer.getSelectionTransformPrims(_imp->frame, &drag, &busy) && _imp->transformTarget) {
         keyed = _imp->transformTarget->keyTransforms(drag);
     }
     if (!keyed) {

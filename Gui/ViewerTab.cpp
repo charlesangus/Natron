@@ -1884,7 +1884,6 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });
-    // The graph the user last selected in, else the one the viewer itself sits in.
     _imp->sceneViewport->setSelectedNodesProvider([this]() -> std::vector<NodePtr> {
         std::vector<NodePtr> nodes;
         Gui* gui = getGui();

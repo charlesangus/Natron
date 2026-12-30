@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -669,43 +670,52 @@ findOwner(const NodePtr& node,
 
 /**
  * @brief Whether target is node or upstream of it, walked as findOwner() walks, and if so the path
- * in node's scene of the prim target defines. The path is empty when a re-parenting node on the
- * way hides it.
+ * in node's scene of the prim target defines. The path is empty when every branch reaching target
+ * has a re-parenting node that hides it. found memoizes each node's answer, which does not depend
+ * on the branch that reached it, so a node reached by several branches is walked once.
  **/
 bool
 findPlacedPath(const NodePtr& node,
                const NodePtr& target,
-               std::set<Node*>* visited,
+               std::map<Node*, std::pair<bool, std::string>>* found,
                std::string* path)
 {
-    if (!node || !visited->insert(node.get()).second) {
+    if (!node) {
         return false;
     }
+    const std::map<Node*, std::pair<bool, std::string>>::const_iterator known = found->find(node.get());
+    if (known != found->end()) {
+        *path = known->second.second;
+
+        return known->second.first;
+    }
+    (*found)[node.get()] = std::make_pair(false, std::string());
     const SceneReparentNode* reparent = node->isNodeDisabled() ? nullptr : dynamic_cast<const SceneReparentNode*>(node->getEffectInstance().get());
+    bool reached = false;
+    std::string placed;
     if (node == target) {
-        if (node->isNodeDisabled()) {
-            return false;
+        if (!node->isNodeDisabled()) {
+            reached = true;
+            placed = reparent ? reparent->getDefinedPrimPath() : primPathOf(node);
         }
-        *path = reparent ? reparent->getDefinedPrimPath() : primPathOf(node);
-
-        return true;
-    }
-    int inputs = node->getNInputs();
-    if (reparent && reparent->isWrapping()) {
-        inputs = std::min(inputs, 1);
-    }
-    for (int i = 0; i < inputs; ++i) {
-        if (!findPlacedPath(node->getInput(i), target, visited, path)) {
-            continue;
+    } else {
+        int inputs = node->getNInputs();
+        if (reparent && reparent->isWrapping()) {
+            inputs = std::min(inputs, 1);
         }
-        if (reparent && !path->empty()) {
-            *path = reparent->mapFromInputPath(*path);
+        for (int i = 0; (i < inputs) && placed.empty(); ++i) {
+            std::string inputPath;
+            if (!findPlacedPath(node->getInput(i), target, found, &inputPath)) {
+                continue;
+            }
+            reached = true;
+            placed = (reparent && !inputPath.empty()) ? reparent->mapFromInputPath(inputPath) : inputPath;
         }
-
-        return true;
     }
+    (*found)[node.get()] = std::make_pair(reached, placed);
+    *path = placed;
 
-    return false;
+    return reached;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -726,6 +736,41 @@ makeSceneKnobEdit(const KnobDoublePtr& knob,
     edit.hadKey = edit.animated && (knob->getKeyFrameIndex(ViewSpec::current(), dimension, frame) >= 0);
 
     return edit;
+}
+
+bool
+keySceneNodeTransforms(const NodePtr& node,
+                       double frame,
+                       UndoHistory* history,
+                       const QString& text)
+{
+    TransformKnobs knobs;
+
+    if (!getTransformKnobs(node, &knobs)) {
+        return false;
+    }
+    std::vector<SceneKnobEdit> edits;
+    for (const KnobDoublePtr& knob : { knobs.translate, knobs.rotate, knobs.scale, knobs.uniformScale }) {
+        // Public on the knob interface only.
+        const KnobIPtr base = knob;
+        if (!base->canAnimate() || !base->isAnimationEnabled()) {
+            continue;
+        }
+        for (int d = 0; d < knob->getDimension(); ++d) {
+            // Written as animated, so the write keys the value it already has; the undo then
+            // removes a key that was not there before.
+            SceneKnobEdit edit = makeSceneKnobEdit(knob, d, frame, knob->getValueAtTime(frame, d));
+            edit.animated = true;
+            edit.hadKey = knob->isAnimated(d) && (knob->getKeyFrameIndex(ViewSpec::current(), d, frame) >= 0);
+            edits.push_back(edit);
+        }
+    }
+    if (edits.empty()) {
+        return false;
+    }
+    applySceneKnobEdits(node, frame, edits, history, text);
+
+    return true;
 }
 
 bool
@@ -798,9 +843,9 @@ resolveSceneNodeTarget(const NodePtr& viewed,
 
         return target;
     }
-    std::set<Node*> visited;
+    std::map<Node*, std::pair<bool, std::string>> found;
     std::string path;
-    if (!findPlacedPath(viewed, node, &visited, &path)) {
+    if (!findPlacedPath(viewed, node, &found, &path)) {
         return target;
     }
     if (toEditTransform(node)) {
@@ -827,7 +872,8 @@ resolveSceneNodeTarget(const NodePtr& viewed,
 
         return target;
     }
-    const bool locked = !knobs.translate->isEnabled(0) && !knobs.rotate->isEnabled(0) && !knobs.scale->isEnabled(0);
+    // As findOwnerOp(), which writes nothing once translate is disabled.
+    const bool locked = !knobs.translate->isEnabled(0);
     target.status = locked ? eSceneNodeTargetLocked : eSceneNodeTargetDraggable;
 
     return target;
@@ -923,6 +969,10 @@ findSelectedGeoHandleNode(const NodePtr& viewed,
         NodePtr node = pending.back();
         pending.pop_back();
         if (!node || !upstream.insert(node.get()).second) {
+            continue;
+        }
+        if (node->isNodeDisabled()) {
+            pending.push_back(node->getDisabledInputNode());
             continue;
         }
         const int inputs = node->getNInputs();
@@ -1051,7 +1101,6 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
     }
     bool written = false;
     std::vector<const SceneTransformPrim*> selected, rest;
-    std::vector<std::pair<NodePtr, std::vector<const SceneTransformPrim*>>> namedEdits;
     for (std::size_t i = 0; i < drag.prims.size(); ++i) {
         const SceneTransformPrim* prim = &drag.prims[i];
         const NodePtr named = prim->node.lock();
@@ -1065,17 +1114,6 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
         if (isIdentityPrimDelta(drag, i)) {
             continue;
         }
-        if (toEditTransform(named)) {
-            std::size_t j = 0;
-            while ((j < namedEdits.size()) && (namedEdits[j].first != named)) {
-                ++j;
-            }
-            if (j == namedEdits.size()) {
-                namedEdits.emplace_back(named, std::vector<const SceneTransformPrim*>());
-            }
-            namedEdits[j].second.push_back(prim);
-            continue;
-        }
         const SceneTransformOp* op = findOwnerOp(named, *prim);
         std::vector<SceneKnobEdit> edits;
         if (op && makeOpEdits(named, SceneTransformWidget::loadMatrix(op->space), getPrimDelta(drag, prim), drag.uniformScale, drag.frame, &edits)) {
@@ -1083,12 +1121,6 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
             written = written || !edits.empty();
         }
     }
-    for (const std::pair<NodePtr, std::vector<const SceneTransformPrim*>>& group : namedEdits) {
-        if (editExistingNode(group.first, group.second, drag, history, text, shown)) {
-            written = true;
-        }
-    }
-
     switch (policy) {
     case Settings::eViewer3DTransformTargetOwner: {
         std::vector<const SceneTransformPrim*> unowned;
@@ -1145,7 +1177,9 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
     case Settings::eViewer3DTransformTargetOpenEdit: {
         NodePtr open = _context.openEditNode ? _context.openEditNode() : NodePtr();
         if (toEditTransform(open)) {
-            written = editExistingNode(open, rest, drag, history, text, shown);
+            if (editExistingNode(open, rest, drag, history, text, shown)) {
+                written = true;
+            }
             rest.clear();
         }
         break;
@@ -1159,7 +1193,9 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
         const NodePtr reused = matchesExactly(open, selected, shown) ? open : matchesExactly(viewed, selected, shown) ? viewed
                                                                                                                       : NodePtr();
         if (reused) {
-            written = editExistingNode(reused, rest, drag, history, text, shown);
+            if (editExistingNode(reused, rest, drag, history, text, shown)) {
+                written = true;
+            }
             rest.clear();
         }
         break;
@@ -1223,11 +1259,7 @@ SceneTransformPolicyTarget::resolvePlacers(const SceneTransformDrag& drag) const
         Placer placer;
         placer.primPath = prim.path;
         if (const NodePtr named = prim.node.lock()) {
-            if (toEditTransform(named)) {
-                if (editOpName(named, prim.path, &placer.opName)) {
-                    placer.node = named;
-                }
-            } else if (const SceneTransformOp* namedOp = findOwnerOp(named, prim)) {
+            if (const SceneTransformOp* namedOp = findOwnerOp(named, prim)) {
                 placer.node = named;
                 placer.opName = namedOp->name;
             }
@@ -1384,31 +1416,9 @@ SceneTransformPolicyTarget::keyTransforms(const SceneTransformDrag& drag)
         history->openStep(text);
     }
     for (const Placer& placer : findPlacers(drag)) {
-        TransformKnobs knobs;
-        if (!getTransformKnobs(placer.node, &knobs)) {
-            continue;
+        if (keySceneNodeTransforms(placer.node, drag.frame, history, text)) {
+            found = true;
         }
-        std::vector<SceneKnobEdit> edits;
-        for (const KnobDoublePtr& knob : { knobs.translate, knobs.rotate, knobs.scale, knobs.uniformScale }) {
-            // Public on the knob interface only.
-            const KnobIPtr base = knob;
-            if (!base->canAnimate() || !base->isAnimationEnabled()) {
-                continue;
-            }
-            for (int d = 0; d < knob->getDimension(); ++d) {
-                // Written as animated, so the write keys the value it already has; the undo then
-                // removes a key that was not there before.
-                SceneKnobEdit edit = makeSceneKnobEdit(knob, d, drag.frame, knob->getValueAtTime(drag.frame, d));
-                edit.animated = true;
-                edit.hadKey = knob->isAnimated(d) && (knob->getKeyFrameIndex(ViewSpec::current(), d, drag.frame) >= 0);
-                edits.push_back(edit);
-            }
-        }
-        if (edits.empty()) {
-            continue;
-        }
-        found = true;
-        applySceneKnobEdits(placer.node, drag.frame, edits, history, text);
     }
     if (history) {
         history->closeStep();

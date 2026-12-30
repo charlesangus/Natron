@@ -93,7 +93,7 @@ Context:
   - verify: `capture.sh` writes the five `landing-*` PNGs, each non-blank and showing its subject. They are sent to the user one file each for an early look; final approval is at M393 - Landing Site, on the renamed app.
   - size: M
 
-- [ ] M388.P2.T4 — Rewrite the UI Tour around what sets this app apart
+- [x] M388.P2.T4 — Rewrite the UI Tour around what sets this app apart
   - files: `docs/user/content/getting-started/ui-tour.md`, `tools/docs/screenshots/scenes/*.py` (new or changed UI-tour scenes), `docs/user/content/img/getting-started/*.png`
   - approach:
     - The reader already knows a node-based compositor and a 3D/USD package. Drop the pane-by-pane basics. Cover the UI additions and the places this app does better: scout `Gui/` on main and the done milestones' names on the board for the candidates (for example colour Edit Mode and the trackball, the 3D/USD viewer and its top-bar tools, the 2D/3D viewer switch, GPU placement in the node UI, deep viewing, the photo library).
@@ -103,7 +103,7 @@ Context:
   - verify: `tools/docs/build.sh --out build/docs/site` passes `--strict`; `capture.sh` writes the new scenes non-blank; the rendered page is sent to the user for approval.
   - size: L
 
-- [ ] M388.P2.T5 — Match First Comp to its images and show colour Edit Mode on the Grade
+- [x] M388.P2.T5 — Match First Comp to its images and show colour Edit Mode on the Grade
   - files: `docs/user/content/getting-started/first-comp.md`, `tools/docs/screenshots/scenes/first-comp*.py`, `docs/user/content/img/getting-started/first-comp*.png`
   - approach:
     - The text starts the comp as the images do: read an image, or use a placeholder source when there is none to hand.
@@ -131,3 +131,4 @@ Context:
 - 2026-12-16: P2.T3: five landing scenes committed (a8736831c2), captured locally and sent to the user for an early look. landing-viewer looks washed out and bands under the 256-colour reduction. landing-gpu needs `NATRON_GPU=force NATRON_GPU_DEVICE=llvmpipe` on a host with no GPU; a GPU-host capture would be better for M393. PR #684 is a draft against main.
 - 2026-12-22 — Toolchain kept (user): keep Material for MkDocs for 1.0, then move to Zensical once its versioning (native, or the mike fork published) and plugin support (awesome-pages) settle, before 2027-05-05. The move is M946 - Docs Toolchain Successor. Starlight and Sphinx+MyST were weighed and declined. Zensical builds the existing `mkdocs.yml`, so the pages are untouched.
 - 2026-12-30 — Getting-started feedback (user): Install approved. UI Tour should cover what sets the app apart, its new UI additions and where it does better, for a reader who already knows a node compositor and a 3D package (P2.T4). First Comp text must match its images (read an image or use a placeholder) and should show off colour Edit Mode on the Grade (P2.T5). Other products stay unnamed in the docs per the standing docs rule.
+- 2026-12-30 — P2.T4/T5 landed together in f258356acd (shared scene helpers and README). Captured locally under Xvfb against main nightly 52670026094; all 11 getting-started scenes pass and stay under 300 KB; strict build passes. Edit Mode's reveal and hint block are frameless top-level windows that the window grab missed; the harness now composites them. ui-tour-gpu needed a larger viewer: regions need at least 256x256 rendered pixels.

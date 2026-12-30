@@ -43,7 +43,7 @@ class CreateNodeArgs;
  * RawInputColor and RawColorCalibration connected one below the other under a Read of a camera raw
  * file, at their defaults, which are darktable's under its default scene-referred workflow
  * (RawTemperature as shot to reference, RawColorCalibration adapting from the file's illuminant),
- * as loose nodes inside a backdrop titled "Develop RAW".
+ * as loose nodes inside a backdrop named "DevelopRAW".
  *
  * The native Read asks for it when it is created in the interface -- from the node menu, by a
  * file dropped on the node graph or a file opened with Natron -- on a camera raw file, with the

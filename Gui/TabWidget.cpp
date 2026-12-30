@@ -2297,10 +2297,24 @@ TabWidgetPrivate::removeTabToPython(PanelWidget* widget,
         return;
     }
 
+    // A destroyed viewer's tab leaves its pane later in the event loop, so a new node that has
+    // already taken the freed script name owns the binding by now; deleting it would make
+    // closing the new tab throw.
+    {
+        QMutexLocker l(&tabWidgetStateMutex);
+        for (std::size_t i = 0; i < tabs.size(); ++i) {
+            if (tabs[i].second && (tabs[i].second->getScriptName() == tabName)) {
+                return;
+            }
+        }
+    }
+
     std::string paneName = _publicInterface->objectName_mt_safe().toStdString();
     std::string appID = gui->getApp()->getAppIDString();
+    std::string paneVar = appID + "." + paneName;
     std::stringstream ss;
-    ss << "del " << appID << "." << paneName << "." << tabName;
+    ss << "if hasattr(" << paneVar << ", '" << tabName << "'):\n"
+       << "    del " << paneVar << "." << tabName << "\n";
 
     std::string err;
     std::string script = ss.str();

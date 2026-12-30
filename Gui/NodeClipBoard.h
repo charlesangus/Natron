@@ -52,10 +52,18 @@ public:
     // The Project::getProjectId() of the project the nodes were copied from, or empty if unknown.
     std::string sourceProject;
 
+    // The fully qualified name of the group the nodes were copied from, empty for the project's top level.
+    std::string sourceGroup;
+
+    // Whether the nodes were cut rather than copied: a pasted cut Anchor keeps its anchor ID.
+    bool cut;
+
     NodeClipBoard()
         : nodes()
         , sourceNodes()
         , sourceProject()
+        , sourceGroup()
+        , cut(false)
     {
     }
 

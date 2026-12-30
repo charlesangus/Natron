@@ -29,11 +29,13 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -44,6 +46,13 @@
 #include <unistd.h>
 
 #include "Engine/Geo/GeoOpenVDB.h"
+#pragma push_macro("foreach")
+#pragma push_macro("emit")
+#undef foreach
+#undef emit
+#include <openvdb/tools/Prune.h>
+#pragma pop_macro("emit")
+#pragma pop_macro("foreach")
 
 #include "Engine/AppManager.h"
 #include "Engine/CacheDiskTier.h"
@@ -96,6 +105,46 @@ appendCoord(ContentHasher& hasher,
     hasher.appendI64(c.z());
 }
 
+template <typename ScalarT>
+constexpr bool
+isFloatScalar()
+{
+    return std::is_floating_point_v<ScalarT> || std::is_same_v<ScalarT, openvdb::HalfGrid::ValueType>;
+}
+
+template <typename ValueT>
+constexpr bool
+hasSignedZero()
+{
+    if constexpr (isFloatScalar<ValueT>()) {
+        return true;
+    } else if constexpr (openvdb::VecTraits<ValueT>::IsVec) {
+        return isFloatScalar<typename openvdb::VecTraits<ValueT>::ElementType>();
+    } else {
+        return false;
+    }
+}
+
+// OpenVDB's active-mask compression matches inactive values with ==, so an inactive -0 is read back as
+// the +0 it equals; the hash of inactive values has to ignore the sign of zero to survive a file round trip.
+template <typename ValueT>
+ValueT
+unsignedZero(const ValueT& value)
+{
+    if constexpr (isFloatScalar<ValueT>()) {
+        return value == 0.f ? ValueT(0.f) : value;
+    } else if constexpr (openvdb::VecTraits<ValueT>::IsVec && hasSignedZero<ValueT>()) {
+        ValueT out = value;
+        for (int c = 0; c < openvdb::VecTraits<ValueT>::Size; ++c) {
+            out[c] = unsignedZero(out[c]);
+        }
+
+        return out;
+    } else {
+        return value;
+    }
+}
+
 template <typename LeafT>
 U64
 hashLeaf(const LeafT& leaf)
@@ -113,7 +162,16 @@ hashLeaf(const LeafT& leaf)
             hasher.appendBool(leaf.getValue(i));
         }
     } else if constexpr (!std::is_same_v<ValueT, openvdb::ValueMask>) {
-        hasher.appendBytes(leaf.buffer().data(), sizeof(ValueT) * LeafT::SIZE);
+        if constexpr (hasSignedZero<ValueT>()) {
+            std::array<ValueT, LeafT::SIZE> values;
+            std::copy(leaf.buffer().data(), leaf.buffer().data() + LeafT::SIZE, values.begin());
+            for (typename LeafT::NodeMaskType::OffIterator off = mask.beginOff(); off; ++off) {
+                values[off.pos()] = unsignedZero(values[off.pos()]);
+            }
+            hasher.appendBytes(values.data(), sizeof(ValueT) * LeafT::SIZE);
+        } else {
+            hasher.appendBytes(leaf.buffer().data(), sizeof(ValueT) * LeafT::SIZE);
+        }
     }
 
     return hasher.finalize();
@@ -158,9 +216,15 @@ hashInternalNode(const NodeT& node,
     appendMask(hasher, node.getChildMask());
     appendMask(hasher, node.getValueMask());
     for (typename NodeT::ValueAllCIter it = node.cbeginValueAll(); it; ++it) {
-        if (it.isValueOn() || !sameValue(*it, background)) {
+        if (it.isValueOn()) {
             hasher.appendU64(it.pos());
             appendValue(hasher, *it);
+        } else {
+            const typename NodeT::ValueType value = unsignedZero(*it);
+            if (!sameValue(value, unsignedZero(background))) {
+                hasher.appendU64(it.pos());
+                appendValue(hasher, value);
+            }
         }
     }
 
@@ -621,6 +685,263 @@ geoVDBGridBounds(const openvdb::GridBase& grid)
                        { world.max().x(), world.max().y(), world.max().z() } };
 }
 
+namespace {
+using RangedGridTypes = openvdb::TypeList<openvdb::FloatGrid,
+                                          openvdb::DoubleGrid,
+                                          openvdb::HalfGrid,
+                                          openvdb::Int32Grid,
+                                          openvdb::Int64Grid,
+                                          openvdb::Vec3SGrid,
+                                          openvdb::Vec3DGrid,
+                                          openvdb::Vec3IGrid>;
+
+struct ValueRange {
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -std::numeric_limits<double>::infinity();
+
+    void add(double v)
+    {
+        if (std::isfinite(v)) {
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+        }
+    }
+
+    void merge(const ValueRange& other)
+    {
+        lo = std::min(lo, other.lo);
+        hi = std::max(hi, other.hi);
+    }
+};
+
+template <typename ValueT>
+double
+rangedValue(const ValueT& value)
+{
+    if constexpr (openvdb::VecTraits<ValueT>::IsVec) {
+        if constexpr (std::is_integral_v<typename openvdb::VecTraits<ValueT>::ElementType>) {
+            // The integer vector's own length() would round to an integer.
+            return std::sqrt(double(value[0]) * value[0] + double(value[1]) * value[1] + double(value[2]) * value[2]);
+        } else {
+            return double(value.length());
+        }
+    } else {
+        return double(value);
+    }
+}
+
+template <typename NodeT, typename ReadT>
+void
+addActiveTiles(const NodeT& node,
+               ReadT& read,
+               ValueRange* range)
+{
+    for (auto tile = node.cbeginValueOn(); tile; ++tile) {
+        range->add(read(tile.getCoord(), *tile));
+    }
+}
+
+// Ranges the active values of tree, read through the reader makeReader() returns: one is made
+// per leaf because a reader may hold an accessor, which is not safe to share between threads.
+template <typename TreeT, typename MakeReaderT>
+bool
+treeValueRange(const TreeT& tree,
+               const MakeReaderT& makeReader,
+               const GeoVDBAbortFunc& aborted,
+               std::array<double, 2>* out)
+{
+    using RootT = typename TreeT::RootNodeType;
+    using UpperT = typename RootT::ChildNodeType;
+    using LowerT = typename UpperT::ChildNodeType;
+    using LeafT = typename LowerT::ChildNodeType;
+
+    ValueRange total;
+    auto readTiles = makeReader();
+    addActiveTiles(tree.root(), readTiles, &total);
+    std::vector<const UpperT*> uppers;
+    tree.getNodes(uppers);
+    for (const UpperT* node : uppers) {
+        addActiveTiles(*node, readTiles, &total);
+    }
+    std::vector<const LowerT*> lowers;
+    tree.getNodes(lowers);
+    for (const LowerT* node : lowers) {
+        addActiveTiles(*node, readTiles, &total);
+    }
+
+    std::vector<const LeafT*> leaves;
+    tree.getNodes(leaves);
+    std::vector<ValueRange> perLeaf(leaves.size());
+    std::atomic<bool> stopped { false };
+    geoParallelFor(leaves.size(), [&](std::size_t i) {
+        if (stopped.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (aborted && aborted()) {
+            stopped.store(true, std::memory_order_relaxed);
+
+            return;
+        }
+        ValueRange r;
+        auto read = makeReader();
+        for (auto v = leaves[i]->cbeginValueOn(); v; ++v) {
+            r.add(read(v.getCoord(), *v));
+        }
+        perLeaf[i] = r; }, kMinLeavesForParallelHash);
+    if (stopped.load()) {
+        return false;
+    }
+    for (const ValueRange& r : perLeaf) {
+        total.merge(r);
+    }
+    if (!(total.lo <= total.hi)) {
+        return false;
+    }
+    *out = { total.lo, total.hi };
+
+    return true;
+}
+} // namespace
+
+bool
+geoVDBValueRange(const openvdb::GridBase& grid,
+                 std::array<double, 2>* range,
+                 const GeoVDBAbortFunc& aborted,
+                 const openvdb::GridBase* within)
+{
+    const openvdb::BoolGrid* mask = nullptr;
+    if (within) {
+        if (!within->isType<openvdb::BoolGrid>()) {
+            return false;
+        }
+        mask = static_cast<const openvdb::BoolGrid*>(within);
+    }
+    bool found = false;
+    std::array<double, 2> r = { 0., 0. };
+    const bool ranged = grid.apply<RangedGridTypes>([&](const auto& typed) {
+        using TreeT = std::decay_t<decltype(typed.tree())>;
+        if (!mask) {
+            const auto makeReader = []() {
+                return [](const openvdb::Coord&, const typename TreeT::ValueType& value) { return rangedValue(value); };
+            };
+            found = treeValueRange(typed.tree(), makeReader, aborted, &r);
+
+            return;
+        }
+        // Only the topology is copied, so masking costs a bool tree rather than a copy of the values.
+        openvdb::BoolTree covered(typed.tree(), false, openvdb::TopologyCopy());
+        covered.topologyIntersection(mask->tree());
+        const TreeT& values = typed.tree();
+        const auto makeReader = [&values]() {
+            return [accessor = openvdb::tree::ValueAccessor<const TreeT>(values)](const openvdb::Coord& at, bool) mutable {
+                return rangedValue(accessor.getValue(at));
+            };
+        };
+        found = treeValueRange(covered, makeReader, aborted, &r);
+    });
+    if (!ranged) {
+        return false;
+    }
+    if (!found) {
+        return false;
+    }
+    *range = r;
+
+    return true;
+}
+
+bool
+geoVDBHasValueRange(const openvdb::GridBase& grid)
+{
+    return grid.apply<RangedGridTypes>([](const auto&) { });
+}
+
+std::string
+geoVDBValueTypeName(const openvdb::GridBase& grid)
+{
+    return grid.valueType();
+}
+
+namespace {
+// The voxels of transform's index space that the index box of a grid in other overlaps.
+openvdb::CoordBBox
+overlappedVoxels(const openvdb::CoordBBox& box,
+                 const openvdb::math::Transform& other,
+                 const openvdb::math::Transform& transform)
+{
+    const openvdb::BBoxd world = other.indexToWorld(openvdb::BBoxd(box.min().asVec3d() - openvdb::Vec3d(0.5), box.max().asVec3d() + openvdb::Vec3d(0.5)));
+    const openvdb::BBoxd index = transform.worldToIndex(world);
+    openvdb::Coord low, high;
+    for (int axis = 0; axis < 3; ++axis) {
+        low[axis] = int(std::floor(index.min()[axis] + 0.5));
+        high[axis] = std::max(low[axis], int(std::ceil(index.max()[axis] - 0.5)));
+    }
+
+    return openvdb::CoordBBox(low, high);
+}
+
+// Activates in ones every voxel that an active value of iter, in other's index space, overlaps.
+template <typename IterT>
+void
+activateOverlapped(IterT iter,
+                   const openvdb::math::Transform& other,
+                   openvdb::Vec3SGrid& ones)
+{
+    const openvdb::Vec3s zero(0.f);
+    openvdb::Vec3SGrid::Accessor accessor = ones.getAccessor();
+    for (; iter; ++iter) {
+        const openvdb::CoordBBox box = overlappedVoxels(iter.getBoundingBox(), other, ones.transform());
+        if (box.volume() <= openvdb::Index64(8)) {
+            for (openvdb::CoordBBox::Iterator<true> ijk(box); ijk; ++ijk) {
+                accessor.setValueOn(*ijk, zero);
+            }
+        } else {
+            ones.tree().sparseFill(box, zero, true);
+            accessor.clear();
+        }
+    }
+}
+} // namespace
+
+GeoVDBGridConstPtr
+geoVDBOnesGrid(const std::vector<const openvdb::GridBase*>& grids)
+{
+    openvdb::Vec3SGrid::Ptr ones;
+    for (const openvdb::GridBase* grid : grids) {
+        if (!grid || grid->evalActiveVoxelBoundingBox().empty()) {
+            continue;
+        }
+        if (!ones) {
+            ones = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+            ones->setTransform(grid->transform().copy());
+        }
+        const bool sameSpace = (grid->transform() == ones->transform());
+        const bool typed = grid->apply<HashedGridTypes>([&](const auto& source) {
+            if (sameSpace) {
+                ones->tree().topologyUnion(source.tree());
+            } else {
+                activateOverlapped(source.cbeginValueOn(), source.transform(), *ones);
+            }
+        });
+        if (!typed) {
+            const openvdb::CoordBBox box = overlappedVoxels(grid->evalActiveVoxelBoundingBox(), grid->transform(), ones->transform());
+            ones->tree().sparseFill(box, openvdb::Vec3s(0.f), true);
+        }
+    }
+    if (!ones) {
+        return GeoVDBGridConstPtr();
+    }
+    const openvdb::Vec3s one(1.f);
+    for (openvdb::Vec3SGrid::ValueOnIter value = ones->beginValueOn(); value; ++value) {
+        value.setValue(one);
+    }
+    // Inside a uniformly active region every leaf collapses to one tile, so the grid stays small
+    // however dense the volume is.
+    openvdb::tools::prune(ones->tree());
+
+    return std::make_shared<const GeoVDBGrid>(std::move(ones));
+}
+
 std::string
 geoVDBGridName(const openvdb::GridBase& grid)
 {
@@ -740,6 +1061,16 @@ geoVDBFileGridNames(const std::string& path,
         for (auto it = file.beginName(); it != file.endName(); ++it) {
             names->push_back(plainGridName(file, it.gridName()));
         }
+    });
+}
+
+bool
+geoVDBFileCompression(const std::string& path,
+                      int* compression,
+                      std::string* errorMessage)
+{
+    return withVDBFile(path, errorMessage, [&](openvdb::io::File& file) {
+        *compression = (int)file.compression();
     });
 }
 

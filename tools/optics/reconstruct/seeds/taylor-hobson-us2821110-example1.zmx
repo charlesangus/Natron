@@ -1,0 +1,63 @@
+#META patent: US 2,821,110
+#META example: Example I
+#META source: https://patents.google.com/patent/US2821110A/en
+#META notes: Seed for composed reconstructions only: an afocal cylinder attachment with no stop, so it is not a lens on its own. Light enters at R1. Example I is normalised to a front-member focal length of 6.1; every length here is the printed value times 10, so that the attachment sits inside the scale range compose searches. nd and V as printed; the printed signs follow the usual convention. Paraxially afocal in x with angular magnification 0.502 (squeeze 1.99): a divergent cemented doublet, air S1, a convergent cemented doublet. Cylinders with x power are BICONICX with a flat y section. The patent gives no rims; DIAM keeps every edge thickness positive.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 2,821,110 Example I, afocal 2x cylinder attachment
+UNIT MM X W X CM MR CPMM
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 217.188
+  PARM 2 0
+  DISZ 5
+  GLAS ___BLANK 1 0 1.6751 31.9 0 0 0 0 0 0
+  DIAM 14 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -64.819
+  PARM 2 0
+  DISZ 2.46
+  GLAS ___BLANK 1 0 1.5091 64.4 0 0 0 0 0 0
+  DIAM 14 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 22.801
+  PARM 2 0
+  DISZ 55.2
+  DIAM 14 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -117.717
+  PARM 2 0
+  DISZ 2.34
+  GLAS ___BLANK 1 0 1.6743 32 0 0 0 0 0 0
+  DIAM 12.5 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 302.319
+  PARM 2 0
+  DISZ 4.02
+  GLAS ___BLANK 1 0 1.5093 64.5 0 0 0 0 0 0
+  DIAM 12.5 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -36.128
+  PARM 2 0
+  DISZ 0
+  DIAM 12.5 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

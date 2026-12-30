@@ -42,6 +42,7 @@
 #include <QtCore/QByteArray>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QObject>
+#include <QtCore/QProcessEnvironment>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QTemporaryDir>
@@ -82,6 +83,9 @@ NATRON_NAMESPACE_ENTER
  * is busy (an import holds it) defers the request or the store. Renders wait while a viewer of
  * any open project is rendering; a child already working on a take is stopped (SIGSTOP) until the
  * viewer is done, and the time it spends stopped does not count against its time limit.
+ *
+ * The child runs at the lowest CPU and I/O priority and is killed when its parent ends, however it
+ * ends, and when the application quits.
  *
  * Background requests fill in thumbnails nobody is looking at. They wait in their own queue,
  * oldest first, and one is served only when no visible request waits. The child renders a
@@ -176,17 +180,27 @@ public:
     static QStringList workerArguments(const QString& serverName, int renderThreads);
 
     /// The RAM the child's image cache may hold. A thumbnail renders one image at kLongEdge, so the
-    /// cache only serves reuse within that one render: room for a full-resolution float RGBA frame
-    /// of a high-resolution camera is enough, and a budget sized off the machine's RAM is not needed.
-    static constexpr std::uint64_t kWorkerCacheBytes = 1024ULL * 1024ULL * 1024ULL;
+    /// cache only serves reuse within that one render, and a budget sized off the machine's RAM
+    /// would only take memory from the user's session.
+    static constexpr std::uint64_t kWorkerCacheBytes = 256ULL * 1024ULL * 1024ULL;
+
+    /// The most render threads the child is given, however many the machine has.
+    static constexpr int kMaxWorkerRenderThreads = 4;
 
     /// The maxRAMPercent the child runs with on a machine with totalRam bytes: kWorkerCacheBytes
-    /// rounded down to a whole percent, at least 1 since the setting takes whole percents only.
+    /// rounded down to a whole percent, at least 1 since the setting takes whole percents only. It
+    /// sizes the child's other RAM budgets; the child sets its image cache to kWorkerCacheBytes
+    /// itself, since 1% of a large machine is far more.
     static int workerRamPercent(std::uint64_t totalRam);
 
-    /// Render threads of the child and of a visible job: half the machine's threads, at least one,
-    /// so the child leaves the rest to the user's own work.
+    /// Render threads of the child and of a visible job: a quarter of the machine's threads, at
+    /// least one and at most kMaxWorkerRenderThreads, so the child leaves the rest to the user's
+    /// own work.
     static int workerRenderThreads();
+
+    /// The child's environment: base with the disk cache tier and the GPU off, and OpenMP's and
+    /// OpenImageIO's thread counts set to workerRenderThreads().
+    static QProcessEnvironment workerEnvironment(const QProcessEnvironment& base);
 
     /// The cache key of a take file, "viewedTake:" followed by the SHA-1 of its content. False, with
     /// *error set, when the file cannot be read.
@@ -215,9 +229,19 @@ public:
     /// The process id of the current child, 0 when there is none.
     qint64 workerPid() const;
 
+    /// Whether the child has the active request's job, or is starting to take it.
+    bool jobRendering() const { return _stage == eWaitingForWorker || _stage == eRendering; }
+
+    /// Whether the child is stopped while a viewer renders.
+    bool workerStopped() const { return _workerStopped; }
+
 Q_SIGNALS:
     /// A child was started or ended: workerRunning() changed.
     void workerChanged();
+
+    /// jobRendering() or workerStopped() changed. Emitted from inside the renderer's own calls, so
+    /// a receiver must not call back into it other than to read its state.
+    void jobStateChanged();
 
     /// A rendered thumbnail, from the catalog or just rendered. requestedTakeId is the take as
     /// requested, takeId the take it was made from.
@@ -270,6 +294,7 @@ private:
 
     struct Worker;
 
+    void setStage(Stage stage);
     void pump();
     void schedulePump(int delayMs);
     bool serveNext();

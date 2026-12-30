@@ -166,6 +166,12 @@ public:
     int thumbnailWorkDone() const { return _thumbnailWorkDone; }
     /// thumbnailWorkDone() plus the work known to be left.
     int thumbnailWorkTotal() const;
+    /// What the thumbnail work is doing, for its progress task: describeThumbnailWork() of the
+    /// current counts and of the renderer's job state.
+    QString thumbnailWorkMessage() const;
+    /// "Rendering <done + 1> of <total> thumbnails" while a job renders, with ", paused while the
+    /// viewer renders" added while its child is stopped, else "<done> of <total> thumbnails".
+    static QString describeThumbnailWork(int done, int total, bool rendering, bool paused);
 
     /// Stops every thumbnail render now, kills the renderer's child, forgets the queued work and
     /// turns background thumbnails off until setBackgroundThumbnailsEnabled(true). The saved
@@ -227,7 +233,7 @@ Q_SIGNALS:
     /// backgroundRemaining() changed.
     void backgroundChanged();
 
-    /// thumbnailWorkActive(), thumbnailWorkDone() or thumbnailWorkTotal() changed.
+    /// thumbnailWorkActive(), thumbnailWorkDone(), thumbnailWorkTotal() or thumbnailWorkMessage() changed.
     void thumbnailWorkChanged();
 
 private:
@@ -375,6 +381,7 @@ private:
     int _thumbnailWorkDone = 0;
     int _thumbnailWorkTotalReported = 0;
     int _thumbnailWorkDoneReported = 0;
+    QString _thumbnailWorkMessageReported;
 };
 
 NATRON_NAMESPACE_EXIT

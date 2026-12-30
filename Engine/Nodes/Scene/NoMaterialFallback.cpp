@@ -339,6 +339,8 @@ namespace {
         {
             // A bound prim keeps its binding whatever its primvars do, so only prims shown the
             // fallback have their materialBindings dirtied with the primvars that pick the variant.
+            // A binding dirty widens whatever the prim shows now: a prim that has just gained a
+            // binding no longer looks fallback-bound, yet its overlaid fallback binding must go.
             static const HdDataSourceLocator& kBindings = HdMaterialBindingsSchema::GetDefaultLocator();
             static const HdDataSourceLocatorSet kInstancerDependencies = { HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity),
                                                                            HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayColor),
@@ -350,7 +352,7 @@ namespace {
                 if (!entry.dirtyLocators.Intersects(_dependencies)) {
                     continue;
                 }
-                if (!entry.dirtyLocators.Contains(kBindings) && showsFallback(entry.primPath)) {
+                if (!entry.dirtyLocators.Contains(kBindings) && (entry.dirtyLocators.Intersects(kBindings) || showsFallback(entry.primPath))) {
                     widened.push_back(i);
                 }
                 if (_readsInstancerPrimvars && entry.dirtyLocators.Intersects(kInstancerDependencies)) {

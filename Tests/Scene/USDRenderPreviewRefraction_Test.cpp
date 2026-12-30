@@ -107,6 +107,12 @@ const int kCardLeftColumn = 2;
 const int kCardRightColumn = 29;
 const int kBallLeftColumn = 8;
 const int kBallRightColumn = 23;
+// Two half-size balls stacked 2 apart, centred on rows 5 and 26; their columns sit 0.65 of a radius
+// either side of the seam.
+const int kUpperBallRow = 26;
+const int kLowerBallRow = 5;
+const int kSmallBallLeftColumn = 12;
+const int kSmallBallRightColumn = 19;
 const float kExactAlpha = 1e-3f;
 const float kSampledAlpha = 0.15f;
 
@@ -176,13 +182,21 @@ glOrSkip()
 
 // Rows count from the bottom; kRow is the middle one either way.
 Rgba
-at(const std::vector<float>& rgba,
-   int column)
+atRow(const std::vector<float>& rgba,
+      int row,
+      int column)
 {
-    const std::size_t i = ((std::size_t)kRow * (std::size_t)kSize + (std::size_t)column) * 4;
+    const std::size_t i = ((std::size_t)row * (std::size_t)kSize + (std::size_t)column) * 4;
     const Rgba p = { rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3] };
 
     return p;
+}
+
+Rgba
+at(const std::vector<float>& rgba,
+   int column)
+{
+    return atRow(rgba, kRow, column);
 }
 
 ::testing::AssertionResult
@@ -231,6 +245,17 @@ expectSeenStraightThrough(const std::vector<float>& rgba,
     EXPECT_TRUE(isRed(at(rgba, kBallLeftColumn))) << "the ball bends the card behind it";
     EXPECT_TRUE(isGreen(at(rgba, kBallRightColumn))) << "the ball bends the card behind it";
     EXPECT_NEAR(1.f, at(rgba, kBallLeftColumn).a, alphaTolerance);
+}
+
+void
+expectBallRegion(const std::vector<float>& rgba,
+                 int row,
+                 bool refracts)
+{
+    const Rgba left = atRow(rgba, row, kSmallBallLeftColumn);
+    const Rgba right = atRow(rgba, row, kSmallBallRightColumn);
+    EXPECT_TRUE(refracts ? isGreen(left) : isRed(left)) << "row " << row << (refracts ? " does not invert the card" : " bends the card");
+    EXPECT_TRUE(refracts ? isRed(right) : isGreen(right)) << "row " << row << (refracts ? " does not invert the card" : " bends the card");
 }
 
 // Where the cutout removes the ball, the card is as bright as beside it.
@@ -423,8 +448,11 @@ protected:
         return writeScene("primvar.usda", text, &scene) && renderScene(renderer, scene, rgba);
     }
 
+    // The Surface's own ior is authored to the opposite of what the primvar carries, so only the
+    // connection can produce the expected look.
     bool renderIorFromPrimvar(const std::string& renderer,
                               const char* ior,
+                              const char* staticIor,
                               std::vector<float>* rgba)
     {
         std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n";
@@ -437,11 +465,49 @@ protected:
         text += "                string inputs:varname = \"glassIor\"\n";
         text += "                float outputs:result\n            }\n";
         text += "            over \"Surface\"\n            {\n";
+        text += std::string("                float inputs:ior = ") + staticIor + "\n";
         text += "                float inputs:ior.connect = </World/Looks/Glass/Ior.outputs:result>\n";
         text += "            }\n        }\n    }\n}\n";
         std::string scene;
 
         return writeScene("primvarIor.usda", text, &scene) && renderScene(renderer, scene, rgba);
+    }
+
+    // Two half-size balls share the one Glass material; each carries its own constant ior primvar.
+    bool renderIorPerPrim(const std::string& renderer,
+                          const char* upperIor,
+                          const char* lowerIor,
+                          std::vector<float>* rgba)
+    {
+        std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n";
+        text += "over \"World\"\n{\n";
+        const char* const names[] = { "Ball", "BallLower" };
+        const char* const offsets[] = { "(0, 1, 0)", "(0, -1, 0)" };
+        const char* const iors[] = { upperIor, lowerIor };
+        for (int i = 0; i < 2; ++i) {
+            text += std::string("    ") + (i == 0 ? "over" : "def Mesh") + " \"" + names[i] + "\"";
+            if (i == 1) {
+                text += " (\n        references = </World/Ball>\n    )";
+            }
+            text += "\n    {\n";
+            text += std::string("        double3 xformOp:translate = ") + offsets[i] + "\n";
+            text += "        float3 xformOp:scale = (0.5, 0.5, 0.5)\n";
+            text += "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:scale\"]\n";
+            text += std::string("        float primvars:glassIor = ") + iors[i] + " (\n";
+            text += "            interpolation = \"constant\"\n        )\n    }\n";
+        }
+        text += "    over \"Looks\"\n    {\n        over \"Glass\"\n        {\n";
+        text += "            def Shader \"Ior\"\n            {\n";
+        text += "                uniform token info:id = \"UsdPrimvarReader_float\"\n";
+        text += "                string inputs:varname = \"glassIor\"\n";
+        text += "                float outputs:result\n            }\n";
+        text += "            over \"Surface\"\n            {\n";
+        text += "                float inputs:ior = 1.25\n";
+        text += "                float inputs:ior.connect = </World/Looks/Glass/Ior.outputs:result>\n";
+        text += "            }\n        }\n    }\n}\n";
+        std::string scene;
+
+        return writeScene("primvarIorPerPrim.usda", text, &scene) && renderScene(renderer, scene, rgba);
     }
 
     bool renderScene(const std::string& renderer,
@@ -624,7 +690,7 @@ TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedIorRefracts)
         return;
     }
     std::vector<float> rgba;
-    ASSERT_TRUE(renderIorFromPrimvar(kCyclesRendererId, "1.5", &rgba));
+    ASSERT_TRUE(renderIorFromPrimvar(kCyclesRendererId, "1.5", "1", &rgba));
     expectRefracted(rgba);
 }
 
@@ -634,8 +700,23 @@ TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedIorOfOneIsPlainTransparenc
         return;
     }
     std::vector<float> rgba;
-    ASSERT_TRUE(renderIorFromPrimvar(kCyclesRendererId, "1", &rgba));
+    ASSERT_TRUE(renderIorFromPrimvar(kCyclesRendererId, "1", "1.5", &rgba));
     expectSeenStraightThrough(rgba);
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedIorVariesPerPrim)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorPerPrim(kCyclesRendererId, "1.5", "1", &rgba));
+    expectBallRegion(rgba, kUpperBallRow, true);
+    expectBallRegion(rgba, kLowerBallRow, false);
+    std::vector<float> swapped;
+    ASSERT_TRUE(renderIorPerPrim(kCyclesRendererId, "1", "1.5", &swapped));
+    expectBallRegion(swapped, kUpperBallRow, false);
+    expectBallRegion(swapped, kLowerBallRow, true);
 }
 
 TEST_F(USDRenderCyclesPreviewRefractionTest, EmissionSurvivesRefraction)
@@ -849,7 +930,7 @@ TEST_F(USDRenderMoonRayPreviewRefractionTest, ConnectedIorRefracts)
         return;
     }
     std::vector<float> rgba;
-    ASSERT_TRUE(renderIorFromPrimvar(kMoonRayRendererId, "1.5", &rgba));
+    ASSERT_TRUE(renderIorFromPrimvar(kMoonRayRendererId, "1.5", "1", &rgba));
     expectRefracted(rgba);
 }
 
@@ -859,8 +940,23 @@ TEST_F(USDRenderMoonRayPreviewRefractionTest, ConnectedIorOfOneIsPlainTransparen
         return;
     }
     std::vector<float> rgba;
-    ASSERT_TRUE(renderIorFromPrimvar(kMoonRayRendererId, "1", &rgba));
+    ASSERT_TRUE(renderIorFromPrimvar(kMoonRayRendererId, "1", "1.5", &rgba));
     expectSeenStraightThrough(rgba);
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, ConnectedIorVariesPerPrim)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorPerPrim(kMoonRayRendererId, "1.5", "1", &rgba));
+    expectBallRegion(rgba, kUpperBallRow, true);
+    expectBallRegion(rgba, kLowerBallRow, false);
+    std::vector<float> swapped;
+    ASSERT_TRUE(renderIorPerPrim(kMoonRayRendererId, "1", "1.5", &swapped));
+    expectBallRegion(swapped, kUpperBallRow, false);
+    expectBallRegion(swapped, kLowerBallRow, true);
 }
 
 TEST_F(USDRenderMoonRayPreviewRefractionTest, PresenceFadesWithoutRefracting)

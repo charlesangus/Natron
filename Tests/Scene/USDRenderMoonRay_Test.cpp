@@ -94,6 +94,7 @@
 #include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/Metadata/MetadataModify.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
@@ -128,6 +129,7 @@
 #include "Tests/Native/NativeGolden.h"
 #include "Tests/Scene/MoonRayTestProcesses.h"
 #include "Tests/TestWatchdog.h"
+#include "UdimTilesTestEffect.h"
 #include "ofxNatron.h"
 
 NATRON_NAMESPACE_USING
@@ -2540,13 +2542,13 @@ TEST_F(USDRenderMoonRaySubdivisionTest, KnobsSubdivideAndSetTheResolution)
 
 namespace {
 const char* const kLiveTextureGoldenGroup = "USDRender";
-const char* const kLiveTextureGoldenCase = "MoonRayLiveTexture";
 // One half step of the fine passes at these levels, as the fixture's header explains, on a render of
 // only 2 samples a pixel.
 const float kLiveTextureChannelTolerance = 0.02f;
 
 void
-matchLiveTextureGolden(const RenderedPlane& rgba)
+matchLiveTextureGolden(const RenderedPlane& rgba,
+                       const char* goldenCase)
 {
     const ImageLayerDesc layer = ImageLayerDesc::getRGBAComponents();
     const std::string recordDir = goldenRecordDir();
@@ -2558,13 +2560,13 @@ matchLiveTextureGolden(const RenderedPlane& rgba)
         image.height = rgba.window.height();
         image.nComps = (int)rgba.channels.size();
         image.pixels = rgba.pixels;
-        const std::string path = parityReferencePath(recordDir, kLiveTextureGoldenGroup, kLiveTextureGoldenCase, 0, layer);
+        const std::string path = parityReferencePath(recordDir, kLiveTextureGoldenGroup, goldenCase, 0, layer);
         EXPECT_TRUE(writeParityF32(path, image, &error)) << "cannot record: " << error;
 
         return;
     }
     const std::string refDir = goldenReferenceDir();
-    const std::string path = parityReferencePath(refDir, kLiveTextureGoldenGroup, kLiveTextureGoldenCase, 0, layer);
+    const std::string path = parityReferencePath(refDir, kLiveTextureGoldenGroup, goldenCase, 0, layer);
     ParityF32Image reference;
     if (!readParityF32(path, &reference, &error)) {
         ADD_FAILURE() << "no golden reference " << path << " (" << error << "). Record it in the published build image "
@@ -2795,6 +2797,218 @@ protected:
 
         return message.toStdString();
     }
+
+    // Quads 3 wide and 1 high whose texture coordinates run 0 to 2 in u, so the left half of each
+    // shows tile 1001 and the right half tile 1002. Each entry is a quad's height and its material.
+    static bool writeUdimQuads(const std::string& path,
+                               const std::vector<std::pair<double, std::string>>& quads)
+    {
+        std::ofstream file(path.c_str());
+
+        file << "#usda 1.0\n(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n";
+        for (std::size_t i = 0; i < quads.size(); ++i) {
+            const double bottom = quads[i].first - 0.5;
+            const double top = quads[i].first + 0.5;
+            file << "def Mesh \"Quad" << i << "\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
+                 << "    int[] faceVertexCounts = [4]\n"
+                 << "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                 << "    point3f[] points = [(-1.5, " << bottom << ", 0), (1.5, " << bottom << ", 0), (1.5, " << top
+                 << ", 0), (-1.5, " << top << ", 0)]\n"
+                 << "    texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 1), (0, 1)] (\n        interpolation = \"vertex\"\n    )\n"
+                 << "    uniform token subdivisionScheme = \"none\"\n"
+                 << "    rel material:binding = <" << quads[i].second << ">\n"
+                 << "}\n";
+        }
+
+        return bool(file);
+    }
+
+    // A Constant declared the UDIM set 1001 and 1002, colour1001 in the first tile and colour1002 in
+    // the second.
+    NodePtr createTwoTileSource(const std::array<int, 3>& colour1001,
+                                const std::array<int, 3>& colour1002)
+    {
+        NodePtr constant = createConstant(0., 0., 0.);
+        NodePtr modify = createNode(QString::fromUtf8(PLUGINID_NATRON_METADATAMODIFY));
+        KnobColor* color = constant ? knob<KnobColor>(constant, kConstantParamColor) : nullptr;
+        if (!color || !modify) {
+            ADD_FAILURE() << "Constant or MetadataModify is not registered";
+
+            return NodePtr();
+        }
+        for (int k = 0; k < 3; ++k) {
+            const std::string expression = std::to_string(colour1001[k]) + " * (1 if (udim.tile or 0) == 1001 else 0) + " + std::to_string(colour1002[k]) + " * (1 if (udim.tile or 0) == 1002 else 0)";
+            try {
+                color->setExpression(k, expression, false, true);
+            } catch (const std::exception& e) {
+                ADD_FAILURE() << "cannot set " << expression << ": " << e.what();
+
+                return NodePtr();
+            }
+        }
+        if (!declareUdimTiles(modify, "1001,1002")) {
+            return NodePtr();
+        }
+        connectNodes(constant, modify, 0, true);
+
+        return modify;
+    }
+
+    /*
+     * Each source on an emissive material at its path over the quads of quadPath, seen by MoonRay
+     * from 6 units under a light. Returns the materials in the order of sources, or nothing.
+     */
+    std::vector<NodePtr> createUdimGraph(const std::vector<std::pair<NodePtr, std::string>>& sources,
+                                         const std::string& quadPath,
+                                         NodePtr* render)
+    {
+        std::vector<NodePtr> materials;
+        NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+        NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+        NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+        NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+        *render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        if (!reader || !camera || !light || !merge || !settings || !*render) {
+            ADD_FAILURE() << "a node is not registered";
+
+            return std::vector<NodePtr>();
+        }
+        KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+        KnobDouble* translate = knob<KnobDouble>(camera, kSceneParamTranslate);
+        KnobChoice* renderer = knob<KnobChoice>(*render, kUSDRenderParamRenderer);
+        if (!file || !translate || !renderer) {
+            ADD_FAILURE() << "a knob is missing";
+
+            return std::vector<NodePtr>();
+        }
+        file->setValue(quadPath);
+        setPrimPath(camera, "/Cam");
+        setPrimPath(light, "/Key");
+        translate->setValue(6., ViewSpec::all(), 2);
+        if (!selectRenderer(renderer, kMoonRayRendererId)) {
+            ADD_FAILURE() << "the Renderer menu has no " << kMoonRayRendererId;
+
+            return std::vector<NodePtr>();
+        }
+        int input = 0;
+        connectNodes(reader, merge, input++, true);
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEMISSIVEMATERIAL));
+            KnobBool* useAlpha = material ? knob<KnobBool>(material, kUSDEmissiveMaterialParamUseAlpha) : nullptr;
+            if (!sources[i].first || !useAlpha) {
+                ADD_FAILURE() << "no source or emissive material";
+
+                return std::vector<NodePtr>();
+            }
+            setPrimPath(material, sources[i].second.c_str());
+            useAlpha->setValue(false);
+            connectNodes(sources[i].first, material, kUSDEmissiveMaterialInputEmissive, true);
+            connectNodes(material, merge, input++, true);
+            materials.push_back(material);
+        }
+        connectNodes(camera, merge, input++, true);
+        connectNodes(light, merge, input++, true);
+        connectNodes(merge, settings, 0, true);
+        connectNodes(settings, *render, 0, true);
+        if (!RenderSettingsTestUtils::configure(settings, "/Cam", kSize, kSize)) {
+            return std::vector<NodePtr>();
+        }
+
+        return materials;
+    }
+
+    struct QuadHalves {
+        std::array<double, 3> left;
+        std::array<double, 3> right;
+    };
+
+    /*
+     * The mean colours of the left and right halves of each quad in the render, the quads being the
+     * bands of rows brighter than the black around them, a band at least 2 rows high. The middle
+     * fifth across and the outermost pixels are left out, as the filter blurs them.
+     */
+    static std::vector<QuadHalves> quadHalvesOf(const RenderedPlane& plane)
+    {
+        const auto covered = [&plane](int x, int y) {
+            const std::size_t i = (std::size_t(y) * kSize + x) * 4;
+
+            return std::max({ plane.pixels[i], plane.pixels[i + 1], plane.pixels[i + 2] }) > 0.5f;
+        };
+        std::vector<std::pair<int, int>> bands;
+        int left = kSize;
+        int right = -1;
+        for (int y = 0; y < kSize; ++y) {
+            bool any = false;
+            for (int x = 0; x < kSize; ++x) {
+                if (covered(x, y)) {
+                    any = true;
+                    left = std::min(left, x);
+                    right = std::max(right, x);
+                }
+            }
+            if (any && !bands.empty() && (bands.back().second == y)) {
+                bands.back().second = y + 1;
+            } else if (any) {
+                bands.push_back(std::make_pair(y, y + 1));
+            }
+        }
+        std::vector<QuadHalves> halves;
+        if (right - left < 10) {
+            return halves;
+        }
+        for (const std::pair<int, int>& band : bands) {
+            if (band.second - band.first < 2) {
+                continue;
+            }
+            QuadHalves half;
+            int counts[2] = { 0, 0 };
+            half.left = { 0., 0., 0. };
+            half.right = { 0., 0., 0. };
+            for (int y = band.first; y < band.second; ++y) {
+                for (int x = left + 1; x < right; ++x) {
+                    const double across = (x - left + 0.5) / double(right - left + 1);
+                    if (!covered(x, y) || ((across > 0.4) && (across < 0.6))) {
+                        continue;
+                    }
+                    const int side = (across < 0.5) ? 0 : 1;
+                    std::array<double, 3>& mean = side ? half.right : half.left;
+                    const std::size_t i = (std::size_t(y) * kSize + x) * 4;
+                    for (int k = 0; k < 3; ++k) {
+                        mean[k] += plane.pixels[i + k];
+                    }
+                    ++counts[side];
+                }
+            }
+            if (!counts[0] || !counts[1]) {
+                continue;
+            }
+            for (int k = 0; k < 3; ++k) {
+                half.left[k] /= counts[0];
+                half.right[k] /= counts[1];
+            }
+            halves.push_back(half);
+        }
+
+        return halves;
+    }
+
+    static bool near(const std::array<double, 3>& colour,
+                     const std::array<int, 3>& expected)
+    {
+        for (int k = 0; k < 3; ++k) {
+            if (std::fabs(colour[k] - expected[k]) > 0.15) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    static std::string text(const std::array<double, 3>& colour)
+    {
+        return std::to_string(colour[0]) + ", " + std::to_string(colour[1]) + ", " + std::to_string(colour[2]);
+    }
 };
 
 TEST_F(USDRenderMoonRayLiveTextureTest, AConstantOnACardRendersItsColour)
@@ -2964,7 +3178,72 @@ TEST_F(USDRenderMoonRayLiveTextureTest, MatchesReferenceRender)
 
     std::vector<RenderedPlane> planes;
     ASSERT_TRUE(renderOffMainThread(graph.render, 1., &planes));
-    matchLiveTextureGolden(planes[0]);
+    matchLiveTextureGolden(planes[0], "MoonRayLiveTexture");
+}
+
+TEST_F(USDRenderMoonRayLiveTextureTest, EveryTileOfAUdimLiveTextureShows)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string quadPath = tmp.path().toStdString() + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuads(quadPath, { std::make_pair(0., std::string("/Live")) }));
+    const std::array<int, 3> green = { 0, 1, 0 };
+    const std::array<int, 3> red = { 1, 0, 0 };
+    NodePtr render;
+    const std::vector<NodePtr> materials = createUdimGraph({ std::make_pair(createTwoTileSource(green, red), std::string("/Live")) },
+                                                           quadPath, &render);
+    ASSERT_EQ(1u, materials.size());
+
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes));
+    EXPECT_FALSE(materials[0]->hasPersistentMessage()) << messageOf(materials[0]);
+    const std::vector<QuadHalves> halves = quadHalvesOf(planes[0]);
+    ASSERT_EQ(1u, halves.size());
+    EXPECT_TRUE(near(halves[0].left, green)) << "u in 0 to 1 is tile 1001: " << text(halves[0].left);
+    EXPECT_TRUE(near(halves[0].right, red)) << "u in 1 to 2 is tile 1002: " << text(halves[0].right);
+    matchLiveTextureGolden(planes[0], "MoonRayUdimTiles");
+}
+
+// The renderer finds a set's tiles by the start of their file names, so one set must not find the
+// files of another.
+TEST_F(USDRenderMoonRayLiveTextureTest, TwoUdimSetsInOneSceneShowOnlyTheirOwnTiles)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string quadPath = tmp.path().toStdString() + "/quads.usda";
+    ASSERT_TRUE(writeUdimQuads(quadPath, { std::make_pair(0.7, std::string("/LiveA")), std::make_pair(-0.7, std::string("/LiveB")) }));
+    const std::array<int, 3> green = { 0, 1, 0 };
+    const std::array<int, 3> red = { 1, 0, 0 };
+    const std::array<int, 3> blue = { 0, 0, 1 };
+    const std::array<int, 3> yellow = { 1, 1, 0 };
+    NodePtr render;
+    const std::vector<NodePtr> materials = createUdimGraph({ std::make_pair(createTwoTileSource(green, red), std::string("/LiveA")),
+                                                             std::make_pair(createTwoTileSource(blue, yellow), std::string("/LiveB")) },
+                                                           quadPath, &render);
+    ASSERT_EQ(2u, materials.size());
+
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes));
+    EXPECT_FALSE(materials[0]->hasPersistentMessage()) << messageOf(materials[0]);
+    EXPECT_FALSE(materials[1]->hasPersistentMessage()) << messageOf(materials[1]);
+    const std::vector<QuadHalves> halves = quadHalvesOf(planes[0]);
+    ASSERT_EQ(2u, halves.size());
+    int first = 0;
+    int second = 0;
+    for (const QuadHalves& half : halves) {
+        first += (near(half.left, green) && near(half.right, red)) ? 1 : 0;
+        second += (near(half.left, blue) && near(half.right, yellow)) ? 1 : 0;
+    }
+    EXPECT_EQ(1, first) << text(halves[0].left) << " | " << text(halves[0].right) << " / " << text(halves[1].left) << " | "
+                        << text(halves[1].right);
+    EXPECT_EQ(1, second) << text(halves[0].left) << " | " << text(halves[0].right) << " / " << text(halves[1].left) << " | "
+                         << text(halves[1].right);
 }
 
 namespace {

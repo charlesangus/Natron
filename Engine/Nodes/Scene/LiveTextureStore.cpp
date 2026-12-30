@@ -1193,7 +1193,9 @@ LiveTextureStore::currentExportAbort()
 }
 
 LiveTextureBufferConstPtr
-LiveTextureStore::exportToSharedMemory(const std::string& uri)
+LiveTextureStore::exportToSharedMemory(const std::string& uri,
+                                       const std::string& setUri,
+                                       int tile)
 {
     // Ends the export on every way out, so callers waiting on the uri do not wait forever.
     class Exporting {
@@ -1285,12 +1287,15 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
     LiveTextureSharedMemory::Export file;
     int errorNumber = 0;
     std::string what;
+    const std::string& fileUri = (tile > 0) ? setUri : uri;
     const auto write = [&]() {
         const utilityProfile::Span timed("live_texture_export", [&uri]() { return nodeNameOfUri(uri); });
 
-        return LiveTextureSharedMemory::exportImage(uri, source->getWidth(), source->getHeight(), source->getRow(0), &file, &errorNumber, &what, aborted);
+        return LiveTextureSharedMemory::exportImage(fileUri, tile, source->getWidth(), source->getHeight(), source->getRow(0), &file, &errorNumber, &what, aborted);
     };
-    bool exported = write();
+    // A tile a new version of its set reuses unchanged is already in a file under the old version's name.
+    bool exported = !source->getFilePath().empty() && LiveTextureSharedMemory::linkExport(source->getFilePath(), fileUri, tile, source->getByteSize(), &file, &errorNumber, &what);
+    exported = exported || write();
     if (!exported && (errorNumber == ENOSPC)) {
         std::vector<LiveTextureBufferConstPtr> released;
         {
@@ -1411,6 +1416,42 @@ LiveTextureStore::getFailedTiles(const std::string& uri) const
     const std::map<std::string, std::vector<int>>::const_iterator found = _failedTiles.find(uri);
 
     return (found == _failedTiles.end()) ? std::vector<int>() : found->second;
+}
+
+std::vector<int>
+LiveTextureStore::getHeldTiles(const std::string& uri) const
+{
+    std::vector<int> tiles;
+    const std::string token(kLiveTextureUdimToken);
+    const std::size_t at = uri.find(token);
+
+    if (at == std::string::npos) {
+        return tiles;
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+    for (int tile = 1001; tile <= LiveTextureSource::kLastUsdUdimTile; ++tile) {
+        std::string tileUri = uri;
+        tileUri.replace(at, token.size(), std::to_string(tile));
+        const std::map<std::string, std::weak_ptr<const LiveTextureBuffer>>::const_iterator file = _exported.find(tileUri);
+        if ((_entries.find(tileUri) != _entries.end()) || ((file != _exported.end()) && !file->second.expired())) {
+            tiles.push_back(tile);
+        }
+    }
+
+    return tiles;
+}
+
+std::vector<int>
+LiveTextureStore::getDeclaredTiles(const std::string& uri) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    for (const std::pair<const std::string, Entry>& entry : _entries) {
+        if (entry.second.origin.tile && (entry.second.origin.setUri == uri)) {
+            return entry.second.origin.setTiles;
+        }
+    }
+
+    return std::vector<int>();
 }
 
 int

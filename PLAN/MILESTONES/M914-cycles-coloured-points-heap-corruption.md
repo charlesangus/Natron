@@ -50,7 +50,7 @@ This milestone proves the coloured-points case is fixed by restoring colour pari
     - The PM records the result in `## Decisions`. If it is clean, P1.T2 is skipped and marked not needed.
   - size: M
 
-- [ ] M914.P1.T2 — If the crash survives: fix it in the Cycles fork and bump the pin
+- [x] M914.P1.T2 — (not needed) If the crash survives: fix it in the Cycles fork and bump the pin
   - files: in the fork (`.local/forks/cycles`, new branch `natron/m914-points-primvars` off `624bebc41`): `src/hydra/pointcloud.cpp` (`PopulatePrimvars` ~120-170), `src/hydra/util.cpp` (`ApplyPrimvars`), `src/scene/attribute.cpp` (`element_size`), `src/scene/geometry_attributes.cpp` (point-cloud attribute packing). In Natron: `tools/ci/local/deps/pins-image.json` (cycles `version`, `url`, `asset`, `sha256`), `Engine/Nodes/Scene/Shaders/manifest/cycles.json` (`source.commit`).
   - approach:
     - Reproduce in the published image under ASan, or with `MALLOC_CHECK_=3`, using P1.T1's stage.
@@ -76,3 +76,4 @@ This milestone proves the coloured-points case is fixed by restoring colour pari
 - 2026-12-18 — Planned as verify-first (planner). The points path calls the same `ApplyPrimvars` float3 branch M363 fixed, so restoring colour parity on the current image is expected to pass. A fork fix is planned only if it doesn't.
 - 2026-12-29: freshness check (natron-executor-7). Main's image now pins cycles `9d7eccb94ea5`, which contains `624bebc41`. M852 has merged, so the parity test is on main. If P1.T2 is needed, branch the fork off `9d7eccb94ea5`, not `624bebc41`.
 - 2026-12-29: P1.T1 committed as 23d127c52f on milestone/m914-cycles-coloured-points-heap-corruption; gate pending.
+- 2026-12-29 (natron-executor-7) — Gate run 52655965452 on 23d127c52f: full ctest 1861/1861, and `^NatronUtilityPointsParity$` repeated 10 times with no FAILED line and no allocator abort. The coloured-points crash is fixed by the pinned Cycles (`9d7eccb94ea5`, which contains `624bebc41`); P1.T2 is not needed.

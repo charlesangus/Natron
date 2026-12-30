@@ -1084,7 +1084,7 @@ future core work has solid ground to build on.
 | M1014 | Blackbody Colour In The Working Space | todo | M893 |  |  | F56 |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
 | M1015 | Gate Flakes Round 3 | done | - | natron-executor-4 | E14 |  |  | [M1015-gate-flakes-round-3.md](PLAN/MILESTONES/M1015-gate-flakes-round-3.md) |
 | M1016 | Viewer Snapping Coverage And Instance Vertices | todo | M785 |  | E30 | F50 |  | [M1016-viewer-snapping-coverage-and-instance-vertices.md](PLAN/MILESTONES/M1016-viewer-snapping-coverage-and-instance-vertices.md) |
-| M1017 | Viewer Process Node | doing | - | natron-executor-1 | E33 |  | response | [M1017-viewer-process-node.md](PLAN/MILESTONES/M1017-viewer-process-node.md) |
+| M1017 | Viewer Process Node | doing | - | natron-executor-1 | E33 |  |  | [M1017-viewer-process-node.md](PLAN/MILESTONES/M1017-viewer-process-node.md) |
 | M1018 | Camera Colour Library And Converters | todo | M1017 |  | E33 | F64 |  | [M1018-camera-colour-library-and-converters.md](PLAN/MILESTONES/M1018-camera-colour-library-and-converters.md) |
 | M1019 | Native OpenDRT Node | todo | M1018 |  | E33 | F64 |  | [M1019-native-opendrt-node.md](PLAN/MILESTONES/M1019-native-opendrt-node.md) |
 | M1020 | Tesseract And Chromagnon Nodes | todo | M1018 |  | E33 | F64 |  | [M1020-tesseract-and-chromagnon-nodes.md](PLAN/MILESTONES/M1020-tesseract-and-chromagnon-nodes.md) |
@@ -1360,7 +1360,6 @@ future core work has solid ground to build on.
 
 # Open questions
 
-- **M1017 - Viewer Process Node, toolbar toggle sign-off (natron-executor-1, 2026-12-30):** screenshots of the Process toggle (after gamma, before display/view) sent; waiting for the user's OK.
 
 
 

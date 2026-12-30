@@ -108,3 +108,4 @@ Let the user pick a group in the project and run it on each viewer's image befor
 - 2026-12-29 — All tasks implemented in f77bd6b2b5 (milestone/m1017-viewer-process-node). With Gain After Process the order is process → gain → view (skipped when Display Encoded) → gamma, because the viewer shader applies gain before the view transform. The viewer stores the process group's full name so a nested process stays distinct. Known limits: with only a GPU texture the picker reads the drawn image; New Viewer Process from the toolbar is two undo steps.
 
 - 2026-12-30 — (user) Screenshot feedback: the toolbar control sits after the gamma slider and before the viewer transform (display/view) knobs. It is a toggle button (process on/off), not a picker; choosing which process is infrequent and lives on the Viewer node properties panel.
+- 2026-12-30 — (user) The toggle must be an icon button, not text; present icon options before choosing.

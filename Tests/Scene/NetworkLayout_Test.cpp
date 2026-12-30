@@ -202,19 +202,69 @@ TEST(NetworkLayout, PutsUnreachedNodesInABlockBelow)
 
 TEST(NetworkLayout, PinsConnectorsInPortOrder)
 {
-    // Group Inputs 4, 3 pinned left; Group Outputs 1, 0 pinned right.
+    const int outputB = 0;
+    const int outputA = 1;
+    const int middle = 2;
+    const int inputB = 3;
+    const int inputA = 4;
+    const int loose = 5;
     NetworkLayout::Input input = uniformInput(6);
-    input.edges = { edge(2, 0), edge(2, 1), edge(3, 2), edge(4, 2, 1), edge(3, 1, 1) };
-    input.pinnedLeft = { 4, 3 };
-    input.pinnedRight = { 1, 0 };
+    input.edges = { edge(middle, outputB), edge(middle, outputA), edge(inputB, middle), edge(inputA, middle, 1), edge(inputB, outputA, 1) };
+    input.pinnedLeft = { inputA, inputB };
+    input.pinnedRight = { outputA, outputB };
     const NetworkLayout::Result result = NetworkLayout::layout(input);
-    EXPECT_EQ(0, result.layer[0]);
-    EXPECT_EQ(0, result.layer[1]);
-    EXPECT_LT(result.y[1], result.y[0]);
-    EXPECT_EQ(result.layer[3], result.layer[4]);
-    EXPECT_GT(result.layer[4], result.layer[2]);
-    EXPECT_LT(result.y[4], result.y[3]);
-    EXPECT_EQ(1, result.block[5]);
+    EXPECT_EQ(0, result.layer[outputB]);
+    EXPECT_EQ(0, result.layer[outputA]);
+    EXPECT_LT(result.y[outputA], result.y[outputB]);
+    EXPECT_EQ(result.layer[inputB], result.layer[inputA]);
+    EXPECT_GT(result.layer[inputA], result.layer[middle]);
+    EXPECT_LT(result.y[inputA], result.y[inputB]);
+    EXPECT_EQ(1, result.block[loose]);
+    expectLeftToRight(input, result);
+    expectNoOverlaps(input, result);
+}
+
+TEST(NetworkLayout, PinnedLeftStaysLeftOfAnUnreachedChain)
+{
+    const int output = 0;
+    const int reader = 1;
+    const int groupInput = 2;
+    const int chainHead = 3;
+    const int chainMiddle = 4;
+    const int chainEnd = 5;
+    NetworkLayout::Input input = uniformInput(6);
+    input.edges = { edge(reader, output), edge(groupInput, reader), edge(groupInput, chainHead), edge(chainHead, chainMiddle), edge(chainMiddle, chainEnd) };
+    input.pinnedLeft = { groupInput };
+    input.pinnedRight = { output };
+    const NetworkLayout::Result result = NetworkLayout::layout(input);
+    EXPECT_EQ(0, result.block[groupInput]);
+    EXPECT_EQ(1, result.block[chainHead]);
+    EXPECT_GT(result.layer[groupInput], result.layer[chainHead]);
+    EXPECT_LE(result.x[groupInput] + input.widths[groupInput], result.x[chainHead]);
+    expectLeftToRight(input, result);
+    expectNoOverlaps(input, result);
+}
+
+TEST(NetworkLayout, LaysOutAFewHundredNodes)
+{
+    const int count = 400;
+    NetworkLayout::Input input = uniformInput(count);
+    unsigned int state = 12345u;
+    const auto next = [&state]() {
+        state = state * 1103515245u + 12345u;
+
+        return (int)((state >> 16) & 0x7fff);
+    };
+    for (int i = 1; i < count; ++i) {
+        input.edges.push_back(edge(i, next() % i));
+        if ((i > 8) && ((next() % 3) == 0)) {
+            input.edges.push_back(edge(i, next() % i, 1));
+        }
+    }
+    input.pinnedRight = { 0 };
+    const NetworkLayout::Result result = NetworkLayout::layout(input);
+    ASSERT_EQ((std::size_t)count, result.x.size());
+    EXPECT_GE(result.crossings, 0);
     expectLeftToRight(input, result);
     expectNoOverlaps(input, result);
 }

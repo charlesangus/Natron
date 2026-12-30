@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <memory>
 #include <utility>
 
 NATRON_NAMESPACE_ENTER
@@ -39,24 +40,67 @@ namespace {
     const int kMaxSwapPasses = 16;
 
     // Two edges cross when their sources and their target ends are in opposite orders.
+    bool
+    crosses(const Edge& a,
+            const Edge& b,
+            const std::vector<int>& pos)
+    {
+        const int sourceOrder = pos[a.source] - pos[b.source];
+        int targetOrder = pos[a.target] - pos[b.target];
+        if (targetOrder == 0) {
+            targetOrder = a.port - b.port;
+        }
+
+        return ((sourceOrder < 0) && (targetOrder > 0)) || ((sourceOrder > 0) && (targetOrder < 0));
+    }
+
+    // The crossings of edges between one pair of adjacent columns, as the inversions of their
+    // target ends when walked in source order, in O(E log E).
     int
-    countCrossings(const std::vector<const Edge*>& edges,
+    countCrossings(std::vector<const Edge*> edges,
                    const std::vector<int>& pos)
     {
+        if (edges.size() < 2) {
+            return 0;
+        }
+        std::vector<std::pair<int, int>> keys;
+        keys.reserve(edges.size());
+        for (const Edge* edge : edges) {
+            keys.emplace_back(pos[edge->target], edge->port);
+        }
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        const auto rankOf = [&keys, &pos](const Edge* edge) {
+            return (int)(std::lower_bound(keys.begin(), keys.end(), std::make_pair(pos[edge->target], edge->port)) - keys.begin());
+        };
+        std::sort(edges.begin(), edges.end(), [&pos](const Edge* a, const Edge* b) {
+            return pos[a->source] < pos[b->source];
+        });
+
+        std::vector<int> tree(keys.size() + 1, 0);
+        int inserted = 0;
         int count = 0;
-        for (std::size_t i = 0; i < edges.size(); ++i) {
-            const Edge& a = *edges[i];
-            for (std::size_t j = i + 1; j < edges.size(); ++j) {
-                const Edge& b = *edges[j];
-                const int sourceOrder = pos[a.source] - pos[b.source];
-                int targetOrder = pos[a.target] - pos[b.target];
-                if (targetOrder == 0) {
-                    targetOrder = a.port - b.port;
-                }
-                if (((sourceOrder < 0) && (targetOrder > 0)) || ((sourceOrder > 0) && (targetOrder < 0))) {
-                    ++count;
-                }
+        std::size_t groupStart = 0;
+        while (groupStart < edges.size()) {
+            std::size_t groupEnd = groupStart;
+            while ((groupEnd < edges.size()) && (pos[edges[groupEnd]->source] == pos[edges[groupStart]->source])) {
+                ++groupEnd;
             }
+            // Edges from one source never cross each other, so a group is counted before any of it goes in.
+            for (std::size_t i = groupStart; i < groupEnd; ++i) {
+                int atMost = 0;
+                for (int r = rankOf(edges[i]) + 1; r > 0; r -= r & -r) {
+                    atMost += tree[r];
+                }
+                count += inserted - atMost;
+            }
+            for (std::size_t i = groupStart; i < groupEnd; ++i) {
+                for (int r = rankOf(edges[i]) + 1; r < (int)tree.size(); r += r & -r) {
+                    ++tree[r];
+                }
+                ++inserted;
+            }
+            groupStart = groupEnd;
         }
 
         return count;
@@ -85,20 +129,66 @@ namespace {
         {
         }
 
-        // Places the block with its top at top; returns its bottom.
-        double run(double top,
-                   int blockIndex,
-                   Result* result);
+        // minLayer, by input node, is the column each node must at least reach.
+        void assignLayers(const std::vector<int>& minLayer);
+
+        int layerOfNode(int node) const
+        {
+            return _realLayer[_localIndex[node]];
+        }
+
+        void arrange();
+
+        int layerCount() const
+        {
+            return (int)_layers.size();
+        }
+
+        double layerWidth(int layer) const
+        {
+            double width = 0.;
+            for (int v : _layers[layer]) {
+                width = std::max(width, _vertices[v].width);
+            }
+
+            return width;
+        }
+
+        // Places the block with its top at top, each column's right edge at right; returns its bottom.
+        double place(double top,
+                     int blockIndex,
+                     const std::vector<double>& right,
+                     Result* result) const;
+
+        int crossingCount() const
+        {
+            return totalCrossings(positions());
+        }
 
     private:
-        void assignLayers();
         void buildLayeredGraph();
         void initialOrder();
         void reduceCrossings();
-        void place(double top,
-                   int blockIndex,
-                   Result* result,
-                   double* bottom);
+
+        // The crossings among the edges at u and at v, the only ones swapping adjacent u and v changes.
+        int swapCrossings(int u,
+                          int v,
+                          const std::vector<int>& pos) const
+        {
+            int count = 0;
+            for (int a : _ins[u]) {
+                for (int b : _ins[v]) {
+                    count += crosses(_layered[a], _layered[b], pos) ? 1 : 0;
+                }
+            }
+            for (int a : _outs[u]) {
+                for (int b : _outs[v]) {
+                    count += crosses(_layered[a], _layered[b], pos) ? 1 : 0;
+                }
+            }
+
+            return count;
+        }
 
         int pairCrossings(int layer,
                           const std::vector<int>& pos) const
@@ -130,7 +220,7 @@ namespace {
 
         void sortLayer(int layer,
                        bool byTargets,
-                       const std::vector<int>& pos);
+                       std::vector<int>* pos);
 
         const Input& _input;
         const std::vector<int>& _nodes;
@@ -140,6 +230,7 @@ namespace {
 
         // Local edges, between indices into _nodes.
         std::vector<Edge> _local;
+        std::vector<int> _localIndex;
         std::vector<int> _realLayer;
         std::vector<Vertex> _vertices;
         std::vector<Edge> _layered;
@@ -153,10 +244,11 @@ namespace {
     };
 
     void
-    Block::assignLayers()
+    Block::assignLayers(const std::vector<int>& minLayer)
     {
         const int count = (int)_nodes.size();
-        std::vector<int> local(_input.widths.size(), -1);
+        std::vector<int>& local = _localIndex;
+        local.assign(_input.widths.size(), -1);
         for (int i = 0; i < count; ++i) {
             local[_nodes[i]] = i;
         }
@@ -173,6 +265,9 @@ namespace {
         }
 
         _realLayer.assign(count, 0);
+        for (int i = 0; i < count; ++i) {
+            _realLayer[i] = minLayer[_nodes[i]];
+        }
         std::vector<int> outDegree(count, 0);
         std::deque<int> queue;
         for (int i = 0; i < count; ++i) {
@@ -193,7 +288,7 @@ namespace {
             }
         }
 
-        int maxOther = -1;
+        int leftLayer = 0;
         bool anyLeft = false;
         for (int i = 0; i < count; ++i) {
             if (_rightRank[_nodes[i]] >= 0) {
@@ -201,17 +296,26 @@ namespace {
             }
             if (_leftRank[_nodes[i]] >= 0) {
                 anyLeft = true;
+                leftLayer = std::max(leftLayer, minLayer[_nodes[i]]);
             } else {
-                maxOther = std::max(maxOther, _realLayer[i]);
+                leftLayer = std::max(leftLayer, _realLayer[i] + 1);
             }
         }
         if (anyLeft) {
             for (int i = 0; i < count; ++i) {
                 if (_leftRank[_nodes[i]] >= 0) {
-                    _realLayer[i] = maxOther + 1;
+                    _realLayer[i] = leftLayer;
                 }
             }
         }
+    }
+
+    void
+    Block::arrange()
+    {
+        buildLayeredGraph();
+        initialOrder();
+        reduceCrossings();
     }
 
     void
@@ -360,8 +464,9 @@ namespace {
     void
     Block::sortLayer(int layer,
                      bool byTargets,
-                     const std::vector<int>& pos)
+                     std::vector<int>* positionsOut)
     {
+        std::vector<int>& pos = *positionsOut;
         std::vector<int>& order = _layers[layer];
         std::vector<std::pair<double, int>> keys;
         keys.reserve(order.size());
@@ -395,6 +500,9 @@ namespace {
             sorted.push_back(order[i]);
         }
         order.swap(sorted);
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            pos[order[i]] = (int)i;
+        }
     }
 
     void
@@ -402,22 +510,23 @@ namespace {
     {
         const int layerCount = (int)_layers.size();
         std::vector<std::vector<int>> best = _layers;
-        int bestCrossings = totalCrossings(positions());
+        std::vector<int> sweepPos = positions();
+        int bestCrossings = totalCrossings(sweepPos);
         for (int sweep = 0; (sweep < kMaxSweeps) && (bestCrossings > 0); ++sweep) {
             if ((sweep % 2) == 0) {
                 for (int l = 1; l < layerCount; ++l) {
                     if (!_fixed[l]) {
-                        sortLayer(l, true, positions());
+                        sortLayer(l, true, &sweepPos);
                     }
                 }
             } else {
                 for (int l = layerCount - 2; l >= 0; --l) {
                     if (!_fixed[l]) {
-                        sortLayer(l, false, positions());
+                        sortLayer(l, false, &sweepPos);
                     }
                 }
             }
-            const int crossingCount = totalCrossings(positions());
+            const int crossingCount = totalCrossings(sweepPos);
             if (crossingCount < bestCrossings) {
                 bestCrossings = crossingCount;
                 best = _layers;
@@ -435,11 +544,11 @@ namespace {
                 }
                 std::vector<int>& order = _layers[l];
                 for (std::size_t i = 0; i + 1 < order.size(); ++i) {
-                    const int before = pairCrossings(l, pos) + ((l > 0) ? pairCrossings(l - 1, pos) : 0);
+                    const int before = swapCrossings(order[i], order[i + 1], pos);
                     std::swap(order[i], order[i + 1]);
                     pos[order[i]] = (int)i;
                     pos[order[i + 1]] = (int)i + 1;
-                    const int after = pairCrossings(l, pos) + ((l > 0) ? pairCrossings(l - 1, pos) : 0);
+                    const int after = swapCrossings(order[i], order[i + 1], pos);
                     if (after < before) {
                         bestCrossings -= before - after;
                         improved = true;
@@ -453,15 +562,15 @@ namespace {
         }
     }
 
-    void
+    double
     Block::place(double top,
                  int blockIndex,
-                 Result* result,
-                 double* bottom)
+                 const std::vector<double>& right,
+                 Result* result) const
     {
         const int layerCount = (int)_layers.size();
         std::vector<double> y(_vertices.size(), top);
-        *bottom = top;
+        double bottom = top;
         for (int l = 0; l < layerCount; ++l) {
             double cursor = top;
             for (int v : _layers[l]) {
@@ -474,18 +583,11 @@ namespace {
                     wanted = sum / (double)_outs[v].size();
                 }
                 y[v] = std::max(wanted, cursor);
-                cursor = y[v] + _vertices[v].height + _input.rowGap;
-                *bottom = std::max(*bottom, y[v] + _vertices[v].height);
+                // Wires are drawn straight, so the dummy of a long edge keeps the order but needs no room.
+                const bool dummy = _vertices[v].node < 0;
+                cursor = y[v] + _vertices[v].height + (dummy ? 0. : _input.rowGap);
+                bottom = std::max(bottom, y[v] + _vertices[v].height);
             }
-        }
-
-        std::vector<double> right(layerCount, _input.anchorX);
-        for (int l = 1; l < layerCount; ++l) {
-            double width = 0.;
-            for (int v : _layers[l - 1]) {
-                width = std::max(width, _vertices[v].width);
-            }
-            right[l] = right[l - 1] - width - _input.columnGap;
         }
 
         for (std::size_t i = 0; i < _vertices.size(); ++i) {
@@ -498,20 +600,6 @@ namespace {
             result->layer[v.node] = v.layer;
             result->block[v.node] = blockIndex;
         }
-    }
-
-    double
-    Block::run(double top,
-               int blockIndex,
-               Result* result)
-    {
-        assignLayers();
-        buildLayeredGraph();
-        initialOrder();
-        reduceCrossings();
-        double bottom = top;
-        place(top, blockIndex, result, &bottom);
-        result->crossings += totalCrossings(positions());
 
         return bottom;
     }
@@ -629,29 +717,68 @@ layout(const Input& input)
     }
     edges = acyclic(count, edges);
 
+    std::vector<int> nodesOf[2];
+    std::vector<Edge> edgesOf[2];
+    for (int i = 0; i < count; ++i) {
+        nodesOf[block[i]].push_back(i);
+    }
+    for (const Edge& edge : edges) {
+        if (block[edge.source] == block[edge.target]) {
+            edgesOf[block[edge.source]].push_back(edge);
+        }
+    }
+    std::unique_ptr<Block> blocks[2];
+    for (int b = 0; b < 2; ++b) {
+        if (!nodesOf[b].empty()) {
+            blocks[b].reset(new Block(input, nodesOf[b], edgesOf[b], leftRank, rightRank));
+        }
+    }
+
+    // Edges between the blocks only run from the main block into the other, so the other is
+    // layered first and every main-block source of one is held left of the node it feeds.
+    std::vector<int> minLayer(count, 0);
+    if (blocks[1]) {
+        blocks[1]->assignLayers(minLayer);
+        for (const Edge& edge : edges) {
+            if ((block[edge.source] == 0) && (block[edge.target] == 1)) {
+                minLayer[edge.source] = std::max(minLayer[edge.source], blocks[1]->layerOfNode(edge.target) + 1);
+            }
+        }
+    }
+    if (blocks[0]) {
+        blocks[0]->assignLayers(minLayer);
+    }
+
+    int layerCount = 0;
+    for (int b = 0; b < 2; ++b) {
+        if (blocks[b]) {
+            blocks[b]->arrange();
+            layerCount = std::max(layerCount, blocks[b]->layerCount());
+        }
+    }
+    // Both blocks share the columns, so a wire between them still runs left to right.
+    std::vector<double> right(layerCount, input.anchorX);
+    for (int l = 1; l < layerCount; ++l) {
+        double width = 0.;
+        for (int b = 0; b < 2; ++b) {
+            if (blocks[b] && (l - 1 < blocks[b]->layerCount())) {
+                width = std::max(width, blocks[b]->layerWidth(l - 1));
+            }
+        }
+        right[l] = right[l - 1] - width - input.columnGap;
+    }
+
     double top = input.anchorY;
     bool placedAny = false;
     for (int b = 0; b < 2; ++b) {
-        std::vector<int> nodes;
-        for (int i = 0; i < count; ++i) {
-            if (block[i] == b) {
-                nodes.push_back(i);
-            }
-        }
-        if (nodes.empty()) {
+        if (!blocks[b]) {
             continue;
-        }
-        std::vector<Edge> blockEdges;
-        for (const Edge& edge : edges) {
-            if ((block[edge.source] == b) && (block[edge.target] == b)) {
-                blockEdges.push_back(edge);
-            }
         }
         if (placedAny) {
             top += input.blockGap;
         }
-        Block laidOut(input, nodes, blockEdges, leftRank, rightRank);
-        top = laidOut.run(top, b, &result);
+        top = blocks[b]->place(top, b, right, &result);
+        result.crossings += blocks[b]->crossingCount();
         placedAny = true;
     }
 

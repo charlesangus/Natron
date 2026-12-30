@@ -764,6 +764,8 @@ namespace {
         // Parents before children.
         std::vector<SdfPath> _graphOrder;
         std::vector<LoadedShader> _shaders;
+        // By scope and name base, how many shaders would take that base.
+        std::map<std::pair<SdfPath, std::string>, int> _baseCounts;
         std::vector<Wire> _wires;
         // Nodegraph inputs that read a material input: their readers read a Parameter in their place.
         std::unordered_set<SdfPath, SdfPath::Hash> _redirectedGraphInputs;
@@ -971,6 +973,11 @@ namespace {
             }
         }
         if (!loaded->node) {
+            if (!loaded->pluginId.empty()) {
+                --_baseCounts[std::make_pair(scopePath, loadedShaderBase(loaded->pluginId))];
+                loaded->sharedBase = ++_baseCounts[std::make_pair(scopePath, loadedShaderBase(shader.id.GetString()))] > 1;
+                loaded->pluginId.clear();
+            }
             loaded->variant = -1;
             loaded->node = createLoadedNode(_app, PLUGINID_NATRON_SHADERPLACEHOLDER, collection, loadedShaderName(shader.id.GetString(), shader.id.GetString(), primName, loaded->sharedBase));
             loaded->placeholder = effectOf<ShaderPlaceholder>(loaded->node);
@@ -1014,21 +1021,20 @@ namespace {
         }
 
         _shaders.reserve(_description.shaders.size());
-        std::map<std::pair<SdfPath, std::string>, int> baseCounts;
         for (const Shader& shader : _description.shaders) {
             LoadedShader loaded;
             loaded.shader = &shader;
             _shaders.push_back(loaded);
             if (_scopes[scopeOfShader(shader)].collection) {
                 resolveShader(&_shaders.back());
-                ++baseCounts[std::make_pair(scopeOfShader(shader), loadedShaderBase(loadedBase(_shaders.back())))];
+                ++_baseCounts[std::make_pair(scopeOfShader(shader), loadedShaderBase(loadedBase(_shaders.back())))];
             }
         }
         for (LoadedShader& loaded : _shaders) {
             if (!_scopes[scopeOfShader(*loaded.shader)].collection) {
                 continue;
             }
-            loaded.sharedBase = baseCounts[std::make_pair(scopeOfShader(*loaded.shader), loadedShaderBase(loadedBase(loaded)))] > 1;
+            loaded.sharedBase = _baseCounts[std::make_pair(scopeOfShader(*loaded.shader), loadedShaderBase(loadedBase(loaded)))] > 1;
             createShader(&loaded);
         }
 

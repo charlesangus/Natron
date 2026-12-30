@@ -69,7 +69,7 @@ struct Result {
     // The top-left corner of each node.
     std::vector<double> x;
     std::vector<double> y;
-    // The column of each node within its block, 0 the rightmost.
+    // The column of each node, 0 the rightmost; both blocks share the columns.
     std::vector<int> layer;
     // 0 for the main block, 1 for the nodes that reach no pinned-right node when there are any.
     std::vector<int> block;
@@ -80,9 +80,10 @@ struct Result {
 /**
  * @brief Lays out input. With pinned-right nodes, the main block holds them, the nodes that
  * reach them and the pinned-left nodes; the rest form a second block under it. Without, every
- * node is in the main block. Edges between the blocks, self edges, edges into a pinned-left
- * node and edges out of a pinned-right node are left out of the layout; an edge that closes a
- * cycle is laid out reversed.
+ * node is in the main block. A main-block node that feeds the second block sits in a column
+ * left of every node it feeds there. Edges between the blocks are left out of crossing
+ * reduction; self edges, edges into a pinned-left node and edges out of a pinned-right node are
+ * left out of the layout; an edge that closes a cycle is laid out reversed.
  **/
 Result layout(const Input& input);
 

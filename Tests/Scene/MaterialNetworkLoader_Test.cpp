@@ -693,11 +693,11 @@ TEST_F(MaterialNetworkLoaderTest, NamesShadersByType)
     }
 
     resetBuilder();
-    const MaterialNetworkLoader::LoadResult blender = load(kBlenderScene, "/Looks/Body");
-    ASSERT_TRUE(blender.loaded) << warningsText(blender);
-    EXPECT_EQ("mtlx_dielectric_bsdf_Glossy", blender.nodes.at("/Looks/Body/NodeGraphs/Glossy")->getScriptName_mt_safe());
-    EXPECT_EQ("mtlx_mix", blender.nodes.at("/Looks/Body/NodeGraphs/Mix")->getScriptName_mt_safe());
-    EXPECT_EQ("NodeGraphs", blender.nodes.at(kGraph)->getScriptName_mt_safe());
+    const MaterialNetworkLoader::LoadResult exported = load(kBlenderScene, "/Looks/Body");
+    ASSERT_TRUE(exported.loaded) << warningsText(exported);
+    EXPECT_EQ("mtlx_dielectric_bsdf_Glossy", exported.nodes.at("/Looks/Body/NodeGraphs/Glossy")->getScriptName_mt_safe());
+    EXPECT_EQ("mtlx_mix", exported.nodes.at("/Looks/Body/NodeGraphs/Mix")->getScriptName_mt_safe());
+    EXPECT_EQ("NodeGraphs", exported.nodes.at(kGraph)->getScriptName_mt_safe());
 }
 
 TEST_F(MaterialNetworkLoaderTest, LaysOutWithoutOverlaps)
@@ -752,9 +752,9 @@ TEST_F(MaterialNetworkLoaderTest, LaysOutWithoutOverlaps)
 
 TEST_F(MaterialNetworkLoaderTest, WiresRunLeftToRight)
 {
-    const MaterialNetworkLoader::LoadResult blender = load(kBlenderScene, "/Looks/Body");
-    ASSERT_TRUE(blender.loaded) << warningsText(blender);
-    EXPECT_EQ(0, expectLeftToRightFlow(loadedCollections(_graph, blender)));
+    const MaterialNetworkLoader::LoadResult exported = load(kBlenderScene, "/Looks/Body");
+    ASSERT_TRUE(exported.loaded) << warningsText(exported);
+    EXPECT_EQ(0, expectLeftToRightFlow(loadedCollections(_graph, exported)));
 
     resetBuilder();
     const UsdStageRefPtr stage = inlineStage(kFlowStage);

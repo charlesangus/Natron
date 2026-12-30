@@ -89,6 +89,9 @@ struct RasterSettings {
     bool wireframe = false;
     // Draws only the mesh with this LensFlareGhosts::GhostMesh::ghostIndex; -1 draws every one.
     int isolateGhost = -1;
+    // The light's angular radius, in radians: each ghost spreads over the image of the light's disc
+    // through its GhostMesh::sourceJacobian.
+    double lightSize = 0.;
 };
 
 // The samples drawn per ghost for wavelengthCount traced wavelengths: every traced one, and
@@ -118,9 +121,20 @@ bool sampleColours(const std::vector<double>& tracedNm,
 // RGB floats, row y1 first. A fragment adds smoothstep(1, 0.95, rrel) x ghost image(stop) x
 // intensity x reflectance x colours[sample], the vertex values interpolated linearly across the
 // triangle and, between traced wavelengths, blended by the sample's position. Sensor positions map
-// to pixels through the film of settings. A mesh whose wavelength count does not give
-// colours.size() samples is skipped. Bands run on up to maxThreads threads of the global pool; once
-// aborted returns true the function returns false with rgb partly drawn.
+// to pixels through the film of settings.
+//
+// Thin filled triangles are widened. A triangle's footprint is one output pixel, or the light's disc
+// (lightSize) mapped through the mesh's sourceJacobian and measured across the triangle's longest
+// edge when that is larger. A triangle thinner than its footprint across that edge is widened when
+// its mesh has a triangleArea, none of its corners lies on a fold of the image (GhostMesh::orientations)
+// at the sample's traced wavelengths, and it either loses light to LensFlareGhosts::triangleHealthy
+// under the mesh's triangleSettings or images a light disc wider than one output pixel. A widened
+// triangle grows across that edge to the footprint, its centroid kept, and is drawn at the even
+// intensity that keeps the light its grid triangle carries.
+//
+// A mesh whose wavelength count does not give colours.size() samples is skipped. Bands run on up to
+// maxThreads threads of the global pool; once aborted returns true the function returns false with rgb
+// partly drawn.
 bool rasteriseGhosts(const std::vector<LensFlareGhosts::GhostMesh>& meshes,
                      const GhostImage& image,
                      const std::vector<Optics::Rgb>& colours,

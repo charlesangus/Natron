@@ -34,6 +34,8 @@ enum class GpuLensFlareShape : uint32_t {
     CylinderY,
     EvenAsphere,
     OddAsphere,
+    Biconic,
+    Toroidal,
 };
 
 // Mirrors LensSurface in Kernels/lensflare_trace.slang.
@@ -48,9 +50,16 @@ struct GpuLensFlareSurface {
     float coatingWavelengthNm;
     // 0 for an uncoated surface.
     float coatingIor;
+    // Asphere terms, or a toroid's y^(2i+2) terms.
     float coefficients[kGpuLensFlareCoefficients];
+    // Biconic only: the x-z section's curvature and conic.
+    float curvatureX;
+    float conicX;
+    // Toroidal only: signed distance from the vertex to the axis of rotation; 0 is infinite.
+    float rotationRadius;
+    float reserved;
 };
-static_assert(sizeof(GpuLensFlareSurface) == 64);
+static_assert(sizeof(GpuLensFlareSurface) == 80);
 
 // Mirrors GhostJob in Kernels/lensflare_mesh.slang.
 struct GpuLensFlareGhost {
@@ -66,8 +75,12 @@ struct GpuLensFlareGhost {
     float axisY;
     float triangleArea;
     uint32_t reserved;
+    float jacobianXU;
+    float jacobianXV;
+    float jacobianYU;
+    float jacobianYV;
 };
-static_assert(sizeof(GpuLensFlareGhost) == 48);
+static_assert(sizeof(GpuLensFlareGhost) == 64);
 
 // Mirrors TracedRay in Kernels/lensflare_mesh.slang: a TraceResult on the image plane.
 struct GpuLensFlareRay {
@@ -132,7 +145,7 @@ struct GpuLensFlareLensDesc {
 };
 
 // The surfaces as TraceSystem::intersect traces them, and every wavelength's indices. False with why set for an empty
-// lens or an asphere with a non-zero term past kGpuLensFlareCoefficients. Inline because TraceSystem::ior is in
+// lens or an asphere or toroid with a non-zero term past kGpuLensFlareCoefficients. Inline because TraceSystem::ior is in
 // NatronEngine, which NatronGpu does not link.
 inline bool
 describeLensFlareLens(const NATRON_NAMESPACE::Optics::TraceSystem& system, GpuLensFlareLensDesc& out, std::string* why)
@@ -153,18 +166,28 @@ describeLensFlareLens(const NATRON_NAMESPACE::Optics::TraceSystem& system, GpuLe
         const optics::Surface& s = lens[i];
         GpuLensFlareSurface g {};
         const bool asphere = system.useAspheric() && s.isAspheric();
-        if (asphere) {
-            g.shape = (uint32_t)(s.type == optics::SurfaceType::ExtendedOddAsphere ? GpuLensFlareShape::OddAsphere
-                                                                                   : GpuLensFlareShape::EvenAsphere);
+        const bool toroidal = !asphere && s.type == optics::SurfaceType::Toroidal;
+        if (asphere || toroidal) {
             for (size_t c = kGpuLensFlareCoefficients; c < s.coefficients.size(); ++c) {
                 if (s.coefficients[c] != 0.) {
                     if (why) {
-                        *why = "surface " + std::to_string(i) + " has an asphere term past the "
-                            + std::to_string(kGpuLensFlareCoefficients) + " the GPU evaluates";
+                        *why = "surface " + std::to_string(i) + " has " + (asphere ? "an asphere" : "a toroidal")
+                            + " term past the " + std::to_string(kGpuLensFlareCoefficients) + " the GPU evaluates";
                     }
                     return false;
                 }
             }
+        }
+        if (asphere) {
+            g.shape = (uint32_t)(s.type == optics::SurfaceType::ExtendedOddAsphere ? GpuLensFlareShape::OddAsphere
+                                                                                   : GpuLensFlareShape::EvenAsphere);
+        } else if (toroidal) {
+            g.shape = (uint32_t)GpuLensFlareShape::Toroidal;
+            g.rotationRadius = (float)s.rotationRadius;
+        } else if (s.type == optics::SurfaceType::Biconic) {
+            g.shape = (uint32_t)GpuLensFlareShape::Biconic;
+            g.curvatureX = (float)s.curvatureX;
+            g.conicX = (float)s.conicX;
         } else if (s.curvature == 0.) {
             g.shape = (uint32_t)GpuLensFlareShape::Plane;
         } else if (s.type == optics::SurfaceType::CylinderX) {
@@ -184,7 +207,7 @@ describeLensFlareLens(const NATRON_NAMESPACE::Optics::TraceSystem& system, GpuLe
             g.coatingIor = (float)coatings[i].ior;
         }
         for (uint32_t c = 0; c < kGpuLensFlareCoefficients; ++c) {
-            g.coefficients[c] = asphere ? (float)s.coefficient(c) : 0.f;
+            g.coefficients[c] = asphere || toroidal ? (float)s.coefficient(c) : 0.f;
         }
         out.surfaces.push_back(g);
         vertexZ += s.spacing;
@@ -255,6 +278,8 @@ struct GpuLensFlareTriangles {
     // One VkDrawIndexedIndirectCommand per ghost: its kept triangles, instanceCount instances, firstIndex
     // 3 * triangleOffset and vertexOffset 0.
     GpuBuffer commands;
+    // GhostMesh::orientations of each global vertex.
+    GpuBuffer orientations;
     uint32_t instanceCount = 0;
 };
 
@@ -284,6 +309,8 @@ struct GpuLensFlareRasterSettings {
     bool wireframe = false;
     // A GhostGrid::ghostIndex; -1 draws every ghost.
     int isolateGhost = -1;
+    // LensFlareRaster::RasterSettings::lightSize of the light recordLensFlareRaster() draws.
+    double lightSize = 0.;
 };
 
 // LensFlareRaster::sampleCount.
@@ -307,9 +334,24 @@ struct GpuLensFlareRasterPass {
     uint32_t imageWidth = 0;
     uint32_t imageHeight = 0;
     uint32_t slotBase = 0;
-    uint32_t reserved = 0;
+    float lightSize = 0.f;
+    float minFootprint = 1.f;
+    uint32_t reserved0 = 0;
+    uint32_t reserved1 = 0;
+    uint32_t reserved2 = 0;
 };
-static_assert(sizeof(GpuLensFlareRasterPass) == 64);
+static_assert(sizeof(GpuLensFlareRasterPass) == 80);
+
+// Mirrors WidenPass in Kernels/lensflare_widen.slang.
+struct GpuLensFlareWidenPass {
+    float mapX[4] = {};
+    float mapY[4] = {};
+    uint32_t base = 0;
+    uint32_t subWavelengths = 1;
+    float lightSize = 0.f;
+    float minFootprint = 1.f;
+};
+static_assert(sizeof(GpuLensFlareWidenPass) == 48);
 
 // Mirrors DownsamplePass in Kernels/lensflare_downsample.slang.
 struct GpuLensFlareDownsamplePass {
@@ -328,12 +370,17 @@ struct GpuLensFlareRaster {
     // Each light's sample weights and, without a ghost image, the empty one the draws bind.
     std::vector<GpuBuffer> colours;
     GpuBuffer noImage;
+    // Each light's index buffers of the solid draws: the triangles that never widen over mesh vertices, and the
+    // ones that may over their corners, as lensflare_widen_split writes them.
+    std::vector<GpuBuffer> drawIndices;
+    std::vector<GpuBuffer> widenIndices;
     uint32_t width = 0;
     uint32_t height = 0;
 };
 
-// Records LensFlareRaster::rasteriseGhosts of every ghost of trace with the weights of triangles: an indexed indirect
-// draw of its commands into an RGBA32F attachment with additive blending, one instance per sample, and with
+// Records LensFlareRaster::rasteriseGhosts of every ghost of trace with the weights of triangles: two indexed indirect
+// draws of its commands into an RGBA32F attachment with additive blending, one instance per sample, the first of the
+// triangles that never widen and the second of the ones that may, and with
 // supersampling a compute pass averaging each 2x2 block. colours holds one RGB weight per sample, as
 // LensFlareRaster::sampleColours gives them, and triangles must have been recorded with that many instances. image,
 // when not null, is the ghost aperture image of imageWidth x imageHeight floats. The trace and the triangles must be
@@ -354,6 +401,8 @@ struct GpuLensFlareRasterLight {
     const GpuLensFlareTrace* trace = nullptr;
     const GpuLensFlareTriangles* triangles = nullptr;
     std::vector<std::array<double, 3>> colours;
+    // LensFlareRaster::RasterSettings::lightSize: the light's angular radius in radians.
+    double lightSize = 0.;
 };
 
 // recordLensFlareRaster() of several lights into one attachment, in the order given, as LensFlare adds each light's

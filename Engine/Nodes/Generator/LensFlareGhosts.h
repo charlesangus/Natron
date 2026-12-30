@@ -78,8 +78,18 @@ struct FilmFormat {
 
 // The unit direction of the light imaged at (x, y), canonical coordinates over format: the film
 // spans sensorWidthMm across the format's width and the format's aspect vertically, and the angle
-// goes through the focal length. A light on the axis gives (0, 0, 1).
-Optics::Vec3 lightDirection(double x, double y, const FilmFormat& format, double sensorWidthMm, double focalLengthMm);
+// goes through the focal length. An anamorphic lens images x through its x-z focal length,
+// focalLengthXMm; 0 takes focalLengthMm for both. A light on the axis gives (0, 0, 1).
+Optics::Vec3 lightDirection(double x,
+                            double y,
+                            const FilmFormat& format,
+                            double sensorWidthMm,
+                            double focalLengthMm,
+                            double focalLengthXMm = 0.);
+
+// The lens's x-z focal length when it is anamorphic and has one, otherwise focalLengthMm, its y-z
+// focal length.
+double focalLengthX(const Optics::Prescription& lens, double focalLengthMm);
 
 // The unit vector of the light direction's azimuth on the film; (1, 0) for a light on the axis.
 Vec2 lightAzimuth(const Optics::Vec3& direction);
@@ -123,6 +133,11 @@ struct GhostGrid {
     // variation of the triangle areas on the image plane.
     double meanIntensity = 0.;
     double areaVariation = 0.;
+    // How the ghost's image moves on the sensor as the light turns, in mm per radian: { dx/du, dx/dv,
+    // dy/du, dy/dv } for unit tangents u and v at right angles to the light's direction. A light of
+    // angular radius r spreads the ghost over this map of a disc of radius r. 0 when no ray of the
+    // ghost lands at the three directions measured.
+    std::array<double, 4> sourceJacobian { 0., 0., 0., 0. };
 
     // Front-surface position of a point given in the grid's unrotated, uncentred frame.
     Vec2 position(const Vec2& local) const;
@@ -142,7 +157,10 @@ struct GhostStats;
 // small entrance pupil behind a large front element can then slip between its rings; the grid is
 // laid over the beam's footprint on the front surface instead: the stretch of the light's meridional
 // line whose rays are traced, inside every clear aperture and through the stop within 1 / fStop, and
-// the beam's extent around that stretch's midpoint in every direction. The grid keeps
+// the beam's extent around that stretch's midpoint in every direction. For an anamorphic lens whose
+// meridional stretch is missing or shorter than a ring spacing, the beam need not be centred on that
+// line, so a coarse lattice over the whole front surface is scanned and the extent is measured from
+// the middle of its largest lit patch instead. The grid keeps
 // kPreprocessDivisions rings, with one ring spacing to spare around the footprint. The whole-surface
 // grid stays when no footprint is found or when the footprint grid has no triangle through the stop
 // either. stats, when given, receives the measurement of the returned grid at
@@ -157,8 +175,9 @@ GhostGrid initialGrid(const Optics::TraceSystem& system,
                       GhostStats* stats = nullptr,
                       const std::vector<int>* reach = nullptr);
 
-// For each sample of initialGrid's meridional scan, the last surface the light's ray reaches inside
-// the clear apertures of it and of every surface before it, or -1. Every ghost's first leg is that
+// For each sample of initialGrid's meridional scan, then for an anamorphic lens each of its lattice
+// samples, the last surface the light's ray reaches inside the clear apertures of it and of every
+// surface before it, or -1 (also for lattice samples off the front surface). Every ghost's first leg is that
 // sequential trace up to its first bounce, so a sample whose reach is below the bounce cannot pass;
 // preprocessGhosts computes this once and shares it between ghosts.
 std::vector<int> meridionalReach(const Optics::TraceSystem& system, const Optics::Vec3& direction, int wavelengthIndex);
@@ -229,6 +248,15 @@ bool preprocessGhosts(const Optics::TraceSystem& system,
                       const std::function<bool()>& aborted,
                       std::vector<GhostGrid>* survivors);
 
+// GhostGrid::sourceJacobian of grid at the system's wavelengthIndex: the mean displacement of the
+// image of the rays inside the ghost (raysInsideGhost) between direction and two directions turned
+// by a small angle along u and v, over that angle.
+std::array<double, 4> sourceJacobian(const Optics::TraceSystem& system,
+                                     const GhostGrid& grid,
+                                     const Optics::Vec3& direction,
+                                     int wavelengthIndex,
+                                     double fStop);
+
 struct TriangleSettings {
     // The smallest traced triangle area, as a fraction of the area its grid triangle starts with.
     double minArea = 0.01;
@@ -239,6 +267,13 @@ struct TriangleSettings {
 // The brightness of a triangle from the positions of its three traced rays: the grid triangle's
 // area over the traced one (floored by minArea), times the sliver fade. 0 for a degenerate one.
 double triangleIntensity(const Vec2& a, const Vec2& b, const Vec2& c, double originalArea, const TriangleSettings& settings);
+
+// Whether a traced triangle is neither floored by minArea nor faded at all by minSliver, so that its
+// winding tells which way the ghost's image lies at its corners.
+bool triangleHealthy(const Vec2& a, const Vec2& b, const Vec2& c, double originalArea, const TriangleSettings& settings);
+
+// The wavelengths GhostMesh::orientations has room for.
+constexpr int kOrientationWavelengths = 16;
 
 // One ghost at one wavelength, one entry per grid vertex.
 struct GhostWavelengthMesh {
@@ -264,6 +299,18 @@ struct GhostMesh {
     std::vector<int> indices;
     // Per wavelength of the system.
     std::vector<GhostWavelengthMesh> wavelengths;
+    // DiscMesh::triangleArea of the grid: the front-surface area, in mm squared, each triangle
+    // carries the light of. 0 leaves every triangle shaded by its vertex intensities alone.
+    double triangleArea = 0.;
+    // GhostGrid::sourceJacobian.
+    std::array<double, 4> sourceJacobian { 0., 0., 0., 0. };
+    // The settings the triangles were weighed with.
+    TriangleSettings triangleSettings;
+    // Per grid vertex, empty for none known: bit 2w is set when a kept triangle healthy at wavelength
+    // w (triangleHealthy) has the vertex as a corner and runs anticlockwise on the sensor, bit 2w + 1
+    // when one runs clockwise, for the first kOrientationWavelengths wavelengths. A vertex with both
+    // bits lies on a fold of the ghost's image.
+    std::vector<std::uint32_t> orientations;
 };
 
 // rays[w] is the grid's trace at wavelength w, in DiscMesh vertex order.

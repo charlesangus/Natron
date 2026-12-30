@@ -28,6 +28,8 @@ StructuredBuffer<float> intensities;
 StructuredBuffer<uint> kept;
 StructuredBuffer<uint> counts;
 StructuredBuffer<uint> indices;
+// GhostMesh::orientations of global vertex v.
+StructuredBuffer<uint> orientations;
 // One RGB weight per sample, in xyz.
 StructuredBuffer<float4> colours;
 // The ghost aperture image, imageWidth x imageHeight, the first row at stop y = -1.
@@ -46,9 +48,15 @@ struct RasterPass
     // 0 draws without the ghost image.
     uint imageWidth;
     uint imageHeight;
-    // The first compacted triangle of a wireframe draw.
+    // The first compacted triangle of a draw.
     uint slotBase;
-    uint reserved;
+    // RasterSettings::lightSize, in radians.
+    float lightSize;
+    // The narrowest a triangle is drawn, in target pixels: one output pixel.
+    float minFootprint;
+    uint reserved0;
+    uint reserved1;
+    uint reserved2;
 };
 [[vk::push_constant]] ConstantBuffer<RasterPass> pass;
 
@@ -264,8 +272,9 @@ Wide blendPosition(float a, float b, Sample sample)
 struct RasterVertex
 {
     bool ok;
-    // Unsnapped, in target pixels.
+    // Unsnapped, in target pixels, as pixel + pixelLo.
     float2 pixel;
+    float2 pixelLo;
     float2 snapped;
     float intensity;
     float reflectance;
@@ -282,6 +291,7 @@ RasterVertex evaluateVertex(uint v, GhostJob job, Sample sample, bool attributes
     RasterVertex o;
     o.ok = false;
     o.pixel = float2(0.0, 0.0);
+    o.pixelLo = float2(0.0, 0.0);
     o.snapped = float2(0.0, 0.0);
     o.intensity = 0.0;
     o.reflectance = 0.0;
@@ -293,6 +303,7 @@ RasterVertex evaluateVertex(uint v, GhostJob job, Sample sample, bool attributes
     const Wide y = wideAdd(wideMul(wide(pass.mapY.x, pass.mapY.y), blendPosition(a.y, b.y, sample)),
                            wide(pass.mapY.z, pass.mapY.w));
     o.pixel = float2(x.hi, y.hi);
+    o.pixelLo = float2(x.lo, y.lo);
     if (!(abs(x.hi) < kGuardPixels) || !(abs(y.hi) < kGuardPixels))
     {
         return o;
@@ -347,9 +358,124 @@ GhostVarying varyingAt(float2 pixel, RasterVertex v, uint instance)
     return o;
 }
 
+// LensFlareRaster's onFold: a corner where healthy triangles of both windings meet at wavelength k or next.
+bool onFold(uint3 corners, uint k, uint next)
+{
+    const uint ws[2] = { k, next };
+    for (int i = 0; i < 3; ++i)
+    {
+        const uint bits = orientations[corners[i]];
+        for (int j = 0; j < 2; ++j)
+        {
+            if (ws[j] < 16 && ((bits >> (2 * ws[j])) & 3u) == 3u)
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+float finiteOrZero(float x)
+{
+    return isnan(x) || isinf(x) ? 0.0 : x;
+}
+
+// LensFlareRaster's widen, for corner `corner` of the triangle a, b, c. The footprint is one output pixel, or the
+// light disc's extent across the longest edge when wider. A triangle at least that tall across its longest edge is
+// left as it is. So is one that triangleHealthy keeps whole while the light disc is no wider than a pixel, and one
+// whose widened corner would leave the guard band; each returns false. Otherwise the triangle grows across that
+// edge to the footprint about its centroid, and the corner gets its snapped widened position and the even intensity
+// that keeps the triangle's light.
+bool widenCorner(RasterVertex a, RasterVertex b, RasterVertex c, uint corner, GhostJob job, out float2 snapped,
+                 out float intensity)
+{
+    snapped = float2(0.0, 0.0);
+    intensity = 0.0;
+    RasterVertex v[3] = { a, b, c };
+    int base = 0;
+    float longest = -1.0;
+    for (int e = 0; e < 3; ++e)
+    {
+        const RasterVertex from = v[e];
+        const RasterVertex to = v[(e + 1) % 3];
+        const float2 d = (to.pixel - from.pixel) + (to.pixelLo - from.pixelLo);
+        const float squared = dot(d, d);
+        if (squared > longest)
+        {
+            longest = squared;
+            base = e;
+        }
+    }
+    const RasterVertex p = v[base];
+    const RasterVertex q = v[(base + 1) % 3];
+    const RasterVertex r = v[(base + 2) % 3];
+    const float len = sqrt(longest);
+    if (!(len > 0.0))
+    {
+        return false;
+    }
+    const float2 pq = (q.pixel - p.pixel) + (q.pixelLo - p.pixelLo);
+    const float2 pr = (r.pixel - p.pixel) + (r.pixelLo - p.pixelLo);
+    float2 n = float2(-pq.y, pq.x) / len;
+    float height = dot(pr, n);
+    if (height < 0.0)
+    {
+        n = -n;
+        height = -height;
+    }
+    const float size = max(pass.lightSize, 0.0);
+    const float sx = pass.mapX.x + pass.mapX.y;
+    const float sy = pass.mapY.x + pass.mapY.y;
+    const float e0 = finiteOrZero(size * sx * job.jacobianXU);
+    const float e1 = finiteOrZero(size * sx * job.jacobianXV);
+    const float e2 = finiteOrZero(size * sy * job.jacobianYU);
+    const float e3 = finiteOrZero(size * sy * job.jacobianYV);
+    const float across = length(float2(e0 * n.x + e2 * n.y, e1 * n.x + e3 * n.y));
+    const float footprint = max(pass.minFootprint, 2.0 * across);
+    if (!(height < footprint))
+    {
+        return false;
+    }
+    if (!(2.0 * across > pass.minFootprint))
+    {
+        const float2 scale = float2(sx, sy);
+        if (triangleHealthy(float2(0.0, 0.0), pq / scale, pr / scale, job.triangleArea, header[0].minArea,
+                            header[0].minSliver))
+        {
+            return false;
+        }
+    }
+    const float grow = footprint - height;
+    for (int i = 0; i < 3; ++i)
+    {
+        const float shift = i == (base + 2) % 3 ? 2.0 * grow / 3.0 : -grow / 3.0;
+        const Wide x = wideAdd(wide(v[i].pixel.x, v[i].pixelLo.x), twoProduct(shift, n.x));
+        const Wide y = wideAdd(wide(v[i].pixel.y, v[i].pixelLo.y), twoProduct(shift, n.y));
+        if (!(abs(x.hi) < kGuardPixels) || !(abs(y.hi) < kGuardPixels))
+        {
+            return false;
+        }
+        if (uint(i) == corner)
+        {
+            snapped = float2(float(roundWide(wide(x.hi * kSubpixels, x.lo * kSubpixels))),
+                             float(roundWide(wide(y.hi * kSubpixels, y.lo * kSubpixels))))
+                / kSubpixels;
+        }
+    }
+    intensity = job.triangleArea * abs(sx * sy) / (0.5 * len * footprint);
+    return true;
+}
+
+// Global vertex v of the triangles lensflare_widen_split found never widen; v = vertexTotal stands in for the
+// corners of every other triangle and draws nothing.
 [shader("vertex")]
 GhostVarying lensflareGhostVertex(uint v : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
 {
+    if (v >= header[0].vertexTotal)
+    {
+        return hiddenVarying();
+    }
     const GhostJob job = ghosts[ghostAt(v, false)];
     const RasterVertex r = evaluateVertex(v, job, decodeSample(instance), true);
     if (!r.ok)
@@ -357,6 +483,47 @@ GhostVarying lensflareGhostVertex(uint v : SV_VulkanVertexID, uint instance : SV
         return hiddenVarying();
     }
     return varyingAt(r.snapped, r, instance);
+}
+
+// Corner id % 3 of compacted triangle slotBase + id / 3, for the triangles lensflare_widen_split found may widen.
+// Widening a corner needs the other two, so the draw's indices number corners rather than mesh vertices, and
+// 3 * triangleTotal stands in for the corners of every other triangle and draws nothing.
+[shader("vertex")]
+GhostVarying lensflareWidenedVertex(uint id : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
+{
+    const uint slot = pass.slotBase + id / 3;
+    const uint corner = id % 3;
+    if (slot >= header[0].triangleTotal)
+    {
+        return hiddenVarying();
+    }
+    const uint g = ghostAt(slot, true);
+    const GhostJob job = ghosts[g];
+    if (slot - job.triangleOffset >= counts[g])
+    {
+        return hiddenVarying();
+    }
+    const Sample sample = decodeSample(instance);
+    const uint3 corners = uint3(indices[3 * slot], indices[3 * slot + 1], indices[3 * slot + 2]);
+    const RasterVertex a = evaluateVertex(corners.x, job, sample, corner == 0);
+    const RasterVertex b = evaluateVertex(corners.y, job, sample, corner == 1);
+    const RasterVertex c = evaluateVertex(corners.z, job, sample, corner == 2);
+    if (!a.ok || !b.ok || !c.ok)
+    {
+        return hiddenVarying();
+    }
+    RasterVertex own = corner == 0 ? a : (corner == 1 ? b : c);
+    if (job.triangleArea > 0.0 && !onFold(corners, sample.k, sample.step == 0 ? sample.k : sample.next))
+    {
+        float2 snapped;
+        float intensity;
+        if (widenCorner(a, b, c, corner, job, snapped, intensity))
+        {
+            own.intensity = intensity;
+            return varyingAt(snapped, own, instance);
+        }
+    }
+    return varyingAt(own.snapped, own, instance);
 }
 
 // The 18 vertices of compacted triangle slotBase + id / 18: one quad per edge, as two triangles over its corners

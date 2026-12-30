@@ -43,6 +43,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <random>
 #include <set>
 #include <sstream>
@@ -365,6 +366,8 @@ LensFlareOp::createKnobs(KnobHolder* holder,
         output = addChoice(holder, page, kLensFlareParamOutput, "Output",
                            "What RGBA shows. The flare, starburst, ghost, ghostAperture and starburstAperture layers carry the same images whatever this shows, each rendered only when something reads it, but every layer shares the region of definition this sets: an aperture square or the diagram crops the others, and the format crops an image larger than it.", options, eLensFlareOutputComp);
     }
+    lightSize = addDouble(holder, page, kLensFlareParamLightSize, "Light Size",
+                          "The angular radius of every light in degrees, which blurs each ghost by the image of the light's disc: a ghost that focuses a point light to a thin line, as an anamorphic lens's streaks do, gains the height a real light's size gives it. 0 draws point lights. A USD light with a shape uses the angle its shape spans instead.", 0., 10., 0.);
     {
         KnobButtonPtr button = AppManager::createKnob<KnobButton>(holder, tr("Add Light"));
         button->setName(kLensFlareParamAddLight);
@@ -460,9 +463,9 @@ LensFlareOp::createKnobs(KnobHolder* holder,
     maxDivisions = addInt(holder, tracePage, kLensFlareParamMaxDivisions, "Max Divisions",
                           "The most divisions of the entrance pupil's grid a ghost is traced with.", 1, 256, 64);
     minArea = addDouble(holder, tracePage, kLensFlareParamMinArea, "Min Area",
-                        "The smallest area a traced triangle brightens by: a collapsing triangle's area is floored here.", 0., 1., 0.01);
+                        "The smallest area a traced triangle brightens by: a collapsing triangle's area is floored here. It applies to triangles on a fold of the ghost and to triangles wider than a pixel; a thinner triangle that is not on a fold is widened to a pixel, or to the image of the light's disc, with its light kept.", 0., 1., 0.01);
     minSliver = addDouble(holder, tracePage, kLensFlareParamMinSliver, "Min Sliver",
-                          "Triangles thinner than this fade out, which hides slivers.", 0., 1., 0.1);
+                          "Triangles thinner than this fade out, which hides slivers. It applies to triangles on a fold of the ghost and to triangles wider than a pixel; a thinner triangle that is not on a fold is widened instead.", 0., 1., 0.1);
     cullPercentage = addDouble(holder, tracePage, kLensFlareParamCullPercentage, "Cull Percentage",
                                "The fraction of the ghosts, dimmest first, that are skipped: 0.5 culls the dimmest half of the ghosts that are not black.", 0., 1., 0.5);
     {
@@ -579,6 +582,7 @@ LensFlareOp::bake(const KnobReader& reader) const
     params.diagramWidth = std::max(1, reader.valueOr(diagramSize, kLensFlareDefaultDiagramWidth, 0));
     params.diagramHeight = std::max(1, reader.valueOr(diagramSize, kLensFlareDefaultDiagramHeight, 1));
     params.output = (LensFlareOutputEnum)std::clamp(reader.valueOr(output, (int)eLensFlareOutputComp), (int)eLensFlareOutputComp, (int)eLensFlareOutputDiagram);
+    params.lightSize = std::max(0., reader.valueOr(lightSize, 0.));
     params.ghostDistance = reader.valueOr(ghostDistance, 2.);
     params.ghostVignette = reader.valueOr(ghostVignette, 0.1);
     params.ghostResolution = 256 << std::clamp(reader.valueOr(ghostResolution, 2), 0, 4);
@@ -1305,7 +1309,7 @@ public:
         std::size_t bytes = sizeof(Entry) + sizeof(LensFlareTrace) + key.capacity() * sizeof(std::uint64_t) + trace.wavelengthsNm.capacity() * sizeof(double);
 
         for (const LensFlareGhosts::GhostMesh& mesh : trace.meshes) {
-            bytes += sizeof(mesh) + mesh.indices.capacity() * sizeof(int);
+            bytes += sizeof(mesh) + mesh.indices.capacity() * sizeof(int) + mesh.orientations.capacity() * sizeof(std::uint32_t);
             for (const LensFlareGhosts::GhostWavelengthMesh& w : mesh.wavelengths) {
                 bytes += sizeof(w) + (w.position.capacity() + w.stop.capacity()) * sizeof(LensFlareGhosts::Vec2)
                     + (w.intensity.capacity() + w.reflectance.capacity() + w.rrel.capacity()) * sizeof(float);
@@ -1414,6 +1418,8 @@ struct LightValues {
     bool hasDirection = false;
     Optics::Vec3 direction { 0., 0., 1. };
     Optics::SpectralWhite white = Optics::SpectralWhite::Physical;
+    // The angular radius in radians.
+    double size = 0.;
 };
 
 float
@@ -1483,10 +1489,18 @@ settingsErrorMessage(const LensFlareOp::Params& params)
     return std::string();
 }
 
-// The enabled lights of the knobs that give off light.
+// Params::lightSize in radians, the angular radius LightValues::size holds.
+double
+lightSizeRadians(const LensFlareOp::Params& params)
+{
+    return params.lightSize * std::numbers::pi / 180.;
+}
+
+// The enabled lights of the knobs that give off light, each of angular radius size.
 std::vector<LightValues>
 knobLights(const LensFlareOp& flare,
-           const KnobReader& reader)
+           const KnobReader& reader,
+           double size)
 {
     std::vector<LightValues> lights;
 
@@ -1507,6 +1521,7 @@ knobLights(const LensFlareOp& flare,
         for (int c = 0; c < 3; ++c) {
             light.tint[c] = reader.valueOr(knobs.tint, 1., c);
         }
+        light.size = size;
         lights.push_back(light);
     }
 
@@ -1515,6 +1530,7 @@ knobLights(const LensFlareOp& flare,
 
 void
 appendUsdLights(const LensFlareUsdLights::Result& usd,
+                double fallbackSize,
                 std::vector<LightValues>* lights)
 {
     for (const LensFlareUsdLights::Light& source : usd.lights) {
@@ -1528,6 +1544,7 @@ appendUsdLights(const LensFlareUsdLights::Result& usd,
         light.tint = { source.tint[0], source.tint[1], source.tint[2] };
         light.hasDirection = true;
         light.direction = Optics::Vec3 { source.direction[0], source.direction[1], source.direction[2] };
+        light.size = source.angularRadius > 0. ? source.angularRadius : fallbackSize;
         lights->push_back(light);
     }
 }
@@ -1650,9 +1667,10 @@ Optics::Vec3
 lightDirectionOf(const LightValues& light,
                  const LensFlareGhosts::FilmFormat& film,
                  double sensorWidth,
-                 double effectiveFocalLength)
+                 double effectiveFocalLength,
+                 double focalLengthX)
 {
-    return light.hasDirection ? light.direction : LensFlareGhosts::lightDirection(light.x, light.y, film, sensorWidth, effectiveFocalLength);
+    return light.hasDirection ? light.direction : LensFlareGhosts::lightDirection(light.x, light.y, film, sensorWidth, effectiveFocalLength, focalLengthX);
 }
 
 #ifdef NATRON_HAVE_GPU
@@ -2407,9 +2425,10 @@ drawFlareLights(const FlareLightsJob& job,
     // The traces' share of the RAM budget. Each light with aperture parallax has a texture of its
     // own, so the cache keeps every texture of this render whatever the budget.
     LensFlareStarburst::sharedCache().setByteBudget(LensFlareTraceCache::byteBudget());
+    const double focalLengthX = LensFlareGhosts::focalLengthX(job.lens, job.effectiveFocalLength);
 
     for (const LightValues& light : lights) {
-        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength);
+        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength, focalLengthX);
         const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction);
 
         const std::function<LensFlareTraceCache::TracePtr()> trace = [&]() -> LensFlareTraceCache::TracePtr {
@@ -2448,7 +2467,9 @@ drawFlareLights(const FlareLightsJob& job,
                 if (job.counted) {
                     ++lensFlareGhostRasters;
                 }
-                if (!LensFlareRaster::rasteriseGhosts(traced->meshes, job.ghostImage, colours, raster, nThreads, aborted, ghosts)) {
+                LensFlareRaster::RasterSettings sized = raster;
+                sized.lightSize = light.size;
+                if (!LensFlareRaster::rasteriseGhosts(traced->meshes, job.ghostImage, colours, sized, nThreads, aborted, ghosts)) {
                     return false;
                 }
             }
@@ -2494,7 +2515,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     const KnobReader reader(args.time, args.view);
     LensFlareOp::Params params = bakeParams(flare, reader);
 
-    std::vector<LightValues> lights = knobLights(flare, reader);
+    std::vector<LightValues> lights = knobLights(flare, reader, lightSizeRadians(params));
 
     Optics::Prescription lens;
     std::string error;
@@ -2544,7 +2565,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     if (_usdLights->isActive()) {
         params.sensorWidth = usd.sensorWidthMm;
     }
-    appendUsdLights(usd, &lights);
+    appendUsdLights(usd, lightSizeRadians(params), &lights);
 
     setRenderError(std::string());
 
@@ -2757,7 +2778,7 @@ LensFlare::previewSettings(double time,
     const double filmWidth = film.x2 - film.x1;
     const double filmHeight = film.y2 - film.y1;
     if ((filmWidth > 0.) && (filmHeight > 0.)) {
-        for (const LightValues& light : knobLights(flare, reader)) {
+        for (const LightValues& light : knobLights(flare, reader, lightSizeRadians(settings->params))) {
             LensFlarePreviewSettings::Light placed;
             placed.u = (light.x - film.x1) / filmWidth;
             placed.v = (light.y - film.y1) / filmHeight;
@@ -2936,6 +2957,8 @@ struct GpuFlareLight {
     std::vector<std::array<double, 3>> spectrum;
     double lightX = 0.;
     double lightY = 0.;
+    // LightValues::size.
+    double size = 0.;
 };
 
 // What prepareOpGpu() hands renderOpGpu(): everything but the window the region draws.
@@ -3069,10 +3092,11 @@ recordGpuFlareLights(const GpuFlareLightsJob& job,
     const bool starburstSizeValid = (starburstSize >= 2) && ((starburstSize & (starburstSize - 1)) == 0);
     LensFlareStarburst::Settings starburstSettings = job.starburst;
     std::string error;
+    const double focalLengthX = LensFlareGhosts::focalLengthX(job.lens, job.effectiveFocalLength);
 
     for (const LightValues& light : lights) {
         GpuFlareLight drawn;
-        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength);
+        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength, focalLengthX);
         const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction);
         if (job.ghostsWanted) {
             LensFlareTraceCache::Key deviceKey = key;
@@ -3135,6 +3159,7 @@ recordGpuFlareLights(const GpuFlareLightsJob& job,
             if (!ghosts->empty && LensFlareRaster::sampleColours(ghosts->wavelengthsNm, params.subWavelengths, light.illuminant, job.xyzToWorking, light.white, light.tint, light.intensity, &colours)) {
                 drawn.ghosts = ghosts;
                 drawn.colours.assign(colours.begin(), colours.end());
+                drawn.size = light.size;
             }
         }
 
@@ -3261,6 +3286,7 @@ recordGpuFlareComp(gpu::GpuRecordContext& context,
             drawn.trace = &light.ghosts->trace;
             drawn.triangles = &light.ghosts->triangles;
             drawn.colours = light.colours;
+            drawn.lightSize = light.size;
             ghostLights.push_back(std::move(drawn));
         }
     }
@@ -3583,6 +3609,7 @@ LensFlare::renderPreview(const Optics::Prescription& lens,
         light.intensity = placed.intensity;
         light.illuminant = placed.illuminant;
         light.tint = placed.tint;
+        light.size = lightSizeRadians(settings.params);
         lights.push_back(light);
         if (lightPixels) {
             lightPixels->emplace_back(light.x, light.y);
@@ -3819,7 +3846,7 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     }
 
     // Every error drawFlare() reports fails here, so that the CPU render reports it.
-    std::vector<LightValues> lights = knobLights(flare, reader);
+    std::vector<LightValues> lights = knobLights(flare, reader, lightSizeRadians(params));
     Optics::Prescription lens;
     std::string error;
     if (!flare.lensKnobs.resolve(reader, &lens, &error)) {
@@ -3836,7 +3863,7 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     if (_usdLights->isActive()) {
         params.sensorWidth = usd.sensorWidthMm;
     }
-    appendUsdLights(usd, &lights);
+    appendUsdLights(usd, lightSizeRadians(params), &lights);
 
     const int nThreads = appPTR->getNCPUsAvailableForEffect();
     const std::string vendor = flare.lensKnobs.glassVendor(reader);

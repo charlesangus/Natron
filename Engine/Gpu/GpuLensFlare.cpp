@@ -165,6 +165,10 @@ recordLensFlareTrace(GpuRecordContext& ctx,
         g.axisY = (float)grid.axis.y;
         g.triangleArea = (float)(std::numbers::pi * grid.radius * grid.radius
                                  / (6. * (double)grid.divisions * (double)grid.divisions));
+        g.jacobianXU = (float)grid.sourceJacobian[0];
+        g.jacobianXV = (float)grid.sourceJacobian[1];
+        g.jacobianYU = (float)grid.sourceJacobian[2];
+        g.jacobianYV = (float)grid.sourceJacobian[3];
         out.ghostRecords.push_back(g);
         out.ghostIndices.push_back(grid.ghostIndex);
         vertexTotal += (uint64_t)lfg::DiscMesh::vertexCount(grid.divisions);
@@ -252,9 +256,7 @@ recordLensFlareTriangles(GpuRecordContext& ctx,
     if (GpuStatus s = createBuffer(ctx, countBytes, kGpuBufferDefaultUsage, out.counts); !s) {
         return s;
     }
-    if (GpuStatus s = createBuffer(ctx, indexBytes, kGpuBufferDefaultUsage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                   out.indices);
-        !s) {
+    if (GpuStatus s = createBuffer(ctx, indexBytes, kGpuBufferDefaultUsage, out.indices); !s) {
         return s;
     }
     if (GpuStatus s = createBuffer(ctx, 5 * countBytes, kGpuBufferDefaultUsage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
@@ -262,12 +264,20 @@ recordLensFlareTriangles(GpuRecordContext& ctx,
         !s) {
         return s;
     }
+    const uint64_t orientationBytes = (uint64_t)trace.vertexTotal * sizeof(uint32_t);
+    if (GpuStatus s = createBuffer(ctx, orientationBytes, kGpuBufferDefaultUsage, out.orientations); !s) {
+        return s;
+    }
     if (GpuStatus s = ctx.fillBuffer(out.counts, countBytes, 0); !s) {
+        return s;
+    }
+    if (GpuStatus s = ctx.fillBuffer(out.orientations, orientationBytes, 0); !s) {
         return s;
     }
 
     const std::initializer_list<const GpuBuffer*> buffers { &out.header, &trace.ghosts, &trace.rays, &out.intensities,
-                                                            &out.kept, &out.counts, &out.indices, &out.commands };
+                                                            &out.kept, &out.counts, &out.indices, &out.commands,
+                                                            &out.orientations };
     if (GpuStatus s = dispatchSplit(ctx, GpuKernelId::lensflare_prim_weights, buffers, trace.triangleTotal,
                                     kGpuLensFlareGroup, 1);
         !s) {
@@ -293,7 +303,7 @@ recordLensFlareRaster(GpuRecordContext& ctx,
     if (trace.ghostCount == 0 || trace.ghostIndices.size() != trace.ghostCount) {
         return refused("recordLensFlareRaster", "the trace has no ghosts");
     }
-    const GpuLensFlareRasterLight light { &trace, &triangles, colours };
+    const GpuLensFlareRasterLight light { &trace, &triangles, colours, settings.lightSize };
     return recordLensFlareRasterLights(ctx, std::span(&light, 1), image, imageWidth, imageHeight, settings, out);
 }
 
@@ -398,6 +408,45 @@ recordLensFlareRasterLights(GpuRecordContext& ctx,
     pass.subWavelengths = (uint32_t)std::max(settings.subWavelengths, 1);
     pass.imageWidth = image != nullptr ? imageWidth : 0;
     pass.imageHeight = image != nullptr ? imageHeight : 0;
+    pass.minFootprint = (float)factor;
+
+    if (!settings.wireframe) {
+        GpuLensFlareWidenPass split;
+        std::copy(std::begin(pass.mapX), std::end(pass.mapX), split.mapX);
+        std::copy(std::begin(pass.mapY), std::end(pass.mapY), split.mapY);
+        split.subWavelengths = pass.subWavelengths;
+        split.minFootprint = pass.minFootprint;
+        out.drawIndices.resize(lights.size());
+        out.widenIndices.resize(lights.size());
+        for (size_t l = 0; l < lights.size(); ++l) {
+            const GpuLensFlareTrace& trace = *lights[l].trace;
+            const GpuLensFlareTriangles& triangles = *lights[l].triangles;
+            if (trace.ghostCount == 0) {
+                continue;
+            }
+            const uint64_t indexBytes = 3 * (uint64_t)trace.triangleTotal * sizeof(uint32_t);
+            for (GpuBuffer* indices : { &out.drawIndices[l], &out.widenIndices[l] }) {
+                if (GpuStatus s = createBuffer(ctx, indexBytes, kGpuBufferDefaultUsage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                               *indices);
+                    !s) {
+                    return s;
+                }
+            }
+            split.lightSize = (float)std::max(lights[l].lightSize, 0.);
+            const std::initializer_list<const GpuBuffer*> buffers { &triangles.header, &trace.ghosts, &trace.rays,
+                                                                    &triangles.counts, &triangles.indices,
+                                                                    &out.drawIndices[l], &out.widenIndices[l] };
+            const uint64_t chunk = (uint64_t)kMaxGroups * kGpuLensFlareGroup;
+            for (uint64_t base = 0; base < trace.triangleTotal; base += chunk) {
+                split.base = (uint32_t)base;
+                const uint32_t count = (uint32_t)std::min<uint64_t>(chunk, trace.triangleTotal - base);
+                if (GpuStatus s = ctx.dispatch(GpuKernelId::lensflare_widen_split, buffers, split, { count, 1, 1 });
+                    !s) {
+                    return s;
+                }
+            }
+        }
+    }
 
     // The first pass clears the attachment and every later one adds into what the passes before it left.
     bool cleared = false;
@@ -427,8 +476,9 @@ recordLensFlareRasterLights(GpuRecordContext& ctx,
         const std::initializer_list<const GpuBuffer*> buffers { &triangles.header, &trace.ghosts, &trace.rays,
                                                                 &triangles.intensities, &triangles.kept,
                                                                 &triangles.counts, &triangles.indices,
-                                                                &out.colours[l],
+                                                                &triangles.orientations, &out.colours[l],
                                                                 image != nullptr ? image : &out.noImage };
+        pass.lightSize = (float)std::max(lights[l].lightSize, 0.);
         for (uint32_t chunkFirst = firstGhost; chunkFirst < firstGhost + ghostCount;) {
             const uint32_t chunkCount = std::min(kGhostsPerPass, firstGhost + ghostCount - chunkFirst);
             if (GpuStatus s = beginPass(); !s) {
@@ -438,8 +488,15 @@ recordLensFlareRasterLights(GpuRecordContext& ctx,
                 pass.slotBase = 0;
                 if (GpuStatus s = ctx.drawIndexedIndirect(GpuRasterId::lensflare_raster, GpuRasterBlend::Additive,
                                                           buffers, std::as_bytes(std::span(&pass, 1)),
-                                                          triangles.indices, triangles.commands, chunkCount,
+                                                          out.drawIndices[l], triangles.commands, chunkCount,
                                                           chunkFirst);
+                    !s) {
+                    return s;
+                }
+                if (GpuStatus s = ctx.drawIndexedIndirect(GpuRasterId::lensflare_raster_widened,
+                                                          GpuRasterBlend::Additive, buffers,
+                                                          std::as_bytes(std::span(&pass, 1)), out.widenIndices[l],
+                                                          triangles.commands, chunkCount, chunkFirst);
                     !s) {
                     return s;
                 }

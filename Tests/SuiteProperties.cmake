@@ -96,6 +96,8 @@ set(_natron_long_suite_timeouts
     NativeLensCorrectNoiseTilesTest 900
     NativeLensCorrectNoiseAspectTilesTest 900
     NativeLensCorrectNoiseProjectionTilesTest 900
+    # Debug: about 298 s for its 32 cases on a CI runner, the anamorphic and per-plane renders taking 18 to 74 s each.
+    NativeLensFlareTest 900
     # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
     Backends/NatronUtilityReflect 900
     # Debug in the loaded four-way run: about 165 s, from the llvmpipe pipelines each case compiles.

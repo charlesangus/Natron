@@ -47,34 +47,6 @@ namespace {
     constexpr double kRayPixels = 0.8;
     constexpr int kSubsamples = 4;
 
-    // The surface's sag at height r in its y-z section, r clamped to where the profile is real.
-    double
-    sag(const Optics::Surface& s,
-        double r)
-    {
-        const double c = (s.type == Optics::SurfaceType::CylinderY) ? 0. : s.curvature;
-        const double r2 = r * r;
-        double z = 0.;
-        if (c != 0.) {
-            const double root = std::max(0., 1. - (1. + s.conic) * c * c * r2);
-            z = c * r2 / (1. + std::sqrt(root));
-        }
-        if (s.type == Optics::SurfaceType::EvenAsphere || s.type == Optics::SurfaceType::ExtendedAsphere) {
-            double power = r2;
-            for (std::size_t i = 0; i < s.coefficients.size(); ++i, power *= r2) {
-                z += s.coefficients[i] * power;
-            }
-        } else if (s.type == Optics::SurfaceType::ExtendedOddAsphere) {
-            const double a = std::abs(r);
-            double power = a;
-            for (std::size_t i = 0; i < s.coefficients.size(); ++i, power *= a) {
-                z += s.coefficients[i] * power;
-            }
-        }
-
-        return z;
-    }
-
     // A spherical profile's sag stops at its radius, where the sphere turns back.
     double
     reach(const Optics::Surface& s)
@@ -232,6 +204,33 @@ namespace {
     }
 
 } // namespace
+
+double
+sag(const Optics::Surface& s,
+    double r)
+{
+    const double c = (s.type == Optics::SurfaceType::CylinderY) ? 0. : s.curvature;
+    const double r2 = r * r;
+    double z = 0.;
+    if (c != 0.) {
+        const double root = std::max(0., 1. - (1. + s.conic) * c * c * r2);
+        z = c * r2 / (1. + std::sqrt(root));
+    }
+    if (s.type == Optics::SurfaceType::EvenAsphere || s.type == Optics::SurfaceType::ExtendedAsphere || s.type == Optics::SurfaceType::Toroidal) {
+        double power = r2;
+        for (std::size_t i = 0; i < s.coefficients.size(); ++i, power *= r2) {
+            z += s.coefficients[i] * power;
+        }
+    } else if (s.type == Optics::SurfaceType::ExtendedOddAsphere) {
+        const double a = std::abs(r);
+        double power = a;
+        for (std::size_t i = 0; i < s.coefficients.size(); ++i, power *= a) {
+            z += s.coefficients[i] * power;
+        }
+    }
+
+    return z;
+}
 
 double
 pixelsPerMm(const Optics::TraceSystem& system,

@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <list>
 #include <map>
@@ -62,9 +63,12 @@
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/LensFlare.h"
 #include "Engine/Nodes/Generator/LensFlareGhostImage.h"
+#include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
+#include "Engine/Optics/Paraxial.h"
+#include "Engine/Optics/Trace.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -194,13 +198,15 @@ protected:
         Optics::GlassCatalogue::setSharedPath(kGlassCatalogue);
     }
 
-    void resetProject()
+    // Only the first setOrAddProjectFormat after setAutoSetProjectFormatEnabled makes its format the project's; a later
+    // one merely adds a choice to the format menu.
+    void resetProject(const Format& format = Format(0, 0, 64, 48, "nativeLensFlare", 1.))
     {
         ProjectPtr project = getApp()->getProject();
 
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
-        project->setOrAddProjectFormat(Format(0, 0, 64, 48, "nativeLensFlare", 1.));
+        project->setOrAddProjectFormat(format);
     }
 
     NodePtr makeNode()
@@ -271,12 +277,15 @@ TEST_F(NativeLensFlareTest, KnobsHaveTheirDefaults)
         { kLensFlareParamCullPercentage, 0.5 },
         { kLensFlareParamGhostDistance, 2. },
         { kLensFlareParamGhostVignette, 0.1 },
+        { kLensFlareParamLightSize, 0. },
     };
     for (const auto& entry : doubles) {
         KnobDoublePtr knob = findKnob<KnobDouble>(node, entry.name);
         ASSERT_TRUE(knob != nullptr) << entry.name;
         EXPECT_EQ(entry.value, knob->getDefaultValue(0)) << entry.name;
     }
+
+    EXPECT_EQ(std::string("Light Size"), findKnob<KnobDouble>(node, kLensFlareParamLightSize)->getLabel());
 
     const char* const bools[] = { kLensFlareParamIsolateGhost, kLensFlareParamWireframe };
     for (const char* name : bools) {
@@ -1545,4 +1554,262 @@ TEST_F(NativeLensFlareTiming, AllPlanesRenderInOneDraw)
               << LensFlare::traceCount() - traces << " traces" << std::endl;
     ASSERT_EQ(layers.size(), planes.size());
     EXPECT_EQ(draws + 1, LensFlare::drawCount()) << "the planes were not drawn together";
+}
+
+namespace {
+
+const RectI kGhostFrame(0, 0, 384, 256);
+
+struct GhostBox {
+    bool lit = false;
+    bool touchesEdge = false;
+    int width = 0;
+    int height = 0;
+
+    double aspect() const { return (double)width / height; }
+};
+
+std::string
+describe(int ghost,
+         const GhostBox& box)
+{
+    if (!box.lit) {
+        return " " + std::to_string(ghost) + ": dark";
+    }
+
+    return " " + std::to_string(ghost) + ": " + std::to_string(box.width) + " x " + std::to_string(box.height)
+        + (box.touchesEdge ? " at the edge" : "");
+}
+
+// The box around the pixels of the flare layer brighter than a hundredth of its brightest.
+GhostBox
+ghostBox(const std::vector<float>& pixels,
+         const RectI& frame)
+{
+    GhostBox box;
+    const int width = frame.width();
+    const int height = frame.height();
+    const auto brightness = [&](int x, int y) {
+        const std::size_t i = ((std::size_t)y * width + x) * 3;
+
+        return (double)pixels[i] + pixels[i + 1] + pixels[i + 2];
+    };
+    double peak = 0.;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            peak = std::max(peak, brightness(x, y));
+        }
+    }
+    if (peak <= 0.) {
+        return box;
+    }
+    int x1 = width;
+    int y1 = height;
+    int x2 = -1;
+    int y2 = -1;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            if (brightness(x, y) > peak / 100.) {
+                x1 = std::min(x1, x);
+                y1 = std::min(y1, y);
+                x2 = std::max(x2, x);
+                y2 = std::max(y2, y);
+            }
+        }
+    }
+    box.lit = true;
+    box.touchesEdge = x1 == 0 || y1 == 0 || x2 == width - 1 || y2 == height - 1;
+    box.width = x2 - x1 + 1;
+    box.height = y2 - y1 + 1;
+
+    return box;
+}
+
+// The brightest ghosts of the light at (x, y) over kGhostFrame, at most count of them, so that the test renders only
+// those in isolation rather than every ghost of the lens.
+std::vector<int>
+brightestGhosts(const char* lensId,
+                double x,
+                double y,
+                std::size_t count)
+{
+    Optics::Prescription lens;
+    std::string error;
+    EXPECT_TRUE(Optics::LensDatabase::shared().prescription(lensId, &lens, &error)) << error;
+    Optics::ParaxialFacts facts;
+    EXPECT_TRUE(Optics::paraxialFacts(lens, &facts, &error)) << error;
+    const LensFlareGhosts::FilmFormat film { 0., 0., (double)kGhostFrame.width(), (double)kGhostFrame.height() };
+    const Optics::Vec3 direction = LensFlareGhosts::lightDirection(x, y, film, 36., facts.effectiveFocalLength,
+                                                                   LensFlareGhosts::focalLengthX(lens, facts.effectiveFocalLength));
+    const Optics::GlassCatalogue noCatalogue;
+    const Optics::TraceSystem system(lens, noCatalogue, std::string(), 0., { LensFlareGhosts::kPreprocessWavelengthNm });
+    LensFlareGhosts::PreprocessSettings settings;
+    settings.minDivisions = 4;
+    settings.maxDivisions = 8;
+    std::vector<LensFlareGhosts::GhostGrid> survivors;
+    EXPECT_TRUE(LensFlareGhosts::preprocessGhosts(system, 0, direction, settings, 1, [] { return false; }, &survivors));
+    std::stable_sort(survivors.begin(), survivors.end(), [](const LensFlareGhosts::GhostGrid& a, const LensFlareGhosts::GhostGrid& b) {
+        return a.meanIntensity > b.meanIntensity;
+    });
+    std::vector<int> ghosts;
+    for (std::size_t i = 0; i < survivors.size() && i < count; ++i) {
+        ghosts.push_back(survivors[i].ghostIndex);
+    }
+
+    return ghosts;
+}
+
+// The isolated ghost's box in the flare layer, which leaves the starburst out.
+GhostBox
+isolatedGhostBox(const NodePtr& node,
+                 int ghost)
+{
+    EXPECT_TRUE(setKnobValues(node, kLensFlareParamGhost, { (double)ghost }));
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(LensFlare::outputLayer(eLensFlareOutputFlare));
+    const std::vector<RenderedPlane> planes = renderLayers(node, kGhostFrame, layers);
+    if (planes.size() != 1 || planes[0].pixels.size() != (std::size_t)kGhostFrame.width() * kGhostFrame.height() * 3) {
+        ADD_FAILURE() << "expected one RGB plane over the frame";
+
+        return GhostBox();
+    }
+
+    return ghostBox(planes[0].pixels, kGhostFrame);
+}
+
+void
+isolateGhosts(const NodePtr& node,
+              const char* lensId,
+              double x,
+              double y)
+{
+    makeQuick(node);
+    EXPECT_TRUE(setKnobValue(node, "lens", std::string(lensId)));
+    EXPECT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { x, y }));
+    EXPECT_TRUE(setKnobValues(node, kLensFlareParamIsolateGhost, { 1. }));
+}
+
+} // namespace
+
+TEST_F(NativeLensFlareTest, AnamorphicGhostsAreElongatedAndSphericalOnesRound)
+{
+    resetProject(Format(kGhostFrame.x1, kGhostFrame.y1, kGhostFrame.x2, kGhostFrame.y2, "nativeLensFlareGhosts", 1.));
+
+    {
+        const char* const anamorphic = "Panavision/c50-50mm-t2.3";
+        const double x = kGhostFrame.width() / 2. + 80.;
+        const double y = kGhostFrame.height() / 2. + 50.;
+        NodePtr node = makeNode();
+        ASSERT_TRUE(node != nullptr);
+        isolateGhosts(node, anamorphic, x, y);
+        // The brightest ghosts bounce only between the front cylinders, which have no power in y: they focus to
+        // lines about a pixel high. Those of the rear group image the stop through round elements and stay round.
+        const std::vector<int> ghosts = brightestGhosts(anamorphic, x, y, 16);
+        ASSERT_FALSE(ghosts.empty());
+        int lit = 0;
+        double farthest = 0.;
+        std::string boxes;
+        for (const int ghost : ghosts) {
+            const GhostBox box = isolatedGhostBox(node, ghost);
+            boxes += describe(ghost, box);
+            // Pixel steps alone stretch a round box at least 8 pixels long by far less than twice.
+            if (box.lit && !box.touchesEdge && std::max(box.width, box.height) >= 8) {
+                ++lit;
+                farthest = std::max(farthest, std::fabs(std::log(box.aspect())));
+            }
+        }
+        EXPECT_GT(lit, 0) << boxes;
+        EXPECT_GT(farthest, std::log(2.)) << "no ghost's box is twice as long one way as the other:" << boxes;
+    }
+    {
+        const char* const spherical = "Classic Designs/dgauss50";
+        const double x = kGhostFrame.width() / 2.;
+        const double y = kGhostFrame.height() / 2.;
+        NodePtr node = makeNode();
+        ASSERT_TRUE(node != nullptr);
+        isolateGhosts(node, spherical, x, y);
+        int measured = 0;
+        for (const int ghost : brightestGhosts(spherical, x, y, 6)) {
+            SCOPED_TRACE(ghost);
+            const GhostBox box = isolatedGhostBox(node, ghost);
+            // Pixel steps alone move a smaller box's aspect by more than the tolerance.
+            if (box.lit && !box.touchesEdge && std::min(box.width, box.height) >= 50) {
+                ++measured;
+                EXPECT_NEAR(1., box.aspect(), 0.02) << box.width << " x " << box.height;
+            }
+        }
+        EXPECT_GT(measured, 0);
+    }
+}
+
+TEST_F(NativeLensFlareTest, LightSizeGivesAnamorphicLinesHeightWithoutTracing)
+{
+    resetProject(Format(kGhostFrame.x1, kGhostFrame.y1, kGhostFrame.x2, kGhostFrame.y2, "nativeLensFlareLightSize", 1.));
+    appPTR->clearAllCaches();
+    const char* const anamorphic = "Panavision/c50-50mm-t2.3";
+    const double x = kGhostFrame.width() / 2. + 80.;
+    const double y = kGhostFrame.height() / 2. + 50.;
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    isolateGhosts(node, anamorphic, x, y);
+
+    // The ghost of a point light drawn as the longest thin horizontal line.
+    int line = -1;
+    GhostBox point;
+    std::string boxes;
+    for (const int ghost : brightestGhosts(anamorphic, x, y, 16)) {
+        const GhostBox box = isolatedGhostBox(node, ghost);
+        boxes += describe(ghost, box);
+        if (box.lit && !box.touchesEdge && box.height <= 4 && box.width >= 16 && box.width > point.width) {
+            line = ghost;
+            point = box;
+        }
+    }
+    ASSERT_GE(line, 0) << "no ghost of a point light is a thin line:" << boxes;
+    ASSERT_TRUE(setKnobValues(node, kLensFlareParamGhost, { (double)line }));
+    const std::list<ImageLayerDesc> flare { LensFlare::outputLayer(eLensFlareOutputFlare) };
+    const std::vector<RenderedPlane> before = renderLayers(node, kGhostFrame, flare);
+    ASSERT_EQ(1u, before.size());
+
+    // renderLayers() clears every cache before and after it renders, the node's traces with them, so
+    // the renders that must reuse this ghost's trace go through the caches instead.
+    const auto cachedBox = [&]() -> GhostBox {
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        if (!renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, kGhostFrame, flare, &planes, &error, false)) {
+            ADD_FAILURE() << error;
+
+            return GhostBox();
+        }
+        if (planes.size() != 1 || planes[0].pixels.size() != (std::size_t)kGhostFrame.width() * kGhostFrame.height() * 3) {
+            ADD_FAILURE() << "expected one RGB plane over the frame";
+
+            return GhostBox();
+        }
+
+        return ghostBox(planes[0].pixels, kGhostFrame);
+    };
+    ASSERT_TRUE(cachedBox().lit);
+
+    const std::uint64_t traces = LensFlare::traceCount();
+    int previous = point.height;
+    // On this 384 px frame the lines are about 7 px high at 0.25 degrees and 13 px at 0.5.
+    for (const double size : { 0.25, 0.5 }) {
+        ASSERT_TRUE(setKnobValues(node, kLensFlareParamLightSize, { size }));
+        const std::uint64_t draws = LensFlare::drawCount();
+        const GhostBox box = cachedBox();
+        EXPECT_LT(draws, LensFlare::drawCount()) << size << " degrees came from the render cache";
+        ASSERT_TRUE(box.lit) << size;
+        EXPECT_GT(box.height, previous + 2) << size << " degrees: " << box.width << " x " << box.height;
+        EXPECT_GE(box.width, point.width - 2) << size << " degrees: " << box.width << " x " << box.height;
+        previous = box.height;
+    }
+    EXPECT_EQ(traces, LensFlare::traceCount());
+
+    // Back at 0 the line is drawn exactly as before.
+    ASSERT_TRUE(setKnobValues(node, kLensFlareParamLightSize, { 0. }));
+    const std::vector<RenderedPlane> after = renderLayers(node, kGhostFrame, flare);
+    ASSERT_EQ(1u, after.size());
+    ASSERT_EQ(before[0].pixels.size(), after[0].pixels.size());
+    EXPECT_EQ(0, std::memcmp(before[0].pixels.data(), after[0].pixels.data(), before[0].pixels.size() * sizeof(float)));
 }

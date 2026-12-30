@@ -1,13 +1,1 @@
 ## Pending
-### 2026-12-30T10:00:00-05:00 — change-request
-- refs: M1168
-- Add to M1168 - Gate Flakes Round 5's Sightings and cover it in the scan (from natron-executor-networked-1's M1100 - Correct Four Lens Files, PR CI run 52662825529, debug, job 163030498810):
-- `ProgressiveRenderTest.AMoonRayRenderPublishesOnlyPassesThatCarryANewImage` (`Tests/Scene/ProgressiveRender_Test.cpp:2860`): 3 values differ between the final frame and the one-shot render, e.g. value 2036 is 0.13867 against 0.14911. Passed on retry. Possibly related to the `USDRenderMoonRayTest.RerunIsIdentical` entry (also 3 values at one pixel); not checked.
-- `PyroCollisionTest`: timed out at 300 s, then passed alone in 82 s, 34 s of it in `StepWithAColliderGpuMatchesCpu`.
-- `Filters/NativeTransformGpuFilterTest`: timed out at 310 s, then passed alone in 94 s.
-- The two timeouts look like load on the runner while tests run in parallel; that is not confirmed.
-
-### 2026-12-30T10:00:00-05:00 — change-request
-- refs: M1168
-- Add to M1168 - Gate Flakes Round 5's Sightings and cover it in the scan (flake; from natron-executor-7's F56 - Delegate Render Fixes batch 1 gate):
-- Gate run 52684947827 (release, integration/f56-batch1 37f2b16e11) failed `USDRenderMoonRayTest.RerunIsIdentical` on both attempts (`Tests/Scene/USDRenderMoonRay_Test.cpp` ~1313/1317, 3 differing values). Both attempts differ at the same pixel (index 1864, pixel 466), and only two values ever appear: first attempt 0.0691 then 0.0493, ctest rerun 0.0493 then 0.0691. So each render independently lands in one of two discrete states, not a first-vs-second-render difference. A read-only trace found nothing in the batch (M426, M945, M971, M995) that touches this scene (two unbound implicit Cubes, a DistantLight, a DomeLight, 32x32); the M252 - MoonRay Rendering decision of 2026-11-03 already notes single-machine MoonRay final renders are progressive-only with atomically summed overlapping passes. Suggested diagnosis: read MoonRay's per-pixel weight/sample-count AOV for both renders; if they differ at that pixel the read-back takes a frame whose last pass overshot or hadn't finished, and the fix is in `HydraRenderImpl.cpp`'s completion wait (`moonRaySamplesOf` ~554-583, convergence waits ~4457/~4618) or in hdMoonray stopping exactly at the sample target. Not loosening the tolerance.

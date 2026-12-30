@@ -12,6 +12,9 @@ Follow-up of M1096 - Gate Flakes Round 4.
 - USDShaderTweakMoonRayTest `AValueTweakAndAnImageSwapReachMoonRay` (USDShaderTweakRenderers_Test.cpp:270, render() false, empty log) in 52670026094; USDShaderTweakCyclesTest retried in 52440953668.
 - PerFrameMetadataTest SIGSEGV in `KeyedSwitchRendersEachFramesLayout` (phase start) in 52712931645, job log 163253967945, unsymbolized.
 
+- (inbox, natron-executor-networked-1, M1100 PR CI 52662825529 debug, job 163030498810) `ProgressiveRenderTest.AMoonRayRenderPublishesOnlyPassesThatCarryANewImage` (Tests/Scene/ProgressiveRender_Test.cpp:2860): 3 values differ between final frame and one-shot render (value 2036: 0.13867 vs 0.14911); passed on retry. PyroCollisionTest timed out at 300 s, passed alone in 82 s. `Filters/NativeTransformGpuFilterTest` timed out at 310 s, passed alone in 94 s.
+- (inbox, natron-executor-7, F56 batch 1 gate 52684947827 release) `USDRenderMoonRayTest.RerunIsIdentical` (Tests/Scene/USDRenderMoonRay_Test.cpp ~1313/1317) failed both attempts at the same pixel (index 1864) with only two values ever seen (0.0691 / 0.0493): each render lands in one of two discrete states. Single-machine MoonRay final renders are progressive-only with atomically summed overlapping passes (M252 decision 2026-11-03). Suggested: compare MoonRay's per-pixel weight/sample-count AOV between renders; if it differs, the read-back takes a frame whose last pass overshot or hadn't finished (HydraRenderImpl.cpp `moonRaySamplesOf` ~554-583, convergence waits ~4457/~4618) or hdMoonray doesn't stop exactly at the sample target. No tolerance loosening.
+
 Scan: `ctest case passed only on retry` warnings across 118 heads 12-28 22:24Z..12-30 14:47Z; GUI scripts have no retry path. Not taken: ParticleGpuBirth/NatronUtilityPointsScene/PhotoFilterPerf (M1096 fixes, recheck in the gate), NativeZDefocusGpu* (M294), branch-only failures, KnobValueChangeCascade (one sighting, watch), Docker pull back-offs (infra).
 
 ## Phase 1168.1: Flakes still failing on main
@@ -37,7 +40,18 @@ Scan: `ctest case passed only on retry` warnings across 118 heads 12-28 22:24Z..
   - approach: Symbolize the frames in job log 163253967945 by disassembling the test binary at the printed offsets (no --debug-symbols rebuild); fix if the cause is clear, else record the stack in this file.
   - verify: gate normal pass.
 
-**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test PyroCollisionTest:12 --repeat-timeout 900` — ctest green with no retry of PyroCollisionTest, USDTexturePaintSyncTest, USDShaderTweak*, PerFrameMetadataTest, ParticleGpuBirthPart1/2; repeat clean; then PR CI (debug + release GPU-off) green first try.
+- [ ] M1168.P1.T6 MoonRay final renders converge to one image
+  - size: L
+  - files: Engine/Nodes/Scene/HydraRenderImpl.cpp (or the hdMoonray sample-target stop), Tests/Scene/USDRenderMoonRay_Test.cpp, Tests/Scene/ProgressiveRender_Test.cpp
+  - approach: Diagnose first, read-only: compare the per-pixel weight/sample-count of two renders of the RerunIsIdentical scene (two implicit Cubes, DistantLight, DomeLight, 32x32); find whether the read-back takes a frame before or after the final pass, or whether hdMoonray overshoots the sample target. Then fix the completion wait so every final render reads exactly the target-sample image. Check overlap with natron-executor-7's F56 members before editing HydraRenderImpl.cpp. No tolerance changes.
+  - verify: gate `--repeat-test USDRenderMoonRayTest:20` style repeat clean (or the normal pass if the gate repeats Pyro); ProgressiveRenderTest first try.
+- [ ] M1168.P1.T7 NativeTransformGpuFilterTest runs inside its ctest timeout under load
+  - size: S
+  - files: Tests/SuiteProperties.cmake
+  - approach: Mirror T1's SuiteProperties entry: add Filters/NativeTransformGpuFilterTest to the core-hogging suites with a long-suite timeout (~600 s); it passed alone in 94 s and timed out at 310 s under parallel load.
+  - verify: gate normal pass with no NativeTransformGpuFilterTest retry.
+
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test PyroCollisionTest:12 --repeat-timeout 900` — ctest green with no retry of PyroCollisionTest, USDTexturePaintSyncTest, USDShaderTweak*, PerFrameMetadataTest, USDRenderMoonRayTest, ProgressiveRenderTest, NativeTransformGpuFilterTest, ParticleGpuBirthPart1/2; repeat clean; then PR CI (debug + release GPU-off) green first try.
 
 ## Decisions
 - 2026-12-30: T4 done in 027febf00f (ShaderRenderTestUtils.h: a false render() reports elapsed time, error or "none", plane count/size, delegate warnings, node message). No timeout exists: the helper joins without a limit, so a false return means renderNodePlanesDirect returned false with an empty error.

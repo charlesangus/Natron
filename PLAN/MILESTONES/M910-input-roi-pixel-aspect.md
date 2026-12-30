@@ -28,12 +28,12 @@ Origin: the M366 - Mixed Pixel Aspect Tiles audit (`docs/pixel-aspect.md`, rows 
 
 ## Phase 910.1: Prove it with a test
 
-- [ ] M910.P1.T1 — Test: a multi-ratio node in a concatenated transform chain
+- [x] M910.P1.T1 — Test: a multi-ratio node in a concatenated transform chain
   - files: new `Tests/Native/PixelAspectMultiRatio_Test.cpp` and its entry in `Tests/CMakeLists.txt`; reuse the fixture style of `Tests/Native/PixelAspectSameRatio_Test.cpp` (project reset, `makeSource`, `expectRatio`, `checkCase`)
   - approach: build `Source (ratio 2) -> Transform -> Reformat -> Transform -> Grade` with Reformat set to concatenate, plus a variant where the source ratio is 1 and the project ratio is 2. Render a tile-sized RoI at level 0 and level 1. Assert two things: (a) the RoI that `getRegionsOfInterest_public` leaves for the source, read through `FrameViewPerRequestData::inputsRoi` or by calling `transformInputRois` on a hand-built `InputMatrixMap` with a known matrix, equals a reference computed by hand with the input's ratio on the input side; (b) the rendered pixels equal a render of the same chain with the concatenation switched off (`canConcatenate()` false path). Bundled old gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)` (use `ASSERT_NE(nullptr, p.get())`). Do not fix any code in this task; a failing case is recorded as `DISABLED_` only if the milestone is stopped, otherwise left red for T2.
   - verify: the test builds; it reports pass or fail for each variant, and the result is recorded in Decisions.
   - size: M
-- [ ] M910.P1.T2 — Test: identity-split RoD intersection with inputs of different ratios
+- [x] M910.P1.T2 — Test: identity-split RoD intersection with inputs of different ratios
   - files: `Tests/Native/PixelAspectMultiRatio_Test.cpp`, `Engine/EffectInstanceRenderRoI.cpp` (RR7, the identity-split optimisation around the intersection of the inputs' canonical RoDs) read only
   - approach: build a multi-ratio merge-like node (any node with `supportsMultipleClipPARs()` and two inputs whose clips have ratios 1 and 2) so the identity-split optimisation triggers. Assert the split rectangles equal a hand-computed reference and that the render matches a render with the optimisation disabled. If no registered node can reach that path, record that and ask for removal of the row from the audit rather than inventing a test node.
   - verify: as T1.
@@ -41,17 +41,17 @@ Origin: the M366 - Mixed Pixel Aspect Tiles audit (`docs/pixel-aspect.md`, rows 
 
 ## Phase 910.2: Fix what fails
 
-- [ ] M910.P2.T1 — Use the input clip's ratio on the input side of `transformInputRois`
+- [x] M910.P2.T1 — Use the input clip's ratio on the input side of `transformInputRois`
   - files: `Engine/EffectInstance.cpp` (`transformInputRois`, `getRegionsOfInterest_public`), `Engine/EffectInstance.h` (the `transformInputRois` declaration ~3634), `Engine/ParallelRenderArgs.cpp` (the two callers that pass `par`, ~1166 and ~1276 on the M366 branch), `Engine/RenderScheduler.cpp` (~863 caller)
   - approach: only if P1.T1 failed. For each `InputMatrixMap` entry, build `canonicalToPixel` from the input clip's ratio (`getRenderMetadata(...)->getPixelAspectRatio(inputNb)`) and `pixelToCanonical` from the ratio of the clip the matrix was built for, so the matrix sees the pixel space of the node that owns it. Pass the metadata in rather than a single `par`; keep a single-ratio fast path that is bit-identical to today.
   - verify: P1.T1 turns green; `PixelAspectSameRatio*`, `PixelAspectTile*` and the transform goldens (`NativeTransform*`) are unchanged.
   - size: M
-- [ ] M910.P2.T2 — Convert the identity-split intersection at the inputs' ratios
+- [x] M910.P2.T2 — Convert the identity-split intersection at the inputs' ratios
   - files: `Engine/EffectInstanceRenderRoI.cpp` (RR7)
   - approach: only if P1.T2 failed. Convert each input's canonical RoD to pixels at that input's own ratio, then to the node's pixel space, instead of enclosing the intersection at the node's ratio.
   - verify: P1.T2 turns green; the same-ratio suites are bit-identical.
   - size: S
-- [ ] M910.P2.T3 — Update the audit
+- [x] M910.P2.T3 — Update the audit
   - files: `docs/pixel-aspect.md` (rows T1, T2, RR7 and the "filed as a follow-up" paragraph ~45)
   - approach: mark each row Done with this milestone's name, or "proved correct by test" with the test name.
   - verify: `rg -n "filed as a follow-up" docs/pixel-aspect.md` finds nothing for T1 or RR7.

@@ -26,17 +26,17 @@ Reproducer: `PixelAspectSameRatioTest.GoldenNoRenderScaleAtMipmap1` (`Tests/Nati
 
 ## Phase 911.1: Fix and pin
 
-- [ ] M911.P1.T1 — Serve across the full-scale flag
+- [x] M911.P1.T1 — Serve across the full-scale flag
   - files: `Engine/ImageKey.{h,cpp}` (`forEachServingKey`, a private `withFullScale(bool)` copy helper, `forEntry`), callers `Engine/EffectInstance.cpp` (~1064 and ~2929) and `Engine/EffectInstanceRenderRoI.cpp` (~96, ~1079)
   - approach: when the requesting key has `_fullScaleWithDownscaleInputs == false` and the level visited is finer than the request, also visit the same key with the flag `true` (the flag is only ever true at level 0). Keep the existing order: finest-served last, same-flag first so exact matches win. Keep the flag in `fillHash` and `operator==`, so exact keys stay distinct. Comment the flag's meaning where it is declared.
   - verify: a unit test in `Tests/` (new `Tests/ImageKeyServing_Test.cpp`, or the existing ImageKey test file if present) that enumerates `forEachServingKey` for a `false`-flag level-2 request and checks the visited list contains the `true`-flag level-0 key and does not contain it for a `true` request of a coarser entry. Bundled old gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - size: M
-- [ ] M911.P1.T2 — Tighten the golden's warm check
+- [x] M911.P1.T2 — Tighten the golden's warm check
   - files: `Tests/Native/PixelAspectSameRatio_Test.cpp` (`GoldenNoRenderScaleAtMipmap1` ~398 and `checkCase`'s `warmReadsCachedSource` parameter)
   - approach: drop the `false /*warmReadsCachedSource*/` argument and the comment above it, so the warm render of the Grade over the no-render-scale Blur must report zero runs of the source; remove the parameter if no other caller uses it.
   - verify: `ctest -R PixelAspectSameRatio` passes, and fails when T1 is reverted locally.
   - size: M
-- [ ] M911.P1.T3 — Cache-equivalence check at proxy scale
+- [x] M911.P1.T3 — Cache-equivalence check at proxy scale
   - files: `Tests/CacheEquivalence_Test.cpp` if present (otherwise the new test from T1)
   - approach: one case: render a no-render-scale node at level 0, then at level 1 with `highDefUpstream` off, and assert the second render's pixels equal a cold level-1 render and the upstream node ran once.
   - verify: the case passes; ctest for `CacheEquivalence*` green.

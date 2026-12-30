@@ -23,7 +23,7 @@
 
 ## Phase 990.1: Measure
 
-- [ ] M990.P1.T1 — Diamond-chain hash test with a time limit
+- [x] M990.P1.T1 — Diamond-chain hash test with a time limit
   - files: `Tests/KnobContentHash_Test.cpp` (or a new test beside it listed in `Tests/CMakeLists.txt`)
   - approach: build about 24 layers; layer k has two knobs, each with an expression reading both knobs of layer k-1; read `getDimensionContentHash` of the last. Assert it completes inside a limit generous for a linear walk (for example 2 s) using a wall-clock timer; also assert the hash is identical across two reads and changes when the first layer's value changes. Record the measured time in the commit message. Bundled gtest is old: no `GTEST_SKIP`.
   - verify: the test runs; record whether it passes on main. If it passes comfortably (hash is already effectively linear), mark P2 not needed in Decisions and finish.
@@ -31,12 +31,12 @@
 
 ## Phase 990.2: Memoise (only if P1 shows slow)
 
-- [ ] M990.P2.T1 — Memoise per hash pass without changing values
+- [x] M990.P2.T1 — Memoise per hash pass without changing values
   - files: `Engine/Knob.cpp` (`getDimensionContentHashRecursive` ~8664, `ContentHashPath` definition), `Engine/Knob.h` if the type lives there
   - approach: extend `ContentHashPath` (or wrap it) with a map from (knob, dimension) to finished hash for the current top-level call; store a result only when the subtree met no cycle marker; return it on a repeat. Keep every `h.append*` call and its order unchanged so all hash values stay identical.
   - verify: T1's test passes inside the limit; `KnobContentHash_Test`, `HashInvariants_Test`, `NodeContentHash_Test` and the hash-golden tests unchanged (no re-recorded goldens); a cycle test (existing or added) still returns the same marker values.
   - size: L
-- [ ] M990.P2.T2 — Compare hash_bench with main
+- [x] M990.P2.T2 — Compare hash_bench with main
   - files: `tools/bench/hash_bench.py` (no edits)
   - approach: run `BENCH_TOPO=comp BENCH_N=200 BENCH_RES=hd NatronRenderer -b tools/bench/hash_bench.py` on main and on the branch in one sitting (the container is single-tenant); put both tables in the PR description.
   - verify: no regression beyond noise on the comp topology.

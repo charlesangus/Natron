@@ -24,7 +24,7 @@ While fixing an intermittent render race in F2 - Native Shader Networks, an edit
 
 ## Phase 833.1: Reproduce
 
-- [ ] M833.P1.T1 — Deterministic test for the store-to-invalidation window
+- [x] M833.P1.T1 — Deterministic test for the store-to-invalidation window
   - files: `Tests/Scene/SceneLayerMemo_Test.cpp` or a new `Tests/Scene/SceneLayerKeyStaleHash_Test.cpp` (registered in `Tests/CMakeLists.txt`), `Engine/Knob.cpp` (`KnobContentWrite` ~8740-8785), `Engine/Node.h` (`setHashMarkTraceForTesting` ~434)
   - approach: build a small scene node chain whose emitter authors from a knob value, as `Tests/Scene/USDRenderCyclesSettings_Test.cpp` ~350-385 does with `cycles_displacement_method`. Stop a knob write between the value store and the hash mark (a test hook at the start of the mark, or the hash-mark trace hook blocking the writing thread). While it is stopped, run `emitLayer` on another thread. Then let the write finish and render again. Require that the second render's layer has the new value and that the first layer was not memoized under the pre-edit key. Record in Decisions whether main fails it.
   - verify: the test builds and runs deterministically with no sleeps. Its result on main (fails, or passes and why) is in Decisions.
@@ -38,7 +38,7 @@ While fixing an intermittent render race in F2 - Native Shader Networks, an edit
 
 ## Phase 833.2: Fix
 
-- [ ] M833.P2.T1 — Close the window for scene layer keys without losing reuse
+- [x] M833.P2.T1 — Close the window for scene layer keys without losing reuse
   - files: `Engine/Nodes/Scene/SceneLayerEmitter.cpp` (`getKey` ~114, `emitLayer` ~131-165), `Engine/Nodes/Scene/SceneLayerMemo.h`, `Engine/Knob.h` / `Engine/Knob.cpp` (`KnobContentWrite`)
   - approach: take a `KnobContentWrite::snapshot()` before the key is computed, and have `keyStillValid` refuse to memoize unless `isSettled(snapshot)` holds. Weigh this against the edge case in Scope: if a write elsewhere costs reuse, scope the check to writes that can reach this emitter. For example, give `KnobContentWrite` the writing node and keep a per-node in-flight count, checked over the emitter's node, its extra hash sources and its expression sources. Or re-check only when the global snapshot moved. Pick the cheapest form that passes P1.T1 and keeps reuse, and record why in Decisions. Comments follow the comment-policy skill.
   - verify: P1.T1's test passes, ×200 in a loop with zero failures. A new test shows that a scene node's layer is reused (its author count does not grow) while another node's knob is written continuously on another thread. `ctest -R 'SceneLayer|USDRenderCyclesSettings'` is green.
@@ -52,7 +52,7 @@ While fixing an intermittent render race in F2 - Native Shader Networks, an edit
 
 ## Phase 833.3: Load check
 
-- [ ] M833.P3.T1 — Repeat the scene-edit golden tests under parallel load
+- [x] M833.P3.T1 — Repeat the scene-edit golden tests under parallel load
   - files: `tools/ci/remote/build.sh` (`--repeat-test`, `--repeat-parallel`), `Tests/Scene/USDRenderCyclesSettings_Test.cpp`, `Tests/Scene/USDRenderCyclesTerminals_Test.cpp`, `Tests/Scene/USDRenderMoonRayTerminals_Test.cpp`
   - approach: run `--repeat-test` on the tests that edit and re-render a scene (`GoldenSwitchingBumpToTrueDisplacementChangesTheRender`, `AnOutputSettingDiffersFromItsDefaultWhenItsEditMarksTheHash`, the two `GoldenDisplacementTerminalChangesTheRenderUntilItIsRemoved`) ×30 with `--repeat-parallel` raised, on the debug and release presets. Count FAILED lines, not PASSED.
   - verify: zero FAILED lines in both presets; run ids in Decisions.

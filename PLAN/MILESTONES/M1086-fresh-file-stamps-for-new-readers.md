@@ -25,7 +25,7 @@
 
 ## Phase 1086.1: Project reset
 
-- [ ] M1086.P1.T1 — Drop recorded stamps when a project resets
+- [x] M1086.P1.T1 — Drop recorded stamps when a project resets
   - files: `Engine/FileStampRegistry.{h,cpp}`, `Engine/Project.cpp` (`doResetEnd`, beside `SceneCaches::releaseIdleQueryStages()`), `Tests/FileStamp_Test.cpp`
   - approach: add `FileStampRegistry::clearExcept(paths)`: under the lock, bump `_generation` (so a stat racing the clear is not kept) and erase every entry and sequence that no path in `paths` covers, judged by `coversSameFiles`. In `doResetEnd`, when not quitting and after the nodes are cleared, call it with the resolved `KnobFile` paths of every other open project (walk them as `KnobFile::reloadNodesReadingFiles` does). First confirm that opening a project over an open one passes here, and add the call where it does not. Update the class comment, which says stamps last until `invalidate()`.
   - verify: gtests: stamp a file, rewrite it, reset the project, and a new Read reads the new pixels; with a second AppInstance reading the same path, its stamp and node hash are unchanged by the reset; a sequence pattern is cleared as a single file is. The first fails with the call removed.
@@ -33,19 +33,19 @@
 
 ## Phase 1086.2: New readers
 
-- [ ] M1086.P2.T1 — Treat a new reader of a changed file as a Reload
+- [x] M1086.P2.T1 — Treat a new reader of a changed file as a Reload
   - files: `Engine/KnobFile.{h,cpp}` (beside `reloadFile`, `reloadNodesReadingFiles`), `Engine/FileStampRegistry.{h,cpp}` (a "recorded and stale" query that records nothing when no stamp exists), `Tests/Native/NativeReadReload_Test.cpp`
   - approach: add `KnobFile::refreshStaleStamp()`: resolve the path; if a stamp is recorded for it and the disk no longer matches (for a sequence, its membership or any member's identity), run what `reloadFile()` runs, including `reloadOtherNodesReadingTheseFiles()`. Do nothing otherwise. Call it on the main thread when the file knob's resolved path changes to another non-empty path by user, script or paste, and once when a node carrying a file path is created or pasted. Skip undo, redo and internal creations. No creation flag exists today (`CreateNodeArgs` has only the auto-connect and undo-command properties), so pass the reason explicitly rather than guess from those. Covering `KnobFile` covers Read and the scene and geometry readers.
   - verify: gtests: create a Read, delete it, rewrite the file, create a new Read: it reads the new file with no persistent message; the same when an existing Read's path is changed to the file; a second live Read on the path re-keys and reads the new file; undoing the deletion does not re-stamp; an unchanged file adds no invalidation and purges nothing. `NodeAutoConnectTest.ReloadMovesTheNodeHashButNotTheOutputHashForAChangedFile` and `FileKnobReloadSpec` pass unchanged.
   - size: L
 
-- [ ] M1086.P2.T2 — Do the same for a read-back Write
+- [x] M1086.P2.T2 — Do the same for a read-back Write
   - files: `Engine/Nodes/IO/NativeWrite.cpp` (the Read Back knob ~1214, `readBackFrame` ~1630, the Reload button ~1226), the Write read-back tests in `Tests/Native`
   - approach: turning Read Back on, or giving a Write with it on another file name, makes it a new reader: run the same stale check on its output path. The Write's own renders already invalidate the stamps of what they write; leave that alone, and never run the check during a render.
   - verify: gtest: a Read reads the file, the file is replaced by one carrying the Write's output hash, then a new Write with Read Back on serves it without a Reload. The existing read-back hash tests pass unchanged.
   - size: M
 
-- [ ] M1086.P2.T3 — GUI script for the reported case
+- [x] M1086.P2.T3 — GUI script for the reported case
   - files: new `Tests/gui/fresh_file_stamps.py` (model on `Tests/gui/file_knob_reload.py`)
   - approach: read a small EXR in the viewer, delete the Read, rewrite the EXR with another colour, create a Read on it and check the displayed pixel and that no error shows. Then rewrite again, reset the project, read once more and check again. Finally rewrite under a live Read and check that nothing changes until Reload.
   - verify: the script passes in the gate, and its first check fails on main.

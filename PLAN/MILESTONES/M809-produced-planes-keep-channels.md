@@ -24,13 +24,13 @@ A node with a target-layer knob that also adds its own planes gives those planes
 
 ## Phase 809.1: Audit and decide
 
-- [ ] M809.P1.T1 — Trace the CPU and GPU channel masks for an unlisted produced plane
+- [x] M809.P1.T1 — Trace the CPU and GPU channel masks for an unlisted produced plane
   - files: read-only: `Engine/EffectInstance.cpp` (`getComponentsNeededDefault` ~6470-6560, `getProcessChannelsForPlane` ~6820, the render setup that builds `actionArgs.processChannels` ~3830), `Engine/GpuPlacement.cpp` (~763), `Engine/Nodes/Merge/Merge.cpp` (`addProducedPlanesChannels`)
   - approach: write down, per path, which mask an unlisted produced plane gets and where the node-wide mask is applied on the CPU. Confirm that filling the map for every produced plane in `getComponentsNeededDefault` (whether or not `hasLayerKnob`) makes both paths agree.
   - verify: a Decisions entry with the traced paths and the chosen default
   - size: M
 
-- [ ] M809.P1.T2 — List every node with a layer knob that produces extra planes
+- [x] M809.P1.T2 — List every node with a layer knob that produces extra planes
   - files: read-only: every `addProducedPlanes` override and every `declareLayerKnob` / `LayerPolicy::targetSelect` user under `Engine/Nodes/` (e.g. `Transform/SplineWarp/SplineWarp.cpp`, `Generator/LensFlare.cpp`, `Filter/*`, `Deep/*`)
   - approach: grep both, intersect, and for each node record the produced planes and whether `addProducedPlanesChannels` is overridden.
   - verify: a table in Decisions: node, produced planes, affected today (yes/no), fixed by the engine default (yes/no)
@@ -38,19 +38,19 @@ A node with a target-layer knob that also adds its own planes gives those planes
 
 ## Phase 809.2: Engine default
 
-- [ ] M809.P2.T1 — Failing test: SplineWarp's outputMask plane under a single-channel target layer
+- [x] M809.P2.T1 — Failing test: SplineWarp's outputMask plane under a single-channel target layer
   - files: `Tests/Native/NativeSplineWarp_Test.cpp` (or `SplineWarpKnobs_Test.cpp`), on the F31 branch's SplineWarp fixtures (`SplineWarpTestCurves.h`)
   - approach: a graph with a cookie-cutter curve, the target layer set to a one-channel layer (depth), `outputMask` on a new layer; render the outputMask plane and assert the cutter mask is written on all of its channels, and that `getProcessChannelsForPlane` returns all channels for it. Old gtest rules.
   - verify: the test fails today (mask plane black or narrowed); other SplineWarp tests unaffected
   - size: M
 
-- [ ] M809.P2.T2 — Fill the map for every produced plane
+- [x] M809.P2.T2 — Fill the map for every produced plane
   - files: `Engine/EffectInstance.cpp` (`getComponentsNeededDefault`), `Engine/EffectInstance.h` (doc comment of `addProducedPlanesChannels`), `Engine/Nodes/Generator/LensFlare.{h,cpp}`
   - approach: per P1.T1, after calling `addProducedPlanesChannels`, give every plane in `producedPlanes` without an entry an all-true entry, for nodes with and without a layer knob; keep the call order so overrides win. Remove LensFlare's now-redundant override if tests still pass. Update the header comment ("A plane left out of the map is processed on every channel" becomes true on the CPU too).
   - verify: the P2.T1 test passes; `ctest -R "NativeLensFlare|SplineWarp|NativeMerge"` passes with the LensFlare goldens unchanged
   - size: M
 
-- [ ] M809.P2.T3 — Cover the other nodes the audit found
+- [x] M809.P2.T3 — Cover the other nodes the audit found
   - files: per the P1.T2 table; tests next to each node's existing test file
   - approach: for each node marked affected, add a test with a single-channel target layer asserting its produced plane keeps all channels (CPU, and GPU parity where the node has a GPU path). Nodes not affected need no test.
   - verify: the new tests pass and fail without P2.T2

@@ -8,7 +8,7 @@
 #
 # Usage:
 #   tools/ci/local/build.sh [debug|release|fast] [--tests] [--reconfigure] [--no-ccache-stats]
-#                            [--cmake-arg <arg>]...
+#                            [--cmake-arg <arg>]... [--target <name>]...
 #
 #   debug (default)      -> build/debug,   configured with -DCMAKE_BUILD_TYPE=Debug
 #   release               -> build/release, configured with NO explicit build
@@ -39,6 +39,11 @@
 #                            configures it, later runs with the same args reuse
 #                            it. Under GitHub Actions the tree's path is also
 #                            written to $GITHUB_OUTPUT as build_dir.
+#   --target <name>        -> build only this ninja target (and what it depends
+#                            on) instead of everything. Repeatable. Configure
+#                            is unchanged, and the script has no post-build
+#                            steps, so nothing else is skipped. The tree under
+#                            build/ then holds only those targets' outputs.
 #
 # Environment:
 #   NATRON_BUILD_JOBS=<n>  -> ninja job count. Default: min(nproc - 1,
@@ -105,6 +110,7 @@ RECONFIGURE=0
 SHOW_CCACHE_STATS=1
 WANT_TESTS_FLAG=0
 EXTRA_CMAKE_ARGS=()
+BUILD_TARGETS=()
 # The loop below shifts its arguments away; the container re-exec needs them.
 ORIG_ARGS=("$@")
 
@@ -132,9 +138,17 @@ while [[ $# -gt 0 ]]; do
             EXTRA_CMAKE_ARGS+=("$1")
             shift
             ;;
+        --target)
+            if [[ $# -eq 0 ]]; then
+                echo "build.sh: --target needs an argument" >&2
+                exit 1
+            fi
+            BUILD_TARGETS+=("$1")
+            shift
+            ;;
         *)
             echo "build.sh: unknown argument '${arg}'" >&2
-            echo "usage: build.sh [debug|release|fast] [--tests] [--reconfigure] [--no-ccache-stats] [--cmake-arg <arg>]..." >&2
+            echo "usage: build.sh [debug|release|fast] [--tests] [--reconfigure] [--no-ccache-stats] [--cmake-arg <arg>]... [--target <name>]..." >&2
             exit 1
             ;;
     esac
@@ -437,9 +451,9 @@ fi
 
 echo "== build.sh: building (${BUILD_TYPE}) with ninja -j${JOBS} (${JOBS_SOURCE}), ${LINK_JOBS} link jobs (${LINK_JOBS_SOURCE}) =="
 echo "+ cd ${BUILD_DIR}"
-echo "+ ninja -j${JOBS}"
+echo "+ ninja -j${JOBS}${BUILD_TARGETS[*]:+ ${BUILD_TARGETS[*]}}"
 if [[ -n "${CI:-}" ]]; then free -m; fi
-( cd "${BUILD_DIR}" && ninja -j"${JOBS}" )
+( cd "${BUILD_DIR}" && ninja -j"${JOBS}" "${BUILD_TARGETS[@]}" )
 if [[ -n "${CI:-}" ]]; then free -m; fi
 
 echo "== build.sh: build complete: ${BUILD_DIR} =="

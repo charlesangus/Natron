@@ -753,6 +753,14 @@ class NativeZDefocusGpuWideFftTest
     : public NativeZDefocusGpuTest {
 };
 
+class NativeZDefocusGpuFftBatchTest
+    : public NativeZDefocusGpuTest {
+};
+
+class NativeZDefocusGpuKernelBuildTest
+    : public NativeZDefocusGpuTest {
+};
+
 // Every kernel and output runs on the GPU at any size.
 TEST_F(NativeZDefocusGpuTest, Eligibility)
 {
@@ -1570,7 +1578,7 @@ TEST_F(NativeZDefocusGpuTest, ThinLensProbeReadsOnlyTheSideInputs)
 
 // With every traced kernel gathered by FFT, the GPU's transforms match the CPU's: the wide-halo
 // scene at a sixth of its size, whose caps the smaller transforms hold, with the fill.
-TEST_F(NativeZDefocusGpuTest, TracedWideBokehByFftMatchesTheCpu)
+TEST_F(NativeZDefocusGpuFftBatchTest, TracedWideBokehByFftMatchesTheCpu)
 {
     const FftModeGuard fft(ZDefocusFftMode::Always);
     NodePtr zdefocus = makeWideHaloZDefocus();
@@ -1686,7 +1694,7 @@ TEST_F(NativeZDefocusGpuTest, ApertureLayersRunTableFoundTooBigWhileBuiltFallsBa
 // A kernel wider than one transform is convolved piece by piece, the pieces' blends adding up to
 // the whole kernel's: with the pieces narrowed to a few taps, the small kernels here split as a
 // kernel past the largest transform does, and still match the CPU.
-TEST_F(NativeZDefocusGpuTest, TracedKernelsInPiecesByFftMatchTheCpu)
+TEST_F(NativeZDefocusGpuKernelBuildTest, TracedKernelsInPiecesByFftMatchTheCpu)
 {
     const FftModeGuard fft(ZDefocusFftMode::Always);
     const FftKernelPieceGuard piece(5);
@@ -1725,7 +1733,7 @@ TEST_F(NativeZDefocusGpuTest, TracedKernelsInPiecesByFftMatchTheCpu)
 // The spot mesh's sums and splat over the kernels the cell mask marks, listed on the device, give
 // the pixels the dispatches over every kernel of the build do, bit for bit: a kernel's work writes
 // its own slots alone, and the splat stages only the samples that reach its tile, in order.
-TEST_F(NativeZDefocusGpuTest, TracedMeshesOverListedKernelsGiveTheSamePixelsAsOverAll)
+TEST_F(NativeZDefocusGpuFftBatchTest, TracedMeshesOverListedKernelsGiveTheSamePixelsAsOverAll)
 {
     const FftModeGuard fft(ZDefocusFftMode::Always);
     const FftKernelPieceGuard piece(5);
@@ -1767,7 +1775,7 @@ TEST_F(NativeZDefocusGpuTest, TracedMeshesOverListedKernelsGiveTheSamePixelsAsOv
 // The FFT's blocks are transformed in batches, every pass once for all of a batch's blocks and the
 // blend adding them in order: batches cut short by a small command buffer's work, and blocks one at
 // a time, give the same pixels, and no command buffer holds much past its work.
-TEST_F(NativeZDefocusGpuTest, TracedFftInBatchesGivesTheSamePixelsAsBlockByBlock)
+TEST_F(NativeZDefocusGpuFftBatchTest, TracedFftInBatchesGivesTheSamePixelsAsBlockByBlock)
 {
     // Above any one block's pass on this small source, yet a few blocks' worth, so that the work
     // and not the slab count cuts the batches.
@@ -1814,7 +1822,7 @@ TEST_F(NativeZDefocusGpuTest, TracedFftInBatchesGivesTheSamePixelsAsBlockByBlock
 }
 
 // An abort while the FFT's batches run stops the device within the command buffer it is in.
-TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheFftBatchesRunStopsSoon)
+TEST_F(NativeZDefocusGpuFftBatchTest, AnAbortWhileTheFftBatchesRunStopsSoon)
 {
     const std::uint64_t kBatchWork = (std::uint64_t)1 << 17;
     const int kBatchesBeforeAbort = 3;
@@ -2037,7 +2045,7 @@ TEST_F(NativeZDefocusGpuTest, AnAbortMidRenderStopsBeforeTheNextSlice)
 // The GPU builds every kernel of an aperture with layers on the host before its first dispatch,
 // which at large sizes takes minutes: an abort once the first kernel is built stops the build,
 // leaving kernels for the next frame to build.
-TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
+TEST_F(NativeZDefocusGpuKernelBuildTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
 {
     // The device draws other traced kernels itself, and has no FFT path for these.
     const FftModeGuard fft(ZDefocusFftMode::Never);
@@ -2080,7 +2088,7 @@ TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
 
 // The traced kernels of an aperture with layers the GPU has the host build on as many threads as
 // the scheduler leases it are the ones a single thread builds, so the frame is the same to the bit.
-TEST_F(NativeZDefocusGpuTest, TracedKernelsBuiltOnOneThreadGiveTheSamePixelsAsOnMany)
+TEST_F(NativeZDefocusGpuKernelBuildTest, TracedKernelsBuiltOnOneThreadGiveTheSamePixelsAsOnMany)
 {
     // The device draws other traced kernels itself, and has no FFT path for these.
     const FftModeGuard fft(ZDefocusFftMode::Never);
@@ -2230,7 +2238,7 @@ TEST_F(NativeZDefocusGpuTest, FourKWide22AbortStopsBeforeTheNextSlice)
 #endif // NATRON_HAVE_GPU
 
 // The side inputs are read by the probe before the frame, and the GPU renders with what it read.
-TEST_F(NativeZDefocusGpuTest, ApertureMapMatchesTheCpu)
+TEST_F(NativeZDefocusGpuKernelBuildTest, ApertureMapMatchesTheCpu)
 {
     NodePtr source = makeParitySource();
     NodePtr zdefocus = makeZDefocus(source);

@@ -121,9 +121,21 @@ try:
     require(py_viewer is not None, "the viewer has a Python handle")
     counter = [0]
 
+    found_view = [None]
+
     def view():
+        # Scanning every widget costs the main thread tens of milliseconds on the CI runner, inside
+        # the heartbeat window the seek and cancel phases time, so a view still shown is kept.
+        v = found_view[0]
+        if v is not None:
+            try:
+                if v.isVisible():
+                    return v
+            except RuntimeError:
+                pass
         views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
-        return views[0] if views else None
+        found_view[0] = views[0] if views else None
+        return found_view[0]
 
     def scene_drawn():
         v = view()

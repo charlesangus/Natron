@@ -1138,6 +1138,55 @@ foldNormalMapScale(MtlxExpansion& e, MtlxNode& node, const Classes& classes)
     unitNormalMapScale(node, perAxis);
     return true;
 }
+
+// With no bitangent bound, MoonRay's normalmap takes dPds x N as its bitangent, where MaterialX
+// takes N x dPds, so every normalmap becomes MoonRay's vector2 one with the y of its scale negated.
+// The surfaces' bindNormalMap reads that scale back for the normal dial.
+bool
+flipNormalMapBitangent(MtlxExpansion& e, MtlxNode& node, const Classes& classes)
+{
+    const bool perAxis = node.nodeDef == "ND_normalmap_vector2";
+    node.nodeDef = "ND_normalmap_vector2";
+    const PXR_NS::GfVec2f flip(1.f, -1.f);
+    const auto connection = node.connections.find("scale");
+    if (connection != node.connections.end()) {
+        const std::string multiplyClass = perAxis ? "ND_multiply_vector2" : "ND_multiply_vector2FA";
+        if (!requireClasses(e, classes, { multiplyClass })) {
+            return false;
+        }
+        MtlxNode multiply = helperNode(multiplyClass, "multiply", "vector2");
+        if (perAxis) {
+            multiply.connections["in1"] = connection->second;
+            multiply.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(flip), "vector2", std::string() };
+        } else {
+            multiply.parameters["in1"] = MtlxParameter { PXR_NS::VtValue(flip), "vector2", std::string() };
+            multiply.connections["in2"] = connection->second;
+        }
+        node.parameters.erase("scale");
+        node.connections["scale"] = MtlxConnection { e.addNode("scale_flip", std::move(multiply)), "out" };
+        return true;
+    }
+    PXR_NS::GfVec2f scale(1.f);
+    const auto value = node.parameters.find("scale");
+    if (value != node.parameters.end()) {
+        bool ok = false;
+        scale = vector2Of(value->second.value, &ok);
+        if (!ok) {
+            return e.fail("input 'scale' holds no number");
+        }
+    }
+    node.parameters["scale"] = MtlxParameter { PXR_NS::VtValue(PXR_NS::GfCompMult(scale, flip)), "vector2", std::string() };
+    return true;
+}
+
+bool
+expandNormalMap(MtlxExpansion& e, const Classes& classes)
+{
+    if (!requireClasses(e, classes, { "ND_normalmap_vector2" })) {
+        return false;
+    }
+    return addAdjusted(e, [&e, &classes](MtlxNode& node) { return foldNormalMapScale(e, node, classes) && flipNormalMapBitangent(e, node, classes); });
+}
 } // anon namespace
 
 void
@@ -1179,13 +1228,11 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
             mapping.expand = [classes](MtlxExpansion& e) { return expandTransformMatrixVector2M3(e, classes); };
         } else if (name == "ND_heighttonormal_vector3") {
             mapping.expand = [classes](MtlxExpansion& e) { return expandHeightToNormal(e, classes); };
+        } else if (category == "normalmap") {
+            mapping.target = "ND_normalmap_vector2";
+            mapping.expand = [classes](MtlxExpansion& e) { return expandNormalMap(e, classes); };
         } else if (!installed) {
             continue;
-        } else if (category == "normalmap") {
-            mapping.target = name;
-            mapping.expand = [classes](MtlxExpansion& e) {
-                return addAdjusted(e, [&e, &classes](MtlxNode& node) { return foldNormalMapScale(e, node, classes); });
-            };
         } else if (category == "atan2") {
             mapping.target = name;
             mapping.expand = expandAtan2;

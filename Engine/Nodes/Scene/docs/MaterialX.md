@@ -262,9 +262,13 @@ from closures.
   transforms.
 - **Expansions:** MoonRay maps have one output, so `separate2`, `separate3` and `separate4` become
   one `extract` per connected output. `dot` nodes are removed and their links joined, and an
-  unconnected `dot` becomes a constant of its type. `normalmap` feeds the material's normal input
-  through an `RgbToNormalMap`, after MoonRay's own `normalmap` has turned the tangent-space colour
-  into a render-space normal, which is what MoonRay's normal maps hand the material;
+  unconnected `dot` becomes a constant of its type. Every `normalmap` runs as MoonRay's vector2
+  `normalmap` with the y of its scale negated, since that shader's default bitangent is dPds × N,
+  the mirror of MaterialX's N × dPds: a float scale s becomes (s, −s), a vector2 scale (x, y)
+  becomes (x, −y), and a connected scale goes through a multiply by (1, −1). One feeding a
+  surface's normal input reaches the material through an `RgbToNormalMap`, after that decoder,
+  run at a scale of (1, −1), has turned the tangent-space colour into a render-space normal,
+  which is what MoonRay's normal maps hand the material;
   on `open_pbr_surface`, one on `geometry_coat_normal` feeds the clearcoat's own normal.
   MoonRay's `switch` stops at `in5`, so a constant `which` that selects `in6` to `in10` has that
   input moved to `in1`. The worley `style` input is dropped at its default, the distance style,

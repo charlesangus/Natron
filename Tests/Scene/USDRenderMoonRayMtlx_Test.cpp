@@ -388,6 +388,8 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
             // No MoonRay shader exists for it: the expansion builds it from shifted UV copies of the height.
             adapted = true;
             target.clear();
+        } else if (category == "normalmap") {
+            target = "ND_normalmap_vector2";
         } else if (category == "inside" || category == "outside") {
             target = "ND_" + std::string(category == "inside" ? "outside" : "inside") + shaderClass.substr(3 + category.size());
         }
@@ -1600,8 +1602,10 @@ protected:
         }
         EXPECT_NEAR(risingFactor(expected, tiling), rising, 0.25 * std::fabs(risingFactor(expected, tiling))) << label;
 
-        const int distance = std::abs((int)peakLine(expected) - (int)peakLine(measured));
-        const int wrapped = std::min(distance, kSize - distance);
+        // Every period holds an equal peak, so noise alone picks which one is the brightest.
+        const int period = (int)(kSize / tiling);
+        const int distance = std::abs((int)peakLine(expected) - (int)peakLine(measured)) % period;
+        const int wrapped = std::min(distance, period - distance);
         EXPECT_LE(wrapped, (int)(kSize / (8. * tiling))) << label << ": the brightest line is " << peakLine(measured) << ", expected " << peakLine(expected);
     }
 

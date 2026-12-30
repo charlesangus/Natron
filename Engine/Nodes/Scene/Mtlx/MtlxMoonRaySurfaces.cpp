@@ -598,18 +598,21 @@ public:
         if (!map || map->nodeDef.compare(0, 13, "ND_normalmap_") != 0) {
             return false;
         }
-        if (!_classes.count(map->nodeDef)) {
+        static const char* const kDecoder = "ND_normalmap_vector2";
+        if (!_classes.count(kDecoder)) {
             if (_missing.empty()) {
-                _missing = map->nodeDef;
+                _missing = kDecoder;
             }
             _normalMapped.insert(input);
             return true;
         }
         // MoonRay takes what a NormalMap returns as a render-space normal, so the tangent-space
         // colour goes through MoonRay's own normalmap first, which decodes it against the shading
-        // normal and dPds. Its scale stays 1 because the dial below carries the scale.
+        // normal and dPds. With no bitangent bound, that decoder's bitangent is dPds x N, where
+        // MaterialX's is N x dPds, so its scale of (1, -1) mirrors the green axis back. Its scale
+        // is otherwise 1 because the dial below carries the scale.
         MtlxNode decoder;
-        decoder.nodeDef = map->nodeDef;
+        decoder.nodeDef = kDecoder;
         decoder.category = "normalmap";
         decoder.type = "vector3";
         const auto colour = map->connections.find("in");
@@ -619,29 +622,24 @@ public:
         } else if (value != map->parameters.end()) {
             decoder.parameters["in"] = MtlxParameter { value->second.value, "vector3", value->second.colorSpace };
         }
-        decoder.parameters["scale"] = map->nodeDef == "ND_normalmap_vector2" ? MtlxParameter { VtValue(GfVec2f(1.f)), "vector2", std::string() }
-                                                                             : MtlxParameter { VtValue(1.f), "float", std::string() };
+        decoder.parameters["scale"] = MtlxParameter { VtValue(GfVec2f(1.f, -1.f)), "vector2", std::string() };
         MtlxNode converter;
         converter.nodeDef = "RgbToNormalMap";
         converter.category = "RgbToNormalMap";
         converter.type = "vector3";
         converter.connections["input"] = MtlxConnection { e.addNode(std::string(input) + "_decode", std::move(decoder)), "out" };
         // The dial is one strength for both tangent axes, so a vector2 scale with unequal
-        // components takes their mean.
+        // components takes their mean. The normalmap expansion has already negated the y of the
+        // scale, so it is negated back here.
         float scale = 1.f;
         bool uneven = false;
         const auto amount = map->parameters.find("scale");
         if (map->connections.count("scale")) {
             e.approximate(input);
-        } else if (amount != map->parameters.end()) {
-            const VtValue& v = amount->second.value;
-            if (v.IsHolding<float>()) {
-                scale = v.UncheckedGet<float>();
-            } else if (v.IsHolding<GfVec2f>()) {
-                const GfVec2f& axes = v.UncheckedGet<GfVec2f>();
-                scale = 0.5f * (axes[0] + axes[1]);
-                uneven = axes[0] != axes[1];
-            }
+        } else if (amount != map->parameters.end() && amount->second.value.IsHolding<GfVec2f>()) {
+            const GfVec2f& axes = amount->second.value.UncheckedGet<GfVec2f>();
+            scale = 0.5f * (axes[0] - axes[1]);
+            uneven = axes[0] != -axes[1];
         }
         if (uneven) {
             e.approximate(input);

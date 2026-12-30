@@ -42,8 +42,11 @@ NATRON_NAMESPACE_ENTER
  * a MoonRay attribute of that type takes a value and no connection.
  *
  * separate2/3/4 need no entry: their nodegraphs inline to one ND_extract node per output that is
- * read. normalmap is taken by the surface mappings, which bind it to the material's normal map;
- * its own scale is folded into an encoded normalize it reads, as heighttonormal gives, and left at 1.
+ * read. normalmap becomes MoonRay's ND_normalmap_vector2 with the y of its scale negated, since that
+ * shader's default bitangent is the mirror of MaterialX's; a connected scale goes through a multiply
+ * by (1, -1). Its own scale is first folded into an encoded normalize it reads, as heighttonormal
+ * gives, and left at 1. The surface mappings bind one feeding a surface's normal to the material's
+ * normal map.
  *
  * heighttonormal copies the native nodes of its height that depend on UVs twice, with the UVs one
  * texel further along u and along v (1/2048 where no image size can be read), and builds MaterialX's

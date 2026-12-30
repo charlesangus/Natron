@@ -47,25 +47,25 @@ Selecting a node that has its own transform (USDCamera, USDCard, USDLight, ...) 
 
 ## Phase 1163.2: The selected node owns the handles
 
-- [ ] M1163.P2.T1 — Map a node's prim path into the viewed scene
+- [x] M1163.P2.T1 — Map a node's prim path into the viewed scene
   - files: `Engine/Nodes/Scene/SceneReparentNode.h`/`.cpp` (`mapToInputPath`), `Tests/Scene/` (the test file that covers SceneReparentNode or USDXformPrim)
   - approach: add `mapFromInputPath(inputPath)`, the inverse of `mapToInputPath()`. Graft mode puts the defined path in front. Wrap mode moves paths under the wrapped prim to their new place and returns others unchanged. Return an empty string for invalid paths. Like its inverse, it does not follow Auto Rename; say so in the doc comment.
   - verify: a gtest checks that `mapToInputPath(mapFromInputPath(p)) == p` in graft mode, in wrap mode, for a nested Prim Path and for a path outside the wrapped prim.
   - size: M
 
-- [ ] M1163.P2.T2 — Resolve selected nodes to the prims they place
+- [x] M1163.P2.T2 — Resolve selected nodes to the prims they place
   - files: `Gui/SceneTransformTarget.h`/`.cpp` (beside `findSceneTransformOwner` and `findOwner` ~601), `Tests/SceneGizmo_Test.cpp`
   - approach: add a function taking the viewed node, a node and the viewer's `SceneEvaluationContext`. It returns a status (draggable, not in the scene, no transform, locked, replaced by another node) with the prim path or the replacing node. Walk upstream from the viewed node as `findOwner()` does (visited set, disabled nodes passed through, input 0 alone when wrapping) until it reaches the node, then map its path back down with `mapFromInputPath()`. The node's own path is `getDefinedPrimPath()` for a `SceneReparentNode`, else its Prim Path knob. Take the first path found. Then call `findSceneTransformOwner()` on that path: a different owner means "replaced". Hidden transform knobs mean "no transform"; disabled translate, rotate and scale knobs mean "locked". A USDEditTransform is only checked for being upstream and enabled, as its targets come from `getHandleTarget()`.
   - verify: gtests cover a card viewed directly, under a USDXformPrim, through a USDMerge, inside a group, disabled, not connected, behind a Replace-mode USDEditTransform, behind an Append-mode one (still draggable), and a file USDCamera with Edit Transform off and on.
   - size: L
 
-- [ ] M1163.P2.T3 — Commit drags to named nodes whatever the preference
+- [x] M1163.P2.T3 — Commit drags to named nodes whatever the preference
   - files: `Gui/SceneTransformTarget.h` (`SceneTransformPrim`), `Gui/SceneTransformTarget.cpp` (`commit` ~847, `resolvePlacers` ~954), `Tests/SceneGizmo_Test.cpp`
   - approach: give `SceneTransformPrim` a `NodeWPtr node`, null for a picked prim. A prim that names a node is written to that node through `makeOpEdits()`, before the preference is read. It never falls through to the open edit node or `createEditNode()`. `resolvePlacers()` returns that node too, so `commitPivot()`, `keyTransforms()` and `findPivotOwner()` follow it. Prims without a node keep today's paths unchanged.
   - verify: gtests commit a drag naming a USDCard under each of the three preference values: the card's knobs change, no node is added, and one undo restores them. A drag naming two nodes writes both in one undo step. `keyTransforms()` keys the named node.
   - size: M
 
-- [ ] M1163.P2.T4 — Tell the 3D view which nodes are selected
+- [x] M1163.P2.T4 — Tell the 3D view which nodes are selected
   - files: `Gui/ViewerTab.cpp` (`createSceneViewport` ~1655-1850), `Gui/SceneViewport.h`/`.cpp` (beside `setTransformNodeProvider` ~23042)
   - approach: add `setSelectedNodesProvider()`, which returns the activated nodes selected in the graph the user last selected in (`Gui::getLastSelectedGraph()`, else the graph of the viewer's own group), the last selected one last. Repaint on `NodeGraph::selectionChanged`, including for graphs opened later. Read the provider at paint and at press, as the other providers are. Publish the resolved targets as a `natronSceneTransformNodes` property for GUI tests, beside `natronSceneTransformHandles`.
   - verify: `python3 tools/ci/local/syntax-check.py` passes on the touched files. A gtest on `SceneViewport` with a stub provider sees the published property follow it.
@@ -104,3 +104,4 @@ Selecting a node that has its own transform (USDCamera, USDCard, USDLight, ...) 
 - 2026-12-29 (user) — The selected node always wins over a picked prim: one rule for what a drag edits.
 - 2026-12-29 — A selected USDEditTransform uses its op handles, not the selection handles: its one transform applies in each matched prim's own frame, which the selection preview would show wrongly (code finding).
 - 2026-12-30 — P1.T1 (43bba426ed): `findOwnerOp` returns nothing when the owner's translate knob is disabled, so a file camera with Edit Transform off keeps today's USDEditTransform fallback until Phase 2 replaces it with "no handles, plus a message". The volume case hand-builds the single-matrix prim USDVolume writes, because USDVolume needs a grid file to write one.
+- 2026-12-30 — P2.T1-T4: added `setEvaluationContextProvider()` on the viewport (it had no evaluation context of its own). P2.T4 reads the selected-node provider at paint only; filling `SceneTransformPrim::node` at press and caching resolution move to P2.T5. Replace/Append resolution tests reuse the fixture cube.

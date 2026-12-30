@@ -391,6 +391,7 @@ set(Tests_SOURCES
     TimeVaryingLayers_Test.cpp
     TrackerLayer_Test.cpp
     Tracker_Test.cpp
+    OnTheFlyPlanes_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
     UdimTileVersion_Test.cpp

@@ -4046,15 +4046,12 @@ EffectInstance::Implementation::tiledRenderingFunctor(const RectToRender& rectTo
     }
 } // EffectInstance::tiledRenderingFunctor
 
-// The channels the node processes on the given output plane: the layer knob's bits for that
-// plane, else the node-wide bits (nodes without a layer knob, and planes rendered because the
-// selection resolved to nothing).
-static std::bitset<4>
-processChannelsForPlane(const EffectInstance::ProcessChannelsPerPlaneMap& perPlane,
-                        const ImageLayerDesc& plane,
-                        const std::bitset<4>& defaultChannels)
+std::bitset<4>
+EffectInstance::processChannelsForPlane(const ProcessChannelsPerPlaneMap& perPlane,
+                                        const ImageLayerDesc& plane,
+                                        const std::bitset<4>& defaultChannels)
 {
-    EffectInstance::ProcessChannelsPerPlaneMap::const_iterator found = perPlane.find(plane);
+    ProcessChannelsPerPlaneMap::const_iterator found = perPlane.find(plane);
 
     return found == perPlane.end() ? defaultChannels : found->second;
 }
@@ -4443,7 +4440,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
         if (!multiPlanar) {
             assert( !it->empty() );
             tls->currentRenderArgs.outputLayerBeingRendered = it->front().first;
-            actionArgs.processChannels = processChannelsForPlane(layers.processChannelsPerPlane, it->front().first, processChannels);
+            actionArgs.processChannels = EffectInstance::processChannelsForPlane(layers.processChannelsPerPlane, it->front().first, processChannels);
         }
         actionArgs.outputLayers = *it;
 
@@ -4560,7 +4557,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
         // of plane L the node does not process come from the preferred input's plane L, with
         // L's own bits: one bitset and one source image for every plane would shuffle planes.
         const ImagePtr originalInputImage = findInputImageForPlane(tls->currentRenderArgs.inputImages, preferredInput, it->first);
-        const std::bitset<4> planeProcessChannels = processChannelsForPlane(layers.processChannelsPerPlane, it->first, processChannels);
+        const std::bitset<4> planeProcessChannels = EffectInstance::processChannelsForPlane(layers.processChannelsPerPlane, it->first, processChannels);
 
         // The other half of the host-owned "(Un)premult by": the plug-in was handed a source
         // divided by unPremultDivisorImage, so multiply what it rendered back by the same
@@ -4586,6 +4583,13 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
                     it->second.tmpImage->convertToFormat(it->second.tmpImage->getBounds(), channelForAlphaForPlane(it->first), false, it->second.renderMappedImage.get());
                 } else {
                     it->second.renderMappedImage->pasteFrom(*(it->second.tmpImage), it->second.tmpImage->getBounds(), false);
+                }
+                if (layers.onTheFlyPlanes) {
+                    std::lock_guard<std::mutex> l(layers.onTheFlyPlanes->lock);
+                    std::map<ImageLayerDesc, EffectInstance::OnTheFlyPlane>::iterator plane = layers.onTheFlyPlanes->planes.find(it->first);
+                    if ((plane != layers.onTheFlyPlanes->planes.end()) && (plane->second.image == it->second.renderMappedImage)) {
+                        plane->second.renderedRects.push_back(it->second.tmpImage->getBounds());
+                    }
                 }
             }
         } else {
@@ -4747,74 +4751,82 @@ EffectInstance::allocateImageLayerAndSetInThreadLocalStorage(const ImageLayerDes
     assert(!tls->currentRenderArgs.outputLayers.empty());
 
     const EffectInstance::LayerToRender& firstLayer = tls->currentRenderArgs.outputLayers.begin()->second;
-    bool useCache = firstLayer.fullscaleImage->usesBitMap() || firstLayer.downscaleImage->usesBitMap();
+    const OnTheFlyCachedPlanesPtr& onTheFlyPlanes = tls->currentRenderArgs.onTheFlyPlanes;
+    bool useCache = onTheFlyPlanes && (firstLayer.fullscaleImage->usesBitMap() || firstLayer.downscaleImage->usesBitMap());
     if ( getNode()->getPluginID().rfind("uk.co.thefoundry.furnace", 0) != std::string::npos ) {
         // Furnace plug-ins are bugged and do not render properly both layers, just wipe the image.
         useCache = false;
     }
     const ImagePtr& img = firstLayer.fullscaleImage->usesBitMap() ? firstLayer.fullscaleImage : firstLayer.downscaleImage;
-    ImageParamsPtr params = img->getParams();
     EffectInstance::LayerToRender p;
-    bool ok = allocateImageLayer(img->getKey(),
-                                 tls->currentRenderArgs.rod,
-                                 tls->currentRenderArgs.renderWindowPixel,
-                                 tls->currentRenderArgs.renderWindowPixel,
-                                 false /*isProjectFormat*/,
-                                 layer,
-                                 img->getBitDepth(),
-                                 img->getFieldingOrder(),
-                                 img->getPixelAspectRatio(),
-                                 img->getMipmapLevel(),
-                                 false,
-                                 img->getParams()->getStorageInfo().mode,
-                                 useCache,
-                                 &p.fullscaleImage,
-                                 &p.downscaleImage);
-    if (!ok) {
-        return ImagePtr();
-    } else {
-        p.renderMappedImage = p.downscaleImage;
-        p.isAllocatedOnTheFly = true;
+    p.isAllocatedOnTheFly = true;
+    if (useCache) {
+        // Made unpublished, like the requested planes, so that no other render reads it before this one has succeeded
+        // and an abort leaves nothing in the cache. Its bounds are those of the requested plane being rendered, which
+        // span every tile of this render.
+        std::lock_guard<std::mutex> l(onTheFlyPlanes->lock);
+        OnTheFlyPlane& plane = onTheFlyPlanes->planes[layer];
+        if (!plane.image) {
+            ImagePtr unused;
+            if (!allocateImageLayer(img->getKey(),
+                                    tls->currentRenderArgs.rod,
+                                    img->getBounds(),
+                                    img->getBounds(),
+                                    false /*isProjectFormat*/,
+                                    layer,
+                                    img->getBitDepth(),
+                                    img->getFieldingOrder(),
+                                    img->getPixelAspectRatio(),
+                                    img->getMipmapLevel(),
+                                    false,
+                                    img->getParams()->getStorageInfo().mode,
+                                    true /*createInCache*/,
+                                    &unused,
+                                    &plane.image,
+                                    true /*unpublished*/)) {
+                onTheFlyPlanes->planes.erase(layer);
 
-        /*
-         * Allocate a temporary image for rendering only if using cache
-         */
-        if (useCache) {
-#ifdef BOOST_NO_CXX11_VARIADIC_TEMPLATES
-            p.tmpImage.reset(new Image(p.renderMappedImage->getComponents(),
-                                       p.renderMappedImage->getRoD(),
-                                       tls->currentRenderArgs.renderWindowPixel,
-                                       p.renderMappedImage->getMipmapLevel(),
-                                       p.renderMappedImage->getPixelAspectRatio(),
-                                       p.renderMappedImage->getBitDepth(),
-                                       p.renderMappedImage->getFieldingOrder(),
-                                       false /*useBitmap*/,
-                                       img->getParams()->getStorageInfo().mode));
-#else
-            p.tmpImage = std::make_shared<Image>(p.renderMappedImage->getComponents(),
-                                                 p.renderMappedImage->getRoD(),
-                                                 tls->currentRenderArgs.renderWindowPixel,
-                                                 p.renderMappedImage->getMipmapLevel(),
-                                                 p.renderMappedImage->getPixelAspectRatio(),
-                                                 p.renderMappedImage->getBitDepth(),
-                                                 p.renderMappedImage->getFieldingOrder(),
-                                                 false /*useBitmap*/,
-                                                 img->getParams()->getStorageInfo().mode);
-#endif
-        } else {
-            p.tmpImage = p.renderMappedImage;
-        }
-        tls->currentRenderArgs.outputLayers.insert(std::make_pair(layer, p));
-        if (useCache && tls->currentRenderArgs.onTheFlyPlanes) {
-            std::lock_guard<std::mutex> l(tls->currentRenderArgs.onTheFlyPlanes->lock);
-            tls->currentRenderArgs.onTheFlyPlanes->images.push_back(p.fullscaleImage);
-            if (p.downscaleImage != p.fullscaleImage) {
-                tls->currentRenderArgs.onTheFlyPlanes->images.push_back(p.downscaleImage);
+                return ImagePtr();
             }
         }
-
-        return p.downscaleImage;
+        p.fullscaleImage = plane.image;
+        p.downscaleImage = plane.image;
+        p.renderMappedImage = plane.image;
+        // The plug-in writes its render window here, and the render pastes it into the private image once the action
+        // has returned.
+        p.tmpImage = std::make_shared<Image>(plane.image->getComponents(),
+                                             plane.image->getRoD(),
+                                             tls->currentRenderArgs.renderWindowPixel,
+                                             plane.image->getMipmapLevel(),
+                                             plane.image->getPixelAspectRatio(),
+                                             plane.image->getBitDepth(),
+                                             plane.image->getFieldingOrder(),
+                                             false /*useBitmap*/,
+                                             img->getParams()->getStorageInfo().mode);
+    } else {
+        if (!allocateImageLayer(img->getKey(),
+                                tls->currentRenderArgs.rod,
+                                tls->currentRenderArgs.renderWindowPixel,
+                                tls->currentRenderArgs.renderWindowPixel,
+                                false /*isProjectFormat*/,
+                                layer,
+                                img->getBitDepth(),
+                                img->getFieldingOrder(),
+                                img->getPixelAspectRatio(),
+                                img->getMipmapLevel(),
+                                false,
+                                img->getParams()->getStorageInfo().mode,
+                                false /*createInCache*/,
+                                &p.fullscaleImage,
+                                &p.downscaleImage)) {
+            return ImagePtr();
+        }
+        p.renderMappedImage = p.downscaleImage;
+        p.tmpImage = p.renderMappedImage;
     }
+    tls->currentRenderArgs.outputLayers.insert(std::make_pair(layer, p));
+
+    return p.tmpImage;
 } // allocateImageLayerAndSetInThreadLocalStorage
 
 void
@@ -7141,9 +7153,7 @@ EffectInstance::getComponentsNeededDefault(double time, ViewIdx view,
                 producedPlanes.push_back(*it);
             }
         }
-        if (!hasLayerKnob) {
-            addProducedPlanesChannels(time, view, outputPlanes, processChannelsPerPlane);
-        }
+        addProducedPlanesChannels(time, view, outputPlanes, processChannelsPerPlane);
     }
 
     processChannels->set();
@@ -7155,6 +7165,16 @@ EffectInstance::getComponentsNeededDefault(double time, ViewIdx view,
         for (ProcessChannelsPerPlaneMap::const_iterator it = processChannelsPerPlane->begin(); it != processChannelsPerPlane->end(); ++it) {
             *processChannels |= it->second;
         }
+    }
+
+    // A produced plane is the effect's own output, not a plane the layer knob chose, so the knob's
+    // channel buttons say nothing about it: without an entry the render would take the node-wide
+    // bits, which the GPU path, reading the map, never does. Filled after the node-wide bits so
+    // they still describe only the planes the knob or the effect chose channels for.
+    std::bitset<4> allChannels;
+    allChannels.set();
+    for (std::list<ImageLayerDesc>::const_iterator it = producedPlanes.begin(); it != producedPlanes.end(); ++it) {
+        processChannelsPerPlane->insert(std::make_pair(*it, allChannels));
     }
 
     int maxInput = getNInputs();

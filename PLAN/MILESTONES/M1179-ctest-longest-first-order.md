@@ -20,7 +20,7 @@ PR CI's debug ctest leg runs `ctest -j 4` with no cost data, so ctest schedules 
 
 ## Phase 1179.1: Seed ctest's cost data
 
-- [ ] M1179.P1.T1 — Add a `costdata` subcommand to ctest-costs.py
+- [x] M1179.P1.T1 — Add a `costdata` subcommand to ctest-costs.py
   - files: tools/ci/local/ctest-costs.py
   - approach: `costdata --build-dir <dir> [--table Tests/ctest-costs.tsv]` lists the build's tests with `ctest --show-only=json-v1`, the same call `assign` makes. It then writes `Testing/Temporary/CTestCostData.txt` in ctest's format: one `<name> 1 <seconds>` line per test, then a `---` line, with no failed-test list after it. Tests missing from the table get the table's median. It overwrites any existing file. Stdlib only, matching the rest of the script.
   - verify: In a configured build tree, after `costdata`, `ctest -N` still lists every test. The file holds one line per test from `ctest -N`, plus the `---` line. `ctest -j 4 -R '^(RawLargeTest|AbortableRenderInfoTest)$'` starts RawLargeTest first.

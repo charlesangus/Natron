@@ -63,7 +63,7 @@ The `heavy` list is explicit and measured. It is seeded with every suite over 45
   - approach: When any nightly test job fails, the script finds the open issue labelled `nightly-failure`, or creates it. It posts a comment with the failing suites (from each job's `LastTestsFailed.log`, uploaded as an artifact), the run URL and the commit range since the last green nightly (`gh run list --workflow nightly.yml --status success`). When the run is green and an issue is open, it comments "green at <sha>" and closes it. A `--dry-run` flag prints the comment and makes no API calls. shellcheck-clean.
   - verify: shellcheck and actionlint pass. `--dry-run` against a saved failing `LastTestsFailed.log` prints the expected body. On the branch run from M1180.P2.T1, the green path finds no open issue and makes no API call.
   - size: M
-- [ ] M1180.P2.T3 — Document the tiers
+- [x] M1180.P2.T3 — Document the tiers
   - files: tools/ci/remote/README.md, Tests/SuiteProperties.cmake header comment (already written in M1180.P1.T1; cross-reference only)
   - approach: Add a "Test tiers" section covering:
     - Which workflow runs what: PR CI `-LE heavy` debug; gates full fast or release; nightly full release with GPU off, plus heavy with GPU on.

@@ -321,6 +321,9 @@ public:
     // How many syncs brought the viewed geometry's layers to a new detail in place.
     U64 getRefreshCount() const;
 
+    // How many details editStage() collected the viewed geometry's labels from, which it does only for a label shown.
+    U64 getLabelCollectCount() const;
+
     /**
      * @brief The prims those in-place edits rebuilt rather than edited: the geometry layer's prims
      * they resynced, and the guide prims they added or removed. A point edit rebuilds none.

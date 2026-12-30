@@ -3506,6 +3506,8 @@ struct GeoDisplay::Implementation {
     int viewHeight = 0;
     // Bumped when the pointer or view moves while a guide is shown near the pointer.
     U64 pointerVersion = 0;
+    // The details editStage() collected the viewed geometry's labels from.
+    U64 labelCollects = 0;
     // The world size of one logical pixel at the depth the view turns about; 0 before any view.
     double viewScale = 0.;
     std::map<std::string, GeoGuideSummary> guideSummary;
@@ -4582,13 +4584,19 @@ GeoDisplay::editGeometry(SceneStage& stage,
         }
         anyGuideOwed = anyGuideOwed || guideOwed[g] || anyNearOwed;
     }
+    // A hidden kind is still owed, so that labels of an older detail are cleared, but has nothing
+    // to collect; showing it again changes its key, which collects it from the detail then viewed.
     std::array<bool, eLabelCount> labelOwed;
+    std::array<bool, eLabelCount> labelCollect;
     std::array<std::vector<double>, eLabelCount> labelKeys;
-    bool anyLabelOwed = false;
+    bool anyLabelOwed = false, anyLabelCollect = false;
     for (int k = 0; k < eLabelCount; ++k) {
+        const ViewerMarkerEnum marker = kLabelKinds[k].marker;
         labelKeys[k] = labelKey(LabelKindEnum(k), ctx, componentVersion);
         labelOwed[k] = detailsChanged || (labelKeys[k] != _imp->authoredLabelKeys[k]);
+        labelCollect[k] = labelOwed[k] && (displayed.shown[marker] || selected.shown[marker]);
         anyLabelOwed = anyLabelOwed || labelOwed[k];
+        anyLabelCollect = anyLabelCollect || labelCollect[k];
     }
     const bool highlightOwed = inputs.geometry || inputs.packed || inputs.groups || (options.highlightGroups != _imp->authoredOptions.highlightGroups);
     const bool packedOwed = inputs.geometry || inputs.packed;
@@ -4728,6 +4736,7 @@ GeoDisplay::editGeometry(SceneStage& stage,
     MarkerGuides guides;
     ExtraGuides extras;
     LabelSets labels;
+    U64 labelCollects = 0;
     std::vector<GeoIndex> selectedPoints;
     {
         LabelAnchors anchors;
@@ -4742,12 +4751,13 @@ GeoDisplay::editGeometry(SceneStage& stage,
             if (highlightOwed || packedOwed) {
                 collectExtraGuides(detail, options, highlightOwed, packedOwed, &extras);
             }
-            if (anyLabelOwed) {
-                collectLabels(detail, ctx, labelOwed, &anchors);
+            if (anyLabelCollect) {
+                collectLabels(detail, ctx, labelCollect, &anchors);
+                ++labelCollects;
             }
         }
         for (int k = 0; k < eLabelCount; ++k) {
-            if (labelOwed[k]) {
+            if (labelCollect[k]) {
                 for (int bucket = 0; bucket < kBucketCount; ++bucket) {
                     labels[k][bucket] = bucketLabels(std::move(anchors[k][bucket]));
                 }
@@ -5193,6 +5203,7 @@ GeoDisplay::editGeometry(SceneStage& stage,
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         _imp->converts.swap(converts);
+        _imp->labelCollects += labelCollects;
         _imp->visualiserLabels.resize(visualiserCount);
         for (std::size_t i = 0; i < visualiserCount; ++i) {
             if (visualiserOwed[i] || visualiserGone[i]) {
@@ -5259,6 +5270,14 @@ U64
 GeoDisplay::getRefreshCount() const
 {
     return _imp->refreshes;
+}
+
+U64
+GeoDisplay::getLabelCollectCount() const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->labelCollects;
 }
 
 U64

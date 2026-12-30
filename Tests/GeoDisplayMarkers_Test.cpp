@@ -729,6 +729,226 @@ TEST_F(GeoDisplayMarkersTest, NearPointerLabelsOnDenseGeometryReachEveryNearbyPo
     EXPECT_EQ(labels.kinds["pointNumbers"], expected);
 }
 
+namespace {
+
+// @p side by @p side points one apart on the z = 0 plane, point i * side + j at (x + j, y + i)
+// with a point uv of (j, i) / (side - 1), and a quad over each four neighbouring points, quad
+// r * (side - 1) + c having point r * side + c as its first corner.
+GeoDetailConstPtr
+makeUVGrid(int side,
+           double x,
+           double y)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(GeoIndex(side) * side);
+    GeoAttribute& uv = b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "uv", eGeoStorageFloat32, 2, eGeoTypeInfoNone, false });
+    for (int i = 0; i < side; ++i) {
+        for (int j = 0; j < side; ++j) {
+            const GeoOffset p = first + GeoOffset(i) * side + j;
+            b.setPointPosition(p, x + j, y + i, 0.);
+            uv.set<float>(std::size_t(p), float(j) / float(side - 1), 0);
+            uv.set<float>(std::size_t(p), float(i) / float(side - 1), 1);
+        }
+    }
+    std::vector<std::int32_t> counts;
+    std::vector<GeoOffset> corners;
+    for (int i = 0; i + 1 < side; ++i) {
+        for (int j = 0; j + 1 < side; ++j) {
+            const GeoOffset p = first + GeoOffset(i) * side + j;
+            counts.push_back(4);
+            corners.insert(corners.end(), { p, p + 1, p + side + 1, p + side });
+        }
+    }
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+const ViewerMarkerEnum kLabelMarkers[] = { eViewerMarkerPointNumbers, eViewerMarkerPointPositions, eViewerMarkerPointUVs, eViewerMarkerPrimitiveNumbers,
+                                           eViewerMarkerVertexNumbers };
+
+// Shows every label in the Displayed category, each with @p visibility.
+GeoDisplayOptions
+allLabels(ViewerMarkerVisibilityEnum visibility = eViewerMarkerVisibilityAlways)
+{
+    GeoDisplayOptions options;
+    ViewerMarkerSettings& displayed = options.markers.categories[eViewerMarkerCategoryDisplayed];
+    for (ViewerMarkerEnum marker : kLabelMarkers) {
+        displayed.shown[marker] = true;
+        displayed.visibility[marker] = visibility;
+    }
+
+    return options;
+}
+
+std::string
+labelNumbers(double a,
+             double b)
+{
+    return (QString::number(a, 'f', 3) + QString::fromUtf8(", ") + QString::number(b, 'f', 3)).toStdString();
+}
+
+std::string
+labelNumbers(double a,
+             double b,
+             double c)
+{
+    return labelNumbers(a, b) + ", " + QString::number(c, 'f', 3).toStdString();
+}
+
+// Expects one label of @p kind reading @p text, painted by @p view where (x, y, 0) lands.
+void
+expectLabel(const GeoLabelPaint& paint,
+            const TopView& view,
+            const std::string& kind,
+            const std::string& text,
+            double x,
+            double y)
+{
+    int found = 0;
+    for (const GeoLabelPaint::Label& label : paint.labels) {
+        if ((label.kind != kind) || (label.text.toStdString() != text)) {
+            continue;
+        }
+        ++found;
+        EXPECT_NEAR(label.x, (x * view.m[0] + view.m[12] + 1.) * 0.5 * view.size, 1e-3) << kind << " " << text;
+        EXPECT_NEAR(label.y, (1. - (y * view.m[5] + view.m[13])) * 0.5 * view.size, 1e-3) << kind << " " << text;
+    }
+    EXPECT_EQ(found, 1) << kind << " " << text;
+}
+
+} // namespace
+
+TEST_F(GeoDisplayMarkersTest, ShownLabelsAreUnchangedAcrossAMove)
+{
+    const int side = 4;
+    const int points = side * side, quads = (side - 1) * (side - 1);
+    const TopView view(8., 80);
+    _display.setOptions(allLabels());
+    for (const std::array<double, 2>& at : { std::array<double, 2> { 1., 1. }, std::array<double, 2> { 3., 2.5 } }) {
+        SCOPED_TRACE(labelNumbers(at[0], at[1]));
+        serve(makeUVGrid(side, at[0], at[1]));
+        sync();
+        GeoLabelPaint labels;
+        labels.keepLabels = true;
+        EXPECT_EQ(paint(view, &labels), 3 * points + quads + 4 * quads);
+        EXPECT_EQ(labels.kinds["pointNumbers"], points);
+        EXPECT_EQ(labels.kinds["pointPositions"], points);
+        EXPECT_EQ(labels.kinds["pointUVs"], points);
+        EXPECT_EQ(labels.kinds["primitiveNumbers"], quads);
+        EXPECT_EQ(labels.kinds["vertexNumbers"], 4 * quads);
+        EXPECT_EQ(labels.labels.size(), std::size_t(3 * points + quads + 4 * quads));
+
+        expectLabel(labels, view, "pointNumbers", "0", at[0], at[1]);
+        expectLabel(labels, view, "pointNumbers", "15", at[0] + 3., at[1] + 3.);
+        expectLabel(labels, view, "pointPositions", labelNumbers(at[0] + 1., at[1] + 2., 0.), at[0] + 1., at[1] + 2.);
+        expectLabel(labels, view, "pointUVs", labelNumbers(1. / 3., 1. / 3.), at[0] + 1., at[1] + 1.);
+        expectLabel(labels, view, "pointUVs", labelNumbers(1., 0.), at[0] + 3., at[1]);
+        expectLabel(labels, view, "primitiveNumbers", "4", at[0] + 1.5, at[1] + 1.5);
+        expectLabel(labels, view, "primitiveNumbers", "8", at[0] + 2.5, at[1] + 2.5);
+    }
+}
+
+TEST_F(GeoDisplayMarkersTest, SelectedOnlyLabelsAreUnchangedAcrossAMove)
+{
+    const int side = 4;
+    const TopView view(8., 80);
+    _display.setOptions(allLabels(eViewerMarkerVisibilitySelectedOnly));
+    GeoComponentSelection selection;
+    selection.type = eGeoComponentPoints;
+    selection.elements = { 0, 5 };
+    _display.setComponentState(eGeoComponentPoints, selection);
+    for (const std::array<double, 2>& at : { std::array<double, 2> { 1., 1. }, std::array<double, 2> { 3., 2.5 } }) {
+        SCOPED_TRACE(labelNumbers(at[0], at[1]));
+        serve(makeUVGrid(side, at[0], at[1]));
+        sync();
+        GeoLabelPaint labels;
+        labels.keepLabels = true;
+        // Point 0 is a corner of one quad and point 5 of four; no quad is selected.
+        EXPECT_EQ(paint(view, &labels), 2 * 3 + 5);
+        EXPECT_EQ(labels.kinds["pointNumbers"], 2);
+        EXPECT_EQ(labels.kinds["pointPositions"], 2);
+        EXPECT_EQ(labels.kinds["pointUVs"], 2);
+        EXPECT_EQ(labels.kinds["primitiveNumbers"], 0);
+        EXPECT_EQ(labels.kinds["vertexNumbers"], 5);
+
+        expectLabel(labels, view, "pointNumbers", "0", at[0], at[1]);
+        expectLabel(labels, view, "pointNumbers", "5", at[0] + 1., at[1] + 1.);
+        expectLabel(labels, view, "pointPositions", labelNumbers(at[0] + 1., at[1] + 1., 0.), at[0] + 1., at[1] + 1.);
+        expectLabel(labels, view, "pointUVs", labelNumbers(0., 0.), at[0], at[1]);
+    }
+}
+
+TEST_F(GeoDisplayMarkersTest, AMoveWithEveryLabelHiddenCollectsNoLabels)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    serve(GeoSceneIndexFixtures::makeQuadGrid(448, 0.));
+    sync();
+    const U64 collected = _display.getLabelCollectCount();
+    const U64 refreshes = _display.getRefreshCount();
+    serve(GeoSceneIndexFixtures::makeQuadGrid(448, 1.));
+    sync();
+    EXPECT_GT(_display.getRefreshCount(), refreshes);
+    EXPECT_EQ(_display.getLabelCollectCount(), collected);
+    EXPECT_EQ(collected, 0u);
+    _display.setGeometrySceneIndex(nullptr);
+}
+
+TEST_F(GeoDisplayMarkersTest, ALabelTurnedOnIsCollectedFromTheDetailAlreadyViewed)
+{
+    const int side = 4;
+    const TopView view(8., 80);
+    serve(makeUVGrid(side, 1., 1.));
+    sync();
+    const U64 collected = _display.getLabelCollectCount();
+
+    GeoDisplayOptions options;
+    options.markers.categories[eViewerMarkerCategoryDisplayed].shown[eViewerMarkerPointNumbers] = true;
+    _display.setOptions(options);
+    sync();
+    EXPECT_EQ(_display.getLabelCollectCount(), collected + 1);
+    GeoLabelPaint labels;
+    EXPECT_EQ(paint(view, &labels), side * side);
+    EXPECT_EQ(labels.kinds["pointNumbers"], side * side);
+}
+
+TEST_F(GeoDisplayMarkersTest, ALabelShownAgainAfterAHiddenMoveIsAtTheMovedPositions)
+{
+    const int side = 4;
+    const TopView view(8., 80);
+    GeoDisplayOptions shown;
+    shown.markers.categories[eViewerMarkerCategoryDisplayed].shown[eViewerMarkerPointNumbers] = true;
+    _display.setOptions(shown);
+    serve(makeUVGrid(side, 1., 1.));
+    sync();
+    {
+        GeoLabelPaint labels;
+        EXPECT_EQ(paint(view, &labels), side * side);
+    }
+
+    _display.setOptions(GeoDisplayOptions());
+    sync();
+    const U64 collected = _display.getLabelCollectCount();
+    serve(makeUVGrid(side, 3., 2.5));
+    sync();
+    EXPECT_EQ(_display.getLabelCollectCount(), collected);
+
+    _display.setOptions(shown);
+    sync();
+    EXPECT_EQ(_display.getLabelCollectCount(), collected + 1);
+    GeoLabelPaint labels;
+    labels.keepLabels = true;
+    EXPECT_EQ(paint(view, &labels), side * side);
+    EXPECT_EQ(labels.kinds["pointNumbers"], side * side);
+    ASSERT_EQ(labels.labels.size(), std::size_t(side * side));
+    for (int i = 0; i < side; ++i) {
+        for (int j = 0; j < side; ++j) {
+            expectLabel(labels, view, "pointNumbers", std::to_string(i * side + j), 3. + j, 2.5 + i);
+        }
+    }
+}
+
 TEST_F(GeoDisplayMarkersTest, PscaleOnlyChangeRebuildsNoGuide)
 {
     const GeoDetailConstPtr quad = makeQuad();

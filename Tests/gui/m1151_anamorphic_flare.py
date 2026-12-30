@@ -13,12 +13,18 @@ of lit pixels. At least one region of GHOST_REGION_MIN pixels or more must have 
 (width / height) outside [ASPECT_ROUND_MIN, ASPECT_ROUND_MAX], which a spherical lens's round ghosts
 never leave. The first pass forces the CPU when GPU compute is ready, and a second pass forces the GPU.
 
+Streak checks, on the CPU: with Isolate Ghost on and Ghost = STREAK_GHOST, a ghost bouncing within
+the front cylinders that images a point light to a line, the largest lit region at Light Size 0 is
+the point light's line. At Light Size STREAK_LIGHT_SIZE degrees the largest region must be a
+horizontal streak: aspect above STREAK_ASPECT_MIN, height above STREAK_HEIGHT_MIN pixels and taller
+than the point light's line. The frame is saved as m1151_streak.png.
+
 GPU checks, only when natron.log says GPU compute is ready and LensFlare has an Execution knob: the
 GPU frame has stretched ghosts too, and its mean absolute difference from the CPU frame is at most
 GPU_MEAN_ERROR_MAX (0-255 per channel).
 
-Screenshots (one file each, in $NATRON_GUI_TEST_OUT): m1151_browser.png, m1151_flare_cpu.png and,
-when the GPU pass runs, m1151_flare_gpu.png.
+Screenshots (one file each, in $NATRON_GUI_TEST_OUT): m1151_browser.png, m1151_flare_cpu.png,
+m1151_streak.png and, when the GPU pass runs, m1151_flare_gpu.png.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080:
     NATRON_GUI_TEST_OUT=build/m1151-gui GUI_TEST_TIMEOUT=600 Tests/gui/run-gui-test.sh Tests/gui/m1151_anamorphic_flare.py <AppImage>
@@ -48,6 +54,12 @@ GHOST_REGION_MIN = 150
 ASPECT_ROUND_MIN = 0.85
 ASPECT_ROUND_MAX = 1.18
 GPU_MEAN_ERROR_MAX = 6.0
+# Drawn at half of a 1920x1080 format, about the viewer's size at Fit, this ghost is a 234x3 px line
+# at Light Size 0 and a 235x14 px streak at 0.2 degrees, as wide and as high at a quarter of GHOST_GAIN.
+STREAK_GHOST = 20
+STREAK_LIGHT_SIZE = 0.2
+STREAK_ASPECT_MIN = 4.0
+STREAK_HEIGHT_MIN = 2
 FLAT_STDDEV_MIN = 4.0
 OUTPUT_FLARE = 1
 EXECUTION = {"cpu": 1, "gpu": 2}
@@ -309,6 +321,53 @@ try:
                  "" if widest is None else ", least round %dx%d px" % (widest[1], widest[2])))
         return lit
 
+    def largest_region(node, gain):
+        """The (pixel count, width, height) of the largest lit region of the ghosts at GHOST_GAIN, or None."""
+        gain.set(0.0, 0.0, 0.0, 1.0)
+        dark_ok = yield from wait_rendered()
+        dark = grab_viewer()
+        gain.set(GHOST_GAIN, GHOST_GAIN, GHOST_GAIN, 1.0)
+        lit_ok = yield from wait_rendered()
+        lit = grab_viewer()
+        if not (dark_ok and lit_ok):
+            report("NOTE the viewer was still rendering after %d s" % int(RENDER_TIMEOUT_S))
+        error = gt.node_error(node)
+        check(not error, "the isolated ghost renders without an error (%r)" % error)
+        mask = lit_mask(lit, dark)
+        if mask is None:
+            check(False, "the lit and no-light frames could be compared")
+            return None, lit
+        found = regions(mask)
+        return (max(found, key=lambda r: r[0]) if found else None), lit
+
+    def render_streak(node, output, gain):
+        isolate = node.getParam("isolateGhost")
+        ghost = node.getParam("ghost")
+        size = node.getParam("lightSize")
+        require(isolate is not None and ghost is not None, "LensFlare has the isolateGhost and ghost knobs")
+        require(size is not None, "LensFlare has a lightSize knob")
+        output.setValue(OUTPUT_FLARE)
+        isolate.setValue(True)
+        ghost.setValue(STREAK_GHOST)
+        size.setValue(0.0)
+        point, _ = yield from largest_region(node, gain)
+        check(point is not None, "ghost %d of a point light is lit" % STREAK_GHOST)
+        size.setValue(STREAK_LIGHT_SIZE)
+        streak, lit = yield from largest_region(node, gain)
+        save_image(lit, "m1151_streak")
+        require(streak is not None, "ghost %d is lit at Light Size %g" % (STREAK_GHOST, STREAK_LIGHT_SIZE))
+        count, width, height = streak
+        report("NOTE ghost %d: point light %s, Light Size %g degrees %dx%d px"
+               % (STREAK_GHOST, "unlit" if point is None else "%dx%d px" % (point[1], point[2]), STREAK_LIGHT_SIZE, width, height))
+        check(width / float(height) > STREAK_ASPECT_MIN, "the streak is horizontal: %dx%d px, aspect %.1f, want above %.1f"
+              % (width, height, width / float(height), STREAK_ASPECT_MIN))
+        check(height > STREAK_HEIGHT_MIN, "the streak is %d px high, want above %d" % (height, STREAK_HEIGHT_MIN))
+        if point is not None:
+            check(height > point[2], "Light Size %g makes the line taller: %d px, %d px for a point light"
+                  % (STREAK_LIGHT_SIZE, height, point[2]))
+        size.setValue(0.0)
+        isolate.setValue(False)
+
     def steps():
         gt.section("setup")
         ok = yield ("until", lambda: graph_view() is not None, STARTUP_TIMEOUT_S)
@@ -364,6 +423,11 @@ try:
             if use_gpu:
                 execution.setValue(EXECUTION[device])
             frames[device] = yield from render_device(node, output, gain, device)
+
+        gt.section("streak")
+        if use_gpu:
+            execution.setValue(EXECUTION["cpu"])
+        yield from render_streak(node, output, gain)
 
         if use_gpu:
             gt.section("parity")

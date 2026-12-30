@@ -21,6 +21,11 @@ struct GhostJob
     // DiscMesh::triangleArea of the grid.
     float triangleArea;
     uint reserved;
+    // GhostGrid::sourceJacobian: how the ghost's image moves, in mm per radian, as the light turns.
+    float jacobianXU;
+    float jacobianXV;
+    float jacobianYU;
+    float jacobianYV;
 };
 
 // Optics::TraceResult on the image plane: position, direction, rrel, reflectance and the stop crossing.

@@ -23,6 +23,7 @@
 // ***** END PYTHON BLOCK *****
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <climits>
@@ -825,6 +826,77 @@ TEST(LensFlareGhosts, TraceGhostMeshesTracesEveryWavelength)
 
     EXPECT_FALSE(traceGhostMeshes(system, grids, direction, TriangleSettings(), 4, [] { return true; }, &meshes));
     EXPECT_TRUE(meshes.empty());
+}
+
+namespace {
+
+std::vector<GhostMesh>
+litMeshes(const Prescription& p,
+          const Vec3& direction)
+{
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+    PreprocessSettings settings;
+    settings.cullPercentage = 0.;
+    const std::vector<GhostGrid> grids = preprocess(system, direction, settings);
+    std::vector<GhostMesh> meshes;
+    EXPECT_TRUE(traceGhostMeshes(system, grids, direction, TriangleSettings(), 4, std::function<bool()>(), &meshes));
+    EXPECT_EQ(meshes.size(), grids.size());
+    std::vector<GhostMesh> lit;
+    for (size_t i = 0; i < meshes.size() && i < grids.size(); ++i) {
+        EXPECT_EQ(meshes[i].sourceJacobian, grids[i].sourceJacobian);
+        if (!meshes[i].indices.empty()) {
+            lit.push_back(meshes[i]);
+        }
+    }
+
+    return lit;
+}
+
+} // namespace
+
+TEST(LensFlareGhosts, OnAxisSourceJacobianIsAnIsotropicScale)
+{
+    // A rotationally symmetric lens moves an on-axis light's ghosts alike along x and y, and never
+    // across.
+    const std::vector<GhostMesh> meshes = litMeshes(lens("dgauss50"), Vec3 { 0., 0., 1. });
+    ASSERT_FALSE(meshes.empty());
+    for (const GhostMesh& mesh : meshes) {
+        SCOPED_TRACE("ghost " + std::to_string(mesh.ghostIndex));
+        const std::array<double, 4>& j = mesh.sourceJacobian;
+        const double scale = std::max(std::fabs(j[0]), std::fabs(j[3]));
+        EXPECT_GT(scale, 0.);
+        EXPECT_NEAR(j[0], j[3], 0.02 * scale);
+        EXPECT_NEAR(j[1], 0., 1e-3 * scale);
+        EXPECT_NEAR(j[2], 0., 1e-3 * scale);
+        EXPECT_GT(mesh.triangleArea, 0.);
+        ASSERT_EQ(mesh.orientations.size(), mesh.wavelengths[0].position.size());
+        bool oriented = false;
+        for (std::uint32_t bits : mesh.orientations) {
+            oriented = oriented || bits != 0u;
+            EXPECT_NE(bits & 3u, 3u);
+        }
+        EXPECT_TRUE(oriented);
+    }
+}
+
+TEST(LensFlareGhosts, AnamorphicSourceJacobianIsStretched)
+{
+    const Prescription p = databaseLens("Panavision/c50-50mm-t2.3");
+    const std::vector<GhostMesh> meshes = litMeshes(p, diagonalLight(p));
+    ASSERT_FALSE(meshes.empty());
+    double stretch = 0.;
+    for (const GhostMesh& mesh : meshes) {
+        const std::array<double, 4>& j = mesh.sourceJacobian;
+        for (double x : j) {
+            EXPECT_TRUE(std::isfinite(x));
+        }
+        const double a = std::fabs(j[0]);
+        const double b = std::fabs(j[3]);
+        if (a > 0. && b > 0.) {
+            stretch = std::max(stretch, std::max(a / b, b / a));
+        }
+    }
+    EXPECT_GT(stretch, 4.);
 }
 
 namespace {

@@ -22,6 +22,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -408,4 +409,131 @@ TEST(LensFlareRaster, AbortStopsTheRaster)
     const WhiteDisc white;
     std::vector<float> rgb((size_t)kSize * kSize * 3, 0.f);
     EXPECT_FALSE(rasteriseGhosts({ disc }, white.image(), { Rgb { 1., 1., 1. } }, unitSettings(), 4, [] { return true; }, rgb.data()));
+}
+
+namespace {
+
+// Every vertex of an n x n grid on the segment from (12, 38.3) to (88, 59.7): a ghost whose image
+// has collapsed to a tilted line, each of its 2 * n * n triangles carrying cellArea of light.
+GhostMesh
+collapsedGrid(int n,
+              double cellArea)
+{
+    std::vector<Vec2> pixels;
+    for (int j = 0; j <= n; ++j) {
+        for (int i = 0; i <= n; ++i) {
+            const double t = (i + 0.37 * j) / (n * 1.37);
+            pixels.push_back(Vec2 { 12. + 76. * t, 38.3 + 21.4 * t });
+        }
+    }
+    std::vector<int> indices;
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            const int a = j * (n + 1) + i;
+            indices.insert(indices.end(), { a, a + 1, a + n + 2, a, a + n + 2, a + n + 1 });
+        }
+    }
+    GhostMesh mesh = meshAt(0, pixels, indices);
+    mesh.triangleArea = cellArea;
+
+    return mesh;
+}
+
+// A triangle of zero height along y = 50.2, carrying 2.5 mm squared of light.
+GhostMesh
+flatTriangle()
+{
+    GhostMesh mesh = meshAt(0, { { 20.3, 50.2 }, { 80.6, 50.2 }, { 47.1, 50.2 } }, { 0, 1, 2 });
+    mesh.triangleArea = 2.5;
+
+    return mesh;
+}
+
+int
+litRows(const std::vector<float>& rgb)
+{
+    int rows = 0;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            if (red(rgb, x, y) > 0.f) {
+                ++rows;
+                break;
+            }
+        }
+    }
+
+    return rows;
+}
+
+} // namespace
+
+TEST(LensFlareRaster, CollapsedGhostKeepsItsLight)
+{
+    const int n = 8;
+    const double cellArea = 0.25;
+    GhostMesh mesh = collapsedGrid(n, cellArea);
+    mesh.sourceJacobian = { 0., 0., 0., 50. };
+    const double beam = cellArea * 2 * n * n;
+    for (double size : { 0., 0.05, 0.1 }) {
+        RasterSettings settings = unitSettings();
+        settings.lightSize = size;
+        const std::vector<float> rgb = render({ mesh }, settings);
+        EXPECT_NEAR(channelSum(rgb, 0), beam, 0.03 * beam) << "light size " << size;
+    }
+}
+
+TEST(LensFlareRaster, LineGrowsWithLightSize)
+{
+    // dy/dv of 50 mm per radian on a 1 px per mm film: a light of radius r spreads the line over
+    // 2 * 50 * r pixels of height.
+    GhostMesh mesh = flatTriangle();
+    mesh.sourceJacobian = { 0., 0., 0., 50. };
+    int previous = 0;
+    for (double size : { 0., 0.05, 0.1, 0.2 }) {
+        RasterSettings settings = unitSettings();
+        settings.lightSize = size;
+        const int rows = litRows(render({ mesh }, settings));
+        EXPECT_GT(rows, previous) << "light size " << size;
+        EXPECT_NEAR(rows, std::max(1., 2. * 50. * size), 1.5) << "light size " << size;
+        previous = rows;
+    }
+}
+
+TEST(LensFlareRaster, ZeroLightSizeIgnoresTheSourceJacobian)
+{
+    GhostMesh moving = collapsedGrid(8, 0.25);
+    moving.sourceJacobian = { -248., -3.6, 2.4, 50.6 };
+    GhostMesh still = moving;
+    still.sourceJacobian = { 0., 0., 0., 0. };
+    const std::vector<float> a = render({ moving }, unitSettings());
+    const std::vector<float> b = render({ still }, unitSettings());
+    EXPECT_GT(channelSum(a, 0), 0.);
+    EXPECT_EQ(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)), 0);
+}
+
+TEST(LensFlareRaster, WideTrianglesAreNotWidened)
+{
+    const std::vector<Vec2> corners { { 10.2, 12.7 }, { 80.6, 20.1 }, { 35.3, 88.4 } };
+    const GhostMesh plain = meshAt(0, corners, { 0, 1, 2 });
+    GhostMesh carried = plain;
+    carried.triangleArea = 1e6;
+    const std::vector<float> a = render({ plain }, unitSettings());
+    const std::vector<float> b = render({ carried }, unitSettings());
+    EXPECT_EQ(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)), 0);
+}
+
+TEST(LensFlareRaster, FoldsAreNotWidened)
+{
+    RasterSettings settings = unitSettings();
+    settings.lightSize = 0.1;
+    GhostMesh oneWinding = flatTriangle();
+    oneWinding.sourceJacobian = { 0., 0., 0., 50. };
+    oneWinding.orientations.assign(3, 1u);
+    EXPECT_GT(channelSum(render({ oneWinding }, settings), 0), 0.);
+
+    // Both windings at a corner put the triangle on a fold, where it is drawn as traced: a zero
+    // height lights nothing.
+    GhostMesh folded = oneWinding;
+    folded.orientations[1] = 3u;
+    EXPECT_EQ(channelSum(render({ folded }, settings), 0), 0.);
 }

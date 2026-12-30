@@ -133,6 +133,11 @@ struct GhostGrid {
     // variation of the triangle areas on the image plane.
     double meanIntensity = 0.;
     double areaVariation = 0.;
+    // How the ghost's image moves on the sensor as the light turns, in mm per radian: { dx/du, dx/dv,
+    // dy/du, dy/dv } for unit tangents u and v at right angles to the light's direction. A light of
+    // angular radius r spreads the ghost over this map of a disc of radius r. 0 when no ray of the
+    // ghost lands at the three directions measured.
+    std::array<double, 4> sourceJacobian { 0., 0., 0., 0. };
 
     // Front-surface position of a point given in the grid's unrotated, uncentred frame.
     Vec2 position(const Vec2& local) const;
@@ -243,6 +248,15 @@ bool preprocessGhosts(const Optics::TraceSystem& system,
                       const std::function<bool()>& aborted,
                       std::vector<GhostGrid>* survivors);
 
+// GhostGrid::sourceJacobian of grid at the system's wavelengthIndex: the mean displacement of the
+// image of the rays inside the ghost (raysInsideGhost) between direction and two directions turned
+// by a small angle along u and v, over that angle.
+std::array<double, 4> sourceJacobian(const Optics::TraceSystem& system,
+                                     const GhostGrid& grid,
+                                     const Optics::Vec3& direction,
+                                     int wavelengthIndex,
+                                     double fStop);
+
 struct TriangleSettings {
     // The smallest traced triangle area, as a fraction of the area its grid triangle starts with.
     double minArea = 0.01;
@@ -253,6 +267,13 @@ struct TriangleSettings {
 // The brightness of a triangle from the positions of its three traced rays: the grid triangle's
 // area over the traced one (floored by minArea), times the sliver fade. 0 for a degenerate one.
 double triangleIntensity(const Vec2& a, const Vec2& b, const Vec2& c, double originalArea, const TriangleSettings& settings);
+
+// Whether a traced triangle is neither floored by minArea nor faded at all by minSliver, so that its
+// winding tells which way the ghost's image lies at its corners.
+bool triangleHealthy(const Vec2& a, const Vec2& b, const Vec2& c, double originalArea, const TriangleSettings& settings);
+
+// The wavelengths GhostMesh::orientations has room for.
+constexpr int kOrientationWavelengths = 16;
 
 // One ghost at one wavelength, one entry per grid vertex.
 struct GhostWavelengthMesh {
@@ -278,6 +299,16 @@ struct GhostMesh {
     std::vector<int> indices;
     // Per wavelength of the system.
     std::vector<GhostWavelengthMesh> wavelengths;
+    // DiscMesh::triangleArea of the grid: the front-surface area, in mm squared, each triangle
+    // carries the light of. 0 leaves every triangle shaded by its vertex intensities alone.
+    double triangleArea = 0.;
+    // GhostGrid::sourceJacobian.
+    std::array<double, 4> sourceJacobian { 0., 0., 0., 0. };
+    // Per grid vertex, empty for none known: bit 2w is set when a kept triangle healthy at wavelength
+    // w (triangleHealthy) has the vertex as a corner and runs anticlockwise on the sensor, bit 2w + 1
+    // when one runs clockwise, for the first kOrientationWavelengths wavelengths. A vertex with both
+    // bits lies on a fold of the ghost's image.
+    std::vector<std::uint32_t> orientations;
 };
 
 // rays[w] is the grid's trace at wavelength w, in DiscMesh vertex order.

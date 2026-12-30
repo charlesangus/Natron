@@ -34,6 +34,8 @@ RWStructuredBuffer<uint> counts;
 RWStructuredBuffer<uint> indices;
 // One VkDrawIndexedIndirectCommand per ghost.
 RWStructuredBuffer<uint> commands;
+// GhostMesh::orientations of global vertex v; zero before lensflare_prim_weights.
+RWStructuredBuffer<uint> orientations;
 
 struct PrimPass
 {
@@ -91,6 +93,25 @@ float triangleIntensity(float2 a, float2 b, float2 c, float originalArea, float 
     return intensity * fade;
 }
 
+// LensFlareGhosts::triangleHealthy.
+bool triangleHealthy(float2 a, float2 b, float2 c, float originalArea, float minArea, float minSliver)
+{
+    const float area = abs(doubleArea(a, b, c)) / 2.0;
+    if (!(area > 0.0) || area < minArea * originalArea)
+    {
+        return false;
+    }
+    const float2 ab = b - a;
+    const float2 bc = c - b;
+    const float2 ca = a - c;
+    const float squares = dot(ab, ab) + dot(bc, bc) + dot(ca, ca);
+    const float quality = squares > 0.0 ? 4.0 * 1.73205080756887729 * area / squares : 0.0;
+    return quality >= minSliver;
+}
+
+// LensFlareGhosts::kOrientationWavelengths: two bits each in a uint.
+static const uint kOrientationWavelengths = 16;
+
 bool rayUsable(TracedRay r)
 {
     return r.valid != 0 && !isinf(r.reflectance) && !isnan(r.reflectance);
@@ -117,6 +138,7 @@ void lensflare_prim_weights(uint3 tid : SV_DispatchThreadID)
 
     bool usable = wavelengthCount > 0;
     bool housed = false;
+    uint windings = 0;
     for (uint w = 0; w < wavelengthCount; ++w)
     {
         const TracedRay a = rays[w * vertexTotal + corners.x];
@@ -127,8 +149,14 @@ void lensflare_prim_weights(uint3 tid : SV_DispatchThreadID)
         {
             housed = housed || insideClearApertures(a.rrel) || insideClearApertures(b.rrel)
                 || insideClearApertures(c.rrel);
-            intensity = triangleIntensity(
-                float2(a.x, a.y), float2(b.x, b.y), float2(c.x, c.y), job.triangleArea, minArea, minSliver);
+            const float2 pa = float2(a.x, a.y);
+            const float2 pb = float2(b.x, b.y);
+            const float2 pc = float2(c.x, c.y);
+            intensity = triangleIntensity(pa, pb, pc, job.triangleArea, minArea, minSliver);
+            if (w < kOrientationWavelengths && triangleHealthy(pa, pb, pc, job.triangleArea, minArea, minSliver))
+            {
+                windings |= (doubleArea(pa, pb, pc) < 0.0 ? 1u : 2u) << (2 * w);
+            }
         }
         else
         {
@@ -147,6 +175,12 @@ void lensflare_prim_weights(uint3 tid : SV_DispatchThreadID)
         indices[first] = corners.x;
         indices[first + 1] = corners.y;
         indices[first + 2] = corners.z;
+        if (windings != 0)
+        {
+            InterlockedOr(orientations[corners.x], windings);
+            InterlockedOr(orientations[corners.y], windings);
+            InterlockedOr(orientations[corners.z], windings);
+        }
     }
 }
 

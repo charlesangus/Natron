@@ -410,6 +410,34 @@ TEST(LensFlareUsdLights, APointLightHasOneSampleAndADiskLightHasOcclusionSamples
     }
 }
 
+TEST(LensFlareUsdLights, ShapedLightsHaveTheAngularRadiusOfTheirShape)
+{
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = cameraStage("LensFlareUsdLightsSizes", &layer);
+    PXR_NS::UsdLuxSphereLight point = sphereAt(stage, "/Point", PXR_NS::GfVec3d(-1., 0., -10.));
+    point.CreateTreatAsPointAttr().Set(true);
+    sphereAt(stage, "/Sphere", PXR_NS::GfVec3d(0., 1., -10.));
+    PXR_NS::UsdLuxDiskLight disk = PXR_NS::UsdLuxDiskLight::Define(stage, PXR_NS::SdfPath("/Disk"));
+    disk.CreateRadiusAttr().Set(1.f);
+    disk.AddTranslateOp().Set(PXR_NS::GfVec3d(1., 0., -10.));
+
+    LensFlareUsdLights::Settings settings = settingsAt(1.);
+    settings.occlusionSamples = 16;
+    LensFlareUsdLights::Result result;
+    std::string error;
+    ASSERT_TRUE(LensFlareUsdLights::collect(payload(layer, 0x1a70010ULL), settings, &result, &error)) << error;
+    const LensFlareUsdLights::Light* pointLight = findLight(result, "/Point");
+    const LensFlareUsdLights::Light* sphereLight = findLight(result, "/Sphere");
+    const LensFlareUsdLights::Light* diskLight = findLight(result, "/Disk");
+    ASSERT_TRUE(pointLight != nullptr);
+    ASSERT_TRUE(sphereLight != nullptr);
+    ASSERT_TRUE(diskLight != nullptr);
+    EXPECT_EQ(0., pointLight->angularRadius);
+    // About radius / distance: the camera sees the 0.1 sphere and the 1 disk from about 10 away.
+    EXPECT_NEAR(0.01, sphereLight->angularRadius, 0.001);
+    EXPECT_NEAR(0.1, diskLight->angularRadius, 0.01);
+}
+
 TEST(LensFlareUsdLights, WithNoDepthNothingIsHidden)
 {
     LensFlareUsdLights::Light light;

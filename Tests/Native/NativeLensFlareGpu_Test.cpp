@@ -510,9 +510,13 @@ expectTriangleWeights(gpu::GpuRuntime& vk, const std::string& id, const Prescrip
     ASSERT_TRUE(downloadAll(vk, triangles.counts, trace.ghostCount, counts));
     ASSERT_TRUE(downloadAll(vk, triangles.indices, 3 * (size_t)trace.triangleTotal, indices));
     ASSERT_TRUE(downloadAll(vk, triangles.commands, 5 * (size_t)trace.ghostCount, commands));
+    std::vector<uint32_t> orientations;
+    ASSERT_TRUE(downloadAll(vk, triangles.orientations, trace.vertexTotal, orientations));
 
     size_t survivors = 0;
     size_t weighed = 0;
+    size_t oriented = 0;
+    size_t orientationMismatches = 0;
     for (size_t g = 0; g < grids.size(); ++g) {
         SCOPED_TRACE("ghost " + std::to_string(grids[g].ghostIndex));
         const GhostGrid& grid = grids[g];
@@ -533,6 +537,12 @@ expectTriangleWeights(gpu::GpuRuntime& vk, const std::string& id, const Prescrip
 
         EXPECT_EQ(cpuMesh.indices.size() / 3, (size_t)counts[g]);
         survivors += counts[g];
+
+        ASSERT_EQ(onGpuRays.orientations.size(), vertexCount);
+        for (size_t v = 0; v < vertexCount; ++v) {
+            oriented += onGpuRays.orientations[v] != 0u;
+            orientationMismatches += onGpuRays.orientations[v] != orientations[record.vertexOffset + v];
+        }
 
         EXPECT_EQ(commands[5 * g], 3 * counts[g]);
         EXPECT_EQ(commands[5 * g + 1], kInstances);
@@ -591,8 +601,11 @@ expectTriangleWeights(gpu::GpuRuntime& vk, const std::string& id, const Prescrip
         }
     }
     EXPECT_GT(survivors, (size_t)0);
-    std::printf("[  PARITY  ] %s: %zu ghosts, %zu kept triangles, %zu weights compared\n", id.c_str(), grids.size(),
-                survivors, weighed);
+    EXPECT_GT(oriented, (size_t)0);
+    // A triangle at the edge of triangleHealthy can fall either side of it in float.
+    EXPECT_LE(orientationMismatches, oriented / 100 + 2) << oriented << " vertices oriented";
+    std::printf("[  PARITY  ] %s: %zu ghosts, %zu kept triangles, %zu weights compared, %zu of %zu orientations differ\n",
+                id.c_str(), grids.size(), survivors, weighed, orientationMismatches, oriented);
 }
 
 } // namespace
@@ -637,6 +650,8 @@ struct RasterCase {
     // A lens of the archive in place of dgauss50.
     const char* lensId = nullptr;
     int maxDivisions = LensFlareGhosts::PreprocessSettings().maxDivisions;
+    // RasterSettings::lightSize, in radians.
+    double lightSize = 0.;
 };
 
 // A smooth ring that dims towards the edge, so the lookup's bilinear weights all show.
@@ -696,6 +711,7 @@ expectRasterParity(gpu::GpuRuntime& vk, const RasterCase& c)
     cpuSettings.subWavelengths = kRasterSubWavelengths;
     cpuSettings.supersample = c.supersample;
     cpuSettings.wireframe = c.wireframe;
+    cpuSettings.lightSize = c.lightSize;
     if (c.isolate) {
         cpuSettings.isolateGhost = std::max_element(grids.begin(), grids.end(), [](const GhostGrid& a, const GhostGrid& b) {
                                        return a.meanIntensity < b.meanIntensity;
@@ -715,6 +731,7 @@ expectRasterParity(gpu::GpuRuntime& vk, const RasterCase& c)
     gpuSettings.supersample = cpuSettings.supersample;
     gpuSettings.wireframe = cpuSettings.wireframe;
     gpuSettings.isolateGhost = cpuSettings.isolateGhost;
+    gpuSettings.lightSize = cpuSettings.lightSize;
     const uint32_t samples = gpu::lensFlareSampleCount((uint32_t)traced.size(), kRasterSubWavelengths);
     ASSERT_EQ((size_t)samples, colours.size());
 
@@ -863,6 +880,21 @@ TEST(LensFlareGpu, RasterMatchesTheCpuForAnAnamorphicLens)
     c.direction = offAxis();
     c.lensId = "Panavision/c50-50mm-t2.3";
     c.maxDivisions = 16;
+    expectRasterParity(runtime->runtime(), c);
+}
+
+TEST(LensFlareGpu, RasterMatchesTheCpuForAnAnamorphicLensWithALightSize)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime) || !canBlendFloat(runtime->runtime())) {
+        return;
+    }
+    RasterCase c;
+    c.name = "anamorphic off axis, light size 0.25 degrees";
+    c.direction = offAxis();
+    c.lensId = "Panavision/c50-50mm-t2.3";
+    c.maxDivisions = 16;
+    c.lightSize = 0.25 * std::numbers::pi / 180.;
     expectRasterParity(runtime->runtime(), c);
 }
 

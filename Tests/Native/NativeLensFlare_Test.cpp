@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <list>
 #include <map>
@@ -276,12 +277,15 @@ TEST_F(NativeLensFlareTest, KnobsHaveTheirDefaults)
         { kLensFlareParamCullPercentage, 0.5 },
         { kLensFlareParamGhostDistance, 2. },
         { kLensFlareParamGhostVignette, 0.1 },
+        { kLensFlareParamLightSize, 0. },
     };
     for (const auto& entry : doubles) {
         KnobDoublePtr knob = findKnob<KnobDouble>(node, entry.name);
         ASSERT_TRUE(knob != nullptr) << entry.name;
         EXPECT_EQ(entry.value, knob->getDefaultValue(0)) << entry.name;
     }
+
+    EXPECT_EQ(std::string("Light Size"), findKnob<KnobDouble>(node, kLensFlareParamLightSize)->getLabel());
 
     const char* const bools[] = { kLensFlareParamIsolateGhost, kLensFlareParamWireframe };
     for (const char* name : bools) {
@@ -1687,7 +1691,7 @@ TEST_F(NativeLensFlareTest, AnamorphicGhostsAreElongatedAndSphericalOnesRound)
         ASSERT_TRUE(node != nullptr);
         isolateGhosts(node, anamorphic, x, y);
         // The brightest ghosts bounce only between the front cylinders, which have no power in y: they focus to
-        // lines a pixel high whose sliver triangles fade out, so the search reaches the ghosts of the rear group.
+        // lines a pixel high, too thin to measure, so the search reaches the ghosts of the rear group.
         const std::vector<int> ghosts = brightestGhosts(anamorphic, x, y, 16);
         ASSERT_FALSE(ghosts.empty());
         int lit = 0;
@@ -1721,4 +1725,52 @@ TEST_F(NativeLensFlareTest, AnamorphicGhostsAreElongatedAndSphericalOnesRound)
         }
         EXPECT_GT(measured, 0);
     }
+}
+
+TEST_F(NativeLensFlareTest, LightSizeGivesAnamorphicLinesHeightWithoutTracing)
+{
+    resetProject(Format(kGhostFrame.x1, kGhostFrame.y1, kGhostFrame.x2, kGhostFrame.y2, "nativeLensFlareLightSize", 1.));
+    appPTR->clearAllCaches();
+    const char* const anamorphic = "Panavision/c50-50mm-t2.3";
+    const double x = kGhostFrame.width() / 2. + 80.;
+    const double y = kGhostFrame.height() / 2. + 50.;
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    isolateGhosts(node, anamorphic, x, y);
+
+    // The ghost of a point light drawn as the longest thin horizontal line.
+    int line = -1;
+    GhostBox point;
+    for (const int ghost : brightestGhosts(anamorphic, x, y, 16)) {
+        const GhostBox box = isolatedGhostBox(node, ghost);
+        if (box.lit && !box.touchesEdge && box.height <= 4 && box.width >= 60 && box.width > point.width) {
+            line = ghost;
+            point = box;
+        }
+    }
+    ASSERT_GE(line, 0) << "no ghost of a point light is a thin line";
+    ASSERT_TRUE(setKnobValues(node, kLensFlareParamGhost, { (double)line }));
+    const std::list<ImageLayerDesc> flare { LensFlare::outputLayer(eLensFlareOutputFlare) };
+    const std::vector<RenderedPlane> before = renderLayers(node, kGhostFrame, flare);
+    ASSERT_EQ(1u, before.size());
+
+    const std::uint64_t traces = LensFlare::traceCount();
+    int previous = point.height;
+    // On this 384 px frame the lines are about 7 px high at 0.25 degrees and 13 px at 0.5.
+    for (const double size : { 0.25, 0.5 }) {
+        ASSERT_TRUE(setKnobValues(node, kLensFlareParamLightSize, { size }));
+        const GhostBox box = isolatedGhostBox(node, line);
+        ASSERT_TRUE(box.lit) << size;
+        EXPECT_GT(box.height, previous + 2) << size << " degrees: " << box.width << " x " << box.height;
+        EXPECT_GT(box.aspect(), 3.) << size << " degrees: " << box.width << " x " << box.height;
+        previous = box.height;
+    }
+    EXPECT_EQ(traces, LensFlare::traceCount());
+
+    // Back at 0 the line is drawn exactly as before.
+    ASSERT_TRUE(setKnobValues(node, kLensFlareParamLightSize, { 0. }));
+    const std::vector<RenderedPlane> after = renderLayers(node, kGhostFrame, flare);
+    ASSERT_EQ(1u, after.size());
+    ASSERT_EQ(before[0].pixels.size(), after[0].pixels.size());
+    EXPECT_EQ(0, std::memcmp(before[0].pixels.data(), after[0].pixels.data(), before[0].pixels.size() * sizeof(float)));
 }

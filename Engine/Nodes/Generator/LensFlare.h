@@ -95,6 +95,7 @@
 #define kLensFlareDefaultDiagramHeight 1024
 
 #define kLensFlareParamOutput "output"
+#define kLensFlareParamLightSize "lightSize"
 #define kLensFlareOutputComp "comp"
 #define kLensFlareOutputFlare "flare"
 #define kLensFlareOutputStarburst "starburst"
@@ -191,6 +192,8 @@ struct LensFlareOp {
         int diagramWidth;
         int diagramHeight;
         LensFlareOutputEnum output;
+        // Degrees.
+        double lightSize;
         double ghostDistance;
         double ghostVignette;
         int ghostResolution;
@@ -312,6 +315,7 @@ struct LensFlareOp {
     KnobIntWPtr diagramDivisions;
     KnobIntWPtr diagramSize;
     KnobChoiceWPtr output;
+    KnobDoubleWPtr lightSize;
     KnobDoubleWPtr ghostDistance;
     KnobDoubleWPtr ghostVignette;
     KnobChoiceWPtr ghostResolution;

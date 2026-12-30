@@ -75,8 +75,12 @@ struct GpuLensFlareGhost {
     float axisY;
     float triangleArea;
     uint32_t reserved;
+    float jacobianXU;
+    float jacobianXV;
+    float jacobianYU;
+    float jacobianYV;
 };
-static_assert(sizeof(GpuLensFlareGhost) == 48);
+static_assert(sizeof(GpuLensFlareGhost) == 64);
 
 // Mirrors TracedRay in Kernels/lensflare_mesh.slang: a TraceResult on the image plane.
 struct GpuLensFlareRay {
@@ -274,6 +278,8 @@ struct GpuLensFlareTriangles {
     // One VkDrawIndexedIndirectCommand per ghost: its kept triangles, instanceCount instances, firstIndex
     // 3 * triangleOffset and vertexOffset 0.
     GpuBuffer commands;
+    // GhostMesh::orientations of each global vertex.
+    GpuBuffer orientations;
     uint32_t instanceCount = 0;
 };
 
@@ -303,6 +309,8 @@ struct GpuLensFlareRasterSettings {
     bool wireframe = false;
     // A GhostGrid::ghostIndex; -1 draws every ghost.
     int isolateGhost = -1;
+    // LensFlareRaster::RasterSettings::lightSize of the light recordLensFlareRaster() draws.
+    double lightSize = 0.;
 };
 
 // LensFlareRaster::sampleCount.
@@ -326,9 +334,12 @@ struct GpuLensFlareRasterPass {
     uint32_t imageWidth = 0;
     uint32_t imageHeight = 0;
     uint32_t slotBase = 0;
-    uint32_t reserved = 0;
+    float lightSize = 0.f;
+    float minFootprint = 1.f;
+    uint32_t reserved0 = 0;
+    uint32_t reserved1 = 0;
 };
-static_assert(sizeof(GpuLensFlareRasterPass) == 64);
+static_assert(sizeof(GpuLensFlareRasterPass) == 80);
 
 // Mirrors DownsamplePass in Kernels/lensflare_downsample.slang.
 struct GpuLensFlareDownsamplePass {
@@ -373,6 +384,8 @@ struct GpuLensFlareRasterLight {
     const GpuLensFlareTrace* trace = nullptr;
     const GpuLensFlareTriangles* triangles = nullptr;
     std::vector<std::array<double, 3>> colours;
+    // LensFlareRaster::RasterSettings::lightSize: the light's angular radius in radians.
+    double lightSize = 0.;
 };
 
 // recordLensFlareRaster() of several lights into one attachment, in the order given, as LensFlare adds each light's

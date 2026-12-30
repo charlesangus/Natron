@@ -972,8 +972,95 @@ preprocessGhosts(const Optics::TraceSystem& system,
     }
 
     *survivors = selectGhosts(grids, stats, settings);
+    parallelForOnGlobalPool((int)survivors->size(), maxThreads, [&](int i) {
+        if (stopped.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (aborted && aborted()) {
+            stopped.store(true, std::memory_order_relaxed);
+            return;
+        }
+        GhostGrid& grid = (*survivors)[i];
+        grid.sourceJacobian = sourceJacobian(system, grid, direction, wavelengthIndex, settings.fStop);
+    });
+    if (stopped.load() || (aborted && aborted())) {
+        survivors->clear();
+
+        return false;
+    }
 
     return true;
+}
+
+std::array<double, 4>
+sourceJacobian(const Optics::TraceSystem& system,
+               const GhostGrid& grid,
+               const Optics::Vec3& direction,
+               int wavelengthIndex,
+               double fStop)
+{
+    // Wide enough that the rounding of the traced positions stays well below the displacement, and
+    // narrow next to the angular sizes of lights.
+    constexpr double kStep = 1e-3;
+    std::array<double, 4> jacobian { 0., 0., 0., 0. };
+    const double length = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
+    if (!(length > 0.) || !std::isfinite(length)) {
+        return jacobian;
+    }
+    const Optics::Vec3 d { direction.x / length, direction.y / length, direction.z / length };
+    // u is the sensor's x made perpendicular to d, or its y when d lies along x.
+    Optics::Vec3 u { 1. - d.x * d.x, -d.x * d.y, -d.x * d.z };
+    double uLength = std::sqrt(u.x * u.x + u.y * u.y + u.z * u.z);
+    if (!(uLength > 1e-6)) {
+        u = Optics::Vec3 { -d.y * d.x, 1. - d.y * d.y, -d.y * d.z };
+        uLength = std::sqrt(u.x * u.x + u.y * u.y + u.z * u.z);
+    }
+    u = Optics::Vec3 { u.x / uLength, u.y / uLength, u.z / uLength };
+    const Optics::Vec3 v { d.y * u.z - d.z * u.y, d.z * u.x - d.x * u.z, d.x * u.y - d.y * u.x };
+    const auto turned = [&](const Optics::Vec3& t) {
+        const Optics::Vec3 e { d.x + kStep * t.x, d.y + kStep * t.y, d.z + kStep * t.z };
+        const double n = std::sqrt(e.x * e.x + e.y * e.y + e.z * e.z);
+
+        return Optics::Vec3 { e.x / n, e.y / n, e.z / n };
+    };
+    // atan(kStep) is the angle each turned direction makes with d.
+    const double angle = std::atan(kStep);
+
+    GhostGrid coarse = grid;
+    coarse.divisions = std::min(grid.divisions, kPreprocessDivisions);
+    const std::vector<Optics::TraceResult> base = traceGrid(system, coarse, d, wavelengthIndex);
+    const std::vector<Optics::TraceResult> alongU = traceGrid(system, coarse, turned(u), wavelengthIndex);
+    const std::vector<Optics::TraceResult> alongV = traceGrid(system, coarse, turned(v), wavelengthIndex);
+    const std::vector<char> inside = raysInsideGhost(base, fStop);
+    std::array<double, 4> sum { 0., 0., 0., 0. };
+    int count = 0;
+    for (size_t i = 0; i < base.size(); ++i) {
+        if (!inside[i] || !base[i].valid || !alongU[i].valid || !alongV[i].valid) {
+            continue;
+        }
+        const Optics::Vec3& p = base[i].ray.position;
+        const Optics::Vec3& pu = alongU[i].ray.position;
+        const Optics::Vec3& pv = alongV[i].ray.position;
+        const std::array<double, 4> delta { pu.x - p.x, pv.x - p.x, pu.y - p.y, pv.y - p.y };
+        bool finite = true;
+        for (double x : delta) {
+            finite = finite && std::isfinite(x);
+        }
+        if (!finite) {
+            continue;
+        }
+        for (int k = 0; k < 4; ++k) {
+            sum[k] += delta[k];
+        }
+        ++count;
+    }
+    if (count > 0) {
+        for (int k = 0; k < 4; ++k) {
+            jacobian[k] = sum[k] / ((double)count * angle);
+        }
+    }
+
+    return jacobian;
 }
 
 double
@@ -1007,6 +1094,25 @@ triangleIntensity(const Vec2& a,
     return intensity * fade;
 }
 
+bool
+triangleHealthy(const Vec2& a,
+                const Vec2& b,
+                const Vec2& c,
+                double originalArea,
+                const TriangleSettings& settings)
+{
+    const double area = std::fabs((a.x - b.x) * (c.y - a.y) - (a.y - b.y) * (c.x - a.x)) / 2.;
+    if (!(area > 0.) || area < settings.minArea * originalArea) {
+        return false;
+    }
+    const double squares = (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)
+        + (c.x - b.x) * (c.x - b.x) + (c.y - b.y) * (c.y - b.y)
+        + (a.x - c.x) * (a.x - c.x) + (a.y - c.y) * (a.y - c.y);
+    const double quality = squares > 0. ? 4. * std::sqrt(3.) * area / squares : 0.;
+
+    return quality >= settings.minSliver;
+}
+
 GhostMesh
 buildGhostMesh(const GhostGrid& grid,
                const std::vector<std::vector<Optics::TraceResult>>& rays,
@@ -1020,11 +1126,16 @@ buildGhostMesh(const GhostGrid& grid,
     const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(grid.divisions);
     const double originalArea = DiscMesh::triangleArea(grid.radius, grid.divisions);
 
+    mesh.triangleArea = originalArea;
+    mesh.sourceJacobian = grid.sourceJacobian;
+
     std::vector<std::vector<float>> triangleIntensities(wavelengthCount, std::vector<float>(triangles.size(), 0.f));
     std::vector<char> kept(triangles.size(), 0);
+    std::vector<std::uint32_t> orientations(vertexCount, 0u);
     for (size_t t = 0; t < triangles.size(); ++t) {
         bool usable = wavelengthCount > 0;
         bool housed = false;
+        std::uint32_t windings = 0u;
         for (int w = 0; w < wavelengthCount && usable; ++w) {
             const Optics::TraceResult* r[3] = { &rays[w][triangles[t][0]], &rays[w][triangles[t][1]], &rays[w][triangles[t][2]] };
             for (const Optics::TraceResult* ray : r) {
@@ -1041,15 +1152,23 @@ buildGhostMesh(const GhostGrid& grid,
             const Vec2 b { r[1]->ray.position.x, r[1]->ray.position.y };
             const Vec2 c { r[2]->ray.position.x, r[2]->ray.position.y };
             triangleIntensities[w][t] = (float)triangleIntensity(a, b, c, originalArea, settings);
+            if (w < kOrientationWavelengths && triangleHealthy(a, b, c, originalArea, settings)) {
+                const double winding = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                windings |= std::uint32_t(winding > 0. ? 1u : 2u) << (2 * w);
+            }
         }
         if (usable && housed) {
             kept[t] = 1;
             mesh.indices.insert(mesh.indices.end(), triangles[t].begin(), triangles[t].end());
+            for (int corner : triangles[t]) {
+                orientations[corner] |= windings;
+            }
         }
     }
     if (mesh.indices.empty()) {
         return mesh;
     }
+    mesh.orientations = std::move(orientations);
 
     const std::vector<std::array<int, 6>> neighbours = DiscMesh::neighbours(grid.divisions);
     mesh.wavelengths.resize(wavelengthCount);

@@ -101,6 +101,9 @@ public:
         std::array<double, 3> direction { 0., 0., 1. };
         double intensity = 0.;
         std::array<double, 3> tint { 1., 1., 1. };
+        // In radians: the radius of the disc the shape's spread around the centre, seen from the
+        // camera, matches. 0 for a point and for every light of an orthographic camera.
+        double angularRadius = 0.;
         // One for a point, occlusionSamples over a sphere's silhouette, a disk, a rect or a
         // cylinder's axis.
         std::vector<Sample> samples;

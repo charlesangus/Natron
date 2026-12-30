@@ -297,6 +297,100 @@ namespace {
         }
     }
 
+    // How a mesh's thin triangles widen at one sample.
+    struct Widening {
+        // The light's angular radius times the film map times GhostMesh::sourceJacobian: the
+        // light's disc imaged in target pixels is this map of the unit disc.
+        std::array<double, 4> ellipse { 0., 0., 0., 0. };
+        // The narrowest a triangle is drawn, in target pixels.
+        double footprint = 1.;
+        // GhostMesh::triangleArea times the target pixels per mm squared: the light a triangle
+        // carries, as its intensity times its area in target pixels.
+        double energy = 0.;
+    };
+
+    bool
+    onFold(const GhostMesh& mesh,
+           const int* corners,
+           int k,
+           int next)
+    {
+        if (mesh.orientations.empty()) {
+            return false;
+        }
+        for (int i = 0; i < 3; ++i) {
+            const std::uint32_t bits = mesh.orientations[corners[i]];
+            for (int w : { k, next }) {
+                if (w < LensFlareGhosts::kOrientationWavelengths && ((bits >> (2 * w)) & 3u) == 3u) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // The triangle a, b, c widened across its longest edge to the footprint, its centroid kept, at
+    // the even intensity that keeps widening.energy; false when it is already that wide.
+    bool
+    widen(const Vertex& a,
+          const Vertex& b,
+          const Vertex& c,
+          const Widening& widening,
+          std::array<Vertex, 3>* out)
+    {
+        const Vertex* v[3] = { &a, &b, &c };
+        int base = 0;
+        double longest = -1.;
+        for (int e = 0; e < 3; ++e) {
+            const double dx = v[(e + 1) % 3]->px - v[e]->px;
+            const double dy = v[(e + 1) % 3]->py - v[e]->py;
+            const double squared = dx * dx + dy * dy;
+            if (squared > longest) {
+                longest = squared;
+                base = e;
+            }
+        }
+        const Vertex& p = *v[base];
+        const Vertex& q = *v[(base + 1) % 3];
+        const Vertex& r = *v[(base + 2) % 3];
+        const double length = std::sqrt(longest);
+        if (!(length > 0.)) {
+            return false;
+        }
+        double nx = (p.py - q.py) / length;
+        double ny = (q.px - p.px) / length;
+        double height = (r.px - p.px) * nx + (r.py - p.py) * ny;
+        if (height < 0.) {
+            nx = -nx;
+            ny = -ny;
+            height = -height;
+        }
+        const std::array<double, 4>& e = widening.ellipse;
+        const double across = std::hypot(e[0] * nx + e[2] * ny, e[1] * nx + e[3] * ny);
+        const double footprint = std::max(widening.footprint, 2. * across);
+        if (!(height < footprint)) {
+            return false;
+        }
+        const double grow = footprint - height;
+        const float intensity = (float)(widening.energy / (0.5 * length * footprint));
+        for (int i = 0; i < 3; ++i) {
+            Vertex w = *v[i];
+            const double shift = i == (base + 2) % 3 ? 2. * grow / 3. : -grow / 3.;
+            w.px += shift * nx;
+            w.py += shift * ny;
+            if (!(std::fabs(w.px) < kGuardPixels) || !(std::fabs(w.py) < kGuardPixels)) {
+                return false;
+            }
+            w.x = std::llround(w.px * (double)kSubpixel);
+            w.y = std::llround(w.py * (double)kSubpixel);
+            w.intensity = intensity;
+            (*out)[i] = w;
+        }
+
+        return true;
+    }
+
     bool
     meshIsComplete(const GhostMesh& mesh)
     {
@@ -316,7 +410,7 @@ namespace {
             }
         }
 
-        return true;
+        return mesh.orientations.empty() || mesh.orientations.size() == count;
     }
 
 } // namespace
@@ -433,6 +527,8 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
     std::vector<int> binned;
     std::vector<int> busyBands;
     std::vector<std::array<int64_t, 2>> triangleRows;
+    std::vector<int> widenedSlot;
+    std::vector<std::array<Vertex, 3>> widened;
 
     for (const GhostMesh& mesh : meshes) {
         if (settings.isolateGhost >= 0 && mesh.ghostIndex != settings.isolateGhost) {
@@ -448,6 +544,20 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
             continue;
         }
         const int triangleCount = (int)(mesh.indices.size() / 3);
+        const bool widening = !settings.wireframe && mesh.triangleArea > 0.;
+        Widening shape;
+        if (widening) {
+            const double size = std::max(settings.lightSize, 0.);
+            const std::array<double, 4>& j = mesh.sourceJacobian;
+            shape.ellipse = { size * map.sx * j[0], size * map.sx * j[1], size * map.sy * j[2], size * map.sy * j[3] };
+            for (double& x : shape.ellipse) {
+                if (!std::isfinite(x)) {
+                    x = 0.;
+                }
+            }
+            shape.footprint = (double)factor;
+            shape.energy = mesh.triangleArea * std::fabs(map.sx * map.sy);
+        }
 
         for (int s = 0; s < samples; ++s) {
             if (aborted && aborted()) {
@@ -463,15 +573,29 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
             const double blend = (double)(s % sub) / (double)sub;
             prepareVertices(mesh.wavelengths[k], mesh.wavelengths[next], blend, map, &vertices);
 
+            widenedSlot.assign(widening ? triangleCount : 0, -1);
+            widened.clear();
+            const auto corners = [&](int t, int i) -> const Vertex& {
+                const int slot = widening ? widenedSlot[t] : -1;
+
+                return slot >= 0 ? widened[slot][i] : vertices[mesh.indices[3 * t + i]];
+            };
             triangleRows.assign(triangleCount, { 0, -1 });
             std::fill(bandStart.begin(), bandStart.end(), 0);
             for (int t = 0; t < triangleCount; ++t) {
-                const Vertex& a = vertices[mesh.indices[3 * t]];
-                const Vertex& b = vertices[mesh.indices[3 * t + 1]];
-                const Vertex& c = vertices[mesh.indices[3 * t + 2]];
-                if (!a.ok || !b.ok || !c.ok) {
+                if (!vertices[mesh.indices[3 * t]].ok || !vertices[mesh.indices[3 * t + 1]].ok || !vertices[mesh.indices[3 * t + 2]].ok) {
                     continue;
                 }
+                if (widening && !onFold(mesh, &mesh.indices[3 * t], k, blend > 0. ? next : k)) {
+                    std::array<Vertex, 3> wide;
+                    if (widen(vertices[mesh.indices[3 * t]], vertices[mesh.indices[3 * t + 1]], vertices[mesh.indices[3 * t + 2]], shape, &wide)) {
+                        widenedSlot[t] = (int)widened.size();
+                        widened.push_back(wide);
+                    }
+                }
+                const Vertex& a = corners(t, 0);
+                const Vertex& b = corners(t, 1);
+                const Vertex& c = corners(t, 2);
                 int64_t first;
                 int64_t last;
                 if (settings.wireframe) {
@@ -521,9 +645,9 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
                 const int rowEnd = std::min(rowBegin + kBandRows, target.height);
                 for (std::size_t j = bandStart[band]; j < bandStart[band + 1]; ++j) {
                     const int t = binned[j];
-                    const Vertex& a = vertices[mesh.indices[3 * t]];
-                    const Vertex& b = vertices[mesh.indices[3 * t + 1]];
-                    const Vertex& c = vertices[mesh.indices[3 * t + 2]];
+                    const Vertex& a = corners(t, 0);
+                    const Vertex& b = corners(t, 1);
+                    const Vertex& c = corners(t, 2);
                     if (settings.wireframe) {
                         drawLine(a, b, rowBegin, rowEnd, shading, target);
                         drawLine(b, c, rowBegin, rowEnd, shading, target);

@@ -8433,12 +8433,70 @@ protected:
         return count;
     }
 
+    struct AdoptSnapshot {
+        TexturePaintBase::LiveAdoptStats adopt;
+        quint64 catchUpPaints = 0;
+        std::size_t heldRewrites = 0;
+        std::size_t heldRewritesUntargeted = 0;
+    };
+
+    static AdoptSnapshot snapshotAdopt()
+    {
+        AdoptSnapshot snapshot;
+        snapshot.adopt = TexturePaintBase::getLiveAdoptStats();
+        snapshot.catchUpPaints = TexturePaintBase::getPaintPhaseStats().catchUpPaints;
+        const LiveTextureStore::Stats store = LiveTextureStore::instance().getStats();
+        snapshot.heldRewrites = store.heldRewrites;
+        snapshot.heldRewritesUntargeted = store.heldRewritesUntargeted;
+        return snapshot;
+    }
+
+    // One line for a stroke: each commit-adoption counter and the store's rewrite counters that moved
+    // since before, so a failing comparison shows a refused adoption or a catch-up paint.
+    static void appendStrokeDiag(std::string* diag,
+                                 const char* run,
+                                 int stroke,
+                                 const AdoptSnapshot& before)
+    {
+        const AdoptSnapshot after = snapshotAdopt();
+        std::ostringstream line;
+        line << run << " stroke " << stroke << ":";
+        const auto delta = [&line](const char* name, quint64 was, quint64 now) {
+            if (now != was) {
+                line << " " << name << "+" << (now - was);
+            }
+        };
+        const TexturePaintBase::LiveAdoptStats& b = before.adopt;
+        const TexturePaintBase::LiveAdoptStats& a = after.adopt;
+        delta("adopted", b.adopted, a.adopted);
+        delta("refusedNoFinalPaint", b.refusedNoFinalPaint, a.refusedNoFinalPaint);
+        delta("refusedNotFrozen", b.refusedNotFrozen, a.refusedNotFrozen);
+        delta("refusedUnpatched", b.refusedUnpatched, a.refusedUnpatched);
+        delta("refusedNonPaintInvalid", b.refusedNonPaintInvalid, a.refusedNonPaintInvalid);
+        delta("refusedVaryingAtFreeze", b.refusedVaryingAtFreeze, a.refusedVaryingAtFreeze);
+        delta("refusedVaryingNow", b.refusedVaryingNow, a.refusedVaryingNow);
+        delta("refusedNonPaintChanged", b.refusedNonPaintChanged, a.refusedNonPaintChanged);
+        delta("refusedIncompletePatch", b.refusedIncompletePatch, a.refusedIncompletePatch);
+        delta("refusedNotFrameKeyed", b.refusedNotFrameKeyed, a.refusedNotFrameKeyed);
+        delta("frameVersionsRetired", b.frameVersionsRetired, a.frameVersionsRetired);
+        delta("guardBrokenNonPaint", b.guardBrokenNonPaint, a.guardBrokenNonPaint);
+        delta("guardBrokenStrokes", b.guardBrokenStrokes, a.guardBrokenStrokes);
+        delta("syncLost", b.syncLost, a.syncLost);
+        delta("syncIncomplete", b.syncIncomplete, a.syncIncomplete);
+        delta("catchUpPaints", before.catchUpPaints, after.catchUpPaints);
+        delta("heldRewrites", before.heldRewrites, after.heldRewrites);
+        delta("heldRewritesUntargeted", before.heldRewritesUntargeted, after.heldRewritesUntargeted);
+        line << " penUpSyncsRunning=" << a.penUpSyncsRunning << " lastChange=[" << TexturePaintBase::getLiveAdoptLastChange() << "]\n";
+        *diag += line.str();
+    }
+
     // Lays count strokes in a new scene in dir, each after the last's pen-up has synced, and gives its
-    // stored textures and rendered tiles.
+    // stored textures and rendered tiles. A diag given collects a line per stroke.
     void paintSynchronously(const QTemporaryDir& dir,
                             int count,
                             Tiles* stored,
-                            Tiles* rendered)
+                            Tiles* rendered,
+                            std::string* diag = nullptr)
     {
         TexturePaintBase::setPenUpSyncDelayForTesting(0);
         ASSERT_TRUE(dir.isValid());
@@ -8446,8 +8504,12 @@ protected:
         makeScene(dir, &scene);
         ASSERT_FALSE(HasFatalFailure());
         for (int i = 0; i < count; ++i) {
+            const AdoptSnapshot before = snapshotAdopt();
             stroke(scene, i);
             ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000)) << "stroke " << i;
+            if (diag) {
+                appendStrokeDiag(diag, "synchronous", i, before);
+            }
         }
         readStored(scene, stored);
         renderStraight(scene, rendered);
@@ -8560,7 +8622,8 @@ TEST_F(USDTexturePaintSyncTest, StrokesLaidWhileThePenUpSyncRunsLayAsASynchronou
     Tiles expectedStored;
     Tiles expectedRendered;
     QTemporaryDir referenceDir;
-    paintSynchronously(referenceDir, kStrokes, &expectedStored, &expectedRendered);
+    std::string diag;
+    paintSynchronously(referenceDir, kStrokes, &expectedStored, &expectedRendered, &diag);
     ASSERT_FALSE(HasFatalFailure());
 
     QTemporaryDir dir;
@@ -8570,20 +8633,25 @@ TEST_F(USDTexturePaintSyncTest, StrokesLaidWhileThePenUpSyncRunsLayAsASynchronou
     ASSERT_FALSE(HasFatalFailure());
     const quint64 replays = scene.effect->getDirectReplayCount();
     TexturePaintBase::setPenUpSyncDelayForTesting(1500);
+    const AdoptSnapshot beforeStrokes = snapshotAdopt();
     for (int i = 0; i < kStrokes; ++i) {
+        const AdoptSnapshot before = snapshotAdopt();
         stroke(scene, i);
         ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000)) << "stroke " << i;
         expectSyncOwed(scene);
+        appendStrokeDiag(&diag, "penUpSync", i, before);
     }
     ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
+    appendStrokeDiag(&diag, "penUpSync total", kStrokes, beforeStrokes);
     EXPECT_EQ(replays, scene.effect->getDirectReplayCount()) << "each stroke carried on from the pages held";
 
     Tiles stored;
     readStored(scene, &stored);
-    EXPECT_EQ(0u, differences(expectedStored, stored));
+    EXPECT_EQ(0u, differences(expectedStored, stored)) << diag;
     Tiles rendered;
     renderStraight(scene, &rendered);
-    EXPECT_EQ(0u, differences(expectedRendered, rendered));
+    EXPECT_EQ(0u, differences(expectedRendered, rendered)) << diag;
+    EXPECT_EQ(0u, differences(stored, rendered)) << diag;
 }
 
 // A pen-up sync waits for a viewport to show the stroke's last texels; a stroke started before any

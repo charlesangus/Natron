@@ -953,6 +953,61 @@ geoPromotedDesc(const GeoAttributeDesc& a,
     return out;
 }
 
+std::vector<std::size_t>
+geoVertexSourceOffsets(const GeoDetail& detail,
+                       GeoAttribClassEnum cls,
+                       std::span<const std::size_t> vertices)
+{
+    std::vector<std::size_t> sources(vertices.size(), 0);
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        switch (cls) {
+        case eGeoAttribClassVertex:
+            sources[i] = vertices[i];
+            break;
+        case eGeoAttribClassPoint:
+            sources[i] = std::size_t(detail.vertexPoint(GeoOffset(vertices[i])));
+            break;
+        case eGeoAttribClassPrimitive:
+            sources[i] = std::size_t(detail.vertexPrimitive(GeoOffset(vertices[i])));
+            break;
+        case eGeoAttribClassDetail:
+            break;
+        }
+    }
+
+    return sources;
+}
+
+bool
+geoSpreadAttribute(GeoDetailBuilder& builder,
+                   GeoAttribClassEnum from,
+                   GeoAttribClassEnum to,
+                   std::string_view name)
+{
+    const bool toVertices = (to == eGeoAttribClassVertex) && (from != eGeoAttribClassVertex);
+    const bool fromDetail = (from == eGeoAttribClassDetail) && (to != eGeoAttribClassDetail);
+    if (!toVertices && !fromDetail) {
+        return false;
+    }
+    const GeoDetail& detail = builder.detail();
+    const GeoAttribute* found = detail.findAttribute(from, name);
+    if (!found || detail.findAttribute(to, name)) {
+        return false;
+    }
+    const GeoAttribute source = *found;
+    const std::vector<std::size_t> targets = geoLiveOffsets(detail.indexMap(to));
+    const std::vector<std::size_t> sources = toVertices ? geoVertexSourceOffsets(detail, from, targets) : std::vector<std::size_t>(targets.size(), 0);
+    GeoAttribute& added = builder.addAttribute(to, source.desc());
+    // A default can only be set on an empty attribute; the size is restored before finish() checks it.
+    const std::size_t size = added.size();
+    added.resize(0);
+    geoAdoptDefault(source, added);
+    added.resize(size);
+    geoCopyAttributeElements(source, sources, added, targets);
+
+    return true;
+}
+
 void
 geoCopyAttributeElements(const GeoAttribute& src,
                          std::span<const std::size_t> srcOffsets,

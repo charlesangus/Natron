@@ -51,6 +51,8 @@
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/garch/glApi.h>
+#include <pxr/imaging/glf/simpleLight.h>
+#include <pxr/imaging/glf/simpleMaterial.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
@@ -62,6 +64,8 @@
 #include <pxr/imaging/hd/types.h>
 #include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/imaging/hdx/tokens.h>
+#include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
@@ -72,6 +76,7 @@
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
+#include "Engine/Nodes/Scene/StormPrimvarClassFilter.h"
 #include "Tests/Scene/GeoSceneIndexFixtures.h"
 
 NATRON_NAMESPACE_USING
@@ -153,6 +158,29 @@ public:
     StormView& operator=(const StormView&) = delete;
 
     const std::string& error() const { return _error; }
+
+    // As the viewer lights a stage with no lights of its own, so that what is drawn depends on
+    // the normals.
+    void setHeadlight()
+    {
+        if (!_engine) {
+            return;
+        }
+        GlfSimpleLight light;
+        light.SetIsCameraSpaceLight(true);
+        light.SetPosition(GfVec4f(0.f, 0.f, 0.f, 1.f));
+        light.SetAmbient(GfVec4f(0.f, 0.f, 0.f, 1.f));
+        light.SetDiffuse(GfVec4f(1.f, 1.f, 1.f, 1.f));
+        light.SetSpecular(GfVec4f(0.2f, 0.2f, 0.2f, 1.f));
+        GlfSimpleMaterial material;
+        material.SetAmbient(GfVec4f(0.2f, 0.2f, 0.2f, 1.f));
+        material.SetSpecular(GfVec4f(0.1f, 0.1f, 0.1f, 1.f));
+        material.SetShininess(32.);
+        _engine->SetLightingState(GlfSimpleLightVector(1, light), material, GfVec4f(0.01f, 0.01f, 0.01f, 1.f));
+    }
+
+    // The stage the engine draws, empty unless a test authors it.
+    const UsdStageRefPtr& stage() const { return _stage; }
 
     // The prim paths the primId AOV of one frame names, through the engine's render index.
     std::set<std::string> drawnPaths()
@@ -641,4 +669,238 @@ TEST(GeoSceneIndexStorm, ALevelSetTurnedFogDrawsWhenItsMeshLeavesBeforeTheAdd)
     }
     EXPECT_GT(difference, 0.01f) << "empty " << empty << ", with the fog volume " << drawn;
     EXPECT_NE(drawn, surface) << "the level set's mesh is still drawn";
+}
+
+namespace {
+
+// The normals a test steps through, each at its own values so that a stale buffer shows.
+enum NormalsClassEnum {
+    eNormalsFaceVarying,
+    eNormalsVertex,
+    eNormalsUniform,
+    eNormalsAbsent,
+};
+
+const NormalsClassEnum kNormalsSteps[] = { eNormalsFaceVarying, eNormalsVertex, eNormalsUniform, eNormalsAbsent, eNormalsFaceVarying, eNormalsUniform, eNormalsVertex, eNormalsFaceVarying };
+
+const char*
+normalsClassName(NormalsClassEnum normals)
+{
+    switch (normals) {
+    case eNormalsFaceVarying:
+        return "faceVarying";
+    case eNormalsVertex:
+        return "vertex";
+    case eNormalsUniform:
+        return "uniform";
+    case eNormalsAbsent:
+        break;
+    }
+
+    return "absent";
+}
+
+// The normal of element i of a primvar at normals: tilted apart per corner, and per class.
+GfVec3f
+normalOf(NormalsClassEnum normals,
+         std::size_t i)
+{
+    const float tilt = (normals == eNormalsFaceVarying) ? 0.6f : ((normals == eNormalsVertex) ? -0.5f : 0.3f);
+    const float x = ((i % 4) < 2) ? -tilt : tilt;
+    const float y = ((i % 2) == 0) ? 0.5f * tilt : -0.5f * tilt;
+
+    return GfVec3f(x, y, 1.f).GetNormalized();
+}
+
+// Two quads side by side across the view, four points and vertices each, with N at normals.
+GeoDetailConstPtr
+quadsWithNormals(NormalsClassEnum normals,
+                 const char* name = "N")
+{
+    GeoDetailBuilder b;
+    GeoSceneIndexFixtures::addQuad(b, -1., -0.5, nullptr);
+    GeoSceneIndexFixtures::addQuad(b, 0., -0.5, nullptr);
+    if (normals != eNormalsAbsent) {
+        const GeoAttribClassEnum cls = (normals == eNormalsFaceVarying) ? eGeoAttribClassVertex : ((normals == eNormalsVertex) ? eGeoAttribClassPoint : eGeoAttribClassPrimitive);
+        GeoAttribute& n = GeoSceneIndexFixtures::addFloatAttribute(b, cls, name, 3, eGeoTypeInfoNormal);
+        const std::size_t count = (normals == eNormalsUniform) ? 2 : 8;
+        for (std::size_t i = 0; i < count; ++i) {
+            const GfVec3f v = normalOf(normals, i);
+            const float tuple[3] = { v[0], v[1], v[2] };
+            n.setTuple<float>(i, std::span<const float>(tuple, 3));
+        }
+    }
+
+    return GeoSceneIndexFixtures::finish(b);
+}
+
+// The quads of quadsWithNormals() as a mesh at /Quads on stage, normals as given.
+void
+authorQuads(const UsdStageRefPtr& stage,
+            NormalsClassEnum normals)
+{
+    UsdGeomMesh mesh = UsdGeomMesh::Define(stage, SdfPath("/Quads"));
+    mesh.CreatePointsAttr().Set(VtVec3fArray { GfVec3f(-1.f, -0.5f, 0.f), GfVec3f(0.f, -0.5f, 0.f), GfVec3f(0.f, 0.5f, 0.f), GfVec3f(-1.f, 0.5f, 0.f),
+                                               GfVec3f(0.f, -0.5f, 0.f), GfVec3f(1.f, -0.5f, 0.f), GfVec3f(1.f, 0.5f, 0.f), GfVec3f(0.f, 0.5f, 0.f) });
+    mesh.CreateFaceVertexCountsAttr().Set(VtIntArray { 4, 4 });
+    mesh.CreateFaceVertexIndicesAttr().Set(VtIntArray { 0, 1, 2, 3, 4, 5, 6, 7 });
+    mesh.CreateSubdivisionSchemeAttr().Set(UsdGeomTokens->none);
+    if (normals == eNormalsAbsent) {
+        mesh.GetPrim().RemoveProperty(UsdGeomTokens->normals);
+
+        return;
+    }
+    const std::size_t count = (normals == eNormalsUniform) ? 2 : 8;
+    VtVec3fArray values(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        values[i] = normalOf(normals, i);
+    }
+    mesh.CreateNormalsAttr().Set(values);
+    mesh.SetNormalsInterpolation((normals == eNormalsFaceVarying) ? UsdGeomTokens->faceVarying : ((normals == eNormalsVertex) ? UsdGeomTokens->vertex : UsdGeomTokens->uniform));
+}
+
+// Every pixel of one frame of view, rows from the bottom.
+std::vector<GfVec4f>
+frameOf(StormView& view)
+{
+    std::vector<GfVec2i> pixels;
+    pixels.reserve(std::size_t(kSize) * std::size_t(kSize));
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            pixels.push_back(GfVec2i(x, y));
+        }
+    }
+
+    return view.coloursAt(pixels);
+}
+
+// The largest difference of a channel between two frames, and how many of their pixels are lit.
+float
+largestDifference(const std::vector<GfVec4f>& a,
+                  const std::vector<GfVec4f>& b)
+{
+    if (a.size() != b.size()) {
+        return 1.f;
+    }
+    float difference = 0.f;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        for (int c = 0; c < 4; ++c) {
+            difference = std::max(difference, std::abs(a[i][c] - b[i][c]));
+        }
+    }
+
+    return difference;
+}
+
+std::size_t
+litPixels(const std::vector<GfVec4f>& frame)
+{
+    return std::size_t(std::count_if(frame.begin(), frame.end(), [](const GfVec4f& c) { return c[3] > 0.5f; }));
+}
+
+const float kSameFrame = 2.f / 255.f;
+
+} // namespace
+
+// Storm skips the buffers of an interpolation left with no sources unless a primvar dirty is
+// set, so normals that change class with their values alone dirtied would keep the old ones
+// bound: each frame must match the one an engine made afresh for the same geometry draws.
+TEST(GeoSceneIndexStorm, NormalsChangingClassDrawAsOnAFreshEngine)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    StormPrimvarClassFilter::registerForStorm();
+    std::vector<std::vector<GfVec4f>> drawn;
+    {
+        const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+        geometry->update(std::make_shared<GeoUsdConvert>(quadsWithNormals(kNormalsSteps[0]), GeoUsdConvertOptions()));
+        StormView view(geometry);
+        ASSERT_TRUE(view.error().empty()) << view.error();
+        view.setHeadlight();
+        for (NormalsClassEnum normals : kNormalsSteps) {
+            geometry->update(std::make_shared<GeoUsdConvert>(quadsWithNormals(normals), GeoUsdConvertOptions()));
+            drawn.push_back(frameOf(view));
+            ASSERT_TRUE(view.error().empty()) << view.error();
+        }
+    }
+    for (std::size_t step = 0; step < drawn.size(); ++step) {
+        const NormalsClassEnum normals = kNormalsSteps[step];
+        const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+        geometry->update(std::make_shared<GeoUsdConvert>(quadsWithNormals(normals), GeoUsdConvertOptions()));
+        StormView fresh(geometry);
+        ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        fresh.setHeadlight();
+        const std::vector<GfVec4f> expected = frameOf(fresh);
+        ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        EXPECT_GT(litPixels(expected), std::size_t(0)) << normalsClassName(normals);
+        EXPECT_LE(largestDifference(drawn[step], expected), kSameFrame) << "step " << step << ", normals " << normalsClassName(normals);
+    }
+}
+
+TEST(GeoSceneIndexStorm, UsdNormalsChangingClassDrawAsOnAFreshEngine)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    StormPrimvarClassFilter::registerForStorm();
+    std::vector<std::vector<GfVec4f>> drawn;
+    {
+        StormView view { GeoSceneIndexRefPtr() };
+        ASSERT_TRUE(view.error().empty()) << view.error();
+        view.setHeadlight();
+        authorQuads(view.stage(), kNormalsSteps[0]);
+        (void)frameOf(view);
+        for (NormalsClassEnum normals : kNormalsSteps) {
+            authorQuads(view.stage(), normals);
+            drawn.push_back(frameOf(view));
+            ASSERT_TRUE(view.error().empty()) << view.error();
+        }
+    }
+    for (std::size_t step = 0; step < drawn.size(); ++step) {
+        const NormalsClassEnum normals = kNormalsSteps[step];
+        StormView fresh { GeoSceneIndexRefPtr() };
+        ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        fresh.setHeadlight();
+        authorQuads(fresh.stage(), normals);
+        const std::vector<GfVec4f> expected = frameOf(fresh);
+        ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        EXPECT_GT(litPixels(expected), std::size_t(0)) << normalsClassName(normals);
+        EXPECT_LE(largestDifference(drawn[step], expected), kSameFrame) << "step " << step << ", normals " << normalsClassName(normals);
+    }
+}
+
+// N renamed away leaves a mesh with no normals and another vertex primvar: Storm must stop reading
+// scene normals and shade it with the ones it makes, as a fresh engine does, not draw it black.
+TEST(GeoSceneIndexStorm, NormalsRenamedAwayDrawAsOnAFreshEngine)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    StormPrimvarClassFilter::registerForStorm();
+    const NormalsClassEnum steps[] = { eNormalsFaceVarying, eNormalsVertex, eNormalsUniform };
+    for (NormalsClassEnum before : steps) {
+        const GeoDetailConstPtr renamed = quadsWithNormals(eNormalsVertex, "notNormals");
+        std::vector<GfVec4f> drawn;
+        {
+            const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+            geometry->update(std::make_shared<GeoUsdConvert>(quadsWithNormals(before), GeoUsdConvertOptions()));
+            StormView view(geometry);
+            ASSERT_TRUE(view.error().empty()) << view.error();
+            view.setHeadlight();
+            (void)frameOf(view);
+            geometry->update(std::make_shared<GeoUsdConvert>(renamed, GeoUsdConvertOptions()));
+            drawn = frameOf(view);
+            ASSERT_TRUE(view.error().empty()) << view.error();
+        }
+        const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+        geometry->update(std::make_shared<GeoUsdConvert>(renamed, GeoUsdConvertOptions()));
+        StormView fresh(geometry);
+        ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        fresh.setHeadlight();
+        const std::vector<GfVec4f> expected = frameOf(fresh);
+        ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        EXPECT_GT(litPixels(expected), std::size_t(0)) << "renamed from " << normalsClassName(before);
+        EXPECT_LE(largestDifference(drawn, expected), kSameFrame) << "renamed from " << normalsClassName(before);
+    }
 }

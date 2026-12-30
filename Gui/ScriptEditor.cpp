@@ -54,6 +54,7 @@
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDefines.h"
 #include "Gui/GuiMacros.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/ScriptTextEdit.h"
 #include "Gui/SequenceFileDialog.h"
 
@@ -113,7 +114,7 @@ ScriptEditor::ScriptEditor(Gui* gui)
     , PanelWidget(this, gui)
     , _imp( new ScriptEditorPrivate() )
 {
-    _imp->mainLayout = new QVBoxLayout(this);
+    _imp->mainLayout = new QVBoxLayout(makeScrollingPanelBody(this));
     _imp->buttonsContainer = new QWidget(this);
     _imp->buttonsContainerLayout = new QHBoxLayout(_imp->buttonsContainer);
     _imp->buttonsContainerLayout->setContentsMargins(0, 0, 0, 0);

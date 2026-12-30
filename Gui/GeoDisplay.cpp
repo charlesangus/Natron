@@ -3484,6 +3484,17 @@ struct GeoDisplay::Implementation {
     std::shared_ptr<const SceneDisplayOverrides> preparedColours;
     GeoVisualiserPaint preparedColoursPaint;
     bool hasPreparedColours = false;
+    // Built by prepareEdits() for the next editStage() to take: the shown labels of one detail,
+    // with the label keys and selection version they were collected at, per kind whether it was
+    // collected. Thread syncing.
+    struct PreparedLabels {
+        GeoDetailConstPtr detail;
+        std::array<std::vector<double>, eLabelCount> keys;
+        U64 componentVersion = 0;
+        std::array<bool, eLabelCount> collected {};
+        LabelSets labels;
+    };
+    std::shared_ptr<PreparedLabels> preparedLabels;
     // The convert the served volumes were collected from, the volumes with the boxes read so far,
     // and the generation the reader's next boxes must carry to replace them. Need mutex.
     std::shared_ptr<const GeoUsdConvert> servedVolumesConvert;
@@ -3506,8 +3517,9 @@ struct GeoDisplay::Implementation {
     int viewHeight = 0;
     // Bumped when the pointer or view moves while a guide is shown near the pointer.
     U64 pointerVersion = 0;
-    // The details editStage() collected the viewed geometry's labels from.
+    // The details editStage() collected the viewed geometry's labels from, and prepareEdits().
     U64 labelCollects = 0;
+    U64 preparedLabelCollects = 0;
     // The world size of one logical pixel at the depth the view turns about; 0 before any view.
     double viewScale = 0.;
     std::map<std::string, GeoGuideSummary> guideSummary;
@@ -3556,6 +3568,9 @@ struct GeoDisplay::Implementation {
     std::shared_ptr<const GeoUsdConvert> preparedConvert;
     GeoDetailConstPtr preparedDetail;
     GeoSceneIndex* preparedIndex = nullptr;
+    // The syncing thread's: what editStage() replaced, the details and converts last shown among
+    // them, held so that finishEdits() frees them after the exclusive lock rather than under it.
+    std::vector<std::shared_ptr<const void>> retired;
     bool authored = false;
     // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
     // equal to one of them is that detail.
@@ -3715,6 +3730,64 @@ struct GeoDisplay::Implementation {
         preparedColoursIndex = index;
         preparedColoursVisualiser = visualiser;
         hasPreparedColours = true;
+    }
+
+    void retire(std::shared_ptr<const void> held)
+    {
+        if (held) {
+            retired.push_back(std::move(held));
+        }
+    }
+
+    // Collects the labels shown on @p detail that the next edit would collect, as it would, unless
+    // those prepared already are. Reads authoredDetails and authoredLabelKeys: thread syncing.
+    void prepareLabels(const GeoDetailConstPtr& detail,
+                       const GeoDisplayOptions& options,
+                       const GeoComponentSelection& componentSelection,
+                       U64 componentVersion)
+    {
+        MarkerContext ctx;
+        const ViewerMarkerSettings& displayed = options.markers.resolved(eViewerMarkerCategoryDisplayed);
+        const ViewerMarkerSettings& selected = options.markers.resolved(eViewerMarkerCategorySelected);
+        ctx.settings[0] = &displayed;
+        ctx.settings[1] = &selected;
+        selectContext(componentSelection, &ctx);
+        const bool detailChanged = !authored || (authoredDetails.size() != 1) || (authoredDetails.front() != detail.get());
+        std::array<std::vector<double>, eLabelCount> keys;
+        std::array<bool, eLabelCount> collect;
+        bool anyCollect = false;
+        for (int k = 0; k < eLabelCount; ++k) {
+            const ViewerMarkerEnum marker = kLabelKinds[k].marker;
+            keys[k] = labelKey(LabelKindEnum(k), ctx, componentVersion);
+            collect[k] = (detailChanged || (keys[k] != authoredLabelKeys[k])) && (displayed.shown[marker] || selected.shown[marker]);
+            anyCollect = anyCollect || collect[k];
+        }
+        if (!anyCollect) {
+            preparedLabels.reset();
+
+            return;
+        }
+        if (preparedLabels && (preparedLabels->detail == detail) && (preparedLabels->keys == keys) && (preparedLabels->componentVersion == componentVersion)
+            && (preparedLabels->collected == collect)) {
+            return;
+        }
+        std::shared_ptr<PreparedLabels> next = std::make_shared<PreparedLabels>();
+        next->detail = detail;
+        next->keys = std::move(keys);
+        next->componentVersion = componentVersion;
+        next->collected = collect;
+        LabelAnchors anchors;
+        collectLabels(*detail, ctx, collect, &anchors);
+        for (int k = 0; k < eLabelCount; ++k) {
+            if (collect[k]) {
+                for (int bucket = 0; bucket < kBucketCount; ++bucket) {
+                    next->labels[k][bucket] = bucketLabels(std::move(anchors[k][bucket]));
+                }
+            }
+        }
+        preparedLabels = std::move(next);
+        std::lock_guard<std::mutex> lock(mutex);
+        ++preparedLabelCollects;
     }
 
     void dropPreparedServe()
@@ -4125,6 +4198,7 @@ GeoDisplay::stagedGeometryPayload(const ScenePayload& payload,
             _imp->guideLayer.Reset();
             _imp->preparedWireHash.reset();
             _imp->preparedWire = TemplateWire();
+            _imp->preparedLabels.reset();
             _imp->dropPreparedColours();
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->converts.clear();
@@ -4292,10 +4366,13 @@ GeoDisplay::hasGeometryEdits() const
 void
 GeoDisplay::prepareEdits()
 {
+    // For a caller that never called finishEdits() after the last edit.
+    _imp->retired.clear();
     if (!_imp->staged || !_imp->stagedGeometry) {
         _imp->dropPreparedServe();
         _imp->preparedWireHash.reset();
         _imp->preparedWire = TemplateWire();
+        _imp->preparedLabels.reset();
         _imp->dropPreparedColours();
 
         return;
@@ -4330,12 +4407,19 @@ GeoDisplay::prepareEdits()
         }
     }
     GeoDisplayOptions options;
+    GeoComponentSelection componentSelection;
+    U64 componentVersion = 0;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         options = _imp->options;
+        componentSelection = _imp->componentSelection;
+        componentVersion = _imp->componentVersion;
     }
     if (convert && convert->detail()) {
         _imp->prepareSurfaceColours(convert, fromIndex ? index : nullptr, options);
+        _imp->prepareLabels(convert->detail(), options, componentSelection, componentVersion);
+    } else {
+        _imp->preparedLabels.reset();
     }
     const std::optional<GeoViewerLayer::Template> shownTemplate = drawnTemplate(*_imp->stagedGeometry);
     if (shownTemplate && (!_imp->authored || (shownTemplate->hash != _imp->authoredTemplateHash)) && (shownTemplate->hash != _imp->preparedWireHash)) {
@@ -4383,7 +4467,11 @@ GeoDisplay::editGeometry(SceneStage& stage,
     const std::shared_ptr<const GeoSceneIndex::Prepared> prepared = std::move(_imp->prepared);
     const GeoDetailConstPtr preparedDetail = std::move(_imp->preparedDetail);
     GeoSceneIndex* const preparedIndex = std::exchange(_imp->preparedIndex, nullptr);
-    _imp->preparedConvert.reset();
+    _imp->retire(prepared);
+    _imp->retire(preparedDetail);
+    _imp->retire(std::move(_imp->preparedConvert));
+    const std::shared_ptr<Implementation::PreparedLabels> preparedLabels = std::move(_imp->preparedLabels);
+    _imp->retire(preparedLabels);
     GeoSceneIndex* const index = _imp->targetIndex();
     const bool fromIndex = _imp->servesFromIndex(index);
     bool edited = false;
@@ -4515,8 +4603,6 @@ GeoDisplay::editGeometry(SceneStage& stage,
     double viewScale = 0.;
     MarkerContext ctx;
     bool convertsChanged = false;
-    // Keeps the details last authored alive while the new ones are compared with them.
-    std::vector<std::shared_ptr<const GeoUsdConvert>> previous;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         options = _imp->options;
@@ -4534,7 +4620,10 @@ GeoDisplay::editGeometry(SceneStage& stage,
         ctx.height = _imp->viewHeight;
         viewScale = _imp->viewScale;
         convertsChanged = (converts != _imp->converts);
-        previous = _imp->converts;
+        // Also keeps the details last authored alive while the new ones are compared with them.
+        for (const std::shared_ptr<const GeoUsdConvert>& last : _imp->converts) {
+            _imp->retire(last);
+        }
     }
     _imp->updateSurfaceColours(convert, fromIndex ? index : nullptr, options);
 
@@ -4596,6 +4685,15 @@ GeoDisplay::editGeometry(SceneStage& stage,
         labelOwed[k] = detailsChanged || (labelKeys[k] != _imp->authoredLabelKeys[k]);
         labelCollect[k] = labelOwed[k] && (displayed.shown[marker] || selected.shown[marker]);
         anyLabelOwed = anyLabelOwed || labelOwed[k];
+    }
+    // Labels prepareEdits() collected at the same keys, from the same detail and selection, are
+    // those this edit would collect.
+    std::array<bool, eLabelCount> labelPrepared {};
+    const bool preparedLabelsApply = preparedLabels && single && (preparedLabels->detail.get() == details.front())
+        && (preparedLabels->componentVersion == componentVersion);
+    for (int k = 0; k < eLabelCount; ++k) {
+        labelPrepared[k] = preparedLabelsApply && labelCollect[k] && preparedLabels->collected[k] && (preparedLabels->keys[k] == labelKeys[k]);
+        labelCollect[k] = labelCollect[k] && !labelPrepared[k];
         anyLabelCollect = anyLabelCollect || labelCollect[k];
     }
     const bool highlightOwed = inputs.geometry || inputs.packed || inputs.groups || (options.highlightGroups != _imp->authoredOptions.highlightGroups);
@@ -4761,6 +4859,8 @@ GeoDisplay::editGeometry(SceneStage& stage,
                 for (int bucket = 0; bucket < kBucketCount; ++bucket) {
                     labels[k][bucket] = bucketLabels(std::move(anchors[k][bucket]));
                 }
+            } else if (labelPrepared[k]) {
+                labels[k] = std::move(preparedLabels->labels[k]);
             }
         }
     }
@@ -5231,7 +5331,7 @@ GeoDisplay::editGeometry(SceneStage& stage,
         }
         for (int k = 0; k < eLabelCount; ++k) {
             if (labelOwed[k]) {
-                _imp->labels[k] = std::move(labels[k]);
+                std::swap(_imp->labels[k], labels[k]);
             }
         }
         if (templateMarkersOwed) {
@@ -5239,9 +5339,18 @@ GeoDisplay::editGeometry(SceneStage& stage,
         }
         _imp->guideSummary = summary;
     }
+    if (anyLabelOwed) {
+        _imp->retire(std::make_shared<const LabelSets>(std::move(labels)));
+    }
 
     return true;
 } // GeoDisplay::editStage
+
+void
+GeoDisplay::finishEdits()
+{
+    _imp->retired.clear();
+}
 
 bool
 GeoDisplay::showsGuidePurpose() const
@@ -5278,6 +5387,14 @@ GeoDisplay::getLabelCollectCount() const
     std::lock_guard<std::mutex> lock(_imp->mutex);
 
     return _imp->labelCollects;
+}
+
+U64
+GeoDisplay::getPreparedLabelCollectCount() const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->preparedLabelCollects;
 }
 
 U64

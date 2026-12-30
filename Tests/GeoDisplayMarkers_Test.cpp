@@ -304,7 +304,7 @@ protected:
     }
 
     // What a view's sync does: stages the display's layer over the geometry, lets it read ahead
-    // what its edit needs and then edit it.
+    // what its edit needs, edits it and then lets it release what the edit replaced.
     void sync()
     {
         std::string error;
@@ -312,6 +312,7 @@ protected:
         ASSERT_TRUE(error.empty()) << error;
         _display.prepareSharedEdits(_stage);
         _display.editStage(_stage, nullptr);
+        _display.finishEdits();
     }
 
     GeoGuideSummary guide(const std::string& name) const
@@ -947,6 +948,95 @@ TEST_F(GeoDisplayMarkersTest, ALabelShownAgainAfterAHiddenMoveIsAtTheMovedPositi
             expectLabel(labels, view, "pointNumbers", std::to_string(i * side + j), 3. + j, 2.5 + i);
         }
     }
+}
+
+// A view's sync collects the shown labels of a move in prepareEdits(), before it takes the stage
+// lock, and the edit takes them as they are.
+TEST_F(GeoDisplayMarkersTest, ShownLabelsOfAPreparedMoveAreCollectedBeforeTheEdit)
+{
+    const int side = 4;
+    const int points = side * side, quads = (side - 1) * (side - 1);
+    const TopView view(8., 80);
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    _display.setOptions(allLabels());
+    serve(makeUVGrid(side, 1., 1.));
+    sync();
+    const U64 collected = _display.getLabelCollectCount();
+    const U64 prepared = _display.getPreparedLabelCollectCount();
+
+    serve(makeUVGrid(side, 3., 2.5));
+    std::string error;
+    _stage.sync(_display.stagedPayload(_payload, &error));
+    EXPECT_TRUE(error.empty()) << error;
+    _display.prepareEdits();
+    EXPECT_EQ(_display.getPreparedLabelCollectCount(), prepared + 1);
+    _display.prepareSharedEdits(_stage);
+    _display.editStage(_stage, nullptr);
+    _display.finishEdits();
+    EXPECT_EQ(_display.getLabelCollectCount(), collected);
+    EXPECT_EQ(_display.getPreparedLabelCollectCount(), prepared + 1);
+
+    GeoLabelPaint labels;
+    labels.keepLabels = true;
+    EXPECT_EQ(paint(view, &labels), 3 * points + quads + 4 * quads);
+    EXPECT_EQ(labels.kinds["pointNumbers"], points);
+    EXPECT_EQ(labels.kinds["pointPositions"], points);
+    EXPECT_EQ(labels.kinds["pointUVs"], points);
+    EXPECT_EQ(labels.kinds["primitiveNumbers"], quads);
+    EXPECT_EQ(labels.kinds["vertexNumbers"], 4 * quads);
+    expectLabel(labels, view, "pointNumbers", "0", 3., 2.5);
+    expectLabel(labels, view, "pointNumbers", "15", 6., 5.5);
+    expectLabel(labels, view, "pointPositions", labelNumbers(4., 4.5, 0.), 4., 4.5);
+    expectLabel(labels, view, "pointUVs", labelNumbers(1. / 3., 1. / 3.), 4., 3.5);
+    expectLabel(labels, view, "pointUVs", labelNumbers(1., 0.), 6., 2.5);
+    expectLabel(labels, view, "primitiveNumbers", "4", 4.5, 4.);
+    expectLabel(labels, view, "primitiveNumbers", "8", 5.5, 5.);
+    _display.setGeometrySceneIndex(nullptr);
+}
+
+// Labels prepared for one selection are not taken by an edit made after another: it collects them
+// itself, on the selection it sees.
+TEST_F(GeoDisplayMarkersTest, ASelectionChangedAfterPreparingIsLabelledByTheEdit)
+{
+    const int side = 4;
+    const TopView view(8., 80);
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    GeoDisplayOptions options;
+    ViewerMarkerSettings& displayed = options.markers.categories[eViewerMarkerCategoryDisplayed];
+    displayed.shown[eViewerMarkerPointNumbers] = true;
+    displayed.visibility[eViewerMarkerPointNumbers] = eViewerMarkerVisibilitySelectedOnly;
+    _display.setOptions(options);
+    GeoComponentSelection selection;
+    selection.type = eGeoComponentPoints;
+    selection.elements = { 0 };
+    _display.setComponentState(eGeoComponentPoints, selection);
+    serve(makeUVGrid(side, 1., 1.));
+    sync();
+    const U64 collected = _display.getLabelCollectCount();
+    const U64 prepared = _display.getPreparedLabelCollectCount();
+
+    serve(makeUVGrid(side, 3., 2.5));
+    std::string error;
+    _stage.sync(_display.stagedPayload(_payload, &error));
+    EXPECT_TRUE(error.empty()) << error;
+    _display.prepareEdits();
+    EXPECT_EQ(_display.getPreparedLabelCollectCount(), prepared + 1);
+    selection.elements = { 0, 5 };
+    _display.setComponentState(eGeoComponentPoints, selection);
+    _display.prepareSharedEdits(_stage);
+    _display.editStage(_stage, nullptr);
+    _display.finishEdits();
+    EXPECT_EQ(_display.getLabelCollectCount(), collected + 1);
+
+    GeoLabelPaint labels;
+    labels.keepLabels = true;
+    EXPECT_EQ(paint(view, &labels), 2);
+    EXPECT_EQ(labels.kinds["pointNumbers"], 2);
+    expectLabel(labels, view, "pointNumbers", "0", 3., 2.5);
+    expectLabel(labels, view, "pointNumbers", "5", 4., 3.5);
+    _display.setGeometrySceneIndex(nullptr);
 }
 
 TEST_F(GeoDisplayMarkersTest, PscaleOnlyChangeRebuildsNoGuide)
@@ -1954,6 +2044,37 @@ TEST_F(GeoDisplayMarkersTest, APreparedMoveLeavesOnlyTheCommitToTheEdit)
 
     _display.setGeometrySceneIndex(nullptr);
     index->setTimingCallback({});
+}
+
+// Freeing the detail a move replaces, with its convert and the snapshot served from it, is left to
+// finishEdits(), which a view's sync calls once it has released the exclusive lock.
+TEST_F(GeoDisplayMarkersTest, WhatAMoveReplacesIsReleasedOnlyOnceTheEditFinishes)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    std::weak_ptr<const GeoDetail> first;
+    {
+        const GeoDetailConstPtr detail = GeoSceneIndexFixtures::makeQuadGrid(16, 0.);
+        first = detail;
+        serve(detail);
+    }
+    sync();
+    EXPECT_FALSE(first.expired());
+
+    const GeoDetailConstPtr moved = GeoSceneIndexFixtures::makeQuadGrid(16, 1.);
+    serve(moved);
+    std::string error;
+    _stage.sync(_display.stagedPayload(_payload, &error));
+    EXPECT_TRUE(error.empty()) << error;
+    _display.prepareEdits();
+    _display.editStage(_stage, nullptr);
+    const std::shared_ptr<const GeoUsdConvert> served = index->convert();
+    EXPECT_TRUE(served && (served->detail() == moved));
+    EXPECT_FALSE(first.expired());
+
+    _display.finishEdits();
+    EXPECT_TRUE(first.expired());
+    _display.setGeometrySceneIndex(nullptr);
 }
 
 namespace {

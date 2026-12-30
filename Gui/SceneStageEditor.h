@@ -61,8 +61,8 @@ struct SceneOverlayLines {
  * @brief What a viewer adds to the stage it composes a payload on: layers of its own on top of the
  * payload, and in-place edits of layers no other stage composes. SceneViewportRenderer calls them
  * from its sync, on the thread syncing: stagedPayload() and prepareEdits() before it takes its
- * stage lock, prepareSharedEdits() and hasPendingEdits() with the lock held shared, and
- * editStage() with it held exclusively.
+ * stage lock, prepareSharedEdits() and hasPendingEdits() with the lock held shared,
+ * editStage() with it held exclusively, and finishEdits() once that lock is released.
  *
  * The native geometry a payload carries is the editor's to show: through the scene index the
  * renderer hands it, which the renderer's Storm engine draws, or as a layer it stacks over the
@@ -111,6 +111,15 @@ public:
     virtual void prepareSharedEdits(const SceneStage& stage)
     {
         (void)stage;
+    }
+
+    /**
+     * @brief Releases what editStage() last replaced, so that freeing it does not hold the
+     * exclusive lock. Runs on the thread syncing, after the exclusive lock editStage() ran under
+     * is released, with no stage lock held.
+     **/
+    virtual void finishEdits()
+    {
     }
 
     // Whether editStage() would change anything now: the sync skips the exclusive lock otherwise.

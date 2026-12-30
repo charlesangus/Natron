@@ -7659,6 +7659,10 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         _imp->stageEditCount = _imp->sceneStage->getEditCount();
         _imp->setSyncedPayload(payload);
     }
+    if (editor) {
+        const Implementation::Span span(_imp.get(), "finishEdits");
+        editor->finishEdits();
+    }
     if (restart) {
         _imp->progressive->invalidate();
     }
@@ -7699,23 +7703,29 @@ SceneViewportRenderer::refreshStageEdits()
         }
     }
     bool renderChanged = false;
+    bool edited = false;
     {
         const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
         if (!_imp->sceneStage || !_imp->sceneStage->isValid()) {
             return false;
         }
         const bool editedOutside = _imp->sceneStage->getEditCount() != _imp->stageEditCount;
-        bool edited = false;
         {
             const Implementation::Span span(_imp.get(), "editStage");
             edited = editor->editStage(*_imp->sceneStage, &renderChanged);
         }
-        if (!edited) {
-            return false;
+        if (edited) {
+            _imp->sceneStage->noteLayerEdit();
+            _imp->stageEditCount = _imp->sceneStage->getEditCount();
+            renderChanged = renderChanged || editedOutside;
         }
-        _imp->sceneStage->noteLayerEdit();
-        _imp->stageEditCount = _imp->sceneStage->getEditCount();
-        renderChanged = renderChanged || editedOutside;
+    }
+    {
+        const Implementation::Span span(_imp.get(), "finishEdits");
+        editor->finishEdits();
+    }
+    if (!edited) {
+        return false;
     }
     if (renderChanged) {
         _imp->progressive->invalidate();

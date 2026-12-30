@@ -1304,16 +1304,174 @@ TEST_F(USDRenderMoonRayTest, RerunIsIdentical)
     const std::size_t primIdPlane = 2;
     for (std::size_t plane = 0; plane < first.size(); ++plane) {
         std::size_t differing = 0;
+        std::ostringstream values;
+        values.precision(9);
+        const std::size_t channels = first[plane].pixels.size() / ((std::size_t)kSize * (std::size_t)kSize);
         for (std::size_t i = 0; i < first[plane].pixels.size(); ++i) {
             const float a = first[plane].pixels[i];
             const float b = second[plane].pixels[i];
             const bool same = (plane == primIdPlane) ? (bitsOf(a) == bitsOf(b)) : withinHalfStep(a, b);
-            if (!same && (differing == 0)) {
-                ADD_FAILURE() << "plane " << plane << " value " << i << ": " << a << " then " << b;
+            if (!same && (differing < 32)) {
+                const std::size_t at = i / channels;
+                values << "\n  value " << i << " (pixel " << at << ", x " << (at % kSize) << ", y " << (at / kSize) << ", channel " << (i % channels) << "): " << a << " then " << b;
             }
             differing += same ? 0 : 1;
         }
-        EXPECT_EQ(0u, differing) << "plane " << plane << " differs between two renders on this host";
+        EXPECT_EQ(0u, differing) << "plane " << plane << " differs between two renders on this host" << values.str();
+    }
+}
+
+// MoonRay's weight AOV: each pixel's summed sample filter weights.
+const char* const kWeightVar = R"(
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel products = </Render/product>
+    }
+
+    def RenderProduct "product"
+    {
+        rel orderedVars = </Render/product/weight>
+
+        def RenderVar "weight"
+        {
+            uniform string sourceName = "weight"
+        }
+    }
+}
+)";
+
+// Off unless NATRON_MOONRAY_DETERMINISM_PROBE=1. The pixel left of the Right cube's silhouette
+// has come back in one of two colours: a weight that differs with the colour means a frame short
+// a sample, while equal weights and a colour that settles in scalar execution mean the shading of
+// vectorized ray bundles varies.
+TEST_F(USDRenderMoonRayTest, DeterminismProbe)
+{
+    const char* enabled = std::getenv("NATRON_MOONRAY_DETERMINISM_PROBE");
+    if (!enabled || (std::strcmp(enabled, "1") != 0)) {
+        return;
+    }
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    int runs = 12;
+    if (const char* value = std::getenv("NATRON_MOONRAY_DETERMINISM_RUNS")) {
+        runs = std::max(1, std::atoi(value));
+    }
+    QFile base(QString::fromUtf8(kFixture));
+    ASSERT_TRUE(base.open(QIODevice::ReadOnly));
+    const QByteArray scene = base.readAll() + QByteArray(kWeightVar);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString filePath = tmp.path() + QString::fromUtf8("/weight-var.usda");
+    {
+        QFile file(filePath);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ((qint64)scene.size(), file.write(scene));
+    }
+    const std::string path = filePath.toStdString();
+    NodePtr node = createGraph(path.c_str());
+    ASSERT_TRUE(bool(node));
+
+    // Off the main thread, which is given a provisional answer while a worker reads the scene.
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const std::list<ImageLayerDesc> present = std::async(std::launch::async, [effect]() {
+        std::list<ImageLayerDesc> layers;
+        effect->getPresentLayers(1., ViewIdx(0), -1, &layers);
+
+        return layers; }).get();
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    for (const ImageLayerDesc& layer : present) {
+        if (layer.getLayerID() == "weight") {
+            layers.push_back(layer);
+            break;
+        }
+    }
+    ASSERT_EQ(2u, layers.size()) << "the render has no weight layer";
+
+    const std::size_t pixels = (std::size_t)kSize * (std::size_t)kSize;
+    const std::size_t probed = pixel(14, 18);
+    auto render = [&](std::vector<float>* rgba,
+                      float* weight) {
+        HydraRender::releaseAllCpuEngines();
+        _watchdog.start();
+        TestWatchdog::setPhase("render");
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error, true);
+        TestWatchdog::setPhase("test body");
+        if (!ok) {
+            ADD_FAILURE() << error;
+
+            return false;
+        }
+        const RenderedPlane* colour = nullptr;
+        const RenderedPlane* weights = nullptr;
+        for (const RenderedPlane& plane : planes) {
+            if (plane.layer.getLayerID() == "weight") {
+                weights = &plane;
+            } else {
+                colour = &plane;
+            }
+        }
+        if (!colour || !weights || (colour->pixels.size() != pixels * 4) || weights->pixels.empty() || (weights->pixels.size() % pixels != 0)) {
+            ADD_FAILURE() << "the rgba and weight planes are not the size of the format";
+
+            return false;
+        }
+        *rgba = colour->pixels;
+        *weight = weights->pixels[probed * (weights->pixels.size() / pixels)];
+
+        return true;
+    };
+
+    std::map<std::string, PXR_NS::VtValue> scalar = pixelSamples(2);
+    scalar["executionMode"] = PXR_NS::VtValue(std::string("scalar"));
+    const std::pair<const char*, std::map<std::string, PXR_NS::VtValue>> modes[] = {
+        { "default", pixelSamples(2) },
+        { "scalar", scalar },
+    };
+    for (const auto& mode : modes) {
+        HydraRender::setRendererSettings(kMoonRayRendererId, mode.second);
+        std::map<std::array<float, 3>, int> colours;
+        std::map<float, int> weights;
+        std::vector<float> first;
+        int beyondHalfStep = 0;
+        int anyBit = 0;
+        for (int run = 0; run < runs; ++run) {
+            std::vector<float> rgba;
+            float weight = 0.f;
+            ASSERT_TRUE(render(&rgba, &weight)) << mode.first << " render " << run;
+            const std::array<float, 3> colour = { rgba[probed * 4], rgba[probed * 4 + 1], rgba[probed * 4 + 2] };
+            ++colours[colour];
+            ++weights[weight];
+            if (run == 0) {
+                first = rgba;
+                continue;
+            }
+            bool halfStep = false;
+            bool bit = false;
+            for (std::size_t i = 0; i < rgba.size(); ++i) {
+                halfStep = halfStep || !withinHalfStep(first[i], rgba[i]);
+                bit = bit || (bitsOf(first[i]) != bitsOf(rgba[i]));
+            }
+            beyondHalfStep += halfStep ? 1 : 0;
+            anyBit += bit ? 1 : 0;
+        }
+        std::printf("[  PROBE   ] %s execution, %d renders, pixel %zu (x 18, y 14):\n", mode.first, runs, probed);
+        for (const auto& c : colours) {
+            std::printf("[  PROBE   ]   rgb %.9g %.9g %.9g: %d\n", c.first[0], c.first[1], c.first[2], c.second);
+        }
+        for (const auto& w : weights) {
+            std::printf("[  PROBE   ]   weight %.9g: %d\n", w.first, w.second);
+        }
+        std::printf("[  PROBE   ]   images differing from the first: %d beyond a half step, %d in any bit\n", beyondHalfStep, anyBit);
+        std::fflush(stdout);
+        if (std::string(mode.first) == "scalar") {
+            EXPECT_EQ(0, beyondHalfStep) << "scalar renders differ beyond a half step";
+        }
     }
 }
 

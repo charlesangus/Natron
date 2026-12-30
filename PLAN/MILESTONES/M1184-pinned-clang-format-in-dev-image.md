@@ -47,7 +47,7 @@ Dockerfile, the hook, `tools/install-git-hooks.sh` and the CI `format` job on on
 
 ## Phase 1184.1: Image
 
-- [ ] M1184.P1.T1 — Bake clang-format 21.1.8 into the natron-dev image
+- [x] M1184.P1.T1 — Bake clang-format 21.1.8 into the natron-dev image
   - files: tools/ci/local/Dockerfile, tools/ci/local/README.md
   - approach: The pin is already a fetch.py entry (`clang-format`, the 21.1.8 wheel) in
     `tools/ci/local/deps/pins-assets.json`; names are unique across both pins files, so **move**

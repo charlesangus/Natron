@@ -45,6 +45,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExport.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RotoContextPrivate.h"
@@ -257,33 +258,45 @@ isLayerExport(const NodePtr& node)
     return node && node->isActivated() && (node->getPluginID() == PLUGINID_CURVE_EXPORT) && isKeyed(node->getInput(0));
 }
 
-// The node and item names of the first target path of a layer Export, empty when it has none.
-std::pair<std::string, std::string>
+struct TargetItem {
+    NodePtr node;
+    std::shared_ptr<KnobItemOwner> item;
+};
+
+/*
+ * The node and item the target paths of a layer Export name, resolved as the Export resolves them:
+ * renames rewrite the paths into forms such as "Roto1.Layer1.Bezier1" that the text alone does not
+ * tell apart from other items. A point target fails to resolve once the shape lost that point, so
+ * the first path that resolves to an item wins.
+ */
+TargetItem
 targetItemOf(const NodePtr& exporter)
 {
     std::istringstream tokens(textOf(exporter, kCurveNetExportParamTargets));
-    std::string first;
-    if (!(tokens >> first)) {
-        return std::pair<std::string, std::string>();
-    }
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    while (start <= first.size()) {
-        const std::size_t dot = first.find('.', start);
-        parts.push_back(first.substr(start, (dot == std::string::npos) ? std::string::npos : dot - start));
-        if (dot == std::string::npos) {
-            break;
+    std::string text;
+    while (tokens >> text) {
+        CurveNetKnobPath path;
+        path.text = text;
+        CurveNetKnobPaths::locate(exporter, std::set<const KnobI*>(), &path, true);
+        TargetItem target;
+        target.node = path.foundNode.lock();
+        target.item = path.foundItem.lock();
+        if (target.node && target.item) {
+            return target;
         }
-        start = dot + 1;
-    }
-    if (!parts.empty() && (parts.front() == "app")) {
-        parts.erase(parts.begin());
-    }
-    if (parts.size() < 2) {
-        return std::pair<std::string, std::string>();
     }
 
-    return std::make_pair(parts[0], parts[1]);
+    return TargetItem();
+}
+
+bool
+targetsItem(const NodePtr& exporter,
+            const NodePtr& host,
+            const RotoDrawableItemPtr& item)
+{
+    const TargetItem target = targetItemOf(exporter);
+
+    return (target.node == host) && (target.item.get() == static_cast<KnobItemOwner*>(item.get()));
 }
 
 NodesList
@@ -365,10 +378,9 @@ layerNodesOf(const RotoDrawableItemPtr& item)
     if (!layer.network) {
         return layer;
     }
-    const std::pair<std::string, std::string> wanted(host->getScriptName(), item->getScriptName());
     const NodesList nodes = activeNodesOf(layer.network);
     for (const NodePtr& node : nodes) {
-        if (isLayerExport(node) && (targetItemOf(node) == wanted)) {
+        if (isLayerExport(node) && targetsItem(node, host, item)) {
             layer.keyed = node->getInput(0);
             break;
         }
@@ -787,7 +799,7 @@ VectorFollowLayer::networkOf(const NodePtr& host)
         }
         const NodesList inner = activeNodesOf(node);
         for (const NodePtr& candidate : inner) {
-            if (isLayerExport(candidate) && (targetItemOf(candidate).first == hostName)) {
+            if (isLayerExport(candidate) && (targetItemOf(candidate).node == host)) {
                 return node;
             }
         }

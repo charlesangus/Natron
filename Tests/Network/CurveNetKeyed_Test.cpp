@@ -298,3 +298,37 @@ TEST_F(CurveNetKeyedTest, SetKeysUndoesAndRedoes)
     ASSERT_EQ((std::vector<std::string> { "a", "b" }), keyed->getCurveNames());
     EXPECT_DOUBLE_EQ(3., keyed->getCurveKnob("b")->getValueAtTime(7., 0));
 }
+
+TEST_F(CurveNetKeyedTest, CookFollowsCurveListEdits)
+{
+    setRange(keyed, 0., 10.);
+    CurveNetSampleSet empty;
+    std::string error;
+    ASSERT_TRUE(cookOf(keyed, &empty, &error)) << error;
+    EXPECT_EQ(0u, empty.curveCount());
+
+    const std::shared_ptr<KeyedStepRecorder> making = record();
+    setTwoCurves();
+    expectTwoCurves(keyed);
+
+    const std::shared_ptr<KeyedStepRecorder> removing = record();
+    ASSERT_TRUE(keyed->removeCurve("b"));
+    CurveNetSampleSet one;
+    ASSERT_TRUE(cookOf(keyed, &one, &error)) << error;
+    EXPECT_EQ(1u, one.curveCount());
+    EXPECT_TRUE(one.find("a") != nullptr);
+    EXPECT_TRUE(one.find("b") == nullptr);
+
+    undoAll(removing);
+    expectTwoCurves(keyed);
+
+    keyed->clear();
+    CurveNetSampleSet cleared;
+    ASSERT_TRUE(cookOf(keyed, &cleared, &error)) << error;
+    EXPECT_EQ(0u, cleared.curveCount());
+
+    undoAll(making);
+    CurveNetSampleSet undone;
+    ASSERT_TRUE(cookOf(keyed, &undone, &error)) << error;
+    EXPECT_EQ(0u, undone.curveCount());
+}

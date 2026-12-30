@@ -52,6 +52,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExport.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKeyed.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Project.h"
@@ -1022,4 +1023,49 @@ TEST_F(VectorFollowLayerTest, RenamedShapeKeepsItsCurveNames)
     const BezierPtr other = createSquare("Other", &roto);
     ASSERT_TRUE(bool(other));
     EXPECT_EQ("Other", VectorFollowLayer::pointCurvePrefix(other));
+}
+
+TEST_F(VectorFollowLayerTest, LayerFoundThroughQualifiedTargets)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    ASSERT_TRUE(bool(square->getParentLayer()));
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, bezierKeys(), &error)) << error;
+    const NodePtr keyed = VectorFollowLayer::layerOf(square);
+    ASSERT_TRUE(bool(keyed));
+
+    // The form a rename of an item or layer can leave behind: the item named through its layer.
+    const std::string plain = "Mask.Blob.";
+    const std::string qualified = "Mask." + square->getParentLayer()->getScriptName() + ".Blob.";
+    int rewritten = 0;
+    for (const NodePtr& node : layerNodes(keyed)) {
+        KnobString* const targets = dynamic_cast<KnobString*>(node->getKnobByName(kCurveNetExportParamTargets).get());
+        if (!targets) {
+            continue;
+        }
+        std::string text = targets->getValue();
+        for (std::size_t at = text.find(plain); at != std::string::npos; at = text.find(plain, at + qualified.size())) {
+            text.replace(at, plain.size(), qualified);
+        }
+        targets->setValue(text);
+        ++rewritten;
+    }
+    ASSERT_LT(0, rewritten);
+    pumpPosted();
+
+    EXPECT_EQ(keyed, VectorFollowLayer::layerOf(square));
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, bezierKeys(), &error)) << error;
+    EXPECT_EQ(keyed, VectorFollowLayer::layerOf(square));
+    EXPECT_EQ(1, activeNetworks(getApp()));
+    NodeGroup* const network = dynamic_cast<NodeGroup*>(keyed->getGroup().get());
+    ASSERT_TRUE(network != nullptr);
+    int keyedNodes = 0;
+    for (const NodePtr& node : network->getNodes()) {
+        if (node && node->isActivated() && (node->getPluginID() == PLUGINID_CURVE_KEYED)) {
+            ++keyedNodes;
+        }
+    }
+    EXPECT_EQ(1, keyedNodes);
 }

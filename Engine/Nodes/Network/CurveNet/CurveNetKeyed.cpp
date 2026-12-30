@@ -111,6 +111,7 @@ CurveNetKeyed::BuildEffect(NodePtr node)
 
 CurveNetKeyed::CurveNetKeyed(NodePtr node)
     : CurveNetNode(node)
+    , _curves(std::make_shared<const Curves>())
 {
 }
 
@@ -179,8 +180,33 @@ CurveNetKeyed::onCurvesChanged()
 }
 
 void
+CurveNetKeyed::publishCurves()
+{
+    std::shared_ptr<Curves> curves = std::make_shared<Curves>();
+    const KnobsVec knobs = getKnobs_mt_safe();
+
+    for (const KnobIPtr& knob : knobs) {
+        if (isCurveKnob(knob)) {
+            curves->names.push_back(knob->getName());
+            curves->knobs.push_back(knob);
+        }
+    }
+    std::lock_guard<std::mutex> lock(_curvesMutex);
+    _curves = curves;
+}
+
+std::shared_ptr<const CurveNetKeyed::Curves>
+CurveNetKeyed::getPublishedCurves() const
+{
+    std::lock_guard<std::mutex> lock(_curvesMutex);
+
+    return _curves;
+}
+
+void
 CurveNetKeyed::onUserKnobsChanged()
 {
+    publishCurves();
     if (const NodePtr node = getNode()) {
         node->markHashDirty();
     }
@@ -358,17 +384,11 @@ CurveNetKeyed::cook(const CurveNetCookContext& context,
                     CurveNetSampleSet* out,
                     std::string* error)
 {
-    std::vector<std::string> names;
-    std::vector<CurveNetKnobValues> values;
-    const KnobsVec knobs = getKnobs_mt_safe();
+    const std::shared_ptr<const Curves> curves = getPublishedCurves();
+    std::vector<CurveNetKnobValues> values(curves->knobs.size());
 
-    for (const KnobIPtr& knob : knobs) {
-        if (!isCurveKnob(knob)) {
-            continue;
-        }
-        names.push_back(knob->getName());
-        values.emplace_back();
-        if (!sampleKnob(context, knob, 0, &values.back(), error)) {
+    for (std::size_t i = 0; i < curves->knobs.size(); ++i) {
+        if (!sampleKnob(context, curves->knobs[i], 0, &values[i], error)) {
             return false;
         }
     }
@@ -385,7 +405,7 @@ CurveNetKeyed::cook(const CurveNetCookContext& context,
         return true;
     };
 
-    return CurveNetGenerator::cookCurves(context, names, fill, out, error);
+    return CurveNetGenerator::cookCurves(context, curves->names, fill, out, error);
 }
 
 void

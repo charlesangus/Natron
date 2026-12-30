@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -112,9 +114,22 @@ protected:
     virtual void onUserKnobsChanged() OVERRIDE FINAL;
 
 private:
+    struct Curves {
+        std::vector<std::string> names;
+        std::vector<KnobIPtr> knobs;
+    };
+
     KnobPagePtr curvesPage(bool create);
 
     void onCurvesChanged();
+
+    /// The curve knobs are a list that grows on the main thread, so cook() reads this copy of it.
+    void publishCurves();
+
+    std::shared_ptr<const Curves> getPublishedCurves() const;
+
+    mutable std::mutex _curvesMutex;
+    std::shared_ptr<const Curves> _curves;
 };
 
 // Registers the plug-in, once however often it is called; registerCurveNetPortTypes() comes first.

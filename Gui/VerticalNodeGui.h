@@ -34,6 +34,8 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include <vector>
+
 #include "Engine/EngineFwd.h"
 
 #include "Gui/ConnectorLayout.h"
@@ -62,6 +64,10 @@ public:
     void showConnectorName(const ConnectorHit& hit);
     void hideConnectorName();
 
+    // Shows, past each unconnected input's connector, its name when the Vertical Input Names
+    // preference asks for that, and hides them otherwise.
+    void refreshInputNames();
+
     // The colour the port of input inputNb, or of the output for -1, is filled with at rest: that of
     // the pipe it takes.
     QColor connectorColor(int inputNb) const;
@@ -75,56 +81,22 @@ public:
 private:
     virtual void createGui() OVERRIDE FINAL;
 
-    virtual bool canMakePreview() OVERRIDE FINAL
-    {
-        return false;
-    }
-
-    virtual bool wantsLabelWrap() const OVERRIDE FINAL
-    {
-        return false;
-    }
-
-    virtual bool placesNameBesideBody() const OVERRIDE FINAL
-    {
-        return true;
-    }
-
-    virtual int bodyCornerRadius() const OVERRIDE FINAL;
+    virtual NodeShape buildNodeShape() const OVERRIDE FINAL;
 
     virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;
     virtual void adjustSizeToContent(int* w, int* h, bool adjustToTextSize) OVERRIDE FINAL;
     virtual void resizeExtraContent(int w, int h, bool forceResize) OVERRIDE FINAL;
-
-    virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const OVERRIDE FINAL;
-
-    virtual bool packsShownBadges() const OVERRIDE FINAL
-    {
-        return true;
-    }
 
     // Centres the plug-in icon in the body and fits the preset icon left of it.
     void placeIcons();
 
     void placeConnectorName();
 
-    // The order badges are placed in, nearest the body first.
-    static constexpr NodeBadgeEnum kBadgeOrder[] = {
-        eNodeBadgeMessage,
-        eNodeBadgeTemplate,
-        eNodeBadgeLinkedNode,
-        eNodeBadgeExpression,
-        eNodeBadgePassThrough,
-        eNodeBadgeAvailableViews,
-        eNodeBadgeStreamIssues,
-        eNodeBadgeMergeConflict,
-        eNodeBadgeChangeMarker,
-        // Outermost, so that the overlay's device badges, stepping outwards from it, cover no other badge.
-        eNodeBadgeForcedFallback,
-    };
+    NodeGraphSimpleTextItem* inputNameItem(int inputNb);
 
     VerticalConnectorDots* _dots;
     NodeGraphSimpleTextItem* _connectorName;
+    std::vector<NodeGraphSimpleTextItem*> _inputNames;
     ConnectorHit _shownConnector;
 };
 

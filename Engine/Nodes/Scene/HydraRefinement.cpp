@@ -191,9 +191,13 @@ namespace HydraRenderNode {
 std::vector<std::string>
 prepareLiveTextures(const ScenePayload& scene,
                     double time,
-                    const std::function<bool()>& aborted)
+                    const std::function<bool()>& aborted,
+                    const std::vector<LiveTextureSource>* extra)
 {
-    const LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(scene);
+    LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(scene);
+    if (extra) {
+        liveTextures.insert(liveTextures.end(), extra->begin(), extra->end());
+    }
     LiveTextureStore::instance().prepare(liveTextures, time, aborted);
     std::vector<std::string> uris;
     uris.reserve(liveTextures.size());

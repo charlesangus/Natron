@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h ImageFileTestUtils.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h ImageFileTestUtils.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h Native/PyroMicrosolverTestSupport.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -285,6 +285,10 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
+    Gpu/SparseTileFieldGpu_Test.cpp
+    Gpu/PyroAdvectGpu_Test.cpp
+    Gpu/PyroPressureGpu_Test.cpp
+    Gpu/PyroProjectGpu_Test.cpp
     Gpu/GeoKernelGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     PhotoMetadata_Test.cpp
@@ -337,6 +341,7 @@ set(Tests_SOURCES
     Serialization/ProjectEquivalence.cpp
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
+    PyContainerGroup_Test.cpp
     PyLinks_Test.cpp
     PyStaleHandles_Test.cpp
     PyPlugExport_Test.cpp
@@ -386,6 +391,7 @@ set(Tests_SOURCES
     TimeVaryingLayers_Test.cpp
     TrackerLayer_Test.cpp
     Tracker_Test.cpp
+    OnTheFlyPlanes_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
     UdimTileVersion_Test.cpp
@@ -394,6 +400,7 @@ set(Tests_SOURCES
     WeightedInterpolation_Test.cpp
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
+    ImageKeyServing_Test.cpp
     ImageMetadata_Test.cpp
     NativeKnobRepeat_Test.cpp
     NativeMetadata_Test.cpp
@@ -493,6 +500,10 @@ if(NATRON_GPU)
     # Markesteijn green minima and maxima are held to.
     slang_add_kernel(raw_test_markesteijn_minmax_serial ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels/demosaic_markesteijn.slang ENTRY markesteijn_minmax_serial)
     target_link_libraries(Tests PRIVATE raw_test_markesteijn_minmax_serial)
+    # Native/PyroMicrosolverStep_Test registers this at run time as its test microsolvers' kernel.
+    # -fp-mode precise keeps slangc from contracting a * b + c, which the C++ twin never fuses.
+    slang_add_kernel(pyro_microsolver_test_add ${CMAKE_CURRENT_SOURCE_DIR}/Gpu/kernels/pyro_microsolver_test.slang ENTRY pyro_microsolver_test_add FLAGS -fp-mode precise)
+    target_link_libraries(Tests PRIVATE pyro_microsolver_test_add)
 endif()
 # Compiler, build type and the flags that set optimisation and FMA contraction, so fast
 # (Release at -O1), release (RelWithDebInfo) and debug builds stamp distinct goldens.
@@ -574,6 +585,7 @@ set(GuiTests_SOURCES
     DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
+    EdgeLabelPlacement_Test.cpp
     EdgeNearbyGrab_Test.cpp
     ExportPreviewModel_Test.cpp
     GeoDisplayMarkers_Test.cpp
@@ -598,8 +610,11 @@ set(GuiTests_SOURCES
     LayerChannelRow_Test.cpp
     MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
+    NodeGraphAnchorCycle_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
+    NodeGraphClickSelect_Test.cpp
+    NodeGraphViewerKeyPick_Test.cpp
     NodeGraphItemGrid_Test.cpp
     QtEnumConvertMnemonics_Test.cpp
     NodeGraphKiss_Test.cpp
@@ -607,8 +622,11 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGraphViewHistory_Test.cpp
     NodeGuiForcedBadge_Test.cpp
+    NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
+    OverflowBar_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
     RenderDialogRange_Test.cpp
@@ -645,6 +663,7 @@ set(GuiTests_SOURCES
     ViewerStaleCueTiming_Test.cpp
     ViewerZoomLadder_Test.cpp
     WindowPlacement_Test.cpp
+    WindowPresentPace_Test.cpp
     TestExitReport.cpp
     guimain.cpp
 )

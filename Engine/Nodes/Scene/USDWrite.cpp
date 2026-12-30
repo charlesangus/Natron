@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -891,6 +892,10 @@ USDWrite::writeFrameRange(int firstFrame,
     ScenePayload scene;
     std::string sceneError;
     if (evaluateScene(EvaluateSceneArgs(firstFrame, view), &scene, &sceneError) != eRenderRoIRetCodeOk) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
         return fail(sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError));
     }
 
@@ -898,13 +903,11 @@ USDWrite::writeFrameRange(int firstFrame,
     AbortableRenderInfoPtr abortInfo;
     EffectInstancePtr treeRoot;
     ignore_result(getAbortState(&userInteraction, &abortInfo, &treeRoot));
+    const std::function<bool()> abortPoll = BakeCommon::makeAbortPoll(this, abortInfo);
     UsdExport::ExportReport report;
-    if (!UsdExport::writeScene(scene, settings, &report, BakeCommon::makeAbortPoll(this, abortInfo))) {
-        if (report.cancelled) {
-            return eStatusOK;
-        }
-
-        return fail(report.error);
+    // The scene holds each geometry layer at the first frame only; the samples hold the range.
+    if (!UsdExport::sampleSessionLayers(scene, &settings, &report, abortPoll) || !UsdExport::writeScene(scene, settings, &report, abortPoll)) {
+        return report.aborted ? eStatusFailed : fail(report.error);
     }
 
     clearPersistentMessage(false);

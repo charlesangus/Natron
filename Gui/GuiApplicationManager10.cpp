@@ -83,6 +83,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/SplashScreen.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/WindowPresentPace.h"
 
 /**
  * @macro Registers a keybind to the application.
@@ -350,6 +351,7 @@ GuiApplicationManager::checkGLContextRequirements()
     // Qt makes the GUI's contexts lazily inside window events, and a software rasterizer compiles shaders
     // in each, so on one no guard can be scoped to the driver calls.
     if (OSGLContext::noteSoftwareRenderer(info.renderer.toStdString())) {
+        WindowPresentPace::enableFor(info.renderer.toUtf8().constData());
 #ifdef DEBUG
         qDebug().noquote() << "Float traps are off: the GL renderer" << info.renderer << "is software.";
 #endif
@@ -450,6 +452,7 @@ GuiApplicationManager::handleImageFileOpenRequest(const std::string& filename)
     args.addParamDefaultValue<std::string>(kOfxImageEffectFileParamName, filename);
     args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
     args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
     NodePtr readerNode = mainInstance->createNode(args);
     if (!readerNode && instanceCreated) {
         mainInstance->quit();
@@ -1083,7 +1086,7 @@ GuiApplicationManager::populateShortcuts()
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSelectDown, kShortcutDescActionGraphSelectDown, Qt::ShiftModifier, Qt::Key_Down);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSelectAll, kShortcutDescActionGraphSelectAll, Qt::ControlModifier, Qt::Key_A);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSelectAllVisible, kShortcutDescActionGraphSelectAllVisible, Qt::ShiftModifier | Qt::ControlModifier, Qt::Key_A);
-    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs, kShortcutDescActionGraphHideInputs, Qt::NoModifier, (Qt::Key)0);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs, kShortcutDescActionGraphHideInputs, Qt::AltModifier, Qt::Key_H);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSwitchInputs, kShortcutDescActionGraphSwitchInputs, Qt::ShiftModifier, Qt::Key_X);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCopy, kShortcutDescActionGraphCopy, Qt::ControlModifier, Qt::Key_C);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphPaste, kShortcutDescActionGraphPaste, Qt::ControlModifier, Qt::Key_V);
@@ -1118,7 +1121,21 @@ GuiApplicationManager::populateShortcuts()
                     Qt::Key_G);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExpandGroup, kShortcutDescActionGraphExpandGroup, Qt::ControlModifier | Qt::AltModifier,
                     Qt::Key_G);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAnchor, kShortcutDescActionGraphAnchor, Qt::NoModifier, Qt::Key_A);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor, kShortcutDescActionGraphCreateAnchor, Qt::NoModifier, (Qt::Key)0);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink, kShortcutDescActionGraphCreateAnchorLink, Qt::NoModifier, (Qt::Key)0);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateLocalLink, kShortcutDescActionGraphCreateLocalLink, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_L);
 
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphJumpToAnchor, kShortcutDescActionGraphJumpToAnchor, Qt::AltModifier, Qt::Key_J);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks, kShortcutDescActionGraphCycleAnchorLinks, Qt::AltModifier, Qt::Key_L);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor, kShortcutDescActionGraphFindAnchor, Qt::AltModifier, Qt::Key_A);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor, kShortcutDescActionGraphLinkToAnchor, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_A);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelLarge, kShortcutDescActionGraphLabelLarge, Qt::ShiftModifier, Qt::Key_M);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelMedium, kShortcutDescActionGraphLabelMedium, Qt::ShiftModifier, Qt::Key_N);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelSmall, kShortcutDescActionGraphLabelSmall, Qt::ShiftModifier, Qt::Key_B);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAppendToLabel, kShortcutDescActionGraphAppendToLabel, Qt::ControlModifier, Qt::Key_M);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack, kShortcutDescActionGraphNavigateBack, Qt::AltModifier, Qt::Key_Z);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward, kShortcutDescActionGraphNavigateForward, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_Z);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphConnectSelectedToLast, kShortcutDescActionGraphConnectSelectedToLast, Qt::NoModifier, Qt::Key_Y);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphConnectLastToSelected, kShortcutDescActionGraphConnectLastToSelected, Qt::ShiftModifier, Qt::Key_Y);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFeedFirstIntoLater, kShortcutDescActionGraphFeedFirstIntoLater, Qt::NoModifier, Qt::Key_U);

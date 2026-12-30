@@ -103,6 +103,7 @@ private:
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = PLUGIN_MAJOR_NATRON_LOOPBEGIN,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/LoopBegin.png",
         .inputs = kLoopBeginInputs,
     };
 

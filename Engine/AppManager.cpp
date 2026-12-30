@@ -125,6 +125,7 @@
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/Backdrop.h"
 #include "Engine/CLArgs.h"
@@ -136,6 +137,7 @@
 #include "Engine/FileSystemModel.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Link.h"
 #include "Engine/MallocDefaults.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuDevice.h"
@@ -194,6 +196,7 @@
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
@@ -812,6 +815,10 @@ AppManager::loadFromArgs(const CLArgs& cl)
         if (!GeoLayers::registerPlugin(&geoLayerError)) {
             std::cerr << geoLayerError << std::endl;
         }
+        std::string lensSchemaError;
+        if (!SceneSchemas::registerLensSchema(&lensSchemaError)) {
+            std::cerr << lensSchemaError << std::endl;
+        }
     }
     // Every MaterialX backend must be registered before this, as it registers each renderer once.
     registerMtlxCyclesBackend();
@@ -946,6 +953,10 @@ AppManager::~AppManager()
     // QApplication torn down below. Bounded: a job stuck past it is left to the process exit.
     setTeardownStage("waiting for the scene workers");
     SceneWorker::joinAll(5000);
+    // A stage built for a render that was cancelled still composes on its own thread, unlike
+    // the render threads waited for above.
+    setTeardownStage("stopping the scene query builds");
+    SceneCaches::stopQueryBuilds(5000);
 
     // What the closed projects let go of still uses OpenUSD, the caches and the plug-ins' libraries.
     setTeardownStage("closing the released scenes");
@@ -2385,6 +2396,9 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<GroupInput>(QString::fromUtf8(NATRON_IMAGES_PATH "input_icon.png"), false, false);
     registerBuiltInPlugin<NodeGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, false);
     registerBuiltInPlugin<Dot>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
+    registerBuiltInPlugin<Anchor>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
+    registerBuiltInPlugin<Link>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
+    registerBuiltInPlugin<LocalLink>(QString::fromUtf8(NATRON_IMAGES_PATH "dot_icon.png"), false, false);
     registerBuiltInPlugin<DiskCacheNode>(QString::fromUtf8(NATRON_IMAGES_PATH "diskcache_icon.png"), false, false);
     registerBuiltInPlugin<RotoPaint>(QString::fromUtf8(NATRON_ICONS_PATH "lucide/brush.svg"), false, false);
     registerBuiltInPlugin<RotoNode>(QString::fromUtf8(NATRON_IMAGES_PATH "rotoNodeIcon.png"), false, false);

@@ -61,6 +61,16 @@ file(GLOB NatronEngineGeo_HEADERS Geo/*.h)
 file(GLOB NatronEngineGeo_SOURCES Geo/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineGeo_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineGeo_SOURCES})
+# Engine/Geo/Sparse/ is the sparse tile grid the volume solvers run on.
+file(GLOB NatronEngineGeoSparse_HEADERS Geo/Sparse/*.h)
+file(GLOB NatronEngineGeoSparse_SOURCES Geo/Sparse/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineGeoSparse_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineGeoSparse_SOURCES})
+# Engine/Geo/Pyro/ is the pyro library: sourcing and rasterising points into volumes.
+file(GLOB NatronEngineGeoPyro_HEADERS Geo/Pyro/*.h)
+file(GLOB NatronEngineGeoPyro_SOURCES Geo/Pyro/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineGeoPyro_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineGeoPyro_SOURCES})
 # Engine/Kernel/ is the context-neutral kernel language front end and bytecode; no Geo types.
 file(GLOB NatronEngineKernel_HEADERS Kernel/*.h)
 file(GLOB NatronEngineKernel_SOURCES Kernel/*.cpp)
@@ -257,8 +267,14 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBReshapeSDF.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBCombine.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBAnalysis.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBActivate.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBRename.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBVectorMerge.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBVectorSplit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBWrite.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeVisualize.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeBlur.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeSharpen.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPython.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoEdit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribPaint.md
@@ -300,9 +316,26 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Particles/docs/ParticleKernelGraph.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroBuoyancy.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroDiffuse.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroDissipate.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroDisturb.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroFieldForce.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroFieldKernel.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroMerge.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSharpen.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroShred.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSolver.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSource.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSpeedLimit.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroTurbulence.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroVortexConfine.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroWind.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/VolumeRasterizeAttributes.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDOpenPBR.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderGroup.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDLensDistortion.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDEditMaterial.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md
@@ -414,6 +447,11 @@ install(FILES ${NatronEngine_VOLUME_GLSLFX} DESTINATION Resources/usd/natronLive
 set(NatronEngine_GEO_LAYER_PLUGINFO ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/plugInfo.json)
 configure_file(${NatronEngine_GEO_LAYER_PLUGINFO} ${CMAKE_BINARY_DIR}/Resources/usd/natronGeo/plugInfo.json COPYONLY)
 install(FILES ${NatronEngine_GEO_LAYER_PLUGINFO} DESTINATION Resources/usd/natronGeo)
+set(NatronEngine_LENS_PLUGINFO ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/lens/plugInfo.json)
+set(NatronEngine_LENS_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/lens/generatedSchema.usda)
+configure_file(${NatronEngine_LENS_PLUGINFO} ${CMAKE_BINARY_DIR}/Resources/usd/natronLens/plugInfo.json COPYONLY)
+configure_file(${NatronEngine_LENS_SCHEMA} ${CMAKE_BINARY_DIR}/Resources/usd/natronLens/generatedSchema.usda COPYONLY)
+install(FILES ${NatronEngine_LENS_PLUGINFO} ${NatronEngine_LENS_SCHEMA} DESTINATION Resources/usd/natronLens)
 
 # Serves live textures to OIIO in the Cycles delegate and in MoonRay's execComp, found at run time from
 # <bin>/../lib/oiio (SceneCaches::registerLiveTextures). A separate library as execComp loads it too.

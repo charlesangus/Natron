@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -151,6 +152,67 @@ isEmptyDetail(const GeoDetailConstPtr& detail)
     return !detail || ((detail->pointCount() == 0) && (detail->primitiveCount() == 0));
 }
 
+// USD has no time-varying prim existence, and a frame without a sample holds its neighbour's
+// values: a prim some frames lack is made invisible on those frames, and shown on the others
+// where its own frame authors no visibility.
+bool
+authorFrameVisibility(const PXR_NS::SdfLayerHandle& layer,
+                      const std::vector<std::unique_ptr<const GeoUsdConvert>>& converts,
+                      const std::vector<double>& timeCodes,
+                      std::string* errorMessage)
+{
+    if (!layer || (converts.size() < 2) || (converts.size() != timeCodes.size())) {
+        return true;
+    }
+    std::vector<std::set<PXR_NS::SdfPath>> present(converts.size());
+    std::set<PXR_NS::SdfPath> all;
+    for (std::size_t i = 0; i < converts.size(); ++i) {
+        if (!converts[i]) {
+            continue;
+        }
+        for (std::size_t p = 0; p < converts[i]->partitionCount(); ++p) {
+            // An over edits a prim the input holds on every frame: hiding it would hide the input's.
+            if (converts[i]->isPartitionOverlay(p)) {
+                continue;
+            }
+            const PXR_NS::SdfPath& path = converts[i]->partitionPath(p);
+            present[i].insert(path);
+            all.insert(path);
+        }
+    }
+    for (const PXR_NS::SdfPath& path : all) {
+        bool everywhere = true;
+        for (const std::set<PXR_NS::SdfPath>& frame : present) {
+            if (!frame.count(path)) {
+                everywhere = false;
+                break;
+            }
+        }
+        if (everywhere) {
+            continue;
+        }
+        const PXR_NS::SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
+        if (!prim) {
+            continue;
+        }
+        const PXR_NS::SdfPath attribute = path.AppendProperty(PXR_NS::UsdGeomTokens->visibility);
+        if (!layer->GetAttributeAtPath(attribute) && !PXR_NS::SdfAttributeSpec::New(prim, PXR_NS::UsdGeomTokens->visibility.GetString(), PXR_NS::SdfValueTypeNames->Token, PXR_NS::SdfVariabilityVarying)) {
+            *errorMessage = GeoToUSD::tr("USD could not author the visibility of %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+            return false;
+        }
+        for (std::size_t i = 0; i < converts.size(); ++i) {
+            if (!present[i].count(path)) {
+                layer->SetTimeSample(attribute, timeCodes[i], PXR_NS::VtValue(PXR_NS::UsdGeomTokens->invisible));
+            } else if (!layer->QueryTimeSample(attribute, timeCodes[i])) {
+                layer->SetTimeSample(attribute, timeCodes[i], PXR_NS::VtValue(PXR_NS::UsdGeomTokens->inherited));
+            }
+        }
+    }
+
+    return true;
+} // authorFrameVisibility
+
 // One detail and the input scene it is converted against, at one time.
 struct Gathered {
     double frame = 0.;
@@ -233,12 +295,19 @@ struct GeoToUSD::Implementation {
         U64 sceneHash = 0;
         bool timeKeyed = false;
         U64 lastUse = 0;
+        // settingsKey() of what a time-keyed entry was served with.
+        std::string settings;
     };
 
     const std::string instanceKey;
     std::mutex stateMutex;
     std::map<std::string, Entry> entries;
     U64 useCount = 0;
+    // What the sampler samples a time-keyed key with, by settingsKey(); kept for the entries and
+    // for the settings served last, whose layers a scene can hold after their entries are pruned.
+    std::map<std::string, NodeSettings> sampledSettings;
+    std::string lastSampledSettings;
+    bool samplerSet = false;
     // Held across a refresh, never inside a ReadScope, so a reader never waits on it.
     std::mutex refreshMutex;
 
@@ -252,6 +321,7 @@ struct GeoToUSD::Implementation {
         for (const std::pair<const std::string, Entry>& entry : entries) {
             GeoLayers::removeProvider(entry.first);
         }
+        GeoLayers::removeSamplers(instanceKey);
     }
 
     bool readSettings(GeoToUSD* node,
@@ -275,8 +345,55 @@ struct GeoToUSD::Implementation {
                             Gathered* out,
                             std::string* errorMessage) const;
 
-    // The natrongeo key: the node, its conversion options and whether it is referenced, the
-    // frame when timeKeyed, and the view unless it is negative (layerView()).
+    /**
+     * gather() for every frame of frames on the pool, skipping the index alreadyGathered. given,
+     * when not null, is the Scene input's payload at givenTime, which frames at that time use;
+     * reading tells whether the calling thread holds a ReadScope the helpers share.
+     **/
+    void gatherFrames(GeoToUSD* node,
+                      const std::vector<double>& frames,
+                      ViewIdx view,
+                      const ScenePayload* given,
+                      double givenTime,
+                      const SceneEvaluationContext& inputContext,
+                      const NodeSettings& settings,
+                      bool reading,
+                      RenderCancellation& cancel,
+                      int alreadyGathered,
+                      std::vector<Gathered>* gathered,
+                      std::vector<RenderRoIRetCode>* codes,
+                      std::vector<std::string>* errors) const;
+
+    /**
+     * Converts every gathered frame that has geometry, agreeing across the frames on what each
+     * writes so their time samples compose. False when cancelled.
+     **/
+    bool convertFrames(const NodeSettings& settings,
+                       const std::vector<Gathered>& gathered,
+                       RenderCancellation& cancel,
+                       std::vector<std::unique_ptr<const GeoUsdConvert>>* converts,
+                       std::vector<PXR_NS::SdfPath>* matrixTransforms,
+                       std::vector<PXR_NS::SdfPath>* partialSubsets) const;
+
+    /**
+     * An anonymous layer with node's geometry at every frame of frames, authored at the time
+     * code of the same index, as the GeoLayers sampler of a time-keyed layer serves it. Null when
+     * aborted returns true, or with *errorMessage set when it fails. Must not be called inside a
+     * ReadScope.
+     **/
+    PXR_NS::SdfLayerRefPtr sampleLayer(GeoToUSD* node,
+                                       const NodeSettings& settings,
+                                       const std::vector<double>& frames,
+                                       const std::vector<double>& timeCodes,
+                                       ViewIdx view,
+                                       const std::function<bool()>& aborted,
+                                       std::string* errorMessage) const;
+
+    // The conversion options and whether the layer is referenced, as a key.
+    std::string settingsKey(const NodeSettings& settings) const;
+
+    // The natrongeo key: the node, settingsKey(), the frame when timeKeyed, in which case it is a
+    // GeoLayers::sampledKey() of the node, and the view unless it is negative (layerView()).
     std::string layerKey(const NodeSettings& settings,
                          bool timeKeyed,
                          double frame,
@@ -287,14 +404,29 @@ struct GeoToUSD::Implementation {
      * when the layer was open already and still converts something older: it is brought up to
      * date only when mayRefresh, which a caller holding a ReadScope must not pass.
      **/
-    bool serve(const std::string& key,
-               const GeoUsdConvertOptions& options,
+    bool serve(GeoToUSD* node,
+               const std::string& key,
+               const NodeSettings& settings,
                bool timeKeyed,
                const Gathered& gathered,
                bool mayRefresh,
                PXR_NS::SdfLayerRefPtr* layer,
                bool* current,
                std::string* errorMessage);
+
+    /**
+     * Lets a writer sample what layer holds, geometry copied over the project range, over the
+     * range it writes; withMetadata tells whether layer holds the layer metadata too. Replaces the
+     * layer set before.
+     **/
+    void setLayerSampler(GeoToUSD* node,
+                         const PXR_NS::SdfLayerRefPtr& layer,
+                         const NodeSettings& settings,
+                         bool withMetadata);
+
+    // The settings a time-keyed key named name by GeoLayers::sampledKey() was served with.
+    bool sampledSettingsOf(const std::string& name,
+                           NodeSettings* settings);
 
     // Drops the least recently used time-keyed entries beyond the limit. stateMutex held.
     void prune()
@@ -312,6 +444,18 @@ struct GeoToUSD::Implementation {
         for (std::size_t i = 0; i + kMaxTimeKeyedLayers < timeKeyed.size(); ++i) {
             GeoLayers::removeProvider(timeKeyed[i].second);
             entries.erase(timeKeyed[i].second);
+        }
+        std::set<std::string> kept;
+        kept.insert(lastSampledSettings);
+        for (const std::pair<const std::string, Entry>& entry : entries) {
+            kept.insert(entry.second.settings);
+        }
+        for (std::map<std::string, NodeSettings>::iterator it = sampledSettings.begin(); it != sampledSettings.end();) {
+            if (kept.count(it->first)) {
+                ++it;
+            } else {
+                it = sampledSettings.erase(it);
+            }
         }
     }
 };
@@ -416,6 +560,20 @@ GeoToUSD::initializeKnobs()
     deactivateRemoved->setAnimationEnabled(false);
     page->addKnob(deactivateRemoved);
     _deactivateRemovedPrimitives = deactivateRemoved;
+
+    KnobBoolPtr blockRemoved = createKnob<KnobBool>(tr("Block Removed Attributes"));
+    blockRemoved->setName(kGeoToUSDParamBlockRemovedAttributes);
+    blockRemoved->setHintToolTip(tr("Blocks each attribute USDToGeo read that the geometry no longer has, on the "
+                                    "prims it came from, so that the scene's own value stops showing through: "
+                                    "deleting normals then deletes them from the scene. An attribute still found "
+                                    "on any class, or left out by Attributes, is not blocked. Only in Edit Source "
+                                    "Prims mode, and only on prims the Scene input holds that author the attribute "
+                                    "themselves; with no Scene input, nothing is blocked.")
+                                     .toStdString());
+    blockRemoved->setDefaultValue(true);
+    blockRemoved->setAnimationEnabled(false);
+    page->addKnob(blockRemoved);
+    _blockRemovedAttributes = blockRemoved;
 
     KnobChoicePtr otherPrimitives = createKnob<KnobChoice>(tr("Other Primitives"));
     otherPrimitives->setName(kGeoToUSDParamOtherPrimitives);
@@ -931,6 +1089,7 @@ GeoToUSD::updateKnobsEnabled()
     enable(_mode, !reference);
     const KnobChoicePtr mode = _mode.lock();
     enable(_deactivateRemovedPrimitives, !reference && (!mode || mode->getValue() == 0));
+    enable(_blockRemovedAttributes, !reference && (!mode || mode->getValue() == 0));
     enable(_adjustTransformsForInputHierarchy, !reference && mode && (mode->getValue() == 1));
     enable(_authorTimeSamples, copy);
     const KnobBoolPtr missingWidths = _setMissingWidths.lock();
@@ -1046,6 +1205,7 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     options.mode = (choiceValue(node->_mode, 0) == 1) ? eGeoUsdModeCreatePrims : eGeoUsdModeEditSourcePrims;
     // A group leaves the geometry outside it out of the conversion without removing it.
     options.deactivateRemovedPrimitives = boolValue(node->_deactivateRemovedPrimitives, true) && isBlank(settings->group);
+    options.blockRemovedAttributes = boolValue(node->_blockRemovedAttributes, true);
     switch (choiceValue(node->_otherPrimitives, 0)) {
     case 1:
         options.otherPrimitives = eGeoUsdOtherOverlay;
@@ -1250,7 +1410,7 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
         } else {
             std::vector<PXR_NS::SdfPath> transformOnly = paths.sourcePaths;
             transformOnly.insert(transformOnly.end(), paths.readPrims.begin(), paths.readPrims.end());
-            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, transformOnly, paths.materialTargets, paths.siblingParents);
+            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, transformOnly, paths.materialTargets, paths.siblingParents, paths.removedAttributes);
         }
     }
     if (!settings.reference) {
@@ -1260,11 +1420,196 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
     return cancel.check() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeOk;
 } // GeoToUSD::Implementation::gather
 
+void
+GeoToUSD::Implementation::gatherFrames(GeoToUSD* node,
+                                       const std::vector<double>& frames,
+                                       ViewIdx view,
+                                       const ScenePayload* given,
+                                       double givenTime,
+                                       const SceneEvaluationContext& inputContext,
+                                       const NodeSettings& settings,
+                                       bool reading,
+                                       RenderCancellation& cancel,
+                                       int alreadyGathered,
+                                       std::vector<Gathered>* gathered,
+                                       std::vector<RenderRoIRetCode>* codes,
+                                       std::vector<std::string>* errors) const
+{
+    const std::function<void(double)> hook = frameGatheredHook();
+    std::atomic<bool> failed(false);
+    const auto gatherFrame = [&](int i) {
+        if (i == alreadyGathered || failed.load(std::memory_order_relaxed)) {
+            return;
+        }
+        SceneWriteBarrier::SharedReadScope shared(reading);
+        // The Scene input's payload is evaluated at givenTime; other frames evaluate their own.
+        const ScenePayload* input = (given && (frames[i] == givenTime)) ? given : nullptr;
+        (*codes)[i] = gather(node, frames[i], view, input, inputContext, settings, cancel, &(*gathered)[i], &(*errors)[i]);
+        if ((*codes)[i] != eRenderRoIRetCodeOk) {
+            failed = true;
+        } else if (hook) {
+            hook(frames[i]);
+        }
+    };
+    // An upstream expression a helper evaluates needs the GIL, which a script evaluating this
+    // node may hold while it waits for the helpers.
+    std::optional<PythonUnlockedWhileWaiting> unlocked;
+    if (frames.size() > 1) {
+        unlocked.emplace();
+    }
+    parallelForCancellable((int)frames.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, gatherFrame);
+}
+
+bool
+GeoToUSD::Implementation::convertFrames(const NodeSettings& settings,
+                                        const std::vector<Gathered>& gathered,
+                                        RenderCancellation& cancel,
+                                        std::vector<std::unique_ptr<const GeoUsdConvert>>* converts,
+                                        std::vector<PXR_NS::SdfPath>* matrixTransforms,
+                                        std::vector<PXR_NS::SdfPath>* partialSubsets) const
+{
+    const int threads = appPTR ? appPTR->getNCPUsAvailableForEffect() : 1;
+    converts->clear();
+    converts->resize(gathered.size());
+    parallelForCancellable((int)gathered.size(), threads, cancel, [&](int i) {
+        if (isEmptyDetail(gathered[i].detail)) {
+            return;
+        }
+        GeoUsdConvertOptions options = settings.options;
+        options.inputScene = gathered[i].inputScene;
+        options.aborted = [&cancel]() { return cancel.check(); };
+        (*converts)[i].reset(new GeoUsdConvert(gathered[i].detail, options));
+    });
+    if (cancel.check()) {
+        return false;
+    }
+    std::vector<const GeoUsdConvert*> frameConverts;
+    const auto collectFrameConverts = [&]() {
+        frameConverts.clear();
+        for (const std::unique_ptr<const GeoUsdConvert>& convert : *converts) {
+            frameConverts.push_back(convert.get());
+        }
+    };
+    // A frame that leaves out a value matching the input would show the samples other frames
+    // write, so a value written on any frame is written on every frame.
+    collectFrameConverts();
+    const std::vector<PXR_NS::SdfPath> keptValues = geoUsdRangeKeptValues(frameConverts);
+    if (!keptValues.empty()) {
+        parallelForCancellable((int)gathered.size(), threads, cancel, [&](int i) {
+            if (!(*converts)[i] || ((*converts)[i]->keptValues() == keptValues)) {
+                return;
+            }
+            GeoUsdConvertOptions options = settings.options;
+            options.inputScene = gathered[i].inputScene;
+            options.keptValues = keptValues;
+            options.aborted = [&cancel]() { return cancel.check(); };
+            (*converts)[i].reset(new GeoUsdConvert(gathered[i].detail, options));
+        });
+        if (cancel.check()) {
+            return false;
+        }
+    }
+    // The time samples of one prim share one xformOpOrder, so a transform that shears on any
+    // frame is a matrix on every frame.
+    collectFrameConverts();
+    *matrixTransforms = geoUsdRangeMatrixTransforms(frameConverts);
+    if (!matrixTransforms->empty()) {
+        parallelForCancellable((int)gathered.size(), threads, cancel, [&](int i) {
+            if (!(*converts)[i] || ((*converts)[i]->matrixTransforms() == *matrixTransforms)) {
+                return;
+            }
+            GeoUsdConvertOptions options = settings.options;
+            options.inputScene = gathered[i].inputScene;
+            options.keptValues = keptValues;
+            options.matrixTransforms = *matrixTransforms;
+            options.aborted = [&cancel]() { return cancel.check(); };
+            (*converts)[i].reset(new GeoUsdConvert(gathered[i].detail, options));
+        });
+        if (cancel.check()) {
+            return false;
+        }
+    }
+    std::map<PXR_NS::SdfPath, std::size_t> subsetFrames;
+    std::size_t convertedFrames = 0;
+    for (const std::unique_ptr<const GeoUsdConvert>& convert : *converts) {
+        if (convert) {
+            ++convertedFrames;
+            for (const PXR_NS::SdfPath& path : convert->attributeSubsetPaths()) {
+                ++subsetFrames[path];
+            }
+        }
+    }
+    partialSubsets->clear();
+    for (const std::pair<const PXR_NS::SdfPath, std::size_t>& subset : subsetFrames) {
+        if (subset.second < convertedFrames) {
+            partialSubsets->push_back(subset.first);
+        }
+    }
+
+    return true;
+} // GeoToUSD::Implementation::convertFrames
+
+PXR_NS::SdfLayerRefPtr
+GeoToUSD::Implementation::sampleLayer(GeoToUSD* node,
+                                      const NodeSettings& settings,
+                                      const std::vector<double>& frames,
+                                      const std::vector<double>& timeCodes,
+                                      ViewIdx view,
+                                      const std::function<bool()>& aborted,
+                                      std::string* errorMessage) const
+{
+    if (frames.empty() || (frames.size() != timeCodes.size())) {
+        *errorMessage = tr("The geometry was asked for at no frame.").toStdString();
+
+        return PXR_NS::SdfLayerRefPtr();
+    }
+    RenderCancellation cancel(aborted);
+    std::vector<Gathered> gathered(frames.size());
+    std::vector<RenderRoIRetCode> codes(frames.size(), eRenderRoIRetCodeOk);
+    std::vector<std::string> errors(frames.size());
+    // A writer evaluates with the default context, every payload loaded.
+    const SceneEvaluationContext inputContext = node->getSceneInputContext_public(kGeoToUSDInputScene, SceneEvaluationContext(), frames.front(), view);
+    gatherFrames(node, frames, view, nullptr, 0., inputContext, settings, false, cancel, -1, &gathered, &codes, &errors);
+    if (cancel.check()) {
+        return PXR_NS::SdfLayerRefPtr();
+    }
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        if (codes[i] != eRenderRoIRetCodeOk) {
+            *errorMessage = errors[i];
+            if (errorMessage->empty()) {
+                *errorMessage = tr("The geometry could not be evaluated at frame %1.").arg(frames[i]).toStdString();
+            }
+
+            return PXR_NS::SdfLayerRefPtr();
+        }
+    }
+    const GeoVDBAbortFunc volumeAborted = [&cancel]() { return cancel.check(); };
+    for (const Gathered& g : gathered) {
+        if (!isEmptyDetail(g.detail) && !geoUsdEnsureVolumeFiles(*g.detail, settings.options, volumeAborted)) {
+            return PXR_NS::SdfLayerRefPtr();
+        }
+    }
+    std::vector<std::unique_ptr<const GeoUsdConvert>> converts;
+    std::vector<PXR_NS::SdfPath> matrixTransforms;
+    std::vector<PXR_NS::SdfPath> partialSubsets;
+    if (!convertFrames(settings, gathered, cancel, &converts, &matrixTransforms, &partialSubsets)) {
+        return PXR_NS::SdfLayerRefPtr();
+    }
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("geotousd-samples");
+    for (std::size_t i = 0; i < converts.size(); ++i) {
+        if (converts[i] && !converts[i]->author(layer, PXR_NS::UsdTimeCode(timeCodes[i]), errorMessage)) {
+            return PXR_NS::SdfLayerRefPtr();
+        }
+    }
+    if (!authorFrameVisibility(layer, converts, timeCodes, errorMessage)) {
+        return PXR_NS::SdfLayerRefPtr();
+    }
+
+    return layer;
+} // GeoToUSD::Implementation::sampleLayer
+
 std::string
-GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
-                                   bool timeKeyed,
-                                   double frame,
-                                   int view) const
+GeoToUSD::Implementation::settingsKey(const NodeSettings& settings) const
 {
     // Every option is in the key: a layer is built once with the options registered for it.
     const GeoUsdConvertOptions& options = settings.options;
@@ -1280,6 +1625,7 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendBool(options.defineOnlyLeafPrimitives);
     h.appendI64((std::int64_t)options.mode);
     h.appendBool(options.deactivateRemovedPrimitives);
+    h.appendBool(options.blockRemovedAttributes);
     h.appendI64((std::int64_t)options.packedUsdPrimitives);
     h.appendString(options.parentPrimitiveType.GetString());
     h.appendI64((std::int64_t)options.kindAuthoring);
@@ -1307,20 +1653,83 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendString(options.customAttributes);
     h.appendBool(options.translateUvToSt);
     h.appendBool(settings.reference);
-    std::string key = instanceKey + "-" + hexKey(h.finalize());
+
+    return hexKey(h.finalize());
+}
+
+std::string
+GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
+                                   bool timeKeyed,
+                                   double frame,
+                                   int view) const
+{
+    std::string name = settingsKey(settings);
     if (timeKeyed) {
-        key += "-f" + frameKey(frame);
+        name += "-f" + frameKey(frame);
     }
     if (view >= 0) {
-        key += "-v" + std::to_string(view);
+        name += "-v" + std::to_string(view);
     }
 
-    return key;
+    return timeKeyed ? GeoLayers::sampledKey(instanceKey, name) : instanceKey + "-" + name;
 }
 
 bool
-GeoToUSD::Implementation::serve(const std::string& key,
-                                const GeoUsdConvertOptions& options,
+GeoToUSD::Implementation::sampledSettingsOf(const std::string& name,
+                                            NodeSettings* settings)
+{
+    std::lock_guard<std::mutex> lock(stateMutex);
+    const std::map<std::string, NodeSettings>::const_iterator found = sampledSettings.find(name.substr(0, name.find('-')));
+    if (found == sampledSettings.end()) {
+        return false;
+    }
+    *settings = found->second;
+
+    return true;
+}
+
+void
+GeoToUSD::Implementation::setLayerSampler(GeoToUSD* node,
+                                          const PXR_NS::SdfLayerRefPtr& layer,
+                                          const NodeSettings& settings,
+                                          bool withMetadata)
+{
+    std::vector<std::pair<PXR_NS::TfToken, PXR_NS::VtValue>> metadata;
+    if (withMetadata) {
+        const PXR_NS::SdfPath& root = PXR_NS::SdfPath::AbsoluteRootPath();
+        for (const PXR_NS::TfToken& field : layer->ListFields(root)) {
+            if ((field != PXR_NS::SdfChildrenKeys->PrimChildren) && (field != PXR_NS::SdfFieldKeys->SubLayers) && (field != PXR_NS::SdfFieldKeys->SubLayerOffsets)) {
+                metadata.emplace_back(field, layer->GetField(root, field));
+            }
+        }
+    }
+    const std::weak_ptr<EffectInstance> weakNode = node->shared_from_this();
+    GeoLayers::setLayerSampler(instanceKey, layer->GetIdentifier(), [weakNode, settings, metadata](const std::string& /*name*/, const std::vector<double>& frames, const std::vector<double>& timeCodes, int view, const std::function<bool()>& aborted, std::string* error) {
+        const EffectInstancePtr effect = weakNode.lock();
+        GeoToUSD* geo = dynamic_cast<GeoToUSD*>(effect.get());
+        if (!geo) {
+            *error = tr("The node serving the geometry is gone.").toStdString();
+
+            return PXR_NS::SdfLayerRefPtr();
+        }
+        const PXR_NS::SdfLayerRefPtr sampled = geo->_imp->sampleLayer(geo, settings, frames, timeCodes, ViewIdx(view), aborted, error);
+        if (sampled) {
+            const PXR_NS::SdfPath& root = PXR_NS::SdfPath::AbsoluteRootPath();
+            for (const std::pair<PXR_NS::TfToken, PXR_NS::VtValue>& field : metadata) {
+                if (!sampled->HasField(root, field.first)) {
+                    sampled->SetField(root, field.first, field.second);
+                }
+            }
+        }
+
+        return sampled;
+    });
+}
+
+bool
+GeoToUSD::Implementation::serve(GeoToUSD* node,
+                                const std::string& key,
+                                const NodeSettings& settings,
                                 bool timeKeyed,
                                 const Gathered& gathered,
                                 bool mayRefresh,
@@ -1328,6 +1737,7 @@ GeoToUSD::Implementation::serve(const std::string& key,
                                 bool* current,
                                 std::string* errorMessage)
 {
+    const GeoUsdConvertOptions& options = settings.options;
     const std::string identifier = GeoLayers::identifier(key, options.rootPath.GetString(), packedModeArgument(options.packedMode));
     const U64 detailHash = gathered.detail->contentHash();
     const U64 sceneHash = inputSceneHash(gathered.inputScene);
@@ -1357,6 +1767,35 @@ GeoToUSD::Implementation::serve(const std::string& key,
         const GeoUsdInputSceneConstPtr served = GeoLayers::currentInputScene(key);
         if ((!served != !gathered.inputScene) || (inputSceneHash(served) != sceneHash)) {
             GeoLayers::setInputScene(key, gathered.inputScene);
+        }
+        // A time-keyed layer holds one frame; a writer asks the sampler for the frames it writes.
+        // The settings are replaced on every serve: the key leaves out some, such as the group,
+        // that change what the layer holds.
+        if (timeKeyed) {
+            entry.settings = settingsKey(settings);
+            sampledSettings[entry.settings] = settings;
+            lastSampledSettings = entry.settings;
+            if (!samplerSet) {
+                samplerSet = true;
+                const std::weak_ptr<EffectInstance> weakNode = node->shared_from_this();
+                GeoLayers::setSampler(instanceKey, [weakNode](const std::string& name, const std::vector<double>& frames, const std::vector<double>& timeCodes, int view, const std::function<bool()>& aborted, std::string* error) {
+                    const EffectInstancePtr effect = weakNode.lock();
+                    GeoToUSD* geo = dynamic_cast<GeoToUSD*>(effect.get());
+                    if (!geo) {
+                        *error = tr("The node serving the geometry is gone.").toStdString();
+
+                        return PXR_NS::SdfLayerRefPtr();
+                    }
+                    NodeSettings sampled;
+                    if (!geo->_imp->sampledSettingsOf(name, &sampled)) {
+                        *error = tr("The node serving the geometry has changed its settings since the scene was evaluated.").toStdString();
+
+                        return PXR_NS::SdfLayerRefPtr();
+                    }
+
+                    return geo->_imp->sampleLayer(geo, sampled, frames, timeCodes, ViewIdx(view), aborted, error);
+                });
+            }
         }
 
         if (!entry.layer) {
@@ -1463,7 +1902,7 @@ GeoToUSD::prepareSceneSources(const EvaluateSceneArgs& args,
     const bool timeKeyed = isFrameVaryingOrAnimated_Recursive();
     PXR_NS::SdfLayerRefPtr layer;
     bool current = false;
-    (void)_imp->serve(_imp->layerKey(settings, timeKeyed, args.time, layerView(*this, args.view)), settings.options, timeKeyed, gathered, true, &layer, &current, &error);
+    (void)_imp->serve(this, _imp->layerKey(settings, timeKeyed, args.time, layerView(*this, args.view)), settings, timeKeyed, gathered, true, &layer, &current, &error);
 
     return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeOk;
 }
@@ -1579,31 +2018,9 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     RenderCancellation cancel(this);
     // This render's evaluation holds a ReadScope that the helpers read under.
     const bool reading = SceneWriteBarrier::isReadingOnThisThread();
-    const std::function<void(double)> hook = frameGatheredHook();
     const SceneEvaluationContext& inputContext = args.getInputContext(kGeoToUSDInputScene);
     const auto gatherFrames = [&](int alreadyGathered) {
-        std::atomic<bool> failed(false);
-        const auto gatherFrame = [&](int i) {
-            if (i == alreadyGathered || failed.load(std::memory_order_relaxed)) {
-                return;
-            }
-            SceneWriteBarrier::SharedReadScope shared(reading);
-            // The Scene input's payload is evaluated at args.time; other frames evaluate their own.
-            const ScenePayload* given = (frames[i] == args.time) ? &upstream : nullptr;
-            codes[i] = _imp->gather(this, frames[i], args.view, given, inputContext, settings, cancel, &gathered[i], &errors[i]);
-            if (codes[i] != eRenderRoIRetCodeOk) {
-                failed = true;
-            } else if (hook) {
-                hook(frames[i]);
-            }
-        };
-        // An upstream expression a helper evaluates needs the GIL, which a script evaluating this
-        // node may hold while it waits for the helpers.
-        std::optional<PythonUnlockedWhileWaiting> unlocked;
-        if (frames.size() > 1) {
-            unlocked.emplace();
-        }
-        parallelForCancellable((int)frames.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, gatherFrame);
+        _imp->gatherFrames(this, frames, args.view, &upstream, args.time, inputContext, settings, reading, cancel, alreadyGathered, &gathered, &codes, &errors);
     };
     gathered.assign(frames.size(), Gathered());
     codes.assign(frames.size(), eRenderRoIRetCodeOk);
@@ -1665,7 +2082,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     std::string identifier;
     if (!copy && !isEmptyDetail(gathered.front().detail)) {
         bool current = false;
-        if (!_imp->serve(_imp->layerKey(settings, timeKeyed, args.time, layerView(*this, args.view)), settings.options, timeKeyed, gathered.front(), false, &geoLayer, &current, errorMessage)) {
+        if (!_imp->serve(this, _imp->layerKey(settings, timeKeyed, args.time, layerView(*this, args.view)), settings, timeKeyed, gathered.front(), false, &geoLayer, &current, errorMessage)) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;
@@ -1708,79 +2125,12 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         }
     };
     if (copy) {
-        converts.resize(gathered.size());
-        parallelForCancellable((int)gathered.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, [&](int i) {
-            if (isEmptyDetail(gathered[i].detail)) {
-                return;
-            }
-            GeoUsdConvertOptions options = settings.options;
-            options.inputScene = gathered[i].inputScene;
-            options.aborted = [&cancel]() { return cancel.check(); };
-            converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
-        });
-        if (cancel.check()) {
+        if (!_imp->convertFrames(settings, gathered, cancel, &converts, &matrixTransforms, &partialSubsets)) {
             return eStatusFailed;
         }
-        std::vector<const GeoUsdConvert*> frameConverts;
-        const auto collectFrameConverts = [&]() {
-            frameConverts.clear();
-            for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
-                frameConverts.push_back(convert.get());
-            }
-        };
-        // A frame that leaves out a value matching the input would show the samples other frames
-        // write, so a value written on any frame is written on every frame.
-        collectFrameConverts();
-        const std::vector<PXR_NS::SdfPath> keptValues = geoUsdRangeKeptValues(frameConverts);
-        if (!keptValues.empty()) {
-            parallelForCancellable((int)gathered.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, [&](int i) {
-                if (!converts[i] || (converts[i]->keptValues() == keptValues)) {
-                    return;
-                }
-                GeoUsdConvertOptions options = settings.options;
-                options.inputScene = gathered[i].inputScene;
-                options.keptValues = keptValues;
-                options.aborted = [&cancel]() { return cancel.check(); };
-                converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
-            });
-            if (cancel.check()) {
-                return eStatusFailed;
-            }
-        }
-        // The time samples of one prim share one xformOpOrder, so a transform that shears on any
-        // frame is a matrix on every frame.
-        collectFrameConverts();
-        matrixTransforms = geoUsdRangeMatrixTransforms(frameConverts);
-        if (!matrixTransforms.empty()) {
-            parallelForCancellable((int)gathered.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, [&](int i) {
-                if (!converts[i] || (converts[i]->matrixTransforms() == matrixTransforms)) {
-                    return;
-                }
-                GeoUsdConvertOptions options = settings.options;
-                options.inputScene = gathered[i].inputScene;
-                options.keptValues = keptValues;
-                options.matrixTransforms = matrixTransforms;
-                options.aborted = [&cancel]() { return cancel.check(); };
-                converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
-            });
-            if (cancel.check()) {
-                return eStatusFailed;
-            }
-        }
-        std::map<PXR_NS::SdfPath, std::size_t> subsetFrames;
-        std::size_t convertedFrames = 0;
         for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
             if (convert) {
                 noteSheared(*convert);
-                ++convertedFrames;
-                for (const PXR_NS::SdfPath& path : convert->attributeSubsetPaths()) {
-                    ++subsetFrames[path];
-                }
-            }
-        }
-        for (const std::pair<const PXR_NS::SdfPath, std::size_t>& subset : subsetFrames) {
-            if (subset.second < convertedFrames) {
-                partialSubsets.push_back(subset.first);
             }
         }
     }
@@ -1963,22 +2313,34 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
 
             return true;
         }
+        std::vector<double> timeCodes;
         for (std::size_t i = 0; i < gathered.size(); ++i) {
-            if (!converts[i]) {
-                continue;
-            }
             const PXR_NS::UsdTimeCode time = settings.timeSamples ? SceneNodeAuthoring::frameToTimeCode(edit, gathered[i].frame) : PXR_NS::UsdTimeCode::Default();
-            if (!converts[i]->author(edit.layer, time, error)) {
+            timeCodes.push_back(time.GetValue());
+            if (converts[i] && !converts[i]->author(edit.layer, time, error)) {
                 return false;
             }
         }
 
-        return true;
+        return !settings.timeSamples || authorFrameVisibility(edit.layer, converts, timeCodes, error);
     };
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
+    }
+    // Copied geometry holds the frames of the project range, or one frame of a time-keyed layer
+    // too stale to serve; a writer asks the sampler for the frames it writes.
+    if (copy && (settings.timeSamples || (!settings.copy && timeKeyed))) {
+        const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(*outputScene);
+        if (!layers.empty() && layers.back().layer) {
+            if (!settings.reference) {
+                _imp->setLayerSampler(this, layers.back().layer, settings, true);
+            } else if (layers.back().dependencies && !layers.back().dependencies->layers.empty() && layers.back().dependencies->layers.front()) {
+                // A memoized layer references the copy it was authored with, not this render's.
+                _imp->setLayerSampler(this, layers.back().dependencies->layers.front(), settings, false);
+            }
+        }
     }
 
     const std::vector<PXR_NS::SdfPath> noPaths;

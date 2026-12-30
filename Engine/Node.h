@@ -490,6 +490,27 @@ public:
     std::shared_ptr<const std::vector<KnobFileWPtr>> getUpstreamPathVariableFiles() const;
 
     /**
+     * @brief An input whose effect gives it a context to key by (see
+     * EffectInstance::getInputContextForKey()).
+     **/
+    struct KeyOverlay {
+        NodeWPtr node;
+        int inputNb = -1;
+    };
+    typedef std::shared_ptr<const std::vector<KeyOverlay>> KeyOverlaysPtr;
+
+    /**
+     * @brief The nearest inputs, of this node and of the nodes its read-set folds in (see
+     * getContextReadSuccessors()), whose effect gives a context to key by, nothing beyond them
+     * being walked. Each is kept only when the effect sets a project variable there that the input
+     * reads and a file path upstream of the input spells a project variable, or when the input has
+     * such inputs of its own: the files read at another path than the project's then key this
+     * node's output. The members of a cycle share one list. Memoized until the next
+     * invalidateRenderContextReads(). MT-safe.
+     **/
+    KeyOverlaysPtr getUpstreamKeyOverlays() const;
+
+    /**
      * @brief Context variables the node reads that no knob source reports. Defaults to the
      * effect's EffectInstance::getExtraContextReads().
      **/
@@ -1171,6 +1192,10 @@ public:
         eCanConnectInput_incompatibleDataKind,
         // The downstream node has network ports, and NetworkPorts::checkInputConnection() refuses the connection.
         eCanConnectInput_incompatiblePorts,
+        // A Link takes only an Anchor, and a Link or Local Link only a node of its own graph level.
+        eCanConnectInput_linkRefused,
+        // EffectInstance::refusesInputNode() refuses the node feeding the input.
+        eCanConnectInput_refusedNode,
     };
 
     /**
@@ -1181,6 +1206,18 @@ public:
      * revealed further downstream through a chain of polymorphic pass-through nodes).
      **/
     Node::CanConnectInputReturnValue canConnectInput(const NodePtr& input, int inputNumber, NodePtr* conflictingNode = 0) const;
+
+    /**
+     * @brief True for an input the user may not rewire: a Link's or Local Link's input 0 follows the
+     * node it names, so only the anchor commands change it, through the engine's connect calls.
+     **/
+    bool isInputLocked(int inputNumber) const;
+
+    /**
+     * @brief EffectInstance::refusesInputNode() for input inputNumber and the node input passes
+     * on through Dots. *reason, if given, receives why when it is refused.
+     **/
+    bool refusesInputNode(const NodePtr& input, int inputNumber, std::string* reason = nullptr) const;
 
     /**
      * @brief The data-kind half of canConnectInput(), factored out so it can also be applied to an
@@ -1657,6 +1694,12 @@ public:
     void clearPersistentMessage(bool recurse);
 
     /**
+     * @brief Clears the persistent message only if its text is still content; any other message
+     * is left alone. The check and the clear are atomic. Returns whether it cleared.
+     **/
+    bool clearPersistentMessageIfEquals(const std::string& content);
+
+    /**
      * @brief Posts the error message of a failed checkSelectedChannelsPresent(), recording
      * with it that the channel-selector check owns it, so that clearChannelSelectorMessage()
      * can later take it back. Any other message posted since drops that ownership.
@@ -2041,6 +2084,7 @@ private:
     void declareGeoGroupHint();
 
     void initializeDefaultKnobs(bool loadingSerialization);
+    void moveNodePageAfterBuilderPages();
 
     void findPluginFormatKnobs(const KnobsVec & knobs, bool loadingSerialization);
 
@@ -3159,6 +3203,12 @@ Q_SIGNALS:
     void canRedoChanged(bool);
 
     void scriptNameChanged(QString);
+
+    /**
+     * @brief Emitted when the user colour is set, changed or reset, whichever path did it.
+     **/
+    void userColorChanged();
+
     void inputEdgeLabelChanged(int, QString);
 
     void inputVisibilityChanged(int);

@@ -44,6 +44,7 @@
 
 #define kUSDProject3DParamCamera "camera"
 #define kUSDProject3DParamCameraPath "cameraPath"
+#define kUSDProject3DParamLens "lens"
 #define kUSDProject3DParamProjectOn "projectOn"
 #define kUSDProject3DParamCrop "crop"
 #define kUSDProject3DParamClipNearFar "clipNearFar"
@@ -61,6 +62,7 @@
 // The names of the prims the node authors under the material.
 #define kUSDProject3DShaderName "Projection"
 #define kUSDProject3DTextureName "PlateTexture"
+#define kUSDProject3DLensMapTextureName "LensMapTexture"
 #define kUSDProject3DReaderName "TexCoordReader"
 #define kUSDProject3DFrameReaderName "GeometryFrameReader"
 #define kUSDProject3DReferenceReaderName "ReferencePointsReader"
@@ -72,6 +74,13 @@
 #define kUSDProject3DInputPlateTransform "plateTransform"
 #define kUSDProject3DInputWorldToProjector "worldToProjector"
 #define kUSDProject3DInputProjectorOrigin "projectorOrigin"
+// The lens's undistort map: the rgba of the kUSDProject3DLensMapTextureName texture, whose file is
+// the map served live under a natron:// URI; as (scale x, scale y, translate x, translate y), what
+// takes the frame's 0..1 coordinates to the map's; and whether the map is read. None of them is
+// authored with Lens None or when the camera has no lens.
+#define kUSDProject3DInputLensMap "lensMap"
+#define kUSDProject3DInputLensMapTransform "lensMapTransform"
+#define kUSDProject3DInputHasLensMap "hasLensMap"
 // On the shader prim, when Use Frame Hold is on: the project frame the camera is held at.
 #define kUSDProject3DAttrFrameHold "natron:frameHold"
 // On the shader prim, when the camera is not on the Camera input: worldToProjector and
@@ -83,6 +92,11 @@
 #define kUSDProject3DAttrCameraFit "natron:projectionFit"
 #define kUSDProject3DAttrCameraFrames "natron:projectionFrames"
 #define kUSDProject3DAttrCameraFramesPerSecond "natron:projectionFramesPerSecond"
+// Beside the camera, unless the lens is None: the lens menu's id, and the plate's format
+// (x1, y1, x2, y2) and pixel aspect ratio the lens map is baked over.
+#define kUSDProject3DAttrLens "natron:projectionLens"
+#define kUSDProject3DAttrLensFormat "natron:projectionLensFormat"
+#define kUSDProject3DAttrLensPixelAspect "natron:projectionLensPixelAspect"
 // Custom data on the shader prim recording what the projection was read through, for the
 // overlays that map onto it: the camera's path (in the Camera input's scene, or on the stage that
 // resolves it), the fit mode (HydraRender::FitModeEnum) and, when Use Frame Hold is on, the hold.
@@ -207,6 +221,11 @@ private:
     // The Image input's format as a width over height in square pixels, the project's without one.
     double getPlateAspect(double time) const;
 
+    // The Image input's format and pixel aspect ratio, the project's without one.
+    void getPlateFormat(double time,
+                        RectI* format,
+                        double* pixelAspectRatio) const;
+
     // Defined where USD is included.
     struct CameraSamples;
     struct Implementation;
@@ -214,6 +233,7 @@ private:
 
     KnobStringWPtr _primPath;
     SceneCameraPathKnobs _camera;
+    KnobChoiceWPtr _lens;
     KnobChoiceWPtr _projectOn;
     KnobBoolWPtr _crop;
     KnobBoolWPtr _clipNearFar;

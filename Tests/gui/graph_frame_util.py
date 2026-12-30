@@ -30,7 +30,7 @@ def node_rect(graph, node):
     """The scene rect of everything drawn for node, its pipes excepted."""
     # The item's position, not the node's, so that a node being dragged is where it is drawn.
     state = _node_hook(graph, "nodeItemState", node)
-    gt.require(len(state) == 4, "%s has an item in the graph" % node.getScriptName())
+    gt.require(len(state) >= 4, "%s has an item in the graph" % node.getScriptName())
     w, h = node.getSize()[0:2]
     rect = QRectF(float(state[1]), float(state[2]), w, h)
     for r in _node_hook(graph, "nodeDecorationRects", node):

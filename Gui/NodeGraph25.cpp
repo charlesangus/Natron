@@ -492,13 +492,7 @@ viewerInputForKey(const char* group,
 void
 NodeGraph::keyPressEvent(QKeyEvent* e)
 {
-    NodeCollectionPtr collection = getGroup();
-    NodeGroup* isGroup = dynamic_cast<NodeGroup*>( collection.get() );
-    bool groupEdited = true;
-
-    if (isGroup) {
-        groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
-    }
+    const bool groupEdited = isGroupEdited();
 
     Qt::KeyboardModifiers modifiers = e->modifiers();
     Qt::Key key = (Qt::Key)e->key();
@@ -685,8 +679,38 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         popFindDialog(QCursor::pos());
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphRenameNode, modifiers, key)) {
         renameNode();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack, modifiers, key)) {
+        navigateBack();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward, modifiers, key)) {
+        navigateForward();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAnchor, modifiers, key)) {
+        anchorShortcut();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs, modifiers, key)) {
+        toggleHideInputs();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelLarge, modifiers, key)) {
+        labelLarge();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelMedium, modifiers, key)) {
+        labelMedium();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelSmall, modifiers, key)) {
+        labelSmall();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAppendToLabel, modifiers, key)) {
+        appendToLabel();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor, modifiers, key)) {
+        createAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink, modifiers, key)) {
+        createAnchorLink();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateLocalLink, modifiers, key)) {
+        createLocalLink();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphJumpToAnchor, modifiers, key)) {
+        jumpToAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks, modifiers, key)) {
+        cycleAnchorLinks();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor, modifiers, key)) {
+        findAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor, modifiers, key)) {
+        linkToAnchor();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExtractNode, modifiers, key)) {
-        pushUndoCommand(new ExtractNodeUndoRedoCommand(this, _imp->_selection), _imp->_selection);
+        extractSelectedNode();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTogglePreview, modifiers, key)) {
         togglePreviewsForSelectedNodes();
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionZoomIn, Qt::NoModifier, key)) { // zoom in/out doesn't care about modifiers
@@ -740,6 +764,7 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
                         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, hint.x(), 0);
                         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, hint.y(), 1);
                         args.setProperty<bool>(kCreateNodeArgsPropDeferSettingsPanel, true);
+                        args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
                         getGui()->getApp()->createNode(args);
                         buildScheduledPanels();
 

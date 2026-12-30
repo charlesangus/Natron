@@ -70,6 +70,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/Menu.h"
 #include "Gui/MergePicks.h"
 #include "Gui/NodeGraphStacking.h"
+#include "Gui/NodeGraphTextItem.h"
 #include "Gui/NodeGui.h"
 #include "Gui/PortNodeGui.h"
 #include "Gui/SequenceFileDialog.h"
@@ -156,6 +157,44 @@ NodeGraph::edgeGeometry(const QString& scriptName,
         for (int i = 0; i < path.elementCount(); ++i) {
             const QPainterPath::Element element = path.elementAt(i);
             out << (int)element.type << element.x << element.y;
+        }
+
+        return out;
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::edgeLabelGeometry(const QString& scriptName,
+                             int inputNb) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        Edge* edge = (inputNb < 0) ? NULL : gui->getInputArrow(inputNb);
+        const NodeGraphSimpleTextItem* label = edge ? edge->getLabelItem() : NULL;
+        if (!label) {
+            return QVariantList();
+        }
+        const QLineF segment(edge->mapToScene(edge->getLabelSegment().p1()), edge->mapToScene(edge->getLabelSegment().p2()));
+        const QRectF plate = label->plateRect();
+        const QColor backdropColor = plate.isNull() ? QColor() : label->plateColor();
+        QVariantList out;
+        out << (label->isVisible() ? 1 : 0) << label->text()
+            << (backdropColor.isValid() ? backdropColor.name() : QString()) << label->brush().color().name()
+            << segment.x1() << segment.y1() << segment.x2() << segment.y2() << edge->pen().widthF() << (edge->hasSource() ? 0 : 1);
+        const QPolygonF text = label->mapToScene(label->textRect());
+        for (int i = 0; i < 4; ++i) {
+            out << text[i].x() << text[i].y();
+        }
+        if (!plate.isNull()) {
+            const QPolygonF platePolygon = label->mapToScene(plate);
+            for (int i = 0; i < 4; ++i) {
+                out << platePolygon[i].x() << platePolygon[i].y();
+            }
         }
 
         return out;
@@ -750,6 +789,60 @@ NodeGraph::showMenu(const QPoint & pos)
     QObject::connect( renameAction, SIGNAL(triggered()), this, SLOT(renameNode()) );
     editMenu->addAction(renameAction);
 
+    QAction* anchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphAnchor,
+                                                   kShortcutDescActionGraphAnchor, editMenu);
+    QObject::connect(anchorAction, SIGNAL(triggered()), this, SLOT(anchorShortcut()));
+    editMenu->addAction(anchorAction);
+
+    QAction* createAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor,
+                                                         kShortcutDescActionGraphCreateAnchor, editMenu);
+    QObject::connect(createAnchorAction, SIGNAL(triggered()), this, SLOT(createAnchor()));
+    editMenu->addAction(createAnchorAction);
+
+    QAction* createAnchorLinkAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink,
+                                                             kShortcutDescActionGraphCreateAnchorLink, editMenu);
+    QObject::connect(createAnchorLinkAction, SIGNAL(triggered()), this, SLOT(createAnchorLink()));
+    editMenu->addAction(createAnchorLinkAction);
+
+    QAction* createLocalLinkAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateLocalLink,
+                                                            kShortcutDescActionGraphCreateLocalLink, editMenu);
+    QObject::connect(createLocalLinkAction, SIGNAL(triggered()), this, SLOT(createLocalLink()));
+    editMenu->addAction(createLocalLinkAction);
+
+    QAction* jumpToAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphJumpToAnchor,
+                                                         kShortcutDescActionGraphJumpToAnchor, editMenu);
+    QObject::connect(jumpToAnchorAction, SIGNAL(triggered()), this, SLOT(jumpToAnchor()));
+    editMenu->addAction(jumpToAnchorAction);
+
+    QAction* cycleAnchorLinksAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks,
+                                                             kShortcutDescActionGraphCycleAnchorLinks, editMenu);
+    QObject::connect(cycleAnchorLinksAction, SIGNAL(triggered()), this, SLOT(cycleAnchorLinks()));
+    editMenu->addAction(cycleAnchorLinksAction);
+
+    QAction* findAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor,
+                                                       kShortcutDescActionGraphFindAnchor, editMenu);
+    editMenu->addAction(findAnchorAction);
+
+    QAction* linkToAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor,
+                                                         kShortcutDescActionGraphLinkToAnchor, editMenu);
+    editMenu->addAction(linkToAnchorAction);
+
+    const struct {
+        const char* id;
+        const char* description;
+        const char* slot;
+    } labelActions[] = {
+        { kShortcutIDActionGraphLabelLarge, kShortcutDescActionGraphLabelLarge, SLOT(labelLarge()) },
+        { kShortcutIDActionGraphLabelMedium, kShortcutDescActionGraphLabelMedium, SLOT(labelMedium()) },
+        { kShortcutIDActionGraphLabelSmall, kShortcutDescActionGraphLabelSmall, SLOT(labelSmall()) },
+        { kShortcutIDActionGraphAppendToLabel, kShortcutDescActionGraphAppendToLabel, SLOT(appendToLabel()) },
+    };
+    for (const auto& labelAction : labelActions) {
+        QAction* action = new ActionWithShortcut(kShortcutGroupNodegraph, labelAction.id, labelAction.description, editMenu);
+        QObject::connect(action, SIGNAL(triggered()), this, labelAction.slot);
+        editMenu->addAction(action);
+    }
+
     QAction* duplicateAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphDuplicate,
                                                       kShortcutDescActionGraphDuplicate, editMenu);
     editMenu->addAction(duplicateAction);
@@ -902,6 +995,16 @@ NodeGraph::showMenu(const QPoint & pos)
                                                     kShortcutDescActionGraphFrameNodes, viewMenu);
     QObject::connect( frameAllNodes, SIGNAL(triggered()), this, SLOT(centerOnAllNodes()) );
     viewMenu->addAction(frameAllNodes);
+
+    QAction* navigateBackAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack,
+                                                         kShortcutDescActionGraphNavigateBack, viewMenu);
+    QObject::connect(navigateBackAction, SIGNAL(triggered()), this, SLOT(navigateBack()));
+    viewMenu->addAction(navigateBackAction);
+
+    QAction* navigateForwardAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward,
+                                                            kShortcutDescActionGraphNavigateForward, viewMenu);
+    QObject::connect(navigateForwardAction, SIGNAL(triggered()), this, SLOT(navigateForward()));
+    viewMenu->addAction(navigateForwardAction);
 
     viewMenu->addSeparator();
     QAction* nextConflict = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNextMergeConflict,
@@ -1088,6 +1191,10 @@ NodeGraph::showMenu(const QPoint & pos)
         popFindDialog();
     } else if (ret == createNode) {
         popCreateNodeDialog();
+    } else if (ret == findAnchorAction) {
+        popAnchorMenu(true, pos);
+    } else if (ret == linkToAnchorAction) {
+        popAnchorMenu(false, pos);
     } else if (ret == duplicateAction) {
         // Duplicate at mouse click position:
         QPointF scenePos = mapToScene( mapFromGlobal(pos) );

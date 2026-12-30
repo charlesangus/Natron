@@ -1022,11 +1022,16 @@ ShaderViewRender::prepare(const std::string& output,
     const NodeGroupPtr builder = builderOf(viewed);
     const int nBuilderInputs = builder ? builder->getNInputs() : 0;
     for (int i = 0; i < nBuilderInputs; ++i) {
-        if (builder->getInputDataKind(i) != eDataKindImage) {
+        const DataKindEnum kind = builder->getInputDataKind(i);
+        if ((kind != eDataKindImage) && (kind != eDataKindPolymorphic)) {
             continue;
         }
         LiveTextureSource source;
         const NodePtr input = builder->getGroupInputNode(i);
+        const EffectInstancePtr upstream = input ? builder->getInput(i) : EffectInstancePtr();
+        if (upstream && upstream->producesGeometryData()) {
+            continue;
+        }
         // The grid shows each tile of an image declaring tiles only when the image is authored as its UDIM set.
         std::string udimError;
         const bool connected = input && SceneNodeAuthoring::getLiveTextureSource(*builder, i, kLiveTextureLayer, &source, gridTiles.empty() ? nullptr : &udimError);

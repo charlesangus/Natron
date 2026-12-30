@@ -120,6 +120,7 @@ struct EdgeDetailOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGEDETAIL,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgeDetail.png",
         .inputs = kEdgeDetailInputs,
     };
 

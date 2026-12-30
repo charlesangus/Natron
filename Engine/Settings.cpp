@@ -1252,6 +1252,12 @@ Settings::initializeKnobsNodeGraphColors()
     _edgeVDBColor->setHintToolTip(tr("The color used to tint node graph edges leaving a VDB node."));
     _nodegraphColorsTab->addKnob(_edgeVDBColor);
 
+    _edgeNetworkColor = AppManager::createKnob<KnobColor>(this, tr("Network Edges"), 3);
+    _edgeNetworkColor->setName("networkEdges");
+    _edgeNetworkColor->setSimplified(true);
+    _edgeNetworkColor->setHintToolTip(tr("The color used to tint node graph edges joining network nodes, such as Pyro microsolvers, connected or not."));
+    _nodegraphColorsTab->addKnob(_edgeNetworkColor);
+
     _linkLineColor = AppManager::createKnob<KnobColor>(this, tr("Link Line Color"), 3);
     _linkLineColor->setName("linkLineColor");
     _linkLineColor->setSimplified(true);
@@ -1413,6 +1419,11 @@ Settings::initializeKnobsViewers()
     _staleCueHold->setHintToolTip(tr("The shortest time, in milliseconds, the stale cue stays up once shown, so a render that "
                                      "finishes just after the cue appears does not make it flicker. Nothing is drawn during playback."));
     _viewersTab->addKnob(_staleCueHold);
+
+    _viewerMessagesCollapsed = AppManager::createKnob<KnobBool>(this, tr("Viewer Messages Collapsed"));
+    _viewerMessagesCollapsed->setName("viewerMessagesCollapsed");
+    _viewerMessagesCollapsed->setHintToolTip(tr("New viewers show node warnings and errors as one summary line; click it to expand."));
+    _viewersTab->addKnob(_viewerMessagesCollapsed);
 
     _autoProxyWhenScrubbingTimeline = AppManager::createKnob<KnobBool>(this, tr("Auto Proxy Scrubbing"));
     _autoProxyWhenScrubbingTimeline->setName("autoProxyScrubbing");
@@ -1802,6 +1813,11 @@ Settings::initializeKnobsNodeGraph()
                                                 "with the inputs and output nodes.") );
     _nodegraphTab->addKnob(_snapNodesToConnections);
 
+    _createLinkWithAnchor = AppManager::createKnob<KnobBool>(this, tr("Create Link With Anchor"));
+    _createLinkWithAnchor->setName("createLinkWithAnchor");
+    _createLinkWithAnchor->setHintToolTip(tr("When checked, creating an anchor also creates one link under it."));
+    _nodegraphTab->addKnob(_createLinkWithAnchor);
+
     _maxUndoSteps = AppManager::createKnob<KnobInt>(this, tr("Max Undo Steps"));
     _maxUndoSteps->setName("maxUndoSteps");
     _maxUndoSteps->disableSlider();
@@ -1943,6 +1959,31 @@ Settings::initializeKnobsNodeGraph()
             _nodegraphTab->addKnob(*family.knob);
         }
     }
+
+    _verticalInputNames = AppManager::createKnob<KnobChoice>(this, tr("Vertical Input Names"));
+    _verticalInputNames->setName("verticalInputNames");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("always", "Always", tr("The names of the unconnected inputs are always shown, past their connectors.").toStdString()));
+        entries.push_back(ChoiceOption("hover", "Hover", tr("The name of a connector is shown while the pointer is over it.").toStdString()));
+        _verticalInputNames->populateChoices(entries);
+    }
+    _verticalInputNames->setHintToolTip(tr("When the nodes drawn in the Flow (vertical) style show the names of their unconnected inputs. "
+                                           "The Ports style always shows the names of its ports."));
+    _nodegraphTab->addKnob(_verticalInputNames);
+    _shapedNodeIconPlacement = AppManager::createKnob<KnobChoice>(this, tr("Shaped Node Icon Placement"));
+    _shapedNodeIconPlacement->setName("shapedNodeIconPlacement");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("centred", "Centred", tr("The icon in the middle of the body, the name beside it on the right.").toStdString()));
+        entries.push_back(ChoiceOption("beside", "Beside", tr("The icon beside the body on the left, the name inside it.").toStdString()));
+        entries.push_back(ChoiceOption("none", "None", tr("No icon, the name inside the body.").toStdString()));
+        _shapedNodeIconPlacement->populateChoices(entries);
+    }
+    _shapedNodeIconPlacement->setHintToolTip(tr("Where a node whose body is not a box, such as the diamond of a Switch, shows its "
+                                                "plug-in icon. Other nodes keep the icon in a column down the left of the body. "
+                                                "Changing it redraws the open graphs; node positions are kept."));
+    _nodegraphTab->addKnob(_shapedNodeIconPlacement);
 
     _tabMenuSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Tab menu"));
     _tabMenuSeparator->setName("tabMenuSeparator");
@@ -2352,6 +2393,7 @@ Settings::setDefaultValues()
     _staleCueStyle->setDefaultValue((int)eStaleCueStyleCornerDot);
     _staleCueDelay->setDefaultValue(400);
     _staleCueHold->setDefaultValue(500);
+    _viewerMessagesCollapsed->setDefaultValue(false);
     _autoProxyWhenScrubbingTimeline->setDefaultValue(true);
     _autoProxyLevel->setDefaultValue(1);
     _viewerMipRounding->setDefaultValue(0);
@@ -2394,6 +2436,7 @@ Settings::setDefaultValues()
     _autoScroll->setDefaultValue(false);
     _autoTurbo->setDefaultValue(false);
     _snapNodesToConnections->setDefaultValue(true);
+    _createLinkWithAnchor->setDefaultValue(true);
     _maxUndoSteps->setDefaultValue(200, 0);
     _pipeWidth->setDefaultValue(4);
     _arrowheadWidth->setDefaultValue(5.5);
@@ -2405,6 +2448,8 @@ Settings::setDefaultValues()
     _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
     _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
+    _verticalInputNames->setDefaultValue((int)eVerticalInputNamesHover);
+    _shapedNodeIconPlacement->setDefaultValue((int)eShapedNodeIconPlacementCentred);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -2620,6 +2665,9 @@ Settings::setDefaultValues()
     _edgeVDBColor->setDefaultValue(158. / 255., 0);
     _edgeVDBColor->setDefaultValue(178. / 255., 1);
     _edgeVDBColor->setDefaultValue(198. / 255., 2);
+    _edgeNetworkColor->setDefaultValue(230. / 255., 0); // Okabe-Ito orange
+    _edgeNetworkColor->setDefaultValue(159. / 255., 1);
+    _edgeNetworkColor->setDefaultValue(0. / 255., 2);
     _linkLineColor->setDefaultValue(70. / 255., 0); // also the colour of linked parameter names
     _linkLineColor->setDefaultValue(140. / 255., 1);
     _linkLineColor->setDefaultValue(255. / 255., 2);
@@ -3248,6 +3296,12 @@ StaleCueStyleEnum
 Settings::getStaleCueStyle() const
 {
     return (StaleCueStyleEnum)_staleCueStyle->getValue();
+}
+
+bool
+Settings::isViewerMessagesCollapsed() const
+{
+    return _viewerMessagesCollapsed->getValue();
 }
 
 int
@@ -4045,6 +4099,12 @@ Settings::isSnapToNodeEnabled() const
 }
 
 bool
+Settings::isCreateLinkWithAnchorEnabled() const
+{
+    return _createLinkWithAnchor->getValue();
+}
+
+bool
 Settings::isCheckForUpdatesEnabled() const
 {
     return _checkForUpdates->getValue();
@@ -4365,6 +4425,16 @@ Settings::getEdgeVDBColor(float* r,
 }
 
 void
+Settings::getEdgeNetworkColor(float* r,
+                              float* g,
+                              float* b) const
+{
+    *r = _edgeNetworkColor->getValue(0);
+    *g = _edgeNetworkColor->getValue(1);
+    *b = _edgeNetworkColor->getValue(2);
+}
+
+void
 Settings::getLinkLineColor(float* r,
                            float* g,
                            float* b) const
@@ -4427,9 +4497,11 @@ Settings::getEdgeKindColor(DataKindEnum kind,
     case eDataKindGeometry:
         getNative3DGroupColor(r, g, b);
         return true;
+    case eDataKindNetwork:
+        getEdgeNetworkColor(r, g, b);
+        return true;
     case eDataKindImage:
     case eDataKindPolymorphic:
-    case eDataKindNetwork:
     default:
         return false;
     }
@@ -4442,7 +4514,7 @@ Settings::getEdgeColor(DataKindEnum kind,
                        float* g,
                        float* b) const
 {
-    if (sourceCategory == eNodeCategoryVDB) {
+    if ((sourceCategory == eNodeCategoryVDB) && (kind != eDataKindNetwork)) {
         getEdgeVDBColor(r, g, b);
         return true;
     }
@@ -4492,6 +4564,12 @@ Settings::getPipeShape() const
     return (PipeShapeEnum)_pipeShape->getValue();
 }
 
+Settings::VerticalInputNamesEnum
+Settings::getVerticalInputNames() const
+{
+    return (VerticalInputNamesEnum)_verticalInputNames->getValue();
+}
+
 Settings::NodeStyleEnum
 Settings::getNodeStyle(NodeFamilyEnum family) const
 {
@@ -4504,6 +4582,12 @@ Settings::getNodeStyle(NodeFamilyEnum family) const
     default:
         return (NodeStyleEnum)_imageNodeStyle->getValue();
     }
+}
+
+Settings::ShapedNodeIconPlacementEnum
+Settings::getShapedNodeIconPlacement() const
+{
+    return (ShapedNodeIconPlacementEnum)_shapedNodeIconPlacement->getValue();
 }
 
 std::string

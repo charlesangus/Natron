@@ -891,6 +891,61 @@ class NatronAdapterTests(unittest.TestCase):
         finally:
             os.rmdir(tmp_dir)
 
+    # --- anchor menu -----------------------------------------------------------
+
+    def _anchor_window(self, h, entries):
+        h.module.QtWidgets.QMenu = type("QMenu", (), {})
+        actions = [_FakeAction(text=text, properties={"natronAnchorGroup": group}) for text, group in entries]
+        menu = _FakeMenu(actions)
+        window = types.SimpleNamespace(findChild=lambda cls, name: menu if name == "natronAnchorMenu" else None)
+        return window, actions
+
+    def _anchor_popup(self):
+        popup = MagicMock()
+        popup.parent.return_value = None
+        return popup
+
+    def test_anchor_items_keep_duplicate_names_apart(self):
+        h = self._load_adapter()
+        window, actions = self._anchor_window(h, [
+            ("Twin", "Anchors"), ("Twin", "Anchors"), ("Comp", "Backdrops"), ("Comp", "Backdrops"), ("Solo", "Anchors"),
+        ])
+
+        items = h.module._anchor_items(window)
+
+        paths = [item["menupath"] for item in items]
+        self.assertEqual(len(set(paths)), len(paths))
+        self.assertEqual([item["menuobj"] for item in items], actions)
+        self.assertEqual(paths[0], "Anchors/Twin")
+        self.assertEqual(paths[2], "Backdrops/Comp")
+        self.assertEqual(paths[4], "Anchors/Solo")
+
+    def test_anchor_menu_opens_blank_every_time(self):
+        h = self._load_adapter()
+        window, _ = self._anchor_window(h, [("Hero", "Anchors")])
+        h.module._window_for = lambda app: window
+        popup = self._anchor_popup()
+        h.module._anchor_popup = popup
+
+        for find_mode in (True, True, False, False, True):
+            popup.prefill.reset_mock()
+            popup.show.reset_mock()
+            h.module.launch_anchors(_FakeApp(), find_mode)
+            popup.prefill.assert_called_once_with("")
+            popup.show.assert_called_once_with()
+
+    def test_set_storage_dir_repoints_live_anchor_popup(self):
+        h = self._load_adapter()
+        popup = self._anchor_popup()
+        h.module._anchor_popup = popup
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            h.module.set_storage_dir(tmp_dir)
+
+            popup.set_weights_file.assert_called_once_with(os.path.join(tmp_dir, "tabtabtab_anchor_weights.json"))
+        finally:
+            os.rmdir(tmp_dir)
+
     # --- preferences -----------------------------------------------------------
 
     def test_read_preferences_valid(self):
@@ -1299,23 +1354,77 @@ class NatronAdapterTests(unittest.TestCase):
             "Project3D", "Read", "Switch", "USDRead",
         ])
 
-    def test_network_nodes_are_listed_only_for_a_network_kind(self):
-        h = self._load_adapter()
-        self._selected_kind_menu(h)
-        shader = _plugin_action("Principled BSDF", "cycles_principled_bsdf")
-        shader._properties["natronInputKind"] = "network"
-        shader._properties["natronInputKinds"] = "network"
+    def _network_menu(self, h):
+        def node(label, input_kinds, output_kind):
+            action = _plugin_action(label, label)
+            action._properties["natronInputKind"] = input_kinds[0] if input_kinds else ""
+            action._properties["natronInputKinds"] = ",".join(input_kinds)
+            action._properties["natronOutputKind"] = output_kind
+            return action
+
         self._set_nodes_menu(h, [
-            _submenu("Filter", [_plugin_action("Blur", "Blur")]),
-            _submenu("Shader", [shader]),
+            _submenu("Filter", [node("Blur", ["image"], "image")]),
+            _submenu("Other", [node("Dot", ["polymorphic"], "polymorphic")]),
+            _submenu("Pyro", [
+                node("PyroDisturb", ["network"], "network"),
+                node("PyroMerge", ["network"], "network"),
+                node("PyroFieldForce", ["network", "geometry"], "network"),
+                node("PyroSolver", ["geometry", "network"], "geometry"),
+            ]),
         ])
 
+    def test_network_nodes_are_listed_unfiltered_and_for_a_network_kind(self):
+        h = self._load_adapter()
+        self._network_menu(h)
+        pyro = ["PyroDisturb", "PyroFieldForce", "PyroMerge", "PyroSolver"]
+
         h.module.launch(_FakeApp())
-        self.assertEqual(self._labels(h.module._plugin.get_items()), ["Blur", "Preferences"])
-        h.module.launch(_FakeApp(), {"selectedKind": "image"})
-        self.assertNotIn("Principled BSDF", self._labels(h.module._plugin.get_items()))
+        self.assertEqual(self._labels(h.module._plugin.get_items()), ["Blur", "Dot"] + pyro)
+
         h.module.launch(_FakeApp(), {"selectedKind": "network"})
-        self.assertIn("Principled BSDF", self._labels(h.module._plugin.get_items()))
+        labels = self._labels(h.module._plugin.get_items())
+        for label in pyro:
+            self.assertIn(label, labels)
+        self.assertNotIn("Blur", labels)
+
+        h.module.launch(_FakeApp(), {"selectedKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+        self.assertIn("Blur", labels)
+        for label in pyro:
+            self.assertNotIn(label, labels)
+
+    def test_a_network_node_with_a_geometry_input_is_listed_for_selected_geometry(self):
+        h = self._load_adapter()
+        self._network_menu(h)
+
+        h.module.launch(_FakeApp(), {"selectedKind": "geometry"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertIn("PyroFieldForce", labels)
+        self.assertIn("PyroSolver", labels)
+        self.assertNotIn("PyroDisturb", labels)
+        self.assertNotIn("PyroMerge", labels)
+
+    def test_a_held_network_pipe_lists_network_nodes(self):
+        h = self._load_adapter()
+        self._network_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "network"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), ["Dot", "PyroDisturb", "PyroFieldForce", "PyroMerge"])
+
+        h.module.launch(_FakeApp(), {"inputKind": "network"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), ["Dot", "PyroDisturb", "PyroFieldForce", "PyroMerge"])
+
+    def test_an_input_taking_any_kind_does_not_list_network_nodes(self):
+        h = self._load_adapter()
+        self._network_menu(h)
+
+        h.module.launch(_FakeApp(), {"inputKind": "polymorphic"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertIn("Blur", labels)
+        self.assertNotIn("PyroMerge", labels)
+        self.assertNotIn("PyroSolver", labels)
 
     def test_selected_scene_node_lists_and_runs_menu_commands(self):
         h = self._load_adapter()

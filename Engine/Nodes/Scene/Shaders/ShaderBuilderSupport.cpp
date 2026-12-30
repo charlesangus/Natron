@@ -53,11 +53,16 @@ gatherInputTextures(const NetworkBuilder& builder,
     const int inputs = builder.getNInputs();
 
     for (int i = 0; i < inputs; ++i) {
-        if (builder.getInputDataKind(i) != eDataKindImage) {
+        const DataKindEnum kind = builder.getInputDataKind(i);
+        if ((kind != eDataKindImage) && (kind != eDataKindPolymorphic)) {
             continue;
         }
         LiveTextureSource source;
         const NodePtr input = builder.getGroupInputNode(i);
+        const EffectInstancePtr upstream = input ? builder.getInput(i) : EffectInstancePtr();
+        if (upstream && upstream->producesGeometryData()) {
+            continue;
+        }
         const bool connected = input && SceneNodeAuthoring::getLiveTextureSource(builder, i, kLiveTextureLayer, &source);
         facts->appendBool(connected);
         if (connected) {

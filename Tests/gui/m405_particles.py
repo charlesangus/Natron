@@ -181,9 +181,9 @@ try:
                 return UsdGeom.Points(prim)
         return None
 
-    def primvar_values(points, name):
+    def primvar_values(points, name, frame):
         pv = UsdGeom.PrimvarsAPI(points.GetPrim()).GetPrimvar(name)
-        return list(pv.Get() or []) if pv and pv.IsDefined() else None
+        return list(pv.Get(Usd.TimeCode(frame)) or []) if pv and pv.IsDefined() else None
 
     def show(frame):
         """Moves the timeline to frame and waits for the scene view to show it."""
@@ -252,7 +252,7 @@ try:
         require(stage is not None, "the GeoToUSD flattens to a stage at frame %d" % frame)
         points = points_prim(stage)
         require(points is not None, "the stage at frame %d has a Points prim" % frame)
-        positions = points.GetPointsAttr().Get() or []
+        positions = points.GetPointsAttr().Get(Usd.TimeCode(frame)) or []
         n = len(positions)
         report("NOTE frame %d: %d points, about %d born" % (frame, n, born_by(frame)))
         check(n > 0, "frame %d: the Points prim holds particles (%d)" % (frame, n))
@@ -292,12 +292,12 @@ try:
         stage, points, n = check_stage(LAST_FRAME, "frame 48")
         emitted = born_by(LAST_FRAME)
         check(n < emitted, "frame 48: fewer particles than were born, so some died (%d of about %d)" % (n, emitted))
-        check(bool(points.GetVelocitiesAttr().HasAuthoredValue()) and len(points.GetVelocitiesAttr().Get() or []) == n,
+        check(bool(points.GetVelocitiesAttr().HasAuthoredValue()) and len(points.GetVelocitiesAttr().Get(Usd.TimeCode(LAST_FRAME)) or []) == n,
               "frame 48: the Points prim has velocities, one per point")
-        check(bool(points.GetWidthsAttr().HasAuthoredValue()) and len(points.GetWidthsAttr().Get() or []) in (1, n),
+        check(bool(points.GetWidthsAttr().HasAuthoredValue()) and len(points.GetWidthsAttr().Get(Usd.TimeCode(LAST_FRAME)) or []) in (1, n),
               "frame 48: the Points prim has widths authored")
-        ids = primvar_values(points, "id")
-        ages = primvar_values(points, "age")
+        ids = primvar_values(points, "id", LAST_FRAME)
+        ages = primvar_values(points, "age", LAST_FRAME)
         check(ids is not None and len(ids) == n, "frame 48: every point has an id (%s)" % (None if ids is None else len(ids)))
         check(ages is not None and len(ages) == n, "frame 48: every point has an age (%s)" % (None if ages is None else len(ages)))
         if ids:
@@ -309,7 +309,7 @@ try:
 
         section("frame 12")
         stage, points, n = check_stage(EARLY_FRAME, "frame 12")
-        velocities = points.GetVelocitiesAttr().Get() or []
+        velocities = points.GetVelocitiesAttr().Get(Usd.TimeCode(EARLY_FRAME)) or []
         check(len(velocities) == n and any(v[1] > 0.0 for v in velocities),
               "frame 12: some particles are still rising (%d velocities)" % len(velocities))
 

@@ -24,6 +24,7 @@
 // ***** END PYTHON BLOCK *****
 
 #include "NodeGraph.h"
+#include "NodeGraphClickSelect.h"
 #include "NodeGraphPrivate.h"
 
 #include <algorithm>
@@ -87,6 +88,9 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                       const NodeGuiPtr& inputNode,
                       int inputNb)
 {
+    if (NodeGraph::refuseLockedInput(outputNode, inputNb)) {
+        return false;
+    }
     NodePtr conflictingNode;
     Node::CanConnectInputReturnValue linkRetCode = outputNode->getNode()->canConnectInput(inputNode->getNode(), inputNb, &conflictingNode);
 
@@ -142,6 +146,15 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(conflictingNode ? QString::fromUtf8(conflictingNode->getLabel().c_str()) : QString::fromUtf8(outputNode->getNode()->getLabel().c_str()));
             Notifications::error(QCoreApplication::translate("NodeGraph", "Incompatible data kind").toStdString(),
+                                 error.toStdString());
+        } else if (linkRetCode == Node::eCanConnectInput_refusedNode) {
+            std::string reason;
+            (void)outputNode->getNode()->refusesInputNode(inputNode->getNode(), inputNb, &reason);
+            QString error = QCoreApplication::translate("NodeGraph", "You cannot connect %1 to %2: %3.")
+                                .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
+                                .arg(QString::fromUtf8(outputNode->getNode()->getLabel().c_str()))
+                                .arg(QString::fromUtf8(reason.c_str()));
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Refused input").toStdString(),
                                  error.toStdString());
         } else if (linkRetCode == Node::eCanConnectInput_incompatiblePorts) {
             std::string reason;
@@ -337,12 +350,12 @@ classicInputsTaking(const NodeGuiPtr& created,
     const int preferred = node->getPreferredInputForConnection(src->getOutputDataKindIfKnown());
     ConnectorHit hit;
     hit.kind = eConnectorKindInput;
-    if ((preferred >= 0) && (preferred < count) && acceptsConnection(node->canConnectInput(src, preferred))) {
+    if ((preferred >= 0) && (preferred < count) && !node->isInputLocked(preferred) && acceptsConnection(node->canConnectInput(src, preferred))) {
         hit.inputNb = preferred;
         hits.push_back(hit);
     }
     for (int i = 0; i < count; ++i) {
-        if ((i != preferred) && acceptsConnection(node->canConnectInput(src, i))) {
+        if ((i != preferred) && !node->isInputLocked(i) && acceptsConnection(node->canConnectInput(src, i))) {
             hit.inputNb = i;
             hits.push_back(hit);
         }
@@ -1383,6 +1396,9 @@ NodeGraph::beginPortPipe(QMouseEvent* e)
     std::string outputName;
 
     if (portPressedAt(e->pos(), &node, &inputNb, &outputName)) {
+        if ((inputNb >= 0) && refuseLockedInput(node, inputNb)) {
+            return false;
+        }
         Edge* edge = (inputNb >= 0) ? node->getInputArrow(inputNb) : NULL;
         NodeGuiPtr source = edge ? edge->getSource() : NodeGuiPtr();
         if (inputNb < 0) {
@@ -1413,6 +1429,10 @@ NodeGraph::beginPortPipe(QMouseEvent* e)
             return false;
         }
         const int dstInput = nearbyEdge->getInputNumber();
+        // The press goes on to the edge handling, which tells the user why.
+        if (isLockedInput(dst, dstInput)) {
+            return false;
+        }
         const std::string output = outputReadByInput(dst, dstInput, src);
         const PickUpEndEnum end = pickedUpEnd(mapToScene(e->pos()), inputPortScenePos(dst, dstInput), outputPortScenePos(src, output));
         if (end == ePickUpEndDestination) {
@@ -1543,6 +1563,9 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         inputNb = pipe.anchorInput;
         src = target;
         output = targetOutput;
+    }
+    if (refuseLockedInput(dst, inputNb)) {
+        return;
     }
     NetworkPorts* network = networkOf(dst);
     if (!network) {
@@ -1982,17 +2005,20 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
             hideCarriedEdge();
         }
     } else if (state == eEventStateDraggingNode) {
-        if ( !_imp->_hasMovedOnce ) {
-            if ( modCASIsControl(e) ) { // control-click is the same as double-click, see NodeGraph::mouseDoubleClickEvent
-                NodeGui* nearbyNode;
-                Edge* nearbyEdge;
-                NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+        const NodeGuiPtr collapseItem = _imp->_clickCollapseItem.lock();
+        const bool collapseItemSelected = collapseItem && collapseItem->isVisible() && _imp->_selection.contains(collapseItem);
+        const NodeReleaseEnum releaseAction = nodeReleaseAction(_imp->_hasMovedOnce, modCASIsControl(e), collapseItemSelected);
+        if (releaseAction == eNodeReleaseOpenPanel) { // control-click is the same as double-click, see NodeGraph::mouseDoubleClickEvent
+            NodeGui* nearbyNode;
+            Edge* nearbyEdge;
+            NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
 
-                if (nearbyItemCode == eNearbyItemNode || nearbyItemCode == eNearbyItemBackdropFrame) {
-                    showNodePanel(false, modCASIsShift(e), nearbyNode, e->globalPos());
-                }
+            if (nearbyItemCode == eNearbyItemNode || nearbyItemCode == eNearbyItemBackdropFrame) {
+                showNodePanel(false, modCASIsShift(e), nearbyNode, e->globalPos());
             }
-        } else if (!_imp->_selection.empty()) {
+        } else if (releaseAction == eNodeReleaseCollapseSelection) {
+            selectNode(collapseItem, false);
+        } else if ((releaseAction == eNodeReleaseEndDrag) && !_imp->_selection.empty()) {
             NodesGuiList kissTouched;
             QUndoCommand* kissCommand = takeKissCommand(&kissTouched);
             // Alt returns the nodes to where they were picked up, with the pipes the drag kissed.
@@ -2048,9 +2074,16 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
     resetSplicePlan();
     _imp->_nodesWithinBDAtPenDown.clear();
     _imp->_dragPickupPositions.clear();
+    _imp->_clickCollapseItem.reset();
 
-    _imp->cursorSet = false;
-    unsetCursor();
+    // The viewport's default cursor is the arrow, so a release over the canvas must restore the crosshair.
+    if (isGroupEdited()) {
+        _imp->cursorSet = true;
+        setCursor(QCursor(Qt::CrossCursor));
+    } else {
+        _imp->cursorSet = false;
+        unsetCursor();
+    }
     update();
 } // mouseReleaseEvent
 

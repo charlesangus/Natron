@@ -52,15 +52,21 @@
 #include <pxr/usd/sdf/variantSetSpec.h>
 #include <pxr/usd/sdf/variantSpec.h>
 
+#include <QCoreApplication>
+#include <QThread>
+
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/ScenePredicates.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -629,7 +635,7 @@ namespace {
     layerReadsFile(const PXR_NS::SdfLayerHandle& layer,
                    int depth)
     {
-        if (!layer->IsAnonymous()) {
+        if (!isSessionLayer(layer)) {
             return true;
         }
         // Anonymous layers sublayer each other only as a stack's wrappers do, a few levels deep.
@@ -637,7 +643,7 @@ namespace {
             return false;
         }
         for (const std::string& path : layer->GetSubLayerPaths()) {
-            if (!PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(path)) {
+            if (!isSessionLayerIdentifier(path)) {
                 return true;
             }
             const PXR_NS::SdfLayerHandle sublayer = PXR_NS::SdfLayer::Find(path);
@@ -850,6 +856,18 @@ countRegionEntries(const ScenePayload& payload,
     }
 
     return count;
+}
+
+bool
+isSessionLayer(const PXR_NS::SdfLayerHandle& layer)
+{
+    return layer && (layer->IsAnonymous() || GeoLayers::isLayerIdentifier(layer->GetIdentifier()));
+}
+
+bool
+isSessionLayerIdentifier(const std::string& identifier)
+{
+    return PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(identifier) || GeoLayers::isLayerIdentifier(identifier);
 }
 
 bool
@@ -1559,7 +1577,10 @@ getStageOpenCount()
 }
 
 PXR_NS::UsdStageRefPtr
-compose(const ScenePayload& payload)
+compose(const ScenePayload& payload,
+        LiveTextureSourceList* projectionLensMaps,
+        std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections,
+        std::vector<SceneLensMaps::Request>* pendingLensMaps)
 {
     if (!checkUsdRuntime(nullptr)) {
         return PXR_NS::UsdStageRefPtr();
@@ -1584,27 +1605,75 @@ compose(const ScenePayload& payload)
     }
     resolved->SetSubLayerPaths(getSubLayerPaths(payload));
     writeRootMetadata(resolved, payload.getMetadata(), nullptr);
-    SceneProjectionCameras::resolve(stage, resolved, nullptr);
+    SceneProjectionCameras::resolve(stage, resolved, unresolvedProjections, projectionLensMaps, 0, getLiveTextures(payload), pendingLensMaps);
     stage = PXR_NS::UsdStageRefPtr();
 
     return openStage(resolved);
 }
 
+bool
+loadProjectionLensMaps(const ScenePayload& payload,
+                       const std::function<bool()>& aborted)
+{
+    if (!hasDeferredProjections(payload) || (QCoreApplication::instance() && (QThread::currentThread() == QCoreApplication::instance()->thread()))) {
+        return true;
+    }
+    std::vector<SceneLensMaps::Request> pending;
+    {
+        SceneWriteBarrier::ReadScope read;
+        (void)compose(payload, nullptr, nullptr, &pending);
+    }
+
+    return SceneLensMapBake::loadMaps(pending, aborted);
+}
+
 namespace {
     void
-    collectAuthoredPayloads(const PXR_NS::SdfPrimSpecHandle& spec,
-                            std::set<std::string>* assets)
+    collectLensMaps(const PXR_NS::SdfPrimSpecHandle& spec,
+                    std::set<std::string>* maps)
     {
+        const PXR_NS::SdfPath prim = spec->GetPath();
+        if (prim.IsAbsoluteRootPath()) {
+            return;
+        }
+        static const PXR_NS::TfToken names[] = { PXR_NS::TfToken(kSceneLensAttrUndistortMap), PXR_NS::TfToken(kSceneLensAttrRedistortMap) };
+        const PXR_NS::SdfLayerHandle layer = spec->GetLayer();
+        for (const PXR_NS::TfToken& name : names) {
+            const PXR_NS::SdfPath attribute = prim.AppendProperty(name);
+            if (!layer->HasSpec(attribute)) {
+                continue;
+            }
+            PXR_NS::VtValue value = layer->GetField(attribute, PXR_NS::SdfFieldKeys->Default);
+            if (value.IsHolding<PXR_NS::SdfAssetPath>()) {
+                maps->insert(value.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath());
+            }
+            for (double time : layer->ListTimeSamplesForPath(attribute)) {
+                if (layer->QueryTimeSample(attribute, time, &value) && value.IsHolding<PXR_NS::SdfAssetPath>()) {
+                    maps->insert(value.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath());
+                }
+            }
+        }
+    }
+
+    // maps may be null. One walk for both: it visits every prim of the layer.
+    void
+    collectAuthoredAssets(const PXR_NS::SdfPrimSpecHandle& spec,
+                          std::set<std::string>* assets,
+                          std::set<std::string>* maps)
+    {
+        if (maps) {
+            collectLensMaps(spec, maps);
+        }
         for (const PXR_NS::SdfPayload& payload : spec->GetFieldAs<PXR_NS::SdfPayloadListOp>(PXR_NS::SdfFieldKeys->Payload).GetAppliedItems()) {
             assets->insert(payload.GetAssetPath());
         }
         for (const PXR_NS::SdfPrimSpecHandle& child : spec->GetNameChildren()) {
-            collectAuthoredPayloads(child, assets);
+            collectAuthoredAssets(child, assets, maps);
         }
         for (const auto& variantSet : spec->GetVariantSets()) {
             const PXR_NS::SdfVariantSetSpecHandle set = variantSet.second;
             for (const PXR_NS::SdfVariantSpecHandle& variant : set->GetVariantList()) {
-                collectAuthoredPayloads(variant->GetPrimSpec(), assets);
+                collectAuthoredAssets(variant->GetPrimSpec(), assets, maps);
             }
         }
     }
@@ -1616,7 +1685,7 @@ getAuthoredPayloadAssets(const PXR_NS::SdfLayerRefPtr& layer)
     std::set<std::string> assets;
 
     if (layer) {
-        collectAuthoredPayloads(layer->GetPseudoRoot(), &assets);
+        collectAuthoredAssets(layer->GetPseudoRoot(), &assets, nullptr);
     }
 
     return assets;
@@ -1625,7 +1694,8 @@ getAuthoredPayloadAssets(const PXR_NS::SdfLayerRefPtr& layer)
 std::vector<PXR_NS::SdfLayerRefPtr>
 getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
                     std::vector<std::string>* missingPaths,
-                    std::vector<std::string>* payloadPaths)
+                    std::vector<std::string>* payloadPaths,
+                    std::vector<std::string>* lensMapPaths)
 {
     std::vector<PXR_NS::SdfLayerRefPtr> closure;
 
@@ -1640,6 +1710,7 @@ getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
     std::set<std::string> visited;
     std::set<std::string> missing;
     std::set<std::string> payloads;
+    std::set<std::string> lensMaps;
     std::vector<PXR_NS::SdfLayerRefPtr> pending(1, layer);
     PXR_NS::TfErrorMark mark;
     while (!pending.empty()) {
@@ -1648,10 +1719,24 @@ getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
         if (!visited.insert(current->GetIdentifier()).second) {
             continue;
         }
-        if (!current->IsAnonymous()) {
+        if (!isSessionLayer(current)) {
             closure.push_back(current);
         }
-        const std::set<std::string> authoredPayloads = getAuthoredPayloadAssets(current);
+        std::set<std::string> authoredPayloads;
+        std::set<std::string> authoredMaps;
+        collectAuthoredAssets(current->GetPseudoRoot(), &authoredPayloads, lensMapPaths ? &authoredMaps : nullptr);
+        for (const std::string& map : authoredMaps) {
+            if (map.empty() || SceneLensMaps::isLiveUri(map)) {
+                continue;
+            }
+            const std::string anchored = PXR_NS::SdfComputeAssetPathRelativeToLayer(current, map);
+            // The path a stage reads the map at, which is the one its loads are stamped under.
+            const std::string resolved = PXR_NS::ArGetResolver().Resolve(anchored).GetPathString();
+            const std::string& path = resolved.empty() ? anchored : resolved;
+            if (!path.empty() && lensMaps.insert(path).second) {
+                lensMapPaths->push_back(path);
+            }
+        }
         for (const std::string& assetPath : current->GetCompositionAssetDependencies()) {
             if (assetPath.empty()) {
                 continue;
@@ -2661,8 +2746,25 @@ loadChangeReaches(const SceneLoadSet* from,
 
 bool
 applyLoadSet(const PXR_NS::UsdStageRefPtr& stage,
-             const SceneLoadSet* loadSet)
+             const SceneLoadSet* loadSet,
+             const std::function<bool()>& stop,
+             bool* stopped)
 {
+    if (stopped) {
+        *stopped = false;
+    }
+    // Each call is a unit that leaves the stage consistent; a stop only ever falls between them.
+    const auto shouldStop = [&stop, stopped]() {
+        if (stop && stop()) {
+            if (stopped) {
+                *stopped = true;
+            }
+
+            return true;
+        }
+
+        return false;
+    };
     if (!stage) {
         return false;
     }
@@ -2685,6 +2787,9 @@ applyLoadSet(const PXR_NS::UsdStageRefPtr& stage,
     unloads = getOutermost(unloads);
     bool edited = false;
     if (!unloads.empty()) {
+        if (shouldStop()) {
+            return edited;
+        }
         stage->LoadAndUnload(PXR_NS::SdfPathSet(), unloads, PXR_NS::UsdLoadWithDescendants);
         edited = true;
     }
@@ -2745,10 +2850,16 @@ applyLoadSet(const PXR_NS::UsdStageRefPtr& stage,
             }
         }
         if (!whole.empty()) {
+            if (shouldStop()) {
+                return edited;
+            }
             stage->LoadAndUnload(whole, PXR_NS::SdfPathSet(), PXR_NS::UsdLoadWithDescendants);
             edited = true;
         }
         if (!alone.empty()) {
+            if (shouldStop()) {
+                return edited;
+            }
             stage->LoadAndUnload(alone, PXR_NS::SdfPathSet(), PXR_NS::UsdLoadWithoutDescendants);
             edited = true;
         }
@@ -2773,6 +2884,9 @@ applyLoadSet(const PXR_NS::UsdStageRefPtr& stage,
     }
     reloaded = getOutermost(reloaded);
     if (!reloaded.empty()) {
+        if (shouldStop()) {
+            return edited;
+        }
         stage->LoadAndUnload(PXR_NS::SdfPathSet(), reloaded, PXR_NS::UsdLoadWithDescendants);
         edited = true;
     }
@@ -5245,6 +5359,8 @@ SceneLayerMemo::produce(const Key& key,
     edit.sublayerLinks = &sublayerLinks;
     LiveTextureSourceList liveTextures;
     edit.liveTextures = &liveTextures;
+    std::vector<std::shared_ptr<const GeoVDBGrid>> vdbGrids;
+    edit.vdbGrids = &vdbGrids;
     bool deferredProjections = false;
     edit.deferredProjections = &deferredProjections;
     std::shared_ptr<const SceneLayerDependencies> dependencies;
@@ -5277,6 +5393,9 @@ SceneLayerMemo::produce(const Key& key,
     entry.links = shareLinks(std::move(links));
     if (!liveTextures.empty()) {
         entry.liveTextures = std::make_shared<const LiveTextureSourceList>(std::move(liveTextures));
+    }
+    if (!vdbGrids.empty()) {
+        entry.vdbGrids = std::make_shared<const std::vector<std::shared_ptr<const GeoVDBGrid>>>(std::move(vdbGrids));
     }
     entry.deferredProjections = deferredProjections;
     entry.dependencies = dependencies;

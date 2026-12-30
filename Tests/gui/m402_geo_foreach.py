@@ -135,8 +135,8 @@ try:
             mesh = UsdGeom.Mesh(prim)
             if not mesh:
                 continue
-            faces += len(mesh.GetFaceVertexCountsAttr().Get() or [])
-            for p in mesh.GetPointsAttr().Get() or []:
+            faces += len(mesh.GetFaceVertexCountsAttr().Get(Usd.TimeCode(1)) or [])
+            for p in mesh.GetPointsAttr().Get(Usd.TimeCode(1)) or []:
                 points += 1
                 lo = p[0] if lo is None else min(lo, p[0])
                 hi = p[0] if hi is None else max(hi, p[0])

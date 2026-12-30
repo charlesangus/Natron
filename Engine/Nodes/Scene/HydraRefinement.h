@@ -47,6 +47,7 @@ namespace HydraRender {
 struct Request;
 struct Result;
 }
+struct LiveTextureSource;
 class MtlxColour;
 class ScenePayload;
 
@@ -133,12 +134,13 @@ private:
 
 namespace HydraRenderNode {
 /**
- * @brief Renders the live textures of scene at time into their store, as Hydra reads them from it
- * and never renders them, and returns their URIs.
+ * @brief Renders the live textures of scene, and any extra ones, at time into their store, as
+ * Hydra reads them from it and never renders them, and returns their URIs.
  **/
 std::vector<std::string> prepareLiveTextures(const ScenePayload& scene,
                                              double time,
-                                             const std::function<bool()>& aborted);
+                                             const std::function<bool()>& aborted,
+                                             const std::vector<LiveTextureSource>* extra = nullptr);
 
 // Why one of the textures of uris could not reach the renderer for want of room in shared memory,
 // or empty.

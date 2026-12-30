@@ -1,0 +1,76 @@
+{
+  "vendor": "Zeiss",
+  "name": "master-anamorphic-style-35mm-t1.9",
+  "mode": "optimise",
+  "seed": "tools/optics/reconstruct/seeds/reconstructed/orion-style-40mm-t2.zmx",
+  "targets": {
+    "efl": 35,
+    "squeeze": 2.0,
+    "tstop": 1.9,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 52,
+    "length": 183,
+    "frontDiameter": 76,
+    "gate": [
+      22.5,
+      18.7
+    ],
+    "closeFocus": 750
+  },
+  "variables": {
+    "curvx": [
+      1,
+      2,
+      5,
+      6
+    ],
+    "curv": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ],
+    "thick": [
+      2,
+      4,
+      6,
+      12,
+      13,
+      14,
+      16,
+      18
+    ]
+  },
+  "seedCharacter": "The 40 mm 2x front-anamorphic reconstruction in this library (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
+  "bounds": {
+    "minRadius": 8.75
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 1200,
+  "sources": [
+    "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",
+    "https://patents.google.com/patent/US12379576B2/en"
+  ],
+  "meta": {
+    "product": "Master Anamorphic-style 35mm T1.9",
+    "basis": "this library's Orion-style 40 mm reconstruction, re-optimised to the published data",
+    "imageCircle": 29.26,
+    "frame": "22.5x18.7",
+    "squeeze": 2.0,
+    "efl": 35,
+    "fnum": 1.727,
+    "blades": 15,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (ARRI leaflet 2015): 35 mm, T1.9, 2x, 183 mm mount to front, 95 mm front (clear taken as 0.8 of it), close focus 0.75 m, image diameter 29.26 mm, Super 35 Cinemascope gate 22.5 x 18.7 mm. Element count not published. The 50 mm patent design (US 8,858,099) loses its edge rays when scaled to 35 mm, so the 40 mm 2x design is used instead."
+  }
+}

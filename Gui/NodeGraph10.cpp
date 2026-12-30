@@ -24,6 +24,7 @@
 // ***** END PYTHON BLOCK *****
 
 #include "NodeGraph.h"
+#include "NodeGraphClickSelect.h"
 #include "NodeGraphPrivate.h"
 
 #include <algorithm>
@@ -894,6 +895,12 @@ NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
     if (!arrow) {
         return false;
     }
+    // The press is still taken, so it neither selects nor rubber-bands.
+    if ((hit.kind == eConnectorKindInput) && refuseLockedInput(node, hit.inputNb)) {
+        _imp->_arrowSelected = NULL;
+
+        return true;
+    }
     hideCarriedEdge();
     if (!arrow->isVisible()) {
         // An unconnected input's edge is hidden because its port stands for it; a connected one's
@@ -949,6 +956,7 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
 
     _imp->_dragGesture.begin();
     _imp->_hasMovedOnce = false;
+    _imp->_clickCollapseItem.reset();
     _imp->_pressPos = e->pos();
     _imp->_spliceCancelled = false;
     _imp->_kissCancelled = false;
@@ -991,10 +999,9 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
     NodeCollectionPtr collection = getGroup();
     NodeGroup* isGroup = dynamic_cast<NodeGroup*>( collection.get() );
     bool isGroupEditable = true;
-    bool groupEdited = true;
+    const bool groupEdited = isGroupEdited();
     if (isGroup) {
         isGroupEditable = isGroup->isSubGraphEditable();
-        groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
     }
 
 
@@ -1046,7 +1053,7 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
     if (groupEdited && buttonDownIsLeft(e) && modCASIsNone(e) && !isPortGraph()) {
         QPointF navigatorPos;
         if (!isNearbyNavigator(e->pos(), navigatorPos) && beginConnectorDrag(e->pos())) {
-            _imp->_evtState = eEventStateDraggingArrow;
+            _imp->_evtState = _imp->_arrowSelected ? eEventStateDraggingArrow : eEventStateNone;
 
             return;
         }
@@ -1070,12 +1077,23 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
 
         didSomething = true;
         if (buttonDownIsLeft(e)) {
-            if ( !selectedNode->getIsSelected() ) {
-                selectNode( selectedNode, modCASIsShift(e) );
-            } else if ( modCASIsShift(e) ) {
+            switch (pressOnItemSelection(selectedNode->getIsSelected(), modCASIsShift(e), modCASIsNone(e), _imp->_selection.size())) {
+            case ePressOnItemSelectAlone:
+                selectNode(selectedNode, false);
+                break;
+            case ePressOnItemAddToSelection:
+                selectNode(selectedNode, true);
+                break;
+            case ePressOnItemRememberForCollapse:
+                _imp->_clickCollapseItem = selectedNode;
+                break;
+            case ePressOnItemRemoveFromSelection:
                 if (_imp->_selection.remove(selectedNode.get())) {
                     selectedNode->setUserSelected(false);
                 }
+                break;
+            case ePressOnItemKeepSelection:
+                break;
             }
             if ( groupEdited && (_imp->_evtState != eEventStateResizingBackdrop) ) {
                 _imp->_evtState = eEventStateDraggingNode;
@@ -1096,7 +1114,9 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         }
     }
 
-    if ( (nearbyItemCode == eNearbyItemEdgeBendPoint) && groupEdited ) {
+    if ((nearbyItemCode == eNearbyItemEdgeBendPoint) && groupEdited && refuseLockedInput(nearbyEdge->getDest(), nearbyEdge->getInputNumber())) {
+        didSomething = true;
+    } else if ((nearbyItemCode == eNearbyItemEdgeBendPoint) && groupEdited) {
         _imp->setNodesBendPointsVisible(false);
         assert(nearbyEdge);
         ///Now connect the node to the edge input
@@ -1151,7 +1171,9 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
 
         _imp->_evtState = eEventStateDraggingNode;
         didSomething = true;
-    } else if ( (nearbyItemCode == eNearbyItemNodeEdge) && groupEdited ) {
+    } else if ((nearbyItemCode == eNearbyItemNodeEdge) && groupEdited && !nearbyEdge->isOutputEdge() && refuseLockedInput(nearbyEdge->getDest(), nearbyEdge->getInputNumber())) {
+        didSomething = true;
+    } else if ((nearbyItemCode == eNearbyItemNodeEdge) && groupEdited) {
         assert(nearbyEdge);
         _imp->_arrowSelected = nearbyEdge;
         didSomething = true;
@@ -1163,6 +1185,7 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         QPointF mousePosSceneCoordinates;
         bool insideNavigator = isNearbyNavigator(e->pos(), mousePosSceneCoordinates);
         if (insideNavigator) {
+            pushViewHistory();
             centerOn(mousePosSceneCoordinates);
             _imp->_evtState = eEventStateDraggingNavigator;
             didSomething = true;

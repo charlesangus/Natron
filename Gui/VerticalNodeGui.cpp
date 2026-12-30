@@ -32,6 +32,7 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QApplication>
 #include <QColor>
 #include <QFont>
 #include <QGraphicsItem>
@@ -46,8 +47,11 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Settings.h"
 
 #include "Gui/Edge.h"
+#include "Gui/EdgeLabelMetrics.h"
+#include "Gui/EdgeLabelPlacement.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/VerticalLayout.h"
@@ -56,7 +60,6 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 const double kConnectorNameGap = 3.;
-const double kSideDecorationGap = 2.;
 
 // A thin edge that keeps a port apart from a body or background of its own colour: darker than the
 // fill, or a grey just above it when the fill is too dark for that to show.
@@ -191,10 +194,10 @@ VerticalNodeGui::getVerticalLayout() const
     return dynamic_cast<VerticalLayout*>(getConnectorLayout());
 }
 
-int
-VerticalNodeGui::bodyCornerRadius() const
+NodeShape
+VerticalNodeGui::buildNodeShape() const
 {
-    return (int)VerticalLayout::cornerRadius();
+    return NodeShape::vertical(VerticalLayout::cornerRadius());
 }
 
 void
@@ -254,6 +257,7 @@ VerticalNodeGui::resizeExtraContent(int /*w*/,
         _dots->refreshGeometry();
     }
     placeConnectorName();
+    refreshInputNames();
 }
 
 void
@@ -263,7 +267,8 @@ VerticalNodeGui::placeIcons()
     NodeGraphPixmapItem* icon = getPluginIconItem();
     const bool hasIcon = icon && icon->isVisibleTo(this);
     if (hasIcon) {
-        icon->setPos(body.center() - icon->boundingRect().center());
+        const QRectF iconRect = nodeShape().layOutShapedContent(body, icon->boundingRect().size(), QSizeF(), 0.).icon;
+        icon->setPos(iconRect.center() - icon->boundingRect().center());
     }
     QGraphicsPixmapItem* preset = getPresetIconItem();
     if (!preset || !preset->isVisibleTo(this)) {
@@ -276,10 +281,10 @@ VerticalNodeGui::placeIcons()
     // Clear of the largest badge that can straddle the left edge, shown or not: the icon would
     // otherwise change size as badges come and go.
     double badgeReach = 0.;
-    for (NodeBadgeEnum badge : kBadgeOrder) {
+    for (NodeBadgeEnum badge : kPackedBadgeOrder) {
         badgeReach = std::max(badgeReach, badgeDiameter(badge) / 2.);
     }
-    const double gap = TO_DPIX(kSideDecorationGap);
+    const double gap = TO_DPIX(kPackedBadgeGap);
     const double left = body.left() + badgeReach + gap;
     const double right = hasIcon ? (icon->mapRectToParent(icon->boundingRect()).left() - gap) : (body.right() - badgeReach - gap);
     const double height = body.height() - 2. * (VerticalLayout::hoveredConnectorRadius() + gap);
@@ -291,37 +296,6 @@ VerticalNodeGui::placeIcons()
     preset->setTransformationMode(Qt::SmoothTransformation);
     preset->setScale(scale);
     preset->setPos(QPointF(centreX, body.center().y()) - rect.center() * scale);
-}
-
-QPointF
-VerticalNodeGui::badgeCenter(NodeBadgeEnum badge,
-                             const QRectF& bbox) const
-{
-    // On the left edge, the one side without connectors or text, then outwards from it. A hidden
-    // badge takes no room.
-    const double centreY = std::floor(bbox.center().y());
-    const double gap = TO_DPIX(kSideDecorationGap);
-    double centreX = std::floor(bbox.left());
-    bool nearest = true;
-
-    for (NodeBadgeEnum candidate : kBadgeOrder) {
-        if ((candidate != badge) && !isBadgeShown(candidate)) {
-            continue;
-        }
-        const double radius = badgeDiameter(candidate) / 2.;
-        if (!nearest) {
-            // Whole pixels, as letter badges are laid out on them.
-            centreX = std::floor(centreX - gap - radius);
-        }
-        if (candidate == badge) {
-            return QPointF(centreX, centreY);
-        }
-        nearest = false;
-        // From here on the outer edge of the badges placed so far.
-        centreX -= radius;
-    }
-
-    return NodeGui::badgeCenter(badge, bbox);
 }
 
 QColor
@@ -364,6 +338,11 @@ VerticalNodeGui::getConnectorSceneRects() const
     if (name) {
         rects.push_back(DecorationRect { QString::fromUtf8("name"), name->isVisible(), name->mapRectToScene(name->boundingRect()) });
     }
+    for (int i = 0; i < (int)_inputNames.size(); ++i) {
+        if (_inputNames[i]) {
+            rects.push_back(DecorationRect { QString::fromUtf8("label:%1").arg(i), _inputNames[i]->isVisible(), _inputNames[i]->mapRectToScene(_inputNames[i]->boundingRect()) });
+        }
+    }
     if (_connectorName) {
         rects.push_back(DecorationRect { QString::fromUtf8("hover:name"), _connectorName->isVisible(), _connectorName->mapRectToScene(_connectorName->boundingRect()) });
     }
@@ -385,9 +364,83 @@ VerticalNodeGui::showConnectorName(const ConnectorHit& hit)
     const std::string name = layout->connectorName(hit);
     _connectorName->setText(QString::fromUtf8(name.c_str()));
     _connectorName->setBrush(contrastingLabelTextColor(getNameBackgroundColor()));
-    _connectorName->setVisible(!name.empty());
+    const bool namedAlready = (hit.kind == eConnectorKindInput) && (hit.inputNb >= 0) && (hit.inputNb < (int)_inputNames.size()) && _inputNames[hit.inputNb] && _inputNames[hit.inputNb]->isVisible();
+    _connectorName->setVisible(!name.empty() && !namedAlready);
     _dots->setHovered(hit);
     placeConnectorName();
+}
+
+NodeGraphSimpleTextItem*
+VerticalNodeGui::inputNameItem(int inputNb)
+{
+    if (inputNb >= (int)_inputNames.size()) {
+        _inputNames.resize(inputNb + 1, 0);
+    }
+    if (!_inputNames[inputNb]) {
+        NodeGraphSimpleTextItem* item = new NodeGraphSimpleTextItem(getDagGui(), this, false);
+        item->setHiddenAtLowDetail(true);
+        item->setZValue(getBaseDepth() + 4);
+        item->setAcceptedMouseButtons(Qt::NoButton);
+        QFont f = qApp->font();
+        if (!appPTR->getCurrentSettings()->isNodeGraphAntiAliasingEnabled()) {
+            f.setStyleStrategy(QFont::NoAntialias);
+        }
+        item->setFont(f);
+        item->setData(0, QString::fromUtf8("verticalInputName"));
+        item->setData(1, QString::fromUtf8(getNode()->getFullyQualifiedName().c_str()));
+        item->hide();
+        _inputNames[inputNb] = item;
+    }
+
+    return _inputNames[inputNb];
+}
+
+void
+VerticalNodeGui::refreshInputNames()
+{
+    for (NodeGraphSimpleTextItem* item : _inputNames) {
+        if (item) {
+            item->hide();
+        }
+    }
+    const VerticalLayout* layout = getVerticalLayout();
+    const NodePtr node = getNode();
+    if (!_dots || !layout || !node || (appPTR->getCurrentSettings()->getVerticalInputNames() != Settings::eVerticalInputNamesAlways)) {
+        return;
+    }
+    const std::vector<NodeWPtr>& connections = node->getGuiInputs();
+    // A connector has no arrow, so its dot's reach stands in for the arrow the names keep clear of.
+    const double reach = VerticalLayout::hoveredConnectorRadius();
+    std::vector<int> inputNbs;
+    std::vector<DanglingInputArrow> arrows;
+    for (int i = 0; i < (int)connections.size(); ++i) {
+        QPointF point;
+        QPointF tangent;
+        if (connections[i].lock() || !layout->inputConnectorPosition(i, &point, &tangent)) {
+            continue;
+        }
+        NodeGraphSimpleTextItem* item = inputNameItem(i);
+        item->setText(QString::fromUtf8(node->getInputLabel(i).c_str()));
+        EdgeLabelMetrics metrics;
+        metrics.update(item->text(), item->font());
+        DanglingInputArrow arrow;
+        arrow.nodeToFreeEnd = QLineF(point, point + tangent * reach);
+        arrow.textSize = QSizeF(metrics.width(), metrics.height());
+        inputNbs.push_back(i);
+        arrows.push_back(arrow);
+    }
+    std::vector<QRectF> obstacles;
+    NodeGraphTextItem* name = getNameItem();
+    if (name && name->isVisible()) {
+        obstacles.push_back(mapRectFromScene(name->mapRectToScene(name->boundingRect())));
+    }
+    const std::vector<PipeLabelLayout> layouts = placeDanglingInputLabels(arrows, bodyRect(), 0., obstacles);
+    for (std::size_t i = 0; i < inputNbs.size(); ++i) {
+        NodeGraphSimpleTextItem* item = _inputNames[inputNbs[i]];
+        item->setPos(layouts[i].topLeft);
+        item->styleAsInputName(layouts[i].plate);
+        item->setVisible(layouts[i].visible);
+    }
 }
 
 void

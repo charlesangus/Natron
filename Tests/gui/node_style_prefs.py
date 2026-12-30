@@ -4,7 +4,8 @@ Builds an image pair (Constant -> Merge) with a LoopBegin, a USD pair (USDCamera
 geometry pair (GeoPrimitive -> GeoSubdivide) in the main graph, plus the native geometry nodes filed
 outside the Geometry menu (a VDB node, a geometry loop and the particle solver), and a
 USDMaterialBuilder holding two shader nodes. Checks that each of imageNodeStyle, usdNodeStyle and geometryNodeStyle offers exactly
-Classic and Flow, that they sit with Pipe Shape in one group of the Node Graph page, and what
+Classic and Flow, that they sit with Pipe Shape, Vertical Input Names and Shaped Node Icon Placement in one group of the
+Node Graph page, and what
 Pipe Shape's label and tooltip say. Switches each style preference through Classic and Flow,
 and after each switch checks every node's item style, that positions and the selection are kept,
 that each connection is still drawn from the source's current item, and that the builder's shader
@@ -24,7 +25,7 @@ POSITION_TOLERANCE = 0.5
 STYLES = ("classic", "vertical")
 PREFS = ("imageNodeStyle", "usdNodeStyle", "geometryNodeStyle")
 DEFAULTS = {"imageNodeStyle": 0, "usdNodeStyle": 1, "geometryNodeStyle": 1}
-GROUP = ("pipeShape",) + PREFS
+GROUP = ("pipeShape",) + PREFS + ("verticalInputNames", "shapedNodeIconPlacement")
 SEPARATOR = "nodeStylesSeparator"
 PRIVATE_NAMES = ("Nuke", "Houdini", "Higx")
 SHADER = "cycles_math"
@@ -130,7 +131,7 @@ try:
         check(str(params[at].getTypeName()) == "Separator", "%s is a separator (got %s)" % (SEPARATOR, params[at].getTypeName()))
         check(str(params[at].getLabel()) == "Node Styles", "the group is labelled Node Styles (got %r)" % str(params[at].getLabel()))
         grouped = names[at + 1:at + 1 + len(GROUP)]
-        check(grouped == list(GROUP), "Pipe Shape and the three style preferences follow the separator (got %r)" % grouped)
+        check(grouped == list(GROUP), "Pipe Shape, the three style preferences, Vertical Input Names and Shaped Node Icon Placement follow the separator (got %r)" % grouped)
         after = params[at + 1 + len(GROUP)] if at + 1 + len(GROUP) < len(params) else None
         check(after is not None and str(after.getTypeName()) == "Separator",
               "the next separator closes the group (got %r)" % (str(after.getScriptName()) if after is not None else None))

@@ -51,6 +51,10 @@ struct BarrierState {
     // Writers waiting for the readers to drain, or writing. New outermost readers wait while
     // either is non-zero, so a stream of readers cannot hold a writer off forever.
     int writersPending = 0;
+    // Readers waiting for another thread, which may need a scope of its own to finish.
+    int waitingReaders = 0;
+
+    bool admitsReaders() const { return (writersPending == 0) || (waitingReaders > 0); }
 
     // Serializes writers, and guards the participants while one is quiesced.
     std::mutex writerMutex;
@@ -332,11 +336,11 @@ SceneWriteBarrier::ReadScope::ReadScope()
     // holding the GIL may be waiting for s.mutex.
     std::optional<PythonUnlockedWhileWaiting> unlocked;
     std::unique_lock<std::mutex> lock(s.mutex);
-    if (s.writersPending > 0) {
+    if (!s.admitsReaders()) {
         lock.unlock();
         unlocked.emplace();
         lock.lock();
-        s.changed.wait(lock, [&s]() { return s.writersPending == 0; });
+        s.changed.wait(lock, [&s]() { return s.admitsReaders(); });
     }
     ++s.readers;
 }
@@ -369,6 +373,30 @@ SceneWriteBarrier::SharedReadScope::~SharedReadScope()
     if (_held) {
         --readDepth;
     }
+}
+
+SceneWriteBarrier::WaitScope::WaitScope()
+    : _held(readDepth > 0)
+{
+    if (!_held) {
+        return;
+    }
+    BarrierState& s = state();
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        ++s.waitingReaders;
+    }
+    s.changed.notify_all();
+}
+
+SceneWriteBarrier::WaitScope::~WaitScope()
+{
+    if (!_held) {
+        return;
+    }
+    BarrierState& s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    --s.waitingReaders;
 }
 
 SceneWriteBarrier::ParticipantId

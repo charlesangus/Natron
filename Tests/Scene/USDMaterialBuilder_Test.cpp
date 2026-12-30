@@ -770,3 +770,18 @@ TEST_F(USDMaterialBuilderTest, OneUndoRemovesTheBuilderWithItsViewer)
     recorder->commands.clear();
     getApp()->setUndoRecorder(UndoRecorderPtr());
 }
+
+TEST_F(USDMaterialBuilderTest, ThePanelOpensOnTheControlsPageAndKeepsTheNodePage)
+{
+    ASSERT_TRUE(_builder != nullptr);
+    const std::vector<std::string> pages = visiblePageLabels(_builder);
+    ASSERT_FALSE(pages.empty());
+    EXPECT_EQ(std::string("Controls"), pages.front());
+    EXPECT_NE(pages.end(), std::find(pages.begin(), pages.end(), std::string(NATRON_PARAMETER_PAGE_NAME_EXTRA)));
+
+    const KnobIPtr exportButton = _builder->getKnobByName("exportAsPyPlug");
+    ASSERT_TRUE(exportButton != nullptr);
+    const KnobIPtr parent = exportButton->getParentKnob();
+    ASSERT_TRUE(parent != nullptr);
+    EXPECT_EQ(std::string(NATRON_PARAMETER_PAGE_NAME_EXTRA), parent->getLabel());
+}

@@ -25,6 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+
 #include <bitset>
 #include <cmath>
 #include <cstddef>
@@ -52,6 +55,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
@@ -77,6 +81,41 @@ const int kFileHeight = 12;
 const double kFilePar = 2.;
 const float kGray = 0.18f;
 const float kOther = 0.5f;
+
+void
+setMTime(const std::string& path,
+         time_t seconds)
+{
+    struct timespec times[2];
+
+    times[0].tv_sec = seconds;
+    times[0].tv_nsec = 0;
+    times[1].tv_sec = seconds;
+    times[1].tv_nsec = 0;
+    ASSERT_EQ(0, utimensat(AT_FDCWD, path.c_str(), times, 0));
+}
+
+bool
+isFlatGray(const NodePtr& node,
+           float value,
+           float tolerance)
+{
+    std::list<ImageLayerDesc> layers(1, ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+
+    if (!renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), layers, &planes, &error) || (planes.size() != 1) || planes[0].pixels.empty()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < planes[0].pixels.size(); ++i) {
+        const float want = (i % 4 == 3) ? 1.f : value;
+        if (std::fabs(planes[0].pixels[i] - want) > tolerance) {
+            return false;
+        }
+    }
+
+    return true;
+}
 } // namespace
 
 class NativeWriteReadBackTest
@@ -642,4 +681,33 @@ TEST_F(NativeWriteReadBackTest, AMissingFileKeepsTheInputsFormat)
 
     EXPECT_EQ(RectI(0, 0, kWidth, kHeight), outputFormat());
     EXPECT_EQ(1., outputPar());
+}
+
+TEST_F(NativeWriteReadBackTest, TurningReadBackOnServesAFileReplacedSinceARead)
+{
+    const std::string path = pathOf("replaced.exr");
+    setFile(path);
+    setBitDepth("32f");
+    pickOutputSpace(project()->getWorkingColorSpace());
+    writeSequence();
+    setMTime(path, 1000000);
+
+    NodePtr reader = createWorkingSpaceRead(path);
+    ASSERT_TRUE(bool(reader));
+    ASSERT_TRUE(isFlatGray(reader, kGray, 1e-5f));
+    const U64 readerHash = reader->getHashValue();
+
+    overwriteWithGray(path, kOther);
+    setMTime(path, 2000000);
+    FileStampRegistry& registry = FileStampRegistry::instance();
+    ASSERT_TRUE(registry.isRecordedAndStale(path));
+
+    setReadBack(true);
+
+    EXPECT_FALSE(registry.isRecordedAndStale(path));
+    EXPECT_TRUE(outputIsGray(kOther, 1e-6f)) << message();
+    EXPECT_FALSE(_writer->hasPersistentMessage());
+    EXPECT_NE(readerHash, reader->getHashValue());
+    EXPECT_TRUE(isFlatGray(reader, kOther, 1e-5f));
+    EXPECT_FALSE(reader->hasPersistentMessage());
 }

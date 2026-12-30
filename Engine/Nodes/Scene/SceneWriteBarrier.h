@@ -49,7 +49,8 @@ NATRON_NAMESPACE_ENTER
  * Readers: every thread that evaluates a scene or reads a stage shared with others holds a
  * ReadScope while it does (the scene action, the layer memo, query stage leases, the viewer's
  * sync). Scopes nest on one thread; only the outermost waits. Take the outermost scope before any
- * lock another reader may wait on, as a writer waiting to start blocks new outermost scopes.
+ * lock another reader may wait on, as a writer waiting to start blocks new outermost scopes. A
+ * reader that waits for another thread's work holds a WaitScope meanwhile.
  *
  * Writers: runExclusive() aborts the viewers' renders (on the main thread), parks the participants
  * that can park and waits for them while readers still run, then waits until no thread holds a
@@ -89,6 +90,26 @@ public:
     private:
         SharedReadScope(const SharedReadScope&) = delete;
         SharedReadScope& operator=(const SharedReadScope&) = delete;
+
+        bool _held;
+    };
+
+    /**
+     * @brief Held while a thread waits for work another thread does, which may have to read a
+     * scene to finish. When the waiting thread holds a ReadScope, a pending writer waits for it,
+     * and would hold that other thread's outermost scope off: neither would ever end. While one
+     * lives, new outermost scopes are let in past a pending writer, which cannot have started and
+     * starts once every scope has ended. Does nothing on a thread that holds no ReadScope.
+     **/
+    class WaitScope {
+    public:
+        WaitScope();
+
+        ~WaitScope();
+
+    private:
+        WaitScope(const WaitScope&) = delete;
+        WaitScope& operator=(const WaitScope&) = delete;
 
         bool _held;
     };

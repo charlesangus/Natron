@@ -45,9 +45,9 @@ class NetworkBuilder;
 namespace ShaderBuilderSupport {
 /**
  * @brief The images fed to the Image inputs of builder, by identity and hash without rendering
- * them, each keyed by the Input that brings it in. Inputs of another kind are skipped. *facts
- * receives whether each Image input is connected and what it reads, so that an upstream image
- * edit re-authors the builder's layer and no other.
+ * them, each keyed by the Input that brings it in. Inputs of another kind, and polymorphic inputs
+ * fed geometry, are skipped. *facts receives whether each Image input is connected and what it
+ * reads, so that an upstream image edit re-authors the builder's layer and no other.
  **/
 void gatherInputTextures(const NetworkBuilder& builder,
                          ShaderAuthoring::InputTextures* textures,

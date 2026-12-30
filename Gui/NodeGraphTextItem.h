@@ -30,8 +30,12 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QColor>
 #include <QFont>
 #include <QGraphicsItem>
+#include <QPainterPath>
+#include <QRectF>
+#include <QString>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -70,6 +74,8 @@ class NodeGraphSimpleTextItem
     bool _alwaysDrawText;
     bool _hiddenAtLowDetail;
     NodeGraphFontHeightCache _fontHeightCache;
+    QRectF _plate;
+    QColor _plateColor;
 
 public:
 
@@ -85,6 +91,30 @@ public:
         _hiddenAtLowDetail = hidden;
     }
 
+    // A rounded plate drawn behind the text, in the item's coordinates; a null rect draws none.
+    void setPlate(const QRectF& rect, const QColor& color);
+
+    // Draws the text on a plate in the graph's background colour, in a colour that stands out from
+    // it, as the names of a node's inputs are drawn; a null plate draws none.
+    void styleAsInputName(const QRectF& plate);
+
+    QRectF plateRect() const
+    {
+        return _plate;
+    }
+
+    QColor plateColor() const
+    {
+        return _plateColor;
+    }
+
+    // The text alone, without the plate.
+    QRectF textRect() const
+    {
+        return QGraphicsSimpleTextItem::boundingRect();
+    }
+
+    virtual QRectF boundingRect() const OVERRIDE FINAL;
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) OVERRIDE FINAL;
 };
 

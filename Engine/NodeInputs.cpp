@@ -3069,8 +3069,10 @@ keysByInputContext(const EffectInstance& effect,
     if (!reads || reads->empty()) {
         return false;
     }
+    // Held by name: names() refers into the set, which a temporary would take away before the loop.
+    const RenderContextReadSet overridden = effect.getOverriddenContextVariables(inputNb);
     bool setsRead = false;
-    for (const RenderContextName& name : effect.getOverriddenContextVariables(inputNb).names()) {
+    for (const RenderContextName& name : overridden.names()) {
         if (name.ns.empty() && (reads->readsAll() || reads->contains(name)) && RFV::findDeclaredVariable(project, name.name)) {
             setsRead = true;
             break;

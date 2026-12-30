@@ -43,21 +43,26 @@ Dockerfile, the hook, `tools/install-git-hooks.sh` and the CI `format` job on on
 
 - 2026-12-30 — Pin goes into natron-dev, and the hook falls back to devshell (user): the claude-docker image these sessions commit from is defined outside the repo, so the hook reaches the pinned tool through the dev container instead.
 
+- 2026-12-30 — Freshness check: clang-format is already a fetch.py pin (pins-assets.json) and CI installs the mirrored wheel, so the image layer moves that entry to pins-image.json and installs the wheel offline; the pins entry, not a Dockerfile ARG, is the one version the drift check compares against.
+
 ## Phase 1184.1: Image
 
 - [ ] M1184.P1.T1 — Bake clang-format 21.1.8 into the natron-dev image
   - files: tools/ci/local/Dockerfile, tools/ci/local/README.md
-  - approach: Add a `# --- clang-format: ...` layer as the **last** layer of the Dockerfile, so
-    `--cache-from :latest` keeps every earlier layer (Cycles and MoonRay especially). Use
-    `ARG NATRON_CLANG_FORMAT_VERSION=21.1.8`, then `python3 -m pip install --no-cache-dir
-    "clang-format==${NATRON_CLANG_FORMAT_VERSION}"` with the image's own Python. Install
-    system-wide, not `--user`, because the container's HOME is a volume. End the RUN with
-    checks that fail the build: the hook's module-path lookup (`python3 -c 'import clang_format,
-    os; ...data/bin/clang-format'`) gives an executable whose `--version` contains the pin, and
-    `git-clang-format` is on PATH. Write a short comment in the house style of the other layers:
-    why the layer exists (the hook and CI use this pin) and why it is last. In README.md, say
-    the image ships the pin, so no install is needed inside the container. The Dockerfile is
-    already hashed into the tag by dev-image-tag.sh, so nothing else needs changing.
+  - approach: The pin is already a fetch.py entry (`clang-format`, the 21.1.8 wheel) in
+    `tools/ci/local/deps/pins-assets.json`; names are unique across both pins files, so **move**
+    that entry into `pins-image.json` (fetch.py reads both, so checks.yml's
+    `fetch.py clang-format` keeps working). Add a `# --- clang-format: ...` layer as the **last**
+    layer of the Dockerfile, so `--cache-from :latest` keeps every earlier layer. Fetch the
+    wheel with `python3 -I /opt/natron-deps/fetch.py clang-format <tmp>/<asset name>` like the
+    other fetch.py layers, then `python3 -m pip install --no-cache-dir --no-index <wheel>`
+    system-wide with the image's own Python (not `--user`: the container's HOME is a volume).
+    End the RUN with checks that fail the build: the hook's module-path lookup
+    (`python3 -c 'import clang_format, os; ...data/bin/clang-format'`) gives an executable whose
+    `--version` contains the version from `fetch.py --list`, and `git-clang-format` is on PATH.
+    Short comment in the house style of the other layers: why the layer exists and why it is
+    last. In README.md, say the image ships the pin. dev-image-tag.sh already hashes the
+    Dockerfile and pins-image.json.
   - verify: `tools/ci/local/dev-image-tag.sh` prints a new tag. Building the image locally (if
     Docker is reachable) or in the PR's dev-image job succeeds, and its in-RUN checks pass.
     `tools/ci/local/devshell.sh --recreate clang-format --version` reports 21.1.8 through the
@@ -66,13 +71,14 @@ Dockerfile, the hook, `tools/install-git-hooks.sh` and the CI `format` job on on
 
 - [ ] M1184.P1.T2 — Fail check-image-pins.sh on clang-format pin drift
   - files: tools/ci/local/check-image-pins.sh
-  - approach: Add a check, like the existing Slang/glslang ones, that reads
-    `NATRON_CLANG_FORMAT_VERSION` from the Dockerfile with `docker_value`. It compares that
-    against `PIN_VERSION="..."` in `.git-hooks/pre-commit` and in `tools/install-git-hooks.sh`,
-    and against the `clang-format==X` in `.github/workflows/checks.yml`'s "Install clang-format"
-    step. Report each mismatch, or each copy that can't be read, in the script's existing
-    message format, and set `status=1`. Update the header comment to name clang-format. The
-    script already runs in checks.yml, so CI needs no change.
+  - approach: Add a check, like the existing Slang/glslang ones, that reads the
+    `clang-format` entry's `version` from `tools/ci/local/deps/pins-image.json` (after P1.T1
+    moves it there). Compare it against `PIN_VERSION="..."` in `.git-hooks/pre-commit` and in
+    `tools/install-git-hooks.sh`, and against the version in the wheel file name in
+    `.github/workflows/checks.yml`'s "Install clang-format" step and in the entry's `asset`.
+    Report each mismatch, or each copy that can't be read, in the script's existing message
+    format, and set `status=1`. Update the header comment to name clang-format. The script
+    already runs in checks.yml, so CI needs no change.
   - verify: The script exits 0 on the tree. Temporarily change the pin in each of the three
     copies in turn, one at a time, and the script exits non-zero naming that file. Revert each
     change.

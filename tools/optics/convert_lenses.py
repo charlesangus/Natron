@@ -22,6 +22,9 @@ OpticsDatabase lenses, sorted by id, as "#LENSID <vendor>/<file stem>" with thei
 header lines in a fixed key order and no #SOURCE line. An id already taken by an OpticsDatabase lens is
 an error.
 
+The surfaces in CORRECTIONS are corrected after that check, so every other lens and the originals of the
+corrected ones are still held to their files; the last check has to name exactly the corrected lenses.
+
 tools/optics/patent-lenses/overlay.txt (see the README there) adds "#META" lines to OpticsDatabase lenses
 and adds renamed alias entries that copy an OpticsDatabase lens's prescription under a new id.
 
@@ -29,9 +32,11 @@ The checkout is only read as data: nothing in it is executed or imported.
 """
 import argparse
 import gzip
+import hashlib
 import io
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,6 +51,28 @@ RECONSTRUCTED_REQUIRED = ("product", "confidence", "basis", "method", "source")
 METHODS = (b"composed", b"optimised")
 OVERLAY_NAME = "overlay.txt"
 META_PREFIX = b"#META "
+
+# Lens id to the SURF numbers whose asphere terms OpticsDatabase files under the wrong powers, and the
+# SHA-256 of those surfaces' lines. The consecutive terms r^3, r^4, r^5, ... stand in XASPHERE entries,
+# which mean r^4, r^6, r^8, ..., so entry i, read as r^(2i), is the coefficient of r^(i+1). As filed these
+# lenses do not focus: their on-axis spots are millimetres wide. The hash is there because a surface fixed
+# upstream may still be an XASPHERE, and correcting it again would move right terms to wrong powers.
+CORRECTIONS = {
+    "Sigma/Sigma 12-24mm F4 DG HSM A": (
+        (5, 6, 27, 28),
+        "50056afb680be51f50ee642cc9951259a78fa27e4274a636d6722198a83541b2"),
+    "Sigma/Sigma 14-24mm F2.8 DG DN A": (
+        (5, 6, 31, 32),
+        "22a1be22956a5abebb1b79503ddd1af83b328ddd21f2384bd2815e3f17b17b1e"),
+    "Sigma/Sigma 14-24mm F2.8 DG HSM Art": (
+        (5, 6, 28, 29),
+        "7655651cc7d52e3f03c0a800b589cfad5d51e5d655f886cf804a151a69e89861"),
+    "Zeiss/Zeiss Touit 2.8 50M": (
+        (7,),
+        "beefd270d664999fd3801276bceff32a0a4d7291e1d749b4bc9085d274bc2a89"),
+}
+CORRECTED_REASON = "parses differently from the original: surface "
+XDAT_LINE = re.compile(rb"([ \t]*XDAT[ \t]+)([0-9]+)([ \t]+)([^ \t]+)(.*)")
 
 # The keys ZemaxParser.cpp reads before the first surface, and inside one.
 TOP_KEYS = {b"UNIT", b"NAME", b"NOTE", b"FNUM"}
@@ -290,6 +317,73 @@ def collect_patents(directory, taken):
     return lenses
 
 
+def correct_surface(where, lines):
+    """The lines of one XASPHERE surface as an XOSPHERE whose coefficient of r^(2i) is that of r^(i+1)."""
+    out = []
+    types = []
+    leading = {}
+    for line in lines:
+        words = line.split()
+        match = XDAT_LINE.fullmatch(line)
+        if words[0] == b"TYPE":
+            types.append(words[1:2])
+            line = line.replace(b"XASPHERE", b"XOSPHERE", 1)
+        elif match:
+            head, index, gap, value, tail = match.groups()
+            number = int(index)
+            if number in (1, 2):
+                leading[number] = value
+            if number == 1:
+                # The new r^1 entry, left out and so zero, counts as a term.
+                if not value.isdigit():
+                    raise SystemExit("convert_lenses.py: %s: the term count %r is not an integer" % (where, value))
+                value = b"%d" % (int(value) + 1)
+            elif number >= 3:
+                index = b"%d" % (number + 1)
+            line = head + index + gap + value + tail
+        elif words[0] == b"XDAT":
+            raise SystemExit("convert_lenses.py: %s: bad line %r" % (where, line))
+        out.append(line)
+    if types != [[b"XASPHERE"]]:
+        raise SystemExit("convert_lenses.py: %s: not an XASPHERE surface" % where)
+    if 1 not in leading:
+        raise SystemExit("convert_lenses.py: %s: no term count" % where)
+    # With another normalisation radius the coefficients would need rescaling to their new powers.
+    if 2 not in leading or float(leading[2]) != 1:
+        raise SystemExit("convert_lenses.py: %s: the normalisation radius is not 1" % where)
+    return out
+
+
+def apply_corrections(lenses):
+    """Replaces the lines of every surface in CORRECTIONS."""
+    for lens_id, (surfaces, expected) in CORRECTIONS.items():
+        if lens_id not in lenses:
+            raise SystemExit("convert_lenses.py: correction: %s is not in the archive" % lens_id)
+        source, lines = lenses[lens_id]
+        # An alias holds its own copy of the lines, so it would keep the fault.
+        sharing = sorted(other for other in lenses if other != lens_id and lenses[other][0] == source)
+        if sharing:
+            raise SystemExit("convert_lenses.py: correction: %s has the same source as %s" % (sharing[0], lens_id))
+        starts = [i for i, line in enumerate(lines) if line.split()[0] == b"SURF"]
+        ends = starts[1:] + [len(lines)]
+        blocks = {}
+        for start, end in zip(starts, ends):
+            blocks.setdefault(int(lines[start].split()[1]), []).append((start, end))
+        corrected = list(lines)
+        digest = hashlib.sha256()
+        for surface in surfaces:
+            where = "correction: %s: surface %d" % (lens_id, surface)
+            if len(blocks.get(surface, [])) != 1:
+                raise SystemExit("convert_lenses.py: %s: expected once in the file" % where)
+            start, end = blocks[surface][0]
+            digest.update(b"".join(line + b"\n" for line in lines[start:end]))
+            corrected[start:end] = correct_surface(where, lines[start:end])
+        if digest.hexdigest() != expected:
+            raise SystemExit("convert_lenses.py: correction: %s: the surfaces are not as they were when the correction "
+                             "was made; check whether it still applies (SHA-256 now %s)" % (lens_id, digest.hexdigest()))
+        lenses[lens_id] = (source, corrected)
+
+
 def archive(lenses, commit, patents=None, overlay=None):
     out = [("#OPTICSDATABASE %s %s" % (commit, SOURCE_URL)).encode("utf-8")]
     for lens_id in sorted(lenses):
@@ -364,11 +458,17 @@ def main():
         sys.stderr.write("convert_lenses.py: warning: excluded %s: %s\n" % (lens_id, excluded[lens_id]))
         lenses.pop(lens_id, None)
         patents.pop(lens_id, None)
+    apply_corrections(lenses)
     data = archive(lenses, commit, patents, overlay)
     again = check(args.checker, data, args.checkout)
-    if again:
-        for lens_id in sorted(again):
-            sys.stderr.write("convert_lenses.py: %s still fails: %s\n" % (lens_id, again[lens_id]))
+    unchanged = sorted(lens_id for lens_id in CORRECTIONS if lens_id not in again)
+    failed = sorted(lens_id for lens_id in again
+                    if lens_id not in CORRECTIONS or not again[lens_id].startswith(CORRECTED_REASON))
+    for lens_id in failed:
+        sys.stderr.write("convert_lenses.py: %s still fails: %s\n" % (lens_id, again[lens_id]))
+    for lens_id in unchanged:
+        sys.stderr.write("convert_lenses.py: %s parses like its original in spite of its correction\n" % lens_id)
+    if failed or unchanged:
         return 1
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)

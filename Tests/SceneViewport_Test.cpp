@@ -76,6 +76,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
@@ -2147,6 +2148,59 @@ TEST_F(SceneViewportStorm, TheRefinementDrawsItsNewFrameAfterASwitchOfRenderer)
     setRenderer(kRenderDelegateCyclesId);
     ASSERT_TRUE(refineTo(1));
     EXPECT_NE(first, _fbo->toImage());
+}
+
+// A switch made while Cycles refines, four times over: the status Cycles left goes at once, the
+// renderer gone to is the active one, and it draws a frame of its own; back on Cycles, Cycles
+// refines again.
+TEST_F(SceneViewportStorm, ASwitchDuringRefinementResetsTheStatusAndTheFrame)
+{
+    if (_skip || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const int kRounds = 4;
+    std::vector<std::string> targets;
+    RenderDelegates::Delegate moonRay;
+    if (RenderDelegates::find(kMoonRayRendererId, &moonRay) && moonRay.available) {
+        targets.push_back(kMoonRayRendererId);
+    } else {
+        std::printf("[   NOTE   ] MoonRay is not available here: every switch goes to Storm\n");
+    }
+    targets.push_back(kRenderDelegateStormId);
+    // Never converges, so that every switch lands mid-refinement.
+    _renderer.setMaxSamples(1 << 20);
+
+    for (int round = 0; round < kRounds; ++round) {
+        for (std::size_t t = 0; t < targets.size(); ++t) {
+            const std::string& target = targets[t];
+            setRenderer(kRenderDelegateCyclesId);
+            ASSERT_TRUE(refineUntil([](const SceneViewportRenderer::RefineStatus& status) {
+                return status.active && !status.converged && (status.frames >= 2) && (status.samples >= 2) && (status.drawnSamples >= 2);
+            })) << "round "
+                << round << ": Cycles did not refine";
+            const SceneViewportRenderer::RefineStatus cycles = _renderer.getRefineStatus();
+
+            setRenderer(target);
+            EXPECT_EQ(target, _renderer.getActiveRendererId()) << "round " << round;
+            const SceneViewportRenderer::RefineStatus after = _renderer.getRefineStatus();
+            EXPECT_TRUE(!after.active || (after.frames < cycles.frames))
+                << "round " << round << ", " << target << ": the status is still Cycles' (frames " << after.frames << ", samples " << after.samples << ", restarts " << after.restarts << ")";
+
+            if (target == kRenderDelegateStormId) {
+                EXPECT_TRUE(refineUntil([](const SceneViewportRenderer::RefineStatus& status) {
+                    return !status.active;
+                })) << "round "
+                    << round << ": Storm did not draw";
+            } else {
+                EXPECT_TRUE(refineUntil([this, &target](const SceneViewportRenderer::RefineStatus& status) {
+                    return status.active && (status.frames >= 1) && (status.drawnSamples >= 1) && (_renderer.getActiveRendererId() == target);
+                })) << "round "
+                    << round << ": " << target << " drew no frame of its own";
+            }
+            EXPECT_EQ(target, _renderer.getActiveRendererId()) << "round " << round;
+            EXPECT_TRUE(_renderer.getRendererError().empty()) << _renderer.getRendererError();
+        }
+    }
 }
 
 // A throw on the refinement's worker shows as the renderer's error only until the next edit.

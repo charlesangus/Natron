@@ -2599,6 +2599,85 @@ TEST_F(ProgressiveRenderTest, CyclesSurvivesRepeatedChangesMidPass)
     EXPECT_EQ(liveBefore, ProgressiveRender::getLiveCount());
 }
 
+// The viewer's renderer menu walked Cycles, MoonRay, no renderer and Cycles again, four times, each
+// change made while the renderer left is in a pass over a heavy scene: every change returns at once,
+// going to no renderer leaves no frame, and every delegate gone to publishes a frame of its own.
+TEST_F(ProgressiveRenderTest, ChainedRendererSwitchesMidPassEachPublish)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const long long kReturnMs = 50;
+    const int kRounds = 4;
+    std::map<std::string, PXR_NS::VtValue> fixed = fixedSampling(kSamples);
+    fixed.erase("cycles:samples");
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixed);
+    const bool moonRay = moonRayAvailable();
+    if (!moonRay) {
+        std::printf("[   NOTE   ] OpenUSD has no hd_moonray plug-in registered: the chain is Cycles, no renderer, Cycles\n");
+    }
+    std::vector<std::string> chain;
+    if (moonRay) {
+        chain.push_back(kMoonRayRendererId);
+    }
+    chain.push_back(std::string());
+    chain.push_back(kRenderDelegateCyclesId);
+
+    const int liveBefore = ProgressiveRender::getLiveCount();
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["cycles:samples"] = PXR_NS::VtValue(2);
+    ASSERT_TRUE(start(settings, kRenderDelegateCyclesId));
+    sync(heavyScene(_base, 24, 160));
+
+    std::string current = kRenderDelegateCyclesId;
+    int change = 0;
+    for (int round = 0; round < kRounds; ++round) {
+        for (std::size_t step = 0; step < chain.size(); ++step) {
+            const std::string& next = chain[step];
+            if (!current.empty()) {
+                // A new value each time, so that every change makes the engine again.
+                ++change;
+                std::map<std::string, PXR_NS::VtValue> pass;
+                if (current == kMoonRayRendererId) {
+                    pass[MoonRaySettings::samplesKey()] = PXR_NS::VtValue(2 + change % 2);
+                } else {
+                    pass["cycles:samples"] = PXR_NS::VtValue(16 + change);
+                }
+                ASSERT_TRUE(heavyPass(pass)) << "round " << round << ", leaving " << current;
+            }
+            const std::chrono::steady_clock::time_point asked = std::chrono::steady_clock::now();
+            _render->setRenderer(next);
+            EXPECT_LT(millisecondsSince(asked), kReturnMs) << "round " << round << ": the change from '" << current << "' to '" << next << "' waited for the pass";
+            if (next.empty()) {
+                EXPECT_TRUE(waitUntil([this]() {
+                    return !_render->getStatus().active && (_render->getFrame() == nullptr);
+                },
+                                      "going to no renderer clearing the status and the frame", std::chrono::seconds(2)))
+                    << "round " << round << ", from " << current;
+                EXPECT_TRUE(_render->getStatus().error.empty()) << _render->getStatus().error;
+            } else {
+                std::string error;
+                EXPECT_TRUE(waitUntil([this, &error]() {
+                    const ProgressiveRender::Status status = _render->getStatus();
+                    error = status.error;
+                    const std::shared_ptr<const ProgressiveRender::Frame> frame = _render->getFrame();
+
+                    return !error.empty() || (frame && (frame->restart == status.restarts));
+                },
+                                      "a frame of the renderer gone to"))
+                    << "round " << round << ", from '" << current << "' to " << next;
+                EXPECT_TRUE(error.empty()) << "round " << round << ", " << next << ": " << error;
+            }
+            current = next;
+        }
+    }
+
+    _listened = nullptr;
+    _render.reset();
+    EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
+    EXPECT_EQ(liveBefore, ProgressiveRender::getLiveCount());
+}
+
 TEST_F(ProgressiveRenderTest, MoonRayReturnsAtOnceFromChangesMidPass)
 {
     if (!moonRayOrSkip()) {

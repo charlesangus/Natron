@@ -1337,6 +1337,7 @@ def Scope "Render"
         def RenderVar "weight"
         {
             uniform string sourceName = "weight"
+            uniform token dataType = "float"
         }
     }
 }
@@ -1376,28 +1377,55 @@ TEST_F(USDRenderMoonRayTest, DeterminismProbe)
 
     // Off the main thread, which is given a provisional answer while a worker reads the scene.
     const EffectInstancePtr effect = node->getEffectInstance();
-    const std::list<ImageLayerDesc> present = std::async(std::launch::async, [effect]() {
-        std::list<ImageLayerDesc> layers;
-        effect->getPresentLayers(1., ViewIdx(0), -1, &layers);
+    const auto weightLayer = [effect](ImageLayerDesc* found) {
+        const std::list<ImageLayerDesc> present = std::async(std::launch::async, [effect]() {
+            std::list<ImageLayerDesc> layers;
+            effect->getPresentLayers(1., ViewIdx(0), -1, &layers);
 
-        return layers; }).get();
-    std::list<ImageLayerDesc> layers;
-    layers.push_back(ImageLayerDesc::getRGBAComponents());
-    for (const ImageLayerDesc& layer : present) {
-        if (layer.getLayerID() == "weight") {
-            layers.push_back(layer);
-            break;
+            return layers; }).get();
+        for (const ImageLayerDesc& layer : present) {
+            if (layer.getLayerID() == "weight") {
+                *found = layer;
+
+                return true;
+            }
         }
-    }
-    ASSERT_EQ(2u, layers.size()) << "the render has no weight layer";
+
+        return false;
+    };
+    const auto channelsOf = [](const ImageLayerDesc& layer) {
+        std::string names;
+        for (const std::string& channel : layer.getChannels()) {
+            names += (names.empty() ? "" : ",") + channel;
+        }
+
+        return names;
+    };
+    ImageLayerDesc declared;
+    ASSERT_TRUE(weightLayer(&declared)) << "the render has no weight layer";
+    std::printf("[  PROBE   ] weight layer declared with channels %s\n", channelsOf(declared).c_str());
 
     const std::size_t pixels = (std::size_t)kSize * (std::size_t)kSize;
     const std::size_t probed = pixel(14, 18);
     auto render = [&](std::vector<float>* rgba,
-                      float* weight) {
+                      std::vector<float>* weight) {
         HydraRender::releaseAllCpuEngines();
         _watchdog.start();
         TestWatchdog::setPhase("render");
+        // A render re-declares the layer in the renderer's format, which a plane is looked up by.
+        ImageLayerDesc current;
+        if (!weightLayer(&current)) {
+            ADD_FAILURE() << "the weight layer is gone from the render's layers";
+
+            return false;
+        }
+        if (current.getChannels() != declared.getChannels()) {
+            std::printf("[  PROBE   ] weight layer now has channels %s\n", channelsOf(current).c_str());
+            declared = current;
+        }
+        std::list<ImageLayerDesc> layers;
+        layers.push_back(ImageLayerDesc::getRGBAComponents());
+        layers.push_back(current);
         std::vector<RenderedPlane> planes;
         std::string error;
         const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error, true);
@@ -1422,7 +1450,11 @@ TEST_F(USDRenderMoonRayTest, DeterminismProbe)
             return false;
         }
         *rgba = colour->pixels;
-        *weight = weights->pixels[probed * (weights->pixels.size() / pixels)];
+        const std::size_t stride = weights->pixels.size() / pixels;
+        weight->resize(pixels);
+        for (std::size_t i = 0; i < pixels; ++i) {
+            (*weight)[i] = weights->pixels[i * stride];
+        }
 
         return true;
     };
@@ -1438,19 +1470,36 @@ TEST_F(USDRenderMoonRayTest, DeterminismProbe)
         std::map<std::array<float, 3>, int> colours;
         std::map<float, int> weights;
         std::vector<float> first;
+        std::vector<float> firstWeight;
+        int weightChanged = 0;
+        std::ostringstream weightDiffs;
+        weightDiffs.precision(9);
         int beyondHalfStep = 0;
         int anyBit = 0;
         for (int run = 0; run < runs; ++run) {
             std::vector<float> rgba;
-            float weight = 0.f;
+            std::vector<float> weight;
             ASSERT_TRUE(render(&rgba, &weight)) << mode.first << " render " << run;
             const std::array<float, 3> colour = { rgba[probed * 4], rgba[probed * 4 + 1], rgba[probed * 4 + 2] };
             ++colours[colour];
-            ++weights[weight];
+            ++weights[weight[probed]];
             if (run == 0) {
                 first = rgba;
+                firstWeight = weight;
                 continue;
             }
+            int differing = 0;
+            for (std::size_t i = 0; i < pixels; ++i) {
+                if (bitsOf(weight[i]) == bitsOf(firstWeight[i])) {
+                    continue;
+                }
+                if (differing < 8) {
+                    const bool colourToo = !withinHalfStep(first[i * 4], rgba[i * 4]) || !withinHalfStep(first[i * 4 + 1], rgba[i * 4 + 1]) || !withinHalfStep(first[i * 4 + 2], rgba[i * 4 + 2]);
+                    weightDiffs << "\n[  PROBE   ]     render " << run << " pixel " << i << " (x " << (i % kSize) << ", y " << (i / kSize) << "): weight " << firstWeight[i] << " then " << weight[i] << (colourToo ? ", colour differs too" : ", colour within a half step");
+                }
+                ++differing;
+            }
+            weightChanged += (differing > 0) ? 1 : 0;
             bool halfStep = false;
             bool bit = false;
             for (std::size_t i = 0; i < rgba.size(); ++i) {
@@ -1468,6 +1517,7 @@ TEST_F(USDRenderMoonRayTest, DeterminismProbe)
             std::printf("[  PROBE   ]   weight %.9g: %d\n", w.first, w.second);
         }
         std::printf("[  PROBE   ]   images differing from the first: %d beyond a half step, %d in any bit\n", beyondHalfStep, anyBit);
+        std::printf("[  PROBE   ]   weight planes differing from the first in any pixel: %d%s\n", weightChanged, weightDiffs.str().c_str());
         std::fflush(stdout);
         if (std::string(mode.first) == "scalar") {
             EXPECT_EQ(0, beyondHalfStep) << "scalar renders differ beyond a half step";

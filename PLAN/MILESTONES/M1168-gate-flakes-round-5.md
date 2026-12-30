@@ -26,12 +26,12 @@ Scan: `ctest case passed only on retry` warnings across 118 heads 12-28 22:24Z..
   - files: Tests/Scene/USDTexturePaint_Test.cpp, the TexturePaintBase pen-up sync code
   - approach: Replace the test's 1500 ms timing with a deterministic hook that holds the pen-up sync mid-write while strokes land; if that reproduces the 22440-texel diff, fix the page hand-off in the product.
   - verify: gate normal pass; release GPU-off PR CI leg first try.
-- [ ] M1168.P1.T4 ShaderTweak render helpers report why render() failed
+- [x] M1168.P1.T4 ShaderTweak render helpers report why render() failed
   - size: M
   - files: Tests/Scene/USDShaderTweakRenderers_Test.cpp, the MoonRay/Cycles render helpers it uses
   - approach: Make a false render() print its cause (timeout, abort, no image, delegate error); fix the cause only if it becomes clear.
   - verify: gate normal pass.
-- [ ] M1168.P1.T5 Symbolize and fix the PerFrameMetadataTest SIGSEGV
+- [x] M1168.P1.T5 Symbolize and fix the PerFrameMetadataTest SIGSEGV
   - size: M
   - files: Tests/PerFrameMetadata_Test.cpp, the product file the stack names
   - approach: Symbolize the frames in job log 163253967945 by disassembling the test binary at the printed offsets (no --debug-symbols rebuild); fix if the cause is clear, else record the stack in this file.
@@ -40,4 +40,6 @@ Scan: `ctest case passed only on retry` warnings across 118 heads 12-28 22:24Z..
 **Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test PyroCollisionTest:12 --repeat-timeout 900` — ctest green with no retry of PyroCollisionTest, USDTexturePaintSyncTest, USDShaderTweak*, PerFrameMetadataTest, ParticleGpuBirthPart1/2; repeat clean; then PR CI (debug + release GPU-off) green first try.
 
 ## Decisions
+- 2026-12-30: T4 done in 027febf00f (ShaderRenderTestUtils.h: a false render() reports elapsed time, error or "none", plane count/size, delegate warnings, node message). No timeout exists: the helper joins without a limit, so a false return means renderNodePlanesDirect returned false with an empty error.
+- 2026-12-30: T5 not fixable from the log: the stack is the watchdog handler, the signal trampoline and a jump to 0x52d25160 (no mapped module), i.e. a call through a dangling function pointer or vtable. It crashed in both the first pass and the retry, ~2 s in, right after Read/Switch node creation following Project::reset; a later run passed in 36 ms. Hypothesis: a global-pool task from the previous test or the reset races the new graph. Needs a core or a --debug-symbols run if it recurs; no task until then.
 - 2026-12-30: T2 (GeoDisplayMarkersTest served-volume race) moved to M1177 - Served Volume Refresh Race, blocked on M941 - Geometry Labels Only When Shown, which edits Gui/GeoDisplay.cpp and Tests/GeoDisplayMarkers_Test.cpp. The gate repeats PyroCollisionTest instead.

@@ -84,3 +84,9 @@ After the merge, file an `info` inbox entry asking `/cat-plan` to add a Context 
 - 2026-12-30 — Nightly heavy GPU leg (user): 26 heavy suites are GPU-only. Nightly release runs GPU off, so a heavy-only GPU-on leg closes the gap left by merges that skip a gate. It costs one runner slot per night.
 - 2026-12-30 — Nightly failure opens an issue and holds merges (user): one `nightly-failure` issue with the suites and commit range. PMs treat it as main's CI failing per PLAN-FORMAT §9a.
 - 2026-12-30 — Shard numbering follows the filtered list (PM, from M1180.P1.T2): `ctest -I` indexes positions after `-R`/`-L`/`-LE`, so `assign` now lists with the same filters. This also fixes regex-plus-shard runs, which indexed the full list before.
+- Gate evidence (2026-12-30):
+  - Fast remote gate on gate/m1180-on-m1179 (51c2584b95): 1881/1881 across both shards, with the `heavy` label visible in ctest output.
+  - Forced nightly 52824353740 on the same branch succeeded. The heavy-suites job ran 115 of 115, with one retry-only CacheStressTest flake. The release GPU-off leg passed. The `Nightly failure issue` job ran with `--dry-run` and reported "nightly green and no open nightly-failure issue".
+  - `nightly-ctest-gpu-off` uploads only when `LastTestsFailed.log` exists, so a green night publishes no such artifact. This is accepted, since the issue script needs the list only on failure.
+  - After M1179 - Ctest Longest-First Order merged, the branch was rebased to e04f4b4c56. Its own diff is byte-identical to the gated one, and M1179 was the only main commit touching shared files.
+- Merge order: M1182 - Dev Loop Remote Tier merges first. M1180 then rebases and routes `_natron_heavy_suites` through M1182's `_natron_registered_suites` helper, so partial-target quick runs skip unbuilt heavy suites. The final PR CI runs after that.

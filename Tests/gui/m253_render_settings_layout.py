@@ -76,7 +76,7 @@ try:
 
     MOONRAY = [
         G("moonraySampling", True, "moonrayPixelSamples", "moonrayLightSamples", "moonrayBSDFSamples",
-          "moonrayBSSRDFSamples"),
+          "moonrayBSSRDFSamples", "moonraySampleClampingValue"),
         G("moonrayDepth", True, "moonrayMaxDepth", "moonrayMaxDiffuseDepth", "moonrayMaxGlossyDepth",
           "moonrayMaxMirrorDepth", "moonrayMaxVolumeDepth"),
         G("moonrayFiltering", True, "moonrayPixelFilter", "moonrayPixelFilterWidth"),

@@ -20,12 +20,12 @@ With a GeoTexturePaint panel open, the viewer re-checks whether the requested pr
 
 ## Phase 938.1: Engine trigger
 
-- [ ] M938.P1.T1 — Re-check the geometry paint preview on a render request once the graph generation has moved
+- [x] M938.P1.T1 — Re-check the geometry paint preview on a render request once the graph generation has moved
   - files: Engine/ViewerInstance.{h,cpp}, Engine/ViewerInstancePrivate.h, Engine/OutputEffectInstance.{h,cpp}
   - approach: Add `U64 geometryPaintPreviewCheckedGeneration` (0 means never) to ViewerInstancePrivate (beside :815). Have `refreshGeometryPaintPreview()` store `LoopEnd::getGraphGeneration()` before its early return at :5123. Add public `bool refreshGeometryPaintPreviewIfGraphMoved()`, main thread only: return false at once if `getGeometryPaintPreview()` is null or the generation equals the stored one; otherwise call `refreshGeometryPaintPreview()` and return true. Give OutputEffectInstance a protected virtual no-op `onCurrentFrameRenderRequested()`, called first in both `renderCurrentFrame` and `renderCurrentFrameWithRenderStats` (OutputEffectInstance.cpp:101-110). ViewerInstance overrides it to call the new method. No extra render is needed: the request being made is the render, and `addOffGraphViewer` moves the hash. Keep the existing paint-node hooks. Check that node deletion and deactivation re-render downstream viewers (Engine/Node.cpp:6795/7082 bump the generation).
   - verify: `tools/ci/local/syntax-check.py --root <wt>` on the touched files; ctest via M938.P1.T2
   - size: M
-- [ ] M938.P1.T2 — ctest: upstream rewiring both ways moves the applied preview, knob edits do not walk
+- [x] M938.P1.T2 — ctest: upstream rewiring both ways moves the applied preview, knob edits do not walk
   - files: Tests/Scene/ViewerScene_Test.cpp
   - approach: New TEST_F after `GeometryPaintPreviewAppliesOncePluggedIntoTheViewedGeometry`, modelled on it. Graph: gridA and gridB feed a GeoMerge into the viewer; the paint node's geometry input is a GeoTransform X fed by gridA, and the viewer views X's downstream through the merge's input 0. Request the preview and expect it applied. Rewire the merge's input 0 to gridB, leaving the viewer and paint node inputs untouched, and expect `getAppliedGeometryPaintPreview() == nullptr` with the preview still requested. Rewire it back and expect it applied again, with the viewer hash moved. Then change a knob on gridA: `LoopEnd::getGraphGeneration()` is unchanged and `refreshGeometryPaintPreviewIfGraphMoved()` returns false. Use EXPECT_TRUE(ptr == nullptr) style, never ASSERT_TRUE on a pointer, no GTEST_SKIP (old bundled gtest).
   - verify: ctest -R ViewerScene passes; the new test fails with T1 reverted
@@ -33,7 +33,7 @@ With a GeoTexturePaint panel open, the viewer re-checks whether the requested pr
 
 ## Phase 938.2: GUI script
 
-- [ ] M938.P2.T1 — Tests/gui/m938_paint_preview_rewire.py: preview follows upstream rewiring without re-raising the panel
+- [x] M938.P2.T1 — Tests/gui/m938_paint_preview_rewire.py: preview follows upstream rewiring without re-raising the panel
   - files: Tests/gui/m938_paint_preview_rewire.py
   - approach: Use guitest helpers and the colour sampling of Tests/gui/m878_scene_index_binding.py (`transformed_parent_section`, :500-560). Graph: a GeoPrimitive grid with Cd yellow, and a second grid offset off-screen, into a GeoMerge into Viewer1 in 3D. GeoTexturePaint gets the geometry from the first grid and a blue Constant as Base. Open the paint panel once and keep it foreground. Wait until the grid samples are blue. Rewire upstream (`merge.connectInput(0, second grid)`), wait until the blue samples are gone, then rewire back and wait until they are blue again. Never call open_panel again, and never touch the viewer or paint inputs. Take one shot per state; results go to $NATRON_GUI_TEST_OUT. Check the GeoTransform and GeoPrimitive knob names against the current plugins.
   - verify: passes locally with `.local/tmp/tools/gui-local.sh <wt> Tests/gui/m938_paint_preview_rewire.py <AppImage>`

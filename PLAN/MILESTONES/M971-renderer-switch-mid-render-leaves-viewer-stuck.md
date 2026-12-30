@@ -47,7 +47,7 @@ Acceptance sketch:
   - approach: refine Cycles to >= 2 samples, then `setRenderer(MoonRay or Storm)`: `getRefineStatus()` is no longer Cycles' (`active` false or restarts reset), `getActiveRendererId()` is the new id, and `refineUntil` reaches a new-renderer frame. 4 rounds under the fixture watchdog.
   - verify: ctest `SceneViewport_Test` green in the P1 gate.
   - size: M
-- [ ] M971.P1.T4 — Checkpoint: run the repro N times and record the outcome
+- [x] M971.P1.T4 — Checkpoint: run the repro N times and record the outcome
   - files: this milestone's `## Decisions`
   - approach: after T1-T3 land, one remote gate, then `--from-run <id> --gui-ref <full sha>` with `NATRON_M971_ROUNDS=10` for 5 runs. Count FAILED lines, not PASSED. Any failure: keep P2 and copy the report into its brief. None in 5 × 10 rounds: record "not reproduced on main", run once against the F26 branch, then drop P2 and keep the tests as regression tests.
   - verify: decision entry written with the run ids.
@@ -55,7 +55,7 @@ Acceptance sketch:
 
 ## Phase 971.2: Fix (only if P1.T4 reproduces)
 
-- [ ] M971.P2.T1 — Fix the switch that never lands
+- [x] M971.P2.T1 — Fix the switch that never lands (not needed: not reproduced)
   - files: `Gui/SceneViewport.cpp` (`setRendererId` ~L21726-21758, `onRendererSwitched` ~L21761, `lockExclusive` ~L1401-1415, `serviceOwedEngineWork` ~L19915-19929, `renderRefinementIfIdle` ~L10957); `Engine/Nodes/Scene/HydraRenderImpl.cpp` `refine()` ~L7865-7955 as needed
   - approach: start from the hypotheses in Decisions and the P1 report (FrameHolds/PaintsHeld/Renderer vs ActiveRenderer tell which). A switch job must never wait unbounded for the viewer lock behind a reader: end the reader the way `exclusiveWaiting` ends Storm passes, or retry from the event loop. Every failed try leaves a retry armed. No display-only workaround, no new timing caps.
   - verify: the P1.T1 script passes 5 × 10 rounds; P1.T2/T3 green.
@@ -67,3 +67,4 @@ Acceptance sketch:
 
 - 2026-12-29 (opus consultant, natron-executor-7) — Reproduce first, fix only on a repro: the freeze was seen once and the F26 scripts are gone. If 5 × 10 rounds pass, the script stays as a regression test and P2 is dropped. Hypotheses, ranked: (1) the switch job blocks in `lockExclusive` (`Gui/SceneViewport.cpp` ~L1414) behind a reader while `rendererSwitchRunning` holds paints, so `setRenderer("")` never resets the HUD; (2) the refine worker spinning on `try_lock_shared` (`HydraRenderImpl.cpp` ~L7635) closes a cycle with a writer-preferring mutex; (3) `serviceOwedEngineWork` returns on a failed `trySetRendererId` with no retry armed (~L19918); (4) `renderRefinementIfIdle` keeps the last target while the lock is held (~L10961); (5) the new engine waits in `waitForReaperIdle`/`CyclesThreads::open` (less likely: the status would already be reset).
 - 2026-12-29 (natron-executor-7) — P1.T1–T3 committed as 115df1d889. The script polls `natronSceneStormPaints` (`natronSceneStormFrames` is capped at 16), starts the 5 s old-render check when the switch lands, and stops with a NOTE when under 120 s of `GUI_TEST_TIMEOUT` is left. The two gtests rely on the fixture watchdog's 150 s; raise it with `_watchdog.start(n)` if the gate times out.
+- 2026-12-30 (natron-executor-7) — P1.T4: not reproduced. The remote gate "freeze" (batch 1 g2/g3) was the repro script itself: it took its Storm paint baseline after the post-switch frame had already landed, and read the HUD once (180753ab3f fixes both). Then 5 × 10 rounds locally on the batch 1 g3 AppImage (`.local/tmp/cat-pm/m971-repeat-{1..5}.txt`): 0 FAILED, 156 PASS each. F26 - MaterialX Rendering has landed on main, so the F26-branch run is moot. P2 dropped; the tests stay as regression tests. Kept 32fea22ad9 (a renderer switch invalidates the stored Storm view, as `switchRenderer`'s existing "a return to Storm renders afresh" intent says): low-risk, but unproven as needed; left for the PR review to weigh.

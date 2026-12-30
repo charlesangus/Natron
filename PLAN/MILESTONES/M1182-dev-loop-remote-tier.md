@@ -45,7 +45,7 @@ Suites are the `--tests` regex plus every suite defined in a test source the bra
     - Stdlib only.
   - verify: On a scratch branch editing `Tests/Native/NativeBlur_Test.cpp`, it prints suite `NativeBlurTest`, target `Tests`, and a regex for which `ctest -N -R` lists exactly the NativeBlurTest entries. With no changes and no `--tests`, the regex is empty.
   - size: M
-- [ ] M1182.P1.T2 — Add `--quick` to the remote launcher
+- [x] M1182.P1.T2 — Add `--quick` to the remote launcher
   - files: tools/ci/remote/build.sh (option parsing around lines 264-422, dispatch around 477-490, header)
   - approach: `--quick` (fast preset only; refuse with `--gui`, `--appimage`, `--repeat-test` or `--record-goldens`) adds a `--tests <regex>` option. Before dispatch it does three things:
     - **Preflight:** run `tools/ci/local/syntax-check.py --root <wt>` on changed files, skipped with a warning when the compile DB is missing. Then run `git clang-format --diff` against the merge base, on changed lines only, the way checks.yml's Format job does. Either failing aborts with no dispatch.
@@ -99,3 +99,4 @@ After the merge, file an `info` inbox entry asking `/cat-plan` to add `--quick` 
 - 2026-12-30 — No selection means build only (user): with no tests selected, build the Tests target and say so, without refusing or running a smoke set.
 - 2026-12-30 — Fail fast locally, then remotely (user): local syntax-check plus clang-format before dispatch, so a typo costs no slot. The remote job repeats format and shellcheck first.
 - 2026-12-30 — Suite regex tail is `([./].*)?$` (PM): also matches per-case ctest names (`Suite.Case`, `Inst/Suite/0`) as well as per-suite ones.
+- 2026-12-30 — Quick dispatch flags (PM, from M1182.P1.T2): `-f quick=true -f build_targets="Tests GuiTests"` (space-separated), the existing `ctest_regex` input (omitted for build-only), and a `[quick] <title>` label that the one-in-flight cap matches in the run title.

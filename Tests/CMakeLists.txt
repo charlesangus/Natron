@@ -391,6 +391,7 @@ set(Tests_SOURCES
     TimeVaryingLayers_Test.cpp
     TrackerLayer_Test.cpp
     Tracker_Test.cpp
+    OnTheFlyPlanes_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
     UdimTileVersion_Test.cpp
@@ -399,6 +400,7 @@ set(Tests_SOURCES
     WeightedInterpolation_Test.cpp
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
+    ImageKeyServing_Test.cpp
     ImageMetadata_Test.cpp
     NativeKnobRepeat_Test.cpp
     NativeMetadata_Test.cpp
@@ -661,6 +663,7 @@ set(GuiTests_SOURCES
     ViewerStaleCueTiming_Test.cpp
     ViewerZoomLadder_Test.cpp
     WindowPlacement_Test.cpp
+    WindowPresentPace_Test.cpp
     TestExitReport.cpp
     guimain.cpp
 )

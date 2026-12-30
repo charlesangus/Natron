@@ -50,6 +50,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/ImageLayerDesc.h"
@@ -145,6 +146,42 @@ pressReload(const NodePtr& reader)
     ASSERT_TRUE(reload != NULL);
     reload->trigger();
 }
+
+class ScopedSecondApp {
+public:
+    explicit ScopedSecondApp(const AppInstancePtr& original)
+        : _original(original)
+    {
+        CLArgs args;
+
+        _app = appPTR->newBackgroundInstance(args, true);
+        // Creating an instance makes it the top-level one; engine code that asks for the
+        // top-level app must keep seeing the test's own.
+        if (original) {
+            appPTR->setAsTopLevelInstance(original->getAppID());
+        }
+    }
+
+    ~ScopedSecondApp()
+    {
+        if (_app) {
+            appPTR->quitNow(_app);
+            _app.reset();
+        }
+        if (_original) {
+            appPTR->setAsTopLevelInstance(_original->getAppID());
+        }
+    }
+
+    const AppInstancePtr& get() const
+    {
+        return _app;
+    }
+
+private:
+    AppInstancePtr _original;
+    AppInstancePtr _app;
+};
 
 } // namespace
 
@@ -606,4 +643,200 @@ TEST_F(BaseTest, RenderingASequenceLooksAtNoFileAfterTheFirstHash)
     }
     EXPECT_EQ(hash, reader->getHashValue());
     EXPECT_EQ(accesses, registry.diskAccessCount());
+}
+
+TEST(FileStamp, ClearExceptKeepsOnlyTheStampsAKeptPathCovers)
+{
+    QTemporaryDir kept;
+    QTemporaryDir dropped;
+    ASSERT_TRUE(kept.isValid());
+    ASSERT_TRUE(dropped.isValid());
+    const std::string keptFile = kept.filePath(QString::fromUtf8("kept.txt")).toStdString();
+    const std::string keptFrame = kept.filePath(QString::fromUtf8("seq.0001.txt")).toStdString();
+    const std::string droppedFile = dropped.filePath(QString::fromUtf8("dropped.txt")).toStdString();
+    writeFile(keptFile, "kept");
+    writeFile(keptFrame, "frame");
+    writeFile(droppedFile, "dropped");
+    const std::string keptPattern = kept.filePath(QString::fromUtf8("seq.####.txt")).toStdString();
+
+    FileStampRegistry& registry = FileStampRegistry::instance();
+    registry.stamp(keptFile);
+    registry.stamp(droppedFile);
+    registry.sequenceStamp(keptPattern);
+    registry.clearExcept(std::vector<std::string>(1, keptPattern));
+
+    EXPECT_TRUE(registry.recordedStamp(keptFile, NULL));
+    EXPECT_TRUE(registry.recordedStamp(keptFrame, NULL));
+    EXPECT_FALSE(registry.recordedStamp(droppedFile, NULL));
+}
+
+TEST(FileStamp, RecordedAndStaleRecordsNothing)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("stale.txt")).toStdString();
+    writeFile(path, "one");
+    setMTime(path, 1000000);
+
+    FileStampRegistry& registry = FileStampRegistry::instance();
+    EXPECT_FALSE(registry.isRecordedAndStale(path));
+    EXPECT_FALSE(registry.recordedStamp(path, NULL));
+
+    U64 recorded = 0;
+    registry.stamp(path);
+    ASSERT_TRUE(registry.recordedStamp(path, &recorded));
+    EXPECT_FALSE(registry.isRecordedAndStale(path));
+
+    writeFile(path, "rewritten");
+    setMTime(path, 2000000);
+    EXPECT_TRUE(registry.isRecordedAndStale(path));
+    U64 still = 0;
+    ASSERT_TRUE(registry.recordedStamp(path, &still));
+    EXPECT_EQ(recorded, still);
+}
+
+TEST(FileStamp, RecordedAndStaleFollowsASequenceMembershipAndMembers)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string frames[3];
+    for (int i = 0; i < 3; ++i) {
+        frames[i] = dir.filePath(QString::fromUtf8("seq.%1.txt").arg(i + 1, 4, 10, QLatin1Char('0'))).toStdString();
+    }
+    for (int i = 0; i < 2; ++i) {
+        writeFile(frames[i], "frame");
+        setMTime(frames[i], 1000000);
+    }
+    const std::string pattern = dir.filePath(QString::fromUtf8("seq.####.txt")).toStdString();
+
+    FileStampRegistry& registry = FileStampRegistry::instance();
+    EXPECT_FALSE(registry.isRecordedAndStale(pattern));
+    registry.sequenceStamp(pattern);
+    EXPECT_FALSE(registry.isRecordedAndStale(pattern));
+
+    writeFile(frames[2], "frame");
+    setMTime(frames[2], 1000000);
+    EXPECT_TRUE(registry.isRecordedAndStale(pattern));
+
+    registry.invalidate(pattern);
+    registry.sequenceStamp(pattern);
+    EXPECT_FALSE(registry.isRecordedAndStale(pattern));
+    writeFile(frames[1], "frame, rewritten");
+    setMTime(frames[1], 2000000);
+    EXPECT_TRUE(registry.isRecordedAndStale(pattern));
+}
+
+TEST_F(BaseTest, AProjectResetLetsANewReadSeeAFileRewrittenSince)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("reset.exr")).toStdString();
+    const int width = 16;
+    const int height = 12;
+    ASSERT_TRUE(writeFlatExr(path, width, height, 0.25f));
+    setMTime(path, 1000000);
+
+    {
+        NodePtr reader = createWorkingSpaceRead(path);
+        ASSERT_TRUE(bool(reader));
+        float red = 0.f;
+        ASSERT_TRUE(renderedRed(reader, 1., width, height, &red));
+        EXPECT_FLOAT_EQ(0.25f, red);
+    }
+    ASSERT_TRUE(FileStampRegistry::instance().recordedStamp(path, NULL));
+
+    ASSERT_TRUE(writeFlatExr(path, width, height, 0.75f));
+    setMTime(path, 2000000);
+    getApp()->getProject()->reset(false, true);
+    EXPECT_FALSE(FileStampRegistry::instance().recordedStamp(path, NULL));
+
+    NodePtr reader = createWorkingSpaceRead(path);
+    ASSERT_TRUE(bool(reader));
+    float red = 0.f;
+    ASSERT_TRUE(renderedRed(reader, 1., width, height, &red));
+    EXPECT_FLOAT_EQ(0.75f, red);
+    EXPECT_FALSE(reader->hasPersistentMessage());
+}
+
+TEST_F(BaseTest, AProjectResetKeepsTheStampsAnotherProjectReads)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("shared.exr")).toStdString();
+    const std::string own = dir.filePath(QString::fromUtf8("own.exr")).toStdString();
+    const int width = 16;
+    const int height = 12;
+    ASSERT_TRUE(writeFlatExr(path, width, height, 0.25f));
+    ASSERT_TRUE(writeFlatExr(own, width, height, 0.5f));
+    setMTime(path, 1000000);
+    setMTime(own, 1000000);
+
+    ScopedSecondApp second(getApp());
+    ASSERT_TRUE(bool(second.get()));
+    CreateNodeArgs args(_readPluginID.toStdString(), second.get()->getProject());
+    args.addParamDefaultValue<std::string>(kOfxImageEffectFileParamName, path);
+    NodePtr otherReader = second.get()->createNode(args);
+    ASSERT_TRUE(bool(otherReader));
+    readInWorkingSpace(otherReader);
+    float red = 0.f;
+    ASSERT_TRUE(renderedRed(otherReader, 1., width, height, &red));
+    EXPECT_FLOAT_EQ(0.25f, red);
+
+    ASSERT_TRUE(bool(createWorkingSpaceRead(path)));
+    NodePtr ownReader = createWorkingSpaceRead(own);
+    ASSERT_TRUE(bool(ownReader));
+    ASSERT_TRUE(renderedRed(ownReader, 1., width, height, &red));
+
+    FileStampRegistry& registry = FileStampRegistry::instance();
+    U64 stamp = 0;
+    ASSERT_TRUE(registry.recordedStamp(path, &stamp));
+    const U64 hash = otherReader->getHashValue();
+
+    ASSERT_TRUE(writeFlatExr(path, width, height, 0.75f));
+    setMTime(path, 2000000);
+    getApp()->getProject()->reset(false, true);
+
+    U64 kept = 0;
+    ASSERT_TRUE(registry.recordedStamp(path, &kept));
+    EXPECT_EQ(stamp, kept);
+    EXPECT_EQ(hash, otherReader->getHashValue());
+    EXPECT_FALSE(registry.recordedStamp(own, NULL));
+}
+
+TEST_F(BaseTest, AProjectResetClearsASequenceStamp)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const int width = 16;
+    const int height = 12;
+    std::string frames[2];
+    for (int i = 0; i < 2; ++i) {
+        frames[i] = dir.filePath(QString::fromUtf8("reset.%1.exr").arg(i + 1, 4, 10, QLatin1Char('0'))).toStdString();
+        ASSERT_TRUE(writeFlatExr(frames[i], width, height, 0.25f));
+        setMTime(frames[i], 1000000);
+    }
+    const std::string pattern = dir.filePath(QString::fromUtf8("reset.####.exr")).toStdString();
+
+    FileStampRegistry& registry = FileStampRegistry::instance();
+    {
+        NodePtr reader = createWorkingSpaceRead(pattern);
+        ASSERT_TRUE(bool(reader));
+        float red = 0.f;
+        ASSERT_TRUE(renderedRed(reader, 2., width, height, &red));
+        EXPECT_FLOAT_EQ(0.25f, red);
+    }
+    const U64 before = registry.sequenceStamp(pattern);
+
+    ASSERT_TRUE(writeFlatExr(frames[1], width, height, 0.75f));
+    setMTime(frames[1], 2000000);
+    getApp()->getProject()->reset(false, true);
+    EXPECT_FALSE(registry.isRecordedAndStale(pattern));
+    EXPECT_FALSE(registry.recordedStamp(frames[1], NULL));
+    EXPECT_NE(before, registry.sequenceStamp(pattern));
+
+    NodePtr reader = createWorkingSpaceRead(pattern);
+    ASSERT_TRUE(bool(reader));
+    float red = 0.f;
+    ASSERT_TRUE(renderedRed(reader, 2., width, height, &red));
+    EXPECT_FLOAT_EQ(0.75f, red);
 }

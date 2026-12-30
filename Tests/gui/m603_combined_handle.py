@@ -428,6 +428,7 @@ try:
 
         require(select_light(v), "the light is selected again")
         yield settle()
+        yield ("until", lambda: len(origin()) == 3, POLL_TIMEOUT_S)
         at_light = origin()
         key(v, Qt.Key_Apostrophe)
         yield settle()
@@ -438,6 +439,7 @@ try:
         check(close(origin(), at_light), "the detached handle stays where it was (%r, %r)" % (origin(), at_light))
         key(v, Qt.Key_Apostrophe)
         yield settle()
+        yield ("until", lambda: not close(origin(), at_light), POLL_TIMEOUT_S)
         check(not prop("natronSceneTransformDetached") and not close(origin(), at_light), "' again puts the handle back on the box")
 
         section("K keys what a drag would write")
@@ -494,6 +496,7 @@ try:
         require(current is not None, "the view has a Current Prim Pivot action")
         current.trigger()
         yield settle()
+        yield ("until", lambda: close(origin(), values(light_translate), 1e-3), POLL_TIMEOUT_S)
         check(close(origin(), values(light_translate), 1e-3), "Current Prim Pivot puts the handle on the light (%r, %r)" % (origin(), values(light_translate)))
         click(v, box_point)
         yield settle()

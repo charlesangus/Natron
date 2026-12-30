@@ -32,6 +32,8 @@
 #include <stdexcept>
 #include <thread>
 
+#include <pxr/usd/sdf/layer.h>
+
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
@@ -613,6 +615,21 @@ bool
 stopQueryBuilds(int waitMs)
 {
     return SceneQueryPool::instance().stopBuilds(waitMs);
+}
+
+void
+appendOpenFileLayerPaths(std::vector<std::string>* paths)
+{
+    const PXR_NS::SdfLayerHandleSet layers = PXR_NS::SdfLayer::GetLoadedLayers();
+    for (const PXR_NS::SdfLayerHandle& layer : layers) {
+        if (!layer || layer->IsAnonymous()) {
+            continue;
+        }
+        const std::string path = layer->GetRealPath();
+        if (!path.empty()) {
+            paths->push_back(path);
+        }
+    }
 }
 } // namespace SceneCaches
 

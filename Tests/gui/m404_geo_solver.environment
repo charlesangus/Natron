@@ -1,0 +1,4 @@
+# Every GUI-thread stall over 50 ms goes to natron.log, on the clock of the phase NOTEs.
+NATRON_STALL_LOG=stderr
+NATRON_STALL_THRESHOLD_MS=50
+NATRON_MAIN_HEARTBEAT=1

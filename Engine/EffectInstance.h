@@ -158,6 +158,13 @@ public:
     // the input's Color plane look up the same entry.
     typedef std::map<ImageLayerDesc, std::bitset<4>> ProcessChannelsPerPlaneMap;
 
+    // The channels the node processes on the given output plane: its entry in perPlane, else the
+    // node-wide bits (planes rendered because the selection resolved to nothing, and every plane
+    // of a plug-in that owns its channel mask).
+    static std::bitset<4> processChannelsForPlane(const ProcessChannelsPerPlaneMap& perPlane,
+                                                  const ImageLayerDesc& plane,
+                                                  const std::bitset<4>& defaultChannels);
+
     // A getComponentsNeededAndProduced_public() answer. The actions cache hands the stored
     // instance to every hit, so a hit costs no copy.
     struct ComponentsNeededResults {
@@ -2918,7 +2925,7 @@ public:
 public:
     /**
      * @brief getRegionsOfInterest(), then, when transforms and reroutesMap are set,
-     * transformInputRois() with par, then adjustInputRegionsOfInterest().
+     * transformInputRois(), then adjustInputRegionsOfInterest().
      **/
     void getRegionsOfInterest_public(double time,
                                      const RenderScale& scale,
@@ -2927,7 +2934,6 @@ public:
                                      ViewIdx view,
                                      RoIMap* ret,
                                      const InputMatrixMapPtr& transforms = InputMatrixMapPtr(),
-                                     double par = 1.,
                                      std::map<int, EffectInstancePtr>* reroutesMap = nullptr);
 
     // bypassCache neither reads nor fills the actions cache, for a hash that is never asked for again.
@@ -2957,6 +2963,18 @@ public:
      * leaves the input's reads whole. Call invalidateRenderContextReads() when the answer changes.
      **/
     virtual RenderContextReadSet getOverriddenContextVariables(int inputNb) const;
+
+    /**
+     * @brief The context input inputNb is requested under, whatever the time, when this effect
+     * renders under base (null for the empty context): what keys this effect's output, and every
+     * output below it, by the files that input reads under it (see restrictContextToNode()). A
+     * value that varies with the time is set as a binding. With out null, only whether this effect
+     * gives one for that input. Return false, the default, when it gives none, as for an effect
+     * whose input contexts do depend on the time.
+     **/
+    virtual bool getInputContextForKey(int inputNb,
+                                       const RenderContextPtr& base,
+                                       RenderContextPtr* out) const;
 
     /**
      * @brief The contexts to request input inputNb under when this effect renders under context
@@ -3560,10 +3578,16 @@ public:
         bool identityContextSet = false;
     };
 
-    // The cached planes a plug-in allocated on the fly during one renderRoI(), from any of its render threads.
+    // A plane a plug-in allocated on the fly during one renderRoI(): every render thread and tile pastes its window
+    // into the one private image, which is cached only once the whole render has succeeded.
+    struct OnTheFlyPlane {
+        ImagePtr image;
+        std::list<RectI> renderedRects;
+    };
+
     struct OnTheFlyCachedPlanes {
         std::mutex lock;
-        std::list<ImagePtr> images;
+        std::map<ImageLayerDesc, OnTheFlyPlane> planes;
     };
 
     typedef std::shared_ptr<OnTheFlyCachedPlanes> OnTheFlyCachedPlanesPtr;
@@ -4245,7 +4269,9 @@ public:
      * with the pass-through planes of the preferred input.
      *
      * processChannelsPerPlane holds, for every plane of comps[-1] the node's layer knob
-     * selected, the channels it processes; the render path masks each plane with its own
+     * selected and every plane addProducedPlanes() adds, the channels it processes (every
+     * channel for a produced plane addProducedPlanesChannels() leaves out); the render path
+     * masks each plane with its own
      * entry. processChannels is what a plane absent from the map gets: the node's channel
      * checkboxes for a node without a layer knob, all channels otherwise (for a layer-knob
      * node it is the Color entry, or the union of all entries when no Color plane is selected).
@@ -4354,7 +4380,6 @@ public:
                                    const InputMatrixMapPtr& inputTransforms,
                                    double time,
                                    ViewIdx view,
-                                   double par,
                                    const RenderScale& scale,
                                    RoIMap* inputRois,
                                    std::map<int, EffectInstancePtr>* reroutesMap);
@@ -4598,11 +4623,14 @@ protected:
     }
 
     /**
-     * @brief Sets, for output planes of an effect without a layer knob that chooses its planes
-     * and channels with a knob of its own, the channels it processes on each, as a layer knob's
-     * channel buttons do: every other channel of such a plane passes through from the
-     * pass-through input. outputPlanes are every plane the effect renders, addProducedPlanes()'
-     * among them. A plane left out of the map is processed on every channel. Nothing by default.
+     * @brief Sets the channels the effect processes on output planes its layer knob's channel
+     * buttons do not choose: every other channel of such a plane passes through from the
+     * pass-through input. An effect without a layer knob that chooses its planes and channels
+     * with a knob of its own sets them for every plane; one with a layer knob finds the selected
+     * planes already in the map and may set those addProducedPlanes() adds. outputPlanes are
+     * every plane the effect renders, addProducedPlanes()' among them. A plane addProducedPlanes()
+     * adds that is left out of the map is processed on every channel, on the CPU and the GPU
+     * alike; override this only to narrow one. Nothing by default.
      **/
     virtual void addProducedPlanesChannels(double /*time*/,
                                            ViewIdx /*view*/,

@@ -38,7 +38,7 @@ Request from natron-executor-6, 2026-12-16 (refs M868 - Scene Sync Lock Narrowin
 
 ## Phase 941.3: Measure
 
-- [ ] M941.P3.T5 — Assert and report the label cost in `APreparedMoveLeavesOnlyTheCommitToTheEdit`
+- [x] M941.P3.T5 — Assert and report the label cost in `APreparedMoveLeavesOnlyTheCommitToTheEdit`
   - files: Tests/GeoDisplayMarkers_Test.cpp
   - approach: In the test (~1669), read `getLabelCollectCount()` around each `editStage`, and assert it stays unchanged with all markers hidden for both the 200k and 1M grids. This is a structural check, with no ms threshold. Add a Point Numbers-shown pass at 200k that asserts the edit's collect count does not change once T4 has landed (drop that line if T4 was declined). Extend the existing `[ MEASURE ]` line, outside debug builds, with the hidden and shown edit ms. Copy the release numbers into `## Decisions`; they are informational, not a gate.
   - verify: the test passes in fast and release ctest, and the release log's `[ MEASURE ]` line shows editStage minus commit well below the 428 ms baseline.

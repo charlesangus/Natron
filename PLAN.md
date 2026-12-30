@@ -1240,6 +1240,7 @@ future core work has solid ground to build on.
 | M1174 | MoonRay Closure Translation | todo | M1173 |  | E9 | F71 |  | [M1174-moonray-closure-translation.md](PLAN/MILESTONES/M1174-moonray-closure-translation.md) |
 | M1175 | MoonRay Height To Normal | todo | - |  | E9 | F71 |  | [M1175-moonray-height-to-normal.md](PLAN/MILESTONES/M1175-moonray-height-to-normal.md) |
 | M1176 | Superseded Cooks Keep Failures | todo | M1160 |  | E26 |  |  | [M1176-superseded-cooks-keep-failures.md](PLAN/MILESTONES/M1176-superseded-cooks-keep-failures.md) |
+| M1177 | Served Volume Refresh Race | todo |  |  |  |  |  | [M1177-served-volume-refresh-race.md](PLAN/MILESTONES/M1177-served-volume-refresh-race.md) |
 
 # Epics
 

@@ -21,11 +21,6 @@ Scan: `ctest case passed only on retry` warnings across 118 heads 12-28 22:24Z..
   - files: Tests/SuiteProperties.cmake, Tests/Native/PyroCollision_Test.cpp, Engine/Geo/Pyro/PyroStep.cpp, Engine/Geo/Pyro/PyroPressureGpu.cpp, Engine/Geo/Pyro/PyroProject.cpp
   - approach: Cause is lavapipe slowness under parallel load: one fenced submit per substep (PyroStep.cpp ~521-556) and 200-iteration pressure batches each waited with a fixed 30 s limit (PyroPressureGpu.cpp ~780, PyroProject.cpp ~699); a timeout declares the device lost (Engine/Gpu/GpuRecord.cpp ~1628). Split any submit that can approach the limit into bounded batches (product change; helps low-end GPUs). Add PyroCollisionTest to the core-hogging suites with a long-suite timeout (~900 s) in SuiteProperties.cmake. Keep every assertion and tolerance.
   - verify: gate's normal ctest pass with no PyroCollisionTest retry; debug PR CI green first try.
-- [ ] M1168.P1.T2 Collect served volumes again until the index has them
-  - size: M
-  - files: Gui/GeoDisplay.cpp, Tests/GeoDisplayMarkers_Test.cpp
-  - approach: The served-volume refresh returns early when the converted geometry is unchanged (GeoDisplay.cpp ~3594); a first collection that ran before the index saw the volume leaves an empty list forever, and `waitServedVolumeBoxes()` (~5650) waits on an idle reader. Confirm by forcing the order in a test, then key the refresh on the index's volume state too and make the wait cover a pending collection. Check whether the served VDB file can be read before it is complete (:1472 case) and publish only finished files.
-  - verify: gate `--repeat-test GeoDisplayMarkersTest:40` with zero failing iterations.
 - [ ] M1168.P1.T3 Strokes laid during a pen-up sync store what a synchronous run stores
   - size: M
   - files: Tests/Scene/USDTexturePaint_Test.cpp, the TexturePaintBase pen-up sync code
@@ -42,6 +37,7 @@ Scan: `ctest case passed only on retry` warnings across 118 heads 12-28 22:24Z..
   - approach: Symbolize the frames in job log 163253967945 by disassembling the test binary at the printed offsets (no --debug-symbols rebuild); fix if the cause is clear, else record the stack in this file.
   - verify: gate normal pass.
 
-**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test GeoDisplayMarkersTest:40` — ctest green with no retry of PyroCollisionTest, GeoDisplayMarkersTest, USDTexturePaintSyncTest, USDShaderTweak*, PerFrameMetadataTest, ParticleGpuBirthPart1/2; repeat clean; then PR CI (debug + release GPU-off) green first try.
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test PyroCollisionTest:12 --repeat-timeout 900` — ctest green with no retry of PyroCollisionTest, USDTexturePaintSyncTest, USDShaderTweak*, PerFrameMetadataTest, ParticleGpuBirthPart1/2; repeat clean; then PR CI (debug + release GPU-off) green first try.
 
 ## Decisions
+- 2026-12-30: T2 (GeoDisplayMarkersTest served-volume race) moved to M1177 - Served Volume Refresh Race, blocked on M941 - Geometry Labels Only When Shown, which edits Gui/GeoDisplay.cpp and Tests/GeoDisplayMarkers_Test.cpp. The gate repeats PyroCollisionTest instead.

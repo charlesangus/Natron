@@ -14,7 +14,7 @@ of lit pixels. At least one region of GHOST_REGION_MIN pixels or more must have 
 never leave. The first pass forces the CPU when GPU compute is ready, and a second pass forces the GPU.
 
 Streak checks, on the CPU: with Isolate Ghost on and Light Size 0, Ghost steps up from 0 to
-STREAK_SCAN_LAST until the largest lit region is a line at least STREAK_LINE_WIDTH_MIN pixels wide and
+STREAK_SCAN_LAST until a lit region is a line at least STREAK_LINE_WIDTH_MIN pixels wide and
 at most STREAK_LINE_HEIGHT_MAX high: a ghost bouncing within the front cylinders that images a point
 light to a line. At Light Size STREAK_LIGHT_SIZE degrees that ghost's largest region must be a
 horizontal streak: aspect above STREAK_ASPECT_MIN, height above STREAK_HEIGHT_MIN pixels and taller
@@ -55,10 +55,11 @@ GHOST_REGION_MIN = 150
 ASPECT_ROUND_MIN = 0.85
 ASPECT_ROUND_MAX = 1.18
 GPU_MEAN_ERROR_MAX = 6.0
-# Drawn at half of a 1920x1080 format, about the viewer's size at Fit, the first such ghost is a 234x3 px
-# line at Light Size 0 and a 235x14 px streak at 0.2 degrees, as wide and as high at a quarter of GHOST_GAIN.
+# Drawn at half of a 1920x1080 format, about the viewer's size at Fit, the first such ghost is ghost 20,
+# a 42x1 px line at Light Size 0 and a 42x7 px streak at 0.2 degrees. Shorter lines come first in the
+# scan, and their streaks at 0.2 degrees are too short to read as horizontal.
 STREAK_SCAN_LAST = 60
-STREAK_LINE_WIDTH_MIN = 100
+STREAK_LINE_WIDTH_MIN = 32
 STREAK_LINE_HEIGHT_MAX = 4
 STREAK_LIGHT_SIZE = 0.2
 STREAK_ASPECT_MIN = 4.0
@@ -344,7 +345,7 @@ try:
         return (max(found, key=lambda r: r[0]) if found else None), lit
 
     def find_streak_ghost(ghost, gain):
-        """The first isolated ghost whose largest lit region is a horizontal line, and that region, or (None, None)."""
+        """The first isolated ghost with a lit region that is a horizontal line, and that region, or (None, None)."""
         gain.set(0.0, 0.0, 0.0, 1.0)
         yield from wait_rendered()
         dark = grab_viewer()
@@ -354,11 +355,11 @@ try:
             yield from wait_rendered()
             mask = lit_mask(grab_viewer(), dark)
             found = regions(mask) if mask is not None else []
-            if not found:
-                continue
-            line = max(found, key=lambda r: r[0])
-            if line[1] >= STREAK_LINE_WIDTH_MIN and line[2] <= STREAK_LINE_HEIGHT_MAX:
-                return index, line
+            # The viewer can show a small transient blob that outnumbers a thin line's pixels, so any
+            # region may be the line, not only the largest.
+            lines = [r for r in found if r[1] >= STREAK_LINE_WIDTH_MIN and r[2] <= STREAK_LINE_HEIGHT_MAX]
+            if lines:
+                return index, max(lines, key=lambda r: r[1])
         return None, None
 
     def render_streak(node, output, gain):

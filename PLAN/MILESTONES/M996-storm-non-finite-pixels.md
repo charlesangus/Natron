@@ -26,13 +26,19 @@ Finds where the non-finite pixels in Storm renders of the Lobby come from, wheth
   - approach: render the Lobby at 320x180 through a USDRender with Storm in natron-dev under Xvfb (recipe `build/deeprepro/run-gui.sh`), with and without the dome. Count NaN/Inf in the colour plane the node outputs and, with a temporary local counter at the readback, in the raw buffer before conversion; also in the depth and id planes. Find the pixels' location (are they on one material or at the frame edge) and bisect the scene by prim visibility. Write the finding as a short note in this milestone's Decisions (stage, cause, whether they reach the output).
   - verify: the note states which stage first holds a non-finite value and how many reach the output.
   - size: M
-- [ ] M996.P1.T2 — Checkpoint: report the finding to the user
+- [x] M996.P1.T2 — Checkpoint: report the finding to the user
   - files: none
   - approach: send the user the T1 note with the proposed fix (readback guard, a scene-side fix, or "does not reach the output: close"). If no non-finite pixel reaches the output, close the milestone with the note and skip Phase 996.2.
   - verify: the user has the finding.
   - size: S
 
-## Phase 996.2: Fix (only if non-finite values reach the output)
+- [ ] M996.P1.T3 — Locate the stale GPU-side state
+  - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (AOV render buffers, readback ~3678, `componentToFloat` ~3300), Storm render-buffer setup and reuse in `Engine/Nodes/Scene/USDRender.cpp`; a temporary diagnostic on the milestone branch only
+  - approach: read how Storm's AOV render buffers are allocated, resized, cleared and reused between renders and between stage edits (e.g. a buffer allocated without a clear, a resolve from a stale MSAA buffer, a reused buffer after a prim set change, a depth/colour attachment not cleared when the camera or scene changes). Add an env-gated diagnostic that counts non-finite values in the raw AOV buffer before conversion and after, per render. Build an AppImage through a remote gate and run the probe's `nobase` case several times in fresh and warmed sessions to see where the NaN first appear.
+  - verify: a Decisions note names the stage that first holds the NaN and the state that is stale.
+  - size: L
+
+## Phase 996.2: Fix the stale state
 
 - [ ] M996.P2.T1 — Failing test that reproduces the non-finite pixels
   - files: `Tests/Scene/USDRenderStorm_Test.cpp` (a new case beside ~1696), a small fixture scene under `Tests/` if the Lobby itself cannot be used (LFS: no large scenes)
@@ -47,3 +53,4 @@ Finds where the non-finite pixels in Storm renders of the Lobby come from, wheth
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests`, PR CI green; the Lobby re-render at 320x180 holds no non-finite pixel in the output. Not applicable: GUI bench.
 - 2026-12-29 (natron-executor-7) — P1.T1 finding (probe `.local/tmp/m996-probe`, F67 AppImage = main plus F67, llvmpipe, Lobby at 320x180, CamLobbyWide). As shipped, with or without the dome: no NaN or Inf in R, G, B, A or primId; depth.Z has 5989 +Inf, all on pixels with alpha below 1 — intended, `HydraRenderImpl.cpp` ~5013 maps "nothing hit" to +Inf. Colour max 63.97, nothing at the 65504 clamp. The reported 410 did not reproduce. With `assembly_BaseBuildingL0` deactivated, NaN appear in R, G and B together (never alpha, never Inf) and the count changes with render order: 21555 (after another case), 688 (fresh session; on `FixtureBloomFrame`/`ArrayBloomWood` around the LightBloomDisc disk lights, no bound material), 0 (after the dome case). That order dependence points at stale or uninitialised state rather than a deterministic shading NaN. Not yet known whether they are in Storm's raw AOV or appear in conversion; that needs the readback counter.
+- 2026-12-29 (user) — Find and fix the GPU-side state issue (not a readback guard, not close). Added P1.T3 to locate it; Phase 996.2's test reproduces it with the pruned Lobby case reduced to a small scene, and the fix goes where the state goes stale.

@@ -4396,9 +4396,12 @@ Project::doResetEnd(bool aboutToQuit)
     // The next project stamps its files afresh, as a new launch would; the files other open
     // projects read keep their stamps, or those projects would pick up an edit without a Reload.
     // Closing one window of several also resets with aboutToQuit set, so this runs either way.
+    // A file whose layer is still open, as the closed project's are until the teardown runs, keeps
+    // its stamp too: reopening it gives that layer, and only the stamp tells it is stale.
     {
         std::vector<std::string> keep;
         KnobFile::appendPathsReadByOtherProjects(this, &keep);
+        SceneCaches::appendOpenFileLayerPaths(&keep);
         FileStampRegistry::instance().clearExcept(keep);
     }
 

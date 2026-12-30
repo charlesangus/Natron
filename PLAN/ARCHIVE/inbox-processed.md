@@ -4910,3 +4910,9 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - `Tests/Network/CurveNetImageSample_Test.cpp:865`: `rendersBeforeDependencies` was 1, expected 0 — an Image Sample render ran before its foreign driver had cooked.
 - The second may be a real ordering race (render before its read dependency publishes), not only a test-timing issue; investigate before loosening either assertion.
 - applied 2026-12-29 by cat-plan: planned as M1160 - Curve Cook Test Flakes in F32 - Curve Networks.
+
+### 2026-12-28 — USDCamera warns on a deliberate zero shutter
+- type: change-request
+- refs: none
+- Found in M489 - Curve Sources From Shapes, Tracks And Cameras' `Tests/gui/curve_camera_project.py`, which sets USDCamera's Shutter to 0 so the Ray render has no motion blur. The viewer banner then shows "Shutter Close is not after Shutter Open: the camera renders without motion blur." A zero shutter set on purpose arguably shouldn't warn (only close < open should). Also note: a USDCamera that isn't read from a file always writes its 0.5-frame centred shutter, so Ray renders of moving cameras blur by default.
+- applied 2026-12-29 by cat-plan: planned as M1161 - Zero Shutter Warning; the user chose to warn only on a reversed shutter. The default centred shutter is left as it is.

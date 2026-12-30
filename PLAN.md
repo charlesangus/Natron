@@ -1224,6 +1224,7 @@ future core work has solid ground to build on.
 | M1158 | Serialised Tracker Solves | todo | M489 |  | E14 |  |  | [M1158-serialised-tracker-solves.md](PLAN/MILESTONES/M1158-serialised-tracker-solves.md) |
 | M1159 | Curve Kernel Rename | todo | M488, M1067 |  | E26 | F32 |  | [M1159-curve-kernel-rename.md](PLAN/MILESTONES/M1159-curve-kernel-rename.md) |
 | M1160 | Curve Cook Test Flakes | todo | M489, M490 |  | E26 | F32 |  | [M1160-curve-cook-test-flakes.md](PLAN/MILESTONES/M1160-curve-cook-test-flakes.md) |
+| M1161 | Zero Shutter Warning | todo | - |  | E9 |  |  | [M1161-zero-shutter-warning.md](PLAN/MILESTONES/M1161-zero-shutter-warning.md) |
 
 # Epics
 

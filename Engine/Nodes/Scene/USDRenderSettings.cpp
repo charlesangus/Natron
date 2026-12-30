@@ -25,6 +25,7 @@
 
 #include "USDRenderSettings.h"
 
+#include <algorithm>
 #include <cctype>
 #include <set>
 #include <string>
@@ -159,7 +160,8 @@ USDRenderSettings::initializeKnobs()
     overrideShutter->setName(kUSDRenderSettingsParamOverrideShutter);
     overrideShutter->setHintToolTip(tr("Replaces the render camera's shutter with Shutter Open and Shutter Close, for every "
                                        "renderer. The render camera is the Camera knob's; with none chosen and Make Active off, it is the "
-                                       "input scene's first camera, which a USDRender then renders through; with none chosen and "
+                                       "camera of the settings prim the input scene makes active, else the input scene's first camera, "
+                                       "which a USDRender then renders through (a render product's own camera is not followed); with none chosen and "
                                        "Make Active on, nothing is overridden, since a USDRender then fails on the prim's missing "
                                        "camera. A camera node after this one has the last word."));
     overrideShutter->setDefaultValue(false);
@@ -800,8 +802,9 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     const std::string primPath = path.GetString();
-    // With no camera chosen and Make Active off, USDRender renders through the input's first
-    // camera, so the shutter goes there; with Make Active on it fails on the prim instead.
+    // With no camera chosen and Make Active off, USDRender renders through the active settings
+    // prim's camera, else the input's first camera, so the shutter goes there; with Make Active
+    // on it fails on the prim instead.
     std::string inputCamera;
     KnobBoolPtr makeActive = _makeActive.lock();
     const bool readsInputCamera = authorsShutter() && getChosenCameraPath().empty() && makeActive && !makeActive->getValue() && !upstream.isEmpty();
@@ -829,7 +832,10 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
                     return eStatusFailed;
                 }
                 const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
-                if (!cameras.empty()) {
+                const PXR_NS::SdfPath activeCamera = RenderSettingsPrim::primCamera(RenderSettingsPrim::activePrim(stage, std::string(), nullptr));
+                if (!activeCamera.IsEmpty() && (std::find(cameras.begin(), cameras.end(), activeCamera) != cameras.end())) {
+                    inputCamera = activeCamera.GetString();
+                } else if (!cameras.empty()) {
                     inputCamera = cameras.front().GetString();
                 }
             }
@@ -845,8 +851,8 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
         return authorLayer(edit, primPath, inputCamera, error);
     };
 
-    // Of the input, the layer reads only the stage metadata and, for the shutter, its first
-    // camera, and no frame: nothing is sampled.
+    // Of the input, the layer reads only the stage metadata and, for the shutter, the camera it
+    // resolved, and no frame: nothing is sampled.
     ContentHasher facts;
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
     if (readsInputCamera) {

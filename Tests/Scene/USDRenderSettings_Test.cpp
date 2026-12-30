@@ -1634,3 +1634,94 @@ TEST_F(USDRenderSettingsTest, WithMakeActiveOffTheShutterOverrideFollowsTheInput
     }
     EXPECT_FALSE(node->hasPersistentMessage());
 }
+
+// With Make Active off and no camera chosen, a USDRender renders through the camera of the
+// settings prim upstream made active, so the override lands there and not on the input's first
+// camera; re-pointing that prim's camera moves the override with it.
+TEST_F(USDRenderSettingsTest, WithMakeActiveOffTheShutterOverrideFollowsTheActivePrimsCamera)
+{
+    NodePtr first = camera("/World/A");
+    NodePtr second = camera("/World/B");
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(first && second && merge);
+    ASSERT_TRUE(merge->connectInput(first, 0));
+    ASSERT_TRUE(merge->connectInput(second, 1));
+    NodePtr upstream = settings(merge, "/Render/Upstream");
+    ASSERT_TRUE(bool(upstream));
+    knob<KnobBool>(upstream, kUSDRenderSettingsParamMakeActive)->setValue(true);
+    chooseCamera(upstream, "/World/B");
+    NodePtr node = settings(upstream);
+    ASSERT_TRUE(bool(node));
+    knob<KnobBool>(node, kUSDRenderSettingsParamMakeActive)->setValue(false);
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(0.5);
+
+    double open = 1.;
+    double close = 1.;
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.25, open) << "the input's first camera took the override";
+        EXPECT_DOUBLE_EQ(0.25, close) << "the input's first camera took the override";
+    }
+
+    chooseCamera(upstream, "/World/A");
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.25, open) << "the override stayed on the old camera";
+        EXPECT_DOUBLE_EQ(0.25, close) << "the override stayed on the old camera";
+    }
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+// An active settings prim that names no camera, or one the input lacks, leaves the override on
+// the input's first camera.
+TEST_F(USDRenderSettingsTest, WithAnActivePrimNamingNoInputCameraTheShutterOverrideGoesOntoTheFirstCamera)
+{
+    NodePtr first = camera("/World/A");
+    NodePtr second = camera("/World/B");
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(first && second && merge);
+    ASSERT_TRUE(merge->connectInput(first, 0));
+    ASSERT_TRUE(merge->connectInput(second, 1));
+    NodePtr upstream = settings(merge, "/Render/Upstream");
+    ASSERT_TRUE(bool(upstream));
+    knob<KnobBool>(upstream, kUSDRenderSettingsParamMakeActive)->setValue(true);
+    NodePtr node = settings(upstream);
+    ASSERT_TRUE(bool(node));
+    knob<KnobBool>(node, kUSDRenderSettingsParamMakeActive)->setValue(false);
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(0.5);
+
+    const char* const named[] = { "", "/World/Missing" };
+    for (const char* path : named) {
+        if (*path) {
+            chooseCamera(upstream, path);
+        }
+        double open = 1.;
+        double close = 1.;
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage)) << path;
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close)) << path;
+        EXPECT_DOUBLE_EQ(0., open) << path;
+        EXPECT_DOUBLE_EQ(0.5, close) << path;
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close)) << path;
+        EXPECT_DOUBLE_EQ(-0.25, open) << path;
+        EXPECT_DOUBLE_EQ(0.25, close) << path;
+    }
+    EXPECT_FALSE(node->hasPersistentMessage());
+}

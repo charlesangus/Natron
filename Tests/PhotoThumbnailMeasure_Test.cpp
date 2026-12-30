@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -170,10 +171,14 @@ struct Answers {
 } // namespace
 
 // Prints the time and the child's peak memory of raw take thumbnails, one THUMBNAIL_MEASURE line per
-// number, for comparing builds by hand. Run with nothing else on the machine:
-//   --gtest_also_run_disabled_tests --gtest_filter=*MeasuresThumbnail*
-TEST_F(PhotoThumbnailMeasure, DISABLED_MeasuresThumbnailTimeAndPeakRss)
+// number, for comparing builds by hand. It returns at once unless NATRON_THUMBNAIL_MEASURE is set, rather
+// than being DISABLED_, because ctest only registers suites that list an enabled test. Run with nothing
+// else on the machine.
+TEST_F(PhotoThumbnailMeasure, MeasuresThumbnailTimeAndPeakRss)
 {
+    if (!std::getenv("NATRON_THUMBNAIL_MEASURE")) {
+        return;
+    }
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();

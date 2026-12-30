@@ -247,8 +247,6 @@ Traced run-gather slices build their run tables on the GPU, only for cells the n
   - verify: gate green; the 4K GPU frame shows no CPU fallback and no host run prep; numbers in ## Decisions; no timing gate.
   - size: M
 
-**Verification gate:** build and ctest green, including the DefocusHarness bound, DefocusReference, NativeZDefocus{,Gpu}, BokehKernel and LensTable*; the full harness report shows better edge RMSE in blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh and no worse in grazingFloor and sharpFgBlurBg, and the user has it; a remote `--gui` gate runs `m293_zdefocus_debug_outputs.py` with screenshots approved; bench numbers recorded; every traced-lens, aperture, front-filter, anamorphic and debug-output test green on CPU and GPU. Phase 294.8: BokehFft and ZDefocusFftGpu green; a 4K traced frame finishes on GPU and CPU on the VM; abort bounds hold on both paths. Phase 294.9: TracedRoundGpu green; GPU per-slice gather choices equal the CPU's; a 4K traced GPU frame on the VM runs with no CPU run prep; abort bounds hold.
-
 ## Phase 294.10: GPU traced execution cost
 
 VM run 10: GPU traced frames spend ~28-31 s of a 35 s 2K frame executing on the GPU (FFT blocks ~8 s, ~20 s fixed in traced builds and run rounding/gather).
@@ -268,6 +266,8 @@ VM run 10: GPU traced frames spend ~28-31 s of a 35 s 2K frame executing on the 
   - files: Engine/Nodes/Filter/ZDefocus.cpp, Engine/Nodes/Filter/Kernels/zdefocus_traced.slang
   - approach: compacted wanted-kernel list for mesh sums and splat; splat threads walk only their tile's samples where possible. Output identical.
   - verify: remote gate; bit-identical traced GPU tests.
+
+**Verification gate:** build and ctest green, including the DefocusHarness bound, DefocusReference, NativeZDefocus{,Gpu}, BokehKernel and LensTable*; the full harness report shows better edge RMSE in blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh and no worse in grazingFloor and sharpFgBlurBg, and the user has it; a remote `--gui` gate runs `m293_zdefocus_debug_outputs.py` with screenshots approved; bench numbers recorded; every traced-lens, aperture, front-filter, anamorphic and debug-output test green on CPU and GPU. Phase 294.8: BokehFft and ZDefocusFftGpu green; a 4K traced frame finishes on GPU and CPU on the VM; abort bounds hold on both paths. Phase 294.9: TracedRoundGpu green; GPU per-slice gather choices equal the CPU's; a 4K traced GPU frame on the VM runs with no CPU run prep; abort bounds hold.
 
 ## Decisions
 

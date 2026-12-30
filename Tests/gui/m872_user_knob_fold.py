@@ -16,6 +16,7 @@ FOLD_TOOLTIP = "Switch between a single value for all dimensions and multiple va
 ROWS_TOOLTIP = "Show each dimension on a row of its own, with its own slider."
 PLAIN = "m872Plain"
 COLOR = "m872Color"
+COLOR_A = "m872ColorA"
 # A button's right edge may sit this far left of the row's: the page's own spacing.
 FLUSH_SLACK = 6
 # Room between two neighbouring widgets on one line: the line's spacing and the knob's own.
@@ -362,12 +363,14 @@ def steps():
     gt.require(plain is not None, "created the 2D Double %s" % PLAIN)
     color = node.createColorParam(COLOR, "Tint", False)
     gt.require(color is not None, "created the RGB Color %s" % COLOR)
+    color_a = node.createColorParam(COLOR_A, "Tint Alpha", True)
+    gt.require(color_a is not None, "created the RGBA Color %s" % COLOR_A)
     node.refreshUserParamsGUI()
     gt.require(cm.set_editing(name, False), "left edit mode on %s" % name)
     ok = yield ("until", lambda: not cm.is_editing(name), 5.0)
     gt.require(ok, "%s's panel left edit mode" % name)
     gt.require(cm.show_page(name, "userNatron"), "showed the User page of %s" % name)
-    ok = yield ("until", lambda: all(fold_button(name, k) is not None for k in (float_name, PLAIN, COLOR)), 10.0)
+    ok = yield ("until", lambda: all(fold_button(name, k) is not None for k in (float_name, PLAIN, COLOR, COLOR_A)), 10.0)
     check(fold_button(name, float_name) is not None, "the 3D user Float shows the fold button")
     gt.require(fold_button(name, PLAIN) is not None, "the 2D Double without a display range shows the fold button")
     gt.require(fold_button(name, COLOR) is not None, "the Color shows the fold button")
@@ -419,6 +422,29 @@ def steps():
     ok = yield ("until", lambda: not is_in_rows(name, PLAIN) and distinct_rows(name, PLAIN) == 1, 5.0)
     check(ok, "out of rows, the fields of %s share one row again" % PLAIN)
 
+    gt.section("rgba color buttons match the rows button")
+    plain_fold = fold_button(name, PLAIN)
+    plain_rows = rows_button(name, PLAIN)
+    rgba_fold = fold_button(name, COLOR_A)
+    rgba_rows = rows_button(name, COLOR_A)
+    if check(plain_fold is not None and rgba_fold is not None, "%s shows its fold button" % COLOR_A):
+        check(right_in_panel(name, rgba_fold) == right_in_panel(name, plain_fold),
+              "the RGBA Color's fold button ends where the 2D Double's does (%d, %d)"
+              % (right_in_panel(name, rgba_fold), right_in_panel(name, plain_fold)))
+        check(rgba_fold.size() == plain_fold.size(), "the RGBA Color's fold button is the 2D Double's size (%r, %r)"
+              % (rgba_fold.size(), plain_fold.size()))
+    rgba_adjust = color_row_child(name, COLOR_A, QAbstractButton, "ColorSelectorButton")
+    rgba_swatch = color_row_child(name, COLOR_A, QLabel)
+    if check(rgba_rows is not None and rgba_adjust is not None and rgba_swatch is not None,
+             "the RGBA Color shows its rows button, adjust toggle and swatch"):
+        check(rgba_adjust.size() == rgba_rows.size(),
+              "the RGBA adjust toggle is the rows button's size (%r, %r)" % (rgba_adjust.size(), rgba_rows.size()))
+        check(gt.class_name(rgba_adjust) == gt.class_name(rgba_rows),
+              "the RGBA adjust toggle is drawn as the rows button is (%s, %s)"
+              % (gt.class_name(rgba_adjust), gt.class_name(rgba_rows)))
+        check(rgba_swatch.height() == rgba_rows.height(),
+              "the RGBA swatch is the rows button's height (%d, %d)" % (rgba_swatch.height(), rgba_rows.height()))
+
     gt.section("color rows")
     gt.require(rows_button(name, COLOR) is not None, "the Color has the same rows button as the other knobs")
     fold = fold_button(name, COLOR)
@@ -433,6 +459,14 @@ def steps():
     gt.shot("m872-color-rows.png")
     check_row_sliders(name, COLOR, color, 3, (0.0, 1.0))
     check_flush_right(name, COLOR)
+    gt.require(set_in_rows(name, COLOR_A, True), "clicked the rows button of %s" % COLOR_A)
+    ok = yield ("until", lambda: is_in_rows(name, COLOR_A) and sliders_shown(name, COLOR_A) == 4, 5.0)
+    check(ok, "in rows, %s shows a slider per channel (got %d)" % (COLOR_A, sliders_shown(name, COLOR_A)))
+    check(distinct_rows(name, COLOR_A) == 4, "in rows, each channel of %s has a row of its own" % COLOR_A)
+    check_row_sliders(name, COLOR_A, color_a, 4, (0.0, 1.0))
+    check_flush_right(name, COLOR_A)
+    yield ("sleep", 300)
+    gt.shot("m872-color-rows-rgba.png")
     gt.require(set_folded(name, COLOR, True), "folded %s" % COLOR)
     ok = yield ("until", lambda: is_folded(name, COLOR) and not is_in_rows(name, COLOR), 5.0)
     check(ok, "folding %s takes it out of rows" % COLOR)

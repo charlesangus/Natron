@@ -163,3 +163,19 @@ TEST(WindowPresentPace, MainThreadNeverWaits)
 {
     EXPECT_EQ(WindowPresentBarrier::eVerdictReached, WindowPresentPace::awaitWindows(std::chrono::milliseconds(30000), std::function<bool()>()));
 }
+
+TEST(WindowPresentPace, InteractiveFramesPace)
+{
+    EXPECT_TRUE(WindowPresentPace::framePaces(false, false));
+}
+
+TEST(WindowPresentPace, PlaybackFramesDoNotPace)
+{
+    EXPECT_FALSE(WindowPresentPace::framePaces(false, true));
+}
+
+TEST(WindowPresentPace, TintFramesDoNotPace)
+{
+    EXPECT_FALSE(WindowPresentPace::framePaces(true, false));
+    EXPECT_FALSE(WindowPresentPace::framePaces(true, true));
+}

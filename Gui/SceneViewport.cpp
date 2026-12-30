@@ -19688,6 +19688,22 @@ epochMs()
 {
     return std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
+
+// Whether the viewer whose tab holds view is playing. Main thread.
+bool
+viewerIsPlaying(const QWidget* view)
+{
+    for (const QWidget* w = view->parentWidget(); w; w = w->parentWidget()) {
+        if (const ViewerTab* tab = dynamic_cast<const ViewerTab*>(w)) {
+            const ViewerInstance* viewer = tab->getInternalNode();
+            const RenderEnginePtr engine = viewer ? viewer->getRenderEngine() : RenderEnginePtr();
+
+            return engine && engine->isDoingSequentialRender();
+        }
+    }
+
+    return false;
+}
 } // anonymous namespace
 
 void
@@ -19739,9 +19755,10 @@ SceneViewport::startBackgroundFrame()
     frame.tintOnly = _imp->backgroundFrameTintOnly;
     _imp->runningFrameView = frame.view;
     _imp->runningFrameStopped = false;
+    const bool paced = WindowPresentPace::isEnabled() && WindowPresentPace::framePaces(frame.tintOnly, viewerIsPlaying(this));
     Implementation::RenderLoop* loop = _imp->renderLoop.get();
-    _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame]() {
-        if (!frame.tintOnly && WindowPresentPace::isEnabled()) {
+    _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame, paced]() {
+        if (paced) {
             WindowPresentPace::awaitWindows(kWindowPresentPaceLimit, [imp, loop]() { return loop->stopping.load() || (loop->mainThreadWaits.load() > 0) || imp->renderer.isBackgroundFrameCalledOff(); });
         }
         const double startMs = epochMs();

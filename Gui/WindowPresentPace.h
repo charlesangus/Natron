@@ -148,6 +148,18 @@ public:
     static bool isEnabled();
 
     /**
+     * @brief Whether a frame waits for the windows while the pace is on. A tint draws too little to slow a swap. While
+     * the viewer plays, the timeline repaints the main window at every step, so a repaint is nearly
+     * always queued or under way and a wait would cost each frame most of its cap; frames then come
+     * at the project rate and the next step replaces any frame presented late.
+     **/
+    static bool framePaces(bool tintOnly,
+                           bool playing)
+    {
+        return !tintOnly && !playing;
+    }
+
+    /**
      * @brief Off the main thread, before a frame's GL work: waits for the main thread to reach a mark
      * posted now, at most cap, ending early once calledOff() is true or wake() is called and it is.
      * calledOff must only read atomics. Returns at once when the pace is off or on the main thread.

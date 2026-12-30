@@ -60,6 +60,8 @@ set(Tests_SOURCES
     IccCube_Test.cpp
     IccBakeService_Test.cpp
     IccColourSpaceMatch_Test.cpp
+    OutputRecipe_Test.cpp
+    OutputRecipeStore_Test.cpp
     ContentHasher_Test.cpp
     Curve_Test.cpp
     CurveHost_Test.cpp
@@ -630,6 +632,7 @@ set(GuiTests_SOURCES
     NodeGuiForcedBadge_Test.cpp
     NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
+    OutputRecipeDialog_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
     RenderDialogRange_Test.cpp

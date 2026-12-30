@@ -7,6 +7,9 @@ overload of `ProjectColorManagement::getDisplayProcessor`, and the profile check
 `Engine/Nodes/OCIO/OCIOFileTransform.cpp`. lcms2 (2.16 or newer) is found by
 `cmake/FindLCMS2.cmake`, which defines the imported target `LCMS2::LCMS2` that NatronEngine links.
 
+The output recipes, which pick the file and proof profiles for a print or web file, are described in
+[Output Recipes](../output-recipes.md). Their code is in `Engine/Output/`.
+
 ## Who does what
 
 OpenColorIO forms the picture: working space, display and view, looks. It still produces every

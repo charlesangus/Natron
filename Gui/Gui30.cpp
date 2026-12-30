@@ -54,6 +54,7 @@
 #include "Gui/Menu.h"
 #include "Gui/MessageBox.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/OutputRecipeDialog.h"
 #include "Gui/PreferencesPanel.h"
 #include "Gui/QtEnumConvert.h"
 #include "Gui/ResizableMessageBox.h"
@@ -714,6 +715,21 @@ Gui::showSettings()
     _imp->_settingsGui->show();
     _imp->_settingsGui->raise();
     _imp->_settingsGui->activateWindow();
+}
+
+void
+Gui::showOutputRecipes()
+{
+    OutputRecipeDialog* dialog = findChild<OutputRecipeDialog*>(QString(), Qt::FindDirectChildrenOnly);
+    if (!dialog) {
+        const std::shared_ptr<OutputRecipeStore> store = OutputRecipeStore::instance();
+        store->setFolders(OutputRecipeStore::Folders::defaults());
+        dialog = new OutputRecipeDialog(store, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+    }
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 UndoHistory*

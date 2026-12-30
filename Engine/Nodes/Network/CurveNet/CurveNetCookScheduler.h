@@ -73,8 +73,10 @@ class CurveNetCookable;
  *    sets, not the results their jobs hand over. Should the node's hash have moved meanwhile, as
  *    it does when a knob it folds takes one of those sets, the next refresh cooks it again
  *    instead. A dependency whose result was neither published nor shown sends the node back to
- *    that refresh. One shown through edits that keep coming (see Failures) is cooked against
- *    all the same, and the node's result is shown as that set is, left running through its edits.
+ *    that refresh. A dependency's cook left running through edits that keep coming (see
+ *    Failures) is waited for like any other. Its set is only shown, never published, yet the node
+ *    is cooked against it all the same; the node's result is only shown too, and its cook is left
+ *    running through its own edits.
  *  - A worker takes Queued to Cooking and Cooking to Finished, and posts to the main thread.
  *  - The main thread publishes: it caches the set under the hash noted at the start, posts or clears
  *    the node's error, or else the warnings of the cook that made the set, and calls the

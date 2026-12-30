@@ -334,6 +334,7 @@ struct Task {
     bool collected = false; //< finished, and its outcome taken by the main thread
     bool published = false; //< collected, and its set cached under the hash it was cooked for
     bool shown = false; //< collected unpublished, its set shown through edits that kept coming
+    bool againstShown = false; //< submitted against a dependency's shown set, so its own is only shown
     std::vector<std::shared_ptr<Task>> awaited; //< of the cook dependencies, until it is submitted
 };
 
@@ -388,6 +389,7 @@ struct Resolved {
     bool launched = false; //< whether it was allowed to start cooks
     CurveNetSampleSetConstPtr set;
     TaskPtr task;
+    TaskPtr leftRunning; //< blocking it: a cook left running for a hash it no longer matches
     std::string error;
     NodePtr failedNode; //< or the node whose user cancel stands
 };
@@ -960,7 +962,7 @@ CurveNetCookScheduler::Implementation::collectFinished()
             record->task.reset();
         }
         if (job.outcome == Outcome::Cooked) {
-            if (!marked) {
+            if (!marked && !task->againstShown) {
                 task->published = true;
                 // What lookup() finds under the content hash alone holds every frame it was cooked for.
                 if ((task->hash != task->key) && (task->laneKey == 1.)) {
@@ -985,7 +987,7 @@ CurveNetCookScheduler::Implementation::collectFinished()
                 record->setWarning = joinedWarnings(job.warnings);
             }
         } else if ((job.outcome == Outcome::Failed) && record) {
-            noteFailure(record, task->key, job.error, marked);
+            noteFailure(record, task->key, job.error, marked || task->againstShown);
         }
     }
 }
@@ -1034,6 +1036,7 @@ CurveNetCookScheduler::Implementation::submitPublishedDependents()
             continue;
         }
         task->awaited.clear();
+        task->againstShown = shownOnly;
         task->leftRunning = task->leftRunning || shownOnly;
         ready.push_back(task->job);
     }
@@ -1197,8 +1200,9 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
     if (record->task && !record->task->job->cancelled->load()) {
         join = (record->task->key == key) && (record->task->marks == marks);
         const Phase phase = phaseOf(record->task->job);
-        // A cook started against a dependency's shown set is kept from the moment it is submitted.
-        const bool leftRunningStarted = record->task->leftRunning && ((phase == Phase::Queued) || (phase == Phase::Cooking));
+        // A cook started against a dependency's shown set is kept from the moment it is submitted,
+        // and once it has finished too, until the next refresh collects it and shows its set.
+        const bool leftRunningStarted = record->task->leftRunning && (phase != Phase::Waiting);
         leaveRunning = !join && (((record->restarts >= kMaxRepeatedRestarts) && (phase == Phase::Cooking)) || leftRunningStarted);
     }
 
@@ -1229,13 +1233,21 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
     dependencies.reserve(dependencyNodes.size());
     for (const NodePtr& dependency : dependencyNodes) {
         dependencies.push_back(resolveDependency(dependency, launchInputs));
-        note(dependencies.back());
+        Resolved& resolved = dependencies.back();
+        // Its set is shown once it finishes, while the edits that left it running go on and publish
+        // nothing, so the node waits for that cook instead of for one that does not exist yet.
+        if ((resolved.kind == Resolved::eBlocked) && resolved.leftRunning) {
+            resolved.kind = Resolved::eCooking;
+            resolved.task = resolved.leftRunning;
+        }
+        note(resolved);
     }
     if (join || leaveRunning) {
         record->task->pass = pass;
         record->task->leftRunning = record->task->leftRunning || leaveRunning;
         result.kind = join ? Resolved::eCooking : Resolved::eBlocked;
         result.task = join ? record->task : TaskPtr();
+        result.leftRunning = join ? TaskPtr() : record->task;
 
         return result;
     }
@@ -1269,6 +1281,8 @@ CurveNetCookScheduler::Implementation::passInputThrough(const NodePtr& node,
     record->restarts = 0;
 
     Resolved result = (node->getNInputs() > 0) ? resolve(networkInputOf(*node, 0), launch) : Resolved();
+    // Its own record shows nothing of that cook's set, which a render inside a dependent reads.
+    result.leftRunning.reset();
     if (result.kind == Resolved::eAbsent) {
         result.kind = Resolved::eReady;
         result.set = emptySet;

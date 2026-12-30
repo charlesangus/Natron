@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -38,8 +39,13 @@
 #include <system_error>
 #include <vector>
 
+#include <chrono>
+#include <thread>
+
+#include <poll.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -52,16 +58,20 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QLocalServer>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QSettings>
 #include <QString>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 
 #include "BaseTest.h"
 #include "Native/RawFixtures.h"
@@ -69,20 +79,25 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/MemoryInfo.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Grade.h"
+#include "Engine/Nodes/Filter/Median.h"
 #include "Engine/Nodes/IO/IoColorSpace.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Nodes/Raw/RawDemosaic.h"
 #include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoScratchApp.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Photo/PhotoThumbnailRenderer.h"
 #include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
+#include "Engine/Settings.h"
 
 NATRON_NAMESPACE_USING
 
@@ -104,11 +119,11 @@ protected:
     };
 
     // The image is a flat grey, so any rendered difference comes from the take's graph.
-    void makeLibrary(const QTemporaryDir& dir, Library* library)
+    void makeLibrary(const QTemporaryDir& dir, Library* library, int width = 16, int height = 8)
     {
         const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();
         library->image = folder + "/IMG_0001.png";
-        QImage image(16, 8, QImage::Format_RGB32);
+        QImage image(width, height, QImage::Format_RGB32);
         image.fill(QColor(128, 128, 128));
         ASSERT_TRUE(image.save(QString::fromStdString(library->image)));
 
@@ -305,6 +320,42 @@ protected:
         ASSERT_TRUE(NodeCollection::connectNodes(0, grade, output, true));
         ASSERT_EQ(std::string(), saveTake(opened));
         savedGraph = describeTake(opened);
+    }
+
+    // Puts a Median of size pixels before the output of the take named takeName and saves it. An
+    // image no longer than the thumbnail renders at full scale, so the Median keeps the take slow
+    // whatever the nodes' render-scale support.
+    void insertMedian(const Library& library, int size, const std::string& takeName = std::string())
+    {
+        getApp()->setPhotoCatalog(library.catalog);
+        TakeName take;
+        ASSERT_TRUE(catalogTakeName(library.image, takeName, 1, &take));
+        AppInstancePtr opened;
+        ASSERT_EQ(std::string(), openTake(getApp(), take, &opened));
+        ASSERT_TRUE(opened != nullptr);
+        const ProjectPtr project = opened->getProject();
+        NodesList nodes;
+        project->getNodes_recursive(nodes, true);
+        NodePtr output;
+        for (const NodePtr& node : nodes) {
+            if (node->getPluginID() == PLUGINID_NATRON_RENDEROUTPUT) {
+                output = node;
+            }
+        }
+        ASSERT_TRUE(output != nullptr);
+        NodePtr source = output->getInput(0);
+        ASSERT_TRUE(source != nullptr);
+
+        CreateNodeArgs args(PLUGINID_NATRON_MEDIAN, project);
+        NodePtr median = opened->createNode(args);
+        ASSERT_TRUE(median != nullptr);
+        KnobInt* radius = dynamic_cast<KnobInt*>(median->getKnobByName(kMedianParamSize).get());
+        ASSERT_TRUE(radius != nullptr);
+        radius->setValue(size);
+        ASSERT_TRUE(NodeCollection::connectNodes(0, source, median, true));
+        ASSERT_TRUE(NodeCollection::connectNodes(0, median, output, true));
+        ASSERT_EQ(std::string(), saveTake(opened));
+        getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
     }
 
     // Cuts the take's crop to a quarter off its left margin and saves the take.
@@ -882,6 +933,88 @@ TEST_F(ThumbnailRendererFixture, ARawTakeThumbnailNeverWritesItsBake)
     }
 }
 
+namespace {
+std::vector<std::string>
+filesUnder(const std::string& folder)
+{
+    std::vector<std::string> files;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        files.push_back(it->path().string());
+    }
+    std::sort(files.begin(), files.end());
+
+    return files;
+}
+} // namespace
+
+// The 5D Mark III frame is about 5760 pixels long, so a 512 pixel thumbnail renders it at an eighth
+// of its size, and nothing but the JPEG is written, not even a temporary file.
+TEST_F(ThumbnailRendererFixture, ARawTakeThumbnailRendersAtAReducedLevel)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();
+    const std::string takeFolder = folder + "/take";
+    const std::string tempFolder = folder + "/temp";
+    ASSERT_TRUE(std::filesystem::create_directory(takeFolder));
+    ASSERT_TRUE(std::filesystem::create_directory(tempFolder));
+    const std::string image = takeFolder + "/" + bayerFixture().file;
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::copy_file(bayerFixture().path(), image, ec)) << ec.message();
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+    const std::vector<std::string> takeFiles = filesUnder(takeFolder);
+
+    const QByteArray previousTemp = qgetenv("TMPDIR");
+    const bool hadTemp = qEnvironmentVariableIsSet("TMPDIR");
+    qputenv("TMPDIR", QByteArray::fromStdString(tempFolder));
+    const std::string thumbnail = tempFolder + "/thumbnail.jpg";
+    TakeThumbnailRenderInfo info;
+    const std::string error = renderTakeThumbnail(created.format(), 512, thumbnail, 0, AbortableRenderInfoPtr(), &info);
+    if (hadTemp) {
+        qputenv("TMPDIR", previousTemp);
+    } else {
+        qunsetenv("TMPDIR");
+    }
+    ASSERT_EQ(std::string(), error);
+
+    EXPECT_EQ(3U, info.mipmapLevel);
+    EXPECT_FALSE(info.renderedRect.isNull());
+    EXPECT_LT(std::max(info.renderedRect.width(), info.renderedRect.height()), 1024) << "the render ran at the reduced level";
+    QImage jpeg;
+    ASSERT_TRUE(jpeg.load(QString::fromStdString(thumbnail)));
+    EXPECT_EQ(512, std::max(jpeg.width(), jpeg.height()));
+    EXPECT_EQ(info.width, jpeg.width());
+    EXPECT_EQ(info.height, jpeg.height());
+
+    EXPECT_EQ(std::vector<std::string>(1, thumbnail), filesUnder(tempFolder));
+    EXPECT_EQ(takeFiles, filesUnder(takeFolder));
+}
+
+TEST(PhotoThumbnailMipmapLevel, TheLevelIsTheSmallestImageStillAtLeastTheThumbnailsSize)
+{
+    EXPECT_EQ(3U, thumbnailMipmapLevel(5760, 512));
+    EXPECT_EQ(3U, thumbnailMipmapLevel(6000, 512));
+    EXPECT_EQ(1U, thumbnailMipmapLevel(1024, 512));
+    EXPECT_EQ(0U, thumbnailMipmapLevel(1023, 512));
+    EXPECT_EQ(0U, thumbnailMipmapLevel(512, 512));
+    EXPECT_EQ(0U, thumbnailMipmapLevel(100, 512));
+}
+
+TEST(PhotoThumbnailMipmapLevel, AnAnamorphicLongEdgeIsMeasuredAfterPixelAspectCorrection)
+{
+    const RectI anamorphic(0, 0, 2880, 1920);
+    EXPECT_EQ(2880, thumbnailDisplayLongEdge(anamorphic, 1.));
+    EXPECT_EQ(5760, thumbnailDisplayLongEdge(anamorphic, 2.));
+    EXPECT_EQ(2U, thumbnailMipmapLevel(thumbnailDisplayLongEdge(anamorphic, 1.), 512));
+    EXPECT_EQ(3U, thumbnailMipmapLevel(thumbnailDisplayLongEdge(anamorphic, 2.), 512));
+
+    const RectI squeezed(0, 0, 4000, 3000);
+    EXPECT_EQ(3000, thumbnailDisplayLongEdge(squeezed, 0.5));
+    EXPECT_EQ(2U, thumbnailMipmapLevel(thumbnailDisplayLongEdge(squeezed, 0.5), 512));
+}
+
 // The grey source goes through the take's Read into the working space; the thumbnail must then
 // show it as the Viewer does, through the project's display and view, not as a file colourspace.
 TEST_F(ThumbnailRendererFixture, TheThumbnailShowsTheTakeThroughTheViewersDisplayTransform)
@@ -988,6 +1121,258 @@ TEST_F(ThumbnailRendererFixture, TheChildsImageCacheHoldsAFixedBudgetWhateverThe
         EXPECT_EQ(PhotoThumbnailRenderer::kWorkerCacheBytes, appPTR->getApplicationsCachesMaximumMemoryBytes());
     }
     appPTR->setApplicationsCachesMaximumMemoryBytes(previous);
+}
+
+namespace {
+QByteArray
+fileBytes(const QString& path,
+          bool* exists)
+{
+    QFile file(path);
+    *exists = file.open(QIODevice::ReadOnly);
+
+    return *exists ? file.readAll() : QByteArray();
+}
+} // namespace
+
+// The child's Fast override must never reach the preferences file the user's own instances read.
+TEST_F(ThumbnailRendererFixture, TheChildDemosaicsZoomedOutFastWithoutSavingThePreference)
+{
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    const KnobChoicePtr knob = settings->getKnobByNameAndType<KnobChoice>("zoomedOutDemosaic");
+    ASSERT_TRUE(knob != nullptr);
+    const QString settingsFile = QSettings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME)).fileName();
+    bool existed = false;
+    const QByteArray original = fileBytes(settingsFile, &existed);
+    const bool previousSaveSettings = settings->getSaveSettings();
+    const int previousValue = knob->getValue();
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = std::filesystem::canonical(dir.path().toStdString()).string() + "/" + bayerFixture().file;
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::copy_file(bayerFixture().path(), image, ec)) << ec.message();
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+
+    settings->setSaveSettings(true);
+    knob->setValueFromID("full", 0);
+    settings->saveSetting(knob.get());
+    bool saved = false;
+    const QByteArray withFull = fileBytes(settingsFile, &saved);
+
+    applyWorkerSettings();
+    const bool fullAfter = settings->isZoomedOutDemosaicFull();
+    const bool savingAfter = settings->getSaveSettings();
+
+    bool loaded = false;
+    int demosaics = 0;
+    int fastDemosaics = 0;
+    {
+        PhotoScratchApp scratch;
+        Project::OpenTarget target;
+        QString refusal;
+        if (scratch.app() && Project::classifyOpenTarget(QString::fromStdString(created.format()), &target, &refusal)) {
+            const ProjectPtr project = scratch.app()->getProject();
+            loaded = project->loadProject(QString(), target.source);
+            NodesList nodes;
+            project->getNodes_recursive(nodes, true);
+            for (const NodePtr& node : nodes) {
+                if (node && node->getPluginID() == PLUGINID_NATRON_RAWDEMOSAIC) {
+                    ++demosaics;
+                    if (node->getEffectInstance()->supportsRenderScaleMaybe() == EffectInstance::eSupportsYes) {
+                        ++fastDemosaics;
+                    }
+                }
+            }
+        }
+    }
+    bool stillThere = false;
+    const QByteArray afterwards = fileBytes(settingsFile, &stillThere);
+
+    knob->setValue(previousValue);
+    settings->setSaveSettings(previousSaveSettings);
+    if (existed) {
+        QFile restore(settingsFile);
+        if (restore.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            restore.write(original);
+        }
+    } else {
+        QFile::remove(settingsFile);
+    }
+
+    EXPECT_TRUE(saved) << "Full reached " << settingsFile.toStdString();
+    EXPECT_FALSE(fullAfter);
+    EXPECT_FALSE(savingAfter);
+    EXPECT_TRUE(loaded);
+    EXPECT_GE(demosaics, 1);
+    EXPECT_EQ(demosaics, fastDemosaics);
+    EXPECT_EQ(saved, stillThere);
+    EXPECT_TRUE(withFull == afterwards) << "the preferences file changed";
+}
+
+namespace {
+bool
+sendAll(int fd,
+        const std::string& text)
+{
+    std::size_t sent = 0;
+    while (sent < text.size()) {
+        const ssize_t n = ::send(fd, text.data() + sent, text.size() - sent, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            return false;
+        }
+        sent += (std::size_t)n;
+    }
+
+    return true;
+}
+
+// The next line read from fd, without its newline; empty on end of stream or after timeoutMs.
+std::string
+readLineFrom(int fd,
+             std::string* buffer,
+             int timeoutMs)
+{
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    for (;;) {
+        const std::string::size_type newline = buffer->find('\n');
+        if (newline != std::string::npos) {
+            const std::string line = buffer->substr(0, newline);
+            buffer->erase(0, newline + 1);
+
+            return line;
+        }
+        const long long left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) {
+            return std::string();
+        }
+        pollfd wait = { fd, POLLIN, 0 };
+        if (::poll(&wait, 1, (int)left) <= 0) {
+            continue;
+        }
+        char chunk[256];
+        const ssize_t got = ::read(fd, chunk, sizeof(chunk));
+        if (got <= 0) {
+            return std::string();
+        }
+        buffer->append(chunk, (std::size_t)got);
+    }
+}
+
+std::string
+jobLine(const std::string& id,
+        const std::string& takeFile,
+        const std::string& outFile)
+{
+    return "JOB\t" + id + "\t" + QUrl::toPercentEncoding(QString::fromStdString(takeFile)).toStdString() + "\t"
+        + QUrl::toPercentEncoding(QString::fromStdString(outFile)).toStdString() + "\t512\t2\n";
+}
+
+// Keeps renders of this process on the CPU for its lifetime, as in the thumbnail child, and
+// restores the thread counts a job changes.
+class WorkerConditionsScope {
+public:
+    WorkerConditionsScope()
+        : _gpu(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("GPUComputeMode"))
+        , _gpuValue(_gpu ? _gpu->getValue() : 0)
+        , _threads(appPTR->getCurrentSettings()->getNumberOfThreads())
+    {
+        OIIO::getattribute("threads", _oiioThreads);
+        OIIO::getattribute("exr_threads", _exrThreads);
+        if (_gpu) {
+            _gpu->setValueFromID("off", 0);
+        }
+    }
+
+    ~WorkerConditionsScope()
+    {
+        if (_gpu) {
+            _gpu->setValue(_gpuValue);
+        }
+        if (appPTR->getCurrentSettings()->getNumberOfThreads() != _threads) {
+            appPTR->setNumberOfThreads(_threads);
+        }
+        OIIO::attribute("threads", _oiioThreads);
+        OIIO::attribute("exr_threads", _exrThreads);
+    }
+
+    WorkerConditionsScope(const WorkerConditionsScope&) = delete;
+    WorkerConditionsScope& operator=(const WorkerConditionsScope&) = delete;
+
+private:
+    KnobChoicePtr _gpu;
+    int _gpuValue;
+    int _threads;
+    int _oiioThreads = 0;
+    int _exrThreads = 0;
+};
+} // namespace
+
+// The parent plays its part on a thread of its own, since the worker loop renders on the main
+// thread; it only records what it reads, and the checks run once the loop has returned.
+TEST_F(ThumbnailRendererFixture, TheChildCancelsTheJobItRendersAndRendersTheNextOne)
+{
+    QTemporaryDir slowDir;
+    QTemporaryDir fastDir;
+    ASSERT_TRUE(slowDir.isValid());
+    ASSERT_TRUE(fastDir.isValid());
+    Library slow;
+    makeLibrary(slowDir, &slow, 512, 512);
+    if (HasFatalFailure()) {
+        return;
+    }
+    insertMedian(slow, 60);
+    if (HasFatalFailure()) {
+        return;
+    }
+    Library fast;
+    makeLibrary(fastDir, &fast);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const std::string slowOut = std::filesystem::canonical(slowDir.path().toStdString()).string() + "/slow.jpg";
+    const std::string fastOut = std::filesystem::canonical(fastDir.path().toStdString()).string() + "/fast.jpg";
+
+    WorkerConditionsScope conditions;
+    int ends[2] = { -1, -1 };
+    ASSERT_EQ(0, ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends));
+    const int parentEnd = ends[0];
+
+    std::string cancelReply;
+    long long cancelMs = -1;
+    std::string nextReply;
+    std::thread parent([&]() {
+        std::string buffer;
+        if (!sendAll(parentEnd, jobLine("1", slow.image + ".v001.ntpz", slowOut))) {
+            ::shutdown(parentEnd, SHUT_WR);
+
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        const std::chrono::steady_clock::time_point cancelled = std::chrono::steady_clock::now();
+        sendAll(parentEnd, "CANCEL\t1\n");
+        cancelReply = readLineFrom(parentEnd, &buffer, 60000);
+        cancelMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - cancelled).count();
+        if (!cancelReply.empty() && sendAll(parentEnd, jobLine("2", fast.image + ".v001.ntpz", fastOut))) {
+            nextReply = readLineFrom(parentEnd, &buffer, 120000);
+        }
+        ::shutdown(parentEnd, SHUT_WR);
+    });
+    const int exitCode = runPhotoThumbnailWorkerOn(ends[1]);
+    parent.join();
+    ::close(parentEnd);
+
+    EXPECT_EQ(0, exitCode);
+    EXPECT_EQ(std::string("CANCELLED\t1"), cancelReply) << "an OK means the take rendered within 0.5 s and is not slow enough";
+    EXPECT_GE(cancelMs, 0);
+    EXPECT_LT(cancelMs, 2000) << "the cancel took " << cancelMs << " ms";
+    EXPECT_FALSE(QFileInfo::exists(QString::fromStdString(slowOut))) << "a cancelled job writes no thumbnail";
+    EXPECT_EQ(0u, nextReply.rfind("OK\t2\t", 0)) << nextReply;
+    EXPECT_TRUE(QFileInfo::exists(QString::fromStdString(fastOut)));
 }
 
 TEST_F(ThumbnailRendererFixture, AVisibleRequestIsServedBeforeWaitingBackgroundRequests)
@@ -1116,11 +1501,15 @@ TEST_F(ThumbnailRendererFixture, AVisibleRequestTakesTheChildFromABackgroundRend
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     Library library;
-    makeLibrary(dir, &library);
+    makeLibrary(dir, &library, 512, 512);
     if (HasFatalFailure()) {
         return;
     }
     ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, "b", std::string(), nullptr));
+    insertMedian(library, 20, "b");
+    if (HasFatalFailure()) {
+        return;
+    }
     std::vector<PhotoCatalog::TakeRow> takes;
     ASSERT_EQ(std::string(), library.catalog->takesOfImage(library.imageId, &takes));
     std::int64_t takeB = 0;
@@ -1169,9 +1558,75 @@ TEST_F(ThumbnailRendererFixture, AVisibleRequestTakesTheChildFromABackgroundRend
     EXPECT_EQ(PhotoThumbnailRenderer::workerRenderThreads(), visibleThreads);
     EXPECT_EQ(PhotoThumbnailRenderer::workerRenderThreads(), visibleWorkerThreads) << "the child's thread pool follows the visible job";
     EXPECT_EQ(1, backgroundWorkerThreads) << "the child's thread pool follows the background job";
-    EXPECT_GE(renderer.workerStartCount(), 2) << "the background render's child was ended";
-    EXPECT_TRUE(waitUntil([&]() { return !processExists(backgroundPid); }, 15000)) << "the interrupted child " << backgroundPid << " is gone";
+    EXPECT_EQ(1, renderer.workerStartCount()) << "the cancelled background job left its child to the visible request";
+    EXPECT_EQ(backgroundPid, renderer.workerPid());
+    EXPECT_FALSE(processEnded(backgroundPid)) << "the interrupted child " << backgroundPid << " is still running";
     EXPECT_EQ(0, renderer.backgroundQueued());
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+// The test stops the child itself, so the renderer does not know to wake it and the cancel is never
+// read.
+TEST_F(ThumbnailRendererFixture, AChildThatIgnoresTheCancelIsKilled)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library, 512, 512);
+    if (HasFatalFailure()) {
+        return;
+    }
+    ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, "b", std::string(), nullptr));
+    insertMedian(library, 20, "b");
+    if (HasFatalFailure()) {
+        return;
+    }
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ(std::string(), library.catalog->takesOfImage(library.imageId, &takes));
+    std::int64_t takeB = 0;
+    for (const PhotoCatalog::TakeRow& take : takes) {
+        if (take.name == "b") {
+            takeB = take.id;
+        }
+    }
+    ASSERT_NE(0, takeB);
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setPreemptGraceMs(0);
+    renderer.setCatalog(library.catalog.get());
+
+    std::vector<qlonglong> readyOrder;
+    QString failure;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong requestedTakeId, qlonglong, const QByteArray&) { readyOrder.push_back(requestedTakeId); });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) { failure = error; });
+
+    renderer.requestBackground(library.imageId, takeB);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || !readyOrder.empty() || !failure.isEmpty(); }, 120000));
+    ASSERT_TRUE(readyOrder.empty()) << "the background take rendered before the child could be stopped";
+    ASSERT_TRUE(failure.isEmpty()) << failure.toStdString();
+    const qint64 backgroundPid = renderer.workerPid();
+    ASSERT_GT(backgroundPid, 0);
+    ASSERT_EQ(0, ::kill(static_cast<pid_t>(backgroundPid), SIGSTOP));
+
+    QElapsedTimer clock;
+    clock.start();
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    EXPECT_TRUE(waitUntil([&]() { return !readyOrder.empty() || !failure.isEmpty(); }, 240000));
+    const qint64 visibleMs = clock.elapsed();
+    EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
+    ASSERT_FALSE(readyOrder.empty());
+    EXPECT_EQ(PhotoThumbnailRenderer::kDefaultTake, readyOrder[0]);
+    EXPECT_GE(visibleMs, PhotoThumbnailRenderer::kCancelTimeoutMs) << "the visible request waited for the cancel to time out";
+    EXPECT_GE(renderer.workerStartCount(), 2) << "the silent child was replaced";
+    EXPECT_NE(backgroundPid, renderer.workerPid());
+    EXPECT_TRUE(waitUntil([&]() { return processEnded(backgroundPid); }, 15000)) << "the silent child " << backgroundPid << " was killed";
+    EXPECT_TRUE(waitUntil([&]() { return readyOrder.size() >= 2 || !failure.isEmpty(); }, 240000));
+    EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
+    ASSERT_EQ(2u, readyOrder.size());
+    EXPECT_EQ(takeB, readyOrder[1]) << "the background request is served once the visible one is";
 
     QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
     renderer.setCatalog(nullptr);
@@ -1182,12 +1637,16 @@ TEST_F(ThumbnailRendererFixture, ABackgroundRenderPreemptedTwiceIsLeftToFinish)
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     Library library;
-    makeLibrary(dir, &library);
+    makeLibrary(dir, &library, 512, 512);
     if (HasFatalFailure()) {
         return;
     }
     for (const char* name : { "b", "c", "d" }) {
         ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, name, std::string(), nullptr));
+    }
+    insertMedian(library, 20, "b");
+    if (HasFatalFailure()) {
+        return;
     }
     std::vector<PhotoCatalog::TakeRow> takes;
     ASSERT_EQ(std::string(), library.catalog->takesOfImage(library.imageId, &takes));

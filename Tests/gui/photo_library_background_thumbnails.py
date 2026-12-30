@@ -11,6 +11,9 @@ imports them (which records their takes) and rescans, with the grid never scroll
     while a second fill runs;
   - the child process runs at nice 19, and is stopped (state T) while a viewer renders and runs again
     afterwards;
+  - a Regenerate on a tile on screen while a slow take renders in the background is served first, by
+    the same child, with no event-loop gap over MAX_GAP_MS;
+  - the CR2 fixture's main take, opened from the Library, gets its tile within RAW_TILE_BOUND_S;
   - saving a take with a visibly different graph refreshes its tile with no interaction;
   - the Library menu's Background Thumbnails action and the photoBackgroundThumbnails Preferences knob
     follow each other; with the option off, Regenerate Thumbnails on a tile that is not on screen
@@ -40,8 +43,11 @@ WATCHDOG_S = 840
 IMAGE_COUNT = 100
 IMAGE_WIDTH = 256
 IMAGE_HEIGHT = 170
-BIG_WIDTH = 3000
-BIG_HEIGHT = 2000
+# An image no longer than the thumbnail renders at full size, so render scale cannot speed up its
+# take: the Median keeps it slow in the child, which renders on the CPU.
+BIG_SIZE = 512
+BIG_TAKE_MEDIAN = 60
+VIEWER_MEDIAN = 20
 IMPORT_TIMEOUT_S = 120.0
 RESCAN_TIMEOUT_S = 120.0
 FILL_START_TIMEOUT_S = 120.0
@@ -55,8 +61,10 @@ MAX_SCROLL_S = 60.0
 ENOUGH_RENDERED = 10
 OFF_QUIET_MS = 4000
 VIEWER_TIMEOUT_S = 40.0
-BIG_TAKE_BLUR = 300.0
-VIEWER_BLUR = 100.0
+TAKEOVER_TIMEOUT_S = 60.0
+RAW_FIXTURE = "canon-eos-5d-mark-iii.cr2"
+RAW_TIMEOUT_S = 120.0
+RAW_TILE_BOUND_S = 30.0
 WIGGLE_EVERY_TICKS = 5
 EDIT_DARK = 0.1
 EDIT_LIGHT = 0.5
@@ -81,6 +89,8 @@ try:
 
     import guitest as gt
     from guitest import check, report, require
+
+    import shutil
 
     import faulthandler
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
@@ -212,7 +222,7 @@ try:
         big_folder = os.path.join(root, "big")
         os.makedirs(big_folder, exist_ok=True)
         big_image = os.path.join(big_folder, "big.jpg")
-        big = QImage(BIG_WIDTH, BIG_HEIGHT, QImage.Format_RGB32)
+        big = QImage(BIG_SIZE, BIG_SIZE, QImage.Format_RGB32)
         big.fill(QColor(200, 120, 40))
         require(big.save(big_image, "JPEG"), "write " + big_image)
         catalog_path = os.path.join(root, "library.ntcat")
@@ -567,18 +577,18 @@ try:
         gt.section("the child stops while a viewer renders")
         # The renderer only stops a child whose job outlives its first viewer check, and starts no job
         # while a viewer renders, so the stop needs a job that is already running and runs for seconds:
-        # the big image blurred at full size, rendered from a take of its own.
+        # the big image through a wide Median, rendered from a take of its own.
         ok = yield ("until", lambda: remaining() == 0 and idle(), FILL_TIMEOUT_S)
         require(ok, "the earlier background work is done (%r)" % status.text())
         big_read = hold(app.createReader(big_image))
-        blur = hold(app.createNode("Blur"))
-        require(big_read is not None and blur is not None, "create the big Read and a Blur", gt.plugin_problem("Blur"))
-        require(blur.connectInput(0, big_read), "wire the big Read to the Blur")
-        size = hold(blur.getParam("size"))
-        require(size is not None, "the Blur has a size")
-        size.set(BIG_TAKE_BLUR, BIG_TAKE_BLUR)
+        median = hold(app.createNode("Median"))
+        require(big_read is not None and median is not None, "create the big Read and a Median", gt.plugin_problem("Median"))
+        require(median.connectInput(0, big_read), "wire the big Read to the Median")
+        size = hold(median.getParam("size"))
+        require(size is not None, "the Median has a size")
+        size.set(BIG_TAKE_MEDIAN)
         output.disconnectInput(0)
-        require(output.connectInput(0, blur), "wire the Blur to the RenderOutput")
+        require(output.connectInput(0, median), "wire the Median to the RenderOutput")
         require(app.saveProjectAs(big_image + ".v001.ntpz"), "save the big image's take")
         viewer = hold(app.getNode("Viewer1") or app.createNode("Viewer"))
         require(viewer is not None, "the project has a Viewer")
@@ -600,7 +610,7 @@ try:
 
         ok = yield ("until", lambda: worker_state() == "R", FILL_START_TIMEOUT_S)
         require(ok, "the child is rendering the big take before the viewer renders (%r)" % (find_worker(),))
-        require(viewer.connectInput(0, blur), "wire the Blur to the Viewer")
+        require(viewer.connectInput(0, median), "wire the Median to the Viewer")
         seen_stopped = False
         ticks = 0
         wiggle = 0
@@ -609,8 +619,7 @@ try:
             if ticks % WIGGLE_EVERY_TICKS == 0:
                 wiggle += 1
                 # A size never used before, so the viewer renders rather than showing a cached frame.
-                value = VIEWER_BLUR + 0.5 * wiggle
-                size.set(value, value)
+                size.set(VIEWER_MEDIAN + wiggle)
             ticks += 1
             found = find_worker()
             if found is not None and found[1] == "T":
@@ -627,6 +636,105 @@ try:
         check(ok, "the task leaves the Progress panel once the child exits on idle (%d rows, worker %r)"
               % (len(thumbnail_task_rows()), find_worker()))
         check(panel.property("natronPhotoLibraryThumbnailTask") is False, "the panel reports no thumbnail task")
+
+        gt.section("a visible request takes the child from a background render")
+
+        def big_row():
+            return next((r for r in range(model.rowCount())
+                         if str(model.data(model.index(r, 0), FILE_NAME_ROLE)) == "big.jpg"
+                         and (model.data(model.index(r, 0), ROLE_BASE + 10) or 0) > 0), -1)
+
+        slow_row = big_row()
+        require(slow_row >= 0, "the grid has the big image's row")
+        # Only a tile off screen is regenerated in the background.
+        if on_screen(slow_row):
+            bar.setValue(bar.maximum() if bar.value() == 0 else 0)
+            view.viewport().repaint()
+            yield ("sleep", SETTLE_MS)
+        require(not on_screen(slow_row), "the big image's tile is off screen")
+        shown = [r for r in range(model.rowCount()) if fully_on_screen(r) and r != slow_row]
+        require(shown, "a tile is fully on screen")
+        visible_row = shown[0]
+        view.selectionModel().select(model.index(slow_row, 0), QItemSelectionModel.ClearAndSelect)
+        yield ("sleep", SETTLE_MS)
+        regenerate.trigger()
+        ok = yield ("until", lambda: worker_state() == "R" and remaining() > 0, FILL_START_TIMEOUT_S)
+        require(ok, "the child renders the big take in the background (%r, %r)" % (find_worker(), status.text()))
+        takeover_pid = find_worker()[0]
+        rendered_before = rendered()
+        view.selectionModel().select(model.index(visible_row, 0), QItemSelectionModel.ClearAndSelect)
+        regenerate.trigger()
+        view.viewport().update()
+        takeover_gaps = []
+        pids = set()
+        background_left = None
+        start = time.time()
+        last = start
+        while time.time() - start < TAKEOVER_TIMEOUT_S:
+            now = time.time()
+            takeover_gaps.append((now - last) * 1000.0)
+            last = now
+            found = find_worker()
+            if found is not None:
+                pids.add(found[0])
+            if rendered() > rendered_before:
+                background_left = remaining()
+                break
+            yield ("sleep", TICK_MS)
+        takeover_gaps = takeover_gaps[1:]
+        takeover_s = time.time() - start
+        report("NOTE visible during background %.1f s, max gap %.1f ms" % (takeover_s, max(takeover_gaps or [0.0])))
+        require(rendered() > rendered_before, "the visible tile renders while the big take is pending")
+        check(background_left is not None and background_left > 0,
+              "the visible tile renders before the big take (%r left)" % background_left)
+        check(pids == {takeover_pid}, "the same child serves both (%d, seen %r)" % (takeover_pid, sorted(pids)))
+        check(max(takeover_gaps or [0.0]) <= MAX_GAP_MS, "no event-loop gap over %.0f ms during the take-over (max %.1f ms)"
+              % (MAX_GAP_MS, max(takeover_gaps or [0.0])))
+        view.clearSelection()
+        ok = yield ("until", lambda: remaining() == 0 and idle(), FILL_TIMEOUT_S)
+        check(ok, "the big take finishes after the take-over (%r)" % status.text())
+        check(find_worker() is None or find_worker()[0] == takeover_pid,
+              "the big take finished on the same child (%r)" % (find_worker(),))
+
+        gt.section("a raw take's thumbnail")
+        fixture = os.path.join(gt.FIXTURES, "raw", RAW_FIXTURE)
+        # A checkout without Git LFS has pointer files, which no reader decodes.
+        if os.path.exists(fixture) and os.path.getsize(fixture) > (1 << 20):
+            raw_folder = os.path.join(root, "raw")
+            os.makedirs(raw_folder, exist_ok=True)
+            raw_name = "raw.cr2"
+            shutil.copyfile(fixture, os.path.join(raw_folder, raw_name))
+            # Opening the take replaces the project, which must not ask whether to save it.
+            require(app.saveProjectAs(os.path.join(gt.OUT, "photo_library_background_thumbnails_before_raw.ntpz")),
+                    "save the project before opening the raw take")
+            rows_before = panel.property("natronPhotoLibraryRows") or 0
+            yield from gt.run_modal(import_photos, "PhotoImportDialog",
+                                    lambda d: d.findChild(QListWidget, "photoImportSources").addItem(raw_folder),
+                                    timeout_s=60.0)
+            ok = yield ("until", lambda: (panel.property("natronPhotoLibraryRows") or 0) > rows_before and idle(), IMPORT_TIMEOUT_S)
+            require(ok, "the raw image is imported (%r rows)" % panel.property("natronPhotoLibraryRows"))
+            raw_row = next((r for r in range(model.rowCount())
+                            if str(model.data(model.index(r, 0), FILE_NAME_ROLE)) == raw_name), -1)
+            require(raw_row >= 0, "the grid lists the raw image")
+            view.scrollTo(model.index(raw_row, 0))
+            yield ("sleep", SETTLE_MS)
+            rendered_before = rendered()
+            view.doubleClicked.emit(model.index(raw_row, 0))
+            ok = yield ("until", lambda: "%s - main - v001" % raw_name in gui.windowTitle(), RAW_TIMEOUT_S)
+            require(ok, "the double-click opens the raw's main take (title %r)" % gui.windowTitle())
+            start = time.time()
+            view.scrollTo(model.index(raw_row, 0))
+            view.viewport().update()
+            ok = yield ("until", lambda: rendered() > rendered_before, RAW_TIMEOUT_S)
+            raw_s = time.time() - start
+            report("NOTE raw take thumbnail %.1f s after the take opened" % raw_s)
+            check(ok, "the raw take's tile renders (%d failed)" % failed())
+            check(raw_s <= RAW_TILE_BOUND_S, "the raw take's tile renders within %.0f s (%.1f s)" % (RAW_TILE_BOUND_S, raw_s))
+            check(failed() == 0, "the raw take did not fail to render (%d)" % failed())
+            ok = yield ("until", lambda: remaining() == 0 and idle(), FILL_TIMEOUT_S)
+            check(ok, "the Library is idle after the raw take (%r)" % status.text())
+        else:
+            report("NOTE skipped the raw take thumbnail: %s is not checked out" % fixture)
 
         gt.section("quitting leaves no child behind")
         # The viewer section edited the project after its last save, and quitting with unsaved

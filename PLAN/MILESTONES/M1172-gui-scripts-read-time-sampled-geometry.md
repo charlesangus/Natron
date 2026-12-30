@@ -8,7 +8,7 @@ Candidates (untimed `GetPointsAttr().Get()`; check which read written stages vs 
 
 ## Phase 1172.1 - Scripts
 
-- [ ] M1172.P1.T1 Read written-stage geometry at its frame
+- [x] M1172.P1.T1 Read written-stage geometry at its frame
   - files: Tests/gui/*.py listed above (and any others found)
   - approach: find every read of points/attributes from a USDWrite-written stage without a time code; read at the written frame (`Get(Usd.TimeCode(frame))`, or the stage's start time for single-frame writes). Live-stage reads stay. Run each changed script locally with gui-local.sh against an AppImage that has F68.
   - verify: each changed script passes its non-timing checks locally.
@@ -18,3 +18,4 @@ Candidates (untimed `GetPointsAttr().Get()`; check which read written stages vs 
 
 ## Decisions
 - Claimed 2026-12-30 by natron-executor-4 (test reliability; user rule that flake and test-reliability milestones are this PM's).
+- M1172.P1.T1 in 34cb10d74e: timed reads in m402, m405_particles, m405_user_path, m406, m407, m412, m847, particle_kernel_graph_workflow; m402 and m412 confirmed failing before. m419, m609, m586, scene_primitives pass unchanged; m417's 'Storm draws the volume at the centre' fails locally unchanged (render check, not a read). Gate 52740881519 on gate 4's build (52726344477).

@@ -311,6 +311,9 @@ try:
         check(record["ticks"] > 0 and record["maxGapMs"] < limit_ms,
               "%s: every main-thread gap is under %d ms (max %.1f ms, %d ticks)" % (name, limit_ms, record["maxGapMs"], record["ticks"]))
         check(frames >= min_frames, "%s: the viewer shows %d new pictures during the drag (want %d)" % (name, frames, min_frames))
+        # A picture holds through the settle's reads while a slow render runs, so the settle would
+        # take the pre-drag picture as the settled one.
+        yield ("until", lambda: difference(picture(tab), before) > MATCH_TOLERANCE, RENDER_TIMEOUT_S)
         rotated = yield from settled_picture(tab)
         record["afterDragMaxDiff"] = difference(before, rotated)
         check(record["afterDragMaxDiff"] > MATCH_TOLERANCE, "%s: turning the lights changes the settled picture (by %d)"

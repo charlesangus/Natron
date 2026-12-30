@@ -29,6 +29,7 @@
 #include <list>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -46,10 +47,12 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/RFV/RFVSet.h"
@@ -113,6 +116,8 @@ protected:
 
     virtual void TearDown() OVERRIDE
     {
+        FileStampRegistry::setSessionStampForTesting(0);
+        Node::invalidateAllHashes();
         project()->reset(false, true);
         BaseTest::TearDown();
     }
@@ -210,6 +215,32 @@ protected:
                                            const std::string& value)
     {
         return RenderContext::Builder().set(RenderContextName::plain(name), std::string(value)).build();
+    }
+
+    NodePtr createGrade()
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GRADE), PLUGIN_MAJOR_NATRON_GRADE);
+        EXPECT_TRUE(bool(node));
+
+        return node;
+    }
+
+    // What a render of node under the empty context is cached by: its hash with its context key
+    // folded in, the key itself going to contextKey.
+    static U64 renderKeyOf(const NodePtr& node,
+                           U64* contextKey)
+    {
+        const U64 key = restrictContextToNode(RenderContextPtr(), node, nullptr);
+        *contextKey = key;
+
+        return mixRenderContextKey(node->getHashValue(), key);
+    }
+
+    // The keys as a later launch, which draws another session stamp, makes them.
+    static void actAsAnotherLaunch(U64 sessionStamp)
+    {
+        FileStampRegistry::setSessionStampForTesting(sessionStamp);
+        Node::invalidateAllHashes();
     }
 };
 
@@ -464,4 +495,281 @@ TEST_F(NativeReadPathVariableContextTest, UpstreamFileListsAreSharedAlongAChain)
     const std::shared_ptr<const std::vector<KnobFileWPtr>> middle = first->getUpstreamPathVariableFiles();
     EXPECT_EQ(below.get(), middle.get());
     EXPECT_EQ(below.get(), read->getUpstreamPathVariableFiles().get());
+}
+
+// Below a Set the file read at the overridden path keys every node, by its stamp: another launch
+// keys them the same while the file is unchanged, so it finds what an earlier one cached on disk.
+TEST_F(NativeReadPathVariableContextTest, NodesBelowASetKeepTheirKeysInAnotherLaunch)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(writeSolid(dir, "A", 0.25f));
+    ASSERT_TRUE(writeSolid(dir, "B", 0.75f));
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    NodePtr set = createStringSet("shot", "B");
+    NodePtr grade = createGrade();
+    ASSERT_TRUE(read && set && grade);
+    connectNodes(read, set, 0, true);
+    connectNodes(set, grade, 0, true);
+
+    U64 gradeContext = 0;
+    U64 setContext = 0;
+    const U64 gradeKey = renderKeyOf(grade, &gradeContext);
+    const U64 setKey = renderKeyOf(set, &setContext);
+    EXPECT_NE(0u, gradeContext);
+    EXPECT_NE(0u, setContext);
+
+    actAsAnotherLaunch(0x5e55102u);
+    U64 laterContext = 0;
+    EXPECT_EQ(gradeKey, renderKeyOf(grade, &laterContext));
+    EXPECT_EQ(gradeContext, laterContext);
+    EXPECT_EQ(setKey, renderKeyOf(set, &laterContext));
+    EXPECT_EQ(setContext, laterContext);
+}
+
+// A file rewritten at the overridden path re-keys the nodes below the Set once its stamp is taken
+// again, as a Reload does.
+TEST_F(NativeReadPathVariableContextTest, ARewriteAtTheOverriddenPathRekeysTheNodesBelowTheSet)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(writeSolid(dir, "A", 0.25f));
+    ASSERT_TRUE(writeSolid(dir, "B", 0.75f));
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    NodePtr set = createStringSet("shot", "B");
+    NodePtr grade = createGrade();
+    ASSERT_TRUE(read && set && grade);
+    connectNodes(read, set, 0, true);
+    connectNodes(set, grade, 0, true);
+
+    U64 before = 0;
+    const U64 keyBefore = renderKeyOf(grade, &before);
+    ASSERT_NE(0u, before);
+    ASSERT_TRUE(writeSolid(dir, "B", 0.5f, 2 * kSize));
+    fileKnob(read)->invalidateFileStamp();
+    U64 after = 0;
+    EXPECT_NE(keyBefore, renderKeyOf(grade, &after));
+    EXPECT_NE(before, after);
+}
+
+// The file at the project's path is not what the nodes below the Set read: rewriting it leaves
+// their context keys alone. It is in the Read's own hash, which they fold in, as before.
+TEST_F(NativeReadPathVariableContextTest, ARewriteAtTheProjectPathLeavesTheContextKeysBelowTheSet)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(writeSolid(dir, "A", 0.25f));
+    ASSERT_TRUE(writeSolid(dir, "B", 0.75f));
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    NodePtr set = createStringSet("shot", "B");
+    NodePtr grade = createGrade();
+    ASSERT_TRUE(read && set && grade);
+    connectNodes(read, set, 0, true);
+    connectNodes(set, grade, 0, true);
+
+    U64 before = 0;
+    (void)renderKeyOf(grade, &before);
+    ASSERT_NE(0u, before);
+    ASSERT_TRUE(writeSolid(dir, "A", 0.5f, 2 * kSize));
+    fileKnob(read)->invalidateFileStamp();
+    U64 after = 0;
+    (void)renderKeyOf(grade, &after);
+    EXPECT_EQ(before, after);
+}
+
+// Under two nested Sets the inner one names the file read: the outer one's value never reaches the
+// Read, and the node below both keys by the inner one's file through the outer one's key.
+TEST_F(NativeReadPathVariableContextTest, NestedSetsKeyBelowByTheInnerSetsFile)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(writeSolid(dir, "A", 0.25f));
+    ASSERT_TRUE(writeSolid(dir, "B", 0.75f));
+    ASSERT_TRUE(writeSolid(dir, "C", 0.5f));
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    NodePtr inner = createStringSet("shot", "B");
+    NodePtr outer = createStringSet("shot", "C");
+    NodePtr grade = createGrade();
+    ASSERT_TRUE(read && inner && outer && grade);
+    connectNodes(read, inner, 0, true);
+    connectNodes(inner, outer, 0, true);
+    connectNodes(outer, grade, 0, true);
+
+    U64 context = 0;
+    const U64 key = renderKeyOf(grade, &context);
+    ASSERT_NE(0u, context);
+
+    actAsAnotherLaunch(0x5e55103u);
+    U64 later = 0;
+    EXPECT_EQ(key, renderKeyOf(grade, &later));
+    EXPECT_EQ(context, later);
+
+    ASSERT_TRUE(writeSolid(dir, "C", 0.125f, 2 * kSize));
+    fileKnob(read)->invalidateFileStamp();
+    (void)renderKeyOf(grade, &later);
+    EXPECT_EQ(context, later);
+
+    ASSERT_TRUE(writeSolid(dir, "B", 0.125f, 2 * kSize));
+    fileKnob(read)->invalidateFileStamp();
+    (void)renderKeyOf(grade, &later);
+    EXPECT_NE(context, later);
+}
+
+// A Set of a project variable no path upstream spells changes no file read: the nodes below it get
+// no context key, in this launch or another.
+TEST_F(NativeReadPathVariableContextTest, ASetOfAVariableNoPathSpellsLeavesTheKeysBelowIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(writeSolid(dir, "A", 0.25f));
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+    ASSERT_TRUE(bool(project()->addPathVariable("seq", "S", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    NodePtr set = createStringSet("seq", "T");
+    NodePtr grade = createGrade();
+    ASSERT_TRUE(read && set && grade);
+    connectNodes(read, set, 0, true);
+    connectNodes(set, grade, 0, true);
+
+    U64 context = 0;
+    const U64 key = renderKeyOf(grade, &context);
+    EXPECT_EQ(0u, context);
+    EXPECT_TRUE(grade->getUpstreamKeyOverlays()->empty());
+
+    actAsAnotherLaunch(0x5e55104u);
+    U64 later = 0;
+    EXPECT_EQ(key, renderKeyOf(grade, &later));
+    EXPECT_EQ(0u, later);
+}
+
+// A static Set gives the same context to key by as it requests its input under at any time; an
+// animated declaration is a binding in it.
+TEST_F(NativeReadPathVariableContextTest, ASetsKeyContextHoldsAtEveryTime)
+{
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr set = createStringSet("shot", "B");
+    ASSERT_TRUE(bool(set));
+    const EffectInstancePtr effect = set->getEffectInstance();
+    ASSERT_TRUE(bool(effect));
+
+    RenderContextPtr forKey;
+    ASSERT_TRUE(effect->getInputContextForKey(0, RenderContext::empty(), &forKey));
+    ASSERT_TRUE(forKey != nullptr);
+    EXPECT_FALSE(effect->getInputContextForKey(1, RenderContext::empty(), nullptr));
+    for (double time : { 1., 10. }) {
+        std::vector<RenderContextPtr> contexts;
+        ASSERT_TRUE(effect->getInputContexts(0, time, ViewIdx(0), RenderContext::empty(), &contexts));
+        ASSERT_EQ(1u, contexts.size());
+        EXPECT_EQ(forKey->hash(), contexts.front()->hash()) << "at " << time;
+    }
+
+    KnobString* value = dynamic_cast<KnobString*>(set->getKnobByName("shot").get());
+    ASSERT_TRUE(value != NULL);
+    value->setValueAtTime(1., std::string("B"), ViewSpec::all(), 0);
+    value->setValueAtTime(10., std::string("C"), ViewSpec::all(), 0);
+    ASSERT_TRUE(effect->getInputContextForKey(0, RenderContext::empty(), &forKey));
+    ASSERT_TRUE(forKey != nullptr);
+    const RenderContextValue* shot = forKey->find(RenderContextName::plain("shot"));
+    ASSERT_TRUE(shot != nullptr);
+    EXPECT_TRUE(std::holds_alternative<RenderContextBinding>(*shot));
+}
+
+// Each node lists the nearest Sets upstream it keys by: none beyond the first on a path, none that
+// sets a variable no path reads, and one shared empty list along a chain without any.
+TEST_F(NativeReadPathVariableContextTest, NodesListTheNearestKeyingSetsUpstream)
+{
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+    ASSERT_TRUE(bool(project()->addPathVariable("seq", "S", &error))) << error;
+    ASSERT_TRUE(bool(project()->addPathVariable("other", "O", &error))) << error;
+
+    NodePtr read = createRead("/nowhere/[seq]/[shot]/img.exr");
+    NodePtr setA = createStringSet("shot", "B");
+    NodePtr middle = createGrade();
+    NodePtr setB = createStringSet("seq", "T");
+    NodePtr grade = createGrade();
+    ASSERT_TRUE(read && setA && middle && setB && grade);
+    connectNodes(read, setA, 0, true);
+    connectNodes(setA, middle, 0, true);
+    connectNodes(middle, setB, 0, true);
+    connectNodes(setB, grade, 0, true);
+
+    const Node::KeyOverlaysPtr belowB = grade->getUpstreamKeyOverlays();
+    ASSERT_TRUE(belowB != nullptr);
+    ASSERT_EQ(1u, belowB->size());
+    EXPECT_EQ(setB.get(), belowB->front().node.lock().get());
+    EXPECT_EQ(0, belowB->front().inputNb);
+    const Node::KeyOverlaysPtr belowA = middle->getUpstreamKeyOverlays();
+    ASSERT_TRUE(belowA != nullptr);
+    ASSERT_EQ(1u, belowA->size());
+    EXPECT_EQ(setA.get(), belowA->front().node.lock().get());
+
+    NodePtr plainRead = createRead("/nowhere/[shot]/img.exr");
+    NodePtr unread = createStringSet("other", "P");
+    NodePtr first = createGrade();
+    NodePtr second = createGrade();
+    ASSERT_TRUE(plainRead && unread && first && second);
+    connectNodes(plainRead, unread, 0, true);
+    connectNodes(unread, first, 0, true);
+    connectNodes(first, second, 0, true);
+    const Node::KeyOverlaysPtr none = second->getUpstreamKeyOverlays();
+    ASSERT_TRUE(none != nullptr);
+    EXPECT_TRUE(none->empty());
+    EXPECT_EQ(none.get(), first->getUpstreamKeyOverlays().get());
+    EXPECT_EQ(none.get(), plainRead->getUpstreamKeyOverlays().get());
+}
+
+// An animated declaration names a file per frame, which a key cannot list without evaluating it:
+// the nodes below such a Set key for this launch only.
+TEST_F(NativeReadPathVariableContextTest, AnAnimatedSetKeysTheNodesBelowItForThisLaunchOnly)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(writeSolid(dir, "A", 0.25f));
+    ASSERT_TRUE(writeSolid(dir, "B", 0.75f));
+    ASSERT_TRUE(writeSolid(dir, "C", 0.5f));
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    NodePtr set = createStringSet("shot", "B");
+    NodePtr grade = createGrade();
+    ASSERT_TRUE(read && set && grade);
+    KnobString* value = dynamic_cast<KnobString*>(set->getKnobByName("shot").get());
+    ASSERT_TRUE(value != NULL);
+    value->setValueAtTime(1., std::string("B"), ViewSpec::all(), 0);
+    value->setValueAtTime(10., std::string("C"), ViewSpec::all(), 0);
+    connectNodes(read, set, 0, true);
+    connectNodes(set, grade, 0, true);
+
+    U64 context = 0;
+    const U64 key = renderKeyOf(grade, &context);
+    ASSERT_NE(0u, context);
+
+    actAsAnotherLaunch(0x5e55105u);
+    U64 later = 0;
+    EXPECT_NE(key, renderKeyOf(grade, &later));
+    EXPECT_NE(context, later);
 }

@@ -462,6 +462,10 @@ CardProject25D::initializeKnobs()
 
         KnobDoublePtr uvOffset = createKnob<KnobDouble>(tr("%1 UV Offset").arg(prefix), 2);
         uvOffset->setName(offsetName);
+        for (int d = 0; d < 2; ++d) {
+            uvOffset->setDisplayMinimum(-1., d);
+            uvOffset->setDisplayMaximum(1., d);
+        }
         uvOffset->setDefaultValue(0., 0);
         uvOffset->setDefaultValue(0., 1);
         uvOffset->setHintToolTip(tr("Subtracted from U and V before they are multiplied by the UV Scale."));
@@ -470,6 +474,10 @@ CardProject25D::initializeKnobs()
 
         KnobDoublePtr uvScale = createKnob<KnobDouble>(tr("%1 UV Scale").arg(prefix), 2);
         uvScale->setName(scaleName);
+        for (int d = 0; d < 2; ++d) {
+            uvScale->setDisplayMinimum(0., d);
+            uvScale->setDisplayMaximum(4., d);
+        }
         uvScale->setDefaultValue(1., 0);
         uvScale->setDefaultValue(1., 1);
         uvScale->setHintToolTip(tr("Multiplies U and V once the UV Offset is taken off."));

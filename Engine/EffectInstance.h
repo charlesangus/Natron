@@ -97,6 +97,7 @@
 NATRON_NAMESPACE_ENTER
 
 class ContentHasher;
+class ImageMetadata;
 
 /**
  * @brief Which layer/channel knob, if any, the host creates on a node's main page, and
@@ -157,6 +158,13 @@ public:
     // Keyed by layer ID (ImageLayerDesc::operator<), so the metadata-mapped Color plane and
     // the input's Color plane look up the same entry.
     typedef std::map<ImageLayerDesc, std::bitset<4>> ProcessChannelsPerPlaneMap;
+
+    // The channels the node processes on the given output plane: its entry in perPlane, else the
+    // node-wide bits (planes rendered because the selection resolved to nothing, and every plane
+    // of a plug-in that owns its channel mask).
+    static std::bitset<4> processChannelsForPlane(const ProcessChannelsPerPlaneMap& perPlane,
+                                                  const ImageLayerDesc& plane,
+                                                  const std::bitset<4>& defaultChannels);
 
     // A getComponentsNeededAndProduced_public() answer. The actions cache hands the stored
     // instance to every hit, so a hit costs no copy.
@@ -2880,6 +2888,12 @@ public:
 
     bool hasComponentsNeededInCache(U64 hash, double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
+    // Whether getMetadata() answers at hash/time/view from the actions cache, without deriving.
+    bool hasMetadataInCache(U64 hash, double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    // Whether getMetadataOverRange() answers [min, max] in view under hash from the actions cache, without deriving.
+    bool hasRangeMetadataSummaryInCache(U64 hash, ViewIdx view, double min, double max) const WARN_UNUSED_RETURN;
+
     /**
      * @brief Whether getRegionOfDefinition_public() answers at hash/time/scale/view without computing: the RoD, empty
      * or not, is cached, or it failed within this thread's RegionOfDefinitionFailureScope.
@@ -2906,7 +2920,7 @@ public:
 public:
     /**
      * @brief getRegionsOfInterest(), then, when transforms and reroutesMap are set,
-     * transformInputRois() with par, then adjustInputRegionsOfInterest().
+     * transformInputRois(), then adjustInputRegionsOfInterest().
      **/
     void getRegionsOfInterest_public(double time,
                                      const RenderScale& scale,
@@ -2915,7 +2929,6 @@ public:
                                      ViewIdx view,
                                      RoIMap* ret,
                                      const InputMatrixMapPtr& transforms = InputMatrixMapPtr(),
-                                     double par = 1.,
                                      std::map<int, EffectInstancePtr>* reroutesMap = nullptr);
 
     // bypassCache neither reads nor fills the actions cache, for a hash that is never asked for again.
@@ -2945,6 +2958,18 @@ public:
      * leaves the input's reads whole. Call invalidateRenderContextReads() when the answer changes.
      **/
     virtual RenderContextReadSet getOverriddenContextVariables(int inputNb) const;
+
+    /**
+     * @brief The context input inputNb is requested under, whatever the time, when this effect
+     * renders under base (null for the empty context): what keys this effect's output, and every
+     * output below it, by the files that input reads under it (see restrictContextToNode()). A
+     * value that varies with the time is set as a binding. With out null, only whether this effect
+     * gives one for that input. Return false, the default, when it gives none, as for an effect
+     * whose input contexts do depend on the time.
+     **/
+    virtual bool getInputContextForKey(int inputNb,
+                                       const RenderContextPtr& base,
+                                       RenderContextPtr* out) const;
 
     /**
      * @brief The contexts to request input inputNb under when this effect renders under context
@@ -3546,10 +3571,16 @@ public:
         bool identityContextSet = false;
     };
 
-    // The cached planes a plug-in allocated on the fly during one renderRoI(), from any of its render threads.
+    // A plane a plug-in allocated on the fly during one renderRoI(): every render thread and tile pastes its window
+    // into the one private image, which is cached only once the whole render has succeeded.
+    struct OnTheFlyPlane {
+        ImagePtr image;
+        std::list<RectI> renderedRects;
+    };
+
     struct OnTheFlyCachedPlanes {
         std::mutex lock;
-        std::list<ImagePtr> images;
+        std::map<ImageLayerDesc, OnTheFlyPlane> planes;
     };
 
     typedef std::shared_ptr<OnTheFlyCachedPlanes> OnTheFlyCachedPlanesPtr;
@@ -4231,7 +4262,9 @@ public:
      * with the pass-through planes of the preferred input.
      *
      * processChannelsPerPlane holds, for every plane of comps[-1] the node's layer knob
-     * selected, the channels it processes; the render path masks each plane with its own
+     * selected and every plane addProducedPlanes() adds, the channels it processes (every
+     * channel for a produced plane addProducedPlanesChannels() leaves out); the render path
+     * masks each plane with its own
      * entry. processChannels is what a plane absent from the map gets: the node's channel
      * checkboxes for a node without a layer knob, all channels otherwise (for a layer-knob
      * node it is the Color entry, or the union of all entries when no Color plane is selected).
@@ -4340,7 +4373,6 @@ public:
                                    const InputMatrixMapPtr& inputTransforms,
                                    double time,
                                    ViewIdx view,
-                                   double par,
                                    const RenderScale& scale,
                                    RoIMap* inputRois,
                                    std::map<int, EffectInstancePtr>* reroutesMap);
@@ -4544,6 +4576,48 @@ protected:
     void markComponentsProvisional();
 
     /**
+     * @brief Called while deriving this effect's metadata or region of definition when the answer
+     * is incomplete for now: neither it nor the answers of the nodes downstream derived from it on
+     * the same thread are kept in the actions cache, so a render thread derives its own rather than
+     * reading the incomplete one under the same hash.
+     **/
+    void markActionResultsProvisional();
+
+    /**
+     * @brief Around one derivation of a metadata, output metadata or region of definition answer:
+     * provisional() tells whether markActionResultsProvisional() was called within it, and on
+     * leaving it the enclosing derivation becomes provisional too, as an answer derived from a
+     * provisional one is. While the outermost scope on the thread is alive, the provisional
+     * answers given are given again unchanged instead of derived again: none is cached, and every
+     * consumer asks its inputs more than once, so each node would otherwise derive once per path
+     * to it. A drop of the actions cache or of the output-metadata cache (a move of their
+     * generation) retires the remembered answers too.
+     **/
+    class ProvisionalActionResultsScope {
+    public:
+        ProvisionalActionResultsScope();
+        ~ProvisionalActionResultsScope();
+
+        ProvisionalActionResultsScope(const ProvisionalActionResultsScope&) = delete;
+        ProvisionalActionResultsScope& operator=(const ProvisionalActionResultsScope&) = delete;
+
+        bool provisional() const WARN_UNUSED_RETURN;
+
+    private:
+        const bool _outer;
+    };
+
+    /**
+     * @brief The provisional output metadata given at hash/time/view within the outermost
+     * ProvisionalActionResultsScope, if it was given under generation; giving it again marks the
+     * caller provisional.
+     **/
+    bool findProvisionalOutputMetadata(U64 hash, double time, ViewIdx view, U64 generation, ImageMetadata* metadata) const WARN_UNUSED_RETURN;
+
+    // Remembered for findProvisionalOutputMetadata(); call within the ProvisionalActionResultsScope it was derived in.
+    void rememberProvisionalOutputMetadata(U64 hash, double time, ViewIdx view, U64 generation, const ImageMetadata& metadata) const;
+
+    /**
      * @brief Whether a non-multiplanar effect reads input inputNb in layers its own selectors
      * pick, rather than in the ones planned for every non-mask input. When true, layers holds
      * them, and they replace that input's planes in the default components needed, so the
@@ -4584,11 +4658,14 @@ protected:
     }
 
     /**
-     * @brief Sets, for output planes of an effect without a layer knob that chooses its planes
-     * and channels with a knob of its own, the channels it processes on each, as a layer knob's
-     * channel buttons do: every other channel of such a plane passes through from the
-     * pass-through input. outputPlanes are every plane the effect renders, addProducedPlanes()'
-     * among them. A plane left out of the map is processed on every channel. Nothing by default.
+     * @brief Sets the channels the effect processes on output planes its layer knob's channel
+     * buttons do not choose: every other channel of such a plane passes through from the
+     * pass-through input. An effect without a layer knob that chooses its planes and channels
+     * with a knob of its own sets them for every plane; one with a layer knob finds the selected
+     * planes already in the map and may set those addProducedPlanes() adds. outputPlanes are
+     * every plane the effect renders, addProducedPlanes()' among them. A plane addProducedPlanes()
+     * adds that is left out of the map is processed on every channel, on the CPU and the GPU
+     * alike; override this only to narrow one. Nothing by default.
      **/
     virtual void addProducedPlanesChannels(double /*time*/,
                                            ViewIdx /*view*/,

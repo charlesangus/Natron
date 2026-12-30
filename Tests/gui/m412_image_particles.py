@@ -499,7 +499,7 @@ try:
         require(stage is not None, "the sparks' GeoToUSD flattens to a stage at frame %d" % SPARK_FRAME)
         points = points_prim(stage)
         require(points is not None, "the stage at frame %d has a Points prim" % SPARK_FRAME)
-        positions = points.GetPointsAttr().Get() or []
+        positions = points.GetPointsAttr().Get(Usd.TimeCode(SPARK_FRAME)) or []
         report("NOTE frame %d: %d spark particles" % (SPARK_FRAME, len(positions)))
         check(len(positions) > 0, "frame %d: particles exist (%d)" % (SPARK_FRAME, len(positions)))
         check(all(abs(p[2]) < 1e-6 for p in positions), "frame %d: every particle has z == 0 (2D mode)" % SPARK_FRAME)

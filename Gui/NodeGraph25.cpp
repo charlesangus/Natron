@@ -492,13 +492,7 @@ viewerInputForKey(const char* group,
 void
 NodeGraph::keyPressEvent(QKeyEvent* e)
 {
-    NodeCollectionPtr collection = getGroup();
-    NodeGroup* isGroup = dynamic_cast<NodeGroup*>( collection.get() );
-    bool groupEdited = true;
-
-    if (isGroup) {
-        groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
-    }
+    const bool groupEdited = isGroupEdited();
 
     Qt::KeyboardModifiers modifiers = e->modifiers();
     Qt::Key key = (Qt::Key)e->key();
@@ -770,6 +764,7 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
                         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, hint.x(), 0);
                         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, hint.y(), 1);
                         args.setProperty<bool>(kCreateNodeArgsPropDeferSettingsPanel, true);
+                        args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
                         getGui()->getApp()->createNode(args);
                         buildScheduledPanels();
 

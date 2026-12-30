@@ -84,6 +84,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/SplashScreen.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/WindowPresentPace.h"
 
 /**
  * @macro Registers a keybind to the application.
@@ -354,6 +355,7 @@ GuiApplicationManager::checkGLContextRequirements()
         // USDRender's Storm context shares this one, so it is on the same software renderer even
         // when the startup probe also lists a hardware GPU.
         StormTextureBudget::limitAnisotropyForSoftwareGL();
+        WindowPresentPace::enableFor(info.renderer.toUtf8().constData());
 #ifdef DEBUG
         qDebug().noquote() << "Float traps are off: the GL renderer" << info.renderer << "is software.";
 #endif
@@ -454,6 +456,7 @@ GuiApplicationManager::handleImageFileOpenRequest(const std::string& filename)
     args.addParamDefaultValue<std::string>(kOfxImageEffectFileParamName, filename);
     args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
     args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
     NodePtr readerNode = mainInstance->createNode(args);
     if (!readerNode && instanceCreated) {
         mainInstance->quit();

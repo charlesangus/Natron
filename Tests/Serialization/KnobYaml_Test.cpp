@@ -447,6 +447,22 @@ TEST(KnobYaml, FoldedKnobKeepsOneSavedDimension)
     expectKnobsEqual(YamlTest::canonicalKnob(color), decoded);
 }
 
+TEST(KnobYaml, KnobInRowsRoundTrips)
+{
+    KnobSerialization translate = makeKnob(kKnobTypes[2], eKnobVariantStatic);
+    translate.name = "translate";
+    translate.dimensionsInRows = true;
+
+    const std::string text = Serialization::encodeKnobsYaml({ translate });
+    EXPECT_NE(std::string::npos, text.find("rows: true")) << text;
+    KnobSerialization decoded = decodeOne(text);
+    EXPECT_TRUE(decoded.dimensionsInRows);
+    EXPECT_EQ(translate.dimensions.size(), decoded.dimensions.size());
+
+    translate.dimensionsInRows = false;
+    EXPECT_EQ(std::string::npos, Serialization::encodeKnobsYaml({ translate }).find("rows")) << text;
+}
+
 TEST(KnobYaml, DriverRoundTripsAndKeepsTheOwnValue)
 {
     KnobSerialization gain = makeKnob(kKnobTypes[2], eKnobVariantStatic);

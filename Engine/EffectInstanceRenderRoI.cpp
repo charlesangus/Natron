@@ -1937,10 +1937,6 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
                 outOfCache.insert(layer.downscaleImage);
             }
         }
-        {
-            std::lock_guard<std::mutex> l(layersToRender->onTheFlyPlanes->lock);
-            cached.insert(layersToRender->onTheFlyPlanes->images.begin(), layersToRender->onTheFlyPlanes->images.end());
-        }
         for (const ImagePtr& image : cached) {
             if (image) {
                 appPTR->removeFromNodeCache(image);
@@ -1982,6 +1978,23 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
                 }
                 layer.publishOnSuccess = false;
             }
+        }
+
+        std::map<ImageLayerDesc, EffectInstance::OnTheFlyPlane> onTheFlyPlanes;
+        {
+            std::lock_guard<std::mutex> l(layersToRender->onTheFlyPlanes->lock);
+            onTheFlyPlanes.swap(layersToRender->onTheFlyPlanes->planes);
+        }
+        for (std::map<ImageLayerDesc, EffectInstance::OnTheFlyPlane>::const_iterator it = onTheFlyPlanes.begin(); it != onTheFlyPlanes.end(); ++it) {
+            const ImagePtr& rendered = it->second.image;
+            if (!rendered || it->second.renderedRects.empty()) {
+                continue;
+            }
+            for (const RectI& rect : it->second.renderedRects) {
+                rendered->markForRendered(rect);
+            }
+            // No request is waiting on this plane, so which image ends up holding it does not matter here.
+            (void)publishUnpublished(rendered, it->second.renderedRects, rendered->getBounds(), rendered->getBounds(), renderSequence, purgeStamp);
         }
     }
 

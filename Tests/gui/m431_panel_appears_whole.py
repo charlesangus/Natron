@@ -74,6 +74,7 @@ UNFOLD_VALUE = 0.25
 # Tried in turn for a page other than the one a new panel shows, holding unmodified rows.
 UNMODIFIED_PLUGINS = ("Merge", "Transform", "Grade", "Blur", "ColorCorrect")
 HIDE_UNMODIFIED_TIP = "without modifications"
+# A knob row's label is a KnobClickableLabel, a ClickableLabel subclass, so matches go through gt.is_a.
 LABEL_CLASS = "ClickableLabel"
 
 PROP_ID = "natronPluginID"

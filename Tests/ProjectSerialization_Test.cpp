@@ -779,6 +779,36 @@ TEST_F(DimensionsFoldStateProjectTest, ExpandedKnobWithEqualValuesSavesEveryValu
     EXPECT_EQ(2u, savedDimensionCount(reloaded));
 }
 
+TEST_F(DimensionsFoldStateProjectTest, KnobInRowsAtDefaultIsSavedAndLoadsInRows)
+{
+    std::string blurName;
+    KnobDoublePtr size = createBlurSize(&blurName);
+    ASSERT_TRUE(bool(size));
+    size->setDimensionsInRowsInGui(true);
+    EXPECT_TRUE(size->getDimensionsUnfoldedInGui());
+
+    KnobDoublePtr reloaded = saveResetAndReload(blurName);
+    ASSERT_TRUE(bool(reloaded));
+    EXPECT_TRUE(reloaded->getDimensionsUnfoldedInGui());
+    EXPECT_TRUE(reloaded->getDimensionsInRowsInGui());
+    EXPECT_EQ(2u, savedDimensionCount(reloaded));
+}
+
+TEST_F(DimensionsFoldStateProjectTest, FoldingClearsRows)
+{
+    std::string blurName;
+    KnobDoublePtr size = createBlurSize(&blurName);
+    ASSERT_TRUE(bool(size));
+    size->setDimensionsInRowsInGui(true);
+    size->setDimensionsUnfoldedInGui(false);
+    EXPECT_FALSE(size->getDimensionsInRowsInGui());
+
+    KnobDoublePtr reloaded = saveResetAndReload(blurName);
+    ASSERT_TRUE(bool(reloaded));
+    EXPECT_FALSE(reloaded->getDimensionsUnfoldedInGui());
+    EXPECT_FALSE(reloaded->getDimensionsInRowsInGui());
+}
+
 TEST_F(DimensionsFoldStateProjectTest, ExpandedKnobWithDifferentValuesLoadsExpanded)
 {
     std::string blurName;

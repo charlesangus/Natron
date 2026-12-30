@@ -208,6 +208,12 @@ RenderContextName::fileStamps()
 }
 
 RenderContextName
+RenderContextName::overriddenFileStamps()
+{
+    return RenderContextName("overriddenFileStamps", std::string());
+}
+
+RenderContextName
 RenderContextName::oneUse(const std::string& owner,
                           const std::string& name)
 {

@@ -3156,7 +3156,10 @@ TEST_F(USDTexturePaintPart2, AFailedDirectPaintCatchesUpTheStrokesReplayedWhileI
     gate->released = true;
     EXPECT_TRUE(pumpUntil([&]() { return gate->entered.load() >= 2 && !effect->isBaking() && effect->isDirectSessionPublished(session, time, ViewIdx(0)); }, 30000))
         << "the strokes replayed during the failed paint are painted without a further edit";
-    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    // The undo step froze the stroke, so on a device the catch-up's pages wait for a pen-up sync,
+    // and a render on the main thread lays the strokes itself rather than wait for it to land.
+    EXPECT_TRUE(pumpUntil([&]() { return paintSyncedKnob(paint) && !effect->isBaking() && effect->isDirectSessionPublished(session, time, ViewIdx(0)); }, 60000));
+    EXPECT_TRUE(paintIdleKnob(paint));
     appPTR->clearAllCaches();
     const quint64 privateReplays = effect->getDirectPrivateReplayCount();
     EXPECT_TRUE(bool(renderTile(paint)));

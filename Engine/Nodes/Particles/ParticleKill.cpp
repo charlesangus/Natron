@@ -273,6 +273,10 @@ ParticleKill::initializeKnobs()
 
     KnobDoublePtr center = AppManager::createKnob<KnobDouble>(this, tr("Center").toStdString(), 3);
     center->setName(kParticleKillParamCenter);
+    for (int d = 0; d < 3; ++d) {
+        center->setDisplayMinimum(-10., d);
+        center->setDisplayMaximum(10., d);
+    }
     center->setHintToolTip(tr("The center of the region in a solver whose Space is 3D, in scene units.").toStdString());
     for (int d = 0; d < 3; ++d) {
         center->setDefaultValue(0., d);
@@ -282,6 +286,7 @@ ParticleKill::initializeKnobs()
 
     KnobDoublePtr pixelCenter = AppManager::createKnob<KnobDouble>(this, tr("Pixel Center").toStdString(), 3);
     pixelCenter->setName(kParticleKillParamPixelCenter);
+    pixelCenter->setSpatial(true);
     pixelCenter->setHintToolTip(tr("The center of the region in a solver whose Space is 2D, in pixels.").toStdString());
     for (int d = 0; d < 3; ++d) {
         pixelCenter->setDefaultValue(0., d);
@@ -291,6 +296,10 @@ ParticleKill::initializeKnobs()
 
     KnobDoublePtr size = AppManager::createKnob<KnobDouble>(this, tr("Size").toStdString(), 3);
     size->setName(kParticleKillParamSize);
+    for (int d = 0; d < 3; ++d) {
+        size->setDisplayMinimum(0., d);
+        size->setDisplayMaximum(10., d);
+    }
     size->setHintToolTip(tr("The extent of the box along each axis in a solver whose Space is 3D, in scene units: it "
                             "reaches half of it either side of Center.")
                              .toStdString());
@@ -303,6 +312,7 @@ ParticleKill::initializeKnobs()
 
     KnobDoublePtr pixelSize = AppManager::createKnob<KnobDouble>(this, tr("Pixel Size").toStdString(), 3);
     pixelSize->setName(kParticleKillParamPixelSize);
+    pixelSize->setSpatial(true);
     pixelSize->setHintToolTip(tr("The extent of the box along each axis in a solver whose Space is 2D, in pixels: it "
                                  "reaches half of it either side of Center.")
                                   .toStdString());

@@ -37,6 +37,7 @@
 #include <embree4/rtcore.h>
 #include <tbb/parallel_for.h>
 #include <tbb/task_arena.h>
+#include <tbb/task_group.h>
 #include <xmmintrin.h>
 
 #include <pxr/base/gf/vec2f.h>
@@ -930,6 +931,11 @@ struct EmbreeTracer::Implementation {
         return false;
     }
 
+    // Embree binds a scene's build context once, to the context of the task its first commit runs in,
+    // and keeps it for the scene's life. Committed from a stack-scoped parallel_for, a cached scene would
+    // keep a dead parent that any later TBB cancellation walks. Declared first so that it outlives every
+    // scene the destructor releases.
+    tbb::task_group_context commitContext { tbb::task_group_context::isolated };
     RTCDevice device;
     RTCScene instanceScene = nullptr;
     // The instances of points geometries while points are additive, which only accumulatePoints() traces.
@@ -1049,12 +1055,13 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
     tbb::task_arena arena(std::max(1, threads));
 
     utilityProfile::markPhase("embree: commit geometries");
+    // A cancelled context would skip every commit below without saying so.
+    imp.commitContext.reset();
     arena.execute([&]() {
         tbb::parallel_for(std::size_t(0), toCommit.size(), [&](std::size_t i) {
             if (!wasStopped(stop)) {
                 commitCancellable(imp.device, toCommit[i]->scene(), stop);
-            }
-        });
+            } }, imp.commitContext);
     });
     // Embree does not say which commits a stop cut short, so none of them counts.
     if (wasStopped(stop)) {

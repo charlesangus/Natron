@@ -30,7 +30,7 @@ While fixing an intermittent render race in F2 - Native Shader Networks, an edit
   - verify: the test builds and runs deterministically with no sleeps. Its result on main (fails, or passes and why) is in Decisions.
   - size: L
 
-- [ ] M833.P1.T2 — Audit the stored-hash folds
+- [x] M833.P1.T2 — Audit the stored-hash folds
   - files: `Engine/Node.cpp` (`computeContentHash` ~1273-1310, `computeSettingsScope` ~1528-1620, `walkLoopBody` ~1700-1715, hash-input gathering ~1925-1945), `Engine/NodeGroup.cpp` ~1745-1785, `Engine/Nodes/Network/NetworkBuilder.cpp` ~161-185, `Engine/Nodes/Loop/LoopBegin.cpp` ~527-555, `Engine/Nodes/Scene/SceneLayerEmitter.cpp`
   - approach: for each override that folds another node's stored hash, and each caller of `appendNodeContentHash` (`Node::computeContentHash`, `Node::computeSettingsScope`, `SceneLayerEmitter`'s `computeKey`), check whether that node's hash is always refreshed first. `appendExtraHashSources` feeds `HashInputs::extraSources`, so the main hash walk may already order them. Also check whether anything keys a cache or memo from the result while a source is stale. List each site as safe (with the reason) or a gap (with the interleaving) in Decisions.
   - verify: a Decisions entry covers every site above and every other `getStoredContentHash()` fold the grep finds, each marked safe or gap.
@@ -44,7 +44,7 @@ While fixing an intermittent render race in F2 - Native Shader Networks, an edit
   - verify: P1.T1's test passes, ×200 in a loop with zero failures. A new test shows that a scene node's layer is reused (its author count does not grow) while another node's knob is written continuously on another thread. `ctest -R 'SceneLayer|USDRenderCyclesSettings'` is green.
   - size: L
 
-- [ ] M833.P2.T2 — Fix the stored-hash fold gaps the audit found
+- [x] M833.P2.T2 — Fix the stored-hash fold gaps the audit found
   - files: those P1.T2 marked as a gap (likely `Engine/Nodes/Network/NetworkBuilder.cpp`, `Engine/NodeGroup.cpp`, `Engine/Node.cpp`)
   - approach: for each gap, make the caller refresh the source's hash before folding it, or refuse to key a cache or memo while it is stale, as `extraHashSourcesUpToDate` does. Prefer one shared helper over per-site copies. Add a hook-driven test per gap, of the kind P1.T1 wrote: edit the group's or builder's inner node and require that the next render shows the edit. If P1.T2 found no gap, mark this task done with a pointer to the Decisions entry.
   - verify: each new test fails without its fix and passes with it; `ctest -R 'NodeGroup|NetworkBuilder|Loop'` stays green.
@@ -59,3 +59,21 @@ While fixing an intermittent render race in F2 - Native Shader Networks, an edit
   - size: M
 
 **Verification gate:** P1.T1's window test and P2.T1's reuse test pass; every gap in P1.T2's audit has a test that passes; the scene-edit golden repeat (×30, parallel, debug and release) has zero FAILED lines; full release ctest green.
+
+## Decisions
+
+- 2026-12-29 — P1.T1: the window is reached with a new test hook, `KnobHelper::setContentInvalidationHookForTesting`, called at the start of `KnobHelper::invalidateContentHash` (after the store, before any mark). The hash-mark trace fires too late: by then the holder generation has moved, so a key taken inside the trace already names the new state. Test `SceneLayerChainTest.ALayerAuthoredBeforeAnEditMarksItsHashIsNotServedForTheOldState` (`Tests/Scene/SceneLayerMemo_Test.cpp`): with the "value" write parked in the hook, a worker thread evaluates the source; the layer reads 3 under the key of 2. Expected on main: fails, because `keyStillValid` recomputes the same stale key (`getKnobsContentDigest` still caches the pre-edit digest) and memoizes the layer under it, so undoing to 2 serves 3 with no new author. Expected on the branch: passes (20 ms bounded spin, no sleeps). Not run here; to be confirmed by the remote gate.
+- 2026-12-29 — P1.T2 audit (each site that folds another node's stored hash, or calls `appendNodeContentHash`):
+  - `Node::computeContentHash` (`Engine/Node.cpp`): safe. Every folded source is in `HashInputs`, which `refreshDirtyHashes` walks post-order first; `recomputeHashIfDirty` leaves the node dirty if any input or extra source is still dirty. The 2D store is guarded by `CleanHashSnapshot` (out of scope).
+  - `Node::computeSettingsScope`: safe. It runs inside the hash compute, after the walk refreshed the sources it folds.
+  - `Node::walkLoopBody` fallback (`getStoredContentHash` of a non-body node): safe. Every node outside the body that the walk folds is returned as an outside source and becomes a `LoopBegin` extra source (`LoopBegin.cpp` ~525-557), so the walk refreshes it first. Group inner nodes are never body nodes (`appendOutputsWithGroupRedirection`), so a group's fed node is an outside source.
+  - `NodeGroup::appendNodeContentHash` / `fed->getStoredContentHash()` (`Engine/NodeGroup.cpp` ~1873-1904): safe. The output node's input is also its extra hash source.
+  - `NetworkBuilder::appendNodeContentHash` (`Engine/Nodes/Network/NetworkBuilder.cpp` ~231-258): safe. The folded results are exactly the builder's extra hash sources.
+  - `GeoKernelGraph` (`~583-600`): safe. `extraHashNodes` are folded and returned as extra sources.
+  - `ViewerInstance` preview (~5143, ~5198): safe. The preview node is folded and is an extra source.
+  - `EffectInstance::udimTileVersionOf` (~700-727): safe. It refreshes at the outermost call and reads stored hashes only on a cycle.
+  - `TexturePaintBase` (~7360, ~7639): safe. It calls `getHash()`, which refreshes.
+  - `SceneLayerEmitter::computeKey`: the only gap, gap 1 (store-to-invalidation window). `getKey` refreshes; `keyStillValid` checks `extraHashSourcesUpToDate`, but a key recomputed inside the window still names the pre-edit state.
+  - Same window class, outside the `getStoredContentHash` grep, for follow-up: `LoopEnd::simulationHash` (~930-950; bake stamps restart on an edit, so not a stale render) and `PyroSolver::solveHash` (~2665-2725, folds `getStoredBaseContentHash()`; the callers at ~3232 and ~3289 guard with `getHashValueIfUpToDate`, the others do not). Neither is changed here.
+- 2026-12-29 — P2.T1: `keyStillValid` first waits, yielding, for `KnobContentWrite::awaitNoneInFlight` (new; bounded at 20 ms, timeout refuses memoization), then checks `extraHashSourcesUpToDate` and recomputes the key as before. Any write whose value the author read has begun before the check; once none is in flight it has raised its marks, so the recomputed key differs if the write reached this layer. Writes elsewhere cost only the microseconds until a gap, and memo hits never call the check. The plan's `snapshot()`/`isSettled()` form was rejected: a write elsewhere that begins during authoring would move the snapshot and cost reuse, which is the Scope edge case. Per-node in-flight counts were rejected: a write would need its node attributed at every `KnobContentWrite` site (~20) and the check would have to enumerate expression and namespace sources, which the recompute already covers. Reuse test: `SceneLayerChainTest.ALayerIsReusedWhileAnotherNodesKnobIsWrittenContinuously`.
+- 2026-12-29 — P2.T2: no gap besides gap 1 (see the P1.T2 entry), so nothing to fix.

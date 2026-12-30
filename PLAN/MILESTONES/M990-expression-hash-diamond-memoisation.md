@@ -43,3 +43,8 @@
   - size: S
 
 **Verification gate:** remote gate `tools/ci/remote/build.sh fast --tests` green, PR CI green. If P2 runs, the diff touches `Engine/Knob*`: run the GUI bench (`tools/bench/gui/run.sh --xvfb` then `compare.py`). Not applicable: screenshots.
+
+## Decisions
+
+- 2026-12-29 — P1.T1: `KnobContentHashExpressionTest.ExpressionDiamondHashesInLinearTime` (`Tests/KnobContentHash_Test.cpp`): 24 layers of two Grade `offset` knobs, each reading both of the layer before through `getValue(0)`; two hashes of the last within 2 s. Not run here (no build host). Reading main: each recursion revisits shared dependencies (`ContentHashPath` only stops cycles), so the hash costs about 2^24 visits, each locking a mutex and running a hasher. That is far past 2 s, so P2 was implemented without waiting for the measurement. The orchestrator's run records the time.
+- 2026-12-29 — P2.T1: `ContentHashPath` became `ContentHashPass` (path, finished map, cycle-marker count). A result is stored only when no marker was returned inside its walk. Such a walk reached no knob on the current path, so it cannot depend on the path. Every `h.append*` call and its order are unchanged. The memo is checked before the master forward, and the forward itself stores nothing. No content-read lock exists in the engine (grep finds none). An edit during a pass is no worse than before: a knob reached twice is now read once, and the edit's invalidation marks the hash again. Cycle test: `KnobContentHashExpressionTest.ExpressionCycleHashesAsItsMembersDo`.

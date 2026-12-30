@@ -59,15 +59,22 @@ std::vector<TakeViewerFeed> viewerFeedsOf(const NodesList& nodes);
 /// qualified name. Null when there is none.
 NodePtr pickTakeOutput(const NodesList& nodes, const std::vector<TakeViewerFeed>& viewerFeeds);
 
-/// The long edge, in square pixels, of a display window of format whose pixels are par times as
-/// wide as they are tall.
-int thumbnailDisplayLongEdge(const RectI& format, double par);
+/// The size in square pixels of a thumbnail longEdge pixels long of a display window of format
+/// whose pixels are par times as wide as they are tall.
+struct ThumbnailSize {
+    int width = 0;
+    int height = 0;
+};
+ThumbnailSize thumbnailSize(const RectI& format, double par, int longEdge);
 
-/// The mipmap level a thumbnail longEdge pixels long renders at from a display window whose long
-/// edge is displayLongEdge: the largest L at which the window is still at least longEdge long,
-/// edge / 2^L >= longEdge, so the thumbnail is only ever downscaled from it. 0 when the window is
-/// no longer than longEdge.
-unsigned int thumbnailMipmapLevel(int displayLongEdge, int longEdge);
+/// The largest mipmap level L at which an edge pixels long is still at least length pixels long,
+/// edge / 2^L >= length. 0 when edge is no longer than length.
+unsigned int thumbnailMipmapLevel(int edge, int length);
+
+/// The mipmap level a thumbnail of size renders at from format: the largest at which format is
+/// still at least as big as size on both axes, so the thumbnail is only ever downscaled from it.
+/// Each axis is measured in format's own, unsqueezed, pixels.
+unsigned int thumbnailMipmapLevel(const RectI& format, const ThumbnailSize& size);
 
 /// What renderTakeThumbnail rendered: the mipmap level the output node was asked for, the part of
 /// its display window at that level that was rendered, and the size of the JPEG.

@@ -579,28 +579,41 @@ pickTakeOutput(const NodesList& nodes, const std::vector<TakeViewerFeed>& viewer
     return firstFeed ? firstFeed->feed : NodePtr();
 }
 
-int
-thumbnailDisplayLongEdge(const RectI& format,
-                         double par)
+ThumbnailSize
+thumbnailSize(const RectI& format,
+              double par,
+              int longEdge)
 {
-    const double width = format.width() * ((par > 0.) ? par : 1.);
+    const double displayWidth = format.width() * ((par > 0.) ? par : 1.);
+    const double displayHeight = format.height();
+    const double scale = longEdge / std::max(displayWidth, displayHeight);
+    ThumbnailSize size;
+    size.width = std::max(1, (int)std::lround(displayWidth * scale));
+    size.height = std::max(1, (int)std::lround(displayHeight * scale));
 
-    return std::max((int)std::lround(width), format.height());
+    return size;
 }
 
 unsigned int
-thumbnailMipmapLevel(int displayLongEdge,
-                     int longEdge)
+thumbnailMipmapLevel(int edge,
+                     int length)
 {
     unsigned int level = 0;
-    if (longEdge <= 0) {
+    if (length <= 0) {
         return level;
     }
-    while ((level < 30) && (((std::int64_t)longEdge << (level + 1)) <= (std::int64_t)displayLongEdge)) {
+    while ((level < 30) && (((std::int64_t)length << (level + 1)) <= (std::int64_t)edge)) {
         ++level;
     }
 
     return level;
+}
+
+unsigned int
+thumbnailMipmapLevel(const RectI& format,
+                     const ThumbnailSize& size)
+{
+    return std::min(thumbnailMipmapLevel(format.width(), size.width), thumbnailMipmapLevel(format.height(), size.height));
 }
 
 std::string
@@ -633,7 +646,7 @@ renderTakeThumbnail(const std::string& takeFile,
     NodesList nodes;
     project->getNodes_recursive(nodes, true);
     // A RenderOutput passes its input through untouched, so the chosen one, or the Viewer's feed,
-    // renders as is and the project is never edited.
+    // is rendered directly.
     const NodePtr output = pickTakeOutput(nodes, viewerFeedsOf(nodes));
     if (!output) {
         return "The take has no RenderOutput and no connected Viewer";
@@ -664,7 +677,8 @@ renderTakeThumbnail(const std::string& takeFile,
     const EffectInstancePtr effect = output->getEffectInstance();
     const NodeMetadataConstPtr metadata = effect ? effect->getRenderMetadata(frame, ViewIdx(0)) : NodeMetadataConstPtr();
     const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
-    const unsigned int level = thumbnailMipmapLevel(thumbnailDisplayLongEdge(format, par), longEdge);
+    const ThumbnailSize size = thumbnailSize(format, par, longEdge);
+    const unsigned int level = thumbnailMipmapLevel(format, size);
     const RectI pixelRect = format.downscalePowerOfTwoSmallestEnclosing(level);
 
     // The OpenImageIO plugins reset both pools to the machine's size whenever one of their nodes is
@@ -696,11 +710,8 @@ renderTakeThumbnail(const std::string& takeFile,
         rgb.assign((std::size_t)source.width() * source.height() * 3, 0.f);
     }
 
-    const double displayWidth = format.width() * ((par > 0.) ? par : 1.);
-    const double displayHeight = format.height();
-    const double scale = longEdge / std::max(displayWidth, displayHeight);
-    const int width = std::max(1, (int)std::lround(displayWidth * scale));
-    const int height = std::max(1, (int)std::lround(displayHeight * scale));
+    const int width = size.width;
+    const int height = size.height;
     const double toLevel = 1. / (double)(1 << imageLevel);
     std::vector<float> resized = resampleRgb(rgb, source.width(), source.height(),
                                              format.x1 * toLevel - source.x1, format.x2 * toLevel - source.x1,

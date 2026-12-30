@@ -240,7 +240,6 @@ TEST_F(PhotoThumbnailMeasure, MeasuresThumbnailTimeAndPeakRss)
         EXPECT_EQ(pid, renderer.workerPid()) << "the warm take rendered on the cold take's child";
         report(label + ".warm.vmhwm", peakRssKb(renderer.workerPid()), "kB");
 
-        // A background render of a fresh take, and 0.5 s into it a visible request for another.
         const int jobsBefore = renderer.jobsSent();
         renderer.requestBackground(m.image.imageId, m.image.takeC);
         ASSERT_TRUE(waitUntil([&]() { return (renderer.backgroundActive() && renderer.jobsSent() > jobsBefore) || answers.has(m.image.takeC) || !answers.failure.isEmpty(); }, timeoutMs));

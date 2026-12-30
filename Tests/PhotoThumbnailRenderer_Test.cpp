@@ -1002,17 +1002,35 @@ TEST(PhotoThumbnailMipmapLevel, TheLevelIsTheSmallestImageStillAtLeastTheThumbna
     EXPECT_EQ(0U, thumbnailMipmapLevel(100, 512));
 }
 
-TEST(PhotoThumbnailMipmapLevel, AnAnamorphicLongEdgeIsMeasuredAfterPixelAspectCorrection)
+TEST(PhotoThumbnailMipmapLevel, AnAnamorphicThumbnailIsSizedAfterPixelAspectCorrection)
 {
     const RectI anamorphic(0, 0, 2880, 1920);
-    EXPECT_EQ(2880, thumbnailDisplayLongEdge(anamorphic, 1.));
-    EXPECT_EQ(5760, thumbnailDisplayLongEdge(anamorphic, 2.));
-    EXPECT_EQ(2U, thumbnailMipmapLevel(thumbnailDisplayLongEdge(anamorphic, 1.), 512));
-    EXPECT_EQ(3U, thumbnailMipmapLevel(thumbnailDisplayLongEdge(anamorphic, 2.), 512));
+    const ThumbnailSize square = thumbnailSize(anamorphic, 1., 512);
+    EXPECT_EQ(512, square.width);
+    EXPECT_EQ(341, square.height);
+    EXPECT_EQ(2U, thumbnailMipmapLevel(anamorphic, square));
+
+    const ThumbnailSize wide = thumbnailSize(anamorphic, 2., 512);
+    EXPECT_EQ(512, wide.width);
+    EXPECT_EQ(171, wide.height);
+    EXPECT_EQ(2U, thumbnailMipmapLevel(anamorphic, wide));
 
     const RectI squeezed(0, 0, 4000, 3000);
-    EXPECT_EQ(3000, thumbnailDisplayLongEdge(squeezed, 0.5));
-    EXPECT_EQ(2U, thumbnailMipmapLevel(thumbnailDisplayLongEdge(squeezed, 0.5), 512));
+    const ThumbnailSize tall = thumbnailSize(squeezed, 0.5, 512);
+    EXPECT_EQ(341, tall.width);
+    EXPECT_EQ(512, tall.height);
+    EXPECT_EQ(2U, thumbnailMipmapLevel(squeezed, tall));
+}
+
+TEST(PhotoThumbnailMipmapLevel, NeitherAxisIsUpscaled)
+{
+    const RectI format(0, 0, 2880, 1920);
+    for (double par : { 0.5, 1., 2., 3. }) {
+        const ThumbnailSize size = thumbnailSize(format, par, 512);
+        const unsigned int level = thumbnailMipmapLevel(format, size);
+        EXPECT_GE(format.width() >> level, size.width) << "PAR " << par;
+        EXPECT_GE(format.height() >> level, size.height) << "PAR " << par;
+    }
 }
 
 // The grey source goes through the take's Read into the working space; the thumbnail must then
@@ -1369,7 +1387,8 @@ TEST_F(ThumbnailRendererFixture, TheChildCancelsTheJobItRendersAndRendersTheNext
     EXPECT_EQ(0, exitCode);
     EXPECT_EQ(std::string("CANCELLED\t1"), cancelReply) << "an OK means the take rendered within 0.5 s and is not slow enough";
     EXPECT_GE(cancelMs, 0);
-    EXPECT_LT(cancelMs, 2000) << "the cancel took " << cancelMs << " ms";
+    std::printf("The child answered the cancel in %lld ms.\n", cancelMs);
+    EXPECT_LT(cancelMs, PhotoThumbnailRenderer::kCancelTimeoutMs) << "the parent would have killed a child that took " << cancelMs << " ms";
     EXPECT_FALSE(QFileInfo::exists(QString::fromStdString(slowOut))) << "a cancelled job writes no thumbnail";
     EXPECT_EQ(0u, nextReply.rfind("OK\t2\t", 0)) << nextReply;
     EXPECT_TRUE(QFileInfo::exists(QString::fromStdString(fastOut)));
@@ -1769,6 +1788,73 @@ TEST_F(ThumbnailRendererFixture, ABusyViewerStopsABackgroundRenderAndClearingEnd
     EXPECT_TRUE(waitUntil([&]() { return !processExists(pid); }, 15000)) << "the stopped child " << pid << " is gone and reaped";
     EXPECT_FALSE(outcome.failed) << outcome.error.toStdString();
     EXPECT_FALSE(outcome.ready);
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, AVisibleRequestLeavesABackgroundRenderStoppedForAViewerAlone)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library, 512, 512);
+    if (HasFatalFailure()) {
+        return;
+    }
+    ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, "b", std::string(), nullptr));
+    insertMedian(library, 20, "b");
+    if (HasFatalFailure()) {
+        return;
+    }
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ(std::string(), library.catalog->takesOfImage(library.imageId, &takes));
+    std::int64_t takeB = 0;
+    for (const PhotoCatalog::TakeRow& take : takes) {
+        if (take.name == "b") {
+            takeB = take.id;
+        }
+    }
+    ASSERT_NE(0, takeB);
+
+    bool viewerBusy = false;
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([&]() { return viewerBusy; });
+    renderer.setPreemptGraceMs(0);
+    renderer.setCatalog(library.catalog.get());
+
+    std::vector<qlonglong> readyOrder;
+    QString failure;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong requestedTakeId, qlonglong, const QByteArray&) {
+        readyOrder.push_back(requestedTakeId);
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) { failure = error; });
+
+    renderer.requestBackground(library.imageId, takeB);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || !readyOrder.empty() || !failure.isEmpty(); }, 120000));
+    ASSERT_TRUE(readyOrder.empty()) << "the background take rendered before the viewer got busy";
+    ASSERT_TRUE(failure.isEmpty()) << failure.toStdString();
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+
+    viewerBusy = true;
+    EXPECT_TRUE(waitUntil([&]() { return procStatField(pid, 3) == "T" || !readyOrder.empty(); }, 10000));
+    ASSERT_TRUE(readyOrder.empty()) << "the background take rendered before the child was stopped";
+    ASSERT_EQ("T", procStatField(pid, 3)) << "state of the child " << pid;
+
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    waitUntil([]() { return false; }, 1500);
+    EXPECT_EQ("T", procStatField(pid, 3)) << "the visible request woke the child " << pid << " while the viewer was busy";
+    EXPECT_EQ(1, renderer.jobsSent());
+    EXPECT_TRUE(readyOrder.empty());
+
+    viewerBusy = false;
+    EXPECT_TRUE(waitUntil([&]() { return readyOrder.size() >= 2 || !failure.isEmpty(); }, 240000));
+    EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
+    ASSERT_EQ(2u, readyOrder.size());
+    EXPECT_EQ(PhotoThumbnailRenderer::kDefaultTake, readyOrder[0]) << "the visible request takes the child once the viewer is idle";
+    EXPECT_EQ(takeB, readyOrder[1]);
+    EXPECT_EQ(1, renderer.workerStartCount());
 
     QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
     renderer.setCatalog(nullptr);

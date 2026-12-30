@@ -91,11 +91,11 @@ NATRON_NAMESPACE_ENTER
  * oldest first, and one is served only when no visible request waits. The child renders a
  * background job on one thread and a visible one on workerRenderThreads(). A
  * visible request that arrives during a background render lets it run for the preempt grace
- * period, so the short jobs that make up most of a fill are not thrown away, then asks the child
- * to cancel it, waking a child stopped for a viewer first, and puts the background request at the
- * back of its queue, so the rest of the fill goes on while the user browses. The same child then
- * takes the visible request, without a new start. A background job the child finished before the
- * cancel reached it is delivered rather than thrown away. A child that does not answer the cancel
+ * period, so the short jobs that make up most of a fill are not thrown away, then, once no viewer
+ * is rendering, asks the child to cancel it and puts the background request at the back of its
+ * queue, so the rest of the fill goes on while the user browses. The same child then takes the
+ * visible request, without a new start. A background job the child finished or failed before the
+ * cancel reached it is delivered or reported as it would have been without the cancel. A child that does not answer the cancel
  * within kCancelTimeoutMs is killed, which does not count as a death. A background request
  * preempted kMaxPreemptions times is left to finish, and visible requests wait for it, so a long
  * take is not thrown away over and over.

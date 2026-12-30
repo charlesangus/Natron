@@ -452,6 +452,13 @@ PhotoThumbnailRenderer::onPreempt()
     if (_stage != eRendering || !_activeRequest.background || _queue.empty() || !_worker || !_worker->socket) {
         return;
     }
+    // The visible request waits for the viewer anyway, so cancelling now would only wake the child
+    // to compete with the viewer and throw its progress away.
+    if (_workerStopped || (_busyCheck && _busyCheck())) {
+        _preemptTimer.start(kViewerRetryMs);
+
+        return;
+    }
     ++_activeRequest.preemptions;
     // A stopped child cannot read the cancel, let alone answer it.
     continueWorker();
@@ -1147,7 +1154,7 @@ PhotoThumbnailRenderer::onWorkerData(std::uint64_t serial)
         if (fields.size() < 2 || fields.at(1).toULongLong() != _jobId || (_stage != eRendering && _stage != eCancelling)) {
             continue;
         }
-        if (_stage == eCancelling && fields.at(0) != "OK") {
+        if (_stage == eCancelling && fields.at(0) == "CANCELLED") {
             _cancelTimer.stop();
             retry(_activeRequest, 0, true);
         } else if (fields.at(0) == "OK") {

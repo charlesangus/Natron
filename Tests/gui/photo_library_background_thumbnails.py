@@ -699,42 +699,41 @@ try:
         gt.section("a raw take's thumbnail")
         fixture = os.path.join(gt.FIXTURES, "raw", RAW_FIXTURE)
         # A checkout without Git LFS has pointer files, which no reader decodes.
-        if os.path.exists(fixture) and os.path.getsize(fixture) > (1 << 20):
-            raw_folder = os.path.join(root, "raw")
-            os.makedirs(raw_folder, exist_ok=True)
-            raw_name = "raw.cr2"
-            shutil.copyfile(fixture, os.path.join(raw_folder, raw_name))
-            # Opening the take replaces the project, which must not ask whether to save it.
-            require(app.saveProjectAs(os.path.join(gt.OUT, "photo_library_background_thumbnails_before_raw.ntpz")),
-                    "save the project before opening the raw take")
-            rows_before = panel.property("natronPhotoLibraryRows") or 0
-            yield from gt.run_modal(import_photos, "PhotoImportDialog",
-                                    lambda d: d.findChild(QListWidget, "photoImportSources").addItem(raw_folder),
-                                    timeout_s=60.0)
-            ok = yield ("until", lambda: (panel.property("natronPhotoLibraryRows") or 0) > rows_before and idle(), IMPORT_TIMEOUT_S)
-            require(ok, "the raw image is imported (%r rows)" % panel.property("natronPhotoLibraryRows"))
-            raw_row = next((r for r in range(model.rowCount())
-                            if str(model.data(model.index(r, 0), FILE_NAME_ROLE)) == raw_name), -1)
-            require(raw_row >= 0, "the grid lists the raw image")
-            view.scrollTo(model.index(raw_row, 0))
-            yield ("sleep", SETTLE_MS)
-            rendered_before = rendered()
-            view.doubleClicked.emit(model.index(raw_row, 0))
-            ok = yield ("until", lambda: "%s - main - v001" % raw_name in gui.windowTitle(), RAW_TIMEOUT_S)
-            require(ok, "the double-click opens the raw's main take (title %r)" % gui.windowTitle())
-            start = time.time()
-            view.scrollTo(model.index(raw_row, 0))
-            view.viewport().update()
-            ok = yield ("until", lambda: rendered() > rendered_before, RAW_TIMEOUT_S)
-            raw_s = time.time() - start
-            report("NOTE raw take thumbnail %.1f s after the take opened" % raw_s)
-            check(ok, "the raw take's tile renders (%d failed)" % failed())
-            check(raw_s <= RAW_TILE_BOUND_S, "the raw take's tile renders within %.0f s (%.1f s)" % (RAW_TILE_BOUND_S, raw_s))
-            check(failed() == 0, "the raw take did not fail to render (%d)" % failed())
-            ok = yield ("until", lambda: remaining() == 0 and idle(), FILL_TIMEOUT_S)
-            check(ok, "the Library is idle after the raw take (%r)" % status.text())
-        else:
-            report("NOTE skipped the raw take thumbnail: %s is not checked out" % fixture)
+        require(os.path.exists(fixture) and os.path.getsize(fixture) > (1 << 20),
+                "the raw fixture %s is checked out through Git LFS" % fixture)
+        raw_folder = os.path.join(root, "raw")
+        os.makedirs(raw_folder, exist_ok=True)
+        raw_name = "raw.cr2"
+        shutil.copyfile(fixture, os.path.join(raw_folder, raw_name))
+        # Opening the take replaces the project, which must not ask whether to save it.
+        require(app.saveProjectAs(os.path.join(gt.OUT, "photo_library_background_thumbnails_before_raw.ntpz")),
+                "save the project before opening the raw take")
+        rows_before = panel.property("natronPhotoLibraryRows") or 0
+        yield from gt.run_modal(import_photos, "PhotoImportDialog",
+                                lambda d: d.findChild(QListWidget, "photoImportSources").addItem(raw_folder),
+                                timeout_s=60.0)
+        ok = yield ("until", lambda: (panel.property("natronPhotoLibraryRows") or 0) > rows_before and idle(), IMPORT_TIMEOUT_S)
+        require(ok, "the raw image is imported (%r rows)" % panel.property("natronPhotoLibraryRows"))
+        raw_row = next((r for r in range(model.rowCount())
+                        if str(model.data(model.index(r, 0), FILE_NAME_ROLE)) == raw_name), -1)
+        require(raw_row >= 0, "the grid lists the raw image")
+        view.scrollTo(model.index(raw_row, 0))
+        yield ("sleep", SETTLE_MS)
+        rendered_before = rendered()
+        view.doubleClicked.emit(model.index(raw_row, 0))
+        ok = yield ("until", lambda: "%s - main - v001" % raw_name in gui.windowTitle(), RAW_TIMEOUT_S)
+        require(ok, "the double-click opens the raw's main take (title %r)" % gui.windowTitle())
+        start = time.time()
+        view.scrollTo(model.index(raw_row, 0))
+        view.viewport().update()
+        ok = yield ("until", lambda: rendered() > rendered_before, RAW_TIMEOUT_S)
+        raw_s = time.time() - start
+        report("NOTE raw take thumbnail %.1f s after the take opened" % raw_s)
+        check(ok, "the raw take's tile renders (%d failed)" % failed())
+        check(raw_s <= RAW_TILE_BOUND_S, "the raw take's tile renders within %.0f s (%.1f s)" % (RAW_TILE_BOUND_S, raw_s))
+        check(failed() == 0, "the raw take did not fail to render (%d)" % failed())
+        ok = yield ("until", lambda: remaining() == 0 and idle(), FILL_TIMEOUT_S)
+        check(ok, "the Library is idle after the raw take (%r)" % status.text())
 
         gt.section("quitting leaves no child behind")
         # The viewer section edited the project after its last save, and quitting with unsaved

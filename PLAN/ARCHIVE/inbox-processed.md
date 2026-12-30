@@ -4937,3 +4937,15 @@ Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in
 
 - **2026-12-28 · flake · refs none** — from natron-executor-2. `USDTexturePaintPart2.AFailedDirectPaintCatchesUpTheStrokesReplayedWhileItRan` failed then passed on retry in two independent remote gates on 2026-12-27/28: M1133 - Anchor UAT Round 2 Fixes gate3 (run 52192100134, F53 base) and M872 - User Knob Sliders And Folding gate3 (run 52307272566, F51 base). Neither branch touches USD texture paint. Failure line: "the render reads what the baker published", expected value 0 vs actual mismatch (timing between the failed direct paint and the replayed strokes). For natron-executor-4's flake milestones.
 - applied 2026-12-29 by cat-plan: re-filed to natron-executor-4 as a change-request on M1096 - Gate Flakes Round 4.
+
+### 2026-12-27 — follow-up: Export node target paths retarget on paste
+- type: change-request
+- refs: M1094
+- In M1094 - Export Prefix Follows Renames, copy+paste and Duplicate now retarget a curve node's Export Prefix to a node pasted alongside it (user decision, `KnobHolder::onNodesPasted` -> `Follower::retargetPasted`). The curve Export node's own Targets paths (e.g. `Transform1.translate`) are still not rewritten on paste, so a pasted Export keeps driving the original. Apply the same rewrite to Export Targets (and curveNet()/Fetch Knob source paths if they behave the same), only for nodes in the paste.
+- applied 2026-12-27: added as M1094.P1.T4 in M1094 - Export Prefix Follows Renames.
+
+### 2026-12-27 — follow-up: GUI script for export prefix after a node-graph paste
+- type: change-request
+- refs: M1094
+- Deferred from the M1094 - Export Prefix Follows Renames review (PR #868, finding 1). The node graph's own copy/paste, duplicate and clone paths now refresh read dependencies through `KnobHelper::refreshReadDependencies`, but that code lives in Gui/ (NodeGraphPrivate10.cpp, NodeGraph40.cpp, NodeGraph45.cpp) and no gtest can drive it; the gtest covers only the script graph-op replay. Add a Tests/gui script: copy a curve network together with its export target, paste it, rename the pasted target, and check the pasted network's Export Prefix follows and drives the pasted node (also for Duplicate and Clone).
+- applied 2026-12-27: added as M1094.P1.T3 in M1094 - Export Prefix Follows Renames.

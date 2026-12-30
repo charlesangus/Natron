@@ -4393,6 +4393,14 @@ Project::doResetEnd(bool aboutToQuit)
     // a file changed on disk since is read again by the next project.
     SceneCaches::releaseIdleQueryStages();
     SceneCaches::releaseOverlayMaps(0);
+    // The next project stamps its files afresh, as a new launch would; the files other open
+    // projects read keep their stamps, or those projects would pick up an edit without a Reload.
+    // Closing one window of several also resets with aboutToQuit set, so this runs either way.
+    {
+        std::vector<std::string> keep;
+        KnobFile::appendPathsReadByOtherProjects(this, &keep);
+        FileStampRegistry::instance().clearExcept(keep);
+    }
 
     if (!aboutToQuit) {
         {

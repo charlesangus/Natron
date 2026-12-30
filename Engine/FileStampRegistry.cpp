@@ -373,6 +373,100 @@ FileStampRegistry::invalidate(const std::string& path)
     }
 }
 
+void
+FileStampRegistry::clearExcept(const std::vector<std::string>& keep)
+{
+    std::lock_guard<std::mutex> k(_mutex);
+
+    ++_generation;
+    const auto kept = [&keep](const std::string& path) {
+        for (const std::string& keptPath : keep) {
+            if (coversSameFiles(path, keptPath)) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+    for (std::map<std::string, Entry>::iterator it = _entries.begin(); it != _entries.end();) {
+        if (kept(it->first)) {
+            ++it;
+        } else {
+            it = _entries.erase(it);
+        }
+    }
+    for (std::map<std::string, SequenceEntry>::iterator it = _sequences.begin(); it != _sequences.end();) {
+        if (kept(it->first)) {
+            ++it;
+        } else {
+            it = _sequences.erase(it);
+        }
+    }
+}
+
+bool
+FileStampRegistry::isRecordedAndStale(const std::string& path)
+{
+    if (path.empty()) {
+        return false;
+    }
+    if (!hasFramePattern(path)) {
+        FileIdentity recorded;
+        {
+            std::lock_guard<std::mutex> k(_mutex);
+            const std::map<std::string, Entry>::const_iterator it = _entries.find(path);
+            if (it == _entries.end()) {
+                return false;
+            }
+            recorded = it->second.identity;
+        }
+
+        return statIdentity(path) != recorded;
+    }
+
+    const std::string directory = parentDirectory(path);
+    std::shared_ptr<const std::vector<SequenceFile>> recorded;
+    bool recordsDirectory = false;
+    {
+        std::lock_guard<std::mutex> k(_mutex);
+        const std::map<std::string, SequenceEntry>::const_iterator it = _sequences.find(path);
+        if (it != _sequences.end()) {
+            recorded = it->second.files;
+            recordsDirectory = true;
+        }
+        for (std::map<std::string, Entry>::const_iterator e = _entries.begin(); !recordsDirectory && (e != _entries.end()); ++e) {
+            recordsDirectory = (parentDirectory(e->first) == directory);
+        }
+    }
+    if (!recordsDirectory) {
+        return false;
+    }
+    // Not counted by diskAccessCount(), which counts the accesses made to stamp files.
+    std::atomic<std::uint64_t> scans { 0 };
+    const std::vector<SequenceMember> members = listSequence(path, &scans);
+    if (recorded) {
+        if (recorded->size() != members.size()) {
+            return true;
+        }
+        for (std::size_t i = 0; i < members.size(); ++i) {
+            const SequenceFile& file = (*recorded)[i];
+            if ((file.frame != members[i].frame) || (file.view != members[i].view) || (file.path != members[i].path) || (file.identity != members[i].identity)) {
+                return true;
+            }
+        }
+    }
+    // A frame stamped on its own, by a reader of that one file, pins it as well.
+    std::lock_guard<std::mutex> k(_mutex);
+    for (const SequenceMember& member : members) {
+        const std::map<std::string, Entry>::const_iterator it = _entries.find(member.path);
+        if ((it != _entries.end()) && (it->second.identity != member.identity)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 std::uint64_t
 FileStampRegistry::diskAccessCount() const
 {

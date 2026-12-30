@@ -450,6 +450,7 @@ GuiApplicationManager::handleImageFileOpenRequest(const std::string& filename)
     args.addParamDefaultValue<std::string>(kOfxImageEffectFileParamName, filename);
     args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
     args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
     NodePtr readerNode = mainInstance->createNode(args);
     if (!readerNode && instanceCreated) {
         mainInstance->quit();

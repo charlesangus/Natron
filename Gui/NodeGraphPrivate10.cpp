@@ -37,6 +37,7 @@
 
 #include "Engine/Anchor.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Link.h"
 #include "Engine/Node.h"
@@ -201,6 +202,13 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
             // node of the same name is another node, so there they link only to each other.
             KnobHelper::restoreLinkGroups(pastedNodes, sameProject);
             _publicInterface->getGui()->getApp()->getProject()->adoptPastedTemplateNodes(newNodesMap);
+        }
+        {
+            NodesList pastedReaders;
+            for (NodesGuiList::const_iterator it = newNodesList.begin(); it != newNodesList.end(); ++it) {
+                pastedReaders.push_back((*it)->getNode());
+            }
+            KnobFile::refreshStaleStampsOfNodes(pastedReaders);
         }
 
         if (newNodesList.size() > 1) {

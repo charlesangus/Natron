@@ -166,15 +166,15 @@ try:
         app.renderBlocking(probe, frame, frame)
         return Usd.Stage.Open(path) if os.path.isfile(path) else None
 
-    def mean_y(stage):
-        """The mean y over every Mesh point of the stage, or None for none."""
+    def mean_y(stage, frame):
+        """The mean y over every Mesh point of the stage at frame, or None for none."""
         total = 0.0
         count = 0
         for prim in stage.Traverse():
             mesh = UsdGeom.Mesh(prim)
             if not mesh:
                 continue
-            for p in mesh.GetPointsAttr().Get() or []:
+            for p in mesh.GetPointsAttr().Get(Usd.TimeCode(frame)) or []:
                 total += p[1]
                 count += 1
         return (total / count) if count else None
@@ -185,7 +185,7 @@ try:
         """Checks that the stage at frame holds the cube risen SPEED * factor * (frame - 1) / fps."""
         stage = read_stage(frame)
         require(stage is not None, "the GeoToUSD flattens to a stage at frame %d" % frame)
-        y = mean_y(stage)
+        y = mean_y(stage, frame)
         require(y is not None, "the stage at frame %d holds the cube" % frame)
         if rest[0] is None:
             rest[0] = y if frame == 1 else None

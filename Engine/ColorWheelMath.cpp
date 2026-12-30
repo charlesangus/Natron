@@ -322,11 +322,45 @@ inferColorRole(const std::vector<double>& defaults,
     return eColorKnobRoleColour;
 }
 
+ColorKnobRoleEnum
+ofxColorRoleOverride(const std::string& pluginID,
+                     const std::string& paramName)
+{
+    if (pluginID == "net.sf.openfx.AddPlugin" && paramName == "value") {
+        return eColorKnobRoleOffset;
+    }
+
+    return eColorKnobRoleAuto;
+}
+
 double
 luma(const LumaBasis& basis,
      const double rgb[3])
 {
     return basis.w[0] * rgb[0] + basis.w[1] * rgb[1] + basis.w[2] * rgb[2];
+}
+
+double
+colorValueAxisLuma(ColorKnobRoleEnum role,
+                   const LumaBasis& basis,
+                   const KnobColorValue& v)
+{
+    if (role != eColorKnobRolePower) {
+        return luma(basis, v.rgb);
+    }
+
+    double effect[3];
+
+    for (int i = 0; i < 3; ++i) {
+        PowerEffectResult e = powerToEffect(v.rgb[i]);
+
+        if (!e.valid) {
+            return 0.0;
+        }
+        effect[i] = e.effect;
+    }
+
+    return luma(basis, effect);
 }
 
 LumaChroma
@@ -1829,25 +1863,60 @@ applyEdit(ColorKnobRoleEnum role,
     return refused(v);
 }
 
+namespace {
+// An offset adds, so its C drag adds one fixed chroma vector per pixel: the projective plane's
+// tangent at white, luma untouched. Through the projective map itself the same drag runs into
+// the map's horizon wherever 0.18 + offset is dim or far out of gamut, and there one pixel can
+// swing a channel by thousands.
 ChromaEditResult
-globalModeEdit(ColorGlobalModeEnum mode,
-               ColorKnobRoleEnum role,
-               const LumaBasis& basis,
-               const KnobColorValue& v,
-               double dx,
-               double dy,
-               double gearFactor,
-               const TrackballRates& rates,
-               double rememberedHueDegrees)
+translateOffsetAdditively(const LumaBasis& basis,
+                          const KnobColorValue& v,
+                          double dx,
+                          double dy)
+{
+    PlanePoint q;
+    double step[3];
+
+    q.x = dx;
+    q.y = dy;
+    q.valid = true;
+    linearInverse(basis, q, kPivotGrey, 0.0, step);
+
+    ChromaEditResult result;
+
+    result.value = v;
+    for (int i = 0; i < 3; ++i) {
+        result.value.rgb[i] += step[i];
+    }
+    result.valid = std::isfinite(result.value.rgb[0]) && std::isfinite(result.value.rgb[1]) && std::isfinite(result.value.rgb[2]);
+
+    return result.valid ? result : refused(v);
+}
+} // namespace
+
+ChromaEditResult
+editModeEdit(ColorEditModeEnum mode,
+             ColorKnobRoleEnum role,
+             const LumaBasis& basis,
+             const KnobColorValue& v,
+             double dx,
+             double dy,
+             double gearFactor,
+             const TrackballRates& rates,
+             double rememberedHueDegrees)
 {
     switch (mode) {
-    case eColorGlobalModeC: {
-        double rate = rates.globalTrackballPlanePerPixel * gearFactor;
+    case eColorEditModeC: {
+        double rate = rates.editModePlanePerPixel * gearFactor;
+
+        if (role == eColorKnobRoleOffset) {
+            return translateOffsetAdditively(basis, v, dx * rate, -dy * rate);
+        }
 
         return translate(role, basis, v, dx * rate, -dy * rate);
     }
 
-    case eColorGlobalModeS: {
+    case eColorEditModeS: {
         ColorEdit hueEdit;
 
         hueEdit.axis = eColorAxisHue;
@@ -1864,7 +1933,7 @@ globalModeEdit(ColorGlobalModeEnum mode,
         return moved.valid ? moved : rotated;
     }
 
-    case eColorGlobalModeT: {
+    case eColorEditModeT: {
         ColorEdit ttEdit;
 
         ttEdit.axis = eColorAxisTempTint;
@@ -1874,7 +1943,7 @@ globalModeEdit(ColorGlobalModeEnum mode,
         return applyEdit(role, basis, v, ttEdit, rememberedHueDegrees);
     }
 
-    case eColorGlobalModeV: {
+    case eColorEditModeV: {
         ColorEdit valueEdit;
 
         valueEdit.axis = eColorAxisValue;

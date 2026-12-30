@@ -31,10 +31,6 @@
 #include <memory>
 #include <vector>
 
-#if defined(__linux__)
-#include <sys/resource.h>
-#endif
-
 #include <QtCore/QByteArray>
 #include <QtCore/QFile>
 #include <QtCore/QList>
@@ -56,6 +52,7 @@
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/Photo/PhotoScratchApp.h"
+#include "Engine/Photo/PhotoThumbnailRenderer.h"
 #include "Engine/Photo/RenderOutputAttach.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
@@ -283,7 +280,7 @@ handleJob(const QList<QByteArray>& fields)
     if (appPTR->getCurrentSettings()->getNumberOfThreads() != threads) {
         appPTR->setNumberOfThreads(threads);
     }
-    const std::string error = renderTakeThumbnail(decode(fields.at(2)), longEdge, decode(fields.at(3)));
+    const std::string error = renderTakeThumbnail(decode(fields.at(2)), longEdge, decode(fields.at(3)), threads);
 
     if (!error.empty()) {
         return "ERR\t" + id + "\t" + encode(error) + "\n";
@@ -347,7 +344,7 @@ pickTakeOutput(const NodesList& nodes, const std::vector<TakeViewerFeed>& viewer
 }
 
 std::string
-renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string& outFile)
+renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string& outFile, int threads)
 {
     QTemporaryDir dir;
     if (!dir.isValid()) {
@@ -410,6 +407,12 @@ renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string
     if (!effect) {
         return "The take's output cannot render";
     }
+    // The OpenImageIO plugins reset both pools to the machine's size whenever one of their nodes is
+    // made, so the cap is set once the take's graph and its writer exist.
+    if (threads > 0) {
+        OIIO::attribute("threads", threads);
+        OIIO::attribute("exr_threads", threads);
+    }
     std::list<AppInstance::RenderWork> works;
     works.push_back(AppInstance::RenderWork(effect, frame, frame, 1, false));
     scratch.app()->startWritersRendering(eRenderModeBlocking, works);
@@ -421,13 +424,16 @@ renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string
     return writeDisplayThumbnail(file, displayProcessor->cpu.get(), outFile);
 }
 
+void
+applyWorkerCacheBudget()
+{
+    appPTR->setApplicationsCachesMaximumMemoryBytes(PhotoThumbnailRenderer::kWorkerCacheBytes);
+}
+
 int
 runPhotoThumbnailWorker(const QString& serverName)
 {
-#if defined(__linux__)
-    // The wrapper that launches this process lowers its priority, but threads made earlier keep theirs.
-    setpriority(PRIO_PROCESS, 0, 19);
-#endif
+    applyWorkerCacheBudget();
     QLocalSocket socket;
     socket.connectToServer(serverName);
     if (!socket.waitForConnected(15000)) {

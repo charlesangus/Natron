@@ -1,0 +1,67 @@
+#META patent: SU 78122 A1
+#META example: Example 3 (Fig. 3)
+#META source: https://new.fips.ru/registers-doc-view/fips_servlet?DB=RUPAT&DocNumber=78122&TypeFile=html
+#META notes: Seed for four-element Tair-type reconstructions: SU 78122 Ex 3 with a weak positive meniscus (TK-6, equal radii of 125 mm, 5 mm thick, nearly afocal) added behind the front pair, 5 mm after it, taking 10 mm of the 90 mm air space, so the scheme has the Tair-11's cemented-type front pair, positive meniscus, stop and negative rear meniscus; everything else is the patent's. Radii, thicknesses and the 120 mm air space as printed; the radii are printed unsigned and the signs follow Fig. 3. Glass by Soviet name only: TK-6 1.6126/58.3 and TF-3 1.7172/29.5 as given in Example 1, F-1 1.6128/36.9 from the GOST catalogue. No stop dimension is printed; the stop is placed 90 mm into the 120 mm air space and sized for f/4.5. As printed the system has a focal length of 308.9, not the stated 300.
+VERS 161019 507 33785
+MODE SEQ
+NAME SU 78122 Example 3
+UNIT MM X W X CM MR CPMM
+FNUM 4.5 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.006053268765 0 0 0 0 ""
+  DISZ 9
+  GLAS ___BLANK 1 0 1.6126 58.3 0 0 0 0 0 0
+  DIAM 37.05 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV -0.005565139963 0 0 0 0 ""
+  DISZ 0.4
+  DIAM 37.05 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV -0.00576269233 0 0 0 0 ""
+  DISZ 6
+  GLAS ___BLANK 1 0 1.7172 29.5 0 0 0 0 0 0
+  DIAM 44.05 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV -0.0006337135615 0 0 0 0 ""
+  DISZ 5
+  DIAM 43.15 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.008 0 0 0 0 ""
+  DISZ 5
+  GLAS ___BLANK 1 0 1.6126 58.3 0 0 0 0 0 0
+  DIAM 40 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.008 0 0 0 0 ""
+  DISZ 80
+  DIAM 40 1 0 0 1 ""
+SURF 7
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 30
+  DIAM 22.4977 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.02532928065 0 0 0 0 ""
+  DISZ 10.6
+  GLAS ___BLANK 1 0 1.6128 36.9 0 0 0 0 0 0
+  DIAM 22.15 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.03029385035 0 0 0 0 ""
+  DISZ 146.107082
+  DIAM 19.85 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

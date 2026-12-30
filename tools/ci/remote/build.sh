@@ -102,7 +102,7 @@
 #   --measure-split-dwarf -> implies --measure-link-memory; also builds a second,
 #                        -gsplit-dwarf tree of the same preset remotely and measures its
 #                        Tests link, adding a full build to the run time.
-#   --no-remote-ccache -> build with the local and actions/cache ccache only,
+#   --no-remote-ccache -> build with a local-only ccache,
 #                        without the shared remote ccache storage (the
 #                        CCACHE_REMOTE_STORAGE repo secret).
 #   --cmake-arg <arg> -> pass <arg> to the remote cmake configure, e.g.

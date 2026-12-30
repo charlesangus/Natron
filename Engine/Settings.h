@@ -66,10 +66,16 @@ GCC_DIAG_SUGGEST_OVERRIDE_OFF
 GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
-    enum ColorTrackballFeedbackEnum {
-        eColorTrackballFeedbackCrosshairReveal = 0,
-        eColorTrackballFeedbackWidgetCursor,
-        eColorTrackballFeedbackCrosshairOnly
+    enum EditModeFeedbackEnum {
+        eEditModeFeedbackCrosshairReveal = 0,
+        eEditModeFeedbackWidgetCursor,
+        eEditModeFeedbackCrosshairOnly
+    };
+
+    enum EditModeHintDisplayEnum {
+        eEditModeHintDisplayBasic = 0,
+        eEditModeHintDisplayAdvanced,
+        eEditModeHintDisplayExpert
     };
 
     enum ColorTrackballWheelWidthEnum {
@@ -113,6 +119,15 @@ public:
         eViewer3DSnapModeIncrements
     };
 
+    // What drags in the viewer's UV view snap to while snapping is on; any number may be on at once.
+    enum ViewerUVSnapTargetEnum {
+        eViewerUVSnapTargetGrid = 0,
+        eViewerUVSnapTargetPixel,
+        eViewerUVSnapTargetTileEdge,
+        eViewerUVSnapTargetPoint,
+        eViewerUVSnapTargetCount
+    };
+
     // What lights the 3D viewer's shaded mode, in the order of SceneViewportRenderer's lighting modes.
     enum Viewer3DLightingEnum {
         // The stage's lights when it has any, else a light at the camera.
@@ -138,6 +153,14 @@ public:
     enum NodeStyleEnum {
         eNodeStyleClassic = 0,
         eNodeStyleVertical
+    };
+
+    // Where a node whose body has no room for an icon column shows its plug-in icon; the values are
+    // the choices' indices.
+    enum ShapedNodeIconPlacementEnum {
+        eShapedNodeIconPlacementCentred = 0,
+        eShapedNodeIconPlacementBeside,
+        eShapedNodeIconPlacementNone
     };
 
     // The families of nodes that each have their own style preference.
@@ -292,6 +315,8 @@ public:
 
     bool isSnapToNodeEnabled() const;
 
+    bool isCreateLinkWithAnchorEnabled() const;
+
     bool isCheckForUpdatesEnabled() const;
 
     void setCheckUpdatesEnabled(bool enabled);
@@ -324,6 +349,8 @@ public:
 
     NodeStyleEnum getNodeStyle(NodeFamilyEnum family) const;
 
+    ShapedNodeIconPlacementEnum getShapedNodeIconPlacement() const;
+
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
     void getWriterColor(float *r, float *g, float *b) const;
@@ -347,17 +374,19 @@ public:
     void getEdgeSceneColor(float* r, float* g, float* b) const;
     void getEdgeRawColor(float* r, float* g, float* b) const;
     void getEdgeVDBColor(float* r, float* g, float* b) const;
+    void getEdgeNetworkColor(float* r, float* g, float* b) const;
 
     /**
      * @brief The colour an edge should tint itself with for the given data kind, if any. Returns
-     * false for eDataKindImage, eDataKindPolymorphic and eDataKindNetwork, which have no knob of
-     * their own and stay untinted (the edge keeps its own default colour), leaving r/g/b untouched.
+     * false for eDataKindImage and eDataKindPolymorphic, which have no knob of their own and stay
+     * untinted (the edge keeps its own default colour), leaving r/g/b untouched.
      **/
     bool getEdgeKindColor(DataKindEnum kind, float* r, float* g, float* b) const;
 
     /**
      * @brief Like getEdgeKindColor(), but a source node category with an edge colour of its own
-     * (VDB) wins over the data kind it outputs.
+     * (VDB) wins over the data kind it outputs, except for eDataKindNetwork: a network edge carries
+     * no data of the category's domain.
      **/
     bool getEdgeColor(DataKindEnum kind, NodeCategoryEnum sourceCategory, float* r, float* g, float* b) const;
 
@@ -408,7 +437,11 @@ public:
 
     bool useCursorPositionIncrements() const;
 
-    ColorTrackballFeedbackEnum getColorTrackballFeedback() const;
+    EditModeFeedbackEnum getEditModeFeedback() const;
+
+    EditModeHintDisplayEnum getEditModeHintDisplay() const;
+
+    bool getEditModeRotateClockwise() const;
 
     ColorTrackballWheelWidthEnum getColorTrackballWheelWidth() const;
 
@@ -501,6 +534,15 @@ public:
     void setViewer3DSnapRotateStep(double step);
     double getViewer3DSnapScaleStep() const;
     void setViewer3DSnapScaleStep(double step);
+    // The UV view's snap targets, the grid spacing in uv units and the texture resolution pixel
+    // snapping uses, 0 by 0 to take the UV view's texture. Snapping on or off is getViewer3DSnap(). The setters save.
+    bool getViewerUVSnapTarget(ViewerUVSnapTargetEnum target) const;
+    void setViewerUVSnapTarget(ViewerUVSnapTargetEnum target, bool on);
+    double getViewerUVSnapGridSpacing() const;
+    void setViewerUVSnapGridSpacing(double spacing);
+    int getViewerUVSnapPixelWidth() const;
+    int getViewerUVSnapPixelHeight() const;
+    void setViewerUVSnapPixelResolution(int width, int height);
     // A new Viewer node's polygon budget knobs start from these.
     bool getViewer3DPolygonBudget() const;
     double getViewer3DPolygonLimit() const;
@@ -788,7 +830,9 @@ private:
     KnobBoolPtr _renderOnEditingFinished;
     KnobIntPtr _maxPanelsOpened;
     KnobBoolPtr _useCursorPositionIncrements;
-    KnobChoicePtr _colorTrackballFeedback;
+    KnobChoicePtr _editModeFeedback;
+    KnobChoicePtr _editModeHintDisplay;
+    KnobBoolPtr _editModeRotateClockwise;
     KnobChoicePtr _colorTrackballWheelWidth;
     KnobFilePtr _defaultLayoutFile;
     KnobChoicePtr _photoDefaultTemplate;
@@ -860,6 +904,13 @@ private:
     KnobDoublePtr _viewer3DSnapTranslateStep;
     KnobDoublePtr _viewer3DSnapRotateStep;
     KnobDoublePtr _viewer3DSnapScaleStep;
+    KnobBoolPtr _viewerUVSnapGrid;
+    KnobBoolPtr _viewerUVSnapPixel;
+    KnobBoolPtr _viewerUVSnapTileEdge;
+    KnobBoolPtr _viewerUVSnapPoint;
+    KnobDoublePtr _viewerUVSnapGridSpacing;
+    KnobIntPtr _viewerUVSnapPixelWidth;
+    KnobIntPtr _viewerUVSnapPixelHeight;
     KnobBoolPtr _viewer3DPolygonBudget;
     KnobDoublePtr _viewer3DPolygonLimit;
     KnobBoolPtr _viewer3DLoadBudget;
@@ -881,6 +932,7 @@ private:
     KnobBoolPtr _autoScroll;
     KnobBoolPtr _autoTurbo;
     KnobBoolPtr _snapNodesToConnections;
+    KnobBoolPtr _createLinkWithAnchor;
     KnobIntPtr _maxUndoSteps;
     KnobIntPtr _pipeWidth;
     KnobDoublePtr _arrowheadWidth;
@@ -893,6 +945,7 @@ private:
     KnobChoicePtr _imageNodeStyle;
     KnobChoicePtr _usdNodeStyle;
     KnobChoicePtr _geometryNodeStyle;
+    KnobChoicePtr _shapedNodeIconPlacement;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;
@@ -1000,6 +1053,7 @@ private:
     KnobColorPtr _edgeSceneColor;
     KnobColorPtr _edgeRawColor;
     KnobColorPtr _edgeVDBColor;
+    KnobColorPtr _edgeNetworkColor;
     KnobColorPtr _linkLineColor;
     KnobColorPtr _expressionLineColor;
     std::vector<ChoiceOption> _knownHostNames;

@@ -824,32 +824,64 @@ Settings::initializeKnobsUserInterface()
                                                      "Shift (x10) or Control (/10) while incrementing.") );
     _uiPage->addKnob(_useCursorPositionIncrements);
 
-    _colorTrackballFeedback = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Feedback"));
-    _colorTrackballFeedback->setName("colorTrackballFeedback");
+    _editModeFeedback = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Feedback"));
+    _editModeFeedback->setName("editModeFeedback");
     {
         std::vector<ChoiceOption> entries;
-        assert(entries.size() == (int)eColorTrackballFeedbackCrosshairReveal);
+        assert(entries.size() == (int)eEditModeFeedbackCrosshairReveal);
         entries.push_back(ChoiceOption("crosshairReveal",
                                        tr("Crosshair + reveal").toStdString(),
                                        tr("Show a crosshair cursor with a following HUD, and reveal the mode's graphic at the press point.").toStdString()));
-        assert(entries.size() == (int)eColorTrackballFeedbackWidgetCursor);
+        assert(entries.size() == (int)eEditModeFeedbackWidgetCursor);
         entries.push_back(ChoiceOption("widgetCursor",
                                        tr("Widget cursor").toStdString(),
                                        tr("Replace the cursor with the mode's widget, which follows the pointer and freezes on press.").toStdString()));
-        assert(entries.size() == (int)eColorTrackballFeedbackCrosshairOnly);
+        assert(entries.size() == (int)eEditModeFeedbackCrosshairOnly);
         entries.push_back(ChoiceOption("crosshairOnly",
                                        tr("Crosshair only").toStdString(),
                                        tr("Show a crosshair cursor with a following HUD and never show the mode's graphic, not even during a stroke.").toStdString()));
-        _colorTrackballFeedback->populateChoices(entries);
+        _editModeFeedback->populateChoices(entries);
     }
-    _colorTrackballFeedback->setHintToolTip(tr("How the color trackball and global mode (on color and value knobs) show what a drag will do. \n"
-                                               "Crosshair + reveal shows a crosshair cursor with a following HUD and reveals the "
-                                               "mode's graphic at the press point. \n"
-                                               "Widget cursor replaces the cursor with the mode's widget, which follows the pointer "
-                                               "and freezes on press. \n"
-                                               "Crosshair only shows the crosshair cursor and following HUD and never shows the "
-                                               "mode's graphic, on engage, on press or during a stroke."));
-    _uiPage->addKnob(_colorTrackballFeedback);
+    _editModeFeedback->setHintToolTip(tr("How the color trackball and Edit Mode (on color and value knobs) show what a drag will do. \n"
+                                         "Crosshair + reveal shows a crosshair cursor with a following HUD and reveals the "
+                                         "mode's graphic at the press point. \n"
+                                         "Widget cursor replaces the cursor with the mode's widget, which follows the pointer "
+                                         "and freezes on press. \n"
+                                         "Crosshair only shows the crosshair cursor and following HUD and never shows the "
+                                         "mode's graphic, on engage, on press or during a stroke."));
+    _uiPage->addKnob(_editModeFeedback);
+
+    _editModeHintDisplay = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Hint Display"));
+    _editModeHintDisplay->setName("editModeHintDisplay");
+    {
+        std::vector<ChoiceOption> entries;
+        assert(entries.size() == (int)eEditModeHintDisplayBasic);
+        entries.push_back(ChoiceOption("basic",
+                                       tr("Basic").toStdString(),
+                                       tr("Show the knob's name, its keys, the rate, the gear keys and the accept and knob-switch keys.").toStdString()));
+        assert(entries.size() == (int)eEditModeHintDisplayAdvanced);
+        entries.push_back(ChoiceOption("advanced",
+                                       tr("Advanced").toStdString(),
+                                       tr("Show the knob's name, its keys and the rate.").toStdString()));
+        assert(entries.size() == (int)eEditModeHintDisplayExpert);
+        entries.push_back(ChoiceOption("expert",
+                                       tr("Expert").toStdString(),
+                                       tr("Show only the knob's name, with no direction labels round the graphic.").toStdString()));
+        _editModeHintDisplay->populateChoices(entries);
+    }
+    _editModeHintDisplay->setHintToolTip(tr("How much the Edit Mode's hint block explains. The live value always shows. \n"
+                                            "Basic shows the knob's name, its keys, the rate, the gear keys and the accept and "
+                                            "knob-switch keys. \n"
+                                            "Advanced shows the knob's name, its keys and the rate. \n"
+                                            "Expert shows only the knob's name, and drops the direction labels round the "
+                                            "graphic."));
+    _uiPage->addKnob(_editModeHintDisplay);
+
+    _editModeRotateClockwise = AppManager::createKnob<KnobBool>(this, tr("Edit Mode Rotate Clockwise"));
+    _editModeRotateClockwise->setName("editModeRotateClockwise");
+    _editModeRotateClockwise->setHintToolTip(tr("When checked, dragging right or up in Edit Mode turns the image clockwise. \n"
+                                                "When unchecked, dragging right or up turns it counter-clockwise."));
+    _uiPage->addKnob(_editModeRotateClockwise);
 
     _colorTrackballWheelWidth = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Wheel Width"));
     _colorTrackballWheelWidth->setName("colorTrackballWheelWidth");
@@ -1220,6 +1252,12 @@ Settings::initializeKnobsNodeGraphColors()
     _edgeVDBColor->setHintToolTip(tr("The color used to tint node graph edges leaving a VDB node."));
     _nodegraphColorsTab->addKnob(_edgeVDBColor);
 
+    _edgeNetworkColor = AppManager::createKnob<KnobColor>(this, tr("Network Edges"), 3);
+    _edgeNetworkColor->setName("networkEdges");
+    _edgeNetworkColor->setSimplified(true);
+    _edgeNetworkColor->setHintToolTip(tr("The color used to tint node graph edges joining network nodes, such as Pyro microsolvers, connected or not."));
+    _nodegraphColorsTab->addKnob(_edgeNetworkColor);
+
     _linkLineColor = AppManager::createKnob<KnobColor>(this, tr("Link Line Color"), 3);
     _linkLineColor->setName("linkLineColor");
     _linkLineColor->setSimplified(true);
@@ -1545,6 +1583,49 @@ Settings::initializeKnobsViewers()
     _viewer3DSnapScaleStep->setDisplayMinimum(0.01);
     _viewer3DSnapScaleStep->setDisplayMaximum(1.);
     _viewersTab->addKnob(_viewer3DSnapScaleStep);
+    _viewerUVSnapGrid = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Grid"));
+    _viewerUVSnapGrid->setName("viewerUVSnapGrid");
+    _viewerUVSnapGrid->setHintToolTip(tr("Whether handle and pin drags in the viewer's UV view, while snapping is on, land on the uv grid "
+                                         "spaced as the Viewer UV Snap Grid Spacing says."));
+    _viewersTab->addKnob(_viewerUVSnapGrid);
+    _viewerUVSnapPixel = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Pixel"));
+    _viewerUVSnapPixel->setName("viewerUVSnapPixel");
+    _viewerUVSnapPixel->setHintToolTip(tr("Whether handle and pin drags in the UV view, while snapping is on, land on the pixel corners of the texture: "
+                                          "the Viewer UV Snap Pixel Width and Height when set, else the image the UV view shows. "
+                                          "With neither, drags land on the grid instead."));
+    _viewersTab->addKnob(_viewerUVSnapPixel);
+    _viewerUVSnapTileEdge = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Tile Edge"));
+    _viewerUVSnapTileEdge->setName("viewerUVSnapTileEdge");
+    _viewerUVSnapTileEdge->setHintToolTip(tr("Whether handle and pin drags in the UV view, while snapping is on, land on a UDIM tile edge "
+                                             "they come within a few screen pixels of."));
+    _viewersTab->addKnob(_viewerUVSnapTileEdge);
+    _viewerUVSnapPoint = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Point"));
+    _viewerUVSnapPoint->setName("viewerUVSnapPoint");
+    _viewerUVSnapPoint->setHintToolTip(tr("Whether GeoUVEdit handle drags in the UV view, while snapping is on, land on a uv the drag does not move "
+                                          "when they come within a few screen pixels of it. It wins over the other targets. GeoUVFlatten "
+                                          "pin drags do not snap to uvs."));
+    _viewersTab->addKnob(_viewerUVSnapPoint);
+    _viewerUVSnapGridSpacing = AppManager::createKnob<KnobDouble>(this, tr("Viewer UV Snap Grid Spacing"));
+    _viewerUVSnapGridSpacing->setName("viewerUVSnapGridSpacing");
+    _viewerUVSnapGridSpacing->setHintToolTip(tr("The spacing, in uv units, of the grid UV view drags snap to."));
+    _viewerUVSnapGridSpacing->setMinimum(1e-6);
+    _viewerUVSnapGridSpacing->setDisplayMinimum(0.001);
+    _viewerUVSnapGridSpacing->setDisplayMaximum(1.);
+    _viewersTab->addKnob(_viewerUVSnapGridSpacing);
+    _viewerUVSnapPixelWidth = AppManager::createKnob<KnobInt>(this, tr("Viewer UV Snap Pixel Width"));
+    _viewerUVSnapPixelWidth->setName("viewerUVSnapPixelWidth");
+    _viewerUVSnapPixelWidth->setHintToolTip(tr("The texture width in pixels that UV view drags snap to the pixels of. "
+                                               "0, with Viewer UV Snap Pixel Height 0, takes the image the UV view shows; 0 with the height set takes the height."));
+    _viewerUVSnapPixelWidth->setMinimum(0);
+    _viewerUVSnapPixelWidth->setDisplayMaximum(8192);
+    _viewersTab->addKnob(_viewerUVSnapPixelWidth);
+    _viewerUVSnapPixelHeight = AppManager::createKnob<KnobInt>(this, tr("Viewer UV Snap Pixel Height"));
+    _viewerUVSnapPixelHeight->setName("viewerUVSnapPixelHeight");
+    _viewerUVSnapPixelHeight->setHintToolTip(tr("The texture height in pixels that UV view drags snap to the pixels of. "
+                                                "0, with Viewer UV Snap Pixel Width 0, takes the image the UV view shows; 0 with the width set takes the width."));
+    _viewerUVSnapPixelHeight->setMinimum(0);
+    _viewerUVSnapPixelHeight->setDisplayMaximum(8192);
+    _viewersTab->addKnob(_viewerUVSnapPixelHeight);
 
     _viewer3DPolygonBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Polygon Budget"));
     _viewer3DPolygonBudget->setName("viewer3DPolygonBudget");
@@ -1727,6 +1808,11 @@ Settings::initializeKnobsNodeGraph()
                                                 "with the inputs and output nodes.") );
     _nodegraphTab->addKnob(_snapNodesToConnections);
 
+    _createLinkWithAnchor = AppManager::createKnob<KnobBool>(this, tr("Create Link With Anchor"));
+    _createLinkWithAnchor->setName("createLinkWithAnchor");
+    _createLinkWithAnchor->setHintToolTip(tr("When checked, creating an anchor also creates one link under it."));
+    _nodegraphTab->addKnob(_createLinkWithAnchor);
+
     _maxUndoSteps = AppManager::createKnob<KnobInt>(this, tr("Max Undo Steps"));
     _maxUndoSteps->setName("maxUndoSteps");
     _maxUndoSteps->disableSlider();
@@ -1868,6 +1954,20 @@ Settings::initializeKnobsNodeGraph()
             _nodegraphTab->addKnob(*family.knob);
         }
     }
+
+    _shapedNodeIconPlacement = AppManager::createKnob<KnobChoice>(this, tr("Shaped Node Icon Placement"));
+    _shapedNodeIconPlacement->setName("shapedNodeIconPlacement");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("centred", "Centred", tr("The icon in the middle of the body, the name beside it on the right.").toStdString()));
+        entries.push_back(ChoiceOption("beside", "Beside", tr("The icon beside the body on the left, the name inside it.").toStdString()));
+        entries.push_back(ChoiceOption("none", "None", tr("No icon, the name inside the body.").toStdString()));
+        _shapedNodeIconPlacement->populateChoices(entries);
+    }
+    _shapedNodeIconPlacement->setHintToolTip(tr("Where a node whose body is not a box, such as the diamond of a Switch, shows its "
+                                                "plug-in icon. Other nodes keep the icon in a column down the left of the body. "
+                                                "Changing it redraws the open graphs; node positions are kept."));
+    _nodegraphTab->addKnob(_shapedNodeIconPlacement);
 
     _tabMenuSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Tab menu"));
     _tabMenuSeparator->setName("tabMenuSeparator");
@@ -2242,7 +2342,9 @@ Settings::setDefaultValues()
     _renderOnEditingFinished->setDefaultValue(false);
     _maxPanelsOpened->setDefaultValue(10, 0);
     _useCursorPositionIncrements->setDefaultValue(true);
-    _colorTrackballFeedback->setDefaultValue((int)eColorTrackballFeedbackCrosshairReveal);
+    _editModeFeedback->setDefaultValue((int)eEditModeFeedbackCrosshairReveal);
+    _editModeHintDisplay->setDefaultValue((int)eEditModeHintDisplayBasic);
+    _editModeRotateClockwise->setDefaultValue(true);
     _colorTrackballWheelWidth->setDefaultValue((int)eColorTrackballWheelWidthThird);
     //_defaultLayoutFile
 #ifdef Q_OS_WIN
@@ -2290,6 +2392,13 @@ Settings::setDefaultValues()
     _viewer3DSnapTranslateStep->setDefaultValue(0.1);
     _viewer3DSnapRotateStep->setDefaultValue(15.);
     _viewer3DSnapScaleStep->setDefaultValue(0.1);
+    _viewerUVSnapGrid->setDefaultValue(true);
+    _viewerUVSnapPixel->setDefaultValue(false);
+    _viewerUVSnapTileEdge->setDefaultValue(false);
+    _viewerUVSnapPoint->setDefaultValue(false);
+    _viewerUVSnapGridSpacing->setDefaultValue(0.125);
+    _viewerUVSnapPixelWidth->setDefaultValue(0);
+    _viewerUVSnapPixelHeight->setDefaultValue(0);
     _viewer3DPolygonBudget->setDefaultValue(true);
     _viewer3DPolygonLimit->setDefaultValue(20000000);
     _viewer3DLoadBudget->setDefaultValue(false);
@@ -2310,6 +2419,7 @@ Settings::setDefaultValues()
     _autoScroll->setDefaultValue(false);
     _autoTurbo->setDefaultValue(false);
     _snapNodesToConnections->setDefaultValue(true);
+    _createLinkWithAnchor->setDefaultValue(true);
     _maxUndoSteps->setDefaultValue(200, 0);
     _pipeWidth->setDefaultValue(4);
     _arrowheadWidth->setDefaultValue(5.5);
@@ -2321,6 +2431,7 @@ Settings::setDefaultValues()
     _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
     _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
+    _shapedNodeIconPlacement->setDefaultValue((int)eShapedNodeIconPlacementCentred);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -2536,6 +2647,9 @@ Settings::setDefaultValues()
     _edgeVDBColor->setDefaultValue(158. / 255., 0);
     _edgeVDBColor->setDefaultValue(178. / 255., 1);
     _edgeVDBColor->setDefaultValue(198. / 255., 2);
+    _edgeNetworkColor->setDefaultValue(230. / 255., 0); // Okabe-Ito orange
+    _edgeNetworkColor->setDefaultValue(159. / 255., 1);
+    _edgeNetworkColor->setDefaultValue(0. / 255., 2);
     _linkLineColor->setDefaultValue(70. / 255., 0); // also the colour of linked parameter names
     _linkLineColor->setDefaultValue(140. / 255., 1);
     _linkLineColor->setDefaultValue(255. / 255., 2);
@@ -3330,6 +3444,85 @@ Settings::setViewer3DSnapScaleStep(double step)
 }
 
 bool
+Settings::getViewerUVSnapTarget(ViewerUVSnapTargetEnum target) const
+{
+    switch (target) {
+    case eViewerUVSnapTargetGrid:
+        return _viewerUVSnapGrid->getValue();
+    case eViewerUVSnapTargetPixel:
+        return _viewerUVSnapPixel->getValue();
+    case eViewerUVSnapTargetTileEdge:
+        return _viewerUVSnapTileEdge->getValue();
+    case eViewerUVSnapTargetPoint:
+        return _viewerUVSnapPoint->getValue();
+    case eViewerUVSnapTargetCount:
+        break;
+    }
+
+    return false;
+}
+
+void
+Settings::setViewerUVSnapTarget(ViewerUVSnapTargetEnum target,
+                                bool on)
+{
+    KnobBoolPtr knob;
+    switch (target) {
+    case eViewerUVSnapTargetGrid:
+        knob = _viewerUVSnapGrid;
+        break;
+    case eViewerUVSnapTargetPixel:
+        knob = _viewerUVSnapPixel;
+        break;
+    case eViewerUVSnapTargetTileEdge:
+        knob = _viewerUVSnapTileEdge;
+        break;
+    case eViewerUVSnapTargetPoint:
+        knob = _viewerUVSnapPoint;
+        break;
+    case eViewerUVSnapTargetCount:
+        return;
+    }
+    knob->setValue(on);
+    saveSetting(knob.get());
+}
+
+double
+Settings::getViewerUVSnapGridSpacing() const
+{
+    return _viewerUVSnapGridSpacing->getValue();
+}
+
+void
+Settings::setViewerUVSnapGridSpacing(double spacing)
+{
+    _viewerUVSnapGridSpacing->setValue(spacing);
+    saveSetting(_viewerUVSnapGridSpacing.get());
+}
+
+int
+Settings::getViewerUVSnapPixelWidth() const
+{
+    return _viewerUVSnapPixelWidth->getValue();
+}
+
+int
+Settings::getViewerUVSnapPixelHeight() const
+{
+    return _viewerUVSnapPixelHeight->getValue();
+}
+
+void
+Settings::setViewerUVSnapPixelResolution(int width,
+                                         int height)
+{
+    _viewerUVSnapPixelWidth->setValue(width);
+    saveSetting(_viewerUVSnapPixelWidth.get());
+    _viewerUVSnapPixelHeight->setValue(height);
+    saveSetting(_viewerUVSnapPixelHeight.get());
+}
+
+bool
 Settings::getViewer3DPolygonBudget() const
 {
     return _viewer3DPolygonBudget->getValue();
@@ -3882,6 +4075,12 @@ Settings::isSnapToNodeEnabled() const
 }
 
 bool
+Settings::isCreateLinkWithAnchorEnabled() const
+{
+    return _createLinkWithAnchor->getValue();
+}
+
+bool
 Settings::isCheckForUpdatesEnabled() const
 {
     return _checkForUpdates->getValue();
@@ -4202,6 +4401,16 @@ Settings::getEdgeVDBColor(float* r,
 }
 
 void
+Settings::getEdgeNetworkColor(float* r,
+                              float* g,
+                              float* b) const
+{
+    *r = _edgeNetworkColor->getValue(0);
+    *g = _edgeNetworkColor->getValue(1);
+    *b = _edgeNetworkColor->getValue(2);
+}
+
+void
 Settings::getLinkLineColor(float* r,
                            float* g,
                            float* b) const
@@ -4264,9 +4473,11 @@ Settings::getEdgeKindColor(DataKindEnum kind,
     case eDataKindGeometry:
         getNative3DGroupColor(r, g, b);
         return true;
+    case eDataKindNetwork:
+        getEdgeNetworkColor(r, g, b);
+        return true;
     case eDataKindImage:
     case eDataKindPolymorphic:
-    case eDataKindNetwork:
     default:
         return false;
     }
@@ -4279,7 +4490,7 @@ Settings::getEdgeColor(DataKindEnum kind,
                        float* g,
                        float* b) const
 {
-    if (sourceCategory == eNodeCategoryVDB) {
+    if ((sourceCategory == eNodeCategoryVDB) && (kind != eDataKindNetwork)) {
         getEdgeVDBColor(r, g, b);
         return true;
     }
@@ -4341,6 +4552,12 @@ Settings::getNodeStyle(NodeFamilyEnum family) const
     default:
         return (NodeStyleEnum)_imageNodeStyle->getValue();
     }
+}
+
+Settings::ShapedNodeIconPlacementEnum
+Settings::getShapedNodeIconPlacement() const
+{
+    return (ShapedNodeIconPlacementEnum)_shapedNodeIconPlacement->getValue();
 }
 
 std::string
@@ -4424,10 +4641,22 @@ Settings::useCursorPositionIncrements() const
     return _useCursorPositionIncrements->getValue();
 }
 
-Settings::ColorTrackballFeedbackEnum
-Settings::getColorTrackballFeedback() const
+Settings::EditModeFeedbackEnum
+Settings::getEditModeFeedback() const
 {
-    return (ColorTrackballFeedbackEnum)_colorTrackballFeedback->getValue();
+    return (EditModeFeedbackEnum)_editModeFeedback->getValue();
+}
+
+Settings::EditModeHintDisplayEnum
+Settings::getEditModeHintDisplay() const
+{
+    return (EditModeHintDisplayEnum)_editModeHintDisplay->getValue();
+}
+
+bool
+Settings::getEditModeRotateClockwise() const
+{
+    return _editModeRotateClockwise->getValue();
 }
 
 Settings::ColorTrackballWheelWidthEnum

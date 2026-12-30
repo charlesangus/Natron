@@ -42,6 +42,7 @@
 #include "Engine/Nodes/Geometry/VolumeKernel.h"
 #include "Engine/Nodes/Particles/ParticleKernel.h"
 #include "Engine/Nodes/Particles/ParticleKernelGraph.h"
+#include "Engine/Nodes/Pyro/PyroFieldKernel.h"
 #include "Engine/Plugin.h"
 
 NATRON_NAMESPACE_USING
@@ -60,6 +61,7 @@ aliasCases()
         { PLUGINID_NATRON_IMAGEKERNEL, { "imagewrangle", "wrangle" } },
         { PLUGINID_NATRON_VOLUMEKERNEL, { "volumewrangle", "wrangle" } },
         { PLUGINID_NATRON_PARTICLEKERNEL, { "particlewrangle", "wrangle" } },
+        { PLUGINID_NATRON_PYROFIELDKERNEL, { "pyrofieldwrangle", "wrangle" } },
         { PLUGINID_NATRON_GEOKERNELGRAPH, { "geovop", "vop" } },
         { PLUGINID_NATRON_PARTICLEKERNELGRAPH, { "particlevop", "vop" } },
     };

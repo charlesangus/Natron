@@ -989,7 +989,7 @@ pixmapEnumToPath(PixmapEnum e)
         path = NATRON_ICONS_PATH "lucide/stamp.svg";
         break;
     case NATRON_PIXMAP_ROTOPAINT_SHARPEN:
-        path = NATRON_ICONS_PATH "lucide/triangle.svg";
+        path = NATRON_ICONS_PATH "natron/sharpen.svg";
         break;
     case NATRON_PIXMAP_ROTOPAINT_SMEAR:
         path = NATRON_ICONS_PATH "lucide/pointer.svg";

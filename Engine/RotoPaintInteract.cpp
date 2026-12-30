@@ -489,7 +489,7 @@ RotoPaintBrushKnobs::createToolKnobs(EffectInstance* host,
             tool->setDefaultValue(false);
             tool->setSecretByDefault(true);
             tool->setEvaluateOnChange(false);
-            tool->setIconLabel(NATRON_ICONS_PATH "lucide/focus.svg");
+            tool->setIconLabel(NATRON_ICONS_PATH "natron/sharpen.svg");
             tool->setIsPersistent(false);
             effectToolButton->addKnob(tool);
             sharpenAction = tool;

@@ -801,6 +801,8 @@ public Q_SLOTS:
 
     void showSettings();
 
+    void showOutputRecipes();
+
     void showAbout();
 
     void showErrorLog();

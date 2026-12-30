@@ -271,6 +271,8 @@ TEST_F(RenderCatalogueStateTest, ComparisonListsTheGraphChangesButNoViewer)
     const ProjectMerge::NodeChange* changed = summary.find(blurId);
     ASSERT_NE(changed, nullptr);
     EXPECT_EQ(changed->kind, ProjectMerge::NodeChange::eChanged);
+    EXPECT_FALSE(changed->knobChanges.empty());
+    EXPECT_FALSE(changed->inputs.empty());
     const ProjectMerge::NodeChange* removed = summary.find(constantId);
     ASSERT_NE(removed, nullptr);
     EXPECT_EQ(removed->kind, ProjectMerge::NodeChange::eRemoved);
@@ -286,12 +288,18 @@ TEST_F(RenderCatalogueStateTest, ComparisonListsTheGraphChangesButNoViewer)
     setBlurSize(blur, 3.);
     const ProjectMerge::ChangeSummary again = ProjectMerge::recompare(project(), summary);
     EXPECT_TRUE(again.viewersLeftOut);
-    EXPECT_EQ(again.find(blurId), nullptr);
+    // Deleting the Constant disconnected the Blur's input, so with its size back the Blur still
+    // differs from the snapshot by that input alone.
+    const ProjectMerge::NodeChange* rewired = again.find(blurId);
+    ASSERT_NE(rewired, nullptr);
+    EXPECT_EQ(rewired->kind, ProjectMerge::NodeChange::eChanged);
+    EXPECT_TRUE(rewired->knobChanges.empty());
+    EXPECT_FALSE(rewired->inputs.empty());
     EXPECT_NE(again.find(constantId), nullptr);
     EXPECT_NE(again.find(grade->getNodeId()), nullptr);
     EXPECT_EQ(again.find(viewer->getNodeId()), nullptr);
     EXPECT_EQ(again.find(secondViewer->getNodeId()), nullptr);
-    EXPECT_EQ(again.nodes.size(), 2u);
+    EXPECT_EQ(again.nodes.size(), 3u);
 }
 
 TEST_F(RenderCatalogueStateTest, ComparisonWithUnreadableBytesFails)

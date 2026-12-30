@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -93,6 +94,12 @@ public:
         _changed.notify_all();
     }
 
+    void begin()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        ++_inCook;
+    }
+
     void enter(const CurveNetCookContext& context)
     {
         std::unique_lock<std::mutex> lock(_mutex);
@@ -109,6 +116,7 @@ public:
     {
         std::lock_guard<std::mutex> lock(_mutex);
         --_running;
+        --_inCook;
         _cancelled += cancelled ? 1 : 0;
         _changed.notify_all();
     }
@@ -134,6 +142,14 @@ public:
         return _cancelled;
     }
 
+    // Cooks between the start of cook() and its return, the knob reads before enter() included.
+    int inCook() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _inCook;
+    }
+
 private:
     mutable std::mutex _mutex;
     std::condition_variable _changed;
@@ -141,6 +157,7 @@ private:
     std::set<int> _released;
     int _started = 0;
     int _running = 0;
+    int _inCook = 0;
     int _cancelled = 0;
 };
 
@@ -163,6 +180,10 @@ public:
                       CurveNetSampleSet* out,
                       std::string* error) OVERRIDE
     {
+        gate->begin();
+        if (onCook) {
+            onCook();
+        }
         struct Leave {
             const std::shared_ptr<CookGate>& gate;
             const CurveNetCookContext& context;
@@ -246,6 +267,9 @@ public:
     }
 
     const std::shared_ptr<CookGate> gate;
+
+    // Called on the worker at the start of every cook. Set before the node is first cooked.
+    std::function<void()> onCook;
 
 private:
     void appendLocked(const std::vector<NodeWPtr>& from,
@@ -521,6 +545,20 @@ protected:
     bool isIdle(const NodePtr& node)
     {
         return !scheduler().published(node).cooking;
+    }
+
+    // Idle with no cook of the node left running. A cook superseded or cancelled does not count
+    // as cooking, yet until it returns it may still evaluate an expression and so change the
+    // node's hash, which a refresh then cooks for. Every change it made is posted before it
+    // returns, so draining the event loop once none runs leaves the scheduler at its final state.
+    bool isSettled(const NodePtr& node)
+    {
+        if (effectOf(node)->gate->inCook() != 0) {
+            return false;
+        }
+        pumpPosted();
+
+        return (effectOf(node)->gate->inCook() == 0) && isIdle(node);
     }
 
     // The first sample of the published set, -1 when there is none.
@@ -925,7 +963,7 @@ TEST_F(CurveNetCookSchedulerTest, FlippingExpressionFailureStands)
     ASSERT_NO_THROW(gainOf(node)->setExpression(0, "[4., 5.][0 if frame != 3 else 9]", false, false));
     const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
 
-    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+    ASSERT_TRUE(pumpUntil([&]() { return isSettled(node); }));
     EXPECT_NE(std::string::npos, scheduler().published(node).error.find("frame 3"));
     const int cooks = gate->started();
     for (int i = 0; i < 50; ++i) {
@@ -1247,6 +1285,36 @@ TEST_F(CurveNetCookSchedulerTest, CookDependencyCooksFirst)
     EXPECT_EQ(1, effectOf(dependency)->gate->started());
     EXPECT_EQ(1, effectOf(node)->gate->started());
     EXPECT_TRUE(scheduler().lookup(dependency) != nullptr);
+}
+
+TEST_F(CurveNetCookSchedulerTest, CookDependencyPublishedBeforeCook)
+{
+    const NodePtr dependency = makeNode();
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(dependency) && effectOf(node));
+    effectOf(node)->setCookDependencies({ dependency });
+    effectOf(dependency)->setHashDependents({ node });
+    CurveNetCookScheduler* const cooks = &scheduler();
+    const std::shared_ptr<std::atomic<int>> cooksBeforePublish = std::make_shared<std::atomic<int>>(0);
+    const NodeWPtr weakDependency = dependency;
+    effectOf(node)->onCook = [cooks, weakDependency, cooksBeforePublish]() {
+        if (!cooks->lookup(weakDependency.lock())) {
+            ++*cooksBeforePublish;
+        }
+    };
+
+    effectOf(dependency)->gate->hold(1);
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(waitUntil([&]() { return effectOf(dependency)->gate->running() == 1; }));
+    effectOf(dependency)->gate->open();
+    // Without the event loop the dependency is never published, so the node must not cook.
+    ASSERT_TRUE(waitUntil([&]() { return effectOf(dependency)->gate->inCook() == 0; }));
+    EXPECT_EQ(0, effectOf(node)->gate->started());
+
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+    EXPECT_TRUE(scheduler().published(node).error.empty()) << scheduler().published(node).error;
+    EXPECT_EQ(1, effectOf(node)->gate->started());
+    EXPECT_EQ(0, cooksBeforePublish->load());
 }
 
 TEST_F(CurveNetCookSchedulerTest, CookDependencyFailurePropagates)

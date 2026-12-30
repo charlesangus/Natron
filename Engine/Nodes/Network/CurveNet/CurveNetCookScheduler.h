@@ -68,6 +68,11 @@ class CurveNetCookable;
  *  - Waiting becomes Queued when the last input and dependency is cooked. The worker finishing that
  *    one submits it, so a chain cooks without going through the main thread and independent
  *    branches run side by side. No worker ever waits for a job.
+ *  - A node with cook dependencies is the exception: the main thread submits it once they are
+ *    published and the subscribers told, since a render inside its cook reads their published
+ *    sets, not the results their jobs hand over. Should the node's hash have moved meanwhile, as
+ *    it does when a knob it folds takes one of those sets, the next refresh cooks it again
+ *    instead. A dependency whose result was not published sends the node back to that refresh.
  *  - A worker takes Queued to Cooking and Cooking to Finished, and posts to the main thread.
  *  - The main thread publishes: it caches the set under the hash noted at the start, posts or clears
  *    the node's error, or else the warnings of the cook that made the set, and calls the

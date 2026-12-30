@@ -69,7 +69,7 @@ Dockerfile, the hook, `tools/install-git-hooks.sh` and the CI `format` job on on
     pip module path.
   - size: M
 
-- [ ] M1184.P1.T2 — Fail check-image-pins.sh on clang-format pin drift
+- [x] M1184.P1.T2 — Fail check-image-pins.sh on clang-format pin drift
   - files: tools/ci/local/check-image-pins.sh
   - approach: Add a check, like the existing Slang/glslang ones, that reads the
     `clang-format` entry's `version` from `tools/ci/local/deps/pins-image.json` (after P1.T1

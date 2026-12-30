@@ -4,7 +4,9 @@
   ctest-costs.py record [--output Tests/ctest-costs.tsv] <log-or-dir>...
       Reads the `Test #N: name ... Passed 1.23 sec` lines of one or more ctest
       logs and writes `name<TAB>seconds` (median over the logs), sorted by name.
-      A directory argument is searched for *.log files.
+      A directory argument contributes only its ctest-shard<N>.log files, the
+      per-shard logs of a gate; the combined ctest.log, shuffled-seed logs and
+      stall-log directories would double-count or skew the samples.
 
   ctest-costs.py assign --shard i/n --jobs J [--costs TSV] [--build-dir DIR]
       Prints the comma-separated ctest numbers of shard i, for `ctest -I
@@ -21,19 +23,22 @@ import subprocess
 import sys
 
 RESULT_RE = re.compile(
-    r"Test\s+#\d+:\s+(\S+)\s+\.+\s*(?:\*+)?\s*"
-    r"(?:Passed|Failed|Timeout|Exception\S*|Not Run)\s+([0-9.]+)\s+sec"
+    r"Test\s+#\d+:\s+(\S.*?)\s+\.+\s*(?:\*+)?\s*"
+    r"(?:Passed|Failed|Timeout|Exception[^0-9]*?|Not Run)\s+([0-9.]+)\s+sec"
 )
-LISTED_RE = re.compile(r"^\s*Test\s+#(\d+):\s+(\S+)\s*$")
+LISTED_RE = re.compile(r"^\s*Test\s+#(\d+):\s+(.*?)\s*$")
+TOTAL_RE = re.compile(r"^\s*Total Tests:\s*(\d+)\s*$")
+
+
+SHARD_LOG_RE = re.compile(r"^ctest-shard\d+\.log$")
 
 
 def log_files(paths):
     for path in paths:
         if os.path.isdir(path):
-            for root, _dirs, files in os.walk(path):
-                for name in sorted(files):
-                    if name.endswith(".log"):
-                        yield os.path.join(root, name)
+            for name in sorted(os.listdir(path)):
+                if SHARD_LOG_RE.match(name):
+                    yield os.path.join(path, name)
         else:
             yield path
 
@@ -118,18 +123,32 @@ def cmd_assign(args):
     else:
         listing = run_ctest(args.build_dir, "-N")
     tests = []
+    total = None
     for line in listing.splitlines():
         found = LISTED_RE.match(line)
         if found:
             tests.append((int(found.group(1)), found.group(2)))
+        elif TOTAL_RE.match(line):
+            total = int(TOTAL_RE.match(line).group(1))
     if not tests:
         print("ctest-costs.py: ctest -N listed no tests", file=sys.stderr)
+        return 1
+    numbers = sorted(number for number, _name in tests)
+    if total is None or numbers != list(range(1, total + 1)):
+        print("ctest-costs.py: parsed %d tests from ctest -N but it reports %s; "
+              "refusing a partition that could drop tests"
+              % (len(tests), total if total is not None else "no total"), file=sys.stderr)
         return 1
     if args.json_file:
         json_text = open(args.json_file).read()
     else:
         json_text = run_ctest(args.build_dir, "--show-only=json-v1")
     bins, loads = partition(tests, costs, serial_names(json_text), args.jobs, shards)
+    assigned = sorted(number for members in bins for number in members)
+    if assigned != numbers:
+        print("ctest-costs.py: partition does not cover every test exactly once",
+              file=sys.stderr)
+        return 1
     unknown = sum(1 for _n, name in tests if name not in costs)
     for position, load in enumerate(loads, 1):
         print("ctest-costs.py: shard %d/%d: %d tests, predicted %.0f s"

@@ -133,7 +133,10 @@ tools/ci/remote/build.sh <fast|release> --from-run <run-id> --gui "<script> ..."
 
   This rewrites `Tests/ctest-costs.tsv` (`name<TAB>seconds`, sorted by name),
   taking each suite's first recorded time and the median across several logs
-  when given. Use a release gate for the numbers the caps are sized for
+  when given. A directory argument contributes only its `ctest-shard<i>.log`
+  files, so the combined `ctest.log`, shuffled-seed logs and stall-log
+  directories are never counted; pass one directory per gate and do not
+  point it at a shuffled-seed run. Use a release gate for the numbers the caps are sized for
   (debug runs are slower), and commit the table.
 - The ctest suite has one entry per gtest suite, not per case, so `ctest -R`
   matches suite names (`'^NativeGoldenTest$'`). To run a single case, call the

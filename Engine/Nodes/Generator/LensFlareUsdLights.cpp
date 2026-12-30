@@ -65,6 +65,9 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 constexpr double kGoldenAngle = 2.39996322972865332;
+// Points a shaped light's angular size is measured over, apart from the occlusion samples so that size does not
+// change with Occlusion Samples.
+constexpr int kShapeSizeSamples = 64;
 
 double
 radicalInverse(unsigned int i)
@@ -361,14 +364,16 @@ LensFlareUsdLights::collect(const ScenePayload& scene,
         }
         light.tint = { colour[0], colour[1], colour[2] };
 
-        const PXR_NS::GfVec3d centreDirection(light.direction[0], light.direction[1], light.direction[2]);
-        double squaredAngles = 0.;
-        int angles = 0;
-        for (const PXR_NS::GfVec3d& point : shapePoints(prim, time, view.towardsCamera(localToWorld), count)) {
-            const PXR_NS::GfVec3d world = localToWorld.Transform(point);
-            light.samples.push_back(view.project(world));
-            if (!view.orthographic) {
-                const PXR_NS::GfVec3d local = view.worldToCamera.Transform(world);
+        const PXR_NS::GfVec3d towardsCamera = view.towardsCamera(localToWorld);
+        for (const PXR_NS::GfVec3d& point : shapePoints(prim, time, towardsCamera, count)) {
+            light.samples.push_back(view.project(localToWorld.Transform(point)));
+        }
+        if (!view.orthographic) {
+            const PXR_NS::GfVec3d centreDirection(light.direction[0], light.direction[1], light.direction[2]);
+            double squaredAngles = 0.;
+            int angles = 0;
+            for (const PXR_NS::GfVec3d& point : shapePoints(prim, time, towardsCamera, kShapeSizeSamples)) {
+                const PXR_NS::GfVec3d local = view.worldToCamera.Transform(localToWorld.Transform(point));
                 const PXR_NS::GfVec3d towards(local[0], local[1], -local[2]);
                 if (towards.GetLength() > 0.) {
                     const double angle = std::atan2(PXR_NS::GfCross(towards, centreDirection).GetLength(), PXR_NS::GfDot(towards, centreDirection));
@@ -376,11 +381,11 @@ LensFlareUsdLights::collect(const ScenePayload& scene,
                     ++angles;
                 }
             }
-        }
-        // The points spread evenly by area, and such points over a disc of radius R lie at a mean
-        // squared distance of R * R / 2 from its centre.
-        if (angles > 1) {
-            light.angularRadius = std::sqrt(2. * squaredAngles / angles);
+            // The points spread evenly by area, and such points over a disc of radius R lie at a mean
+            // squared distance of R * R / 2 from its centre. A point light gives a single point.
+            if (angles > 1) {
+                light.angularRadius = std::sqrt(2. * squaredAngles / angles);
+            }
         }
         result->lights.push_back(light);
     }

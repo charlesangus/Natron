@@ -1309,7 +1309,7 @@ public:
         std::size_t bytes = sizeof(Entry) + sizeof(LensFlareTrace) + key.capacity() * sizeof(std::uint64_t) + trace.wavelengthsNm.capacity() * sizeof(double);
 
         for (const LensFlareGhosts::GhostMesh& mesh : trace.meshes) {
-            bytes += sizeof(mesh) + mesh.indices.capacity() * sizeof(int);
+            bytes += sizeof(mesh) + mesh.indices.capacity() * sizeof(int) + mesh.orientations.capacity() * sizeof(std::uint32_t);
             for (const LensFlareGhosts::GhostWavelengthMesh& w : mesh.wavelengths) {
                 bytes += sizeof(w) + (w.position.capacity() + w.stop.capacity()) * sizeof(LensFlareGhosts::Vec2)
                     + (w.intensity.capacity() + w.reflectance.capacity() + w.rrel.capacity()) * sizeof(float);
@@ -1489,13 +1489,20 @@ settingsErrorMessage(const LensFlareOp::Params& params)
     return std::string();
 }
 
-// The enabled lights of the knobs that give off light.
+// Params::lightSize in radians, the angular radius LightValues::size holds.
+double
+lightSizeRadians(const LensFlareOp::Params& params)
+{
+    return params.lightSize * std::numbers::pi / 180.;
+}
+
+// The enabled lights of the knobs that give off light, each of angular radius size.
 std::vector<LightValues>
 knobLights(const LensFlareOp& flare,
-           const KnobReader& reader)
+           const KnobReader& reader,
+           double size)
 {
     std::vector<LightValues> lights;
-    const double size = std::max(0., reader.valueOr(flare.lightSize, 0.)) * std::numbers::pi / 180.;
 
     for (const LensFlareOp::LightKnobs& knobs : flare.lights()) {
         if (!reader.valueOr(knobs.enabled, false)) {
@@ -2508,7 +2515,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     const KnobReader reader(args.time, args.view);
     LensFlareOp::Params params = bakeParams(flare, reader);
 
-    std::vector<LightValues> lights = knobLights(flare, reader);
+    std::vector<LightValues> lights = knobLights(flare, reader, lightSizeRadians(params));
 
     Optics::Prescription lens;
     std::string error;
@@ -2558,7 +2565,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     if (_usdLights->isActive()) {
         params.sensorWidth = usd.sensorWidthMm;
     }
-    appendUsdLights(usd, params.lightSize * std::numbers::pi / 180., &lights);
+    appendUsdLights(usd, lightSizeRadians(params), &lights);
 
     setRenderError(std::string());
 
@@ -2771,7 +2778,7 @@ LensFlare::previewSettings(double time,
     const double filmWidth = film.x2 - film.x1;
     const double filmHeight = film.y2 - film.y1;
     if ((filmWidth > 0.) && (filmHeight > 0.)) {
-        for (const LightValues& light : knobLights(flare, reader)) {
+        for (const LightValues& light : knobLights(flare, reader, lightSizeRadians(settings->params))) {
             LensFlarePreviewSettings::Light placed;
             placed.u = (light.x - film.x1) / filmWidth;
             placed.v = (light.y - film.y1) / filmHeight;
@@ -3602,7 +3609,7 @@ LensFlare::renderPreview(const Optics::Prescription& lens,
         light.intensity = placed.intensity;
         light.illuminant = placed.illuminant;
         light.tint = placed.tint;
-        light.size = settings.params.lightSize * std::numbers::pi / 180.;
+        light.size = lightSizeRadians(settings.params);
         lights.push_back(light);
         if (lightPixels) {
             lightPixels->emplace_back(light.x, light.y);
@@ -3839,7 +3846,7 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     }
 
     // Every error drawFlare() reports fails here, so that the CPU render reports it.
-    std::vector<LightValues> lights = knobLights(flare, reader);
+    std::vector<LightValues> lights = knobLights(flare, reader, lightSizeRadians(params));
     Optics::Prescription lens;
     std::string error;
     if (!flare.lensKnobs.resolve(reader, &lens, &error)) {
@@ -3856,7 +3863,7 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     if (_usdLights->isActive()) {
         params.sensorWidth = usd.sensorWidthMm;
     }
-    appendUsdLights(usd, params.lightSize * std::numbers::pi / 180., &lights);
+    appendUsdLights(usd, lightSizeRadians(params), &lights);
 
     const int nThreads = appPTR->getNCPUsAvailableForEffect();
     const std::string vendor = flare.lensKnobs.glassVendor(reader);

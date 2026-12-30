@@ -13,9 +13,10 @@ of lit pixels. At least one region of GHOST_REGION_MIN pixels or more must have 
 (width / height) outside [ASPECT_ROUND_MIN, ASPECT_ROUND_MAX], which a spherical lens's round ghosts
 never leave. The first pass forces the CPU when GPU compute is ready, and a second pass forces the GPU.
 
-Streak checks, on the CPU: with Isolate Ghost on and Ghost = STREAK_GHOST, a ghost bouncing within
-the front cylinders that images a point light to a line, the largest lit region at Light Size 0 is
-the point light's line. At Light Size STREAK_LIGHT_SIZE degrees the largest region must be a
+Streak checks, on the CPU: with Isolate Ghost on and Light Size 0, Ghost steps up from 0 to
+STREAK_SCAN_LAST until the largest lit region is a line at least STREAK_LINE_WIDTH_MIN pixels wide and
+at most STREAK_LINE_HEIGHT_MAX high: a ghost bouncing within the front cylinders that images a point
+light to a line. At Light Size STREAK_LIGHT_SIZE degrees that ghost's largest region must be a
 horizontal streak: aspect above STREAK_ASPECT_MIN, height above STREAK_HEIGHT_MIN pixels and taller
 than the point light's line. The frame is saved as m1151_streak.png.
 
@@ -54,9 +55,11 @@ GHOST_REGION_MIN = 150
 ASPECT_ROUND_MIN = 0.85
 ASPECT_ROUND_MAX = 1.18
 GPU_MEAN_ERROR_MAX = 6.0
-# Drawn at half of a 1920x1080 format, about the viewer's size at Fit, this ghost is a 234x3 px line
-# at Light Size 0 and a 235x14 px streak at 0.2 degrees, as wide and as high at a quarter of GHOST_GAIN.
-STREAK_GHOST = 20
+# Drawn at half of a 1920x1080 format, about the viewer's size at Fit, the first such ghost is a 234x3 px
+# line at Light Size 0 and a 235x14 px streak at 0.2 degrees, as wide and as high at a quarter of GHOST_GAIN.
+STREAK_SCAN_LAST = 60
+STREAK_LINE_WIDTH_MIN = 100
+STREAK_LINE_HEIGHT_MAX = 4
 STREAK_LIGHT_SIZE = 0.2
 STREAK_ASPECT_MIN = 4.0
 STREAK_HEIGHT_MIN = 2
@@ -340,6 +343,24 @@ try:
         found = regions(mask)
         return (max(found, key=lambda r: r[0]) if found else None), lit
 
+    def find_streak_ghost(ghost, gain):
+        """The first isolated ghost whose largest lit region is a horizontal line, and that region, or (None, None)."""
+        gain.set(0.0, 0.0, 0.0, 1.0)
+        yield from wait_rendered()
+        dark = grab_viewer()
+        gain.set(GHOST_GAIN, GHOST_GAIN, GHOST_GAIN, 1.0)
+        for index in range(STREAK_SCAN_LAST + 1):
+            ghost.setValue(index)
+            yield from wait_rendered()
+            mask = lit_mask(grab_viewer(), dark)
+            found = regions(mask) if mask is not None else []
+            if not found:
+                continue
+            line = max(found, key=lambda r: r[0])
+            if line[1] >= STREAK_LINE_WIDTH_MIN and line[2] <= STREAK_LINE_HEIGHT_MAX:
+                return index, line
+        return None, None
+
     def render_streak(node, output, gain):
         isolate = node.getParam("isolateGhost")
         ghost = node.getParam("ghost")
@@ -348,23 +369,22 @@ try:
         require(size is not None, "LensFlare has a lightSize knob")
         output.setValue(OUTPUT_FLARE)
         isolate.setValue(True)
-        ghost.setValue(STREAK_GHOST)
         size.setValue(0.0)
-        point, _ = yield from largest_region(node, gain)
-        check(point is not None, "ghost %d of a point light is lit" % STREAK_GHOST)
+        index, point = yield from find_streak_ghost(ghost, gain)
+        require(index is not None, "a ghost among 0 to %d images a point light to a line at least %d px wide and at most %d px high"
+                % (STREAK_SCAN_LAST, STREAK_LINE_WIDTH_MIN, STREAK_LINE_HEIGHT_MAX))
         size.setValue(STREAK_LIGHT_SIZE)
         streak, lit = yield from largest_region(node, gain)
         save_image(lit, "m1151_streak")
-        require(streak is not None, "ghost %d is lit at Light Size %g" % (STREAK_GHOST, STREAK_LIGHT_SIZE))
+        require(streak is not None, "ghost %d is lit at Light Size %g" % (index, STREAK_LIGHT_SIZE))
         count, width, height = streak
         report("NOTE ghost %d: point light %s, Light Size %g degrees %dx%d px"
-               % (STREAK_GHOST, "unlit" if point is None else "%dx%d px" % (point[1], point[2]), STREAK_LIGHT_SIZE, width, height))
+               % (index, "%dx%d px" % (point[1], point[2]), STREAK_LIGHT_SIZE, width, height))
         check(width / float(height) > STREAK_ASPECT_MIN, "the streak is horizontal: %dx%d px, aspect %.1f, want above %.1f"
               % (width, height, width / float(height), STREAK_ASPECT_MIN))
         check(height > STREAK_HEIGHT_MIN, "the streak is %d px high, want above %d" % (height, STREAK_HEIGHT_MIN))
-        if point is not None:
-            check(height > point[2], "Light Size %g makes the line taller: %d px, %d px for a point light"
-                  % (STREAK_LIGHT_SIZE, height, point[2]))
+        check(height > point[2], "Light Size %g makes the line taller: %d px, %d px for a point light"
+              % (STREAK_LIGHT_SIZE, height, point[2]))
         size.setValue(0.0)
         isolate.setValue(False)
 

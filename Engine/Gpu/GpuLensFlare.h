@@ -342,6 +342,17 @@ struct GpuLensFlareRasterPass {
 };
 static_assert(sizeof(GpuLensFlareRasterPass) == 80);
 
+// Mirrors WidenPass in Kernels/lensflare_widen.slang.
+struct GpuLensFlareWidenPass {
+    float mapX[4] = {};
+    float mapY[4] = {};
+    uint32_t base = 0;
+    uint32_t subWavelengths = 1;
+    float lightSize = 0.f;
+    float minFootprint = 1.f;
+};
+static_assert(sizeof(GpuLensFlareWidenPass) == 48);
+
 // Mirrors DownsamplePass in Kernels/lensflare_downsample.slang.
 struct GpuLensFlareDownsamplePass {
     uint32_t width = 0;
@@ -359,12 +370,17 @@ struct GpuLensFlareRaster {
     // Each light's sample weights and, without a ghost image, the empty one the draws bind.
     std::vector<GpuBuffer> colours;
     GpuBuffer noImage;
+    // Each light's index buffers of the solid draws: the triangles that never widen over mesh vertices, and the
+    // ones that may over their corners, as lensflare_widen_split writes them.
+    std::vector<GpuBuffer> drawIndices;
+    std::vector<GpuBuffer> widenIndices;
     uint32_t width = 0;
     uint32_t height = 0;
 };
 
-// Records LensFlareRaster::rasteriseGhosts of every ghost of trace with the weights of triangles: an indexed indirect
-// draw of its commands into an RGBA32F attachment with additive blending, one instance per sample, and with
+// Records LensFlareRaster::rasteriseGhosts of every ghost of trace with the weights of triangles: two indexed indirect
+// draws of its commands into an RGBA32F attachment with additive blending, one instance per sample, the first of the
+// triangles that never widen and the second of the ones that may, and with
 // supersampling a compute pass averaging each 2x2 block. colours holds one RGB weight per sample, as
 // LensFlareRaster::sampleColours gives them, and triangles must have been recorded with that many instances. image,
 // when not null, is the ghost aperture image of imageWidth x imageHeight floats. The trace and the triangles must be

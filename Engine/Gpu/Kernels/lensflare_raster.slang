@@ -381,10 +381,12 @@ float finiteOrZero(float x)
     return isnan(x) || isinf(x) ? 0.0 : x;
 }
 
-// LensFlareRaster's widen for corner `corner` of the triangle a, b, c: false when the triangle is already as wide
-// as its footprint, keeps all its light under triangleHealthy with a light disc no wider than the minimum footprint,
-// or a widened corner leaves the guard band, else the corner's snapped position and the even
-// intensity that keeps the triangle's light.
+// LensFlareRaster's widen, for corner `corner` of the triangle a, b, c. The footprint is one output pixel, or the
+// light disc's extent across the longest edge when wider. A triangle at least that tall across its longest edge is
+// left as it is. So is one that triangleHealthy keeps whole while the light disc is no wider than a pixel, and one
+// whose widened corner would leave the guard band; each returns false. Otherwise the triangle grows across that
+// edge to the footprint about its centroid, and the corner gets its snapped widened position and the even intensity
+// that keeps the triangle's light.
 bool widenCorner(RasterVertex a, RasterVertex b, RasterVertex c, uint corner, GhostJob job, out float2 snapped,
                  out float intensity)
 {
@@ -465,10 +467,29 @@ bool widenCorner(RasterVertex a, RasterVertex b, RasterVertex c, uint corner, Gh
     return true;
 }
 
-// The 3 vertices of compacted triangle slotBase + id / 3. A triangle thinner than its footprint is drawn widened to
-// it, as LensFlareRaster widens it, which needs every corner in every vertex: an indexed draw cannot see them.
+// Global vertex v of the triangles lensflare_widen_split found never widen; v = vertexTotal stands in for the
+// corners of every other triangle and draws nothing.
 [shader("vertex")]
-GhostVarying lensflareGhostVertex(uint id : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
+GhostVarying lensflareGhostVertex(uint v : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
+{
+    if (v >= header[0].vertexTotal)
+    {
+        return hiddenVarying();
+    }
+    const GhostJob job = ghosts[ghostAt(v, false)];
+    const RasterVertex r = evaluateVertex(v, job, decodeSample(instance), true);
+    if (!r.ok)
+    {
+        return hiddenVarying();
+    }
+    return varyingAt(r.snapped, r, instance);
+}
+
+// Corner id % 3 of compacted triangle slotBase + id / 3, for the triangles lensflare_widen_split found may widen.
+// Widening a corner needs the other two, so the draw's indices number corners rather than mesh vertices, and
+// 3 * triangleTotal stands in for the corners of every other triangle and draws nothing.
+[shader("vertex")]
+GhostVarying lensflareWidenedVertex(uint id : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
 {
     const uint slot = pass.slotBase + id / 3;
     const uint corner = id % 3;

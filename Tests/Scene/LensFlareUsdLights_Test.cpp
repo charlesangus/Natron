@@ -421,21 +421,26 @@ TEST(LensFlareUsdLights, ShapedLightsHaveTheAngularRadiusOfTheirShape)
     disk.CreateRadiusAttr().Set(1.f);
     disk.AddTranslateOp().Set(PXR_NS::GfVec3d(1., 0., -10.));
 
-    LensFlareUsdLights::Settings settings = settingsAt(1.);
-    settings.occlusionSamples = 16;
-    LensFlareUsdLights::Result result;
-    std::string error;
-    ASSERT_TRUE(LensFlareUsdLights::collect(payload(layer, 0x1a70010ULL), settings, &result, &error)) << error;
-    const LensFlareUsdLights::Light* pointLight = findLight(result, "/Point");
-    const LensFlareUsdLights::Light* sphereLight = findLight(result, "/Sphere");
-    const LensFlareUsdLights::Light* diskLight = findLight(result, "/Disk");
-    ASSERT_TRUE(pointLight != nullptr);
-    ASSERT_TRUE(sphereLight != nullptr);
-    ASSERT_TRUE(diskLight != nullptr);
-    EXPECT_EQ(0., pointLight->angularRadius);
-    // About radius / distance: the camera sees the 0.1 sphere and the 1 disk from about 10 away.
-    EXPECT_NEAR(0.01, sphereLight->angularRadius, 0.001);
-    EXPECT_NEAR(0.1, diskLight->angularRadius, 0.01);
+    // The size does not depend on how many points the occlusion test samples, down to one.
+    for (const int occlusionSamples : { 16, 1 }) {
+        SCOPED_TRACE(occlusionSamples);
+        LensFlareUsdLights::Settings settings = settingsAt(1.);
+        settings.occlusionSamples = occlusionSamples;
+        LensFlareUsdLights::Result result;
+        std::string error;
+        ASSERT_TRUE(LensFlareUsdLights::collect(payload(layer, 0x1a70010ULL), settings, &result, &error)) << error;
+        const LensFlareUsdLights::Light* pointLight = findLight(result, "/Point");
+        const LensFlareUsdLights::Light* sphereLight = findLight(result, "/Sphere");
+        const LensFlareUsdLights::Light* diskLight = findLight(result, "/Disk");
+        ASSERT_TRUE(pointLight != nullptr);
+        ASSERT_TRUE(sphereLight != nullptr);
+        ASSERT_TRUE(diskLight != nullptr);
+        EXPECT_EQ(0., pointLight->angularRadius);
+        // About radius / distance: the camera sees the 0.1 sphere and the 1 disk from about 10 away.
+        EXPECT_NEAR(0.01, sphereLight->angularRadius, 0.001);
+        EXPECT_NEAR(0.1, diskLight->angularRadius, 0.01);
+        EXPECT_EQ((size_t)occlusionSamples, diskLight->samples.size());
+    }
 }
 
 TEST(LensFlareUsdLights, WithNoDepthNothingIsHidden)

@@ -180,7 +180,8 @@ workflow picks its tier:
 The nightly only runs when `main` has moved since the last published release.
 
 A suite joins or leaves `heavy` by being added to or removed from
-`_natron_heavy_suites` in `Tests/SuiteProperties.cmake`, nothing else. Add one
+`_natron_heavy_suites` in `Tests/SuiteProperties.cmake` (`_natron_gpu_heavy_suites`
+in `Tests/Gpu/SuiteProperties.cmake` for the GpuTests suites), nothing else. Add one
 that takes more than 45 s in the debug PR CI run, or that is a numerical
 reference or parity sweep.
 
@@ -196,9 +197,9 @@ exclusion together, and n shards still cover each of them once.
 
 When the nightly fails, `tools/ci/nightly-issue.sh` opens, or comments on, the
 single `nightly-failure` issue with the failed jobs, the failing tests and the
-commits since the last green nightly; a green nightly comments and closes it.
-It makes no changes when the run is not on `main` (the workflow passes
-`--dry-run`).
+commits since the last nightly whose test legs ran and passed; a green nightly
+comments and closes it. A cancelled run is not reported. It makes no changes
+when the run is not on `main` (the workflow passes `--dry-run`).
 
 An open `nightly-failure` issue means main's CI is failing. Do not merge on a
 stale base until the nightly is green or the issue is closed as a flake.

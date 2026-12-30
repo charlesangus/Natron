@@ -278,7 +278,7 @@ jobs:
     if: needs.check.outputs.moved == 'true'
     runs-on: ubuntu-latest
     # PR CI skips the heavy-labelled suites and the release legs above run with
-    # the GPU off, so this is the only run of the heavy GPU suites.
+    # the GPU off, so this is the only scheduled run of the heavy GPU suites on main.
     container:
       image: ${{ needs.dev-image.outputs.image }}
       # The live texture tests export through /dev/shm, which Docker sizes at 64m.
@@ -297,6 +297,8 @@ jobs:
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       CCACHE_COMPILERCHECK: content
       NATRON_BUILD_JOBS: 4
+      # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
+      NATRON_LINK_JOBS: 1
 
     steps:
       - name: Checkout branch
@@ -392,10 +394,17 @@ jobs:
             exit 1
           fi
 
+      - name: Job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: tools/ci/summary.sh ctest build/fast 'nightly-ctest-heavy-gpu'
+
   nightly_issue:
     name: Nightly failure issue
     needs: [check, release, dev-image, nightly_gpu_off, nightly_heavy_gpu]
-    if: always()
+    # A cancelled run reports its jobs as cancelled, which is no failure of main.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -423,11 +432,11 @@ jobs:
           MOVED: ${{ needs.check.outputs.moved }}
           RESULTS: check=${{ needs.check.result }},release=${{ needs.release.result }},dev-image=${{ needs.dev-image.result }},gpu-off=${{ needs.nightly_gpu_off.result }},heavy-gpu=${{ needs.nightly_heavy_gpu.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          SHA: ${{ needs.check.outputs.sha }}
+          SHA: ${{ needs.check.outputs.sha || github.sha }}
           # A manual run on another branch must not touch the real issue.
           DRY_RUN: ${{ github.ref != 'refs/heads/main' && '--dry-run' || '' }}
         run: |
-          tools/ci/nightly-issue.sh $DRY_RUN \
+          tools/ci/nightly-issue.sh ${DRY_RUN:+"$DRY_RUN"} \
             --moved "$MOVED" \
             --results "$RESULTS" \
             --run-url "$RUN_URL" \

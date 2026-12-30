@@ -222,7 +222,8 @@ if(NATRON_GPU)
 endif()
 
 # The GPU suites of the same list, measured in a GPU build. A build without the GPU backend leaves
-# the ones that still register in the PR tier.
+# the ones that still register in the PR tier. The GpuTests suites are labelled in
+# Tests/Gpu/SuiteProperties.cmake, since ctest adds them only after this file has run.
 if(NATRON_GPU)
     list(APPEND _natron_heavy_suites
         Filters/NativeAutoStraightenGpuFilterTest
@@ -232,9 +233,7 @@ if(NATRON_GPU)
         Filters/NativeReformatGpuFilterTest
         FiltersFirstHalf/NativeTransformGpuFilterTest
         FiltersSecondHalf/NativeTransformGpuFilterTest
-        Gpu.GpuKernelRegistryTest
         GpuLiveStrokeParity
-        GpuNoPushDescriptor.GpuKernelRegistryTest
         NativeDenoiseProfiledGpuTest
         NativeDirBlurGpuTest
         NativeEdgeDetectGpuTest
@@ -299,9 +298,7 @@ endforeach()
 
 set_tests_properties(${_natron_serial_suites} ${_natron_core_hogging_suites} PROPERTIES RUN_SERIAL TRUE)
 
-# APPEND, since the GPU suites already carry the gpu label from their registration and
-# set_tests_properties(LABELS) would replace it.
-set_property(TEST ${_natron_heavy_suites} APPEND PROPERTY LABELS heavy)
+set_tests_properties(${_natron_heavy_suites} PROPERTIES LABELS heavy)
 
 # Every registration sets NATRON_TEST_CTEST_TIMEOUT_S from its TIMEOUT through
 # ENVIRONMENT_MODIFICATION (cmake/NatronGtestSuites.cmake), which the test process reads to dump

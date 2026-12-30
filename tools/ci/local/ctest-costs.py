@@ -141,16 +141,14 @@ def cmd_assign(args):
     for line in listing.splitlines():
         found = LISTED_RE.match(line)
         if found:
-            # `ctest -I` counts positions in the filtered list, not the numbers it prints.
             tests.append((len(tests) + 1, found.group(2)))
         elif TOTAL_RE.match(line):
             total = int(TOTAL_RE.match(line).group(1))
     if not tests:
         print("ctest-costs.py: ctest -N listed no tests", file=sys.stderr)
         return 1
-    numbers = sorted(number for number, _name in tests)
-    if total is None or numbers != list(range(1, total + 1)):
-        print("ctest-costs.py: parsed %d tests from ctest -N but it reports %s; "
+    if total is None or len(tests) != total:
+        print("ctest-costs.py: listed %d tests in the ctest -N output but its total is %s; "
               "refusing a partition that could drop tests"
               % (len(tests), total if total is not None else "no total"), file=sys.stderr)
         return 1
@@ -160,7 +158,7 @@ def cmd_assign(args):
         json_text = run_ctest(args.build_dir, "--show-only=json-v1")
     bins, loads = partition(tests, costs, serial_names(json_text), args.jobs, shards)
     assigned = sorted(number for members in bins for number in members)
-    if assigned != numbers:
+    if assigned != list(range(1, len(tests) + 1)):
         print("ctest-costs.py: partition does not cover every test exactly once",
               file=sys.stderr)
         return 1

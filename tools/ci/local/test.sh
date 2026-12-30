@@ -303,6 +303,12 @@ if [[ ! -d "${BUILD_DIR}" ]]; then
     exit 1
 fi
 
+# Cleared ahead of every exit below, so summary.sh never reports a previous run's count.
+EXCLUDED_COUNT_FILE="${BUILD_DIR}/Testing/Temporary/ctest-excluded.count"
+if [[ "${SUBCOMMAND}" == "ctest" ]]; then
+    rm -f "${EXCLUDED_COUNT_FILE}"
+fi
+
 if [[ ( "${SUBCOMMAND}" == "ctest" || "${SUBCOMMAND}" == "repeat" ) ]] && grep -qs '^NATRON_BUILD_TESTS:[A-Z]*=OFF$' "${BUILD_DIR}/CMakeCache.txt"; then
     echo "test.sh: ERROR: ${BUILD_DIR} was configured without tests." >&2
     echo "Run tools/ci/local/build.sh ${BUILD_TYPE} --tests first." >&2
@@ -449,11 +455,9 @@ case "${SUBCOMMAND}" in
         }
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
-        EXCLUDED_COUNT_FILE="${BUILD_DIR}/Testing/Temporary/ctest-excluded.count"
-        rm -f "${EXCLUDED_COUNT_FILE}"
         if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
             # summary.sh runs outside the container, where ctest may not exist, so the count is recorded here.
-            ctest -N -L "${NATRON_CTEST_LABEL_EXCLUDE}" 2>/dev/null \
+            ctest -N -L "${NATRON_CTEST_LABEL_EXCLUDE}" ${NATRON_CTEST_REGEX:+-R "${NATRON_CTEST_REGEX}"} \
                 | sed -n 's/^Total Tests: \([0-9][0-9]*\).*/\1/p' > "${EXCLUDED_COUNT_FILE}" || true
         fi
         RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"

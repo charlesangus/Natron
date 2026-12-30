@@ -2,9 +2,12 @@
 # Opens or updates the single `nightly-failure` issue from the nightly's results,
 # and closes it again when the nightly goes green.
 #
-# Usage: nightly-issue.sh --moved <true|false> --results <gpu-off=<r>,heavy-gpu=<r>>
+# Usage: nightly-issue.sh [--moved <true|false>] --results <job>=<result>[,<job>=<result>...]
 #          --run-url <url> --sha <sha> --artifacts-dir <dir> --repo <owner/name>
 #          [--branch main] [--last-green <sha|none>] [--open-issue <n|none>] [--dry-run]
+#
+# An empty or missing --moved means the check job did not finish, which is reported like any
+# other failed job in --results.
 #
 # --dry-run prints the actions and makes no mutating calls. With --last-green and
 # --open-issue both given it makes no gh calls at all.
@@ -29,7 +32,7 @@ die() {
 
 while (($#)); do
   case "$1" in
-    --moved) moved="${2:?}"; shift 2 ;;
+    --moved) moved="${2-}"; shift $(($# < 2 ? 1 : 2)) ;;
     --results) results="${2:?}"; shift 2 ;;
     --run-url) run_url="${2:?}"; shift 2 ;;
     --sha) sha="${2:?}"; shift 2 ;;
@@ -43,7 +46,6 @@ while (($#)); do
   esac
 done
 
-[[ -n "$moved" ]] || die "--moved is required"
 if [[ "$moved" == "false" ]]; then
   echo "main did not move; nothing to report"
   exit 0
@@ -110,8 +112,20 @@ if [[ -z "$failing_tests" ]]; then
   failing_tests="No failed-test list was uploaded; see the run for details."$'\n'
 fi
 
+# A successful run whose test legs were skipped, because main had not moved, tested nothing, and
+# its commit may be one whose tests failed the night before. Only a run whose "Build and test"
+# jobs all ran and passed marks a commit green.
+tested_green() {
+  local id
+  while read -r id; do
+    if [[ "$(gh_cmd run view "$id" --json jobs --jq '[.jobs[] | select(.name | startswith("Build and test"))] | length > 0 and all(.conclusion == "success")')" == "true" ]]; then
+      gh_cmd run view "$id" --json headSha --jq .headSha
+      return
+    fi
+  done < <(gh_cmd run list --workflow nightly.yml --status success --branch "$branch" -L 30 --json databaseId --jq '.[].databaseId')
+}
 if [[ -z "$last_green" ]]; then
-  last_green="$(gh_cmd run list --workflow nightly.yml --status success --branch "$branch" -L 1 --json headSha --jq '.[0].headSha // empty')"
+  last_green="$(tested_green)"
   last_green="${last_green:-none}"
 fi
 if [[ "$last_green" == "none" ]]; then

@@ -31,7 +31,9 @@ tools/install-git-hooks.sh
 pip install --user --break-system-packages clang-format==21.1.8
 ```
 
-This prevents formatting issues from reaching CI, using the same `clang-format==21.1.8` the `format` job uses.
+This prevents formatting issues from reaching CI, using the same `clang-format==21.1.8` the `format` job uses. The natron-dev
+image already ships that pinned clang-format and `git-clang-format`, so nothing
+needs installing inside the container.
 
 ## 1. Build the image
 

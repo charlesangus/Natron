@@ -245,6 +245,7 @@
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/GeoDragPreview.h"
 #include "Gui/GeoPinTool.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
@@ -5238,6 +5239,11 @@ struct SceneViewportRenderer::Implementation {
         previewClearAfter = kNoPreviewClear;
         if (sceneStage && sceneStage->hasPreviewTransforms()) {
             sceneStage->clearPreviewTransforms();
+            guidesValid = false;
+            progressive->invalidate();
+        }
+        if (geoSceneIndex->hasPreviewTransform()) {
+            geoSceneIndex->clearPreviewTransform();
             guidesValid = false;
             progressive->invalidate();
         }
@@ -10950,6 +10956,50 @@ SceneViewportRenderer::clearTransformPreviewAfter(U64 serial)
 }
 
 bool
+SceneViewportRenderer::servesGeometryFromIndex() const
+{
+    return RenderDelegates::isStorm(getActiveRendererId()) && (_imp->geoSceneIndex->convert() != nullptr);
+}
+
+bool
+SceneViewportRenderer::previewGeoDrag(const std::array<double, 16>& delta,
+                                      bool* busy)
+{
+    std::unique_lock<std::shared_mutex> lock;
+
+    if (!_imp->tryLockExclusive(&lock)) {
+        setBusy(busy);
+
+        return false;
+    }
+    GfMatrix4d matrix;
+    double* cells = matrix.data();
+    for (std::size_t i = 0; i < 16; ++i) {
+        cells[i] = delta[i];
+    }
+    _imp->geoSceneIndex->setPreviewTransform(matrix);
+    _imp->guidesValid = false;
+    _imp->progressive->invalidate();
+
+    return true;
+}
+
+bool
+SceneViewportRenderer::getGeoDragPreview(std::array<double, 16>* delta) const
+{
+    if (!_imp->geoSceneIndex->hasPreviewTransform()) {
+        return false;
+    }
+    const GfMatrix4d matrix = _imp->geoSceneIndex->previewTransform();
+    const double* cells = matrix.data();
+    for (std::size_t i = 0; i < 16; ++i) {
+        (*delta)[i] = cells[i];
+    }
+
+    return true;
+}
+
+bool
 SceneViewportRenderer::render(unsigned int fbo,
                               int width,
                               int height)
@@ -16221,6 +16271,10 @@ struct SceneViewport::Implementation {
     bool geoDragCreates = false;
     GeoDetailConstPtr geoDragDetail;
     GeoComponentSelection geoDragSelection;
+    // The drag moves the served geometry by the node's answer instead of writing as it goes,
+    // and why or why not, decided at its press.
+    bool geoDragPreviews = false;
+    GeoDragPreviewEnum geoDragPreviewReason = eGeoDragPreviewNotStorm;
     // The last edits text read, decoded, as each paint looks at it.
     std::string componentCacheText;
     GeoEditData componentCache;
@@ -25982,6 +26036,18 @@ SceneViewport::paintOverlay(QPainter& painter)
             }
             setProperty("natronGeoIndexDirtied", dirtied);
         }
+        {
+            // The world-space delta the served geometry is previewed by, row by row, empty when none.
+            QVariantList preview;
+            std::array<double, 16> delta {};
+            if (_imp->renderer.getGeoDragPreview(&delta)) {
+                for (const double cell : delta) {
+                    preview.push_back(cell);
+                }
+            }
+            setProperty("natronGeoDragPreview", preview);
+            setProperty("natronGeoDragPreviewReason", QString::fromUtf8(geoDragPreviewReasonName(_imp->geoDragPreviewReason)));
+        }
         setProperty("natronGeoSdfMeshes", _imp->geoDisplay->getSdfSurfaceCount());
         setProperty("natronGeoSdfPending", _imp->geoDisplay->getSdfPendingCount());
         {
@@ -27663,6 +27729,25 @@ SceneViewport::dragHandle(const QPoint& pos)
     // each time, and the prims would only move as fast as that round trip.
     _imp->handleChange = change;
     _imp->handleChanged = true;
+    if (_imp->renderer.isGeoTransformDrag() && _imp->geoDragPreviews) {
+        // The served geometry is moved as it is drawn, and the node written once, at the release.
+        _imp->renderer.previewTransformDrag(change, &busy);
+        bool previewBusy = false;
+        if (!previewGeoDragMove(change, &previewBusy)) {
+            // Kept until the first write's scene is shown, so the geometry never jumps back.
+            _imp->geoDragPreviews = false;
+            _imp->geoDragPreviewReason = eGeoDragPreviewNodeRefuses;
+            _imp->renderer.clearTransformPreviewAfter(_imp->requestedSerial);
+        } else {
+            if (busy || previewBusy) {
+                _imp->handleMoveOwed = true;
+                _imp->handleMovePos = pos;
+            }
+            update();
+
+            return;
+        }
+    }
     if (_imp->renderer.isComponentTransformDrag() || (_imp->renderer.isGeoTransformDrag() && !_imp->geoDragCreates)) {
         // Written as it goes, the latest move at each write: the geometry shown is the node's
         // output, with no stage-side preview.
@@ -27708,6 +27793,7 @@ SceneViewport::endHandleDrag()
     bool editedPivot = false;
     const bool components = _imp->renderer.isComponentTransformDrag();
     const bool geo = _imp->renderer.isGeoTransformDrag();
+    const bool geoPreviewed = geo && _imp->geoDragPreviews;
 
     if (components) {
         _imp->componentWriteTimer->stop();
@@ -27768,7 +27854,8 @@ SceneViewport::endHandleDrag()
     _imp->geoDragEdits.clear();
     _imp->geoDragDetail.reset();
     _imp->geoDragSelection = GeoComponentSelection();
-    if (written && !components && !geo && (_imp->syncedSerial <= serial)) {
+    _imp->geoDragPreviews = false;
+    if (written && !components && (!geo || geoPreviewed) && (_imp->syncedSerial <= serial)) {
         // The preview stays until the scene with the written drag is shown.
         _imp->renderer.clearTransformPreviewAfter(serial);
         _imp->previewAwaitsSync = true;
@@ -27941,6 +28028,22 @@ SceneViewport::beginGeoDrag()
     _imp->geoDragEdits.clear();
     _imp->geoDragDetail = shownDetail();
     _imp->geoDragSelection = (_imp->geoPickMode == eGeoComponentObjects) ? GeoComponentSelection() : _imp->componentSelection;
+    {
+        const NodePtr dragged = _imp->geoHandleNode.lock();
+        const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+        const NativeEffectBase* native = dragged ? dynamic_cast<const NativeEffectBase*>(dragged->getEffectInstance().get()) : nullptr;
+        std::array<double, 16> identity {};
+        GeoDragPreviewInputs inputs;
+        inputs.stormFromIndex = _imp->renderer.servesGeometryFromIndex();
+        inputs.viewedNode = viewed.get();
+        inputs.handleNode = dragged.get();
+        inputs.createsOnRelease = _imp->geoDragCreates;
+        inputs.componentHandles = _imp->renderer.hasComponentHandles();
+        inputs.synced = (_imp->syncedSerial >= _imp->requestedSerial);
+        inputs.nodeAnswers = !_imp->geoDragCreates && native && native->getGeoDragPreview(_imp->frame, {}, &identity);
+        _imp->geoDragPreviewReason = geoDragPreviewEligibility(inputs);
+        _imp->geoDragPreviews = (_imp->geoDragPreviewReason == eGeoDragPreviewYes);
+    }
     if (_imp->geoDragCreates) {
         return;
     }
@@ -27969,6 +28072,46 @@ SceneViewport::beginGeoDrag()
 }
 
 bool
+SceneViewport::computeGeoDragValues(const SceneTransform::Change& change,
+                                    std::vector<GeoHandleKnobValue>* values) const
+{
+    values->clear();
+    const bool moved = (change.value != SceneTransform::Change().value) || (change.second != SceneTransform::Change().second);
+    if (!moved || !computeGeoHandleValues(_imp->geoDragHandle, _imp->handle, _imp->renderer.isTransformPivotMode(), change.value, change.second, values)) {
+        values->clear();
+
+        return false;
+    }
+    // The handle was drawn on the picked components: the pivot goes there with the drag.
+    for (const GeoHandleKnobValue& r : _imp->geoDragRecentre) {
+        const bool dragged = std::any_of(values->begin(), values->end(), [&r](const GeoHandleKnobValue& v) { return (v.knob == r.knob) && (v.dimension == r.dimension); });
+        if (!dragged) {
+            values->push_back(r);
+        }
+    }
+
+    return !values->empty();
+}
+
+bool
+SceneViewport::previewGeoDragMove(const SceneTransform::Change& change,
+                                  bool* busy)
+{
+    const NodePtr node = _imp->handleNode.lock();
+    const NativeEffectBase* native = node ? dynamic_cast<const NativeEffectBase*>(node->getEffectInstance().get()) : nullptr;
+    std::vector<GeoHandleKnobValue> values;
+    std::array<double, 16> delta {};
+
+    computeGeoDragValues(change, &values);
+    if (!native || !native->getGeoDragPreview(_imp->frame, values, &delta)) {
+        return false;
+    }
+    _imp->renderer.previewGeoDrag(delta, busy);
+
+    return true;
+}
+
+bool
 SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
                             bool commit)
 {
@@ -27976,7 +28119,6 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
     if (!node) {
         return false;
     }
-    const bool pivotMode = _imp->renderer.isTransformPivotMode();
     const bool moved = (change.value != SceneTransform::Change().value) || (change.second != SceneTransform::Change().second);
     UndoHistory* history = _imp->undoHistory.data();
 
@@ -28011,17 +28153,7 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
     }
 
     std::vector<GeoHandleKnobValue> values;
-    if (moved && computeGeoHandleValues(_imp->geoDragHandle, _imp->handle, pivotMode, change.value, change.second, &values)) {
-        // The handle was drawn on the picked components: the pivot goes there with the drag.
-        for (const GeoHandleKnobValue& r : _imp->geoDragRecentre) {
-            const bool dragged = std::any_of(values.begin(), values.end(), [&r](const GeoHandleKnobValue& v) { return (v.knob == r.knob) && (v.dimension == r.dimension); });
-            if (!dragged) {
-                values.push_back(r);
-            }
-        }
-    } else {
-        values.clear();
-    }
+    computeGeoDragValues(change, &values);
     if (values.empty()) {
         // Escape, or a drag back to where it started, takes back what the drag wrote.
         if (_imp->geoDragWritten) {

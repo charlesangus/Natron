@@ -47,6 +47,7 @@
 #include "Engine/Geo/GeoTopology.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/TLSHolder.h"
 
@@ -724,6 +725,83 @@ GeoTransform::getGeoNodeHandles(double time,
     handles->push_back(makeGeoTransformHandle(knobs, time, (GeoRotateOrderEnum)order->getValue(), invert->getValue()));
 
     return true;
+}
+
+bool
+GeoTransform::dragPreviewDelta(const GeoTransformParams& from,
+                               const GeoTransformParams& to,
+                               std::array<double, 16>* delta)
+{
+    const std::optional<GeoMatrix4> m0 = matrix(from);
+    const std::optional<GeoMatrix4> m1 = matrix(to);
+    if (!m0 || !m1) {
+        return false;
+    }
+    const GeoMatrix4& a = *m0;
+    const double det = a[0] * (a[5] * a[10] - a[6] * a[9]) - a[1] * (a[4] * a[10] - a[6] * a[8]) + a[2] * (a[4] * a[9] - a[5] * a[8]);
+    double columns = 1.;
+    for (int c = 0; c < 3; ++c) {
+        columns *= std::sqrt(a[c] * a[c] + a[4 + c] * a[4 + c] + a[8 + c] * a[8 + c]);
+    }
+    // Relative to the axes' lengths, so a tiny but well-shaped scale still inverts.
+    if (!(std::abs(det) > 1e-12 * columns)) {
+        return false;
+    }
+    const std::optional<GeoMatrix4> inverse = geoMatrixInverse(a);
+    if (!inverse) {
+        return false;
+    }
+    const GeoMatrix4 d = geoMatrixMultiply(*m1, *inverse);
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            (*delta)[c * 4 + r] = d[r * 4 + c];
+        }
+    }
+
+    return true;
+}
+
+bool
+GeoTransform::getGeoDragPreview(double time,
+                                const std::vector<GeoHandleKnobValue>& values,
+                                std::array<double, 16>* delta) const
+{
+    const NodePtr node = getNode();
+    if (!node || node->isNodeDisabled(time)) {
+        return false;
+    }
+    const ViewSpec view = ViewSpec::current();
+    const GeoTransformParams cooked = readParams(time, view);
+    const bool blank = std::all_of(cooked.group.begin(), cooked.group.end(), [](char c) { return std::isspace((unsigned char)c) != 0; });
+    if (!blank) {
+        return false;
+    }
+    const KnobDoublePtr translate = _translate.lock();
+    const KnobDoublePtr rotate = _rotate.lock();
+    const KnobDoublePtr scale = _scale.lock();
+    const KnobDoublePtr uniformScale = _uniformScale.lock();
+    const KnobDoublePtr pivot = _pivot.lock();
+    GeoTransformParams dragged = cooked;
+    for (const GeoHandleKnobValue& v : values) {
+        const bool vector = (v.dimension >= 0) && (v.dimension < 3);
+        if (!v.knob) {
+            return false;
+        } else if (vector && (v.knob == translate)) {
+            dragged.translate[v.dimension] = v.value;
+        } else if (vector && (v.knob == rotate)) {
+            dragged.rotate[v.dimension] = v.value;
+        } else if (vector && (v.knob == scale)) {
+            dragged.scale[v.dimension] = v.value;
+        } else if (vector && (v.knob == pivot)) {
+            dragged.pivot[v.dimension] = v.value;
+        } else if ((v.dimension == 0) && (v.knob == uniformScale)) {
+            dragged.uniformScale = v.value;
+        } else {
+            return false;
+        }
+    }
+
+    return dragPreviewDelta(cooked, dragged, delta);
 }
 
 bool

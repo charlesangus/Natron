@@ -159,6 +159,24 @@ public:
     virtual bool getGeoNodeHandles(double time,
                                    std::vector<GeoNodeHandle>* handles) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Answers only while the group is empty and the node is enabled at @p time, for values
+     * on its translate, rotate, scale, uniform scale and pivot knobs, when the transforms at the
+     * cooked and the dragged values both exist and the cooked one is invertible.
+     **/
+    virtual bool getGeoDragPreview(double time,
+                                   const std::vector<GeoHandleKnobValue>& values,
+                                   std::array<double, 16>* delta) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The transform taking geometry placed by @p from to where @p to places it, as
+     * getGeoDragPreview() answers it: GfMatrix4d's row-vector layout. False when either transform
+     * is missing or @p from's is singular.
+     **/
+    static bool dragPreviewDelta(const GeoTransformParams& from,
+                                 const GeoTransformParams& to,
+                                 std::array<double, 16>* delta);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;

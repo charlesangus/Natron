@@ -146,7 +146,115 @@ registerLiveEffect(EffectInstance* effect)
 // Set by markComponentsProvisional() during the getComponentsNeededAndProduced() call the thread
 // is in; one per thread because a node's answer asks the nodes upstream for theirs on the same thread.
 thread_local bool computingProvisionalComponents = false;
+
+// Set by markActionResultsProvisional() during the metadata or RoD derivation the thread is in; one
+// per thread for the same reason as computingProvisionalComponents.
+thread_local bool computingProvisionalActionResults = false;
+
+typedef std::tuple<const EffectInstance*, U64, double, int> ProvisionalFrameKey;
+typedef std::tuple<const EffectInstance*, U64, double, int, unsigned int> ProvisionalRoDKey;
+
+struct ProvisionalRoD {
+    U64 generation;
+    StatusEnum status;
+    RectD rod;
+    bool isProjectFormat;
+};
+
+// Each answer with the generation of the cache it would have been stored in.
+struct ProvisionalAnswers {
+    std::map<ProvisionalFrameKey, std::pair<U64, NodeMetadataConstPtr>> metadata;
+    std::map<std::pair<const EffectInstance*, U64>, std::pair<U64, NodeMetadataConstPtr>> timeInvariantMetadata;
+    std::map<ProvisionalFrameKey, std::pair<U64, ImageMetadata>> outputMetadata;
+    std::map<ProvisionalRoDKey, ProvisionalRoD> regionsOfDefinition;
+};
+
+thread_local int provisionalScopeDepth = 0;
+// Allocated at the first provisional answer only, so that the threads that never give one pay nothing.
+thread_local ProvisionalAnswers* provisionalAnswers = nullptr;
+
+ProvisionalAnswers*
+provisionalAnswersToFill()
+{
+    if (provisionalScopeDepth == 0) {
+        return nullptr;
+    }
+    if (!provisionalAnswers) {
+        provisionalAnswers = new ProvisionalAnswers;
+    }
+
+    return provisionalAnswers;
+}
+
+template <typename Key, typename Value>
+const Value*
+findProvisionalAnswer(const std::map<Key, std::pair<U64, Value>>& answers,
+                      const Key& key,
+                      U64 generation)
+{
+    typename std::map<Key, std::pair<U64, Value>>::const_iterator found = answers.find(key);
+    if ((found == answers.end()) || (found->second.first != generation)) {
+        return nullptr;
+    }
+    computingProvisionalActionResults = true;
+
+    return &found->second.second;
+}
 } // anon namespace
+
+EffectInstance::ProvisionalActionResultsScope::ProvisionalActionResultsScope()
+    : _outer(computingProvisionalActionResults)
+{
+    computingProvisionalActionResults = false;
+    ++provisionalScopeDepth;
+}
+
+EffectInstance::ProvisionalActionResultsScope::~ProvisionalActionResultsScope()
+{
+    computingProvisionalActionResults = _outer || computingProvisionalActionResults;
+    if ((--provisionalScopeDepth == 0) && provisionalAnswers) {
+        delete provisionalAnswers;
+        provisionalAnswers = nullptr;
+    }
+}
+
+bool
+EffectInstance::ProvisionalActionResultsScope::provisional() const
+{
+    return computingProvisionalActionResults;
+}
+
+bool
+EffectInstance::findProvisionalOutputMetadata(U64 hash,
+                                              double time,
+                                              ViewIdx view,
+                                              U64 generation,
+                                              ImageMetadata* metadata) const
+{
+    if (!provisionalAnswers) {
+        return false;
+    }
+    const ImageMetadata* found = findProvisionalAnswer(provisionalAnswers->outputMetadata, ProvisionalFrameKey(this, hash, time, view.value()), generation);
+    if (!found) {
+        return false;
+    }
+    *metadata = *found;
+
+    return true;
+}
+
+void
+EffectInstance::rememberProvisionalOutputMetadata(U64 hash,
+                                                  double time,
+                                                  ViewIdx view,
+                                                  U64 generation,
+                                                  const ImageMetadata& metadata) const
+{
+    ProvisionalAnswers* answers = provisionalAnswersToFill();
+    if (answers) {
+        answers->outputMetadata[ProvisionalFrameKey(this, hash, time, view.value())] = std::make_pair(generation, metadata);
+    }
+}
 
 EffectInstance::EffectInstance(NodePtr node)
     : NamedKnobHolder( node ? node->getApp() : AppInstancePtr() )
@@ -6360,6 +6468,25 @@ EffectInstance::hasComponentsNeededInCache(U64 hash,
 }
 
 bool
+EffectInstance::hasMetadataInCache(U64 hash,
+                                   double time,
+                                   ViewIdx view) const
+{
+    return (bool)_imp->actionsCache->getMetadataResult(hash, time, view);
+}
+
+bool
+EffectInstance::hasRangeMetadataSummaryInCache(U64 hash,
+                                               ViewIdx view,
+                                               double min,
+                                               double max) const
+{
+    std::vector<NodeMetadataConstPtr> answers;
+
+    return _imp->actionsCache->getRangeMetadataSummary(hash, view, min, max, &answers);
+}
+
+bool
 EffectInstance::isRegionOfDefinitionInfinite(double time,
                                              ViewIdx view)
 {
@@ -6420,8 +6547,15 @@ EffectInstance::isRegionOfDefinitionKnown(U64 hash,
     if (_imp->actionsCache->getRoDResult(hash, time, view, mipmapLevel, &rod)) {
         return true;
     }
+    const ProvisionalRoDKey key(this, hash, time, view.value(), mipmapLevel);
+    if (provisionalAnswers) {
+        std::map<ProvisionalRoDKey, ProvisionalRoD>::const_iterator given = provisionalAnswers->regionsOfDefinition.find(key);
+        if ((given != provisionalAnswers->regionsOfDefinition.end()) && (given->second.generation == _imp->actionsCache->getMetadataGeneration())) {
+            return true;
+        }
+    }
 
-    return regionOfDefinitionFailures && (regionOfDefinitionFailures->count(std::make_tuple(this, hash, time, view.value(), mipmapLevel)) != 0);
+    return regionOfDefinitionFailures && (regionOfDefinitionFailures->count(key) != 0);
 }
 
 StatusEnum
@@ -6483,6 +6617,21 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
             }
         }
 
+        // The metadata generation, as every drop of the actions cache moves it, RoDs and all.
+        const U64 generation = _imp->actionsCache->getMetadataGeneration();
+        if (provisionalAnswers) {
+            std::map<ProvisionalRoDKey, ProvisionalRoD>::const_iterator given = provisionalAnswers->regionsOfDefinition.find(failureKey);
+            if ((given != provisionalAnswers->regionsOfDefinition.end()) && (given->second.generation == generation)) {
+                markActionResultsProvisional();
+                *rod = given->second.rod;
+                if (isProjectFormat) {
+                    *isProjectFormat = given->second.isProjectFormat;
+                }
+
+                return given->second.status;
+            }
+        }
+        const ProvisionalActionResultsScope provisionalScope;
         // Cold, each input's query recurses into its own inputs, a stack frame chain as deep as the graph.
         warmInputRegionsOfDefinition(hash, time, view, mipmapLevel);
 
@@ -6507,7 +6656,11 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
             if ( rod->isNull() ) {
                 // RoD is empty, which means output is black and transparent
                 if (clean.allowsStoreUnder(hash)) {
-                    _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, RectD());
+                    if (!provisionalScope.provisional()) {
+                        _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, RectD());
+                    } else if (ProvisionalAnswers* answers = provisionalAnswersToFill()) {
+                        answers->regionsOfDefinition[failureKey] = ProvisionalRoD { generation, eStatusFailed, RectD(), false };
+                    }
                 }
 
                 // What the cached result reports, so that whether the RoD came from the cache
@@ -6525,7 +6678,11 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
 
         //if (!isDuringStrokeCreation) {
         if (clean.allowsStoreUnder(hash)) {
-            _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, *rod);
+            if (!provisionalScope.provisional()) {
+                _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, *rod);
+            } else if (ProvisionalAnswers* answers = provisionalAnswersToFill()) {
+                answers->regionsOfDefinition[failureKey] = ProvisionalRoD { generation, eStatusOK, *rod, isProject };
+            }
         }
 
         //}
@@ -7372,6 +7529,12 @@ void
 EffectInstance::markComponentsProvisional()
 {
     computingProvisionalComponents = true;
+}
+
+void
+EffectInstance::markActionResultsProvisional()
+{
+    computingProvisionalActionResults = true;
 }
 
 EffectInstance::ComponentsNeededResultsPtr
@@ -9457,6 +9620,7 @@ EffectInstance::getMetadataOverRange(ViewIdx view,
     summary.max = max;
     // Kept only if every time's answer belongs to the hash it is kept under.
     bool belongs = true;
+    const ProvisionalActionResultsScope provisionalScope;
     forEachTimeInRange(min, max, [&](double t) {
         U64 answerHash = 0;
         NodeMetadataConstPtr answer = getMetadata(t, view, &answerHash);
@@ -9471,7 +9635,7 @@ EffectInstance::getMetadataOverRange(ViewIdx view,
         }
         summary.answers.push_back(answer);
     });
-    if (belongs) {
+    if (belongs && !provisionalScope.provisional()) {
         _imp->actionsCache->setRangeMetadataSummary(hash, summary, generation);
     }
     *answers = summary.answers;
@@ -9576,14 +9740,27 @@ EffectInstance::getMetadataAttempt(double time,
         return cached;
     }
     const U64 generation = _imp->actionsCache->getMetadataGeneration();
+    const ProvisionalFrameKey provisionalKey(this, hash, time, view.value());
+    if (provisionalAnswers) {
+        const NodeMetadataConstPtr* given = findProvisionalAnswer(provisionalAnswers->metadata, provisionalKey, generation);
+        if (given) {
+            return *given;
+        }
+    }
+    const ProvisionalActionResultsScope provisionalScope;
     NodeMetadataConstPtr metadata;
     {
         ActionContextScope derivingUnder(contexts, context);
         metadata = isOpenFX() ? getOpenFXMetadataAt(hash, time, view) : deriveMetadataAt(hash, time, view);
     }
     *validated = clean.allowsStoreUnder(hash) && (_imp->actionsCache->getMetadataGeneration() == generation);
+    // Still validated: deriving again could only give the same provisional answer.
     if (*validated) {
-        _imp->actionsCache->setMetadataResult(hash, time, view, metadata, generation);
+        if (!provisionalScope.provisional()) {
+            _imp->actionsCache->setMetadataResult(hash, time, view, metadata, generation);
+        } else if (ProvisionalAnswers* answers = provisionalAnswersToFill()) {
+            answers->metadata[provisionalKey] = std::make_pair(generation, metadata);
+        }
     }
 
     return metadata;
@@ -9614,6 +9791,14 @@ EffectInstance::getTimeInvariantMetadata()
         return getOpenFXMetadataForInputsAt(hash, getCurrentTime(), getCurrentView(), NodeMetadataConstPtr());
     }
     const U64 generation = _imp->actionsCache->getMetadataGeneration();
+    const std::pair<const EffectInstance*, U64> provisionalKey(this, hash);
+    if (provisionalAnswers) {
+        const NodeMetadataConstPtr* given = findProvisionalAnswer(provisionalAnswers->timeInvariantMetadata, provisionalKey, generation);
+        if (given) {
+            return *given;
+        }
+    }
+    const ProvisionalActionResultsScope provisionalScope;
     NodeMetadataConstPtr metadata;
     // Keyed by the node hash alone, so derived under the empty context whatever this thread renders under.
     ActionContextScope derivingUnder(renderContextsInUse(), RenderContextPtr());
@@ -9627,7 +9812,11 @@ EffectInstance::getTimeInvariantMetadata()
         metadata = deriveTimeInvariantMetadata();
     }
     if (clean.allowsStoreUnder(hash)) {
-        _imp->actionsCache->setTimeInvariantMetadataResult(hash, metadata, generation);
+        if (!provisionalScope.provisional()) {
+            _imp->actionsCache->setTimeInvariantMetadataResult(hash, metadata, generation);
+        } else if (ProvisionalAnswers* answers = provisionalAnswersToFill()) {
+            answers->timeInvariantMetadata[provisionalKey] = std::make_pair(generation, metadata);
+        }
     }
 
     return metadata;

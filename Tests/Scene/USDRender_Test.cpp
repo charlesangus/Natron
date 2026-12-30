@@ -68,6 +68,7 @@
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
 #include "FlatExrReader.h"
+#include "OfxTestPlugins/natronTest/NatronTestPluginIDs.h"
 #ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
 #endif
@@ -1455,8 +1456,8 @@ TEST_F(USDRenderNodeTest, AProvisionalSettingsSummaryIsCorrectedWhenTheHashMoves
 
         return rod;
     };
-    // Asked on the main thread through the actions cache: a RoD cached under hash is served again
-    // until the output metadata is invalidated, so only an invalidation changes what this returns.
+    // Asked on the main thread through the actions cache, which keeps no RoD derived from a
+    // provisional summary.
     const auto cachedRod = [render](U64 hash) {
         RectD rod;
         EXPECT_EQ(eStatusOK, render->getRegionOfDefinition_public(hash, 1., RenderScale::identity, ViewIdx(0), &rod, nullptr));
@@ -1478,14 +1479,14 @@ TEST_F(USDRenderNodeTest, AProvisionalSettingsSummaryIsCorrectedWhenTheHashMoves
         ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 64, 32));
         givenHash = node->getHashValue();
         EXPECT_EQ((double)kHeight, cachedRod(givenHash).y2) << "the settings were read before the main thread asked";
-        ASSERT_TRUE(isRodCached(givenHash)) << "the provisional RoD was not cached";
+        ASSERT_FALSE(isRodCached(givenHash)) << "a provisional RoD was cached";
     }
     settle();
     const std::uint64_t withoutMove = USDRender::settingsSummaryCorrectionCount() - corrections;
     EXPECT_LE(1u, withoutMove);
     const RectD correctedWithoutMove = cachedRod(givenHash);
-    EXPECT_EQ(64., correctedWithoutMove.x2) << "the cached provisional RoD was not dropped";
-    EXPECT_EQ(32., correctedWithoutMove.y2) << "the cached provisional RoD was not dropped";
+    EXPECT_EQ(64., correctedWithoutMove.x2) << "the RoD asked after the read is not 64x32";
+    EXPECT_EQ(32., correctedWithoutMove.y2) << "the RoD asked after the read is not 64x32";
 
     // The Headlight is outside the settings scope: it moves the hash while the worker reads frame 1.
     struct HookState {
@@ -1528,7 +1529,7 @@ TEST_F(USDRenderNodeTest, AProvisionalSettingsSummaryIsCorrectedWhenTheHashMoves
         ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 96, 48));
         givenHash = node->getHashValue();
         EXPECT_EQ(32., cachedRod(givenHash).y2) << "the settings were read before the main thread asked";
-        ASSERT_TRUE(isRodCached(givenHash)) << "the provisional RoD was not cached";
+        ASSERT_FALSE(isRodCached(givenHash)) << "a provisional RoD was cached";
     }
     ASSERT_TRUE(entered.wait_for(std::chrono::seconds(30)) == std::future_status::ready) << "frame 1's summary was not read for the scope";
     headlight->setValue(!headlight->getValue());
@@ -1538,11 +1539,9 @@ TEST_F(USDRenderNodeTest, AProvisionalSettingsSummaryIsCorrectedWhenTheHashMoves
     const std::uint64_t withMove = USDRender::settingsSummaryCorrectionCount() - corrections;
     EXPECT_LE(1u, withMove) << "the readers given the provisional summary were not refreshed";
     EXPECT_GE(withoutMove + 1, withMove);
-    // A hash move leaves the results cached under the earlier hash in place, so the provisional RoD
-    // cached there is gone only if the output metadata was invalidated.
     const RectD correctedWithMove = cachedRod(givenHash);
-    EXPECT_EQ(96., correctedWithMove.x2) << "the cached provisional RoD was not dropped";
-    EXPECT_EQ(48., correctedWithMove.y2) << "the cached provisional RoD was not dropped";
+    EXPECT_EQ(96., correctedWithMove.x2) << "the RoD asked after the read is not 96x48";
+    EXPECT_EQ(48., correctedWithMove.y2) << "the RoD asked after the read is not 96x48";
     EXPECT_EQ(48., rodOf(node).y2);
 
     // A setting the summary does not hold: the provisional summary is the one read.
@@ -5061,6 +5060,177 @@ TEST_F(USDRenderAovTest, AProvisionalLayerAnswerIsCorrectedOnceTheSettingsAreRea
     EXPECT_EQ(1u, settled.count("CryptoObject00")) << describe(true);
     settleSceneJobs();
     EXPECT_EQ(refreshes + 1, USDRender::specLayersRefreshCount()) << "the layers were refreshed again with nothing changed" << describe(true);
+}
+
+// A script renders a Write as the first thing after building the graph: nothing waits for the
+// settings worker, and connecting the Write asks the render's metadata on the main thread, which is
+// given the provisional summary.
+class USDRenderFirstRenderTest
+    : public USDRenderAovTest {
+protected:
+    static constexpr int kProjectWidth = 640;
+    static constexpr int kProjectHeight = 360;
+
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderAovTest::SetUp();
+        ProjectPtr project = getApp()->getProject();
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, kProjectWidth, kProjectHeight, "firstRender", 1.));
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+        USDRenderAovTest::TearDown();
+    }
+
+    // Connects a native Write writing path to node and returns it, null after a gtest failure.
+    NodePtr connectWriter(const NodePtr& node,
+                          const std::string& path)
+    {
+        NodePtr writer = createNativeWriter(path);
+        if (!writer) {
+            ADD_FAILURE() << "no native Write";
+
+            return NodePtr();
+        }
+        connectNodes(node, writer, 0, true);
+
+        return writer;
+    }
+
+    /**
+     * Asks the metadata of node at frame 1 on the main thread and tells whether that answer was
+     * kept in the actions cache. Probed under the very hash getMetadata() derived under, so
+     * that a kept answer is never missed for a key that differs from the one it was stored at.
+     **/
+    static bool mainThreadMetadataKept(const NodePtr& node)
+    {
+        U64 hash = 0;
+        const NodeMetadataConstPtr metadata = node->getEffectInstance()->getMetadata(1., ViewIdx(0), &hash);
+        EXPECT_TRUE(metadata != nullptr);
+        EXPECT_NE(0u, hash) << "the metadata answer was never validated";
+
+        return node->getEffectInstance()->hasMetadataInCache(hash, 1., ViewIdx(0));
+    }
+
+    // Renders frame 1 of writer blocking and returns the format a Read of path gives; empty after a gtest failure.
+    RectI renderAndReadFormat(const NodePtr& writer,
+                              const std::string& path)
+    {
+        OutputEffectInstance* writerEffect = writer ? dynamic_cast<OutputEffectInstance*>(writer->getEffectInstance().get()) : nullptr;
+        if (!writerEffect) {
+            ADD_FAILURE() << "the Write is no OutputEffectInstance";
+
+            return RectI();
+        }
+        std::list<AppInstance::RenderWork> works;
+        works.push_back(AppInstance::RenderWork(writerEffect, 1, 1, 1, false));
+        getApp()->startWritersRendering(eRenderModeBlocking, works);
+        if (!QFile::exists(QString::fromStdString(path))) {
+            ADD_FAILURE() << "the Write wrote no " << path;
+
+            return RectI();
+        }
+        NodePtr read = createWorkingSpaceRead(path);
+        if (!read) {
+            return RectI();
+        }
+        const NodeMetadataConstPtr metadata = read->getEffectInstance()->getMetadata(1., ViewIdx(0));
+        if (!metadata) {
+            ADD_FAILURE() << "no metadata for a Read of " << path;
+
+            return RectI();
+        }
+
+        return metadata->getOutputFormat();
+    }
+};
+
+TEST_F(USDRenderFirstRenderTest, TheFirstWriteRenderHasTheFormatTheSettingsName)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = (tmp.path() + QLatin1String("/first.exr")).toStdString();
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    // The settings prim names Storm by default, which needs an OpenGL context the test hosts lack.
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+    NodePtr writer;
+    {
+        // No read of these settings ends before the connection and the probe ask.
+        SceneWorker::InteractiveRender holdSettingsReads;
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 320, 180));
+        writer = connectWriter(node, path);
+        ASSERT_TRUE(writer != nullptr);
+        EXPECT_FALSE(mainThreadMetadataKept(node)) << "the metadata derived from the provisional summary was cached";
+    }
+
+    const RectI format = renderAndReadFormat(writer, path);
+    EXPECT_EQ(320, format.width());
+    EXPECT_EQ(180, format.height());
+    // The render read the settings and built frame 1's prim-id table, so the answer is complete.
+    EXPECT_TRUE(mainThreadMetadataKept(node)) << "a complete metadata answer was not cached";
+}
+
+// A consumer reading frames 1 to 2 of the render widens its input over the range, through a summary
+// the actions cache keeps under the render's hash; one built from provisional answers would be
+// read again by the render thread under that same hash.
+TEST_F(USDRenderFirstRenderTest, ARangeSummaryOfProvisionalAnswersIsNotCached)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+    NodePtr window = createNode(QString::fromUtf8(kNatronTestFrameWindowPluginID));
+    ASSERT_TRUE(window != nullptr);
+    KnobIntPtr frameRange = std::dynamic_pointer_cast<KnobInt>(window->getKnobByName(kNatronTestFrameWindowParamFrameRange));
+    KnobBoolPtr absolute = std::dynamic_pointer_cast<KnobBool>(window->getKnobByName(kNatronTestFrameWindowParamAbsolute));
+    ASSERT_TRUE(frameRange && absolute);
+    absolute->setValue(true);
+    frameRange->setValue(1, ViewSpec::all(), 0);
+    frameRange->setValue(2, ViewSpec::all(), 1);
+    {
+        SceneWorker::InteractiveRender holdSettingsReads;
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 320, 180));
+        connectNodes(node, window, 0, true);
+        const EffectInstancePtr windowEffect = window->getEffectInstance();
+        const FramesNeededMap needed = windowEffect->getFramesNeeded_public(windowEffect->getRenderHash(), 1., ViewIdx(0), 0);
+        const FramesNeededMap::const_iterator source = needed.find(0);
+        ASSERT_TRUE(source != needed.end());
+        const FrameRangesMap::const_iterator ranges = source->second.find(ViewIdx(0));
+        ASSERT_TRUE(ranges != source->second.end());
+        ASSERT_EQ(1u, ranges->second.size());
+        ASSERT_EQ(1., ranges->second[0].min);
+        ASSERT_EQ(2., ranges->second[0].max);
+
+        EXPECT_TRUE(windowEffect->getMetadata(1., ViewIdx(0)) != nullptr);
+        U64 hash = 0;
+        EXPECT_TRUE(node->getEffectInstance()->getMetadata(1., ViewIdx(0), &hash) != nullptr);
+        ASSERT_NE(0u, hash) << "the metadata answer was never validated";
+        EXPECT_FALSE(node->getEffectInstance()->hasRangeMetadataSummaryInCache(hash, ViewIdx(0), 1., 2.)) << "the range summary of provisional answers was cached";
+    }
+}
+
+TEST_F(USDRenderFirstRenderTest, TheFirstWriteRenderWithoutASettingsPrimHasTheProjectFormat)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = (tmp.path() + QLatin1String("/first.exr")).toStdString();
+    NodePtr reader = createReader(kFixture);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader && node);
+    connectNodes(reader, node, 0, true);
+    NodePtr writer = connectWriter(node, path);
+    ASSERT_TRUE(writer != nullptr);
+
+    const RectI format = renderAndReadFormat(writer, path);
+    EXPECT_EQ(kProjectWidth, format.width());
+    EXPECT_EQ(kProjectHeight, format.height());
+    EXPECT_TRUE(mainThreadMetadataKept(node)) << "a complete metadata answer was not cached";
 }
 
 // A texCoord2f var keeps its two channels when Cycles gives three: a render after the first moves

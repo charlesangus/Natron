@@ -97,6 +97,7 @@
 NATRON_NAMESPACE_ENTER
 
 class ContentHasher;
+class ImageMetadata;
 
 /**
  * @brief Which layer/channel knob, if any, the host creates on a node's main page, and
@@ -2880,6 +2881,12 @@ public:
 
     bool hasComponentsNeededInCache(U64 hash, double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
+    // Whether getMetadata() answers at hash/time/view from the actions cache, without deriving.
+    bool hasMetadataInCache(U64 hash, double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    // Whether getMetadataOverRange() answers [min, max] in view under hash from the actions cache, without deriving.
+    bool hasRangeMetadataSummaryInCache(U64 hash, ViewIdx view, double min, double max) const WARN_UNUSED_RETURN;
+
     /**
      * @brief Whether getRegionOfDefinition_public() answers at hash/time/scale/view without computing: the RoD, empty
      * or not, is cached, or it failed within this thread's RegionOfDefinitionFailureScope.
@@ -4542,6 +4549,48 @@ protected:
      * one is available, so that the readers given the incomplete one ask again.
      **/
     void markComponentsProvisional();
+
+    /**
+     * @brief Called while deriving this effect's metadata or region of definition when the answer
+     * is incomplete for now: neither it nor the answers of the nodes downstream derived from it on
+     * the same thread are kept in the actions cache, so a render thread derives its own rather than
+     * reading the incomplete one under the same hash.
+     **/
+    void markActionResultsProvisional();
+
+    /**
+     * @brief Around one derivation of a metadata, output metadata or region of definition answer:
+     * provisional() tells whether markActionResultsProvisional() was called within it, and on
+     * leaving it the enclosing derivation becomes provisional too, as an answer derived from a
+     * provisional one is. While the outermost scope on the thread is alive, the provisional
+     * answers given are given again unchanged instead of derived again: none is cached, and every
+     * consumer asks its inputs more than once, so each node would otherwise derive once per path
+     * to it. A drop of the actions cache or of the output-metadata cache (a move of their
+     * generation) retires the remembered answers too.
+     **/
+    class ProvisionalActionResultsScope {
+    public:
+        ProvisionalActionResultsScope();
+        ~ProvisionalActionResultsScope();
+
+        ProvisionalActionResultsScope(const ProvisionalActionResultsScope&) = delete;
+        ProvisionalActionResultsScope& operator=(const ProvisionalActionResultsScope&) = delete;
+
+        bool provisional() const WARN_UNUSED_RETURN;
+
+    private:
+        const bool _outer;
+    };
+
+    /**
+     * @brief The provisional output metadata given at hash/time/view within the outermost
+     * ProvisionalActionResultsScope, if it was given under generation; giving it again marks the
+     * caller provisional.
+     **/
+    bool findProvisionalOutputMetadata(U64 hash, double time, ViewIdx view, U64 generation, ImageMetadata* metadata) const WARN_UNUSED_RETURN;
+
+    // Remembered for findProvisionalOutputMetadata(); call within the ProvisionalActionResultsScope it was derived in.
+    void rememberProvisionalOutputMetadata(U64 hash, double time, ViewIdx view, U64 generation, const ImageMetadata& metadata) const;
 
     /**
      * @brief Whether a non-multiplanar effect reads input inputNb in layers its own selectors

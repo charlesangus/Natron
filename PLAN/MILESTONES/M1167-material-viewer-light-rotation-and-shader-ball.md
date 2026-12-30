@@ -64,3 +64,4 @@ F67 - Material Editing UAT feedback (user, 2026-12-29), on the material/shader n
 ## Decisions
 
 - 2026-12-29 (opus consultant, natron-executor-7) — Rotate the whole light rig through a parent Xform with Light Rotation and Light Tilt viewer knobs, written by a viewer drag as one undo step: rotating only the dome changes nothing without an Environment, and knobs make it saved and undoable. Generate the ball procedurally in ShaderViewScene.cpp with no .usda asset (no LFS; the lathe and sector helpers exist); only the CC BY 4.0 reference's feature list is used.
+- 2026-12-29 (user) — Drag turns and tilts the lights (Light Rotation and Light Tilt); the lit ball always sits on the ground disc, no toggle; rename Environment Rotation to Light Rotation.

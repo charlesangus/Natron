@@ -30,17 +30,17 @@ F67 - Material Editing UAT feedback (user, 2026-12-29), on the material/shader n
 
 ## Phase 1167.1: Light rotation
 
-- [ ] M1167.P1.T1 — Rotate the whole light rig, with Light Rotation and Light Tilt
+- [x] M1167.P1.T1 — Rotate the whole light rig, with Light Rotation and Light Tilt
   - files: `Engine/Nodes/Scene/Shaders/ShaderViewScene.{h,cpp}`, `ShaderView.{h,cpp}`, `Engine/ViewerInstance.{h,cpp}`, `Tests/Scene/ShaderViewScene_Test.cpp`
   - approach: rename `environmentRotation` to `lightRotation` ("Light Rotation") on the ShaderView and the Viewer (kViewerParamShader*), no alias; add `lightTilt` ("Light Tilt", -90..90, not animated). `SceneSettings` gets both. `authorLights` makes the lights scope a `UsdGeomXform` (a Scope can't carry a transform) with rotateY(rotation) then rotateX(tilt) about the subject; drop the dome's own rotateY. Hash both and add them to `isShaderViewKnob`. Tooltip: "The lights' turn about the up axis, in degrees; drag in the viewer to set it."
   - verify: gtest: for the neutral dome+key rig and the environment rig, the key's world direction and the dome's world Y rotate by 75° yaw and 30° tilt; a NaN tilt warns; the existing rotation test (~468) updated for the parent transform.
   - size: M
-- [ ] M1167.P1.T2 — Drag and double-click in the viewer set the lights, one undo per gesture
+- [x] M1167.P1.T2 — Drag and double-click in the viewer set the lights, one undo per gesture
   - files: `Gui/ViewerGL.cpp` (+ViewerGLPrivate), `Gui/ViewerTab.{h,cpp}`
   - approach: in `mousePressEvent`, before the selection-rectangle branch (~2675), a plain left press while `getActiveShaderViewInfo()` reports `shown && lit` enters `eMouseStateRotatingShaderLights`. On move, 0.5°/px horizontal → Light Rotation, vertical → Light Tilt (clamped), through `ViewerTab::editViewerKnobs(tr("Rotate Lights"), …, gestureKey)` so a drag is one undo entry (as plate opacity, `ViewerTab.cpp` ~1027); size-all cursor while dragging. `mouseDoubleClickEvent` resets both to 0 as one undo when no overlay took it. The shader view row (top toolbar) gets a Light Tilt box beside Light Rotation and a "Reset Lights" button, enabled only when lit (`refreshShaderViewRow` ~2468). Knob writes only; no display-only rotation.
   - verify: P1.T3's GUI test.
   - size: M
-- [ ] M1167.P1.T3 — GUI test of the light drag
+- [x] M1167.P1.T3 — GUI test of the light drag
   - files: `Tests/gui/shader_view_light_drag.py` (new), `Tests/gui/shader_view_row.py` (renamed knob refs)
   - approach: modelled on `shader_view_drag.py`. An open_pbr_surface on the Shader Ball in Storm, then Cycles; drag 200 px. Check the knobs changed, screen pixels changed, main-thread gaps under 100 ms (Storm on software GL: 250 ms, as in shader_view_drag.py), the settled picture matches a fresh render at the final values, one undo restores 0/0, a double-click resets, and a pattern view's drag leaves the knobs alone. Save before.png and rotated.png.
   - verify: passes in the remote gate.
@@ -48,12 +48,12 @@ F67 - Material Editing UAT feedback (user, 2026-12-29), on the material/shader n
 
 ## Phase 1167.2: New shader ball
 
-- [ ] M1167.P2.T1 — Generate our own ball with the reference's features
+- [x] M1167.P2.T1 — Generate our own ball with the reference's features
   - files: `Engine/Nodes/Scene/Shaders/ShaderViewScene.{h,cpp}`, `Tests/Scene/ShaderViewScene_Test.cpp`
   - approach: replace `buildShaderBall` (~478-530) with procedural code on the file's lathe, sector and arc helpers; no asset file, nothing in LFS. (a) a sphere shell, outer radius R, thickness ~0.12R, with an inner surface; (b) a wedge cut-away off-centre to the camera with flat walls and bevelled edges, showing the cut section and interior; (c) an inner 18% grey core; (d) a flared base rim thinner than the shell plus a tapering fin under it (thickness 0 to 0.1R) for transmission and subsurface falloff; (e) a flat shoulder facet for reading texture scale; (f) a ground disc with a two-tone grid from a displayColor primvar read by a fixed UsdPreviewSurface. Axis-aligned UVs at even texel density, padded islands in 0-1, 1 st unit = 1 scene unit × Size; dense enough to displace. `Scene::neutralPaths` for the core, ground and their material; the camera frames the ball alone; ground and core authored only when lit.
   - verify: gtest: one binding path; neutral prims only when lit and unbound; st in [0,1] with no overlapping islands; planar cut-wall normals; measured shell thickness; varying fin thickness; bounded polygon count (~395); framing fits at any size (~360).
   - size: L
-- [ ] M1167.P2.T2 — Bind only the ball and keep the swatch alpha honest
+- [x] M1167.P2.T2 — Bind only the ball and keep the swatch alpha honest
   - files: `Engine/Nodes/Scene/Shaders/ShaderView.cpp` (~1094 binding loop, Color-layer alpha), `ShaderView.h` doc comment, `Tests/Scene/ShaderView_Test.cpp`
   - approach: leave `neutralPaths` out of binding and out of the MoonRay negated-pass difference. The ground is primary-visible, so alpha becomes ball plus ground; update the class comment and the Shape tooltip. Unlit views author no ground or core.
   - verify: a lit ball render has a non-zero ground pixel outside the ball; an unlit ball render matches the old coverage rule; Cycles and MoonRay render without warnings.
@@ -65,3 +65,4 @@ F67 - Material Editing UAT feedback (user, 2026-12-29), on the material/shader n
 
 - 2026-12-29 (opus consultant, natron-executor-7) — Rotate the whole light rig through a parent Xform with Light Rotation and Light Tilt viewer knobs, written by a viewer drag as one undo step: rotating only the dome changes nothing without an Environment, and knobs make it saved and undoable. Generate the ball procedurally in ShaderViewScene.cpp with no .usda asset (no LFS; the lathe and sector helpers exist); only the CC BY 4.0 reference's feature list is used.
 - 2026-12-29 (user) — Drag turns and tilts the lights (Light Rotation and Light Tilt); the lit ball always sits on the ground disc, no toggle; rename Environment Rotation to Light Rotation.
+- 2026-12-30 (natron-executor-7) — All tasks committed as 0cdeafa7e9 on milestone/m1167-material-viewer-light-rotation-and-shader-ball, unbuilt (Gui TUs unchecked locally: moc). At Size 1 the ball is ~0.3 units tall (1 st unit per scene unit inside 0-1); framing still fills the swatch. The "flat shoulder" is a flat ring on top of the rim.

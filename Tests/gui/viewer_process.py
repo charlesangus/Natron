@@ -9,7 +9,8 @@ by 4. Then:
   - with an A/B wipe each side is drawn through the process with its own input, so the two sides
     differ;
   - Display Encoded, toggled in the menu, changes the drawn pixel and the viewer's Process Output;
-  - the viewer's top toolbar, Viewer Process button included, fits inside a 1920 px wide window.
+  - the viewer's top toolbar, Viewer Process button included, fits inside a 1920 px wide window, or
+    folds the button into its overflow menu.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (viewer-process-*.png) and
 results.txt go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every
@@ -38,7 +39,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QToolButton
+    from PySide6.QtWidgets import QApplication, QMenu, QToolButton
 
     import guitest as gt
     from guitest import check, report, require
@@ -62,10 +63,12 @@ try:
         return found[0] if found else None
 
     def process_button():
-        """The Viewer Process button: the viewer toolbar's tool button whose menu offers NEW_PROCESS."""
+        """The Viewer Process button: the viewer toolbar's tool button whose menu offers NEW_PROCESS.
+
+        The button is hidden while the toolbar folds it into its overflow menu, so visibility is not required."""
         for w in QApplication.allWidgets():
             try:
-                if not isinstance(w, QToolButton) or not w.isVisible() or w.menu() is None:
+                if not isinstance(w, QToolButton) or w.menu() is None:
                     continue
                 if ancestor_of_class(w, "ViewerTab") is None:
                     continue
@@ -195,10 +198,21 @@ try:
         button = process_button()
         require(button is not None, "the viewer toolbar has a Viewer Process button")
         tab = ancestor_of_class(button, "ViewerTab")
-        right = button.mapTo(tab, QPoint(button.width(), 0)).x()
-        check(tab.width() <= SCREEN_WIDTH and right <= tab.width(),
-              "the Viewer Process button fits in the viewer's %d px (right edge %d)" % (tab.width(), right))
-        report("NOTE Viewer Process button %r, right edge %d of %d" % (button.text(), right, tab.width()))
+        if button.isVisible():
+            right = button.mapTo(tab, QPoint(button.width(), 0)).x()
+            check(tab.width() <= SCREEN_WIDTH and right <= tab.width(),
+                  "the Viewer Process button fits in the viewer's %d px (right edge %d)" % (tab.width(), right))
+            report("NOTE Viewer Process button %r, right edge %d of %d" % (button.text(), right, tab.width()))
+        else:
+            bar = ancestor_of_class(button, "OverflowBar")
+            require(bar is not None, "the folded Viewer Process button belongs to an overflow bar")
+            menu = bar.findChild(QMenu, "overflowMenu")
+            require(menu is not None, "the overflow bar has its overflow menu")
+            menu.aboutToShow.emit()
+            folded = [a for a in menu.actions() if a.text() == "Viewer Process"]
+            check(len(folded) == 1 and folded[0].menu() is not None,
+                  "the folded Viewer Process button stays reachable in the overflow menu")
+            report("NOTE Viewer Process button folded into the overflow menu at %d px" % tab.width())
 
         gt.section("new process")
         create_action = menu_action(button, NEW_PROCESS)

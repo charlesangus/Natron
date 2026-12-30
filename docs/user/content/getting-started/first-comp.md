@@ -22,17 +22,17 @@ The viewer shows the image inside the dotted project frame. The information bar 
 2. Drag Grade1's **Source** input arrow onto the source node.
 3. Select Grade1 and press 1 to view it.
 4. In Grade1's panel, click the Edit Mode button on the **Gain** row, or hover **Gain** and press **Ctrl+E**. Edit Mode is on: you no longer aim at a small widget, you click and drag anywhere in the window.
-5. Press **T** to adjust temperature and tint. The pointer becomes a crosshair with the mode's hint block beside it. Press in the viewer and drag: the temperature and tint disc and the hint block appear where you pressed and stay there while Gain changes as you move.
+5. Press **T** to adjust temperature and tint. The pointer becomes a crosshair with the mode's hint block beside it. Press anywhere in the viewer and drag; Edit Mode takes the press, so you need not aim at the wheel: the temperature and tint disc and the hint block appear where you pressed and stay there while Gain changes as you move.
 6. Press **C** to switch to hue and saturation on a trackball, or **S** for hue on x and saturation on y, or **V** for value, and drag again.
 7. Press **Enter** or **Esc** to leave Edit Mode, or **Ctrl+E** again. Each stroke is one undo step, so **Ctrl+Z** takes back the last one.
 
 ![Step 2: Grade1 after the source, its Gain warmed](../img/getting-started/first-comp-2.png)
 
-The shot below catches step 5 mid-stroke, with the default **Edit Mode Feedback**, **Crosshair + reveal**: the disc and the hint block sit at the press point over the viewer. Screenshots leave out the pointer, so the crosshair does not show.
+The shot below catches step 5 mid-stroke, with the default **Edit Mode Feedback**, **Crosshair + reveal**: the viewer is zoomed out and the press was beside the wheel, so the disc and the hint block sit at the press point clear of the image. Screenshots leave out the pointer, so the crosshair does not show.
 
-![Edit Mode on Grade1's Gain in T, mid-drag over the viewer, with the disc and hint block at the press point](../img/getting-started/first-comp-edit-mode.png)
+![Edit Mode on Grade1's Gain in T, mid-drag from a press beside the wheel, with the disc and hint block at the press point](../img/getting-started/first-comp-edit-mode.png)
 
-The hint block lists the knob's name, its keys, the rate and the gear keys. Hold **Ctrl** for a drag 10 times finer, **Ctrl+Shift** for 100 times finer, or **Shift** for 4 times coarser. How much the hint block explains is set by **Edit Mode Hint Display** (Basic, Advanced or Expert) on the **User Interface** page of the preferences, and how the mode draws its feedback by **Edit Mode Feedback**: **Crosshair + reveal** (the default, as in the shot), **Widget cursor**, which puts the disc on the pointer itself, or **Crosshair only**, which never shows the disc. The [UI Tour](ui-tour.md#edit-mode-grade-by-dragging-anywhere) covers the rest of Edit Mode.
+The hint block lists the knob's name, its keys, the rate and the gear keys. Hold **Ctrl** for a drag 10 times finer, **Ctrl+Shift** for 100 times finer, or **Shift** for 4 times coarser. How much the hint block explains is set by **Edit Mode Hint Display** (Basic, Advanced or Expert) on the **User Interface** page of the preferences, and how the mode draws its feedback by **Edit Mode Feedback**: **Crosshair + reveal** (the default, as in the shot), **Widget cursor**, which puts the disc on the pointer itself, or **Crosshair only**, which never shows the disc. The [UI Tour](ui-tour.md#edit-mode) covers the rest of Edit Mode.
 
 The node in the graph is labelled `(rgba.rgb)`: Grade processes the red, green and blue channels and leaves alpha alone.
 

@@ -22,6 +22,8 @@ APPIMAGE="$1"
 OUTDIR="$2"
 shift 2
 TIMEOUT="${DOCS_SHOTS_TIMEOUT:-300}"
+# The scene's own watchdog fires well before timeout(1), so a stuck scene says what it waited on.
+WATCHDOG=$((TIMEOUT * 3 / 4))
 LOG_DIR="${DOCS_SHOTS_LOG_DIR:-$ROOT/build/docs-shots-logs}"
 SCREEN_SIZE=1920x1080
 MAX_BYTES=$((300 * 1024))
@@ -213,7 +215,7 @@ for name in "${SCENES[@]}"; do
             HOME="$scene_home" XDG_CONFIG_HOME="$scene_home/.config" XDG_CACHE_HOME="$scene_home/.cache" \
             DISPLAY=":$DISPLAY_NUM" QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 __GLX_VENDOR_LIBRARY_NAME=mesa \
             NATRON_GUI_TEST_ROOT="$ROOT" NATRON_GUI_TEST_OUT="$scene_log" GUI_TEST_SCREEN_SIZE="$SCREEN_SIZE" \
-            DOCS_SHOT_PATH="$png" DOCS_SHOT_MAX_BYTES="$MAX_BYTES" \
+            DOCS_SHOT_PATH="$png" DOCS_SHOT_MAX_BYTES="$MAX_BYTES" DOCS_SHOT_WATCHDOG_S="$WATCHDOG" \
             timeout -k 30 "$TIMEOUT" "$APPRUN" "$SCENES_DIR/$name.py" > "$scene_log/natron.log" 2>&1 < /dev/null
     )
     rc=$?

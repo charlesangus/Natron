@@ -121,6 +121,10 @@ try:
     ds.run(app, build)
 except Exception:
     import traceback
-    sys.stderr.write(traceback.format_exc())
-    sys.stderr.flush()
-    os._exit(1)
+    try:
+        trace = traceback.format_exc()
+        with open(os.path.join(os.environ.get("NATRON_GUI_TEST_OUT", "."), "results.txt"), "a") as f:
+            f.write("FAIL scene error: %s\n%s" % (trace.strip().splitlines()[-1], trace))
+        os.write(2, trace.encode("utf-8", "replace"))
+    finally:
+        os._exit(1)

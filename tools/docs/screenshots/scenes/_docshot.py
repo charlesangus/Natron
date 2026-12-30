@@ -8,6 +8,7 @@ full-colour PNG when that fits under $DOCS_SHOT_MAX_BYTES, else reduced to a 256
 The process exits 0 only if the PNG was written, is not one flat colour and fits the limit.
 """
 import collections
+import faulthandler
 import os
 import sys
 import time
@@ -16,7 +17,7 @@ ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
 sys.path.insert(0, os.path.join(ROOT, "Tests", "gui"))
 
 import NatronEngine
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMetaObject, QPoint, QPointF, QRect, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMetaObject, QPoint, QPointF, QRect, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QImage, QPainter, QWheelEvent
 from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter
 
@@ -39,6 +40,8 @@ MAX_BYTES = int(os.environ.get("DOCS_SHOT_MAX_BYTES", str(300 * 1024)))
 MERGE_INPUT_B = 0
 MERGE_INPUT_A = 1
 WHEEL_NOTCH = 120
+WATCHDOG_S = float(os.environ.get("DOCS_SHOT_WATCHDOG_S", "240"))
+WATCHDOG_BLOCKED_GRACE_S = 20.0
 
 _held = []
 
@@ -122,10 +125,12 @@ def enlarge(widget, share):
 
 
 def wheel(widget, notches):
-    """Scrolls the mouse wheel forward notches times over the centre of widget."""
+    """Scrolls the mouse wheel over the centre of widget, forward for positive notches and back
+    for negative ones."""
     centre = QPointF(widget.rect().center())
-    for _ in range(notches):
-        event = QWheelEvent(centre, QPointF(widget.mapToGlobal(centre.toPoint())), QPoint(0, 0), QPoint(0, WHEEL_NOTCH),
+    step = WHEEL_NOTCH if notches > 0 else -WHEEL_NOTCH
+    for _ in range(abs(notches)):
+        event = QWheelEvent(centre, QPointF(widget.mapToGlobal(centre.toPoint())), QPoint(0, 0), QPoint(0, step),
                             Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
         QApplication.sendEvent(widget, event)
         QApplication.processEvents()
@@ -331,20 +336,58 @@ def activate():
     gt.require(ok, "the main window is active")
 
 
-def _steps(app, build, region, overlays):
+def _steps(app, build, region, overlays, reactivate):
     ok = yield ("until", lambda: root_graph() is not None and main_window() is not None, STARTUP_TIMEOUT_S)
     gt.require(ok, "the main window and node graph are up")
     yield from fill_screen()
     yield from activate()
     gt.close_all_panels()
     yield from build(app)
-    yield from activate()
+    if reactivate:
+        yield from activate()
     image = yield from settled_grab(region, overlays)
     gt.require(image is not None, "grabbed the screen")
     write_png(image)
 
 
-def run(app, build, region=None, overlays=None):
+def _describe_blockers():
+    parts = []
+    modal = QApplication.activeModalWidget()
+    if modal is not None:
+        parts.append("modal %s %r" % (gt.class_name(modal), modal.windowTitle()))
+    popup = QApplication.activePopupWidget()
+    if popup is not None:
+        parts.append("popup %s %r" % (gt.class_name(popup), popup.objectName()))
+    return ", ".join(parts) or "no modal widget or popup is up"
+
+
+def _watchdog_fired():
+    try:
+        what = _describe_blockers()
+    except Exception as e:
+        what = "blockers unknown: %s" % e
+    gt.check(False, "the scene finishes within %gs (%s)" % (WATCHDOG_S, what))
+    gt.finish()
+
+
+def _arm_watchdog():
+    """A Qt timer still fires inside a modal dialog's or menu's own event loop, so a step stuck
+    behind one fails with what is up; the faulthandler deadline catches a main thread that runs
+    no event loop at all, and leaves its Python stacks in watchdog.txt."""
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(_watchdog_fired)
+    timer.start(int(WATCHDOG_S * 1000))
+    _held.append(timer)
+    stacks = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    _held.append(stacks)
+    faulthandler.dump_traceback_later(WATCHDOG_S + WATCHDOG_BLOCKED_GRACE_S, exit=True, file=stacks)
+
+
+def run(app, build, region=None, overlays=None, reactivate=True):
+    """reactivate=False keeps the window build left active, for a popup that closes when the main
+    window takes the activation back."""
     if os.path.exists(OUT_PATH):
         os.remove(OUT_PATH)
-    gt.run(_steps(app, build, region, overlays))
+    _arm_watchdog()
+    gt.run(_steps(app, build, region, overlays, reactivate))

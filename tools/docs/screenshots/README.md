@@ -11,7 +11,10 @@ With no scene names it runs every `scenes/*.py` whose name does not start with `
 `<outdir>/<scene>.png`. It exits nonzero if any scene fails or if any PNG is missing, a single
 colour, or over 300 KB. Per-scene `natron.log` and `results.txt` go to `$DOCS_SHOTS_LOG_DIR`
 (default `build/docs-shots-logs/`); `DOCS_SHOTS_TIMEOUT` sets the per-scene limit in seconds
-(default 300).
+(default 300). Each scene fails itself at three quarters of that limit, naming any modal dialog or
+popup that is up in `results.txt`; a main thread that stopped running events leaves its Python
+stacks in `watchdog.txt`. A scene script error goes to `results.txt` as a `FAIL scene error` line
+with its traceback. Scenes cannot use `PySide6.QtTest`: the AppImage does not bundle it.
 
 ## Requirements
 
@@ -38,15 +41,27 @@ explicitly). No Docker, FUSE or GPU is needed: GL is mesa's software renderer.
 |---|---|
 | `first-comp-1` | A ColorWheel, standing in for a Read, in the Viewer, its panel open. |
 | `first-comp-2` | A Grade added after it, its Gain warmed, its panel open. |
-| `first-comp-edit-mode` | The first-comp-2 graph with Edit Mode on the Grade's Gain in T, mid-stroke over the Viewer, the disc and hint block at the press point. |
+| `first-comp-edit-mode` | The first-comp-2 graph with the Viewer zoomed out and Edit Mode on the Grade's Gain in T, mid-stroke from a press beside the wheel, the disc and hint block at the press point. |
 | `first-comp-3` | A Merge putting the graded wheel over a CheckerBoard, its panel open. |
 | `first-comp-4` | A Write after the Merge, its panel open. |
-| `ui-tour-edit-mode` | Edit Mode on a Grade's Gain in C, mid-stroke over the Viewer, the trackball disc and hint block at the press point. |
-| `ui-tour-colour-panel` | The Grade panel with Gain's colour adjustment panel (trackball wheel and sliders) open, cropped to the panel. |
+| `ui-tour-flow-style` | A CheckerBoard, Grade and Blur chain in the Classic style beside a USD chain in the Flow style, the USD scene in the 3D view. |
+| `ui-tour-kiss` | A Blur dragged under a Constant with Ctrl held, the kiss's pipe previewed and not yet made. |
+| `ui-tour-tab-menu` | The Tab menu open over an enlarged Node Graph with a Grade selected and "blur" typed into its field. |
+| `ui-tour-anchors` | A CheckerBoard into a Dot labelled Plate as an anchor, and a Link to it feeding a Grade and the Viewer. |
+| `ui-tour-edit-mode` | Edit Mode on a Grade's Gain in C over a grey Ramp, mid-stroke over the Viewer, the trackball disc and hint block at the press point. |
 | `ui-tour-3d-view` | A GeoPrimitive cube through a GeoTransform in the Viewer's 3D view, the GeoTransform's tool options in the top bar. |
 | `ui-tour-gpu` | A chain split by a TimeBlur into two GPU regions in an enlarged Node Graph, with device badges and the CheckerBoard faded after the Blur below it is edited. |
 | `ui-tour-knob-edit` | A Blur panel in Knob Edit Mode with a Float and a Color user parameter added, the Color's properties shown, cropped to the panel. |
-| `ui-tour-deep` | Three deep-merged DeepConstants, a DeepSample probe with Accumulate on and its sample table in the panel. |
+| `ui-tour-scene-hierarchy` | A USDCube and a USDSphere each under a USDXformPrim into a USDMerge, the two shapes apart in the 3D view. |
+| `ui-tour-scene-graph` | The same stage with the Scene Graph panel docked beside the 3D view, the Ball row selected and its path in the breadcrumb bar. |
+| `ui-tour-prim-picker` | A USDEditTransform's Pick Prims window open over the 3D view, the Box checked. |
+| `ui-tour-live-texture` | A graded ColorWheel through a USDEmissiveMaterial onto a USDCard in the 3D view, the Grade panel open. |
+| `ui-tour-diff` | A project compared with its saved copy: an added Glow, changed nodes with badges, a ghost of the deleted Sharpen and the Blur's change popover. |
+| `ui-tour-port-nodes` | A USDMaterialBuilder's graph tab with an image texture wired into a principled BSDF's base_color, and a math node. |
+| `ui-tour-kernel-graph` | A Geo Kernel Graph's network (Input0, Noise, Multiply by a promoted Parameter, Output) in its graph tab, displacing a grid in the 3D view. |
+| `ui-tour-geometry` | A GeoPrimitive sphere through a GeoMountain in the 3D view, the Geometry Spreadsheet docked beside it listing the points. |
+| `ui-tour-particles` | A particle fountain from a ParticleSolver block, solved to frame 24 and drawn in the 3D view. |
+| `ui-tour-pyro` | The Fire toolset's network solved on the CPU to frame 16, its plume drawn in the 3D view. |
 | `landing-graph` | A 20-node keying comp (ChromaKeyer, despill, sky, background blur, title, Glow, Write) in an enlarged Node Graph, the keyer panel open. |
 | `landing-viewer` | Glowing highlights over a colour wheel, zoomed in to fill an enlarged Viewer under the ACES 2.0 SDR view. |
 | `landing-3d` | A USD floor, sphere, cube and cylinder with preview surfaces and key, fill and dome lights, drawn by Storm in the Viewer's 3D view. |

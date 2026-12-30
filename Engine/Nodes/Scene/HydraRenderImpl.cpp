@@ -73,6 +73,7 @@
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/tf/enum.h>
 #include <pxr/base/tf/errorMark.h>
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/vt/types.h>
@@ -1687,6 +1688,19 @@ public:
 
         return true;
     }
+
+    static bool descriptor(const UsdImagingGLEngine* engine,
+                           const TfToken& aov,
+                           HdAovDescriptor* descriptor)
+    {
+        const auto& controller = engine->*(&EngineAovSettings::_taskControllerSceneIndex);
+        if (!controller) {
+            return false;
+        }
+        *descriptor = controller->GetRenderOutputSettings(aov);
+
+        return true;
+    }
 };
 
 // Closes the engine's Cycles session (CyclesThreads::open()) after the engine, which ends it, goes.
@@ -2959,6 +2973,12 @@ private:
                    std::vector<float>* pixels,
                    std::string* error);
 
+    // Logs to stderr the NaN and infinities of each of the Storm render's AOVs as mapped, and of
+    // its colour and depth as readWindow() converts them.
+    void debugNonFinite(EngineEntry& entry,
+                        bool edited,
+                        bool forcedFresh);
+
     // The GL name of Storm's resolved texture of AOV name, or 0 with *error set.
     GLuint aovTexture(EngineEntry& entry,
                       const TfToken& name,
@@ -3397,6 +3417,165 @@ saturatedHalvesF16c(const float* from,
 #endif
 
 const TfToken kDeepAovName("deep");
+
+bool
+stormDebugFlag(const char* variable)
+{
+    const char* env = std::getenv(variable);
+
+    return env && (std::strcmp(env, "1") == 0);
+}
+
+struct StormNonFiniteCount {
+    std::size_t nan[4] = { 0, 0, 0, 0 };
+    std::size_t inf[4] = { 0, 0, 0, 0 };
+
+    void add(std::size_t component,
+             float value)
+    {
+        if (component >= 4) {
+            return;
+        }
+        if (std::isnan(value)) {
+            ++nan[component];
+        } else if (std::isinf(value)) {
+            ++inf[component];
+        }
+    }
+
+    std::string text(std::size_t components) const
+    {
+        std::string out = "nan=";
+        for (int pass = 0; pass < 2; ++pass) {
+            const std::size_t* counts = (pass == 0) ? nan : inf;
+            if (pass == 1) {
+                out += " inf=";
+            }
+            for (std::size_t c = 0; c < std::min<std::size_t>(components, 4); ++c) {
+                out += (c ? "," : "") + std::to_string(counts[c]);
+            }
+        }
+
+        return out;
+    }
+};
+
+// The AOVs a Storm engine renders: the four it always asks for, then the request's own.
+std::vector<TfToken>
+stormDebugAovNames(const EngineEntry& entry)
+{
+    std::vector<TfToken> names = { HdAovTokens->color, HdAovTokens->depth, HdAovTokens->primId, HdAovTokens->instanceId };
+    for (const HydraRender::Aov& aov : entry.aovs) {
+        const bool refused = std::find(entry.refusedAovs.begin(), entry.refusedAovs.end(), aov.name) != entry.refusedAovs.end();
+        if (!refused && (aov.name != kDeepAovName) && (std::find(names.begin(), names.end(), aov.name) == names.end())) {
+            names.push_back(aov.name);
+        }
+    }
+
+    return names;
+}
+
+GLuint
+stormDebugTexture(HdRenderBuffer* buffer,
+                  bool multiSampled)
+{
+    const VtValue resource = buffer->GetResource(multiSampled);
+    if (!resource.IsHolding<HgiTextureHandle>()) {
+        return 0;
+    }
+    const HgiGLTexture* texture = dynamic_cast<const HgiGLTexture*>(resource.UncheckedGet<HgiTextureHandle>().Get());
+
+    return texture ? texture->GetTextureId() : 0;
+}
+
+void
+stormDebugClearAovs(const EngineEntry& entry)
+{
+    for (const TfToken& name : stormDebugAovNames(entry)) {
+        HdRenderBuffer* buffer = entry.engine->GetAovRenderBuffer(name);
+        if (!buffer) {
+            continue;
+        }
+        const HdFormat format = buffer->GetFormat();
+        GLenum dataFormat = GL_RGBA;
+        GLenum dataType = GL_FLOAT;
+        if (format == HdFormatFloat32UInt8) {
+            dataFormat = GL_DEPTH_STENCIL;
+            dataType = GL_FLOAT_32_UNSIGNED_INT_24_8_REV;
+        } else if (name == HdAovTokens->depth) {
+            dataFormat = GL_DEPTH_COMPONENT;
+        } else if (HdGetComponentFormat(format) == HdFormatInt32) {
+            dataFormat = GL_RED_INTEGER;
+            dataType = GL_INT;
+        }
+        for (const bool multiSampled : { false, true }) {
+            const GLuint texture = stormDebugTexture(buffer, multiSampled);
+            if (texture) {
+                glClearTexImage(texture, 0, dataFormat, dataType, nullptr);
+            }
+        }
+    }
+    const GLenum failed = takeGlError();
+    if (failed != GL_NO_ERROR) {
+        std::fprintf(stderr, "storm-nonfinite: force-clear raised GL error 0x%04x\n", failed);
+    }
+}
+
+// One AOV's part of the log line: its buffer and textures, whether they are those of the engine's
+// last render, its descriptor's clear value, and the NaN and infinities of its mapped pixels.
+std::string
+stormDebugRawAov(const EngineEntry& entry,
+                 const TfToken& name)
+{
+    struct Seen {
+        const void* buffer;
+        GLuint resolved;
+        GLuint multiSampled;
+    };
+    static std::map<std::pair<std::uint64_t, std::string>, Seen> seen;
+
+    std::string out = " | " + name.GetString();
+    HdRenderBuffer* buffer = entry.engine->GetAovRenderBuffer(name);
+    if (!buffer) {
+        return out + " absent";
+    }
+    const Seen now = { buffer, stormDebugTexture(buffer, false), stormDebugTexture(buffer, true) };
+    const std::pair<std::uint64_t, std::string> key(entry.engineBuild, name.GetString());
+    const std::map<std::pair<std::uint64_t, std::string>, Seen>::const_iterator before = seen.find(key);
+    const bool reused = (before != seen.end()) && (before->second.buffer == now.buffer) && (before->second.resolved == now.resolved) && (before->second.multiSampled == now.multiSampled);
+    seen[key] = now;
+    out += reused ? " reused" : " new";
+    out += " tex=" + std::to_string(now.resolved) + "/msaa=" + std::to_string(now.multiSampled);
+    out += " " + std::to_string(buffer->GetWidth()) + "x" + std::to_string(buffer->GetHeight()) + " " + TfEnum::GetName(buffer->GetFormat());
+    HdAovDescriptor descriptor;
+    if (EngineAovSettings::descriptor(entry.engine.get(), name, &descriptor)) {
+        out += " clear=" + (descriptor.clearValue.IsEmpty() ? std::string("none") : TfStringify(descriptor.clearValue));
+        out += descriptor.multiSampled ? " ms" : " ss";
+    }
+    std::string error;
+    MappedAov mapped(entry, name, &error);
+    if (!mapped.valid()) {
+        return out + " unmapped (" + error + ")";
+    }
+    const HdFormat format = mapped.format();
+    const bool depthStencil = format == HdFormatFloat32UInt8;
+    const HdFormat componentFormat = depthStencil ? HdFormatFloat32 : HdGetComponentFormat(format);
+    const std::size_t components = depthStencil ? 1 : HdGetComponentCount(format);
+    const std::size_t componentSize = HdDataSizeOfFormat(componentFormat);
+    if ((componentFormat != HdFormatFloat16) && (componentFormat != HdFormatFloat32)) {
+        return out + " raw not float";
+    }
+    StormNonFiniteCount counted;
+    const std::size_t pixels = (std::size_t)entry.width * (std::size_t)entry.height;
+    for (std::size_t i = 0; i < pixels; ++i) {
+        const unsigned char* at = mapped.pixel(i);
+        for (std::size_t c = 0; c < components; ++c) {
+            counted.add(c, componentToFloat(componentFormat, at + c * componentSize));
+        }
+    }
+
+    return out + " raw " + counted.text(components);
+}
 
 // The infinities of entry's light are replaced by this before it is exposed. Storm's colour is half
 // float: a highlight past the largest half has become infinite, which no exposure would bring back down.
@@ -4008,7 +4187,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool settingsInPlace = settingsChanged && entry.engine && (renderer == kRenderDelegateUtilityId) && onlyUtilityFrameSettingsDiffer(settings, entry.settings);
     const bool aovsChanged = (request.aovs != entry.aovs) || (request.builtInAovs != entry.builtInAovs);
     const bool rateChanged = entry.engine && cyclesRateMoved(renderer, entry.timeCodesPerSecond, entry.stage->getStage());
-    const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged || rateChanged;
+    // Only a request that renders again gets a new engine: the windows of a frame read the one that drew it.
+    const bool forcedFresh = _gl && entry.engine && stormDebugFlag("NATRON_DEBUG_STORM_FRESHENGINE") && (edited || !entry.rendered || (entry.writeCount != SceneWriteBarrier::getWriteCount()) || (entry.time != request.time) || (entry.width != width) || (entry.height != height));
+    const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged || rateChanged || forcedFresh;
     // A Storm engine is made and goes inside the StormGLSection, which comes after the lifecycle
     // section: see EngineLifecycle.h. The reaper's teardowns hold that section too, so the wait for
     // them comes first, where a cancel ends it.
@@ -4251,6 +4432,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             for (int pass = 0; pass < kMaxRenderPasses; ++pass) {
                 if (cancel && cancel->requested()) {
                     break;
+                }
+                if (stormDebugFlag("NATRON_DEBUG_STORM_FORCECLEAR")) {
+                    stormDebugClearAovs(entry);
                 }
                 if (!renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure, [cancel]() { return cancel && cancel->requested(); }, "storm")) {
                     break;
@@ -4850,6 +5034,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         entry.bytes = 0;
 
         return &entry;
+    }
+    if (stormDebugFlag("NATRON_DEBUG_STORM_NONFINITE")) {
+        debugNonFinite(entry, edited, forcedFresh);
     }
     // Storm's own count of its buffers and textures, or failing that the AOVs alone (four of four
     // bytes or less a pixel).
@@ -5662,6 +5849,45 @@ RenderThread::readWindow(EngineEntry& entry,
     }
 
     return true;
+}
+
+void
+RenderThread::debugNonFinite(EngineEntry& entry,
+                             bool edited,
+                             bool forcedFresh)
+{
+    std::string line = "storm-nonfinite: serial=" + std::to_string(entry.serial) + " engine=" + std::to_string(entry.engineBuild) + " fresh=" + std::to_string((int)entry.trace.freshEngine) + " forcedFresh=" + std::to_string((int)forcedFresh) + " edited=" + std::to_string((int)edited) + " forceClear=" + std::to_string((int)stormDebugFlag("NATRON_DEBUG_STORM_FORCECLEAR")) + " " + std::to_string(entry.width) + "x" + std::to_string(entry.height) + " accumulated=" + std::to_string((int)entry.accumulated);
+    for (const TfToken& name : stormDebugAovNames(entry)) {
+        line += stormDebugRawAov(entry, name);
+    }
+    const struct {
+        HydraRender::PlaneEnum plane;
+        int nComps;
+        const char* label;
+    } converted[] = {
+        { HydraRender::ePlaneColor, 4, "color" },
+        { HydraRender::ePlaneDepth, 1, "depth" },
+    };
+    for (const auto& plane : converted) {
+        HydraRender::PlaneWindow window;
+        window.plane = plane.plane;
+        window.nComps = plane.nComps;
+        window.x2 = entry.width;
+        window.y2 = entry.height;
+        std::vector<float> pixels;
+        std::string error;
+        line += std::string(" | converted ") + plane.label;
+        if (!readWindow(entry, window, &pixels, &error)) {
+            line += " failed (" + error + ")";
+            continue;
+        }
+        StormNonFiniteCount counted;
+        for (std::size_t i = 0; i < pixels.size(); ++i) {
+            counted.add(i % (std::size_t)plane.nComps, pixels[i]);
+        }
+        line += " " + counted.text((std::size_t)plane.nComps);
+    }
+    std::fprintf(stderr, "%s\n", line.c_str());
 }
 
 // The render access a withRender() job gets.

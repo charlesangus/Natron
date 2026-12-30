@@ -49,8 +49,8 @@
 #include "Engine/Nodes/Network/CurveNet/CurveKernelBinding.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKernel.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
-#include "Engine/Nodes/Network/CurveNet/CurveNetWrangle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelNode.h"
@@ -394,7 +394,7 @@ TEST_F(CurveKernelGraphTest, ContextFrameFeedsTheKernel)
 }
 
 // Samples a float holds exactly, so that the network computes what the snippet does.
-TEST_F(CurveKernelGraphTest, ReadMultiplyWriteEqualsWrangleBitwise)
+TEST_F(CurveKernelGraphTest, ReadMultiplyWriteEqualsKernelBitwise)
 {
     const std::vector<double> samples = { 0.15625, -0., -3.75, 65536.5, (double)(1.f / 3.f), 1e-30f, -7. };
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", samples, 48., 3.), makeCurve("ty", samples) });
@@ -404,16 +404,16 @@ TEST_F(CurveKernelGraphTest, ReadMultiplyWriteEqualsWrangleBitwise)
     std::string error;
     ASSERT_TRUE(cookGraph({ input }, &built, &error)) << error;
 
-    const NodePtr wrangleNode = createInContainer(PLUGINID_CURVE_WRANGLE);
-    CurveNetNode* const wrangle = wrangleNode ? dynamic_cast<CurveNetNode*>(wrangleNode->getEffectInstance().get()) : nullptr;
-    ASSERT_TRUE(wrangle != nullptr);
-    const KnobStringPtr snippet = std::dynamic_pointer_cast<KnobString>(wrangle->getAttributeKnob(kCurveNetWrangleParamSnippet));
+    const NodePtr kernelNode = createInContainer(PLUGINID_CURVE_KERNEL);
+    CurveNetNode* const kernel = kernelNode ? dynamic_cast<CurveNetNode*>(kernelNode->getEffectInstance().get()) : nullptr;
+    ASSERT_TRUE(kernel != nullptr);
+    const KnobStringPtr snippet = std::dynamic_pointer_cast<KnobString>(kernel->getAttributeKnob(kCurveNetKernelParamSnippet));
     ASSERT_TRUE(bool(snippet));
     snippet->setValue("@V *= 2;");
-    CurveNetSampleSet wrangled;
-    ASSERT_TRUE(cookNode(wrangle, { input }, &wrangled, &error)) << error;
+    CurveNetSampleSet byKernel;
+    ASSERT_TRUE(cookNode(kernel, { input }, &byKernel, &error)) << error;
 
-    expectBitwiseEqual(wrangled, built);
+    expectBitwiseEqual(byKernel, built);
 }
 
 TEST_F(CurveKernelGraphTest, AnimatedParameterPerSample)

@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGeometry.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKernel.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKeyed.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
@@ -74,7 +75,6 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
-#include "Engine/Nodes/Network/CurveNet/CurveNetWrangle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Project.h"
 
@@ -177,7 +177,7 @@ TEST_F(CurveNetwork, EveryKnobHasHintAndDocEntry)
     expectKnobsDocumented(PLUGINID_CURVE_BLEND, "curve_Blend.md");
     expectKnobsDocumented(PLUGINID_CURVE_LAYERMIX, "curve_LayerMix.md");
     expectKnobsDocumented(PLUGINID_CURVE_KEYED, "curve_Keyed.md");
-    expectKnobsDocumented(PLUGINID_CURVE_WRANGLE, "curve_Wrangle.md");
+    expectKnobsDocumented(PLUGINID_CURVE_KERNEL, "curve_Kernel.md");
     expectKnobsDocumented(PLUGINID_CURVE_EXPRESSION, "curve_Expression.md");
     expectKnobsDocumented(PLUGINID_CURVE_KERNELGRAPH, "curve_KernelGraph.md");
     expectKnobsDocumented(PLUGINID_NATRON_CURVENETWORK, "CurveNetwork.md");

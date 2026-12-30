@@ -44,11 +44,11 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKernel.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetMath.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
-#include "Engine/Nodes/Network/CurveNet/CurveNetWrangle.h"
 #include "Engine/Project.h"
 
 using CurveNetOperatorTest::makeCurve;
@@ -65,14 +65,14 @@ using NATRON_NAMESPACE::KnobDouble;
 using NATRON_NAMESPACE::KnobInt;
 using NATRON_NAMESPACE::NodePtr;
 
-class CurveNetWrangle
+class CurveNetKernel
     : public CurveNetOperatorTest::Fixture {
 protected:
-    virtual const char* pluginId() const OVERRIDE { return PLUGINID_CURVE_WRANGLE; }
+    virtual const char* pluginId() const OVERRIDE { return PLUGINID_CURVE_KERNEL; }
 
     void pressCreateParameters()
     {
-        KnobButton* button = dynamic_cast<KnobButton*>(effect->getKnobByName(kCurveNetWrangleParamCreateParameters).get());
+        KnobButton* button = dynamic_cast<KnobButton*>(effect->getKnobByName(kCurveNetKernelParamCreateParameters).get());
         ASSERT_TRUE(button != nullptr);
         EXPECT_TRUE(button->trigger());
     }
@@ -80,14 +80,14 @@ protected:
 
 // The kernel's V is single precision: samples a float holds exactly match Math bitwise, the others round to
 // the float product and lie within float rounding of Math.
-TEST_F(CurveNetWrangle, VTimesTwoEqualsMathMultiplyBitwise)
+TEST_F(CurveNetKernel, VTimesTwoEqualsMathMultiplyBitwise)
 {
     const std::vector<double> samples = { 0.15625, -0., -3.75, 65536.5, (double)(1.f / 3.f), 1e-30f, -7., 0.1, 1. / 3., 1e-300 };
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", samples, 48., 3.), makeCurve("ty", samples) });
 
-    setText(kCurveNetWrangleParamSnippet, "@V *= 2;");
-    CurveNetSampleSet wrangled;
-    cookOk({ input }, &wrangled);
+    setText(kCurveNetKernelParamSnippet, "@V *= 2;");
+    CurveNetSampleSet byKernel;
+    cookOk({ input }, &byKernel);
 
     CreateNodeArgs args(PLUGINID_CURVE_MATH, getApp()->getProject());
     args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
@@ -107,10 +107,10 @@ TEST_F(CurveNetWrangle, VTimesTwoEqualsMathMultiplyBitwise)
     CurveNetSampleSet multiplied;
     ASSERT_TRUE(math->cook(CurveNetCookContext(settings, { input }), &multiplied, &error)) << error;
 
-    ASSERT_EQ(namesOf(multiplied), namesOf(wrangled));
-    for (std::size_t c = 0; c < wrangled.curveCount(); ++c) {
+    ASSERT_EQ(namesOf(multiplied), namesOf(byKernel));
+    for (std::size_t c = 0; c < byKernel.curveCount(); ++c) {
         const std::vector<double>& expected = multiplied.curve(c).samples();
-        const std::vector<double>& actual = wrangled.curve(c).samples();
+        const std::vector<double>& actual = byKernel.curve(c).samples();
         ASSERT_EQ(expected.size(), actual.size());
         for (std::size_t i = 0; i < expected.size(); ++i) {
             if (double(float(samples[i])) == samples[i]) {
@@ -121,39 +121,39 @@ TEST_F(CurveNetWrangle, VTimesTwoEqualsMathMultiplyBitwise)
                 EXPECT_LE(std::abs(expected[i] - actual[i]), std::abs(expected[i]) * FLT_EPSILON + FLT_MIN) << c << " " << i;
             }
         }
-        EXPECT_EQ(multiplied.curve(c).sampleRate(), wrangled.curve(c).sampleRate());
-        EXPECT_EQ(multiplied.curve(c).startFrame(), wrangled.curve(c).startFrame());
+        EXPECT_EQ(multiplied.curve(c).sampleRate(), byKernel.curve(c).sampleRate());
+        EXPECT_EQ(multiplied.curve(c).startFrame(), byKernel.curve(c).startFrame());
     }
 }
 
-TEST_F(CurveNetWrangle, CompileErrorReported)
+TEST_F(CurveNetKernel, CompileErrorReported)
 {
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", { 1., 2. }) });
 
-    setText(kCurveNetWrangleParamSnippet, "@V *= 2;\n@V = ;");
+    setText(kCurveNetKernelParamSnippet, "@V *= 2;\n@V = ;");
     std::string error = cookError({ input });
     EXPECT_EQ(0u, error.find("line 2, column ")) << error;
 
-    setText(kCurveNetWrangleParamSnippet, "@P = 1;");
+    setText(kCurveNetKernelParamSnippet, "@P = 1;");
     error = cookError({ input });
     EXPECT_EQ(0u, error.find("line 1, column ")) << error;
     EXPECT_NE(std::string::npos, error.find("no attribute 'P'")) << error;
 
-    setText(kCurveNetWrangleParamSnippet, "@V = chf(\"missing\");");
+    setText(kCurveNetKernelParamSnippet, "@V = chf(\"missing\");");
     error = cookError({ input });
     EXPECT_EQ(0u, error.find("line 1, column ")) << error;
     EXPECT_NE(std::string::npos, error.find("missing")) << error;
 
-    setText(kCurveNetWrangleParamSnippet, "  \n");
+    setText(kCurveNetKernelParamSnippet, "  \n");
     CurveNetSampleSet out;
     cookOk({ input }, &out);
     ASSERT_EQ(1u, out.curveCount());
     EXPECT_EQ(std::vector<double>({ 1., 2. }), out.curve(0).samples());
 }
 
-TEST_F(CurveNetWrangle, CreateParametersAddsKnobs)
+TEST_F(CurveNetKernel, CreateParametersAddsKnobs)
 {
-    setText(kCurveNetWrangleParamSnippet, "@V = @V * chf(\"gain\") + chi(\"lift\");");
+    setText(kCurveNetKernelParamSnippet, "@V = @V * chf(\"gain\") + chi(\"lift\");");
     pressCreateParameters();
 
     KnobDouble* gain = dynamic_cast<KnobDouble*>(effect->getKnobByName("gain").get());
@@ -163,9 +163,9 @@ TEST_F(CurveNetWrangle, CreateParametersAddsKnobs)
     ASSERT_TRUE(lift != nullptr);
     EXPECT_TRUE(lift->isUserKnob());
 
-    NATRON_NAMESPACE::CurveNetWrangle* wrangle = dynamic_cast<NATRON_NAMESPACE::CurveNetWrangle*>(effect);
-    ASSERT_TRUE(wrangle != nullptr);
-    EXPECT_TRUE(wrangle->createParameters().empty());
+    NATRON_NAMESPACE::CurveNetKernel* kernel = dynamic_cast<NATRON_NAMESPACE::CurveNetKernel*>(effect);
+    ASSERT_TRUE(kernel != nullptr);
+    EXPECT_TRUE(kernel->createParameters().empty());
 
     gain->setValue(3.);
     lift->setValue(2);
@@ -175,9 +175,9 @@ TEST_F(CurveNetWrangle, CreateParametersAddsKnobs)
     EXPECT_EQ(std::vector<double>({ 5., 0.5, 14. }), out.curve(0).samples());
 }
 
-TEST_F(CurveNetWrangle, ScopeLimitsCurves)
+TEST_F(CurveNetKernel, ScopeLimitsCurves)
 {
-    setText(kCurveNetWrangleParamSnippet, "@V += 1;");
+    setText(kCurveNetKernelParamSnippet, "@V += 1;");
     setText(kCurveNetOperatorParamScope, "t?");
     CurveNetSampleSet out;
     cookOk({ makeSet({ makeCurve("tx", { 1., 2. }), makeCurve("rx", { 1., 2. }), makeCurve("ty", { 0.5 }) }) }, &out);

@@ -1,8 +1,8 @@
-# CurveNetWrangle
+# CurveNetKernel
 
 Tolerance: none recorded.
 
-Wrangle runs a snippet of kernel code once for every sample of each curve. The snippet reads the sample's value as `@V` and changes the curve by writing it. It is the text form of a Curve Kernel Graph, in the same kernel language.
+Curve Kernel runs a snippet of kernel code once for every sample of each curve. The snippet reads the sample's value as `@V` and changes the curve by writing it. It is the text form of a Curve Kernel Graph, in the same kernel language.
 
 The **in** input takes the curves to change. The curves that match Scope are run, keeping their names, ranges and sample rates; the others pass through. The **in1** input is optional: its curves are read by name through `@opinput1_V`, `curveSample` and `curveSampleAt`.
 

@@ -2,7 +2,8 @@
 only: the toolbar has a Generators, a Filters, a Timing, a Combine and a Kernels button, each with an
 icon of its own rather than the target's colour swatch and listing its curve nodes with an icon, and one button for Backdrop and Dot, without Input;
 no button is a Viewers one and none lists the Curve Viewer the network makes for itself; the Tab menu lists
-the same node types and no shader, image or kernel_* node, nor the Curve Viewer; and the main graph's toolbar has its
+the same node types and no shader, image or kernel_* node, nor the Curve Viewer, and the Curve Kernel's old names typed
+in it find the Curve Kernel under its own label with no entry of their own; and the main graph's toolbar has its
 groupings again. A node created with one node selected lands right of it on its row inside the
 network, a node spliced in after it pushes the downstream node further right, and in the main graph
 it lands below the selected node. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
@@ -31,13 +32,16 @@ CATEGORIES = {
     "Timing": ("curve_Shift", "curve_Trim", "curve_Cycle", "curve_Stretch", "curve_Resample"),
     "Combine": ("curve_Rename", "curve_Delete", "curve_Switch", "curve_Merge", "curve_Math", "curve_Blend",
                 "curve_LayerMix", "curve_Project"),
-    "Kernels": ("curve_Wrangle", "curve_Expression", "curve_KernelGraph"),
+    "Kernels": ("curve_Kernel", "curve_Expression", "curve_KernelGraph"),
     "Export": ("curve_Export",),
 }
 UNLISTED = ("curve_Output", "curve_Viewer")
 CURVE_NODES = tuple(pid for ids in CATEGORIES.values() for pid in ids)
 BUTTON_COUNT = len(CATEGORIES) + 1
 UTILITIES = ("Backdrop", "Dot")
+CURVE_KERNEL = "curve_Kernel"
+CURVE_KERNEL_LABEL = "Curve Kernel"
+CURVE_KERNEL_OLD_NAMES = ("curvewrangle", "wrangle")
 PROP_ID = "natronPluginID"
 PROP_OWNED = "natronPluginOwned"
 PROP_GROUPING = "natronGrouping"
@@ -201,6 +205,29 @@ try:
         check(abs((sx + sw / 2.0) - (fx + fw / 2.0)) <= fw / 2.0,
               "the new Blur is centred under the selected one (x %r, %r)" % (fx, sx))
 
+    def check_old_kernel_names(line_edit, list_view):
+        """Each old name typed in the open Tab menu finds the Curve Kernel under its own label, once,
+        and no row is named after the old name."""
+        items = [i for i in tabtabtab_natron._plugin.get_items()
+                 if i["menuobj"].property("natronPluginID") == CURVE_KERNEL]
+        check(len(items) == 1, "the Tab menu has one %s item (%d)" % (CURVE_KERNEL, len(items)))
+        aliases = str(items[0]["menuobj"].property("natronSearchAliases") or "").split(",") if items else []
+        for typed in CURVE_KERNEL_OLD_NAMES:
+            check(typed in aliases, "%s's search aliases hold %s (%r)" % (CURVE_KERNEL, typed, aliases))
+            check(typed not in set(i.lower() for i in NatronGui.natron.getPluginIDs()),
+                  "no plug-in is registered as %s" % typed)
+            line_edit.setText(typed)
+            yield ("sleep", SETTLE_MS)
+            model = list_view.model()
+            entries = [str(model.index(r, 0).data()) for r in range(model.rowCount())]
+            rows = [e.split("[")[0].strip() for e in entries]
+            check(rows[:1] == [CURVE_KERNEL_LABEL], "'%s' lists %s first (got %r)" % (typed, CURVE_KERNEL_LABEL, entries))
+            check(rows.count(CURVE_KERNEL_LABEL) == 1, "'%s' lists %s once (got %r)" % (typed, CURVE_KERNEL_LABEL, entries))
+            check(not any(r.lower() == typed for r in rows),
+                  "'%s' lists no entry named after the old name (got %r)" % (typed, entries))
+        line_edit.setText("")
+        yield ("sleep", SETTLE_MS)
+
     def steps():
         if app.getNode("Viewer1") is None:
             app.createNode("Viewer")
@@ -230,7 +257,7 @@ try:
         gt.shot("curve_network_toolbar.png")
 
         gt.section("tab menu")
-        popup, _line_edit, _view = yield from sg.open_tab_menu(graph)
+        popup, line_edit, list_view = yield from sg.open_tab_menu(graph)
         require(popup is not None, "Tab opens the menu in the network's graph")
         context = tabtabtab_natron._plugin.context() or {}
         check(tabtabtab_natron._network_target(context) == "curve", "the Tab menu's target is curve")
@@ -240,6 +267,9 @@ try:
               "the Tab menu lists the curve nodes, Backdrop and Dot only (%r)" % sorted(ids))
         check("Input" not in ids, "the Tab menu does not list Input")
         check("curve_Viewer" not in ids, "the Tab menu does not list the Curve Viewer")
+        yield from check_old_kernel_names(line_edit, list_view)
+        line_edit = None
+        list_view = None
         sg.close_tab_menu(popup)
         yield from check_network_placement(network, sg.graph_of(network))
 

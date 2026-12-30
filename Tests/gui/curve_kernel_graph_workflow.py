@@ -1,19 +1,19 @@
 """Curve kernels inside a Curve Network, used at 1920x1080.
 
-Builds a Wave feeding a Curve Wrangle whose snippet is @V *= 2, and a Curve Kernel Graph that the
+Builds a Wave feeding a Curve Kernel whose snippet is @V *= 2, and a Curve Kernel Graph that the
 script dives into to build Input 0's V -> Multiply by 2 -> the Output's V, the Multiply between the
 graph's Input nodes and its Output, none overlapping another; Input 0 offers the curve builtins and
 V, Input 1 only Frame, Time and V, and neither geometry attributes; the Output draws exactly one
 input port, V. Both curves are
 read off the curve editor's pixels against twice the wave's own formula, so the graph's curve
-equals the wrangle's. The kernel graph's View Code then opens on the generated code, and selecting
+equals the Curve Kernel's. The kernel graph's View Code then opens on the generated code, and selecting
 the Multiply highlights lines within it.
 
 A plot is read off the pixels of the curve editor, so values agree to a few pixels, not exactly.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/curve_kernel_graph_workflow.py <Natron binary>
 
-Shots, one per state: curve_kernel_wrangle_panel.png (the wrangle's panel),
+Shots, one per state: curve_kernel_panel.png (the Curve Kernel's panel),
 curve_kernel_graph_inside.png (the kernel graph's own network) and
 curve_kernel_graph_view_code.png (View Code over the kernel graph).
 """
@@ -129,38 +129,38 @@ try:
     class Session:
         network = None
         wave = None
-        wrangle = None
+        curveKernel = None
         kernel = None
         multiply = None
 
     S = Session()
 
-    def state_wrangle():
-        gt.section("wrangle")
+    def state_curve_kernel():
+        gt.section("curve kernel")
         S.network = hold(sgu.create(app, "CurveNetwork", 0, 0))
         yield from pg.show_builder(app, S.network)
         outputs = children_of(S.network, "curve_Output")
         require(len(outputs) == 1, "the network has an Output")
         S.wave = hold(sgu.create(app, "curve_Wave", 0, -300, S.network))
-        S.wrangle = hold(sgu.create(app, "curve_Wrangle", 0, -150, S.network))
+        S.curveKernel = hold(sgu.create(app, "curve_Kernel", 0, -150, S.network))
         outputs[0].setPosition(0, 0)
-        check(cp.connect(S.wave, S.wrangle, "in"), "the Curve Wrangle reads Wave")
-        check(outputs[0].connectInput(0, S.wrangle), "Output reads the Curve Wrangle")
-        S.wrangle.getParam("snippet").setValue(SNIPPET)
+        check(cp.connect(S.wave, S.curveKernel, "in"), "the Curve Kernel reads Wave")
+        check(outputs[0].connectInput(0, S.curveKernel), "Output reads the Curve Kernel")
+        S.curveKernel.getParam("snippet").setValue(SNIPPET)
         yield ("sleep", SETTLE_MS)
-        check(not gt.node_error(S.wrangle), "the Curve Wrangle has no error (%r)" % gt.node_error(S.wrangle))
+        check(not gt.node_error(S.curveKernel), "the Curve Kernel has no error (%r)" % gt.node_error(S.curveKernel))
 
-        check(cp.open_panel(app, S.network, S.wrangle), "opened the Curve Wrangle's panel")
+        check(cp.open_panel(app, S.network, S.curveKernel), "opened the Curve Kernel's panel")
         check(cp.make_curve_editor_current(), "brought the curve editor to the front")
-        check(view(S.wrangle), "the network views the Curve Wrangle")
-        ok = yield ("until", lambda: curve_rows(S.wrangle) == ["wave"], cp.WAIT_S)
-        check(ok, "the Curve Wrangle shows one curve row, wave (%r)" % (curve_rows(S.wrangle),))
-        yield from check_plot(S.wrangle, "the Curve Wrangle")
+        check(view(S.curveKernel), "the network views the Curve Kernel")
+        ok = yield ("until", lambda: curve_rows(S.curveKernel) == ["wave"], cp.WAIT_S)
+        check(ok, "the Curve Kernel shows one curve row, wave (%r)" % (curve_rows(S.curveKernel),))
+        yield from check_plot(S.curveKernel, "the Curve Kernel")
         labels = panel_labels()
-        check("Snippet" in labels, "the Curve Wrangle's panel shows Snippet (%r)" % sorted(labels)[:20])
-        check("Scope" in labels, "the Curve Wrangle's panel shows Scope")
-        cp.check_fits("wrangle")
-        gt.shot("curve_kernel_wrangle_panel.png")
+        check("Snippet" in labels, "the Curve Kernel's panel shows Snippet (%r)" % sorted(labels)[:20])
+        check("Scope" in labels, "the Curve Kernel's panel shows Scope")
+        cp.check_fits("curve kernel")
+        gt.shot("curve_kernel_panel.png")
 
     def state_kernel_graph():
         gt.section("kernel graph")
@@ -227,13 +227,13 @@ try:
         gt.section("kernel graph curve")
         yield from pg.show_builder(app, S.network)
         check(cp.open_panel(app, S.network, S.kernel), "opened the Curve Kernel Graph's panel")
-        check(cp.open_panel(app, S.network, S.wrangle, only=False), "opened the Curve Wrangle's panel")
+        check(cp.open_panel(app, S.network, S.curveKernel, only=False), "opened the Curve Kernel's panel")
         check(cp.make_curve_editor_current(), "brought the curve editor to the front")
         check(view(S.kernel), "the network views the Curve Kernel Graph")
         ok = yield ("until", lambda: curve_rows(S.kernel) == ["wave"], cp.WAIT_S)
         check(ok, "the Curve Kernel Graph shows one curve row, wave (%r)" % (curve_rows(S.kernel),))
         yield from check_plot(S.kernel, "the Curve Kernel Graph")
-        yield from check_plot(S.wrangle, "the Curve Wrangle beside it")
+        yield from check_plot(S.curveKernel, "the Curve Kernel beside it")
 
     def state_view_code():
         gt.section("view code")
@@ -273,7 +273,7 @@ try:
 
     def steps():
         yield from cp.start(app, FIRST, LAST, FPS)
-        for name, state in (("wrangle", state_wrangle), ("kernel graph", state_kernel_graph),
+        for name, state in (("curve kernel", state_curve_kernel), ("kernel graph", state_kernel_graph),
                             ("view code", state_view_code)):
             yield from guarded(name, state())
         faulthandler.cancel_dump_traceback_later()

@@ -24,7 +24,7 @@ M750 - USDRender Settings Without A Camera found a gap it did not own (inbox 202
 
 ## Phase 913.1: Override the camera that is rendered
 
-- [ ] M913.P1.T1 — Resolve the active prim's camera before the input's first camera
+- [x] M913.P1.T1 — Resolve the active prim's camera before the input's first camera
   - files: `Engine/Nodes/Scene/USDRenderSettings.cpp` (`renderScene` ~795-870, `authorLayer`), `Engine/Nodes/Scene/USDRenderSettings.h` (`_inputCamera` memo), `Engine/Nodes/Scene/RenderSettingsPrim.{h,cpp}` if the resolver needs exposing
   - approach:
     - In the stage-borrowing block that finds `cameras.front()`, first read the stage's `renderSettingsPrimPath`. If the prim exists and `UsdRenderSettingsBase::GetCameraRel()` has a first target that is a `UsdGeomCamera` on the stage, use that path.
@@ -37,7 +37,7 @@ M750 - USDRender Settings Without A Camera found a gap it did not own (inbox 202
     - re-pointing the active prim's camera moves the override and removes it from the old camera.
   - size: M
 
-- [ ] M913.P1.T2 — Tooltip and docs
+- [x] M913.P1.T2 — Tooltip and docs
   - files: `Engine/Nodes/Scene/USDRenderSettings.cpp` (Override Shutter tooltip ~160-164), `Engine/Nodes/Scene/docs/USDRenderSettings.md`
   - approach: describe the three-step camera choice above, and the product-override limit. No mention of other applications.
   - verify: the tooltip text matches the behaviour tested in P1.T1; docs build with the node docs check in the gate.
@@ -49,3 +49,4 @@ M750 - USDRender Settings Without A Camera found a gap it did not own (inbox 202
 ## Decisions
 
 - 2026-12-16 — Filed as a follow-up by M750's implementer; the planner default is to resolve the active prim's camera first and fall back to the input's first camera (no user decision recorded).
+- 2026-12-29: P1.T1 and P1.T2 committed as 5d7c149213 on milestone/m913-override-shutter-with-active-render-settings; the camera reading is shared through a new `RenderSettingsPrim::primCamera`. Gate pending.

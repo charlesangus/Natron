@@ -178,6 +178,20 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionGraphRenameNode);
     (void)QT_TR_NOOP(kShortcutDescActionGraphExtractNode);
     (void)QT_TR_NOOP(kShortcutDescActionGraphMakeGroup);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphAnchor);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphCreateAnchor);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphCreateAnchorLink);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphCreateLocalLink);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphJumpToAnchor);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphCycleAnchorLinks);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphFindAnchor);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphLinkToAnchor);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphLabelLarge);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphLabelMedium);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphLabelSmall);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphAppendToLabel);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateBack);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateForward);
     (void)QT_TR_NOOP(kShortcutDescActionGraphExpandGroup);
     (void)QT_TR_NOOP(kShortcutDescActionGraphLockViewerInput1);
     (void)QT_TR_NOOP(kShortcutDescActionGraphLockViewerInput2);
@@ -254,6 +268,8 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickPoints);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickEdges);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickPrimitives);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVPickVertices);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVTearOff);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DGrowSelection);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DShrinkSelection);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DConvertToPoints);
@@ -261,6 +277,17 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DConvertToPrimitives);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DReselect);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPatternSelect);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVSelectAll);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVInvertSelection);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVRemovePin);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignUMin);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignUMax);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignUCentre);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignVMin);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignVMax);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignVCentre);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVStraighten);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVStraightenEvenly);
 
     QString actionIDStr = QString::fromUtf8( actionID.c_str() );
     std::list<QKeySequence> seq = getKeybind(_group, actionIDStr);
@@ -706,11 +733,14 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DPickwalkChild, kShortcutDescActionViewer3DPickwalkChild, Qt::AltModifier, Qt::Key_Right, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DPickwalkPrevSibling, kShortcutDescActionViewer3DPickwalkPrevSibling, Qt::AltModifier, Qt::Key_Up, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DPickwalkNextSibling, kShortcutDescActionViewer3DPickwalkNextSibling, Qt::AltModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
-        // Function keys: the digits, with or without Alt or Ctrl, already belong to the Viewer.
-        { kShortcutIDActionViewer3DPickObjects, kShortcutDescActionViewer3DPickObjects, Qt::NoModifier, Qt::Key_F8, Qt::NoModifier, Qt::Key(0) },
-        { kShortcutIDActionViewer3DPickPoints, kShortcutDescActionViewer3DPickPoints, Qt::NoModifier, Qt::Key_F9, Qt::NoModifier, Qt::Key(0) },
-        { kShortcutIDActionViewer3DPickEdges, kShortcutDescActionViewer3DPickEdges, Qt::NoModifier, Qt::Key_F10, Qt::NoModifier, Qt::Key(0) },
-        { kShortcutIDActionViewer3DPickPrimitives, kShortcutDescActionViewer3DPickPrimitives, Qt::NoModifier, Qt::Key_F11, Qt::NoModifier, Qt::Key(0) },
+        // Function keys: the digits, with or without Alt or Ctrl, already belong to the Viewer. The UV view
+        // picks on Ctrl+Alt+1 to 5, in the order of the pick buttons; Alt+digit is the Viewer's proxy level.
+        { kShortcutIDActionViewer3DPickObjects, kShortcutDescActionViewer3DPickObjects, Qt::NoModifier, Qt::Key_F8, Qt::ControlModifier | Qt::AltModifier, Qt::Key_1 },
+        { kShortcutIDActionViewer3DPickPoints, kShortcutDescActionViewer3DPickPoints, Qt::NoModifier, Qt::Key_F9, Qt::ControlModifier | Qt::AltModifier, Qt::Key_2 },
+        { kShortcutIDActionViewer3DPickEdges, kShortcutDescActionViewer3DPickEdges, Qt::NoModifier, Qt::Key_F10, Qt::ControlModifier | Qt::AltModifier, Qt::Key_3 },
+        { kShortcutIDActionViewer3DPickPrimitives, kShortcutDescActionViewer3DPickPrimitives, Qt::NoModifier, Qt::Key_F11, Qt::ControlModifier | Qt::AltModifier, Qt::Key_4 },
+        { kShortcutIDActionViewer3DUVPickVertices, kShortcutDescActionViewer3DUVPickVertices, Qt::ControlModifier | Qt::AltModifier, Qt::Key_5, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVTearOff, kShortcutDescActionViewer3DUVTearOff, Qt::ShiftModifier, Qt::Key_T, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DGrowSelection, kShortcutDescActionViewer3DGrowSelection, Qt::ControlModifier, Qt::Key_Up, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DShrinkSelection, kShortcutDescActionViewer3DShrinkSelection, Qt::ControlModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DConvertToPoints, kShortcutDescActionViewer3DConvertToPoints, Qt::ControlModifier, Qt::Key_F9, Qt::NoModifier, Qt::Key(0) },
@@ -718,6 +748,20 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DConvertToPrimitives, kShortcutDescActionViewer3DConvertToPrimitives, Qt::ControlModifier, Qt::Key_F11, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DReselect, kShortcutDescActionViewer3DReselect, Qt::NoModifier, Qt::Key_QuoteLeft, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DPatternSelect, kShortcutDescActionViewer3DPatternSelect, Qt::ShiftModifier, Qt::Key_P, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVSelectAll, kShortcutDescActionViewer3DUVSelectAll, Qt::ControlModifier, Qt::Key_A, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVInvertSelection, kShortcutDescActionViewer3DUVInvertSelection, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_A, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVRemovePin, kShortcutDescActionViewer3DUVRemovePin, Qt::NoModifier, Qt::Key_Delete, Qt::NoModifier, Qt::Key_Backspace },
+        { kShortcutIDActionViewer3DUVAlignUMin, kShortcutDescActionViewer3DUVAlignUMin, Qt::AltModifier, Qt::Key_Z, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignUMax, kShortcutDescActionViewer3DUVAlignUMax, Qt::AltModifier, Qt::Key_C, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignUCentre, kShortcutDescActionViewer3DUVAlignUCentre, Qt::AltModifier, Qt::Key_X, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignVMin, kShortcutDescActionViewer3DUVAlignVMin, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_Z, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignVMax, kShortcutDescActionViewer3DUVAlignVMax, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_C, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignVCentre, kShortcutDescActionViewer3DUVAlignVCentre, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_X, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVStraighten, kShortcutDescActionViewer3DUVStraighten, Qt::AltModifier, Qt::Key_R, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVStraightenEvenly, kShortcutDescActionViewer3DUVStraightenEvenly, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_R, Qt::NoModifier, Qt::Key(0) },
+        // V is the free camera, so Alt+V is the other view. Shift+V would reach Snap Hold, which ignores
+        // Shift during a drag.
+        { kShortcutIDActionViewer3DToggleUVView, kShortcutDescActionViewer3DToggleUVView, Qt::AltModifier, Qt::Key_V, Qt::NoModifier, Qt::Key(0) },
     };
 
     return bindings;
@@ -759,6 +803,8 @@ getViewer3DNavigationPresetBindings(int preset,
         pushBinding(bindings, Qt::ShiftModifier, Qt::LeftButton);
     } else if (id == kShortcutIDMouseViewer3DToggleSelection) {
         pushBinding(bindings, Qt::ControlModifier, Qt::LeftButton);
+    } else if (id == kShortcutIDMouseViewer3DUVRemoveFromSelection) {
+        pushBinding(bindings, Qt::ShiftModifier | Qt::ControlModifier, Qt::LeftButton);
     } else if (id == kShortcutIDMouseViewer3DMarquee) {
         pushBinding(bindings, none, Qt::LeftButton);
     } else if (id == kShortcutIDMouseViewer3DSetCloneSource) {

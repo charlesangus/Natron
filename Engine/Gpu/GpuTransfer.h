@@ -233,13 +233,14 @@ public:
     // Copies src into [offset, offset + src.bytes) of dst. Returns once the staging path has read
     // src; the import path reads it until `done` is reached, so src must stay unchanged until then.
     // With ComputeHandoff::Submit, work on the queue of StreamOptions::family that waits on `done` may use
-    // the range directly.
+    // the range directly. A failed upload leaves in `done` the pieces it had submitted, which still use dst.
     GpuStatus upload(HostRange src, GpuBuffer& dst, VkDeviceSize offset, TimelineValue& done,
                      const StreamOptions& options = {});
 
     // Copies [offset, offset + dst.bytes) of src into dst. dst holds the data once wait(done)
     // returns. The range is then owned by the transfer family: compute may overwrite it, but must
-    // upload it again before reading it.
+    // upload it again before reading it. A failed download leaves in `done` the pieces it had submitted, which
+    // are still copied into dst.
     GpuStatus download(GpuBuffer& src, VkDeviceSize offset, HostRange dst, TimelineValue& done,
                        const StreamOptions& options = {});
 

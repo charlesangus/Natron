@@ -68,6 +68,9 @@ namespace LensTrace {
         // Traces the sampling grids with tracer in place of the device; empty restores the device.
         void setGridTracerForTests(const LensGridTracer& tracer);
 
+        // Logs this cache's traces to path in place of the file NATRON_LENS_TABLE_LOG names; empty restores it.
+        void setBuildLogForTests(const std::string& path);
+
         // Tables traced so far, failed and cancelled ones included.
         int buildCount() const { return _builds.load(); }
         void clear();

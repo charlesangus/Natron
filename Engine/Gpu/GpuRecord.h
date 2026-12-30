@@ -317,6 +317,9 @@ public:
     void setBatchWorkFloor(uint64_t work) { batchWorkFloor_ = work; }
     uint64_t batchWorkFloor() const { return batchWorkFloor_; }
 
+    // The most work any one of the context's command buffers holds so far. Submitting forgets the buffers.
+    uint64_t largestBatch() const;
+
     // The command buffers the context's work is split into so far.
     size_t batchCount() const { return finished_.size() + 1; }
 

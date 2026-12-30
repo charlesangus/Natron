@@ -106,6 +106,7 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
     _scanTimer.setSingleShot(true);
     connect(&_scanTimer, &QTimer::timeout, this, [this]() { scanTick(); });
     connect(&_renderer, &PhotoThumbnailRenderer::workerChanged, this, [this]() { updateThumbnailWork(); });
+    connect(&_renderer, &PhotoThumbnailRenderer::jobStateChanged, this, [this]() { updateThumbnailWork(); });
 }
 
 PhotoLibraryModel::~PhotoLibraryModel()
@@ -854,6 +855,28 @@ PhotoLibraryModel::thumbnailWorkTotal() const
     return static_cast<int>(std::min<std::int64_t>(_thumbnailWorkDone + left, std::numeric_limits<int>::max()));
 }
 
+QString
+PhotoLibraryModel::thumbnailWorkMessage() const
+{
+    return describeThumbnailWork(_thumbnailWorkDone, thumbnailWorkTotal(), _renderer.jobRendering(), _renderer.workerStopped());
+}
+
+QString
+PhotoLibraryModel::describeThumbnailWork(int done, int total, bool rendering, bool paused)
+{
+    done = std::max(0, done);
+    if (!rendering) {
+        return tr("%1 of %2 thumbnails").arg(done).arg(std::max(done, total));
+    }
+    const int current = done + 1;
+    const int shownTotal = std::max(current, total);
+    if (paused) {
+        return tr("Rendering %1 of %2 thumbnails, paused while the viewer renders").arg(current).arg(shownTotal);
+    }
+
+    return tr("Rendering %1 of %2 thumbnails").arg(current).arg(shownTotal);
+}
+
 void
 PhotoLibraryModel::countThumbnailWorkDone()
 {
@@ -871,12 +894,15 @@ PhotoLibraryModel::updateThumbnailWork()
         _thumbnailWorkDone = 0;
     }
     const int total = active ? thumbnailWorkTotal() : 0;
-    if (active == _thumbnailWorkActive && total == _thumbnailWorkTotalReported && _thumbnailWorkDone == _thumbnailWorkDoneReported) {
+    const QString message = active ? thumbnailWorkMessage() : QString();
+    if (active == _thumbnailWorkActive && total == _thumbnailWorkTotalReported && _thumbnailWorkDone == _thumbnailWorkDoneReported
+        && message == _thumbnailWorkMessageReported) {
         return;
     }
     _thumbnailWorkActive = active;
     _thumbnailWorkTotalReported = total;
     _thumbnailWorkDoneReported = _thumbnailWorkDone;
+    _thumbnailWorkMessageReported = message;
     Q_EMIT thumbnailWorkChanged();
 }
 

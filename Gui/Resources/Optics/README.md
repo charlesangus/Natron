@@ -76,6 +76,13 @@ design it started from.
 under a second name, such as the Canon K35 24mm and 50mm. They are not in these
 tables.
 
+In the lens browser, set the Patents and Reconstructions filter to Yes to list
+only these lenses. A name ending in "(patent)" is a design transcribed from one
+published example, and a name ending in "(reconstruction)" is a reconstructed
+design. The Canon K35 24mm T1.5 and 50mm T1.3 carry neither tag: each is another
+database lens under the cine lens's name, and its notes say which. The browser's
+details show each lens's sources, confidence and character.
+
 The tables are generated from the `#META` lines of the `.zmx` files. Edit the
 files, not the tables.
 
@@ -199,5 +206,7 @@ files, not the tables.
 2. Rebuild `lenses.zmx.gz` as under "Re-running the conversion". The converter
    stops on a bad header or a lens that does not trace.
 3. Run `python3 tools/optics/patent_lens_table.py` to update the tables above.
-4. Run the `OpticsPatentLens*` tests. They check the traced focal length, stop,
-   squeeze and image circle against the header, and bake the lens's bokeh.
+4. Run the `OpticsPatentLens*` tests. They check the traced focal length, stop
+   and squeeze against the header and the focus at 5 m, trace the lens on the CPU
+   across its entrance pupil and out to the edge of its image circle, and bake
+   the lens's bokeh.

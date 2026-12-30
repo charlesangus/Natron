@@ -156,12 +156,14 @@ VDBConvert::apply(GeoDetailBuilder& builder,
         }
 
         GeoVDBGridBaseConstPtr grid = s.grid;
+        GeoVDBCleanupParams cleanup = params.cleanup;
         switch (params.vdbClass) {
         case eVDBConvertClassNoChange:
             grid = geoVDBConvertValues(grid, params.vdbType, params.vdbPrecision, error);
             if (!grid) {
                 return false;
             }
+            cleanup.clearHalfFlag = (params.vdbPrecision == eGeoVDBPrecision32) || (params.vdbPrecision == eGeoVDBPrecision64);
             break;
         case eVDBConvertClassFogToSDF:
             if (fog && scalar) {
@@ -184,7 +186,7 @@ VDBConvert::apply(GeoDetailBuilder& builder,
             }
             break;
         }
-        grid = geoCleanupVDB(*grid, params.cleanup);
+        grid = geoCleanupVDB(*grid, cleanup);
         geoReplaceVDBGrid(builder, s.primitive, grid);
     }
     if (!meshed.empty()) {
@@ -272,6 +274,10 @@ VDBConvert::initializeKnobs()
     {
         std::vector<ChoiceOption> precisions;
         precisions.push_back(ChoiceOption("same", tr("Same").toStdString(), tr("Keep the precision.").toStdString()));
+        precisions.push_back(ChoiceOption("16", tr("16-bit").toStdString(),
+                                          tr("Half floats: 32-bit values rounded to half precision and stored as "
+                                             "half floats in a .vdb file. Integer grids take 32 bits.")
+                                              .toStdString()));
         precisions.push_back(ChoiceOption("32", tr("32-bit").toStdString(), ""));
         precisions.push_back(ChoiceOption("64", tr("64-bit").toStdString(), ""));
         _vdbPrecision = geoAddChoiceKnob(this, page, tr("VDB Precision").toStdString(), kVDBConvertParamVDBPrecision,

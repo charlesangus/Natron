@@ -149,6 +149,8 @@ struct NodeSpec {
     // whose preferred input carries a different kind than its output sets it, or disabling the
     // node would drop what flows through it.
     int disabledInput = -1;
+    // Other names the Tab menu finds the node by; see EffectInstance::getPluginSearchAliases().
+    std::span<const std::string_view> searchAliases = {};
 
     /**
      * @brief The InputSpec an input number falls in, and for a Variadic one the input's index

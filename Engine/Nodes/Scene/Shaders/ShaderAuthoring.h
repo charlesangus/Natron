@@ -36,6 +36,8 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/GeoDetail.h"
+#include "Global/GlobalDefines.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -60,6 +62,28 @@ int portInput(const NetworkNode& node, const std::string& port);
 
 // The live texture of the image each Input of a builder brings in, keyed by that Input node.
 typedef std::map<const Node*, LiveTextureSource> InputTextures;
+
+// A grid of the geometry an Input of a builder brings in, as its natronvdb:// URI names it.
+struct VdbMapGrid {
+    std::string name;
+    GeoVDBGridConstPtr grid;
+    // Hashing a grid reads every voxel, so only a grid a VDB port names gets a version, once
+    // authoring has set referenced.
+    U64 version = 0;
+    bool referenced = false;
+};
+
+// The VDB grids of the geometry an Input of a builder brings in at time, in primitive order. With
+// a failure, the geometry could not be had and the grids are empty.
+struct VdbMapInput {
+    std::string nodeName;
+    double time = 0.;
+    std::vector<VdbMapGrid> grids;
+    std::string failure;
+};
+
+// Keyed by that Input node.
+typedef std::map<const Node*, VdbMapInput> InputVolumes;
 
 /**
  * @brief The value type an input of attribute is authored with: from its knob, or for a port
@@ -130,6 +154,12 @@ PXR_NS::VtValue parameterValue(ShaderParameterType type, const KnobIPtr& knob, c
  * and the settings that read the image's values as they are; with no entry the knob's file is
  * authored and a warning says why.
  *
+ * A VDB file port (NetworkAttribute::vdb) fed by an Input of the builder with an entry in volumes
+ * gets the natronvdb:// URI of the grid its node's grid_name names at the entry's time, or of the
+ * geometry's first grid when that is empty, and grid_name the grid's name. That grid is marked
+ * referenced, also with a null stage. A grid the geometry lacks, or geometry that could not be
+ * had, gets a URI of version 0, which the store never holds, and a warning.
+ *
  * A knob that is an alias of a parameter of the builder (promoted to it) authors no value: its
  * input is connected to the material's interface input of the builder parameter's name, which
  * holds that parameter's value, time-sampled when it is animated. Every knob aliasing the same
@@ -151,7 +181,8 @@ bool authorShaderNetwork(const NodePtr& result,
                          const InputTextures& textures,
                          std::vector<std::string>* warnings,
                          std::string* errorMessage,
-                         InputTextures* recorded = NULL);
+                         InputTextures* recorded = NULL,
+                         InputVolumes* volumes = NULL);
 } // namespace ShaderAuthoring
 
 NATRON_NAMESPACE_EXIT

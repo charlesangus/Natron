@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h ImageFileTestUtils.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h LensDiagramHostTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h Native/DefocusReference/AnalyticScene.h Native/DefocusReference/DefocusMetric.h Native/DefocusReference/NiiklCandidate.h Native/DefocusReference/Scenes.h Native/DefocusReference/ZDefocusCandidate.h Native/DefocusReference/niikl/DefocusCore.h Native/DefocusReference/niikl/DefocusGpu.h Native/DefocusReference/niikl/LensTrace.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h ImageFileTestUtils.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h LensDiagramHostTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h Native/PyroMicrosolverTestSupport.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h Native/DefocusReference/AnalyticScene.h Native/DefocusReference/DefocusMetric.h Native/DefocusReference/NiiklCandidate.h Native/DefocusReference/Scenes.h Native/DefocusReference/ZDefocusCandidate.h Native/DefocusReference/niikl/DefocusCore.h Native/DefocusReference/niikl/DefocusGpu.h Native/DefocusReference/niikl/LensTrace.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -154,12 +154,15 @@ set(Tests_SOURCES
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
+    GeoUVEditOps_Test.cpp
+    GeoUVEdit_Test.cpp
     GeoUVFlatten_Test.cpp
     GeoUVFlattenSolver_Test.cpp
     GeoUVIslands_Test.cpp
     GeoUVLayout_Test.cpp
     GeoUVPack_Test.cpp
     GeoUVProject_Test.cpp
+    GeoUVView_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
     VDBConvert_Test.cpp
@@ -169,13 +172,14 @@ set(Tests_SOURCES
     VDBSdfOps_Test.cpp
     VDBWrite_Test.cpp
     GeoVDBDisplayMesh_Test.cpp
-    GeoWrangleParams_Test.cpp
-    GeoWrangle_Test.cpp
-    VolumeWrangle_Test.cpp
+    GeoKernelParams_Test.cpp
+    GeoKernel_Test.cpp
+    VolumeKernel_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
-    GlobalModeKind_Test.cpp
-    GlobalModeStroke_Test.cpp
+    EditModeKind_Test.cpp
+    EditModeStroke_Test.cpp
+    EditModeRuler_Test.cpp
     GpuContext_Test.cpp
     GpuMemberTiming_Test.cpp
     GpuPlacement_Test.cpp
@@ -290,7 +294,11 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
-    Gpu/GeoWrangleGpu_Test.cpp
+    Gpu/SparseTileFieldGpu_Test.cpp
+    Gpu/PyroAdvectGpu_Test.cpp
+    Gpu/PyroPressureGpu_Test.cpp
+    Gpu/PyroProjectGpu_Test.cpp
+    Gpu/GeoKernelGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     PhotoMetadata_Test.cpp
     PhotoCatalog_Test.cpp
@@ -342,6 +350,7 @@ set(Tests_SOURCES
     Serialization/ProjectEquivalence.cpp
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
+    PyContainerGroup_Test.cpp
     PyLinks_Test.cpp
     PyStaleHandles_Test.cpp
     PyPlugExport_Test.cpp
@@ -498,6 +507,10 @@ if(NATRON_GPU)
     # Markesteijn green minima and maxima are held to.
     slang_add_kernel(raw_test_markesteijn_minmax_serial ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels/demosaic_markesteijn.slang ENTRY markesteijn_minmax_serial)
     target_link_libraries(Tests PRIVATE raw_test_markesteijn_minmax_serial)
+    # Native/PyroMicrosolverStep_Test registers this at run time as its test microsolvers' kernel.
+    # -fp-mode precise keeps slangc from contracting a * b + c, which the C++ twin never fuses.
+    slang_add_kernel(pyro_microsolver_test_add ${CMAKE_CURRENT_SOURCE_DIR}/Gpu/kernels/pyro_microsolver_test.slang ENTRY pyro_microsolver_test_add FLAGS -fp-mode precise)
+    target_link_libraries(Tests PRIVATE pyro_microsolver_test_add)
 endif()
 # Compiler, build type and the flags that set optimisation and FMA contraction, so fast
 # (Release at -O1), release (RelWithDebInfo) and debug builds stamp distinct goldens.
@@ -565,7 +578,10 @@ set(GuiTests_SOURCES
     ColorKnobUndoMerge_Test.cpp
     ColorModeDiscWidget_Test.cpp
     ColorPickerLabel_Test.cpp
-    ColorTrackballGlobalMode_Test.cpp
+    EditModeController_Test.cpp
+    EditModeHoldTracker_Test.cpp
+    EditModePieMenu_Test.cpp
+    EditModePieModel_Test.cpp
     ColorTrackballHud_Test.cpp
     ColorTrackballReveal_Test.cpp
     ColorTrackballTarget_Test.cpp
@@ -581,21 +597,28 @@ set(GuiTests_SOURCES
     GeoDisplayMarkers_Test.cpp
     GeoSpreadsheetModel_Test.cpp
     GeoTransformHandles_Test.cpp
-    GlobalModeTargeting_Test.cpp
+    EditModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
+    HotboxMenu_Test.cpp
+    KernelCodeEditEditing_Test.cpp
+    KernelCodeEditSync_Test.cpp
+    KernelCompletion_Test.cpp
+    KernelSyntaxHighlighter_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiLensDiagram_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp
+    KnobLabelGestures_Test.cpp
     KnobUndoHash_Test.cpp
     PhotoLibraryModel_Test.cpp
     LayerChannelRow_Test.cpp
     LensDiagramWidget_Test.cpp
     MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
+    NodeGraphAnchorCycle_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
     NodeGraphItemGrid_Test.cpp
@@ -605,7 +628,9 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGraphViewHistory_Test.cpp
     NodeGuiForcedBadge_Test.cpp
+    NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
@@ -633,11 +658,11 @@ set(GuiTests_SOURCES
     TabMenuBridge_Test.cpp
     TextRenderer_Test.cpp
     ThemedIcon_Test.cpp
-    TransformGroupGlobalModeTarget_Test.cpp
+    TransformGroupEditModeTarget_Test.cpp
     UndoHistory_Test.cpp
     USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
-    ValueKnobGlobalModeTarget_Test.cpp
+    ValueKnobEditModeTarget_Test.cpp
     VerticalLayout_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp

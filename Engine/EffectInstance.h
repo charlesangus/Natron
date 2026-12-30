@@ -71,6 +71,9 @@
 #define PLUGINID_NATRON_VIEWER "Viewer"
 #define PLUGINID_NATRON_DISKCACHE "DiskCache"
 #define PLUGINID_NATRON_DOT "Dot"
+#define PLUGINID_NATRON_ANCHOR "fr.inria.built-in.Anchor"
+#define PLUGINID_NATRON_LINK "fr.inria.built-in.Link"
+#define PLUGINID_NATRON_LOCALLINK "fr.inria.built-in.LocalLink"
 #define PLUGINID_NATRON_READQT "ReadQt"
 #define PLUGINID_NATRON_WRITEQT "WriteQt"
 #define PLUGINID_NATRON_GROUP "Group"
@@ -911,6 +914,19 @@ public:
         return false;
     }
 
+    /**
+     * @brief Whether input inputNb refuses upstream, the node that would feed it with any Dots
+     * passed through, because of what upstream is rather than the kind it carries, with in
+     * *reason what the user should read about it. Node::canConnectInput() asks it after the port
+     * check, and answers eCanConnectInput_refusedNode when it is true. reason may be null.
+     **/
+    virtual bool refusesInputNode(int /*inputNb*/,
+                                  const Node& /*upstream*/,
+                                  std::string* /*reason*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
     virtual bool getMakeSettingsPanel() const { return true; }
 
     // False for a node that is saved back exactly as it was read, where any change would be lost.
@@ -1075,6 +1091,11 @@ public:
      **/
     virtual void getPluginShortcuts(std::list<PluginActionShortcut>* /*shortcuts*/) {}
 
+    /**
+     * @brief Other names the Tab menu finds this plug-in by, matched like the start of its label but
+     * never shown: the plug-in keeps one entry under its own label.
+     **/
+    virtual void getPluginSearchAliases(std::vector<std::string>* /*aliases*/) const { }
 
     /**
      * @bried Returns the effect render order preferences:

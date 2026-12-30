@@ -22,8 +22,12 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <iostream>
 #include <numbers>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -31,9 +35,11 @@
 
 #include "Engine/Optics/Coating.h"
 #include "Engine/Optics/Glass.h"
+#include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/Trace.h"
+#include "Engine/Optics/TraceDelta.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 using namespace Natron::Optics;
@@ -41,6 +47,7 @@ using namespace Natron::Optics;
 namespace {
 
 const char* const kTriplet = NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx";
+const char* const kArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz";
 const char* const kZoom = NATRON_TESTS_FIXTURES_DIR "/optics/aspheric-zoom-position2.zmx";
 
 Surface
@@ -580,6 +587,141 @@ TEST(OpticsTrace, BiconicFlatInOneSectionIsACylinder)
     expectSameHits(single(biconic(0., 40.)), single(surface(SurfaceType::CylinderY, 40., 2., 20., 1.5, 60.)), 1e-9, "flat in y");
 }
 
+namespace {
+
+// In the plane across a cylinder's axis: u across the axis, z from the vertex, with the
+// direction's u and z parts. False when Newton's method on the sag finds no crossing.
+bool
+newtonOnCylinder(double radius,
+                 double u,
+                 double z,
+                 double du,
+                 double dz,
+                 double* distance)
+{
+    double t = std::max(1e-6, -z / dz);
+    for (int i = 0; i < 12; ++i) {
+        const double at = (u + t * du) / radius;
+        if (std::fabs(at) >= 1.) {
+            return false;
+        }
+        const double cosine = std::sqrt(1. - at * at);
+        const double residual = z + t * dz - radius * at * at / (1. + cosine);
+        const double step = residual / (dz - du * at / cosine);
+        if (std::fabs(residual) < 1e-7) {
+            *distance = t - step;
+
+            return true;
+        }
+        t -= std::clamp(step, -10., 10.);
+        if (!(t >= 1e-6)) {
+            return false;
+        }
+    }
+
+    return false;
+}
+
+} // namespace
+
+TEST(OpticsTrace, BundledCylindersKeepEveryNewtonHit)
+{
+    LensDatabase database(kArchive);
+    std::mt19937 random(1);
+    const auto uniform = [&](double low, double high) { return low + (high - low) * (random() / 4294967296.); };
+    int cylinders = 0, curvedInX = 0, hits = 0;
+    double worst = 0.;
+    for (const LensInfo& info : database.lenses()) {
+        if (!info.anamorphic) {
+            continue;
+        }
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database.prescription(info.id, &lens, &error)) << error;
+        const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+        const std::vector<SurfaceLayout> layout = lens.layout();
+        for (size_t i = 0; i < lens.surfaces.size(); ++i) {
+            const Surface& s = lens.surfaces[i];
+            if (s.type != SurfaceType::Biconic || s.conic != 0. || s.conicX != 0. || (s.curvature == 0.) == (s.curvatureX == 0.)) {
+                continue;
+            }
+            const bool inX = s.curvature == 0.;
+            const double radius = 1. / (inX ? s.curvatureX : s.curvature);
+            const double semi = s.semiDiameter > 0. ? s.semiDiameter : 20.;
+            ++cylinders;
+            curvedInX += inX;
+            for (int k = 0; k < 400; ++k) {
+                const double tiltX = uniform(-1., 1.), tiltY = uniform(-1., 1.), side = k % 4 == 0 ? -1. : 1.;
+                const double scale = 1. / std::sqrt(tiltX * tiltX + tiltY * tiltY + 1.);
+                const Vec3 d { tiltX * scale, tiltY * scale, side * scale };
+                const double back = uniform(0., 40.);
+                const double x = uniform(-semi, semi) - back * d.x, y = uniform(-semi, semi) - back * d.y, z = -back * d.z;
+                double t = 0.;
+                if (!newtonOnCylinder(radius, inX ? x : y, z, inX ? d.x : d.y, d.z, &t)) {
+                    continue;
+                }
+                ++hits;
+                const double vertexZ = layout[i].vertexZ;
+                SurfaceHit hit;
+                ASSERT_TRUE(system.intersect((int)i, Ray { Vec3 { x, y, vertexZ + z }, d }, &hit))
+                    << info.id << " surface " << i << " ray " << k << " at " << t;
+                worst = std::max({ worst, std::fabs(hit.position.x - (x + t * d.x)), std::fabs(hit.position.y - (y + t * d.y)),
+                                   std::fabs(hit.position.z - (vertexZ + z + t * d.z)) });
+            }
+        }
+    }
+    EXPECT_LT(worst, 1e-5);
+    EXPECT_GT(cylinders, 200);
+    EXPECT_GT(curvedInX, 0);
+    EXPECT_LT(curvedInX, cylinders);
+    EXPECT_GT(hits, 200 * cylinders);
+}
+
+// The ray enters the cylinder through the vertex's half, 30 mm off the axis, before it reaches the
+// wall near the vertex.
+TEST(OpticsTrace, SteepRayMeetsTheNearWallOfAConcaveCylinder)
+{
+    const double radius = -40., u = 8., z = radius + std::sqrt(radius * radius - u * u);
+    const double scale = 1. / std::sqrt(0.95 * 0.95 + 0.1 * 0.1 + 0.3 * 0.3), back = 60.;
+    const double du = 0.95 * scale, dv = 0.1 * scale, dz = 0.3 * scale;
+    for (const bool inX : { true, false }) {
+        const TraceSystem system = single(inX ? biconic(0., radius) : biconic(radius, 0.));
+        const double u0 = u - back * du, v0 = -back * dv;
+        const Ray ray { Vec3 { inX ? u0 : v0, inX ? v0 : u0, z - back * dz }, Vec3 { inX ? du : dv, inX ? dv : du, dz } };
+        SurfaceHit hit;
+        ASSERT_TRUE(system.intersect(0, ray, &hit)) << inX;
+        EXPECT_NEAR(hit.position.x, inX ? u : 0., 1e-9) << inX;
+        EXPECT_NEAR(hit.position.y, inX ? 0. : u, 1e-9) << inX;
+        EXPECT_NEAR(hit.position.z, z, 1e-9) << inX;
+        EXPECT_NEAR(inX ? hit.normal.x : hit.normal.y, u / radius, 1e-9) << inX;
+        EXPECT_NEAR(inX ? hit.normal.y : hit.normal.x, 0., 1e-12) << inX;
+        EXPECT_NEAR(hit.normal.z, (z - radius) / radius, 1e-9) << inX;
+    }
+}
+
+TEST(OpticsTrace, CylinderEdgeCases)
+{
+    for (const bool inX : { true, false }) {
+        const TraceSystem system = single(inX ? biconic(0., 40.) : biconic(40., 0.));
+        const auto cast = [&](double u, double z, double du, double dv, double dz, SurfaceHit* hit) {
+            const Vec3 d { inX ? du : dv, inX ? dv : du, dz };
+
+            return system.intersect(0, Ray { Vec3 { inX ? u : 0., inX ? 0. : u, z }, d }, hit);
+        };
+        SurfaceHit hit;
+        ASSERT_TRUE(cast(-3., -4., 0.6, 0., 0.8, &hit)) << inX;
+        EXPECT_NEAR(hit.position.x, 0., 1e-12) << inX;
+        EXPECT_NEAR(hit.position.y, 0., 1e-12) << inX;
+        EXPECT_NEAR(hit.position.z, 0., 1e-12) << inX;
+        EXPECT_NEAR(hit.normal.z, -1., 1e-12) << inX;
+        EXPECT_FALSE(cast(0., 5., 0., 1., 0., &hit)) << "along the axis " << inX;
+        EXPECT_FALSE(cast(-50., 5., 1., 0., 0., &hit)) << "parallel to the vertex plane " << inX;
+        EXPECT_FALSE(cast(41., -5., 0., 0., 1., &hit)) << "past the edge " << inX;
+        EXPECT_FALSE(cast(5., 10., 0., 0., 1., &hit)) << "behind the ray " << inX;
+        EXPECT_FALSE(cast(0., 0., 0., 0., 1., &hit)) << "starting on the surface " << inX;
+    }
+}
+
 TEST(OpticsTrace, ToroidRotatedAboutItsCentreIsASphere)
 {
     for (double radius : { 40., -40. }) {
@@ -615,6 +757,619 @@ TEST(OpticsTrace, BiconicAndToroidHitsLieOnTheirSurfaces)
             EXPECT_NEAR(hit.position.z, sag, 1e-9) << "toroid at " << x << ", " << y;
         }
     }
+}
+
+namespace {
+
+double
+asphereSagAt(const Surface& s,
+             double r)
+{
+    const double c = s.curvature;
+    double sag = c * r * r / (1. + std::sqrt(1. - (1. + s.conic) * c * c * r * r));
+    for (size_t i = 0; i < s.coefficients.size(); ++i) {
+        sag += s.coefficients[i] * std::pow(r, s.type == SurfaceType::ExtendedOddAsphere ? i + 1. : 2. * i + 2.);
+    }
+
+    return sag;
+}
+
+// A ray through a random point near the surface, tilted by up to 45 degrees, from up to 20 mm away.
+Ray
+randomRayAt(std::mt19937& random,
+            double vertexZ,
+            double semi,
+            bool backwards)
+{
+    const auto uniform = [&](double low, double high) { return low + (high - low) * (random() / 4294967296.); };
+    const double tilt = uniform(0., 1.), azimuth = uniform(0., 2. * std::numbers::pi), scale = 1. / std::sqrt(1. + tilt * tilt);
+    const Vec3 d { tilt * std::cos(azimuth) * scale, tilt * std::sin(azimuth) * scale, backwards ? -scale : scale };
+    const double back = uniform(0., 20.);
+    const double x = uniform(-semi, semi), y = uniform(-semi, semi), z = vertexZ + uniform(-3., 3.);
+
+    return Ray { Vec3 { x - back * d.x, y - back * d.y, z - back * d.z }, d };
+}
+
+Vec3
+pointAlong(const Ray& ray,
+           double t)
+{
+    const Vec3 &p = ray.position, &d = ray.direction;
+
+    return Vec3 { p.x + t * d.x, p.y + t * d.y, p.z + t * d.z };
+}
+
+// The stretch of the ray inside the rim's cylinder.
+bool
+insideRim(const Ray& ray,
+          double semi,
+          double* from,
+          double* to)
+{
+    const Vec3 &p = ray.position, &d = ray.direction;
+    const double a = d.x * d.x + d.y * d.y, b = p.x * d.x + p.y * d.y, disc = b * b - a * (p.x * p.x + p.y * p.y - semi * semi);
+    if (a < 1e-9 || disc <= 0.) {
+        return false;
+    }
+    *from = (-b - std::sqrt(disc)) / a;
+    *to = (-b + std::sqrt(disc)) / a;
+
+    return true;
+}
+
+// Bisects the stretch inside the rim. False unless the ray goes from the vertex's side of the
+// surface there to the other.
+template <typename Sag>
+bool
+bisectToSurface(const Ray& ray,
+                double vertexZ,
+                double semi,
+                const Sag& sag,
+                double* distance)
+{
+    const double side = ray.direction.z > 0. ? 1. : -1.;
+    const auto beyond = [&](double t) {
+        const Vec3 p = pointAlong(ray, t);
+
+        return side * (p.z - vertexZ - sag(p.x, p.y)) > 0.;
+    };
+    double low = 0., high = 0.;
+    if (!insideRim(ray, semi, &low, &high)) {
+        return false;
+    }
+    low = std::max(low, 1e-3);
+    if (low >= high || beyond(low) || !beyond(high)) {
+        return false;
+    }
+    for (int i = 0; i < 60; ++i) {
+        const double middle = 0.5 * (low + high);
+        (beyond(middle) ? high : low) = middle;
+    }
+    *distance = 0.5 * (low + high);
+
+    return true;
+}
+
+// Every ray that bisection finds a crossing for has a hit there, on the surface.
+template <typename Sag>
+void
+expectEveryCrossingFound(const TraceSystem& system,
+                         int index,
+                         double vertexZ,
+                         double semi,
+                         const Sag& sag,
+                         const std::string& what)
+{
+    std::mt19937 random(1);
+    int crossings = 0, missed = 0;
+    double offSurface = 0., apart = 0.;
+    for (int k = 0; k < 6000; ++k) {
+        const Ray ray = randomRayAt(random, vertexZ, semi, k % 4 == 0);
+        double t = 0.;
+        if (!bisectToSurface(ray, vertexZ, semi, sag, &t)) {
+            continue;
+        }
+        ++crossings;
+        SurfaceHit hit;
+        if (!system.intersect(index, ray, &hit)) {
+            ++missed;
+            continue;
+        }
+        const Vec3 p = pointAlong(ray, t);
+        offSurface = std::max(offSurface, std::fabs(hit.position.z - vertexZ - sag(hit.position.x, hit.position.y)));
+        apart = std::max(apart, std::hypot(hit.position.x - p.x, hit.position.y - p.y, hit.position.z - p.z));
+    }
+    EXPECT_EQ(missed, 0) << what;
+    EXPECT_LT(offSurface, 1e-9) << what;
+    EXPECT_LT(apart, 1e-7) << what;
+    EXPECT_GT(crossings, 2000) << what;
+}
+
+// Newton's method on an asphere's sag from the vertex plane, giving up at the first step behind the
+// ray's start.
+bool
+newtonOnAsphere(const Surface& s,
+                double vertexZ,
+                const Ray& ray,
+                double* distance)
+{
+    const double c = s.curvature;
+    double t = std::max(1e-6, (vertexZ - ray.position.z) / ray.direction.z);
+    for (int i = 0; i < 12; ++i) {
+        const Vec3 p = pointAlong(ray, t);
+        const double r = std::hypot(p.x, p.y), radicand = 1. - (1. + s.conic) * c * c * r * r;
+        if (radicand <= 0.) {
+            return false;
+        }
+        const double residual = p.z - vertexZ - asphereSagAt(s, r);
+        if (std::fabs(residual) < 1e-7) {
+            *distance = t;
+
+            return true;
+        }
+        double slope = c * r / std::sqrt(radicand);
+        for (size_t k = 0; k < s.coefficients.size(); ++k) {
+            const double power = s.type == SurfaceType::ExtendedOddAsphere ? k + 1. : 2. * k + 2.;
+            slope += s.coefficients[k] * power * std::pow(r, power - 1.);
+        }
+        const double rate = ray.direction.z - slope * (p.x * ray.direction.x + p.y * ray.direction.y) / std::max(r, 1e-12);
+        t -= std::clamp(residual / rate, -10., 10.);
+        if (!(t >= 1e-6)) {
+            return false;
+        }
+    }
+
+    return false;
+}
+
+} // namespace
+
+// The second surface is deep enough for a tilted ray's vertex plane crossing to lie past the edge
+// of its conic.
+TEST(OpticsTrace, WideAngleAspheresFindEveryCrossing)
+{
+    LensDatabase database(kArchive);
+    Prescription lens;
+    std::string error;
+    ASSERT_TRUE(database.prescription("Canon/Canon EF-M11-22mm f4-5.6 IS STM", &lens, &error)) << error;
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    const std::vector<SurfaceLayout> layout = lens.layout();
+    int aspheres = 0;
+    for (size_t i = 0; i < lens.surfaces.size(); ++i) {
+        const Surface& s = lens.surfaces[i];
+        if (!s.isAspheric()) {
+            continue;
+        }
+        ++aspheres;
+        const auto sag = [&](double x, double y) { return asphereSagAt(s, std::hypot(x, y)); };
+        expectEveryCrossingFound(system, (int)i, layout[i].vertexZ, s.semiDiameter, sag, "surface " + std::to_string(i));
+    }
+    EXPECT_EQ(aspheres, 3);
+}
+
+TEST(OpticsTrace, DeepBiconicAndToroidFindEveryCrossing)
+{
+    const Surface b = biconic(8.9, 9.5, -0.45, -0.4);
+    const auto biconicSagAt = [&](double x, double y) {
+        const double cx = b.curvatureX, cy = b.curvature;
+
+        return (cx * x * x + cy * y * y)
+            / (1. + std::sqrt(1. - (1. + b.conicX) * cx * cx * x * x - (1. + b.conic) * cy * cy * y * y));
+    };
+    expectEveryCrossingFound(single(b), 0, 0., 10., biconicSagAt, "biconic");
+
+    const Surface t = toroidal(10., 12., { 0., 1e-6 });
+    const auto toroidSagAt = [&](double x, double y) {
+        const double c = t.curvature, R = t.rotationRadius;
+        const double curve = c * y * y / (1. + std::sqrt(1. - c * c * y * y)) + t.coefficients[1] * std::pow(y, 4.);
+
+        return R - std::sqrt((R - curve) * (R - curve) - x * x);
+    };
+    expectEveryCrossingFound(single(t), 0, 0., 8., toroidSagAt, "toroid");
+}
+
+TEST(OpticsTrace, BundledAspheresKeepEveryNewtonHit)
+{
+    LensDatabase database(kArchive);
+    std::mt19937 random(1);
+    int aspheres = 0, hits = 0, lost = 0;
+    double apart = 0.;
+    for (const LensInfo& info : database.lenses()) {
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database.prescription(info.id, &lens, &error)) << error;
+        if (std::none_of(lens.surfaces.begin(), lens.surfaces.end(), [](const Surface& s) { return s.isAspheric(); })) {
+            continue;
+        }
+        const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+        const std::vector<SurfaceLayout> layout = lens.layout();
+        for (size_t i = 0; i < lens.surfaces.size(); ++i) {
+            const Surface& s = lens.surfaces[i];
+            if (!s.isAspheric()) {
+                continue;
+            }
+            ++aspheres;
+            const double semi = s.semiDiameter > 0. ? s.semiDiameter : 20.;
+            for (int k = 0; k < 60; ++k) {
+                const Ray ray = randomRayAt(random, layout[i].vertexZ, semi, k % 4 == 0);
+                double t = 0.;
+                if (!newtonOnAsphere(s, layout[i].vertexZ, ray, &t)) {
+                    continue;
+                }
+                ++hits;
+                SurfaceHit hit;
+                if (!system.intersect((int)i, ray, &hit)) {
+                    ++lost;
+                    ADD_FAILURE() << info.id << " surface " << i << " ray " << k << " at " << t;
+                    continue;
+                }
+                const Vec3 p = pointAlong(ray, t);
+                apart = std::max(apart, std::hypot(hit.position.x - p.x, hit.position.y - p.y, hit.position.z - p.z));
+            }
+        }
+    }
+    EXPECT_EQ(lost, 0);
+    EXPECT_LT(apart, 1e-5);
+    EXPECT_GT(aspheres, 500);
+    EXPECT_GT(hits, 40 * aspheres);
+}
+
+// Past its conic's edge at 12.3 mm the surface has no points, so a ray that stays outside that
+// radius meets nothing; nor does one that starts beyond the surface.
+TEST(OpticsTrace, RaysThatMissADeepAsphereStayMisses)
+{
+    Surface s = surface(SurfaceType::EvenAsphere, 8.89, 9.13, 10.26);
+    s.conic = -0.47832;
+    s.coefficients = { 0., 9.5239e-06, -6.2835e-08, 2.4304e-09, -4.1669e-11 };
+    const double edge = 8.89 / std::sqrt(1. - 0.47832);
+    const TraceSystem system = single(s);
+    std::mt19937 random(1);
+    int outside = 0, beyond = 0;
+    for (int k = 0; k < 20000; ++k) {
+        Ray ray = randomRayAt(random, 0., 25., k % 2 == 0);
+        double from = 0., to = 0.;
+        SurfaceHit hit;
+        if (!insideRim(ray, edge, &from, &to)) {
+            ++outside;
+            EXPECT_FALSE(system.intersect(0, ray, &hit)) << "outside the edge, ray " << k;
+        } else if (ray.direction.z < 0.) {
+            // Everything of the surface is at z >= 0.
+            ray.position.z = -1e-3;
+            ++beyond;
+            EXPECT_FALSE(system.intersect(0, ray, &hit)) << "beyond the surface, ray " << k;
+        }
+    }
+    EXPECT_GT(outside, 2000);
+    EXPECT_GT(beyond, 2000);
+}
+
+namespace {
+
+double
+uniform(std::mt19937& random,
+        double low,
+        double high)
+{
+    return low + (high - low) * (random() / 4294967296.);
+}
+
+// The ray from origin through (x, y) on the front vertex plane.
+TraceResult
+traceThrough(const TraceSystem& system,
+             const Vec3& origin,
+             double x,
+             double y)
+{
+    const Vec3 d { x - origin.x, y - origin.y, -origin.z };
+    const double length = std::hypot(d.x, d.y, d.z);
+
+    return system.traceSequential(Ray { origin, Vec3 { d.x / length, d.y / length, d.z / length } }, 0);
+}
+
+// Narrows on the front-plane point (*x, *y) whose ray from origin passes nearest the middle of the
+// stop; false when none gets into its inner half.
+bool
+aimAtStopCentre(const TraceSystem& system,
+                std::mt19937& random,
+                const Vec3& origin,
+                double reach,
+                double* x,
+                double* y)
+{
+    double nearest = 1e30, centreX = 0., centreY = 0.;
+    for (int pass = 0; pass < 4; ++pass) {
+        for (int k = 0; k < 40; ++k) {
+            const double fx = centreX + uniform(random, -reach, reach), fy = centreY + uniform(random, -reach, reach);
+            const TraceResult r = traceThrough(system, origin, fx, fy);
+            const double off = std::hypot(r.stopX, r.stopY);
+            if (r.valid && off < nearest) {
+                nearest = off;
+                *x = fx;
+                *y = fy;
+            }
+        }
+        centreX = *x;
+        centreY = *y;
+        reach *= 0.3;
+    }
+
+    return nearest < 0.5;
+}
+
+struct DeltaComparison {
+    // Rays inside the stop that both precisions trace, and those of them no rim cuts.
+    int compared = 0, lit = 0;
+    // Rays inside the stop that only the double-precision trace, or only the other, gets through.
+    int lost = 0, extra = 0;
+    int rimsDiffer = 0, bitsDiffer = 0;
+    // Of the lit rays: mm at the sensor, and of the stop's semi-diameter.
+    double worstLanding = 0., worstStop = 0.;
+    std::string worstLens;
+};
+
+bool
+sameBits(float a,
+         float b)
+{
+    return std::memcmp(&a, &b, sizeof a) == 0;
+}
+
+// count rays through random points within reach of the chief ray's on the front vertex plane.
+void
+compareDeltas(const TraceSystem& system,
+              std::mt19937& random,
+              const std::string& name,
+              const Vec3& origin,
+              double chiefX,
+              double chiefY,
+              double reach,
+              int count,
+              DeltaComparison* out)
+{
+    DeltaChief chief;
+    ASSERT_TRUE(recordChiefRay(system, 0, origin, chiefX, chiefY, system.imagePlaneZ(), &chief)) << name;
+    for (int k = 0; k < count; k += kDeltaLanes) {
+        float x[kDeltaLanes], y[kDeltaLanes];
+        for (int l = 0; l < kDeltaLanes; ++l) {
+            x[l] = (float)uniform(random, -reach, reach);
+            y[l] = (float)uniform(random, -reach, reach);
+        }
+        DeltaHits hits, wide;
+        traceDeltas(chief, x, y, &hits, DeltaCode::Baseline);
+        const bool avx2 = deltaCodeSupported(DeltaCode::Avx2);
+        if (avx2) {
+            traceDeltas(chief, x, y, &wide, DeltaCode::Avx2);
+        }
+        for (int l = 0; l < kDeltaLanes; ++l) {
+            if (avx2) {
+                bool same = hits.valid[l] == wide.valid[l];
+                if (hits.valid[l]) {
+                    same = same && hits.blocked[l] == wide.blocked[l] && sameBits(hits.landingX[l], wide.landingX[l])
+                        && sameBits(hits.landingY[l], wide.landingY[l]) && sameBits(hits.slopeX[l], wide.slopeX[l])
+                        && sameBits(hits.slopeY[l], wide.slopeY[l]) && sameBits(hits.stopX[l], wide.stopX[l])
+                        && sameBits(hits.stopY[l], wide.stopY[l]) && sameBits(hits.firstSurfaceX[l], wide.firstSurfaceX[l])
+                        && sameBits(hits.firstSurfaceY[l], wide.firstSurfaceY[l]);
+                }
+                out->bitsDiffer += !same;
+            }
+            const TraceResult r = traceThrough(system, origin, chiefX + x[l], chiefY + y[l]);
+            const double stopX = chief.stop[0] + hits.stopX[l], stopY = chief.stop[1] + hits.stopY[l];
+            const bool traced = hits.valid[l] != 0;
+            if (r.valid != traced) {
+                out->lost += r.valid && std::hypot(r.stopX, r.stopY) <= 1.;
+                // Far past a rim an odd polynomial may fold, and only one trace may find a hit there.
+                out->extra += traced && hits.blocked[l] == 0 && std::hypot(stopX, stopY) <= 1.;
+                continue;
+            }
+            if (!r.valid || std::hypot(r.stopX, r.stopY) > 1.) {
+                continue;
+            }
+            ++out->compared;
+            out->rimsDiffer += (r.rrel > 1.) != (hits.blocked[l] != 0);
+            if (r.rrel > 1.) {
+                continue;
+            }
+            ++out->lit;
+            const double apart = std::hypot(chief.landing[0] + hits.landingX[l] - r.ray.position.x, chief.landing[1] + hits.landingY[l] - r.ray.position.y);
+            if (apart > out->worstLanding) {
+                out->worstLanding = apart;
+                out->worstLens = name;
+            }
+            out->worstStop = std::max(out->worstStop, std::hypot(stopX - r.stopX, stopY - r.stopY));
+            EXPECT_NEAR(chief.slope[0] + hits.slopeX[l], r.ray.direction.x / r.ray.direction.z, 1e-4) << name;
+            EXPECT_NEAR(chief.slope[1] + hits.slopeY[l], r.ray.direction.y / r.ray.direction.z, 1e-4) << name;
+            EXPECT_NEAR(chief.firstSurface[0] + hits.firstSurfaceX[l], r.frontX, 1e-5) << name;
+            EXPECT_NEAR(chief.firstSurface[1] + hits.firstSurfaceY[l], r.frontY, 1e-5) << name;
+        }
+    }
+}
+
+double
+frontSemiDiameter(const Prescription& lens)
+{
+    return lens.surfaces[0].semiDiameter > 0. ? lens.surfaces[0].semiDiameter : 20.;
+}
+
+} // namespace
+
+TEST(OpticsTraceDelta, EveryBundledLensTracesAsInDoublePrecision)
+{
+    LensDatabase database(kArchive);
+    std::mt19937 random(1);
+    DeltaComparison all;
+    int traced = 0, refused = 0, unaimed = 0;
+    for (const LensInfo& info : database.lenses()) {
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database.prescription(info.id, &lens, &error)) << error;
+        const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+        const double semi = frontSemiDiameter(lens), focal = info.focalLength > 1. ? info.focalLength : 50.;
+        // Odd terms are the worst conditioned, and one field may miss where on the surface they are.
+        const bool odd = std::any_of(lens.surfaces.begin(), lens.surfaces.end(), [](const Surface& s) { return s.type == SurfaceType::ExtendedOddAsphere && s.isAspheric(); });
+        const int fields = odd ? 6 : 1;
+        bool aimed = false, recorded = false;
+        for (int field = 0; field < fields; ++field) {
+            const double distance = std::pow(10., uniform(random, 2., 5.)), angle = uniform(random, 0., 6.28318);
+            const double height = distance * std::min(0.6, 20. / focal) * uniform(random, 0., 1.);
+            const Vec3 origin { height * std::cos(angle), height * std::sin(angle), -distance };
+            double x = 0., y = 0.;
+            if (!aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) {
+                continue;
+            }
+            aimed = true;
+            DeltaChief chief;
+            if (!recordChiefRay(system, 0, origin, x, y, system.imagePlaneZ(), &chief)) {
+                continue;
+            }
+            recorded = true;
+            compareDeltas(system, random, info.id, origin, x, y, semi * uniform(random, 0.2, 1.4), odd ? 240 : 400, &all);
+        }
+        traced += recorded;
+        refused += aimed && !recorded;
+        unaimed += !aimed;
+    }
+    EXPECT_GT(traced, 1000);
+    // Lens files whose aspheric terms are filed under the wrong powers.
+    EXPECT_LE(refused, 4);
+    EXPECT_LT(unaimed, 60);
+    EXPECT_GT(all.compared, 120000);
+    EXPECT_LT(all.worstLanding, 1e-4) << all.worstLens;
+    EXPECT_LT(all.worstStop, 1e-4);
+    EXPECT_LT(all.rimsDiffer * 10000., all.compared);
+    EXPECT_LT((all.lost + all.extra) * 10000., all.compared);
+    EXPECT_EQ(all.bitsDiffer, 0);
+    std::cout << traced << " lenses, " << refused << " refused, " << unaimed << " unaimed, " << all.compared << " rays, " << all.lit << " lit, worst "
+              << all.worstLanding << " mm (" << all.worstLens << "), stop " << all.worstStop << ", rims " << all.rimsDiffer << ", lost " << all.lost
+              << ", extra " << all.extra << std::endl;
+}
+
+// Taken about the chief ray's hit, this lens's terms lose up to a tenth of a mm at some fields.
+TEST(OpticsTraceDelta, CancellingTermsLandAsInDoublePrecision)
+{
+    LensDatabase database(kArchive);
+    const std::string id = "Fujifilm/Fujifilm Fujinon XF18-135mm F3.5-5.6 R LM OIS WR";
+    Prescription lens;
+    std::string error;
+    ASSERT_TRUE(database.prescription(id, &lens, &error)) << error;
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    std::mt19937 random(5);
+    DeltaComparison all;
+    const double semi = frontSemiDiameter(lens), distance = 5000.;
+    int fields = 0;
+    for (int k = 0; k <= 24; ++k) {
+        const Vec3 origin { 0., distance * 0.6 * k / 24., -distance };
+        double x = 0., y = 0.;
+        if (aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) {
+            ++fields;
+            compareDeltas(system, random, id, origin, x, y, 0.3 * semi, 640, &all);
+        }
+    }
+    EXPECT_GE(fields, 12);
+    EXPECT_GT(all.lit, 1000);
+    EXPECT_LT(all.worstLanding, 1e-4);
+    EXPECT_EQ(all.lost + all.extra, 0);
+    std::cout << fields << " fields, " << all.lit << " lit, worst " << all.worstLanding << " mm" << std::endl;
+}
+
+// Newton's method from the chief ray's path length loses rays on this lens's deep aspheres that it
+// finds from the base conic.
+TEST(OpticsTraceDelta, RaysFoundFromTheBaseConicAreFound)
+{
+    LensDatabase database(kArchive);
+    Prescription lens;
+    std::string error;
+    ASSERT_TRUE(database.prescription("Leica/summilux-c-100mm-t1.4", &lens, &error)) << error;
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    std::mt19937 random(1);
+    DeltaComparison all;
+    const double semi = frontSemiDiameter(lens);
+    for (int k = 0; k < 24; ++k) {
+        const double distance = std::pow(10., uniform(random, 2.5, 5.));
+        const Vec3 origin { distance * uniform(random, -0.2, 0.2), distance * uniform(random, -0.1, 0.1), -distance };
+        double x = 0., y = 0.;
+        if (aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) {
+            compareDeltas(system, random, "field " + std::to_string(k), origin, x, y, semi, 1600, &all);
+        }
+    }
+    EXPECT_GT(all.compared, 1000);
+    EXPECT_EQ(all.lost, 0);
+    EXPECT_EQ(all.rimsDiffer, 0);
+    EXPECT_LT(all.worstLanding, 1e-4) << all.worstLens;
+}
+
+// A concave first surface lies behind the front vertex plane at its edge, and a stop behind the
+// surface before it is reached by going back.
+TEST(OpticsTraceDelta, ConcaveFrontAndVirtualStopTraceAsInDoublePrecision)
+{
+    Prescription lens;
+    lens.surfaces.push_back(surface(SurfaceType::Standard, -40., 4., 12., 1.6));
+    lens.surfaces.push_back(surface(SurfaceType::Standard, -60., -6., 12.));
+    lens.surfaces.push_back(surface(SurfaceType::Stop, 0., 9., 8.));
+    lens.surfaces.push_back(biconic(50., 0.));
+    lens.surfaces.back().nd = 1.5;
+    lens.surfaces.back().spacing = 5.;
+    lens.surfaces.push_back(biconic(-70., 90.));
+    lens.surfaces.back().conic = -0.4;
+    lens.surfaces.back().spacing = 60.;
+    lens.imageDistance = 60.;
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    std::mt19937 random(1);
+    DeltaComparison all;
+    compareDeltas(system, random, "synthetic", Vec3 { 30., 12., -400. }, 0.4, 0.2, 12., 4000, &all);
+    EXPECT_GT(all.lit, 500);
+    EXPECT_EQ(all.lost + all.extra, 0);
+    EXPECT_EQ(all.rimsDiffer, 0);
+    EXPECT_LT(all.worstLanding, 1e-5);
+}
+
+TEST(OpticsTraceDelta, TheLastRimOfALongLensBlocks)
+{
+    Prescription lens;
+    lens.surfaces.push_back(surface(SurfaceType::Stop, 0., 1., 20.));
+    for (int i = 0; i < 69; ++i) {
+        lens.surfaces.push_back(surface(SurfaceType::Standard, i % 2 == 0 ? 400. : -400., 1., 30., i % 2 == 0 ? 1.5 : 1.));
+    }
+    lens.surfaces.push_back(surface(SurfaceType::Standard, 0., 10., 5.));
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    DeltaChief chief;
+    ASSERT_TRUE(recordChiefRay(system, 0, Vec3 { 0., 0., -1000. }, 0., 0., system.imagePlaneZ(), &chief));
+    for (const DeltaCode code : { DeltaCode::Baseline, DeltaCode::Avx2 }) {
+        if (!deltaCodeSupported(code)) {
+            continue;
+        }
+        const float x[kDeltaLanes] = { 0.f, 1.f, 2.f, 3.f, 15.f, 16.f, 17.f, 18.f }, y[kDeltaLanes] = {};
+        DeltaHits hits;
+        traceDeltas(chief, x, y, &hits, code);
+        for (int l = 0; l < kDeltaLanes; ++l) {
+            ASSERT_NE(0, hits.valid[l]) << l;
+            const TraceResult r = traceThrough(system, Vec3 { 0., 0., -1000. }, x[l], y[l]);
+            EXPECT_EQ(l >= 4, r.rrel > 1.) << l;
+            EXPECT_EQ(l >= 4, hits.blocked[l] != 0) << l;
+        }
+    }
+}
+
+TEST(OpticsTraceDelta, SurfacesWithoutEquationsAreRefused)
+{
+    const auto records = [](const Surface& s) {
+        DeltaChief chief;
+
+        return recordChiefRay(single(s), 0, Vec3 { 0., 0., -100. }, 1., 0.5, 20., &chief);
+    };
+    EXPECT_TRUE(records(surface(SurfaceType::Standard, 50., 1., 10., 1.5)));
+    EXPECT_FALSE(records(toroidal(50., 100.)));
+
+    Surface odd = surface(SurfaceType::ExtendedOddAsphere, 50., 1., 10., 1.5);
+    odd.coefficients = { 0., 0., 1e-5 };
+    EXPECT_TRUE(records(odd));
+    odd.coefficients[0] = 1e-3;
+    EXPECT_FALSE(records(odd));
+
+    Surface even = surface(SurfaceType::EvenAsphere, 50., 1., 10., 1.5);
+    even.coefficients = { 0., 1e-6 };
+    EXPECT_TRUE(records(even));
+    even.coefficients = { 0., 1., -0.01 };
+    EXPECT_FALSE(records(even));
 }
 
 // A plano-convex element focuses at R / (n - 1) whatever its thickness, in each section.

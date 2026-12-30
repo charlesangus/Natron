@@ -29,19 +29,110 @@
 #include <algorithm>
 
 #include <QPainter>
+#include <QPainterPathStroker>
 #include <QPen>
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+
+// The body as a QPainter primitive, so that a plain rect is drawn exactly as QGraphicsRectItem
+// draws one.
+void
+drawBody(QPainter* painter,
+         const NodeGraphRectItem& item,
+         const QRectF& rect,
+         double radius,
+         double inset = 0.)
+{
+    const NodeShape::Body& body = item.getBody();
+
+    if (body.kind() == NodeShape::eBodyPath) {
+        painter->drawPath(item.bodyPath(inset));
+    } else if (body.kind() == NodeShape::eBodyCircle) {
+        painter->drawEllipse(rect);
+    } else {
+        painter->drawRoundedRect(rect, radius, radius);
+    }
+}
+
+} // anon namespace
+
 NodeGraphRectItem::NodeGraphRectItem(QGraphicsItem* parent,
-                                     int cornerRadiusPx)
+                                     const NodeShape::Body& body)
     : QGraphicsRectItem(parent)
-    , _cornerRadiusPx(cornerRadiusPx)
+    , _body(body)
+    , _grow(0.)
     , _hasInsetBorder(false)
     , _insetBorderColor()
     , _insetBorderWidth(0.)
     , _plainFill(false)
+    , _shapeCache()
+    , _shapeCacheRect()
+    , _shapeCachePenWidth(0.)
+    , _shapeCacheGrow(0.)
+    , _shapeCacheValid(false)
 {
+}
+
+void
+NodeGraphRectItem::setGrownRect(const QRectF& bodyRect,
+                                double grow)
+{
+    const QRectF grown = bodyRect.adjusted(-grow, -grow, grow, grow);
+
+    if ((grow != _grow) && (grown == rect())) {
+        // setRect() would see nothing to announce, yet a path body's outline moves.
+        prepareGeometryChange();
+        update();
+    }
+    _grow = grow;
+    setRect(grown);
+}
+
+QPainterPath
+NodeGraphRectItem::bodyPath(double inset) const
+{
+    const QRectF r = rect();
+
+    if (_body.kind() != NodeShape::eBodyPath) {
+        return _body.path(r, inset);
+    }
+
+    return _body.path(r.adjusted(_grow, _grow, -_grow, -_grow), inset - _grow);
+}
+
+QPainterPath
+NodeGraphRectItem::shape() const
+{
+    if (_body.kind() == NodeShape::eBodyRect) {
+        return QGraphicsRectItem::shape();
+    }
+    const QPen p = pen();
+    const double penWidth = ((p.style() == Qt::NoPen) || (p.widthF() <= 0.)) ? 0. : p.widthF();
+    if (!_shapeCacheValid || (_shapeCacheRect != rect()) || (_shapeCachePenWidth != penWidth) || (_shapeCacheGrow != _grow)) {
+        // The outline moved out by half the pen holds the stroke, without a boolean union of the two.
+        _shapeCache = bodyPath(-penWidth / 2.);
+        _shapeCacheRect = rect();
+        _shapeCachePenWidth = penWidth;
+        _shapeCacheGrow = _grow;
+        _shapeCacheValid = true;
+    }
+
+    return _shapeCache;
+}
+
+QRectF
+NodeGraphRectItem::boundingRect() const
+{
+    const QRectF bounds = QGraphicsRectItem::boundingRect();
+
+    if ((_body.kind() != NodeShape::eBodyPath) || (_grow <= 0.)) {
+        return bounds;
+    }
+
+    // Grown along their normals, a path body's sharp corners reach past the grown rect.
+    return bounds.united(shape().boundingRect().adjusted(-1., -1., 1., 1.));
 }
 
 void
@@ -80,17 +171,19 @@ NodeGraphRectItem::clearInsetBorder()
 void
 NodeGraphRectItem::paint(QPainter *painter, const QStyleOptionGraphicsItem* /*option*/, QWidget* /*widget*/)
 {
+    const double radius = getCornerRadius();
+
     if (_plainFill) {
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing, false);
         painter->setPen(Qt::NoPen);
         painter->setBrush(brush());
-        painter->drawRoundedRect(rect(), _cornerRadiusPx, _cornerRadiusPx);
+        drawBody(painter, *this, rect(), radius);
         painter->restore();
     } else {
         painter->setPen(pen());
         painter->setBrush(brush());
-        painter->drawRoundedRect(rect(), _cornerRadiusPx, _cornerRadiusPx);
+        drawBody(painter, *this, rect(), radius);
     }
 
     if (!_hasInsetBorder || _insetBorderWidth <= 0.) {
@@ -103,12 +196,14 @@ NodeGraphRectItem::paint(QPainter *painter, const QStyleOptionGraphicsItem* /*op
     }
     // A QPen stroke is centred on its path: inset the path by half the width so the outer edge
     // meets rect(), and shrink the radius by the same amount so the outer corner keeps its curve.
-    const double strokeRadius = std::max(0., _cornerRadiusPx - halfWidth);
+    // A path body's inset is a true offset, so a mitred corner reaches the body's corner and no
+    // further, or is bevelled short of it past the miter limit.
+    const double strokeRadius = std::max(0., radius - halfWidth);
     QPen borderPen(_insetBorderColor, _insetBorderWidth);
     borderPen.setJoinStyle(Qt::MiterJoin);
     painter->setPen(borderPen);
     painter->setBrush(Qt::NoBrush);
-    painter->drawRoundedRect(strokeRect, strokeRadius, strokeRadius);
+    drawBody(painter, *this, strokeRect, strokeRadius, halfWidth);
 }
 
 NATRON_NAMESPACE_EXIT

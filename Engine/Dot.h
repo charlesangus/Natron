@@ -63,6 +63,18 @@ public:
     {
         return "";
     }
+
+    virtual void onEffectCreated(bool mayCreateFileDialog,
+                                 const CreateNodeArgs& args) OVERRIDE FINAL;
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL;
+
+protected:
+    virtual void initializeKnobs() OVERRIDE FINAL;
 };
 
 NATRON_NAMESPACE_EXIT

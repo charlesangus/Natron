@@ -104,8 +104,6 @@ set(_natron_long_suite_timeouts
     # Six scenes at 256x144 with a 32-sample truth, one render each; the debug PR CI build runs
     # several times slower than release.
     DefocusHarnessBoundTest 600
-    # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
-    USDTexturePaintTest 600
     # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full
     # sweep (NATRON_MTLX_PARITY_FULL=1) is about twice that.
     MtlxParityCyclesTest 1800
@@ -373,7 +371,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
             USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
-            USDRenderMoonRayGeometrySettingsTest DelegateLightLevels CyclesLightLevels)
+            USDRenderMoonRayGeometrySettingsTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")

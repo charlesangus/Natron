@@ -539,6 +539,12 @@ public:
 
     bool isCreatingPythonGroup() const;
 
+    /**
+     * @brief Whether a PyPlug's contents are being built, as opposed to only a toolset's network.
+     * A PyPlug created from within a toolset counts.
+     **/
+    bool isCreatingPythonGroupContents() const;
+
     bool isCreatingNodeTree() const;
 
     void setIsCreatingNodeTree(bool b);
@@ -900,6 +906,11 @@ Q_SIGNALS:
 
 protected:
     virtual void onGroupCreationFinished(const NodePtr& node, const Serialization::NodeSerializationPtr& serialization, bool autoConnect);
+    /**
+     * @brief Called once a network builder the user created has populated its graph, which gave it
+     * its inputs after createNodeGui() had placed it.
+     **/
+    virtual void onNetworkBuilderPopulated(const NodePtr& node, const Serialization::NodeSerializationPtr& serialization, bool autoConnect);
     virtual void createNodeGui(const NodePtr& /*node*/,
                                const NodePtr& /*parentmultiinstance*/,
                                const CreateNodeArgs& /*args*/)

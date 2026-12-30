@@ -238,6 +238,16 @@ jobs:
           name: Linux Release GPU-Off Test Logs
           path: ${{ github.workspace }}/build/release/Testing/Temporary/LastTest.log
 
+      - name: Upload failed-test list
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: nightly-ctest-gpu-off
+          path: |
+            ${{ github.workspace }}/build/release/Testing/Temporary/LastTestsFailed.log
+            ${{ github.workspace }}/build/release/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
       - name: Show ccache stats
         if: always()
         env:
@@ -261,3 +271,123 @@ jobs:
         run: |
           tools/ci/summary.sh build release 'Linux Release GPU-Off Test Logs' -DNATRON_GPU=OFF
           tools/ci/summary.sh ctest default build/release 'Linux Release GPU-Off Test Logs'
+
+  nightly_heavy_gpu:
+    name: Build and test · fast, GPU on, heavy suites
+    needs: [check, dev-image]
+    if: needs.check.outputs.moved == 'true'
+    runs-on: ubuntu-latest
+    # PR CI skips the heavy-labelled suites and the release legs above run with
+    # the GPU off, so this is the only run of the heavy GPU suites.
+    container:
+      image: ${{ needs.dev-image.outputs.image }}
+      # The live texture tests export through /dev/shm, which Docker sizes at 64m.
+      options: --shm-size=2g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash -l {0}
+    env:
+      CI: 'True'
+      NATRON_IN_CONTAINER: 1
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 8G
+      CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
+      CCACHE_COMPILERCHECK: content
+      NATRON_BUILD_JOBS: 4
+
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5.0.1
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          submodules: recursive
+          lfs: false
+
+      - name: List LFS objects
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git lfs ls-files -l | cut -d' ' -f1 | sort > .lfs-assets-id
+
+      - name: Restore LFS objects
+        uses: actions/cache@v6.1.0
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
+
+      - name: Pull LFS objects
+        run: |
+          git lfs install --local
+          git lfs pull
+
+      - name: Normalise remote ccache layout
+        run: tools/ci/ccache-remote-setup.sh
+
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
+      # The path list must match ci.yml's assets-lookup job, which says why.
+      - name: Cache test assets
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            build/assets/*
+            !build/assets/plugin-src
+            !build/assets/*.partial
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
+
+      - name: Fetch test assets
+        run: tools/ci/local/fetch-assets.sh
+
+      # The same fast build remote-build.yml's scheduled run keeps warm in the remote ccache.
+      - name: Build (fast, GPU on, tests)
+        run: tools/ci/local/build.sh fast --tests --no-ccache-stats
+
+      # lavapipe is the CPU Vulkan device; REQUIRE_GPU turns a missing device into a failure
+      # instead of a silent skip. As ci.yml's ctest leg otherwise.
+      - name: Run heavy ctest suites (fast, GPU on)
+        id: run_ctest
+        continue-on-error: true
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          NATRON_TEST_REQUIRE_GPU: 1
+          NATRON_CTEST_JOBS: 4
+          NATRON_CTEST_LABEL: heavy
+        run: tools/ci/local/test.sh ctest fast
+
+      - name: Upload failed-test list
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: nightly-ctest-heavy-gpu
+          path: |
+            ${{ github.workspace }}/build/fast/Testing/Temporary/LastTestsFailed.log
+            ${{ github.workspace }}/build/fast/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
+      - name: Show ccache stats
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRESET: fast
+        run: tools/ci/ccache-stats-summary.sh
+
+      - name: Fail the job if any test step failed
+        if: always()
+        run: |
+          echo "ctest outcome: ${{ steps.run_ctest.outcome }}"
+          if [[ "${{ steps.run_ctest.outcome }}" == "failure" ]]; then
+            echo "::error::ctest (fast, GPU on, heavy suites) failed"
+            exit 1
+          fi

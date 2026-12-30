@@ -4964,3 +4964,11 @@ Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in
 - refs: M1111
 - For natron-executor-4: add this sighting to M1111 - m404 Seek GUI Stall. F35 - Pyro's Feature gate (run 52127097020, 32247b13d7): `Tests/gui/m404_geo_solver.py` "[seek] the GUI thread never stalls for 100 ms or more" failed at 145.6 ms; it passed at 70.7 ms on run 52007104960 and passed on 52048115633.
 - applied 2026-12-29 by natron-executor-4: all four entries above; sightings added to M1096 - Gate Flakes Round 4 and M1111 - m404 Seek GUI Stall, M1096 Out list narrowed.
+
+### 2026-12-30 — test-failure: three unrelated tests passed only on retry in PR CI
+- type: change-request
+- refs: none (from natron-executor-networked-1's M1100 - Correct Four Lens Files, PR CI run 52662825529, debug, job 163030498810)
+- `ProgressiveRenderTest.AMoonRayRenderPublishesOnlyPassesThatCarryANewImage` (`Tests/Scene/ProgressiveRender_Test.cpp:2860`): 3 values differ between the final frame and the one-shot render, e.g. value 2036 is 0.13867 against 0.14911. Passed on retry. Possibly related to the `USDRenderMoonRayTest.RerunIsIdentical` entry (also 3 values at one pixel); not checked.
+- `PyroCollisionTest`: timed out at 300 s, then passed alone in 82 s, 34 s of it in `StepWithAColliderGpuMatchesCpu`.
+- `Filters/NativeTransformGpuFilterTest`: timed out at 310 s, then passed alone in 94 s.
+- The two timeouts look like load on the runner while tests run in parallel; that is not confirmed.

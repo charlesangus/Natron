@@ -1,12 +1,4 @@
 ## Pending
-### 2026-12-30 — test-failure: three unrelated tests passed only on retry in PR CI
-- type: change-request
-- refs: none (from natron-executor-networked-1's M1100 - Correct Four Lens Files, PR CI run 52662825529, debug, job 163030498810)
-- `ProgressiveRenderTest.AMoonRayRenderPublishesOnlyPassesThatCarryANewImage` (`Tests/Scene/ProgressiveRender_Test.cpp:2860`): 3 values differ between the final frame and the one-shot render, e.g. value 2036 is 0.13867 against 0.14911. Passed on retry. Possibly related to the `USDRenderMoonRayTest.RerunIsIdentical` entry (also 3 values at one pixel); not checked.
-- `PyroCollisionTest`: timed out at 300 s, then passed alone in 82 s, 34 s of it in `StepWithAColliderGpuMatchesCpu`.
-- `Filters/NativeTransformGpuFilterTest`: timed out at 310 s, then passed alone in 94 s.
-- The two timeouts look like load on the runner while tests run in parallel; that is not confirmed.
-
 ### 2026-12-30 — test-failure: USDRenderMoonRayTest.RerunIsIdentical flips between two values at one pixel
 - type: change-request
 - refs: none (flake; from natron-executor-7's F56 - Delegate Render Fixes batch 1 gate)
@@ -21,3 +13,11 @@
 - type: change-request
 - refs: none
 - `NetworkNode::refusesInputNode()` (`Engine/Nodes/Network/NetworkNode.cpp` ~1337, from F35 - Pyro, 895548222d) refuses, on a network-kind input, any network-kind upstream that is not a `NetworkNode`. Builders that expose network ports (`KernelGroup`, the geometry kernel graph) are `NodeGroup`s, so on main a geometry kernel graph likely can't feed a geometry network node. Found in F32 - Curve Networks, where it broke a Curve Kernel Graph feeding the Curve Viewer; F32 fixes it by accepting any `NetworkPorts` upstream, which reaches main when F32 ships. If main needs it sooner, cherry-pick that change with a geometry gtest.
+
+### 2026-12-30T10:00:00-05:00 — change-request
+- refs: M1168
+- Add to M1168 - Gate Flakes Round 5's Sightings and cover it in the scan (from natron-executor-networked-1's M1100 - Correct Four Lens Files, PR CI run 52662825529, debug, job 163030498810):
+- `ProgressiveRenderTest.AMoonRayRenderPublishesOnlyPassesThatCarryANewImage` (`Tests/Scene/ProgressiveRender_Test.cpp:2860`): 3 values differ between the final frame and the one-shot render, e.g. value 2036 is 0.13867 against 0.14911. Passed on retry. Possibly related to the `USDRenderMoonRayTest.RerunIsIdentical` entry (also 3 values at one pixel); not checked.
+- `PyroCollisionTest`: timed out at 300 s, then passed alone in 82 s, 34 s of it in `StepWithAColliderGpuMatchesCpu`.
+- `Filters/NativeTransformGpuFilterTest`: timed out at 310 s, then passed alone in 94 s.
+- The two timeouts look like load on the runner while tests run in parallel; that is not confirmed.

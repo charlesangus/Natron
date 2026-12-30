@@ -1303,7 +1303,7 @@ future core work has solid ground to build on.
 | F31 | Lens Flares | open | natron-executor-6 |  | feature/f31-lens-flares | A physically based, ray-traced LensFlare node with ghosts, starburst, layers and USD lights on CPU and GPU, with lens browser previews. Waits for F30 - Lens Optics Base to land. |
 | F32 | Curve Networks | open | natron-executor-5 |  | feature/f32-channel-networks | Curve networks that drive knobs and shapes, with operators, Curve VOP, every source and curve-based animation layers. |
 | F33 | Graph Diff And Merge | landed | natron-executor-1 | | feature/f33-graph-diff-and-merge | Diff and merge two versions of a graph, with a resolution UI, accepted in one UAT. |
-| F34 | Scene Lens Distortion | shipping | natron-executor-4 |  | feature/f34-scene-lens-distortion | Camera lens distortion carried in the USD scene, authored on cameras and used by LensDistortion and the projection nodes. |
+| F34 | Scene Lens Distortion | shipping | natron-executor-4 | response | feature/f34-scene-lens-distortion | Camera lens distortion carried in the USD scene, authored on cameras and used by LensDistortion and the projection nodes. |
 | F36 | UI Polish Batch II | landed | | | feature/f36-ui-polish-batch-ii | Ship four small UI fixes — one-key answers in the save prompt, Raw and Loop toolbar icons, a USD toolbar category with functional submenus and easier-to-grab pipes — on one build and one merge. |
 | F35 | Pyro | landed | natron-executor-8 |  | feature/f35-pyro | A sparse-tile smoke and fire solver on native VDB volumes, with sourcing, shaping, collisions, look baking and quick setups, on GPU and CPU. Waits for F18 - Geometry Loops And Solver and F22 - Native VDB to land. |
 | F37 | Scene Graph Bulk Ops | landed | |  | feature/f37-scene-graph-bulk-ops | Load, draw and expand whole Scene Graph branches in one action, by row or down to a kind, with a Purpose column. |
@@ -1342,6 +1342,8 @@ future core work has solid ground to build on.
 | F70 | High-Res Pyro Looks | open |  |  | feature/f70-high-res-pyro-looks | Show Pyro at near-production quality: a lookdev stage plus chimney smoke, campfire, gasoline explosion and coloured dust toolsets. Waits for F35 - Pyro to land. |
 
 # Open questions
+
+- **F34 - Scene Lens Distortion, CardProject25D layout sign-off (natron-executor-4, 2026-12-29):** the four tab screenshots (Controls, Card, Lens Maps, Output) from gate 7 (run 52172669123) were sent in chat. Approve the layout, or say what to move. On approval: final PR CI on PR #819, then merge.
 
 
 

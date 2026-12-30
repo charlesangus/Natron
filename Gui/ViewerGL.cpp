@@ -2840,7 +2840,9 @@ ViewerGL::mouseMoveEvent(QMouseEvent* e)
 
         return;
     }
-    if ( !penMotionInternal(e->position().x(), e->position().y(), /*pressure=*/ 1., currentTimeForEvent(e), e) ) {
+    // Rounded as e->pos() is on the press, so that a move measures its travel from the same pixel.
+    const QPoint pos = e->position().toPoint();
+    if (!penMotionInternal(pos.x(), pos.y(), /*pressure=*/1., currentTimeForEvent(e), e)) {
         QOpenGLWidget::mouseMoveEvent(e);
     }
 } // mouseMoveEvent
@@ -2887,7 +2889,8 @@ ViewerGL::tabletEvent(QTabletEvent* e)
         break;
     }
     case QEvent::TabletMove: {
-        if ( !penMotionInternal(e->position().x(), e->position().y(), pressure, currentTimeForEvent(e), e) ) {
+        const QPoint pos = e->position().toPoint();
+        if (!penMotionInternal(pos.x(), pos.y(), pressure, currentTimeForEvent(e), e)) {
             QOpenGLWidget::tabletEvent(e);
         } else {
             e->accept();

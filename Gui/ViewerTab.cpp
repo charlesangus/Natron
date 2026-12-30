@@ -2521,6 +2521,10 @@ ViewerTab::dragShaderLights(double dx,
     const double degreesPerPixel = 0.5;
     const double rotation = _imp->shaderLightsRotationOnPress + degreesPerPixel * dx;
     const double tilt = std::clamp(_imp->shaderLightsTiltOnPress + degreesPerPixel * dy, -90., 90.);
+    // Without draft, every move aborts the render still running, and none finishes until the drag stops.
+    if (getGui()) {
+        getGui()->setDraftRenderEnabled(true);
+    }
     editViewerKnobs(tr("Rotate Lights"), [this, rotation, tilt]() {
         _imp->setViewerValue<double>(kViewerParamShaderLightRotation, rotation);
         _imp->setViewerValue<double>(kViewerParamShaderLightTilt, tilt); }, _imp->shaderLightsGesture.key());
@@ -2530,6 +2534,16 @@ void
 ViewerTab::endShaderLightsDrag()
 {
     _imp->shaderLightsGesture.end();
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    const bool moved = gui->isDraftRenderEnabled();
+    gui->setDraftRenderEnabled(false);
+    // A draft frame can be at a coarser mipmap level than the settled one.
+    if (moved && _imp->viewerNode && appPTR->getCurrentSettings()->isAutoProxyEnabled()) {
+        _imp->viewerNode->renderCurrentFrame(true);
+    }
 }
 
 void

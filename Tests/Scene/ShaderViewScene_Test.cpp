@@ -761,8 +761,13 @@ TEST(ShaderViewSceneTest, TheShaderBallsCutHasTwoFlatWalls)
     std::vector<int> members;
     for (std::size_t i = 0; i < data.points.size(); ++i) {
         const GfVec3d n(data.normals[i]);
-        // A wall's plane holds the up axis, the line the cut's two walls meet on.
-        if ((std::abs(n[1]) > 1e-5) || (std::abs(GfDot(data.points[i], n)) > 1e-5)) {
+        const GfVec3d& p = data.points[i];
+        /*
+         * A wall's plane holds the up axis, the line the cut's two walls meet on. Points on that
+         * axis lie in every such plane, and the bevels end there with their own horizontal normals.
+         */
+        const bool onTheAxis = GfVec2d(p[0], p[2]).GetLength() < 1e-3 * ShaderView::kShaderBallRadius;
+        if (onTheAxis || (std::abs(n[1]) > 1e-5) || (std::abs(GfDot(p, n)) > 1e-5)) {
             continue;
         }
         std::size_t w = 0;

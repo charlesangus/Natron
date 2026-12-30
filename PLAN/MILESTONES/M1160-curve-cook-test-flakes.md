@@ -15,15 +15,20 @@ Two curve network tests failed and passed on retry in M489 - Curve Sources From 
 
 ## Phase 1160.1: Diagnose and fix
 
-- [ ] M1160.P1.T1 — Image Sample renders only after its foreign dependencies cook
+- [x] M1160.P1.T1 — Image Sample renders only after its foreign dependencies cook
   - files: `Engine/Nodes/Network/CurveNet/` (cook scheduler, Image Sample), `Tests/Network/CurveNetImageSample_Test.cpp` (809-869)
   - approach: reproduce with `--gtest_repeat` under CPU load and log cook order. Tell apart a cook that starts before the driver or read node publishes (a product race: fix the ordering in the scheduler) from a set evicted or superseded between its cook and the hook's `lookup()` (a test artefact: record that each dependency cooked rather than looking it up).
   - verify: 200 repeats under load pass; the cause is recorded in this file's Decisions.
   - size: L
-- [ ] M1160.P1.T2 — A failing expression settles after a bounded number of cooks
+- [x] M1160.P1.T2 — A failing expression settles after a bounded number of cooks
   - files: `Engine/Nodes/Network/CurveNet/` (cook scheduler), `Tests/Network/CurveNetCookScheduler_Test.cpp` (920-942)
   - approach: find what starts the two extra cooks after `isIdle()` first holds. If the scheduler retries a failure whose inputs have not changed, fix it. If `isIdle()` is true for a moment between two queued cooks, make the test wait for a settled state. Don't raise the expected count.
   - verify: 200 repeats under load pass; the cause is recorded in this file's Decisions.
   - size: M
+
+## Decisions
+
+- 2026-12-29 — ForeignDriverCookedFirst was a product race: a worker started a dependent as soon as its cook dependency finished, before the dependency's set was cached on the main thread, so the render could read an empty set or wait on the main thread. Fix (fe3a4e40a7): jobs with cook dependencies start from the main thread only after every dependency's set is published; a stale or unpublished dependency cancels the job and the next refresh cooks again.
+- 2026-12-29 — FlippingExpressionFailureStands was a test artefact: a cancelled cook still running can flip the expression's validity after the node first looks idle, moving its hash to a key that has failed only once, which is cooked again by the documented rule. The test now waits for a settled state (no cook of the node running across an event-loop pass); expected count unchanged.
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test CurveNetImageSample:40` green with no retries, and the same repeat for `CurveNetCookSchedulerTest` (one case per run; the second can be local), on top of `feature/f32-channel-networks`. May share one gate with M1159 - Curve Kernel Rename. No UAT of its own.

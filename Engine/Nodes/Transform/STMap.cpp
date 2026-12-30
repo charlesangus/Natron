@@ -648,7 +648,7 @@ STMap::prepareOverlayMap(double time,
                 }
             }
         }
-        grid->fillHoles();
+        (void)grid->fillHoles();
 
         return std::shared_ptr<const OverlayPointMap::SeedGrid>(grid);
     };

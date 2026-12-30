@@ -53,7 +53,7 @@ The `heavy` list is explicit and measured. It is seeded with every suite over 45
 
 ## Phase 1180.2: Nightly backstop
 
-- [ ] M1180.P2.T1 — Add a heavy-only GPU leg to nightly
+- [x] M1180.P2.T1 — Add a heavy-only GPU leg to nightly
   - files: .github/workflows/nightly.yml
   - approach: Add a job that runs in the same conditions as the existing "Build and test · release, GPU off" job (main has moved, or `force`). It builds `tools/ci/local/build.sh fast --tests` with GPU on and runs `tools/ci/local/test.sh ctest fast` with `NATRON_CTEST_LABEL=heavy`, `NATRON_CTEST_JOBS=4` and `NATRON_TEST_REQUIRE_GPU=1`. Reuse the existing job's remote ccache and asset-restore steps; the fast ccache is warmed by remote-build.yml's scheduled run. It gates the release call the same way the existing test job does.
   - verify: actionlint passes. `gh workflow run nightly.yml --ref <milestone branch> -f force=true` runs the new job green, and its log shows only heavy suites, 115 in a GPU build.

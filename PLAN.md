@@ -1179,23 +1179,23 @@ future core work has solid ground to build on.
 | M1109 | Movie Files In Read | todo | M1108 |  | E3 |  |  | [M1109-movie-files-in-read.md](PLAN/MILESTONES/M1109-movie-files-in-read.md) |
 | M1110 | GPU Movie Decode | todo | M1109 |  | E3 |  |  | [M1110-gpu-movie-decode.md](PLAN/MILESTONES/M1110-gpu-movie-decode.md) |
 | M1111 | m404 Seek GUI Stall | done | M1015 | natron-executor-4 |  |  |  | [M1111-m404-seek-gui-stall.md](PLAN/MILESTONES/M1111-m404-seek-gui-stall.md) |
-| M1112 | Spherical Projection Convert | todo |  |  |  |  |  | [M1112-spherical-projection-convert.md](PLAN/MILESTONES/M1112-spherical-projection-convert.md) |
-| M1117 | Geometry Cache Keeps Node Warnings | todo |  |  |  |  |  | [M1117-geometry-cache-keeps-node-warnings.md](PLAN/MILESTONES/M1117-geometry-cache-keeps-node-warnings.md) |
-| M1118 | Animated Geometry In Components And Empty Frames | todo |  |  |  |  |  | [M1118-animated-geometry-in-components.md](PLAN/MILESTONES/M1118-animated-geometry-in-components.md) |
+| M1112 | Spherical Projection Convert | todo | M780 |  |  |  |  | [M1112-spherical-projection-convert.md](PLAN/MILESTONES/M1112-spherical-projection-convert.md) |
+| M1117 | Geometry Cache Keeps Node Warnings | todo | M1103 |  |  |  |  | [M1117-geometry-cache-keeps-node-warnings.md](PLAN/MILESTONES/M1117-geometry-cache-keeps-node-warnings.md) |
+| M1118 | Animated Geometry In Components And Empty Frames | todo | M1105 |  |  |  |  | [M1118-animated-geometry-in-components.md](PLAN/MILESTONES/M1118-animated-geometry-in-components.md) |
 | M1119 | MoonRay Mesh Light Geometry Release | done |  |  |  |  |  | [M1119-moonray-mesh-light-geometry-release.md](PLAN/MILESTONES/M1119-moonray-mesh-light-geometry-release.md) |
-| M1120 | Time-Varying Removed Attribute Blocks | todo |  |  |  |  |  | [M1120-time-varying-removed-attribute-blocks.md](PLAN/MILESTONES/M1120-time-varying-removed-attribute-blocks.md) |
-| M1121 | Deleted Attributes Across Merged Reads | todo |  |  |  |  |  | [M1121-deleted-attributes-across-merged-reads.md](PLAN/MILESTONES/M1121-deleted-attributes-across-merged-reads.md) |
+| M1120 | Time-Varying Removed Attribute Blocks | todo | M1106 |  |  |  |  | [M1120-time-varying-removed-attribute-blocks.md](PLAN/MILESTONES/M1120-time-varying-removed-attribute-blocks.md) |
+| M1121 | Deleted Attributes Across Merged Reads | todo | M1106, M1107 |  |  |  |  | [M1121-deleted-attributes-across-merged-reads.md](PLAN/MILESTONES/M1121-deleted-attributes-across-merged-reads.md) |
 | M1122 | Asset Cache Restore | done | - | natron-executor-4 | E2 |  |  | [M1122-asset-cache-restore.md](PLAN/MILESTONES/M1122-asset-cache-restore.md) |
-| M1123 | Analytic Logo Mark Bounds | todo |  |  |  |  |  | [M1123-analytic-logo-mark-bounds.md](PLAN/MILESTONES/M1123-analytic-logo-mark-bounds.md) |
-| M1124 | Edit Mode Folded Knob Stepping | todo |  |  |  |  |  | [M1124-edit-mode-folded-knob-stepping.md](PLAN/MILESTONES/M1124-edit-mode-folded-knob-stepping.md) |
-| M1125 | Storm MaterialX Default Texcoords | todo |  |  |  |  |  | [M1125-storm-materialx-default-texcoords.md](PLAN/MILESTONES/M1125-storm-materialx-default-texcoords.md) |
-| M1126 | Python Display Minimum On Native Knobs | todo |  |  |  |  |  | [M1126-python-display-minimum-on-native-knobs.md](PLAN/MILESTONES/M1126-python-display-minimum-on-native-knobs.md) |
+| M1123 | Analytic Logo Mark Bounds | todo | M382 |  |  |  |  | [M1123-analytic-logo-mark-bounds.md](PLAN/MILESTONES/M1123-analytic-logo-mark-bounds.md) |
+| M1124 | Edit Mode Folded Knob Stepping | todo | M1035, M1036, M1037 |  |  |  |  | [M1124-edit-mode-folded-knob-stepping.md](PLAN/MILESTONES/M1124-edit-mode-folded-knob-stepping.md) |
+| M1125 | Storm MaterialX Default Texcoords | todo | M1084 |  |  |  |  | [M1125-storm-materialx-default-texcoords.md](PLAN/MILESTONES/M1125-storm-materialx-default-texcoords.md) |
+| M1126 | Python Display Minimum On Native Knobs | todo | - |  |  |  |  | [M1126-python-display-minimum-on-native-knobs.md](PLAN/MILESTONES/M1126-python-display-minimum-on-native-knobs.md) |
 | M1127 | Release Ccache Hit Rate | done | - | natron-art-design |  |  |  | [M1127-release-ccache-hit-rate.md](PLAN/MILESTONES/M1127-release-ccache-hit-rate.md) |
-| M1128 | Keep Added Shaders On Material Reload | todo |  |  |  |  |  | [M1128-keep-added-shaders-on-material-reload.md](PLAN/MILESTONES/M1128-keep-added-shaders-on-material-reload.md) |
+| M1128 | Keep Added Shaders On Material Reload | todo | M1080 |  |  |  |  | [M1128-keep-added-shaders-on-material-reload.md](PLAN/MILESTONES/M1128-keep-added-shaders-on-material-reload.md) |
 | M1129 | Edit Mode UAT Round 1 Fixes | done | M1037 | natron-executor-3 | E10 | F65 |  | [M1129-edit-mode-uat-round-1-fixes.md](PLAN/MILESTONES/M1129-edit-mode-uat-round-1-fixes.md) |
 | M1130 | Stills Thumbnail Job Load And Lifetime | done |  | natron-executor-7 |  |  |  | [M1130-stills-thumbnail-job-load-and-lifetime.md](PLAN/MILESTONES/M1130-stills-thumbnail-job-load-and-lifetime.md) |
 | M1131 | ~~Cache Prune Without Ccache Entries~~ | cancelled |  |  |  |  |  | [M1131-cache-prune-without-ccache-entries.md](PLAN/MILESTONES/M1131-cache-prune-without-ccache-entries.md) |
-| M1132 | Animated Texture Paths In Materials | todo |  |  |  |  |  | [M1132-animated-texture-paths-in-materials.md](PLAN/MILESTONES/M1132-animated-texture-paths-in-materials.md) |
+| M1132 | Animated Texture Paths In Materials | todo | M1084 |  |  |  |  | [M1132-animated-texture-paths-in-materials.md](PLAN/MILESTONES/M1132-animated-texture-paths-in-materials.md) |
 | M1134 | Faster Stills Thumbnails | doing | M1130 | natron-executor-3 |  |  |  | [M1134-faster-stills-thumbnails.md](PLAN/MILESTONES/M1134-faster-stills-thumbnails.md) |
 | M1133 | Anchor UAT Round 2 Fixes | done | - | natron-executor-2 | E31 | F53 |  | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
 | M1135 | Vector Node Icon Drawing | todo | - |  | E10 | F69 |  | [M1135-vector-node-icon-drawing.md](PLAN/MILESTONES/M1135-vector-node-icon-drawing.md) |
@@ -1212,13 +1212,13 @@ future core work has solid ground to build on.
 | M1146 | MoonRay MaterialX Golden Recording | todo | - |  | E14 |  |  | [M1146-moonray-materialx-golden-recording.md](PLAN/MILESTONES/M1146-moonray-materialx-golden-recording.md) |
 | M1147 | Traced ZDefocus Slower On GPU | todo | M294, M1057 |  | E24 |  |  | [M1147-traced-zdefocus-slower-on-gpu.md](PLAN/MILESTONES/M1147-traced-zdefocus-slower-on-gpu.md) |
 | M1148 | Volume Scatter Colour Field | todo | M896 |  | E22 | F70 |  | [M1148-volume-scatter-colour-field.md](PLAN/MILESTONES/M1148-volume-scatter-colour-field.md) |
-| M1149 | Node Label Font Size In Points | todo | | | | |  | [M1149-node-label-font-size-in-points.md](PLAN/MILESTONES/M1149-node-label-font-size-in-points.md) |
+| M1149 | Node Label Font Size In Points | todo | M1133 | | | |  | [M1149-node-label-font-size-in-points.md](PLAN/MILESTONES/M1149-node-label-font-size-in-points.md) |
 | M1150 | Cinema And Anamorphic Lenses On Main | done | - | natron-executor-6 | E24 | |  | [M1150-cinema-and-anamorphic-lenses-on-main.md](PLAN/MILESTONES/M1150-cinema-and-anamorphic-lenses-on-main.md) |
 | M1151 | LensFlare Biconic Surfaces | doing | M1150 | natron-executor-6 | E24 | F31 |  | [M1151-lensflare-biconic-surfaces.md](PLAN/MILESTONES/M1151-lensflare-biconic-surfaces.md) |
 | M1152 | LensFlare Depth Layer Detection | done | - | natron-executor-6 | E24 | F31 |  | [M1152-lensflare-depth-layer-detection.md](PLAN/MILESTONES/M1152-lensflare-depth-layer-detection.md) |
-| M1153 | Shader View Placeholder Parity | todo |  |  |  |  |  | [M1153-shader-view-placeholder-parity.md](PLAN/MILESTONES/M1153-shader-view-placeholder-parity.md) |
-| M1154 | Shared Material Builder Base | todo |  |  |  |  |  | [M1154-shared-material-builder-base.md](PLAN/MILESTONES/M1154-shared-material-builder-base.md) |
-| M1155 | USDDiff Node | todo |  |  |  |  |  | [M1155-usddiff-node.md](PLAN/MILESTONES/M1155-usddiff-node.md) |
+| M1153 | Shader View Placeholder Parity | todo | M1080, M1084 |  |  |  |  | [M1153-shader-view-placeholder-parity.md](PLAN/MILESTONES/M1153-shader-view-placeholder-parity.md) |
+| M1154 | Shared Material Builder Base | todo | M1080 |  |  |  |  | [M1154-shared-material-builder-base.md](PLAN/MILESTONES/M1154-shared-material-builder-base.md) |
+| M1155 | USDDiff Node | todo | M578 |  |  |  |  | [M1155-usddiff-node.md](PLAN/MILESTONES/M1155-usddiff-node.md) |
 | M1156 | Patent Lens Corrections | todo | - |  | E24 |  |  | [M1156-three-patent-lenses-out-of-focus.md](PLAN/MILESTONES/M1156-three-patent-lenses-out-of-focus.md) |
 | M1157 | Stale GUI Script Expectations | todo | - |  | E14 |  |  | [M1157-stale-gui-script-expectations.md](PLAN/MILESTONES/M1157-stale-gui-script-expectations.md) |
 | M1158 | Serialised Tracker Solves | todo | M489 |  | E14 |  |  | [M1158-serialised-tracker-solves.md](PLAN/MILESTONES/M1158-serialised-tracker-solves.md) |
@@ -1228,20 +1228,20 @@ future core work has solid ground to build on.
 | M1162 | GPU Map Range Recording | todo | M294 |  | E5 |  |  | [M1162-gpu-map-range-recording.md](PLAN/MILESTONES/M1162-gpu-map-range-recording.md) |
 | M1163 | Node Transforms In Viewer | doing | - | natron-executor-2 | E9 | F59 |  | [M1163-node-transforms-in-viewer.md](PLAN/MILESTONES/M1163-node-transforms-in-viewer.md) |
 | M1164 | Double-Click Edit Targets | todo | M1163 |  | E9 | F59 |  | [M1164-double-click-edit-targets.md](PLAN/MILESTONES/M1164-double-click-edit-targets.md) |
-| M1165 | Expose Remaining MoonRay Settings | todo |  |  |  |  |  | [M1165-expose-remaining-moonray-settings.md](PLAN/MILESTONES/M1165-expose-remaining-moonray-settings.md) |
+| M1165 | Expose Remaining MoonRay Settings | todo | M995 |  |  |  |  | [M1165-expose-remaining-moonray-settings.md](PLAN/MILESTONES/M1165-expose-remaining-moonray-settings.md) |
 | M1166 | Material Graph Names And Layout | doing | - | natron-executor-7 | E9 | F67 |  | [M1166-material-graph-names-and-layout.md](PLAN/MILESTONES/M1166-material-graph-names-and-layout.md) |
 | M1167 | Material Viewer Light Rotation And Shader Ball | doing | - | natron-executor-7 | E9 | F67 |  | [M1167-material-viewer-light-rotation-and-shader-ball.md](PLAN/MILESTONES/M1167-material-viewer-light-rotation-and-shader-ball.md) |
-| M1169 | Node Load Failure Crash | todo |  |  |  |  |  | [M1169-node-load-failure-crash.md](PLAN/MILESTONES/M1169-node-load-failure-crash.md) |
-| M1170 | Set Overlay Key Memo And Cycle Key | todo |  |  |  |  |  | [M1170-set-overlay-key-memo-and-cycle-key.md](PLAN/MILESTONES/M1170-set-overlay-key-memo-and-cycle-key.md) |
-| M1171 | Reset Keeps Other Projects' Stamps | todo |  |  |  |  |  | [M1171-reset-keeps-other-projects-stamps.md](PLAN/MILESTONES/M1171-reset-keeps-other-projects-stamps.md) |
+| M1169 | Node Load Failure Crash | todo | - |  |  |  |  | [M1169-node-load-failure-crash.md](PLAN/MILESTONES/M1169-node-load-failure-crash.md) |
+| M1170 | Set Overlay Key Memo And Cycle Key | todo | M940 |  |  |  |  | [M1170-set-overlay-key-memo-and-cycle-key.md](PLAN/MILESTONES/M1170-set-overlay-key-memo-and-cycle-key.md) |
+| M1171 | Reset Keeps Other Projects' Stamps | todo | M1086 |  |  |  |  | [M1171-reset-keeps-other-projects-stamps.md](PLAN/MILESTONES/M1171-reset-keeps-other-projects-stamps.md) |
 | M1172 | GUI Scripts Read Time-Sampled Geometry | done | - | natron-executor-4 |  |  |  | [M1172-gui-scripts-read-time-sampled-geometry.md](PLAN/MILESTONES/M1172-gui-scripts-read-time-sampled-geometry.md) |
 | M1168 | Gate Flakes Round 5 | doing | - | natron-executor-4 |  |  |  | [M1168-gate-flakes-round-5.md](PLAN/MILESTONES/M1168-gate-flakes-round-5.md) |
 | M1173 | MoonRay Closure Shaders | todo | - |  | E9 | F71 |  | [M1173-moonray-closure-shaders.md](PLAN/MILESTONES/M1173-moonray-closure-shaders.md) |
 | M1174 | MoonRay Closure Translation | todo | M1173 |  | E9 | F71 |  | [M1174-moonray-closure-translation.md](PLAN/MILESTONES/M1174-moonray-closure-translation.md) |
 | M1175 | MoonRay Height To Normal | todo | - |  | E9 | F71 |  | [M1175-moonray-height-to-normal.md](PLAN/MILESTONES/M1175-moonray-height-to-normal.md) |
 | M1176 | Superseded Cooks Keep Failures | todo | M1160 |  | E26 |  |  | [M1176-superseded-cooks-keep-failures.md](PLAN/MILESTONES/M1176-superseded-cooks-keep-failures.md) |
-| M1177 | Served Volume Refresh Race | todo |  |  |  |  |  | [M1177-served-volume-refresh-race.md](PLAN/MILESTONES/M1177-served-volume-refresh-race.md) |
-| M1178 | Projection Sample Keys Wait For Knob Writes | todo |  |  |  |  |  | [M1178-projection-sample-keys-wait-for-knob-writes.md](PLAN/MILESTONES/M1178-projection-sample-keys-wait-for-knob-writes.md) |
+| M1177 | Served Volume Refresh Race | todo | M941 |  |  |  |  | [M1177-served-volume-refresh-race.md](PLAN/MILESTONES/M1177-served-volume-refresh-race.md) |
+| M1178 | Projection Sample Keys Wait For Knob Writes | todo | M833, M499, M500 |  |  |  |  | [M1178-projection-sample-keys-wait-for-knob-writes.md](PLAN/MILESTONES/M1178-projection-sample-keys-wait-for-knob-writes.md) |
 | M1179 | Ctest Longest-First Order | doing | - | natron-executor-8 | E2 |  |  | [M1179-ctest-longest-first-order.md](PLAN/MILESTONES/M1179-ctest-longest-first-order.md) |
 | M1180 | Heavy Ctest Tier | doing | - | natron-executor-8 | E2 |  |  | [M1180-heavy-ctest-tier.md](PLAN/MILESTONES/M1180-heavy-ctest-tier.md) |
 | M1181 | Debug Test Time Budget | todo | M1180 |  | E2 |  |  | [M1181-debug-test-time-budget.md](PLAN/MILESTONES/M1181-debug-test-time-budget.md) |

@@ -1229,6 +1229,8 @@ future core work has solid ground to build on.
 | M1163 | Node Transforms In Viewer | todo | - |  | E9 | F59 |  | [M1163-node-transforms-in-viewer.md](PLAN/MILESTONES/M1163-node-transforms-in-viewer.md) |
 | M1164 | Double-Click Edit Targets | todo | M1163 |  | E9 | F59 |  | [M1164-double-click-edit-targets.md](PLAN/MILESTONES/M1164-double-click-edit-targets.md) |
 | M1165 | Expose Remaining MoonRay Settings | todo |  |  |  |  |  | [M1165-expose-remaining-moonray-settings.md](PLAN/MILESTONES/M1165-expose-remaining-moonray-settings.md) |
+| M1166 | Material Graph Names And Layout | todo | - |  | E9 | F67 |  | [M1166-material-graph-names-and-layout.md](PLAN/MILESTONES/M1166-material-graph-names-and-layout.md) |
+| M1167 | Material Viewer Light Rotation And Shader Ball | todo | - |  | E9 | F67 |  | [M1167-material-viewer-light-rotation-and-shader-ball.md](PLAN/MILESTONES/M1167-material-viewer-light-rotation-and-shader-ball.md) |
 
 # Epics
 
@@ -1339,7 +1341,7 @@ future core work has solid ground to build on.
 | F64 | Display Rendering And Print | open | natron-executor-1 |  | feature/f64-display-rendering-and-print | Form pictures from scene-linear data with the open-display-transform DRTs, looks and camera converters, and preview prints with a soft proof, accepted in one UAT. |
 | F65 | Edit Mode | landed | natron-executor-3 |  | feature/f65-edit-mode | Rename global mode to Edit Mode, show the live value, a sliding ruler and the gearing while dragging, make knob labels selectable and draggable, and pick knobs from a pie menu, accepted in one UAT. |
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
-| F67 | Material Editing | shipping | natron-executor-7 | uat | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, swap an assigned material for another, and view any shader node on a UV tile, sphere or ball, accepted in one UAT. |
+| F67 | Material Editing | shipping | natron-executor-7 |  | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, swap an assigned material for another, and view any shader node on a UV tile, sphere or ball, accepted in one UAT. |
 | F68 | Geometry USD Bridge Fixes | shipping | natron-executor-3 | uat | feature/f68-geometry-usd-bridge-fixes | Take a USD asset through geometry and back without crashes or lost data: a viewer that survives the switch, right normals on mixed meshes, layered export with the geometry in it, and deletes that stick, accepted in one UAT on Tantive IV. |
 | F69 | Vector Icons | open |  |  | feature/f69-vector-icons | Draw every node and interface icon from SVG in one line style with colour accents, sharp at every node graph zoom. |
 | F70 | High-Res Pyro Looks | open |  |  | feature/f70-high-res-pyro-looks | Show Pyro at near-production quality: a lookdev stage plus chimney smoke, campfire, gasoline explosion and coloured dust toolsets. Waits for F35 - Pyro to land. |

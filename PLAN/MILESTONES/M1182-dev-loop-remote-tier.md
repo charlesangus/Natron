@@ -92,7 +92,7 @@ Suites are the `--tests` regex plus every suite defined in a test source the bra
 
 After the merge, file an `info` inbox entry asking `/cat-plan` to add `--quick` to the Context line on remote builds.
 
-- [ ] M1182.P2.T4 — Let partial-target ctest runs skip unbuilt suites
+- [x] M1182.P2.T4 — Let partial-target ctest runs skip unbuilt suites
   - files: cmake/NatronGtestSuites.cmake, Tests/SuiteProperties.cmake
   - size: M
   - approach: The not-built branch of each registration include records its target in NATRON_GTEST_SUITES_NOT_BUILT; SuiteProperties.cmake routes every suite guard through one helper that fails on a missing suite only when that list is empty, and skips it otherwise.

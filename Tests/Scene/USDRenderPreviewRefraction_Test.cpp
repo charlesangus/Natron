@@ -423,6 +423,27 @@ protected:
         return writeScene("primvar.usda", text, &scene) && renderScene(renderer, scene, rgba);
     }
 
+    bool renderIorFromPrimvar(const std::string& renderer,
+                              const char* ior,
+                              std::vector<float>* rgba)
+    {
+        std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n";
+        text += "over \"World\"\n{\n";
+        text += std::string("    over \"Ball\"\n    {\n        float primvars:glassIor = ") + ior + " (\n";
+        text += "            interpolation = \"constant\"\n        )\n    }\n";
+        text += "    over \"Looks\"\n    {\n        over \"Glass\"\n        {\n";
+        text += "            def Shader \"Ior\"\n            {\n";
+        text += "                uniform token info:id = \"UsdPrimvarReader_float\"\n";
+        text += "                string inputs:varname = \"glassIor\"\n";
+        text += "                float outputs:result\n            }\n";
+        text += "            over \"Surface\"\n            {\n";
+        text += "                float inputs:ior.connect = </World/Looks/Glass/Ior.outputs:result>\n";
+        text += "            }\n        }\n    }\n}\n";
+        std::string scene;
+
+        return writeScene("primvarIor.usda", text, &scene) && renderScene(renderer, scene, rgba);
+    }
+
     bool renderScene(const std::string& renderer,
                      const std::string& scene,
                      std::vector<float>* rgba)
@@ -595,6 +616,26 @@ TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedOpacityOfOneIsOpaque)
     std::vector<float> rgba;
     ASSERT_TRUE(renderOpacityFromPrimvar(kCyclesRendererId, "1", &rgba));
     expectOpaque(rgba);
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedIorRefracts)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorFromPrimvar(kCyclesRendererId, "1.5", &rgba));
+    expectRefracted(rgba);
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedIorOfOneIsPlainTransparency)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorFromPrimvar(kCyclesRendererId, "1", &rgba));
+    expectSeenStraightThrough(rgba);
 }
 
 TEST_F(USDRenderCyclesPreviewRefractionTest, EmissionSurvivesRefraction)
@@ -799,6 +840,26 @@ TEST_F(USDRenderMoonRayPreviewRefractionTest, AnIorOfOneIsPlainTransparency)
     }
     std::vector<float> rgba;
     ASSERT_TRUE(render(kMoonRayRendererId, kIorOne, &rgba));
+    expectSeenStraightThrough(rgba);
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, ConnectedIorRefracts)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorFromPrimvar(kMoonRayRendererId, "1.5", &rgba));
+    expectRefracted(rgba);
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, ConnectedIorOfOneIsPlainTransparency)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorFromPrimvar(kMoonRayRendererId, "1", &rgba));
     expectSeenStraightThrough(rgba);
 }
 

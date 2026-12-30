@@ -45,7 +45,7 @@ The `heavy` list is explicit and measured. It is seeded with every suite over 45
   - approach: Add `NATRON_CTEST_LABEL` (becomes `-L`) and `NATRON_CTEST_LABEL_EXCLUDE` (becomes `-LE`). Forward both into the container next to `NATRON_CTEST_REGEX`. Apply them to the run and to the `--rerun-failed` pass. Pass the same filters to `ctest-costs.py assign`, through new `--label`/`--label-exclude` arguments, so shard numbering lists only tests the run will execute. Document both in the header.
   - verify: In a configured tree, `NATRON_CTEST_LABEL_EXCLUDE=heavy` with `NATRON_CTEST_SHARD=1/2` and `2/2` together cover exactly the `ctest -N -LE heavy` set, each test once. `NATRON_CTEST_LABEL=heavy` runs only heavy suites. Unset, behaviour is unchanged.
   - size: M
-- [ ] M1180.P1.T3 — Exclude heavy suites from PR CI
+- [x] M1180.P1.T3 — Exclude heavy suites from PR CI
   - files: .github/workflows/ci.yml (ctest job's `Run ctest suite (debug)` step, around lines 431-440), tools/ci/summary.sh
   - approach: Set `NATRON_CTEST_LABEL_EXCLUDE: heavy` on the PR CI ctest step only. When the variable is set, summary.sh adds one line: "N heavy suites skipped; remote gates and nightly run them". Leave remote-build.yml, nightly.yml and release.yml unfiltered.
   - verify: actionlint passes. A grep shows `NATRON_CTEST_LABEL_EXCLUDE` only in ci.yml and test.sh. Running summary.sh locally against a ctest-stdout.log prints the skipped line.

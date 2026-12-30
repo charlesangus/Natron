@@ -279,7 +279,7 @@ future core work has solid ground to build on.
 | M385 | OpenNucleon Code Rename | todo | M157, M383, M384 |  | E20 | F17 | | [M385-opennucleon-code-rename.md](PLAN/MILESTONES/M385-opennucleon-code-rename.md) |
 | M386 | Nucleon Branding And Packaging | todo | M382, M385 |  | E20 | F17 | | [M386-nucleon-branding-and-packaging.md](PLAN/MILESTONES/M386-nucleon-branding-and-packaging.md) |
 | M387 | Dev Infrastructure Rename | todo | M385 |  | E20 | F17 | | [M387-dev-infrastructure-rename.md](PLAN/MILESTONES/M387-dev-infrastructure-rename.md) |
-| M388 | Docs Site Scaffold | doing | - | natron-executor-3 | E21 | |  | [M388-docs-site-scaffold.md](PLAN/MILESTONES/M388-docs-site-scaffold.md) |
+| M388 | Docs Site Scaffold | doing | - | natron-executor-3 | E21 | | response | [M388-docs-site-scaffold.md](PLAN/MILESTONES/M388-docs-site-scaffold.md) |
 | M389 | Node Reference Export | todo | M388 |  | E21 | | | [M389-node-reference-export.md](PLAN/MILESTONES/M389-node-reference-export.md) |
 | M390 | Python API Reference | todo | M388 |  | E21 | | | [M390-python-api-reference.md](PLAN/MILESTONES/M390-python-api-reference.md) |
 | M391 | In-App Docs Bundle | todo | M386, M389, M390 |  | E21 | | | [M391-in-app-docs-bundle.md](PLAN/MILESTONES/M391-in-app-docs-bundle.md) |
@@ -1368,6 +1368,8 @@ future core work has solid ground to build on.
 | F71 | MaterialX Closures And Bumps | open | natron-executor-5 |  | feature/f71-materialx-closures-and-bumps | Render production MaterialX built from BSDFs and height-driven bumps, such as Blender exports, in Cycles and MoonRay without the magenta fallback, accepted in one UAT on the Tantive IV. |
 
 # Open questions
+
+- **M388 - Docs Site Scaffold (natron-executor-3, 2026-12-30):** does the widened UI Tour (sent as rendered sections) meet the second-round feedback, and should the node-graph shots be cropped to the graph pane? On approval the PM merges main, marks PR #684 ready and merges.
 
 
 

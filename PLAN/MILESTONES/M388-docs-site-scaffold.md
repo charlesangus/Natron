@@ -112,7 +112,7 @@ Context:
   - verify: as P2.T4; the Edit Mode steps were followed in the running app.
   - size: M
 
-- [ ] M388.P2.T6 — Second UI Tour pass: wider feature survey, clean Edit Mode shots
+- [x] M388.P2.T6 — Second UI Tour pass: wider feature survey, clean Edit Mode shots
   - files: `docs/user/content/getting-started/ui-tour.md`, `docs/user/content/getting-started/first-comp.md`, `tools/docs/screenshots/scenes/*.py`, `docs/user/content/img/getting-started/*.png`
   - approach: A consultant surveys the fork's differentiating features (user's list: USD stage structure following the graph, Kiss mode, vertical nodes, port nodes, the Tab menu, native geometry/pyro/particles; plus whatever else the source and the done milestones show). An implementer restructures the UI Tour around the chosen set, adds scenes, and reshoots both Edit Mode scenes so the trackball sits over a plain image, not the ColorWheel.
   - verify: `capture.sh` writes every getting-started scene; `tools/docs/build.sh --out build/docs/site` passes; rendered pages sent to the user.
@@ -140,3 +140,4 @@ Context:
 - 2026-12-30 — P2.T4/T5 landed together in f258356acd (shared scene helpers and README). Captured locally under Xvfb against main nightly 52670026094; all 11 getting-started scenes pass and stay under 300 KB; strict build passes. Edit Mode's reveal and hint block are frameless top-level windows that the window grab missed; the harness now composites them. ui-tour-gpu needed a larger viewer: regions need at least 256x256 rendered pixels.
 - 2026-12-30 — Second-round feedback (user): the Edit Mode trackball drawn over the ColorWheel reads as doubled; reshoot it over a plain image. UI Tour needs a deeper survey of differentiating features, including USD stage structure following the node graph automatically, Kiss mode, vertical nodes, port nodes, the improved Tab menu, and native geometry, pyro and particles (P2.T6).
 - 2026-12-30 — UI Tour structure (user): the consultant's five-section plan (node graph, panels, 3D and USD, networks, geometry and simulation) is approved, with DeepSample cut and diff/merge and Live Session added as key differentiators.
+- 2026-12-30 — P2.T6 landed in 8b6f15b578: all 24 getting-started scenes capture against nightly 52670026094; strict build passes. The nightly predates the propertiesBinWrapper object name, so right_pane() also matches the bin's named children. Live Session and pipe gestures are text only (a Live Session shot needs two app instances).

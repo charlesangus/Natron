@@ -56,19 +56,19 @@ Give our MoonRay fork one material shader per MaterialX closure, so a tree of BS
 - [ ] M1173.P2.T1 — Combiners and the surface root
   - files: moonray fork `dso/material/CMakeLists.txt` and one new directory per class (`.json`, `.cc`, `.ispc`), following `dso/material/RaySwitch`
   - approach: input names match the nodedefs. Children are material-typed scene objects and are shaded through `moonray::shading::shade`. `mix` uses branches weighted 1−m and m; `layer` shades `top`, then `base` under it; `add` uses sibling branches of weight 1; `multiply` is one weighted branch. `ND_surface` takes an emission colour in place of an EDF, implements presence from opacity and sets thin geometry. `ND_mix_surfaceshader` also mixes its children's presence. Declare label and required attributes as the existing materials do.
-  - verify: the fork builds; each class loads and lists its attributes in the image's DSO check; the renders are covered by M1173.P3.T1.
+  - verify: the fork builds; each class loads and lists its attributes; in the fork's harness a mix, a layer and a multiply of plain lobes give the expected scales.
   - size: L
 
 - [ ] M1173.P2.T2 — Diffuse, translucent and sheen shaders
   - files: moonray fork `dso/material/` new directories for `ND_oren_nayar_diffuse_bsdf`, `ND_burley_diffuse_bsdf`, `ND_translucent_bsdf`, `ND_sheen_bsdf`
   - approach: map each onto the component M1173.P1.T2's table gives (Oren-Nayar, Lambertian transmission, velvet), scalar and ISPC. `weight` and `color` are bindable. `normal` is a NormalMap input like `DwaBaseMaterial`'s `input_normal`, and unset means the shading normal.
-  - verify: the fork builds and each class loads; the renders are covered by M1173.P3.T1.
+  - verify: the fork builds, each class loads, and its lobes match the task's mapping in a one-hit check in the fork's harness.
   - size: L
 
 - [ ] M1173.P2.T3 — Dielectric, conductor and Schlick shaders
   - files: moonray fork `dso/material/` new directories for `ND_dielectric_bsdf`, `ND_conductor_bsdf`, `ND_generalized_schlick_bsdf`
   - approach: map onto the microfacet BRDF, BTDF and BSDF components, choosing by `scatter_mode` (R, T, RT) and using the isotropic form when both roughnesses match. `roughness` is a vector2 as in MaterialX, `ior` and `extinction` are bindable colours on the conductor, and `tangent` sets the shading tangent. A top dielectric must attenuate what lies under it by its Fresnel. Square or don't square roughness to match MaterialX's alpha.
-  - verify: the fork builds and each class loads; the renders are covered by M1173.P3.T1.
+  - verify: the fork builds, each class loads, and its lobes match the task's mapping in a one-hit check in the fork's harness.
   - size: L
 
 - [ ] M1173.P2.T4 — Subsurface shader and artistic IOR map
@@ -89,7 +89,7 @@ Give our MoonRay fork one material shader per MaterialX closure, so a tree of BS
   - files: `tools/shaders/generate_moonray_manifest.py`, `Engine/Nodes/Scene/Shaders/manifest/moonray.json`, `tools/release/stage-bundle.sh`
   - approach: the manifest generator skips classes starting with `ND_`; confirm that covers materials as well as maps and regenerate for the new pin. The bundle check compares `ND_*` counts, so confirm the new files are copied.
   - verify: `check_manifest_drift.sh` passes; no `ND_*` class appears in the manifest; the staged bundle holds the new DSOs.
-  - size: S
+  - size: M
 
 **Verification gate:** the dev image builds on the new pin; the release gate is green; `USDRenderMoonRayClosures_Test` passes in scalar and vectorized modes; every existing `USDRenderMoonRay*` golden passes without re-recording, which shows the builder change leaves other materials alone.
 

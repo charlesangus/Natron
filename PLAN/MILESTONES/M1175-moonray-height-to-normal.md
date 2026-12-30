@@ -46,7 +46,7 @@ Translate MaterialX's `ND_heighttonormal_vector3` for MoonRay, so height-driven 
   - files: `Tests/fixtures/mtlx/coverage-moonray.json`, `Tests/Scene/MtlxCoverage_Test.cpp`, `Engine/Nodes/Scene/docs/MaterialX.md` (MoonRay section)
   - approach: remove the nodedef from the unsupported list. Use the conditional entry M1082.P1.T3 of M1082 - Cycles Height To Normal adds if it has merged; otherwise add one saying the height must come from UVs. Describe the limit and the cost in the docs.
   - verify: `MtlxCoverage_Test` passes, and fails if the entry is dropped.
-  - size: S
+  - size: M
 
 ## Phase 1175.2: Proof
 

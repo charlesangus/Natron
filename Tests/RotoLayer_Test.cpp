@@ -680,6 +680,7 @@ TEST_F(RotoLayerTest, RotoPaintToolbarKnobsKeepTheirNamesAndOrder)
         "CloneToolButton/RevealTool",
         "EffectToolButton",
         "EffectToolButton/BlurTool",
+        "EffectToolButton/SharpenTool",
         "EffectToolButton/SmearTool",
         "MergeToolButton",
         "MergeToolButton/DodgeTool",

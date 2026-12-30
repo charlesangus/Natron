@@ -482,6 +482,19 @@ RotoPaintBrushKnobs::createToolKnobs(EffectInstance* host,
             blurAction = tool;
         }
         {
+            KnobButtonPtr tool = AppManager::createKnob<KnobButton>(host, trBrush(kRotoUIParamSharpenToolButtonActionLabel));
+            tool->setName(kRotoUIParamSharpenToolButtonAction);
+            tool->setHintToolTip(trBrush(kRotoUIParamSharpenToolButtonActionHint));
+            tool->setCheckable(true);
+            tool->setDefaultValue(false);
+            tool->setSecretByDefault(true);
+            tool->setEvaluateOnChange(false);
+            tool->setIconLabel(NATRON_ICONS_PATH "lucide/focus.svg");
+            tool->setIsPersistent(false);
+            effectToolButton->addKnob(tool);
+            sharpenAction = tool;
+        }
+        {
             KnobButtonPtr tool = AppManager::createKnob<KnobButton>(host, trBrush(kRotoUIParamSmearToolButtonActionLabel));
             tool->setName(kRotoUIParamSmearToolButtonAction);
             tool->setHintToolTip(trBrush(kRotoUIParamSmearToolButtonActionHint));
@@ -607,6 +620,8 @@ RotoPaintInteract::getToolForAction(const KnobButtonPtr& k,
         *tool = eRotoToolReveal;
     } else if (k == blurAction.lock()) {
         *tool = eRotoToolBlur;
+    } else if (k == sharpenAction.lock()) {
+        *tool = eRotoToolSharpen;
     } else if (k == smearAction.lock()) {
         *tool = eRotoToolSmear;
     } else if (k == dodgeAction.lock()) {

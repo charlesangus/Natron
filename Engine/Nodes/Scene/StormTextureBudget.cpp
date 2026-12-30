@@ -1067,9 +1067,6 @@ noteCurrentGLContext()
     if (glGetString(GL_VERSION)) {
         const GLubyte* renderer = glGetString(GL_RENDERER);
         g_softwareRenderer = renderer && gpuRendererIsSoftware(reinterpret_cast<const char*>(renderer));
-        if (g_softwareRenderer) {
-            limitAnisotropyForSoftwareGL();
-        }
     }
     if (memory.totalBytes) {
         g_videoMemoryBytes = memory.totalBytes;

@@ -3364,7 +3364,6 @@ meanAround(const std::vector<float>& rgba,
     }
 }
 
-// Sets the GPU texture budget for its lifetime.
 class FixedTextureBudget {
 public:
     explicit FixedTextureBudget(int megabytes)

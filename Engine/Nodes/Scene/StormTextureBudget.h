@@ -85,8 +85,7 @@ void noteCurrentGLContext();
  * user set in HGI_MAX_ANISOTROPY. For software GL renderers: llvmpipe returns NaN from an
  * anisotropic sample whose coordinates do not change across the pixel, as on a mesh without st.
  * OpenUSD reads the limit once, at the first sampler made, and setenv races with getenv on other
- * threads, so call it on the main thread before any Storm engine exists when possible.
- * noteCurrentGLContext() calls it too, for a software renderer found only then.
+ * threads, so call it only during startup, before other threads and any Storm engine exist.
  **/
 void limitAnisotropyForSoftwareGL();
 

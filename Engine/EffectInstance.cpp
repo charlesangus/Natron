@@ -6476,6 +6476,17 @@ EffectInstance::hasMetadataInCache(U64 hash,
 }
 
 bool
+EffectInstance::hasRangeMetadataSummaryInCache(U64 hash,
+                                               ViewIdx view,
+                                               double min,
+                                               double max) const
+{
+    std::vector<NodeMetadataConstPtr> answers;
+
+    return _imp->actionsCache->getRangeMetadataSummary(hash, view, min, max, &answers);
+}
+
+bool
 EffectInstance::isRegionOfDefinitionInfinite(double time,
                                              ViewIdx view)
 {
@@ -9609,6 +9620,7 @@ EffectInstance::getMetadataOverRange(ViewIdx view,
     summary.max = max;
     // Kept only if every time's answer belongs to the hash it is kept under.
     bool belongs = true;
+    const ProvisionalActionResultsScope provisionalScope;
     forEachTimeInRange(min, max, [&](double t) {
         U64 answerHash = 0;
         NodeMetadataConstPtr answer = getMetadata(t, view, &answerHash);
@@ -9623,7 +9635,7 @@ EffectInstance::getMetadataOverRange(ViewIdx view,
         }
         summary.answers.push_back(answer);
     });
-    if (belongs) {
+    if (belongs && !provisionalScope.provisional()) {
         _imp->actionsCache->setRangeMetadataSummary(hash, summary, generation);
     }
     *answers = summary.answers;

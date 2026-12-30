@@ -2884,6 +2884,9 @@ public:
     // Whether getMetadata() answers at hash/time/view from the actions cache, without deriving.
     bool hasMetadataInCache(U64 hash, double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
+    // Whether getMetadataOverRange() answers [min, max] in view under hash from the actions cache, without deriving.
+    bool hasRangeMetadataSummaryInCache(U64 hash, ViewIdx view, double min, double max) const WARN_UNUSED_RETURN;
+
     /**
      * @brief Whether getRegionOfDefinition_public() answers at hash/time/scale/view without computing: the RoD, empty
      * or not, is cached, or it failed within this thread's RegionOfDefinitionFailureScope.

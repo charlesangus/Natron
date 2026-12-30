@@ -68,6 +68,7 @@
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
 #include "FlatExrReader.h"
+#include "OfxTestPlugins/natronTest/NatronTestPluginIDs.h"
 #ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
 #endif
@@ -5173,6 +5174,45 @@ TEST_F(USDRenderFirstRenderTest, TheFirstWriteRenderHasTheFormatTheSettingsName)
     EXPECT_EQ(180, format.height());
     // The render read the settings and built frame 1's prim-id table, so the answer is complete.
     EXPECT_TRUE(mainThreadMetadataKept(node)) << "a complete metadata answer was not cached";
+}
+
+// A consumer reading frames 1 to 2 of the render widens its input over the range, through a summary
+// the actions cache keeps under the render's hash; one built from provisional answers would be
+// read again by the render thread under that same hash.
+TEST_F(USDRenderFirstRenderTest, ARangeSummaryOfProvisionalAnswersIsNotCached)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+    NodePtr window = createNode(QString::fromUtf8(kNatronTestFrameWindowPluginID));
+    ASSERT_TRUE(window != nullptr);
+    KnobIntPtr frameRange = std::dynamic_pointer_cast<KnobInt>(window->getKnobByName(kNatronTestFrameWindowParamFrameRange));
+    KnobBoolPtr absolute = std::dynamic_pointer_cast<KnobBool>(window->getKnobByName(kNatronTestFrameWindowParamAbsolute));
+    ASSERT_TRUE(frameRange && absolute);
+    absolute->setValue(true);
+    frameRange->setValue(1, ViewSpec::all(), 0);
+    frameRange->setValue(2, ViewSpec::all(), 1);
+    {
+        SceneWorker::InteractiveRender holdSettingsReads;
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 320, 180));
+        connectNodes(node, window, 0, true);
+        const EffectInstancePtr windowEffect = window->getEffectInstance();
+        const FramesNeededMap needed = windowEffect->getFramesNeeded_public(windowEffect->getRenderHash(), 1., ViewIdx(0), 0);
+        const FramesNeededMap::const_iterator source = needed.find(0);
+        ASSERT_TRUE(source != needed.end());
+        const FrameRangesMap::const_iterator ranges = source->second.find(ViewIdx(0));
+        ASSERT_TRUE(ranges != source->second.end());
+        ASSERT_EQ(1u, ranges->second.size());
+        ASSERT_EQ(1., ranges->second[0].min);
+        ASSERT_EQ(2., ranges->second[0].max);
+
+        EXPECT_TRUE(windowEffect->getMetadata(1., ViewIdx(0)) != nullptr);
+        U64 hash = 0;
+        EXPECT_TRUE(node->getEffectInstance()->getMetadata(1., ViewIdx(0), &hash) != nullptr);
+        ASSERT_NE(0u, hash) << "the metadata answer was never validated";
+        EXPECT_FALSE(node->getEffectInstance()->hasRangeMetadataSummaryInCache(hash, ViewIdx(0), 1., 2.)) << "the range summary of provisional answers was cached";
+    }
 }
 
 TEST_F(USDRenderFirstRenderTest, TheFirstWriteRenderWithoutASettingsPrimHasTheProjectFormat)

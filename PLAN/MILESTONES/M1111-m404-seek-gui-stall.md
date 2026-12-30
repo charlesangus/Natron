@@ -17,7 +17,7 @@ Follow-up from M1015 - Gate Flakes Round 3. With the kept-frame sync fixed (a226
   - approach: env file per the m364_cancel_responsiveness.environment pattern: NATRON_STALL_LOG=stderr, NATRON_STALL_THRESHOLD_MS=50, NATRON_STALL_STACKS=all (diagnostic only), NATRON_MAIN_HEARTBEAT=1. In [seek] and [cancel] print time.monotonic() NOTEs at heartbeat start, jump, seek back, sync seen; record when the longest Python gap happened; report the native heartbeat (natronMainGapMaxMs / natronMainGapsOver100, as m336_reopen_teardown.py:115-133) and the natronSceneMainWaitMaxMs change. Checks unchanged.
   - verify: py_compile; one GUI-only rerun `build.sh --from-run <id> --gui Tests/gui/m404_geo_solver.py --gui-ref <full sha>` shows StallMonitor lines with stacks and phase NOTEs.
   - size: M
-- [ ] M1111.P1.T2 Write up the attribution
+- [x] M1111.P1.T2 Write up the attribution
   - files: .plan/PLAN/MILESTONES/M1111-m404-seek-gui-stall.md (Decisions)
   - approach: match StallMonitor stalls >= 50 ms to the phase NOTEs; name the main-thread frame and any lock holder; pick which of P2.T1-T4 applies, drop the rest.
   - verify: a Decisions entry naming the blocking frame with the run id.
@@ -25,22 +25,22 @@ Follow-up from M1015 - Gate Flakes Round 3. With the kept-frame sync fixed (a226
 
 ## Phase 1111.2: Fix (only the candidate P1 points to)
 
-- [ ] M1111.P2.T1 If it is TimeLineGui's cache-line rebuild: coalesce kept-frame refreshes and merge kept frames incrementally
+- [x] M1111.P2.T1 (dropped: P1.T2 attribution) If it is TimeLineGui's cache-line rebuild: coalesce kept-frame refreshes and merge kept frames incrementally
   - files: Gui/TimeLineGui.cpp, Engine/Nodes/Loop/GeoSolverEnd.cpp
   - approach: rebuild at most once per refresh interval while a solve reports; a kept-frame signal adds its frame without rescanning the viewer cache.
   - verify: no StallMonitor stall over 50 ms in m404 [seek]; kept-frame markers still on the timeline (screenshot).
   - size: M
-- [ ] M1111.P2.T2 If it is seek-time work in ViewerTab::onTimeLineTimeChanged waiting on a lock the solve holds: skip or make it lock-free
+- [x] M1111.P2.T2 (dropped: P1.T2 attribution) If it is seek-time work in ViewerTab::onTimeLineTimeChanged waiting on a lock the solve holds: skip or make it lock-free
   - files: Gui/ViewerTab10.cpp, Gui/ViewerTab.cpp, Engine/ViewerInstance*.cpp
   - approach: chosen from the P1 stack (layer/alpha combo refresh for geometry inputs, outputKeptFrame, showGeometryFrame).
   - verify: as P2.T1, plus the [seek] kept-frame check passes.
   - size: M
-- [ ] M1111.P2.T3 If it is the abort's main-thread tail (progressEnd / refreshViewersOfTheBody re-render): defer it and drop the re-render once the timeline left the solved frame
+- [x] M1111.P2.T3 (dropped: P1.T2 attribution) If it is the abort's main-thread tail (progressEnd / refreshViewersOfTheBody re-render): defer it and drop the re-render once the timeline left the solved frame
   - files: Engine/Nodes/Loop/GeoSolverEnd.cpp
   - approach: keep the queued-on-main rule (~487).
   - verify: as P2.T1.
   - size: M
-- [ ] M1111.P2.T4 If it is onSynced or the first Storm draw: move that work onto the viewport's render-thread path
+- [x] M1111.P2.T4 (dropped: P1.T2 attribution) If it is onSynced or the first Storm draw: move that work onto the viewport's render-thread path
   - files: Gui/SceneViewport.cpp
   - approach: threading change; opus.
   - verify: as P2.T1.
@@ -54,5 +54,12 @@ Follow-up from M1015 - Gate Flakes Round 3. With the kept-frame sync fixed (a226
 
 **Verification gate:** P1: one GUI-only rerun from an existing build. Fix: one remote gate with `--gui Tests/gui/m404_geo_solver.py`; [seek] and [cancel] stall checks pass at 100 ms on the first try, no StallMonitor stall >= 100 ms in either section.
 
+- [ ] M1111.P2.T6 Keep Storm frames from blocking main-thread presents on software GL
+  - files: Gui/SceneViewport.cpp (render thread ~15200; fence/compose ~16214, 17795, 23075), Tests/gui/m404_geo_solver.py
+  - approach: first A/B the cause cheaply (one GUI-only --from-run rerun with the skydome pass off or LP_NUM_THREADS=1 via the env file). Then fix: (b) skip HdxSkydomeTask when no dome light needs it, the cheap llvmpipe cost cut; and/or (a) pace render-thread submits while a main-thread repaint is pending, so Storm does not queue a frame ahead of the window swap. Keep the 100 ms bound.
+  - verify: m404's stall log shows no main-thread stall >= 50 ms with glXSwapBuffers in [seek] or [cancel]; native gap under 100 ms; m404 passes in the gate.
+  - size: L
+
 ## Decisions
 - Claimed 2026-12-27 by natron-executor-4 after M1015 merged. The [seek] heartbeat window spans the jump, the 3 s cook and the seek back, so the 119 ms gap is not yet attributed; existing StallMonitor (Gui/StallMonitor.h) and the native MainHeartbeat are used to attribute it on CI before any fix.
+- 2026-12-29 attribution (P1.T2, diag run 52130774642, 153/153 pass, max 61 ms in checked windows): every main-thread stall >= 50 ms in [seek] and [cancel] is the GUI thread in state S waiting in glXSwapBuffers (QWidgetRepaintManager::paintAndFlush -> QRhi::endFrame -> gallium cond_wait), while the NatronSceneRndr thread runs a Storm frame (UsdImagingGLEngine::Render -> HdxSkydomeTask / HdSt_RenderPass -> HgiGL submit) in the same llvmpipe rasterizer. natronSceneMainWaitMaxMs stayed 0 (no Natron lock). 90–98 ms swap-wait stalls recur through the whole log, so the 100–145 ms CI failures are that distribution's tail. P2.T1–T4 dropped; new P2.T6. Bound stays 100 ms: these are real blocks, not preemption.

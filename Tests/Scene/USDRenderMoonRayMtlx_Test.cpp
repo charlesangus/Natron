@@ -28,11 +28,13 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -41,6 +43,8 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <OpenImageIO/imageio.h>
 
 #include <QDir>
 #include <QString>
@@ -283,6 +287,17 @@ protected:
             return false;
         }
 
+        return renderStageFile(stage, kSize, rgba, render);
+    }
+
+    // Renders the stage file through kCamera at size x size pixels with MoonRay; *seconds, when
+    // given, gets the wall time of the render call alone. False after a gtest failure.
+    bool renderStageFile(const QString& stage,
+                         int size,
+                         RenderedPlane* rgba,
+                         NodePtr* render,
+                         double* seconds = nullptr)
+    {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
         *render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
@@ -306,22 +321,26 @@ protected:
         }
         connectNodes(read, settings, 0, true);
         connectNodes(settings, *render, 0, true);
-        if (!RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize)) {
+        if (!RenderSettingsTestUtils::configure(settings, kCamera, size, size)) {
             return false;
         }
 
         std::vector<RenderedPlane> planes;
         std::string error;
         TestWatchdog::setPhase("render");
-        const bool ok = renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize),
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        const bool ok = renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, size, size),
                                                std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error);
+        if (seconds) {
+            *seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        }
         TestWatchdog::setPhase("test body");
         if (!ok) {
             ADD_FAILURE() << error;
 
             return false;
         }
-        if ((planes.size() != 1u) || (planes[0].pixels.size() != (std::size_t)kSize * kSize * 4)) {
+        if ((planes.size() != 1u) || (planes[0].pixels.size() != (std::size_t)size * size * 4)) {
             ADD_FAILURE() << "no RGBA plane of the format's size";
 
             return false;
@@ -1326,4 +1345,367 @@ TEST_F(USDRenderMoonRayMtlxTerminalsTest, GoldenVolumeEdfEmitsIntoTheVolume)
     EXPECT_FALSE(hasWarning(render)) << messageOf(render);
     EXPECT_GT(channelMean(emitting, 0), channelMean(clear, 0) + kChangedMean);
     ProjectionTestUtils::matchGoldenCrop(emitting, RectI(0, 0, kSize, kSize), kGoldenVolumeEmission);
+}
+
+namespace {
+const char* const kHeightFixture = NATRON_TESTS_FIXTURES_DIR "/mtlx/height-to-normal.usda";
+const double kPi = 3.14159265358979323846;
+// Texels along the bump of the fixture image and of the one written for v: the translator's step.
+const int kHeightTexels = 256;
+// The sun's angle off the plane's normal, toward +u in the fixture and toward +v when turned.
+const double kSunTiltDegrees = 45.;
+// MaterialX's SOBEL_SCALE_FACTOR, by which heighttonormal divides the slope.
+const double kSlopeDivisor = 16.;
+// Big enough for the shading of the timed renders to outweigh the engine's start-up.
+const int kTimingSize = 512;
+
+// The fixture's World with body added to it.
+std::string
+heightStage(const std::string& body)
+{
+    return "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\n"
+           "def Xform \"World\" (\n    references = @"
+        + std::string(kHeightFixture) + "@</World>\n)\n{\n" + body + "}\n";
+}
+
+// The fixture's Bumped material with its Bump's scale and its Tiling of the UVs set, reading file
+// for its height when file is not empty.
+std::string
+bumpedOverrides(double scale,
+                double tiling,
+                const std::string& file = std::string())
+{
+    std::string body = "    over \"Looks\"\n    {\n        over \"Bumped\"\n        {\n"
+                       "            over \"Bump\"\n            {\n                float inputs:scale = "
+        + std::to_string(scale) + "\n            }\n"
+                                  "            over \"Tiling\"\n            {\n                float2 inputs:in2 = ("
+        + std::to_string(tiling) + ", " + std::to_string(tiling) + ")\n            }\n";
+    if (!file.empty()) {
+        body += "            over \"Height\"\n            {\n                asset inputs:file = @" + file + "@\n            }\n";
+    }
+    return body + "        }\n    }\n";
+}
+
+// Turns the sun from +u to +v, so that it lights the bump of a height that varies along v.
+const char* const kSunTowardV = "    over \"Sun\"\n    {\n        float3 xformOp:rotateXYZ = (-45, 0, 0)\n    }\n";
+
+// A float image of height(u, v), with v up as MaterialX reads it: row 0 of the file is v = 1.
+bool
+writeHeightImage(const std::string& path,
+                 int width,
+                 int height,
+                 const std::function<double(double, double)>& value)
+{
+    std::vector<float> pixels((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            pixels[(std::size_t)y * width + x] = (float)value((x + 0.5) / width, 1. - (y + 0.5) / height);
+        }
+    }
+    std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(path);
+    if (!out) {
+        ADD_FAILURE() << OIIO::geterror();
+        return false;
+    }
+    OIIO::ImageSpec spec(width, height, 1, OIIO::TypeDesc::FLOAT);
+    spec.attribute("compression", "zip");
+    if (!out->open(path, spec) || !out->write_image(OIIO::TypeDesc::FLOAT, pixels.data()) || !out->close()) {
+        ADD_FAILURE() << out->geterror();
+        return false;
+    }
+    return true;
+}
+
+// The green channel's mean over each line across the bump: per column when axis is 0, per row from
+// the bottom when it is 1. The frame spans the UVs [0, 1], so line i covers [i, i + 1] / size.
+std::vector<double>
+lineMeans(const RenderedPlane& plane,
+          int size,
+          int axis)
+{
+    std::vector<double> means((std::size_t)size, 0.);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            means[(std::size_t)(axis == 0 ? x : y)] += plane.pixels[((std::size_t)y * size + x) * 4 + 1];
+        }
+    }
+    for (double& mean : means) {
+        mean /= size;
+    }
+    return means;
+}
+
+std::vector<double>
+ratios(const std::vector<double>& bumped,
+       const std::vector<double>& flat)
+{
+    std::vector<double> out(bumped.size(), 0.);
+    for (std::size_t i = 0; i < bumped.size(); ++i) {
+        out[i] = flat[i] > 0. ? bumped[i] / flat[i] : 0.;
+    }
+    return out;
+}
+
+// The bumped plane's diffuse shading over the flat plane's, line by line, from MaterialX's
+// heighttonormal: the forward difference D of h = 0.5 + 0.5 sin(2 pi tiling u) over one texel of the
+// image, the tangent-space normal normalize(-k D, 0, 1) with k = scale / 16, and Lambert's cosine to
+// the tilted sun over its cosine to the flat normal, averaged over the UVs of each line.
+std::vector<double>
+expectedRatios(double scale,
+               double tiling,
+               int size)
+{
+    const double step = 1. / kHeightTexels;
+    const double tilt = kSunTiltDegrees * kPi / 180.;
+    const int perLine = 32;
+    std::vector<double> out((std::size_t)size, 0.);
+    for (int i = 0; i < size; ++i) {
+        double sum = 0.;
+        for (int j = 0; j < perLine; ++j) {
+            const double u = (i + (j + 0.5) / perLine) / size;
+            const double slope = 0.5 * (std::sin(2. * kPi * tiling * (u + step)) - std::sin(2. * kPi * tiling * u)) / step;
+            const double lean = -scale / kSlopeDivisor * slope;
+            sum += (lean * std::sin(tilt) + std::cos(tilt)) / (std::sqrt(1. + lean * lean) * std::cos(tilt));
+        }
+        out[(std::size_t)i] = sum / perLine;
+    }
+    return out;
+}
+
+double
+meanOf(const std::vector<double>& values)
+{
+    double sum = 0.;
+    for (double v : values) {
+        sum += v;
+    }
+    return values.empty() ? 0. : sum / (double)values.size();
+}
+
+std::size_t
+peakLine(const std::vector<double>& values)
+{
+    return (std::size_t)(std::max_element(values.begin(), values.end()) - values.begin());
+}
+
+// How far shading along the lines follows cos(2 pi tiling u): negative where it is darkest as the
+// height rises toward the sun.
+double
+risingFactor(const std::vector<double>& values,
+             double tiling)
+{
+    const double mean = meanOf(values);
+    double sum = 0.;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        sum += (values[i] - mean) * std::cos(2. * kPi * tiling * (i + 0.5) / (double)values.size());
+    }
+    return 2. * sum / (double)values.size();
+}
+
+// The ratios are deterministic up to the pixel filter's blur, which lowers a peak at tiling 4 by
+// about 0.002, and the texture filter's mip level, which can take the slope from a coarser level
+// whose chords lose under 1% of it; the tolerances leave room for both several times over, and
+// stay well under the bump's own effect (a mean of 0.88 and a peak of 1.40 at tiling 4).
+const double kMeanTolerance = 0.02;
+const double kPeakTolerance = 0.04;
+// A render and its mirror differ by the same filters, applied at different phases.
+const double kMirrorTolerance = 0.04;
+} // anon namespace
+
+class USDRenderMoonRayMtlxBumpTest
+    : public USDRenderMoonRayMtlxTest {
+protected:
+    bool renderHeight(const std::string& body,
+                      int size,
+                      RenderedPlane* rgba,
+                      NodePtr* render,
+                      double* seconds = nullptr)
+    {
+        HydraRender::releaseAllCpuEngines();
+        if (!_dir.isValid()) {
+            ADD_FAILURE() << "no temporary directory";
+
+            return false;
+        }
+        const QString stage = QDir(_dir.path()).filePath(QString::fromUtf8("height") + QString::number(_files) + QString::fromUtf8(".usda"));
+        ++_files;
+        if (!write(stage, heightStage(body))) {
+            ADD_FAILURE() << "cannot write the stage under " << _dir.path().toStdString();
+
+            return false;
+        }
+        return renderStageFile(stage, size, rgba, render, seconds);
+    }
+
+    // The shading of the plane bumped by scale at tiling, line by line along axis, over the flat
+    // plane's; empty after a gtest failure.
+    std::vector<double> bumpRatios(double scale,
+                                   double tiling,
+                                   int axis,
+                                   const std::string& extra,
+                                   const std::string& file,
+                                   const std::vector<double>& flat)
+    {
+        RenderedPlane rgba;
+        NodePtr render;
+        if (!renderHeight(bumpedOverrides(scale, tiling, file) + extra, kSize, &rgba, &render)) {
+            return std::vector<double>();
+        }
+        EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+        return ratios(lineMeans(rgba, kSize, axis), flat);
+    }
+
+    // The flat plane's shading along axis: the same network at a scale of zero.
+    std::vector<double> flatLines(int axis,
+                                  const std::string& extra,
+                                  const std::string& file)
+    {
+        RenderedPlane rgba;
+        NodePtr render;
+        if (!renderHeight(bumpedOverrides(0., 1., file) + extra, kSize, &rgba, &render)) {
+            return std::vector<double>();
+        }
+        EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+        const std::vector<double> lines = lineMeans(rgba, kSize, axis);
+        const double mean = meanOf(lines);
+        EXPECT_GT(mean, 0.02) << "the flat plane renders black";
+        for (double line : lines) {
+            EXPECT_NEAR(mean, line, 0.02 * mean) << "the flat plane is not evenly lit";
+        }
+        return lines;
+    }
+
+    // The mean and the peak against MaterialX's, and the sign of the lean: the normal tilts toward
+    // -grad h, as Cycles' bump does, so with the sun toward +u a positive scale darkens where the
+    // height rises toward +u, and the brightest line is where it falls fastest.
+    static void expectAnalytic(const std::vector<double>& measured,
+                               double scale,
+                               double tiling,
+                               const std::string& label)
+    {
+        ASSERT_EQ((std::size_t)kSize, measured.size()) << label;
+        const std::vector<double> expected = expectedRatios(scale, tiling, kSize);
+        EXPECT_NEAR(meanOf(expected), meanOf(measured), kMeanTolerance) << label;
+        EXPECT_NEAR(*std::max_element(expected.begin(), expected.end()), *std::max_element(measured.begin(), measured.end()), kPeakTolerance) << label;
+
+        const double rising = risingFactor(measured, tiling);
+        if (scale > 0.) {
+            EXPECT_LT(rising, 0.) << label << ": the bump leans toward +grad h";
+        } else {
+            EXPECT_GT(rising, 0.) << label << ": a negative scale does not lean toward +grad h";
+        }
+        EXPECT_NEAR(risingFactor(expected, tiling), rising, 0.25 * std::fabs(risingFactor(expected, tiling))) << label;
+
+        const int distance = std::abs((int)peakLine(expected) - (int)peakLine(measured));
+        const int wrapped = std::min(distance, kSize - distance);
+        EXPECT_LE(wrapped, (int)(kSize / (8. * tiling))) << label << ": the brightest line is " << peakLine(measured) << ", expected " << peakLine(expected);
+    }
+
+    // A negative scale is the positive one's bump half a period along.
+    static void expectMirrored(const std::vector<double>& positive,
+                               const std::vector<double>& negative,
+                               double tiling,
+                               const std::string& label)
+    {
+        ASSERT_EQ(positive.size(), negative.size()) << label;
+        const std::size_t half = (std::size_t)(positive.size() / (2. * tiling));
+        double worst = 0.;
+        for (std::size_t i = 0; i < positive.size(); ++i) {
+            worst = std::max(worst, std::fabs(negative[i] - positive[(i + half) % positive.size()]));
+        }
+        EXPECT_LT(worst, kMirrorTolerance) << label;
+    }
+};
+
+TEST_F(USDRenderMoonRayMtlxBumpTest, HeightAlongUShadesAsMaterialXAtUvScales1And4AndMirrorsWhenNegative)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::vector<double> flat = flatLines(0, std::string(), std::string());
+    ASSERT_EQ((std::size_t)kSize, flat.size());
+    for (double tiling : { 1., 4. }) {
+        const std::string label = "tiling " + std::to_string(tiling);
+        const std::vector<double> positive = bumpRatios(1., tiling, 0, std::string(), std::string(), flat);
+        expectAnalytic(positive, 1., tiling, label + ", scale 1");
+        const std::vector<double> negative = bumpRatios(-1., tiling, 0, std::string(), std::string(), flat);
+        expectAnalytic(negative, -1., tiling, label + ", scale -1");
+        expectMirrored(positive, negative, tiling, label);
+    }
+}
+
+// MoonRay's texcoord is (u, -v), which the translation corrects, so v gets its own check.
+TEST_F(USDRenderMoonRayMtlxBumpTest, HeightAlongVShadesAsMaterialXAndMirrorsWhenNegative)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::string file = QDir(_dir.path()).filePath(QString::fromUtf8("height-along-v.exr")).toStdString();
+    ASSERT_TRUE(writeHeightImage(file, 4, kHeightTexels, [](double, double v) {
+        return 0.5 + 0.5 * std::sin(2. * kPi * v);
+    }));
+    const std::vector<double> flat = flatLines(1, kSunTowardV, file);
+    ASSERT_EQ((std::size_t)kSize, flat.size());
+    const double tiling = 4.;
+    const std::vector<double> positive = bumpRatios(1., tiling, 1, kSunTowardV, file, flat);
+    expectAnalytic(positive, 1., tiling, "along v, scale 1");
+    const std::vector<double> negative = bumpRatios(-1., tiling, 1, kSunTowardV, file, flat);
+    expectAnalytic(negative, -1., tiling, "along v, scale -1");
+    expectMirrored(positive, negative, tiling, "along v");
+}
+
+// Prints the render time of the bump on a 2K height against the same surface with no normal input,
+// and against one that reads the image once into its base weight. Not a bound: the times depend on
+// the host and on what else runs.
+TEST_F(USDRenderMoonRayMtlxBumpTest, HeightOnA2KImageCostIsPrinted)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::string file = QDir(_dir.path()).filePath(QString::fromUtf8("height-2k.exr")).toStdString();
+    ASSERT_TRUE(writeHeightImage(file, 2048, 2048, [](double u, double v) {
+        return 0.5 + 0.25 * (std::sin(2. * kPi * 4. * u) + std::sin(2. * kPi * 4. * v));
+    }));
+    const std::string surface = "                uniform token info:id = \"ND_standard_surface_surfaceshader\"\n"
+                                "                color3f inputs:base_color = (0.8, 0.8, 0.8)\n"
+                                "                float inputs:specular = 0\n";
+    const std::string plain = "    over \"Plane\"\n    {\n        rel material:binding = </World/Looks/Plain>\n    }\n"
+                              "    over \"Looks\"\n    {\n        def Material \"Plain\"\n        {\n"
+                              "            token outputs:mtlx:surface.connect = </World/Looks/Plain/Surface.outputs:out>\n"
+                              "            def Shader \"Surface\"\n            {\n"
+        + surface + "                float inputs:base = 1\n                token outputs:out\n            }\n        }\n    }\n";
+    const std::string oneRead = "    over \"Plane\"\n    {\n        rel material:binding = </World/Looks/OneRead>\n    }\n"
+                                "    over \"Looks\"\n    {\n        def Material \"OneRead\"\n        {\n"
+                                "            token outputs:mtlx:surface.connect = </World/Looks/OneRead/Surface.outputs:out>\n"
+                                "            def Shader \"Surface\"\n            {\n"
+        + surface + "                float inputs:base.connect = </World/Looks/OneRead/Height.outputs:out>\n                token outputs:out\n            }\n"
+                    "            def Shader \"Height\"\n            {\n"
+                    "                uniform token info:id = \"ND_image_float\"\n"
+                    "                asset inputs:file = @"
+        + file + "@\n                float2 inputs:texcoord.connect = </World/Looks/OneRead/UV.outputs:out>\n"
+                 "                float outputs:out\n            }\n"
+                 "            def Shader \"UV\"\n            {\n"
+                 "                uniform token info:id = \"ND_texcoord_vector2\"\n                float2 outputs:out\n            }\n"
+                 "        }\n    }\n";
+    const std::string bumped = bumpedOverrides(1., 1., file);
+
+    // The best of two, so that the first render's read of the file into the texture cache counts
+    // for none of them.
+    const std::string* const cases[] = { &bumped, &oneRead, &plain };
+    double best[3] = { 1e30, 1e30, 1e30 };
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int c = 0; c < 3; ++c) {
+            RenderedPlane rgba;
+            NodePtr render;
+            double seconds = 0.;
+            ASSERT_TRUE(renderHeight(*cases[c], kTimingSize, &rgba, &render, &seconds));
+            EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+            best[c] = std::min(best[c], seconds);
+        }
+    }
+    ASSERT_GT(best[2], 0.);
+    ASSERT_GT(best[1], 0.);
+    std::printf("[ timing ] heighttonormal on a 2048 x 2048 height, %d x %d px: bumped %.3f s, no normal input %.3f s "
+                "(ratio %.2f), the image read once %.3f s (ratio %.2f)\n",
+                kTimingSize, kTimingSize, best[0], best[2], best[0] / best[2], best[1], best[0] / best[1]);
 }

@@ -62,9 +62,9 @@ const char kMtlxMoonRayContext[] = "moonray";
 const char kMtlxMoonRayMaterial[] = "DwaBaseMaterial";
 
 namespace {
-// Their nodegraphs reduce to a pass-through, so inlining them would translate silently into the
-// wrong look, and MoonRay maps cannot sample their neighbours to run them as they are.
-const char* const kRejectedCategories[] = { "blur", "heighttonormal" };
+// Its nodegraph reduces to a pass-through, so inlining it would translate silently into the wrong
+// look, and MoonRay maps cannot sample their neighbours to run it as it is.
+const char* const kRejectedCategories[] = { "blur" };
 
 // Shipped shaders that cannot stand for their nodedef, so the nodedef's own nodegraph is inlined
 // where it has one. exp_vector4, range_color4 and remap_color4 reference attribute keys they do not

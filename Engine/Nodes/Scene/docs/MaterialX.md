@@ -293,6 +293,12 @@ from closures.
   without scattering or attenuating, so the volume shows the fallback colour too.
 - **Textures:** an `image` or `tiledimage` node reads a `natron://` live texture as it reads a
   file, and pointing it at another source re-renders the material.
+- **Height to normal:** `heighttonormal` is computed by forward differences over shifted copies of
+  the UV-driven part of the height, one texel apart. The step is read from the image header, and is
+  1/2048 for a live, UDIM or unreadable image. The height must come from UVs, so a height built
+  from position, from noise with no UV input or from a primvar that is not UV cannot be translated.
+  It costs up to three times the height's texture reads. On indirect diffuse and glossy bounces
+  the bump is noisier, since those use closest-texel lookups.
 
 **Not translated.** These nodes have no MoonRay mapping, so a material using one falls back to
 magenta (see Magenta fallback). The list is the one in
@@ -300,7 +306,7 @@ magenta (see Magenta fallback). The list is the one in
 
 - Build a material node; shader-typed values have no mapping and terminals are routed by the core: `ND_lama_surface`, `ND_surfacematerial`, `ND_volumematerial`.
 - MoonRay has no closure shaders; only the lama lobes a DwaBaseMaterial stands for translate: `ND_add_bsdf`, `ND_add_edf`, `ND_add_vdf`, `ND_burley_diffuse_bsdf`, `ND_chiang_hair_absorption_from_color`, `ND_chiang_hair_bsdf`, `ND_chiang_hair_roughness`, `ND_conductor_bsdf`, `ND_conical_edf`, `ND_deon_hair_absorption_from_melanin`, `ND_dielectric_bsdf`, `ND_generalized_schlick_bsdf`, `ND_generalized_schlick_edf`, `ND_layer_bsdf`, `ND_layer_vdf`, `ND_measured_edf`, `ND_mix_bsdf`, `ND_mix_edf`, `ND_mix_vdf`, `ND_multiply_bsdfC`, `ND_multiply_bsdfF`, `ND_multiply_edfC`, `ND_multiply_vdfC`, `ND_oren_nayar_diffuse_bsdf`, `ND_sheen_bsdf`, `ND_subsurface_bsdf`, `ND_translucent_bsdf`.
-- Convolution; MoonRay maps cannot sample their neighbours: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`, `ND_heighttonormal_vector3`.
+- Convolution; MoonRay maps cannot sample their neighbours: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`.
 - DwaBaseMaterial's iridescence is an artistic hue ramp, not a thin film: `ND_lama_iridescence`.
 - DwaBaseMaterial's specular has no generalized Schlick reflectance curve: `ND_lama_generalized_schlick`.
 - Flake procedurals have no MoonRay shader: `ND_flake2d`, `ND_flake3d`.

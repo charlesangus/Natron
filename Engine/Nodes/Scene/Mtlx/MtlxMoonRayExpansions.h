@@ -42,7 +42,13 @@ NATRON_NAMESPACE_ENTER
  * a MoonRay attribute of that type takes a value and no connection.
  *
  * separate2/3/4 need no entry: their nodegraphs inline to one ND_extract node per output that is
- * read. normalmap is taken by the surface mappings, which bind it to the material's normal map.
+ * read. normalmap is taken by the surface mappings, which bind it to the material's normal map;
+ * its own scale is folded into an encoded normalize it reads, as heighttonormal gives, and left at 1.
+ *
+ * heighttonormal copies the native nodes of its height that depend on UVs twice, with the UVs one
+ * texel further along u and along v (1/2048 where no image size can be read), and builds MaterialX's
+ * encoded normal from the forward differences. A height that varies with position or a primvar other
+ * than UVs is unsupported with kMtlxMoonRayHeightFromUVs, and a constant one gives the flat normal.
  **/
 void mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shaderClasses);
 
@@ -50,6 +56,11 @@ void mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>&
  * @brief The reason a node whose output is a string or a filename is unsupported.
  **/
 extern const char kMtlxMoonRayNoStringBinding[];
+
+/**
+ * @brief The reason a heighttonormal whose height does not come from UVs alone is unsupported.
+ **/
+extern const char kMtlxMoonRayHeightFromUVs[];
 
 NATRON_NAMESPACE_EXIT
 

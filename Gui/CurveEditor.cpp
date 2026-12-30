@@ -77,6 +77,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/TabWidget.h"
 #include "Gui/UndoHistory.h"
 
@@ -258,7 +259,7 @@ CurveEditor::CurveEditor(Gui* gui,
     _imp->tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     _imp->tree->setColumnCount(1);
     _imp->tree->header()->close();
-    _imp->tree->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Expanding);
+    _imp->tree->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     _imp->tree->setAttribute(Qt::WA_MacShowFocusRect, 0);
 
     _imp->leftPaneLayout->addWidget(_imp->tree);
@@ -270,8 +271,9 @@ CurveEditor::CurveEditor(Gui* gui,
 
     _imp->mainLayout->addWidget(_imp->splitter);
 
-    _imp->expressionContainer = new QWidget(this);
-    _imp->expressionLayout = new QHBoxLayout(_imp->expressionContainer);
+    ClippingRow* expressionRow = new ClippingRow(this);
+    _imp->expressionContainer = expressionRow;
+    _imp->expressionLayout = new QHBoxLayout(expressionRow->content());
     _imp->expressionLayout->setContentsMargins(0, 0, 0, 0);
 
     _imp->knobLabel = new Label(_imp->expressionContainer);

@@ -63,7 +63,7 @@ KnobGui::onCreateAliasOnGroupActionTriggered()
     NodeGroup* isCollecGroup = dynamic_cast<NodeGroup*>( collec.get() );
     assert(isCollecGroup);
     if (isCollecGroup) {
-        createDuplicateOnNode(isCollecGroup, true, KnobPagePtr(), KnobGroupPtr(), -1);
+        createDuplicateOnNode(isCollecGroup, KnobPagePtr(), KnobGroupPtr(), -1);
     }
 }
 

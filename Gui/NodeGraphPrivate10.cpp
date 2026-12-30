@@ -37,6 +37,7 @@
 
 #include "Engine/Anchor.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Link.h"
 #include "Engine/Node.h"
@@ -202,6 +203,13 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
             KnobHelper::restoreLinkGroups(pastedNodes, sameProject);
             KnobHelper::refreshPastedReadDependencies(pastedNodes, oldNewScriptNamesMapping);
             _publicInterface->getGui()->getApp()->getProject()->adoptPastedTemplateNodes(newNodesMap);
+        }
+        {
+            NodesList pastedReaders;
+            for (NodesGuiList::const_iterator it = newNodesList.begin(); it != newNodesList.end(); ++it) {
+                pastedReaders.push_back((*it)->getNode());
+            }
+            KnobFile::refreshStaleStampsOfNodes(pastedReaders);
         }
 
         if (newNodesList.size() > 1) {

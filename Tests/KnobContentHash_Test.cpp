@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -37,6 +38,7 @@
 #include <gtest/gtest.h>
 
 #include "BaseTest.h"
+#include "KnobExpressionTestHelpers.h"
 #include "MultiTimeTestEffect.h"
 
 #include "Engine/AppInstance.h"
@@ -748,4 +750,78 @@ TEST_F(KnobContentHash, StructuredReadIsExclusiveWithReadSourceAndExpression)
     reader->setReadDependencyExpression(0, source);
     EXPECT_FALSE(isRead(first.amount, reader));
     EXPECT_TRUE(isRead(second.amount, reader));
+}
+
+namespace {
+class KnobContentHashExpressionTest
+    : public KnobExpressionTestBase {
+protected:
+    KnobDoubleBasePtr offsetOf(const std::string& name)
+    {
+        NodePtr node = KnobExpressionTestHelpers::createNamedNode(getApp(), KnobExpressionTestHelpers::kGradePluginID, name);
+
+        return node ? KnobExpressionTestHelpers::doubleKnob(node, "offset") : KnobDoubleBasePtr();
+    }
+};
+} // namespace
+
+// Each layer's two knobs read both of the layer before, so the last one is reached along 2^24
+// paths from the first; hashing it must still visit each knob once.
+TEST_F(KnobContentHashExpressionTest, ExpressionDiamondHashesInLinearTime)
+{
+    const int kLayers = 24;
+    std::vector<KnobDoubleBasePtr> left, right;
+
+    for (int layer = 0; layer <= kLayers; ++layer) {
+        left.push_back(offsetOf("DiamondL" + std::to_string(layer)));
+        right.push_back(offsetOf("DiamondR" + std::to_string(layer)));
+        ASSERT_TRUE(left.back() && right.back());
+    }
+    for (int layer = 1; layer <= kLayers; ++layer) {
+        const std::string previous = std::to_string(layer - 1);
+        const std::string reads = "DiamondL" + previous + ".offset.getValue(0) + DiamondR" + previous + ".offset.getValue(0)";
+        ASSERT_NO_THROW(left[layer]->setExpression(0, reads, false, true));
+        ASSERT_NO_THROW(right[layer]->setExpression(0, reads + " * 2", false, true));
+    }
+
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    const U64 first = left[kLayers]->getDimensionContentHash(0);
+    const U64 second = left[kLayers]->getDimensionContentHash(0);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_LT(seconds, 2.) << "two hashes of a " << kLayers << "-layer diamond";
+    EXPECT_EQ(first, second);
+
+    left[0]->setValue(1., ViewSpec::all(), 0);
+    EXPECT_NE(first, left[kLayers]->getDimensionContentHash(0));
+}
+
+// Knobs reading each other end their hash walks at the cycle marker: the hashes stay
+// deterministic, tell the members apart, and still follow the members' values, also for a knob
+// that reads both members and so reaches each along two paths.
+TEST_F(KnobContentHashExpressionTest, ExpressionCycleHashesAsItsMembersDo)
+{
+    KnobDoubleBasePtr a = offsetOf("CycleA");
+    KnobDoubleBasePtr b = offsetOf("CycleB");
+    KnobDoubleBasePtr both = offsetOf("CycleBoth");
+    KnobDoubleBasePtr bOnly = offsetOf("CycleBOnly");
+    ASSERT_TRUE(a && b && both && bOnly);
+
+    ASSERT_NO_THROW(a->setExpression(0, "CycleB.offset.getValue(0) + 1", false, true));
+    ASSERT_NO_THROW(b->setExpression(0, "CycleA.offset.getValue(0) + 1", false, true));
+    ASSERT_NO_THROW(both->setExpression(0, "CycleA.offset.getValue(0) + CycleB.offset.getValue(0)", false, true));
+    ASSERT_NO_THROW(bOnly->setExpression(0, "CycleB.offset.getValue(0)", false, true));
+
+    const U64 hashA = a->getDimensionContentHash(0);
+    const U64 hashB = b->getDimensionContentHash(0);
+    EXPECT_NE(hashA, hashB);
+    EXPECT_EQ(hashA, a->getDimensionContentHash(0));
+    EXPECT_EQ(hashB, b->getDimensionContentHash(0));
+
+    const U64 hashBoth = both->getDimensionContentHash(0);
+    EXPECT_EQ(hashBoth, both->getDimensionContentHash(0));
+    EXPECT_NE(hashBoth, bOnly->getDimensionContentHash(0));
+
+    b->setValue(3., ViewSpec::all(), 0);
+    EXPECT_NE(hashA, a->getDimensionContentHash(0));
+    EXPECT_NE(hashBoth, both->getDimensionContentHash(0));
 }

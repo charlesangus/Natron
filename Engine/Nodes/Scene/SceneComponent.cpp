@@ -33,6 +33,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Nodes/Scene/SceneComposedCopy.h"
 #include "Engine/Nodes/Scene/SceneLook.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/variantSetSpec.h>
@@ -435,10 +436,10 @@ flattenEntries(const std::vector<SceneLayerEntry>& entries)
         return PXR_NS::SdfLayerRefPtr();
     }
 
-    // The scene nodes' layers author anchored asset paths and arcs to anonymous layers, kept as
+    // The scene nodes' layers author anchored asset paths and arcs to session layers, kept as
     // they are; a file's are resolved against the file.
     const PXR_NS::SdfLayerRefPtr flat = PXR_NS::UsdUtilsFlattenLayerStack(stage, [](const PXR_NS::SdfLayerHandle& sourceLayer, const std::string& assetPath) {
-        if (sourceLayer && !sourceLayer->IsAnonymous()) {
+        if (sourceLayer && !SceneOps::isSessionLayer(sourceLayer)) {
             return PXR_NS::UsdUtilsFlattenLayerStackResolveAssetPath(sourceLayer, assetPath);
         }
 

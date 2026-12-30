@@ -195,6 +195,15 @@
 #define kCreateNodeArgsPropFreshAnchorId "CreateNodeArgsPropFreshAnchorId"
 
 /**
+ * @brief optional x1 bool property
+ * Default value - false
+ * If true, the node is a new reader of the files its file parameters name, created by the user or
+ * a script rather than restored by an undo or a project load: a file changed on disk since its
+ * recorded stamp is reloaded, as the node's Reload would, for every node reading it.
+ **/
+#define kCreateNodeArgsPropNewFileReader "CreateNodeArgsPropNewFileReader"
+
+/**
  * @brief optional x1 NodePtr property
  * Default value - null
  * The node the new one replaces, still active while the new one is created. An Anchor created from a
@@ -340,6 +349,7 @@ class CreateNodeArgs
         createProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer, NodeCollectionPtr());
         createProperty<std::string>(kCreateNodeArgsPropMultiInstanceParentName, std::string());
         createProperty<bool>(kCreateNodeArgsPropFreshAnchorId, false);
+        createProperty<bool>(kCreateNodeArgsPropNewFileReader, false);
         createProperty<NodePtr>(kCreateNodeArgsPropReplacedNode, NodePtr());
     }
 

@@ -359,6 +359,32 @@ SpinBox::getGestureKey() const
 }
 
 void
+SpinBox::copyStepsAndRangeFrom(const SpinBox& other)
+{
+    setType(other._imp->type);
+    decimals(other._imp->decimals);
+    _imp->increment = other._imp->increment;
+    switch (_imp->type) {
+    case eSpinBoxTypeInt:
+        setMinimum(other._imp->mini.toInt());
+        setMaximum(other._imp->maxi.toInt());
+        break;
+    case eSpinBoxTypeDouble:
+        setMinimum(other._imp->mini.toDouble());
+        setMaximum(other._imp->maxi.toDouble());
+        break;
+    }
+}
+
+void
+SpinBox::setValueAsEdit(double d,
+                        quint64 gestureKey)
+{
+    setValue(d);
+    emitValueChanged(d, gestureKey);
+}
+
+void
 SpinBox::emitValueChanged(double d,
                           quint64 gestureKey)
 {

@@ -870,18 +870,9 @@ Natron--OutputScriptTextEdit[plainText] {
     Color Selector Button/Widget
 */
 
-QToolButton#ColorSelectorButton {
-    border: none;
-}
-
-QToolButton#ColorSelectorButton:menu-indicator {
+QPushButton#ColorSelectorButton::menu-indicator {
     image: none;
-}
-
-QToolButton#ColorSelectorButton:pressed {
-    padding-left: 0px;
-    top: 0px;
-    left: 0px;
+    width: 0px;
 }
 
 /* The notification cards and the button bar under the history. Each floats on its own over the main

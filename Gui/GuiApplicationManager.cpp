@@ -2359,6 +2359,7 @@ GuiApplicationManagerPrivate::makeNodesMenuCreateNodeArgs(CreateNodeArgs& args,
 {
     args.setProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer, group);
     args.setProperty<bool>(kCreateNodeArgsPropDeferSettingsPanel, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
     if (nodesMenuArgsDecorator) {
         nodesMenuArgsDecorator(args);
     }

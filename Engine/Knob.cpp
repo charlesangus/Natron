@@ -31,14 +31,17 @@
 #include <atomic>
 #include <cassert>
 #include <cctype> // isspace
+#include <chrono>
 #include <cmath> // floor
 #include <cstddef>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <random>
 #include <set>
 #include <sstream> // stringstream
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -619,6 +622,7 @@ struct KnobHelperPrivate
 
     // Outlives the knob GUI, which a panel destroys and rebuilds whenever it recreates its knobs.
     bool dimensionsUnfoldedInGui;
+    bool dimensionsInRowsInGui;
     bool hasDimensionsFoldState;
     mutable QMutex mustCloneGuiCurvesMutex;
     /// Set to true if gui curves were modified by the user instead of the real internal curves.
@@ -746,6 +750,7 @@ struct KnobHelperPrivate
         , customInteract()
         , gui()
         , dimensionsUnfoldedInGui(false)
+        , dimensionsInRowsInGui(false)
         , hasDimensionsFoldState(false)
         , mustCloneGuiCurvesMutex()
         , mustCloneGuiCurves()
@@ -1260,7 +1265,27 @@ KnobHelper::setDimensionsUnfoldedInGui(bool unfolded)
 {
     assert(QThread::currentThread() == qApp->thread());
     _imp->dimensionsUnfoldedInGui = unfolded;
+    if (!unfolded) {
+        _imp->dimensionsInRowsInGui = false;
+    }
     _imp->hasDimensionsFoldState = true;
+}
+
+void
+KnobHelper::setDimensionsInRowsInGui(bool inRows)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    _imp->dimensionsInRowsInGui = inRows;
+    if (inRows) {
+        _imp->dimensionsUnfoldedInGui = true;
+    }
+    _imp->hasDimensionsFoldState = true;
+}
+
+bool
+KnobHelper::getDimensionsInRowsInGui() const
+{
+    return _imp->dimensionsInRowsInGui;
 }
 
 bool
@@ -1276,9 +1301,11 @@ KnobHelper::hasDimensionsFoldState() const
 }
 
 void
-KnobHelper::restoreDimensionsUnfoldedInGui(bool unfolded)
+KnobHelper::restoreDimensionsUnfoldedInGui(bool unfolded,
+                                           bool inRows)
 {
     setDimensionsUnfoldedInGui(unfolded);
+    setDimensionsInRowsInGui(unfolded && inRows);
     if (_signalSlotHandler) {
         _signalSlotHandler->s_dimensionsFoldStateRestored();
     }
@@ -9452,20 +9479,30 @@ expressionIsVolatile(const std::string& expr)
 U64
 KnobHelper::getDimensionContentHash(int dimension) const
 {
-    ContentHashPath path;
+    ContentHashPass pass;
 
-    return getDimensionContentHashRecursive(dimension, path);
+    return getDimensionContentHashRecursive(dimension, pass);
 }
 
 U64
 KnobHelper::getDimensionContentHashRecursive(int dimension,
-                                             ContentHashPath& path) const
+                                             ContentHashPass& pass) const
 {
     if ((dimension < 0) || (dimension >= getDimension())) {
         return 0;
     }
+    // Memoised here rather than below the override, so an entry always holds the hash with the
+    // override folded in.
+    const std::pair<const KnobHelper*, int> key(this, dimension);
+    const std::map<std::pair<const KnobHelper*, int>, U64>::const_iterator found = pass.finished.find(key);
+    if (found != pass.finished.end()) {
+        return found->second;
+    }
+    const U64 markersBefore = pass.cycleMarkers;
+
     // The override wins over the link and everything else, but before it has a value the knob
     // reads as without it, so what lies below still counts.
+    U64 hash;
     const KnobValueOverridePtr valueOverride = getValueOverride(dimension);
     if (valueOverride) {
         ContentHasher h;
@@ -9474,23 +9511,31 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
         if (valueOverride->isAdditive()) {
             h.appendBool(true);
         }
-        h.appendU64(getDimensionContentHashBelowOverride(dimension, path));
-
-        return h.finalize();
+        h.appendU64(getDimensionContentHashBelowOverride(dimension, pass));
+        hash = h.finalize();
+    } else {
+        hash = getDimensionContentHashBelowOverride(dimension, pass);
     }
 
-    return getDimensionContentHashBelowOverride(dimension, path);
+    // A walk that met no cycle marker reached no knob on the path, so its result holds on any
+    // path and is kept for the rest of the pass: without it, a chain whose knobs each read the
+    // previous ones twice is walked once per path through it.
+    if (pass.cycleMarkers == markersBefore) {
+        pass.finished[key] = hash;
+    }
+
+    return hash;
 }
 
 U64
 KnobHelper::getDimensionContentHashBelowOverride(int dimension,
-                                                 ContentHashPath& path) const
+                                                 ContentHashPass& pass) const
 {
     std::pair<int, KnobIPtr> master = getMaster(dimension);
     if (master.second && (master.first >= 0) && (master.first < master.second->getDimension())) {
         const KnobHelper* masterHelper = dynamic_cast<const KnobHelper*>(master.second.get());
         if (masterHelper) {
-            return masterHelper->getDimensionContentHashRecursive(master.first, path);
+            return masterHelper->getDimensionContentHashRecursive(master.first, pass);
         }
 
         return master.second->getDimensionContentHash(master.first);
@@ -9525,7 +9570,9 @@ KnobHelper::getDimensionContentHashBelowOverride(int dimension,
     // A knob reached again while its own hash is being built closes a cycle; a fixed marker keeps
     // the result deterministic. Removing the entry on the way out keeps shared dependencies exact.
     const std::pair<const KnobHelper*, int> key(this, dimension);
-    if (!path.insert(key).second) {
+    if (!pass.path.insert(key).second) {
+        ++pass.cycleMarkers;
+
         return 1;
     }
 
@@ -9548,7 +9595,7 @@ KnobHelper::getDimensionContentHashBelowOverride(int dimension,
         const int firstDim = (it->second < 0) ? 0 : it->second;
         const int endDim = (it->second < 0) ? dep->getDimension() : (it->second + 1);
         for (int d = firstDim; d < endDim; ++d) {
-            h.appendU64(depHelper ? depHelper->getDimensionContentHashRecursive(d, path)
+            h.appendU64(depHelper ? depHelper->getDimensionContentHashRecursive(d, pass)
                                   : dep->getDimensionContentHash(d));
         }
     }
@@ -9585,7 +9632,7 @@ KnobHelper::getDimensionContentHashBelowOverride(int dimension,
         h.appendU64(pin->cookHash);
         h.appendU64(pin->serial);
     }
-    path.erase(key);
+    pass.path.erase(key);
 
     return h.finalize();
 }
@@ -9603,12 +9650,16 @@ contentWriteState()
 
     return state;
 }
+
+// A write open on the waiting thread cannot end while that thread waits.
+thread_local int tContentWritesOpenHere = 0;
 }
 
 KnobContentWrite::KnobContentWrite()
     : _open(true)
 {
     contentWriteState().fetch_add(kContentWriteBegun + 1);
+    ++tContentWritesOpenHere;
 }
 
 KnobContentWrite::~KnobContentWrite()
@@ -9622,6 +9673,7 @@ KnobContentWrite::finish()
     if (_open) {
         _open = false;
         contentWriteState().fetch_sub(1);
+        --tContentWritesOpenHere;
     }
 }
 
@@ -9641,6 +9693,55 @@ bool
 KnobContentWrite::noneInFlight()
 {
     return (contentWriteState().load() & kContentWritesInFlightMask) == 0;
+}
+
+bool
+KnobContentWrite::awaitNoneInFlight(U64 limitMicroseconds)
+{
+    if (noneInFlight()) {
+        return true;
+    }
+    if (tContentWritesOpenHere > 0) {
+        return false;
+    }
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(limitMicroseconds);
+    for (;;) {
+        std::this_thread::yield();
+        if (noneInFlight()) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+    }
+}
+
+namespace {
+std::atomic<bool> contentInvalidationHookOn(false);
+
+struct ContentInvalidationHookSlot {
+    std::mutex mutex;
+    std::shared_ptr<const KnobHelper::ContentInvalidationHook> hook;
+};
+
+// Deliberately leaked, so a write during static destruction finds it.
+ContentInvalidationHookSlot&
+contentInvalidationHookSlot()
+{
+    static ContentInvalidationHookSlot* slot = new ContentInvalidationHookSlot;
+
+    return *slot;
+}
+}
+
+void
+KnobHelper::setContentInvalidationHookForTesting(const ContentInvalidationHook& hook)
+{
+    ContentInvalidationHookSlot& slot = contentInvalidationHookSlot();
+    std::lock_guard<std::mutex> l(slot.mutex);
+
+    slot.hook = hook ? std::make_shared<const ContentInvalidationHook>(hook) : std::shared_ptr<const ContentInvalidationHook>();
+    contentInvalidationHookOn.store(bool(hook));
 }
 
 namespace {
@@ -9673,6 +9774,18 @@ PluginEditsDeferral::refuse()
 void
 KnobHelper::invalidateContentHash()
 {
+    if (contentInvalidationHookOn.load(std::memory_order_relaxed)) {
+        std::shared_ptr<const ContentInvalidationHook> hook;
+        {
+            ContentInvalidationHookSlot& slot = contentInvalidationHookSlot();
+            std::lock_guard<std::mutex> l(slot.mutex);
+            hook = slot.hook;
+        }
+        // Called unlocked: a hook may hold this thread while others write knobs.
+        if (hook) {
+            (*hook)(this);
+        }
+    }
     _imp->contentGeneration.fetch_add(1, std::memory_order_acq_rel);
     if (_imp->contentGenerationObserver) {
         _imp->contentGenerationObserver->fetch_add(1, std::memory_order_acq_rel);
@@ -12473,26 +12586,6 @@ double
 KnobHolder::getCurrentTime() const
 {
     return getApp() ? getApp()->getTimeLine()->currentFrame() : 0;
-}
-
-int
-KnobHolder::getPageIndex(const KnobPage* page) const
-{
-    QMutexLocker k(&_imp->knobsMutex);
-    int pageIndex = 0;
-
-    for (std::size_t i = 0; i < _imp->knobs.size(); ++i) {
-        KnobPage* ispage = dynamic_cast<KnobPage*>( _imp->knobs[i].get() );
-        if (ispage) {
-            if (page == ispage) {
-                return pageIndex;
-            } else {
-                ++pageIndex;
-            }
-        }
-    }
-
-    return -1;
 }
 
 namespace {

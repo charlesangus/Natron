@@ -149,6 +149,11 @@ public:
         ePipeShapeBezier
     };
 
+    enum VerticalInputNamesEnum {
+        eVerticalInputNamesAlways = 0,
+        eVerticalInputNamesHover
+    };
+
     // How the node graph draws the nodes of a family; the values are the choices' indices.
     enum NodeStyleEnum {
         eNodeStyleClassic = 0,
@@ -347,6 +352,8 @@ public:
 
     PipeShapeEnum getPipeShape() const;
 
+    VerticalInputNamesEnum getVerticalInputNames() const;
+
     NodeStyleEnum getNodeStyle(NodeFamilyEnum family) const;
 
     ShapedNodeIconPlacementEnum getShapedNodeIconPlacement() const;
@@ -496,6 +503,7 @@ public:
     int getViewerTilesPowerOf2() const;
     int getCheckerboardTileSize() const;
     StaleCueStyleEnum getStaleCueStyle() const;
+    bool isViewerMessagesCollapsed() const;
     int getStaleCueDelayMs() const;
     int getStaleCueHoldMs() const;
 
@@ -886,6 +894,7 @@ private:
     KnobIntPtr _powerOf2Tiling;
     KnobIntPtr _checkerboardTileSize;
     KnobChoicePtr _staleCueStyle;
+    KnobBoolPtr _viewerMessagesCollapsed;
     KnobIntPtr _staleCueDelay;
     KnobIntPtr _staleCueHold;
     KnobColorPtr _checkerboardColor1;
@@ -946,6 +955,7 @@ private:
     KnobChoicePtr _imageNodeStyle;
     KnobChoicePtr _usdNodeStyle;
     KnobChoicePtr _geometryNodeStyle;
+    KnobChoicePtr _verticalInputNames;
     KnobChoicePtr _shapedNodeIconPlacement;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;

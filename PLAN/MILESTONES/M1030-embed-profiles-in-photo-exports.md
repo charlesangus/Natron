@@ -64,3 +64,5 @@ Code: read from `feature/f45-photo-library`, which must land first. `NativeWrite
 - 2026-12-23 — Needs M1028 - ICC Engine for the built-in profiles and hashing, which the report's table did not list; a second copy of either would have to be removed later (planner).
 - 2026-12-24 — **Ships with F64 - Display Rendering And Print (user):** not split out to main ahead of the Feature.
 - 2026-12-29 — All tasks implemented in a958927ffc (milestone/m1030-embed-profiles-in-photo-exports). `pixelsPerInch` 0 means the Write states no resolution of its own; a resolution in the source metadata passes through. The oversized-JPEG-profile refusal is tested on the helper, not a full render.
+
+- 2026-12-30 — Merged into feature/f64-display-rendering-and-print via PR #886 (beb91c34c4) after gate f64-g3 green (ctest 1876/1876, photo_library_export 48/0, output_recipes 52/0). Screenshots go to the F64 UAT.

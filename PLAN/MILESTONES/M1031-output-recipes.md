@@ -110,3 +110,5 @@ Labs offer their ICC for proofing only and expect ordinary RGB files, usually sR
 - 2026-12-23 — Named recipes the user can edit and keep in their own store; no actual printing (user; M951 - Photo Print Colour Management Research).
 - 2026-12-23 — The report's "Output Recipes" is split: the model, store and editor touch no F45 - Photo Library code and can start after M1028 - ICC Engine; the Render Output field, preset split and conversion do, and moved to M1032 - Recipe Driven Exports (planner).
 - 2026-12-29 — All tasks implemented in 98f71da9a7 (milestone/m1031-output-recipes). The user docs page is `docs/output-recipes.md` (no `docs/user/content/` tree exists). Lab Print recipes default to 8x12 in at 300 ppi. The GUI script writes its own small ICC file because ctest helpers aren't in the AppImage gate.
+
+- 2026-12-30 — Merged into feature/f64-display-rendering-and-print via PR #886 (beb91c34c4) after gate f64-g3 green (ctest 1876/1876, photo_library_export 48/0, output_recipes 52/0). Screenshots go to the F64 UAT.

@@ -1097,8 +1097,8 @@ future core work has solid ground to build on.
 | M1027 | Exports Apply Viewer Process | todo | M1017, M950 |  | E33 |  |  | [M1027-exports-apply-viewer-process.md](PLAN/MILESTONES/M1027-exports-apply-viewer-process.md) |
 | M1028 | ICC Engine | done | M951 | natron-executor-networked-1 | E33 | F64 |  | [M1028-icc-engine.md](PLAN/MILESTONES/M1028-icc-engine.md) |
 | M1029 | Monitor Profiles | todo | M1028 |  | E33 | F64 |  | [M1029-monitor-profiles.md](PLAN/MILESTONES/M1029-monitor-profiles.md) |
-| M1030 | Embed Profiles In Photo Exports | doing | M1028, M689 | natron-executor-1 | E29 | F64 |  | [M1030-embed-profiles-in-photo-exports.md](PLAN/MILESTONES/M1030-embed-profiles-in-photo-exports.md) |
-| M1031 | Output Recipes | doing | M1028 | natron-executor-1 | E33 | F64 |  | [M1031-output-recipes.md](PLAN/MILESTONES/M1031-output-recipes.md) |
+| M1030 | Embed Profiles In Photo Exports | done | M1028, M689 | natron-executor-1 | E29 | F64 |  | [M1030-embed-profiles-in-photo-exports.md](PLAN/MILESTONES/M1030-embed-profiles-in-photo-exports.md) |
+| M1031 | Output Recipes | done | M1028 | natron-executor-1 | E33 | F64 |  | [M1031-output-recipes.md](PLAN/MILESTONES/M1031-output-recipes.md) |
 | M1032 | Recipe Driven Exports | todo | M684, M689, M1030, M1031 |  | E29 | F64 |  | [M1032-recipe-driven-exports.md](PLAN/MILESTONES/M1032-recipe-driven-exports.md) |
 | M1033 | Output Sharpening And Final Size Preview | todo | M1026 |  | E33 | F64 |  | [M1033-output-sharpening-and-final-size-preview.md](PLAN/MILESTONES/M1033-output-sharpening-and-final-size-preview.md) |
 | M1034 | Edit Mode Rename | done | - | natron-executor-3 | E10 | F65 |  | [M1034-edit-mode-rename.md](PLAN/MILESTONES/M1034-edit-mode-rename.md) |

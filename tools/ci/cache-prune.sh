@@ -41,7 +41,7 @@ failed=0
 while IFS=$'\t' read -r id key created; do
     [[ -n "${id}" ]] || continue
     [[ "${key}" == assets-linux-* && "${key}" != "${assets_key}" ]] || continue
-    # A concurrent run may have deleted the entry already; that is not a failure of this one.
+    # A failed DELETE (e.g. a concurrent run got there first) is reported but never fails the job.
     if gh api -X DELETE "repos/${repo}/actions/caches/${id}" --silent; then
         echo "cache-prune: deleted ${key} (${created})"
         deleted=$((deleted + 1))

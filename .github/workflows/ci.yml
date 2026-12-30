@@ -200,8 +200,9 @@ jobs:
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
 
-      # The assets job saved this key, or it was already cached; the prefix
-      # only covers an entry evicted since, and fetch-assets.sh is a stamp check.
+      # The assets job saved this key, or it was already cached. If the entry was
+      # evicted since, the prefix restores a stale one and every job rebuilds the
+      # stale assets itself (fetch-assets.sh is a stamp check); nothing saves it.
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -310,8 +311,9 @@ jobs:
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
 
-      # The assets job saved this key, or it was already cached; the prefix
-      # only covers an entry evicted since, and fetch-assets.sh is a stamp check.
+      # The assets job saved this key, or it was already cached. If the entry was
+      # evicted since, the prefix restores a stale one and every job rebuilds the
+      # stale assets itself (fetch-assets.sh is a stamp check); nothing saves it.
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -345,7 +347,12 @@ jobs:
   ctest:
     name: Test
     needs: [dev-image, assets-lookup, build]
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # The assets job is skipped on a warm hit, which the implicit success() would
+    # propagate through build, so the result is checked explicitly.
+    if: >-
+      !cancelled()
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      && needs.build.result == 'success'
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.dev-image.outputs.image }}
@@ -390,8 +397,9 @@ jobs:
           git lfs install --local
           git lfs pull
 
-      # The assets job saved this key, or it was already cached; the prefix
-      # only covers an entry evicted since, and fetch-assets.sh is a stamp check.
+      # The assets job saved this key, or it was already cached. If the entry was
+      # evicted since, the prefix restores a stale one and every job rebuilds the
+      # stale assets itself (fetch-assets.sh is a stamp check); nothing saves it.
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -446,7 +454,9 @@ jobs:
   cache-prune:
     name: Prune superseded caches
     needs: [assets-lookup, assets]
-    if: always() && github.ref == 'refs/heads/main' && needs.assets-lookup.result == 'success'
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main'
+      && needs.assets-lookup.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read

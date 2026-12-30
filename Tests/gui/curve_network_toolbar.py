@@ -45,6 +45,7 @@ CURVE_KERNEL_OLD_NAMES = ("curvewrangle", "wrangle")
 PROP_ID = "natronPluginID"
 PROP_OWNED = "natronPluginOwned"
 PROP_GROUPING = "natronGrouping"
+PROP_ALIASES = "natronSearchAliases"
 ICON_PX = 24
 # The colour swatch a category without an icon falls back to fills nearly the whole square; a
 # stroked line icon covers well under half of it.
@@ -209,9 +210,9 @@ try:
         """Each old name typed in the open Tab menu finds the Curve Kernel under its own label, once,
         and no row is named after the old name."""
         items = [i for i in tabtabtab_natron._plugin.get_items()
-                 if i["menuobj"].property("natronPluginID") == CURVE_KERNEL]
+                 if i["menuobj"].property(PROP_ID) == CURVE_KERNEL]
         check(len(items) == 1, "the Tab menu has one %s item (%d)" % (CURVE_KERNEL, len(items)))
-        aliases = str(items[0]["menuobj"].property("natronSearchAliases") or "").split(",") if items else []
+        aliases = str(items[0]["menuobj"].property(PROP_ALIASES) or "").split(",") if items else []
         for typed in CURVE_KERNEL_OLD_NAMES:
             check(typed in aliases, "%s's search aliases hold %s (%r)" % (CURVE_KERNEL, typed, aliases))
             check(typed not in set(i.lower() for i in NatronGui.natron.getPluginIDs()),

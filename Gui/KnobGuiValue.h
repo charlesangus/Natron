@@ -69,9 +69,9 @@ public:
     virtual ~KnobGuiValue() OVERRIDE;
 
     /**
-     * @brief The knob's own row of fields, which global mode outlines while it edits the knob.
+     * @brief The knob's own row of fields, which Edit Mode outlines while it edits the knob.
      **/
-    QWidget* getGlobalModeRowWidget() const;
+    QWidget* getEditModeRowWidget() const;
 
     virtual void removeSpecificGui() OVERRIDE FINAL;
     virtual KnobIPtr getKnob() const OVERRIDE FINAL;
@@ -88,6 +88,11 @@ public:
      * GUI rebuilt for it starts the same way. Nothing else ever folds an unfolded knob.
      **/
     void setDimensionsFolded(bool folded);
+
+    /**
+     * @brief Whether the knob has a dimension-switch button and it shows every dimension apart.
+     **/
+    bool areDimensionsBroken() const;
 
     /**
      * @brief Gives every other dimension dimension 0's value at the current time, as folding

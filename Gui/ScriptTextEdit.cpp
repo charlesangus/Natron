@@ -309,16 +309,24 @@ PySyntaxHighlighterPrivate::reload()
     initializeRules();
 }
 
-InputScriptTextEdit::InputScriptTextEdit(Gui* gui,
-                                         QWidget* parent)
+LineNumberedPlainTextEdit::LineNumberedPlainTextEdit(QWidget* parent)
     : QPlainTextEdit(parent)
-    , _lineNumber( new LineNumberWidget(this) )
-    , _gui(gui)
+    , _lineNumber(new LineNumberWidget(this))
 {
     QObject::connect( this, SIGNAL(blockCountChanged(int)), this, SLOT(updateLineNumberAreaWidth(int)) );
     QObject::connect( this, SIGNAL(updateRequest(QRect,int)), this, SLOT(updateLineNumberArea(QRect,int)) );
     QObject::connect( this, SIGNAL(cursorPositionChanged()), this, SLOT(highlightCurrentLine()) );
+}
 
+LineNumberedPlainTextEdit::~LineNumberedPlainTextEdit()
+{
+}
+
+InputScriptTextEdit::InputScriptTextEdit(Gui* gui,
+                                         QWidget* parent)
+    : LineNumberedPlainTextEdit(parent)
+    , _gui(gui)
+{
     _highlighter = new PySyntaxHighlighter( document() );
     setPlainText(QString::fromUtf8(""));
 }
@@ -335,7 +343,7 @@ InputScriptTextEdit::~InputScriptTextEdit()
 }
 
 int
-InputScriptTextEdit::getLineNumberAreaWidth()
+LineNumberedPlainTextEdit::getLineNumberAreaWidth()
 {
     int digits = 1;
     int max = std::max( 1, blockCount() );
@@ -350,7 +358,7 @@ InputScriptTextEdit::getLineNumberAreaWidth()
 }
 
 void
-InputScriptTextEdit::resizeEvent(QResizeEvent *e)
+LineNumberedPlainTextEdit::resizeEvent(QResizeEvent* e)
 {
     QPlainTextEdit::resizeEvent(e);
     QRect cr = contentsRect();
@@ -359,14 +367,14 @@ InputScriptTextEdit::resizeEvent(QResizeEvent *e)
 }
 
 void
-InputScriptTextEdit::updateLineNumberAreaWidth(int /* newBlockCount */)
+LineNumberedPlainTextEdit::updateLineNumberAreaWidth(int /* newBlockCount */)
 {
     setViewportMargins(getLineNumberAreaWidth(), 0, 0, 0);
 }
 
 void
-InputScriptTextEdit::updateLineNumberArea(const QRect &rect,
-                                          int dy)
+LineNumberedPlainTextEdit::updateLineNumberArea(const QRect& rect,
+                                                int dy)
 {
     if (dy) {
         _lineNumber->scroll(0, dy);
@@ -379,7 +387,7 @@ InputScriptTextEdit::updateLineNumberArea(const QRect &rect,
 }
 
 void
-InputScriptTextEdit::highlightCurrentLine()
+LineNumberedPlainTextEdit::highlightCurrentLine()
 {
     QList<QTextEdit::ExtraSelection> extraSelections;
 
@@ -398,7 +406,22 @@ InputScriptTextEdit::highlightCurrentLine()
 }
 
 void
-InputScriptTextEdit::lineNumberAreaPaintEvent(QPaintEvent *event)
+LineNumberedPlainTextEdit::paintLineNumberDecoration(QPainter& /*painter*/,
+                                                     const QTextBlock& /*block*/,
+                                                     int /*top*/,
+                                                     int /*height*/,
+                                                     int /*areaWidth*/)
+{
+}
+
+void
+LineNumberedPlainTextEdit::updateLineNumberGutter()
+{
+    _lineNumber->update();
+}
+
+void
+LineNumberedPlainTextEdit::lineNumberAreaPaintEvent(QPaintEvent* event)
 {
     QPainter painter(_lineNumber);
     QColor fillColor;
@@ -423,6 +446,7 @@ InputScriptTextEdit::lineNumberAreaPaintEvent(QPaintEvent *event)
 
     while ( block.isValid() && top <= event->rect().bottom() ) {
         if ( block.isVisible() && ( bottom >= event->rect().top() ) ) {
+            paintLineNumberDecoration(painter, block, top, (int)blockBoundingRect(block).height(), _lineNumber->width());
             QString number = QString::number(blockNumber + 1);
             if ( blockNumber == textCursor().block().blockNumber() ) {
                 painter.setPen(selColor);

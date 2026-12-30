@@ -250,15 +250,18 @@ def load(renderer, manifest_dir=MANIFEST_DIR):
     with open(os.path.join(manifest_dir, renderer + "_layout.json"), encoding="utf-8") as f:
         layout = json.load(f).get("nodes", {})
     # An image file attribute is a port an image feeds, as readImageInputs() in ShaderManifest.cpp
-    # makes it.
+    # makes it; a VDB file attribute is one a VDB feeds, as readVdbInputs() makes it.
     # A layout default replaces the manifest's, as buildLayout() in ShaderManifest.cpp does.
     for node in manifest["nodes"]:
-        images = layout.get(node["id"], {}).get("image_inputs", {})
+        images = dict(layout.get(node["id"], {}).get("image_inputs", {}))
+        vdbs = layout.get(node["id"], {}).get("vdb_inputs", {})
+        images.update(vdbs)
         defaults = layout.get(node["id"], {}).get("defaults", {}) if renderer == "cycles" else {}
         for attribute in node["attributes"]:
             if attribute["name"] in images:
                 attribute["linkable"] = True
                 attribute["image"] = True
+                attribute["vdb"] = attribute["name"] in vdbs
             # A MoonRay shader space or projector is the name of a coordinate system, a string knob
             # and never a port, as mapMoonRayAttribute() in ShaderManifest.cpp makes it.
             if renderer == "moonray" and is_moonray_space(attribute):
@@ -289,6 +292,7 @@ def expected_attribute(renderer, attribute, ramps=None):
         "linkable": bool(attribute.get("linkable")),
         "port_only": bool(attribute.get("port_only")),
         "image": bool(attribute.get("image")),
+        "vdb": bool(attribute.get("vdb")),
         "error": None,
     }
     structure = attribute.get("structure") or {}
@@ -498,6 +502,8 @@ def _role_cell(expected, starts_as_port):
         return "port only"
     if not expected["linkable"]:
         return "knob only"
+    if expected["vdb"]:
+        return "can take a VDB"
     if expected["image"]:
         return "can take an image"
     return "port" if starts_as_port else "can be a port"

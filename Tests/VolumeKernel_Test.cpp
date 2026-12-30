@@ -33,19 +33,32 @@
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QString>
+#include <QThread>
 
 #include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
 #include "Native/NativePluginIdentity.h"
 
 #include "Engine/Geo/GeoOpenVDB.h"
 
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/GeoVolumeKernelBinding.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Geometry/VolumeKernel.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
@@ -360,4 +373,115 @@ TEST_F(VolumeKernelTest, TheHelpPageCarriesTheNodeDoc)
     const QString page = _node->makeDocumentation(false);
     EXPECT_TRUE(page.contains(QString::fromUtf8("volumesample(input, grid, P)"))) << page.toStdString();
     EXPECT_FALSE(page.contains(QString::fromUtf8("Tolerance:")));
+}
+
+class VolumeKernelNodeTest
+    : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void TearDown() OVERRIDE
+    {
+        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+            (*it)->destroyNode(false, false);
+        }
+        _nodes.clear();
+        BaseTest::TearDown();
+    }
+
+    NodePtr add(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    // A kernel over the "surface" distance grid of a cube.
+    NodePtr kernelOverACube()
+    {
+        NodePtr cube = add(PLUGINID_NATRON_GEOPRIMITIVE);
+        EXPECT_TRUE(cube != NULL);
+        NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
+        EXPECT_TRUE(volume != NULL);
+        NodePtr kernel = add(PLUGINID_NATRON_VOLUMEKERNEL);
+        EXPECT_TRUE(kernel != NULL);
+        if (!cube || !volume || !kernel) {
+            return NodePtr();
+        }
+        KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(cube->getKnobByName(kGeoPrimitiveParamType));
+        EXPECT_TRUE(type != NULL);
+        if (type) {
+            type->setValue((int)eGeoShapeCube);
+        }
+        KnobDoublePtr voxelSize = std::dynamic_pointer_cast<KnobDouble>(volume->getKnobByName(kVDBFromPolygonsParamVoxelSize));
+        EXPECT_TRUE(voxelSize != NULL);
+        if (voxelSize) {
+            voxelSize->setValue(0.1);
+        }
+        connectNodes(cube, volume, 0, true);
+        connectNodes(volume, kernel, 0, true);
+
+        return kernel;
+    }
+
+    static void setSnippet(const NodePtr& node,
+                           const std::string& snippet)
+    {
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kVolumeKernelParamSnippet));
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue(snippet);
+    }
+
+    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
+                                          GeoDetailConstPtr* detail,
+                                          std::string* error)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(1.,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 abortInfo,
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(1., ViewIdx(0)), detail, error);
+    }
+
+    std::vector<NodePtr> _nodes;
+};
+
+TEST_F(VolumeKernelNodeTest, AnUndoBackToACachedGoodSnippetClearsTheCompileError)
+{
+    NodePtr node = kernelOverACube();
+    ASSERT_TRUE(node != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    setSnippet(node, "@surface *= 1;");
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, &result, &error)) << error;
+    setSnippet(node, "@surface = missing;");
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(node, &result, &error));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, error.find("missing")) << error;
+
+    // The cache would serve the good snippet without a cook, so only the re-check clears it.
+    setSnippet(node, "@surface *= 1;");
+    (void)node->getHashValue();
+    QElapsedTimer timer;
+    timer.start();
+    while (node->hasPersistentMessage() && (timer.elapsed() < 10000)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(2);
+    }
+    EXPECT_FALSE(node->hasPersistentMessage());
 }

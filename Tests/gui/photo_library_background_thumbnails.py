@@ -18,7 +18,8 @@ imports them (which records their takes) and rescans, with the grid never scroll
   - while thumbnails render, the Progress panel shows exactly one "Stills Library Thumbnails" task
     counting them; cancelling it kills the child, renders nothing more and unchecks Background
     Thumbnails while the Preferences knob keeps its value; the task goes once the work is done and the
-    child has exited on idle.
+    child has exited on idle;
+  - quitting the application while the child renders leaves no thumbnail child running.
 
 Shots: photo-library-bg-fill.png (mid-fill), photo-library-bg-complete.png, photo-library-bg-bottom.png
 (tiles that were never on screen), photo-library-bg-before-edit.png, photo-library-bg-after-edit.png,
@@ -66,13 +67,14 @@ NICE_FIELD = 19
 THUMBNAIL_TASK = "Stills Library Thumbnails"
 PROGRESS_CONTROLS_COLUMN = 3
 WORKER_GONE_TIMEOUT_S = 15.0
+QUIT_TIMEOUT_MS = 30000
 ROLE_BASE = 0x0100 + 1
 FILE_NAME_ROLE = ROLE_BASE + 2
 
 try:
     import NatronEngine
     import NatronGui
-    from PySide6.QtCore import QMetaObject, QItemSelectionModel
+    from PySide6.QtCore import QMetaObject, QItemSelectionModel, QTimer
     from PySide6.QtGui import QAction, QColor, QImage
     from PySide6.QtWidgets import (QApplication, QGraphicsView, QLabel, QListView, QListWidget, QMenu,
                                    QTabWidget, QToolButton, QTreeView, QWidget)
@@ -174,6 +176,28 @@ try:
                 continue
             return int(entry), fields[0], int(fields[NICE_FIELD - 3])
         return None
+
+    def live_workers(pids):
+        """Pids of thumbnail children still running: any process passed in pids, or any child of this
+        process started with the worker switch. A zombie has ended, and reads as an empty command line."""
+        me = os.getpid()
+        found = []
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open("/proc/%s/stat" % entry) as f:
+                    stat = f.read()
+                with open("/proc/%s/cmdline" % entry, "rb") as f:
+                    cmdline = f.read()
+            except OSError:
+                continue
+            fields = stat.rpartition(")")[2].split()
+            if fields[0] in ("Z", "X"):
+                continue
+            if int(entry) in pids or (int(fields[1]) == me and b"--photo-thumbnail-worker" in cmdline):
+                found.append(int(entry))
+        return found
 
     def steps():
         ok = yield ("until", graph_up, STARTUP_TIMEOUT_S)
@@ -604,7 +628,46 @@ try:
               % (len(thumbnail_task_rows()), find_worker()))
         check(panel.property("natronPhotoLibraryThumbnailTask") is False, "the panel reports no thumbnail task")
 
+        gt.section("quitting leaves no child behind")
+        # The viewer section edited the project after its last save, and quitting with unsaved
+        # changes asks whether to save them in a modal dialog nobody answers.
+        require(app.saveProjectAs(os.path.join(gt.OUT, "photo_library_background_thumbnails_quit.ntpz")),
+                "save the project, so quitting asks nothing")
+        regenerate.trigger()
+        ok = yield ("until", lambda: find_worker() is not None, FILL_START_TIMEOUT_S)
+        require(ok, "Regenerate starts the child again (%r)" % status.text())
+        quitting_worker = find_worker()[0]
         faulthandler.cancel_dump_traceback_later()
+
+        def after_quit_handlers():
+            # Connected after the renderer's handler, so it runs after the kill; a killed process
+            # still takes a moment to end, and the event loop is not coming back to wait in.
+            deadline = time.time() + WORKER_GONE_TIMEOUT_S
+            left = live_workers([quitting_worker])
+            while left and time.time() < deadline:
+                time.sleep(0.05)
+                left = live_workers([quitting_worker])
+            check(not left, "no thumbnail child is left once the application quits (worker %d, left %r)"
+                  % (quitting_worker, left))
+            gt.finish()
+
+        def quit_refused():
+            modal = QApplication.activeModalWidget()
+            check(False, "the application quits within %d ms (modal dialog %r)"
+                  % (QUIT_TIMEOUT_MS, modal.windowTitle() if modal is not None else None))
+            gt.finish()
+
+        # quit() only returns once its close events are handled, so a dialog that holds it up would
+        # also hold up any later step; a timer still fires inside that dialog's event loop.
+        refused_timer = QTimer()
+        refused_timer.setSingleShot(True)
+        refused_timer.timeout.connect(quit_refused)
+        refused_timer.start(QUIT_TIMEOUT_MS)
+        QApplication.instance().aboutToQuit.connect(refused_timer.stop)
+        QApplication.instance().aboutToQuit.connect(after_quit_handlers)
+        QApplication.quit()
+        # Ending the steps would finish the run before the application gets to quit.
+        yield ("sleep", 2 * QUIT_TIMEOUT_MS)
 
     gt.run(steps())
 except Exception:

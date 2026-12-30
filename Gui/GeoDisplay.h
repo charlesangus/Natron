@@ -39,6 +39,7 @@
 
 #include <QString>
 
+#include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/ViewerMarkers.h"
@@ -46,6 +47,7 @@
 #include "Gui/SceneStageEditor.h"
 
 class QPainter;
+class QPointF;
 
 NATRON_NAMESPACE_ENTER
 
@@ -244,6 +246,33 @@ public:
                     GeoLabelPaint* paint = nullptr) const;
 
     /**
+     * @brief Paints the labels turned on of the viewed geometry laid out by its uv attribute
+     * @p uvAttribute rather than in 3D, for the UV view: point numbers, positions and uvs at the
+     * corner uvs, vertex numbers nudged toward their face's uv centre and primitive numbers at
+     * it. @p uvToClip is a row-major matrix taking a (u, v, 0) row vector to clip space over a
+     * widget of @p width by @p height logical pixels. Takes the 3D view's marker settings,
+     * colours and label budget; labels shown near the pointer are measured from @p pointer, in
+     * logical pixels, and hidden when it is null. Returns how many it painted.
+     **/
+    int paintUVLabels(QPainter& painter,
+                      const std::string& uvAttribute,
+                      const double uvToClip[16],
+                      int width,
+                      int height,
+                      const QPointF* pointer,
+                      GeoLabelPaint* paint = nullptr) const;
+
+    /**
+     * @brief Called on a pool thread when the UV view's labels are collected, which the next
+     * paintUVLabels() paints; until then it paints none, or those of the same geometry before a
+     * selection or marker change. Clearing it waits for a call in progress.
+     **/
+    void setUVLabelListener(const std::function<void()>& listener);
+
+    /** @brief Whether a label turned on is shown near the pointer only, so a pointer move repaints. */
+    bool labelsNearPointer() const;
+
+    /**
      * @brief The pointer's position over the view in logical pixels, or that it left the view.
      * True if a marker shown near the pointer is on, so the view needs painting.
      **/
@@ -272,6 +301,22 @@ public:
 
     // The guide prims last authored, by prim name.
     std::map<std::string, GeoGuideSummary> getGuideSummary() const;
+
+    /**
+     * @brief Display-only geometry nodes give the view, each under the name of the node it is
+     * from: drawn as guide-purpose prims, in world space, in a layer of its own stacked over the
+     * payload, and never part of anything a render of the stage sees. Over a stage that is not
+     * viewer geometry, the stage's own guides show while any node guide does. Empty for none. True if
+     * that changes what the next sync authors; whether the layer is staged at all can change
+     * too, which only a sync of the payload brings, see hasNodeGuideLayer().
+     **/
+    bool setNodeGuides(std::vector<std::pair<std::string, GeoDetailConstPtr>> guides);
+
+    // Whether the last staged payload holds the layer setNodeGuides() authors.
+    bool hasNodeGuideLayer() const;
+
+    // The identifier of the layer setNodeGuides() authors, empty before the first is staged.
+    std::string getNodeGuideLayerIdentifier() const;
 
     // How many syncs brought the viewed geometry's layers to a new detail in place.
     U64 getRefreshCount() const;
@@ -402,6 +447,7 @@ public:
                           GeoComponentSelection* selection) const;
 
 private:
+    // stagedPayload() for the viewer geometry and its display layer alone.
     ScenePayload stagedGeometryPayload(const ScenePayload& payload,
                                        std::string* error);
 

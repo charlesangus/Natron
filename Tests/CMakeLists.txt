@@ -657,6 +657,7 @@ set(GuiTests_SOURCES
     ViewerStaleCueTiming_Test.cpp
     ViewerZoomLadder_Test.cpp
     WindowPlacement_Test.cpp
+    WindowPresentPace_Test.cpp
     TestExitReport.cpp
     guimain.cpp
 )

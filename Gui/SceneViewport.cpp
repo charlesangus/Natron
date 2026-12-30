@@ -274,6 +274,7 @@
 #include "Gui/SelectionEngine.h"
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/WindowPresentPace.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -319,6 +320,9 @@ const int kScopedDrawBusyMs = 15;
 const std::chrono::milliseconds kFenceWatchInterval(1);
 // The longest a render thread job that has waited for the stage lock gives way to a compose.
 const std::chrono::milliseconds kComposeYieldLimit(50);
+// The longest a Storm frame on a software rasterizer waits for the window repaints queued before it.
+// About one repaint and swap of the main window there, and short next to the frame itself.
+const std::chrono::milliseconds kWindowPresentPaceLimit(30);
 // The longest a frame waits after the compose that asked for it for that compose's swap, which a
 // window not shown on screen never does.
 const int kFrameStartFallbackMs = 50;
@@ -9050,12 +9054,22 @@ void
 SceneViewportRenderer::stopBackgroundFrame()
 {
     ++_imp->backgroundStops;
+    WindowPresentPace::wake();
 }
 
 void
 SceneViewportRenderer::cancelBackgroundFrame()
 {
     ++_imp->backgroundCancels;
+    WindowPresentPace::wake();
+}
+
+bool
+SceneViewportRenderer::isBackgroundFrameCalledOff() const
+{
+    const Implementation::BackgroundFrame& frame = _imp->backgroundFrame;
+
+    return (_imp->backgroundCancels != frame.cancels) || (_imp->backgroundStops != frame.stops) || (_imp->exclusiveWaiting > 0);
 }
 
 bool
@@ -16969,6 +16983,9 @@ struct SceneViewport::Implementation {
         bool quit = false;
         // Jobs posted and not yet over, the one running included.
         std::atomic<int> outstanding { 0 };
+        // While the main thread blocks on this thread, which then reaches no mark a frame waits for.
+        std::atomic<int> mainThreadWaits { 0 };
+        std::atomic<bool> stopping { false };
         // Under mutex.
         SceneRenderPaintGate paintGate;
         // When a compose first kept the job running from starting. Render thread.
@@ -17179,6 +17196,8 @@ struct SceneViewport::Implementation {
             if (!thread.joinable()) {
                 return;
             }
+            stopping = true;
+            WindowPresentPace::wake();
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 quit = true;
@@ -17637,6 +17656,18 @@ struct SceneViewport::Implementation {
         std::mutex doneMutex;
         std::condition_variable doneChanged;
         bool done = false;
+
+        struct MainThreadWait {
+            std::atomic<int>& count;
+
+            explicit MainThreadWait(std::atomic<int>& c)
+                : count(c)
+            {
+                ++count;
+                WindowPresentPace::wake();
+            }
+            ~MainThreadWait() { --count; }
+        } waiting(renderLoop->mainThreadWaits);
 
         // The main thread paints nothing while it waits, so the paints need no hold.
         renderLoop->post([&]() {
@@ -19710,6 +19741,9 @@ SceneViewport::startBackgroundFrame()
     _imp->runningFrameStopped = false;
     Implementation::RenderLoop* loop = _imp->renderLoop.get();
     _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame]() {
+        if (!frame.tintOnly && WindowPresentPace::isEnabled()) {
+            WindowPresentPace::awaitWindows(kWindowPresentPaceLimit, [imp, loop]() { return loop->stopping.load() || (loop->mainThreadWaits.load() > 0) || imp->renderer.isBackgroundFrameCalledOff(); });
+        }
         const double startMs = epochMs();
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         const unsigned long long loadEditsBefore = imp->renderer.getDrawFilterStats().absorbedLoadEdits;

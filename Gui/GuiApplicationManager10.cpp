@@ -83,6 +83,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/SplashScreen.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/WindowPresentPace.h"
 
 /**
  * @macro Registers a keybind to the application.
@@ -350,6 +351,7 @@ GuiApplicationManager::checkGLContextRequirements()
     // Qt makes the GUI's contexts lazily inside window events, and a software rasterizer compiles shaders
     // in each, so on one no guard can be scoped to the driver calls.
     if (OSGLContext::noteSoftwareRenderer(info.renderer.toStdString())) {
+        WindowPresentPace::enableFor(info.renderer.toUtf8().constData());
 #ifdef DEBUG
         qDebug().noquote() << "Float traps are off: the GL renderer" << info.renderer << "is software.";
 #endif

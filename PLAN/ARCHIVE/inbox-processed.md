@@ -4916,3 +4916,11 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - refs: none
 - Found in M489 - Curve Sources From Shapes, Tracks And Cameras' `Tests/gui/curve_camera_project.py`, which sets USDCamera's Shutter to 0 so the Ray render has no motion blur. The viewer banner then shows "Shutter Close is not after Shutter Open: the camera renders without motion blur." A zero shutter set on purpose arguably shouldn't warn (only close < open should). Also note: a USDCamera that isn't read from a file always writes its 0.5-frame centred shutter, so Ray renders of moving cameras blur by default.
 - applied 2026-12-29 by cat-plan: planned as M1161 - Zero Shutter Warning; the user chose to warn only on a reversed shutter. The default centred shutter is left as it is.
+
+### change-request — Map-driven GPU nodes: record for the real map range
+- refs: M294
+- date: 2026-12-29
+- from: natron-executor-6
+
+New milestone (investigation first, then fix): several GPU nodes record for a worst-case map range because the map is not visible at record time. IDefocus (Engine/Nodes/Filter/IDefocus.cpp ~1070-1120) records halo/levels for the full Size-at-Black..Size range and falls back to the CPU when the knob halo exceeds 64 (~542, ~1081), though the CPU path already uses the map's tileRange (~1449); IErodeDilate (~1399-1404, 255 cap fallback ~1899), IBlur (~723-726, 512 cap ~752) and EdgeBlur (~351, weight range from Source alpha) gain less. Candidate mechanism: the existing render continuation probe (EffectInstance.h ~3027-3109; RenderContinuation::state → PassGpuIO::continuationState), which M294 - ZDefocus Engine Revisit adopts for Source. Dig into the best solution (user, 2026-12-29): measure how often these maps are GPU-rendered in practice, the cost of losing fusion and forcing a download vs. the worst-case recording, and whether an opt-in "read only if already host-resident" probe mode is worth it. Take M294's VM measurements of the Source probe as input.
+- applied 2026-12-29 by cat-plan: planned as M1162 - GPU Map Range Recording.

@@ -328,7 +328,7 @@ if(NATRON_CYCLES_BUNDLED)
             USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest
             USDRenderCyclesMtlxTest USDRenderCyclesMtlxSurfacesTest USDRenderCyclesMtlxClosuresTest
             USDRenderCyclesMtlxGeometryTest USDRenderCyclesMtlxDisplacementTest USDRenderCyclesMtlxVolumeTest
-            USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDOpenPBRRenderCyclesTest
+            USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDRenderCyclesMtlxBumpTest USDOpenPBRRenderCyclesTest
             USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest
             DelegateLightLevels CyclesLightLevels)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)

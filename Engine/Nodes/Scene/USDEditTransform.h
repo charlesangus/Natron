@@ -54,6 +54,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct SceneLayerEdit;
+class ScenePayload;
 
 /**
  * @brief One Centre Pivot request: runs on a worker and is cancelled by cancel(), which the
@@ -154,18 +155,25 @@ public:
     virtual ~USDEditTransform();
 
     /**
-     * @brief What the viewer's handles act on, from the last evaluation: the first matched prim
-     * and the name of the op the node authors on it (xformOp:transform:...). False when the last
-     * evaluation matched nothing.
+     * @brief What the viewer's handles act on in the scene shown, the payload the viewer's stage
+     * is synced to: the first prim the node transforms there and the name of the op
+     * (xformOp:transform:...) it authored on it. The evaluation that output shown answers, so a
+     * rename back to a name whose scene the viewer still shows names that scene's op. A shown scene
+     * no evaluation output, such as a downstream node's, takes the latest evaluation's, read off
+     * shown's stage when that evaluation was under another name. An empty shown takes the latest
+     * evaluation's. False when there is no such op.
      **/
-    bool getHandleTarget(std::string* primPath,
+    bool getHandleTarget(const ScenePayload& shown,
+                         std::string* primPath,
                          std::string* opName) const;
 
     /**
-     * @brief Every prim the last evaluation matched, in pattern order, and the name of the op the
-     * node authors on each. Both empty when it matched nothing.
+     * @brief Every prim the node transforms in the scene shown, in pattern order, and the name of
+     * the op it authored on each, found as getHandleTarget() finds the first. Both empty when there
+     * is none.
      **/
-    void getMatchedPrims(std::vector<std::string>* primPaths,
+    void getMatchedPrims(const ScenePayload& shown,
+                         std::vector<std::string>* primPaths,
                          std::vector<std::string>* opNames) const;
 
     /**

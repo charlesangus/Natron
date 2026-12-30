@@ -26,6 +26,7 @@
 #include "USDEditTransform.h"
 
 #include <algorithm>
+#include <iterator>
 #include <list>
 #include <mutex>
 #include <set>
@@ -137,6 +138,21 @@ getAppendBaseOrder(const PXR_NS::UsdPrim& prim)
 
     return result;
 } // getAppendBaseOrder
+
+// Whether op is an op named after base as getFreeOpName() names them: base, or base_<n>.
+bool
+isFreeOpNameOf(const std::string& op,
+               const std::string& base)
+{
+    if (op == base) {
+        return true;
+    }
+    if ((op.size() <= base.size() + 1) || (op.compare(0, base.size(), base) != 0) || (op[base.size()] != '_')) {
+        return false;
+    }
+
+    return std::all_of(op.begin() + base.size() + 1, op.end(), [](char c) { return (c >= '0') && (c <= '9'); });
+}
 } // anonymous namespace
 
 namespace {
@@ -150,6 +166,8 @@ struct USDEditTransform::Implementation {
     struct Result {
         U64 context = 0;
         ScenePayload upstream;
+        // The stack hash of the scene the evaluation output, 0 when it failed.
+        U64 outputStack = 0;
         // The matches of matchedPattern on the stack whose hash is matchedStack, the op name each
         // gets (from matchedOpName) and the op order an Append-mode op goes after on each, kept so
         // that an evaluation that changes none of them does not read the stage again.
@@ -160,8 +178,16 @@ struct USDEditTransform::Implementation {
         std::vector<PXR_NS::SdfPath> matches;
         std::vector<PXR_NS::TfToken> opNames;
         std::vector<PXR_NS::VtTokenArray> baseOrders;
-        std::string handlePrim;
-        std::string handleOp;
+    };
+
+    // The ops found on a shown scene no result was output for, as read from its stage.
+    struct ShownOps {
+        bool valid = false;
+        U64 stack = 0;
+        std::string baseOpName;
+        std::vector<PXR_NS::SdfPath> candidates;
+        std::vector<PXR_NS::SdfPath> matches;
+        std::vector<PXR_NS::TfToken> opNames;
     };
 
     mutable std::mutex lock;
@@ -169,6 +195,8 @@ struct USDEditTransform::Implementation {
     std::list<Result> results;
     U64 opReadCount = 0;
     PrimPatternCache patternMatches;
+    // Under lock.
+    ShownOps shownOps;
     // The request whose result the button applies. Under lock.
     std::shared_ptr<CentrePivotJob> pivotJob;
     SceneWorker pivotWorker;
@@ -185,11 +213,138 @@ struct USDEditTransform::Implementation {
         return nullptr;
     }
 
+    // The latest result of context under the op name opName, or null. Call with lock held.
+    const Result* find(U64 context,
+                       const std::string& opName) const
+    {
+        for (const Result& result : results) {
+            if ((result.context == context) && (result.matchedOpName == opName)) {
+                return &result;
+            }
+        }
+
+        return nullptr;
+    }
+
     // The result of the latest evaluation in any context, or null. Call with lock held.
     const Result* latest() const
     {
         return results.empty() ? nullptr : &results.front();
     }
+
+    /**
+     * @brief Keeps result as the latest. One result is kept per context and op name, so that a
+     * rename back to a name whose scene a viewer still shows finds that scene's ops. Past the cap,
+     * a context's older names go before any context's latest result. Call with lock held.
+     **/
+    void record(Result&& result)
+    {
+        for (std::list<Result>::iterator it = results.begin(); it != results.end(); ++it) {
+            if ((it->context == result.context) && (it->matchedOpName == result.matchedOpName)) {
+                results.erase(it);
+                break;
+            }
+        }
+        results.push_front(std::move(result));
+        while (results.size() > kContextResults) {
+            std::list<Result>::iterator evicted = std::prev(results.end());
+            for (std::list<Result>::iterator it = std::prev(results.end()); it != results.begin(); --it) {
+                const bool superseded = std::any_of(results.begin(), it, [&it](const Result& newer) { return newer.context == it->context; });
+                if (superseded) {
+                    evicted = it;
+                    break;
+                }
+            }
+            results.erase(evicted);
+        }
+    }
+
+    /**
+     * @brief The prims the node transforms on the scene shown and the op it authored on each, in
+     * pattern order: those of the result that output shown, else, when the latest result was
+     * authored under another name than baseOpName (a rename back to a name whose result was
+     * dropped), the latest matches that hold an op of baseOpName's naming on shown's stage.
+     **/
+    void resolve(const ScenePayload& shown,
+                 const std::string& baseOpName,
+                 std::vector<PXR_NS::SdfPath>* paths,
+                 std::vector<PXR_NS::TfToken>* opNames)
+    {
+        paths->clear();
+        opNames->clear();
+        const U64 stack = shown.getStackHash();
+        std::vector<PXR_NS::SdfPath> candidates;
+        {
+            std::lock_guard<std::mutex> l(lock);
+            const Result* source = nullptr;
+            if (stack != 0) {
+                for (const Result& result : results) {
+                    if (result.outputStack == stack) {
+                        source = &result;
+                        break;
+                    }
+                }
+            }
+            if (!source) {
+                const Result* newest = latest();
+                if (!newest || newest->matches.empty()) {
+                    return;
+                }
+                // The shown scene is downstream of the latest evaluation, or a cooking of the same
+                // name; the viewer draws no handle for an op its stage lacks.
+                if (shown.isEmpty() || (newest->matchedOpName == baseOpName)) {
+                    source = newest;
+                } else if (shownOps.valid && (shownOps.stack == stack) && (shownOps.baseOpName == baseOpName) && (shownOps.candidates == newest->matches)) {
+                    *paths = shownOps.matches;
+                    *opNames = shownOps.opNames;
+
+                    return;
+                } else {
+                    candidates = newest->matches;
+                }
+            }
+            if (source) {
+                const std::size_t n = std::min(source->matches.size(), source->opNames.size());
+                paths->assign(source->matches.begin(), source->matches.begin() + n);
+                opNames->assign(source->opNames.begin(), source->opNames.begin() + n);
+
+                return;
+            }
+        }
+
+        std::vector<std::string> candidatePaths;
+        for (const PXR_NS::SdfPath& path : candidates) {
+            candidatePaths.push_back(path.GetString());
+        }
+        std::string error;
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(shown, SceneLoadSet::withPaths(std::make_shared<const SceneLoadSet>(SceneLoadSet::none()), candidatePaths), &error);
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        for (std::size_t i = 0; stage && (i < candidates.size()); ++i) {
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(candidates[i]);
+            PXR_NS::VtTokenArray order;
+            if (!prim || !PXR_NS::UsdGeomXformable(prim).GetXformOpOrderAttr().Get(&order)) {
+                continue;
+            }
+            // The node's op is the last of its naming: anything authored after it is downstream's.
+            for (PXR_NS::VtTokenArray::const_reverse_iterator it = order.rbegin(); it != order.rend(); ++it) {
+                if (isFreeOpNameOf(it->GetString(), baseOpName)) {
+                    paths->push_back(candidates[i]);
+                    opNames->push_back(*it);
+                    break;
+                }
+            }
+        }
+        lease.release();
+
+        std::lock_guard<std::mutex> l(lock);
+        ++opReadCount;
+        shownOps.valid = true;
+        shownOps.stack = stack;
+        shownOps.baseOpName = baseOpName;
+        shownOps.candidates = std::move(candidates);
+        shownOps.matches = *paths;
+        shownOps.opNames = *opNames;
+    } // resolve
 };
 
 USDEditTransform::USDEditTransform(NodePtr node)
@@ -337,17 +492,19 @@ USDEditTransform::knobChanged(KnobI* k,
 }
 
 void
-USDEditTransform::getMatchedPrims(std::vector<std::string>* primPaths,
+USDEditTransform::getMatchedPrims(const ScenePayload& shown,
+                                  std::vector<std::string>* primPaths,
                                   std::vector<std::string>* opNames) const
 {
-    std::lock_guard<std::mutex> l(_imp->lock);
+    std::vector<PXR_NS::SdfPath> paths;
+    std::vector<PXR_NS::TfToken> ops;
 
+    _imp->resolve(shown, getBaseOpName(), &paths, &ops);
     primPaths->clear();
     opNames->clear();
-    const Implementation::Result* result = _imp->latest();
-    for (std::size_t i = 0; result && (i < result->matches.size()) && (i < result->opNames.size()); ++i) {
-        primPaths->push_back(result->matches[i].GetString());
-        opNames->push_back(result->opNames[i].GetString());
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        primPaths->push_back(paths[i].GetString());
+        opNames->push_back(ops[i].GetString());
     }
 }
 
@@ -407,17 +564,19 @@ USDEditTransform::transformsPrim(const std::string& primPath,
 }
 
 bool
-USDEditTransform::getHandleTarget(std::string* primPath,
+USDEditTransform::getHandleTarget(const ScenePayload& shown,
+                                  std::string* primPath,
                                   std::string* opName) const
 {
-    std::lock_guard<std::mutex> l(_imp->lock);
+    std::vector<PXR_NS::SdfPath> paths;
+    std::vector<PXR_NS::TfToken> ops;
 
-    const Implementation::Result* result = _imp->latest();
-    if (!result || result->handlePrim.empty()) {
+    _imp->resolve(shown, getBaseOpName(), &paths, &ops);
+    if (paths.empty()) {
         return false;
     }
-    *primPath = result->handlePrim;
-    *opName = result->handleOp;
+    *primPath = paths.front().GetString();
+    *opName = ops.front().GetString();
 
     return true;
 }
@@ -724,8 +883,8 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
         {
             std::lock_guard<std::mutex> l(_imp->lock);
             // The same prims of the same stack hold the same ops whatever else is loaded.
-            const Implementation::Result* previous = _imp->find(args.context.id);
-            if (previous && previous->matchesValid && (previous->matchedStack == upstream.getStackHash()) && (previous->matchedOpName == baseOpName) && (previous->matches == matches)) {
+            const Implementation::Result* previous = _imp->find(args.context.id, baseOpName);
+            if (previous && previous->matchesValid && (previous->matchedStack == upstream.getStackHash()) && (previous->matches == matches)) {
                 opNames = previous->opNames;
                 baseOrders = previous->baseOrders;
                 cached = true;
@@ -756,35 +915,26 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
         }
     }
 
-    {
+    Implementation::Result result;
+    result.context = args.context.id;
+    result.upstream = upstream;
+    result.matchesValid = !upstream.isEmpty() && !PrimSelector::isBlank(pattern);
+    result.matchedStack = upstream.getStackHash();
+    result.matchedPattern = pattern;
+    result.matchedOpName = baseOpName;
+    result.matches = matches;
+    result.opNames = opNames;
+    result.baseOrders = baseOrders;
+    const auto record = [this, &result](U64 outputStack) {
+        result.outputStack = outputStack;
         std::lock_guard<std::mutex> l(_imp->lock);
-        Implementation::Result result;
-        result.context = args.context.id;
-        result.upstream = upstream;
-        result.matchesValid = !upstream.isEmpty() && !PrimSelector::isBlank(pattern);
-        result.matchedStack = upstream.getStackHash();
-        result.matchedPattern = pattern;
-        result.matchedOpName = baseOpName;
-        result.matches = matches;
-        result.opNames = opNames;
-        result.baseOrders = baseOrders;
-        result.handlePrim = matches.empty() ? std::string() : matches.front().GetString();
-        result.handleOp = opNames.empty() ? std::string() : opNames.front().GetString();
-        for (std::list<Implementation::Result>::iterator it = _imp->results.begin(); it != _imp->results.end(); ++it) {
-            if (it->context == result.context) {
-                _imp->results.erase(it);
-                break;
-            }
-        }
-        _imp->results.push_front(std::move(result));
-        while (_imp->results.size() > kContextResults) {
-            _imp->results.pop_back();
-        }
-    }
+        _imp->record(std::move(result));
+    };
 
     if (matches.empty()) {
         // Nothing to transform: the scene goes through untouched.
         *outputScene = upstream;
+        record(upstream.getStackHash());
         if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern)) {
             setPersistentMessage(eMessageTypeWarning,
                                  SceneNodeAuthoring::describeNoMatch(pattern, noMatch,
@@ -874,10 +1024,12 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
     };
 
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
+        record(0);
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     }
+    record(outputScene->getStackHash());
     clearPersistentMessage(false);
 
     return eStatusOK;

@@ -1826,6 +1826,9 @@ ViewerTab::createSceneViewport()
             return _imp->viewerNode->getSceneEvaluationContext();
         };
         context.openEditNode = openEditNode;
+        context.shownScene = [this]() -> ScenePayload {
+            return _imp->sceneViewport ? _imp->sceneViewport->getRenderer().getSyncedPayload() : ScenePayload();
+        };
         context.undoHistory = [this]() -> UndoHistory* {
             Gui* gui = getGui();
 

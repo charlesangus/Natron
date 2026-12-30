@@ -1321,6 +1321,16 @@ struct SceneViewportRenderer::Implementation {
     // Held through each sync and stage edit: the editor's staging state is the syncing thread's,
     // and stagedPayload() runs before the viewer lock.
     std::mutex syncMutex;
+    // The payload the shown stage was last synced to, before the stage editor's edits; empty when
+    // nothing is shown.
+    mutable std::mutex syncedPayloadMutex;
+    ScenePayload syncedPayload;
+
+    void setSyncedPayload(const ScenePayload& payload)
+    {
+        std::lock_guard<std::mutex> lock(syncedPayloadMutex);
+        syncedPayload = payload;
+    }
 
     mutable std::mutex drawnViewMutex;
     GfMatrix4d drawnViewProjection;
@@ -7508,6 +7518,7 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
 
     if (!SceneOps::checkUsdRuntime(&runtimeError)) {
         _imp->shown = false;
+        _imp->setSyncedPayload(ScenePayload());
         if (error) {
             *error = runtimeError;
         }
@@ -7527,6 +7538,7 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
     const ScenePayload staged = editor ? editor->stagedPayload(payload, &stagedError) : payload;
     if (!stagedError.empty()) {
         _imp->shown = false;
+        _imp->setSyncedPayload(ScenePayload());
         if (error) {
             *error = stagedError;
         }
@@ -7557,6 +7569,7 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         if (!_imp->takeSyncLoadSet(payload)) {
             return true;
         }
+        _imp->setSyncedPayload(payload);
         if (framesPerSecond > 0.) {
             _imp->frame = frame;
             _imp->framesPerSecond = framesPerSecond;
@@ -7584,6 +7597,7 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         }
         if (!_imp->sceneStage->isValid()) {
             _imp->shown = false;
+            _imp->setSyncedPayload(ScenePayload());
             if (error) {
                 *error = "OpenUSD could not open a stage for the scene.";
             }
@@ -7637,6 +7651,7 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         _imp->timeCodesPerSecond = metadata.timeCodesPerSecond;
         _imp->shown = !payload.isEmpty();
         _imp->stageEditCount = _imp->sceneStage->getEditCount();
+        _imp->setSyncedPayload(payload);
     }
     if (restart) {
         _imp->progressive->invalidate();
@@ -8044,6 +8059,14 @@ U64
 SceneViewportRenderer::getStageSyncSerial() const
 {
     return _imp->stageSyncSerial;
+}
+
+ScenePayload
+SceneViewportRenderer::getSyncedPayload() const
+{
+    std::lock_guard<std::mutex> lock(_imp->syncedPayloadMutex);
+
+    return _imp->syncedPayload;
 }
 
 double
@@ -24712,7 +24735,10 @@ SceneViewport::refreshTransformHandles()
     }
     std::string primPath, opName;
 
-    if (!effect || !effect->getHandleTarget(&primPath, &opName)) {
+    // The stage the handles are placed on and drawn over: a rename back can show a scene authored
+    // under the name before the latest evaluation's.
+    const ScenePayload shown = _imp->renderer.getSyncedPayload();
+    if (!effect || !effect->getHandleTarget(shown, &primPath, &opName)) {
         _imp->renderer.clearTransformHandles();
 
         return;
@@ -24741,7 +24767,7 @@ SceneViewport::refreshTransformHandles()
     handles.uniformScale = uniformScale->getValueAtTime(_imp->frame, 0);
     handles.rotateOrder = rotateOrder->getValue();
     std::vector<std::string> paths, opNames;
-    effect->getMatchedPrims(&paths, &opNames);
+    effect->getMatchedPrims(shown, &paths, &opNames);
     for (std::size_t i = 0; i < paths.size(); ++i) {
         SceneViewportRenderer::TransformHandles::Target target;
         target.primPath = paths[i];

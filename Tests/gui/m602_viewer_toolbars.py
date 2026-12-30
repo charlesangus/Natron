@@ -65,6 +65,8 @@ try:
     require(primitive is not None, "create GeoPrimitive", plugin_problem("GeoPrimitive"))
     to_usd = app.createNode("GeoToUSD")
     require(to_usd is not None, "create GeoToUSD", plugin_problem("GeoToUSD"))
+    # The Path Prefix default follows the node name; pin it so MESH is stable.
+    to_usd.getParam("pathPrefix").setValue("/geo")
     require(to_usd.connectInput(0, primitive), "connect the GeoToUSD to the GeoPrimitive")
     edit = app.createNode("USDEditTransform")
     require(edit is not None, "create USDEditTransform", plugin_problem("USDEditTransform"))
@@ -503,6 +505,7 @@ try:
         check(not options.isVisible(), "the tool options take no room with no panel open")
         view_input(edit, "USDEditTransform")
         yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(gt.node_error(edit) == "", "the USDEditTransform matches %s (%r)" % (MESH, gt.node_error(edit)))
         open_edit_panel()
         ok = yield ("until", lambda: options.isVisible(), POLL_TIMEOUT_S)
         check(ok, "opening the USDEditTransform panel shows its tool options in the top bar")

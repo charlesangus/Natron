@@ -335,6 +335,12 @@ def steps():
     gt.require(ok, "the center of %s shows its fold button and Reset Center" % transform)
     gt.shot("m872-transform-center.png")
     check_line_ends_with(transform, "center", button_with_text(transform, "Reset Center"))
+    center = cm.natron_app().getNode(transform).getParam("center")
+    gt.require(center is not None, "%s has a center" % transform)
+    gt.require(set_in_rows(transform, "center", True), "clicked the rows button of the center of %s" % transform)
+    ok = yield ("until", lambda: is_in_rows(transform, "center") and sliders_shown(transform, "center") == 2, 5.0)
+    check(ok, "in rows, the center of %s shows two sliders (got %d)" % (transform, sliders_shown(transform, "center")))
+    check_row_sliders(transform, "center", center, 2, (-width, width))
     gt.close_all_panels()
     yield ("sleep", 300)
 

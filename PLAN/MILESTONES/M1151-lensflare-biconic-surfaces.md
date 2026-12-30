@@ -67,9 +67,30 @@ The CPU trace already handles biconic and toroidal surfaces (`TraceSystem::inter
   - verify: the `--appimage` gate log from P3.T1; `unzip -l` on the staged thumbnails.zip.
   - size: S
 
+## Phase 1151.4: Light size and energy-preserving thin ghosts
+
+A point light images a y-flat cylinder ghost to a zero-height line, and the area floor and sliver fade then drop its energy. Real streaks take their height from the light's angular size.
+
+- [ ] M1151.P4.T1 — Light Size knob and per-ghost source blur
+  - size: L
+  - files: Engine/Nodes/Generator/LensFlare.cpp, Engine/Nodes/Generator/LensFlareGhosts.cpp, Engine/Nodes/Generator/LensFlareGhosts.h, Engine/Nodes/Generator/LensFlareUsdLights.cpp, Engine/Gpu/Kernels/lensflare_trace.slang, Engine/Gpu/GpuLensFlare.h
+  - approach: add `lightSize` (angular radius, degrees, default 0) knob; per ghost, trace two nearby source directions to get the ghost's image Jacobian w.r.t. source direction, and blur the ghost by the elliptical image of the source disc (USD light shape extent when present overrides the knob). Default 0 renders exactly as before. CPU and GPU match.
+  - verify: remote gate; new tests: anamorphic Panavision streak gains height ~ proportional to lightSize; lightSize 0 bit-identical to before; CPU/GPU parity.
+- [ ] M1151.P4.T2 — Energy-preserving thickening below a pixel
+  - size: M
+  - files: Engine/Nodes/Generator/LensFlareGhosts.cpp, Engine/Nodes/Generator/LensFlareRaster.cpp, Engine/Gpu/Kernels/lensflare_trace.slang
+  - approach: a triangle collapsed smoothly (no orientation flip with neighbours) below the minimum footprint (one pixel, or the source image size) is widened to that footprint with total energy kept, instead of the minArea brightness cap plus sliver fade; the sliver fade stays for real fold-overs. Mirrored on GPU.
+  - verify: remote gate; test that a zero-height streak's integrated energy matches its unclipped beam energy within tolerance; spherical golden moves shown to the user before/after.
+- [ ] M1151.P4.T3 — GUI check shows the streak
+  - size: M
+  - files: Tests/gui/m1151_anamorphic_flare.py
+  - approach: set Light Size on the Panavision flare; assert a horizontal streak region with aspect > 4 and height > 2 px; screenshot m1151_streak.png.
+  - verify: remote --gui run.
+
 **Verification gate:** `tools/ci/remote/build.sh release --tests --gui Tests/gui/m1151_anamorphic_flare.py --appimage` green: LensFlareGpu anamorphic and toroidal parity, LensFlareGhosts off-meridian seeding and per-meridian light direction, NativeLensFlare elongation, every existing LensFlare test unchanged, no non-anamorphic golden re-recorded, anamorphic thumbnails not placeholders; PR CI green.
 
 ## Decisions
 
 - 2026-12-28 (user): F31 waits for this member so it ships with anamorphic flares.
 - 2026-12-29 (PM): elaborated. CPU trace already supports biconic/toroidal; GPU silently mapped them to Sphere/Plane. Light direction moves to per-meridian focal length (accuracy fix, no prior shipped behaviour). Starburst is aperture-FFT based; any stretch comes only from per-meridian placement.
+- 2026-12-29 (user): anamorphic streaks are zero-height because lights are point beams and the area floor + sliver fade drop the energy (optics/parsing verified correct). User chose Light Size knob (two-direction per-ghost source blur, USD light shape when present) plus energy-preserving thickening below a pixel; spherical goldens may move slightly, shown before/after. Phase 1151.4; F31 UAT waits for it.

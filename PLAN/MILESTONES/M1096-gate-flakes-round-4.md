@@ -105,12 +105,12 @@ Still flaking after M1015 - Gate Flakes Round 3 (inbox, 2026-12-27 to 12-29):
 
 ## Phase 1096.3: Texture paint flakes left after M1015
 
-- [ ] M1096.P3.T1 USDTexturePaintPart2 failed direct paint vs replayed strokes
+- [x] M1096.P3.T1 USDTexturePaintPart2 failed direct paint vs replayed strokes
   - files: Tests/USDTexturePaint*_Test.cpp, the texture paint baker/replay code it exercises
   - approach: find why "the render reads what the baker published" reads 0 after a failed direct paint whose strokes replay; fix the race in the product if the replay can publish late, else make the test wait on the publish signal rather than a fixed point.
   - verify: syntax-check touched files; the gate's `--repeat-test USDTexturePaintPart2:40` shows 0 failed iterations.
   - size: L
-- [ ] M1096.P3.T2 LiveTextureUdimTest still flakes after the UDIM stand-in fix
+- [x] M1096.P3.T2 LiveTextureUdimTest still flakes after the UDIM stand-in fix
   - files: Tests/LiveTextureUdim*_Test.cpp and the code it exercises
   - approach: find the remaining timing dependency (M1015 fixed the stand-in); fix the product if it publishes a partial UDIM set, else wait on the real signal.
   - verify: syntax-check touched files; the gate's `--repeat-test LiveTextureUdimTest:40` shows 0 failed iterations.
@@ -129,3 +129,5 @@ Still flaking after M1015 - Gate Flakes Round 3 (inbox, 2026-12-27 to 12-29):
 - P2.T4 at 3bc69bdf82: m600 measures the unpaced per-frame draw cost first; when it exceeds the frame interval the budget becomes cost x1.15 + sample and the no-skip check is waived (playback must still keep up with the measured cost); on machines that keep up both checks stay as before.
 - P2.T5 at 34453a93e6: natronSceneSelection updates synchronously on click, so only natronSceneTransformFrame reads (published on paint) needed waits: m603_combined_handle, m605_geoedit_transforms, scene_transform_widgets.
 - P2.T6 at 9fbf9cc7ff: Tests/TestWatchdog.h renames a passing process's stall dump to <binary>-<pid>.late-exit.log in closeRunLog(); test.sh and build.sh listings skip them. All tasks done; the gate waits for M1122 - Asset Cache Restore to land so its jobs restore assets instead of rebuilding them (runner time).
+- 2026-12-29 P3.T1 (f86a501e74, milestone/m1096-gate-flakes-round-4): test-side. The catch-up paint after the failed direct paint publishes pages with syncing=true; isDirectSessionPublished counts them and paintIdle does not wait, so the main-thread render (awaitPaintSync returns at once) replays strokes itself when the sync lands late. Deliberate fallback, not a product race; the test now waits on paintSynced && !isBaking && published (60 s) like its sibling tests.
+- 2026-12-29 P3.T2: no change. Both LiveTextureUdimTest sightings (runs 52050766479, 52109118359) are on heads without the M1015 fix 4aae2a700f; later runs pass first time. The repeat leg confirms.

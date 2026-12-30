@@ -2456,6 +2456,15 @@ public:
 
     virtual bool refusesDrivenEdit(int dimension, Natron::ValueChangedReasonEnum reason) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+protected:
+    /**
+     * @brief For a user's edit (as refusesDrivenEdit() tells them) of a dimension an additive
+     * override drives: the override's value at time, which the edit takes off what was typed so
+     * that the composed value shows it. False for any other edit or dimension.
+     **/
+    bool getAdditiveEditOffset(int dimension, Natron::ValueChangedReasonEnum reason, double time, double* offset) const;
+
+public:
     /**
      * @brief What a refused edit of dimension tells the user: the knob, the node driving it, and
      * where to edit it instead.
@@ -3498,7 +3507,25 @@ private:
 
     bool getValueFromDriver(double time, ViewIdx view, int dimension, bool clamp, T* ret) const;
 
-    bool getValueFromOverride(double time, int dimension, bool clamp, T* ret) const;
+    // An additive override adds to what getValue() would read without it when atCurrentTime is
+    // true, and to what getValueAtTime() would read otherwise: the two read different static values.
+    bool getValueFromOverride(double time, ViewSpec view, int dimension, bool clamp, bool atCurrentTime, bool byPassMaster, T* ret);
+
+public:
+    // getValue() and getValueAtTime() without the value override.
+    T getValueBelowOverride(int dimension, ViewSpec view, bool clamp);
+    T getValueAtTimeBelowOverride(double time, int dimension, ViewSpec view, bool clamp, bool byPassMaster);
+
+    /**
+     * @brief What to set at the current time, with reason, for setValue() to store what setting
+     * typed at editTime with reason stored. An undo replays a value composed at the time of the
+     * edit, which an additive override may offset differently at the time of the undo.
+     **/
+    T replayedEditValue(const T& typed, double editTime, int dimension, Natron::ValueChangedReasonEnum reason) const;
+
+private:
+    // What an edit of typed at time stores: typed itself, or typed less an additive offset.
+    T storedValueOfEdit(const T& typed, double time, int dimension, Natron::ValueChangedReasonEnum reason) const;
 
     bool getValueFromExpression_pod(double time, ViewIdx view, int dimension, bool clamp, double* ret);
 

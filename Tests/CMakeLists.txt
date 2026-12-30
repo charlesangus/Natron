@@ -241,6 +241,7 @@ set(Tests_SOURCES
     VectorFollow_Test.cpp
     VectorFollowModels_Test.cpp
     VectorFollowBake_Test.cpp
+    VectorFollowLayer_Test.cpp
     VectorFollowReduce_Test.cpp
     SplineWarpFollowVectors_Test.cpp
     CurveClipboard_Test.cpp

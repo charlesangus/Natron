@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
@@ -39,6 +40,7 @@
 #define PLUGINID_CURVE_EXPORT "curve_Export"
 #define kCurveNetExportParamIn "in"
 #define kCurveNetExportParamActive "active"
+#define kCurveNetExportParamMode "exportMode"
 #define kCurveNetExportParamTargets "targets"
 #define kCurveNetExportParamCurves "curves"
 #define kCurveNetExportParamMatch "match"
@@ -59,7 +61,8 @@ enum class CurveNetExportMatch {
  * follows renames of what they name. Curves selects curves of the input by name pattern. By Name
  * pairs each target dimension with the curve named as Fetch Knob would name it (translate_x); In
  * Order pairs the selected curves with the target dimensions in order, and is an error when their
- * counts differ. None of its knobs counts towards its content hash: they change what is driven,
+ * counts differ. Export Mode Add adds each curve to its target's own value instead of replacing it,
+ * as the Curve page's Export Mode does (CurveNetExportMode). None of its knobs counts towards its content hash: they change what is driven,
  * not what is cooked, and the targets' hashes cover the export.
  **/
 class CurveNetExport

@@ -153,12 +153,14 @@ public:
                    const std::string& curve,
                    int order,
                    const std::string& pattern,
+                   bool additive,
                    const CurveNetReadPins::PinConstPtr& pin)
         : _exporter(exporter)
         , _exporterPath(exporter->getFullyQualifiedName())
         , _curve(curve)
         , _order(order)
         , _pattern(pattern)
+        , _additive(additive)
         , _pin(pin)
         , _variesOverTime(curveVaries(pin, curve, order, pattern))
     {
@@ -219,6 +221,11 @@ public:
         return _variesOverTime;
     }
 
+    virtual bool isAdditive() const OVERRIDE FINAL
+    {
+        return _additive;
+    }
+
 private:
     // Without a set, valueAt() reads whatever a render pins later, or falls back to the knob's own
     // value, either of which can vary.
@@ -249,6 +256,7 @@ private:
     const std::string _curve;
     const int _order;
     const std::string _pattern;
+    const bool _additive;
     const CurveNetReadPins::PinConstPtr _pin;
     const bool _variesOverTime;
 };
@@ -705,7 +713,7 @@ CurveNetExports::recompute()
         const Target& binding = claim.binding;
         const CurveNetReadPins::PinConstPtr pin = readPins->pin(exporter);
         Installed& installed = _installed[winner.first];
-        if (installed.valueOverride && (installed.exporter.lock() == exporter) && (installed.curve == binding.curve) && (installed.order == binding.order) && (installed.pattern == binding.pattern) && (installed.pin == pin)) {
+        if (installed.valueOverride && (installed.exporter.lock() == exporter) && (installed.curve == binding.curve) && (installed.order == binding.order) && (installed.pattern == binding.pattern) && (installed.additive == binding.additive) && (installed.pin == pin)) {
             continue;
         }
         const bool exporterChanged = !installed.valueOverride || (installed.exporter.lock() != exporter);
@@ -714,8 +722,9 @@ CurveNetExports::recompute()
         installed.curve = binding.curve;
         installed.order = binding.order;
         installed.pattern = binding.pattern;
+        installed.additive = binding.additive;
         installed.pin = pin;
-        installed.valueOverride = std::make_shared<const ExportOverride>(exporter, binding.curve, binding.order, binding.pattern, pin);
+        installed.valueOverride = std::make_shared<const ExportOverride>(exporter, binding.curve, binding.order, binding.pattern, binding.additive, pin);
         if (!claim.target->install(installed.valueOverride)) {
             _installed.erase(winner.first);
             _drivenChanged = true;
@@ -854,12 +863,15 @@ CurveNetExports::getDriven() const
     std::vector<Driven> driven;
 
     for (const std::pair<const Dimension, Installed>& installed : _installed) {
-        Driven entry;
-        entry.knob = installed.second.target->getKnob(&entry.dimension);
-        if (!entry.knob) {
+        const CurveNetExportTargetPtr& target = installed.second.target;
+        if (!target || !target->lock()) {
             continue;
         }
+        Driven entry;
+        entry.knob = target->getKnob(&entry.dimension);
         entry.exporter = installed.second.exporter.lock();
+        entry.owner = target->getOwnerNode();
+        entry.target = target;
         driven.push_back(entry);
     }
 

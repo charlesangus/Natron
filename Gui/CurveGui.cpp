@@ -815,6 +815,12 @@ KnobCurveGui::isDriven() const
     return KnobGui::isDimensionDriven(getInternalKnob(), _dimension);
 }
 
+bool
+KnobCurveGui::isLockedByDriver() const
+{
+    return KnobGui::isDimensionLockedByDriver(getInternalKnob(), _dimension);
+}
+
 void
 KnobCurveGui::drawCurve(int curveIndex,
                         int curvesCount,

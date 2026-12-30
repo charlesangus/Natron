@@ -263,12 +263,40 @@ before the first key and after the last alone, and leaves alone any curve or cor
 fewer than two keys in the range. It needs the backward motion layer too; without it the frames
 are followed forward and the report says so.
 
+**Follow layer:** a follow keys a curve's follow layer, not the curve's own keys. The layer lives in
+a Curve Network named after the node, such as `SplineWarp1FollowLayer`, made by the first follow
+and shown in the Node Graph beside the node, with a line in the driven colour to it. In it each
+curve with a layer has a Keyed Curves node holding the followed offsets of its points, feather
+points and translate, or the whole extra matrix for the Affine and Perspective models. Exports
+add the offsets to the curve's own keys (Export Mode Add) and give the extra matrix in place of
+its own (Replace); the matrix models fold the curve's existing extra matrix keys into the layer at
+follow time. A curve shows its own keys plus its layer. Past the last frame a follow reached the
+layer holds its last offset, so the curve does not jump back where the follow ends. A follow over
+an existing layer replaces its keys within the followed frames only. Points driven by a layer are
+drawn in the driven colour but stay editable: dragging a point, or keying it, sets its own key to
+the dropped position less the layer's offset at that frame, so the edit sits on top of the
+followed motion and the layer is unchanged. A curve whose transform is linked to another item
+gets a layer of its own, never the target's.
+
+Three icon buttons on the follow row, kept while the node has a follow layer even with the Vectors
+input disconnected, and on the panel beside Reduce Keyframes, act on the selected curves that have
+a layer; they are disabled while none does. Each is one undo step.
+
+- **Follow Layer Enabled** (`followLayerEnabled`) shows or hides the layers. Off, a curve shows its
+  own keys exactly and its layer keeps its keys; a new follow turns it on again.
+- **Clear Follow Layer** (`clearFollowLayer`) removes the layers; the curves show their own keys.
+- **Bake Follow Layer** (`bakeFollowLayer`) keys each curve's own values, at every key of its layer
+  and of its own, with what it shows with the layer on, then clears the layer.
+
 Reduce Keyframes, on the panel below the Follow Vectors group, removes the keys of the selected
 curves within Reduce Range (All Keyframes, or Frame Range from Reduce In to Reduce Out) that the
 rest of their animation can do without, so that no point moves further than Reduce Tolerance
-(pixels, default 0.5) on any frame. The keys of a curve's points and of its own transform both
-count. It needs no vectors, works on keys set by hand as well as followed ones, and is one undo
-step. Correspondences keep their keys.
+(pixels, default 0.5) on any frame. **Reduce Target** (`reduceTarget`) chooses the keys: Follow
+Layer (the default) removes keys of the curves' follow layers only, holding each curve within
+Reduce Tolerance of what it shows with its layer on, and reduces the own keys of a curve with no
+layer; Shape Keys removes the curves' own keys, where those of a curve's points and of its own
+transform both count. It needs no vectors, works on keys set by hand as well as followed ones,
+and is one undo step. Correspondences keep their keys.
 
 ## Notes
 
@@ -290,10 +318,13 @@ links of the node's curves. The curves themselves are made and edited through
 `node.getRotoContext()`, and each curve's transform through its parameters (`curve.getParam("translate")`).
 The context's `followVectors(items, first, last, direction, model, confidenceThreshold=0.5)`,
 `blendBetweenKeys(items, first, last, model, confidenceThreshold=0.5)`,
-`reduceKeyframes(items, first, last, tolerance=0.5)`, `isFollowingVectors()` and
-`getLastFollowReport()` work as on Roto, for curves: `followVectors` and `blendBetweenKeys` read
-the Vectors input and raise ValueError while it is not connected; `reduceKeyframes` needs no
-vectors and returns, by item script name, the frames whose keys it removed. Correspondences follow
+`reduceKeyframes(items, first, last, tolerance=0.5, target="layer")`, `isFollowingVectors()`,
+`getLastFollowReport()`, `getFollowLayer(item)`, `isFollowLayerEnabled(item)`,
+`clearFollowLayer(items)`, `bakeFollowLayer(items)` and `setFollowLayerEnabled(items, enabled)`
+work as on Roto, for curves: `followVectors` and `blendBetweenKeys` read the Vectors input and
+raise ValueError while it is not connected; `reduceKeyframes` needs no vectors and returns, by item
+script name, the frames whose keys it removed, from each item's follow layer with target "layer"
+(its own keys when it has none) or from its own keys with target "shape". Correspondences follow
 and blend only from the viewer.
 
 - `link(source, destination, duplicate=False)`, `unlink(curve)`, `getLink(curve)`, `getLinks()`

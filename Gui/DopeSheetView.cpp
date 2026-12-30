@@ -844,7 +844,7 @@ DopeSheetViewPrivate::isNearByKeyframe(DSNodePtr dsNode,
         DSKnobPtr dsKnob = (*it).second;
         int dim = dsKnob->getDimension();
 
-        if ((dim == -1) || dsKnob->isHiddenDriverRow() || dsKnob->isDriven()) {
+        if ((dim == -1) || dsKnob->isHiddenDriverRow() || dsKnob->isLockedByDriver()) {
             continue;
         }
         if (underItem && !isTreeItemUnder(it->first, underItem)) {
@@ -1639,7 +1639,7 @@ DopeSheetViewPrivate::drawKeyframes(const DSNodePtr& dsNode,
             const double offset = keyTimeOffset(dsKnob);
             KeyFrameSet keyframes = dsKnob->getKeyFrames(dim);
             const double rowCenterYWidget = hierarchyView->visualItemRect(knobTreeItem).center().y();
-            const bool driven = dsKnob->isDriven();
+            const bool driven = dsKnob->isLockedByDriver();
 
             for (KeyFrameSet::const_iterator kIt = keyframes.begin();
                  kIt != keyframes.end();
@@ -2633,7 +2633,7 @@ DopeSheetViewPrivate::createSelectionFromRect(const RectD &zoomCoordsRect,
             DSKnobPtr dsKnob = (*it2).second;
             int dim = dsKnob->getDimension();
 
-            if ((dim == -1) || dsKnob->isHiddenDriverRow() || dsKnob->isDriven()) {
+            if ((dim == -1) || dsKnob->isHiddenDriverRow() || dsKnob->isLockedByDriver()) {
                 continue;
             }
 

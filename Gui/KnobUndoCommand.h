@@ -94,6 +94,7 @@ public:
         , _merge(true)
         , _refreshGuiFirstTime(refreshGui)
         , _firstRedoCalled(false)
+        , _editTime(0.)
     {
         _oldValue.push_back(oldValue);
         _newValue.push_back(newValue);
@@ -122,6 +123,7 @@ public:
         , _merge(true)
         , _refreshGuiFirstTime(refreshGui)
         , _firstRedoCalled(false)
+        , _editTime(0.)
     {
         setGestureKey(mergeKey);
     }
@@ -176,7 +178,8 @@ private:
                 knob->unblockValueChanges();
             }
 
-            KnobGui::setKnobValue(knob, dimension, *it, NULL, refreshUI, !refreshUI ? eValueChangedReasonUserEdited : eValueChangedReasonNatronGuiEdited);
+            const ValueChangedReasonEnum reason = !refreshUI ? eValueChangedReasonUserEdited : eValueChangedReasonNatronGuiEdited;
+            KnobGui::setKnobValue(knob, dimension, replayed(knob, dimension, *it, reason), NULL, refreshUI, reason);
 
             if (holder && holder->getApp()) {
                 if (_valueChangedReturnCode[i] == KnobHelper::eValueChangedReturnCodeKeyframeAdded) {
@@ -243,6 +246,9 @@ private:
         if ( holder && holder->getApp() ) {
             time = holder->getApp()->getTimeLine()->currentFrame();
         }
+        if (!_firstRedoCalled) {
+            _editTime = knob->getCurrentTime();
+        }
 
         assert((int)_oldValue.size() <= knob->getDimension() || _dimension != -1);
 
@@ -272,7 +278,8 @@ private:
                 knob->unblockValueChanges();
             }
 
-            _valueChangedReturnCode[i] = KnobGui::setKnobValue(knob, dimension, *it, &_newKeys[i], refreshUI, !refreshUI ? eValueChangedReasonUserEdited : eValueChangedReasonNatronGuiEdited);
+            const ValueChangedReasonEnum reason = !refreshUI ? eValueChangedReasonUserEdited : eValueChangedReasonNatronGuiEdited;
+            _valueChangedReturnCode[i] = KnobGui::setKnobValue(knob, dimension, replayed(knob, dimension, *it, reason), &_newKeys[i], refreshUI, reason);
             if ((_valueChangedReturnCode[i] == KnobHelper::eValueChangedReturnCodeKeyframeAdded) || (_valueChangedReturnCode[i] == KnobHelper::eValueChangedReturnCodeKeyframeModified)) {
                 modifiedKeyFrames = true;
             }
@@ -365,6 +372,18 @@ private:
     }
 
 private:
+    // The values are as the knob showed them at the edit, so a replay at another time keeps the
+    // value stored below an additive override rather than what it would compose to now.
+    T replayed(const KnobIPtr& knob,
+               int dimension,
+               const T& value,
+               ValueChangedReasonEnum reason) const
+    {
+        const Knob<T>* typed = dynamic_cast<const Knob<T>*>(knob.get());
+
+        return (typed && _firstRedoCalled) ? typed->replayedEditValue(value, _editTime, dimension, reason) : value;
+    }
+
     // TODO: PIMPL
     int _dimension;
     std::list<T> _oldValue;
@@ -376,6 +395,7 @@ private:
     bool _merge;
     bool _refreshGuiFirstTime;
     bool _firstRedoCalled;
+    double _editTime;
 };
 
 /**

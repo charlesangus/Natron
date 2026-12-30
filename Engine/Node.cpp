@@ -12640,6 +12640,12 @@ Node::makeNodeVariableDeletionScript(const std::string& nodeName)
     if (!app) {
         return std::string();
     }
+    // A node destroyed long after it was deactivated, as when an undone creation is dropped, may
+    // have had its name taken by a new node since: the variable is that node's then.
+    const NodePtr holder = app->getNodeByFullySpecifiedName(nodeName);
+    if (holder && (holder.get() != this)) {
+        return std::string();
+    }
     std::string nodeFullName = app->getAppIDString() + "." + nodeName;
     bool alreadyDefined = false;
     PyObject* nodeObj = NATRON_PYTHON_NAMESPACE::getAttrRecursive(nodeFullName, appPTR->getMainModule(), &alreadyDefined);

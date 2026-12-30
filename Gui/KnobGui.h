@@ -267,6 +267,12 @@ public:
     static bool isDimensionDriven(const KnobIPtr& knob, int dimension);
 
     /**
+     * @brief Whether dimension is driven and its edits are refused: a replacing override. An
+     * additive one keeps the driven colour but leaves the knob's own value editable.
+     **/
+    static bool isDimensionLockedByDriver(const KnobIPtr& knob, int dimension);
+
+    /**
      * @brief The node whose export drives dimension, or null. Main thread.
      **/
     static NodePtr getDimensionDriver(const KnobIPtr& knob, int dimension);

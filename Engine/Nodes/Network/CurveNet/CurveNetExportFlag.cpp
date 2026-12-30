@@ -35,6 +35,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
 #include "Engine/Project.h"
@@ -50,6 +51,10 @@ const char* const kExportPrefixHint = "The node whose parameters Export drives, 
                                       "Renaming that node or a group around it updates this text, unless it is linked or has "
                                       "an expression. Pasting or duplicating this node together with that node makes the copy "
                                       "name the pasted node.";
+const char* const kExportModeHint = "How the curves drive the parameters: Replace gives them the curves' values in place of "
+                                    "their own, which stop having any effect, and Add adds the curves to their own values, "
+                                    "keyframes and expressions, which can still be edited.";
+const char* const kExportModeChoices[] = { "replace", "add" };
 const char* const kProjectPrefix = "app.";
 
 bool
@@ -106,6 +111,10 @@ attributes(const std::string& page)
     flag.knob = NetworkKnobKind::Bool;
     flag.defaults = { 0. };
 
+    const NetworkAttribute mode = CurveNetGenerator::choiceAttribute(kCurveNetNodeParamExportMode, page,
+                                                                     { kExportModeChoices[0], kExportModeChoices[1] },
+                                                                     (int)CurveNetExportMode::Replace, kExportModeHint);
+
     NetworkAttribute prefix;
     prefix.name = kCurveNetNodeParamExportPrefix;
     prefix.label = "Export Prefix";
@@ -113,7 +122,7 @@ attributes(const std::string& page)
     prefix.page = page;
     prefix.knob = NetworkKnobKind::String;
 
-    return { flag, prefix };
+    return { flag, mode, prefix };
 }
 
 void
@@ -125,6 +134,16 @@ createKnobs(KnobHolder* holder,
     flag->setHintToolTip(std::string(kExportHint));
     flag->setDefaultValue(false);
     page->addKnob(flag);
+
+    KnobChoicePtr mode = AppManager::createKnob<KnobChoice>(holder, std::string("Export Mode"));
+    mode->setName(kCurveNetNodeParamExportMode);
+    mode->setHintToolTip(std::string(kExportModeHint));
+    std::vector<ChoiceOption> choices;
+    choices.push_back(ChoiceOption(kExportModeChoices[0], "Replace", std::string()));
+    choices.push_back(ChoiceOption(kExportModeChoices[1], "Add", std::string()));
+    mode->populateChoices(choices);
+    mode->setDefaultValue((int)CurveNetExportMode::Replace);
+    page->addKnob(mode);
 
     KnobStringPtr prefix = AppManager::createKnob<KnobString>(holder, std::string("Export Prefix"));
     prefix->setName(kCurveNetNodeParamExportPrefix);
@@ -140,7 +159,7 @@ Follower::Follower(const NodePtr& node)
         return;
     }
     QObject* const context = _context.get();
-    for (const char* const name : { kCurveNetNodeParamExport, kCurveNetNodeParamExportPrefix }) {
+    for (const char* const name : { kCurveNetNodeParamExport, kCurveNetNodeParamExportMode, kCurveNetNodeParamExportPrefix }) {
         const KnobIPtr knob = knobOf(node, name);
         if (!knob) {
             continue;
@@ -341,6 +360,9 @@ bind(const NodePtr& node,
         return binding;
     }
 
+    KnobChoice* const modeKnob = dynamic_cast<KnobChoice*>(knobOf(node, kCurveNetNodeParamExportMode).get());
+    const bool additive = modeKnob && (modeKnob->getValue() == (int)CurveNetExportMode::Add);
+
     const KnobsVec knobs = target->getEffectInstance()->getKnobs_mt_safe();
     std::string unmatched;
     for (std::size_t i = 0; i < published->curveCount(); ++i) {
@@ -358,6 +380,7 @@ bind(const NodePtr& node,
                 exported.curve = name;
                 exported.knob = knob;
                 exported.dimension = dimension;
+                exported.additive = additive;
                 binding.targets.push_back(exported);
                 found = true;
             }

@@ -1488,3 +1488,103 @@ TEST_F(CurveNetExportFlagTest, PasteRetargetsGeoCurvePointsNetwork)
     ASSERT_EQ(1u, alone.size());
     EXPECT_EQ("Net/Rows", text(alone.front(), kGeoCurvePointsParamCurves)->getValue());
 }
+
+namespace {
+KnobChoice*
+exportMode(const NodePtr& node)
+{
+    return dynamic_cast<KnobChoice*>(node->getKnobByName(kCurveNetExportParamMode).get());
+}
+} // anonymous namespace
+
+TEST_F(CurveNetExportTest, AddModeAddsToKeyedKnob)
+{
+    ASSERT_TRUE(exportMode(exporter) != nullptr);
+    EXPECT_EQ("Export Mode", exportMode(exporter)->getLabel());
+    EXPECT_EQ((int)CurveNetExportMode::Replace, exportMode(exporter)->getValue());
+    translate()->setValueAtTime(1., -1., ViewSpec::all(), 0);
+    translate()->setValueAtTime(10., -10., ViewSpec::all(), 0);
+    const double own3 = translate()->getValueAtTime(3., 0);
+    const double own10 = translate()->getValueAtTime(10., 0);
+
+    exportMode(exporter)->setValue((int)CurveNetExportMode::Add);
+    text(exporter, kCurveNetExportParamTargets)->setValue("Move.translate.x");
+    ASSERT_TRUE(pumpUntil([&]() { return translate()->getValueAtTime(3., 0) == own3 + 4.; }));
+    EXPECT_EQ(own10 + 4., translate()->getValueAtTime(10., 0));
+    EXPECT_EQ(exporter, getApp()->getCurveNetExports()->getExporter(*translate(), 0));
+    EXPECT_TRUE(translate()->refreshesOnTimeChange(0));
+
+    // Changing the mode installs the override again.
+    exportMode(exporter)->setValue((int)CurveNetExportMode::Replace);
+    ASSERT_TRUE(pumpUntil([&]() { return translate()->getValueAtTime(3., 0) == 4.; }));
+    exportMode(exporter)->setValue((int)CurveNetExportMode::Add);
+    ASSERT_TRUE(pumpUntil([&]() { return translate()->getValueAtTime(3., 0) == own3 + 4.; }));
+
+    active(exporter)->setValue(false);
+    pumpPosted();
+    EXPECT_EQ(own3, translate()->getValueAtTime(3., 0));
+    EXPECT_EQ(2, translate()->getKeyFramesCount(ViewIdx(0), 0));
+}
+
+TEST_F(CurveNetExportTest, AddModeAddsToPoints)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare(&roto);
+    ASSERT_TRUE(bool(square));
+    const std::pair<double, double> point3 = pointAt(square, 0, 3.);
+    const std::pair<double, double> point10 = pointAt(square, 0, 10.);
+    const std::pair<double, double> feather3 = pointAt(square, 0, 3., true);
+    const std::pair<double, double> second3 = pointAt(square, 1, 3.);
+    setRows({ { "Blob_p0_x", 4. }, { "Blob_p0_y", 6. } });
+    exportMode(exporter)->setValue((int)CurveNetExportMode::Add);
+    text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points");
+
+    const std::pair<double, double> moved3(point3.first + 4., point3.second + 6.);
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == moved3; }));
+    pumpPosted();
+    EXPECT_EQ(std::make_pair(point10.first + 4., point10.second + 6.), pointAt(square, 0, 10.));
+    // The undriven feather point moves by its control point's offset.
+    EXPECT_EQ(std::make_pair(feather3.first + 4., feather3.second + 6.), pointAt(square, 0, 3., true));
+    EXPECT_EQ(second3, pointAt(square, 1, 3.));
+    EXPECT_EQ(exporter, exporterOf(square, 0, 0));
+    EXPECT_EQ(2, square->getKeyframesCount());
+
+    exportMode(exporter)->setValue((int)CurveNetExportMode::Replace);
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == std::make_pair(4., 6.); }));
+
+    active(exporter)->setValue(false);
+    pumpPosted();
+    EXPECT_EQ(point3, pointAt(square, 0, 3.));
+    EXPECT_EQ(feather3, pointAt(square, 0, 3., true));
+}
+
+TEST_F(CurveNetExportTest, SaveLoadKeepsAddMode)
+{
+    translate()->setValueAtTime(1., -1., ViewSpec::all(), 0);
+    translate()->setValueAtTime(10., -10., ViewSpec::all(), 0);
+    const double own3 = translate()->getValueAtTime(3., 0);
+    exportMode(exporter)->setValue((int)CurveNetExportMode::Add);
+    text(exporter, kCurveNetExportParamTargets)->setValue("Move.translate.x");
+    ASSERT_TRUE(pumpUntil([&]() { return translate()->getValueAtTime(3., 0) == own3 + 4.; }));
+
+    const ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("curve-export-add.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    move.reset();
+    source.reset();
+    exporter.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    move = project->getNodeByName("Move");
+    exporter = project->getNodeByName("Exporter");
+    ASSERT_TRUE(move && exporter);
+    ASSERT_TRUE(exportMode(exporter) != nullptr);
+    EXPECT_EQ((int)CurveNetExportMode::Add, exportMode(exporter)->getValue());
+    ASSERT_TRUE(pumpUntil([&]() { return translate()->getValueAtTime(3., 0) == own3 + 4.; }));
+    EXPECT_EQ(2, translate()->getKeyFramesCount(ViewIdx(0), 0));
+}

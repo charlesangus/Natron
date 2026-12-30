@@ -229,6 +229,9 @@ public:
 
     bool hasPositionOverride(bool useGuiCurves = true) const;
 
+    // True when an axis of the point is replaced outright; additive axes stay editable.
+    bool hasReplacingPositionOverride(bool useGuiCurves = true) const;
+
     /**
      * @brief Advanced, after the write, whenever any point's link on either side starts or stops
      * following a track, so that a count of linked points kept against it stays exact.
@@ -303,6 +306,13 @@ private:
     // How far the overrides, its own or the ones it follows, move the point at time; false
     // when it has none.
     bool getOverrideOffsetAtTime(bool useGuiCurves, double time, double* dx, double* dy) const;
+
+    // The part of that offset the additive overrides add, so the setters can store a value
+    // that composes back to the one given; false when none applies.
+    bool getAdditiveOffsetAtTime(bool useGuiCurves, double time, double* dx, double* dy) const;
+
+    // A value set without a time stands for the current frame.
+    double getCurrentTimeOrZero() const;
 
     // Updates the link offsets for a value set at time, and keys the stored curves with their
     // own value there so the keyframe layout matches the other points.

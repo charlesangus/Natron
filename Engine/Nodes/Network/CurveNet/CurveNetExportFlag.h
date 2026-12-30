@@ -41,14 +41,23 @@
 
 #define kCurveNetNodeParamExport "export"
 #define kCurveNetNodeParamExportPrefix "exportPrefix"
+#define kCurveNetNodeParamExportMode "exportMode"
+
+// The choices of Export Mode, in order. Add drives a dimension with its own value plus the curve.
+enum class CurveNetExportMode {
+    Replace,
+    Add,
+};
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief The Export and Export Prefix knobs of a curve node's Curve page. While Export is on, every
- * curve the node publishes drives the dimension of the node Export Prefix names whose Fetch Knob
- * curve name it has (translate_x drives translate.x), and names that match none are warned of.
- * Neither knob counts towards the cook hash: they change what is driven, not what is cooked.
+ * @brief The Export, Export Mode and Export Prefix knobs of a curve node's Curve page. While Export
+ * is on, every curve the node publishes drives the dimension of the node Export Prefix names whose
+ * Fetch Knob curve name it has (translate_x drives translate.x), and names that match none are
+ * warned of. Export Mode says whether the curve replaces the dimension's own value or is added to
+ * it. None of the knobs counts towards the cook hash: they change what is driven, not what is
+ * cooked.
  *
  * What is driven is known once the node has published; until then a render does not wait for it.
  *
@@ -58,14 +67,14 @@ NATRON_NAMESPACE_ENTER
  * duplicate of the node with the node it names makes the copy name the pasted copy.
  **/
 namespace CurveNetExportFlag {
-/// The two attributes, for a layout's Curve page.
+/// The three attributes, for a layout's Curve page.
 std::vector<NetworkAttribute> attributes(const std::string& page);
 
-/// The two knobs, for a node that makes its Curve page itself.
+/// The three knobs, for a node that makes its Curve page itself.
 void createKnobs(KnobHolder* holder, const KnobPagePtr& page);
 
 /**
- * @brief Keeps a node's export current with its two knobs, and Export Prefix with the node it
+ * @brief Keeps a node's export current with its knobs, and Export Prefix with the node it
  * names, for as long as it lives. The node holds it; a node without the knobs gets one that does
  * nothing. Main thread.
  **/

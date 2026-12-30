@@ -3347,6 +3347,19 @@ Bezier::moveKeyframe(double oldTime,
                 (*it)->getPositionAtTime(useGuiCurve, oldTime, ViewIdx(0), &x, &y);
                 (*it)->getLeftBezierPointAtTime(useGuiCurve, oldTime, ViewIdx(0), &lx, &ly);
                 (*it)->getRightBezierPointAtTime(useGuiCurve, oldTime, ViewIdx(0), &rx, &ry);
+                // A retimed key keeps its own value, so an additive layer that differs between the
+                // two frames must not leak into it.
+                double oldX, oldY, newX, newY;
+                if ((*it)->getAdditiveOffsetAtTime(useGuiCurve, oldTime, &oldX, &oldY) | (*it)->getAdditiveOffsetAtTime(useGuiCurve, newTime, &newX, &newY)) {
+                    const double shiftX = newX - oldX;
+                    const double shiftY = newY - oldY;
+                    x += shiftX;
+                    lx += shiftX;
+                    rx += shiftX;
+                    y += shiftY;
+                    ly += shiftY;
+                    ry += shiftY;
+                }
 
                 (*it)->removeKeyframe(useGuiCurve, oldTime);
 
@@ -4488,9 +4501,14 @@ Bezier::unlinkPoint(int index,
             p->getPositionAtTime(useGuiCurve, *it, ViewIdx(0), &v.x, &v.y);
             p->getLeftBezierPointAtTime(useGuiCurve, *it, ViewIdx(0), &v.lx, &v.ly, false);
             p->getRightBezierPointAtTime(useGuiCurve, *it, ViewIdx(0), &v.rx, &v.ry, false);
-            // Keys are what the point returns to once undriven, so the override is left out.
+            // Keys are what the point returns to once undriven, so the override is left out. The
+            // setters below take an additive offset off themselves.
             double dx, dy;
             if (p->getOverrideOffsetAtTime(useGuiCurve, *it, &dx, &dy)) {
+                double ax, ay;
+                p->getAdditiveOffsetAtTime(useGuiCurve, *it, &ax, &ay);
+                dx -= ax;
+                dy -= ay;
                 v.x -= dx;
                 v.y -= dy;
                 v.lx -= dx;

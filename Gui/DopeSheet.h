@@ -319,6 +319,9 @@ public:
     // The row's dimension, or for a multi-dimension root any of them, is given by a value override.
     bool isDriven() const;
 
+    // As isDriven(), for a replacing override only: an additive one leaves the keys editable.
+    bool isLockedByDriver() const;
+
     void addDriverRow(DSKnob* row);
     const std::list<DSKnob*>& getDriverRows() const;
 
@@ -408,15 +411,16 @@ public:
     // Set for a shape key, addressed by the Bezier and the key's time for the same reason
     BezierWPtr bezier;
 
-    // A key of a dimension a value override gives: it has no effect, and is never selected or edited
-    bool isDriven() const;
+    // A key of a dimension a replacing override gives: it has no effect, and is never selected or
+    // edited. Under an additive override the key still counts and stays editable.
+    bool isLockedByDriver() const;
 
     // Painted frame keys can be selected but never move, paste, delete or change interpolation
     bool isDisplayOnly() const
     {
         DSKnobPtr knobContext = context.lock();
 
-        return knobContext && (knobContext->isPaintedFrame() || isDriven());
+        return knobContext && (knobContext->isPaintedFrame() || isLockedByDriver());
     }
 };
 

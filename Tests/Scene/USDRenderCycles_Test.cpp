@@ -94,6 +94,7 @@
 #include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/Metadata/MetadataModify.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -131,6 +132,7 @@
 #include "RenderSettingsTestUtils.h"
 #include "Tests/Native/NativeGolden.h"
 #include "Tests/Scene/LiveViewerRender.h"
+#include "UdimTilesTestEffect.h"
 #include "ofxNatron.h"
 
 NATRON_NAMESPACE_USING
@@ -2953,6 +2955,126 @@ protected:
 
         return message.toStdString();
     }
+
+    // A quad whose texture coordinates run 0 to 2 in u, so its left half shows tile 1001 and its
+    // right half tile 1002, bound to /Live.
+    static bool writeUdimQuad(const std::string& path)
+    {
+        std::ofstream file(path.c_str());
+
+        file << "#usda 1.0\n"
+                "(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
+                "def Mesh \"Quad\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
+                "    int[] faceVertexCounts = [4]\n"
+                "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                "    point3f[] points = [(-1.5, -0.5, 0), (1.5, -0.5, 0), (1.5, 0.5, 0), (-1.5, 0.5, 0)]\n"
+                "    texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 1), (0, 1)] (\n        interpolation = \"vertex\"\n    )\n"
+                "    uniform token subdivisionScheme = \"none\"\n"
+                "    rel material:binding = </Live>\n"
+                "}\n";
+
+        return bool(file);
+    }
+
+    // source on an emissive material over the quad of writeUdimQuad(), seen by Cycles from 5 units.
+    Graph createUdimGraph(const NodePtr& source,
+                          const std::string& quadPath)
+    {
+        Graph graph;
+        NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEMISSIVEMATERIAL));
+        NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+        NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+        NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+        NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        if (!source || !material || !reader || !camera || !merge || !settings || !render) {
+            ADD_FAILURE() << "a node is not registered";
+
+            return graph;
+        }
+        KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+        KnobBool* useAlpha = knob<KnobBool>(material, kUSDEmissiveMaterialParamUseAlpha);
+        KnobDouble* translate = knob<KnobDouble>(camera, kSceneParamTranslate);
+        KnobChoice* renderer = knob<KnobChoice>(render, kUSDRenderParamRenderer);
+        if (!file || !useAlpha || !translate || !renderer) {
+            ADD_FAILURE() << "a knob is missing";
+
+            return graph;
+        }
+        file->setValue(quadPath);
+        setPrimPath(material, "/Live");
+        useAlpha->setValue(false);
+        setPrimPath(camera, "/Cam");
+        translate->setValue(5., ViewSpec::all(), 2);
+        if (!selectRenderer(renderer, kRenderDelegateCyclesId)) {
+            ADD_FAILURE() << "the Renderer menu has no " << kRenderDelegateCyclesId;
+
+            return graph;
+        }
+        connectNodes(source, material, kUSDEmissiveMaterialInputEmissive, true);
+        connectNodes(reader, merge, 0, true);
+        connectNodes(material, merge, 1, true);
+        connectNodes(camera, merge, 2, true);
+        connectNodes(merge, settings, 0, true);
+        connectNodes(settings, render, 0, true);
+        if (!RenderSettingsTestUtils::configure(settings, "/Cam", kSize, kSize)) {
+            return graph;
+        }
+        graph.material = material;
+        graph.merge = merge;
+        graph.render = render;
+
+        return graph;
+    }
+
+    /*
+     * The mean colour over the pixels of the quad from from to to across its width, 0 being its left
+     * edge, and how many there are. The quad is what is brighter than the black around it.
+     */
+    static int meanAcrossQuad(const RenderedPlane& plane,
+                              double from,
+                              double to,
+                              std::array<double, 3>* mean)
+    {
+        const auto covered = [&plane](int x, int y) {
+            const std::size_t i = (std::size_t(y) * kSize + x) * 4;
+
+            return std::max({ plane.pixels[i], plane.pixels[i + 1], plane.pixels[i + 2] }) > 0.5f;
+        };
+        int left = kSize;
+        int right = -1;
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                if (covered(x, y)) {
+                    left = std::min(left, x);
+                    right = std::max(right, x);
+                }
+            }
+        }
+        *mean = { 0., 0., 0. };
+        if (right - left < 16) {
+            return 0;
+        }
+        int count = 0;
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = left; x <= right; ++x) {
+                const double across = (x - left + 0.5) / double(right - left + 1);
+                if (!covered(x, y) || (across < from) || (across > to)) {
+                    continue;
+                }
+                const std::size_t i = (std::size_t(y) * kSize + x) * 4;
+                for (int k = 0; k < 3; ++k) {
+                    (*mean)[k] += plane.pixels[i + k];
+                }
+                ++count;
+            }
+        }
+        for (int k = 0; (k < 3) && count; ++k) {
+            (*mean)[k] /= count;
+        }
+
+        return count;
+    }
 };
 
 TEST_F(USDRenderCyclesLiveTextureTest, AConstantOnACardRendersItsColour)
@@ -3181,6 +3303,81 @@ TEST_F(USDRenderCyclesLiveTextureTest, MatchesReferenceRender)
     std::vector<RenderedPlane> planes;
     ASSERT_TRUE(renderOffMainThread(graph.render, 1., &planes));
     matchGolden(planes[0], "CyclesLiveTexture");
+}
+
+// A Constant whose red is 1 only in tile 1002 and green only in tile 1001, declared a two-tile UDIM
+// set by a MetadataModify.
+TEST_F(USDRenderCyclesLiveTextureTest, EveryTileOfAUdimLiveTextureShows)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string quadPath = tmp.path().toStdString() + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    NodePtr constant = createConstant(0., 0., 0.);
+    NodePtr modify = createNode(QString::fromUtf8(PLUGINID_NATRON_METADATAMODIFY));
+    ASSERT_TRUE(constant && modify);
+    KnobColor* color = knob<KnobColor>(constant, kConstantParamColor);
+    ASSERT_TRUE(color != nullptr);
+    ASSERT_NO_THROW(color->setExpression(0, "1 if (udim.tile or 0) == 1002 else 0", false, true));
+    ASSERT_NO_THROW(color->setExpression(1, "1 if (udim.tile or 0) == 1001 else 0", false, true));
+    dynamic_cast<KnobChoice*>(modify->getKnobByName("operation1").get())->setValue((int)MetadataModify::eOperationSet);
+    dynamic_cast<KnobStringBase*>(modify->getKnobByName("key1").get())->setValue(std::string(kNatronMetadataKeyUdimTiles));
+    dynamic_cast<KnobChoice*>(modify->getKnobByName("type1").get())->setValue((int)MetadataModify::eValueTypeString);
+    dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get())->setValue(std::string("1001,1002"));
+    connectNodes(constant, modify, 0, true);
+    const Graph graph = createUdimGraph(modify, quadPath);
+    ASSERT_TRUE(bool(graph.render));
+
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderOffMainThread(graph.render, 1., &planes));
+    EXPECT_FALSE(graph.material->hasPersistentMessage()) << messageOf(graph.material);
+    std::array<double, 3> first;
+    std::array<double, 3> second;
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.15, 0.4, &first), 20);
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.6, 0.85, &second), 20);
+    EXPECT_GT(first[1], 0.9) << "u in 0 to 1 is tile 1001, green " << first[1];
+    EXPECT_LT(first[0], 0.05);
+    EXPECT_GT(second[0], 0.9) << "u in 1 to 2 is tile 1002, red " << second[0];
+    EXPECT_LT(second[1], 0.05);
+    matchGolden(planes[0], "CyclesUdimTiles");
+}
+
+TEST_F(USDRenderCyclesLiveTextureTest, AFailedUdimTileShowsMagentaAndWarns)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string quadPath = tmp.path().toStdString() + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    registerUdimTilesTestEffectOnce();
+    NodePtr tiles = createNode(QString::fromUtf8(kUdimTilesTestPluginID));
+    ASSERT_TRUE(bool(tiles));
+    UdimTilesTestEffect* effect = dynamic_cast<UdimTilesTestEffect*>(tiles->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    effect->setFailing(1002, true);
+    const Graph graph = createUdimGraph(tiles, quadPath);
+    ASSERT_TRUE(bool(graph.render));
+
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderOffMainThread(graph.render, 1., &planes));
+    std::array<double, 3> first;
+    std::array<double, 3> second;
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.15, 0.4, &first), 20);
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.6, 0.85, &second), 20);
+    // Tile 1001 holds its number less 1000 in red.
+    EXPECT_GT(first[0], 0.9) << first[0] << ", " << first[1] << ", " << first[2];
+    EXPECT_LT(first[1], 0.05);
+    EXPECT_LT(first[2], 0.05);
+    EXPECT_GT(second[0], 0.9) << second[0] << ", " << second[1] << ", " << second[2];
+    EXPECT_LT(second[1], 0.05);
+    EXPECT_GT(second[2], 0.9);
+    ASSERT_TRUE(graph.material->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, messageOf(graph.material).find("UDIM tile 1002")) << messageOf(graph.material);
 }
 
 // Film and background settings reach the delegate like the integrator ones, and it reports them back

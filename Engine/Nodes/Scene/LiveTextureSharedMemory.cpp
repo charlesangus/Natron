@@ -93,8 +93,8 @@ namespace {
     }
 
     /*
-     * Splits natron-<session>.lock or natron-<session>-<hash>.natron[.tmp]. Anything else in a directory
-     * every program on the machine shares is not ours to touch, whatever its prefix.
+     * Splits natron-<session>.lock or natron-<session>-<hash>[.<tile>].natron[.tmp]. Anything else in a
+     * directory every program on the machine shares is not ours to touch, whatever its prefix.
      */
     bool
     parseName(const std::string& name,
@@ -116,9 +116,28 @@ namespace {
         if ((rest.size() < 1 + kHexDigits) || (rest[0] != '-') || !isHex(rest, 1)) {
             return false;
         }
-        const std::string tail = rest.substr(1 + kHexDigits);
+        std::string tail = rest.substr(1 + kHexDigits);
+        if ((tail.size() > 1) && (tail[0] == '.') && std::isdigit((unsigned char)tail[1])) {
+            const std::size_t digits = tail.find_first_not_of("0123456789", 1);
+            if (digits == std::string::npos) {
+                return false;
+            }
+            tail = tail.substr(digits);
+        }
 
         return (tail == extension) || (tail == extension + kTemporarySuffix);
+    }
+
+    std::string
+    fileName(const std::string& session,
+             const std::string& uri,
+             int tile)
+    {
+        ContentHasher hasher;
+        hasher.appendString(uri);
+        const std::string tileText = (tile > 0) ? "." + std::to_string(tile) : std::string();
+
+        return kPrefix + session + "-" + hex64(hasher.finalize()) + tileText + "." + NatronLiveTexture::kFileExtension;
     }
 
     bool
@@ -515,6 +534,7 @@ namespace {
 
 bool
 exportImage(const std::string& uri,
+            int tile,
             int width,
             int height,
             const float* pixels,
@@ -530,9 +550,7 @@ exportImage(const std::string& uri,
 
         return false;
     }
-    ContentHasher hasher;
-    hasher.appendString(uri);
-    const std::string path = inDirectory(kPrefix + name + "-" + hex64(hasher.finalize()) + "." + NatronLiveTexture::kFileExtension);
+    const std::string path = inDirectory(fileName(name, uri, tile));
     const std::string temporary = path + kTemporarySuffix;
     const auto fail = [&](const char* doing) {
         *errorNumber = errno;
@@ -583,6 +601,88 @@ exportImage(const std::string& uri,
 
     return true;
 } // exportImage
+
+bool
+linkExport(const std::string& existing,
+           const std::string& uri,
+           int tile,
+           std::size_t byteSize,
+           Export* result,
+           int* errorNumber,
+           std::string* what)
+{
+    std::string name;
+
+    if (!session().ensure(&name, errorNumber)) {
+        *what = std::string("cannot start a session in ") + kDirectory;
+
+        return false;
+    }
+    const std::string path = inDirectory(fileName(name, uri, tile));
+    const std::string temporary = path + kTemporarySuffix;
+    const auto fail = [&](const char* doing) {
+        *errorNumber = errno;
+        *what = std::string(doing) + " " + temporary;
+
+        return false;
+    };
+
+    if (::link(existing.c_str(), temporary.c_str()) != 0) {
+        return fail("cannot link");
+    }
+    const int fd = ::open(temporary.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    struct stat info;
+    void* mapped = MAP_FAILED;
+    const char* failed = nullptr;
+    if ((fd < 0) || (::fstat(fd, &info) != 0)) {
+        failed = "cannot open";
+    } else if (std::size_t(info.st_size) != byteSize) {
+        errno = EINVAL;
+        failed = "wrong size of";
+    } else {
+        mapped = ::mmap(nullptr, byteSize, PROT_READ, MAP_SHARED, fd, 0);
+        if (mapped == MAP_FAILED) {
+            failed = "cannot map";
+        } else if (::rename(temporary.c_str(), path.c_str()) != 0) {
+            failed = "cannot publish";
+        }
+    }
+    if (failed) {
+        fail(failed);
+        if (mapped != MAP_FAILED) {
+            ::munmap(mapped, byteSize);
+        }
+        ::unlink(temporary.c_str());
+    }
+    if (fd >= 0) {
+        ::close(fd);
+    }
+    if (failed) {
+        return false;
+    }
+
+    const char* const bytes = static_cast<const char*>(mapped);
+    const ino_t inode = info.st_ino;
+    const pid_t owner = ::getpid();
+    result->bytes = std::shared_ptr<const char>(bytes, [byteSize, path, inode, owner](const char* p) { releaseExport(p, byteSize, path, inode, owner); });
+    result->byteSize = byteSize;
+    result->path = path;
+
+    return true;
+} // linkExport
+
+std::string
+udimPattern(const std::string& path,
+            int tile)
+{
+    const std::string tail = "." + std::to_string(tile) + "." + NatronLiveTexture::kFileExtension;
+
+    if ((tile <= 0) || (path.size() <= tail.size()) || (path.compare(path.size() - tail.size(), tail.size(), tail) != 0)) {
+        return std::string();
+    }
+
+    return path.substr(0, path.size() - tail.size()) + ".<UDIM>." + NatronLiveTexture::kFileExtension;
+}
 
 int
 reclaimStaleSessions()

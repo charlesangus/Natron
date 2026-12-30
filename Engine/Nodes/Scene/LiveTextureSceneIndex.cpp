@@ -45,6 +45,7 @@
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/token.h>
+#include <pxr/base/vt/types.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/materialFilteringSceneIndexBase.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
@@ -57,6 +58,7 @@
 #endif
 
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/VdbMapSceneIndex.h"
 
@@ -72,48 +74,61 @@ namespace LiveTextureSceneIndex {
  */
 class TextureHolds {
 public:
-    LiveTextureBufferConstPtr get(const SdfPath& prim,
-                                  const TfToken& node,
-                                  const std::string& uri)
+    // What a texture node reads: one file, or a UDIM set's tiles with kLiveTextureUdimToken in the
+    // path where each tile's name has its number.
+    struct Held {
+        std::string uri;
+        std::vector<LiveTextureBufferConstPtr> buffers;
+        std::string path;
+        std::vector<int> tiles;
+    };
+
+    // False, with the reason in *failure when the store's own does not cover it, if there is no file.
+    bool get(const SdfPath& prim,
+             const TfToken& node,
+             const std::string& uri,
+             Held* result,
+             std::string* failure)
     {
         const Key key(prim, node);
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            const LiveTextureBufferConstPtr held = findLocked(key, uri);
-            if (held) {
-                return held;
+            if (findLocked(key, uri, result)) {
+                return true;
             }
         }
         // Outside the lock: the first export of a large plate must not stall other prims' filtering.
-        LiveTextureStore& store = LiveTextureStore::instance();
-        const LiveTextureBufferConstPtr buffer = store.exportToSharedMemory(uri);
-        if (!buffer && !store.getNoRoom(uri).empty()) {
+        Held exported;
+        bool noRoom = false;
+        if (!exportFiles(uri, &exported, &noRoom, failure)) {
+            if (!noRoom) {
+                return false;
+            }
             // The render stops for want of room: the image it is reading stays, not the missing colour.
             std::lock_guard<std::mutex> lock(_mutex);
             const std::map<Key, Generations>::const_iterator held = _holds.find(key);
-            if (held != _holds.end()) {
-                return held->second.current.buffer;
+            if (held == _holds.end()) {
+                return false;
             }
+            *result = held->second.current;
+
+            return true;
         }
-        if (!buffer) {
-            return buffer;
-        }
-        LiveTextureBufferConstPtr dropped;
+        Held dropped;
         std::lock_guard<std::mutex> lock(_mutex);
         // The prim's network is filtered once per render context, possibly at once on other threads:
         // another can have held the file while this one exported it, and holding it twice would let
         // the one before it go while a render can still read it.
-        const LiveTextureBufferConstPtr held = findLocked(key, uri);
-        if (held) {
-            return held;
+        if (findLocked(key, uri, result)) {
+            return true;
         }
         Generations& generations = _holds[key];
-        dropped = std::move(generations.previous.buffer);
+        dropped = std::move(generations.previous);
         generations.previous = std::move(generations.current);
-        generations.current.uri = uri;
-        generations.current.buffer = buffer;
+        generations.current = exported;
+        *result = std::move(exported);
 
-        return buffer;
+        return true;
     }
 
     void forget(const SdfPathVector& paths)
@@ -129,8 +144,8 @@ public:
                 continue;
             }
             for (Held* held : { &it->second.current, &it->second.previous }) {
-                if (held->buffer) {
-                    _retired.push_back(std::move(held->buffer));
+                for (LiveTextureBufferConstPtr& buffer : held->buffers) {
+                    _retired.push_back(std::move(buffer));
                 }
             }
             it = _holds.erase(it);
@@ -140,32 +155,80 @@ public:
 private:
     typedef std::pair<SdfPath, TfToken> Key;
 
-    struct Held {
-        std::string uri;
-        LiveTextureBufferConstPtr buffer;
-    };
-
     struct Generations {
         Held current;
         Held previous;
     };
 
-    LiveTextureBufferConstPtr findLocked(const Key& key,
-                                         const std::string& uri) const
+    // A set's tiles all or none: a set missing a tile the store holds would show the renderer's own
+    // colour for it, not the missing colour with a warning.
+    static bool exportFiles(const std::string& uri,
+                            Held* result,
+                            bool* noRoom,
+                            std::string* failure)
+    {
+        LiveTextureStore& store = LiveTextureStore::instance();
+        const std::string token(kLiveTextureUdimToken);
+        const std::size_t at = uri.find(token);
+
+        result->uri = uri;
+        if (at == std::string::npos) {
+            const LiveTextureBufferConstPtr buffer = store.exportToSharedMemory(uri);
+            *noRoom = !buffer && !store.getNoRoom(uri).empty();
+            if (!buffer) {
+                return false;
+            }
+            result->buffers.push_back(buffer);
+            result->path = buffer->getFilePath();
+
+            return true;
+        }
+        result->tiles = store.getHeldTiles(uri);
+        if (result->tiles.empty()) {
+            return false;
+        }
+        for (int tile : result->tiles) {
+            std::string tileUri = uri;
+            tileUri.replace(at, token.size(), std::to_string(tile));
+            const LiveTextureBufferConstPtr buffer = store.exportToSharedMemory(tileUri, uri, tile);
+            if (!buffer) {
+                *noRoom = !store.getNoRoom(tileUri).empty();
+                std::string reason = *noRoom ? store.getNoRoom(tileUri) : store.getFailure(tileUri);
+                *failure = "UDIM tile " + std::to_string(tile) + (reason.empty() ? std::string(" could not be exported to shared memory") : ": " + reason);
+
+                return false;
+            }
+            const std::string pattern = LiveTextureSharedMemory::udimPattern(buffer->getFilePath(), tile);
+            if (pattern.empty() || (!result->path.empty() && (pattern != result->path))) {
+                *failure = "UDIM tile " + std::to_string(tile) + " is in a file of another set, " + buffer->getFilePath();
+
+                return false;
+            }
+            result->path = pattern;
+            result->buffers.push_back(buffer);
+        }
+
+        return true;
+    }
+
+    bool findLocked(const Key& key,
+                    const std::string& uri,
+                    Held* result) const
     {
         const std::map<Key, Generations>::const_iterator found = _holds.find(key);
 
         if (found == _holds.end()) {
-            return LiveTextureBufferConstPtr();
+            return false;
         }
-        if (found->second.current.uri == uri) {
-            return found->second.current.buffer;
-        }
-        if (found->second.previous.uri == uri) {
-            return found->second.previous.buffer;
+        for (const Held* held : { &found->second.current, &found->second.previous }) {
+            if (!held->buffers.empty() && (held->uri == uri)) {
+                *result = *held;
+
+                return true;
+            }
         }
 
-        return LiveTextureBufferConstPtr();
+        return false;
     }
 
     std::mutex _mutex;
@@ -385,6 +448,8 @@ filterNetwork(HdMaterialNetworkInterface* network,
     // hdCycles hands parameters it does not map to the image node's sockets of the same name.
     static const TfToken alphaType("alpha_type");
     static const TfToken channelPacked("channel_packed");
+    static const TfToken tilesParameter("tiles");
+    static const TfToken cyclesImageType("cycles_image_texture");
 
     const std::string prefix = kLiveTextureScheme "://";
 
@@ -407,9 +472,10 @@ filterNetwork(HdMaterialNetworkInterface* network,
         if (uri.compare(0, prefix.size(), prefix) != 0) {
             continue;
         }
-        const LiveTextureBufferConstPtr buffer = holds.get(network->GetMaterialPrimPath(), node, uri);
-        if (buffer) {
-            const VtValue path = text ? VtValue(buffer->getFilePath()) : VtValue(SdfAssetPath(uri, buffer->getFilePath()));
+        TextureHolds::Held held;
+        std::string failure;
+        if (holds.get(network->GetMaterialPrimPath(), node, uri, &held, &failure)) {
+            const VtValue path = text ? VtValue(held.path) : VtValue(SdfAssetPath(uri, held.path));
             if (!materialXImageType(type).empty()) {
                 // The buffer already holds working-space values, so a colour space authored on the
                 // file would convert them a second time.
@@ -432,9 +498,16 @@ filterNetwork(HdMaterialNetworkInterface* network,
                 // where the alpha output is connected, so with the alpha unused the colour darkens.
                 network->SetNodeParameterValue(node, alphaType, VtValue(channelPacked));
             }
+            // Cycles substitutes only the tiles it is given into the path's kLiveTextureUdimToken.
+            if (cycles && !held.tiles.empty() && ((type == usdTextureType()) || (type == cyclesImageType))) {
+                network->SetNodeParameterValue(node, tilesParameter, VtValue(VtIntArray(held.tiles.begin(), held.tiles.end())));
+            }
         } else {
             const LiveTextureStore& store = LiveTextureStore::instance();
-            std::string reason = store.getFailure(uri);
+            std::string reason = failure;
+            if (reason.empty()) {
+                reason = store.getFailure(uri);
+            }
             if (reason.empty()) {
                 reason = store.getNoRoom(uri);
             }

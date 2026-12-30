@@ -405,8 +405,19 @@ public:
      * not a missing texture: the files already held stay, so a render under way keeps the image it
      * reads, and the caller fails its render. prepare() and insert() of the uri clear it, which is
      * what lets a later render try again.
+     *
+     * For a UDIM tile, setUri and tile name the file after the set, as LiveTextureSharedMemory
+     * does, so a renderer substituting tile numbers into one name finds every tile of the set.
      **/
-    LiveTextureBufferConstPtr exportToSharedMemory(const std::string& uri);
+    LiveTextureBufferConstPtr exportToSharedMemory(const std::string& uri,
+                                                   const std::string& setUri = std::string(),
+                                                   int tile = 0);
+
+    /**
+     * @brief The tiles of the UDIM set uri, up to LiveTextureSource::kLastUsdUdimTile, the store or
+     * a file exported from it holds an image of, stand-ins included.
+     **/
+    std::vector<int> getHeldTiles(const std::string& uri) const;
 
     /**
      * @brief While one lives, exportToSharedMemory() on this thread gives up once aborted returns

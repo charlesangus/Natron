@@ -26,6 +26,7 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <pxr/base/gf/vec2f.h>
+#include <pxr/base/vt/types.h>
 #include <pxr/imaging/hd/materialNetwork2Interface.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usdShade/udimUtils.h>
@@ -201,6 +202,44 @@ touch(const std::string& path)
 
     ASSERT_GE(fd, 0) << path;
     ::close(fd);
+}
+
+// The size and the bottom-left texel of the texture file at path.
+bool
+readFirstTexel(const std::string& path,
+               int* width,
+               int* height,
+               float texel[4])
+{
+    char bytes[NatronLiveTexture::kHeaderSize + NatronLiveTexture::kTexelBytes];
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+
+    if (fd < 0) {
+        return false;
+    }
+    const ssize_t read = ::pread(fd, bytes, sizeof(bytes), 0);
+    ::close(fd);
+    if ((read != (ssize_t)sizeof(bytes)) || !NatronLiveTexture::readHeader(bytes, sizeof(bytes), width, height)) {
+        return false;
+    }
+    std::memcpy(texel, bytes + NatronLiveTexture::kHeaderSize, NatronLiveTexture::kTexelBytes);
+
+    return true;
+}
+
+std::string
+withTile(const std::string& pattern,
+         int tile)
+{
+    const std::string token(kLiveTextureUdimToken);
+    std::string path = pattern;
+    const std::size_t at = path.find(token);
+
+    if (at != std::string::npos) {
+        path.replace(at, token.size(), std::to_string(tile));
+    }
+
+    return path;
 }
 
 // A buffer claiming to be far larger than any tmpfs, whose export fails before it reads a pixel.
@@ -1699,7 +1738,7 @@ TEST_F(LiveTextureTest, TheMipChainHandlesOddSizes)
     LiveTextureSharedMemory::Export result;
     int errorNumber = 0;
     std::string what;
-    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Odd"), width, height, pixels.data(), &result, &errorNumber, &what)) << what;
+    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Odd"), 0, width, height, pixels.data(), &result, &errorNumber, &what)) << what;
 
     ASSERT_EQ(3, NatronLiveTexture::levelCount(width, height));
     EXPECT_EQ(NatronLiveTexture::fileSize(width, height), result.byteSize);
@@ -1765,8 +1804,8 @@ TEST_F(LiveTextureTest, TheMipChainWeighsColourByAlpha)
     LiveTextureSharedMemory::Export uncovered;
     int errorNumber = 0;
     std::string what;
-    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Weighted"), 2, 2, pixels, &covered, &errorNumber, &what)) << what;
-    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Uncovered"), 2, 2, transparent, &uncovered, &errorNumber, &what)) << what;
+    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Weighted"), 0, 2, 2, pixels, &covered, &errorNumber, &what)) << what;
+    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Uncovered"), 0, 2, 2, transparent, &uncovered, &errorNumber, &what)) << what;
 
     ASSERT_EQ(2, NatronLiveTexture::levelCount(2, 2));
     const NatronLiveTexture::Level level = NatronLiveTexture::levelAt(2, 2, 1);
@@ -1798,7 +1837,7 @@ TEST_F(LiveTextureTest, AnAbortedExportLeavesNoFile)
         LiveTextureSharedMemory::Export result;
         int errorNumber = 0;
         std::string what;
-        EXPECT_FALSE(LiveTextureSharedMemory::exportImage(uriOf("Aborted"), width, height, pixels.data(), &result, &errorNumber, &what, aborted));
+        EXPECT_FALSE(LiveTextureSharedMemory::exportImage(uriOf("Aborted"), 0, width, height, pixels.data(), &result, &errorNumber, &what, aborted));
         EXPECT_EQ(ECANCELED, errorNumber) << allowed;
         EXPECT_FALSE(bool(result.bytes));
         EXPECT_EQ(before, sessionFiles()) << allowed;
@@ -1831,7 +1870,7 @@ TEST_F(LiveTextureTest, AnImageLargerThanSharedMemoryFailsCleanly)
     std::string what;
     static const float pixel[4] = { 0.f, 0.f, 0.f, 0.f };
 
-    EXPECT_FALSE(LiveTextureSharedMemory::exportImage(uriOf("Huge"), 1 << 20, 1 << 20, pixel, &result, &errorNumber, &what));
+    EXPECT_FALSE(LiveTextureSharedMemory::exportImage(uriOf("Huge"), 0, 1 << 20, 1 << 20, pixel, &result, &errorNumber, &what));
     EXPECT_NE(0, errorNumber);
     EXPECT_FALSE(what.empty());
     EXPECT_FALSE(bool(result.bytes));
@@ -1844,20 +1883,30 @@ TEST_F(LiveTextureTest, ACrashedSessionsFilesAreReclaimed)
     const std::string data = inSharedMemory("natron-00000000deadbe01-0000000000000001.natron");
     const std::string partial = inSharedMemory("natron-00000000deadbe01-0000000000000002.natron.tmp");
     const std::string orphan = inSharedMemory("natron-00000000deadbe02-0000000000000001.natron");
+    const std::string tile = inSharedMemory("natron-00000000deadbe01-0000000000000003.1001.natron");
+    const std::string partialTile = inSharedMemory("natron-00000000deadbe01-0000000000000003.1002.natron.tmp");
     const std::string foreign = inSharedMemory("natron-not-a-session.natron");
+    const std::string foreignTile = inSharedMemory("natron-00000000deadbe01-0000000000000003.1001x.natron");
     touch(lock);
     touch(data);
     touch(partial);
     touch(orphan);
+    touch(tile);
+    touch(partialTile);
     touch(foreign);
+    touch(foreignTile);
 
-    EXPECT_GE(LiveTextureSharedMemory::reclaimStaleSessions(), 4);
+    EXPECT_GE(LiveTextureSharedMemory::reclaimStaleSessions(), 6);
     EXPECT_FALSE(fileExists(lock));
     EXPECT_FALSE(fileExists(data));
     EXPECT_FALSE(fileExists(partial));
     EXPECT_FALSE(fileExists(orphan));
+    EXPECT_FALSE(fileExists(tile));
+    EXPECT_FALSE(fileExists(partialTile));
     EXPECT_TRUE(fileExists(foreign));
+    EXPECT_TRUE(fileExists(foreignTile));
     ::unlink(foreign.c_str());
+    ::unlink(foreignTile.c_str());
 }
 
 TEST_F(LiveTextureTest, ARunningSessionsFilesAreKept)
@@ -1898,7 +1947,7 @@ TEST_F(LiveTextureTest, EndingASessionRemovesItsFiles)
     LiveTextureSharedMemory::Export result;
     int errorNumber = 0;
     std::string what;
-    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Ending"), 8, 8, source->getRow(0), &result, &errorNumber, &what)) << what;
+    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Ending"), 0, 8, 8, source->getRow(0), &result, &errorNumber, &what)) << what;
     const std::string session = LiveTextureSharedMemory::sessionName();
     ASSERT_FALSE(session.empty());
     ASSERT_TRUE(fileExists(result.path));
@@ -1908,7 +1957,7 @@ TEST_F(LiveTextureTest, EndingASessionRemovesItsFiles)
     EXPECT_EQ(0, std::memcmp(result.bytes.get() + NatronLiveTexture::kHeaderSize, source->getRow(0), 8 * 8 * NatronLiveTexture::kTexelBytes));
 
     LiveTextureSharedMemory::Export next;
-    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Ending"), 8, 8, source->getRow(0), &next, &errorNumber, &what)) << what;
+    ASSERT_TRUE(LiveTextureSharedMemory::exportImage(uriOf("Ending"), 0, 8, 8, source->getRow(0), &next, &errorNumber, &what)) << what;
     EXPECT_NE(session, LiveTextureSharedMemory::sessionName());
     EXPECT_TRUE(fileExists(next.path));
     EXPECT_NE(result.path, next.path);
@@ -2014,6 +2063,210 @@ TEST_F(LiveTextureTest, TheCyclesFilterReadsALiveTextureAsItIs)
     PXR_NS::HdMaterialNetwork2 moonRay = makeTexturedNetwork(uri, "diffuseColor", "rgb");
     applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &moonRay);
     EXPECT_EQ(0u, moonRay.nodes[PXR_NS::SdfPath(kTextureNode)].parameters.count(alphaType));
+}
+
+namespace {
+// Tiles 1001 and 1002 of node's set, stored as gradients told apart by their widths.
+std::string
+insertTwoTileSet(const char* node,
+                 U64 hash)
+{
+    LiveTextureSource source;
+    source.nodeName = node;
+    source.layer = "rgba";
+    source.contentHash = hash;
+    source.tiles = { 1001, 1002 };
+    for (int tile : source.tiles) {
+        LiveTextureStore::instance().insert(source.getTileUri(1., tile), makeGradient(tile - 996, 4));
+    }
+
+    return source.getUri(1.);
+}
+
+// The file the texture node of a network reading uri reads once filtered, empty if it was removed.
+std::string
+filteredPath(const std::function<void(PXR_NS::HdMaterialNetworkInterface*)>& filter,
+             const std::string& uri,
+             const char* material = "/Material")
+{
+    PXR_NS::HdMaterialNetwork2 network = makeTexturedNetwork(uri, "diffuseColor", "rgb");
+
+    applyFilter(filter, &network, material);
+    if (!hasTextureNode(network)) {
+        return std::string();
+    }
+
+    return network.nodes[PXR_NS::SdfPath(kTextureNode)].parameters[PXR_NS::TfToken("file")].Get<PXR_NS::SdfAssetPath>().GetResolvedPath();
+}
+
+std::string
+fileNameOf(const std::string& path)
+{
+    const std::size_t slash = path.rfind('/');
+
+    return (slash == std::string::npos) ? path : path.substr(slash + 1);
+}
+} // anonymous namespace
+
+TEST_F(LiveTextureUdimTest, TheFilterNamesEveryTileOfASetInOnePathWithItsNumber)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    ASSERT_TRUE(effect != NULL);
+    const LiveTextureSource source = udimSource(node);
+    const std::string set = source.getUri(1.);
+    effect->setFailing(1011, true);
+    ASSERT_EQ(1, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+
+    PXR_NS::HdMaterialNetwork2 network = makeTexturedNetwork(set, "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &network);
+    ASSERT_TRUE(hasTextureNode(network));
+    const PXR_NS::SdfAssetPath asset = network.nodes[PXR_NS::SdfPath(kTextureNode)].parameters[PXR_NS::TfToken("file")].Get<PXR_NS::SdfAssetPath>();
+    EXPECT_EQ(set, asset.GetAssetPath());
+    const std::string pattern = asset.GetResolvedPath();
+    ASSERT_NE(std::string::npos, pattern.find(kLiveTextureUdimToken)) << pattern;
+
+    for (int tile : source.tiles) {
+        int width = 0;
+        int height = 0;
+        float texel[4] = { -1.f, -1.f, -1.f, -1.f };
+        ASSERT_TRUE(readFirstTexel(withTile(pattern, tile), &width, &height, texel)) << withTile(pattern, tile);
+        const RectI format = UdimTilesTestEffect::tileFormat(tile);
+        EXPECT_EQ(format.width(), width) << tile;
+        EXPECT_EQ(format.height(), height) << tile;
+        // The failed tile's stand-in is in the set, so it shows the missing colour, not the renderer's.
+        const float red = (tile == 1011) ? kLiveTextureMissingColour[0] : float(tile - 1000);
+        const float blue = (tile == 1011) ? kLiveTextureMissingColour[2] : 0.f;
+        EXPECT_FLOAT_EQ(red, texel[0]) << tile;
+        EXPECT_FLOAT_EQ(0.f, texel[1]) << tile;
+        EXPECT_FLOAT_EQ(blue, texel[2]) << tile;
+        EXPECT_FLOAT_EQ(1.f, texel[3]) << tile;
+    }
+    EXPECT_FALSE(fileExists(withTile(pattern, 1003)));
+}
+
+// MoonRay finds a set's tiles by listing the names that start with the path before the token.
+TEST_F(LiveTextureTest, TwoUdimSetsShareNoFilePrefix)
+{
+    const auto filter = LiveTextureSceneIndex::makeMaterialFilter();
+    const std::string first = filteredPath(filter, insertTwoTileSet("FirstSet", 0x4000ULL), "/First");
+    const std::string second = filteredPath(filter, insertTwoTileSet("SecondSet", 0x4001ULL), "/Second");
+    const std::string token(kLiveTextureUdimToken);
+    ASSERT_NE(std::string::npos, first.find(token)) << first;
+    ASSERT_NE(std::string::npos, second.find(token)) << second;
+
+    const std::string firstPrefix = fileNameOf(first.substr(0, first.find(token)));
+    const std::string secondPrefix = fileNameOf(second.substr(0, second.find(token)));
+    EXPECT_NE(0, firstPrefix.compare(0, secondPrefix.size(), secondPrefix)) << firstPrefix << " " << secondPrefix;
+    EXPECT_NE(0, secondPrefix.compare(0, firstPrefix.size(), firstPrefix)) << firstPrefix << " " << secondPrefix;
+    for (const std::string& prefix : { firstPrefix, secondPrefix }) {
+        std::vector<std::string> names = namesStartingWith(prefix);
+        std::sort(names.begin(), names.end());
+        ASSERT_EQ(2u, names.size()) << prefix;
+        EXPECT_EQ(prefix + "1001.natron", names[0]);
+        EXPECT_EQ(prefix + "1002.natron", names[1]);
+    }
+    for (int tile : { 1001, 1002 }) {
+        for (const std::string& pattern : { first, second }) {
+            int width = 0;
+            int height = 0;
+            float texel[4];
+            ASSERT_TRUE(readFirstTexel(withTile(pattern, tile), &width, &height, texel)) << withTile(pattern, tile);
+            EXPECT_EQ(tile - 996, width);
+        }
+    }
+}
+
+TEST_F(LiveTextureTest, ATileANewVersionOfItsSetReusesIsLinkedNotCopied)
+{
+    LiveTextureStore& store = LiveTextureStore::instance();
+    const auto filter = LiveTextureSceneIndex::makeMaterialFilter();
+    const std::string first = insertTwoTileSet("Linked", 0x5000ULL);
+    const std::string firstPath = filteredPath(filter, first);
+    ASSERT_FALSE(firstPath.empty());
+    LiveTextureBufferConstPtr unchanged = store.find(withTile(first, 1001));
+    ASSERT_TRUE(bool(unchanged));
+    ASSERT_FALSE(unchanged->getFilePath().empty());
+
+    LiveTextureSource next;
+    next.nodeName = "Linked";
+    next.layer = "rgba";
+    next.contentHash = 0x5001ULL;
+    next.tiles = { 1001, 1002 };
+    store.insert(next.getTileUri(1., 1001), unchanged);
+    store.insert(next.getTileUri(1., 1002), makeGradient(6, 4));
+    const std::string nextPath = filteredPath(filter, next.getUri(1.));
+    ASSERT_FALSE(nextPath.empty());
+    ASSERT_NE(firstPath, nextPath);
+
+    struct stat firstTile;
+    struct stat nextTile;
+    ASSERT_EQ(0, ::stat(withTile(firstPath, 1001).c_str(), &firstTile));
+    ASSERT_EQ(0, ::stat(withTile(nextPath, 1001).c_str(), &nextTile));
+    EXPECT_EQ(firstTile.st_ino, nextTile.st_ino);
+    ASSERT_EQ(0, ::stat(withTile(firstPath, 1002).c_str(), &firstTile));
+    ASSERT_EQ(0, ::stat(withTile(nextPath, 1002).c_str(), &nextTile));
+    EXPECT_NE(firstTile.st_ino, nextTile.st_ino);
+
+    // A third version pushes the first out of the filter's holds: its names go, the link stays.
+    unchanged.reset();
+    store.clear();
+    ASSERT_FALSE(filteredPath(filter, insertTwoTileSet("Linked", 0x5002ULL)).empty());
+    EXPECT_FALSE(fileExists(withTile(firstPath, 1001)));
+    int width = 0;
+    int height = 0;
+    float texel[4];
+    EXPECT_TRUE(readFirstTexel(withTile(nextPath, 1001), &width, &height, texel));
+    EXPECT_EQ(5, width);
+}
+
+// Cycles loads only the tiles a texture names, whatever files match its path.
+TEST_F(LiveTextureTest, TheCyclesFilterGivesAUdimSetItsTiles)
+{
+    const std::string set = insertTwoTileSet("CyclesTiles", 0x6000ULL);
+    const PXR_NS::TfToken tiles("tiles");
+    const PXR_NS::VtValue expected(PXR_NS::VtIntArray({ 1001, 1002 }));
+
+    PXR_NS::HdMaterialNetwork2 preview = makeTexturedNetwork(set, "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeCyclesMaterialFilter(), &preview);
+    ASSERT_TRUE(hasTextureNode(preview));
+    std::map<PXR_NS::TfToken, PXR_NS::VtValue>& parameters = preview.nodes[PXR_NS::SdfPath(kTextureNode)].parameters;
+    EXPECT_EQ(expected, parameters[tiles]);
+    const std::string pattern = parameters[PXR_NS::TfToken("file")].Get<PXR_NS::SdfAssetPath>().GetResolvedPath();
+    EXPECT_NE(std::string::npos, pattern.find(kLiveTextureUdimToken)) << pattern;
+
+    PXR_NS::HdMaterialNetwork2 native = makeTexturedNetwork(set, "diffuseColor", "rgb");
+    PXR_NS::HdMaterialNode2& image = native.nodes[PXR_NS::SdfPath(kTextureNode)];
+    image.nodeTypeId = PXR_NS::TfToken("cycles_image_texture");
+    image.parameters.erase(PXR_NS::TfToken("file"));
+    image.parameters[PXR_NS::TfToken("filename")] = PXR_NS::VtValue(set);
+    applyFilter(LiveTextureSceneIndex::makeCyclesMaterialFilter(), &native);
+    ASSERT_TRUE(hasTextureNode(native));
+    EXPECT_EQ(expected, native.nodes[PXR_NS::SdfPath(kTextureNode)].parameters[tiles]);
+    EXPECT_EQ(PXR_NS::VtValue(pattern), native.nodes[PXR_NS::SdfPath(kTextureNode)].parameters[PXR_NS::TfToken("filename")]);
+
+    PXR_NS::HdMaterialNetwork2 single = makeTexturedNetwork(uriOf("CyclesSingle"), "diffuseColor", "rgb");
+    LiveTextureStore::instance().insert(uriOf("CyclesSingle"), makeGradient(8, 8));
+    applyFilter(LiveTextureSceneIndex::makeCyclesMaterialFilter(), &single);
+    EXPECT_EQ(0u, single.nodes[PXR_NS::SdfPath(kTextureNode)].parameters.count(tiles));
+
+    PXR_NS::HdMaterialNetwork2 moonRay = makeTexturedNetwork(set, "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &moonRay, "/MoonRay");
+    EXPECT_EQ(0u, moonRay.nodes[PXR_NS::SdfPath(kTextureNode)].parameters.count(tiles));
+}
+
+TEST_F(LiveTextureTest, AUdimSetWithNoTileInTheStoreShowsTheMissingColour)
+{
+    LiveTextureSource source;
+    source.nodeName = "Absent";
+    source.layer = "rgba";
+    source.contentHash = 0x7000ULL;
+    source.tiles = { 1001, 1002 };
+
+    PXR_NS::HdMaterialNetwork2 network = makeTexturedNetwork(source.getUri(1.), "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &network);
+    EXPECT_FALSE(hasTextureNode(network));
+    EXPECT_EQ(0u, surfaceConnections(network, "diffuseColor"));
 }
 
 TEST_F(LiveTextureTest, TheFilterLeavesOtherTexturesAlone)

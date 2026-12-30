@@ -139,6 +139,8 @@ struct Job {
     std::chrono::steady_clock::time_point cookingSince;
     std::vector<CurveNetSampleSetConstPtr> inputs;
     std::size_t missingInputs = 0;
+    // Has cook dependencies: the main thread submits it, never the worker finishing the last one.
+    bool awaitsPublish = false;
     std::vector<std::pair<std::weak_ptr<Job>, std::size_t>> dependents;
     Outcome outcome = Outcome::Cancelled;
     CurveNetSampleSetConstPtr result;
@@ -193,7 +195,7 @@ finishLocked(const JobPtr& job,
             if (entry.second != kNotAnInput) {
                 dependent->inputs[entry.second] = current->result;
             }
-            if (--dependent->missingInputs == 0) {
+            if ((--dependent->missingInputs == 0) && !dependent->awaitsPublish) {
                 dependent->phase = Phase::Queued;
                 ready->push_back(dependent);
             }
@@ -329,6 +331,9 @@ struct Task {
     U64 pass = 0; //< the last refresh that wanted it
     bool retired = false;
     bool leftRunning = false; //< kept for a hash it no longer matches
+    bool collected = false; //< finished, and its outcome taken by the main thread
+    bool published = false; //< collected, and its set cached under the hash it was cooked for
+    std::vector<std::shared_ptr<Task>> awaited; //< of the cook dependencies, until it is submitted
 };
 
 typedef std::shared_ptr<Task> TaskPtr;
@@ -571,6 +576,7 @@ struct CurveNetCookScheduler::Implementation
     CurveNetDemand demandOf(const Node* node) const;
     SubscriberPtr subscriberOf(U64 id) const;
     void collectFinished();
+    void submitPublishedDependents();
     void retireUnwanted();
     void updateMessages(const std::vector<Record>& dropped);
     void notify();
@@ -644,6 +650,7 @@ CurveNetCookScheduler::Implementation::deliver()
         refresh();
     }
     notify();
+    submitPublishedDependents();
     updateProgressTasks();
 }
 
@@ -946,11 +953,13 @@ CurveNetCookScheduler::Implementation::collectFinished()
         const Job& job = *task->job;
         const bool marked = task->node->getHashMarkCount() != task->marks;
         Record* const record = taskRecord(task);
+        task->collected = true;
         if (record) {
             record->task.reset();
         }
         if (job.outcome == Outcome::Cooked) {
             if (!marked) {
+                task->published = true;
                 // What lookup() finds under the content hash alone holds every frame it was cooked for.
                 if ((task->hash != task->key) && (task->laneKey == 1.)) {
                     cache->insert(task->hash, job.result);
@@ -976,6 +985,61 @@ CurveNetCookScheduler::Implementation::collectFinished()
             noteFailure(record, task->key, job.error, marked);
         }
     }
+}
+
+void
+CurveNetCookScheduler::Implementation::submitPublishedDependents()
+{
+    std::vector<TaskPtr> waiting;
+    {
+        std::lock_guard<std::mutex> lock(jobTable().mutex);
+        for (const TaskPtr& task : tasks) {
+            if (!task->awaited.empty() && !task->retired && (task->job->phase == Phase::Waiting) && (task->job->missingInputs == 0)) {
+                waiting.push_back(task);
+            }
+        }
+    }
+
+    std::vector<JobPtr> superseded;
+    std::vector<JobPtr> ready;
+    for (const TaskPtr& task : waiting) {
+        bool collected = true;
+        bool unpublished = false;
+        for (const TaskPtr& awaited : task->awaited) {
+            collected = collected && awaited->collected;
+            unpublished = unpublished || (awaited->collected && !awaited->published);
+        }
+        if (!collected) {
+            continue;
+        }
+        // Outside the table's mutex, which is never held while calling out of this file.
+        if (unpublished || (task->node->getContentHash() != task->hash)) {
+            task->retired = true;
+            superseded.push_back(task->job);
+            if (Record* const record = taskRecord(task)) {
+                record->task.reset();
+            }
+            continue;
+        }
+        task->awaited.clear();
+        ready.push_back(task->job);
+    }
+    cancelJobs(superseded);
+    if (!superseded.empty()) {
+        requestRefresh();
+    }
+    {
+        std::lock_guard<std::mutex> lock(jobTable().mutex);
+        for (std::vector<JobPtr>::iterator it = ready.begin(); it != ready.end();) {
+            if ((*it)->phase == Phase::Waiting) {
+                (*it)->phase = Phase::Queued;
+                ++it;
+            } else {
+                it = ready.erase(it);
+            }
+        }
+    }
+    submit(ready);
 }
 
 void
@@ -1304,6 +1368,8 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
             if (!dependency.task) {
                 continue;
             }
+            job.awaitsPublish = true;
+            task->awaited.push_back(dependency.task);
             Job& needed = *dependency.task->job;
             if (needed.phase != Phase::Finished) {
                 needed.dependents.push_back({ task->job, kNotAnInput });
@@ -1314,7 +1380,7 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
         }
         if (upstreamFailed) {
             finishLocked(task->job, Outcome::UpstreamFailed, &ready);
-        } else if (job.missingInputs == 0) {
+        } else if ((job.missingInputs == 0) && !job.awaitsPublish) {
             job.phase = Phase::Queued;
             ready.push_back(task->job);
         }

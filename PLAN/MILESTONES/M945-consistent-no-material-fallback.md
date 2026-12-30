@@ -2,7 +2,7 @@
 
 Candidate from natron-executor-2 (change-request, 2026-12-15, refs M664 - Delegate Light Unit Parity).
 
-Geometry with no bound material renders at different levels per renderer: Storm (about 0.5 grey, 2.7x a default PreviewSurface), Cycles (about 4x, hdCycles default surface from object colour) and Natron Utility (0.18 grey diffuse/pi, which matches a default USDPreviewSurface). Make Storm and Cycles fall back to the same 0.18 diffuse/pi surface.
+Geometry with no bound material renders at different levels per renderer: Storm (about 0.5 grey, 2.7x a default PreviewSurface), Cycles (about 4x, hdCycles default surface from object colour) and Natron Utility (0.18 grey diffuse/pi, which matches a default USDPreviewSurface). Every renderer falls back to the same surface at Storm's current fallback level (user, 2026-12-29).
 
 Acceptance sketch:
 - Unbound geometry renders at the same level in Storm, Cycles and Natron Utility.
@@ -16,7 +16,6 @@ Acceptance sketch:
 - A DelegateLightLevels unbound-card case.
 
 **Out:**
-- Natron Utility's own fallback; it is the reference and is not registered.
 - Volumes; StormVolumeDefaultMaterial owns them.
 - Bindings to materials that fail to translate.
 - Storm's untextured dome (M1092 - Storm Untextured Dome Light).
@@ -29,14 +28,14 @@ Acceptance sketch:
 - Material ID/cryptomatte AOVs now name the fallback material for unbound geometry.
 
 **Assumptions:**
-- The target is Natron Utility's fallback (`UtilityMaterialDesc::fallback()`, `Utility/UtilityMaterial.cpp` ~567-579): a default UsdPreviewSurface with diffuseColor from displayColor (0.18 fallback) and its specular lobe (ior 1.5, roughness 0.5), so parity means the same network on every delegate, not pure diffuse/pi.
+- The target level is Storm's current fallback (user, 2026-12-29): about 0.5 grey from displayColor's fallback; P1.T1 confirms the exact value and lighting model in the USD source (HdSt fallback surface). The shared network is a default UsdPreviewSurface (specular ior 1.5, roughness 0.5) whose diffuseColor reads displayColor with that fallback, and Natron Utility's fallback (`UtilityMaterialDesc::fallback()`, `Utility/UtilityMaterial.cpp` ~567-579, 0.18 at `Utility/UtilityMaterial.h` ~127) moves to the same value.
 - hdMoonray translates UsdPrimvarReader_float3/_float (unchecked).
 
 ## Phase 945.1: Shared fallback filter
 
 - [ ] M945.P1.T1 — Add the NoMaterialFallback scene-index filter and register it for Storm, Cycles and MoonRay
-  - files: `Engine/Nodes/Scene/NoMaterialFallback.{h,cpp}` (new), `Engine/Nodes/Scene/EngineLifecycle.cpp`
-  - approach: an `HdSingleInputFilteringSceneIndexBase` modelled on `StormVolumeDefaultMaterial.cpp`. It holds one material prim at its own scope `/__NatronSurfaceDefaults/NoMaterial` (never `/__NatronDefaults`, whose children the volume filter answers alone). Network: UsdPreviewSurface with no constants authored; diffuseColor <- UsdPrimvarReader_float3 (varname displayColor, fallback 0.18); opacity <- UsdPrimvarReader_float (displayOpacity, fallback 1), matching `UtilityMaterialDesc::fallback()`. `GetPrim` overlays an allPurpose + preview `materialBindings` on mesh/basisCurves/points/nurbs prims with no non-empty binding. Announce the scope and material after the first such rprim in `_PrimsAdded` (same ordering as the volume filter, `StormAddedPrimDedupe.h`). Widen materialBindings dirties. Merge root children in `GetChildPrimPaths`. `registerForRenderers()`: once_flag, InsertionOrderAtStart for "GL", `kRenderDelegateCyclesDisplayName` and "Moonray", not Utility, on its own line before `StormPtexBindingFilter::registerForStorm()` (`EngineLifecycle.cpp` ~178-190). Sources are globbed, so no CMake edit.
+  - files: `Engine/Nodes/Scene/NoMaterialFallback.{h,cpp}` (new), `Engine/Nodes/Scene/EngineLifecycle.cpp`, `Engine/Nodes/Scene/Utility/UtilityMaterial.{h,cpp}`
+  - approach: an `HdSingleInputFilteringSceneIndexBase` modelled on `StormVolumeDefaultMaterial.cpp`. It holds one material prim at its own scope `/__NatronSurfaceDefaults/NoMaterial` (never `/__NatronDefaults`, whose children the volume filter answers alone). Network: UsdPreviewSurface with no constants authored; diffuseColor <- UsdPrimvarReader_float3 (varname displayColor, fallback = Storm's current fallback grey, confirmed from the USD source's HdSt fallback surface and recorded in Decisions); opacity <- UsdPrimvarReader_float (displayOpacity, fallback 1), and change `UtilityMaterialDesc::fallback()`'s default diffuse (`Utility/UtilityMaterial.h`) to the same value so Utility matches. `GetPrim` overlays an allPurpose + preview `materialBindings` on mesh/basisCurves/points/nurbs prims with no non-empty binding. Announce the scope and material after the first such rprim in `_PrimsAdded` (same ordering as the volume filter, `StormAddedPrimDedupe.h`). Widen materialBindings dirties. Merge root children in `GetChildPrimPaths`. `registerForRenderers()`: once_flag, InsertionOrderAtStart for "GL", `kRenderDelegateCyclesDisplayName` and "Moonray", not Utility, on its own line before `StormPtexBindingFilter::registerForStorm()` (`EngineLifecycle.cpp` ~178-190). Sources are globbed, so no CMake edit.
   - verify: `tools/ci/local/syntax-check.py --root <wt>` on the new files and EngineLifecycle.cpp
   - size: L
 - [ ] M945.P1.T2 — Unit-test the filter on a retained scene index
@@ -67,7 +66,7 @@ Acceptance sketch:
   - size: M
 - [ ] M945.P3.T2 — State the fallback in the USDRender doc
   - files: `Engine/Nodes/Scene/docs/USDRender.md`
-  - approach: one sentence: geometry with no material renders as a default UsdPreviewSurface reading displayColor (0.18 grey without it) in every renderer.
+  - approach: one sentence: geometry with no material renders as a default UsdPreviewSurface reading displayColor (Storm's fallback grey without it) in every renderer.
   - verify: read back
   - size: S
 
@@ -76,3 +75,4 @@ Acceptance sketch:
 ## Decisions
 
 - 2026-12-29 (opus consultant, natron-executor-7) — One Natron-side scene-index filter for Storm, Cycles and MoonRay binds unbound geometry to a default UsdPreviewSurface reading displayColor (0.18 fallback), the network Natron Utility's fallback already uses. No fork change or pin bump: Cycles' default (`src/hydra/session.cpp` ~74-87, ObjectInfo colour into a Diffuse BSDF) and hdMoonray's (`RenderDelegate.cc` ~654-679, 0.5 grey, roughness 0.3) would each need one, and Storm would still need a filter. MoonRay differs today too and is included. The filter has its own scope path and registration line, so M1092 - Storm Untextured Dome Light won't collide with it.
+- 2026-12-29 (user) — Use the current Storm fallback value: the shared fallback applies always, in every renderer and the viewer, at Storm's current level rather than 0.18, so the Storm viewer's unbound geometry keeps its look and Cycles, MoonRay and Natron Utility move to it.

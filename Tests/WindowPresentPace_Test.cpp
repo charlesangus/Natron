@@ -228,7 +228,8 @@ TEST(WindowPresentPace, MarkIsReachedAfterEventsQueuedBeforeIt)
 {
     PaceOn on;
     Recorder recorder;
-    QCoreApplication::postEvent(&recorder, new QEvent(QEvent::User));
+    // The mark is posted at this priority; Qt delivers by priority first, so only the same one tests posting order.
+    QCoreApplication::postEvent(&recorder, new QEvent(QEvent::User), Qt::LowEventPriority);
     std::atomic<bool> done { false };
     std::atomic<bool> seenWhenReached { false };
     WindowPresentBarrier::VerdictEnum verdict = WindowPresentBarrier::eVerdictWait;
@@ -247,20 +248,24 @@ TEST(WindowPresentPace, MarkIsReachedAfterEventsQueuedBeforeIt)
 TEST(WindowPresentPace, TurningOffEndsAWait)
 {
     PaceOn on;
-    std::atomic<bool> started { false };
+    std::atomic<int> polls { 0 };
     WindowPresentBarrier::VerdictEnum verdict = WindowPresentBarrier::eVerdictWait;
 
     std::thread render([&]() {
-        started = true;
-        verdict = WindowPresentPace::awaitWindows(std::chrono::duration_cast<std::chrono::milliseconds>(kNeverReached), std::function<bool()>());
+        verdict = WindowPresentPace::awaitWindows(std::chrono::duration_cast<std::chrono::milliseconds>(kNeverReached), [&polls]() {
+            ++polls;
+            return false;
+        });
     });
-    while (!started) {
+    // The first look comes before the mark is posted, the second from inside the wait.
+    const Clock::time_point giveUp = Clock::now() + std::chrono::seconds(30);
+    while (polls < 2 && Clock::now() < giveUp) {
         std::this_thread::yield();
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_GE(polls.load(), 2);
     WindowPresentPace::disable();
     render.join();
-    EXPECT_NE(WindowPresentBarrier::eVerdictCapped, verdict);
+    EXPECT_EQ(WindowPresentBarrier::eVerdictCalledOff, verdict);
 }
 
 TEST(WindowPresentPace, WakeEndsAWaitOnceCalledOff)

@@ -267,6 +267,34 @@ TEST_F(USDXformPrimTest, ANestedPathDefinesAncestorsOfThePrimsType)
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/set/props/Scope1")).GetAttribute(PXR_NS::UsdGeomTokens->xformOpOrder).HasAuthoredValue());
 }
 
+TEST_F(USDXformPrimTest, MapFromInputPathInvertsMapToInputPathWhenGrafting)
+{
+    NodePtr xform = node(PLUGINID_NATRON_USDXFORMPRIM, "Xform1");
+    ASSERT_TRUE(bool(xform));
+    const SceneReparentNode* reparent = dynamic_cast<const SceneReparentNode*>(xform->getEffectInstance().get());
+    ASSERT_TRUE(reparent != NULL);
+
+    EXPECT_EQ(std::string("/Xform1/Card1"), reparent->mapFromInputPath("/Card1"));
+    EXPECT_EQ(std::string("/Xform1/World/Box/Geo"), reparent->mapFromInputPath("/World/Box/Geo"));
+    for (const char* inputPath : { "/Card1", "/World/Box/Geo", "/Xform1" }) {
+        EXPECT_EQ(std::string(inputPath), reparent->mapToInputPath(reparent->mapFromInputPath(inputPath))) << inputPath;
+    }
+
+    setString(xform, kSceneParamPrimPath, "/set/props/Xform1");
+    EXPECT_EQ(std::string("/set/props/Xform1/Card1"), reparent->mapFromInputPath("/Card1"));
+    for (const char* inputPath : { "/Card1", "/set/Card1", "/World/Box/Geo" }) {
+        EXPECT_EQ(std::string(inputPath), reparent->mapToInputPath(reparent->mapFromInputPath(inputPath))) << inputPath;
+    }
+
+    EXPECT_EQ(std::string(), reparent->mapFromInputPath("/"));
+    EXPECT_EQ(std::string(), reparent->mapFromInputPath("Card1"));
+    EXPECT_EQ(std::string(), reparent->mapFromInputPath("/Card1.size"));
+    EXPECT_EQ(std::string(), reparent->mapFromInputPath("not a path"));
+
+    setString(xform, kSceneParamPrimPath, "not a path");
+    EXPECT_EQ(std::string(), reparent->mapFromInputPath("/Card1"));
+}
+
 TEST_F(USDXformPrimTest, ANodeWithNoInputsDefinesJustItsPrim)
 {
     NodePtr xform = node(PLUGINID_NATRON_USDXFORMPRIM, "Xform1");
@@ -524,6 +552,34 @@ TEST_F(USDXformPrimWrapTest, WrapMovesThePrimAndItsDescendantsUnderTheXform)
     EXPECT_EQ(std::string("/World/Ball"), reparent->mapToInputPath("/World/Ball"));
     EXPECT_EQ(std::string(), reparent->mapToInputPath("/World/Wrap1"));
     EXPECT_EQ(std::string(), reparent->mapToInputPath("/World/Box/Geo"));
+}
+
+TEST_F(USDXformPrimWrapTest, MapFromInputPathInvertsMapToInputPathWhenWrapping)
+{
+    NodePtr xform = node(PLUGINID_NATRON_USDXFORMPRIM, "Wrap1", { _reader });
+    ASSERT_TRUE(bool(xform));
+    setWrapping(xform, true);
+    setString(xform, kSceneParamPrimPath, "/World/Box");
+    const SceneReparentNode* reparent = dynamic_cast<const SceneReparentNode*>(xform->getEffectInstance().get());
+    ASSERT_TRUE(reparent != NULL);
+
+    EXPECT_EQ(std::string("/World/Wrap1/Box"), reparent->mapFromInputPath("/World/Box"));
+    EXPECT_EQ(std::string("/World/Wrap1/Box/Geo"), reparent->mapFromInputPath("/World/Box/Geo"));
+    EXPECT_EQ(std::string("/World/Ball"), reparent->mapFromInputPath("/World/Ball"));
+    EXPECT_EQ(std::string("/World/BoxOther"), reparent->mapFromInputPath("/World/BoxOther"));
+    for (const char* inputPath : { "/World/Box", "/World/Box/Geo", "/World/Ball", "/World" }) {
+        EXPECT_EQ(std::string(inputPath), reparent->mapToInputPath(reparent->mapFromInputPath(inputPath))) << inputPath;
+    }
+    EXPECT_EQ(std::string(), reparent->mapFromInputPath("/World/Wrap1"));
+    EXPECT_EQ(std::string(), reparent->mapFromInputPath("/"));
+    EXPECT_EQ(std::string(), reparent->mapFromInputPath("Box"));
+
+    // A nested Prim Path wraps the prim beside it, deeper in the hierarchy.
+    setString(xform, kSceneParamPrimPath, "/World/Box/Geo");
+    EXPECT_EQ(std::string("/World/Box/Wrap1/Geo"), reparent->mapFromInputPath("/World/Box/Geo"));
+    for (const char* inputPath : { "/World/Box/Geo", "/World/Box/Mat", "/World/Box", "/World/Ball" }) {
+        EXPECT_EQ(std::string(inputPath), reparent->mapToInputPath(reparent->mapFromInputPath(inputPath))) << inputPath;
+    }
 }
 
 // Downstream nodes see the wrapped hierarchy, and writing the Mode knob to Graft and back to Wrap

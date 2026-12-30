@@ -2248,6 +2248,21 @@ public:
     NodePtr getHandleNode() const;
 
     /**
+     * @brief Sets the function listing the nodes selected in the node graph, the last selected
+     * last. Under the Translate, Rotate, Scale and Transform tools those with a transform of their
+     * own own the handles, and natronSceneTransformNodes lists how each resolves against the viewed
+     * scene: (script name, status, prim path, replacing node's script name), the status one of
+     * "draggable", "notInScene", "noTransform", "locked" and "replaced".
+     **/
+    void setSelectedNodesProvider(const std::function<std::vector<NodePtr>()>& provider);
+
+    // The nodes the provider lists now.
+    std::vector<NodePtr> getSelectedNodes() const;
+
+    // The evaluation context of the viewer showing the scene, which selected nodes resolve in.
+    void setEvaluationContextProvider(const std::function<SceneEvaluationContext()>& provider);
+
+    /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
      * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
@@ -3213,6 +3228,9 @@ private:
      * natronSceneTransformPivot.
      **/
     void publishTransformState();
+
+    // Resolves the selected nodes against the viewed scene into natronSceneTransformNodes.
+    void publishSelectedNodeTargets();
 
     // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode, and the natronSceneUVSnap* properties.
     void publishSnapState();

@@ -93,13 +93,18 @@ struct SceneTransformOp {
     double space[16];
 };
 
-// A prim a drag moves, as it was when the drag began.
+/**
+ * @brief A prim a drag moves, as it was when the drag began. node is the node selected in the
+ * node graph whose knobs the drag writes for the prim, whatever the Preferences say; null for a
+ * prim picked in the view, which the Preferences' policy places.
+ **/
 struct SceneTransformPrim {
     std::string path;
     double world[16];
     double parentToWorld[16];
     bool resetsXformStack = false;
     std::vector<SceneTransformOp> ops;
+    NodeWPtr node;
 };
 
 /**
@@ -321,6 +326,41 @@ private:
  * pattern is matched on.
  **/
 NodePtr findSceneTransformOwner(const NodePtr& viewed, const std::string& primPath, const SceneEvaluationContext& context);
+
+// What the 3D view's handles can do with a node selected in the node graph.
+enum SceneNodeTargetStatusEnum {
+    // The node's knobs move its prim.
+    eSceneNodeTargetDraggable = 0,
+    // The node is not upstream of the viewed node, is disabled, or places no prim there.
+    eSceneNodeTargetNotInScene,
+    // The node has no transform knobs, or they are hidden because its prim has no transform.
+    eSceneNodeTargetNoTransform,
+    // The node's translate, rotate and scale knobs are disabled, as a file camera's are while the
+    // file drives its transform.
+    eSceneNodeTargetLocked,
+    // Another node downstream, such as a Replace-mode USDEditTransform, discards the node's
+    // transform.
+    eSceneNodeTargetReplaced
+};
+
+struct SceneNodeTarget {
+    SceneNodeTargetStatusEnum status = eSceneNodeTargetNotInScene;
+    // Where the prim the node places is in the viewed node's scene. Empty for a USDEditTransform,
+    // whose targets come from its own matches.
+    std::string primPath;
+    // The node that discards the node's transform, for eSceneNodeTargetReplaced.
+    NodePtr replacedBy;
+};
+
+/**
+ * @brief Whether the 3D view showing viewed can move node with its handles, and where node's prim
+ * is in viewed's scene. node is looked for upstream of viewed as findSceneTransformOwner() walks,
+ * passing through disabled nodes, reading input 0 alone of a wrapping re-parenting node, and its
+ * own prim path is mapped back down through each re-parenting node on the way. Where node reaches
+ * viewed by several branches, the first one found is taken, so a drag writes the knobs once.
+ * context is the viewer's, as for findSceneTransformOwner().
+ **/
+SceneNodeTarget resolveSceneNodeTarget(const NodePtr& viewed, const NodePtr& node, const SceneEvaluationContext& context);
 
 /**
  * @brief Whether the group of @p node, a GeoTransform, transforms exactly @p selection, picked on

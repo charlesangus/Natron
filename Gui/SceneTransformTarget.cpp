@@ -665,6 +665,47 @@ findOwner(const NodePtr& node,
     return NodePtr();
 }
 
+/**
+ * @brief Whether target is node or upstream of it, walked as findOwner() walks, and if so the path
+ * in node's scene of the prim target defines. The path is empty when a re-parenting node on the
+ * way hides it.
+ **/
+bool
+findPlacedPath(const NodePtr& node,
+               const NodePtr& target,
+               std::set<Node*>* visited,
+               std::string* path)
+{
+    if (!node || !visited->insert(node.get()).second) {
+        return false;
+    }
+    const SceneReparentNode* reparent = node->isNodeDisabled() ? nullptr : dynamic_cast<const SceneReparentNode*>(node->getEffectInstance().get());
+    if (node == target) {
+        if (node->isNodeDisabled()) {
+            return false;
+        }
+        *path = reparent ? reparent->getDefinedPrimPath() : primPathOf(node);
+
+        return true;
+    }
+    int inputs = node->getNInputs();
+    if (reparent && reparent->isWrapping()) {
+        inputs = std::min(inputs, 1);
+    }
+    for (int i = 0; i < inputs; ++i) {
+        if (!findPlacedPath(node->getInput(i), target, visited, path)) {
+            continue;
+        }
+        if (reparent && !path->empty()) {
+            *path = reparent->mapFromInputPath(*path);
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 SceneKnobEdit
@@ -741,6 +782,54 @@ findSceneTransformOwner(const NodePtr& viewed,
 
     return findOwner(viewed, primPath, context, &visited);
 }
+
+SceneNodeTarget
+resolveSceneNodeTarget(const NodePtr& viewed,
+                       const NodePtr& node,
+                       const SceneEvaluationContext& context)
+{
+    SceneNodeTarget target;
+    TransformKnobs knobs;
+
+    if (!node || !getTransformKnobs(node, &knobs)) {
+        target.status = eSceneNodeTargetNoTransform;
+
+        return target;
+    }
+    std::set<Node*> visited;
+    std::string path;
+    if (!findPlacedPath(viewed, node, &visited, &path)) {
+        return target;
+    }
+    if (toEditTransform(node)) {
+        target.status = eSceneNodeTargetDraggable;
+
+        return target;
+    }
+    if (knobs.translate->getIsSecret()) {
+        target.status = eSceneNodeTargetNoTransform;
+
+        return target;
+    }
+    if (path.empty()) {
+        return target;
+    }
+    const NodePtr owner = findSceneTransformOwner(viewed, path, context);
+    if (!owner) {
+        return target;
+    }
+    target.primPath = path;
+    if (owner != node) {
+        target.status = eSceneNodeTargetReplaced;
+        target.replacedBy = owner;
+
+        return target;
+    }
+    const bool locked = !knobs.translate->isEnabled(0) && !knobs.rotate->isEnabled(0) && !knobs.scale->isEnabled(0);
+    target.status = locked ? eSceneNodeTargetLocked : eSceneNodeTargetDraggable;
+
+    return target;
+} // resolveSceneNodeTarget
 
 bool
 geoTransformGroupMatches(const NodePtr& node,
@@ -918,10 +1007,41 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
     }
     bool written = false;
     std::vector<const SceneTransformPrim*> selected, rest;
+    std::vector<std::pair<NodePtr, std::vector<const SceneTransformPrim*>>> namedEdits;
     for (std::size_t i = 0; i < drag.prims.size(); ++i) {
-        selected.push_back(&drag.prims[i]);
-        if (!isIdentityPrimDelta(drag, i)) {
-            rest.push_back(&drag.prims[i]);
+        const SceneTransformPrim* prim = &drag.prims[i];
+        const NodePtr named = prim->node.lock();
+        if (!named) {
+            selected.push_back(prim);
+            if (!isIdentityPrimDelta(drag, i)) {
+                rest.push_back(prim);
+            }
+            continue;
+        }
+        if (isIdentityPrimDelta(drag, i)) {
+            continue;
+        }
+        if (toEditTransform(named)) {
+            std::size_t j = 0;
+            while ((j < namedEdits.size()) && (namedEdits[j].first != named)) {
+                ++j;
+            }
+            if (j == namedEdits.size()) {
+                namedEdits.emplace_back(named, std::vector<const SceneTransformPrim*>());
+            }
+            namedEdits[j].second.push_back(prim);
+            continue;
+        }
+        const SceneTransformOp* op = findOwnerOp(named, *prim);
+        std::vector<SceneKnobEdit> edits;
+        if (op && makeOpEdits(named, SceneTransformWidget::loadMatrix(op->space), getPrimDelta(drag, prim), drag.uniformScale, drag.frame, &edits)) {
+            applySceneKnobEdits(named, drag.frame, edits, history, text);
+            written = written || !edits.empty();
+        }
+    }
+    for (const std::pair<NodePtr, std::vector<const SceneTransformPrim*>>& group : namedEdits) {
+        if (editExistingNode(group.first, group.second, drag, history, text, shown)) {
+            written = true;
         }
     }
 
@@ -1047,7 +1167,9 @@ SceneTransformPolicyTarget::resolvePlacers(const SceneTransformDrag& drag) const
     if (policy == Settings::eViewer3DTransformTargetAlwaysEdit) {
         std::vector<const SceneTransformPrim*> prims;
         for (const SceneTransformPrim& prim : drag.prims) {
-            prims.push_back(&prim);
+            if (!prim.node.lock()) {
+                prims.push_back(&prim);
+            }
         }
         reused = matchesExactly(open, prims, shown) ? open : matchesExactly(viewed, prims, shown) ? viewed
                                                                                                   : NodePtr();
@@ -1056,33 +1178,44 @@ SceneTransformPolicyTarget::resolvePlacers(const SceneTransformDrag& drag) const
     for (const SceneTransformPrim& prim : drag.prims) {
         Placer placer;
         placer.primPath = prim.path;
-        switch (policy) {
-        case Settings::eViewer3DTransformTargetOwner: {
-            NodePtr owner = findSceneTransformOwner(viewed, prim.path, evaluation);
-            if (toEditTransform(owner)) {
-                if (editOpName(owner, prim.path, &placer.opName)) {
-                    placer.node = owner;
+        if (const NodePtr named = prim.node.lock()) {
+            if (toEditTransform(named)) {
+                if (editOpName(named, prim.path, &placer.opName)) {
+                    placer.node = named;
                 }
-            } else if (const SceneTransformOp* ownerOp = findOwnerOp(owner, prim)) {
-                placer.node = owner;
-                placer.opName = ownerOp->name;
-            } else if (open && editOpName(open, prim.path, &placer.opName)) {
-                placer.node = open;
+            } else if (const SceneTransformOp* namedOp = findOwnerOp(named, prim)) {
+                placer.node = named;
+                placer.opName = namedOp->name;
             }
-            break;
-        }
-        case Settings::eViewer3DTransformTargetOpenEdit:
-            // commit() writes the open node for every prim, adding those it misses to its pattern.
-            if (open) {
-                placer.node = open;
-                editOpName(open, prim.path, &placer.opName);
+        } else {
+            switch (policy) {
+            case Settings::eViewer3DTransformTargetOwner: {
+                NodePtr owner = findSceneTransformOwner(viewed, prim.path, evaluation);
+                if (toEditTransform(owner)) {
+                    if (editOpName(owner, prim.path, &placer.opName)) {
+                        placer.node = owner;
+                    }
+                } else if (const SceneTransformOp* ownerOp = findOwnerOp(owner, prim)) {
+                    placer.node = owner;
+                    placer.opName = ownerOp->name;
+                } else if (open && editOpName(open, prim.path, &placer.opName)) {
+                    placer.node = open;
+                }
+                break;
             }
-            break;
-        case Settings::eViewer3DTransformTargetAlwaysEdit:
-            if (reused && editOpName(reused, prim.path, &placer.opName)) {
-                placer.node = reused;
+            case Settings::eViewer3DTransformTargetOpenEdit:
+                // commit() writes the open node for every prim, adding those it misses to its pattern.
+                if (open) {
+                    placer.node = open;
+                    editOpName(open, prim.path, &placer.opName);
+                }
+                break;
+            case Settings::eViewer3DTransformTargetAlwaysEdit:
+                if (reused && editOpName(reused, prim.path, &placer.opName)) {
+                    placer.node = reused;
+                }
+                break;
             }
-            break;
         }
         const SceneTransformOp* op = placer.node ? findOp(prim, placer.opName) : nullptr;
         if (op) {

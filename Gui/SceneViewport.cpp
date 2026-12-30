@@ -15541,6 +15541,8 @@ struct SceneViewport::Implementation {
     bool frameMovedSinceRequest = false;
 
     std::function<NodePtr()> transformNodeProvider;
+    std::function<std::vector<NodePtr>()> selectedNodesProvider;
+    std::function<SceneEvaluationContext()> evaluationContextProvider;
     std::function<NodePtr()> paintNodeProvider;
     // The node of the stroke under way, and whether a tablet pen, rather than the mouse, draws it.
     NodeWPtr paintNode;
@@ -23403,6 +23405,69 @@ SceneViewport::getHandleNode() const
     return _imp->transformNodeProvider ? _imp->transformNodeProvider() : NodePtr();
 }
 
+void
+SceneViewport::setSelectedNodesProvider(const std::function<std::vector<NodePtr>()>& provider)
+{
+    _imp->selectedNodesProvider = provider;
+    update();
+}
+
+std::vector<NodePtr>
+SceneViewport::getSelectedNodes() const
+{
+    return _imp->selectedNodesProvider ? _imp->selectedNodesProvider() : std::vector<NodePtr>();
+}
+
+void
+SceneViewport::setEvaluationContextProvider(const std::function<SceneEvaluationContext()>& provider)
+{
+    _imp->evaluationContextProvider = provider;
+    update();
+}
+
+static const char*
+sceneNodeTargetStatusName(SceneNodeTargetStatusEnum status)
+{
+    switch (status) {
+    case eSceneNodeTargetDraggable:
+        return "draggable";
+    case eSceneNodeTargetNotInScene:
+        return "notInScene";
+    case eSceneNodeTargetNoTransform:
+        return "noTransform";
+    case eSceneNodeTargetLocked:
+        return "locked";
+    case eSceneNodeTargetReplaced:
+        return "replaced";
+    }
+
+    return "";
+}
+
+void
+SceneViewport::publishSelectedNodeTargets()
+{
+    QVariantList published;
+    const int tool = _imp->renderer.getTransformTool();
+    const bool transforming = (tool == SceneTransform::eToolTranslate) || (tool == SceneTransform::eToolRotate) || (tool == SceneTransform::eToolScale)
+        || (tool == SceneTransform::eToolTransform);
+    const NodePtr viewed = (transforming && _imp->viewedNodeProvider) ? _imp->viewedNodeProvider() : NodePtr();
+    if (viewed) {
+        const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
+        for (const NodePtr& node : getSelectedNodes()) {
+            if (!node) {
+                continue;
+            }
+            const SceneNodeTarget target = resolveSceneNodeTarget(viewed, node, context);
+            published.push_back(QVariantList { QString::fromStdString(node->getFullyQualifiedName()),
+                                               QString::fromUtf8(sceneNodeTargetStatusName(target.status)),
+                                               QString::fromStdString(target.primPath),
+                                               target.replacedBy ? QString::fromStdString(target.replacedBy->getFullyQualifiedName()) : QString() });
+        }
+    }
+    setProperty("natronSceneTransformNodes", published);
+}
+
 // Whether node paints in the view, which is its Node Handle.
 static bool
 paintsAsNodeHandle(const NodePtr& node)
@@ -25036,6 +25101,7 @@ SceneViewport::refreshTransformHandles()
 {
     refreshComponentHandles();
     refreshGeoHandles();
+    publishSelectedNodeTargets();
     NodePtr node;
     USDEditTransform* effect = _imp->getTransformNode(&node);
     if (node.get() != _imp->shownHandleNode) {

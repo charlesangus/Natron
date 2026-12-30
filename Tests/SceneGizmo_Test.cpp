@@ -46,8 +46,10 @@
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -57,12 +59,14 @@
 #include "Engine/Nodes/Scene/USDCube.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDLight.h"
+#include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDVolume.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 
 #include "Gui/SceneTransformTarget.h"
@@ -831,6 +835,53 @@ protected:
     std::unique_ptr<SceneViewport> _viewport;
 };
 
+// natronSceneTransformNodes follows the selected nodes provider, under the transform tools only.
+TEST_F(SceneGizmoDragTest, TheSelectedNodesArePublishedAsTheyResolve)
+{
+    std::vector<NodePtr> selection;
+    NodePtr viewed = _transform;
+    _viewport->setViewedNodeProvider([viewed]() {
+        return viewed;
+    });
+    _viewport->setSelectedNodesProvider([&selection]() {
+        return selection;
+    });
+    _viewport->setTransformTool(SceneTransform::eToolTranslate);
+    const auto published = [this]() {
+        return _viewport->property("natronSceneTransformNodes").toList();
+    };
+
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(published().isEmpty());
+
+    selection = { _prim };
+    _viewport->refreshTransformHandles();
+    ASSERT_EQ(1, published().size());
+    const QVariantList entry = published().front().toList();
+    ASSERT_EQ(4, entry.size());
+    EXPECT_EQ(QString::fromStdString(_prim->getFullyQualifiedName()), entry[0].toString());
+    EXPECT_EQ(QString::fromUtf8("draggable"), entry[1].toString());
+    EXPECT_EQ(QString::fromUtf8("/Thing"), entry[2].toString());
+    EXPECT_TRUE(entry[3].toString().isEmpty());
+
+    // The last selected node comes last.
+    selection = { _prim, _transform };
+    _viewport->refreshTransformHandles();
+    ASSERT_EQ(2, published().size());
+    EXPECT_EQ(QString::fromStdString(_transform->getFullyQualifiedName()), published().back().toList().value(0).toString());
+
+    // The Select tool resolves nothing.
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(published().isEmpty());
+
+    _viewport->setTransformTool(SceneTransform::eToolTransform);
+    selection.clear();
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(published().isEmpty());
+    _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
+}
+
 TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
 {
     ASSERT_TRUE(_viewport->getRenderer().hasTransformHandles());
@@ -1286,6 +1337,336 @@ TEST_F(SceneTransformOwnerTest, ADragOnASingleMatrixVolumeWritesItsKnobs)
         EXPECT_NEAR(before[d] + kOwnerDragMove[d], after[d], 1e-9) << "dimension " << d;
     }
     EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
+}
+
+namespace {
+
+NodePtr
+createPlainNode(const AppInstancePtr& app,
+                const char* pluginId)
+{
+    CreateNodeArgs args(pluginId, app->getProject());
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr node = app->createNode(args);
+    if (!node) {
+        ADD_FAILURE() << "cannot create " << pluginId;
+    }
+
+    return node;
+}
+
+void
+expectTarget(const SceneNodeTarget& target,
+             SceneNodeTargetStatusEnum status,
+             const std::string& primPath)
+{
+    EXPECT_EQ((int)status, (int)target.status);
+    EXPECT_EQ(primPath, target.primPath);
+}
+
+} // namespace
+
+TEST_F(SceneTransformOwnerTest, ACardViewedDirectlyIsDraggableAtItsPrimPath)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    ASSERT_TRUE(bool(card));
+    expectTarget(resolveSceneNodeTarget(card, card, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Card");
+}
+
+TEST_F(SceneTransformOwnerTest, ACardUnderAnXformIsDraggableAtItsGraftedPath)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    NodePtr xform = createSceneNode(_app, PLUGINID_NATRON_USDXFORMPRIM, "/Grp");
+    ASSERT_TRUE(card && xform);
+    ASSERT_TRUE(xform->connectInput(card, 0));
+    expectTarget(resolveSceneNodeTarget(xform, card, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Grp/Card");
+    // The Xform is a transform node of its own, at the path it defines.
+    expectTarget(resolveSceneNodeTarget(xform, xform, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Grp");
+
+    // A disabled Xform grafts nothing, so the card keeps its own path.
+    xform->setNodeDisabled(true);
+    expectTarget(resolveSceneNodeTarget(xform, card, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Card");
+    expectTarget(resolveSceneNodeTarget(xform, xform, SceneEvaluationContext()), eSceneNodeTargetNotInScene, "");
+}
+
+TEST_F(SceneTransformOwnerTest, ACardThroughAMergeIsDraggable)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    NodePtr merge = createPlainNode(_app, PLUGINID_NATRON_USDMERGE);
+    ASSERT_TRUE(card && merge);
+    ASSERT_TRUE(merge->connectInput(_cube, 0));
+    ASSERT_TRUE(merge->connectInput(card, 1));
+    expectTarget(resolveSceneNodeTarget(merge, card, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Card");
+    expectTarget(resolveSceneNodeTarget(merge, _cube, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Box");
+    // A merge has no transform of its own.
+    expectTarget(resolveSceneNodeTarget(merge, merge, SceneEvaluationContext()), eSceneNodeTargetNoTransform, "");
+}
+
+TEST_F(SceneTransformOwnerTest, ACardInsideAGroupIsFoundFromOutsideIt)
+{
+    CreateNodeArgs groupArgs(PLUGINID_NATRON_GROUP, _app->getProject());
+    groupArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+    groupArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr group = _app->createNode(groupArgs);
+    ASSERT_TRUE(bool(group));
+    NodeCollectionPtr collection = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    ASSERT_TRUE(bool(collection));
+    CreateNodeArgs cardArgs(PLUGINID_NATRON_USDCARD, collection);
+    cardArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr card = _app->createNode(cardArgs);
+    CreateNodeArgs outputArgs(PLUGINID_NATRON_OUTPUT, collection);
+    outputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr output = _app->createNode(outputArgs);
+    ASSERT_TRUE(card && output);
+    KnobString* primPath = dynamic_cast<KnobString*>(card->getKnobByName(kSceneParamPrimPath).get());
+    ASSERT_TRUE(primPath != NULL);
+    primPath->setValue(std::string("/Card"));
+    ASSERT_TRUE(output->connectInput(card, 0));
+    NodePtr xform = createSceneNode(_app, PLUGINID_NATRON_USDXFORMPRIM, "/Grp");
+    ASSERT_TRUE(bool(xform));
+    ASSERT_TRUE(xform->connectInput(group, 0));
+
+    expectTarget(resolveSceneNodeTarget(xform, card, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Grp/Card");
+}
+
+TEST_F(SceneTransformOwnerTest, ADisabledOrUnconnectedCardIsNotInTheScene)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    NodePtr xform = createSceneNode(_app, PLUGINID_NATRON_USDXFORMPRIM, "/Grp");
+    ASSERT_TRUE(card && xform);
+
+    expectTarget(resolveSceneNodeTarget(xform, card, SceneEvaluationContext()), eSceneNodeTargetNotInScene, "");
+    expectTarget(resolveSceneNodeTarget(_transform, card, SceneEvaluationContext()), eSceneNodeTargetNotInScene, "");
+
+    ASSERT_TRUE(xform->connectInput(card, 0));
+    card->setNodeDisabled(true);
+    expectTarget(resolveSceneNodeTarget(xform, card, SceneEvaluationContext()), eSceneNodeTargetNotInScene, "");
+    expectTarget(resolveSceneNodeTarget(card, card, SceneEvaluationContext()), eSceneNodeTargetNotInScene, "");
+}
+
+TEST_F(SceneTransformOwnerTest, AReplaceTransformDownstreamReplacesTheNodesTransform)
+{
+    setMode("replace");
+    setPattern("/Box");
+    evaluate();
+    const SceneNodeTarget target = resolveSceneNodeTarget(_transform, _cube, SceneEvaluationContext());
+    expectTarget(target, eSceneNodeTargetReplaced, "/Box");
+    EXPECT_EQ(_transform, target.replacedBy);
+
+    // The USDEditTransform itself is only asked to be upstream and enabled.
+    expectTarget(resolveSceneNodeTarget(_transform, _transform, SceneEvaluationContext()), eSceneNodeTargetDraggable, "");
+    _transform->setNodeDisabled(true);
+    expectTarget(resolveSceneNodeTarget(_transform, _transform, SceneEvaluationContext()), eSceneNodeTargetNotInScene, "");
+}
+
+TEST_F(SceneTransformOwnerTest, AnAppendTransformDownstreamLeavesTheNodeDraggable)
+{
+    setMode("append");
+    setPattern("/Box");
+    evaluate();
+    const SceneNodeTarget target = resolveSceneNodeTarget(_transform, _cube, SceneEvaluationContext());
+    expectTarget(target, eSceneNodeTargetDraggable, "/Box");
+    EXPECT_FALSE(bool(target.replacedBy));
+}
+
+TEST_F(SceneTransformOwnerTest, AFileCameraIsLockedUntilEditTransformIsOn)
+{
+    NodePtr camera = createSceneNode(_app, PLUGINID_NATRON_USDCAMERA, "/Cam");
+    ASSERT_TRUE(bool(camera));
+    KnobFile* file = dynamic_cast<KnobFile*>(camera->getKnobByName(kUSDCameraParamFile).get());
+    KnobBool* readFromFile = dynamic_cast<KnobBool*>(camera->getKnobByName(kUSDCameraParamReadFromFile).get());
+    KnobBool* editTransform = dynamic_cast<KnobBool*>(camera->getKnobByName(kUSDCameraParamEditTransform).get());
+    ASSERT_TRUE(file != NULL);
+    ASSERT_TRUE(readFromFile != NULL);
+    ASSERT_TRUE(editTransform != NULL);
+    expectTarget(resolveSceneNodeTarget(camera, camera, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Cam");
+
+    file->setValue(std::string(NATRON_TESTS_FIXTURES_DIR "/scene-camera-tracked.usda"));
+    readFromFile->setValue(true);
+    editTransform->setValue(false);
+    expectTarget(resolveSceneNodeTarget(camera, camera, SceneEvaluationContext()), eSceneNodeTargetLocked, "/Cam");
+
+    editTransform->setValue(true);
+    expectTarget(resolveSceneNodeTarget(camera, camera, SceneEvaluationContext()), eSceneNodeTargetDraggable, "/Cam");
+}
+
+namespace {
+
+// Sets the Viewer 3D Transform Target preference for the life of the guard.
+class TransformTargetPreference {
+public:
+    explicit TransformTargetPreference(Settings::Viewer3DTransformTargetEnum value)
+        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("viewer3DTransformTarget"))
+    {
+        if (!_knob) {
+            ADD_FAILURE() << "no viewer3DTransformTarget preference";
+
+            return;
+        }
+        _old = _knob->getValue();
+        _knob->setValue((int)value);
+    }
+
+    ~TransformTargetPreference()
+    {
+        if (_knob) {
+            _knob->setValue(_old);
+        }
+    }
+
+private:
+    KnobChoicePtr _knob;
+    int _old = 0;
+};
+
+/**
+ * Describes the prim at primPath of viewed's scene, evaluated into *payload, as the 3D view does
+ * at the start of a drag, naming node as the node the drag writes.
+ **/
+bool
+describeNamedPrim(const NodePtr& viewed,
+                  const std::string& primPath,
+                  const NodePtr& node,
+                  ScenePayload* payload,
+                  SceneTransformPrim* described)
+{
+    std::string error;
+    if (viewed->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), payload, &error) != EffectInstance::eRenderRoIRetCodeOk) {
+        ADD_FAILURE() << error;
+
+        return false;
+    }
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(*payload, SceneLoadSet::everything(), &error);
+    PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    if (!stage) {
+        ADD_FAILURE() << error;
+
+        return false;
+    }
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(primPath));
+    if (!prim.IsValid()) {
+        ADD_FAILURE() << "no prim at " << primPath;
+
+        return false;
+    }
+    PXR_NS::UsdGeomXformCache xforms(PXR_NS::UsdTimeCode(1.));
+    SceneTransformWidget::describePrim(prim, &xforms, 1., described);
+    described->node = node;
+
+    return !described->ops.empty();
+}
+
+SceneTransformPolicyTarget::Context
+makeHistoryContext(const NodePtr& viewed,
+                   const ScenePayload& shown,
+                   UndoHistory* history)
+{
+    SceneTransformPolicyTarget::Context context;
+
+    context.viewedNode = [viewed]() {
+        return viewed;
+    };
+    context.shownScene = [shown]() {
+        return shown;
+    };
+    context.undoHistory = [history]() {
+        return history;
+    };
+
+    return context;
+}
+
+void
+expectTranslate(const PXR_NS::GfVec3d& expected,
+                const NodePtr& node)
+{
+    const PXR_NS::GfVec3d actual = getTranslate(node);
+
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(expected[d], actual[d], 1e-9) << node->getScriptName_mt_safe() << " dimension " << d;
+    }
+}
+
+} // namespace
+
+// Under every preference, a drag naming the card writes the card and nothing else, in one undo step.
+TEST_F(SceneTransformOwnerTest, ADragNamingACardWritesItUnderEveryPreference)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    ASSERT_TRUE(bool(card));
+    const Settings::Viewer3DTransformTargetEnum policies[] = {
+        Settings::eViewer3DTransformTargetOwner, Settings::eViewer3DTransformTargetOpenEdit, Settings::eViewer3DTransformTargetAlwaysEdit
+    };
+    for (Settings::Viewer3DTransformTargetEnum policy : policies) {
+        SCOPED_TRACE(testing::Message() << "policy " << (int)policy);
+        TransformTargetPreference preference(policy);
+        ScenePayload payload;
+        SceneTransformPrim prim;
+        ASSERT_TRUE(describeNamedPrim(card, "/Card", card, &payload, &prim));
+        UndoHistory history;
+        SceneTransformPolicyTarget target(makeHistoryContext(card, payload, &history));
+
+        const PXR_NS::GfVec3d before = getTranslate(card);
+        const std::size_t nodeCount = _app->getProject()->getNodes().size();
+        EXPECT_TRUE(target.commit(makeOwnerDrag(prim)));
+        expectTranslate(before + kOwnerDragMove, card);
+        EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
+        EXPECT_EQ(1, history.count());
+
+        history.undo();
+        expectTranslate(before, card);
+        EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
+    }
+}
+
+TEST_F(SceneTransformOwnerTest, ADragNamingTwoNodesWritesBothInOneUndoStep)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    NodePtr merge = createPlainNode(_app, PLUGINID_NATRON_USDMERGE);
+    ASSERT_TRUE(card && merge);
+    ASSERT_TRUE(merge->connectInput(_cube, 0));
+    ASSERT_TRUE(merge->connectInput(card, 1));
+    TransformTargetPreference preference(Settings::eViewer3DTransformTargetAlwaysEdit);
+    ScenePayload payload;
+    SceneTransformPrim cubePrim, cardPrim;
+    ASSERT_TRUE(describeNamedPrim(merge, "/Box", _cube, &payload, &cubePrim));
+    ASSERT_TRUE(describeNamedPrim(merge, "/Card", card, &payload, &cardPrim));
+    SceneTransformDrag drag = makeOwnerDrag(cubePrim);
+    drag.prims.push_back(cardPrim);
+    UndoHistory history;
+    SceneTransformPolicyTarget target(makeHistoryContext(merge, payload, &history));
+
+    const PXR_NS::GfVec3d cubeBefore = getTranslate(_cube);
+    const PXR_NS::GfVec3d cardBefore = getTranslate(card);
+    const std::size_t nodeCount = _app->getProject()->getNodes().size();
+    EXPECT_TRUE(target.commit(drag));
+    expectTranslate(cubeBefore + kOwnerDragMove, _cube);
+    expectTranslate(cardBefore + kOwnerDragMove, card);
+    EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
+    EXPECT_EQ(1, history.count());
+
+    history.undo();
+    expectTranslate(cubeBefore, _cube);
+    expectTranslate(cardBefore, card);
+}
+
+TEST_F(SceneTransformOwnerTest, KeyingADragNamingACardKeysTheCard)
+{
+    NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+    ASSERT_TRUE(bool(card));
+    TransformTargetPreference preference(Settings::eViewer3DTransformTargetAlwaysEdit);
+    ScenePayload payload;
+    SceneTransformPrim prim;
+    ASSERT_TRUE(describeNamedPrim(card, "/Card", card, &payload, &prim));
+    UndoHistory history;
+    SceneTransformPolicyTarget target(makeHistoryContext(card, payload, &history));
+    KnobDouble* translate = dynamic_cast<KnobDouble*>(card->getKnobByName(kSceneParamTranslate).get());
+    ASSERT_TRUE(translate != NULL);
+    EXPECT_FALSE(translate->isAnimated(0));
+
+    EXPECT_TRUE(target.keyTransforms(makeOwnerDrag(prim)));
+    EXPECT_TRUE(translate->isAnimated(0));
+    EXPECT_EQ(0, translate->getKeyFrameIndex(ViewSpec::current(), 0, 1.));
 }
 
 namespace {

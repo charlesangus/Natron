@@ -1109,8 +1109,13 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
         QMenu* processMenu = new QMenu(_imp->viewerProcessButton);
         _imp->viewerProcessButton->setMenu(processMenu);
         QObject::connect(processMenu, &QMenu::aboutToShow, this, [this, processMenu]() { populateViewerProcessMenu(processMenu); });
+
+        QAction* foldedProcess = new QAction(tr("Viewer Process"), secondBar);
+        QMenu* foldedMenu = new QMenu(secondBar);
+        foldedProcess->setMenu(foldedMenu);
+        QObject::connect(foldedMenu, &QMenu::aboutToShow, this, [this, foldedMenu]() { populateViewerProcessMenu(foldedMenu); });
+        secondBar->addWidget(_imp->viewerProcessButton, foldedProcess);
     }
-    _imp->secondRowLayout->addWidget(_imp->viewerProcessButton);
 
     QIcon icCk;
     appPTR->getIcon(NATRON_PIXMAP_VIEWER_CHECKERBOARD_ENABLED, pixmapIconSize, &icCk);

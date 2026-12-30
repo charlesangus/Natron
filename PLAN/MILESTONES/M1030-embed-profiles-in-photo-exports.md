@@ -33,13 +33,13 @@ Code: read from `feature/f45-photo-library`, which must land first. `NativeWrite
 
 ## Phase 1030.1: Write
 
-- [ ] M1030.P1.T1 — Match an OCIO colourspace to a built-in profile
+- [x] M1030.P1.T1 — Match an OCIO colourspace to a built-in profile
   - files: new Engine/Icc/IccColourSpaceMatch.{h,cpp}, Tests/IccColourSpaceMatch_Test.cpp
   - approach: Convert a small fixed set of encoded values from the colourspace to CIE XYZ D65 with the project's config, and compare with each built-in `IccProfile` (sRGB, Adobe RGB compatible, Display P3). Match by result, never by name, so custom configs work. Cache per config and colourspace. Return none for data spaces and configs with no path to CIE XYZ.
   - verify: ctest: the built-in Studio config's sRGB, Display P3 and Adobe RGB encodings match their profiles; ACEScg, a gamma 2.4 display and a raw space match none; a custom config with a renamed sRGB space still matches.
   - size: M
 
-- [ ] M1030.P1.T2 — Embed the profile and resolution in NativeWrite
+- [x] M1030.P1.T2 — Embed the profile and resolution in NativeWrite
   - files: Engine/Nodes/IO/NativeWrite.{h,cpp}, Engine/Nodes/IO/OiioWriteSupport.{h,cpp} (`applyMetadata`, `paramVisibility`), Engine/Nodes/IO/docs/NativeWrite.md, the NativeWrite test suite
   - approach:
     - Knobs: `embedProfile` ("Embed Profile", on) and `pixelsPerInch` ("Pixels Per Inch", 0 writes none), shown only for JPEG, PNG and TIFF.
@@ -51,7 +51,7 @@ Code: read from `feature/f45-photo-library`, which must land first. `NativeWrite
 
 ## Phase 1030.2: Photo export
 
-- [ ] M1030.P2.T1 — Use them in photo exports
+- [x] M1030.P2.T1 — Use them in photo exports
   - files: Engine/Photo/RenderOutputAttach.{h,cpp}, Engine/Photo/PhotoExport.{h,cpp}, Engine/Nodes/IO/docs/RenderOutput.md, Tests/PhotoExport_Test.cpp, Tests/gui/photo_library_export.py
   - approach: The attached Write keeps Embed Profile on. Add `pixelsPerInch` to `RenderOutputOverrides`, 300 by default for display-referred files. Report a file written without a profile as a warning on its item, beside the existing errors, without failing it.
   - verify: ctest PhotoExport_Test: the built-in Web preset gives a JPEG with the sRGB profile and 300 ppi; an export through a display that matches nothing finishes with one warning naming the display. The GUI export script passes.
@@ -63,3 +63,4 @@ Code: read from `feature/f45-photo-library`, which must land first. `NativeWrite
 
 - 2026-12-23 — Needs M1028 - ICC Engine for the built-in profiles and hashing, which the report's table did not list; a second copy of either would have to be removed later (planner).
 - 2026-12-24 — **Ships with F64 - Display Rendering And Print (user):** not split out to main ahead of the Feature.
+- 2026-12-29 — All tasks implemented in a958927ffc (milestone/m1030-embed-profiles-in-photo-exports). `pixelsPerInch` 0 means the Write states no resolution of its own; a resolution in the source metadata passes through. The oversized-JPEG-profile refusal is tested on the helper, not a full render.

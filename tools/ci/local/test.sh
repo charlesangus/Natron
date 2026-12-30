@@ -12,7 +12,7 @@
 # Usage:
 #   tools/ci/local/test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
 #   [NATRON_REPEAT_TIMEOUT=<s>] tools/ci/local/test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]
-#   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] [NATRON_CTEST_SHARD=<i>/<n>] tools/ci/local/test.sh ctest ...
+#   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] [NATRON_CTEST_LABEL=<re>] [NATRON_CTEST_LABEL_EXCLUDE=<re>] [NATRON_CTEST_SHARD=<i>/<n>] tools/ci/local/test.sh ctest ...
 #   [GTEST_SHUFFLE=1] [GTEST_RANDOM_SEED=<n>] [GTEST_REPEAT=<n>] tools/ci/local/test.sh ctest ...
 #
 #   NATRON_CTEST_JOBS       -> ctest only: how many cases run at once, all as
@@ -48,6 +48,18 @@
 #                              suite, e.g. '^NativeBlurTest$'); a regex that
 #                              matches nothing fails the run instead of passing
 #                              it empty. Forwarded into the container when set.
+#   NATRON_CTEST_LABEL      -> ctest only: run just the entries with a label
+#                              matching this regex (`ctest -L`). Combines with
+#                              NATRON_CTEST_REGEX (both must match) and applies
+#                              to the serial re-run. Forwarded when set.
+#   NATRON_CTEST_LABEL_EXCLUDE
+#                           -> ctest only: skip the entries with a label
+#                              matching this regex (`ctest -LE`), e.g. `heavy`
+#                              for the suites PR CI leaves to remote gates and
+#                              nightly. Gates that select by NATRON_CTEST_REGEX
+#                              leave it unset and still get heavy suites.
+#                              Same combination rules as NATRON_CTEST_LABEL.
+#                              Forwarded when set.
 #   NATRON_CTEST_SHARD      -> ctest only: run shard <i> of <n> so n jobs on the
 #                              same build tree run the whole suite between them.
 #                              With Tests/ctest-costs.tsv the entries are split
@@ -58,8 +70,9 @@
 #                              0,0,0,<numbers>`. Without the table, or if that
 #                              fails, every n-th entry starting at the i-th
 #                              (`ctest -I i,,n`), logged. Numbering is the
-#                              tree's full test list, so with NATRON_CTEST_REGEX
-#                              a shard runs only the matches that fall in it.
+#                              selected list (after NATRON_CTEST_REGEX, _LABEL
+#                              and _LABEL_EXCLUDE), so n shards cover each
+#                              selected entry exactly once.
 #                              Forwarded into the container when set.
 #   GTEST_SHUFFLE,
 #   GTEST_RANDOM_SEED,
@@ -261,7 +274,7 @@ if ! in_container; then
     # long-lived container, so variables that steer the run are re-applied
     # through env(1) on the container side.
     forwarded_env=()
-    for var in NATRON_CTEST_JOBS NATRON_CTEST_REGEX NATRON_CTEST_SHARD GTEST_SHUFFLE GTEST_RANDOM_SEED GTEST_REPEAT; do
+    for var in NATRON_CTEST_JOBS NATRON_CTEST_REGEX NATRON_CTEST_LABEL NATRON_CTEST_LABEL_EXCLUDE NATRON_CTEST_SHARD GTEST_SHUFFLE GTEST_RANDOM_SEED GTEST_REPEAT; do
         if [[ -n "${!var:-}" ]]; then
             forwarded_env+=("${var}=${!var}")
         fi
@@ -335,6 +348,19 @@ case "${SUBCOMMAND}" in
         if [[ -n "${NATRON_CTEST_REGEX:-}" ]]; then
             CTEST_FILTER=(-R "${NATRON_CTEST_REGEX}" --no-tests=error)
         fi
+        if [[ -n "${NATRON_CTEST_LABEL:-}" ]]; then
+            CTEST_FILTER+=(-L "${NATRON_CTEST_LABEL}" --no-tests=error)
+        fi
+        if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
+            CTEST_FILTER+=(-LE "${NATRON_CTEST_LABEL_EXCLUDE}")
+        fi
+        RERUN_FILTER=()
+        if [[ -n "${NATRON_CTEST_LABEL:-}" ]]; then
+            RERUN_FILTER+=(-L "${NATRON_CTEST_LABEL}")
+        fi
+        if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
+            RERUN_FILTER+=(-LE "${NATRON_CTEST_LABEL_EXCLUDE}")
+        fi
         if [[ -n "${NATRON_CTEST_SHARD:-}" ]]; then
             if [[ ! "${NATRON_CTEST_SHARD}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] \
                 || (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
@@ -349,7 +375,10 @@ case "${SUBCOMMAND}" in
                 # Every shard job runs this on the same tree and gets the same partition.
                 if SHARD_NUMBERS="$(python3 "${SCRIPT_DIR}/ctest-costs.py" assign \
                         --shard "${NATRON_CTEST_SHARD}" --jobs "${CTEST_JOBS}" \
-                        --costs "${COSTS_TSV}" --build-dir "${BUILD_DIR}")" \
+                        --costs "${COSTS_TSV}" --build-dir "${BUILD_DIR}" \
+                        ${NATRON_CTEST_REGEX:+--regex "${NATRON_CTEST_REGEX}"} \
+                        ${NATRON_CTEST_LABEL:+--label "${NATRON_CTEST_LABEL}"} \
+                        ${NATRON_CTEST_LABEL_EXCLUDE:+--label-exclude "${NATRON_CTEST_LABEL_EXCLUDE}"})" \
                     && [[ -n "${SHARD_NUMBERS}" ]]; then
                     # Start, End and Stride of 0 select nothing by range, leaving only the listed numbers.
                     CTEST_FILTER+=(-I "0,0,0,${SHARD_NUMBERS}")
@@ -478,9 +507,9 @@ case "${SUBCOMMAND}" in
             done < "${FAILED_LIST}"
             RERUN_STDOUT="${BUILD_DIR}/Testing/Temporary/ctest-rerun-stdout.log"
             echo "== test.sh: re-running failed cases serially, ctest --rerun-failed -V (${BUILD_TYPE}) =="
-            echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest --rerun-failed -V --timeout ${CTEST_TIMEOUT_SECONDS}"
+            echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest --rerun-failed -V --timeout ${CTEST_TIMEOUT_SECONDS}${RERUN_FILTER[*]:+ ${RERUN_FILTER[*]}}"
             set +e
-            xvfb-run --auto-servernum ctest --rerun-failed -V --timeout "${CTEST_TIMEOUT_SECONDS}" 2>&1 | tee "${RERUN_STDOUT}"
+            xvfb-run --auto-servernum ctest --rerun-failed -V --timeout "${CTEST_TIMEOUT_SECONDS}" ${RERUN_FILTER[@]+"${RERUN_FILTER[@]}"} 2>&1 | tee "${RERUN_STDOUT}"
             pipe_status=("${PIPESTATUS[@]}")
             rerun_rc=${pipe_status[0]}
             set -e

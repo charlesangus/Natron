@@ -9,13 +9,16 @@
       stall-log directories would double-count or skew the samples.
 
   ctest-costs.py assign --shard i/n --jobs J [--costs TSV] [--build-dir DIR]
+                        [--regex RE] [--label L] [--label-exclude LE]
       Prints the comma-separated ctest numbers of shard i, for `ctest -I
       0,0,0,<numbers>`. The partition is greedy longest-processing-time over
-      all registered tests, so every shard job derives the same one.
+      the tests the run selects, so every shard job derives the same one.
+      Pass the run's -R/-L/-LE filters: -I counts positions in the filtered
+      list, so the numbers printed are positions in it.
 
   ctest-costs.py costdata --build-dir DIR [--table Tests/ctest-costs.tsv]
       Writes DIR/Testing/Temporary/CTestCostData.txt from the table so ctest
-      starts the longest tests first.
+      starts the longest tests first. Lists every registered test, unfiltered.
 """
 
 import argparse
@@ -125,13 +128,21 @@ def cmd_assign(args):
     if args.list_file:
         listing = open(args.list_file).read()
     else:
-        listing = run_ctest(args.build_dir, "-N")
+        filters = []
+        if args.regex:
+            filters += ["-R", args.regex]
+        if args.label:
+            filters += ["-L", args.label]
+        if args.label_exclude:
+            filters += ["-LE", args.label_exclude]
+        listing = run_ctest(args.build_dir, "-N", *filters)
     tests = []
     total = None
     for line in listing.splitlines():
         found = LISTED_RE.match(line)
         if found:
-            tests.append((int(found.group(1)), found.group(2)))
+            # `ctest -I` counts positions in the filtered list, not the numbers it prints.
+            tests.append((len(tests) + 1, found.group(2)))
         elif TOTAL_RE.match(line):
             total = int(TOTAL_RE.match(line).group(1))
     if not tests:
@@ -213,6 +224,9 @@ def main():
     assign.add_argument("--jobs", type=int, default=1)
     assign.add_argument("--costs", required=True)
     assign.add_argument("--build-dir", default=".")
+    assign.add_argument("--regex", help="ctest -R of the run being sharded")
+    assign.add_argument("--label", help="ctest -L of the run being sharded")
+    assign.add_argument("--label-exclude", help="ctest -LE of the run being sharded")
     assign.add_argument("--list-file")
     assign.add_argument("--json-file")
     assign.set_defaults(func=cmd_assign)

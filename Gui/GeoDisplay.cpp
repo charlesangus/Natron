@@ -3544,6 +3544,8 @@ struct GeoDisplay::Implementation {
     std::shared_ptr<GeoViewerLayer> stagedGeometry;
     // The scene index stagedPayload() left the geometry to, null when it stacked its layer.
     GeoSceneIndex* stagedIndex = nullptr;
+    // Whether editSceneIndex() has edited the geometry for the next editStage().
+    bool geometryEditedAhead = false;
     // The material assignment of the payload stagedPayload() was last given, which the stack it
     // returns no longer carries.
     std::shared_ptr<const GeoMaterialAssignment> stagedBinding;
@@ -4355,7 +4357,14 @@ bool
 GeoDisplay::editStage(SceneStage& stage,
                       bool* renderChanged)
 {
-    bool edited = editGeometry(stage, renderChanged);
+    bool edited = false;
+    if (std::exchange(_imp->geometryEditedAhead, false)) {
+        if (renderChanged) {
+            *renderChanged = false;
+        }
+    } else {
+        edited = editGeometry(stage, renderChanged);
+    }
     // After the geometry, so that a native volume it already shows as a mesh is no longer a
     // volume here.
     const UsdStageRefPtr& usdStage = stage.getStage();
@@ -4366,6 +4375,25 @@ GeoDisplay::editStage(SceneStage& stage,
             *renderChanged = true;
         }
     }
+
+    return edited;
+}
+
+bool
+GeoDisplay::editSceneIndex(SceneStage& stage,
+                           bool* renderChanged)
+{
+    _imp->geometryEditedAhead = false;
+    // With a scene index, editGeometry() edits that and its overlay, never the stage.
+    if (!_imp->targetIndex()) {
+        if (renderChanged) {
+            *renderChanged = false;
+        }
+
+        return false;
+    }
+    const bool edited = editGeometry(stage, renderChanged);
+    _imp->geometryEditedAhead = true;
 
     return edited;
 }

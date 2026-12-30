@@ -44,7 +44,7 @@ Whatever the space, each primitive records what was baked into it, so GeoToUSD c
 - `usdxform`: 16 values, the matrix from the source prim's own space to the geometry's.
 - `usdrootxform`: 16 values, the matrix from the geometry's space to world space at the time it was read.
 
-`usdxform` times `usdrootxform` is always the source prim's world transform. These are primitive attributes, or point attributes on the points of a points prim, and they are not transformed with the geometry, so a GeoTransform after USDToGeo is an edit GeoToUSD writes back. The detail string array `usdreadprims` lists every prim read. GeoMerge joins the lists of its inputs, and GeoToUSD uses it to find prims whose geometry was deleted.
+`usdxform` times `usdrootxform` is always the source prim's world transform. These are primitive attributes, or point attributes on the points of a points prim, and they are not transformed with the geometry, so a GeoTransform after USDToGeo is an edit GeoToUSD writes back. The detail string array `usdreadprims` lists every prim read. GeoMerge joins the lists of its inputs, and GeoToUSD uses it to find prims whose geometry was deleted. The detail string array `usdreadattributes` lists every attribute read, each as the USD property and the attribute name it became, such as `normals N` or `primvars:st uv`, sorted. A property skipped with a warning, such as one whose type differs from an attribute another property already made under that name, is not listed. GeoMerge joins these lists too, and GeoToUSD uses it to block attributes that were deleted.
 
 ## Packed primitives
 
@@ -74,7 +74,21 @@ With **Unpack** on, the default, meshes, points and curves are read as polygons,
 - **Translate ST To UV**: reads the `st` primvar as `uv`. Off, it stays `st`.
 - **Import Material Path**: writes the path of the material bound to each prim as the `usdmaterialpath` primitive attribute. Faces of a GeomSubset with its own binding get the subset's material.
 
-GeoToUSD never writes `usdsourcepath`, `usdrootpath`, `usdxform`, `usdrootxform`, `usdreadprims` or `usdmaterialpath` back as primvars.
+GeoToUSD never writes `usdsourcepath`, `usdrootpath`, `usdxform`, `usdrootxform`, `usdreadprims`, `usdreadattributes` or `usdmaterialpath` back as primvars.
+
+### When prims store an attribute differently
+
+Each attribute name lands on one class for the whole read: normals, primvars, widths and custom attributes alike. Where the prims read agree, the class is the one each would get on its own. Where they differ, the finest class any of them needs wins:
+
+- If any prim stores it per corner (`faceVarying`), or some per point and others per face, it lands on vertices. Point and face values are copied to each corner, so nothing is lost.
+- Otherwise, if some prims store it per point or per face and others as a constant, the constants join that class, whatever **Promote Constants** says.
+- If every prim stores it as a constant, **Promote Constants** decides.
+
+The same holds within one prim that has several properties read under one name, such as `st` and `uv`, `displayColor` and `Cd`, or its normals and a `N` primvar.
+
+A points prim has no vertices or faces, so it keeps its values on its points. When a mesh or curve read with it would put the attribute on faces, it goes on vertices instead, so the zeros the points' attribute holds on the mesh's points never hide the mesh's own values.
+
+GeoToUSD writes each attribute back at the interpolation its prim had, as long as the values were not edited apart: see its Editing a scene's geometry in place section.
 
 ## Round trip
 

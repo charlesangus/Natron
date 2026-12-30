@@ -48,6 +48,7 @@
 #include <QImage>
 #include <QItemSelectionModel>
 #include <QSignalSpy>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -974,6 +975,48 @@ TEST_F(PhotoLibraryBackgroundTest, TurningTheOptionOffStopsFurtherRenders)
     EXPECT_TRUE(waitFor([&] { return model.thumbnailRenderer().pendingCount() > 0 || model.thumbnailRenderer().workerRunning(); }, kRenderTimeoutMs)) << "turning it back on queues renders or starts the child";
     EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
 
+    model.setCatalog(nullptr);
+}
+
+TEST(PhotoLibraryThumbnailWork, TheMessageNamesTheRunningItemAndThePause)
+{
+    EXPECT_EQ(QStringLiteral("0 of 2 thumbnails"), PhotoLibraryModel::describeThumbnailWork(0, 2, false, false));
+    EXPECT_EQ(QStringLiteral("2 of 2 thumbnails"), PhotoLibraryModel::describeThumbnailWork(2, 2, false, false));
+    EXPECT_EQ(QStringLiteral("Rendering 1 of 2 thumbnails"), PhotoLibraryModel::describeThumbnailWork(0, 2, true, false));
+    EXPECT_EQ(QStringLiteral("Rendering 2 of 2 thumbnails"), PhotoLibraryModel::describeThumbnailWork(1, 2, true, false));
+    EXPECT_EQ(QStringLiteral("Rendering 1 of 2 thumbnails, paused while the viewer renders"), PhotoLibraryModel::describeThumbnailWork(0, 2, true, true));
+    EXPECT_EQ(QStringLiteral("Rendering 3 of 3 thumbnails"), PhotoLibraryModel::describeThumbnailWork(2, 2, true, false)) << "the running item is never past the total";
+    EXPECT_EQ(QStringLiteral("3 of 3 thumbnails"), PhotoLibraryModel::describeThumbnailWork(3, 2, false, false));
+}
+
+TEST_F(PhotoLibraryBackgroundTest, TheWorkMessageShowsTheViewerPause)
+{
+    // Declared before the model, which may still call into them while it is destroyed.
+    int busyChecks = 0;
+    bool viewerBusy = true;
+    QStringList messages;
+    PhotoLibraryModel model;
+    // Dispatch asks once before it starts the child; the viewer poll then finds the viewer busy until released.
+    model.thumbnailRenderer().setBusyCheck([&]() { return ++busyChecks > 1 && viewerBusy; });
+    QObject::connect(&model, &PhotoLibraryModel::thumbnailWorkChanged, &model, [&]() { messages << model.thumbnailWorkMessage(); });
+
+    model.setBackgroundThumbnailsEnabled(true);
+    model.setCatalog(_catalog.get());
+    ASSERT_TRUE(waitFor([&] { return model.thumbnailRenderer().workerStopped(); }, kRenderTimeoutMs)) << "the busy viewer stopped the child";
+    EXPECT_TRUE(model.thumbnailRenderer().jobRendering());
+    const QString paused = model.thumbnailWorkMessage();
+    EXPECT_TRUE(paused.startsWith(QStringLiteral("Rendering 1 of "))) << paused.toStdString();
+    EXPECT_TRUE(paused.endsWith(QStringLiteral(", paused while the viewer renders"))) << paused.toStdString();
+    EXPECT_TRUE(messages.contains(paused)) << "the pause was reported as it happened";
+
+    viewerBusy = false;
+    ASSERT_TRUE(waitFor([&] { return !model.thumbnailRenderer().workerStopped(); }, 10000)) << "the idle viewer let the child run again";
+    EXPECT_FALSE(messages.isEmpty() || messages.last().contains(QStringLiteral("paused"))) << "the end of the pause was reported";
+    EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+    EXPECT_TRUE(waitFor([&] { return !model.thumbnailRenderer().jobRendering(); }, 10000));
+    EXPECT_FALSE(model.thumbnailWorkMessage().startsWith(QStringLiteral("Rendering"))) << model.thumbnailWorkMessage().toStdString();
+
+    model.cancelThumbnailWork();
     model.setCatalog(nullptr);
 }
 

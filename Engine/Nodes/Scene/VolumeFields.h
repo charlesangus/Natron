@@ -80,8 +80,8 @@ bool readGridsCached(const std::string& path,
 
 /**
  * @brief The grids of grids a field asset binds, as OpenVDB reads a grid by name: the first one
- * named name, or the index-th of that name when index is not negative; every grid when name is
- * empty. Empty when none matches.
+ * named name, or the index-th of that name when index is not negative; every grid but MoonRay's
+ * helper grid of ones (kGeoVDBOnesGridName) when name is empty. Empty when none matches.
  **/
 std::vector<const Grid*> boundGrids(const std::vector<Grid>& grids,
                                     const std::string& name,

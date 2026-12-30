@@ -42,6 +42,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class GeoVDBGrid;
+
 /**
  * @brief What a layer composes from outside the stack it sits in: anonymous layers its references
  * name by identifier, and the stacks those sublayer. An anonymous layer lives only while something
@@ -167,6 +169,9 @@ struct SceneLayerEntry {
     // layer authors replaces it. A merge cannot tell that from a branch that never saw the value.
     bool overExplicitDefaultPrim = false;
     bool overExplicitRenderSettings = false;
+    // The in-memory VDB grids the layer's maps name through VdbMapStore, which holds them only
+    // weakly: they live while something can still compose the layer. Null for a layer naming none.
+    std::shared_ptr<const std::vector<std::shared_ptr<const GeoVDBGrid>>> vdbGrids;
     // The layer leaves projection cameras for the composed stage to resolve.
     bool deferredProjections = false;
     // The layer sits above a USDLayerBreak: it composes like any other, but an export that strips

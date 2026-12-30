@@ -66,6 +66,7 @@
 #endif
 
 #include "Engine/AbortableRenderInfo.h"
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/Backdrop.h"
@@ -5005,6 +5006,10 @@ Node::createLabelKnob(const KnobPagePtr& settingsPage,
     nodeLabel->setAsMultiLine();
     nodeLabel->setUsesRichText(true);
     nodeLabel->setHintToolTip( tr("This label gets appended to the node name on the node graph.") );
+    if (dynamic_cast<Anchor*>(_imp->effect.get())) {
+        // Before a load restores the label, so a saved label wins and an untouched one is not saved.
+        nodeLabel->setDefaultValue(Anchor::defaultLabel());
+    }
     settingsPage->addKnob(nodeLabel);
     _imp->nodeLabelKnob = nodeLabel;
 }
@@ -6683,8 +6688,10 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
             if (inputNb != -1) {
                 _imp->deactivatedState.insert( make_pair(*it, inputNb) );
 
-                ///reconnect if inputToConnectTo is not null
-                if (inputToConnectTo) {
+                // A link names the one node it follows, so it is orphaned rather than bridged.
+                const std::string outputID = output->getPluginID();
+                const bool isLink = (outputID == PLUGINID_NATRON_LINK) || (outputID == PLUGINID_NATRON_LOCALLINK);
+                if (inputToConnectTo && !isLink) {
                     output->replaceInputInternal(inputToConnectTo, inputNb, false);
                 } else {
                     ignore_result( output->disconnectInputInternal(this, false) );
@@ -7705,7 +7712,7 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
-    if (major == PLUGIN_GROUP_VDB) {
+    if (major == PLUGIN_GROUP_VDB || major == PLUGIN_GROUP_PYRO) {
         *category = eNodeCategoryVDB;
 
         return true;
@@ -8223,6 +8230,26 @@ Node::clearPersistentMessageInternal()
     if (changed) {
         Q_EMIT persistentMessageChanged();
     }
+}
+
+bool
+Node::clearPersistentMessageIfEquals(const std::string& content)
+{
+    if (!getApp() || content.empty()) {
+        return false;
+    }
+    {
+        QMutexLocker k(&_imp->persistentMessageMutex);
+        if (_imp->persistentMessage != QString::fromUtf8(content.c_str())) {
+            return false;
+        }
+        setChannelSelectorOwnership(false);
+        _imp->persistentMessageRenderSequence = 0;
+        _imp->persistentMessage.clear();
+    }
+    Q_EMIT persistentMessageChanged();
+
+    return true;
 }
 
 void
@@ -12293,16 +12320,23 @@ Node::setLayoutFromGuiUserColor(bool hasColor,
                                 double g,
                                 double b)
 {
+    bool changed;
     {
         QMutexLocker k(&_imp->layoutMutex);
 
+        const double newColor[3] = { hasColor ? r : 0., hasColor ? g : 0., hasColor ? b : 0. };
+        changed = (_imp->userColorSet != hasColor) || (_imp->userColor[0] != newColor[0])
+            || (_imp->userColor[1] != newColor[1]) || (_imp->userColor[2] != newColor[2]);
         _imp->userColorSet = hasColor;
-        _imp->userColor[0] = hasColor ? r : 0.;
-        _imp->userColor[1] = hasColor ? g : 0.;
-        _imp->userColor[2] = hasColor ? b : 0.;
+        _imp->userColor[0] = newColor[0];
+        _imp->userColor[1] = newColor[1];
+        _imp->userColor[2] = newColor[2];
     }
     if (GraphEditRecorder::isActive()) {
         GraphEditRecorder::onNodeLayoutChanged(this);
+    }
+    if (changed) {
+        Q_EMIT userColorChanged();
     }
 }
 

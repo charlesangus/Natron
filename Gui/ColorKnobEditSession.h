@@ -45,7 +45,7 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Turns one colour gesture (a wheel or slider drag in the adjustment panel, a global-mode
+ * @brief Turns one colour gesture (a wheel or slider drag in the adjustment panel, an Edit Mode
  * stroke) into knob changes: begin records the knob's values and turns draft render on, move
  * sets the gesture's current value through the undo stack, and end turns draft render off and
  * makes sure the final value has been committed.

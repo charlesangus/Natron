@@ -46,6 +46,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
@@ -59,6 +60,7 @@
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Scene/VdbMapStore.h"
 #include "Engine/SceneLoadSet.h"
 
 #include <pxr/usd/sdf/copyUtils.h>
@@ -509,6 +511,98 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
     }
 
     return exports;
+}
+
+// A VDB map the written file refers to, and the file beside it its grid is copied to.
+struct VdbMapExport {
+    GeoVDBGridConstPtr grid;
+    std::string name;
+    QString path;
+};
+
+/**
+ * @brief The file in directory the grid of uri is exported to, <node>_<grid>.vdb, with the URI's
+ * version appended when another URI of the same node and grid already took that name.
+ **/
+QString
+vdbMapExportPath(const std::string& uri,
+                 const std::string& gridName,
+                 const QString& directory,
+                 const std::map<std::string, VdbMapExport>& planned)
+{
+    std::string node;
+    std::string grid;
+    U64 version = 0;
+    if (!VdbMapStore::parseUri(uri, &node, &grid, &version)) {
+        node.clear();
+    }
+    const QString stem = QDir(directory).filePath(fileNameOf(node) + QLatin1Char('_') + fileNameOf(gridName));
+    const QString plain = stem + QString::fromUtf8(".vdb");
+    for (const std::pair<const std::string, VdbMapExport>& other : planned) {
+        if (other.second.path == plain) {
+            return stem + QLatin1Char('_') + QString::fromUtf8("%1").arg((qulonglong)version, 16, 16, QLatin1Char('0')) + QString::fromUtf8(".vdb");
+        }
+    }
+
+    return plain;
+}
+
+/**
+ * @brief Where the volume file at path is copied beside the written file without the grid of ones
+ * MoonRay alone reads (kGeoVDBOnesGridName), which only the files of served volumes hold:
+ * <directory>/<file name>. Empty for any other file, which is referenced as it is. Each file is
+ * looked at once, its answer kept in planned. Only an export of live textures copies; otherwise
+ * the file is referenced in the node cache, where no field binds the grid of ones.
+ **/
+QString
+strippedVolumePath(const QString& path,
+                   const QString& directory,
+                   std::map<QString, QString>* planned)
+{
+    const std::map<QString, QString>::const_iterator known = planned->find(path);
+    if (known != planned->end()) {
+        return known->second;
+    }
+    QString exported;
+    std::vector<std::string> names;
+    std::string error;
+    if (path.endsWith(QString::fromUtf8(".vdb"), Qt::CaseInsensitive) && geoVDBFileGridNames(path.toStdString(), &names, &error)
+        && (std::find(names.begin(), names.end(), std::string(kGeoVDBOnesGridName)) != names.end())) {
+        exported = QDir(directory).filePath(QFileInfo(path).fileName());
+    }
+    (*planned)[path] = exported;
+
+    return exported;
+}
+
+/*
+ * Writes the grids of the volume file at source to path, all but the grid of ones, stored with the
+ * source's compression and each grid's half-float flag as read. Reading and writing stop once
+ * aborted says so, which is the thread's export abort when the export runs under one.
+ */
+bool
+writeStrippedVolume(const QString& source,
+                    const QString& path,
+                    std::string* error)
+{
+    const GeoVDBAbortFunc aborted = LiveTextureStore::currentExportAbort();
+    GeoVDBWriteOptions options;
+    if (!geoVDBFileCompression(source.toStdString(), &options.compression, error)) {
+        return false;
+    }
+    std::vector<GeoVDBGridBaseConstPtr> grids;
+    if (!geoReadVDBFile(source.toStdString(), "*", &grids, error, aborted)) {
+        return false;
+    }
+    std::vector<GeoVDBNamedGrid> named;
+    for (const GeoVDBGridBaseConstPtr& grid : grids) {
+        const std::string name = geoVDBGridName(*grid);
+        if (name != kGeoVDBOnesGridName) {
+            named.push_back(GeoVDBNamedGrid { grid.get(), name });
+        }
+    }
+
+    return geoWriteVDBFile(named, path.toStdString(), options, error, aborted);
 }
 
 // Writes buffer to path as half-float RGBA OpenEXR, top row first.
@@ -1663,6 +1757,13 @@ struct LiveTextureWrite {
     std::set<QString> recordedTiles;
     std::set<QString> writtenTiles;
     QStringList tileWarnings;
+    std::map<std::string, VdbMapExport> vdbMaps;
+    // By the volume file referenced, its copy without the grid of ones, empty when it is kept.
+    std::map<QString, QString> strippedVolumes;
+    // natronvdb:// URIs whose grid this session no longer holds, or never had (a missing grid).
+    std::set<std::string> staleVdbMaps;
+    // natronvdb:// URIs written as they are, which only this session resolves.
+    std::set<std::string> unexportedVdbMaps;
 
     LiveTextureWrite(const LiveTextureSourceList& sources,
                      const QFileInfo& outputInfo,
@@ -1724,6 +1825,51 @@ struct LiveTextureWrite {
         live->second.needed = true;
 
         return rewriteAssetPath(live->second.path.toStdString(), dir, pathMode);
+    }
+
+    static bool
+    isVdbMap(const std::string& assetPath)
+    {
+        return assetPath.compare(0, std::string(kVdbMapScheme "://").size(), kVdbMapScheme "://") == 0;
+    }
+
+    // How uri, a natronvdb:// URI, reads from a file in dir: the file its grid is exported to, or
+    // the URI itself when it is not exported.
+    std::string
+    rewriteVdbMap(const std::string& uri,
+                  const QString& dir,
+                  USDWrite::PathModeEnum pathMode)
+    {
+        std::map<std::string, VdbMapExport>::const_iterator planned = vdbMaps.find(uri);
+        if (planned == vdbMaps.end()) {
+            VdbMapExport e;
+            if (!VdbMapStore::instance().find(uri, &e.grid, &e.name)) {
+                staleVdbMaps.insert(uri);
+
+                return uri;
+            }
+            if (!exportTextures) {
+                unexportedVdbMaps.insert(uri);
+
+                return uri;
+            }
+            e.path = vdbMapExportPath(uri, e.name, directory, vdbMaps);
+            planned = vdbMaps.insert(std::make_pair(uri, e)).first;
+        }
+
+        return rewriteAssetPath(planned->second.path.toStdString(), dir, pathMode);
+    }
+
+    // The copy without the grid of ones that the volume file at referenced is exported to, or
+    // empty when the file is referenced as it is.
+    QString
+    strippedVolume(const QString& referenced)
+    {
+        if (!exportTextures) {
+            return QString();
+        }
+
+        return strippedVolumePath(referenced, directory, &strippedVolumes);
     }
 
     // Recorded before the files naming them are written, so that a later export removes them even
@@ -1799,6 +1945,29 @@ struct LiveTextureWrite {
                 return fail(USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError)));
             }
         }
+        for (const std::pair<const std::string, VdbMapExport>& vdb : vdbMaps) {
+            if (!QDir().mkpath(directory)) {
+                return fail(USDWrite::tr("Cannot create the directory %1.").arg(directory));
+            }
+            // Written beside the layer only: going through the disk cache would write a large grid
+            // twice and charge the cache for a file no render reads.
+            std::string writeError;
+            if (!geoWriteVDBFile(*vdb.second.grid->grid(), vdb.second.name, vdb.second.path.toStdString(), &writeError)) {
+                return fail(USDWrite::tr("The VDB grid %1 could not be written: %2").arg(QString::fromStdString(vdb.first)).arg(QString::fromStdString(writeError)));
+            }
+        }
+        for (const std::pair<const QString, QString>& volume : strippedVolumes) {
+            if (volume.second.isEmpty()) {
+                continue;
+            }
+            if (!QDir().mkpath(directory)) {
+                return fail(USDWrite::tr("Cannot create the directory %1.").arg(directory));
+            }
+            std::string writeError;
+            if (!writeStrippedVolume(volume.first, volume.second, &writeError)) {
+                return fail(USDWrite::tr("The volume file %1 could not be written: %2").arg(volume.second).arg(QString::fromStdString(writeError)));
+            }
+        }
         for (const std::string& missing : missingTilesWarnings) {
             tileWarnings.push_back(QString::fromStdString(missing));
         }
@@ -1849,6 +2018,20 @@ struct LiveTextureWrite {
                                     .arg(outputInfo.fileName())
                                     .arg((int)stale.size())
                                     .arg(QString::fromStdString(*stale.begin())));
+        }
+        if (!unexportedVdbMaps.empty()) {
+            warnings->push_back(USDWrite::tr("%1 names %2 VDB maps of grids made in the node graph, such as %3, which only this Natron session can read: "
+                                             "turn on Export Live Textures to write them beside it.")
+                                    .arg(outputInfo.fileName())
+                                    .arg((int)unexportedVdbMaps.size())
+                                    .arg(QString::fromStdString(*unexportedVdbMaps.begin())));
+        }
+        if (!staleVdbMaps.empty()) {
+            warnings->push_back(USDWrite::tr("%1 names %2 VDB maps, such as %3, whose grid is no longer available: "
+                                             "they cannot be exported, and read the map's default value.")
+                                    .arg(outputInfo.fileName())
+                                    .arg((int)staleVdbMaps.size())
+                                    .arg(QString::fromStdString(*staleVdbMaps.begin())));
         }
     }
 };
@@ -2074,8 +2257,15 @@ writeScene(const ScenePayload& scene,
                 if (LiveTextureWrite::isLiveTexture(assetPath)) {
                     return liveTextures.rewrite(assetPath, dir, pathMode);
                 }
+                if (LiveTextureWrite::isVdbMap(assetPath)) {
+                    return liveTextures.rewriteVdbMap(assetPath, dir, pathMode);
+                }
                 const QString referenced = referencedFilePath(assetPath);
                 if (!referenced.isEmpty()) {
+                    const QString stripped = liveTextures.strippedVolume(referenced);
+                    if (!stripped.isEmpty()) {
+                        return rewriteAssetPath(stripped.toStdString(), dir, pathMode);
+                    }
                     keep.insert(referenced);
                 }
 
@@ -2414,6 +2604,9 @@ writeLayer(const PXR_NS::SdfLayerRefPtr& layer,
     modifyAssetPathsKeepingExpressions(layer, [&](const std::string& assetPath) {
         if (LiveTextureWrite::isLiveTexture(assetPath)) {
             return liveTextures.rewrite(assetPath, outputDir, settings.pathMode);
+        }
+        if (LiveTextureWrite::isVdbMap(assetPath)) {
+            return liveTextures.rewriteVdbMap(assetPath, outputDir, settings.pathMode);
         }
 
         return rewriteAssetPath(assetPath, outputDir, settings.pathMode);

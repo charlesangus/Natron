@@ -1177,6 +1177,10 @@ public:
         eCanConnectInput_incompatibleDataKind,
         // The downstream node has network ports, and NetworkPorts::checkInputConnection() refuses the connection.
         eCanConnectInput_incompatiblePorts,
+        // A Link takes only an Anchor, and a Link or Local Link only a node of its own graph level.
+        eCanConnectInput_linkRefused,
+        // EffectInstance::refusesInputNode() refuses the node feeding the input.
+        eCanConnectInput_refusedNode,
     };
 
     /**
@@ -1187,6 +1191,18 @@ public:
      * revealed further downstream through a chain of polymorphic pass-through nodes).
      **/
     Node::CanConnectInputReturnValue canConnectInput(const NodePtr& input, int inputNumber, NodePtr* conflictingNode = 0) const;
+
+    /**
+     * @brief True for an input the user may not rewire: a Link's or Local Link's input 0 follows the
+     * node it names, so only the anchor commands change it, through the engine's connect calls.
+     **/
+    bool isInputLocked(int inputNumber) const;
+
+    /**
+     * @brief EffectInstance::refusesInputNode() for input inputNumber and the node input passes
+     * on through Dots. *reason, if given, receives why when it is refused.
+     **/
+    bool refusesInputNode(const NodePtr& input, int inputNumber, std::string* reason = nullptr) const;
 
     /**
      * @brief The data-kind half of canConnectInput(), factored out so it can also be applied to an
@@ -1661,6 +1677,12 @@ public:
      * This function will also be called on all inputs
      **/
     void clearPersistentMessage(bool recurse);
+
+    /**
+     * @brief Clears the persistent message only if its text is still content; any other message
+     * is left alone. The check and the clear are atomic. Returns whether it cleared.
+     **/
+    bool clearPersistentMessageIfEquals(const std::string& content);
 
     /**
      * @brief Posts the error message of a failed checkSelectedChannelsPresent(), recording
@@ -3165,6 +3187,12 @@ Q_SIGNALS:
     void canRedoChanged(bool);
 
     void scriptNameChanged(QString);
+
+    /**
+     * @brief Emitted when the user colour is set, changed or reset, whichever path did it.
+     **/
+    void userColorChanged();
+
     void inputEdgeLabelChanged(int, QString);
 
     void inputVisibilityChanged(int);

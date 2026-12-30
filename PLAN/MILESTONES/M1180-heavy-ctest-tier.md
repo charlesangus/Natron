@@ -40,7 +40,7 @@ The `heavy` list is explicit and measured. It is seeded with every suite over 45
   - approach: Add a `_natron_heavy_suites` list holding every suite over 45 s in the debug log of job 163264014081. Put GPU-only suites under `if(NATRON_GPU)`, the way `_natron_core_hogging_suites` does. Run it through the same `NOT NATRON_GPU_BUILT` pruning and the same `FATAL_ERROR` membership check. Then `set_property(TEST ${_natron_heavy_suites} APPEND PROPERTY LABELS heavy)`. Add a comment block stating the rule: a suite is heavy when its debug PR CI time exceeds 45 s or it is a numerical reference or parity sweep, and it changes tier only by editing this list.
   - verify: On a GPU-on fast tree, `ctest -N -L heavy` lists 115 tests. `ctest -N -LE heavy` lists the total minus 115. `ctest -N -L gpu` lists the same tests as before the change. Configuring with `-DNATRON_GPU=OFF` succeeds.
   - size: M
-- [ ] M1180.P1.T2 — Add label filters to test.sh
+- [x] M1180.P1.T2 — Add label filters to test.sh
   - files: tools/ci/local/test.sh (env forwarding around line 260, filter block around 331-361, header), tools/ci/local/ctest-costs.py (`assign`'s ctest listing call)
   - approach: Add `NATRON_CTEST_LABEL` (becomes `-L`) and `NATRON_CTEST_LABEL_EXCLUDE` (becomes `-LE`). Forward both into the container next to `NATRON_CTEST_REGEX`. Apply them to the run and to the `--rerun-failed` pass. Pass the same filters to `ctest-costs.py assign`, through new `--label`/`--label-exclude` arguments, so shard numbering lists only tests the run will execute. Document both in the header.
   - verify: In a configured tree, `NATRON_CTEST_LABEL_EXCLUDE=heavy` with `NATRON_CTEST_SHARD=1/2` and `2/2` together cover exactly the `ctest -N -LE heavy` set, each test once. `NATRON_CTEST_LABEL=heavy` runs only heavy suites. Unset, behaviour is unchanged.
@@ -83,3 +83,4 @@ After the merge, file an `info` inbox entry asking `/cat-plan` to add a Context 
 - 2026-12-30 — Seed cutoff >45 s in debug (user): a 15 s margin under the 60 s budget from M1181 - Debug Test Time Budget, so runner variance doesn't flap suites that sit near the line.
 - 2026-12-30 — Nightly heavy GPU leg (user): 26 heavy suites are GPU-only. Nightly release runs GPU off, so a heavy-only GPU-on leg closes the gap left by merges that skip a gate. It costs one runner slot per night.
 - 2026-12-30 — Nightly failure opens an issue and holds merges (user): one `nightly-failure` issue with the suites and commit range. PMs treat it as main's CI failing per PLAN-FORMAT §9a.
+- 2026-12-30 — Shard numbering follows the filtered list (PM, from M1180.P1.T2): `ctest -I` indexes positions after `-R`/`-L`/`-LE`, so `assign` now lists with the same filters. This also fixes regex-plus-shard runs, which indexed the full list before.

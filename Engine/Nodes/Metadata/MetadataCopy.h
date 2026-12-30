@@ -79,6 +79,7 @@ private:
         .grouping = PLUGIN_GROUP_METADATA,
         .majorVersion = PLUGIN_MAJOR_NATRON_METADATACOPY,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/MetadataCopy.png",
         .inputs = kMetadataCopyInputs,
         // A is what passes through; B only lends its metadata, not the main stream it would be on a merge.
         .mainInput = 0,

@@ -97,6 +97,7 @@ private:
         .grouping = PLUGIN_GROUP_METADATA,
         .majorVersion = PLUGIN_MAJOR_NATRON_METADATAMODIFY,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/MetadataModify.png",
         .inputs = kMetadataModifyInputs,
     };
 

@@ -25,6 +25,7 @@
 
 #include "RotoPanel.h"
 
+#include <algorithm>
 #include <functional>
 #include <sstream> // stringstream
 #include <stdexcept>
@@ -315,6 +316,15 @@ public:
 
     virtual ~TreeWidget()
     {
+    }
+
+    // The preferred height rather than a minimum, so the tree opens as tall as ever and still
+    // lets a short pane shrink.
+    virtual QSize sizeHint() const OVERRIDE FINAL
+    {
+        const QSize hint = QTreeWidget::sizeHint();
+
+        return QSize(hint.width(), std::max(hint.height(), (int)TO_DPIY(350)));
     }
 
 private:
@@ -762,7 +772,6 @@ RotoPanel::RotoPanel(const NodeGuiPtr&  n,
         _imp->tree->setColumnHidden(COL_INVERTED, true);
 #endif
     }
-    _imp->tree->setMinimumHeight( TO_DPIY(350) );
     _imp->tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     _imp->buttonContainer = new QWidget(this);
     _imp->buttonLayout = new QHBoxLayout(_imp->buttonContainer);

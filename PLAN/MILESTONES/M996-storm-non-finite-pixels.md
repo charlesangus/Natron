@@ -40,12 +40,12 @@ Finds where the non-finite pixels in Storm renders of the Lobby come from, wheth
 
 ## Phase 996.2: Fix the stale state
 
-- [ ] M996.P2.T1 — Failing test that reproduces the non-finite pixels
+- [x] M996.P2.T1 — Failing test that reproduces the non-finite pixels
   - files: `Tests/Scene/USDRenderStorm_Test.cpp` (a new case beside ~1696), a small fixture scene under `Tests/` if the Lobby itself cannot be used (LFS: no large scenes)
   - approach: reduce the Lobby's cause from T1 to a minimal scene (a few prims) and assert every float of the rendered RGBA and depth planes is finite.
   - verify: the test fails on main for the reason T1 found.
   - size: M
-- [ ] M996.P2.T2 — Fix at the stage T1 names
+- [x] M996.P2.T2 — Fix at the stage T1 names
   - files: per T1; likely `Engine/Nodes/Scene/HydraRenderImpl.cpp` (readback) or the Storm scene setup in `Engine/Nodes/Scene/USDRender.cpp`
   - approach: fix the cause where it arises; add a readback guard only if Storm's own shading makes them, mapping NaN to 0 and leaving finite and infinite light as is.
   - verify: the P2.T1 test passes; Storm goldens unchanged.

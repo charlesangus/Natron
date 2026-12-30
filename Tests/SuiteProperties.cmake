@@ -37,6 +37,101 @@ set(_natron_core_hogging_suites
     NativeVectorGeneratorGpuTest
 )
 
+# Each suite below took more than 45 s in the debug PR CI run, or is a numerical reference or parity
+# sweep. PR CI runs everything except the suites labelled `heavy`; the remote gates and the nightly
+# run the whole set. A suite changes tier only by being added to or removed from this list.
+set(_natron_heavy_suites
+    Backends/NatronUtilityAovFilmPart1
+    Backends/NatronUtilityAovFilmPart2
+    Backends/NatronUtilityAovFilmPart3
+    Backends/NatronUtilityCancelLatencyMeshes
+    Backends/NatronUtilityCancelLatencyPixelPoints
+    Backends/NatronUtilityCancelLatencyPoints
+    Backends/NatronUtilityCancelTest
+    Backends/NatronUtilityDeep
+    Backends/NatronUtilityMotion
+    Backends/NatronUtilityProjection
+    Backends/NatronUtilityReflect
+    Backends/NatronUtilitySampling
+    CacheDiskTierProcessTest
+    CacheStressTest
+    Comps/CacheEquivalenceBenchCompTest
+    DeepChainWriterRender
+    DelegateLightLevels
+    Forces/PyroShapeNodesByForceTest
+    GeoTexturePaintParity
+    GraphScalingConnectTest
+    GraphScalingGuiEdits
+    GraphScalingTLS
+    KnobValueChangeCascade
+    MoonRayCamera
+    MoonRaySettings/USDRenderMoonRayMaterialSettingsEveryTest
+    MtlxParityCyclesTest
+    MtlxParityMoonRayTest
+    NativeDenoiseProfiledReferenceTest
+    NativeLensCorrectNoiseAspectTilesTest
+    NativeLensCorrectNoiseProjectionTilesTest
+    NativeLensCorrectNoiseTilesTest
+    NativeLoopFeedbackTest
+    NativeRawColorCalibrationReferenceTest
+    NativeScreenKeyerTest
+    NatronUtilityLights
+    NatronUtilityRasterPart2
+    NatronUtilityRasterPart3
+    NatronUtilityRasterPart4
+    NatronUtilityRender
+    NatronUtilitySubdivRender
+    Operators/RotoPaintDirectCompositeTest
+    PhotoLibraryBackgroundTest
+    ProgressiveRenderTest
+    PyroCheckpointTest
+    PyroCollisionTest
+    PyroFieldKernelTest
+    PyroForceNodesTest
+    PyroMicrosolverStep
+    PyroSharpen
+    PyroSolverResume
+    PyroSolverTest
+    PyroStep
+    PyroVortexConfine
+    PyVectorFollowTest
+    RawDecodeSupportTest
+    RawLargeTest
+    RawReferenceModulesTest
+    RotoCurvesOverlayCacheTest
+    RotoHoverSpeed
+    RotoHoverSpeed24Points
+    RotoOverlayDrawSpeedTest
+    RotoPaintDirectCompositeTest
+    Rows/EdgePolicyMatrixTest
+    Seeds/LiveSessionConvergenceTest
+    Shards/CacheEquivalenceSweepTest
+    StagedResampleTest
+    Steps/PyroShapeStepTest
+    ThumbnailRendererFixture
+    USDRenderCyclesDeepTest
+    USDRenderCyclesMtlxMathTest
+    USDRenderMoonRayEveryShader1Test
+    USDRenderMoonRayEveryShader2Test
+    USDRenderMoonRayEveryShader3Test
+    USDRenderMoonRayEveryShader4Test
+    USDRenderMoonRayGeometrySettingsTest
+    USDRenderMoonRayLooksTest
+    USDRenderMoonRayMaterialSettingsTest
+    USDRenderMoonRayMtlxSurfacesTest
+    USDRenderMoonRayTest
+    USDRenderStormTest
+    USDTexturePaintPart1
+    USDTexturePaintPart2
+    USDTexturePaintPart3
+    USDTexturePaintPart4
+    USDTexturePaintPrepareTest
+    USDTexturePaintSyncTest
+    VectorFollowGeneratorTest
+    VolumeRenderCycles
+    WarpChainAbortLatencyTest
+)
+
 # Suites whose cases add up to more than the default 300 s, at three times the slower of the
 # legacy and task-graph scheduler runs.
 set(_natron_long_suite_timeouts
@@ -126,6 +221,39 @@ if(NATRON_GPU)
     )
 endif()
 
+# The GPU suites of the same list, measured in a GPU build. A build without the GPU backend leaves
+# the ones that still register in the PR tier.
+if(NATRON_GPU)
+    list(APPEND _natron_heavy_suites
+        Filters/NativeAutoStraightenGpuFilterTest
+        Filters/NativeCornerPinGpuFilterTest
+        Filters/NativeIWarpGpuFilterTest
+        Filters/NativeLensCorrectGpuFilterTest
+        Filters/NativeReformatGpuFilterTest
+        FiltersFirstHalf/NativeTransformGpuFilterTest
+        FiltersSecondHalf/NativeTransformGpuFilterTest
+        Gpu.GpuKernelRegistryTest
+        GpuLiveStrokeParity
+        GpuNoPushDescriptor.GpuKernelRegistryTest
+        NativeDenoiseProfiledGpuTest
+        NativeDirBlurGpuTest
+        NativeEdgeDetectGpuTest
+        NativeErodeDilateGpuTest
+        NativeFilterSpecGpuTest
+        NativeLensCorrectGpuTest
+        NativeLoopFoldGpuTest
+        NativeRawDemosaicXTransGpuTest
+        NativeRawDenoiseGpuTest
+        NativeRawPrepTempGpuTest
+        NativeSplineWarpGpuTest
+        NativeWarpGpuTest
+        ParticleGpuBirthPart2
+        ParticleSolverGpuGraphTest
+        ParticleSolverGpuTest
+        Strokes/GpuTexelSplatParity
+    )
+endif()
+
 set(_natron_long_suites "")
 set(_natron_long_timeouts "")
 foreach(_item IN LISTS _natron_long_suite_timeouts)
@@ -139,7 +267,7 @@ endforeach()
 # Without the GPU backend, GPU-only suites compile to nothing and are not registered. The GPU build
 # still checks every name, so a rename is caught there; this one drops the absent suites.
 if(NOT NATRON_GPU_BUILT)
-    foreach(_list IN ITEMS _natron_serial_suites _natron_core_hogging_suites)
+    foreach(_list IN ITEMS _natron_serial_suites _natron_core_hogging_suites _natron_heavy_suites)
         set(_kept "")
         foreach(_suite IN LISTS ${_list})
             if(_suite IN_LIST NATRON_GTEST_SUITE_TESTS)
@@ -162,7 +290,7 @@ if(NOT NATRON_GPU_BUILT)
     set(_natron_long_suites ${_kept_suites})
     set(_natron_long_timeouts ${_kept_timeouts})
 endif()
-foreach(_suite IN LISTS _natron_serial_suites _natron_core_hogging_suites _natron_long_suites)
+foreach(_suite IN LISTS _natron_serial_suites _natron_core_hogging_suites _natron_heavy_suites _natron_long_suites)
     if(NOT _suite IN_LIST NATRON_GTEST_SUITE_TESTS)
         message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                             "update the suite name or it would silently lose its properties.")
@@ -170,6 +298,10 @@ foreach(_suite IN LISTS _natron_serial_suites _natron_core_hogging_suites _natro
 endforeach()
 
 set_tests_properties(${_natron_serial_suites} ${_natron_core_hogging_suites} PROPERTIES RUN_SERIAL TRUE)
+
+# APPEND, since the GPU suites already carry the gpu label from their registration and
+# set_tests_properties(LABELS) would replace it.
+set_property(TEST ${_natron_heavy_suites} APPEND PROPERTY LABELS heavy)
 
 # Every registration sets NATRON_TEST_CTEST_TIMEOUT_S from its TIMEOUT through
 # ENVIRONMENT_MODIFICATION (cmake/NatronGtestSuites.cmake), which the test process reads to dump

@@ -1067,7 +1067,7 @@ bool
 isShaderViewKnob(const std::string& name)
 {
     for (const char* knob : { kViewerParamShaderShape, kViewerParamShaderRenderer, kViewerParamShaderResolution, kViewerParamShaderSamples, kViewerParamShaderUdimTile,
-                              kViewerParamShaderUdimAll, kViewerParamShaderSize, kViewerParamShaderEnvironment, kViewerParamShaderEnvironmentRotation }) {
+                              kViewerParamShaderUdimAll, kViewerParamShaderSize, kViewerParamShaderEnvironment, kViewerParamShaderLightRotation, kViewerParamShaderLightTilt }) {
         if (name == knob) {
             return true;
         }
@@ -1596,7 +1596,8 @@ ViewerInstance::initializeKnobs()
     KnobChoicePtr shaderShape = createViewerKnob<KnobChoice>(this, page, tr("Shape"), kViewerParamShaderShape,
                                                              tr("What a shader node is shown on. Tile is a flat square filling the image, "
                                                                 "showing a value or pattern exactly at each pixel. Sphere and Shader Ball "
-                                                                "show it on a curved surface."));
+                                                                "show it on a curved surface. Lit, the Shader Ball stands on a "
+                                                                "checkered ground and has a grey core, which keep their own neutral look."));
     shaderShape->populateChoices(std::vector<ChoiceOption> {
         ChoiceOption(kShaderViewShapeTile, tr("Tile").toStdString(), ""),
         ChoiceOption(kShaderViewShapeSphere, tr("Sphere").toStdString(), ""),
@@ -1662,10 +1663,18 @@ ViewerInstance::initializeKnobs()
                                                                   "dome and key light."));
     shaderEnvironment->setFileExtensions({ "exr", "hdr", "tif", "tiff", "tx", "png", "jpg", "jpeg" });
 
-    KnobDoublePtr shaderRotation = createViewerKnob<KnobDouble>(this, page, tr("Environment Rotation"), kViewerParamShaderEnvironmentRotation,
-                                                                tr("The lighting's rotation about the up axis, in degrees."));
+    KnobDoublePtr shaderRotation = createViewerKnob<KnobDouble>(this, page, tr("Light Rotation"), kViewerParamShaderLightRotation,
+                                                                tr("The lights' turn about the up axis, in degrees; drag in the viewer to set it."));
     shaderRotation->setDisplayMinimum(-180.);
     shaderRotation->setDisplayMaximum(180.);
+
+    KnobDoublePtr shaderTilt = createViewerKnob<KnobDouble>(this, page, tr("Light Tilt"), kViewerParamShaderLightTilt,
+                                                            tr("The lights' tilt towards or away from the camera, in degrees; drag up or "
+                                                               "down in the viewer to set it."));
+    shaderTilt->setMinimum(-90.);
+    shaderTilt->setMaximum(90.);
+    shaderTilt->setDisplayMinimum(-90.);
+    shaderTilt->setDisplayMaximum(90.);
 
     KnobStringPtr owner = createViewerKnob<KnobString>(this, page, tr("Owner"), kViewerParamOwner,
                                                        tr("The display name of the live-session user this viewer belongs to. Joining a "
@@ -5465,7 +5474,8 @@ ViewerInstance::applyShaderViewSettings(const NodePtr& view)
     copyShaderViewKnob<bool>(*this, view, kViewerParamShaderUdimAll);
     copyShaderViewKnob<double>(*this, view, kViewerParamShaderSize);
     copyShaderViewKnob<std::string>(*this, view, kViewerParamShaderEnvironment);
-    copyShaderViewKnob<double>(*this, view, kViewerParamShaderEnvironmentRotation);
+    copyShaderViewKnob<double>(*this, view, kViewerParamShaderLightRotation);
+    copyShaderViewKnob<double>(*this, view, kViewerParamShaderLightTilt);
     const KnobChoicePtr resolutionMenu = getKnobByNameAndType<KnobChoice>(kViewerParamShaderResolution);
     const KnobIntPtr resolution = view->getEffectInstance()->getKnobByNameAndType<KnobInt>(kShaderViewParamResolution);
     if (resolutionMenu && resolution) {

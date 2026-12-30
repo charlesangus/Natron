@@ -275,6 +275,19 @@ public:
      **/
     void editViewerKnobs(const QString& text, const std::function<void()>& apply, quint64 gestureKey = 0);
 
+    // Whether a plain left drag in the viewer turns the shader view's lights: a lit shader node is shown.
+    bool canDragShaderLights() const WARN_UNUSED_RETURN;
+    // Starts a drag of the shader view's lights from their current values; its edits are one undo entry.
+    void beginShaderLightsDrag();
+    /**
+     * @brief Sets Light Rotation and Light Tilt from their values at the drag's start, by the pointer's
+     * travel since the press in widget pixels: right turns the lights, down tilts them, Tilt clamped to ±90.
+     **/
+    void dragShaderLights(double dx, double dy);
+    void endShaderLightsDrag();
+    // Sets Light Rotation and Light Tilt to 0 as one undo entry.
+    void resetShaderLights();
+
     // Undoable writes of a wipe handle or RoI drag to the viewer node's knobs.
     void commitWipeControls(const QPointF& center, double mixAmount, double angle);
     void commitUserRoI(const RectD& roi);
@@ -746,8 +759,8 @@ private:
     void createShaderViewRow();
     /**
      * @brief Shows the shader view row while input A is a shader node, with its controls from the
-     * viewer's knobs: Renderer enabled for a MaterialX node, Environment and its rotation for a lit
-     * one.
+     * viewer's knobs: Renderer enabled for a MaterialX node, Environment and the light controls for a
+     * lit one.
      **/
     void refreshShaderViewRow();
     // Opens a file dialog for the Environment knob.

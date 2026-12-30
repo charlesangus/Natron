@@ -9,7 +9,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
 The builder's own Viewer, whose tab shows while the builder's graph is open, is fed a MaterialX checkerboard (a pattern), an
 open_pbr_surface (a surface), an image Input, a texcoord and a position pattern, one input each.
 The row under the viewer's second toolbar row shows only while input A is a shader node: for the
-pattern Renderer is enabled and Environment and Environment Rotation are not, for the surface all
+pattern Renderer is enabled and Environment and Light Rotation are not, for the surface all
 three are, and for the image Input the row is hidden. Each control changes the picture: read from a
 grid of screen pixels over the viewer, and for Resolution also from the info bar. UDIM All on the
 Sphere says it applies to the Tile. The surface on the Sphere shows as a shaded disc on black,
@@ -64,7 +64,8 @@ LABELS = {
     "udimTile": "UDIM Tile",
     "size": "Size",
     "environment": "Environment",
-    "environmentRotation": "Environment Rotation",
+    "lightRotation": "Light Rotation",
+    "lightTilt": "Light Tilt",
 }
 
 try:
@@ -323,7 +324,7 @@ try:
             "shown": row.isVisible(),
             "renderer": child(tab, "renderer").isEnabled(),
             "environment": child(tab, "environment").isEnabled(),
-            "rotation": child(tab, "environmentRotation").isEnabled(),
+            "rotation": child(tab, "lightRotation").isEnabled(),
         }
 
     def wait_row(tab, shown):
@@ -386,7 +387,7 @@ try:
         ok = yield ("until", lambda: row_state(tab)["renderer"], POLL_TIMEOUT_S)
         state = row_state(tab)
         check(state["renderer"], "Renderer is enabled for a MaterialX pattern")
-        check(not state["environment"] and not state["rotation"], "Environment and Environment Rotation are disabled for an unlit pattern")
+        check(not state["environment"] and not state["rotation"], "Environment and Light Rotation are disabled for an unlit pattern")
         first = yield from patterned_picture(tab, checkered)
         check(checkered(first), "the viewer shows the checkerboard")
         gt.shot("shader_view_row_pattern.png")
@@ -430,7 +431,7 @@ try:
         ok = yield ("until", lambda: row_state(tab)["environment"], POLL_TIMEOUT_S)
         state = row_state(tab)
         check(state["renderer"], "Renderer is enabled for a MaterialX surface")
-        check(state["environment"] and state["rotation"], "Environment and Environment Rotation are enabled for a lit surface")
+        check(state["environment"] and state["rotation"], "Environment and Light Rotation are enabled for a lit surface")
         yield from settled_picture(tab)
         param(viewer, "shape").setValue(1)
         yield from sphere_picture(tab, "the surface")
@@ -439,8 +440,7 @@ try:
         environment = os.path.join(os.path.abspath(gt.OUT), ENVIRONMENT_IMAGE)
         write_environment(environment)
         yield from changes_picture(tab, "Environment", lambda: param(viewer, "environment").setValue(environment))
-        # The built-in rig has no rotation: it turns only the chosen environment image.
-        yield from changes_picture(tab, "Environment Rotation", lambda: param(viewer, "environmentRotation").setValue(90.0))
+        yield from changes_picture(tab, "Light Rotation", lambda: param(viewer, "lightRotation").setValue(90.0))
         yield from sphere_picture(tab, "the surface under the environment")
         gt.shot("shader_view_row_environment.png")
 
@@ -457,7 +457,7 @@ try:
         yield from show_input(viewer, 1)
         yield from wait_row(tab, True)
         wanted = {"shape": 2, "renderer": 2, "resolution": 2, "samples": 16, "udimTile": 1003, "udimAll": True,
-                  "size": 2.5, "environmentRotation": 45.0, "environment": environment}
+                  "size": 2.5, "lightRotation": 45.0, "lightTilt": 20.0, "environment": environment}
         for name, value in wanted.items():
             param(viewer, name).setValue(value)
         yield ("sleep", SETTLE_MS)

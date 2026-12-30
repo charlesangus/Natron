@@ -1430,3 +1430,61 @@ TEST_F(ShaderViewTest, UdimAllOnACurvedShapeShows1001WithAMessageThatAllAppliesT
     ASSERT_TRUE(render(RectI(0, 0, 2 * kUdimResolution, kUdimResolution), &fixed));
     EXPECT_TRUE(fixed.message.empty()) << fixed.message;
 }
+
+namespace {
+const int kBallResolution = 32;
+
+float
+alphaAt(const ViewRender& out,
+        int x,
+        int y)
+{
+    return out.rgba.pixels[((std::size_t)y * kBallResolution + (std::size_t)x) * 4 + 3];
+}
+
+const int kBallCorners[][2] = { { 0, 0 }, { kBallResolution - 1, 0 }, { 0, kBallResolution - 1 }, { kBallResolution - 1, kBallResolution - 1 } };
+} // namespace
+
+TEST_F(ShaderViewTest, AnUnlitShaderBallCoversOnlyItself)
+{
+    if (!glOrSkip()) {
+        return;
+    }
+    const NodePtr checker = mtlxChecker();
+    ASSERT_TRUE(bool(checker));
+    ASSERT_TRUE(view(checker, std::string(), ShaderView::eShapeShaderBall, ShaderView::eRendererStorm, kBallResolution));
+    ViewRender out;
+    ASSERT_TRUE(render(RectI(0, 0, kBallResolution, kBallResolution), &out));
+    EXPECT_TRUE(out.message.empty()) << out.message;
+    EXPECT_NEAR(1.f, alphaAt(out, kBallResolution / 2, kBallResolution / 2), kExact);
+    for (const int* corner : kBallCorners) {
+        EXPECT_NEAR(0.f, alphaAt(out, corner[0], corner[1]), kExact) << "corner " << corner[0] << ", " << corner[1];
+    }
+}
+
+TEST_F(ShaderViewTest, ALitShaderBallStandsOnAGroundInEveryRenderer)
+{
+    for (ShaderView::RendererEnum renderer : { ShaderView::eRendererStorm, ShaderView::eRendererCycles, ShaderView::eRendererMoonRay }) {
+        if (!rendererOrSkip(renderer)) {
+            continue;
+        }
+        const NodePtr surface = mtlx("open_pbr_surface");
+        ASSERT_TRUE(bool(surface));
+        ASSERT_TRUE(view(surface, std::string(), ShaderView::eShapeShaderBall, renderer, kBallResolution));
+        ASSERT_TRUE(setViewKnob(kShaderViewParamSamples, 4));
+        ViewRender out;
+        ASSERT_TRUE(render(RectI(0, 0, kBallResolution, kBallResolution), &out)) << "renderer " << renderer;
+        EXPECT_TRUE(out.message.empty()) << "renderer " << renderer << ": " << out.message;
+        EXPECT_GT(alphaAt(out, kBallResolution / 2, kBallResolution / 2), 0.5f) << "renderer " << renderer;
+        // The ball alone covers none of the corners; the ground reaches under the camera, not to the horizon.
+        int ground = 0;
+        int empty = 0;
+        for (const int* corner : kBallCorners) {
+            const float alpha = alphaAt(out, corner[0], corner[1]);
+            ground += (alpha > 0.5f) ? 1 : 0;
+            empty += (alpha <= kExact) ? 1 : 0;
+        }
+        EXPECT_GT(ground, 0) << "renderer " << renderer << ": no corner shows the ground";
+        EXPECT_GT(empty, 0) << "renderer " << renderer << ": the ground fills every corner";
+    }
+}

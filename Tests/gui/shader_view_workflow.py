@@ -347,7 +347,7 @@ try:
 
         gt.section("save and reload")
         wanted = {"shape": BALL, "renderer": CYCLES, "resolution": 2, "samples": 16, "udimTile": 1011,
-                  "udimAll": True, "size": 2.0, "environmentRotation": 30.0}
+                  "udimAll": True, "size": 2.0, "lightRotation": 30.0}
         for name, value in wanted.items():
             param(viewer, name).setValue(value)
         sg.view(viewer, bsdf)

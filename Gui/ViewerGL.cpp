@@ -2672,6 +2672,12 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
         _imp->menu->exec( mapToGlobal( e->pos() ) );
         overlaysCaught = true;
     }
+    if (!overlaysCaught && (e->buttons() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && _imp->viewerTab->canDragShaderLights()) {
+        _imp->viewerTab->beginShaderLightsDrag();
+        _imp->ms = eMouseStateRotatingShaderLights;
+        setCursor(QCursor(Qt::SizeAllCursor));
+        overlaysCaught = true;
+    }
     if ( !overlaysCaught &&
          buttonDownIsLeft(e) ) {
         ///build selection rectangle
@@ -2771,6 +2777,11 @@ ViewerGL::mouseReleaseEvent(QMouseEvent* e)
         break;
     default:
         break;
+    }
+
+    if (_imp->ms == eMouseStateRotatingShaderLights) {
+        _imp->viewerTab->endShaderLightsDrag();
+        unsetCursor();
     }
 
     _imp->hasMovedSincePress = false;
@@ -3248,6 +3259,11 @@ ViewerGL::penMotionInternal(int x,
         mustRedraw = true;
         break;
     }
+    case eMouseStateRotatingShaderLights: {
+        _imp->viewerTab->dragShaderLights(x - oldClick.x(), y - oldClick.y());
+        cursorSet = true;
+        break;
+    }
     case eMouseStateSelecting: {
         _imp->refreshSelectionRectangle(zoomPos);
         mustRedraw = true;
@@ -3301,6 +3317,8 @@ ViewerGL::mouseDoubleClickEvent(QMouseEvent* e)
     }
     if ( _imp->viewerTab->notifyOverlaysPenDoubleClick(RenderScale::fromMipmapLevel(getCurrentMipmapLevel()), e->position(), pos_opengl) ) {
         update();
+    } else if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && _imp->viewerTab->canDragShaderLights()) {
+        _imp->viewerTab->resetShaderLights();
     }
     QOpenGLWidget::mouseDoubleClickEvent(e);
 }

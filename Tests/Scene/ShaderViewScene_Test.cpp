@@ -459,13 +459,13 @@ TEST(ShaderViewSceneTest, ALitWhiteDiffuseTileDoesNotClip)
     EXPECT_GT(tile, 0.5);
 }
 
-TEST(ShaderViewSceneTest, AnEnvironmentImageLightsWithARotatedDomeOnly)
+TEST(ShaderViewSceneTest, AnEnvironmentImageLightsWithTheDomeOnly)
 {
     ShaderView::SceneSettings settings;
     settings.shape = ShaderView::eShapeSphere;
     settings.lit = true;
     settings.environmentPath = "/tmp/environment.exr";
-    settings.environmentRotation = 75.;
+    settings.lightRotation = 75.;
     const Built built = build(settings);
     ASSERT_TRUE(bool(built.stage));
     ASSERT_EQ(std::size_t(1), built.scene.lights.size());
@@ -477,8 +477,87 @@ TEST(ShaderViewSceneTest, AnEnvironmentImageLightsWithARotatedDomeOnly)
 
     UsdGeomXformCache xforms;
     const GfVec3d forward = xforms.GetLocalToWorldTransform(dome.GetPrim()).TransformDir(GfVec3d(0., 0., 1.));
-    const GfVec3d expected = GfMatrix4d(1.).SetRotate(GfRotation(GfVec3d(0., 1., 0.), 75.)).TransformDir(GfVec3d(0., 0., 1.));
+    const GfVec3d expected = GfRotation(GfVec3d(0., 1., 0.), 75.).TransformDir(GfVec3d(0., 0., 1.));
     EXPECT_NEAR(0., (forward - expected).GetLength(), 1e-5);
+}
+
+namespace {
+// The world direction of axis for each of the scene's lights, in order.
+std::vector<GfVec3d>
+lightAxes(const Built& built,
+          const GfVec3d& axis)
+{
+    std::vector<GfVec3d> out;
+    UsdGeomXformCache xforms;
+    for (const SdfPath& path : built.scene.lights) {
+        const UsdPrim prim = built.stage->GetPrimAtPath(path);
+        EXPECT_TRUE(bool(prim)) << path.GetString();
+        GfVec3d direction = prim ? xforms.GetLocalToWorldTransform(prim).TransformDir(axis) : GfVec3d(0.);
+        direction.Normalize();
+        out.push_back(direction);
+    }
+
+    return out;
+}
+} // namespace
+
+TEST(ShaderViewSceneTest, LightRotationAndTiltTurnTheWholeRig)
+{
+    const GfRotation turn(GfVec3d(0., 1., 0.), 75.);
+    const GfRotation tilt(GfVec3d(1., 0., 0.), 30.);
+    for (bool environment : { false, true }) {
+        ShaderView::SceneSettings settings = shapeSettings(ShaderView::eShapeShaderBall);
+        settings.lit = true;
+        if (environment) {
+            settings.environmentPath = "/tmp/environment.exr";
+        }
+        const Built still = build(settings);
+        settings.lightRotation = 75.;
+        settings.lightTilt = 30.;
+        const Built turned = build(settings);
+        ASSERT_TRUE(bool(still.stage));
+        ASSERT_TRUE(bool(turned.stage));
+        ASSERT_EQ(environment ? std::size_t(1) : std::size_t(2), turned.scene.lights.size());
+        ASSERT_EQ(still.scene.lights, turned.scene.lights);
+
+        // The dome's Y is its latlong image's pole; a distant light shines down its -Z.
+        for (const GfVec3d& axis : { GfVec3d(0., 1., 0.), GfVec3d(0., 0., -1.) }) {
+            const std::vector<GfVec3d> before = lightAxes(still, axis);
+            const std::vector<GfVec3d> after = lightAxes(turned, axis);
+            ASSERT_EQ(before.size(), after.size());
+            for (std::size_t i = 0; i < before.size(); ++i) {
+                const GfVec3d expected = tilt.TransformDir(turn.TransformDir(before[i]));
+                EXPECT_NEAR(0., (after[i] - expected).GetLength(), 1e-5) << turned.scene.lights[i].GetString() << ", environment " << environment;
+            }
+        }
+        // The camera and the shape stay put.
+        EXPECT_NEAR(0., (cameraFrustum(still).GetPosition() - cameraFrustum(turned).GetPosition()).GetLength(), 1e-9);
+    }
+
+    const Built neutral = build([] {
+        ShaderView::SceneSettings settings;
+        settings.lit = true;
+        settings.lightRotation = 75.;
+        settings.lightTilt = 30.;
+        return settings;
+    }());
+    const std::vector<GfVec3d> domeUp = lightAxes(neutral, GfVec3d(0., 1., 0.));
+    ASSERT_FALSE(domeUp.empty());
+    EXPECT_NEAR(0., (domeUp[0] - tilt.TransformDir(GfVec3d(0., 1., 0.))).GetLength(), 1e-5);
+}
+
+TEST(ShaderViewSceneTest, ALightRotationOrTiltThatIsNotANumberIsRefused)
+{
+    for (bool rotation : { true, false }) {
+        ShaderView::SceneSettings settings;
+        settings.lit = true;
+        (rotation ? settings.lightRotation : settings.lightTilt) = std::nan("");
+        ShaderView::Scene scene;
+        QStringList warnings;
+        EXPECT_FALSE(ShaderView::authorScene(settings, SdfLayer::CreateAnonymous("shader-view-test.usda"), &scene, &warnings));
+        ASSERT_FALSE(warnings.isEmpty());
+        EXPECT_TRUE(warnings.join(QString()).contains(rotation ? QString::fromUtf8("Light Rotation") : QString::fromUtf8("Light Tilt")));
+    }
 }
 
 TEST(ShaderViewSceneTest, OutOfRangeSettingsAreRefused)
@@ -506,4 +585,258 @@ TEST(ShaderViewSceneTest, TheSceneExposesItsCameraAndBindingPoint)
     ASSERT_EQ(std::size_t(1), built.scene.bindingPaths.size());
     EXPECT_TRUE(bool(UsdGeomMesh(built.stage->GetPrimAtPath(built.scene.bindingPaths[0]))));
     EXPECT_EQ(UsdGeomTokens->y, UsdGeomGetStageUpAxis(built.stage));
+}
+
+namespace {
+ShaderView::SceneSettings
+litBall(double size = 1.)
+{
+    ShaderView::SceneSettings settings = shapeSettings(ShaderView::eShapeShaderBall, size);
+    settings.lit = true;
+
+    return settings;
+}
+
+SdfPath
+rootChild(const char* name)
+{
+    return SdfPath(ShaderView::kRootPath).AppendChild(TfToken(name));
+}
+
+// The distances along the ray from origin at which it crosses the shape's faces, nearest first.
+std::vector<double>
+crossings(const ShapeData& data,
+          const GfVec3d& origin,
+          const GfVec3d& direction)
+{
+    std::vector<double> out;
+    std::size_t start = 0;
+    for (int count : data.counts) {
+        for (int k = 1; k + 1 < count; ++k) {
+            const GfVec3d& a = data.points[data.indices[start]];
+            const GfVec3d& b = data.points[data.indices[start + k]];
+            const GfVec3d& c = data.points[data.indices[start + k + 1]];
+            const GfVec3d e1 = b - a;
+            const GfVec3d e2 = c - a;
+            const GfVec3d p = GfCross(direction, e2);
+            const double det = GfDot(e1, p);
+            if (std::abs(det) < 1e-18) {
+                continue;
+            }
+            const GfVec3d s = origin - a;
+            const double u = GfDot(s, p) / det;
+            const GfVec3d q = GfCross(s, e1);
+            const double v = GfDot(direction, q) / det;
+            const double t = GfDot(e2, q) / det;
+            if ((u >= 0.) && (v >= 0.) && (u + v <= 1.) && (t > 0.)) {
+                out.push_back(t);
+            }
+        }
+        start += count;
+    }
+    std::sort(out.begin(), out.end());
+    std::vector<double> distinct;
+    for (double t : out) {
+        if (distinct.empty() || (t - distinct.back() > 1e-9)) {
+            distinct.push_back(t);
+        }
+    }
+
+    return distinct;
+}
+
+// A direction away from the cut, just off the grid of the ball's vertices.
+GfVec3d
+awayFromTheCut(double elevation)
+{
+    const double phi = M_PI + 0.01;
+
+    return GfVec3d(std::sin(phi) * std::cos(elevation), std::sin(elevation), std::cos(phi) * std::cos(elevation));
+}
+} // namespace
+
+TEST(ShaderViewSceneTest, ALitShaderBallHasACoreAndGroundInTheirOwnMaterial)
+{
+    const Built built = build(litBall());
+    ASSERT_TRUE(bool(built.stage));
+    const SdfPath core = rootChild(ShaderView::kCoreName);
+    const SdfPath ground = rootChild(ShaderView::kGroundName);
+    const SdfPath neutral = rootChild(ShaderView::kNeutralMaterialName);
+    EXPECT_EQ((SdfPathVector { core, ground, neutral }), built.scene.neutralPaths);
+    ASSERT_EQ(std::size_t(1), built.scene.bindingPaths.size());
+    for (const SdfPath& path : built.scene.neutralPaths) {
+        EXPECT_TRUE(std::find(built.scene.bindingPaths.begin(), built.scene.bindingPaths.end(), path) == built.scene.bindingPaths.end()) << path.GetString();
+    }
+    for (const SdfPath& path : { core, ground }) {
+        const UsdPrim prim = built.stage->GetPrimAtPath(path);
+        ASSERT_TRUE(bool(UsdGeomMesh(prim))) << path.GetString();
+        EXPECT_EQ(neutral, UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial().GetPath()) << path.GetString();
+    }
+    const UsdPrim ball = built.stage->GetPrimAtPath(built.scene.bindingPaths[0]);
+    ASSERT_TRUE(bool(ball));
+    EXPECT_FALSE(bool(UsdShadeMaterialBindingAPI(ball).ComputeBoundMaterial()));
+
+    const UsdShadeMaterial material(built.stage->GetPrimAtPath(neutral));
+    ASSERT_TRUE(bool(material));
+    const UsdShadeShader surface = material.ComputeSurfaceSource();
+    ASSERT_TRUE(bool(surface));
+    TfToken id;
+    EXPECT_TRUE(surface.GetShaderId(&id));
+    EXPECT_EQ(TfToken("UsdPreviewSurface"), id);
+
+    VtVec3fArray coreColor;
+    EXPECT_TRUE(UsdGeomMesh(built.stage->GetPrimAtPath(core)).GetDisplayColorPrimvar().Get(&coreColor));
+    ASSERT_EQ(std::size_t(1), coreColor.size());
+    EXPECT_NEAR(0.18f, coreColor[0][0], 1e-6f);
+}
+
+TEST(ShaderViewSceneTest, OnlyALitShaderBallHasACoreAndGround)
+{
+    for (ShaderView::ShapeEnum shape : kShapes) {
+        for (bool lit : { false, true }) {
+            if (lit && (shape == ShaderView::eShapeShaderBall)) {
+                continue;
+            }
+            ShaderView::SceneSettings settings = shapeSettings(shape);
+            settings.lit = lit;
+            const Built built = build(settings);
+            ASSERT_TRUE(bool(built.stage));
+            EXPECT_TRUE(built.scene.neutralPaths.empty()) << "shape " << shape << ", lit " << lit;
+            for (const char* name : { ShaderView::kCoreName, ShaderView::kGroundName, ShaderView::kNeutralMaterialName }) {
+                EXPECT_FALSE(bool(built.stage->GetPrimAtPath(rootChild(name)))) << name << ", shape " << shape << ", lit " << lit;
+            }
+        }
+    }
+}
+
+TEST(ShaderViewSceneTest, TheGroundsStStaysInTheUnitSquareAtAnyUdimTile)
+{
+    ShaderView::SceneSettings settings = litBall();
+    settings.udimTile = 1012;
+    const Built built = build(settings);
+    ASSERT_TRUE(bool(built.stage));
+    const UsdGeomMesh ground(built.stage->GetPrimAtPath(rootChild(ShaderView::kGroundName)));
+    ASSERT_TRUE(bool(ground));
+    VtVec2fArray st;
+    ASSERT_TRUE(UsdGeomPrimvarsAPI(ground).GetPrimvar(TfToken(ShaderView::kStPrimvar)).ComputeFlattened(&st));
+    ASSERT_FALSE(st.empty());
+    for (const GfVec2f& value : st) {
+        EXPECT_GE(value[0], 0.f);
+        EXPECT_LE(value[0], 1.f);
+        EXPECT_GE(value[1], 0.f);
+        EXPECT_LE(value[1], 1.f);
+    }
+
+    VtIntArray counts;
+    ground.GetFaceVertexCountsAttr().Get(&counts);
+    const UsdGeomPrimvar color = ground.GetDisplayColorPrimvar();
+    EXPECT_EQ(UsdGeomTokens->uniform, color.GetInterpolation());
+    VtVec3fArray greys;
+    ASSERT_TRUE(color.Get(&greys));
+    ASSERT_EQ(counts.size(), greys.size());
+    std::vector<float> distinct;
+    for (const GfVec3f& grey : greys) {
+        if (std::find(distinct.begin(), distinct.end(), grey[0]) == distinct.end()) {
+            distinct.push_back(grey[0]);
+        }
+    }
+    EXPECT_EQ(std::size_t(2), distinct.size());
+}
+
+TEST(ShaderViewSceneTest, TheCameraFramesTheShaderBallAloneWhenLit)
+{
+    for (double size : { 1., 2.5 }) {
+        const GfFrustum unlit = cameraFrustum(build(shapeSettings(ShaderView::eShapeShaderBall, size)));
+        const GfFrustum lit = cameraFrustum(build(litBall(size)));
+        EXPECT_TRUE(GfIsClose(unlit.ComputeViewMatrix(), lit.ComputeViewMatrix(), 1e-9)) << "size " << size;
+        EXPECT_TRUE(GfIsClose(unlit.ComputeProjectionMatrix(), lit.ComputeProjectionMatrix(), 1e-9)) << "size " << size;
+    }
+}
+
+TEST(ShaderViewSceneTest, TheShaderBallsCutHasTwoFlatWalls)
+{
+    const ShapeData data = readShape(build(shapeSettings(ShaderView::eShapeShaderBall)));
+    ASSERT_FALSE(data.points.empty());
+    std::vector<GfVec3d> walls;
+    std::vector<int> members;
+    for (std::size_t i = 0; i < data.points.size(); ++i) {
+        const GfVec3d n(data.normals[i]);
+        // A wall's plane holds the up axis, the line the cut's two walls meet on.
+        if ((std::abs(n[1]) > 1e-5) || (std::abs(GfDot(data.points[i], n)) > 1e-5)) {
+            continue;
+        }
+        std::size_t w = 0;
+        while ((w < walls.size()) && ((walls[w] - n).GetLength() > 1e-4)) {
+            ++w;
+        }
+        if (w == walls.size()) {
+            walls.push_back(n);
+            members.push_back(0);
+        }
+        ++members[w];
+    }
+    ASSERT_EQ(std::size_t(2), walls.size());
+    EXPECT_GE(members[0], 100);
+    EXPECT_GE(members[1], 100);
+    EXPECT_GT((walls[0] - walls[1]).GetLength(), 0.5);
+}
+
+TEST(ShaderViewSceneTest, TheShaderBallsShellAndFinHaveTheirThickness)
+{
+    for (double size : { 1., 3. }) {
+        const ShapeData data = readShape(build(shapeSettings(ShaderView::eShapeShaderBall, size)));
+        ASSERT_FALSE(data.points.empty());
+        const double radius = ShaderView::kShaderBallRadius * size;
+
+        const std::vector<double> shell = crossings(data, GfVec3d(0., ShaderView::kShaderBallCenter * size, 0.), awayFromTheCut(-0.3));
+        ASSERT_EQ(std::size_t(2), shell.size()) << "size " << size;
+        EXPECT_NEAR(radius, shell[1], 0.005 * radius) << "size " << size;
+        const double thickness = shell[1] - shell[0];
+        EXPECT_NEAR(0.12 * radius, thickness, 0.005 * radius) << "size " << size;
+
+        // From the pedestal's axis out through the flare and the fin under its rim.
+        const auto fin = [&](double height) {
+            const std::vector<double> across = crossings(data, GfVec3d(0., height * radius, 0.), awayFromTheCut(0.));
+            EXPECT_EQ(std::size_t(3), across.size()) << "size " << size << ", height " << height;
+
+            return (across.size() < 2) ? 0. : across.back() - across[across.size() - 2];
+        };
+        const double low = fin(0.2);
+        const double high = fin(0.45);
+        EXPECT_GT(low, 0.) << "size " << size;
+        EXPECT_GT(high, 2. * low) << "size " << size;
+        EXPECT_LE(high, 0.1 * radius) << "size " << size;
+        EXPECT_LT(high, thickness) << "size " << size;
+    }
+}
+
+TEST(ShaderViewSceneTest, TheShaderBallsFlatFacesHaveOneStUnitPerSceneUnitAtSize1)
+{
+    for (double size : { 1., 2.5 }) {
+        const ShapeData data = readShape(build(shapeSettings(ShaderView::eShapeShaderBall, size)));
+        ASSERT_FALSE(data.points.empty());
+        int edges = 0;
+        int wrong = 0;
+        std::size_t start = 0;
+        for (int count : data.counts) {
+            bool flat = true;
+            for (int k = 0; k < count; ++k) {
+                flat = flat && (std::abs(data.normals[data.indices[start + k]][1] - 1.f) < 1e-6f);
+            }
+            for (int k = 0; flat && (k < count); ++k) {
+                const int a = data.indices[start + k];
+                const int b = data.indices[start + (k + 1) % count];
+                const double length = (data.points[b] - data.points[a]).GetLength();
+                if (length < 1e-4 * size) {
+                    continue;
+                }
+                const double stLength = GfVec2d(data.st[b] - data.st[a]).GetLength();
+                ++edges;
+                wrong += (std::abs(stLength * size / length - 1.) > 1e-3) ? 1 : 0;
+            }
+            start += count;
+        }
+        EXPECT_GT(edges, 100) << "size " << size;
+        EXPECT_EQ(0, wrong) << "size " << size;
+    }
 }

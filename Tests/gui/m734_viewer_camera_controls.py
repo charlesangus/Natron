@@ -24,6 +24,8 @@ POLL_TIMEOUT_S = 30.0
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 VIEW = "sceneViewControl"
+# The view control's tooltip names the view, then the default UV view toggle shortcut.
+UV_TOGGLE_HINT = ". Alt+V switches between the 3D view and the UV view."
 PERSPECTIVE_ICON = "natron/view-perspective.svg"
 ORTHOGRAPHIC_ICON = "natron/view-orthographic.svg"
 POSE_TOLERANCE = 1e-4
@@ -187,7 +189,7 @@ try:
         yield settle()
         before = free_pose()
         check(before is not None, "the view reports the free camera (%r)" % (before,))
-        check(tooltip() == "View: Free", "the control starts on the free view (%r)" % (tooltip(),))
+        check(tooltip() == "View: Free" + UV_TOGGLE_HINT, "the control starts on the free view (%r)" % (tooltip(),))
         check(icon() == PERSPECTIVE_ICON, "the free view shows the perspective icon (%r)" % (icon(),))
         check(checked_entries() == ["Free Camera"], "Free Camera is the checked entry (%r)" % (checked_entries(),))
 
@@ -197,7 +199,7 @@ try:
             ok = yield ("until", lambda p=path: looks_through(p), POLL_TIMEOUT_S)
             check(ok, "picking %s looks through it (%r)" % (path, prop("natronSceneLookThrough")))
             yield settle()
-            check(tooltip() == "View: " + path, "the tooltip names %s (%r)" % (path, tooltip()))
+            check(tooltip() == "View: " + path + UV_TOGGLE_HINT, "the tooltip names %s (%r)" % (path, tooltip()))
             check(checked_entries() == [path], "%s is the checked entry (%r)" % (path, checked_entries()))
             check(icon() not in (None, PERSPECTIVE_ICON, ORTHOGRAPHIC_ICON),
                   "looking through %s shows a camera icon (%r)" % (path, icon()))
@@ -211,7 +213,7 @@ try:
         check(ok, "Top View leaves the camera and shows the top view (%r, %r)"
               % (prop("natronSceneViewMode"), prop("natronSceneLookThrough")))
         yield settle()
-        check(tooltip() == "View: Top", "the tooltip names the top view (%r)" % (tooltip(),))
+        check(tooltip() == "View: Top" + UV_TOGGLE_HINT, "the tooltip names the top view (%r)" % (tooltip(),))
         check(icon() == ORTHOGRAPHIC_ICON, "the top view shows the orthographic icon (%r)" % (icon(),))
         check(checked_entries() == ["Top View"], "Top View is the checked entry (%r)" % (checked_entries(),))
 
@@ -219,7 +221,7 @@ try:
         ok = yield ("until", lambda: prop("natronSceneViewMode") == "perspective" and not prop("natronSceneLookThrough"), POLL_TIMEOUT_S)
         check(ok, "Free Camera returns to the free perspective view (%r)" % (prop("natronSceneViewMode"),))
         yield settle()
-        check(tooltip() == "View: Free", "the tooltip names the free view again (%r)" % (tooltip(),))
+        check(tooltip() == "View: Free" + UV_TOGGLE_HINT, "the tooltip names the free view again (%r)" % (tooltip(),))
         check(same_pose(before, free_pose()),
               "the free camera is where it was before the look-through (%r, %r)" % (before, free_pose()))
 
@@ -227,7 +229,7 @@ try:
         ok = yield ("until", lambda: prop("natronSceneViewMode") == "top", POLL_TIMEOUT_S)
         check(ok, "the Top View shortcut shows the top view (%r)" % (prop("natronSceneViewMode"),))
         yield settle()
-        check(tooltip() == "View: Top", "the tooltip follows the shortcut (%r)" % (tooltip(),))
+        check(tooltip() == "View: Top" + UV_TOGGLE_HINT, "the tooltip follows the shortcut (%r)" % (tooltip(),))
         check(checked_entries() == ["Top View"], "the checked entry follows the shortcut (%r)" % (checked_entries(),))
 
         pick("/CamB")
@@ -235,7 +237,7 @@ try:
         require(ok, "looking through /CamB before deleting it (%r)" % (prop("natronSceneLookThrough"),))
         yield settle()
         reads[1].destroy()
-        ok = yield ("until", lambda: not prop("natronSceneLookThrough") and tooltip() == "View: Free", POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: not prop("natronSceneLookThrough") and tooltip() == "View: Free" + UV_TOGGLE_HINT, POLL_TIMEOUT_S)
         check(ok, "deleting the camera looked through shows Free (%r, %r)" % (prop("natronSceneLookThrough"), tooltip()))
         yield settle()
         check(icon() == PERSPECTIVE_ICON, "the control shows the perspective icon after the camera is gone (%r)" % (icon(),))

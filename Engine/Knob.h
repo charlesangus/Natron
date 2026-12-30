@@ -521,16 +521,24 @@ public:
     virtual bool getDimensionsUnfoldedInGui() const = 0;
 
     /**
+     * @brief Whether the unfolded dimensions are shown one per row, each with its own slider,
+     * rather than side by side on one row. Setting it unfolds the knob, and folding clears it.
+     * Saved with the project.
+     **/
+    virtual void setDimensionsInRowsInGui(bool inRows) = 0;
+    virtual bool getDimensionsInRowsInGui() const = 0;
+
+    /**
      * @brief False until the fold state is set by a GUI, the user or a loaded project. Until
      * then a new GUI picks the start state itself, from the knob's values.
      **/
     virtual bool hasDimensionsFoldState() const = 0;
 
     /**
-     * @brief Sets the fold state a loaded project saved, and makes a GUI that already shows the
-     * knob fold or unfold to match.
+     * @brief Sets the fold state and row layout a loaded project saved, and makes a GUI that
+     * already shows the knob match them.
      **/
-    virtual void restoreDimensionsUnfoldedInGui(bool unfolded) = 0;
+    virtual void restoreDimensionsUnfoldedInGui(bool unfolded, bool inRows) = 0;
     static bool areTypesCompatibleForSlave(KnobI* lhs, KnobI* rhs);
 
     /**
@@ -1909,8 +1917,10 @@ public:
     virtual bool getAllDimensionVisible() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setDimensionsUnfoldedInGui(bool unfolded) OVERRIDE FINAL;
     virtual bool getDimensionsUnfoldedInGui() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void setDimensionsInRowsInGui(bool inRows) OVERRIDE FINAL;
+    virtual bool getDimensionsInRowsInGui() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool hasDimensionsFoldState() const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    virtual void restoreDimensionsUnfoldedInGui(bool unfolded) OVERRIDE FINAL;
+    virtual void restoreDimensionsUnfoldedInGui(bool unfolded, bool inRows) OVERRIDE FINAL;
     /**
      * @brief Returns the knob was created by a plugin or added automatically by Natron (e.g like mask knobs)
      **/
@@ -3964,9 +3974,6 @@ public:
     {
         return ViewIdx(0);
     }
-
-    int getPageIndex(const KnobPage* page) const;
-
 
     //Calls onSignificantEvaluateAboutToBeCalled + evaluate
     void incrHashAndEvaluate(bool isSignificant, bool refreshMetadata);

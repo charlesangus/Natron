@@ -46,6 +46,7 @@
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/NodeViewerContext.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/SceneBarCommon.h"
 #include "Gui/SceneUVChecker.h"
 #include "Gui/SceneViewport.h"
@@ -74,8 +75,13 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     setObjectName(QString::fromUtf8("sceneToolBar"));
     setFixedWidth(TO_DPIX(SceneBar::kBarSize));
     QVBoxLayout* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(TO_DPIX(2), TO_DPIY(2), TO_DPIX(2), TO_DPIY(2));
-    layout->setSpacing(TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    OverflowBar* bar = new OverflowBar(Qt::Vertical, this);
+    bar->setObjectName(QString::fromUtf8("overflowBar"));
+    bar->setContentsMargins(TO_DPIX(2), TO_DPIY(2), TO_DPIX(2), TO_DPIY(2));
+    bar->setSpacing(TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
+    layout->addWidget(bar);
 
     // The names match the view's transform tool actions, whose order they keep.
     const struct
@@ -108,7 +114,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
             refreshTools();
         });
         _toolButtons.push_back(button);
-        layout->addWidget(button, 0, Qt::AlignHCenter);
+        bar->addButton(button);
     }
     _nodeHandle = SceneBar::makeIconButton(this, "sceneToolNodeHandle", kNodeHandleIcon, true);
     SceneBar::setShortcutTip(_nodeHandle, kShortcutGroupViewer3D, kShortcutIDActionViewer3DNodeHandleTool, SceneBar::tipWithShortcut(noNodeHandleTip()));
@@ -122,7 +128,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         }
         refreshTools();
     });
-    layout->addWidget(_nodeHandle, 0, Qt::AlignHCenter);
+    bar->addButton(_nodeHandle);
 
     // The menus show the view's own actions, so they agree with its context menu.
     const struct
@@ -154,10 +160,10 @@ SceneToolBar::SceneToolBar(QWidget* parent)
             }
         });
         _menuButtons.push_back(button);
-        layout->addWidget(button, 0, Qt::AlignHCenter);
+        bar->addButton(button);
     }
 
-    layout->addWidget(SceneBar::makeSeparator(this, true));
+    bar->addSeparator();
 
     const QString pickTip = tr("What a click or marquee in the 3D view selects of the geometry shown.");
     _pickModes->setExclusive(true);
@@ -182,14 +188,14 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         button->setChecked(pick.mode == eGeoComponentObjects);
         SceneBar::setShortcutTip(button, kShortcutGroupViewer3D, pick.shortcut, SceneBar::tipWithShortcut(pick.tip + QString::fromUtf8(" ") + pickTip));
         _pickModes->addButton(button, int(pick.mode));
-        layout->addWidget(button, 0, Qt::AlignHCenter);
+        bar->addButton(button);
     }
     _pickVertices = SceneBar::makeIconButton(this, "uvPickVertices", "natron/pick-vertices.svg", true);
     SceneBar::setShortcutTip(_pickVertices, kShortcutGroupViewer3D, kShortcutIDActionViewer3DUVPickVertices,
                              SceneBar::tipWithShortcut(tr("Vertices: selects single corners of faces, so that moving one side of a seam tears it. "
                                                           "Acts in the UV view; the 3D view picks points meanwhile.")));
     _pickModes->addButton(_pickVertices, kPickVerticesId);
-    layout->addWidget(_pickVertices, 0, Qt::AlignHCenter);
+    bar->addButton(_pickVertices);
     QObject::connect(_pickModes, &QButtonGroup::idClicked, this, [this](int mode) {
         if (mode == kPickVerticesId) {
             if (_viewport) {
@@ -200,10 +206,10 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         }
     });
 
-    layout->addWidget(SceneBar::makeSeparator(this, true));
-    layout->addWidget(makeSnapButton(), 0, Qt::AlignHCenter);
+    bar->addSeparator();
+    bar->addButton(makeSnapButton());
 
-    layout->addWidget(SceneBar::makeSeparator(this, true));
+    bar->addSeparator();
     _uvAttribute = SceneBar::makeIconButton(this, "sceneUVAttribute", "natron/checkerboard.svg", false);
     _uvAttribute->setToolTip(tr("UV Attribute: the uv attribute or texcoord primvar the UV view draws, "
                                 "and whether it shows the points. Acts in the UV view."));
@@ -218,7 +224,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
             uvMenu->clear();
         }
     });
-    layout->addWidget(_uvAttribute, 0, Qt::AlignHCenter);
+    bar->addButton(_uvAttribute);
 
     _uvTexture = SceneBar::makeIconButton(this, "sceneUVTexture", "lucide/image.svg", false);
     _uvTexture->setToolTip(tr("UV Texture: the viewer input whose image the UV view shows on the 0-1 tile under the "
@@ -268,7 +274,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         }
         uvTextureMenu->addAction(opacityAction);
     });
-    layout->addWidget(_uvTexture, 0, Qt::AlignHCenter);
+    bar->addButton(_uvTexture);
 
     _uvStretch = SceneBar::makeIconButton(this, "sceneUVStretch", "lucide/palette.svg", false);
     _uvStretch->setToolTip(tr("Stretch: colours the faces by how much the uv layout distorts the surface. "
@@ -303,7 +309,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
             });
         }
     });
-    layout->addWidget(_uvStretch, 0, Qt::AlignHCenter);
+    bar->addButton(_uvStretch);
 
     _uvChecker = SceneBar::makeIconButton(this, "sceneUVChecker", "lucide/table.svg", true);
     _uvChecker->setToolTip(tr("Checker: shows a labelled uv checker on the meshes in the 3D view and under the faces in the UV view, "
@@ -349,8 +355,8 @@ SceneToolBar::SceneToolBar(QWidget* parent)
             _uvCheckerOpacity->setValue(_viewport->getUVCheckerOpacity());
         }
     });
-    layout->addWidget(_uvChecker, 0, Qt::AlignHCenter);
-    layout->addStretch();
+    bar->addButton(_uvChecker);
+    bar->addStretch();
 
     setActive(false, false);
 }

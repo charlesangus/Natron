@@ -663,6 +663,10 @@ PyroSolver::initializeBoundsKnobs(const KnobPagePtr& page)
 
     KnobDoublePtr center = AppManager::createKnob<KnobDouble>(this, tr("Center").toStdString(), 3);
     center->setName(kPyroSolverParamCenter);
+    for (int d = 0; d < 3; ++d) {
+        center->setDisplayMinimum(-10., d);
+        center->setDisplayMaximum(10., d);
+    }
     center->setHintToolTip(tr("The box's centre, in world units.").toStdString());
     center->setAnimationEnabled(false);
     center->setDefaultValue(0., 0);
@@ -1338,6 +1342,10 @@ PyroSolver::addRemapKnobs(const KnobPagePtr& page,
                               .toStdString());
     range->setDefaultValue(defaults.range[0], 0);
     range->setDefaultValue(defaults.range[1], 1);
+    for (int d = 0; d < 2; ++d) {
+        range->setDisplayMinimum(0., d);
+        range->setDisplayMaximum(10., d);
+    }
     page->addKnob(range);
     group.range = range;
 

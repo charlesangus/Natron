@@ -1,0 +1,29 @@
+# M1160 - Curve Cook Test Flakes
+
+Two curve network tests failed and passed on retry in M489 - Curve Sources From Shapes, Tracks And Cameras' gate 14 (run 52257498996, shard 2). Find out whether each is a product bug before touching its assertion. All paths are on `feature/f32-channel-networks`.
+
+- `CurveNetCookSchedulerTest.FlippingExpressionFailureStands` (`Tests/Network/CurveNetCookScheduler_Test.cpp:936`): `gate->started()` was 6, expected 4. Extra cooks started after the node first looked idle.
+- `CurveNetImageSample.ForeignDriverCookedFirst` (`Tests/Network/CurveNetImageSample_Test.cpp:865`): `rendersBeforeDependencies` was 1, expected 0. A render ran before one of its foreign dependencies had a published set.
+
+## Scope
+
+**In:**
+- The cause of each, a product fix where the scheduler is wrong, and a deterministic test.
+
+**Out:**
+- The `CurveNetCookSchedulerTest` sighting with no captured case in M1096 - Gate Flakes Round 4 (run 51782016387), unless it turns out to be the first one here.
+
+## Phase 1160.1: Diagnose and fix
+
+- [ ] M1160.P1.T1 — Image Sample renders only after its foreign dependencies cook
+  - files: `Engine/Nodes/Network/CurveNet/` (cook scheduler, Image Sample), `Tests/Network/CurveNetImageSample_Test.cpp` (809-869)
+  - approach: reproduce with `--gtest_repeat` under CPU load and log cook order. Tell apart a cook that starts before the driver or read node publishes (a product race: fix the ordering in the scheduler) from a set evicted or superseded between its cook and the hook's `lookup()` (a test artefact: record that each dependency cooked rather than looking it up).
+  - verify: 200 repeats under load pass; the cause is recorded in this file's Decisions.
+  - size: L
+- [ ] M1160.P1.T2 — A failing expression settles after a bounded number of cooks
+  - files: `Engine/Nodes/Network/CurveNet/` (cook scheduler), `Tests/Network/CurveNetCookScheduler_Test.cpp` (920-942)
+  - approach: find what starts the two extra cooks after `isIdle()` first holds. If the scheduler retries a failure whose inputs have not changed, fix it. If `isIdle()` is true for a moment between two queued cooks, make the test wait for a settled state. Don't raise the expected count.
+  - verify: 200 repeats under load pass; the cause is recorded in this file's Decisions.
+  - size: M
+
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test CurveNet:40` green with no retries, on top of `feature/f32-channel-networks`. May share one gate with M1159 - Curve Kernel Rename. No UAT of its own.

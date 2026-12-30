@@ -4,12 +4,12 @@ the viewer's loadRows, unloadRows and setDrawStateOnRowsScoped.
 Opens Tests/fixtures/sceneKindPayloads/world.usda, whose island assembly holds payloads of
 components (two trees, a rock and a bush of the custom kind natronTestTree, which
 scene_graph_bulk.pxrplugins registers), each holding a subcomponent payload, and checks:
-  - the panel's rows: the filter row holds the filter and Changed Here; the toolbar, its groups
-    wrapping onto further rows and holding the panel to at most TOOLBAR_BUDGET px, the scope combo,
-    the Load section (Load, Unload), the Display section (the draw states), Clear Below and Reset to
-    Graph, in reading order; the node row, between the tree and the prim inspector, Apply To Node and
-    Bake to Node on the left and Cancel Loads on the right; none overflows the docked panel, and each
-    is shot on its own;
+  - the panel's rows: the filter row holds the filter, Changed Here and Apply To Node; the toolbar,
+    one row holding the panel to at most TOOLBAR_BUDGET px, the scope combo, the Load section (Load,
+    Unload), the Display section (the draw states), Clear Below, Reset to Graph, Unfold One Level,
+    Unfold and Fold, and at its right end Bake to Node and Cancel Loads, in that order, showing the
+    leading ones whole and folding the rest into its "»" menu; the tree below both and above the
+    prim inspector; none overflows the docked panel, and each row is shot on its own;
   - the scope combo lists the built-in and custom kinds;
   - with no row selected every command is disabled; in Below scope Unload and Clear Below are;
   - BBox To Component on the unloaded island changes nothing and says it skipped the island's
@@ -331,10 +331,11 @@ try:
         return area
 
     def check_toolbar(names):
-        """Checks that the toolbar, whose groups wrap onto further rows, holds the panel to at most
-        TOOLBAR_BUDGET px, and that its widgets named names show whole inside the panel in reading
-        order, left to right on a row and row after row; reports its extent and shoots it. Returns
-        its rectangle."""
+        """Checks that the toolbar, one row folding its trailing entries into a "»" menu, holds the
+        panel to at most TOOLBAR_BUDGET px; that of its widgets named names, in that order, those it
+        shows come first and show whole inside the panel on one line in order; and that the rest are
+        folded, the » button showing and its menu listing each folded button by its text. Reports its
+        extent and shoots it. Returns its rectangle."""
         bar = child(QWidget, "sceneGraphToolbar")
         require(bar is not None, "the panel has the toolbar")
         widgets = [child(QWidget, n) for n in names]
@@ -342,25 +343,34 @@ try:
         require(not missing, "the toolbar has %r (missing %r)" % (names, missing))
         width = panel().width()
         need = bar.minimumSizeHint().width()
-        rects = [panel_rect(w) for w in widgets]
-        hidden = [n for n, w in zip(names, widgets) if not w.isVisible()]
-        out = [n for n, r in zip(names, rects) if r.left() < 0 or r.right() >= width]
-        squeezed = [n for n, w in zip(names, widgets) if w.width() < w.minimumSizeHint().width()]
-
-        def before(a, b):
-            if a.top() < b.bottom() and a.bottom() > b.top():
-                return a.right() < b.left()
-            return a.bottom() < b.top()
-
-        ordered = all(before(rects[i], rects[i + 1]) for i in range(len(rects) - 1))
+        shown = [w.isVisible() for w in widgets]
+        count = shown.index(False) if False in shown else len(shown)
+        prefix = count > 0 and not any(shown[count:])
+        on_bar = [(n, w) for n, w in zip(names, widgets) if w.isVisible()]
+        rects = [panel_rect(w) for _, w in on_bar]
+        out = [n for (n, _), r in zip(on_bar, rects) if r.left() < 0 or r.right() >= width]
+        squeezed = [n for n, w in on_bar if w.width() < w.minimumSizeHint().width()]
+        ordered = all(rects[i].right() < rects[i + 1].left() for i in range(len(rects) - 1))
+        one_line = all(r.top() < rects[0].bottom() and r.bottom() > rects[0].top() for r in rects)
         area = panel_rect(bar)
-        report("NOTE toolbar: panel %d px wide, toolbar %dx%d, its minimumSizeHint %d px wide"
-               % (width, area.width(), area.height(), need))
+        report("NOTE toolbar: panel %d px wide, toolbar %dx%d, its minimumSizeHint %d px wide, %d of %d named widgets shown"
+               % (width, area.width(), area.height(), need, count, len(names)))
         check(need <= TOOLBAR_BUDGET,
               "the toolbar holds the panel to at most %d px (its minimumSizeHint is %d px wide)" % (TOOLBAR_BUDGET, need))
-        check(not hidden and not out and not squeezed and ordered,
-              "the toolbar shows its widgets whole in the panel in reading order (hidden %r, past the edge %r, squeezed %r, ordered %r)"
-              % (hidden, out, squeezed, ordered))
+        check(prefix and not out and not squeezed and ordered and one_line,
+              "the toolbar shows its leading widgets whole in the panel on one line in order (shown %r, past the edge %r, squeezed %r, ordered %r, one line %r)"
+              % ([n for n, _ in on_bar], out, squeezed, ordered, one_line))
+        if count < len(names):
+            more = bar.findChild(QToolButton, "overflowButton")
+            check(more is not None and more.isVisible(), "the toolbar shows its » button while it folds %r" % (names[count:],))
+            menu = bar.findChild(QMenu, "overflowMenu")
+            listed = []
+            if menu is not None:
+                menu.aboutToShow.emit()
+                listed = [str(a.text()) for a in menu.actions() if not a.isSeparator()]
+            folded = [str(w.text()) for w in widgets[count:] if isinstance(w, QToolButton) and str(w.text())]
+            lost = [t for t in folded if t not in listed]
+            check(not lost, "the toolbar's » menu lists every folded button (missing %r; listed %r)" % (lost, listed))
         path = os.path.join(OUT, "scene-graph-bulk-row-toolbar.png")
         if panel().grab(area).save(path):
             report("SHOT " + path)
@@ -502,33 +512,37 @@ try:
         missing = [a for a in BUTTONS if button(a) is None]
         require(not missing, "the toolbar has every command's button (missing %r)" % (missing,))
         check(child(QLineEdit, "sceneGraphFilter") is not None, "the panel has the filter field")
-        filter_row = check_row("filter", ["sceneGraphFilter", "sceneGraphChangedHere"])
+        filter_row = check_row("filter", ["sceneGraphFilter", "sceneGraphChangedHere", "sceneGraphApplyToNode"])
         toolbar_row = check_toolbar(["sceneGraphBulkScope", "sceneGraphBulkLoadIcon", "sceneGraphBulk_load", "sceneGraphBulk_unload",
                                      "sceneGraphBulkDisplayIcon", "sceneGraphBulk_bbox", "sceneGraphBulk_passThrough",
                                      "sceneGraphBulk_geometry", "sceneGraphBulk_hide",
-                                     "sceneGraphBulk_clearBelow", "sceneGraphResetDrawStates"])
+                                     "sceneGraphBulk_clearBelow", "sceneGraphResetDrawStates",
+                                     "sceneGraphUnfoldSelectedButton", "sceneGraphUnfold", "sceneGraphFold",
+                                     "sceneGraphBakeDrawStates", "sceneGraphCancelLoads"])
         for header in ("sceneGraphBulkLoadIcon", "sceneGraphBulkDisplayIcon"):
             header_label = child(QLabel, header)
             header_pixmap = header_label.pixmap() if header_label is not None else None
             check(header_pixmap is not None and not header_pixmap.isNull(), "the %s section header shows an icon" % header)
-        node_row = check_row("node", ["sceneGraphApplyToNode", "sceneGraphBakeDrawStates", "sceneGraphCancelLoads"])
         labels = [str(button(a).text()) for a in BUTTONS]
         check(labels == ["Load", "Unload", "BBox", "Pass Through", "Geometry", "Hide", "Clear Below"],
               "the toolbar buttons read Load, Unload, BBox, Pass Through, Geometry, Hide, Clear Below (got %r)" % (labels,))
         tree_rect = panel_rect(tree())
         tree_pane = child(QWidget, "sceneGraphTreePane")
-        check(tree_pane is not None and tree_pane.isAncestorOf(child(QWidget, "sceneGraphApplyToNode")),
-              "the tree and the node row share a pane")
-        check(filter_row.bottom() < toolbar_row.top() and toolbar_row.bottom() < tree_rect.top() and tree_rect.bottom() < node_row.top(),
-              "the filter row is above the toolbar row, the toolbar row above the tree, the node row below it (filter %r, toolbar %r, tree %r, node %r)"
-              % (xywh(filter_row), xywh(toolbar_row), xywh(tree_rect), xywh(node_row)))
+        check(tree_pane is not None and tree_pane.isAncestorOf(tree()), "the tree sits in the tree pane")
+        check(filter_row.bottom() < toolbar_row.top() and toolbar_row.bottom() < tree_rect.top(),
+              "the filter row is above the toolbar row, the toolbar row above the tree (filter %r, toolbar %r, tree %r)"
+              % (xywh(filter_row), xywh(toolbar_row), xywh(tree_rect)))
         tabs = child(QTabWidget, "sceneGraphInspectorTabs")
-        check(tabs is not None and node_row.bottom() < panel_rect(tabs).top(),
-              "the node row is above the prim inspector's tabs (tabs at %r)" % (xywh(panel_rect(tabs)) if tabs is not None else None,))
-        cancel = panel_rect(child(QWidget, "sceneGraphCancelLoads"))
-        bake = panel_rect(child(QWidget, "sceneGraphBakeDrawStates"))
-        check(cancel.left() > bake.right() + 20 and panel().width() - cancel.right() < 20,
-              "Cancel Loads sits at the node row's right end (bake ends %d, cancel %d to %d of %d)" % (bake.right(), cancel.left(), cancel.right(), panel().width()))
+        check(tabs is not None and tree_rect.bottom() < panel_rect(tabs).top(),
+              "the tree is above the prim inspector's tabs (tabs at %r)" % (xywh(panel_rect(tabs)) if tabs is not None else None,))
+        cancel_widget = child(QWidget, "sceneGraphCancelLoads")
+        bake_widget = child(QWidget, "sceneGraphBakeDrawStates")
+        if cancel_widget.isVisible() and bake_widget.isVisible():
+            cancel = panel_rect(cancel_widget)
+            bake = panel_rect(bake_widget)
+            check(cancel.left() > bake.right() and panel().width() - cancel.right() < 20,
+                  "Cancel Loads sits at the toolbar's right end after Bake to Node (bake ends %d, cancel %d to %d of %d)"
+                  % (bake.right(), cancel.left(), cancel.right(), panel().width()))
         check(child(QLabel, "sceneGraphBulkStatus") is not None, "the panel has the bulk status line")
 
         select_rows([])

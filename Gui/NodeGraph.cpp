@@ -337,12 +337,18 @@ NodeGraph::onSettingsSaved()
         (*it)->refreshEdgesDataKindPen(true);
         (*it)->refreshEdgesPipeStyle();
         (*it)->refreshLinkLinesAppearance();
+        if (VerticalNodeGui* vertical = dynamic_cast<VerticalNodeGui*>(it->get())) {
+            vertical->refreshInputNames();
+        }
     }
     for (NodesGuiList::const_iterator it = _imp->_nodesTrash.begin(); it != _imp->_nodesTrash.end(); ++it) {
         (*it)->refreshCategoryColor();
         (*it)->refreshEdgesDataKindPen(true);
         (*it)->refreshEdgesPipeStyle();
         (*it)->refreshLinkLinesAppearance();
+        if (VerticalNodeGui* vertical = dynamic_cast<VerticalNodeGui*>(it->get())) {
+            vertical->refreshInputNames();
+        }
     }
     Edge* const graphEdges[] = { _imp->_hintInputEdge, _imp->_hintOutputEdge, _imp->_kissPreviewEdge };
     for (std::size_t i = 0; i < sizeof(graphEdges) / sizeof(graphEdges[0]); ++i) {
@@ -578,6 +584,14 @@ NodeGraph::isDrawingLockedVeil() const
     }
 
     return !isGroup->isSubGraphEditable() || !isGroup->getNode()->hasPyPlugBeenEdited();
+}
+
+bool
+NodeGraph::isGroupEdited() const
+{
+    NodeGroup* isGroup = dynamic_cast<NodeGroup*>(getGroup().get());
+
+    return !isGroup || isGroup->getNode()->hasPyPlugBeenEdited();
 }
 
 void

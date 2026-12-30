@@ -854,6 +854,7 @@ applyConflictKnobValue(const MergeConflict& conflict,
         state->parametricCurves = value.knob ? value.knob->parametricCurves : std::nullopt;
         state->stringAnimation = value.knob ? value.knob->stringAnimation : std::nullopt;
         state->choiceOptionID = value.knob ? value.knob->choiceOptionID : std::nullopt;
+        state->dimensionsInRows = value.knob && value.knob->dimensionsInRows;
 
         return true;
     }

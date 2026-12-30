@@ -204,6 +204,10 @@ USDTexturePaintThroughView::initializeKnobs()
     translate->setName(kUSDTexturePaintThroughViewParamTranslate);
     translate->setDefaultValue(0., 0);
     translate->setDefaultValue(0., 1);
+    for (int i = 0; i < 2; ++i) {
+        translate->setDisplayMinimum(-1., i);
+        translate->setDisplayMaximum(1., i);
+    }
     _translate = translate;
 
     KnobDoublePtr rotate = createKnob<KnobDouble>(tr("Rotate"));
@@ -215,6 +219,10 @@ USDTexturePaintThroughView::initializeKnobs()
     scale->setName(kUSDTexturePaintThroughViewParamScale);
     scale->setDefaultValue(1., 0);
     scale->setDefaultValue(1., 1);
+    for (int i = 0; i < 2; ++i) {
+        scale->setDisplayMinimum(0., i);
+        scale->setDisplayMaximum(4., i);
+    }
     _scale = scale;
 
     for (const KnobIPtr& knob : std::vector<KnobIPtr> { cameraToWorld, viewHeight, aspect, orthographic, nearClip, farClip, primPattern, projection, cameraPath, fitMode, translate, rotate, scale }) {

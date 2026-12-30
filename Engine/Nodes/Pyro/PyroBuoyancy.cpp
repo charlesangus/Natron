@@ -78,6 +78,10 @@ PyroBuoyancy::initializeKnobs()
 
     KnobDoublePtr direction = AppManager::createKnob<KnobDouble>(this, tr("Gravity Direction").toStdString(), 3);
     direction->setName(kPyroBuoyancyParamGravityDirection);
+    for (int d = 0; d < 3; ++d) {
+        direction->setDisplayMinimum(-10., d);
+        direction->setDisplayMaximum(10., d);
+    }
     direction->setHintToolTip(tr("The direction gravity pulls in; buoyancy lifts the other way. Its length does not matter.").toStdString());
     for (int d = 0; d < 3; ++d) {
         direction->setDefaultValue(defaults.gravityDirection[static_cast<std::size_t>(d)], d);
@@ -98,6 +102,10 @@ PyroBuoyancy::initializeKnobs()
 
     KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Density Range").toStdString(), 2);
     range->setName(kPyroBuoyancyParamDensityRange);
+    for (int d = 0; d < 2; ++d) {
+        range->setDisplayMinimum(0., d);
+        range->setDisplayMaximum(10., d);
+    }
     range->setHintToolTip(tr("The densities remapped to 0 and 1 before Density Ramp reads them.").toStdString());
     range->setDefaultValue(defaults.densityRange[0], 0);
     range->setDefaultValue(defaults.densityRange[1], 1);

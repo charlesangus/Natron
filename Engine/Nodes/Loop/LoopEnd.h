@@ -607,6 +607,7 @@ private:
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = PLUGIN_MAJOR_NATRON_LOOPEND,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/LoopEnd.png",
         .inputs = kLoopEndInputs,
     };
 

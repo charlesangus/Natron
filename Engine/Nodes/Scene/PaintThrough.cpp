@@ -222,6 +222,10 @@ createKnobs(KnobHolder* holder,
     translateKnob->setHintToolTip(EffectInstance::tr("The input's position from the centre of the view, in view heights.").toStdString());
     translateKnob->setDefaultValue(0., 0);
     translateKnob->setDefaultValue(0., 1);
+    for (int i = 0; i < 2; ++i) {
+        translateKnob->setDisplayMinimum(-1., i);
+        translateKnob->setDisplayMaximum(1., i);
+    }
     group->addKnob(translateKnob);
     knobs.translate = translateKnob;
 
@@ -237,6 +241,10 @@ createKnobs(KnobHolder* holder,
     scaleKnob->setHintToolTip(EffectInstance::tr("The input's size, as a multiple of the size that fits the view's height.").toStdString());
     scaleKnob->setDefaultValue(1., 0);
     scaleKnob->setDefaultValue(1., 1);
+    for (int i = 0; i < 2; ++i) {
+        scaleKnob->setDisplayMinimum(0., i);
+        scaleKnob->setDisplayMaximum(4., i);
+    }
     group->addKnob(scaleKnob);
     knobs.scale = scaleKnob;
 

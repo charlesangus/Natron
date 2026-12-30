@@ -262,11 +262,11 @@ TEST_F(RFVSetDiskCacheTieredChild, AnotherLaunchReadsWhatASetKeyedOnDisk)
     ASSERT_NE(0u, restrictContextToNode(RenderContextPtr(), counting, nullptr));
 
     const RectI window(0, 0, kCountingTestSize, kCountingTestSize);
-    clearEverything(getApp());
+    CacheStress::clearEverything(getApp());
     CountingTestRegistry::reset();
     RenderedPlane first;
     const std::uint64_t publishedBefore = tier->publishedFiles();
-    ASSERT_TRUE(renderProbeDirect(counting, kTime, 0, window, false, &first, &error)) << error;
+    ASSERT_TRUE(CacheStress::renderProbeDirect(counting, kTime, 0, window, false, &first, &error)) << error;
     ASSERT_EQ(1, CountingTestRegistry::renders(counting));
     ASSERT_TRUE(publishWhatIsInRam(*tier, publishedBefore)) << "the entry never reached the disk";
 
@@ -276,9 +276,9 @@ TEST_F(RFVSetDiskCacheTieredChild, AnotherLaunchReadsWhatASetKeyedOnDisk)
     Node::invalidateAllHashes();
 
     RenderedPlane later;
-    ASSERT_TRUE(renderProbeDirect(counting, kTime, 0, window, false, &later, &error)) << error;
+    ASSERT_TRUE(CacheStress::renderProbeDirect(counting, kTime, 0, window, false, &later, &error)) << error;
     EXPECT_EQ(1, CountingTestRegistry::renders(counting)) << "the entry on disk was rendered again";
-    EXPECT_EQ(std::string(), compareExact(first, later));
+    EXPECT_EQ(std::string(), CacheStress::compareExact(first, later));
 
     ASSERT_TRUE(writeSolid(dir, "B", 0.5f, kCountingTestSize / 2));
     KnobButton* reload = dynamic_cast<KnobButton*>(read->getKnobByName(kNatronReadParamReload).get());
@@ -286,8 +286,8 @@ TEST_F(RFVSetDiskCacheTieredChild, AnotherLaunchReadsWhatASetKeyedOnDisk)
     reload->trigger();
 
     RenderedPlane reloaded;
-    ASSERT_TRUE(renderProbeDirect(counting, kTime, 0, window, false, &reloaded, &error)) << error;
+    ASSERT_TRUE(CacheStress::renderProbeDirect(counting, kTime, 0, window, false, &reloaded, &error)) << error;
     EXPECT_EQ(2, CountingTestRegistry::renders(counting)) << "the rewritten file was not read";
-    EXPECT_NE(std::string(), compareExact(first, reloaded));
+    EXPECT_NE(std::string(), CacheStress::compareExact(first, reloaded));
     EXPECT_EQ(tier->writeFailures(), 0u);
 }

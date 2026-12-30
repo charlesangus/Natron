@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <iostream>
 #include <map>
 #include <set>
 #include <sstream>
@@ -183,6 +184,206 @@ groupStage(int count)
     }
 
     return stage;
+}
+
+UsdStageRefPtr
+inlineStage(const std::string& text)
+{
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    if (!stage->GetRootLayer()->ImportFromString(text)) {
+        return UsdStageRefPtr();
+    }
+
+    return stage;
+}
+
+// Two layers with generic prim names, a Mix, a named dielectric and a shader no nodedef makes.
+const char* const kNamesStage = "#usda 1.0\n"
+                                "def Material \"Names\"\n{\n"
+                                "    token outputs:mtlx:surface.connect = </Names/Surface.outputs:out>\n"
+                                "    def Shader \"Surface\"\n    {\n"
+                                "        uniform token info:id = \"ND_surface\"\n"
+                                "        token inputs:bsdf.connect = </Names/Mix.outputs:out>\n"
+                                "        float inputs:opacity.connect = </Names/node_031.outputs:out>\n"
+                                "        token outputs:out\n    }\n"
+                                "    def Shader \"Mix\"\n    {\n"
+                                "        uniform token info:id = \"ND_mix_bsdf\"\n"
+                                "        token inputs:fg.connect = </Names/node_029.outputs:out>\n"
+                                "        token inputs:bg.connect = </Names/node_030.outputs:out>\n"
+                                "        token outputs:out\n    }\n"
+                                "    def Shader \"node_029\"\n    {\n"
+                                "        uniform token info:id = \"ND_layer_vdf\"\n"
+                                "        token inputs:top.connect = </Names/Glossy.outputs:out>\n"
+                                "        token outputs:out\n    }\n"
+                                "    def Shader \"node_030\"\n    {\n"
+                                "        uniform token info:id = \"ND_layer_vdf\"\n"
+                                "        token inputs:top.connect = </Names/Glossy.outputs:out>\n"
+                                "        token outputs:out\n    }\n"
+                                "    def Shader \"Glossy\"\n    {\n"
+                                "        uniform token info:id = \"ND_dielectric_bsdf\"\n"
+                                "        token outputs:out\n    }\n"
+                                "    def Shader \"node_031\"\n    {\n"
+                                "        uniform token info:id = \"ND_studio_custom_float\"\n"
+                                "        float outputs:out\n    }\n"
+                                "}\n";
+
+// Shared is read by the Mix and the Graph Group, one step from the Surface, and by the Chain,
+// three steps from it: a layout by shortest path puts it right of the Chain. The Diffuse reads
+// one Parameter directly and the other through the Chain, and the Graph Group nests the Inner one.
+const char* const kFlowStage = "#usda 1.0\n"
+                               "def Material \"Flow\"\n{\n"
+                               "    float inputs:gain = 0.5\n"
+                               "    float inputs:bias = 0.2\n"
+                               "    token outputs:mtlx:surface.connect = </Flow/Surface.outputs:out>\n"
+                               "    def Shader \"Surface\"\n    {\n"
+                               "        uniform token info:id = \"ND_surface\"\n"
+                               "        token inputs:bsdf.connect = </Flow/Mix.outputs:out>\n"
+                               "        float inputs:opacity.connect = </Flow/Graph.outputs:result>\n"
+                               "        token outputs:out\n    }\n"
+                               "    def Shader \"Mix\"\n    {\n"
+                               "        uniform token info:id = \"ND_mix_bsdf\"\n"
+                               "        token inputs:fg.connect = </Flow/Diffuse.outputs:out>\n"
+                               "        token inputs:bg.connect = </Flow/Glossy.outputs:out>\n"
+                               "        float inputs:mix.connect = </Flow/Shared.outputs:out>\n"
+                               "        token outputs:out\n    }\n"
+                               "    def Shader \"Diffuse\"\n    {\n"
+                               "        uniform token info:id = \"ND_oren_nayar_diffuse_bsdf\"\n"
+                               "        float inputs:weight.connect = </Flow/Chain.outputs:out>\n"
+                               "        float inputs:roughness.connect = </Flow.inputs:gain>\n"
+                               "        token outputs:out\n    }\n"
+                               "    def Shader \"Glossy\"\n    {\n"
+                               "        uniform token info:id = \"ND_dielectric_bsdf\"\n"
+                               "        token outputs:out\n    }\n"
+                               "    def Shader \"Chain\"\n    {\n"
+                               "        uniform token info:id = \"ND_multiply_float\"\n"
+                               "        float inputs:in1.connect = </Flow/Shared.outputs:out>\n"
+                               "        float inputs:in2.connect = </Flow.inputs:bias>\n"
+                               "        float outputs:out\n    }\n"
+                               "    def Shader \"Shared\"\n    {\n"
+                               "        uniform token info:id = \"ND_constant_float\"\n"
+                               "        float inputs:value = 0.5\n"
+                               "        float outputs:out\n    }\n"
+                               "    def NodeGraph \"Graph\"\n    {\n"
+                               "        float inputs:in.connect = </Flow/Shared.outputs:out>\n"
+                               "        float outputs:result.connect = </Flow/Graph/Add.outputs:out>\n"
+                               "        def Shader \"Scale\"\n        {\n"
+                               "            uniform token info:id = \"ND_multiply_float\"\n"
+                               "            float inputs:in1.connect = </Flow/Graph.inputs:in>\n"
+                               "            float inputs:in2 = 2\n"
+                               "            float outputs:out\n        }\n"
+                               "        def Shader \"Add\"\n        {\n"
+                               "            uniform token info:id = \"ND_add_float\"\n"
+                               "            float inputs:in1.connect = </Flow/Graph/Scale.outputs:out>\n"
+                               "            float inputs:in2.connect = </Flow/Graph/Inner.outputs:result>\n"
+                               "            float outputs:out\n        }\n"
+                               "        def NodeGraph \"Inner\"\n        {\n"
+                               "            float inputs:in.connect = </Flow/Graph/Scale.outputs:out>\n"
+                               "            float outputs:result.connect = </Flow/Graph/Inner/Twice.outputs:out>\n"
+                               "            def Shader \"Twice\"\n            {\n"
+                               "                uniform token info:id = \"ND_multiply_float\"\n"
+                               "                float inputs:in1.connect = </Flow/Graph/Inner.inputs:in>\n"
+                               "                float inputs:in2 = 2\n"
+                               "                float outputs:out\n            }\n"
+                               "        }\n"
+                               "    }\n"
+                               "}\n";
+
+// The builder's graph and the graph of each Group the load made.
+std::vector<NodeCollectionPtr>
+loadedCollections(const NodeCollectionPtr& graph,
+                  const MaterialNetworkLoader::LoadResult& result)
+{
+    std::vector<NodeCollectionPtr> ret(1, graph);
+    for (const NodePtr& node : result.created) {
+        if (effectOf<ShaderGroup>(node)) {
+            ret.push_back(std::dynamic_pointer_cast<NodeCollection>(node->getEffectInstance()));
+        }
+    }
+
+    return ret;
+}
+
+struct Segment {
+    const Node* source;
+    const Node* target;
+    double x0, y0, x1, y1;
+};
+
+// Each wire between two nodes of collection, Viewers left out, from the source's right middle to the target's left middle.
+std::vector<Segment>
+wireSegments(const NodeCollectionPtr& collection)
+{
+    std::vector<Segment> ret;
+    const NodesList nodes = collection->getNodes();
+    for (const NodePtr& target : nodes) {
+        if (target->isEffectViewer()) {
+            continue;
+        }
+        double tx = 0., ty = 0., tw = 0., th = 0.;
+        target->getPosition(&tx, &ty);
+        MaterialNetworkLoader::nodeFootprint(target, &tw, &th);
+        for (int i = 0; i < target->getNInputs(); ++i) {
+            const NodePtr source = target->getInput(i);
+            if (!source || source->isEffectViewer() || (source->getGroup() != collection)) {
+                continue;
+            }
+            double sx = 0., sy = 0., sw = 0., sh = 0.;
+            source->getPosition(&sx, &sy);
+            MaterialNetworkLoader::nodeFootprint(source, &sw, &sh);
+            ret.push_back(Segment { source.get(), target.get(), sx + sw, sy + sh / 2., tx, ty + th / 2. });
+        }
+    }
+
+    return ret;
+}
+
+int
+orientation(double ax, double ay, double bx, double by, double cx, double cy)
+{
+    const double v = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+
+    return (v > 1e-9) ? 1 : ((v < -1e-9) ? -1 : 0);
+}
+
+int
+segmentCrossings(const std::vector<Segment>& segments)
+{
+    int count = 0;
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const Segment& a = segments[i];
+        for (std::size_t j = i + 1; j < segments.size(); ++j) {
+            const Segment& b = segments[j];
+            if ((a.source == b.source) || (a.target == b.target)) {
+                continue;
+            }
+            const bool apart = (orientation(a.x0, a.y0, a.x1, a.y1, b.x0, b.y0) * orientation(a.x0, a.y0, a.x1, a.y1, b.x1, b.y1) >= 0) || (orientation(b.x0, b.y0, b.x1, b.y1, a.x0, a.y0) * orientation(b.x0, b.y0, b.x1, b.y1, a.x1, a.y1) >= 0);
+            if (!apart) {
+                ++count;
+            }
+        }
+    }
+
+    return count;
+}
+
+// Expects every wire of each collection to run left to right; returns how many pairs of wires cross.
+int
+expectLeftToRightFlow(const std::vector<NodeCollectionPtr>& collections)
+{
+    int crossings = 0;
+    for (const NodeCollectionPtr& collection : collections) {
+        EXPECT_TRUE(collection != nullptr);
+        if (!collection) {
+            continue;
+        }
+        const std::vector<Segment> segments = wireSegments(collection);
+        for (const Segment& segment : segments) {
+            EXPECT_LE(segment.x0, segment.x1) << segment.source->getScriptName_mt_safe() << " -> " << segment.target->getScriptName_mt_safe();
+        }
+        crossings += segmentCrossings(segments);
+    }
+
+    return crossings;
 }
 
 // What a loaded node was read from, by kind; empty for a node the loader does not make.
@@ -437,6 +638,68 @@ TEST_F(MaterialNetworkLoaderTest, LoadsTheBlenderShape)
     EXPECT_TRUE(restored == baseline);
 }
 
+TEST(MaterialNetworkLoaderNames, NamesFromTheBase)
+{
+    EXPECT_EQ("mtlx_layer", MaterialNetworkLoader::loadedShaderName("mtlx_layer", "layer", "node_029", false));
+    EXPECT_EQ("mtlx_layer_node_029", MaterialNetworkLoader::loadedShaderName("mtlx_layer", "layer", "node_029", true));
+    EXPECT_EQ("mtlx_mix", MaterialNetworkLoader::loadedShaderName("mtlx_mix", "mix", "Mix1", false));
+    EXPECT_EQ("mtlx_surface", MaterialNetworkLoader::loadedShaderName("mtlx_surface", "surface", "Shader", false));
+    EXPECT_EQ("mtlx_dielectric_bsdf_Glossy", MaterialNetworkLoader::loadedShaderName("mtlx_dielectric_bsdf", "dielectric_bsdf", "Glossy", false));
+    EXPECT_EQ("mtlx_studio_ramp", MaterialNetworkLoader::loadedShaderName("mtlx_studio.ramp", "ramp", "ramp_2", false));
+    EXPECT_EQ("my_shader_v2", MaterialNetworkLoader::loadedShaderName("my:shader.v2", "my:shader.v2", "my_shader_v2", false));
+    EXPECT_EQ("Blank", MaterialNetworkLoader::loadedShaderName("", "", "Blank", false));
+}
+
+TEST_F(MaterialNetworkLoaderTest, NamesShadersByType)
+{
+    std::vector<std::string> first;
+    for (int pass = 0; pass < 2; ++pass) {
+        resetBuilder();
+        ASSERT_TRUE(_builder && _graph && _output);
+        const UsdStageRefPtr stage = inlineStage(kNamesStage);
+        ASSERT_TRUE((bool)stage);
+        const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, "/Names");
+        ASSERT_TRUE(description.read);
+        const MaterialNetworkLoader::LoadResult result = MaterialNetworkLoader::loadMaterialNetwork(description, _builder);
+        ASSERT_TRUE(result.loaded) << warningsText(result);
+
+        const std::vector<std::string> paths = {
+            "/Names/node_029",
+            "/Names/node_030",
+            "/Names/Mix",
+            "/Names/Glossy",
+            "/Names/node_031",
+            "/Names/Surface",
+        };
+        std::vector<std::string> names;
+        for (const std::string& path : paths) {
+            const std::map<std::string, NodePtr>::const_iterator found = result.nodes.find(path);
+            ASSERT_TRUE((found != result.nodes.end()) && (found->second != nullptr)) << path;
+            names.push_back(found->second->getScriptName_mt_safe());
+            EXPECT_EQ(names.back(), found->second->getLabel()) << path;
+        }
+        EXPECT_EQ("mtlx_layer_node_029", names[0]);
+        EXPECT_EQ("mtlx_layer_node_030", names[1]);
+        EXPECT_EQ("mtlx_mix", names[2]);
+        EXPECT_EQ("mtlx_dielectric_bsdf_Glossy", names[3]);
+        EXPECT_EQ("ND_studio_custom_float", names[4]);
+        EXPECT_EQ("mtlx_surface", names[5]);
+        EXPECT_TRUE(effectOf<ShaderPlaceholder>(result.nodes.at("/Names/node_031")) != nullptr);
+        if (pass == 0) {
+            first = names;
+        } else {
+            EXPECT_TRUE(first == names);
+        }
+    }
+
+    resetBuilder();
+    const MaterialNetworkLoader::LoadResult blender = load(kBlenderScene, "/Looks/Body");
+    ASSERT_TRUE(blender.loaded) << warningsText(blender);
+    EXPECT_EQ("mtlx_dielectric_bsdf_Glossy", blender.nodes.at("/Looks/Body/NodeGraphs/Glossy")->getScriptName_mt_safe());
+    EXPECT_EQ("mtlx_mix", blender.nodes.at("/Looks/Body/NodeGraphs/Mix")->getScriptName_mt_safe());
+    EXPECT_EQ("NodeGraphs", blender.nodes.at(kGraph)->getScriptName_mt_safe());
+}
+
 TEST_F(MaterialNetworkLoaderTest, LaysOutWithoutOverlaps)
 {
     const MaterialNetworkLoader::LoadResult result = load(kBlenderScene, "/Looks/Body");
@@ -485,6 +748,36 @@ TEST_F(MaterialNetworkLoaderTest, LaysOutWithoutOverlaps)
     group->getPosition(&groupX, &y);
     EXPECT_LT(surfaceX, outputX);
     EXPECT_LT(groupX, surfaceX);
+}
+
+TEST_F(MaterialNetworkLoaderTest, WiresRunLeftToRight)
+{
+    const MaterialNetworkLoader::LoadResult blender = load(kBlenderScene, "/Looks/Body");
+    ASSERT_TRUE(blender.loaded) << warningsText(blender);
+    EXPECT_EQ(0, expectLeftToRightFlow(loadedCollections(_graph, blender)));
+
+    resetBuilder();
+    const UsdStageRefPtr stage = inlineStage(kFlowStage);
+    ASSERT_TRUE((bool)stage);
+    const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, "/Flow");
+    ASSERT_TRUE(description.read);
+    const MaterialNetworkLoader::LoadResult result = MaterialNetworkLoader::loadMaterialNetwork(description, _builder);
+    ASSERT_TRUE(result.loaded) << warningsText(result);
+    ASSERT_TRUE(result.nodes.count("/Flow/Graph") && result.nodes.count("/Flow/Shared") && result.nodes.count("/Flow/Chain"));
+    EXPECT_EQ(result.nodes.at("/Flow/Shared").get(), inputAt(result.nodes.at("/Flow/Chain"), "in1").get());
+    int parameters = 0;
+    for (const NodePtr& node : result.created) {
+        parameters += effectOf<ShaderParameter>(node) ? 1 : 0;
+    }
+    EXPECT_EQ(2, parameters);
+    const std::vector<NodeCollectionPtr> collections = loadedCollections(_graph, result);
+    EXPECT_EQ(3u, collections.size());
+    // Wires are drawn straight across the columns they skip, so they can cross where the layered
+    // order has no crossing; the bound allows for that.
+    const int kFlowCrossings = 2;
+    const int crossings = expectLeftToRightFlow(collections);
+    EXPECT_LE(crossings, kFlowCrossings);
+    std::cout << "[ INFO     ] WiresRunLeftToRight: " << crossings << " crossings in the inline stage\n";
 }
 
 TEST_F(MaterialNetworkLoaderTest, KeepsWhatTheNodesCannotShow)

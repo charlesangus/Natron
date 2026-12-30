@@ -33,8 +33,8 @@
 #include <pxr/base/tf/stringUtils.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
-#include <deque>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -67,6 +67,7 @@
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
+#include "Engine/Nodes/Scene/Shaders/NetworkLayout.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
@@ -642,6 +643,11 @@ namespace {
         MtlxShaderNode* mtlx = nullptr;
         ShaderPlaceholder* placeholder = nullptr;
         int variant = -1;
+        // The plug-in of the variant, empty for a placeholder, and its nodedef's node.
+        std::string pluginId;
+        std::string nodeString;
+        // Another shader of the same scope would get the same base name.
+        bool sharedBase = false;
         // The inputs a wire lands on, in wire order.
         std::vector<std::string> connected;
         // The source property of each connected input.
@@ -712,6 +718,7 @@ namespace {
         }
 
         void createNodes();
+        void resolveShader(LoadedShader* loaded);
         void createShader(LoadedShader* loaded);
         void addNode(const SdfPath& scope,
                      const NodePtr& node);
@@ -909,13 +916,16 @@ namespace {
         _result->created.push_back(node);
     }
 
+    std::string
+    loadedBase(const LoadedShader& loaded)
+    {
+        return loaded.pluginId.empty() ? loaded.shader->id.GetString() : loaded.pluginId;
+    }
+
     void
-    Loader::createShader(LoadedShader* loaded)
+    Loader::resolveShader(LoadedShader* loaded)
     {
         const Shader& shader = *loaded->shader;
-        const SdfPath scopePath = scopeOfShader(shader);
-        const NodeCollectionPtr collection = _scopes[scopePath].collection;
-        std::string pluginId;
         if (shader.hasNodeDef && !shader.id.IsEmpty()) {
             const std::string wanted = shader.currentNodeDef.empty() ? shader.id.GetString() : shader.currentNodeDef;
             const MaterialX::NodeDefPtr nodeDef = _library.nodeDef(wanted);
@@ -926,7 +936,8 @@ namespace {
                     const std::string& id = (*variants)[i].layout.getShaderId();
                     if ((id == wanted) || (id == qualified)) {
                         loaded->variant = (int)i;
-                        pluginId = (*variants)[i].layout.pluginId;
+                        loaded->pluginId = (*variants)[i].layout.pluginId;
+                        loaded->nodeString = nodeDef->getNodeString();
                         break;
                     }
                 }
@@ -935,8 +946,20 @@ namespace {
                 warn(tr("%1: no node makes %2; it is loaded as a placeholder.").arg(qText(shader.path.GetString())).arg(qText(wanted)));
             }
         }
-        if (!pluginId.empty()) {
-            loaded->node = createLoadedNode(_app, pluginId, collection, shader.path.GetName());
+        if (loaded->pluginId.empty()) {
+            loaded->nodeString = shader.id.GetString();
+        }
+    }
+
+    void
+    Loader::createShader(LoadedShader* loaded)
+    {
+        const Shader& shader = *loaded->shader;
+        const SdfPath scopePath = scopeOfShader(shader);
+        const NodeCollectionPtr collection = _scopes[scopePath].collection;
+        const std::string primName = shader.path.GetName();
+        if (!loaded->pluginId.empty()) {
+            loaded->node = createLoadedNode(_app, loaded->pluginId, collection, loadedShaderName(loaded->pluginId, loaded->nodeString, primName, loaded->sharedBase));
             loaded->mtlx = effectOf<MtlxShaderNode>(loaded->node);
             if (loaded->node && !loaded->mtlx) {
                 loaded->node->destroyNode(true, false);
@@ -945,7 +968,7 @@ namespace {
         }
         if (!loaded->node) {
             loaded->variant = -1;
-            loaded->node = createLoadedNode(_app, PLUGINID_NATRON_SHADERPLACEHOLDER, collection, shader.path.GetName());
+            loaded->node = createLoadedNode(_app, PLUGINID_NATRON_SHADERPLACEHOLDER, collection, loadedShaderName(shader.id.GetString(), shader.id.GetString(), primName, loaded->sharedBase));
             loaded->placeholder = effectOf<ShaderPlaceholder>(loaded->node);
         }
         if (!loaded->node) {
@@ -987,13 +1010,22 @@ namespace {
         }
 
         _shaders.reserve(_description.shaders.size());
+        std::map<std::pair<SdfPath, std::string>, int> baseCounts;
         for (const Shader& shader : _description.shaders) {
             LoadedShader loaded;
             loaded.shader = &shader;
             _shaders.push_back(loaded);
             if (_scopes[scopeOfShader(shader)].collection) {
-                createShader(&_shaders.back());
+                resolveShader(&_shaders.back());
+                ++baseCounts[std::make_pair(scopeOfShader(shader), loadedShaderBase(loadedBase(_shaders.back())))];
             }
+        }
+        for (LoadedShader& loaded : _shaders) {
+            if (!_scopes[scopeOfShader(*loaded.shader)].collection) {
+                continue;
+            }
+            loaded.sharedBase = baseCounts[std::make_pair(scopeOfShader(*loaded.shader), loadedShaderBase(loadedBase(loaded)))] > 1;
+            createShader(&loaded);
         }
 
         for (const SdfPath& path : _graphOrder) {
@@ -1669,106 +1701,101 @@ namespace {
     Loader::layoutScope(const SdfPath& path,
                         const Scope& scope)
     {
-        std::vector<NodePtr> sinks;
-        double anchorX = 0.;
-        double anchorY = 0.;
-        if (path.IsEmpty()) {
+        std::vector<NodePtr> nodes;
+        std::unordered_map<const Node*, int> index;
+        const auto add = [&nodes, &index](const NodePtr& node) {
+            if (node && index.emplace(node.get(), (int)nodes.size()).second) {
+                nodes.push_back(node);
+            }
+        };
+        const bool top = path.IsEmpty();
+        if (top) {
+            add(_output);
+        }
+        for (const NodePtr& node : scope.nodes) {
+            add(node);
+        }
+        if (nodes.empty()) {
+            return;
+        }
+
+        NetworkLayout::Input input;
+        input.columnGap = kColumnGap;
+        input.rowGap = kRowGap;
+        input.blockGap = 2. * kRowGap;
+        input.widths.resize(nodes.size());
+        input.heights.resize(nodes.size());
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            nodeFootprint(nodes[i], &input.widths[i], &input.heights[i]);
+        }
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            const int inputs = nodes[i]->getNInputs();
+            for (int port = 0; port < inputs; ++port) {
+                const NodePtr upstream = nodes[i]->getInput(port);
+                const std::unordered_map<const Node*, int>::const_iterator found = upstream ? index.find(upstream.get()) : index.end();
+                if (found != index.end()) {
+                    NetworkLayout::Edge edge;
+                    edge.source = found->second;
+                    edge.target = (int)i;
+                    edge.port = port;
+                    input.edges.push_back(edge);
+                }
+            }
+        }
+        if (top) {
             if (_output) {
-                sinks.push_back(_output);
-                _output->getPosition(&anchorX, &anchorY);
+                input.pinnedRight.push_back(index.at(_output.get()));
+                double x = 0.;
+                double y = 0.;
+                _output->getPosition(&x, &y);
+                input.anchorX = x + input.widths[input.pinnedRight.back()];
+                input.anchorY = y;
             }
-        } else {
-            for (const std::pair<const std::string, NodePtr>& entry : scope.groupOutputs) {
-                sinks.push_back(entry.second);
+        } else if (scope.graph) {
+            for (const Input& graphInput : scope.graph->inputs) {
+                const std::map<std::string, NodePtr>::const_iterator found = scope.groupInputs.find(graphInput.name.GetString());
+                if ((found != scope.groupInputs.end()) && index.count(found->second.get())) {
+                    input.pinnedLeft.push_back(index.at(found->second.get()));
+                }
+            }
+            for (const Output& graphOutput : scope.graph->outputs) {
+                const std::map<std::string, NodePtr>::const_iterator found = scope.groupOutputs.find(graphOutput.name.GetString());
+                if ((found != scope.groupOutputs.end()) && index.count(found->second.get())) {
+                    input.pinnedRight.push_back(index.at(found->second.get()));
+                    input.anchorX = std::max(input.anchorX, input.widths[input.pinnedRight.back()]);
+                }
             }
         }
 
-        std::unordered_map<const Node*, int> column;
-        std::unordered_set<const Node*> members;
-        for (const NodePtr& node : scope.nodes) {
-            members.insert(node.get());
-        }
-        std::vector<std::vector<NodePtr>> columns(1);
-        std::deque<NodePtr> queue;
-        for (const NodePtr& sink : sinks) {
-            if (column.emplace(sink.get(), 0).second) {
-                columns[0].push_back(sink);
-                queue.push_back(sink);
-            }
-        }
-        while (!queue.empty()) {
-            const NodePtr node = queue.front();
-            queue.pop_front();
-            const int next = column[node.get()] + 1;
-            const int inputs = node->getNInputs();
-            for (int i = 0; i < inputs; ++i) {
-                const NodePtr input = node->getInput(i);
-                if (!input || !members.count(input.get()) || !column.emplace(input.get(), next).second) {
-                    continue;
-                }
-                if ((int)columns.size() <= next) {
-                    columns.resize(next + 1);
-                }
-                columns[next].push_back(input);
-                queue.push_back(input);
-            }
-        }
-        std::vector<NodePtr> unreached;
-        for (const NodePtr& node : scope.nodes) {
-            if (!column.count(node.get())) {
-                unreached.push_back(node);
-            }
-        }
-        if (!unreached.empty()) {
-            columns.push_back(unreached);
-        }
-
-        // The Output keeps its place; every column left of it is one node wide plus a gap.
+        const NetworkLayout::Result laidOut = NetworkLayout::layout(input);
         struct Box {
             double x0, y0, x1, y1;
         };
         std::vector<Box> placed;
-        double sinksBottom = anchorY;
-        double right = anchorX;
-        for (std::size_t c = 0; c < columns.size(); ++c) {
-            double width = 0.;
-            std::vector<std::pair<double, double>> sizes;
-            sizes.reserve(columns[c].size());
-            for (const NodePtr& node : columns[c]) {
-                double w = 0.;
-                double h = 0.;
-                nodeFootprint(node, &w, &h);
-                sizes.emplace_back(w, h);
-                width = std::max(width, w);
+        double sinksLeft = input.anchorX;
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            double x = laidOut.x[i];
+            double y = laidOut.y[i];
+            // The Output keeps its place.
+            if (top && (nodes[i] == _output)) {
+                nodes[i]->getPosition(&x, &y);
+            } else {
+                nodes[i]->setPosition(x, y);
             }
-            const bool keepsPlace = (c == 0) && path.IsEmpty();
-            const double x = (c == 0) ? anchorX : (right - kColumnGap - width);
-            double y = anchorY;
-            for (std::size_t i = 0; i < columns[c].size(); ++i) {
-                double nodeX = x;
-                double nodeY = y;
-                if (keepsPlace) {
-                    columns[c][i]->getPosition(&nodeX, &nodeY);
-                } else {
-                    columns[c][i]->setPosition(x, y);
-                }
-                placed.push_back(Box { nodeX, nodeY, nodeX + sizes[i].first, nodeY + sizes[i].second });
-                y += sizes[i].second + kRowGap;
-                if (c == 0) {
-                    sinksBottom = std::max(sinksBottom, nodeY + sizes[i].second + kRowGap);
-                }
+            placed.push_back(Box { x, y, x + input.widths[i], y + input.heights[i] });
+            if ((laidOut.block[i] == 0) && (laidOut.layer[i] == 0)) {
+                sinksLeft = std::min(sinksLeft, x);
             }
-            right = (c == 0) ? anchorX : x;
         }
 
         // The graph's Viewer sits where its builder put it, below the Output's drawn size, which
         // the footprints above may exceed; one they cover goes below the Output column, under
-        // which nothing is laid out.
+        // anything laid out there.
         if (!scope.collection) {
             return;
         }
         for (const NodePtr& node : scope.collection->getNodes()) {
-            if (!node->isEffectViewer() || members.count(node.get()) || column.count(node.get())) {
+            if (!node->isEffectViewer() || index.count(node.get())) {
                 continue;
             }
             double x = 0.;
@@ -1777,17 +1804,26 @@ namespace {
             double h = 0.;
             node->getPosition(&x, &y);
             nodeFootprint(node, &w, &h);
-            bool covered = false;
-            for (const Box& box : placed) {
-                if ((x < box.x1) && (box.x0 < x + w) && (y < box.y1) && (box.y0 < y + h)) {
-                    covered = true;
-                    break;
+            const auto coveringBottom = [&placed, w, h](double atX, double atY) {
+                double bottom = -std::numeric_limits<double>::infinity();
+                for (const Box& box : placed) {
+                    if ((atX < box.x1) && (box.x0 < atX + w) && (atY < box.y1) && (box.y0 < atY + h)) {
+                        bottom = std::max(bottom, box.y1);
+                    }
                 }
+
+                return bottom;
+            };
+            if (coveringBottom(x, y) == -std::numeric_limits<double>::infinity()) {
+                continue;
             }
-            if (covered) {
-                node->setPosition(anchorX, sinksBottom);
-                sinksBottom += h + kRowGap;
+            x = sinksLeft;
+            y = input.anchorY;
+            for (double bottom = coveringBottom(x, y); bottom != -std::numeric_limits<double>::infinity(); bottom = coveringBottom(x, y)) {
+                y = bottom + kRowGap;
             }
+            node->setPosition(x, y);
+            placed.push_back(Box { x, y, x + w, y + h });
         }
     } // Loader::layoutScope
 
@@ -2253,6 +2289,64 @@ loadMaterialNetwork(const MaterialDescription& description,
                     const NodePtr& builder)
 {
     return loadMaterialNetwork(description, builder, MtlxLibrary::standard());
+}
+
+namespace {
+
+    std::string
+    folded(const std::string& text)
+    {
+        std::string ret;
+        for (char c : text) {
+            const unsigned char u = (unsigned char)c;
+            if ((c == '_') || std::isdigit(u)) {
+                continue;
+            }
+            ret.push_back((char)std::tolower(u));
+        }
+
+        return ret;
+    }
+
+    bool
+    isGenericPrimName(const std::string& primName,
+                      const std::string& base,
+                      const std::string& nodeString)
+    {
+        const std::string name = folded(primName);
+
+        return name.empty() || (name == "node") || (name == "shader") || (folded(nodeString).find(name) != std::string::npos) || (name == folded(base));
+    }
+
+} // anonymous namespace
+
+std::string
+loadedShaderBase(const std::string& base)
+{
+    std::string ret;
+    ret.reserve(base.size());
+    for (char c : base) {
+        ret.push_back((std::isalnum((unsigned char)c) || (c == '_')) ? c : '_');
+    }
+
+    return ret;
+}
+
+std::string
+loadedShaderName(const std::string& base,
+                 const std::string& nodeString,
+                 const std::string& primName,
+                 bool shared)
+{
+    const std::string safeBase = loadedShaderBase(base);
+    if (safeBase.empty()) {
+        return primName;
+    }
+    if (!shared && isGenericPrimName(primName, safeBase, nodeString)) {
+        return safeBase;
+    }
+
+    return primName.empty() ? safeBase : (safeBase + "_" + loadedShaderBase(primName));
 }
 
 void

@@ -1234,6 +1234,7 @@ future core work has solid ground to build on.
 | M1169 | Node Load Failure Crash | todo |  |  |  |  |  | [M1169-node-load-failure-crash.md](PLAN/MILESTONES/M1169-node-load-failure-crash.md) |
 | M1170 | Set Overlay Key Memo And Cycle Key | todo |  |  |  |  |  | [M1170-set-overlay-key-memo-and-cycle-key.md](PLAN/MILESTONES/M1170-set-overlay-key-memo-and-cycle-key.md) |
 | M1171 | Reset Keeps Other Projects' Stamps | todo |  |  |  |  |  | [M1171-reset-keeps-other-projects-stamps.md](PLAN/MILESTONES/M1171-reset-keeps-other-projects-stamps.md) |
+| M1172 | GUI Scripts Read Time-Sampled Geometry | todo |  |  |  |  |  | [M1172-gui-scripts-read-time-sampled-geometry.md](PLAN/MILESTONES/M1172-gui-scripts-read-time-sampled-geometry.md) |
 | M1168 | Gate Flakes Round 5 | todo |  |  |  |  |  | [M1168-gate-flakes-round-5.md](PLAN/MILESTONES/M1168-gate-flakes-round-5.md) |
 
 # Epics

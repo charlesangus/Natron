@@ -38,6 +38,10 @@
 #                              status is the parallel run's. With GTEST_SHUFFLE
 #                              or GTEST_REPEAT set the re-run is diagnostic only
 #                              and the status always stays the parallel run's.
+#                              Above 1, with Tests/ctest-costs.tsv present, the run
+#                              first writes Testing/Temporary/CTestCostData.txt
+#                              (ctest-costs.py costdata) so ctest starts the
+#                              longest suites first; a failure there only warns.
 #                              Forwarded into the container when set.
 #   NATRON_CTEST_REGEX      -> ctest only: run just the ctest entries matching
 #                              this regex (`ctest -R`, one entry per gtest
@@ -367,6 +371,13 @@ case "${SUBCOMMAND}" in
             rm -f "${BUILD_DIR}/Testing/stall-logs/"*.log
         fi
         mkdir -p "${NATRON_TEST_STALL_LOG_DIR}" "${BUILD_DIR}/Testing/Temporary"
+        if (( CTEST_JOBS > 1 )) && [[ -f "${REPO_ROOT}/Tests/ctest-costs.tsv" ]]; then
+            # Ordering only: ctest runs fine without the file, so a failure must not fail the run.
+            if ! python3 "${SCRIPT_DIR}/ctest-costs.py" costdata --build-dir "${BUILD_DIR}" \
+                    --table "${REPO_ROOT}/Tests/ctest-costs.tsv"; then
+                echo "::warning::test.sh: could not write ctest cost data; tests run in default order"
+            fi
+        fi
         export NATRON_TEST_STALL_LOG_DIR
         # A directory set by the caller is shared by every run in its step, so only the logs
         # written since this run began are this run's.

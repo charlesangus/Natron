@@ -116,6 +116,18 @@ public:
      **/
     quint64 getGestureKey() const;
 
+    /**
+     * @brief Takes other's type, decimals, increment and range, so this box steps, bounds and
+     * displays values as other does.
+     **/
+    void copyStepsAndRangeFrom(const SpinBox& other);
+
+    /**
+     * @brief Sets the value and emits valueChanged() with getGestureKey() reporting gestureKey, as
+     * if the edit had been made in this box.
+     **/
+    void setValueAsEdit(double d, quint64 gestureKey);
+
 protected:
 
     void increment(int delta, int shift);

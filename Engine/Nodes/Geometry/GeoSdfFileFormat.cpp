@@ -64,6 +64,8 @@ const char* const kPluginName = "natronGeo";
 const char* const kRootArgument = "root";
 const char* const kPackedArgument = "packed";
 const char* const kConsumerArgument = "consumer";
+// Between the owner and the name of a sampledKey().
+const char kSampledSeparator = '+';
 
 // The registry entry of key as served to consumer; a consumer's entries sort right after the key's
 // own, so lower_bound(key) finds every entry of a key.
@@ -141,6 +143,13 @@ struct Registry {
     std::map<std::string, Provider> providers;
     std::map<std::string, GeoUsdInputSceneConstPtr> inputScenes;
     std::map<std::string, GeoUsdConvertOptions> options;
+    // What each owner's samplers serve, by owner.
+    struct OwnedSamplers {
+        GeoLayers::Sampler keys;
+        std::string layer;
+        GeoLayers::Sampler layerSampler;
+    };
+    std::map<std::string, OwnedSamplers> samplers;
     U64 generation = 0;
 };
 
@@ -547,6 +556,103 @@ removeProvider(const std::string& key,
     r.options.erase(servedKey(key, consumer));
 }
 
+std::string
+sampledKey(const std::string& owner,
+           const std::string& name)
+{
+    return owner + kSampledSeparator + name;
+}
+
+void
+setSampler(const std::string& owner,
+           Sampler sampler)
+{
+    Registry& r = registry();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    r.samplers[owner].keys = std::move(sampler);
+}
+
+void
+setLayerSampler(const std::string& owner,
+                const std::string& identifier,
+                Sampler sampler)
+{
+    Registry& r = registry();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    Registry::OwnedSamplers& owned = r.samplers[owner];
+    owned.layer = identifier;
+    owned.layerSampler = std::move(sampler);
+}
+
+void
+removeSamplers(const std::string& owner)
+{
+    Registry& r = registry();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    r.samplers.erase(owner);
+}
+
+bool
+sampledLayer(const std::string& identifier,
+             const std::vector<double>& frames,
+             const std::vector<double>& timeCodes,
+             int view,
+             const std::function<bool()>& aborted,
+             PXR_NS::SdfLayerRefPtr* layer,
+             std::string* errorMessage)
+{
+    *layer = SdfLayerRefPtr();
+    std::string layerPath;
+    SdfLayer::FileFormatArguments args;
+    std::string key;
+    std::string owner;
+    std::string name = identifier;
+    if (SdfLayer::SplitIdentifier(identifier, &layerPath, &args) && keyFromPath(layerPath, &key)) {
+        const std::size_t separator = key.find(kSampledSeparator);
+        if (separator == std::string::npos) {
+            return true;
+        }
+        owner = key.substr(0, separator);
+        name = key.substr(separator + 1);
+    }
+    Sampler sampler;
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> lock(r.mutex);
+        if (!owner.empty()) {
+            const auto it = r.samplers.find(owner);
+            if (it != r.samplers.end()) {
+                sampler = it->second.keys;
+            }
+        } else {
+            for (const std::pair<const std::string, Registry::OwnedSamplers>& owned : r.samplers) {
+                if (owned.second.layerSampler && (owned.second.layer == identifier)) {
+                    sampler = owned.second.layerSampler;
+                    break;
+                }
+            }
+            if (!sampler) {
+                return true;
+            }
+        }
+    }
+    if (!sampler) {
+        *errorMessage = "The geometry of " + identifier + " varies with time, but no node serves it any more, so it cannot be sampled over the frame range";
+
+        return false;
+    }
+    // Outside the lock: sampling renders the geometry, whose nodes serve layers of their own.
+    *layer = sampler(name, frames, timeCodes, view, aborted, errorMessage);
+    if (*layer) {
+        return true;
+    }
+    if (errorMessage->empty() && !(aborted && aborted())) {
+        *errorMessage = "The geometry of " + identifier + " could not be sampled over the frame range";
+    }
+
+    return false;
+}
+
 void
 setConvertOptions(const std::string& key,
                   const GeoUsdConvertOptions& options,
@@ -804,6 +910,16 @@ refresh(const std::string& identifier,
     }
 
     return true;
+}
+
+bool
+isLayerIdentifier(const std::string& identifier)
+{
+    std::string layerPath;
+    SdfLayer::FileFormatArguments args;
+    std::string key;
+
+    return SdfLayer::SplitIdentifier(identifier, &layerPath, &args) && keyFromPath(layerPath, &key);
 }
 
 bool

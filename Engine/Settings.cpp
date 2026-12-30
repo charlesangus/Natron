@@ -1420,6 +1420,11 @@ Settings::initializeKnobsViewers()
                                      "finishes just after the cue appears does not make it flicker. Nothing is drawn during playback."));
     _viewersTab->addKnob(_staleCueHold);
 
+    _viewerMessagesCollapsed = AppManager::createKnob<KnobBool>(this, tr("Viewer Messages Collapsed"));
+    _viewerMessagesCollapsed->setName("viewerMessagesCollapsed");
+    _viewerMessagesCollapsed->setHintToolTip(tr("New viewers show node warnings and errors as one summary line; click it to expand."));
+    _viewersTab->addKnob(_viewerMessagesCollapsed);
+
     _autoProxyWhenScrubbingTimeline = AppManager::createKnob<KnobBool>(this, tr("Auto Proxy Scrubbing"));
     _autoProxyWhenScrubbingTimeline->setName("autoProxyScrubbing");
     _autoProxyWhenScrubbingTimeline->setHintToolTip(tr("When checked, the viewer drafts while the timeline is scrubbed or a "
@@ -1955,6 +1960,17 @@ Settings::initializeKnobsNodeGraph()
         }
     }
 
+    _verticalInputNames = AppManager::createKnob<KnobChoice>(this, tr("Vertical Input Names"));
+    _verticalInputNames->setName("verticalInputNames");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("always", "Always", tr("The names of the unconnected inputs are always shown, past their connectors.").toStdString()));
+        entries.push_back(ChoiceOption("hover", "Hover", tr("The name of a connector is shown while the pointer is over it.").toStdString()));
+        _verticalInputNames->populateChoices(entries);
+    }
+    _verticalInputNames->setHintToolTip(tr("When the nodes drawn in the Flow (vertical) style show the names of their unconnected inputs. "
+                                           "The Ports style always shows the names of its ports."));
+    _nodegraphTab->addKnob(_verticalInputNames);
     _shapedNodeIconPlacement = AppManager::createKnob<KnobChoice>(this, tr("Shaped Node Icon Placement"));
     _shapedNodeIconPlacement->setName("shapedNodeIconPlacement");
     {
@@ -2377,6 +2393,7 @@ Settings::setDefaultValues()
     _staleCueStyle->setDefaultValue((int)eStaleCueStyleCornerDot);
     _staleCueDelay->setDefaultValue(400);
     _staleCueHold->setDefaultValue(500);
+    _viewerMessagesCollapsed->setDefaultValue(false);
     _autoProxyWhenScrubbingTimeline->setDefaultValue(true);
     _autoProxyLevel->setDefaultValue(1);
     _viewerMipRounding->setDefaultValue(0);
@@ -2431,6 +2448,7 @@ Settings::setDefaultValues()
     _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
     _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
+    _verticalInputNames->setDefaultValue((int)eVerticalInputNamesHover);
     _shapedNodeIconPlacement->setDefaultValue((int)eShapedNodeIconPlacementCentred);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
@@ -3278,6 +3296,12 @@ StaleCueStyleEnum
 Settings::getStaleCueStyle() const
 {
     return (StaleCueStyleEnum)_staleCueStyle->getValue();
+}
+
+bool
+Settings::isViewerMessagesCollapsed() const
+{
+    return _viewerMessagesCollapsed->getValue();
 }
 
 int
@@ -4538,6 +4562,12 @@ Settings::PipeShapeEnum
 Settings::getPipeShape() const
 {
     return (PipeShapeEnum)_pipeShape->getValue();
+}
+
+Settings::VerticalInputNamesEnum
+Settings::getVerticalInputNames() const
+{
+    return (VerticalInputNamesEnum)_verticalInputNames->getValue();
 }
 
 Settings::NodeStyleEnum

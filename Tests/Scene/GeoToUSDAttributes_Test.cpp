@@ -1420,3 +1420,42 @@ TEST(GeoToUSDAttributes, AncestorPrototypesPathWarnsAndFallsBack)
     const SdfLayerRefPtr layer = authoredBy(convert);
     EXPECT_TRUE(layer->HasSpec(SdfPath("/inst/deep/Prototypes/proto_0")));
 }
+
+namespace {
+// A quad with Cd on its points and a colour named @p vertexName on its vertices.
+GeoDetailConstPtr
+quadWithPointAndVertexColours(const char* vertexName)
+{
+    GeoDetailBuilder b(*quadAt(0.));
+    GeoAttribute& points = addAttribute(b, eGeoAttribClassPoint, "Cd", eGeoStorageFloat32, 3);
+    GeoAttribute& vertices = addAttribute(b, eGeoAttribClassVertex, vertexName, eGeoStorageFloat32, 3);
+    for (std::size_t i = 0; i < 4; ++i) {
+        const float p[3] = { 1.f, 0.f, 0.f };
+        const float v[3] = { 0.f, 0.25f * float(i), 1.f };
+        points.setTuple<float>(i, std::span<const float>(p, 3));
+        vertices.setTuple<float>(i, std::span<const float>(v, 3));
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+} // anonymous namespace
+
+TEST(GeoToUSDAttributes, AnAttributeOnVerticesAndPointsExportsItsVerticesWithoutAWarning)
+{
+    GeoUsdConvertOptions options;
+    options.pathAttributes = { "path" };
+    const GeoUsdConvert convert(quadWithPointAndVertexColours("Cd"), options);
+    EXPECT_FALSE(hasWarning(convert, "already fills"));
+    const SdfLayerRefPtr layer = authoredBy(convert);
+    const SdfAttributeSpecHandle colour = layer->GetAttributeAtPath(meshProperty("primvars:displayColor"));
+    ASSERT_TRUE(bool(colour));
+    EXPECT_EQ(TfToken("faceVarying"), colour->GetField(TfToken("interpolation")).GetWithDefault<TfToken>());
+}
+
+TEST(GeoToUSDAttributes, TwoAttributesFillingOnePropertyStillWarn)
+{
+    GeoUsdConvertOptions options;
+    options.pathAttributes = { "path" };
+    const GeoUsdConvert convert(quadWithPointAndVertexColours("displayColor"), options);
+    EXPECT_TRUE(hasWarning(convert, "already fills"));
+}

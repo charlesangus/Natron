@@ -29,6 +29,7 @@
 #include <numbers>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1190,7 +1191,156 @@ frontSemiDiameter(const Prescription& lens)
     return lens.surfaces[0].semiDiameter > 0. ? lens.surfaces[0].semiDiameter : 20.;
 }
 
+struct SpotRay {
+    double weight = 0.;
+    double x = 0., y = 0.;
+    // Change of x and y per mm along z.
+    double slopeX = 0., slopeY = 0.;
+};
+
+bool
+passesLens(const TraceResult& r)
+{
+    return r.valid && r.rrel <= 1. && std::hypot(r.stopX, r.stopY) <= 1.;
+}
+
+SpotRay
+spotRay(const TraceResult& r,
+        double weight)
+{
+    return SpotRay { weight, r.ray.position.x, r.ray.position.y, r.ray.direction.x / r.ray.direction.z, r.ray.direction.y / r.ray.direction.z };
+}
+
+// The RMS distance from the rays' centroid, in mm, on the plane where that is least.
+double
+refocusedSpot(const std::vector<SpotRay>& rays)
+{
+    SpotRay mean;
+    for (const SpotRay& r : rays) {
+        mean.weight += r.weight;
+        mean.x += r.weight * r.x;
+        mean.y += r.weight * r.y;
+        mean.slopeX += r.weight * r.slopeX;
+        mean.slopeY += r.weight * r.slopeY;
+    }
+    double positions = 0., products = 0., slopes = 0.;
+    for (const SpotRay& r : rays) {
+        const double x = r.x - mean.x / mean.weight, y = r.y - mean.y / mean.weight;
+        const double u = r.slopeX - mean.slopeX / mean.weight, v = r.slopeY - mean.slopeY / mean.weight;
+        positions += r.weight * (x * x + y * y);
+        products += r.weight * (x * u + y * v);
+        slopes += r.weight * (u * u + v * v);
+    }
+
+    return std::sqrt(std::max(0., positions - products * products / slopes) / mean.weight);
+}
+
+struct CorrectedLens {
+    std::string id;
+    // Of the oblique beam.
+    double degrees = 0.;
+    // The widest oblique spot, in mm.
+    double spotLimit = 0.;
+    // Surface numbers from 1, and the number of terms each has, counting from r^1.
+    std::vector<std::pair<int, size_t>> termCounts;
+};
+
 } // namespace
+
+// Terms filed under the wrong powers still parse and trace, but the lens no longer focuses.
+TEST(OpticsTrace, BundledExtendedAspheresFocus)
+{
+    // On the axis a zoom's beam is too narrow to show wrong powers on the large front asphere, and at
+    // 10 degrees they still give only 0.01 mm. The Touit passes no light at 20 degrees.
+    const std::vector<CorrectedLens> corrected = {
+        { "Sigma/Sigma 12-24mm F4 DG HSM A", 20., 0.01, { { 5, 12 }, { 6, 12 }, { 27, 10 }, { 28, 10 } } },
+        { "Sigma/Sigma 14-24mm F2.8 DG DN A", 20., 0.01, { { 5, 20 }, { 6, 20 }, { 31, 20 }, { 32, 20 } } },
+        { "Sigma/Sigma 14-24mm F2.8 DG HSM Art", 20., 0.01, { { 5, 16 }, { 6, 16 }, { 28, 16 }, { 29, 16 } } },
+        { "Zeiss/Zeiss Touit 2.8 50M", 10., 0.035, { { 7, 15 } } },
+    };
+    LensDatabase database(kArchive);
+    std::mt19937 random(1);
+    int lenses = 0, correctedLenses = 0;
+    double worst = 0.;
+    std::string worstLens;
+    for (const LensInfo& info : database.lenses()) {
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database.prescription(info.id, &lens, &error)) << error;
+        if (std::none_of(lens.surfaces.begin(), lens.surfaces.end(), [](const Surface& s) { return s.type == SurfaceType::ExtendedAsphere || s.type == SurfaceType::ExtendedOddAsphere; })) {
+            continue;
+        }
+        ++lenses;
+        const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+        const double semi = frontSemiDiameter(lens);
+        std::vector<SpotRay> rays;
+        int lit = 0;
+        double beam = 0.;
+        for (int k = 0; k < 1000; ++k) {
+            const double height = semi * (k + 0.5) / 1000.;
+            const TraceResult r = system.traceSequential(system.rayAtFrontSurface(height, 0., Vec3 { 0., 0., 1. }), 0);
+            if (!passesLens(r)) {
+                continue;
+            }
+            ++lit;
+            beam = height;
+            const SpotRay ray = spotRay(r, height);
+            // The ray at -height, so that the centroid is on the axis.
+            rays.push_back(ray);
+            rays.push_back(SpotRay { ray.weight, -ray.x, -ray.y, -ray.slopeX, -ray.slopeY });
+        }
+        EXPECT_GE(lit, 20) << info.id;
+        if (lit < 20) {
+            continue;
+        }
+        const double spot = refocusedSpot(rays);
+        EXPECT_LT(spot, 0.05) << info.id << " on axis";
+        if (spot > worst) {
+            worst = spot;
+            worstLens = info.id;
+        }
+
+        const auto expected = std::find_if(corrected.begin(), corrected.end(), [&info](const CorrectedLens& c) { return c.id == info.id; });
+        if (expected == corrected.end()) {
+            continue;
+        }
+        ++correctedLenses;
+        // A lost last term can be too small to widen the spot.
+        for (const auto& [number, terms] : expected->termCounts) {
+            ASSERT_LE((size_t)number, lens.surfaces.size()) << info.id;
+            const Surface& s = lens.surfaces[number - 1];
+            EXPECT_EQ(s.type, SurfaceType::ExtendedOddAsphere) << info.id << " surface " << number;
+            EXPECT_EQ(s.coefficients.size(), terms) << info.id << " surface " << number;
+            EXPECT_NE(s.coefficient(terms - 1), 0.) << info.id << " surface " << number;
+        }
+        // Far enough for the rays through the lens to be parallel.
+        const double distance = 1e6, angle = expected->degrees * std::numbers::pi / 180.;
+        const Vec3 origin { distance * std::tan(angle), 0., -distance };
+        double x = 0., y = 0.;
+        EXPECT_TRUE(aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) << info.id;
+        // A wide zoom's beam covers a small part of its front element, so the grid is sized by the beam.
+        const double reach = 1.5 * beam;
+        std::vector<SpotRay> oblique;
+        for (int i = 0; i < 80; ++i) {
+            for (int j = 0; j < 80; ++j) {
+                const TraceResult r = traceThrough(system, origin, x + reach * ((i + 0.5) / 40. - 1.), y + reach * ((j + 0.5) / 40. - 1.));
+                if (passesLens(r)) {
+                    oblique.push_back(spotRay(r, 1.));
+                }
+            }
+        }
+        EXPECT_GE(oblique.size(), 500u) << info.id;
+        if (oblique.size() < 500) {
+            continue;
+        }
+        const double obliqueSpot = refocusedSpot(oblique);
+        EXPECT_LT(obliqueSpot, expected->spotLimit) << info.id << " at " << expected->degrees << " degrees";
+        std::cout << info.id << ": " << spot << " mm on axis (" << lit << " rays), " << obliqueSpot << " mm at " << expected->degrees << " degrees (" << oblique.size() << " rays)" << std::endl;
+    }
+    EXPECT_GE(lenses, 60);
+    EXPECT_EQ(correctedLenses, (int)corrected.size());
+    std::cout << lenses << " lenses, widest spot " << worst << " mm (" << worstLens << ")" << std::endl;
+}
 
 TEST(OpticsTraceDelta, EveryBundledLensTracesAsInDoublePrecision)
 {
@@ -1229,8 +1379,7 @@ TEST(OpticsTraceDelta, EveryBundledLensTracesAsInDoublePrecision)
         unaimed += !aimed;
     }
     EXPECT_GT(traced, 1000);
-    // Lens files whose aspheric terms are filed under the wrong powers.
-    EXPECT_LE(refused, 4);
+    EXPECT_EQ(refused, 0);
     EXPECT_LT(unaimed, 60);
     EXPECT_GT(all.compared, 120000);
     EXPECT_LT(all.worstLanding, 1e-4) << all.worstLens;

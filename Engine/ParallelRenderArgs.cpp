@@ -450,12 +450,16 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
         }
 
         // An unplanned region is the consumer's canonical one, read at the consumer's clip ratio as
-        // getImage() reads it.
-        const double clipPar = effect->getRenderMetadata(time, view)->getPixelAspectRatio(inputNb);
+        // getImage() reads it; a source a concatenated transform reroutes to is read at its own.
+        const bool rerouted = inputEffect != effect->getInput(inputNb);
+        double clipPar = effect->getRenderMetadata(time, view)->getPixelAspectRatio(inputNb);
 
         // The input's metadata, read below for the depth to pull it at, is the one of the context
         // it is pulled under.
         inputContext.install();
+        if (rerouted) {
+            clipPar = inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1);
+        }
 
         {
             assert(inputNb != -1); //< see getInputNumber
@@ -1401,8 +1405,11 @@ visitRequestPassItem(bool useTransforms,
             continue;
         }
         const RectD& roi = foundInputRoI->second;
-        // The rotopaint tree (input -1) is pulled by the render action, not read through a clip.
-        const double inputReadPar = (inputNb >= 0) ? renderMetadata->getPixelAspectRatio(inputNb) : 0.;
+        // The rotopaint tree (input -1) is pulled by the render action, not read through a clip. A
+        // concatenated transform reroutes the input to the chain's source, whose region
+        // transformInputRois() left in the source's own canonical coordinates, at the source's ratio.
+        const bool rerouted = (inputNb >= 0) && (inputEffect != effect->getInput(inputNb));
+        const double inputReadPar = ((inputNb >= 0) && !rerouted) ? renderMetadata->getPixelAspectRatio(inputNb) : 0.;
 
         std::shared_ptr<const std::list<ImageLayerDesc>> compsNeeded;
         EffectInstance::ComponentsNeededMap::const_iterator foundCompsNeeded = neededComps.find(inputNb);

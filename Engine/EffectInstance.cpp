@@ -2076,6 +2076,7 @@ EffectInstance::getImage(int inputNb,
 
     ///The input we want the image from
     EffectInstancePtr inputEffect;
+    bool redirected = false;
 
     //Check for transform redirections
     InputMatrixMapPtr transformRedirections;
@@ -2086,6 +2087,7 @@ EffectInstance::getImage(int inputNb,
             InputMatrixMap::const_iterator foundRedirection = transformRedirections->find(inputNb);
             if ( ( foundRedirection != transformRedirections->end() ) && foundRedirection->second.newInputEffect ) {
                 inputEffect = foundRedirection->second.newInputEffect->getInput(foundRedirection->second.newInputNbToFetchFrom);
+                redirected = (bool)inputEffect;
                 if (transform) {
                     *transform = foundRedirection->second.cat;
                 }
@@ -2369,7 +2371,9 @@ EffectInstance::getImage(int inputNb,
     // This node's clip for the input, as it is at the frame this node renders, whatever time the
     // input is fetched at.
     const NodeMetadataConstPtr thisMetadata = getRenderMetadata(thisEffectRenderTime, thisEffectRenderView);
-    const double par = thisMetadata->getPixelAspectRatio(inputNb);
+    // A concatenated transform redirects the fetch to the chain's source, whose pixels and
+    // region transformInputRois() left at the source's own ratio, not at this clip's.
+    const double par = redirected ? inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1) : thisMetadata->getPixelAspectRatio(inputNb);
     ImageBitDepthEnum depth = thisMetadata->getBitDepth(inputNb);
     ImageLayerDesc components;
     ImageLayerDesc clipPrefComps, clipPrefMappedComps;

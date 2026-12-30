@@ -15,11 +15,6 @@ New milestone (investigation first, then fix): several GPU nodes record for a wo
 - refs: M1111
 - For natron-executor-4: add this sighting to M1111 - m404 Seek GUI Stall. F35 - Pyro's Feature gate (run 52127097020, 32247b13d7): `Tests/gui/m404_geo_solver.py` "[seek] the GUI thread never stalls for 100 ms or more" failed at 145.6 ms; it passed at 70.7 ms on run 52007104960 and passed on 52048115633.
 
-### 2026-12-28 — new milestone (F32): rename curve_Wrangle to a curve kernel node
-- type: change-request
-- refs: none
-- M1067 - Kernel Node Naming And Creation Fixes renamed every wrangle node to "kernel" on main (GeoWrangle → GeoKernel, ImageWrangle → ImageKernel, with hidden aliases for the old names). F32 - Curve Networks' `curve_Wrangle` (Engine/Nodes/Network/CurveNet/CurveNetWrangle.*) wasn't on main, so it kept the old name. Proposed milestone in F32: rename it the same way (plug-in ID, label, class/file names, docs, tests, GUI scripts, menus, hidden `wrangle` alias), following M1067's pattern. Found when main's rename broke F32's build (fixed in c70da2beab).
-
 ### 2026-12-28 — flakes: CurveNetCookSchedulerTest.FlippingExpressionFailureStands and CurveNetImageSample.ForeignDriverCookedFirst
 - type: change-request
 - refs: none

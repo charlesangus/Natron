@@ -606,7 +606,9 @@ protected:
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        ADD_FAILURE() << "the refinement did not get there in 120 s";
+        const SceneViewportRenderer::RefineStatus status = _renderer.getRefineStatus();
+        ADD_FAILURE() << "the refinement did not get there in 120 s: active " << status.active << ", stopped " << status.stopped << ", converged " << status.converged << ", samples " << status.samples << " / " << status.maxSamples << ", drawn " << status.drawnSamples
+                      << ", frames " << status.frames << ", restarts " << status.restarts << ", renderer " << _renderer.getActiveRendererId();
 
         return false;
     }
@@ -2167,8 +2169,9 @@ TEST_F(SceneViewportStorm, ASwitchDuringRefinementResetsTheStatusAndTheFrame)
         std::printf("[   NOTE   ] MoonRay is not available here: every switch goes to Storm\n");
     }
     targets.push_back(kRenderDelegateStormId);
-    // Never converges, so that every switch lands mid-refinement.
-    _renderer.setMaxSamples(1 << 20);
+    // Far more than a round reaches, so that every switch lands mid-refinement. Under a cap of
+    // 1 << 20 Cycles published no frame here within two minutes.
+    _renderer.setMaxSamples(4096);
 
     for (int round = 0; round < kRounds; ++round) {
         for (std::size_t t = 0; t < targets.size(); ++t) {

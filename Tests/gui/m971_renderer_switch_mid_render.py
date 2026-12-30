@@ -51,7 +51,10 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
-    from guitest import _dump_traceback_later, check, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
+    import faulthandler
+
+    import guitest
+    from guitest import check, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
 
     def make(plugin_id, x, y):
         node = app.createNode(plugin_id)
@@ -192,11 +195,43 @@ try:
         yield from finish_menu(state)
         return action is not None
 
+    def frame_path_text():
+        """What decides whether a Storm frame starts and is shown, for a stuck switch's report."""
+        storm_frames = prop("natronSceneStormFrames") or []
+        return ("RenderThread %r, Synced %r, Shown %r, Composing %r, EngineHeld %r, EngineDeferred %r, "
+                "EngineDeferrals %r, EngineCount %r, EnginesRetired %r, SyncRequests %r, BlankPaints %r, "
+                "ComposingPaints %r, StormPaints %r, LastStormFrame %r, RefineFrames %r, Refining %r, "
+                "RendererError %r" % (prop("natronSceneRenderThread"), prop("natronSceneSynced"), prop("natronSceneShown"),
+                                      prop("natronSceneComposing"), prop("natronSceneEngineHeld"),
+                                      prop("natronSceneEngineDeferred"), num("natronSceneEngineDeferrals", 0),
+                                      num("natronSceneEngineCount", 0), prop("natronSceneEnginesRetired"),
+                                      num("natronSceneSyncRequests", 0), num("natronSceneBlankPaints", 0),
+                                      num("natronSceneComposingPaints", 0), num("natronSceneStormPaints", 0),
+                                      list(storm_frames[-1]) if storm_frames else None, num("natronSceneRefineFrames", 0),
+                                      prop("natronSceneRefining"), prop("natronSceneRendererError")))
+
+    def dump_stacks(name):
+        """Writes every Python thread's stack to name in the output directory, or the reason it
+        could not."""
+        path = os.path.join(guitest.OUT, name)
+        try:
+            with open(path, "w") as f:
+                faulthandler.dump_traceback(file=f, all_threads=True)
+            return path
+        except Exception as e:
+            return "not written (%s)" % (e,)
+
     def stuck(step):
         report("NOTE stuck at %s: %s" % (step, state_text()))
+        report("NOTE frame path when stuck: %s" % (frame_path_text(),))
         shot("m971-stuck.png")
-        _dump_traceback_later(1.0, exit=False)
-        yield ("sleep", 2000)
+        # A paint asked for now shows whether the view still makes no frame when nothing holds it.
+        v = view()
+        if v is not None:
+            v.update()
+        yield ("sleep", 3000)
+        report("NOTE frame path 3s and a paint later: %s (%s)" % (frame_path_text(), state_text()))
+        report("NOTE Python stacks: %s" % (dump_stacks("m971-stacks.txt"),))
         require(False, "the switch gets past %s within %ds (%s)" % (step, SWITCH_TIMEOUT_S, state_text()))
 
     def wait_mid_render(renderer):

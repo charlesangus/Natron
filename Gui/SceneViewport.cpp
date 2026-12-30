@@ -16983,8 +16983,6 @@ struct SceneViewport::Implementation {
         bool quit = false;
         // Jobs posted and not yet over, the one running included.
         std::atomic<int> outstanding { 0 };
-        // While the main thread blocks on this thread, which then reaches no mark a frame waits for.
-        std::atomic<int> mainThreadWaits { 0 };
         std::atomic<bool> stopping { false };
         // Under mutex.
         SceneRenderPaintGate paintGate;
@@ -17203,6 +17201,7 @@ struct SceneViewport::Implementation {
                 quit = true;
             }
             changed.notify_one();
+            const WindowPresentPace::MainThreadBlocked blocked;
             thread.join();
         }
     };
@@ -17542,6 +17541,8 @@ struct SceneViewport::Implementation {
     // The frame running renders no pass, so work queued behind it waits no longer than a grade and
     // the selection pass.
     bool backgroundFrameTintOnly = false;
+    // Every frame's wait for the windows on software GL, for a test that times seeks to tell it from the frame's own cost.
+    double paceWaitMs = 0.;
     // Draw changes posted to the render thread and not yet taken in there.
     int drawJobsQueued = 0;
     // A renderer switch posted to the render thread, whose engine it drops, has not come back. The
@@ -17657,17 +17658,7 @@ struct SceneViewport::Implementation {
         std::condition_variable doneChanged;
         bool done = false;
 
-        struct MainThreadWait {
-            std::atomic<int>& count;
-
-            explicit MainThreadWait(std::atomic<int>& c)
-                : count(c)
-            {
-                ++count;
-                WindowPresentPace::wake();
-            }
-            ~MainThreadWait() { --count; }
-        } waiting(renderLoop->mainThreadWaits);
+        const WindowPresentPace::MainThreadBlocked blocked;
 
         // The main thread paints nothing while it waits, so the paints need no hold.
         renderLoop->post([&]() {
@@ -19758,8 +19749,11 @@ SceneViewport::startBackgroundFrame()
     const bool paced = WindowPresentPace::isEnabled() && WindowPresentPace::framePaces(frame.tintOnly, viewerIsPlaying(this));
     Implementation::RenderLoop* loop = _imp->renderLoop.get();
     _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame, paced]() {
+        double paceWaitMs = 0.;
         if (paced) {
-            WindowPresentPace::awaitWindows(kWindowPresentPaceLimit, [imp, loop]() { return loop->stopping.load() || (loop->mainThreadWaits.load() > 0) || imp->renderer.isBackgroundFrameCalledOff(); });
+            const std::chrono::steady_clock::time_point paceStart = std::chrono::steady_clock::now();
+            WindowPresentPace::awaitWindows(kWindowPresentPaceLimit, [imp, loop]() { return loop->stopping.load() || imp->renderer.isBackgroundFrameCalledOff(); });
+            paceWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - paceStart).count();
         }
         const double startMs = epochMs();
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -19790,10 +19784,12 @@ SceneViewport::startBackgroundFrame()
         finished.tookInLoad = (finishedStats.absorbedLoadEdits != loadEditsBefore);
         finished.live = imp->renderer.getLiveStamp();
         finished.budgetBoxes = imp->renderer.getRenderedBudgetBoxes();
-        const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart]() {
+        const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart, paceWaitMs]() {
             if (rendered) {
                 publishStormFrame(this, startMs, costMs, passes, fillCompleteAtStart);
             }
+            _imp->paceWaitMs += paceWaitMs;
+            setProperty("natronScenePaceWaitMs", _imp->paceWaitMs);
             const bool shown = fence && (generation == _imp->renderContextGeneration) && _imp->usesRenderThread;
             if (shown) {
                 Implementation::PresentFrame submitted = finished;

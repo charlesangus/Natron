@@ -42,6 +42,7 @@ namespace {
 const std::chrono::milliseconds kCalledOffPoll(1);
 
 std::atomic<bool> g_enabled { false };
+std::atomic<int> g_mainThreadBlocks { 0 };
 
 WindowPresentBarrier&
 barrier()
@@ -91,26 +92,39 @@ public:
 
 // Never deleted: a render thread may post to it while the application goes.
 MarkReceiver* g_receiver = nullptr;
+
+bool
+onMainThread()
+{
+    QCoreApplication* app = QCoreApplication::instance();
+
+    return app && (QThread::currentThread() == app->thread());
+}
 } // anonymous namespace
 
 void
 WindowPresentPace::enableFor(const char* renderer)
 {
-    if (!renderer || g_receiver || !OSGLContext::isSoftwareRendererName(std::string(renderer))) {
+    if (!renderer || !OSGLContext::isSoftwareRendererName(std::string(renderer))) {
         return;
     }
     QCoreApplication* app = QCoreApplication::instance();
     if (!app) {
         return;
     }
-    markEventType();
-    g_receiver = new MarkReceiver();
-    // Marks posted once the event loop has stopped would never be reached and cost every frame the cap.
-    QObject::connect(app, &QCoreApplication::aboutToQuit, []() {
-        g_enabled.store(false, std::memory_order_relaxed);
-        barrier().wake();
-    });
+    if (!g_receiver) {
+        markEventType();
+        g_receiver = new MarkReceiver();
+        QObject::connect(app, &QCoreApplication::aboutToQuit, []() { WindowPresentPace::disable(); });
+    }
     g_enabled.store(true, std::memory_order_release);
+}
+
+void
+WindowPresentPace::disable()
+{
+    g_enabled.store(false, std::memory_order_relaxed);
+    barrier().wake();
 }
 
 bool
@@ -126,15 +140,19 @@ WindowPresentPace::awaitWindows(std::chrono::milliseconds cap,
     if (!g_enabled.load(std::memory_order_acquire)) {
         return WindowPresentBarrier::eVerdictReached;
     }
-    QCoreApplication* app = QCoreApplication::instance();
-    if (!app || (QThread::currentThread() == app->thread())) {
+    if (!QCoreApplication::instance() || onMainThread()) {
         return WindowPresentBarrier::eVerdictReached;
+    }
+    const std::function<bool()> off = [&calledOff]() {
+        return !g_enabled.load(std::memory_order_relaxed) || (g_mainThreadBlocks.load(std::memory_order_relaxed) > 0) || (calledOff && calledOff());
+    };
+    if (off()) {
+        return WindowPresentBarrier::eVerdictCalledOff;
     }
     WindowPresentBarrier& b = barrier();
     const std::uint64_t mark = b.mark();
     // Behind a widget's queued UpdateRequest, which Qt posts at this priority too.
     QCoreApplication::postEvent(g_receiver, new MarkEvent(mark), Qt::LowEventPriority);
-    const std::function<bool()> off = [&calledOff]() { return !g_enabled.load(std::memory_order_relaxed) || (calledOff && calledOff()); };
 
     return b.wait(mark, cap, off, kCalledOffPoll);
 }
@@ -144,6 +162,22 @@ WindowPresentPace::wake()
 {
     if (g_enabled.load(std::memory_order_relaxed)) {
         barrier().wake();
+    }
+}
+
+WindowPresentPace::MainThreadBlocked::MainThreadBlocked()
+    : _counted(onMainThread())
+{
+    if (_counted) {
+        g_mainThreadBlocks.fetch_add(1, std::memory_order_relaxed);
+        WindowPresentPace::wake();
+    }
+}
+
+WindowPresentPace::MainThreadBlocked::~MainThreadBlocked()
+{
+    if (_counted) {
+        g_mainThreadBlocks.fetch_sub(1, std::memory_order_relaxed);
     }
 }
 

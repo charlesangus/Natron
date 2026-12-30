@@ -144,8 +144,10 @@ public:
      **/
     static void enableFor(const char* renderer);
 
-    // Any thread: one relaxed load.
     static bool isEnabled();
+
+    // Main thread. Also what aboutToQuit does: marks posted once the event loop has stopped would never be reached.
+    static void disable();
 
     /**
      * @brief Whether a frame waits for the windows while the pace is on. A tint draws too little to slow a swap. While
@@ -169,6 +171,22 @@ public:
 
     // Any thread: a waiter looks at its calledOff now. Free when the pace is off.
     static void wake();
+
+    /**
+     * @brief While one lives on the main thread, every frame's wait is called off: the main thread
+     * reaches no mark while it blocks, whichever view it blocks on. Does nothing on another thread.
+     **/
+    class MainThreadBlocked {
+    public:
+        MainThreadBlocked();
+        ~MainThreadBlocked();
+
+        MainThreadBlocked(const MainThreadBlocked&) = delete;
+        MainThreadBlocked& operator=(const MainThreadBlocked&) = delete;
+
+    private:
+        bool _counted;
+    };
 };
 
 NATRON_NAMESPACE_EXIT

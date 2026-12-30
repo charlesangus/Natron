@@ -31,6 +31,10 @@
 
 #include <gtest/gtest.h>
 
+#include <QtCore/QCoreApplication>
+#include <QtCore/QEvent>
+#include <QtCore/QObject>
+
 #include "Gui/WindowPresentPace.h"
 
 NATRON_NAMESPACE_USING
@@ -41,6 +45,44 @@ typedef WindowPresentBarrier::Clock Clock;
 // Long enough that a wait ending for any other reason never meets it on a loaded runner.
 const std::chrono::seconds kNeverReached(30);
 const std::chrono::milliseconds kPoll(1);
+const char* const kSoftwareRenderer = "llvmpipe (LLVM 19.1.1, 256 bits)";
+
+// The pace stays on for the rest of the process once enabled, so every test that turns it on turns it off.
+class PaceOn {
+public:
+    PaceOn() { WindowPresentPace::enableFor(kSoftwareRenderer); }
+    ~PaceOn()
+    {
+        WindowPresentPace::disable();
+        QCoreApplication::processEvents();
+    }
+};
+
+class Recorder
+    : public QObject {
+public:
+    std::atomic<bool> seen { false };
+
+    bool event(QEvent* e) override
+    {
+        if (e->type() == QEvent::User) {
+            seen = true;
+
+            return true;
+        }
+
+        return QObject::event(e);
+    }
+};
+
+void
+processEventsUntil(const std::atomic<bool>& done)
+{
+    const Clock::time_point deadline = Clock::now() + std::chrono::seconds(10);
+    while (!done && (Clock::now() < deadline)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+}
 } // anonymous namespace
 
 TEST(WindowPresentPace, JudgeWaitsWithinCap)
@@ -162,6 +204,101 @@ TEST(WindowPresentPace, WaitStartsAnywayAtCap)
 TEST(WindowPresentPace, MainThreadNeverWaits)
 {
     EXPECT_EQ(WindowPresentBarrier::eVerdictReached, WindowPresentPace::awaitWindows(std::chrono::milliseconds(30000), std::function<bool()>()));
+}
+
+TEST(WindowPresentPace, HardwareRendererStaysOff)
+{
+    WindowPresentPace::enableFor("NVIDIA GeForce RTX 4090/PCIe/SSE2");
+    EXPECT_FALSE(WindowPresentPace::isEnabled());
+}
+
+TEST(WindowPresentPace, SoftwareRendererTurnsItOn)
+{
+    PaceOn on;
+    EXPECT_TRUE(WindowPresentPace::isEnabled());
+}
+
+TEST(WindowPresentPace, MainThreadNeverWaitsWhileOn)
+{
+    PaceOn on;
+    EXPECT_EQ(WindowPresentBarrier::eVerdictReached, WindowPresentPace::awaitWindows(std::chrono::milliseconds(30000), std::function<bool()>()));
+}
+
+TEST(WindowPresentPace, MarkIsReachedAfterEventsQueuedBeforeIt)
+{
+    PaceOn on;
+    Recorder recorder;
+    QCoreApplication::postEvent(&recorder, new QEvent(QEvent::User));
+    std::atomic<bool> done { false };
+    std::atomic<bool> seenWhenReached { false };
+    WindowPresentBarrier::VerdictEnum verdict = WindowPresentBarrier::eVerdictWait;
+
+    std::thread render([&]() {
+        verdict = WindowPresentPace::awaitWindows(std::chrono::duration_cast<std::chrono::milliseconds>(kNeverReached), std::function<bool()>());
+        seenWhenReached = recorder.seen.load();
+        done = true;
+    });
+    processEventsUntil(done);
+    render.join();
+    EXPECT_EQ(WindowPresentBarrier::eVerdictReached, verdict);
+    EXPECT_TRUE(seenWhenReached);
+}
+
+TEST(WindowPresentPace, TurningOffEndsAWait)
+{
+    PaceOn on;
+    std::atomic<bool> started { false };
+    WindowPresentBarrier::VerdictEnum verdict = WindowPresentBarrier::eVerdictWait;
+
+    std::thread render([&]() {
+        started = true;
+        verdict = WindowPresentPace::awaitWindows(std::chrono::duration_cast<std::chrono::milliseconds>(kNeverReached), std::function<bool()>());
+    });
+    while (!started) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    WindowPresentPace::disable();
+    render.join();
+    EXPECT_NE(WindowPresentBarrier::eVerdictCapped, verdict);
+}
+
+TEST(WindowPresentPace, WakeEndsAWaitOnceCalledOff)
+{
+    PaceOn on;
+    std::atomic<bool> started { false };
+    std::atomic<bool> off { false };
+    WindowPresentBarrier::VerdictEnum verdict = WindowPresentBarrier::eVerdictWait;
+
+    std::thread render([&]() {
+        started = true;
+        verdict = WindowPresentPace::awaitWindows(std::chrono::duration_cast<std::chrono::milliseconds>(kNeverReached), [&off]() { return off.load(); });
+    });
+    while (!started) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    off = true;
+    WindowPresentPace::wake();
+    render.join();
+    EXPECT_EQ(WindowPresentBarrier::eVerdictCalledOff, verdict);
+}
+
+TEST(WindowPresentPace, MainThreadBlockingCallsOffEveryWait)
+{
+    PaceOn on;
+    std::atomic<bool> started { false };
+    WindowPresentBarrier::VerdictEnum verdict = WindowPresentBarrier::eVerdictWait;
+    {
+        const WindowPresentPace::MainThreadBlocked blocked;
+        std::thread render([&]() {
+            started = true;
+            verdict = WindowPresentPace::awaitWindows(std::chrono::duration_cast<std::chrono::milliseconds>(kNeverReached), std::function<bool()>());
+        });
+        render.join();
+    }
+    EXPECT_TRUE(started);
+    EXPECT_EQ(WindowPresentBarrier::eVerdictCalledOff, verdict);
 }
 
 TEST(WindowPresentPace, InteractiveFramesPace)

@@ -361,14 +361,17 @@ try:
         stall_ms = 2. * period_ms
         # Unpaced cost of showing one frame on this machine: seek to each frame in turn and wait
         # for the view to draw it. Playback cannot beat this, so a slow runner must not be held to
-        # the project rate.
+        # the project rate. Playback frames skip the software-GL wait for the windows that seeks
+        # take, so that wait is not part of the cost.
         costs = []
         for f in range(FIRST + 1, LAST + 1):
             t0 = time.time()
+            pace_before = float(prop("natronScenePaceWaitMs", 0.) or 0.)
             pv().seek(f)
             ok = yield ("until", lambda f=f: scene_drawn() and prop("natronGeoFrame") == f, POLL_TIMEOUT_S)
             if ok:
-                costs.append(1000. * (time.time() - t0))
+                pace_ms = float(prop("natronScenePaceWaitMs", 0.) or 0.) - pace_before
+                costs.append(max(0., 1000. * (time.time() - t0) - pace_ms))
         cost_ms = sum(costs) / len(costs) if costs else 0.
         keeps_up = cost_ms <= period_ms
         if not keeps_up:

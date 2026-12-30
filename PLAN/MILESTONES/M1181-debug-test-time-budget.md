@@ -1,0 +1,42 @@
+# M1181 - Debug Test Time Budget
+
+The suite grew from 1708 to 1877 tests between 2026-12-25 and 2026-12-30. The new tests added 49 CPU-min, so test count, not slowdown, is what grows the PR CI ctest leg. This milestone makes PR CI fail when a suite not labelled `heavy` runs over 60 s in the debug leg (decision 2026-12-30-ci-test-tiers). The fix is then made in review: speed the suite up, split it, or add it to the `heavy` list from M1180 - Heavy Ctest Tier.
+
+## Scope
+
+**In:**
+- A `budget` subcommand of `tools/ci/local/ctest-costs.py`.
+- A step in PR CI's ctest job that fails on violations.
+- A job-summary section.
+
+**Out:**
+- Budgets in remote gates or nightly. They run heavy suites on purpose, on other presets.
+- Automatic re-tiering.
+- GUI script timing.
+
+**Edge cases:**
+- **A suite that failed or timed out:** it already fails the job, so the budget skips it.
+- **A suite re-run serially by `--rerun-failed`:** judge it by its first, parallel time, the one in `ctest-stdout.log`.
+- **Runner variance:** the heavy seed's 45 s cutoff leaves a 15 s margin. A suite that still flaps over 60 s belongs in `heavy` or needs speeding up. Never raise the budget to fit it.
+- **A heavy suite now under 20 s:** print a non-failing "could leave heavy" note, so the list can shrink as suites get faster.
+
+## Phase 1181.1: Budget check
+
+- [ ] M1181.P1.T1 — Add a `budget` subcommand to ctest-costs.py
+  - files: tools/ci/local/ctest-costs.py
+  - approach: `budget --build-dir <dir> --log <ctest-stdout.log> [--seconds 60] [--label heavy]`.
+    - Parse `Test #N: <name> ... Passed <s> sec` lines with the existing `RESULT_RE`.
+    - Read each test's labels from `ctest --show-only=json-v1`.
+    - Print every Passed, non-heavy test over the budget, slowest first, and exit 1 if there are any.
+    - Print heavy tests under 20 s as notes, which don't fail.
+    - Print the 10 slowest tests overall.
+    - The failure text names the two fixes: speed up or split the suite, or add it to `_natron_heavy_suites` in `Tests/SuiteProperties.cmake`.
+  - verify: Against the 2026-12-30 debug log (`gh api repos/{owner}/{repo}/actions/jobs/163264014081/logs`) on a tree with M1180 - Heavy Ctest Tier's list, it exits 0. With one line edited to 61 s for a non-heavy test, it exits 1 and names that test.
+  - size: M
+- [ ] M1181.P1.T2 — Enforce the budget in PR CI
+  - files: .github/workflows/ci.yml (ctest job, a step after `Run ctest suite (debug)`), tools/ci/summary.sh (a "Test time budget" section)
+  - approach: Add a step "Check the test time budget" that runs `ctest-costs.py budget --build-dir build/debug --log build/debug/Testing/Temporary/ctest-stdout.log` when the ctest step succeeded. Failing it fails the Test job and so the aggregate check. Put its output in the job summary through summary.sh, with over-budget tests and the 10 slowest, and emit one `::error::` per violation. PR CI only.
+  - verify: actionlint passes. summary.sh run locally on the edited log from M1181.P1.T1 renders the section with the violation.
+  - size: M
+
+**Verification gate:** PR CI on the milestone's PR is green, and the budget step reports 0 violations and lists the 10 slowest. The local edited-log run fails with the named test. No remote gate is needed, since only PR CI changes.

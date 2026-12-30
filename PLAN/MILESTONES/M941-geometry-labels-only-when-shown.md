@@ -25,12 +25,12 @@ Request from natron-executor-6, 2026-12-16 (refs M868 - Scene Sync Lock Narrowin
 
 ## Phase 941.2: Off the exclusive lock
 
-- [ ] M941.P2.T3 — Release the previous convert, detail and snapshot after the lock
+- [x] M941.P2.T3 — Release the previous convert, detail and snapshot after the lock
   - files: Gui/SceneStageEditor.h, Gui/SceneViewport.cpp, Gui/GeoDisplay.h, Gui/GeoDisplay.cpp, Tests/GeoDisplayMarkers_Test.cpp
   - approach: Add `virtual void finishEdits() {}` to `SceneStageEditor` and document it as running on the syncing thread after the exclusive lock is released. Call it after `editStage` in both sync paths in `SceneViewport.cpp` (~7643 and ~7711), outside the lock scope. In `editGeometry`, move what dies at the end of the edit into a `_imp->retired` holder instead of letting it be destroyed under the lock: `previous` (~4517), the old `authoredDetails`, and the prepared serve state `dropPreparedServe()` resets (~3718). `finishEdits()` clears that holder, and `prepareEdits()` clears it too, as a fallback for callers that never call `finishEdits`. Update the test fixture's `sync()` to call `finishEdits()`.
   - verify: a new test holds a `std::weak_ptr` to the first detail served, serves a second, and runs `stagedPayload`/`prepareEdits`/`editStage`: the weak pointer is still alive. After `finishEdits()` it has expired. GeoDisplayMarkersTest passes in full.
   - size: M
-- [ ] M941.P2.T4 — Build shown-marker labels in `prepareEdits`
+- [x] M941.P2.T4 — Build shown-marker labels in `prepareEdits`
   - files: Gui/GeoDisplay.cpp, Gui/GeoDisplay.h, Tests/GeoDisplayMarkers_Test.cpp
   - approach: Mirror the `preparedWire`/`preparedWireHash` pattern (~3476, ~4340). In `prepareEdits`, when the convert it settles on has a detail and some label kind is shown, build the `MarkerContext` the edit would build: options and component selection under `_imp->mutex`, `selectContext` for a single detail. Collect `LabelSets` for the shown kinds and keep them with their key: the detail pointers, `labelKeys` and `componentVersion`. In `editGeometry`, take them only when the key matches what it computes; otherwise collect as T2 does. Clear them in every early-out of `prepareEdits`. Add `getPreparedLabelCollectCount()`. If it turns out the edit's context can't be rebuilt safely without the lock, record that in `## Decisions` and leave this task undone, not half-done.
   - verify: with Point Numbers shown, `prepareEdits` then `editStage` on a move gives an unchanged edit collect count, a prepared count up by one, and labels equal to T1's. A selection change between prepare and edit falls back: the edit count goes up and the labels follow the new selection. T1 still passes.
@@ -50,3 +50,4 @@ Request from natron-executor-6, 2026-12-16 (refs M868 - Scene Sync Lock Narrowin
 
 - 2026-12-30 — Elaborated at claim time (natron-executor-2). Line refs are from the F59 branch at 9a9243f989. The test fixture's `sync()` never calls `prepareEdits`, so `editStage` must keep collecting by itself (T2 and T4 both rely on this). The UV-label job already collects only shown kinds and is left alone, so `m735_uv_view.py` is not in the gate.
 - 2026-12-30 — P1 (480398a684): the Selected Only case is its own test, on a new 4×4 uv grid helper (neither existing grid helper has `uv`). The hidden-move test runs through `GeoSceneIndex`, like the prepared-move test.
+- 2026-12-30 — P2 (2dc47bacb3): T4 was done, not declined; labels depend only on the immutable detail, the options and the component selection, which `prepareEdits` copies under the mutex. Replaced label sets also go to the retired holder. Prepared labels are reused per kind on an exact key match, so a component-mode change discards them (safe direction). `refreshStageEdits` now calls `finishEdits()` even when the edit changed nothing.

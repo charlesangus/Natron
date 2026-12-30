@@ -94,12 +94,6 @@ public:
         _changed.notify_all();
     }
 
-    void begin()
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        ++_inCook;
-    }
-
     void enter(const CurveNetCookContext& context)
     {
         std::unique_lock<std::mutex> lock(_mutex);
@@ -116,7 +110,6 @@ public:
     {
         std::lock_guard<std::mutex> lock(_mutex);
         --_running;
-        --_inCook;
         _cancelled += cancelled ? 1 : 0;
         _changed.notify_all();
     }
@@ -142,14 +135,6 @@ public:
         return _cancelled;
     }
 
-    // Cooks between the start of cook() and its return, the knob reads before enter() included.
-    int inCook() const
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-
-        return _inCook;
-    }
-
 private:
     mutable std::mutex _mutex;
     std::condition_variable _changed;
@@ -157,7 +142,6 @@ private:
     std::set<int> _released;
     int _started = 0;
     int _running = 0;
-    int _inCook = 0;
     int _cancelled = 0;
 };
 
@@ -180,7 +164,6 @@ public:
                       CurveNetSampleSet* out,
                       std::string* error) OVERRIDE
     {
-        gate->begin();
         if (onCook) {
             onCook();
         }
@@ -547,18 +530,19 @@ protected:
         return !scheduler().published(node).cooking;
     }
 
-    // Idle with no cook of the node left running. A cook superseded or cancelled does not count
+    // Idle with no job of the node left unfinished. A cook superseded or cancelled does not count
     // as cooking, yet until it returns it may still evaluate an expression and so change the
-    // node's hash, which a refresh then cooks for. Every change it made is posted before it
-    // returns, so draining the event loop once none runs leaves the scheduler at its final state.
+    // node's hash, which a refresh then cooks for. A job counts from its submission, before its
+    // cook starts, until after its cook has returned and every change it made is posted, so
+    // draining the event loop once none is left leaves the scheduler at its final state.
     bool isSettled(const NodePtr& node)
     {
-        if (effectOf(node)->gate->inCook() != 0) {
+        if (CurveNetCookScheduler::unfinishedCooksOf(effectOf(node), false) != 0) {
             return false;
         }
         pumpPosted();
 
-        return (effectOf(node)->gate->inCook() == 0) && isIdle(node);
+        return (CurveNetCookScheduler::unfinishedCooksOf(effectOf(node), false) == 0) && isIdle(node);
     }
 
     // The first sample of the published set, -1 when there is none.
@@ -1308,14 +1292,67 @@ TEST_F(CurveNetCookSchedulerTest, CookDependencyPublishedBeforeCook)
     const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
     ASSERT_TRUE(waitUntil([&]() { return effectOf(dependency)->gate->running() == 1; }));
     effectOf(dependency)->gate->open();
-    // Without the event loop the dependency is never published, so the node must not cook.
-    ASSERT_TRUE(waitUntil([&]() { return effectOf(dependency)->gate->inCook() == 0; }));
+    // Without the event loop the dependency is never published, so the node's job must still be
+    // waiting once the dependency's has finished, when a worker would have handed it to the pool.
+    ASSERT_TRUE(waitUntil([&]() { return CurveNetCookScheduler::unfinishedCooksOf(effectOf(dependency), false) == 0; }));
+    EXPECT_EQ(1, CurveNetCookScheduler::unfinishedCooksOf(effectOf(node), false));
+    EXPECT_EQ(0, CurveNetCookScheduler::unfinishedCooksOf(effectOf(node), true));
     EXPECT_EQ(0, effectOf(node)->gate->started());
 
     ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
     EXPECT_TRUE(scheduler().published(node).error.empty()) << scheduler().published(node).error;
     EXPECT_EQ(1, effectOf(node)->gate->started());
     EXPECT_EQ(0, cooksBeforePublish->load());
+}
+
+TEST_F(CurveNetCookSchedulerTest, CookDependencyEditedContinuouslyStillUpdatesDependent)
+{
+    const NodePtr dependency = makeNode();
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(dependency) && effectOf(node));
+    effectOf(node)->setCookDependencies({ dependency });
+    const std::shared_ptr<CookGate> gate = effectOf(dependency)->gate;
+    gate->hold(1000);
+
+    // The dependency drives the node's gain, as a knob driven by its set: the node's hash moves
+    // only when it takes a set the dependency shows.
+    const SubscriptionPtr driver = scheduler().subscribe(dependency, [&]() {
+        if (scheduler().published(dependency).set && (gainOf(node)->getValue() != firstSample(dependency))) {
+            gainOf(node)->setValue(firstSample(dependency));
+        }
+    });
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(waitUntil([&]() { return gate->running() == 1; }));
+
+    // Edits bringing back hashes cooked for before, until the dependency's cook is left running.
+    for (int edit = 1; edit <= 5; ++edit) {
+        gainOf(dependency)->setValue((edit % 2) ? 2. : 1.);
+        ASSERT_TRUE(pumpUntil([&]() { return (gate->started() == edit + 1) && (gate->cancelled() == edit); })) << edit;
+    }
+    gainOf(dependency)->setValue(1.);
+    for (int i = 0; i < 50; ++i) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    ASSERT_EQ(6, gate->started());
+    ASSERT_EQ(5, gate->cancelled());
+    EXPECT_EQ(0, effectOf(node)->gate->started());
+
+    // Shown but never published while the edits go on, the dependency's set still lets the node
+    // cook, and the node shows what it made while the dependency's next cook runs.
+    gate->release(6);
+    ASSERT_TRUE(pumpUntil([&]() { return firstSample(node) == 2.; }));
+    EXPECT_EQ(2., firstSample(dependency));
+    EXPECT_TRUE(scheduler().published(dependency).cooking);
+    EXPECT_EQ(1, effectOf(node)->gate->started());
+    ASSERT_TRUE(waitUntil([&]() { return gate->started() == 7; }));
+    EXPECT_EQ(1, gate->running());
+
+    gate->open();
+    ASSERT_TRUE(pumpUntil([&]() { return isSettled(dependency) && isSettled(node) && (firstSample(node) == 1.); }));
+    EXPECT_EQ(1., firstSample(dependency));
+    EXPECT_EQ(scheduler().published(node).hash, node->getContentHash());
+    EXPECT_TRUE(scheduler().published(node).error.empty()) << scheduler().published(node).error;
 }
 
 TEST_F(CurveNetCookSchedulerTest, CookDependencyFailurePropagates)

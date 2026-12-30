@@ -75,7 +75,7 @@
   - approach: Add the CR2 fixture to the imported set and assert its tile renders within a bound the P1.T1 numbers support. While a heavy background take renders, make a visible Regenerate. Assert the thumbnail child's pid is unchanged across it (`find_worker` reads /proc), the visible tile renders first, and the event loop never has a gap over `MAX_GAP_MS`.
   - verify: passes in the gate's `--gui` run, along with `photo_library_thumbnail_responsiveness.py` and `photo_raw_take.py`.
   - size: M
-- [ ] M1134.P3.T2 — After: re-run the measurement
+- [x] M1134.P3.T2 — After: re-run the measurement
   - files: Tests/PhotoThumbnailRenderer_Test.cpp (run only)
   - approach: Run P1.T1's test on the branch under the same conditions; the PM records the before/after table in `## Decisions`.
   - verify: warm CR2 time and child VmHWM drop clearly from the baseline, and the visible-during-background latency no longer includes a boot. Numbers reported, not a timing gate.
@@ -89,3 +89,4 @@
 - 2026-12-30 — Thumbnails render only at the resolution they need, never at full resolution (user); P1.T2/P1.T3 cover it.
 - 2026-12-30 — Code b98aeae311 (P1.T1, measurement in its own Tests/PhotoThumbnailMeasure_Test.cpp) and 46faad5a53 (rest) on m1134-faster-stills-thumbnails; not yet built. Level uses exact division (matches the listed cases; the ceil formula gave 1023→1). Slow take for cancel tests is a 512x512 Median 60, since a level-0 source cannot shrink.
 - 2026-12-30 — Baseline on main (run 52786043398, GitHub runner): CR2 cold 6759 ms / warm 6349 ms / visible-during-background 7707 ms, child VmHWM ~1.39-1.41 GB; RAF cold 8247 / warm 7798 / visible 9407 ms, VmHWM ~1.37 GB. On main the visible-during-background case showed 1 child start (no kill observed in that window).
+- 2026-12-30 — After (gate 2, run 52786215003, 4c1b9aa04a): CR2 cold 2184 / warm 146 / visible 149 ms, VmHWM 774 MB; RAF cold 2284 / warm 152 / visible 157 ms, VmHWM 799 MB. Background now finishes before the visible request in the measurement, so the cancel path is covered by its gtests only. Gate 2 green: 4/4 ctest suites, GUI background_thumbnails 309/0, thumbnail_responsiveness 420/0, raw_take 67/0.

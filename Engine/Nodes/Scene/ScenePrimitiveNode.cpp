@@ -125,6 +125,8 @@ ScenePrimitiveNode::initializeKnobs()
     pivot->setHintToolTip(tr("The point the rotation and scale are about, in the prim's local space."));
     for (int d = 0; d < 3; ++d) {
         pivot->setDefaultValue(0., d);
+        pivot->setDisplayMinimum(-10., d);
+        pivot->setDisplayMaximum(10., d);
     }
     page->addKnob(pivot);
     _pivot = pivot;

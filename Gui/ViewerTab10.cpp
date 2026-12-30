@@ -36,6 +36,7 @@
 #include <stdexcept>
 
 #include <QApplication>
+#include <QHBoxLayout>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QKeyEvent>
@@ -63,8 +64,11 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGui.h"
 #include "Gui/NodeViewerContext.h"
 #include "Gui/RenderStatsDialog.h"
+#include "Gui/SceneDisplayBar.h"
+#include "Gui/SceneToolBar.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SpinBox.h"
+#include "Gui/Splitter.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/TabWidget.h"
 #include "Gui/TimeLineGui.h"
@@ -162,11 +166,8 @@ ViewerTab::updateViewsMenu(const std::vector<std::string>& viewNames)
         _imp->viewsComboBox->addItem( QString::fromUtf8( viewNames[i].c_str() ) );
     }
 
-
-    if (viewNames.size() == 1) {
-        _imp->viewsComboBox->hide();
-    } else {
-        _imp->viewsComboBox->show();
+    if (_imp->viewsComboStandIn) {
+        _imp->viewsComboStandIn->setVisible(viewNames.size() != 1);
     }
     refreshViewsMenuFromKnob();
     getGui()->updateViewsActions( viewNames.size() );
@@ -1349,8 +1350,51 @@ ViewerTab::event(QEvent* e)
     if ((e->type() == QEvent::ShortcutOverride) && claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }
+    // Bars shown while the tab was hidden, or a tab moved into a new layout's pane, get their
+    // room once the tab is on screen.
+    if ((e->type() == QEvent::Show) && _imp->sceneToolBar && _imp->sceneDisplayBar
+        && (_imp->sceneToolBar->isVisibleTo(this) || _imp->sceneDisplayBar->isVisibleTo(this))) {
+        requestRoomForSceneBars();
+    }
 
     return QWidget::event(e);
+}
+
+void
+ViewerTab::requestRoomForSceneBars()
+{
+    _imp->sceneBarsRoomPending = true;
+    QTimer::singleShot(0, this, [this]() {
+        makeRoomForSceneBars();
+    });
+}
+
+void
+ViewerTab::makeRoomForSceneBars()
+{
+    if (!_imp->sceneBarsRoomPending || !isVisible() || (height() <= 0)) {
+        return;
+    }
+    _imp->sceneBarsRoomPending = false;
+    int missing = 0;
+    const QWidget* bars[] = { _imp->sceneToolBar, _imp->sceneDisplayBar };
+    for (const QWidget* bar : bars) {
+        if (bar && bar->isVisibleTo(this)) {
+            missing = std::max(missing, bar->sizeHint().height() - bar->height());
+        }
+    }
+    QWidget* child = this;
+    QWidget* parent = parentWidget();
+    while (parent) {
+        Splitter* splitter = dynamic_cast<Splitter*>(parent);
+        if (splitter && (splitter->orientation() == Qt::Vertical)) {
+            splitter->offerRoom(child, missing);
+
+            return;
+        }
+        child = parent;
+        parent = parent->parentWidget();
+    }
 }
 
 bool
@@ -1397,11 +1441,22 @@ ViewerTab::disconnectViewer()
 QSize
 ViewerTab::minimumSizeHint() const
 {
-    if ( !_imp->playerButtonsContainer->isVisible() ) {
-        return QSize(500, 200);
+    // The rows clip and the side bars fold, so the tab can shrink to the side bars' own minimums
+    // around a view of a few pixels; below the rows' heights the layout squeezes them and they clip.
+    const int view = TO_DPIX(8);
+    int width = view;
+    int height = TO_DPIY(8);
+    for (int i = 0; i < _imp->viewerLayout->count(); ++i) {
+        QWidget* bar = _imp->viewerLayout->itemAt(i)->widget();
+        if (!bar || (bar == _imp->viewerSubContainer) || !bar->isVisibleTo(this)) {
+            continue;
+        }
+        const QSize barMinimum = bar->minimumSizeHint().expandedTo(bar->minimumSize());
+        width += barMinimum.width();
+        height = std::max(height, barMinimum.height());
     }
 
-    return QWidget::minimumSizeHint();
+    return QSize(width, height);
 }
 
 QSize

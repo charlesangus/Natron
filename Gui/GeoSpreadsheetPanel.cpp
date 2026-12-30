@@ -46,6 +46,7 @@
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/NodeSourceBar.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/UndoHistory.h"

@@ -150,11 +150,100 @@ jobs:
     with:
       deps_mirror_only: ${{ inputs.deps_mirror_only || false }}
 
+  # The asset cache key and path list are explained in ci.yml's assets-lookup
+  # job; the path list must stay identical to the one there.
+  assets-lookup:
+    name: Assets · lookup
+    if: ${{ !inputs.from_run }}
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.asset_key.outputs.key }}
+      hit: ${{ steps.lookup.outputs.cache-hit }}
+    steps:
+      - name: Checkout the asset scripts
+        uses: actions/checkout@v5.0.1
+        with:
+          sparse-checkout: tools/ci/local
+          submodules: false
+          lfs: false
+
+      - name: Compute asset cache key
+        id: asset_key
+        env:
+          PINS_HASH: ${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "key=assets-linux-${PINS_HASH}-${recipe}" >> "$GITHUB_OUTPUT"
+
+      - name: Look up test assets
+        id: lookup
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            build/assets/*
+            !build/assets/plugin-src
+            !build/assets/*.partial
+          key: ${{ steps.asset_key.outputs.key }}
+          lookup-only: true
+
+  # Only this job builds and saves the assets: when parallel jobs save one
+  # key, all but the first fail to reserve it.
+  assets:
+    name: Assets · build
+    needs: [dev-image, assets-lookup]
+    if: needs.assets-lookup.outputs.hit != 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.dev-image.outputs.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash -l {0}
+
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5.0.1
+        with:
+          submodules: recursive
+          lfs: false
+
+      - name: Restore older test assets
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            build/assets/*
+            !build/assets/plugin-src
+            !build/assets/*.partial
+          key: ${{ needs.assets-lookup.outputs.key }}
+          restore-keys: |
+            assets-linux-
+
+      - name: Fetch test assets
+        run: tools/ci/local/fetch-assets.sh
+
+      - name: Save test assets
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            build/assets/*
+            !build/assets/plugin-src
+            !build/assets/*.partial
+          key: ${{ needs.assets-lookup.outputs.key }}
+
   # Builds once; the ctest job and the package job below run off the build tree it uploads.
+  #
+  # The assets job is skipped on a hit, and a skipped need skips its
+  # dependants unless the condition checks the results itself.
   remote-build:
     name: Build · ${{ inputs.preset || 'fast' }}
-    needs: dev-image
-    if: ${{ !inputs.from_run }}
+    needs: [dev-image, assets-lookup, assets]
+    if: >-
+      !cancelled() && !inputs.from_run
+      && needs.dev-image.result == 'success'
+      && (needs.assets-lookup.outputs.hit == 'true' || needs.assets.result == 'success')
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.dev-image.outputs.image }}
@@ -211,29 +300,17 @@ jobs:
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
 
-      # The script itself is not hashed: its recipe key digests every non-pin
-      # input of its stamps, and it rebuilds only stale assets, so an older
-      # entry restored by prefix is still usable.
-      - name: Compute asset recipe key
-        id: asset_recipe
-        run: |
-          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
-          test -n "$recipe"
-          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
-
-      - name: Cache test assets
-        uses: actions/cache@v6.1.0
+      # The assets job saved this key, or it was already cached. If the entry was
+      # evicted since, the prefix restores a stale one and every job rebuilds the
+      # stale assets itself (fetch-assets.sh is a stamp check); nothing saves it.
+      - name: Restore test assets
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
-            build/assets/Plugins
-            build/assets/CImg
-            build/assets/rawspeed
-            build/assets/lensfun
-            build/assets/exiv2
-            build/assets/glslang
-            build/assets/ncnn
-            build/assets/openvino
-          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+            build/assets/*
+            !build/assets/plugin-src
+            !build/assets/*.partial
+          key: ${{ needs.assets-lookup.outputs.key }}
           restore-keys: |
             assets-linux-
 
@@ -433,7 +510,7 @@ jobs:
   # a red test leg should not withhold the binary someone is trying to inspect.
   package:
     name: Package · ${{ inputs.preset || 'fast' }} AppImage
-    needs: [dev-image, remote-build]
+    needs: [dev-image, assets-lookup, remote-build]
     if: >-
       !cancelled() && inputs.appimage && inputs.preset != 'debug'
       && needs.remote-build.outputs.tree == 'success'
@@ -458,31 +535,18 @@ jobs:
           submodules: recursive
           lfs: false
 
-      # The bundle ships the OFX plugins that fetch-assets.sh puts under
-      # build/assets; the build job saved the entry, so fetch-assets.sh is a stamp check.
-      # The script itself is not hashed: its recipe key digests every non-pin
-      # input of its stamps, and it rebuilds only stale assets, so an older
-      # entry restored by prefix is still usable.
-      - name: Compute asset recipe key
-        id: asset_recipe
-        run: |
-          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
-          test -n "$recipe"
-          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
-
+      # The bundle ships the OFX plugins that fetch-assets.sh puts under build/assets.
+      # The assets job saved this key, or it was already cached. If the entry was
+      # evicted since, the prefix restores a stale one and every job rebuilds the
+      # stale assets itself (fetch-assets.sh is a stamp check); nothing saves it.
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
           path: |
-            build/assets/Plugins
-            build/assets/CImg
-            build/assets/rawspeed
-            build/assets/lensfun
-            build/assets/exiv2
-            build/assets/glslang
-            build/assets/ncnn
-            build/assets/openvino
-          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+            build/assets/*
+            !build/assets/plugin-src
+            !build/assets/*.partial
+          key: ${{ needs.assets-lookup.outputs.key }}
           restore-keys: |
             assets-linux-
 
@@ -576,7 +640,7 @@ jobs:
   # hold a second runner slot.
   ctest:
     name: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
-    needs: [dev-image, remote-build]
+    needs: [dev-image, assets-lookup, remote-build]
     if: >-
       !cancelled() && inputs.tests && !inputs.from_run
       && needs.remote-build.outputs.tree == 'success'
@@ -626,30 +690,17 @@ jobs:
           git lfs install --local
           git lfs pull
 
-      # The build job saved both entries, so these hit and fetch-assets.sh is a stamp check.
-      # The script itself is not hashed: its recipe key digests every non-pin
-      # input of its stamps, and it rebuilds only stale assets, so an older
-      # entry restored by prefix is still usable.
-      - name: Compute asset recipe key
-        id: asset_recipe
-        run: |
-          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
-          test -n "$recipe"
-          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
-
+      # The assets job saved this key, or it was already cached. If the entry was
+      # evicted since, the prefix restores a stale one and every job rebuilds the
+      # stale assets itself (fetch-assets.sh is a stamp check); nothing saves it.
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
           path: |
-            build/assets/Plugins
-            build/assets/CImg
-            build/assets/rawspeed
-            build/assets/lensfun
-            build/assets/exiv2
-            build/assets/glslang
-            build/assets/ncnn
-            build/assets/openvino
-          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+            build/assets/*
+            !build/assets/plugin-src
+            !build/assets/*.partial
+          key: ${{ needs.assets-lookup.outputs.key }}
           restore-keys: |
             assets-linux-
 
@@ -829,6 +880,32 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           SUMMARY_TITLE: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
         run: tools/ci/summary.sh ctest "build/$PRESET" "ctest-log-$PRESET-$GITHUB_SHA-shard$SHARD"
+
+  # Runs after main's assets save; see ci.yml's cache-prune job.
+  cache-prune:
+    name: Prune superseded caches
+    needs: [assets-lookup, assets]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main'
+      && needs.assets-lookup.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout the prune script
+        uses: actions/checkout@v5.0.1
+        with:
+          sparse-checkout: tools/ci/cache-prune.sh
+          sparse-checkout-cone-mode: false
+          submodules: false
+          lfs: false
+
+      - name: Prune superseded caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSETS_KEY: ${{ needs.assets-lookup.outputs.key }}
+        run: tools/ci/cache-prune.sh "$ASSETS_KEY"
 
   # Gathers the shards' test logs into the one artifact tools/ci/remote/build.sh downloads; each
   # shard names its files after itself, so they merge without clobbering.

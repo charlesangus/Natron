@@ -48,6 +48,12 @@ Translate MaterialX's `ND_heighttonormal_vector3` for MoonRay, so height-driven 
   - verify: `MtlxCoverage_Test` passes, and fails if the entry is dropped.
   - size: M
 
+- [ ] M1175.P1.T4 — Conditional coverage entry after M1082's format lands
+  - files: `Tests/fixtures/mtlx/coverage-moonray.json`, `Tests/Scene/MtlxCoverage_Test.cpp` if needed
+  - approach: M1082.P1.T3 of M1082 - Cycles Height To Normal adds a `conditional` map (`{ "condition": text, "readBy": [...] }`, `readBy` optional) to the coverage lists, built on a `readers` field of `MtlxNodeMapping`. Once this branch is rebased onto the Feature branch with M1082 in it, add `ND_heighttonormal_vector3` to MoonRay's `conditional` with the condition "height must come from UVs" and no `readBy`.
+  - verify: `MtlxCoverage_Test` passes, and fails if the entry is dropped.
+  - size: M
+
 ## Phase 1175.2: Proof
 
 - [ ] M1175.P2.T1 — Compare the bump with a reference
@@ -62,3 +68,4 @@ Translate MaterialX's `ND_heighttonormal_vector3` for MoonRay, so height-driven 
 
 - 2026-12-30 — **Shifted copies in the translator, not a fork shader (cat-plan):** it needs no fork change or image rebuild, and any UV-driven height works. A fork map that re-evaluates its input at a shifted UV would do the same at the cost of new C++ and ISPC code.
 - 2026-12-30 — **Forward differences, one texel, k = scale/16 (M1175.P1.T1, consultant):** encoded = 0.5·normalize(−k·D_u, −k·D_v, 1) + 0.5 with k = scale·s_n/16 (MaterialX 1.39's `SOBEL_SCALE_FACTOR`, the same constant as M1082 - Cycles Height To Normal), D_u = (h(u+δ_u, v) − h)/δ_u and likewise for v: the centre plus two copies. Add the step after `expandTexcoord`'s (1, −1) multiply, so it is in MaterialX's (u, v); before it, the v step is (0, −δ_v). MoonRay decodes with X = dPds and Y = N×X, so the bump leans toward −∇h as in Cycles. δ = 1/width and 1/height from the image header (`OIIO::ImageInput::open(...)->spec()`, path resolved as `MtlxCyclesGeometry.cpp` ~343 does), smallest over the height's images; 1/2048 for `natron://`, UDIM or unreadable files. All three lookups share the state's footprint, so shifts never change mip level: primary rays get the exact texel slope, while indirect diffuse and glossy rays use closest-texel lookups on coarse mips and give a noisy bump on secondary bounces, which is accepted and documented. Worked number: h = 0.5·sin(2π·4u), 1024² image, scale 0.01 → at u = 0, D = 12.5651 (exact 12.5664), encoded (0.496073, 0.5, 0.999985), a 0.45° tilt.
+- 2026-12-30 — **Coverage split in two (cat-pm):** M1082's conditional-entry format sits on a `readers` field its own translation adds, so it can't be cherry-picked here. P1.T3 removes the nodedef from the unsupported list and writes the docs now; P1.T4 adds the conditional entry after the rebase.

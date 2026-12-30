@@ -1235,17 +1235,17 @@ future core work has solid ground to build on.
 | M1170 | Set Overlay Key Memo And Cycle Key | todo |  |  |  |  |  | [M1170-set-overlay-key-memo-and-cycle-key.md](PLAN/MILESTONES/M1170-set-overlay-key-memo-and-cycle-key.md) |
 | M1171 | Reset Keeps Other Projects' Stamps | todo |  |  |  |  |  | [M1171-reset-keeps-other-projects-stamps.md](PLAN/MILESTONES/M1171-reset-keeps-other-projects-stamps.md) |
 | M1172 | GUI Scripts Read Time-Sampled Geometry | done | - | natron-executor-4 |  |  |  | [M1172-gui-scripts-read-time-sampled-geometry.md](PLAN/MILESTONES/M1172-gui-scripts-read-time-sampled-geometry.md) |
-| M1168 | Gate Flakes Round 5 | doing |  | natron-executor-4 |  |  |  | [M1168-gate-flakes-round-5.md](PLAN/MILESTONES/M1168-gate-flakes-round-5.md) |
+| M1168 | Gate Flakes Round 5 | doing | - | natron-executor-4 |  |  |  | [M1168-gate-flakes-round-5.md](PLAN/MILESTONES/M1168-gate-flakes-round-5.md) |
 | M1173 | MoonRay Closure Shaders | todo | - |  | E9 | F71 |  | [M1173-moonray-closure-shaders.md](PLAN/MILESTONES/M1173-moonray-closure-shaders.md) |
 | M1174 | MoonRay Closure Translation | todo | M1173 |  | E9 | F71 |  | [M1174-moonray-closure-translation.md](PLAN/MILESTONES/M1174-moonray-closure-translation.md) |
 | M1175 | MoonRay Height To Normal | todo | - |  | E9 | F71 |  | [M1175-moonray-height-to-normal.md](PLAN/MILESTONES/M1175-moonray-height-to-normal.md) |
 | M1176 | Superseded Cooks Keep Failures | todo | M1160 |  | E26 |  |  | [M1176-superseded-cooks-keep-failures.md](PLAN/MILESTONES/M1176-superseded-cooks-keep-failures.md) |
 | M1177 | Served Volume Refresh Race | todo |  |  |  |  |  | [M1177-served-volume-refresh-race.md](PLAN/MILESTONES/M1177-served-volume-refresh-race.md) |
 | M1178 | Projection Sample Keys Wait For Knob Writes | todo |  |  |  |  |  | [M1178-projection-sample-keys-wait-for-knob-writes.md](PLAN/MILESTONES/M1178-projection-sample-keys-wait-for-knob-writes.md) |
-| M1179 | Ctest Longest-First Order | todo | - |  | E2 |  |  | [M1179-ctest-longest-first-order.md](PLAN/MILESTONES/M1179-ctest-longest-first-order.md) |
-| M1180 | Heavy Ctest Tier | todo | - |  | E2 |  |  | [M1180-heavy-ctest-tier.md](PLAN/MILESTONES/M1180-heavy-ctest-tier.md) |
+| M1179 | Ctest Longest-First Order | doing | - | natron-executor-8 | E2 |  |  | [M1179-ctest-longest-first-order.md](PLAN/MILESTONES/M1179-ctest-longest-first-order.md) |
+| M1180 | Heavy Ctest Tier | doing | - | natron-executor-8 | E2 |  |  | [M1180-heavy-ctest-tier.md](PLAN/MILESTONES/M1180-heavy-ctest-tier.md) |
 | M1181 | Debug Test Time Budget | todo | M1180 |  | E2 |  |  | [M1181-debug-test-time-budget.md](PLAN/MILESTONES/M1181-debug-test-time-budget.md) |
-| M1182 | Dev Loop Remote Tier | todo | - |  | E2 |  |  | [M1182-dev-loop-remote-tier.md](PLAN/MILESTONES/M1182-dev-loop-remote-tier.md) |
+| M1182 | Dev Loop Remote Tier | doing | - | natron-executor-8 | E2 |  |  | [M1182-dev-loop-remote-tier.md](PLAN/MILESTONES/M1182-dev-loop-remote-tier.md) |
 
 # Epics
 

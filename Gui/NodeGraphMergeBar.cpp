@@ -186,6 +186,7 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
     , _restoreSelected(0)
     , _revertSelected(0)
     , _applyUpdate(0)
+    , _takeAll(0)
     , _error(0)
 {
     setObjectName(QString::fromUtf8("NodeGraphMergeBar"));
@@ -241,6 +242,8 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
                                  tr("Restore: brings the selected removed nodes back."));
     _applyUpdate = addButton(comparison, _comparisonButtons, tr("Apply Update"), "mergeBarApplyUpdate",
                              tr("Merge the template version into the graph, keeping the edits made here, and show a report of what changed."));
+    _takeAll = addButton(comparison, _comparisonButtons, tr("Take All"), "mergeBarTakeAll",
+                         tr("Take All: gives the whole graph the compared version's state, as one undo step."));
     comparison->addStretch(1);
     QPushButton* clear = addIconButton(comparison, _comparisonButtons, NATRON_PIXMAP_CLOSE_WIDGET, "mergeBarClearComparison",
                                        tr("Clear Comparison: stops showing the comparison."), 0);
@@ -276,6 +279,11 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
     });
     QObject::connect(_applyUpdate, &QPushButton::clicked, this, [this]() {
         _graph->getGui()->applyTemplateUpdate();
+    });
+    QObject::connect(_takeAll, &QPushButton::clicked, this, [this]() {
+        QString error;
+        _graph->getGui()->takeAllFromGraphComparison(&error);
+        showError(error);
     });
     QObject::connect(clear, &QPushButton::clicked, this, [this]() {
         _graph->getGui()->clearGraphComparison();
@@ -406,6 +414,8 @@ NodeGraphMergeBar::refresh()
         _keptEntry->setToolTip(tr("Local edits the update keeps: changed nodes tinted green, deleted ones drawn as green ghosts, and nodes the update removes that are kept."));
         _compared->setToolTip(_compared->text());
         _applyUpdate->setVisible(update);
+        _takeAll->setVisible(gui->canTakeAllFromGraphComparison());
+        _takeAll->setEnabled(!summary->nodes.empty() || !summary->projectKnobs.empty() || summary->projectData);
         const std::size_t waiting = gui->getApp()->getProject()->getMergeConflicts().size();
         _waitingConflicts->setText((waiting == 1) ? tr("1 merge conflict waiting") : tr("%1 merge conflicts waiting").arg(waiting));
         _waitingEntry->setVisible(waiting > 0);

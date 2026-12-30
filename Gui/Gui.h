@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -1013,11 +1014,25 @@ public:
      * @brief The comparison the node graph shows, or null for none. Main thread only.
      **/
     const ProjectMerge::ChangeSummary* getGraphComparison() const;
-    // description names the version compared with, as the merge bar shows it.
+
+    // Gives the live project the compared version's whole state as one undo step; false with
+    // error set when it failed or changed nothing.
+    typedef std::function<bool(QString* error)> ComparisonTakeAll;
+
+    /**
+     * @brief description names the version compared with, as the merge bar shows it. takeAll, when
+     * given, is what the merge bar's Take All runs; it stays with the comparison while it is made
+     * again against the same version.
+     **/
     void setGraphComparison(const ProjectMerge::ChangeSummary& summary,
-                            const QString& description = QString());
+                            const QString& description = QString(),
+                            const ComparisonTakeAll& takeAll = ComparisonTakeAll());
     void clearGraphComparison();
     QString getGraphComparisonDescription() const;
+
+    // Whether the comparison shown was given a Take All.
+    bool canTakeAllFromGraphComparison() const;
+    bool takeAllFromGraphComparison(QString* error);
 
     /**
      * @brief Makes the comparison again, after an edit of the project, while it is still one

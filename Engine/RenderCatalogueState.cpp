@@ -34,6 +34,7 @@
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectMerge.h"
 
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Bundle/ZipStore.h"
@@ -245,6 +246,30 @@ restoreOperations(const ProjectPtr& project,
 
         return false;
     }
+
+    return true;
+}
+
+bool
+compareWithGraphState(const ProjectPtr& project,
+                      const std::vector<std::byte>& bytes,
+                      ProjectMerge::ChangeSummary* summary,
+                      std::string* error)
+{
+    Serialization::ProjectSerialization snapshot;
+    if (!decodeGraphState(bytes, &snapshot, error)) {
+        return false;
+    }
+    try {
+        *summary = ProjectMerge::compare(project, snapshot);
+    } catch (const std::exception& e) {
+        if (error) {
+            *error = std::string("the snapshot's graph cannot be compared with the project's: ") + e.what();
+        }
+
+        return false;
+    }
+    ProjectMerge::leaveViewersOut(summary);
 
     return true;
 }

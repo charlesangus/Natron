@@ -238,3 +238,68 @@ TEST_F(RenderCatalogueStateTest, UnreadableBytesFail)
     EXPECT_FALSE(error.empty());
     EXPECT_TRUE(ops.empty());
 }
+
+TEST_F(RenderCatalogueStateTest, ComparisonListsTheGraphChangesButNoViewer)
+{
+    NodePtr constant, blur, viewer;
+    buildGraph(&constant, &blur, &viewer);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodePtr untouched = create(PLUGINID_NATRON_BLUR);
+    ASSERT_NE(untouched, nullptr);
+    setBlurSize(blur, 3.);
+    const std::string constantId = constant->getNodeId();
+    const std::string blurId = blur->getNodeId();
+    const std::vector<std::byte> bytes = RenderCatalogueState::captureGraphState(project());
+
+    setBlurSize(blur, 9.);
+    NodePtr grade = create(PLUGINID_NATRON_GRADE);
+    ASSERT_NE(grade, nullptr);
+    NodePtr secondViewer = create(PLUGINID_NATRON_VIEWER);
+    ASSERT_NE(secondViewer, nullptr);
+    doubleKnob(viewer, kViewerParamGain)->setValue(1.75);
+    constant->destroyNode(true, false);
+    constant.reset();
+
+    ProjectMerge::ChangeSummary summary;
+    std::string error;
+    ASSERT_TRUE(RenderCatalogueState::compareWithGraphState(project(), bytes, &summary, &error)) << error;
+    EXPECT_TRUE(summary.viewersLeftOut);
+    ASSERT_NE(summary.other, nullptr);
+    ASSERT_NE(summary.source, nullptr);
+    const ProjectMerge::NodeChange* changed = summary.find(blurId);
+    ASSERT_NE(changed, nullptr);
+    EXPECT_EQ(changed->kind, ProjectMerge::NodeChange::eChanged);
+    const ProjectMerge::NodeChange* removed = summary.find(constantId);
+    ASSERT_NE(removed, nullptr);
+    EXPECT_EQ(removed->kind, ProjectMerge::NodeChange::eRemoved);
+    const ProjectMerge::NodeChange* added = summary.find(grade->getNodeId());
+    ASSERT_NE(added, nullptr);
+    EXPECT_EQ(added->kind, ProjectMerge::NodeChange::eAdded);
+    // The bundle encoding the snapshot went through must not show an untouched node as changed.
+    EXPECT_EQ(summary.find(untouched->getNodeId()), nullptr);
+    EXPECT_EQ(summary.find(viewer->getNodeId()), nullptr);
+    EXPECT_EQ(summary.find(secondViewer->getNodeId()), nullptr);
+    EXPECT_EQ(summary.nodes.size(), 3u);
+
+    setBlurSize(blur, 3.);
+    const ProjectMerge::ChangeSummary again = ProjectMerge::recompare(project(), summary);
+    EXPECT_TRUE(again.viewersLeftOut);
+    EXPECT_EQ(again.find(blurId), nullptr);
+    EXPECT_NE(again.find(constantId), nullptr);
+    EXPECT_NE(again.find(grade->getNodeId()), nullptr);
+    EXPECT_EQ(again.find(viewer->getNodeId()), nullptr);
+    EXPECT_EQ(again.find(secondViewer->getNodeId()), nullptr);
+    EXPECT_EQ(again.nodes.size(), 2u);
+}
+
+TEST_F(RenderCatalogueStateTest, ComparisonWithUnreadableBytesFails)
+{
+    const std::vector<std::byte> bytes(16, std::byte { 7 });
+    ProjectMerge::ChangeSummary summary;
+    std::string error;
+    EXPECT_FALSE(RenderCatalogueState::compareWithGraphState(project(), bytes, &summary, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_TRUE(summary.nodes.empty());
+}

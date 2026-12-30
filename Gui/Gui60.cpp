@@ -795,13 +795,15 @@ Gui::getGraphComparison() const
 
 void
 Gui::setGraphComparison(const ProjectMerge::ChangeSummary& summary,
-                        const QString& description)
+                        const QString& description,
+                        const ComparisonTakeAll& takeAll)
 {
     if (_imp->pendingTemplateUpdate && (_imp->pendingTemplateUpdate->source != summary.source)) {
         _imp->pendingTemplateUpdate.reset();
     }
     _imp->graphComparison = std::make_shared<ProjectMerge::ChangeSummary>(summary);
     _imp->graphComparisonDescription = description;
+    _imp->graphComparisonTakeAll = takeAll;
     Q_EMIT graphComparisonChanged();
 }
 
@@ -809,12 +811,35 @@ void
 Gui::clearGraphComparison()
 {
     _imp->pendingTemplateUpdate.reset();
+    _imp->graphComparisonTakeAll = ComparisonTakeAll();
     if (!_imp->graphComparison) {
         return;
     }
     _imp->graphComparison.reset();
     _imp->graphComparisonDescription.clear();
     Q_EMIT graphComparisonChanged();
+}
+
+bool
+Gui::canTakeAllFromGraphComparison() const
+{
+    return _imp->graphComparison && static_cast<bool>(_imp->graphComparisonTakeAll);
+}
+
+bool
+Gui::takeAllFromGraphComparison(QString* error)
+{
+    // A copy runs: the pick makes the comparison again, which replaces the stored one mid-call.
+    const ComparisonTakeAll takeAll = _imp->graphComparison ? _imp->graphComparisonTakeAll : ComparisonTakeAll();
+    if (!takeAll) {
+        if (error) {
+            *error = tr("There is no comparison to take everything from.");
+        }
+
+        return false;
+    }
+
+    return takeAll(error);
 }
 
 QString
@@ -873,7 +898,8 @@ Gui::recompareGraphComparison(const std::shared_ptr<const Serialization::Project
     if (!_imp->graphComparison || !source || (_imp->graphComparison->source != source)) {
         return;
     }
-    setGraphComparison(ProjectMerge::recompare(getApp()->getProject(), *_imp->graphComparison), _imp->graphComparisonDescription);
+    const ComparisonTakeAll takeAll = _imp->graphComparisonTakeAll;
+    setGraphComparison(ProjectMerge::recompare(getApp()->getProject(), *_imp->graphComparison), _imp->graphComparisonDescription, takeAll);
 }
 
 void

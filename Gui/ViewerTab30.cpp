@@ -1186,15 +1186,19 @@ ViewerTab::showLiveInput(int side)
 {
     const bool clearA = (side != 1) && !_imp->viewerValue<std::string>(kViewerParamASnapshot, std::string()).empty();
     const bool clearB = (side != 0) && !_imp->viewerValue<std::string>(kViewerParamBSnapshot, std::string()).empty();
-    if (!clearA && !clearB) {
+    const bool stopWipe = (side == -1) && (_imp->viewerValue<int>(kViewerParamOperation, (int)eViewerCompositingOperatorNone) != (int)eViewerCompositingOperatorNone);
+    if (!clearA && !clearB && !stopWipe) {
         return;
     }
-    editViewerKnobs(tr("Show Live Input"), [this, clearA, clearB]() {
+    editViewerKnobs(tr("Show Live Input"), [this, clearA, clearB, stopWipe]() {
         if (clearA) {
             _imp->setViewerValue<std::string>(kViewerParamASnapshot, std::string());
         }
         if (clearB) {
             _imp->setViewerValue<std::string>(kViewerParamBSnapshot, std::string());
+        }
+        if (stopWipe) {
+            _imp->setViewerValue<int>(kViewerParamOperation, (int)eViewerCompositingOperatorNone);
         }
     });
     refreshInputMenusFromKnobs();

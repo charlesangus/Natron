@@ -6,10 +6,15 @@ Graph: CheckerBoard into Viewer1. The panel is docked in its own pane below the 
 Checks:
   - the toolbar fits the panel and the strip holds a full-size entry;
   - Snap adds a live entry that completes with a thumbnail, selected and named after the node and
-    frame, and not marked incomplete; a second snap at frame 5 sits to its right;
+    frame as "<node> x<frame>", and not marked incomplete; a second snap at frame 5 sits to its
+    right;
+  - each card shows its star in front of the name, and under the name the capture time in local
+    time, as stored in index.yaml; the tooltip gives the frame as x<frame>;
   - renaming through the view's model and Star change the entry, Starred Only and the filter field
     narrow the strip, and the filter matches notes;
-  - Notes... opens a popup whose text is saved when it closes;
+  - the context menu offers Add Note... on a card without a note; it opens a popup whose text is
+    saved when it closes and shows on the card under the time, and the menu then offers
+    Edit Note...;
   - Go to Frame moves the timeline to the entry's frame;
   - Select Source Node selects the CheckerBoard, and is disabled once the node is deleted;
   - Export Image... writes a PNG of the entry's size and an EXR copy, off the main thread;
@@ -17,13 +22,16 @@ Checks:
   - Delete removes the selection, and Delete Unstarred asks in the panel before keeping only the
     starred entry;
   - saving moves the catalogue beside the project, closing the project empties the strip, and
-    reopening the project shows the kept entry, starred and with its thumbnail.
+    reopening the project shows the kept entry, starred and with its thumbnail;
+  - an entry index.yaml marks incomplete keeps the flag and says so in its tooltip, but its card
+    paints no badge for it.
 
 Screenshots go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Run through
 Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
 """
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -35,12 +43,12 @@ POLL_TIMEOUT_S = 30.0
 SNAP_TIMEOUT_S = 60.0
 SETTLE_MS = 300
 PANEL = "renderCatalogue"
-ITEM_HEIGHT = 118
+ITEM_HEIGHT = 146
 
 try:
-    from PySide6.QtCore import QItemSelectionModel, Qt
+    from PySide6.QtCore import QDateTime, QItemSelectionModel, QLocale, Qt
     from PySide6.QtGui import QAction, QImage
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListView, QPlainTextEdit, QPushButton, QToolButton, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListView, QMenu, QPlainTextEdit, QPushButton, QToolButton, QWidget
 
     from guitest import (OUT, check, fill_file_dialog, finish, plugin_problem, report, require, run, run_modal, section,
                          shot, viewer_up, widgets_of)
@@ -162,11 +170,12 @@ try:
         ok = yield from wait_entries(1)
         e = entries()[0] if entries() else {}
         check(ok and e.get("status") == "complete", "the snapshot completes (%r)" % e)
-        check(e.get("name") == "%s f1" % checker_label, "the entry is named after node and frame: %r" % e.get("name"))
+        check(e.get("name") == "%s x1" % checker_label, "the entry is named after node and frame: %r" % e.get("name"))
         check(e.get("selected"), "a manual snap is selected")
         check(e.get("thumbnailLoaded"), "its thumbnail is shown")
         check(e.get("incomplete") is False, "a finished render is not marked incomplete (%r)" % e.get("incomplete"))
         check(os.path.isfile(e.get("image", "")), "its image file exists: %r" % e.get("image"))
+        check_card(e)
         shot("m574-panel-01-snap.png")
 
         app.getViewer(viewer.getScriptName()).seek(5)
@@ -175,8 +184,36 @@ try:
         child(QToolButton, "renderCatalogueSnap").click()
         ok = yield from wait_entries(2)
         names = [x["name"] for x in entries()]
-        check(ok and names == ["%s f1" % checker_label, "%s f5" % checker_label],
+        check(ok and names == ["%s x1" % checker_label, "%s x5" % checker_label],
               "the second snap sits to the right of the first: %r" % names)
+
+    def check_card(e):
+        created = e.get("created") or 0
+        check(created > 0, "the entry stores its capture time (%r)" % created)
+        expected = QLocale().toString(QDateTime.fromMSecsSinceEpoch(int(created)), QLocale.ShortFormat)
+        check(e.get("cardTime") == expected and expected != "",
+              "the card shows the capture time in local time: %r, expected %r" % (e.get("cardTime"), expected))
+        check(abs(created / 1000.0 - time.time()) < 3600, "the capture time is now (%r)" % created)
+        star = e.get("starRect") or [0, 0, 0, 0]
+        name = e.get("nameRect") or [0, 0, 0, 0]
+        check(star[0] + star[2] <= name[0] and abs(star[1] - name[1]) < max(1, name[3]),
+              "the star sits in front of the name on its row: star %r, name %r" % (star, name))
+        check(name[1] + name[3] <= ITEM_HEIGHT, "the name row lies inside the card (%r)" % name)
+        check("Frame: x%d" % int(e.get("frame", 0)) in e.get("tooltip", ""),
+              "the tooltip writes the frame as x<frame>: %r" % e.get("tooltip"))
+        check("partial" not in e.get("badges", []), "the card has no partial badge: %r" % e.get("badges"))
+
+    def star_click():
+        """Clicks the star of the first card and returns whether the click toggled its star."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        before = entries()[0]["starred"]
+        star = entries()[0]["starRect"]
+        rect = view().visualRect(view().model().index(0, 0))
+        at = QPoint(rect.left() + star[0] + star[2] // 2, rect.top() + star[1] + star[3] // 2)
+        QTest.mouseClick(view().viewport(), Qt.LeftButton, Qt.NoModifier, at)
+        ok = yield ("until", lambda: entries() and entries()[0]["starred"] != before, POLL_TIMEOUT_S)
+        return ok
 
     def edit_section():
         section("rename, star, filter")
@@ -192,6 +229,10 @@ try:
         ok = yield ("until", lambda: entries() and entries()[0]["starred"], POLL_TIMEOUT_S)
         check(ok, "Star stars the entry")
         check(action("renderCatalogueStar").text() == "Unstar", "the menu then offers Unstar")
+        ok = yield from star_click()
+        check(ok and not entries()[0]["starred"], "clicking the star in front of the name unstars the entry")
+        ok = yield from star_click()
+        check(ok and entries()[0]["starred"], "clicking it again stars the entry")
 
         starred_only = child(QToolButton, "renderCatalogueStarredOnly")
         starred_only.setChecked(True)
@@ -200,20 +241,41 @@ try:
         shot("m574-panel-02-starred-only.png")
         starred_only.setChecked(False)
 
-        require(select(["%s f5" % checker_label]), "select the second entry")
-        action("renderCatalogueNotes").trigger()
+        require(select(["%s x5" % checker_label]), "select the second entry")
+        notes = action("renderCatalogueNotes")
+        check(notes.isEnabled() and notes.text() == "Add Note...", "a card without a note offers Add Note... (%r)" % notes.text())
+        menu = child(QMenu, "renderCatalogueMenu")
+        check(menu is not None and "renderCatalogueNotes" in [a.objectName() for a in menu.actions()],
+              "Add Note... is in the context menu")
+        notes.trigger()
         ok = yield ("until", lambda: child(QWidget, "renderCatalogueNotesPopup") is not None
                     and child(QWidget, "renderCatalogueNotesPopup").isVisible(), POLL_TIMEOUT_S)
-        check(ok, "Notes... opens its popup")
-        child(QPlainTextEdit, "renderCatalogueNotesEdit").setPlainText("warmer key light")
+        check(ok, "Add Note... opens its popup")
+        child(QPlainTextEdit, "renderCatalogueNotesEdit").setPlainText("\nwarmer key light\nsecond thought")
         shot("m574-panel-03-notes.png")
         child(QWidget, "renderCatalogueNotesPopup").hide()
+        ok = yield ("until", lambda: len(entries()) == 2 and entries()[1]["notes"] == "\nwarmer key light\nsecond thought",
+                    POLL_TIMEOUT_S)
+        check(ok, "closing the popup saves the note")
+        check(len(entries()) == 2 and entries()[1]["cardNote"] == "warmer key light",
+              "the card shows the note's first line: %r" % (entries()[1].get("cardNote") if len(entries()) == 2 else None))
+        check(len(entries()) == 2 and "warmer key light" in entries()[1]["tooltip"], "the tooltip holds the note")
+        shot("m574-panel-03b-note-on-card.png")
+        require(select(["%s x5" % checker_label]), "select the second entry again")
+        check(action("renderCatalogueNotes").text() == "Edit Note...",
+              "a card with a note offers Edit Note... (%r)" % action("renderCatalogueNotes").text())
+        action("renderCatalogueNotes").trigger()
+        ok = yield ("until", lambda: child(QWidget, "renderCatalogueNotesPopup").isVisible(), POLL_TIMEOUT_S)
+        check(ok and child(QPlainTextEdit, "renderCatalogueNotesEdit").toPlainText() == "\nwarmer key light\nsecond thought",
+              "Edit Note... opens the popup on the note")
+        child(QPlainTextEdit, "renderCatalogueNotesEdit").setPlainText("warmer key light")
+        child(QWidget, "renderCatalogueNotesPopup").hide()
         ok = yield ("until", lambda: len(entries()) == 2 and entries()[1]["notes"] == "warmer key light", POLL_TIMEOUT_S)
-        check(ok, "closing the popup saves the notes")
+        check(ok, "editing the note saves it")
 
         field = child(QLineEdit, "renderCatalogueFilter")
         field.setText("warmer")
-        ok = yield ("until", lambda: [x["name"] for x in entries()] == ["%s f5" % checker_label], POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: [x["name"] for x in entries()] == ["%s x5" % checker_label], POLL_TIMEOUT_S)
         check(ok, "the filter matches notes: %r" % [x["name"] for x in entries()])
         field.setText("first")
         ok = yield ("until", lambda: [x["name"] for x in entries()] == ["first look"], POLL_TIMEOUT_S)
@@ -225,7 +287,7 @@ try:
         section("go to frame, select source")
         app.getViewer(viewer.getScriptName()).seek(1)
         yield ("until", lambda: app.timelineGetTime() == 1, POLL_TIMEOUT_S)
-        require(select(["%s f5" % checker_label]), "select the frame 5 entry")
+        require(select(["%s x5" % checker_label]), "select the frame 5 entry")
         action("renderCatalogueGoToFrame").trigger()
         ok = yield ("until", lambda: app.timelineGetTime() == 5, POLL_TIMEOUT_S)
         check(ok, "Go to Frame moves the timeline to 5 (%r)" % app.timelineGetTime())
@@ -316,6 +378,20 @@ try:
         require(app.moveTab(PANEL, split), "move the Render Catalogue into its own pane")
         split = None
 
+    def mark_incomplete(path):
+        """A copy of the bundle at path whose catalogue marks every entry incomplete."""
+        marked = os.path.join(work, "panel-incomplete.ntpz")
+        replaced = 0
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(marked, "w", zipfile.ZIP_DEFLATED) as out:
+            for info in src.infolist():
+                data = src.read(info.filename)
+                if info.filename == "catalogue/index.yaml" or info.filename.endswith("/catalogue/index.yaml"):
+                    text, replaced = re.subn(r"incomplete:\s*false", "incomplete: true", data.decode("utf-8"))
+                    data = text.encode("utf-8")
+                out.writestr(info, data)
+        require(replaced >= 1, "mark the saved catalogue's entry incomplete")
+        return marked
+
     def reopen_section():
         section("reopen")
         project = os.path.join(work, "panel.ntpz")
@@ -327,6 +403,7 @@ try:
         require(app.resetProject(), "close the project")
         ok = yield ("until", lambda: not entries(), POLL_TIMEOUT_S)
         check(ok, "closing the project empties the strip")
+        project = mark_incomplete(project)
         require(app.loadProject(project) is not None, "reopen the project")
         _found.clear()
         ok = yield ("until", lambda: panel() is not None, POLL_TIMEOUT_S)
@@ -344,6 +421,11 @@ try:
         check(e.get("starred") and e.get("thumbnailLoaded"), "the kept entry is starred with its thumbnail: %r" % e)
         check(project in (prop("Path") or ""), "the strip reads the catalogue from the project file (%r)" % prop("Path"))
         check(QApplication.activeModalWidget() is None, "reopening shows no dialog")
+        check(e.get("notes") == "", "the starred entry has no note")
+        check(e.get("incomplete") is True, "the entry index.yaml marks incomplete reads back incomplete (%r)" % e.get("incomplete"))
+        check("partial" not in e.get("badges", ["partial"]), "an incomplete entry's card paints no partial badge: %r" % e.get("badges"))
+        check("Incomplete:" in e.get("tooltip", ""), "its tooltip says it is incomplete: %r" % e.get("tooltip"))
+        check(e.get("created", 0) > 0 and e.get("cardTime"), "the reopened card shows its stored capture time (%r)" % e.get("cardTime"))
         shot("m574-panel-07-reopened.png")
 
     def steps():

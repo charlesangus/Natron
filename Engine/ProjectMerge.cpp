@@ -3065,8 +3065,21 @@ recompare(const ProjectPtr& project,
                             }),
                             summary.nodes.end());
     }
+    if (previous.viewersLeftOut) {
+        leaveViewersOut(&summary);
+    }
 
     return summary;
+}
+
+void
+leaveViewersOut(ChangeSummary* summary)
+{
+    summary->viewersLeftOut = true;
+    summary->nodes.erase(std::remove_if(summary->nodes.begin(), summary->nodes.end(), [](const NodeChange& change) {
+                             return change.pluginID == PLUGINID_NATRON_VIEWER;
+                         }),
+                         summary->nodes.end());
 }
 
 bool

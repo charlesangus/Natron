@@ -97,7 +97,7 @@ try:
         return json.loads(text) if text else []
 
     def entry_named(prefix):
-        found = [e for e in entries() if e["name"].startswith(prefix + " f")]
+        found = [e for e in entries() if e["name"].startswith(prefix + " x")]
         return found[-1] if found else None
 
     def written(folder):
@@ -169,7 +169,7 @@ try:
         model = view.model()
         for r in range(model.rowCount()):
             index = model.index(r, 0)
-            if str(model.data(index, Qt.DisplayRole)).startswith(name + " f"):
+            if str(model.data(index, Qt.DisplayRole)).startswith(name + " x"):
                 view.selectionModel().select(index, QItemSelectionModel.ClearAndSelect)
                 view.selectionModel().setCurrentIndex(index, QItemSelectionModel.NoUpdate)
         stop = child(QAction, "renderCatalogueStopRendering")

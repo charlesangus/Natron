@@ -222,7 +222,7 @@ std::string
 defaultEntryName(const QString& label,
                  double frame)
 {
-    return (label + QString::fromUtf8(" f") + QString::number(frame)).toStdString();
+    return CatalogueEntry::defaultName(label.toStdString(), frame);
 }
 
 } // anon namespace

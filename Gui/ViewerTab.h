@@ -492,7 +492,11 @@ public:
     // Shows nothing on the B side, input or snapshot.
     void stopComparing();
 
-    // Stops showing a catalogue snapshot on side (0 for A, 1 for B, -1 for both) in one undoable edit.
+    /**
+     * @brief Stops showing a catalogue snapshot on side (0 for A, 1 for B, -1 for both) in one
+     * undoable edit. For both sides the compositing operator, a wipe say, is turned off too, so
+     * the viewer shows the live input alone.
+     **/
     void showLiveInput(int side);
 
     /**

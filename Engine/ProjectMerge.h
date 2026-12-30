@@ -285,6 +285,9 @@ struct ChangeSummary {
     std::shared_ptr<const Serialization::ProjectSerialization> keptOther;
     // The template import keptOther is a version of.
     std::string keptTemplateKey;
+    // Viewer nodes are left out of nodes, and recompare() leaves them out again: a comparison with
+    // a graph whose viewers the artist keeps as they are, such as a render catalogue snapshot's.
+    bool viewersLeftOut = false;
 
     const NodeChange* find(const std::string& nodeId) const;
 
@@ -313,6 +316,9 @@ struct ChangeSummary {
  **/
 ChangeSummary recompare(const ProjectPtr& project,
                         const ChangeSummary& previous);
+
+// Drops the Viewer nodes from summary's nodes and sets its viewersLeftOut.
+void leaveViewersOut(ChangeSummary* summary);
 
 /**
  * @brief How the live project differs from other, node by node, matched by ID: nodes the live

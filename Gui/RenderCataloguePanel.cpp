@@ -80,6 +80,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectMerge.h"
 #include "Engine/RenderCatalogue.h"
 #include "Engine/RenderCatalogueAuto.h"
 #include "Engine/RenderCatalogueCapture.h"
@@ -91,6 +92,7 @@
 #include "Gui/ActionShortcuts.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
+#include "Gui/MergePicks.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
@@ -114,8 +116,9 @@ const int kThumbW = 160;
 const int kThumbH = 90;
 const int kPad = 4;
 const int kNameH = 18;
+const int kInfoH = 14;
 const int kItemW = kThumbW + 2 * kPad;
-const int kItemH = kPad + kThumbH + 2 + kNameH + kPad;
+const int kItemH = kPad + kThumbH + 2 + kNameH + 2 * kInfoH + kPad;
 const int kCollapsedW = 26;
 
 enum EntryRoleEnum {
@@ -129,7 +132,9 @@ enum EntryRoleEnum {
     eEntryRoleNotes,
     eEntryRoleThumbnail,
     eEntryRoleThumbnailState,
-    eEntryRoleSide
+    eEntryRoleSide,
+    eEntryRoleCardTime,
+    eEntryRoleCardNote
 };
 
 enum ThumbnailStateEnum {
@@ -195,7 +200,28 @@ std::string
 defaultName(const NodePtr& node,
             double frame)
 {
-    return (QString::fromStdString(node->getLabel()) + str(" f") + QString::number(frame)).toStdString();
+    return CatalogueEntry::defaultName(node->getLabel(), frame);
+}
+
+QString
+createdText(const CatalogueEntry& entry)
+{
+    return (entry.createdAt > 0) ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(entry.createdAt), QLocale::ShortFormat) : QString();
+}
+
+// The line of the notes a card has room for: the first one with any text.
+QString
+cardNote(const CatalogueEntry& entry)
+{
+    const QStringList lines = fromStd(entry.notes).split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty()) {
+            return trimmed;
+        }
+    }
+
+    return QString();
 }
 
 QString
@@ -204,12 +230,12 @@ tooltipFor(const CatalogueEntry& entry)
     QStringList lines;
     lines << fromStd(entry.name);
     if (entry.createdAt > 0) {
-        lines << QCoreApplication::translate("RenderCataloguePanel", "Created: %1").arg(QLocale().toString(QDateTime::fromMSecsSinceEpoch(entry.createdAt), QLocale::ShortFormat));
+        lines << QCoreApplication::translate("RenderCataloguePanel", "Created: %1").arg(createdText(entry));
     }
     if (!entry.sourceNodeName.empty() || !entry.sourceNodeId.empty()) {
         lines << QCoreApplication::translate("RenderCataloguePanel", "Source: %1").arg(fromStd(entry.sourceNodeName.empty() ? entry.sourceNodeId : entry.sourceNodeName));
     }
-    lines << QCoreApplication::translate("RenderCataloguePanel", "Frame: %1").arg(entry.frame);
+    lines << QCoreApplication::translate("RenderCataloguePanel", "Frame: %1").arg(CatalogueEntry::frameLabel(entry.frame));
     lines << QCoreApplication::translate("RenderCataloguePanel", "View: %1").arg(entry.view);
     if (entry.renderMs > 0.) {
         lines << QCoreApplication::translate("RenderCataloguePanel", "Render time: %1 s").arg(entry.renderMs / 1000., 0, 'f', 2);
@@ -406,6 +432,10 @@ public:
             return entry->progress;
         case eEntryRoleNotes:
             return fromStd(entry->notes);
+        case eEntryRoleCardTime:
+            return createdText(*entry);
+        case eEntryRoleCardNote:
+            return cardNote(*entry);
         case eEntryRoleThumbnail: {
             requestThumbnail(*entry);
             std::map<std::string, Thumb>::const_iterator found = _thumbs.find(entry->id);
@@ -607,14 +637,56 @@ public:
         return QRect(item.left() + kPad, item.top() + kPad, collapsed ? (item.width() - 2 * kPad) : kThumbW, kThumbH);
     }
 
-    static QRect starRect(const QRect& thumb)
+    static QRect starRect(const QRect& item)
     {
-        return QRect(thumb.right() - 19, thumb.top() + 1, 18, 18);
+        return QRect(item.left() + kPad, item.top() + kPad + kThumbH + 2, kNameH, kNameH);
     }
 
     static QRect nameRect(const QRect& item)
     {
-        return QRect(item.left() + kPad, item.top() + kPad + kThumbH + 2, kThumbW, kNameH);
+        const QRect star = starRect(item);
+
+        return QRect(star.right() + 3, star.top(), kThumbW - star.width() - 2, kNameH);
+    }
+
+    struct Badge {
+        QString text;
+        QColor colour;
+        bool bottom;
+    };
+
+    // The badges a card paints over its thumbnail.
+    static std::vector<Badge> badgesFor(const QModelIndex& index)
+    {
+        std::vector<Badge> badges;
+        const bool live = index.data(eEntryRoleLive).toBool();
+        const QString status = index.data(eEntryRoleStatus).toString();
+        const QString side = index.data(eEntryRoleSide).toString();
+        if (side.contains(QLatin1Char('A'))) {
+            badges.push_back({ str("A"), QColor(60, 120, 200), false });
+        }
+        if (side.contains(QLatin1Char('B'))) {
+            badges.push_back({ str("B"), QColor(200, 120, 40), false });
+        }
+        if (!live && (status == str("failed"))) {
+            badges.push_back({ QCoreApplication::translate("RenderCataloguePanel", "Failed"), QColor(170, 50, 40), false });
+        } else if (!live && (status == str("stopped"))) {
+            badges.push_back({ QCoreApplication::translate("RenderCataloguePanel", "Stopped"), QColor(100, 100, 100), false });
+        }
+        if (live) {
+            badges.push_back({ QCoreApplication::translate("RenderCataloguePanel", "Rendering"), QColor(180, 100, 20), true });
+        } else if (index.data(eEntryRoleAuto).toBool()) {
+            badges.push_back({ QCoreApplication::translate("RenderCataloguePanel", "auto"), QColor(70, 70, 70), true });
+        }
+
+        return badges;
+    }
+
+    // row 0 is the capture time, row 1 the note.
+    static QRect infoRect(const QRect& item,
+                          int row)
+    {
+        return QRect(item.left() + kPad, item.top() + kPad + kThumbH + 2 + kNameH + row * kInfoH, kThumbW, kInfoH);
     }
 
     QSize sizeHint(const QStyleOptionViewItem& /*option*/,
@@ -692,44 +764,33 @@ public:
                     badgeX += w + 2;
                 }
             };
-            const QString side = index.data(eEntryRoleSide).toString();
-            if (side.contains(QLatin1Char('A'))) {
-                badge(str("A"), QColor(60, 120, 200), false);
+            for (const Badge& b : badgesFor(index)) {
+                badge(b.text, b.colour, b.bottom);
             }
-            if (side.contains(QLatin1Char('B'))) {
-                badge(str("B"), QColor(200, 120, 40), false);
-            }
-            if (!live && (status == str("failed"))) {
-                badge(QCoreApplication::translate("RenderCataloguePanel", "Failed"), QColor(170, 50, 40), false);
-            } else if (!live && (status == str("stopped"))) {
-                badge(QCoreApplication::translate("RenderCataloguePanel", "Stopped"), QColor(100, 100, 100), false);
-            }
-            if (live) {
-                badge(QCoreApplication::translate("RenderCataloguePanel", "Rendering"), QColor(180, 100, 20), true);
-            } else if (index.data(eEntryRoleAuto).toBool()) {
-                badge(QCoreApplication::translate("RenderCataloguePanel", "auto"), QColor(70, 70, 70), true);
-            }
-            if (!live && index.data(eEntryRoleIncomplete).toBool()) {
-                const QString text = QCoreApplication::translate("RenderCataloguePanel", "partial");
-                const int w = metrics.horizontalAdvance(text) + 6;
-                const int h = metrics.height() + 2;
-                const QRect r(thumb.right() - w - 1, thumb.bottom() - h - 5, w, h);
-                painter->fillRect(r, QColor(40, 40, 40, 200));
-                painter->setPen(QColor(200, 200, 200));
-                painter->drawText(r, Qt::AlignCenter, text);
-            }
-
             const bool starred = index.data(eEntryRoleStarred).toBool();
             QFont starFont = option.font;
             starFont.setPixelSize(15);
             painter->setFont(starFont);
             painter->setPen(starred ? QColor(240, 200, 60) : QColor(200, 200, 200, 170));
-            painter->drawText(starRect(thumb), Qt::AlignCenter, QString(QChar(starred ? 0x2605 : 0x2606)));
+            painter->drawText(starRect(option.rect), Qt::AlignCenter, QString(QChar(starred ? 0x2605 : 0x2606)));
 
             painter->setFont(option.font);
-            painter->setPen(selected ? option.palette.highlightedText().color() : option.palette.text().color());
+            const QColor text = selected ? option.palette.highlightedText().color() : option.palette.text().color();
+            painter->setPen(text);
             const QRect name = nameRect(option.rect);
             painter->drawText(name, Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(option.font).elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideRight, name.width()));
+
+            painter->setFont(small);
+            QColor dim = text;
+            dim.setAlpha(170);
+            painter->setPen(dim);
+            const QRect time = infoRect(option.rect, 0);
+            painter->drawText(time, Qt::AlignLeft | Qt::AlignVCenter, metrics.elidedText(index.data(eEntryRoleCardTime).toString(), Qt::ElideRight, time.width()));
+            QFont italic = small;
+            italic.setItalic(true);
+            painter->setFont(italic);
+            const QRect note = infoRect(option.rect, 1);
+            painter->drawText(note, Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(italic).elidedText(index.data(eEntryRoleCardNote).toString(), Qt::ElideRight, note.width()));
         }
         painter->restore();
     }
@@ -743,7 +804,7 @@ public:
         if ((type == QEvent::MouseButtonPress) || (type == QEvent::MouseButtonRelease) || (type == QEvent::MouseButtonDblClick)) {
             QMouseEvent* mouse = static_cast<QMouseEvent*>(event);
             const bool collapsed = isCollapsed && isCollapsed(index);
-            if ((mouse->button() == Qt::LeftButton) && !collapsed && starRect(thumbRect(option.rect, false)).contains(mouse->position().toPoint())) {
+            if ((mouse->button() == Qt::LeftButton) && !collapsed && starRect(option.rect).contains(mouse->position().toPoint())) {
                 if ((type == QEvent::MouseButtonRelease) && toggleStar) {
                     toggleStar(index);
                 }
@@ -1167,34 +1228,64 @@ struct RenderCataloguePanel::Implementation {
             return;
         }
         const ProjectPtr project = app->getProject();
-        std::vector<Serialization::GraphOp> ops;
-        if (!RenderCatalogueState::restoreOperations(project, bytes, &ops, &error)) {
-            showMessage(RenderCataloguePanel::tr("The graph could not be restored to %1: %2").arg(name, fromStd(error)));
-
-            return;
-        }
-        if (ops.empty()) {
+        if (RenderCatalogueState::matchesGraphState(project, bytes)) {
             showMessage(RenderCataloguePanel::tr("The graph already matches %1.").arg(name));
 
             return;
         }
-        const std::vector<Serialization::OpResult> results = ApplyGraphOpsCommand::applyAndPush(graph, project, ops, RenderCataloguePanel::tr("Restore Graph to %1").arg(name));
-        for (const Serialization::OpResult& result : results) {
-            if (!result.applied()) {
-                showMessage(RenderCataloguePanel::tr("The graph could not be restored to %1: %2").arg(name, fromStd(result.message)));
-
-                return;
-            }
-        }
-        if (results.size() != ops.size()) {
-            showMessage(RenderCataloguePanel::tr("The graph could not be restored to %1.").arg(name));
+        ProjectMerge::ChangeSummary summary;
+        if (!RenderCatalogueState::compareWithGraphState(project, bytes, &summary, &error)) {
+            showMessage(RenderCataloguePanel::tr("The graph could not be compared with %1: %2").arg(name, fromStd(error)));
 
             return;
         }
-        graph->clearSelection();
-        app->triggerAutoSave();
-        app->renderAllViewers(true);
-        showMessage(RenderCataloguePanel::tr("Restored the graph to %1.").arg(name));
+        gui->setGraphComparison(summary, name, takeAllFrom(entry.id, name));
+        showMessage(RenderCataloguePanel::tr("The node graph shows how it differs from %1: restore, revert or remove changes one by one, or Take All.").arg(name));
+    }
+
+    /**
+     * @brief The merge bar's Take All for a comparison with the graph of entry id: the state is read
+     * again when it runs, since the catalogue may have been reloaded since the comparison was made.
+     **/
+    Gui::ComparisonTakeAll takeAllFrom(const std::string& id,
+                                       const QString& name)
+    {
+        const std::weak_ptr<RenderCatalogue> weakCatalogue = model->catalogue();
+        Gui* const owner = gui;
+
+        return [weakCatalogue, owner, id, name](QString* error) {
+            const std::shared_ptr<RenderCatalogue> catalogue = weakCatalogue.lock();
+            AppInstancePtr app = owner->getApp();
+            NodeGraph* graph = owner->getNodeGraph();
+            QString unused;
+            QString* message = error ? error : &unused;
+            if (!catalogue || !app || !graph) {
+                *message = RenderCataloguePanel::tr("The catalogue holding %1 is gone.").arg(name);
+
+                return false;
+            }
+            std::vector<std::byte> bytes;
+            std::string failure;
+            std::vector<Serialization::GraphOp> ops;
+            if (!RenderCatalogueState::readGraphState(*catalogue->storage(), id, &bytes, &failure) || !RenderCatalogueState::restoreOperations(app->getProject(), bytes, &ops, &failure)) {
+                *message = RenderCataloguePanel::tr("The graph could not be restored to %1: %2").arg(name, fromStd(failure));
+
+                return false;
+            }
+            if (ops.empty()) {
+                *message = RenderCataloguePanel::tr("The graph already matches %1.").arg(name);
+
+                return false;
+            }
+            if (!MergePicks::takeAll(graph, ops, RenderCataloguePanel::tr("Restore Graph to %1").arg(name), message)) {
+                return false;
+            }
+            graph->clearSelection();
+            app->triggerAutoSave();
+            app->renderAllViewers(true);
+
+            return true;
+        };
     }
 
     void onEntryAdded(const std::string& id)
@@ -1706,7 +1797,7 @@ struct RenderCataloguePanel::Implementation {
             return;
         }
         notesPopup->entryId = entry.id;
-        notesPopup->title->setText(RenderCataloguePanel::tr("Notes for %1").arg(fromStd(entry.name)));
+        notesPopup->title->setText(RenderCataloguePanel::tr("Note for %1").arg(fromStd(entry.name)));
         notesPopup->edit->setPlainText(fromStd(entry.notes));
         const QModelIndex proxyIndex = filter->mapFromSource(model->index(model->rowOf(entry.id), 0));
         const QRect rect = proxyIndex.isValid() ? view->visualRect(proxyIndex) : QRect();
@@ -1971,6 +2062,7 @@ struct RenderCataloguePanel::Implementation {
         starAction->setEnabled(!selected.empty());
         starAction->setText((selected.empty() || anyUnstarred) ? RenderCataloguePanel::tr("Star") : RenderCataloguePanel::tr("Unstar"));
         notesAction->setEnabled(hasCurrent);
+        notesAction->setText((hasCurrent && !current.notes.empty()) ? RenderCataloguePanel::tr("Edit Note...") : RenderCataloguePanel::tr("Add Note..."));
         goToFrameAction->setEnabled(hasCurrent);
         const bool sourceThere = hasCurrent && sourceNode(current);
         selectSourceAction->setEnabled(sourceThere);
@@ -2072,7 +2164,21 @@ struct RenderCataloguePanel::Implementation {
             o.insert(str("thumbnailLoaded"), model->thumbnailLoaded(e->id));
             o.insert(str("image"), (catalogue && !e->imagePath.empty()) ? catalogue->absolutePath(e->imagePath) : QString());
             o.insert(str("thumbnail"), (catalogue && !e->thumbnailPath.empty()) ? catalogue->absolutePath(e->thumbnailPath) : QString());
-            o.insert(str("itemWidth"), view->visualRect(proxyIndex).width());
+            const QRect item = view->visualRect(proxyIndex);
+            o.insert(str("itemWidth"), item.width());
+            o.insert(str("created"), double(e->createdAt));
+            o.insert(str("cardTime"), proxyIndex.data(eEntryRoleCardTime).toString());
+            o.insert(str("cardNote"), proxyIndex.data(eEntryRoleCardNote).toString());
+            o.insert(str("tooltip"), proxyIndex.data(Qt::ToolTipRole).toString());
+            QJsonArray badges;
+            for (const CatalogueDelegate::Badge& b : CatalogueDelegate::badgesFor(proxyIndex)) {
+                badges.append(b.text);
+            }
+            o.insert(str("badges"), badges);
+            const QRect star = CatalogueDelegate::starRect(item).translated(-item.topLeft());
+            const QRect name = CatalogueDelegate::nameRect(item).translated(-item.topLeft());
+            o.insert(str("starRect"), QJsonArray { star.x(), star.y(), star.width(), star.height() });
+            o.insert(str("nameRect"), QJsonArray { name.x(), name.y(), name.width(), name.height() });
             entries.append(o);
         }
         panel->setProperty("natronRenderCatalogueCount", shown);
@@ -2226,7 +2332,7 @@ RenderCataloguePanel::Implementation::buildActions()
 
     renameAction = makeAction(panel, "renderCatalogueRename", RenderCataloguePanel::tr("Rename"));
     starAction = makeAction(panel, "renderCatalogueStar", RenderCataloguePanel::tr("Star"));
-    notesAction = makeAction(panel, "renderCatalogueNotes", RenderCataloguePanel::tr("Notes..."));
+    notesAction = makeAction(panel, "renderCatalogueNotes", RenderCataloguePanel::tr("Add Note..."));
     goToFrameAction = makeAction(panel, "renderCatalogueGoToFrame", RenderCataloguePanel::tr("Go to Frame"));
     selectSourceAction = makeAction(panel, "renderCatalogueSelectSourceNode", RenderCataloguePanel::tr("Select Source Node"));
     exportAction = makeAction(panel, "renderCatalogueExportImage", RenderCataloguePanel::tr("Export Image..."));
@@ -2242,7 +2348,7 @@ RenderCataloguePanel::Implementation::buildActions()
     stopComparingAction = makeAction(panel, "renderCatalogueStopComparing", RenderCataloguePanel::tr("Stop Comparing"));
     showLiveInputAction = makeAction(panel, "renderCatalogueShowLiveInput", RenderCataloguePanel::tr("Show Live Input"));
     restoreGraphAction = makeAction(panel, "renderCatalogueRestoreGraph", RenderCataloguePanel::tr("Restore Graph"));
-    restoreGraphAction->setToolTip(RenderCataloguePanel::tr("Brings the node graph back to the one this snapshot was taken from. Viewers are left as they are. Undo reverses it."));
+    restoreGraphAction->setToolTip(RenderCataloguePanel::tr("Compares the node graph with the one this snapshot was taken from, in the node graph's merge bar: restore, revert or remove changes one by one, or Take All to bring the whole graph back. Viewers are left as they are. Each pick is one undo step."));
 
     menu = new QMenu(panel);
     menu->setObjectName(str("renderCatalogueMenu"));
@@ -2593,7 +2699,7 @@ RenderCataloguePanel::eventFilter(QObject* watched,
             const QPoint at = mouse->position().toPoint();
             const QModelIndex index = _imp->view->indexAt(at);
             const QRect item = _imp->view->visualRect(index);
-            const bool onStar = index.isValid() && !_imp->isCollapsed(index) && CatalogueDelegate::starRect(CatalogueDelegate::thumbRect(item, false)).contains(at);
+            const bool onStar = index.isValid() && !_imp->isCollapsed(index) && CatalogueDelegate::starRect(item).contains(at);
             if ((mouse->button() == Qt::LeftButton) && index.isValid() && !onStar) {
                 viewEntry(index.data(eEntryRoleId).toString());
             }

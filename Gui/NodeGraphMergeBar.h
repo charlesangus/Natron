@@ -49,7 +49,8 @@ NATRON_NAMESPACE_ENTER
  * the overlay's colours, which serve as its legend: added, changed and removed, or in an update
  * preview incoming, changed, removed and kept. The second offers Previous and Next Change, Revert
  * Local Changes (Take Update in an update preview), Restore, Apply Update in an update preview,
- * and Clear Comparison. Otherwise, while the project has merge conflicts, it counts them and
+ * Take All when the comparison was given one (see Gui::setGraphComparison()), and Clear
+ * Comparison. Otherwise, while the project has merge conflicts, it counts them and
  * offers Previous and Next Conflict, Ours All and Theirs All; stepping reaches the conflicts of no
  * node in the graph too, shown in a popover above the bar. It is hidden when there is neither.
  **/
@@ -110,6 +111,7 @@ private:
     QPushButton* _restoreSelected;
     QPushButton* _revertSelected;
     QPushButton* _applyUpdate;
+    QPushButton* _takeAll;
     QLabel* _error;
 };
 

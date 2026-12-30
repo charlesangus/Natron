@@ -11,6 +11,8 @@ Checks:
   - Set as A with one snapshot selected changes the A side only;
   - Stop Comparing clears the B side and turns the wipe off, and the whole viewer shows the A
     snapshot;
+  - Live during the wipe of two snapshots clears both sides and turns the wipe off, as Stop
+    Comparing does, so the whole viewer shows the live input;
   - the A menu is marked while it shows a snapshot, and Live brings the live input back;
   - 0 in the viewer shows the selected snapshot as A and, pressed again, the live input; 0 in the
     node graph with nothing selected in the strip shows the newest snapshot;
@@ -252,6 +254,30 @@ try:
         set_a.trigger()
         ok = yield ("until", lambda: knob("aSnapshot") == green_id and knob("bSnapshot") == green_id, POLL_TIMEOUT_S)
         check(ok, "Set as A changes the A side only (%r, %r)" % (knob("aSnapshot"), knob("bSnapshot")))
+
+        section("live during a wipe")
+        require(select(["red look", "green look"]), "select both looks")
+        a_button.click()
+        ok = yield ("until", lambda: knob("aSnapshot") == red_id and knob("bSnapshot") == green_id
+                    and knob("operation") == WIPE_UNDER, POLL_TIMEOUT_S)
+        require(ok, "the red and green looks are wiped again (%r, %r, %r)" % (knob("aSnapshot"), knob("bSnapshot"), knob("operation")))
+        live = child(QToolButton, "renderCatalogueLive")
+        require(live is not None, "the panel has the Live button")
+        ok = yield ("until", lambda: live.isEnabled(), POLL_TIMEOUT_S)
+        check(ok, "Live is enabled during the wipe")
+        live.click()
+        ok = yield ("until", lambda: knob("aSnapshot") == "" and knob("bSnapshot") == "", POLL_TIMEOUT_S)
+        check(ok, "Live clears both snapshots (%r, %r)" % (knob("aSnapshot"), knob("bSnapshot")))
+        check(knob("operation") == 0, "Live turns the wipe off (%r)" % knob("operation"))
+        ok = yield ("until", lambda: prop("SideA") == "" and prop("SideB") == "", POLL_TIMEOUT_S)
+        check(ok, "the strip drops both badges (%r, %r)" % (prop("SideA"), prop("SideB")))
+        yield ("until", lambda: sides() == ("blue", "blue"), POLL_TIMEOUT_S)
+        got = sides()
+        check(got == ("blue", "blue"), "the whole viewer shows the live blue Constant after Live (%r)" % (got,))
+        shot("m574-compare-01b-live-ends-wipe.png")
+        a_button.click()
+        ok = yield ("until", lambda: knob("aSnapshot") == red_id and knob("bSnapshot") == green_id, POLL_TIMEOUT_S)
+        require(ok, "the looks are compared again")
 
         section("stop comparing")
         require(select(["red look"]), "select the red look")

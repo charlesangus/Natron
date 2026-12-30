@@ -1,16 +1,24 @@
-"""The Render Catalogue's Restore Graph, and its undo.
+"""The Render Catalogue's Restore Graph: a graph comparison with the snapshot's graph.
 
 Graph: CheckerBoard -> Blur -> Grade -> Viewer1. The panel is docked in its own pane below the
 viewer at 1920x1080.
 
 Checks:
   - a snapshot is taken, then the Grade's gain changes, an Invert is added and the Blur deleted;
-  - with the snapshot shown as the viewer's B side, Restore Graph brings back the snapped graph:
-    the same nodes, wiring and gain, the Invert gone and the Blur back between CheckerBoard and Grade;
-  - the viewer's A and B sides are as they were before the restore;
-  - the panel's message line reports the restore and no dialog opens;
-  - one undo puts back the edited graph exactly, and redo restores the snapshot's again;
-  - restoring an unchanged graph says so in the message line and changes nothing.
+  - with the snapshot shown as the viewer's B side, Restore Graph changes nothing yet: it shows the
+    node graph's comparison with the snapshot, named after it, with the Blur as a ghost and the
+    merge bar counting 1 added, 1 changed and 1 removed; the Viewer, whose B side changed, is never
+    listed; the merge bar offers Take All, and the message line points at it;
+  - a cherry-pick, Remove on the added Invert, deletes the Invert alone as one undo step: the gain
+    and the deleted Blur stay as edited and the counts follow; undo brings the Invert back and redo
+    deletes it again;
+  - Take All on the merge bar brings back the snapped graph: the same nodes, wiring and gain, the
+    Blur back between CheckerBoard and Grade, and the counts drop to 0; the viewer's A and B sides
+    are as they were;
+  - one undo of Take All puts back the graph as it was before it, and redo takes all again;
+  - Clear Comparison hides the merge bar and its Take All;
+  - restoring an unchanged graph says so in the message line, shows no comparison and changes
+    nothing; no dialog opens at any point.
 
 Screenshots go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Run through
 Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
@@ -30,7 +38,7 @@ PANEL = "renderCatalogue"
 try:
     from PySide6.QtCore import QItemSelectionModel, Qt
     from PySide6.QtGui import QAction
-    from PySide6.QtWidgets import QApplication, QListView, QMainWindow, QToolButton
+    from PySide6.QtWidgets import QApplication, QLabel, QListView, QMainWindow, QPushButton, QToolButton
 
     from guitest import (check, finish, menu_of, plugin_problem, report, require, run, section, shot, viewer_up,
                          widgets_of)
@@ -162,6 +170,32 @@ try:
             out[node.getScriptName()] = (node.getPluginID(), tuple(inputs), params)
         return out
 
+    def shown_widget(cls, name):
+        """The visible widget of class cls called name: every node graph has its own merge bar."""
+        for w in QApplication.allWidgets():
+            try:
+                if isinstance(w, cls) and w.objectName() == name and w.isVisible():
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def bar_counts():
+        """The merge bar's added, changed and removed counts, or None when it shows none."""
+        found = {}
+        for kind in ("Added", "Changed", "Removed"):
+            label = shown_widget(QLabel, "mergeBar%sCount" % kind)
+            words = label.text().split() if label is not None else []
+            if len(words) == 2 and words[0].isdigit() and words[1] == kind.lower():
+                found[words[1]] = int(words[0])
+        return found if len(found) == 3 else None
+
+    def counts_are(added, changed, removed):
+        return bar_counts() == {"added": added, "changed": changed, "removed": removed}
+
+    def ghost_names():
+        return sorted(str(g["name"]) for g in app.getComparisonGhosts())
+
     def sides():
         return tuple(viewer.getParam(k).getValue() for k in ("aInput", "bInput", "aSnapshot", "bSnapshot", "operation"))
 
@@ -206,32 +240,77 @@ try:
         require(ok, "the snapshot is the viewer's B side")
         before_sides = sides()
 
-        section("restore")
+        section("compare")
         restore = action("renderCatalogueRestoreGraph")
         check(restore.isEnabled(), "Restore Graph is enabled for the snapshot")
         restore.trigger()
+        ok = yield ("until", lambda: app.mergeBarMode() == "comparison", POLL_TIMEOUT_S)
+        check(ok, "Restore Graph shows the graph comparison on the merge bar (%r)" % app.mergeBarMode())
+        check(graph() == edited, "entering the comparison changes nothing in the graph")
+        ok = yield ("until", lambda: counts_are(1, 1, 1), POLL_TIMEOUT_S)
+        check(ok, "the merge bar counts the added Invert, the changed Grade and the removed Blur (%r)" % bar_counts())
+        check(ghost_names() == [blur_name], "the deleted Blur is the one ghost: %r" % ghost_names())
+        compared = shown_widget(QLabel, "mergeBarCompared")
+        check(compared is not None and name in compared.text(), "the merge bar names the snapshot (%r)" % (compared.text() if compared else None))
+        take_all = shown_widget(QPushButton, "mergeBarTakeAll")
+        check(take_all is not None and take_all.isEnabled(), "the merge bar offers Take All")
+        message = prop("Message") or ""
+        check(name in message and "Take All" in message, "the message line points at the comparison (%r)" % message)
+        check(sides() == before_sides, "the viewer's sides are unchanged (%r, was %r)" % (sides(), before_sides))
+        check(QApplication.activeModalWidget() is None, "no dialog opens")
+        shot("m574-restore-01-comparison.png")
+
+        section("cherry-pick")
+        require(app.removeAddedFromComparison([app.getNode(invert_name)]), "Remove the added Invert")
+        ok = yield ("until", lambda: app.getNode(invert_name) is None, POLL_TIMEOUT_S)
+        check(ok, "Remove deletes the Invert")
+        check(app.getNode(blur_name) is None, "the Blur stays deleted")
+        check(gain(grade_name) == 2.5, "the Grade keeps the edited gain (%r)" % gain(grade_name))
+        ok = yield ("until", lambda: counts_are(0, 1, 1), POLL_TIMEOUT_S)
+        check(ok, "the counts follow the pick (%r)" % bar_counts())
+        picked = graph()
+        trigger_edit("undo", "Remove")
+        ok = yield ("until", lambda: app.getNode(invert_name) is not None and counts_are(1, 1, 1), POLL_TIMEOUT_S)
+        check(ok, "undo brings the Invert back and the counts with it (%r)" % bar_counts())
+        trigger_edit("redo", "Remove")
+        ok = yield ("until", lambda: graph() == picked and counts_are(0, 1, 1), POLL_TIMEOUT_S)
+        check(ok, "redo deletes it again (%r)" % bar_counts())
+
+        section("take all")
+        take_all = shown_widget(QPushButton, "mergeBarTakeAll")
+        require(take_all is not None and take_all.isEnabled(), "Take All is on the merge bar")
+        take_all.click()
         ok = yield ("until", lambda: graph() == snapped, POLL_TIMEOUT_S)
-        check(ok, "Restore Graph brings back the snapped graph")
-        check(app.getNode(invert_name) is None, "the added Invert is gone")
+        check(ok, "Take All brings back the snapped graph")
         restored_blur = app.getNode(blur_name)
         check(restored_blur is not None and app.getNode(grade_name).getInput(0) is not None
               and app.getNode(grade_name).getInput(0).getScriptName() == blur_name,
               "the Blur is back between the CheckerBoard and the Grade")
         check(gain(grade_name) == snapped[grade_name][2]["gain"][0], "the Grade's gain is the snapped one (%r)" % gain(grade_name))
+        ok = yield ("until", lambda: counts_are(0, 0, 0) and not ghost_names(), POLL_TIMEOUT_S)
+        check(ok, "nothing is left to pick (%r, ghosts %r)" % (bar_counts(), ghost_names()))
         check(sides() == before_sides, "the viewer's sides are unchanged (%r, was %r)" % (sides(), before_sides))
-        message = prop("Message") or ""
-        check(name in message, "the message line reports the restore (%r)" % message)
         check(QApplication.activeModalWidget() is None, "no dialog opens")
-        shot("m574-restore-01-restored.png")
+        shot("m574-restore-02-taken.png")
 
         section("undo and redo")
         trigger_edit("undo", "Restore Graph to %s" % name)
-        ok = yield ("until", lambda: graph() == edited, POLL_TIMEOUT_S)
-        check(ok, "one undo puts back the edited graph exactly")
+        ok = yield ("until", lambda: graph() == picked, POLL_TIMEOUT_S)
+        check(ok, "one undo puts back the graph as it was before Take All")
+        ok = yield ("until", lambda: counts_are(0, 1, 1), POLL_TIMEOUT_S)
+        check(ok, "and the comparison with it (%r)" % bar_counts())
         check(sides() == before_sides, "undo leaves the viewer's sides alone")
         trigger_edit("redo", "Restore Graph to %s" % name)
         ok = yield ("until", lambda: graph() == snapped, POLL_TIMEOUT_S)
-        check(ok, "redo restores the snapshot's graph again")
+        check(ok, "redo takes all again")
+
+        section("clear")
+        clear = shown_widget(QPushButton, "mergeBarClearComparison")
+        require(clear is not None, "the merge bar has Clear Comparison")
+        clear.click()
+        ok = yield ("until", lambda: app.mergeBarMode() == "none", POLL_TIMEOUT_S)
+        check(ok, "Clear Comparison hides the merge bar (%r)" % app.mergeBarMode())
+        check(shown_widget(QPushButton, "mergeBarTakeAll") is None, "and its Take All")
 
         section("nothing to restore")
         require(select(name), "select the snapshot")
@@ -240,9 +319,10 @@ try:
         message = prop("Message") or ""
         report("NOTE %s" % message)
         check("already matches" in message, "restoring an unchanged graph says so (%r)" % message)
+        check(app.mergeBarMode() == "none", "and shows no comparison (%r)" % app.mergeBarMode())
         check(graph() == snapped, "and changes nothing")
         check(QApplication.activeModalWidget() is None, "no dialog is left open")
-        shot("m574-restore-02-unchanged.png")
+        shot("m574-restore-03-unchanged.png")
 
     run(steps())
 except Exception:

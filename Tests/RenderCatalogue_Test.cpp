@@ -130,6 +130,14 @@ TEST(RenderCatalogueTest, IdsAreThirtyTwoHexDigits)
     EXPECT_NE(id, RenderCatalogue::newEntryId());
 }
 
+TEST(RenderCatalogueTest, FramesAreWrittenWithAnX)
+{
+    EXPECT_EQ(CatalogueEntry::frameLabel(12.), QString::fromUtf8("x12"));
+    EXPECT_EQ(CatalogueEntry::frameLabel(-3.), QString::fromUtf8("x-3"));
+    EXPECT_EQ(CatalogueEntry::frameLabel(12.5), QString::fromUtf8("x12.5"));
+    EXPECT_EQ(CatalogueEntry::defaultName("Blur1", 7.), std::string("Blur1 x7"));
+}
+
 TEST(RenderCatalogueTest, EditsPersistAndReload)
 {
     QTemporaryDir dir;
@@ -176,6 +184,7 @@ TEST(RenderCatalogueTest, EditsPersistAndReload)
     EXPECT_EQ(entries[1].id, secondId);
     EXPECT_TRUE(entries[1].starred);
     EXPECT_EQ(entries[1].notes, "key light too hot\n---\nsecond line");
+    EXPECT_EQ(entries[1].createdAt, 1700000000000LL);
     EXPECT_EQ(entries[1].sourceNodeName, "secondNode");
     EXPECT_EQ(entries[1].frame, 12.);
     EXPECT_EQ(entries[1].renderMs, 42.5);

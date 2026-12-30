@@ -3,7 +3,7 @@
 The Render Catalogue is a dockable panel that keeps a strip of snapshots for the open project. A
 snapshot holds the image a viewer showed and the node graph that made it. Any snapshot can be shown
 as the viewer's A or B side, compared with the viewer's wipe and compositing operators, exported as
-an image file, or restored to the node graph as one undo step.
+an image file, or compared with the node graph to restore all or part of its graph.
 
 Open it from a pane's tab menu, "Render Catalogue here". It fits docked under the viewer on a
 1920x1080 screen.
@@ -15,15 +15,17 @@ Open it from a pane's tab menu, "Render Catalogue here". It fits docked under th
 - The graph state: the project's editable state when the snapshot was taken (nodes, wiring,
   parameter values and animation, roto and tracker data). The timeline position, cache state and
   parameter ages are not part of it.
-- A name, by default `<source node> f<frame>`, which you can edit.
-- A star and free-text notes.
+- A name, by default `<source node> x<frame>` (`Blur1 x12`), which you can edit. The catalogue
+  writes a frame as `x<frame>` wherever it shows one.
+- A star and a free-text note.
 - Whether the render had finished. A snapshot taken before then, such as a pass of a progressive
-  render that is still refining, is kept like any other and marked "partial" in the strip.
-- The creation time, the source node (its ID and the name it had), the frame, the view, the render
+  render that is still refining, is kept like any other and marked incomplete in its tooltip.
+- The capture time, the source node (its ID and the name it had), the frame, the view, the render
   time, the resolution, the pixel aspect ratio and the layer names. They show in the thumbnail's
   tooltip.
 
-Snapshots are never changed after they are taken: renaming, starring and notes are the only edits.
+Snapshots are never changed after they are taken: renaming, starring and the note are the only
+edits. They are not undoable, as they never touch the graph; each is saved at once.
 
 ## Taking snapshots
 
@@ -38,13 +40,13 @@ there is no viewer, or its A side shows nothing; the button's tooltip says why.
 - **A progressive render that is still refining**, or a viewer image that has not finished, is
   stored as the viewer shows it at that moment: the layer on screen, at the viewer's resolution.
   Snap never waits for it to converge and never starts a second render of it, so the viewer keeps
-  refining. The entry is marked partial. It is also marked partial when the viewer was zoomed in
+  refining. The entry is marked incomplete. It is also marked incomplete when the viewer was zoomed in
   and so held only the part of the image on screen (the rest stays empty), or when it showed the
   image at a reduced resolution (proxy, draft or zoomed out). An image the viewer still shows from
   before a graph edit, from another frame or from another input is never kept: Snap renders the
   current state instead.
 - **A scene input** (the 3D view) stores the view's last presented linear colour image at the
-  view's size, beauty only. It is marked partial when that frame was a progressive pass before
+  view's size, beauty only. It is marked incomplete when that frame was a progressive pass before
   the last one, or belonged to a render the view has since restarted.
 
 The graph state is captured at the moment Snap is pressed.
@@ -74,11 +76,16 @@ every layer, to convergence, straight into the catalogue. No Write node is neede
 
 ## The strip
 
+Each card shows the thumbnail with its badges (A, B, Failed, Stopped, Rendering, auto), then the
+star in front of the name, then the capture time in the local date and time format, and the first
+line of the note. Click the star to star or unstar the entry. Hover the card for everything else
+the snapshot holds, the whole note included.
+
 Click selects, Ctrl+click toggles, Shift+click extends. Double-click an entry to show it as the
 active viewer's A side. F2 or Rename renames the current entry, Del deletes the selection. Starred
 Only and the filter field (names and notes) narrow the strip.
 
-The context menu holds Rename, Star/Unstar, Notes..., Set as A, Set as B, Stop Comparing, Show Live
+The context menu holds Rename, Star/Unstar, Add Note... (Edit Note... once the entry has one), Set as A, Set as B, Stop Comparing, Show Live
 Input, Restore Graph, Go to Frame, Select Source Node, Export Image..., Stop Rendering or Cancel Snap for a live
 entry, Delete and Delete Unstarred. Delete Unstarred asks in the panel before it deletes anything.
 
@@ -97,7 +104,8 @@ Either side of the active viewer can show a snapshot instead of an input.
 - Setting the B side turns the wipe on when the operator is None.
 - **Stop Comparing** clears the B side.
 - **Live** in the toolbar, or Show Live Input in the context menu, shows the viewer's live inputs on
-  both sides again.
+  both sides again, and turns the wipe or compositing operator off as Stop Comparing does, so the
+  viewer shows the live input alone. One undo brings the comparison back.
 - **0**, in the viewer or the node graph, switches the A side between the live input and a
   snapshot: the selected one, or the newest when none is selected. With the Render Catalogue
   panel closed, 0 still takes the A side off a snapshot back to the live input. Connect Viewer to
@@ -119,15 +127,24 @@ project, so a reopened project shows the same comparison.
 
 ## Restoring a graph
 
-**Restore Graph** puts the node graph back to the snapshot's graph state, as one undo step named
-"Restore Graph to `<name>`". Undo brings back the graph exactly as it was before the restore, and
-redo restores it again.
+**Restore Graph** compares the node graph with the snapshot's graph state, with the node graph's
+own comparison (see "Comparing and picking" in [graph-merge.md](graph-merge.md)). Nothing changes
+until you pick. The merge bar reads "Comparing with `<name>`" and counts the nodes added, changed
+and removed since the snapshot; removed nodes are drawn as ghosts.
 
-- Viewer nodes are left as they are, so a comparison survives the restore.
-- The change is all or nothing: if any part fails (for example the snapshot uses a plug-in that is
-  no longer installed), the graph stays as it was and the message line says why.
-- When the graph already matches the snapshot, nothing changes, no undo step is added and the
-  message line says so.
+- Pick changes one by one from the context menu or the merge bar: Restore brings a ghost back,
+  Revert Local Changes gives a changed node the snapshot's state, and Remove deletes an added
+  node. Each pick is one undo step.
+- **Take All** on the merge bar brings the whole graph back to the snapshot's, as one undo step
+  named "Restore Graph to `<name>`". Undo brings back the graph as it was before, and redo takes
+  all again. It is all or nothing: if any part fails (for example the snapshot uses a plug-in that
+  is no longer installed), the graph stays as it was and the merge bar says why.
+- Viewer nodes are never listed or changed, so a comparison of the viewer's sides survives the
+  restore.
+- The comparison is made again after every pick, undo and redo, so the graph always shows what
+  still differs. Clear Comparison on the merge bar ends it.
+- When the graph already matches the snapshot, no comparison is shown and the message line says
+  so.
 
 ## Exporting
 

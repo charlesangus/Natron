@@ -33,6 +33,10 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace ProjectMerge {
+struct ChangeSummary;
+}
+
 /**
  * @brief The graph a catalogue snapshot was taken from, kept as project bundle bytes.
  **/
@@ -54,6 +58,17 @@ bool restoreOperations(const ProjectPtr& project,
                        const std::vector<std::byte>& bytes,
                        std::vector<Serialization::GraphOp>* ops,
                        std::string* error);
+
+/**
+ * @brief How the project's graph differs from the state in bytes, as a graph comparison the node
+ * graph shows: ghosts for the nodes the state has and the project no longer does, and so on, with
+ * the state as the compared version. Viewer nodes are left out, now and when it is made again.
+ * Main thread only.
+ **/
+bool compareWithGraphState(const ProjectPtr& project,
+                           const std::vector<std::byte>& bytes,
+                           ProjectMerge::ChangeSummary* summary,
+                           std::string* error);
 
 // The editable state of the project file at path, such as a background render's, as a bundle.
 bool readProjectFileState(const std::string& path, std::vector<std::byte>* bytes, std::string* error);

@@ -92,6 +92,11 @@ struct CatalogueEntry {
     static std::string imageMember(const std::string& id);
     static std::string thumbnailMember(const std::string& id);
     static std::string graphMember(const std::string& id);
+
+    // How the catalogue writes a frame: x12, or x12.5 for a frame between two.
+    static QString frameLabel(double frame);
+    // The name a new entry of the node labelled label at frame gets: "<label> x<frame>".
+    static std::string defaultName(const std::string& label, double frame);
 };
 
 Serialization::CatalogueIndexEntry toIndexEntry(const CatalogueEntry& entry);

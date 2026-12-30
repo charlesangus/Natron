@@ -194,6 +194,19 @@ CatalogueEntry::graphMember(const std::string& id)
     return id + "/graph.ntpz";
 }
 
+QString
+CatalogueEntry::frameLabel(double frame)
+{
+    return QString::fromUtf8("x") + QString::number(frame);
+}
+
+std::string
+CatalogueEntry::defaultName(const std::string& label,
+                            double frame)
+{
+    return label + " " + frameLabel(frame).toStdString();
+}
+
 Serialization::CatalogueIndexEntry
 toIndexEntry(const CatalogueEntry& entry)
 {

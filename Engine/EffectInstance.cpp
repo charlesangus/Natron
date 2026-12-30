@@ -3532,7 +3532,7 @@ EffectInstance::tryConcatenateTransforms(double time,
                         ++it2;
                     }
                 } else {
-                    // Matrix entries convert regions with the consumer's aspect ratio, as transformInputRois() does.
+                    // Every node of a chain with a map shares the consumer's aspect ratio, checked above.
                     const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
                     const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
                     std::shared_ptr<InverseWarpChain> chain = std::make_shared<InverseWarpChain>(scale, par);
@@ -3716,7 +3716,6 @@ EffectInstance::transformInputRois(const EffectInstance* self,
                                    const InputMatrixMapPtr& inputTransforms,
                                    double time,
                                    ViewIdx view,
-                                   double par,
                                    const RenderScale& scale,
                                    RoIMap* inputsRoi,
                                    std::map<int, EffectInstancePtr>* reroutesMap)
@@ -3724,6 +3723,7 @@ EffectInstance::transformInputRois(const EffectInstance* self,
     if (!inputTransforms) {
         return;
     }
+    const NodeMetadataConstPtr metadata = self->getRenderMetadata(time, view);
     //Transform the RoIs by the inverse of the transform matrix (which is in pixel coordinates)
     for (InputMatrixMap::const_iterator it = inputTransforms->begin(); it != inputTransforms->end(); ++it) {
         RectD transformedRenderWindow;
@@ -3750,10 +3750,16 @@ EffectInstance::transformInputRois(const EffectInstance* self,
                 invertTransform = Transform::matInverse(*it->second.cat, det);
             }
 
+            // The matrix maps the source's pixels to those of this node's input clip, which differ
+            // when a node of the chain changes the ratio or this node has several clip ratios.
+            const double inputPar = metadata ? metadata->getPixelAspectRatio(it->first) : 1.;
+            const EffectInstancePtr source = it->second.newInputEffect->getInput(it->second.newInputNbToFetchFrom);
+            const NodeMetadataConstPtr sourceMetadata = source ? source->getRenderMetadata(time, view) : NodeMetadataConstPtr();
+            const double sourcePar = sourceMetadata ? sourceMetadata->getPixelAspectRatio(-1) : inputPar;
             const auto scalePt = scale.toOfxPointD();
-            Transform::Matrix3x3 canonicalToPixel = Transform::matCanonicalToPixel(par, scalePt.x,
+            Transform::Matrix3x3 canonicalToPixel = Transform::matCanonicalToPixel(inputPar, scalePt.x,
                                                                                    scalePt.y, false);
-            Transform::Matrix3x3 pixelToCanonical = Transform::matPixelToCanonical(par, scalePt.x,
+            Transform::Matrix3x3 pixelToCanonical = Transform::matPixelToCanonical(sourcePar, scalePt.x,
                                                                                    scalePt.y, false);
 
             invertTransform = Transform::matMul(Transform::matMul(pixelToCanonical, invertTransform), canonicalToPixel);
@@ -6542,7 +6548,6 @@ EffectInstance::getRegionsOfInterest_public(double time,
                                             ViewIdx view,
                                             RoIMap* ret,
                                             const InputMatrixMapPtr& transforms,
-                                            double par,
                                             std::map<int, EffectInstancePtr>* reroutesMap)
 {
     NON_RECURSIVE_ACTION();
@@ -6552,7 +6557,7 @@ EffectInstance::getRegionsOfInterest_public(double time,
     getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
     const bool transformed = transforms && reroutesMap;
     if (transformed) {
-        transformInputRois(this, transforms, time, view, par, scale, ret, reroutesMap);
+        transformInputRois(this, transforms, time, view, scale, ret, reroutesMap);
     }
     adjustInputRegionsOfInterest(time, scale, view, transformed ? transforms.get() : nullptr, ret);
 }

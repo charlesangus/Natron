@@ -2906,7 +2906,7 @@ public:
 public:
     /**
      * @brief getRegionsOfInterest(), then, when transforms and reroutesMap are set,
-     * transformInputRois() with par, then adjustInputRegionsOfInterest().
+     * transformInputRois(), then adjustInputRegionsOfInterest().
      **/
     void getRegionsOfInterest_public(double time,
                                      const RenderScale& scale,
@@ -2915,7 +2915,6 @@ public:
                                      ViewIdx view,
                                      RoIMap* ret,
                                      const InputMatrixMapPtr& transforms = InputMatrixMapPtr(),
-                                     double par = 1.,
                                      std::map<int, EffectInstancePtr>* reroutesMap = nullptr);
 
     // bypassCache neither reads nor fills the actions cache, for a hash that is never asked for again.
@@ -4340,7 +4339,6 @@ public:
                                    const InputMatrixMapPtr& inputTransforms,
                                    double time,
                                    ViewIdx view,
-                                   double par,
                                    const RenderScale& scale,
                                    RoIMap* inputRois,
                                    std::map<int, EffectInstancePtr>* reroutesMap);

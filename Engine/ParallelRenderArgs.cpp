@@ -1356,7 +1356,7 @@ visitRequestPassItem(bool useTransforms,
     {
         const utilityProfile::Span timed("request_pass_roi", nodeName);
         effect->getRegionsOfInterest_public(time, nodeRequest->mappedScale, fvRequest->globalData.rod, canonicalRenderWindow, view, &fvPerRequestData.inputsRoi,
-                                            roiTransforms, par, roiTransforms ? fvRequest->globalData.reroutesMap.get() : nullptr);
+                                            roiTransforms, roiTransforms ? fvRequest->globalData.reroutesMap.get() : nullptr);
     }
 
     EffectInstance::ComponentsNeededMap neededComps;

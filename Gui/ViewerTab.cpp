@@ -1082,11 +1082,14 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     secondBar->addWidget(makeRowGroup(QList<QWidget*>() << _imp->gammaBox << _imp->gammaSlider, rowSpacing),
                          new SpinBoxStandIn(_imp->gammaBox, tr("Gamma"), secondBar));
 
-    _imp->viewerProcessButton = new Button(tr("Process"), _imp->secondSettingsRow);
+    QIcon viewerProcessIc;
+    appPTR->getIcon(NATRON_PIXMAP_VIEWER_PROCESS_ENABLED, pixmapIconSize, &viewerProcessIc);
+    _imp->viewerProcessButton = new Button(viewerProcessIc, QString(), _imp->secondSettingsRow);
     _imp->viewerProcessButton->setObjectName(QString::fromUtf8(kViewerParamEnableViewerProcess));
     _imp->viewerProcessButton->setFocusPolicy(Qt::NoFocus);
     _imp->viewerProcessButton->setCheckable(true);
-    _imp->viewerProcessButton->setFixedHeight(buttonSize.height());
+    _imp->viewerProcessButton->setFixedSize(buttonSize);
+    _imp->viewerProcessButton->setIconSize(buttonIconSize);
     secondBar->addButton(_imp->viewerProcessButton, tr("Viewer Process"));
     QObject::connect(_imp->viewerProcessButton, &QAbstractButton::clicked, this, [this](bool on) {
         editViewerKnobs(tr("Enable Viewer Process"), [this, on]() { _imp->viewerNode->setViewerProcessEnabled(on); });

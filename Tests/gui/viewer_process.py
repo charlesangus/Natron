@@ -235,7 +235,7 @@ try:
                 require(combo is not None, "the viewer toolbar has its %s menu" % name)
                 if combo.isVisible():
                     check(x < left_of(combo, tab), "the toggle sits before the %s menu (%d, menu %d)" % (name, x, left_of(combo, tab)))
-            report("NOTE Viewer Process toggle %r at %d, right edge %d of %d" % (button.text(), x, right, tab.width()))
+            report("NOTE Viewer Process toggle %r at %d, right edge %d of %d" % (button.toolTip(), x, right, tab.width()))
         else:
             folded = folded_actions(button)
             require(folded is not None, "the folded Viewer Process toggle belongs to an overflow bar with its overflow menu")

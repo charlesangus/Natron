@@ -37,7 +37,7 @@ chosen in Viewer Process.
 
 ## The toolbar toggle
 
-The viewer toolbar's second row has a Process toggle after the gamma slider and before the display
+The viewer toolbar's second row has an icon-only Viewer Process toggle (a monitor showing a node graph) after the gamma slider and before the display
 and view menus. It drives Enable Viewer Process. Its tooltip names the process the viewer would
 use; while that resolves to none (None, or Project Default with the project on None) the toggle
 is disabled. When the row is too narrow the toggle folds into the row's overflow menu as a

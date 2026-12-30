@@ -1249,6 +1249,7 @@ future core work has solid ground to build on.
 | M1183 | Release Ctest Summary Arguments | todo |  |  |  |  |  | [M1183-release-ctest-summary-arguments.md](PLAN/MILESTONES/M1183-release-ctest-summary-arguments.md) |
 | M1184 | Pinned Clang-Format In Dev Image | doing | - | natron-executor-1 | E2 |  |  | [M1184-pinned-clang-format-in-dev-image.md](PLAN/MILESTONES/M1184-pinned-clang-format-in-dev-image.md) |
 | M1185 | Restore Dropped Cache Stress Tests | todo |  |  |  |  |  | [M1185-restore-dropped-cache-stress-tests.md](PLAN/MILESTONES/M1185-restore-dropped-cache-stress-tests.md) |
+| M1186 | Follow Layer Rename And Refresh | todo |  |  |  |  |  | [M1186-follow-layer-rename-and-refresh.md](PLAN/MILESTONES/M1186-follow-layer-rename-and-refresh.md) |
 
 # Epics
 

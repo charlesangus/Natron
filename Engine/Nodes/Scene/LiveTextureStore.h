@@ -420,6 +420,12 @@ public:
     std::vector<int> getHeldTiles(const std::string& uri) const;
 
     /**
+     * @brief The tiles, up to LiveTextureSource::kLastUsdUdimTile, the UDIM set uri was prepared
+     * with, whether or not the store still holds them; empty if no tile of it is stored.
+     **/
+    std::vector<int> getDeclaredTiles(const std::string& uri) const;
+
+    /**
      * @brief While one lives, exportToSharedMemory() on this thread gives up once aborted returns
      * true, whether it is waiting for another caller's export or writing the file: it returns null,
      * leaving no file and recording no failure. Delegates filter their materials on the thread that

@@ -1441,6 +1441,19 @@ LiveTextureStore::getHeldTiles(const std::string& uri) const
     return tiles;
 }
 
+std::vector<int>
+LiveTextureStore::getDeclaredTiles(const std::string& uri) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    for (const std::pair<const std::string, Entry>& entry : _entries) {
+        if (entry.second.origin.tile && (entry.second.origin.setUri == uri)) {
+            return entry.second.origin.setTiles;
+        }
+    }
+
+    return std::vector<int>();
+}
+
 int
 LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                           double frame,

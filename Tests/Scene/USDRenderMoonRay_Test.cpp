@@ -129,6 +129,7 @@
 #include "Tests/Native/NativeGolden.h"
 #include "Tests/Scene/MoonRayTestProcesses.h"
 #include "Tests/TestWatchdog.h"
+#include "UdimTilesTestEffect.h"
 #include "ofxNatron.h"
 
 NATRON_NAMESPACE_USING
@@ -2845,10 +2846,9 @@ protected:
                 return NodePtr();
             }
         }
-        dynamic_cast<KnobChoice*>(modify->getKnobByName("operation1").get())->setValue((int)MetadataModify::eOperationSet);
-        dynamic_cast<KnobStringBase*>(modify->getKnobByName("key1").get())->setValue(std::string(kNatronMetadataKeyUdimTiles));
-        dynamic_cast<KnobChoice*>(modify->getKnobByName("type1").get())->setValue((int)MetadataModify::eValueTypeString);
-        dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get())->setValue(std::string("1001,1002"));
+        if (!declareUdimTiles(modify, "1001,1002")) {
+            return NodePtr();
+        }
         connectNodes(constant, modify, 0, true);
 
         return modify;

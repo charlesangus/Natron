@@ -123,6 +123,7 @@
 #include "Scene/ShaderBuilderTestUtils.h"
 #include "SceneTestEffect.h"
 #include "Tests/Native/NativeGolden.h"
+#include "UdimTilesTestEffect.h"
 #include "ofxNatron.h"
 
 NATRON_NAMESPACE_USING
@@ -3057,10 +3058,7 @@ TEST_F(USDRenderStormTest, EveryTileOfAUdimLiveTextureShows)
     color->setValue(1., ViewSpec::all(), 3);
     ASSERT_NO_THROW(color->setExpression(0, "1 if (udim.tile or 0) == 1002 else 0", false, true));
     ASSERT_NO_THROW(color->setExpression(1, "1 if (udim.tile or 0) == 1001 else 0", false, true));
-    dynamic_cast<KnobChoice*>(modify->getKnobByName("operation1").get())->setValue((int)MetadataModify::eOperationSet);
-    dynamic_cast<KnobStringBase*>(modify->getKnobByName("key1").get())->setValue(std::string(kNatronMetadataKeyUdimTiles));
-    dynamic_cast<KnobChoice*>(modify->getKnobByName("type1").get())->setValue((int)MetadataModify::eValueTypeString);
-    dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get())->setValue(std::string("1001,1002"));
+    ASSERT_TRUE(declareUdimTiles(modify, "1001,1002"));
     file->setValue(quadPath.toStdString());
     ASSERT_TRUE(setString(material, kSceneParamPrimPath, "/Live"));
     // The quad is found by its prim id, which Storm does not write for a surface with an opacity.

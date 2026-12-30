@@ -187,6 +187,13 @@ private:
         if (result->tiles.empty()) {
             return false;
         }
+        for (int declared : store.getDeclaredTiles(uri)) {
+            if (std::find(result->tiles.begin(), result->tiles.end(), declared) == result->tiles.end()) {
+                *failure = "UDIM tile " + std::to_string(declared) + " is not in the store";
+
+                return false;
+            }
+        }
         for (int tile : result->tiles) {
             std::string tileUri = uri;
             tileUri.replace(at, token.size(), std::to_string(tile));
@@ -450,6 +457,7 @@ filterNetwork(HdMaterialNetworkInterface* network,
     static const TfToken channelPacked("channel_packed");
     static const TfToken tilesParameter("tiles");
     static const TfToken cyclesImageType("cycles_image_texture");
+    static const TfToken imageNormalMapType("ImageNormalMap");
 
     const std::string prefix = kLiveTextureScheme "://";
 
@@ -474,7 +482,14 @@ filterNetwork(HdMaterialNetworkInterface* network,
         }
         TextureHolds::Held held;
         std::string failure;
-        if (holds.get(network->GetMaterialPrimPath(), node, uri, &held, &failure)) {
+        bool found = holds.get(network->GetMaterialPrimPath(), node, uri, &held, &failure);
+        // Only these read a set's tiles: Cycles substitutes the tiles it is given, MoonRay's image
+        // map globs the files.
+        if (found && !held.tiles.empty() && (cycles ? ((type != usdTextureType()) && (type != cyclesImageType)) : (type == imageNormalMapType))) {
+            found = false;
+            failure = "a UDIM set is read by a " + type.GetString() + " node, which cannot read tiles";
+        }
+        if (found) {
             const VtValue path = text ? VtValue(held.path) : VtValue(SdfAssetPath(uri, held.path));
             if (!materialXImageType(type).empty()) {
                 // The buffer already holds working-space values, so a colour space authored on the

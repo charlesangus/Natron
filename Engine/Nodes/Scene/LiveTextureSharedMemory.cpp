@@ -24,6 +24,7 @@
 // ***** END PYTHON BLOCK *****
 
 #include "LiveTextureSharedMemory.h"
+#include "LiveTextureStore.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -681,7 +682,7 @@ udimPattern(const std::string& path,
         return std::string();
     }
 
-    return path.substr(0, path.size() - tail.size()) + ".<UDIM>." + NatronLiveTexture::kFileExtension;
+    return path.substr(0, path.size() - tail.size()) + "." kLiveTextureUdimToken "." + NatronLiveTexture::kFileExtension;
 }
 
 int

@@ -3323,10 +3323,7 @@ TEST_F(USDRenderCyclesLiveTextureTest, EveryTileOfAUdimLiveTextureShows)
     ASSERT_TRUE(color != nullptr);
     ASSERT_NO_THROW(color->setExpression(0, "1 if (udim.tile or 0) == 1002 else 0", false, true));
     ASSERT_NO_THROW(color->setExpression(1, "1 if (udim.tile or 0) == 1001 else 0", false, true));
-    dynamic_cast<KnobChoice*>(modify->getKnobByName("operation1").get())->setValue((int)MetadataModify::eOperationSet);
-    dynamic_cast<KnobStringBase*>(modify->getKnobByName("key1").get())->setValue(std::string(kNatronMetadataKeyUdimTiles));
-    dynamic_cast<KnobChoice*>(modify->getKnobByName("type1").get())->setValue((int)MetadataModify::eValueTypeString);
-    dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get())->setValue(std::string("1001,1002"));
+    ASSERT_TRUE(declareUdimTiles(modify, "1001,1002"));
     connectNodes(constant, modify, 0, true);
     const Graph graph = createUdimGraph(modify, quadPath);
     ASSERT_TRUE(bool(graph.render));

@@ -2924,6 +2924,29 @@ ParallelRenderArgsSetter::updateNodesRequest(const FrameRequestMap& request)
 
         return effect ? effect->getFrameArgs() : ParallelRenderArgsPtr();
     });
+
+    // A root below a Set has a nonzero key even under the empty context, so the pass planned it
+    // there and not under key 0: rendered directly, it would otherwise key its output by its
+    // context-free hash, without the stamps of the files read at the overridden paths.
+    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+        const NodePtr& node = *it;
+        const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+        const ParallelRenderArgsPtr current = effect ? effect->getFrameArgs() : ParallelRenderArgsPtr();
+        if (!current || (current->treeRoot != node) || (request.find(NodeCtxKey(node)) != request.end())) {
+            continue;
+        }
+        const U64 rootKey = restrictContextToNode(RenderContextPtr(), node, nullptr);
+        const ParallelRenderArgsPtr planned = request.getContextArgs(NodeCtxKey(node, rootKey));
+        if (!planned) {
+            continue;
+        }
+        std::map<NodePtr, ParallelRenderArgsPtr>::iterator installed = _installedArgs.find(node);
+        if ((installed != _installedArgs.end()) && (installed->second == current)) {
+            installed->second = planned;
+        }
+        _tokens.push_back(FrameArgsToken(FrameArgsToken::Pushes(1, std::make_pair(effect.get(), planned))));
+        break;
+    }
 }
 
 ParallelRenderArgsSetter::ParallelRenderArgsSetter(const std::shared_ptr<std::map<NodePtr, ParallelRenderArgsPtr>>& args)

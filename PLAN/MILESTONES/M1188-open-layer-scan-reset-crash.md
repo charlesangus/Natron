@@ -1,0 +1,20 @@
+# M1188 - Open Layer Scan Reset Crash
+
+Fix the SIGSEGV in `Project::reset` while it lists the open file layers to keep. Follow-up of M1168 - Gate Flakes Round 5.
+
+## Sightings
+- M1168 gate 4 (remote run 52838723972, fast, shard 1, 2026-12-30, branch on main 3270b962b5): `MtlxParityCyclesTest.EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAnAcceptedException` SIGSEGV in phase start, passed on retry. Symbolized stack: `__strncmp_evex` <- `pxr::Sdf_IsAnonLayerIdentifier` <- `Natron::SceneCaches::appendOpenFileLayerPaths` (Engine/Nodes/Scene/SceneQueryPool.cpp ~621) <- `Project::doResetEnd` (Engine/Project.cpp ~4404) <- `Project::reset` <- `MtlxParityCyclesTest::run`. Watchdog log copied to `.local/tmp/flake-evidence/mtlxparitycycles-segv-m1168-gate4-2026-12-30.log` on the natron-executor-4 host.
+- natron-executor-8, fast gate shard 1 for M1182 - Dev Loop Remote Tier (2026-12-30): `MtlxParityCyclesTest.RandomNodesMatchTheirReferenceForConstantInputs` SIGSEGV (phase start, after 111 s), passed on retry. Stacks in `.local/tmp/flake-evidence/mtlxparitycycles-segv-2026-12-30.txt` on that host.
+- Possibly the same bug: PerFrameMetadataTest SIGSEGV in `KeyedSwitchRendersEachFramesLayout` right after `Project::reset` (job log 163253967945; jump through a dangling pointer; recorded in M1168).
+
+`appendOpenFileLayerPaths` arrived with F58 - Cache Key Correctness (208dbaa36b). It walks `SdfLayer::GetLoadedLayers()`, a set of weak handles, and calls `IsAnonymous()`/`GetRealPath()` on each. A layer another thread (render, query-pool build or idle release) drops between the set's snapshot and the call leaves a dangling identifier.
+
+## Phase 1188.1: Safe layer scan
+
+- [ ] M1188.P1.T1 List open file layers without touching layers that are being destroyed
+  - files: Engine/Nodes/Scene/SceneQueryPool.cpp (`SceneCaches::appendOpenFileLayerPaths`), Engine/Project.cpp (~4404 caller), a regression test under Tests/Scene/ (SceneCaches or Project reset tests)
+  - approach: Confirm the race first (who can release a layer concurrently with `doResetEnd`: SceneQueryPool idle release, renders still winding down, async stage loads). Fix by holding a strong reference while reading each layer (promote each handle to `SdfLayerRefPtr` and skip expired ones; compare via `get_pointer()`, never TfWeakPtr against TfRefPtr, which hangs under C++20), or by taking the scan after `stopQueryBuilds()` and render teardown, or both. Add a test that releases layers from another thread while the scan runs (a stress loop is fine if bounded) and fails or crashes before the fix. No sleeps standing in for synchronisation.
+  - verify: the new test passes repeatedly (gate `--repeat-test` on it); gate normal pass with no MtlxParityCyclesTest or PerFrameMetadataTest retry; debug PR CI green first try.
+  - size: L
+
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test <new test suite>:20` — ctest green with no retry of MtlxParityCyclesTest or PerFrameMetadataTest, repeat clean; then PR CI (debug + release GPU-off) green first try.

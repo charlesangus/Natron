@@ -25,14 +25,16 @@ Cycles stops clamping indirect light by default, so interiors lit through window
 
 - 2026-12-21 (user) — The indirect clamp is off by default. Set `cyclesSampleClampIndirect` to 0, with the tooltip and a test; artists can still turn it on against fireflies. Measuring the clamp after exposure was rejected, because every exposure edit would restart the render.
 
+- 2026-12-29 (natron-executor-7) — P1 committed as `3e4c124f81`. The setting also gets `engineDefault = true`: a curated default only becomes the knob default when the delegate doesn't declare the key (`RenderSettingsKnobs.cpp` ~1486), so 0 alone might not take effect.
+
 ## Phase 995.1: Cycles default
 
-- [ ] M995.P1.T1 — Failing test: a bright dome through refracting glass is clamped
+- [x] M995.P1.T1 — Failing test: a bright dome through refracting glass is clamped
   - files: `Tests/Scene/USDRenderPreviewRefraction_Test.cpp` (the `USDRenderCyclesPreviewRefractionTest` fixture, ~494) or `Tests/Scene/USDRenderCyclesSettings_Test.cpp`
   - approach: build the refraction scene with a dome light at intensity 12000 and a diffuse card behind clear glass; render with `CyclesTestUtils::fixedSampling(16)` and the default settings. Assert a pixel behind the glass reads above 100 (the clamped render reads about 10), and a second render with `cyclesSampleClampIndirect` set to 10 reads at most 10-12 so the knob still limits. Also assert the knob's default is 0.
   - verify: the first and the default assertions fail on main, the third passes.
   - size: M
-- [ ] M995.P1.T2 — Default the indirect clamp to 0
+- [x] M995.P1.T2 — Default the indirect clamp to 0
   - files: `Engine/Nodes/Scene/CyclesSettings.cpp` (~175), `Engine/Nodes/Scene/docs/` page that lists Cycles defaults if any (grep `sampleClampIndirect`), `Tests/Scene/USDRenderCycles_Test.cpp` if a test pins the old default
   - approach: `VtValue(0.f)`; tooltip: "Limits the brightness of indirect samples. Lower values remove fireflies but lose energy, and a dome much brighter than the limit loses most of its light through windows and glass; leave it at 0, which turns it off, unless indirect light causes fireflies, then start around 10." Knob label stays "Sample Clamp Indirect".
   - verify: T1 passes; `USDRenderCyclesSettingsTest` and the layout tests stay green.

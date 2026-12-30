@@ -838,6 +838,39 @@ createGeoTransformAfter(const NodePtr& viewed,
     return node;
 }
 
+static bool
+isIdentityMatrix(const double* m)
+{
+    const double tolerance = 1e-9;
+
+    for (int i = 0; i < 16; ++i) {
+        const double expected = (i % 5 == 0) ? 1. : 0.;
+        if (!(std::abs(m[i] - expected) <= tolerance)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+isIdentityDrag(const SceneTransformDrag& drag)
+{
+    if (!(std::abs(drag.uniformScale - 1.) <= 1e-9)) {
+        return false;
+    }
+    if (drag.primDeltas.empty()) {
+        return isIdentityMatrix(drag.delta);
+    }
+    for (const std::array<double, 16>& delta : drag.primDeltas) {
+        if (!isIdentityMatrix(delta.data())) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 SceneTransformPolicyTarget::SceneTransformPolicyTarget(const Context& context)
     : _context(context)
 {
@@ -848,7 +881,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
 {
     NodePtr viewed = _context.viewedNode ? _context.viewedNode() : NodePtr();
 
-    if (!viewed || drag.prims.empty()) {
+    if (!viewed || drag.prims.empty() || isIdentityDrag(drag)) {
         return false;
     }
     const SceneEvaluationContext evaluation = _context.evaluationContext ? _context.evaluationContext() : SceneEvaluationContext();

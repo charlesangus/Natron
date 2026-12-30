@@ -117,6 +117,13 @@ struct SceneTransformDrag {
     double pivot[3] = { 0., 0., 0. };
 };
 
+/**
+ * @brief Whether drag changes nothing: every prim's delta is the identity to within an absolute
+ * 1e-9 on each entry, and uniformScale is 1. Below anything a viewport pixel can produce, so only
+ * float noise from a round trip through a decomposition is treated as no change.
+ **/
+bool isIdentityDrag(const SceneTransformDrag& drag);
+
 class SceneTransformTarget {
 public:
     virtual ~SceneTransformTarget() { }

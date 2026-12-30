@@ -421,7 +421,7 @@ try:
         return re.sub(r"<[^>]+>", "", w.text()).strip()
 
     def labels_named(panel, text):
-        return [w for w in panel.findChildren(QLabel) if gt.class_name(w) == LABEL_CLASS and label_text(w) == text]
+        return [w for w in panel.findChildren(QLabel) if gt.is_a(w, LABEL_CLASS) and label_text(w) == text]
 
     def takes_tab(w):
         return (bool(w.focusPolicy().value & Qt.FocusPolicy.TabFocus.value)
@@ -668,7 +668,7 @@ try:
         shown = set()
         if page is not None:
             for w in page.findChildren(QLabel):
-                if gt.class_name(w) == LABEL_CLASS and w.isVisible():
+                if gt.is_a(w, LABEL_CLASS) and w.isVisible():
                     shown.add(label_text(w))
             for w in page.findChildren(QAbstractButton):
                 if w.isVisible():
@@ -849,7 +849,7 @@ try:
             if i in (-1, current):
                 continue
             if not [w for w in tabs.widget(i).findChildren(QLabel)
-                    if gt.class_name(w) == LABEL_CLASS and label_text(w) == p.getLabel()]:
+                    if gt.is_a(w, LABEL_CLASS) and label_text(w) == p.getLabel()]:
                 return p, page
         return None, None
 

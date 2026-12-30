@@ -172,7 +172,11 @@ make()
     add("bounces", ranged(setting("cycles:integrator:transparent_max_bounce", "transparentMaxBounce", "The most transparent surfaces a ray may pass through, such as layers of alpha-mapped leaves. Too low leaves dark patches, and higher takes longer; 8 suits most shots and foliage may need 32 or more.", VtValue(7)), 0, 32));
 
     add("clamping", ranged(setting("cycles:integrator:sample_clamp_direct", "sampleClampDirect", "Limits the brightness of direct samples. Lower values remove fireflies but lose energy and can dull highlights; leave it at 0, which turns it off, unless direct light causes fireflies, then start around 10.", VtValue(0.f)), 0, 100));
-    add("clamping", ranged(setting("cycles:integrator:sample_clamp_indirect", "sampleClampIndirect", "Limits the brightness of indirect samples. Lower values remove fireflies but lose energy; 10 is a good start, 0 turns it off.", VtValue(10.f)), 0, 100));
+    {
+        RenderSettingsKnobs::CuratedSetting s = ranged(setting("cycles:integrator:sample_clamp_indirect", "sampleClampIndirect", "Limits the brightness of indirect samples. Lower values remove fireflies but lose energy, and a dome much brighter than the limit loses most of its light through windows and glass; leave it at 0, which turns it off, unless indirect light causes fireflies, then start around 10.", VtValue(0.f)), 0, 100);
+        s.engineDefault = true;
+        add("clamping", s);
+    }
 
     {
         RenderSettingsKnobs::CuratedSetting s = setting("cycles:integrator:caustics_reflective", "causticsReflective", "Lets matte surfaces receive light reflected off shiny ones, such as the glints from a mirror. Turning it off removes a common source of noise but loses that light. Leave it on unless it causes noise.", VtValue(true));

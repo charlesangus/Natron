@@ -34,6 +34,8 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include <vector>
+
 #include "Engine/EngineFwd.h"
 
 #include "Gui/ConnectorLayout.h"
@@ -62,6 +64,10 @@ public:
     void showConnectorName(const ConnectorHit& hit);
     void hideConnectorName();
 
+    // Shows, past each unconnected input's connector, its name when the Vertical Input Names
+    // preference asks for that, and hides them otherwise.
+    void refreshInputNames();
+
     // The colour the port of input inputNb, or of the output for -1, is filled with at rest: that of
     // the pipe it takes.
     QColor connectorColor(int inputNb) const;
@@ -86,8 +92,11 @@ private:
 
     void placeConnectorName();
 
+    NodeGraphSimpleTextItem* inputNameItem(int inputNb);
+
     VerticalConnectorDots* _dots;
     NodeGraphSimpleTextItem* _connectorName;
+    std::vector<NodeGraphSimpleTextItem*> _inputNames;
     ConnectorHit _shownConnector;
 };
 

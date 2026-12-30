@@ -235,6 +235,10 @@ PyroShapeForceNode::initializeNoiseKnobs(const KnobPagePtr& page)
                                        spec.thresholdFieldHint.toStdString(), spec.thresholdFieldDefault);
     KnobDoublePtr thresholdRange = AppManager::createKnob<KnobDouble>(this, tr("Threshold Range").toStdString(), 2);
     thresholdRange->setName(kPyroShapeParamThresholdRange);
+    for (int d = 0; d < 2; ++d) {
+        thresholdRange->setDisplayMinimum(0., d);
+        thresholdRange->setDisplayMaximum(10., d);
+    }
     thresholdRange->setHintToolTip(spec.thresholdRangeHint.toStdString());
     thresholdRange->setDefaultValue(spec.thresholdRangeDefault[0], 0);
     thresholdRange->setDefaultValue(spec.thresholdRangeDefault[1], 1);

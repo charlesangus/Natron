@@ -18,12 +18,14 @@
 #                        the -DDEBUG traps, so it takes neither --appimage nor --gui.
 #   --tests           -> also run the ctest suite and smoke tests remotely; the
 #                        ctest logs are downloaded even when the run fails.
-#                        The suite runs in two shards (`ctest -I 1,,2` and
-#                        `-I 2,,2`); their logs, ctest-shard<i>.log, are
+#                        The suite runs in two shards, split by the per-suite
+#                        seconds in Tests/ctest-costs.tsv (stride `ctest -I
+#                        <i>,,2` when the table is missing); their logs, ctest-shard<i>.log, are
 #                        concatenated into ctest.log, and a result line per
 #                        shard plus the combined counts are printed. Counts are
 #                        each shard's main run; the last line of ctest.log is the
-#                        combined result in ctest's format.
+#                        combined result in ctest's format. To refresh the cost
+#                        table from a gate's logs, see tools/ci/remote/README.md.
 #   --ctest-regex <re> -> implies --tests; the ctest job runs only the ctest
 #                        entries matching <re> (`ctest -R`; one entry per gtest
 #                        suite, e.g. '^NativeBlurTest$'), and a regex matching

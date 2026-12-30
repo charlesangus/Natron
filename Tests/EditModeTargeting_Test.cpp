@@ -645,6 +645,36 @@ TEST_F(EditModeTargetingTest, AFoldedScaleIsOneUniformTargetAndABrokenOneIsOnePe
     EXPECT_TRUE(group->getEditState(&state));
 }
 
+TEST_F(EditModeTargetingTest, ASliderlessKnobIsOneTargetFoldedOrUnfolded)
+{
+    KnobIPtr translateKnob = _transform->getKnobByName(kTransformNodeParamTranslate);
+    KnobGuiPtr translate = buildRow(translateKnob);
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(translate.get());
+
+    KnobDoublePtr translateDouble = std::dynamic_pointer_cast<KnobDouble>(translateKnob);
+
+    ASSERT_TRUE(value != nullptr);
+    ASSERT_TRUE(bool(translateDouble));
+    ASSERT_TRUE(translateDouble->isSliderDisabled());
+
+    std::vector<KnobGui*> knobs(1, translate.get());
+
+    for (int unfolded = 0; unfolded < 2; ++unfolded) {
+        value->setDimensionsFolded(unfolded == 0);
+        ASSERT_EQ(unfolded == 1, translateKnob->getDimensionsUnfoldedInGui());
+        EXPECT_FALSE(value->areDimensionsBroken());
+        EXPECT_FALSE(isEditModeKnobBroken(translate.get()));
+        EXPECT_EQ(0, editModeKnobPartCount(translate.get()));
+        EXPECT_FALSE(bool(makeEditModePartTarget(translate.get(), 0)));
+
+        std::vector<EditModePieEntry> entries;
+
+        collectKnobEntries(buildEditModePieTree(knobs), &entries);
+        ASSERT_EQ(1u, entries.size());
+        EXPECT_EQ(-1, entries[0].part);
+    }
+}
+
 TEST_F(EditModeTargetingTest, ALoneValueTargetFollowsItsKnobsFoldState)
 {
     KnobGuiPtr scale = buildRow(_transform->getKnobByName(kTransformNodeParamScale));

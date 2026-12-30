@@ -648,6 +648,16 @@ std::size_t countRegionEntries(const ScenePayload& payload,
                                const SceneLayerRegion* region);
 
 /**
+ * @brief Whether layer lives only in this session: anonymous, or a geometry layer GeoToUSD
+ * serves. Nothing outside the session can open such a layer, so an export writes its content
+ * rather than a link to it.
+ **/
+bool isSessionLayer(const PXR_NS::SdfLayerHandle& layer);
+
+// isSessionLayer() for a layer identifier or an authored asset path, which need not be open.
+bool isSessionLayerIdentifier(const std::string& identifier);
+
+/**
  * @brief True when entry's layer is a file or sublayers one, as a USDRead's does: a boundary
  * claimPreceding() stops at, since flattening layers on both sides of a file into one would change
  * their strength against it.

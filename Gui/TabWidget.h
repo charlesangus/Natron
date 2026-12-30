@@ -100,6 +100,8 @@ public:
     void setMouseOverFocus(bool focus);
     void setClickFocus(bool focus);
 
+    virtual QSize minimumSizeHint() const OVERRIDE FINAL;
+
 Q_SIGNALS:
 
     void mouseLeftTabBar();

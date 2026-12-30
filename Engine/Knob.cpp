@@ -573,6 +573,7 @@ struct KnobHelperPrivate
 
     // Outlives the knob GUI, which a panel destroys and rebuilds whenever it recreates its knobs.
     bool dimensionsUnfoldedInGui;
+    bool dimensionsInRowsInGui;
     bool hasDimensionsFoldState;
     mutable QMutex mustCloneGuiCurvesMutex;
     /// Set to true if gui curves were modified by the user instead of the real internal curves.
@@ -694,6 +695,7 @@ struct KnobHelperPrivate
         , customInteract()
         , gui()
         , dimensionsUnfoldedInGui(false)
+        , dimensionsInRowsInGui(false)
         , hasDimensionsFoldState(false)
         , mustCloneGuiCurvesMutex()
         , mustCloneGuiCurves()
@@ -1124,7 +1126,27 @@ KnobHelper::setDimensionsUnfoldedInGui(bool unfolded)
 {
     assert(QThread::currentThread() == qApp->thread());
     _imp->dimensionsUnfoldedInGui = unfolded;
+    if (!unfolded) {
+        _imp->dimensionsInRowsInGui = false;
+    }
     _imp->hasDimensionsFoldState = true;
+}
+
+void
+KnobHelper::setDimensionsInRowsInGui(bool inRows)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    _imp->dimensionsInRowsInGui = inRows;
+    if (inRows) {
+        _imp->dimensionsUnfoldedInGui = true;
+    }
+    _imp->hasDimensionsFoldState = true;
+}
+
+bool
+KnobHelper::getDimensionsInRowsInGui() const
+{
+    return _imp->dimensionsInRowsInGui;
 }
 
 bool
@@ -1140,9 +1162,11 @@ KnobHelper::hasDimensionsFoldState() const
 }
 
 void
-KnobHelper::restoreDimensionsUnfoldedInGui(bool unfolded)
+KnobHelper::restoreDimensionsUnfoldedInGui(bool unfolded,
+                                           bool inRows)
 {
     setDimensionsUnfoldedInGui(unfolded);
+    setDimensionsInRowsInGui(unfolded && inRows);
     if (_signalSlotHandler) {
         _signalSlotHandler->s_dimensionsFoldStateRestored();
     }
@@ -11491,26 +11515,6 @@ double
 KnobHolder::getCurrentTime() const
 {
     return getApp() ? getApp()->getTimeLine()->currentFrame() : 0;
-}
-
-int
-KnobHolder::getPageIndex(const KnobPage* page) const
-{
-    QMutexLocker k(&_imp->knobsMutex);
-    int pageIndex = 0;
-
-    for (std::size_t i = 0; i < _imp->knobs.size(); ++i) {
-        KnobPage* ispage = dynamic_cast<KnobPage*>( _imp->knobs[i].get() );
-        if (ispage) {
-            if (page == ispage) {
-                return pageIndex;
-            } else {
-                ++pageIndex;
-            }
-        }
-    }
-
-    return -1;
 }
 
 namespace {

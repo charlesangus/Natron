@@ -134,6 +134,8 @@ SceneTransformKnobs::createIn(KnobHolder* holder,
     translateKnob->setHintToolTip(EffectInstance::tr("The prim's position in its parent's space, in scene units."));
     for (int d = 0; d < 3; ++d) {
         translateKnob->setDefaultValue(0., d);
+        translateKnob->setDisplayMinimum(-10., d);
+        translateKnob->setDisplayMaximum(10., d);
     }
     add(translateKnob);
     translate = translateKnob;
@@ -143,6 +145,8 @@ SceneTransformKnobs::createIn(KnobHolder* holder,
     rotateKnob->setHintToolTip(EffectInstance::tr("Rotations about the X, Y and Z axes, in degrees, applied in the rotate order."));
     for (int d = 0; d < 3; ++d) {
         rotateKnob->setDefaultValue(0., d);
+        rotateKnob->setDisplayMinimum(-180., d);
+        rotateKnob->setDisplayMaximum(180., d);
     }
     add(rotateKnob);
     rotate = rotateKnob;
@@ -152,6 +156,8 @@ SceneTransformKnobs::createIn(KnobHolder* holder,
     scaleKnob->setHintToolTip(EffectInstance::tr("Scale along the X, Y and Z axes, multiplied by the uniform scale."));
     for (int d = 0; d < 3; ++d) {
         scaleKnob->setDefaultValue(1., d);
+        scaleKnob->setDisplayMinimum(0., d);
+        scaleKnob->setDisplayMaximum(4., d);
     }
     add(scaleKnob);
     scale = scaleKnob;

@@ -64,6 +64,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -811,7 +812,7 @@ namespace {
     layerReadsFile(const PXR_NS::SdfLayerHandle& layer,
                    int depth)
     {
-        if (!layer->IsAnonymous()) {
+        if (!isSessionLayer(layer)) {
             return true;
         }
         // Anonymous layers sublayer each other only as a stack's wrappers do, a few levels deep.
@@ -819,7 +820,7 @@ namespace {
             return false;
         }
         for (const std::string& path : layer->GetSubLayerPaths()) {
-            if (!PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(path)) {
+            if (!isSessionLayerIdentifier(path)) {
                 return true;
             }
             const PXR_NS::SdfLayerHandle sublayer = PXR_NS::SdfLayer::Find(path);
@@ -1050,6 +1051,18 @@ countRegionEntries(const ScenePayload& payload,
     }
 
     return count;
+}
+
+bool
+isSessionLayer(const PXR_NS::SdfLayerHandle& layer)
+{
+    return layer && (layer->IsAnonymous() || GeoLayers::isLayerIdentifier(layer->GetIdentifier()));
+}
+
+bool
+isSessionLayerIdentifier(const std::string& identifier)
+{
+    return PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(identifier) || GeoLayers::isLayerIdentifier(identifier);
 }
 
 bool
@@ -1934,7 +1947,7 @@ getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
         if (!visited.insert(current->GetIdentifier()).second) {
             continue;
         }
-        if (!current->IsAnonymous()) {
+        if (!isSessionLayer(current)) {
             closure.push_back(current);
         }
         const std::set<std::string> authoredPayloads = getAuthoredPayloadAssets(current);

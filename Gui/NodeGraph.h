@@ -170,6 +170,12 @@ public:
     // is a move to its source end and a line to its node end. Empty when there is no such edge.
     Q_INVOKABLE QVariantList edgeGeometry(const QString& scriptName, int inputNb) const;
 
+    // Test hook for GUI scripts: the named node's input label for input inputNb as laid out, in scene
+    // coordinates: [visible, text, the plate's colour (empty without one) and the text's as #rrggbb, the segment it was laid out against as x1, y1, x2, y2 from the input end, the
+    // edge's pen width, unconnected (1 or 0)], then the x and y of the text's four corners, then those
+    // of the plate's when there is one. Empty when there is no such label.
+    Q_INVOKABLE QVariantList edgeLabelGeometry(const QString& scriptName, int inputNb) const;
+
     // Test hook for GUI scripts: [x, y, tx, ty], the scene anchor and unit direction of the named
     // node's input inputNb (-1 for its main output) from its connector layout. Empty when there is no
     // such node.
@@ -332,7 +338,9 @@ public:
     NodeGuiPtr getOrCreateViewerForInputKeys();
 
     /**
-     * @brief The selection when it is a single node a viewer input can pipe from, otherwise NULL.
+     * @brief The selected node a viewer input can pipe from with no other such selected node downstream of it
+     * (through outputs, across groups); ties go to the lowest on the graph, then the leftmost. NULL when no
+     * selected node can be piped from.
      **/
     NodeGuiPtr getSelectionForViewerInput() const;
 
@@ -1003,6 +1011,9 @@ private:
 
     // An uneditable or unedited PyPlug's graph is painted under a veil with the unlock button.
     bool isDrawingLockedVeil() const;
+
+    // False inside a PyPlug that has not been unlocked, where presses and keys may not edit the graph.
+    bool isGroupEdited() const;
 
     // A null viewPivot zooms about the view centre.
     void wheelEventInternal(double delta, const QPointF* viewPivot);

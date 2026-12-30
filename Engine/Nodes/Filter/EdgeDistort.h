@@ -199,6 +199,7 @@ struct EdgeDistortOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGEDISTORT,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgeDistort.png",
         .inputs = kEdgeDistortInputs,
     };
 

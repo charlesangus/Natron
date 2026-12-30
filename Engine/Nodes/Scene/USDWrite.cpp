@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -805,8 +806,10 @@ USDWrite::writeFrameRange(int firstFrame,
     AbortableRenderInfoPtr abortInfo;
     EffectInstancePtr treeRoot;
     ignore_result(getAbortState(&userInteraction, &abortInfo, &treeRoot));
+    const std::function<bool()> cancelled = BakeCommon::makeAbortPoll(this, abortInfo);
     UsdExport::ExportReport report;
-    if (!UsdExport::writeScene(scene, settings, &report, BakeCommon::makeAbortPoll(this, abortInfo))) {
+    // The scene holds each geometry layer at the first frame only; the samples hold the range.
+    if (!UsdExport::sampleSessionLayers(scene, &settings, &report, cancelled) || !UsdExport::writeScene(scene, settings, &report, cancelled)) {
         if (report.cancelled) {
             return eStatusOK;
         }

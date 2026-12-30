@@ -249,6 +249,8 @@ USDEditTransform::initializeKnobs()
                              "prim's local space."));
     for (int d = 0; d < 3; ++d) {
         pivot->setDefaultValue(0., d);
+        pivot->setDisplayMinimum(-10., d);
+        pivot->setDisplayMaximum(10., d);
     }
     page->addKnob(pivot);
     _pivot = pivot;

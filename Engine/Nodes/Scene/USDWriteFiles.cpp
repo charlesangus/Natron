@@ -48,6 +48,7 @@
 
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -76,12 +77,12 @@ NATRON_NAMESPACE_ENTER
 using namespace UsdExportLayout;
 
 namespace {
-// Whether an authored asset path names a file: not empty, not an anonymous layer, and not a URI
-// whose scheme an asset resolver handles.
+// Whether an authored asset path names a file: not empty, not a layer that lives only in the
+// session, and not a URI whose scheme an asset resolver handles.
 bool
 isFilesystemPath(const std::string& path)
 {
-    if (path.empty() || PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(path)) {
+    if (path.empty() || SceneOps::isSessionLayerIdentifier(path)) {
         return false;
     }
     const std::size_t colon = path.find(':');
@@ -2394,6 +2395,37 @@ writeScene(const ScenePayload& scene,
         if (!plan.errors.empty()) {
             return fail(plan.errors.front().message);
         }
+        // A layer that lives only in this session would be a dangling link in the file, which
+        // nothing could open again: the write fails rather than leave one.
+        for (const Written& w : written) {
+            for (const std::string& path : w.layer->GetSubLayerPaths()) {
+                if (SceneOps::isSessionLayerIdentifier(path)) {
+                    return fail(USDWrite::tr("Cannot write %1: it would sublayer %2, a layer that exists only in this session.")
+                                    .arg(w.path, QString::fromStdString(path)));
+                }
+            }
+            for (const PXR_NS::SdfPath& prim : primSpecPaths(w.layer)) {
+                std::vector<std::string> assets;
+                PXR_NS::SdfReferenceListOp references;
+                if (w.layer->HasField(prim, PXR_NS::SdfFieldKeys->References, &references)) {
+                    for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
+                        assets.push_back(reference.GetAssetPath());
+                    }
+                }
+                PXR_NS::SdfPayloadListOp payloads;
+                if (w.layer->HasField(prim, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
+                    for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
+                        assets.push_back(payload.GetAssetPath());
+                    }
+                }
+                for (const std::string& asset : assets) {
+                    if (SceneOps::isSessionLayerIdentifier(asset)) {
+                        return fail(USDWrite::tr("Cannot write %1: %2 would reference %3, a layer that exists only in this session.")
+                                        .arg(w.path, QString::fromStdString(prim.GetString()), QString::fromStdString(asset)));
+                    }
+                }
+            }
+        }
     }
     // Before the files that name them, so that a failure leaves the earlier files whole, and after
     // the scene's layers are let go.
@@ -2634,6 +2666,109 @@ writeLayer(const PXR_NS::SdfLayerRefPtr& layer,
 
     return true;
 } // writeLayer
+
+bool
+sampleSessionLayers(const ScenePayload& scene,
+                    ExportSettings* settings,
+                    ExportReport* report,
+                    const std::function<bool()>& cancelled)
+{
+    settings->sessionLayerSamples.clear();
+    const auto isCancelled = [&cancelled]() {
+        return cancelled && cancelled();
+    };
+
+    // Every session layer reached: a layer of copied geometry can be sampled too.
+    std::vector<std::string> sessionLayers;
+    {
+        SceneWriteBarrier::ReadScope reading;
+        std::set<std::string> seen;
+        std::vector<PXR_NS::SdfLayerRefPtr> pending;
+        const auto reach = [&](const std::string& identifier,
+                               const PXR_NS::SdfLayerRefPtr& layer) {
+            if (!SceneOps::isSessionLayerIdentifier(identifier) || !seen.insert(identifier).second) {
+                return;
+            }
+            sessionLayers.push_back(identifier);
+            if (GeoLayers::isLayerIdentifier(identifier)) {
+                return;
+            }
+            if (layer) {
+                pending.push_back(layer);
+            } else if (const PXR_NS::SdfLayerRefPtr found = PXR_NS::SdfLayer::Find(identifier)) {
+                pending.push_back(found);
+            }
+        };
+        for (const SceneLayerEntry& entry : SceneOps::getLayers(scene)) {
+            if (entry.layer) {
+                reach(entry.layer->GetIdentifier(), entry.layer);
+            }
+        }
+        // Only session layers are followed: a file cannot name one.
+        while (!pending.empty()) {
+            const PXR_NS::SdfLayerRefPtr layer = pending.back();
+            pending.pop_back();
+            for (const std::string& path : layer->GetSubLayerPaths()) {
+                reach(path, PXR_NS::SdfLayerRefPtr());
+            }
+            for (const PXR_NS::SdfPath& prim : primSpecPaths(layer)) {
+                PXR_NS::SdfReferenceListOp references;
+                if (layer->HasField(prim, PXR_NS::SdfFieldKeys->References, &references)) {
+                    for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
+                        reach(reference.GetAssetPath(), PXR_NS::SdfLayerRefPtr());
+                    }
+                }
+                PXR_NS::SdfPayloadListOp payloads;
+                if (layer->HasField(prim, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
+                    for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
+                        reach(payload.GetAssetPath(), PXR_NS::SdfLayerRefPtr());
+                    }
+                }
+            }
+        }
+    }
+    if (sessionLayers.empty()) {
+        return true;
+    }
+
+    std::vector<double> frames;
+    std::vector<double> timeCodes;
+    for (int frame = settings->firstFrame; frame <= settings->lastFrame; ++frame) {
+        frames.push_back(frame);
+        timeCodes.push_back(SceneOps::frameToTimeCode(scene, frame, settings->fps));
+    }
+    const SceneMetadata& metadata = scene.getMetadata();
+    for (const std::string& identifier : sessionLayers) {
+        if (isCancelled()) {
+            report->cancelled = true;
+
+            return false;
+        }
+        PXR_NS::SdfLayerRefPtr sampled;
+        std::string error;
+        if (!GeoLayers::sampledLayer(identifier, frames, timeCodes, (int)settings->view, cancelled, &sampled, &error)) {
+            if (isCancelled()) {
+                report->cancelled = true;
+
+                return false;
+            }
+            report->error = USDWrite::tr("The geometry of %1 could not be written over frames %2 to %3: %4")
+                                .arg(QString::fromStdString(identifier))
+                                .arg(settings->firstFrame)
+                                .arg(settings->lastFrame)
+                                .arg(QString::fromStdString(error));
+
+            return false;
+        }
+        if (sampled) {
+            // Authored at the scene's time codes, the samples map one to one under its layers.
+            sampled->SetTimeCodesPerSecond(metadata.timeCodesPerSecond);
+            settings->sessionLayerSamples[identifier] = sampled;
+        }
+    }
+
+    return true;
+} // sampleSessionLayers
 } // namespace UsdExport
 
 NATRON_NAMESPACE_EXIT

@@ -315,7 +315,7 @@ applyKnobState(const KnobIPtr& knob,
             }
         }
         if ((knob->getDimension() > 1) && (saved.dimensions.size() == 1) && knob->hasDimensionsFoldState()) {
-            knob->restoreDimensionsUnfoldedInGui(false);
+            knob->restoreDimensionsUnfoldedInGui(false, false);
         }
     }
     // A choice does not load these two.

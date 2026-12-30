@@ -1196,7 +1196,7 @@ future core work has solid ground to build on.
 | M1130 | Stills Thumbnail Job Load And Lifetime | done |  | natron-executor-7 |  |  |  | [M1130-stills-thumbnail-job-load-and-lifetime.md](PLAN/MILESTONES/M1130-stills-thumbnail-job-load-and-lifetime.md) |
 | M1131 | ~~Cache Prune Without Ccache Entries~~ | cancelled |  |  |  |  |  | [M1131-cache-prune-without-ccache-entries.md](PLAN/MILESTONES/M1131-cache-prune-without-ccache-entries.md) |
 | M1132 | Animated Texture Paths In Materials | todo |  |  |  |  |  | [M1132-animated-texture-paths-in-materials.md](PLAN/MILESTONES/M1132-animated-texture-paths-in-materials.md) |
-| M1134 | Faster Stills Thumbnails | todo | M1130 |  |  |  |  | [M1134-faster-stills-thumbnails.md](PLAN/MILESTONES/M1134-faster-stills-thumbnails.md) |
+| M1134 | Faster Stills Thumbnails | doing | M1130 | natron-executor-3 |  |  |  | [M1134-faster-stills-thumbnails.md](PLAN/MILESTONES/M1134-faster-stills-thumbnails.md) |
 | M1133 | Anchor UAT Round 2 Fixes | done | - | natron-executor-2 | E31 | F53 |  | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
 | M1135 | Vector Node Icon Drawing | todo | - |  | E10 | F69 |  | [M1135-vector-node-icon-drawing.md](PLAN/MILESTONES/M1135-vector-node-icon-drawing.md) |
 | M1136 | Icon Accent Style | todo | M1135 |  | E10 | F69 |  | [M1136-icon-accent-style.md](PLAN/MILESTONES/M1136-icon-accent-style.md) |

@@ -251,17 +251,17 @@ Traced run-gather slices build their run tables on the GPU, only for cells the n
 
 VM run 10: GPU traced frames spend ~28-31 s of a 35 s 2K frame executing on the GPU (FFT blocks ~8 s, ~20 s fixed in traced builds and run rounding/gather).
 
-- [ ] M294.P10.T1 — GPU timestamp phases in ZDefocus stats
+- [x] M294.P10.T1 — GPU timestamp phases in ZDefocus stats
   - size: M
   - files: Engine/Nodes/Filter/ZDefocus.cpp, tools/bench/zdefocus_focus_rack.py
   - approach: GpuTimer/writeTimestamp around FFT, traced build (mesh/splat), run rounding, runs_blend, gather; report per-phase GPU ms in the stats line.
   - verify: remote gate; VM run reports gpu phase ms.
-- [ ] M294.P10.T2 — Exact FFT work cuts
+- [x] M294.P10.T2 — Exact FFT work cuts
   - size: L
   - files: Engine/Nodes/Filter/ZDefocus.cpp, Engine/Gpu/Kernels/zdefocus_fft.slang
   - approach: kernel spectrum once per cell piece reused across its blocks; twiddle table from the same twiddle() formula; coalesced column passes via groupshared tiles; add radix-3/5 sizes to kSizes (ulp-level change only).
   - verify: remote gate; GPU/CPU parity tolerances unchanged.
-- [ ] M294.P10.T3 — Dispatch traced builds over wanted kernels only
+- [x] M294.P10.T3 — Dispatch traced builds over wanted kernels only
   - size: M
   - files: Engine/Nodes/Filter/ZDefocus.cpp, Engine/Nodes/Filter/Kernels/zdefocus_traced.slang
   - approach: compacted wanted-kernel list for mesh sums and splat; splat threads walk only their tile's samples where possible. Output identical.
@@ -304,3 +304,4 @@ VM run 10: GPU traced frames spend ~28-31 s of a 35 s 2K frame executing on the 
 - 2026-12-28 — **VM run 9 (RTX 3060, 19 cores, gate46 ed87dac994; results .local/vast/runs/cloud-gpu-20261228T175653Z):** 4K GPU tests pass (MaxSize256 16.4 s, ByFft 13.8 s, abort 2.7 s). Thin 4K median: GPU main 7.08 s → branch 4.19 s; CPU main 11.71 s → branch 6.62 s. Traced now renders frames: 2K CPU 22–28 s/frame (was ~85 s; FFT ~170 s of ~225 s CPU build time), 2K GPU 43–84 s/frame, 4K CPU 77–217 s/frame, 4K GPU ~265 s/frame. GPU traced is slower than CPU: GPU fft_cells 0.3–1.9M per frame vs CPU 16k–60k (empty cells not skipped on the GPU FFT path), and every frame hits strip retries (fft-buffers-oom, work-scratch-oom, meta-scratch-oom). Bench timeouts (124) are the 900 s cap over several frames, not hangs.
 - 2026-12-29 — **GPU traced occupancy via the continuation probe (user):** no scheduler change. ZDefocus adds Source to renderContinuationReadsInput() for the traced lens only; the CPU probe computes slice/cell occupancy from depth (after edge split/fill/boost as the CPU does) and passes it via RenderContinuation::state → PassGpuIO::continuationState, so the GPU records only occupied cells. Accepted cost: Source does not fuse into ZDefocus's GPU region, and a GPU-rendered Source is downloaded. Measure on the next VM run. (2026-12-28 scratch-aware strip planning: 7c4eaca0cf.)
 - 2026-12-30 — VM run 10 (gate50 52656289205 on 77cd758c34, RTX 3060, results .local/vast/runs/cloud-gpu-20261230T031340Z; traced benches hit the 900 s cap): thin 4K GPU med 4.1 s (main 7.1), CPU 6.9 s (main 10.4). Traced 2K: CPU med 27.5 s, GPU 35.7 s; traced 4K: CPU 96.6 s, GPU 122.7 s. Source probe works: GPU fft_cells 8.8k-47k (2K) / 7k-19k (4K), below the CPU's 21k-129k / 16k-45k; record_ms dropped from ~72 s to 2-6 s. Scratch estimate covers actual (2K est 1.24-1.54 GB vs 0.57-1.24 GB used; 4K est 2.9-5.0 GB vs 2.6-3.2 GB), one 4K frame fell back on work-estimate. GPU traced is still slower than CPU: time is now in GPU execution, not recording.
+- 2026-12-30 — **VM run 11 (Phase 294.10, prep from run 52687028159, RTX 3060):** median s/frame — thin 4K GPU 1.8 (main 3.5), CPU 6.3 (main 9.7); traced 2K rack GPU 13.9 vs CPU 21.1; traced 4K GPU 60.8 vs CPU 97.1. GPU traced now beats CPU. GPU execution per window 0.4–3.7 s (FFT blocks dominate); 3 of 18 4K windows fell back on work-estimate, rest none. Results .local/vast/runs/cloud-gpu-20261230T084506Z.

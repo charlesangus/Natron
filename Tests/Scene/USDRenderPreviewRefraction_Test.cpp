@@ -474,7 +474,9 @@ protected:
     }
 
     // Two half-size balls share the one Glass material; each carries its own constant ior primvar.
+    // Each call writes its own file: a scene is cached by path, so a rewritten file renders as the first.
     bool renderIorPerPrim(const std::string& renderer,
+                          const char* sceneName,
                           const char* upperIor,
                           const char* lowerIor,
                           std::vector<float>* rgba)
@@ -507,7 +509,7 @@ protected:
         text += "            }\n        }\n    }\n}\n";
         std::string scene;
 
-        return writeScene("primvarIorPerPrim.usda", text, &scene) && renderScene(renderer, scene, rgba);
+        return writeScene(sceneName, text, &scene) && renderScene(renderer, scene, rgba);
     }
 
     bool renderScene(const std::string& renderer,
@@ -710,11 +712,11 @@ TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedIorVariesPerPrim)
         return;
     }
     std::vector<float> rgba;
-    ASSERT_TRUE(renderIorPerPrim(kCyclesRendererId, "1.5", "1", &rgba));
+    ASSERT_TRUE(renderIorPerPrim(kCyclesRendererId, "primvarIorPerPrim.usda", "1.5", "1", &rgba));
     expectBallRegion(rgba, kUpperBallRow, true);
     expectBallRegion(rgba, kLowerBallRow, false);
     std::vector<float> swapped;
-    ASSERT_TRUE(renderIorPerPrim(kCyclesRendererId, "1", "1.5", &swapped));
+    ASSERT_TRUE(renderIorPerPrim(kCyclesRendererId, "primvarIorPerPrimSwapped.usda", "1", "1.5", &swapped));
     expectBallRegion(swapped, kUpperBallRow, false);
     expectBallRegion(swapped, kLowerBallRow, true);
 }
@@ -950,11 +952,11 @@ TEST_F(USDRenderMoonRayPreviewRefractionTest, ConnectedIorVariesPerPrim)
         return;
     }
     std::vector<float> rgba;
-    ASSERT_TRUE(renderIorPerPrim(kMoonRayRendererId, "1.5", "1", &rgba));
+    ASSERT_TRUE(renderIorPerPrim(kMoonRayRendererId, "primvarIorPerPrim.usda", "1.5", "1", &rgba));
     expectBallRegion(rgba, kUpperBallRow, true);
     expectBallRegion(rgba, kLowerBallRow, false);
     std::vector<float> swapped;
-    ASSERT_TRUE(renderIorPerPrim(kMoonRayRendererId, "1", "1.5", &swapped));
+    ASSERT_TRUE(renderIorPerPrim(kMoonRayRendererId, "primvarIorPerPrimSwapped.usda", "1", "1.5", &swapped));
     expectBallRegion(swapped, kUpperBallRow, false);
     expectBallRegion(swapped, kLowerBallRow, true);
 }

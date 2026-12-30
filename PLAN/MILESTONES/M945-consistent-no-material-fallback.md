@@ -59,7 +59,7 @@ Acceptance sketch:
 
 ## Phase 945.3: Fallout
 
-- [ ] M945.P3.T1 — Update existing tests and goldens that render unbound geometry at the old level
+- [x] M945.P3.T1 — Update existing tests and goldens that render unbound geometry at the old level
   - files: those the gate fails (candidates: `Tests/Scene/USDRenderStorm_Test.cpp` ~1509, `USDRender_Test.cpp`, Tests/gui GL goldens)
   - approach: change expected values to the new fallback and re-record GL goldens in the published image; never `git add -A Tests`.
   - verify: the failing cases pass in the re-run gate

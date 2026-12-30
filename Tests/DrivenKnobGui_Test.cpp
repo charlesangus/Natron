@@ -57,7 +57,7 @@
 #include "Gui/KnobGuiValue.h"
 #include "Gui/SpinBox.h"
 
-#include "GlobalModeTestSupport.h"
+#include "EditModeTestSupport.h"
 
 NATRON_NAMESPACE_USING
 
@@ -115,11 +115,11 @@ public:
 };
 
 class DrivenKnobGui
-    : public GlobalModeNodeTest {
+    : public EditModeNodeTest {
 protected:
     virtual void SetUp() OVERRIDE
     {
-        GlobalModeNodeTest::SetUp();
+        EditModeNodeTest::SetUp();
         _transform = create(PLUGINID_NATRON_TRANSFORM, PLUGIN_MAJOR_NATRON_TRANSFORM);
         ASSERT_TRUE(bool(_transform));
         _translate = doubleKnob(_transform, kTransformNodeParamTranslate);
@@ -142,7 +142,7 @@ protected:
         _translate.reset();
         _driver.reset();
         _transform.reset();
-        GlobalModeNodeTest::TearDown();
+        EditModeNodeTest::TearDown();
     }
 
     // The translate row with real widgets, as a settings panel builds it.
@@ -150,7 +150,7 @@ protected:
     {
         _page.reset(new QWidget);
         new QVBoxLayout(_page.get());
-        _panel.reset(new GlobalModeTestContainer(_page.get()));
+        _panel.reset(new EditModeTestContainer(_page.get()));
         _gui = std::make_shared<KnobGuiDouble>(_translate, _panel.get());
         _gui->initialize();
 
@@ -191,7 +191,7 @@ protected:
     NodePtr _driver;
     KnobDoublePtr _translate;
     std::unique_ptr<QWidget> _page;
-    std::unique_ptr<GlobalModeTestContainer> _panel;
+    std::unique_ptr<EditModeTestContainer> _panel;
     KnobGuiPtr _gui;
 };
 

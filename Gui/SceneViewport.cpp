@@ -2041,6 +2041,13 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<U64> selectionApplied { 0 };
     std::atomic<U64> selectionAbsorbed { 0 };
 
+    // The view's own setting, or the editor asking for guide prims to show.
+    bool drawsGuidePurpose()
+    {
+        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
+        return showGuidePurpose || (editor && editor->showsGuidePurpose());
+    }
+
     // Another delegate than Storm renders on the refinement's own thread.
     bool takesBackgroundFrames() const
     {
@@ -3169,8 +3176,7 @@ struct SceneViewportRenderer::Implementation {
         params.highlight = componentHighlightApplied;
         params.showProxy = showProxy;
         params.showRender = showRender;
-        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
-        params.showGuides = showGuidePurpose || (editor && editor->showsGuidePurpose());
+        params.showGuides = drawsGuidePurpose();
         params.enableSceneLights = sceneLit;
         switch (drawMode) {
         case eDrawModeUnshaded:
@@ -9436,6 +9442,12 @@ SceneViewportRenderer::getShowGuidePurpose() const
     return _imp->showGuidePurpose;
 }
 
+bool
+SceneViewportRenderer::drawsGuidePurpose() const
+{
+    return _imp->drawsGuidePurpose();
+}
+
 void
 SceneViewportRenderer::setLightingMode(LightingModeEnum mode)
 {
@@ -11430,8 +11442,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         view.time = UsdTimeCode(_imp->timeCode());
         view.showRender = _imp->showRender;
         view.showProxy = _imp->showProxy;
-        const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
-        view.showGuides = _imp->showGuidePurpose || (editor && editor->showsGuidePurpose());
+        view.showGuides = _imp->drawsGuidePurpose();
         _imp->sceneLit = _imp->usesSceneLights();
         view.headlight = !_imp->sceneLit;
         progressive.setMaxSamples(_imp->maxSamples);

@@ -993,6 +993,9 @@ public:
 
     bool getShowGuidePurpose() const;
 
+    // Whether guide prims are drawn: the view's own setting, or the stage editor asking for them.
+    bool drawsGuidePurpose() const;
+
     void setLightingMode(LightingModeEnum mode);
 
     LightingModeEnum getLightingMode() const;

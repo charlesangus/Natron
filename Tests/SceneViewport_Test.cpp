@@ -1451,6 +1451,70 @@ TEST_F(SceneViewportStorm, NewViewDrawsProxyPurposeOnly)
     EXPECT_TRUE(actions[0]->isChecked() && actions[1]->isChecked() && actions[2]->isChecked()) << "the menu follows";
 }
 
+namespace {
+
+class GuideAskingEditor
+    : public SceneStageEditor {
+public:
+    explicit GuideAskingEditor(bool asksForGuides)
+        : _asksForGuides(asksForGuides)
+    {
+    }
+
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* /*error*/) override
+    {
+        return payload;
+    }
+
+    bool editStage(SceneStage& /*stage*/,
+                   bool* /*renderChanged*/) override
+    {
+        return false;
+    }
+
+    bool hasPendingEdits() const override
+    {
+        return false;
+    }
+
+    bool showsGuidePurpose() const override
+    {
+        return _asksForGuides;
+    }
+
+    void setGeometrySceneIndex(GeoSceneIndex* /*sceneIndex*/) override
+    {
+    }
+
+private:
+    bool _asksForGuides;
+};
+
+} // namespace
+
+// renderParams() and renderProgressive() both draw guide prims on this one answer.
+TEST_F(SceneViewportStorm, GuidePrimsDrawWhenTheViewOrTheStageEditorAsksForThem)
+{
+    if (_skip) {
+        return;
+    }
+    EXPECT_FALSE(_renderer.getShowGuidePurpose());
+    EXPECT_FALSE(_renderer.drawsGuidePurpose()) << "no toggle and no editor: guides are off";
+
+    _renderer.setStageEditor(std::make_shared<GuideAskingEditor>(false));
+    EXPECT_FALSE(_renderer.drawsGuidePurpose()) << "an editor that adds no guides leaves them off";
+
+    _renderer.setStageEditor(std::make_shared<GuideAskingEditor>(true));
+    EXPECT_FALSE(_renderer.getShowGuidePurpose());
+    EXPECT_TRUE(_renderer.drawsGuidePurpose()) << "an editor that asks for guides draws them with the toggle off";
+
+    _renderer.setStageEditor(nullptr);
+    EXPECT_FALSE(_renderer.drawsGuidePurpose());
+    _renderer.setShowGuidePurpose(true);
+    EXPECT_TRUE(_renderer.drawsGuidePurpose()) << "the toggle alone draws them";
+}
+
 TEST_F(SceneViewportStorm, HandsTheEngineBackForItsHolderToDestroy)
 {
     if (_skip) {

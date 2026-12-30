@@ -167,11 +167,14 @@ try:
         v = view()
         return Colours(v) if v is not None else None
 
-    def blue_share(points):
+    # Counted rather than read at the base look's sample positions: opening the paint panel brings up
+    # the paint toolbars, which shrink the view and move the grid on screen.
+    def blue_count():
         colours = view_colours()
-        if colours is None or not points:
-            return 0.
-        return sum(1 for p in points if colours.samples.get(p) == "blue") / float(len(points))
+        return colours.count("blue") if colours is not None else 0
+
+    def grid_blue():
+        return blue_count() >= MIN_GRID_SAMPLES * MIN_SHARE
 
     def no_blue():
         colours = view_colours()
@@ -238,7 +241,6 @@ try:
         colours = view_colours()
         report("NOTE samples unbound %r" % (colours.counts(),))
         require(ok and colours.count("blue") == 0, "the grid shows its yellow Cd, untextured (%r)" % (colours.counts(),))
-        grid_points = [p for p, c in colours.samples.items() if c == "yellow"]
         shot("m938-base-look.png")
 
         section("requested while not applying")
@@ -254,11 +256,11 @@ try:
 
         section("rewired onto the painted geometry")
         rewire_merge(flatten, "connect the GeoMerge's input 0 back to GeoUVFlatten")
-        ok = yield ("until", lambda: blue_share(grid_points) >= MIN_SHARE, POLL_TIMEOUT_S)
+        ok = yield ("until", grid_blue, POLL_TIMEOUT_S)
         yield settle()
         report("NOTE samples bound %r" % (view_colours().counts(),))
-        check(ok, "the grid shows the blue texture once it is viewed again (%.2f of %d samples)"
-              % (blue_share(grid_points), len(grid_points)))
+        check(ok, "the grid shows the blue texture once it is viewed again (%d blue samples)"
+              % (blue_count(),))
         shot("m938-bound.png")
 
         section("rewired away")
@@ -271,10 +273,10 @@ try:
 
         section("rewired back")
         rewire_merge(flatten, "connect the GeoMerge's input 0 to GeoUVFlatten again")
-        ok = yield ("until", lambda: blue_share(grid_points) >= MIN_SHARE, POLL_TIMEOUT_S)
+        ok = yield ("until", grid_blue, POLL_TIMEOUT_S)
         yield settle()
         report("NOTE samples rewired back %r" % (view_colours().counts(),))
-        check(ok, "the grid is blue again (%.2f of %d samples)" % (blue_share(grid_points), len(grid_points)))
+        check(ok, "the grid is blue again (%d blue samples)" % (blue_count(),))
         check(panel_of(paint) is not None, "GeoTexturePaint's panel stayed open throughout")
         shot("m938-rewired-back.png")
 

@@ -981,7 +981,7 @@ future core work has solid ground to build on.
 | M910 | Input RoI Pixel Aspect | doing | M366 | natron-executor-3 | E14 | F58 |  | [M910-input-roi-pixel-aspect.md](PLAN/MILESTONES/M910-input-roi-pixel-aspect.md) |
 | M911 | No-Render-Scale Cache Reuse | doing | M366 | natron-executor-3 | E14 | F58 |  | [M911-no-render-scale-cache-reuse.md](PLAN/MILESTONES/M911-no-render-scale-cache-reuse.md) |
 | M912 | Natron Utility Black Frame | todo | - |  | E19 | F57 |  | [M912-natron-utility-black-frame.md](PLAN/MILESTONES/M912-natron-utility-black-frame.md) |
-| M913 | Override Shutter With Active Render Settings | doing | M750 |  natron-executor-7 | E9 | F56 |  | [M913-override-shutter-with-active-render-settings.md](PLAN/MILESTONES/M913-override-shutter-with-active-render-settings.md) |
+| M913 | Override Shutter With Active Render Settings | done | M750 |  natron-executor-7 | E9 | F56 |  | [M913-override-shutter-with-active-render-settings.md](PLAN/MILESTONES/M913-override-shutter-with-active-render-settings.md) |
 | M914 | Cycles Coloured Points Heap Corruption | doing | M852 |  natron-executor-7 | E9 | F56 |  | [M914-cycles-coloured-points-heap-corruption.md](PLAN/MILESTONES/M914-cycles-coloured-points-heap-corruption.md) |
 | M915 | Unpublished On-The-Fly Planes | doing | M201 | natron-executor-3 | E14 | F58 |  | [M915-unpublished-on-the-fly-planes.md](PLAN/MILESTONES/M915-unpublished-on-the-fly-planes.md) |
 | M916 | Tests Link Runner OOM | done | M768 | natron-executor-4 | E2 |  |  | [M916-tests-link-runner-oom.md](PLAN/MILESTONES/M916-tests-link-runner-oom.md) |

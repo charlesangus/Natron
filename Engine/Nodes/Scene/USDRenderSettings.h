@@ -204,8 +204,8 @@ private:
     std::atomic<bool> _cameraMenuRefreshPending;
     SceneMenuRefresh _cameraMenuRefresh;
     std::unique_ptr<RenderSettingsKnobs> _settings;
-    // The input's first camera, kept for the content hash and load set it was found on, so the
-    // stage is composed and walked only when one of them changes.
+    // The camera the shutter override goes to with none chosen, kept for the content hash and
+    // load set it was found on, so the stage is composed and walked only when one of them changes.
     struct InputCameraMemo {
         bool valid = false;
         U64 contentHash = 0;

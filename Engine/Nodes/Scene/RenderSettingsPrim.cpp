@@ -240,6 +240,17 @@ activePrim(const UsdStageRefPtr& stage,
     return settings;
 }
 
+SdfPath
+primCamera(const UsdRenderSettings& settings)
+{
+    SdfPathVector targets;
+    if (!settings || !settings.GetCameraRel().GetForwardedTargets(&targets) || targets.empty()) {
+        return SdfPath();
+    }
+
+    return targets.front();
+}
+
 StandardAttributes
 standardAttributes(const UsdRenderSettings& settings)
 {
@@ -248,10 +259,7 @@ standardAttributes(const UsdRenderSettings& settings)
     if (!settings) {
         return out;
     }
-    SdfPathVector targets;
-    if (settings.GetCameraRel().GetForwardedTargets(&targets) && !targets.empty()) {
-        out.camera = targets.front();
-    }
+    out.camera = primCamera(settings);
     (void)settings.GetResolutionAttr().Get(&out.resolution);
     (void)settings.GetPixelAspectRatioAttr().Get(&out.pixelAspectRatio);
     (void)settings.GetAspectRatioConformPolicyAttr().Get(&out.aspectRatioConformPolicy);

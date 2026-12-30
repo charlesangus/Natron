@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <map>
@@ -1066,6 +1067,9 @@ noteCurrentGLContext()
     if (glGetString(GL_VERSION)) {
         const GLubyte* renderer = glGetString(GL_RENDERER);
         g_softwareRenderer = renderer && gpuRendererIsSoftware(reinterpret_cast<const char*>(renderer));
+        if (g_softwareRenderer) {
+            limitAnisotropyForSoftwareGL();
+        }
     }
     if (memory.totalBytes) {
         g_videoMemoryBytes = memory.totalBytes;
@@ -1075,6 +1079,12 @@ noteCurrentGLContext()
     }
     refreshLimit();
     noteFreeMemory(memory);
+}
+
+void
+limitAnisotropyForSoftwareGL()
+{
+    ::setenv("HGI_MAX_ANISOTROPY", "1", 0);
 }
 
 void

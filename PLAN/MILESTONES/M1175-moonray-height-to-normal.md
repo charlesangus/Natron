@@ -30,7 +30,7 @@ Translate MaterialX's `ND_heighttonormal_vector3` for MoonRay, so height-driven 
 
 ## Phase 1175.1: Translation
 
-- [ ] M1175.P1.T1 — Settle the formula and the step
+- [x] M1175.P1.T1 — Settle the formula and the step
   - files: the bundled MaterialX library's `heighttonormal` implementation, `Engine/Nodes/Scene/Mtlx/MtlxMoonRayExpansions.cpp` (`expandTexcoord` ~86), `Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.cpp` (`bindNormalMap` ~585)
   - approach: read MaterialX's definition with its constant scale factor, and write the normal in terms of the height's change along U and V. Work out the signs, since MoonRay's texcoord is (u, -v) and is corrected with a multiply. Choose forward or central differences and the step: one texel of the image, read from the file's header at translation, if that is cheap enough. Check how MoonRay filters the shifted lookups. Agree the scale factor with M1082.P1.T1 of M1082 - Cycles Height To Normal. No code.
   - verify: the Decisions entry gives the formula, signs and step, and a worked number for a sine height at `scale` 0.01.
@@ -38,7 +38,7 @@ Translate MaterialX's `ND_heighttonormal_vector3` for MoonRay, so height-driven 
 
 - [ ] M1175.P1.T2 — Write the shifted copies
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRayExpansions.cpp`, `Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.cpp` (`kRejectedCategories` ~64), `Tests/Scene/MtlxMoonRayBackend_Test.cpp`
-  - approach: stop rejecting the category and expand the node instead. Walk the native nodes that feed the height and copy only those that depend on UVs, sharing the rest. In a copy, every UV source gets an `add` of the step, and an image with no `texcoord` gets the default UVs plus the step. Then build the slope, scale, normalize and encode with the installed math shaders. Fail with the Scope's reason on a position-dependent source. Name copies so repeated translation gives the same names.
+  - approach: stop rejecting the category and expand the node instead. Walk the native nodes that feed the height and copy only those that depend on UVs, sharing the rest. In a copy, every UV source gets an `add` of the step, and an image with no `texcoord` gets the default UVs plus the step. Then build the slope, scale, normalize and encode with the installed math shaders, per the 2026-12-30 formula entry. Fold the `normalmap`'s own scale into k rather than `bindNormalMap`'s [0, 1] dial, so negative and >1 scales work. Read the step from the image header with OIIO (header only, cached per resolved path). Fail with the Scope's reason on a position-dependent source. Name copies so repeated translation gives the same names.
   - verify: gtest on translated networks — an image through an extract gives the expected copies and shares its unshifted nodes; constant height adds none; noise on position fails with the reason; two `heighttonormal` nodes don't collide.
   - size: L
 
@@ -61,3 +61,4 @@ Translate MaterialX's `ND_heighttonormal_vector3` for MoonRay, so height-driven 
 ## Decisions
 
 - 2026-12-30 — **Shifted copies in the translator, not a fork shader (cat-plan):** it needs no fork change or image rebuild, and any UV-driven height works. A fork map that re-evaluates its input at a shifted UV would do the same at the cost of new C++ and ISPC code.
+- 2026-12-30 — **Forward differences, one texel, k = scale/16 (M1175.P1.T1, consultant):** encoded = 0.5·normalize(−k·D_u, −k·D_v, 1) + 0.5 with k = scale·s_n/16 (MaterialX 1.39's `SOBEL_SCALE_FACTOR`, the same constant as M1082 - Cycles Height To Normal), D_u = (h(u+δ_u, v) − h)/δ_u and likewise for v: the centre plus two copies. Add the step after `expandTexcoord`'s (1, −1) multiply, so it is in MaterialX's (u, v); before it, the v step is (0, −δ_v). MoonRay decodes with X = dPds and Y = N×X, so the bump leans toward −∇h as in Cycles. δ = 1/width and 1/height from the image header (`OIIO::ImageInput::open(...)->spec()`, path resolved as `MtlxCyclesGeometry.cpp` ~343 does), smallest over the height's images; 1/2048 for `natron://`, UDIM or unreadable files. All three lookups share the state's footprint, so shifts never change mip level: primary rays get the exact texel slope, while indirect diffuse and glossy rays use closest-texel lookups on coarse mips and give a noisy bump on secondary bounces, which is accepted and documented. Worked number: h = 0.5·sin(2π·4u), 1024² image, scale 0.01 → at u = 0, D = 12.5651 (exact 12.5664), encoded (0.496073, 0.5, 0.999985), a 0.45° tilt.

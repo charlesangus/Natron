@@ -28,7 +28,7 @@ Translate MaterialX's `ND_heighttonormal_vector3` in Cycles, so materials that m
 
 ## Phase 1082.1: Translation
 
-- [ ] M1082.P1.T1 — Settle how scale maps to Bump distance
+- [x] M1082.P1.T1 — Settle how scale maps to Bump distance
   - files: the bundled MaterialX library's `heighttonormal` implementations, Cycles' Bump node source, `Engine/Nodes/Scene/Mtlx/MtlxCyclesGeometry.cpp` (`expandNormalMap` ~447, `expandBump` ~536)
   - approach: read the definition of `scale` in the bundled MaterialX version, including any constant factor, and derive the Bump distance that gives the same slope. It depends on how large a UV unit is on the surface. Check what Cycles exposes for that, such as derivatives through its Geometry or Texture Coordinate nodes. Record the formula, its cost in nodes and its limits under Decisions. No code.
   - verify: the Decisions entry gives the formula and a worked number for a unit plane with UVs 0 to 1, at `scale` 0.01.
@@ -36,9 +36,15 @@ Translate MaterialX's `ND_heighttonormal_vector3` in Cycles, so materials that m
 
 - [ ] M1082.P1.T2 — Translate the pair to a Bump node
   - files: `Engine/Nodes/Scene/Mtlx/MtlxCyclesGeometry.cpp`, `Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.cpp`, `Engine/Nodes/Scene/Mtlx/MtlxBackend.{h,cpp}`, `Tests/Scene/MtlxCyclesBackend_Test.cpp`
-  - approach: in `expandNormalMap`, look for a `heighttonormal` source after nodegraph inlining, and emit one Bump node from its height, using M1082.P1.T1's distance and the two scales. Don't encode a tangent-space normal and decode it again: Cycles' tangent and MaterialX's can differ. The backend may need a way to accept a node only when its reader consumes it; any other reader keeps today's error, with the new reason.
-  - verify: gtest — the Blender pattern gives one Bump and no normal map node; two readers give two; a `heighttonormal` read by a `mix` is untranslatable with the new reason; each constant case in Scope gives the surface's normal.
+  - approach: in `expandNormalMap`, look for a `heighttonormal` source after nodegraph inlining, and emit one Bump node from its height, with distance = scale·s_n·L/16 where L is measured by the UV-unit probe in the 2026-12-30 Decisions entry; share the probe across every normalmap in the material with the same texcoord and normal. Don't encode a tangent-space normal and decode it again: Cycles' tangent and MaterialX's can differ. The backend may need a way to accept a node only when its reader consumes it; any other reader keeps today's error, with the new reason.
+  - verify: gtest — the Blender pattern gives one main Bump plus the shared UV-unit probe (P1.T1 decision) and no normal map node; two readers give two; a `heighttonormal` read by a `mix` is untranslatable with the new reason; each constant case in Scope gives the surface's normal.
   - size: L
+
+- [ ] M1082.P1.T4 — Give ND_bump MaterialX's strength
+  - files: `Engine/Nodes/Scene/Mtlx/MtlxCyclesGeometry.cpp` (`expandBump` ~536), `Tests/Scene/MtlxCyclesBackend_Test.cpp`
+  - approach: `ND_bump` is `heighttonormal` plus `normalmap(scale)` (`stdlib_ng.mtlx` ~3041), but `expandBump` sets distance = scale, 16× too strong and blind to UV scale. Use the same distance = scale·L/16 and the shared UV-unit probe from M1082.P1.T2.
+  - verify: gtest — an `ND_bump` at scale 0.01 on a UV-unit plane gives distance 6.25e-4 through the probe; it shares the probe with a `heighttonormal` pairing on the same texcoord.
+  - size: M
 
 - [ ] M1082.P1.T3 — Coverage list and docs
   - files: `Tests/fixtures/mtlx/coverage-cycles.json`, `Tests/Scene/MtlxCoverage_Test.cpp`, `Engine/Nodes/Scene/docs/MaterialX.md` (~158)
@@ -68,3 +74,5 @@ Translate MaterialX's `ND_heighttonormal_vector3` in Cycles, so materials that m
 - 2026-12-26 — **Bump, an approximation (user):** a close match is accepted.
 - 2026-12-30 — **Confirmed by rendering (cat-plan):** a release AppImage renders the 12 Tantive materials with 10 falling back in Cycles, and the warning names only `ND_heighttonormal_vector3`. With every `normalmap` input replaced by a flat normal, nothing falls back. The mixed and layered BSDFs already translate, with approximation notes for `ND_layer_bsdf`.
 - 2026-12-30 — **The asset's own opacity hides hull parts (user: leave it to them):** Blender's exporter baked a surface opacity of exactly 0 into `main_body`, `main_body_middle`, `grills` and `main_body_front_inside`, and 0.54 into `main_body_middle_gunner`. Natron renders that as authored. The user repairs the asset. Missing parts in an acceptance render of the unrepaired file are not a translation failure.
+- 2026-12-30 — **Scale maps to Bump distance through a measured UV unit (M1082.P1.T1, consultant):** MaterialX 1.39's `heighttonormal` uses a fixed 1/16 (`SOBEL_SCALE_FACTOR`), so its normal is normalize(N − s_n·(scale/16)·(h_u·T̂ + h_v·B̂)) and screen space cancels. Cycles' Bump with strength 1 gives normalize(N − distance·∇h), so distance = scale·s_n·L/16, with L the world length of one UV unit. Cycles exposes no derivatives, but Bump's distance is linkable: one probe Bump per UV axis (height = that UV component, distance 1, same normal input) gives g = |B − (B·N)N|/(B·N), and L = 1/√(g_u·g_v); below ε (no or constant UVs) a select uses L = 1 world unit, so the no-UV approximation is a static note, not a per-mesh report. Cost: one main Bump, two probe Bumps, a Separate XYZ and about 14 math nodes, shared per texcoord and normal. Anisotropic or skewed UVs get the geometric-mean L; a connected tangent is ignored since Bump builds its frame from dP. Worked number: unit plane, UVs 0–1, s_n 1, scale 0.01 → distance 6.25e-4 (1.5625e-4 at UV scale 4). M1175 - MoonRay Height To Normal uses the same k = scale·s_n/16.
+- 2026-12-30 — **`ND_bump` fixed here too (cat-pm):** the consultant found `expandBump` 16× too strong; it shares the probe, so M1082.P1.T4 fixes it in this milestone rather than a follow-up.

@@ -45,9 +45,11 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/ScenePayload.h"
@@ -1105,6 +1107,22 @@ TEST_F(USDCameraTest, AFileCamerasShutterIsKeptUntilTheShutterIsEdited)
     ASSERT_TRUE(usdCamera.GetShutterCloseAttr().Get(&close, PXR_NS::UsdTimeCode(1.)));
     EXPECT_DOUBLE_EQ(-0.1, open);
     EXPECT_DOUBLE_EQ(0.5, close);
+}
+
+TEST_F(USDCameraTest, TheCameraHasNoLensDistortionKnobs)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    EXPECT_FALSE(bool(camera->getKnobByName("lensDistortion")));
+    EXPECT_FALSE(bool(camera->getKnobByName("lensName")));
+    EXPECT_FALSE(bool(camera->getKnobByName("model")));
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(getNodePath(camera));
+    ASSERT_TRUE(bool(prim));
+    EXPECT_TRUE(prim.GetAllChildrenNames().empty());
+    EXPECT_TRUE(SceneLens::candidates(prim).empty());
 }
 
 namespace {

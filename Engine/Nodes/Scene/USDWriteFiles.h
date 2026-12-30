@@ -42,15 +42,13 @@ NATRON_NAMESPACE_ENTER
 namespace UsdExport {
 // What a write did: why it failed, or the files it wrote and what it warns about.
 struct ExportReport {
-    // Empty when the write succeeded.
+    // Empty when the write succeeded or was aborted.
     QString error;
+    bool aborted = false;
     // One message per line of the writer's warning.
     QStringList warnings;
     // The files written, the output first, then the sidecars, in the order the write lays them out.
     std::vector<QString> files;
-    // Set when the write was cancelled before its files were written, which is not a failure:
-    // error stays empty.
-    bool cancelled = false;
 };
 
 /**
@@ -60,14 +58,16 @@ struct ExportReport {
  * files weakest first, removes the stale sidecars of an earlier layered write and reloads the
  * layers already open on the files written. With settings.textureBake.enabled, bakes the
  * projections onto meshes with UVs of their own into the files it names first. False, with
- * report->error, when it cannot, or with report->cancelled once cancelled returns true during the
- * bake; either before the files are written leaves the earlier ones whole. The caller checks the
- * USD runtime.
+ * report->error, when it cannot; a failure before the files are written leaves the earlier ones
+ * whole. When aborted returns true before then it stops, false with report->aborted; once the
+ * first file is written it finishes, as the files only make a scene together. aborted is called on
+ * the calling thread, and during the texture bake from the bake's threads too. The caller checks
+ * the USD runtime.
  **/
 bool writeScene(const ScenePayload& scene,
                 const ExportSettings& settings,
                 ExportReport* report,
-                const std::function<bool()>& cancelled = std::function<bool()>());
+                const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief Fills settings->sessionLayerSamples for scene: each session layer the scene reaches,
@@ -75,13 +75,13 @@ bool writeScene(const ScenePayload& scene,
  * served one frame at a time or copied over another range (GeoLayers::sampledLayer()), is sampled
  * at every frame of [settings->firstFrame, settings->lastFrame], at the scene's time codes.
  * False, with report->error, when a layer cannot be sampled, a geometry layer of one frame whose
- * node is gone included, or with report->cancelled once cancelled returns true. Renders the
+ * node is gone included, or with report->aborted once aborted returns true. Renders the
  * geometry, so the calling thread must hold no ReadScope.
  **/
 bool sampleSessionLayers(const ScenePayload& scene,
                          ExportSettings* settings,
                          ExportReport* report,
-                         const std::function<bool()>& cancelled = std::function<bool()>());
+                         const std::function<bool()>& aborted = std::function<bool()>());
 } // namespace UsdExport
 
 NATRON_NAMESPACE_EXIT

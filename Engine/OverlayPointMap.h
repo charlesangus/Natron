@@ -148,7 +148,8 @@ public:
 
     void add(const Point& at, const Point& value);
 
-    void fillHoles();
+    // False when aborted, polled now and then, ended it early.
+    bool fillHoles(const std::function<bool()>& aborted = std::function<bool()>());
 
     // The value of the cell under at, clamped onto the grid; false while the grid is empty.
     bool lookup(const Point& at, Point* value) const;

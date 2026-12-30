@@ -33,9 +33,12 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <span>
 #include <sstream>
 #include <utility>
 #include <vector>
+
+#include <QMetaObject>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -50,9 +53,11 @@
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/Nodes/Transform/LensModels3DE.h"
 #include "Engine/Nodes/Transform/LensModelsGpu.h"
 #include "Engine/Nodes/Transform/WarpGpu.h"
+#include "Engine/OverlayPointMap.h"
 #include "Engine/TimeLine.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -61,117 +66,9 @@
 
 NATRON_NAMESPACE_ENTER
 
+using namespace LensModelParams;
+
 namespace {
-
-// Which models a knob belongs to, one bit per LensModels::ModelType.
-constexpr unsigned
-modelBit(LensModels::ModelType type)
-{
-    return 1u << (unsigned)type;
-}
-
-constexpr unsigned kNuke = modelBit(LensModels::eModelNuke);
-constexpr unsigned kPFBarrel = modelBit(LensModels::eModelPFBarrel);
-constexpr unsigned kClassic = modelBit(LensModels::eModel3DEClassic);
-constexpr unsigned kAnamorphic6 = modelBit(LensModels::eModel3DEAnamorphic6);
-constexpr unsigned kFisheye8 = modelBit(LensModels::eModel3DEFisheye8);
-constexpr unsigned kStandard = modelBit(LensModels::eModel3DEStandard);
-constexpr unsigned kAnamorphic4 = modelBit(LensModels::eModel3DEAnamorphic4);
-constexpr unsigned kPanoTools = modelBit(LensModels::eModelPanoTools);
-constexpr unsigned k3DE = kClassic | kAnamorphic6 | kFisheye8 | kStandard | kAnamorphic4;
-constexpr unsigned kAnamorphic = kAnamorphic4 | kAnamorphic6;
-
-struct ParamDef {
-    LensDistortion::ModelParam param;
-    const char* name;
-    const char* label;
-    const char* hint;
-    int dimensions;
-    double defaultValue[2];
-    double displayMin;
-    double displayMax;
-    unsigned models;
-};
-
-const ParamDef kParamDefs[] = {
-    { LensDistortion::eParamK1, kLensDistortionParamK1, "K1", "Radial model: First radial distortion coefficient (coefficient for r^2).", 1, { 0., 0. }, -0.3, 0.3, kNuke },
-    { LensDistortion::eParamK2, kLensDistortionParamK2, "K2", "Radial model: Second radial distortion coefficient (coefficient for r^4).", 1, { 0., 0. }, -0.1, 0.1, kNuke },
-    { LensDistortion::eParamCenter, kLensDistortionParamCenter, "Center", "Radial model: Offset of the distortion center from the image center.", 2, { 0., 0. }, -1., 1., kNuke },
-    { LensDistortion::eParamSqueeze, kLensDistortionParamSqueeze, "Anamorphic Squeeze", "Radial model: Anamorphic squeeze (only for anamorphic lens). Values below 0.001 count as 0.001.", 1, { 1., 1. }, 0., 1., kNuke },
-    { LensDistortion::eParamAsymmetric, kLensDistortionParamAsymmetric, "Asymmetric Distortion", "Radial model: Asymmetric distortion (only for anamorphic lens).", 2, { 0., 0. }, -0.5, 0.5, kNuke },
-    { LensDistortion::eParamPFC3, kLensDistortionParamPFC3, "C3", "PFBarrel: Low order radial distortion coefficient.", 1, { 0., 0. }, -0.5, 0.5, kPFBarrel },
-    { LensDistortion::eParamPFC5, kLensDistortionParamPFC5, "C5", "PFBarrel: High order radial distortion coefficient.", 1, { 0., 0. }, -0.5, 0.5, kPFBarrel },
-    { LensDistortion::eParamPFP, kLensDistortionParamPFP, "Center", "PFBarrel: The distortion center of the lens (specified as a factor rather than a pixel value).", 2, { 0.5, 0.5 }, 0., 1., kPFBarrel },
-    { LensDistortion::eParamPFSqueeze, kLensDistortionParamPFSqueeze, "Squeeze", "PFBarrel: Anamorphic squeeze (only for anamorphic lens).", 1, { 1., 1. }, 0.1, 3., kPFBarrel },
-    { LensDistortion::eParam3DEFovXA, kLensDistortionParam3DEFovXA, "fov left [unit coord]", "3DE4: Field of view.", 1, { 0., 0. }, 0., 1., k3DE },
-    { LensDistortion::eParam3DEFovYA, kLensDistortionParam3DEFovYA, "fov bottom [unit coord]", "3DE4: Field of view.", 1, { 0., 0. }, 0., 1., k3DE },
-    { LensDistortion::eParam3DEFovXB, kLensDistortionParam3DEFovXB, "fov right [unit coord]", "3DE4: Field of view.", 1, { 1., 1. }, 0., 1., k3DE },
-    { LensDistortion::eParam3DEFovYB, kLensDistortionParam3DEFovYB, "fov top [unit coord]", "3DE4: Field of view.", 1, { 1., 1. }, 0., 1., k3DE },
-    { LensDistortion::eParam3DEFocalLength, kLensDistortionParam3DEFocalLength, "tde4 focal length [cm]", "3DE4: Focal length.", 1, { 1., 1. }, 0.5, 50., k3DE },
-    { LensDistortion::eParam3DEFocusDistance, kLensDistortionParam3DEFocusDistance, "tde4 focus distance [cm]", "3DE4: Focus distance.", 1, { 100., 100. }, 10., 1000., k3DE },
-    { LensDistortion::eParam3DEFilmbackWidth, kLensDistortionParam3DEFilmbackWidth, "tde4 filmback width [cm]", "3DE4: Filmback width.", 1, { 0.8, 0.8 }, 0.1, 10., k3DE },
-    { LensDistortion::eParam3DEFilmbackHeight, kLensDistortionParam3DEFilmbackHeight, "tde4 filmback height [cm]", "3DE4: Filmback height.", 1, { 0.6, 0.6 }, 0.1, 10., k3DE },
-    { LensDistortion::eParam3DELensCenterOffsetX, kLensDistortionParam3DELensCenterOffsetX, "tde4 lens center offset x [cm]", "3DE4: Lens center horizontal offset.", 1, { 0., 0. }, -5., 5., k3DE },
-    { LensDistortion::eParam3DELensCenterOffsetY, kLensDistortionParam3DELensCenterOffsetY, "tde4 lens center offset y [cm]", "3DE4: Lens center vertical offset.", 1, { 0., 0. }, -5., 5., k3DE },
-    { LensDistortion::eParam3DEPixelAspect, kLensDistortionParam3DEPixelAspect, "tde4 pixel aspect", "3DE4: Pixel aspect ratio.", 1, { 1., 1. }, 0.25, 4., k3DE },
-    { LensDistortion::eParam3DEDistortion, kLensDistortionParam3DEDistortion, "Distortion", "3DE Classic: Distortion.", 1, { 0., 0. }, -0.5, 0.5, kClassic },
-    { LensDistortion::eParam3DEAnamorphicSqueeze, kLensDistortionParam3DEAnamorphicSqueeze, "Anamorphic Squeeze", "3DE Classic: Anamorphic Squeeze.", 1, { 1., 1. }, 0.25, 4., kClassic },
-    { LensDistortion::eParam3DECurvatureX, kLensDistortionParam3DECurvatureX, "Curvature X", "3DE Classic: Curvature X.", 1, { 0., 0. }, -0.5, 0.5, kClassic },
-    { LensDistortion::eParam3DECurvatureY, kLensDistortionParam3DECurvatureY, "Curvature Y", "3DE Classic: Curvature Y.", 1, { 0., 0. }, -0.5, 0.5, kClassic },
-    { LensDistortion::eParam3DEQuarticDistortion, kLensDistortionParam3DEQuarticDistortion, "Quartic Distortion", "3DE Classic: Quartic Distortion.", 1, { 0., 0. }, -0.5, 0.5, kClassic },
-    { LensDistortion::eParam3DEDistortionDegree2, kLensDistortionParam3DEDistortionDegree2, "Distortion - Degree 2", "3DE Standard and Fisheye: Distortion.", 1, { 0., 0. }, -0.5, 0.5, kStandard | kFisheye8 },
-    { LensDistortion::eParam3DEUDegree2, kLensDistortionParam3DEUDegree2, "U - Degree 2", "3DE Standard: U - Degree 2.", 1, { 0., 0. }, -0.5, 0.5, kStandard },
-    { LensDistortion::eParam3DEVDegree2, kLensDistortionParam3DEVDegree2, "V - Degree 2", "3DE Standard: V - Degree 2.", 1, { 0., 0. }, -0.5, 0.5, kStandard },
-    { LensDistortion::eParam3DEQuarticDistortionDegree4, kLensDistortionParam3DEQuarticDistortionDegree4, "Quartic Distortion - Degree 4", "3DE Standard and Fisheye: Quartic Distortion - Degree 4.", 1, { 0., 0. }, -0.5, 0.5, kStandard | kFisheye8 },
-    { LensDistortion::eParam3DEUDegree4, kLensDistortionParam3DEUDegree4, "U - Degree 4", "3DE Standard: U - Degree 4.", 1, { 0., 0. }, -0.5, 0.5, kStandard },
-    { LensDistortion::eParam3DEVDegree4, kLensDistortionParam3DEVDegree4, "V - Degree 4", "3DE Standard: V - Degree 4.", 1, { 0., 0. }, -0.5, 0.5, kStandard },
-    { LensDistortion::eParam3DEPhiCylindricDirection, kLensDistortionParam3DEPhiCylindricDirection, "Phi - Cylindric Direction", "3DE Standard: Phi - Cylindric Direction.", 1, { 0., 0. }, -90., 90., kStandard },
-    { LensDistortion::eParam3DEBCylindricBending, kLensDistortionParam3DEBCylindricBending, "B - Cylindric Bending", "3DE Standard: B - Cylindric Bending.", 1, { 0., 0. }, -0.1, 0.1, kStandard },
-    { LensDistortion::eParam3DECx02, kLensDistortionParam3DECx02, "Cx02 - Degree 2", "3DE Anamorphic 4 and 6: Cx02 - Degree 2.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECy02, kLensDistortionParam3DECy02, "Cy02 - Degree 2", "3DE Anamorphic 4 and 6: Cy02 - Degree 2.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECx22, kLensDistortionParam3DECx22, "Cx22 - Degree 2", "3DE Anamorphic 4 and 6: Cx22 - Degree 2.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECy22, kLensDistortionParam3DECy22, "Cy22 - Degree 2", "3DE Anamorphic 4 and 6: Cy22 - Degree 2.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECx04, kLensDistortionParam3DECx04, "Cx04 - Degree 4", "3DE Anamorphic 4 and 6: Cx04 - Degree 4.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECy04, kLensDistortionParam3DECy04, "Cy04 - Degree 4", "3DE Anamorphic 4 and 6: Cy04 - Degree 4.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECx24, kLensDistortionParam3DECx24, "Cx24 - Degree 4", "3DE Anamorphic 4 and 6: Cx24 - Degree 4.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECy24, kLensDistortionParam3DECy24, "Cy24 - Degree 4", "3DE Anamorphic 4 and 6: Cy24 - Degree 4.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECx44, kLensDistortionParam3DECx44, "Cx44 - Degree 4", "3DE Anamorphic 4 and 6: Cx44 - Degree 4.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECy44, kLensDistortionParam3DECy44, "Cy44 - Degree 4", "3DE Anamorphic 4 and 6: Cy44 - Degree 4.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic },
-    { LensDistortion::eParam3DECx06, kLensDistortionParam3DECx06, "Cx06 - Degree 6", "3DE Anamorphic 6: Cx06 - Degree 6.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic6 },
-    { LensDistortion::eParam3DECy06, kLensDistortionParam3DECy06, "Cy06 - Degree 6", "3DE Anamorphic 6: Cy06 - Degree 6.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic6 },
-    { LensDistortion::eParam3DECx26, kLensDistortionParam3DECx26, "Cx26 - Degree 6", "3DE Anamorphic 6: Cx26 - Degree 6.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic6 },
-    { LensDistortion::eParam3DECy26, kLensDistortionParam3DECy26, "Cy26 - Degree 6", "3DE Anamorphic 6: Cy26 - Degree 6.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic6 },
-    { LensDistortion::eParam3DECx46, kLensDistortionParam3DECx46, "Cx46 - Degree 6", "3DE Anamorphic 6: Cx46 - Degree 6.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic6 },
-    { LensDistortion::eParam3DECy46, kLensDistortionParam3DECy46, "Cy46 - Degree 6", "3DE Anamorphic 6: Cy46 - Degree 6.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic6 },
-    { LensDistortion::eParam3DECx66, kLensDistortionParam3DECx66, "Cx66 - Degree 6", "3DE Anamorphic 6: Cx66 - Degree 6.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic6 },
-    { LensDistortion::eParam3DECy66, kLensDistortionParam3DECy66, "Cy66 - Degree 6", "3DE Anamorphic 6: Cy66 - Degree 6.", 1, { 0., 0. }, -0.5, 0.5, kAnamorphic6 },
-    { LensDistortion::eParam3DELensRotation, kLensDistortionParam3DELensRotation, "Lens Rotation 4", "3DE Anamorphic 4: Lens Rotation 4.", 1, { 0., 0. }, -2., 2., kAnamorphic4 },
-    { LensDistortion::eParam3DESqueezeX, kLensDistortionParam3DESqueezeX, "Squeeze-X", "3DE Anamorphic 4: Squeeze-X.", 1, { 1., 1. }, 0.9, 1.1, kAnamorphic4 },
-    { LensDistortion::eParam3DESqueezeY, kLensDistortionParam3DESqueezeY, "Squeeze-Y", "3DE Anamorphic 4: Squeeze-Y.", 1, { 1., 1. }, 0.9, 1.1, kAnamorphic4 },
-    { LensDistortion::eParam3DEDegree6, kLensDistortionParam3DEDegree6, "Degree 6", "3DE Fisheye: Degree 6.", 1, { 0., 0. }, -0.5, 0.5, kFisheye8 },
-    { LensDistortion::eParam3DEDegree8, kLensDistortionParam3DEDegree8, "Degree 8", "3DE Fisheye: Degree 8.", 1, { 0., 0. }, -0.5, 0.5, kFisheye8 },
-    { LensDistortion::eParamPanoToolsA, kLensDistortionParamPanoToolsA, "a", "PanoTools: Radial lens distortion 3rd degree coefficient a.", 1, { 0., 0. }, -0.2, 0.2, kPanoTools },
-    { LensDistortion::eParamPanoToolsB, kLensDistortionParamPanoToolsB, "b", "PanoTools: Radial lens distortion 2nd degree coefficient b.", 1, { 0., 0. }, -0.2, 0.2, kPanoTools },
-    { LensDistortion::eParamPanoToolsC, kLensDistortionParamPanoToolsC, "c", "PanoTools: Radial lens distortion 1st degree coefficient c.", 1, { 0., 0. }, -0.2, 0.2, kPanoTools },
-    { LensDistortion::eParamPanoToolsD, kLensDistortionParamPanoToolsD, "d", "PanoTools: Horizontal lens shift (in pixels).", 1, { 0., 0. }, -1000., 1000., kPanoTools },
-    { LensDistortion::eParamPanoToolsE, kLensDistortionParamPanoToolsE, "e", "PanoTools: Vertical lens shift (in pixels).", 1, { 0., 0. }, -1000., 1000., kPanoTools },
-    { LensDistortion::eParamPanoToolsG, kLensDistortionParamPanoToolsG, "g", "PanoTools: Vertical lens shear (in pixels). Use to remove slight misalignment of the line scanner relative to the film transport.", 1, { 0., 0. }, -1000., 1000., kPanoTools },
-    { LensDistortion::eParamPanoToolsT, kLensDistortionParamPanoToolsT, "t", "PanoTools: Horizontal lens shear (in pixels).", 1, { 0., 0. }, -1000., 1000., kPanoTools },
-};
-
-static_assert(sizeof(kParamDefs) / sizeof(kParamDefs[0]) == (std::size_t)LensDistortion::eParamCount, "one definition per model knob");
-
-unsigned
-paramModels(int param)
-{
-    for (const ParamDef& def : kParamDefs) {
-        if ((int)def.param == param) {
-            return def.models;
-        }
-    }
-
-    return 0;
-}
 
 void
 setSecretAndDisabled(const KnobIPtr& knob,
@@ -362,10 +259,192 @@ private:
 };
 } // namespace
 
+namespace {
+// The map renders read under the Direction knob's value: each output pixel reads the Source where
+// the opposite direction sends it.
+SceneLensMaps::Direction
+renderMapDirection(LensModels::Direction direction)
+{
+    return (direction == LensModels::eDirectionDistort) ? SceneLensMaps::eDirectionRedistort : SceneLensMaps::eDirectionUndistort;
+}
+
+/**
+ * @brief Where map, whose format spans frame, sends the lens pixel position (x, y), as a fraction
+ * of frame, interpolated between texels. False outside the lens, where the map holds no image or
+ * alpha 0; *p is then the nearest texels' all the same.
+ **/
+bool
+lensMapPosition(const SceneLensMaps::Map& map,
+                const LensModels::Frame& frame,
+                double x,
+                double y,
+                double p[2])
+{
+    const RectI& format = map.window.format;
+    const RectI& window = map.window.window;
+    const int width = map.buffer->getWidth();
+    const int height = map.buffer->getHeight();
+    // Texel coordinates, whole at texel centres.
+    double g[2] = {
+        format.x1 + (x - frame.x1) / (frame.x2 - frame.x1) * format.width() - window.x1 - 0.5,
+        format.y1 + (y - frame.y1) / (frame.y2 - frame.y1) * format.height() - window.y1 - 0.5,
+    };
+    const int size[2] = { width, height };
+    bool inside = true;
+    int i0[2];
+    int i1[2];
+    double f[2];
+    for (int k = 0; k < 2; ++k) {
+        // Rounding must not blend in a neighbour, whose alpha may be 0, at a texel's own centre.
+        const double nearest = std::floor(g[k] + 0.5);
+        if (std::abs(g[k] - nearest) < 1e-6) {
+            g[k] = nearest;
+        }
+        if (!(g[k] >= -0.5) || !(g[k] < size[k] - 0.5)) {
+            inside = false;
+        }
+        g[k] = std::isfinite(g[k]) ? std::clamp(g[k], 0., (double)(size[k] - 1)) : 0.;
+        i0[k] = (int)std::floor(g[k]);
+        i1[k] = std::min(i0[k] + 1, size[k] - 1);
+        f[k] = g[k] - i0[k];
+    }
+    p[0] = 0.;
+    p[1] = 0.;
+    for (int corner = 0; corner < 4; ++corner) {
+        const bool right = corner & 1;
+        const bool top = corner & 2;
+        const double weight = (right ? f[0] : 1. - f[0]) * (top ? f[1] : 1. - f[1]);
+        if (weight == 0.) {
+            continue;
+        }
+        const float* texel = map.buffer->getRow(top ? i1[1] : i0[1]) + (std::size_t)4 * (right ? i1[0] : i0[0]);
+        p[0] += weight * texel[0];
+        p[1] += weight * texel[1];
+        inside = inside && (texel[3] > 0.f);
+    }
+
+    return inside && std::isfinite(p[0]) && std::isfinite(p[1]);
+}
+
+// A lens's map on the pixel grid of a render, as STMap's UV input would hold it: three floats per
+// pixel, the position in the Source format as a fraction of it, and 1 inside the lens or 0.
+struct LensMapPlane {
+    RectI bounds;
+    std::vector<float> texels;
+
+    const float* at(int x,
+                    int y) const
+    {
+        return &texels[((std::size_t)(y - bounds.y1) * bounds.width() + (x - bounds.x1)) * 3];
+    }
+
+    // Covers window and the pixels around it, which the differences between neighbours read.
+    void fill(const SceneLensMaps::Map& map,
+              const LensModels::Frame& frame,
+              const RectD& sourceFormat,
+              double toSourceX,
+              const RectI& window,
+              double scaleX,
+              double scaleY,
+              int nThreads,
+              RenderCancellation& cancel)
+    {
+        bounds = RectI(window.x1 - 1, window.y1 - 1, window.x2 + 1, window.y2 + 1);
+        const int width = bounds.width();
+        texels.resize((std::size_t)width * bounds.height() * 3);
+        PassExec::forEachLineChunk(bounds.height(), (std::size_t)width, nThreads, cancel, [&](int first, int end) {
+            for (int j = first; j < end; ++j) {
+                float* texel = &texels[(std::size_t)j * width * 3];
+                const double y = (bounds.y1 + j + 0.5) / scaleY;
+                for (int i = 0; i < width; ++i, texel += 3) {
+                    double p[2];
+                    const bool inside = lensMapPosition(map, frame, (bounds.x1 + i + 0.5) / scaleX, y, p);
+                    const double sourceX = (frame.x1 + p[0] * (frame.x2 - frame.x1)) * toSourceX;
+                    const double sourceY = frame.y1 + p[1] * (frame.y2 - frame.y1);
+                    texel[0] = knobValueAsFloat((sourceX - sourceFormat.x1) / sourceFormat.width());
+                    texel[1] = knobValueAsFloat((sourceY - sourceFormat.y1) / sourceFormat.height());
+                    texel[2] = inside ? 1.f : 0.f;
+                }
+            }
+        });
+    }
+};
+
+// The point under a lens's maps, forward as Distort (or else Undistort) moves the Source; pending
+// while one of them is loaded for owner.
+OverlayPointMap::PreparedLegConstPtr
+mappedOverlayLeg(const EffectInstancePtr& owner,
+                 const SceneLensMaps::Request& maps,
+                 const LensModels::Frame& aperture,
+                 bool distort,
+                 double formatPar)
+{
+    // Distorts, then undistorts.
+    const SceneLensMaps::Direction directions[2] = { SceneLensMaps::eDirectionUndistort, SceneLensMaps::eDirectionRedistort };
+    SceneLensMaps::MapConstPtr loaded[2];
+    for (int k = 0; k < 2; ++k) {
+        loaded[k] = SceneLensMaps::findLoaded(maps, directions[k]);
+    }
+    if (!loaded[0] && !loaded[1]) {
+        const int wanted = distort ? 0 : 1;
+        std::vector<SceneLensMaps::MapConstPtr> held;
+        const OverlayPointMap::Result result = SceneLensMaps::loadForOverlay(owner, { { maps, directions[wanted] } }, &held);
+        if (result == OverlayPointMap::eMapped) {
+            loaded[wanted] = held.front();
+        } else {
+            const bool pending = result == OverlayPointMap::ePending;
+
+            return OverlayPointMap::resultLeg(pending ? OverlayPointMap::ePending : OverlayPointMap::eUnmappable, !pending);
+        }
+    }
+    const SceneLensMaps::MapConstPtr distorts = loaded[0];
+    const SceneLensMaps::MapConstPtr undistorts = loaded[1];
+    const double par = (formatPar > 0.) ? formatPar : 1.;
+
+    const LensModels::Frame distortsFrame = distorts ? SceneLensMaps::getFormatFrame(maps, distorts->window, aperture) : aperture;
+    const LensModels::Frame undistortsFrame = undistorts ? SceneLensMaps::getFormatFrame(maps, undistorts->window, aperture) : aperture;
+
+    return OverlayPointMap::makePreparedLeg([distorts, undistorts, distortsFrame, undistortsFrame, distort, par](OverlayPointMap::Direction direction, const Point& in, Point* out) {
+        const bool distorting = (direction == OverlayPointMap::eDirectionForward) ? distort : !distort;
+        const SceneLensMaps::MapConstPtr& wanted = distorting ? distorts : undistorts;
+        const SceneLensMaps::MapConstPtr& map = wanted ? wanted : (distorting ? undistorts : distorts);
+        const LensModels::Frame& frame = (map == distorts) ? distortsFrame : undistortsFrame;
+        const OverlayPointMap::PointFn apply = [&map, &frame, par](const Point& p, Point* q) {
+            double position[2];
+            if (!lensMapPosition(*map, frame, p.x / par, p.y, position)) {
+                return OverlayPointMap::eUnmappable;
+            }
+            q->x = (frame.x1 + position[0] * (frame.x2 - frame.x1)) * par;
+            q->y = frame.y1 + position[1] * (frame.y2 - frame.y1);
+
+            return OverlayPointMap::eMapped;
+        };
+        if (wanted) {
+            return apply(in, out);
+        }
+        Point seed = in;
+        Point moved;
+        if (apply(in, &moved) == OverlayPointMap::eMapped) {
+            seed.x = 2. * in.x - moved.x;
+            seed.y = 2. * in.y - moved.y;
+        }
+        OverlayPointMap::InvertOptions options;
+        options.tolerance = 1e-4;
+        options.seedRegion = RectD(frame.x1 * par, frame.y1, frame.x2 * par, frame.y2);
+        options.seedStep = std::max(options.seedRegion.width(), options.seedRegion.height()) / 16.;
+
+        return OverlayPointMap::invertNumerically(apply, in, seed, out, options);
+    });
+}
+
+} // namespace
+
 LensDistortion::LensDistortion(NodePtr node)
     : StagedImageEffect(node)
     , _extentKnobs(this, lensDistortionExtentPolicy())
+    , _sceneRefreshPending(false)
 {
+    _sceneRefresh.setRerun([this]() { return refreshScene(); });
 }
 
 LensDistortion::~LensDistortion()
@@ -392,6 +471,8 @@ LensDistortion::getInputHint(int inputNb) const
         return tr("The image to distort or undistort. Its format is the default reference format.").toStdString();
     case kLensDistortionInputMask:
         return tr("The mask limiting where the distortion applies.").toStdString();
+    case kLensDistortionInputScene:
+        return tr("The scene whose camera lens gives the model when Model Source is Scene.").toStdString();
     default:
         break;
     }
@@ -420,20 +501,50 @@ LensDistortion::initializeKnobs()
     page->addKnob(overscan);
     _overscan = overscan;
 
+    KnobChoicePtr modelSource = createKnob<KnobChoice>(tr("Model Source"));
+    modelSource->setName(kLensDistortionParamModelSource);
+    modelSource->setHintToolTip(tr("Where the model and its parameters come from."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kLensDistortionModelSourceKnobs, "Knobs", tr("The Model knob and the parameters below.").toStdString()));
+        options.push_back(ChoiceOption(kLensDistortionModelSourceScene, "Scene", tr("The lens Lens picks on the camera Camera Path names in the Scene input, read at each frame over the reference format. A lens with lens maps and no model warps through its maps. The model knobs then show its values and cannot be edited.").toStdString()));
+        modelSource->populateChoices(options);
+    }
+    modelSource->setDefaultValue(0);
+    modelSource->setAnimationEnabled(false);
+    page->addKnob(modelSource);
+    _modelSource = modelSource;
+
+    _camera.create(this, page, kLensDistortionParamCamera, kLensDistortionParamCameraPath,
+                   tr("The cameras of the Scene input: picking one sets Camera Path to it."),
+                   tr("The path of the camera whose lens gives the model when Model Source is Scene. Empty, the "
+                      "first camera of the Scene input is used."));
+
+    KnobChoicePtr lens = createKnob<KnobChoice>(tr("Lens"));
+    lens->setName(kLensDistortionParamLens);
+    lens->setHintToolTip(tr("The lens of the camera that gives the model when Model Source is Scene. Default is the "
+                            "camera's first lens; None distorts nothing and passes the Source through."));
+    lens->setMatchesExactID(true);
+    lens->setAnimationEnabled(false);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
+        options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
+        lens->populateChoices(options);
+    }
+    lens->setDefaultValue(0);
+    page->addKnob(lens);
+    _lens = lens;
+
     KnobChoicePtr model = createKnob<KnobChoice>(tr("Model"));
     model->setName(kLensDistortionParamModel);
     model->setHintToolTip(tr("Choice of the distortion model, i.e. the function that goes from distorted to undistorted image "
                              "coordinates."));
     {
         std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption(kLensDistortionModelNuke, "Radial", tr("Two-coefficient radial model with an optional anamorphic squeeze and asymmetric term.").toStdString()));
-        options.push_back(ChoiceOption(kLensDistortionModelPFBarrel, "PFBarrel", tr("The PFBarrel model used in PFTrack by PixelFarm.").toStdString()));
-        options.push_back(ChoiceOption(kLensDistortionModel3DEClassic, "3DE Classic", tr("Degree-2 anamorphic and degree-4 radial mixed model, used in 3DEqualizer by Science-D-Visions. Works, but it is recommended to use 3DE4 Radial Standard Degree 4 or 3DE4 Anamorphic Standard Degree 4 instead.").toStdString()));
-        options.push_back(ChoiceOption(kLensDistortionModel3DEAnamorphic6, "3DE4 Anamorphic Degree 6", tr("Degree-6 anamorphic model, used in 3DEqualizer by Science-D-Visions.").toStdString()));
-        options.push_back(ChoiceOption(kLensDistortionModel3DEFisheye8, "3DE4 Radial Fisheye Degree 8", tr("Radial lens distortion model with equisolid-angle fisheye projection, used in 3DEqualizer by Science-D-Visions. Rays at 90 degrees or more from the axis have no image.").toStdString()));
-        options.push_back(ChoiceOption(kLensDistortionModel3DEStandard, "3DE4 Radial Standard Degree 4", tr("Radial lens distortion model, a.k.a. radial decentered cylindric degree 4, which compensates for decentered lenses (and beam splitter artefacts in stereo rigs), used in 3DEqualizer by Science-D-Visions.").toStdString()));
-        options.push_back(ChoiceOption(kLensDistortionModel3DEAnamorphic4, "3DE4 Anamorphic Standard Degree 4", tr("Degree-4 anamorphic model with anamorphic lens rotation, which handles 'human-touched' mounted anamorphic lenses, used in 3DEqualizer by Science-D-Visions.").toStdString()));
-        options.push_back(ChoiceOption(kLensDistortionModelPanoTools, "PanoTools", tr("The model used in PanoTools, PTGui, PTAssembler, Hugin. See http://wiki.panotools.org/Lens_correction_model").toStdString()));
+        for (const LensModelParams::ModelOption& option : LensModelParams::modelOptions()) {
+            options.push_back(ChoiceOption(option.id, option.label, tr(option.hint).toStdString()));
+        }
         model->populateChoices(options);
     }
     model->setDefaultValue((int)LensModels::eModelNuke);
@@ -471,7 +582,7 @@ LensDistortion::initializeKnobs()
     page->addKnob(outputMode);
     _outputMode = outputMode;
 
-    for (const ParamDef& def : kParamDefs) {
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
         if (def.param == eParamPFC3) {
             KnobFilePtr pfFile = createKnob<KnobFile>(tr("File"));
             pfFile->setName(kLensDistortionParamPFFile);
@@ -557,11 +668,23 @@ LensDistortion::updateModelVisibility()
     KnobChoicePtr model = _model.lock();
     const int type = model ? model->getValue() : 0;
     const unsigned bit = 1u << (unsigned)std::max(0, type);
+    const bool fromScene = modelFromScene(getCurrentTime(), ViewIdx(0));
 
     for (int i = 0; i < eParamCount; ++i) {
-        setSecretAndDisabled(_params[i].lock(), !(paramModels(i) & bit));
+        const KnobDoublePtr knob = _params[i].lock();
+        setSecretAndDisabled(knob, !(LensModelParams::paramModels(i) & bit));
+        if (knob && fromScene) {
+            knob->setAllDimensionsEnabled(false);
+        }
     }
-    setSecretAndDisabled(_pfFile.lock(), !(kPFBarrel & bit));
+    const KnobFilePtr pfFile = _pfFile.lock();
+    setSecretAndDisabled(pfFile, !(LensModelParams::kPFBarrel & bit));
+    if (pfFile && fromScene) {
+        pfFile->setAllDimensionsEnabled(false);
+    }
+    if (model) {
+        model->setAllDimensionsEnabled(!fromScene);
+    }
 }
 
 void
@@ -570,7 +693,150 @@ LensDistortion::onKnobsLoaded()
     _extentKnobs.updateVisibility();
     updateModelVisibility();
     _filterKnobs.updateVisibility(getApp()->getTimeLine()->currentFrame(), ViewIdx(0));
+    scheduleSceneRefresh();
 }
+
+void
+LensDistortion::onInputChanged(int inputNo)
+{
+    StagedImageEffect::onInputChanged(inputNo);
+    if (inputNo == kLensDistortionInputScene) {
+        scheduleSceneRefresh();
+    }
+}
+
+void
+LensDistortion::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+    _sceneMaps = false;
+    scheduleSceneRefresh();
+}
+
+void
+LensDistortion::quitBackgroundWork(bool blocking)
+{
+    _sceneRefresh.quit(blocking);
+}
+
+void
+LensDistortion::refreshExtraStateAfterTimeChanged(bool isPlayback,
+                                                  double time)
+{
+    StagedImageEffect::refreshExtraStateAfterTimeChanged(isPlayback, time);
+    // Writing knobs during playback would only slow it down; the knobs catch up when it stops.
+    if (!isPlayback && modelFromScene(time, ViewIdx(0)) && getInput(kLensDistortionInputScene)) {
+        scheduleSceneRefresh();
+    }
+}
+
+void
+LensDistortion::scheduleSceneRefresh()
+{
+    if (_sceneRefreshPending.exchange(true)) {
+        return;
+    }
+    // The hooks that call this fire mid-recompute of a hash, before the upstream scene settled.
+    QMetaObject::invokeMethod(this, [this]() {
+        _sceneRefreshPending = false;
+        refreshScene(); }, Qt::QueuedConnection);
+}
+
+std::shared_ptr<SceneMenuJob>
+LensDistortion::refreshScene()
+{
+    bool noViewer = false;
+    const SceneEvaluationContext viewerContext = _sceneRefresh.getContext(this, &noViewer);
+    const EffectInstancePtr input = getInput(kLensDistortionInputScene);
+    const double time = getCurrentTime();
+    const std::string cameraPath = _camera.getPath();
+    SceneEvaluationContext context = viewerContext;
+    if (input) {
+        context = SceneLensSource::menuContext(viewerContext, cameraPath);
+        if (!context.hasSameLoadSet(viewerContext)) {
+            context.id = _sceneRefresh.getMappedContextId();
+        }
+        context.reach = std::make_shared<SceneLoadReach>();
+    }
+    Geometry geometry;
+    getGeometry(time, ViewIdx(0), false, &geometry);
+    const LensModels::Frame frame = { geometry.reference.x1, geometry.reference.y1, geometry.reference.x2, geometry.reference.y2, geometry.par };
+    const KnobChoicePtr lens = _lens.lock();
+    std::string lensId = lens ? lens->getActiveEntry().id : std::string();
+    if (lensId.empty()) {
+        lensId = SceneLensSource::defaultLensId();
+    }
+    const AppInstancePtr app = getApp();
+    const double framesPerSecond = app ? app->getProjectFrameRate() : 0.;
+    const SceneMenuRefresh::WorkFunc work = SceneLensSource::menuWork(EffectInstanceWPtr(input), time, framesPerSecond, context, cameraPath, lensId, frame);
+
+    return _sceneRefresh.start(this, context, noViewer, work, [this](const std::shared_ptr<SceneMenuJob>& job) { applyScene(job); });
+}
+
+bool
+LensDistortion::applyScene(const std::shared_ptr<SceneMenuJob>& job)
+{
+    if (!_sceneRefresh.take(job)) {
+        return false;
+    }
+    const SceneMenuJob::Result result = job->getResult();
+    const SceneLensSource::MenuFound found = SceneLensSource::readMenuResult(result);
+    _camera.refreshMenu(found.cameras, false, result.unsearched, job->hasNoViewer());
+
+    SceneLensSource::applyLensMenu(_lens.lock(), found.lensIds, found.lensLabels,
+                                   tr("The camera has no lens of this name: the Source passes through until it has one.").toStdString());
+
+    if (found.resolved && modelFromScene(getCurrentTime(), ViewIdx(0))) {
+        showSceneValues(found);
+    }
+
+    return true;
+} // LensDistortion::applyScene
+
+void
+LensDistortion::showSceneValues(const SceneLensSource::MenuFound& found)
+{
+    KnobChoicePtr model = _model.lock();
+    std::vector<KnobIPtr> knobs;
+    if (model) {
+        knobs.push_back(model);
+    }
+    for (int i = 0; i < eParamCount; ++i) {
+        if (KnobDoublePtr knob = _params[i].lock()) {
+            knobs.push_back(knob);
+        }
+    }
+    // The render reads the scene, not these knobs, so writing them must not start one.
+    std::vector<bool> evaluates;
+    for (const KnobIPtr& knob : knobs) {
+        evaluates.push_back(knob->getEvaluateOnChange());
+        knob->setEvaluateOnChange(false);
+    }
+    beginChanges();
+    if (model && (model->getValue() != (int)found.type)) {
+        model->setValue((int)found.type, ViewSpec::all(), 0, true);
+    }
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        KnobDoublePtr knob = _params[def.param].lock();
+        if (!knob) {
+            continue;
+        }
+        for (int d = 0; d < std::min(def.dimensions, knob->getDimension()); ++d) {
+            // Keys stay as the user set them; only an unkeyed knob shows the scene's value.
+            if (knob->isAnimated(d) || !knob->getExpression(d).empty()) {
+                continue;
+            }
+            const double value = found.params[def.param][d];
+            if (knob->getValue(d) != value) {
+                knob->setValue(value, ViewSpec::all(), d, true);
+            }
+        }
+    }
+    endChanges();
+    for (std::size_t i = 0; i < knobs.size(); ++i) {
+        knobs[i]->setEvaluateOnChange(evaluates[i]);
+    }
+} // LensDistortion::showSceneValues
 
 bool
 LensDistortion::knobChanged(KnobI* k,
@@ -581,6 +847,24 @@ LensDistortion::knobChanged(KnobI* k,
 {
     if (_extentKnobs.onKnobChanged(k, reason, time)) {
         return true;
+    }
+    if (reason != eValueChangedReasonTimeChanged) {
+        bool menuStale = false;
+        if (_camera.knobChanged(k, reason, &menuStale)) {
+            if (menuStale) {
+                scheduleSceneRefresh();
+            }
+
+            return true;
+        }
+        KnobChoicePtr modelSource = _modelSource.lock();
+        KnobChoicePtr lens = _lens.lock();
+        if ((modelSource && (k == modelSource.get())) || (lens && (k == lens.get()))) {
+            updateModelVisibility();
+            scheduleSceneRefresh();
+
+            return true;
+        }
     }
     KnobChoicePtr model = _model.lock();
     if (model && (k == model.get())) {
@@ -698,7 +982,7 @@ LensDistortion::paramValue(ModelParam param,
 {
     KnobDoublePtr knob = _params[param].lock();
     if (!knob) {
-        for (const ParamDef& def : kParamDefs) {
+        for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
             if (def.param == param) {
                 return def.defaultValue[dimension];
             }
@@ -815,7 +1099,21 @@ LensDistortion::prepareOverlayMap(double time,
     }
     Geometry geometry;
     getGeometry(time, view, false, &geometry);
-    const LensModels::Model model = buildModel(time, view, geometry);
+    LensModels::Model model;
+    if (modelFromScene(time, view)) {
+        const SceneLensSource::Resolved resolved = sceneModel(time, view, geometry);
+        if (resolved.status == SceneLensSource::Resolved::eStatusPassThrough) {
+            return OverlayPointMap::identityLeg();
+        }
+        if (resolved.status == SceneLensSource::Resolved::eStatusModel) {
+            model = resolved.model;
+        }
+        if (resolved.status == SceneLensSource::Resolved::eStatusMaps) {
+            return mappedOverlayLeg(shared_from_this(), resolved.maps, resolved.frame, settings.direction == LensModels::eDirectionDistort, geometry.par);
+        }
+    } else {
+        model = buildModel(time, view, geometry);
+    }
     if (!model.valid) {
         return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
     }
@@ -855,151 +1153,224 @@ LensDistortion::buildModel(double time,
                            const Geometry& geometry) const
 {
     const LensModels::Frame frame = { geometry.reference.x1, geometry.reference.y1, geometry.reference.x2, geometry.reference.y2, geometry.par };
-    const auto value = [&](ModelParam param, int dimension = 0) {
-        return paramValue(param, time, view, dimension);
-    };
-    const auto camera = [&]() {
-        LensModels::Camera3DE c;
-        c.xa_fov_unit = value(eParam3DEFovXA);
-        c.ya_fov_unit = value(eParam3DEFovYA);
-        c.xb_fov_unit = value(eParam3DEFovXB);
-        c.yb_fov_unit = value(eParam3DEFovYB);
-        c.fl_cm = value(eParam3DEFocalLength);
-        c.fd_cm = value(eParam3DEFocusDistance);
-        c.w_fb_cm = value(eParam3DEFilmbackWidth);
-        c.h_fb_cm = value(eParam3DEFilmbackHeight);
-        c.x_lco_cm = value(eParam3DELensCenterOffsetX);
-        c.y_lco_cm = value(eParam3DELensCenterOffsetY);
-        c.pa = value(eParam3DEPixelAspect);
-
-        return c;
-    };
-
     KnobChoicePtr modelKnob = _model.lock();
     const int type = modelKnob ? modelKnob->getValueAtTime(time, 0, view) : 0;
-    switch ((LensModels::ModelType)type) {
-    case LensModels::eModelPFBarrel: {
-        LensModels::PFBarrelParams p;
-        p.c3 = value(eParamPFC3);
-        p.c5 = value(eParamPFC5);
-        p.centerX = value(eParamPFP, 0);
-        p.centerY = value(eParamPFP, 1);
-        p.squeeze = value(eParamPFSqueeze);
 
-        return LensModels::makePFBarrel(frame, p);
-    }
-    case LensModels::eModel3DEClassic: {
-        LensModels::Classic3DEParams p;
-        p.ld = value(eParam3DEDistortion);
-        p.sq = value(eParam3DEAnamorphicSqueeze);
-        p.cx = value(eParam3DECurvatureX);
-        p.cy = value(eParam3DECurvatureY);
-        p.qu = value(eParam3DEQuarticDistortion);
+    return LensModelParams::buildModel((LensModels::ModelType)type, frame, [&](ModelParam param, int dimension) {
+        return paramValue(param, time, view, dimension);
+    });
+}
 
-        return LensModels::make3DEClassic(frame, camera(), p);
-    }
-    case LensModels::eModel3DEAnamorphic6: {
-        LensModels::Anamorphic6Params p;
-        p.cx02 = value(eParam3DECx02);
-        p.cy02 = value(eParam3DECy02);
-        p.cx22 = value(eParam3DECx22);
-        p.cy22 = value(eParam3DECy22);
-        p.cx04 = value(eParam3DECx04);
-        p.cy04 = value(eParam3DECy04);
-        p.cx24 = value(eParam3DECx24);
-        p.cy24 = value(eParam3DECy24);
-        p.cx44 = value(eParam3DECx44);
-        p.cy44 = value(eParam3DECy44);
-        p.cx06 = value(eParam3DECx06);
-        p.cy06 = value(eParam3DECy06);
-        p.cx26 = value(eParam3DECx26);
-        p.cy26 = value(eParam3DECy26);
-        p.cx46 = value(eParam3DECx46);
-        p.cy46 = value(eParam3DECy46);
-        p.cx66 = value(eParam3DECx66);
-        p.cy66 = value(eParam3DECy66);
+LensModels::Model
+LensDistortion::modelAt(double time,
+                        ViewIdx view)
+{
+    Geometry geometry;
+    getGeometry(time, view, false, &geometry);
 
-        return LensModels::make3DEAnamorphic6(frame, camera(), p);
-    }
-    case LensModels::eModel3DEFisheye8: {
-        LensModels::Fisheye8Params p;
-        p.c2 = value(eParam3DEDistortionDegree2);
-        p.c4 = value(eParam3DEQuarticDistortionDegree4);
-        p.c6 = value(eParam3DEDegree6);
-        p.c8 = value(eParam3DEDegree8);
+    return buildModel(time, view, geometry);
+}
 
-        return LensModels::make3DEFisheye8(frame, camera(), p);
-    }
-    case LensModels::eModel3DEStandard: {
-        LensModels::Standard3DEParams p;
-        p.c2 = value(eParam3DEDistortionDegree2);
-        p.u1 = value(eParam3DEUDegree2);
-        p.v1 = value(eParam3DEVDegree2);
-        p.c4 = value(eParam3DEQuarticDistortionDegree4);
-        p.u3 = value(eParam3DEUDegree4);
-        p.v3 = value(eParam3DEVDegree4);
-        p.phi = value(eParam3DEPhiCylindricDirection);
-        p.b = value(eParam3DEBCylindricBending);
+bool
+LensDistortion::modelFromScene(double time,
+                               ViewIdx view) const
+{
+    KnobChoicePtr modelSource = _modelSource.lock();
 
-        return LensModels::make3DEStandard(frame, camera(), p);
-    }
-    case LensModels::eModel3DEAnamorphic4: {
-        LensModels::Anamorphic4Params p;
-        p.cx02 = value(eParam3DECx02);
-        p.cy02 = value(eParam3DECy02);
-        p.cx22 = value(eParam3DECx22);
-        p.cy22 = value(eParam3DECy22);
-        p.cx04 = value(eParam3DECx04);
-        p.cy04 = value(eParam3DECy04);
-        p.cx24 = value(eParam3DECx24);
-        p.cy24 = value(eParam3DECy24);
-        p.cx44 = value(eParam3DECx44);
-        p.cy44 = value(eParam3DECy44);
-        p.phi = value(eParam3DELensRotation);
-        p.sqx = value(eParam3DESqueezeX);
-        p.sqy = value(eParam3DESqueezeY);
+    return modelSource && (modelSource->getValueAtTime(time, 0, view) == 1);
+}
 
-        return LensModels::make3DEAnamorphic4(frame, camera(), p);
+SceneLensSource::Resolved
+LensDistortion::sceneModel(double time,
+                           ViewIdx view,
+                           const Geometry& geometry)
+{
+    const LensModels::Frame frame = { geometry.reference.x1, geometry.reference.y1, geometry.reference.x2, geometry.reference.y2, geometry.par };
+    KnobChoicePtr lens = _lens.lock();
+    std::string lensId = lens ? lens->getActiveEntry().id : std::string();
+    if (lensId.empty()) {
+        lensId = SceneLensSource::defaultLensId();
     }
-    case LensModels::eModelPanoTools: {
-        LensModels::PanoToolsParams p;
-        p.a = value(eParamPanoToolsA);
-        p.b = value(eParamPanoToolsB);
-        p.c = value(eParamPanoToolsC);
-        p.d = value(eParamPanoToolsD);
-        p.e = value(eParamPanoToolsE);
-        p.g = value(eParamPanoToolsG);
-        p.t = value(eParamPanoToolsT);
+    const AppInstancePtr app = getApp();
+    const double framesPerSecond = app ? app->getProjectFrameRate() : 0.;
+    const SceneLensSource::Resolved resolved = SceneLensSource::resolveInput(getInput(kLensDistortionInputScene), time, view, framesPerSecond,
+                                                                             _camera.getPath(), lensId, frame, &_sceneCache, [this]() { return aborted(); });
+    switch (resolved.status) {
+    case SceneLensSource::Resolved::eStatusModel:
+        postSceneMessage(eMessageTypeWarning, resolved.message);
+        break;
+    case SceneLensSource::Resolved::eStatusMaps:
+        // Posting here would withdraw the error of a map that could not be read.
+        _sceneMaps = true;
+        break;
+    case SceneLensSource::Resolved::eStatusPassThrough: {
+        const QString why = getInput(kLensDistortionInputScene) ? QString::fromStdString(resolved.message)
+                                                                : tr("Model Source is Scene, but the Scene input is not connected.");
+        postSceneMessage(eMessageTypeWarning, tr("%1 The Source passes through.").arg(why).toStdString());
+        break;
+    }
+    case SceneLensSource::Resolved::eStatusError:
+        // An aborted evaluation has no message: the render replacing it posts its own.
+        if (!resolved.message.empty()) {
+            postSceneMessage(eMessageTypeError, resolved.message);
+        }
+        break;
+    }
 
-        return LensModels::makePanoTools(frame, p);
-    }
-    case LensModels::eModelNuke:
-    default: {
-        LensModels::NukeParams p;
-        p.k1 = value(eParamK1);
-        p.k2 = value(eParamK2);
-        p.centerX = value(eParamCenter, 0);
-        p.centerY = value(eParamCenter, 1);
-        p.anamorphicSqueeze = std::max(0.001, value(eParamSqueeze));
-        p.asymmetricX = value(eParamAsymmetric, 0);
-        p.asymmetricY = value(eParamAsymmetric, 1);
+    return resolved;
+}
 
-        return LensModels::makeNuke(frame, p);
+bool
+LensDistortion::renderModel(double time,
+                            ViewIdx view,
+                            const Geometry& geometry,
+                            RenderLens* lens)
+{
+    *lens = RenderLens();
+    if (!modelFromScene(time, view)) {
+        postSceneMessage(eMessageTypeWarning, std::string());
+        lens->model = buildModel(time, view, geometry);
+
+        return true;
     }
+    const SceneLensSource::Resolved resolved = sceneModel(time, view, geometry);
+    if (resolved.status == SceneLensSource::Resolved::eStatusModel) {
+        lens->model = resolved.model;
+    } else if (resolved.status == SceneLensSource::Resolved::eStatusMaps) {
+        lens->mapped = true;
+        lens->maps = resolved.maps;
+        lens->frame = resolved.frame;
+        lens->message = resolved.message;
     }
-} // LensDistortion::buildModel
+
+    return resolved.status != SceneLensSource::Resolved::eStatusError;
+}
+
+bool
+LensDistortion::loadLensMap(LensModels::Direction direction,
+                            RenderLens* lens)
+{
+    std::string error;
+    switch (SceneLensMaps::load(lens->maps, renderMapDirection(direction), [this]() { return aborted(); }, &lens->map, &error)) {
+    case SceneLensMaps::eStatusLoaded:
+        postSceneMessage(eMessageTypeWarning, lens->message);
+
+        return true;
+    case SceneLensMaps::eStatusFailed:
+        postSceneMessage(eMessageTypeError, error.empty() ? tr("The lens map could not be read.").toStdString() : error);
+        break;
+    case SceneLensMaps::eStatusAborted:
+        break;
+    }
+
+    return false;
+}
+
+bool
+LensDistortion::offersRenderContinuation() const
+{
+    return _sceneMaps;
+}
+
+bool
+LensDistortion::supportsRenderContinuationOnGpu() const
+{
+    return true;
+}
+
+bool
+LensDistortion::getRenderContinuation(const RenderContinuationArgs& args,
+                                      RenderContinuation* continuation)
+{
+    if (!_sceneMaps || !modelFromScene(args.time, args.view) || !getInput(kLensDistortionInputSource)) {
+        return false;
+    }
+    Settings settings;
+    readSettings(args.time, args.view, &settings);
+    Geometry geometry;
+    getGeometry(args.time, args.view, false, &geometry);
+    RenderLens lens;
+    if (!renderModel(args.time, args.view, geometry, &lens) || !lens.mapped) {
+        return false;
+    }
+    const StatusEnum status = loadLensMap(settings.direction, &lens) ? eStatusOK : eStatusFailed;
+    const SceneLensMaps::MapConstPtr map = lens.map;
+    continuation->continuation = [map, status]() {
+        (void)map;
+
+        return status;
+    };
+
+    return true;
+}
+
+void
+LensDistortion::postSceneMessage(MessageTypeEnum type,
+                                 const std::string& message)
+{
+    // Held through the node update too: concurrent frames would otherwise post in another order
+    // than they recorded, leaving shown a message the record no longer names.
+    std::lock_guard<std::mutex> lock(_sceneMessageLock);
+    if (message == _postedSceneMessage) {
+        return;
+    }
+    std::string posted;
+    posted.swap(_postedSceneMessage);
+    _postedSceneMessage = message;
+    NodePtr node = getNode();
+    // Only the message posted here is withdrawn; another one stays the user's to read.
+    if (!posted.empty() && node) {
+        QString current;
+        int currentType = 0;
+        node->getPersistentMessage(&current, &currentType, false);
+        if (current == QString::fromUtf8(posted.c_str())) {
+            node->clearPersistentMessage(false);
+        }
+    }
+    // A post made while the identity rule asks its metadata question is dropped; recording it as
+    // posted would make the render that follows skip the very message it should show.
+    if (!message.empty() && !setPersistentMessage(type, message)) {
+        _postedSceneMessage.clear();
+    }
+}
 
 Route
 LensDistortion::route(double time,
                       ViewIdx view)
 {
-    Q_UNUSED(time);
-    Q_UNUSED(view);
     if (!getInput(kLensDistortionInputSource)) {
         return Route::black();
     }
+    if (modelFromScene(time, view)) {
+        Geometry geometry;
+        getGeometry(time, view, false, &geometry);
+        if (sceneModel(time, view, geometry).status == SceneLensSource::Resolved::eStatusPassThrough) {
+            return Route::input(kLensDistortionInputSource, time);
+        }
+    }
 
     return Route::none();
+}
+
+FramesNeededMap
+LensDistortion::getFramesNeeded(double time,
+                                ViewIdx view)
+{
+    FramesNeededMap frames = StagedImageEffect::getFramesNeeded(time, view);
+
+    frames.erase(kLensDistortionInputScene);
+
+    return frames;
+}
+
+void
+LensDistortion::addInputLayersNeeded(double time,
+                                     ViewIdx view,
+                                     const std::list<ImageLayerDesc>& producedPlanes,
+                                     EffectInstance::ComponentsNeededMap* comps)
+{
+    StagedImageEffect::addInputLayersNeeded(time, view, producedPlanes, comps);
+    comps->erase(kLensDistortionInputScene);
 }
 
 StatusEnum
@@ -1032,11 +1403,23 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
                                       ViewIdx view,
                                       RectD* rod)
 {
+    regionOfDefinition(time, scale, view, nullptr, rod);
+
+    return eStatusOK;
+}
+
+void
+LensDistortion::regionOfDefinition(double time,
+                                   const RenderScale& scale,
+                                   ViewIdx view,
+                                   const LensModels::Model* model,
+                                   RectD* rod)
+{
     EffectInstancePtr source = getInput(kLensDistortionInputSource);
     if (!source) {
         rod->clear();
 
-        return eStatusOK;
+        return;
     }
 
     Geometry geometry;
@@ -1055,13 +1438,24 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
     } else if (!hasSourceRoD) {
         rod->clear();
     } else {
-        // Where the edges of the Source land, in lens pixels.
-        const LensModels::Model model = buildModel(time, view, geometry);
+        // Where the edges of the Source land, in lens pixels; a scene lens that cannot be used
+        // maps nothing, which leaves the output format.
+        RenderLens lens;
+        if (model) {
+            lens.model = *model;
+        } else if (!renderModel(time, view, geometry, &lens)) {
+            lens = RenderLens();
+        }
         const RectD sourceLens(sourceRoD.x1 / par, sourceRoD.y1, sourceRoD.x2 / par, sourceRoD.y2);
         const RectD outputLens(geometry.output.x1, geometry.output.y1, geometry.output.x2, geometry.output.y2);
         RectD box;
         bool complete = true;
-        if (!mappedBoundingBox(model, settings.direction, sourceLens, &box, &complete)) {
+        if (lens.mapped) {
+            // The region is asked for on threads that must not load the map, and must not depend
+            // on whether it is loaded.
+            box = outputLens;
+            box.merge(sourceLens);
+        } else if (!mappedBoundingBox(lens.model, settings.direction, sourceLens, &box, &complete)) {
             box = outputLens;
         } else if (!complete) {
             // Part of the Source edge has no image, so the Source reaches past the output format.
@@ -1101,9 +1495,7 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
             rod->merge(sourceRoD);
         }
     }
-
-    return eStatusOK;
-} // LensDistortion::getRegionOfDefinition
+} // LensDistortion::regionOfDefinition
 
 void
 LensDistortion::getRegionsOfInterest(double time,
@@ -1114,6 +1506,10 @@ LensDistortion::getRegionsOfInterest(double time,
                                      RoIMap* ret)
 {
     StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
+    EffectInstancePtr scene = getInput(kLensDistortionInputScene);
+    if (scene) {
+        ret->erase(scene);
+    }
 
     Settings settings;
     readSettings(time, view, &settings);
@@ -1164,6 +1560,17 @@ LensDistortion::canOfferInverseWarp(double time,
     if (!canChainSource(time, view)) {
         return false;
     }
+    if (modelFromScene(time, view)) {
+        // A chain step evaluates a model. A lens that is mapped, cannot be resolved or passes the
+        // Source through is no step: the error stays what an unchained render fails with, and a
+        // pass-through node is left to route() so the chain reads what the node outputs.
+        LensDistortion* const self = const_cast<LensDistortion*>(this);
+        Geometry geometry;
+        self->getGeometry(time, view, false, &geometry);
+        if (self->sceneModel(time, view, geometry).status != SceneLensSource::Resolved::eStatusModel) {
+            return false;
+        }
+    }
     if (inputNb) {
         *inputNb = kLensDistortionInputSource;
     }
@@ -1175,22 +1582,73 @@ InverseWarpMapConstPtr
 LensDistortion::getInverseWarpMap(double time,
                                   ViewIdx view,
                                   const RenderScale& scale,
-                                  bool /*draftRender*/,
-                                  const RectD& /*window*/)
+                                  bool draftRender,
+                                  const RectD& window)
 {
-    Settings settings;
-    readSettings(time, view, &settings);
+    // A scene lens that passes the Source through still renders, with no model to map through.
+    if (modelFromScene(time, view)) {
+        const InverseWarpChain::MapFactory factory = getInverseWarpMapFactory(time, view, scale, draftRender);
+
+        return factory ? factory(window) : InverseWarpMapConstPtr();
+    }
     Geometry geometry;
     getGeometry(time, view, false, &geometry);
-    const LensModels::Model model = buildModel(time, view, geometry);
-    const LensModels::Direction inverse = (settings.direction == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
-    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
-    const double par = metadata ? metadata->getPixelAspectRatio(-1) : geometry.par;
+    RenderLens lens;
+    if (!renderModel(time, view, geometry, &lens) || lens.mapped) {
+        return InverseWarpMapConstPtr();
+    }
     RectD rod;
     bool isProjectFormat = false;
     if (getRegionOfDefinition_public(getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusOK) {
         rod.clear();
     }
+
+    return inverseWarpMap(time, view, scale, geometry, lens.model, rod);
+}
+
+InverseWarpChain::MapFactory
+LensDistortion::getInverseWarpMapFactory(double time,
+                                         ViewIdx view,
+                                         const RenderScale& scale,
+                                         bool draftRender)
+{
+    if (!modelFromScene(time, view)) {
+        return EffectInstance::getInverseWarpMapFactory(time, view, scale, draftRender);
+    }
+    // Resolving the scene again when the chain is prepared could give another status than the one
+    // the step was offered on, and a chain with no map there renders black instead of failing as an
+    // unchained render does, so the map and its crop are built on the model resolved here.
+    Geometry geometry;
+    getGeometry(time, view, false, &geometry);
+    const SceneLensSource::Resolved resolved = sceneModel(time, view, geometry);
+    if (resolved.status != SceneLensSource::Resolved::eStatusModel) {
+        return InverseWarpChain::MapFactory();
+    }
+    const std::weak_ptr<LensDistortion> provider = std::dynamic_pointer_cast<LensDistortion>(shared_from_this());
+    const LensModels::Model model = resolved.model;
+    RectD rod;
+    regionOfDefinition(time, scale, view, &model, &rod);
+
+    return InverseWarpChain::MapFactory([provider, time, view, scale, geometry, model, rod](const RectD& /*window*/) {
+        const std::shared_ptr<LensDistortion> effect = provider.lock();
+
+        return effect ? effect->inverseWarpMap(time, view, scale, geometry, model, rod) : InverseWarpMapConstPtr();
+    });
+}
+
+InverseWarpMapConstPtr
+LensDistortion::inverseWarpMap(double time,
+                               ViewIdx view,
+                               const RenderScale& scale,
+                               const Geometry& geometry,
+                               const LensModels::Model& model,
+                               const RectD& rod)
+{
+    Settings settings;
+    readSettings(time, view, &settings);
+    const LensModels::Direction inverse = (settings.direction == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
+    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+    const double par = metadata ? metadata->getPixelAspectRatio(-1) : geometry.par;
     const RectI crop = rod.isNull() ? RectI() : rod.toPixelEnclosing(scale, par);
 
     return std::make_shared<const LensInverseWarpMap>(scale, par, model, inverse, geometry.par / geometry.sourcePar, crop, settings.edgeMode);
@@ -1242,7 +1700,11 @@ LensDistortion::renderOp(const RenderActionArgs& args,
     Geometry geometry;
     getGeometry(args.time, args.view, false, &geometry);
     // Built here, on the calling thread; the band threads only read it.
-    const LensModels::Model model = buildModel(args.time, args.view, geometry);
+    RenderLens lens;
+    if (!renderModel(args.time, args.view, geometry, &lens) || (lens.mapped && !loadLensMap(settings.direction, &lens))) {
+        return eStatusFailed;
+    }
+    const LensModels::Model& model = lens.model;
     // Each output pixel reads the Source where the opposite direction sends it.
     const LensModels::Direction inverse = (settings.direction == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
 
@@ -1252,6 +1714,16 @@ LensDistortion::renderOp(const RenderActionArgs& args,
     const double toSourceX = geometry.par / geometry.sourcePar;
     const RectD sourceFormat = geometry.sourceFormat;
     const bool stmap = settings.stmap;
+
+    LensMapPlane mapPlane;
+    if (lens.mapped && !sourceFormat.isNull()) {
+        RenderCancellation cancel(this);
+        mapPlane.fill(*lens.map, SceneLensMaps::getFormatFrame(lens.maps, lens.map->window, lens.frame), sourceFormat, toSourceX, args.roi, scaleX, scaleY, appPTR->getNCPUsAvailableForEffect(), cancel);
+        if (aborted()) {
+            return eStatusOK;
+        }
+    }
+    const bool mapped = !mapPlane.texels.empty();
 
     // With warps concatenated into the Source, the image fetched is upstream of them and every
     // Source coordinate the model gives is taken on through them.
@@ -1270,7 +1742,7 @@ LensDistortion::renderOp(const RenderActionArgs& args,
 
         ImagePtr src;
         ImageLayerDesc sourceLayer;
-        if (!stmap && model.valid && resolveInputPlaneForRender(kLensDistortionInputSource, args.time, args.view, &sourceLayer, NULL)) {
+        if (!stmap && (model.valid || mapped) && resolveInputPlaneForRender(kLensDistortionInputSource, args.time, args.view, &sourceLayer, NULL)) {
             RectI sourceRoI;
             // Mapped to the clip's components, which is the layout the output plane is rendered in.
             src = getImage(kLensDistortionInputSource, args.time, args.mappedScale, args.view, NULL, &sourceLayer, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &sourceRoI);
@@ -1311,7 +1783,22 @@ LensDistortion::renderOp(const RenderActionArgs& args,
 
         const auto row = [&](const RowIO& io) {
             std::vector<float> out((std::size_t)io.width * io.nComps, 0.f);
-            if (stmap && model.valid && !sourceFormat.isNull()) {
+            if (stmap && mapped) {
+                const float* texel = mapPlane.at(io.x0, io.y);
+                for (int i = 0; i < io.width; ++i, texel += 3) {
+                    if (!(texel[2] > 0.f)) {
+                        continue;
+                    }
+                    const bool inside = (texel[0] >= 0.f) && (texel[0] < 1.f) && (texel[1] >= 0.f) && (texel[1] < 1.f);
+                    const float values[4] = { texel[0], texel[1], 0.f, inside ? 1.f : 0.f };
+                    float* pixel = &out[(std::size_t)i * io.nComps];
+                    if (io.nComps == 1) {
+                        pixel[0] = values[3];
+                    } else {
+                        std::copy(values, values + io.nComps, pixel);
+                    }
+                }
+            } else if (stmap && model.valid && !sourceFormat.isNull()) {
                 // (u, v, 0, valid), the first io.nComps of them; a single channel is alpha. Valid
                 // is where Image output samples the Source, so that STMap, honouring the map's
                 // alpha, renders black where Image output does.
@@ -1338,6 +1825,45 @@ LensDistortion::renderOp(const RenderActionArgs& args,
                         for (int c = 0; c < io.nComps; ++c) {
                             pixel[c] = values[c];
                         }
+                    }
+                }
+            } else if (sampled && mapped) {
+                // As STMap reads its UV input: Jacobians from the differences between the
+                // coordinates of neighbouring pixels.
+                const int n = io.width + 2;
+                std::vector<float> sx((std::size_t)3 * n);
+                std::vector<float> sy((std::size_t)3 * n);
+                for (int r = 0; r < 3; ++r) {
+                    const float* texel = mapPlane.at(io.x0 - 1, io.y - 1 + r);
+                    for (int i = 0; i < n; ++i, texel += 3) {
+                        sx[(std::size_t)r * n + i] = knobValueAsFloat((sourceFormat.x1 + (double)texel[0] * sourceFormat.width()) * scaleX);
+                        sy[(std::size_t)r * n + i] = knobValueAsFloat((sourceFormat.y1 + (double)texel[1] * sourceFormat.height()) * scaleY);
+                    }
+                }
+                std::vector<float> jacobian;
+                if (jacobians) {
+                    jacobian.resize((std::size_t)4 * n);
+                    Resampler::coordJacobians(&sx[0], &sx[n], &sx[2 * n], &sy[0], &sy[n], &sy[2 * n], n, &jacobian[0]);
+                }
+                const float* const J = jacobians ? &jacobian[4] : 0;
+                if (chain) {
+                    Resampler::ChainRowScratch chainRow;
+                    chainRow.resize((std::size_t)io.width, jacobians);
+                    for (int i = 0; i < io.width; ++i) {
+                        chainRow.x[i] = sx[n + 1 + i];
+                        chainRow.y[i] = sy[n + 1 + i];
+                    }
+                    chainRow.loadJacobians((std::size_t)io.width, J);
+                    Resampler::sampleRowThroughChain(*chain, (std::size_t)io.width, &chainRow, source, settings.filter, settings.clamp, settings.edgeMode, &out[0], io.nComps);
+                } else {
+                    Resampler::resampleRowFromCoords(source, &sx[n + 1], &sy[n + 1], J, io.width,
+                                                     settings.filter, settings.clamp, settings.edgeMode, Resampler::eWrapNone, Resampler::eWrapNone,
+                                                     &out[0], io.nComps);
+                }
+                const float* texel = mapPlane.at(io.x0, io.y);
+                for (int i = 0; i < io.width; ++i, texel += 3) {
+                    if (!(texel[2] > 0.f)) {
+                        std::fill_n(&out[(std::size_t)i * io.nComps], io.nComps, 0.f);
                     }
                 }
             } else if (sampled) {
@@ -1453,6 +1979,18 @@ LensDistortion::canRenderOpOnGpu(const GpuQuery& query) const
     if ((query.bitDepth != eImageBitDepthFloat) || !canRunStagesGpu(plan, query)) {
         return false;
     }
+    if (modelFromScene(query.time, query.view)) {
+        // Resolved here in every mode, so that offersRenderContinuation() knows of the lens's maps.
+        LensDistortion* const self = const_cast<LensDistortion*>(this);
+        Settings settings;
+        readSettings(query.time, query.view, &settings);
+        Geometry geometry;
+        self->getGeometry(query.time, query.view, false, &geometry);
+        RenderLens lens;
+        if (self->renderModel(query.time, query.view, geometry, &lens) && lens.mapped && settings.stmap) {
+            return false;
+        }
+    }
     if (!query.hasConcatenatedInput) {
         return true;
     }
@@ -1507,6 +2045,114 @@ LensDistortion::getOpGpuInputRoI(int inputNb,
     return StagedImageEffect::getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
 }
 
+bool
+LensDistortion::readsGpuInput(int inputNb,
+                              const ImageLayerDesc& /*plane*/,
+                              double /*time*/,
+                              ViewIdx /*view*/) const
+{
+    return inputNb != kLensDistortionInputScene;
+}
+
+StatusEnum
+LensDistortion::renderMapGpu(const GpuRenderArgs& args,
+                             const Settings& settings,
+                             const Geometry& geometry,
+                             const RenderLens& lens)
+{
+#ifdef NATRON_HAVE_GPU
+    const GpuQuery& query = args.query;
+    // getRenderContinuation() loaded it. A miss leaves the region to the CPU, which loads it again.
+    const SceneLensMaps::MapConstPtr map = SceneLensMaps::findLoaded(lens.maps, renderMapDirection(settings.direction));
+    if (!map) {
+        return eStatusFailed;
+    }
+    const double scaleX = query.mappedScale.toOfxPointD().x;
+    const double scaleY = query.mappedScale.toOfxPointD().y;
+    const RectD& sourceFormat = geometry.sourceFormat;
+
+    WarpGpuParams params;
+    const Resampler::FilterSpec spec(settings.filter);
+    params.filter = (uint32_t)spec.filter;
+    params.lobes = spec.lobes;
+    params.bicubicB = (float)spec.B;
+    params.bicubicC = (float)spec.C;
+    params.flags = ((settings.clamp && Resampler::filterHonoursClamp(settings.filter.filter)) ? kWarpGpuClamp : 0u)
+        | ((settings.edgeMode == EdgeMode::Black) ? kWarpGpuEdgeBlack : 0u)
+        | ((settings.filter.filter != Resampler::eFilterImpulse) ? kWarpGpuJacobian : 0u)
+        | kWarpGpuUVEdgeBlack;
+    params.wrapU = (uint32_t)Resampler::eWrapNone;
+    params.wrapV = (uint32_t)Resampler::eWrapNone;
+
+    // As renderOpGpu(): the Source as the CPU fetches it is both sampled and blended.
+    const StagePlan plan = resolveGpuPlan(query);
+    GpuRenderArgs cropped = args;
+    const int sourceInput = plan.sourceInput;
+    const bool sourceStaged = (sourceInput >= 0) && (sourceInput < (int)cropped.inputs.size());
+    if (sourceStaged && !stageGpuInputView(*this, args, sourceInput, &cropped.inputs[sourceInput])) {
+        return eStatusFailed;
+    }
+
+    // The UV input, the Map input stmap.slang also reads, which this node does not have, and the chain.
+    GpuImageView views[3];
+    if (sourceStaged && cropped.inputs[sourceInput].buffer && !sourceFormat.isNull()) {
+        params.flags |= kWarpGpuSample;
+        LensMapPlane plane;
+        RenderCancellation cancel(this);
+        plane.fill(*map, SceneLensMaps::getFormatFrame(lens.maps, map->window, lens.frame), sourceFormat, geometry.par / geometry.sourcePar, args.outputRect, scaleX, scaleY, appPTR->getNCPUsAvailableForEffect(), cancel);
+        if (aborted()) {
+            return eStatusFailed;
+        }
+        GpuImageView& uv = views[0];
+        uv.buffer = uploadGpuScratch(args, std::as_bytes(std::span<const float>(plane.texels)));
+        if (!uv.buffer) {
+            return eStatusFailed;
+        }
+        uv.byteOffset = 0;
+        uv.bounds = plane.bounds;
+        uv.rowStrideFloats = 3 * plane.bounds.width();
+        uv.nComps = 3;
+        params.uvOffset = 0;
+        params.uvStride = (uint32_t)uv.rowStrideFloats;
+        params.uvX1 = uv.bounds.x1;
+        params.uvY1 = uv.bounds.y1;
+        params.uvX2 = uv.bounds.x2;
+        params.uvY2 = uv.bounds.y2;
+        params.uvComps = 3;
+        params.uComponent = 0;
+        params.vComponent = 1;
+        params.alphaComponent = 2;
+        setWarpGpuDouble(1., params.uScale);
+        setWarpGpuDouble(1., params.vScale);
+        setWarpGpuDouble(sourceFormat.x1 * scaleX, params.originX);
+        setWarpGpuDouble(sourceFormat.y1 * scaleY, params.originY);
+        setWarpGpuDouble(sourceFormat.width() * scaleX, params.width);
+        setWarpGpuDouble(sourceFormat.height() * scaleY, params.height);
+        if (!stageGpuChainView(args, sourceInput, std::vector<uint32_t>(), &views[2])) {
+            return eStatusFailed;
+        }
+        if (views[2].buffer) {
+            params.flags |= kWarpGpuChain;
+        } else if (query.concatenatedStepsOf(sourceInput)) {
+            return eStatusFailed;
+        }
+    }
+
+    PixelKernelGpu op;
+    op.kernel = (int)(views[2].buffer ? gpu::GpuKernelId::stmap_chain : gpu::GpuKernelId::stmap);
+    op.setParams(params);
+
+    return recordStagesGpuKernelInputs(plan, cropped, op, std::span<const GpuImageView>(views, 3));
+#else
+    Q_UNUSED(args);
+    Q_UNUSED(settings);
+    Q_UNUSED(geometry);
+    Q_UNUSED(lens);
+
+    return eStatusFailed;
+#endif
+} // LensDistortion::renderMapGpu
+
 StatusEnum
 LensDistortion::renderOpGpu(const GpuRenderArgs& args)
 {
@@ -1522,7 +2168,14 @@ LensDistortion::renderOpGpu(const GpuRenderArgs& args)
     }
     Geometry geometry;
     getGeometry(query.time, query.view, false, &geometry);
-    const LensModels::Model model = buildModel(query.time, query.view, geometry);
+    RenderLens lens;
+    if (!renderModel(query.time, query.view, geometry, &lens)) {
+        return eStatusFailed;
+    }
+    if (lens.mapped) {
+        return renderMapGpu(args, settings, geometry, lens);
+    }
+    const LensModels::Model& model = lens.model;
 
     LensDistortionGpuParams params;
     const Resampler::FilterSpec spec(settings.filter);

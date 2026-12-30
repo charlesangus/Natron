@@ -1153,7 +1153,7 @@ future core work has solid ground to build on.
 | M1083 | Replace An Assigned Material | done | - | natron-executor-7 | E9 | F67 |  | [M1083-replace-an-assigned-material.md](PLAN/MILESTONES/M1083-replace-an-assigned-material.md) |
 | M1084 | Material Node Viewing | done | M1079 | natron-executor-7 | E9 | F67 |  | [M1084-material-node-viewing.md](PLAN/MILESTONES/M1084-material-node-viewing.md) |
 | M1085 | Bake Shader Outputs | todo | M1084 |  | E9 |  |  | [M1085-bake-shader-outputs.md](PLAN/MILESTONES/M1085-bake-shader-outputs.md) |
-| M1096 | Gate Flakes Round 4 | doing | M1015 | natron-executor-4 | E14 |  |  | [M1096-gate-flakes-round-4.md](PLAN/MILESTONES/M1096-gate-flakes-round-4.md) |
+| M1096 | Gate Flakes Round 4 | done | M1015 | natron-executor-4 | E14 |  |  | [M1096-gate-flakes-round-4.md](PLAN/MILESTONES/M1096-gate-flakes-round-4.md) |
 | M1086 | Fresh File Stamps For New Readers | done | - | natron-executor-3 | E14 | F58 |  | [M1086-fresh-file-stamps-for-new-readers.md](PLAN/MILESTONES/M1086-fresh-file-stamps-for-new-readers.md) |
 | M1088 | StillsCrop Overlay On Served Files | todo | - |  | E29 |  |  | [M1088-stillscrop-overlay-on-served-files.md](PLAN/MILESTONES/M1088-stillscrop-overlay-on-served-files.md) |
 | M1087 | Raw Grade | todo | - |  | E29 |  |  | [M1087-raw-grade.md](PLAN/MILESTONES/M1087-raw-grade.md) |
@@ -1178,7 +1178,7 @@ future core work has solid ground to build on.
 | M1108 | FFmpeg In The Build | todo | - |  | E3 |  |  | [M1108-ffmpeg-in-the-build.md](PLAN/MILESTONES/M1108-ffmpeg-in-the-build.md) |
 | M1109 | Movie Files In Read | todo | M1108 |  | E3 |  |  | [M1109-movie-files-in-read.md](PLAN/MILESTONES/M1109-movie-files-in-read.md) |
 | M1110 | GPU Movie Decode | todo | M1109 |  | E3 |  |  | [M1110-gpu-movie-decode.md](PLAN/MILESTONES/M1110-gpu-movie-decode.md) |
-| M1111 | m404 Seek GUI Stall | doing | M1015 | natron-executor-4 |  |  |  | [M1111-m404-seek-gui-stall.md](PLAN/MILESTONES/M1111-m404-seek-gui-stall.md) |
+| M1111 | m404 Seek GUI Stall | done | M1015 | natron-executor-4 |  |  |  | [M1111-m404-seek-gui-stall.md](PLAN/MILESTONES/M1111-m404-seek-gui-stall.md) |
 | M1112 | Spherical Projection Convert | todo |  |  |  |  |  | [M1112-spherical-projection-convert.md](PLAN/MILESTONES/M1112-spherical-projection-convert.md) |
 | M1117 | Geometry Cache Keeps Node Warnings | todo |  |  |  |  |  | [M1117-geometry-cache-keeps-node-warnings.md](PLAN/MILESTONES/M1117-geometry-cache-keeps-node-warnings.md) |
 | M1118 | Animated Geometry In Components And Empty Frames | todo |  |  |  |  |  | [M1118-animated-geometry-in-components.md](PLAN/MILESTONES/M1118-animated-geometry-in-components.md) |
@@ -1235,7 +1235,7 @@ future core work has solid ground to build on.
 | M1170 | Set Overlay Key Memo And Cycle Key | todo |  |  |  |  |  | [M1170-set-overlay-key-memo-and-cycle-key.md](PLAN/MILESTONES/M1170-set-overlay-key-memo-and-cycle-key.md) |
 | M1171 | Reset Keeps Other Projects' Stamps | todo |  |  |  |  |  | [M1171-reset-keeps-other-projects-stamps.md](PLAN/MILESTONES/M1171-reset-keeps-other-projects-stamps.md) |
 | M1172 | GUI Scripts Read Time-Sampled Geometry | doing | - | natron-executor-4 |  |  |  | [M1172-gui-scripts-read-time-sampled-geometry.md](PLAN/MILESTONES/M1172-gui-scripts-read-time-sampled-geometry.md) |
-| M1168 | Gate Flakes Round 5 | todo |  |  |  |  |  | [M1168-gate-flakes-round-5.md](PLAN/MILESTONES/M1168-gate-flakes-round-5.md) |
+| M1168 | Gate Flakes Round 5 | doing |  | natron-executor-4 |  |  |  | [M1168-gate-flakes-round-5.md](PLAN/MILESTONES/M1168-gate-flakes-round-5.md) |
 
 # Epics
 

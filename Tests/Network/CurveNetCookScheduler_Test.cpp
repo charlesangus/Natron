@@ -621,7 +621,8 @@ TEST_F(CurveNetCookSchedulerTest, EditCancelsAndLatestWins)
     ASSERT_TRUE(pumpUntil([&]() { return (gate->started() == 2) && (gate->cancelled() == 1); }));
     gainOf(node)->setValue(3.);
     gainOf(node)->setValue(4.);
-    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+    // The second cook, superseded, need not have returned by the time the last one publishes.
+    ASSERT_TRUE(pumpUntil([&]() { return isSettled(node); }));
 
     EXPECT_EQ(4., firstSample(node));
     EXPECT_EQ(2, gate->cancelled());

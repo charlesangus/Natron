@@ -5149,6 +5149,8 @@ TEST_F(USDRenderFirstRenderTest, TheFirstWriteRenderHasTheFormatTheSettingsName)
     NodePtr settings;
     NodePtr node = createRender(kFixture, &settings);
     ASSERT_TRUE(node != nullptr);
+    // The settings prim names Storm by default, which needs an OpenGL context the test hosts lack.
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
     bool cachedAtConnect = false;
     NodePtr writer;
     {

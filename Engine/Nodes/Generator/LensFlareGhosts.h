@@ -304,6 +304,8 @@ struct GhostMesh {
     double triangleArea = 0.;
     // GhostGrid::sourceJacobian.
     std::array<double, 4> sourceJacobian { 0., 0., 0., 0. };
+    // The settings the triangles were weighed with.
+    TriangleSettings triangleSettings;
     // Per grid vertex, empty for none known: bit 2w is set when a kept triangle healthy at wavelength
     // w (triangleHealthy) has the vertex as a corner and runs anticlockwise on the sensor, bit 2w + 1
     // when one runs clockwise, for the first kOrientationWavelengths wavelengths. A vertex with both

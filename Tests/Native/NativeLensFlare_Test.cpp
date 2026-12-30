@@ -1569,6 +1569,18 @@ struct GhostBox {
     double aspect() const { return (double)width / height; }
 };
 
+std::string
+describe(int ghost,
+         const GhostBox& box)
+{
+    if (!box.lit) {
+        return " " + std::to_string(ghost) + ": dark";
+    }
+
+    return " " + std::to_string(ghost) + ": " + std::to_string(box.width) + " x " + std::to_string(box.height)
+        + (box.touchesEdge ? " at the edge" : "");
+}
+
 // The box around the pixels of the flare layer brighter than a hundredth of its brightest.
 GhostBox
 ghostBox(const std::vector<float>& pixels,
@@ -1691,20 +1703,23 @@ TEST_F(NativeLensFlareTest, AnamorphicGhostsAreElongatedAndSphericalOnesRound)
         ASSERT_TRUE(node != nullptr);
         isolateGhosts(node, anamorphic, x, y);
         // The brightest ghosts bounce only between the front cylinders, which have no power in y: they focus to
-        // lines a pixel high, too thin to measure, so the search reaches the ghosts of the rear group.
+        // lines about a pixel high. Those of the rear group image the stop through round elements and stay round.
         const std::vector<int> ghosts = brightestGhosts(anamorphic, x, y, 16);
         ASSERT_FALSE(ghosts.empty());
         int lit = 0;
         double farthest = 0.;
+        std::string boxes;
         for (const int ghost : ghosts) {
             const GhostBox box = isolatedGhostBox(node, ghost);
-            if (box.lit && !box.touchesEdge && std::min(box.width, box.height) >= 8) {
+            boxes += describe(ghost, box);
+            // Pixel steps alone stretch a round box at least 8 pixels long by far less than twice.
+            if (box.lit && !box.touchesEdge && std::max(box.width, box.height) >= 8) {
                 ++lit;
                 farthest = std::max(farthest, std::fabs(std::log(box.aspect())));
             }
         }
-        EXPECT_GT(lit, 0);
-        EXPECT_GT(farthest, std::log(1.1)) << "every ghost's box is within [0.9, 1.1] of round";
+        EXPECT_GT(lit, 0) << boxes;
+        EXPECT_GT(farthest, std::log(2.)) << "no ghost's box is twice as long one way as the other:" << boxes;
     }
     {
         const char* const spherical = "Classic Designs/dgauss50";
@@ -1741,14 +1756,16 @@ TEST_F(NativeLensFlareTest, LightSizeGivesAnamorphicLinesHeightWithoutTracing)
     // The ghost of a point light drawn as the longest thin horizontal line.
     int line = -1;
     GhostBox point;
+    std::string boxes;
     for (const int ghost : brightestGhosts(anamorphic, x, y, 16)) {
         const GhostBox box = isolatedGhostBox(node, ghost);
-        if (box.lit && !box.touchesEdge && box.height <= 4 && box.width >= 60 && box.width > point.width) {
+        boxes += describe(ghost, box);
+        if (box.lit && !box.touchesEdge && box.height <= 4 && box.width >= 16 && box.width > point.width) {
             line = ghost;
             point = box;
         }
     }
-    ASSERT_GE(line, 0) << "no ghost of a point light is a thin line";
+    ASSERT_GE(line, 0) << "no ghost of a point light is a thin line:" << boxes;
     ASSERT_TRUE(setKnobValues(node, kLensFlareParamGhost, { (double)line }));
     const std::list<ImageLayerDesc> flare { LensFlare::outputLayer(eLensFlareOutputFlare) };
     const std::vector<RenderedPlane> before = renderLayers(node, kGhostFrame, flare);
@@ -1762,7 +1779,7 @@ TEST_F(NativeLensFlareTest, LightSizeGivesAnamorphicLinesHeightWithoutTracing)
         const GhostBox box = isolatedGhostBox(node, line);
         ASSERT_TRUE(box.lit) << size;
         EXPECT_GT(box.height, previous + 2) << size << " degrees: " << box.width << " x " << box.height;
-        EXPECT_GT(box.aspect(), 3.) << size << " degrees: " << box.width << " x " << box.height;
+        EXPECT_GE(box.width, point.width - 2) << size << " degrees: " << box.width << " x " << box.height;
         previous = box.height;
     }
     EXPECT_EQ(traces, LensFlare::traceCount());

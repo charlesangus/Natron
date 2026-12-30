@@ -307,6 +307,11 @@ namespace {
         // GhostMesh::triangleArea times the target pixels per mm squared: the light a triangle
         // carries, as its intensity times its area in target pixels.
         double energy = 0.;
+        // Target pixels per sensor mm, and what triangleHealthy judges with there.
+        double scaleX = 1.;
+        double scaleY = 1.;
+        double triangleArea = 0.;
+        LensFlareGhosts::TriangleSettings triangleSettings;
     };
 
     bool
@@ -331,7 +336,8 @@ namespace {
     }
 
     // The triangle a, b, c widened across its longest edge to the footprint, its centroid kept, at
-    // the even intensity that keeps widening.energy; false when it is already that wide.
+    // the even intensity that keeps widening.energy; false when it is already that wide, or when
+    // triangleHealthy keeps all its light and the light's disc is no wider than one footprint.
     bool
     widen(const Vertex& a,
           const Vertex& b,
@@ -371,6 +377,16 @@ namespace {
         const double footprint = std::max(widening.footprint, 2. * across);
         if (!(height < footprint)) {
             return false;
+        }
+        // A healthy mesh already tiles its light. Widening its sub-pixel triangles would overlap
+        // them, and the longest edge, which rounding picks between equal edges, would then move
+        // light between pixels.
+        if (!(2. * across > widening.footprint)) {
+            const LensFlareGhosts::Vec2 pq { (q.px - p.px) / widening.scaleX, (q.py - p.py) / widening.scaleY };
+            const LensFlareGhosts::Vec2 pr { (r.px - p.px) / widening.scaleX, (r.py - p.py) / widening.scaleY };
+            if (LensFlareGhosts::triangleHealthy(LensFlareGhosts::Vec2 { 0., 0. }, pq, pr, widening.triangleArea, widening.triangleSettings)) {
+                return false;
+            }
         }
         const double grow = footprint - height;
         const float intensity = (float)(widening.energy / (0.5 * length * footprint));
@@ -557,6 +573,10 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
             }
             shape.footprint = (double)factor;
             shape.energy = mesh.triangleArea * std::fabs(map.sx * map.sy);
+            shape.scaleX = map.sx;
+            shape.scaleY = map.sy;
+            shape.triangleArea = mesh.triangleArea;
+            shape.triangleSettings = mesh.triangleSettings;
         }
 
         for (int s = 0; s < samples; ++s) {

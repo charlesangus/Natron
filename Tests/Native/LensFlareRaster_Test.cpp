@@ -522,6 +522,20 @@ TEST(LensFlareRaster, WideTrianglesAreNotWidened)
     EXPECT_EQ(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)), 0);
 }
 
+TEST(LensFlareRaster, HealthyTrianglesFinerThanAPixelAreNotWidened)
+{
+    // Triangles about 0.4 pixels across that keep the area they started with.
+    const double radius = 3.;
+    const int divisions = 8;
+    const GhostMesh plain = discAt(0, 40.3, 51.7, radius, divisions);
+    GhostMesh carried = plain;
+    carried.triangleArea = DiscMesh::triangleArea(radius, divisions);
+    const std::vector<float> a = render({ plain }, unitSettings());
+    const std::vector<float> b = render({ carried }, unitSettings());
+    EXPECT_GT(channelSum(a, 0), 0.);
+    EXPECT_EQ(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)), 0);
+}
+
 TEST(LensFlareRaster, FoldsAreNotWidened)
 {
     RasterSettings settings = unitSettings();

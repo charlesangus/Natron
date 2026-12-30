@@ -1128,6 +1128,7 @@ buildGhostMesh(const GhostGrid& grid,
 
     mesh.triangleArea = originalArea;
     mesh.sourceJacobian = grid.sourceJacobian;
+    mesh.triangleSettings = settings;
 
     std::vector<std::vector<float>> triangleIntensities(wavelengthCount, std::vector<float>(triangles.size(), 0.f));
     std::vector<char> kept(triangles.size(), 0);

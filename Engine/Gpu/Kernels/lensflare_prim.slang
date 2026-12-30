@@ -93,22 +93,6 @@ float triangleIntensity(float2 a, float2 b, float2 c, float originalArea, float 
     return intensity * fade;
 }
 
-// LensFlareGhosts::triangleHealthy.
-bool triangleHealthy(float2 a, float2 b, float2 c, float originalArea, float minArea, float minSliver)
-{
-    const float area = abs(doubleArea(a, b, c)) / 2.0;
-    if (!(area > 0.0) || area < minArea * originalArea)
-    {
-        return false;
-    }
-    const float2 ab = b - a;
-    const float2 bc = c - b;
-    const float2 ca = a - c;
-    const float squares = dot(ab, ab) + dot(bc, bc) + dot(ca, ca);
-    const float quality = squares > 0.0 ? 4.0 * 1.73205080756887729 * area / squares : 0.0;
-    return quality >= minSliver;
-}
-
 // LensFlareGhosts::kOrientationWavelengths: two bits each in a uint.
 static const uint kOrientationWavelengths = 16;
 

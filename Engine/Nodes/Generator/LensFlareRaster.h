@@ -123,7 +123,9 @@ bool sampleColours(const std::vector<double>& tracedNm,
 // triangle and, between traced wavelengths, blended by the sample's position. Sensor positions map
 // to pixels through the film of settings. A filled triangle of a mesh with a triangleArea that is
 // thinner across its longest edge than its footprint, and has no corner on a fold of the image
-// (GhostMesh::orientations) at the sample's traced wavelengths, is drawn widened to that footprint
+// (GhostMesh::orientations) at the sample's traced wavelengths, and either loses light to
+// LensFlareGhosts::triangleHealthy under the mesh's triangleSettings or images a light disc wider
+// than one output pixel across that edge, is drawn widened to that footprint
 // about its centroid instead, at the even intensity that keeps the light its grid triangle carries:
 // the footprint is one output pixel, or the light's disc (lightSize) mapped through the mesh's
 // sourceJacobian and measured across that edge when larger. A mesh whose wavelength count does not

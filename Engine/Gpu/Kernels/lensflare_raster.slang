@@ -382,7 +382,8 @@ float finiteOrZero(float x)
 }
 
 // LensFlareRaster's widen for corner `corner` of the triangle a, b, c: false when the triangle is already as wide
-// as its footprint or a widened corner leaves the guard band, else the corner's snapped position and the even
+// as its footprint, keeps all its light under triangleHealthy with a light disc no wider than the minimum footprint,
+// or a widened corner leaves the guard band, else the corner's snapped position and the even
 // intensity that keeps the triangle's light.
 bool widenCorner(RasterVertex a, RasterVertex b, RasterVertex c, uint corner, GhostJob job, out float2 snapped,
                  out float intensity)
@@ -433,6 +434,15 @@ bool widenCorner(RasterVertex a, RasterVertex b, RasterVertex c, uint corner, Gh
     if (!(height < footprint))
     {
         return false;
+    }
+    if (!(2.0 * across > pass.minFootprint))
+    {
+        const float2 scale = float2(sx, sy);
+        if (triangleHealthy(float2(0.0, 0.0), pq / scale, pr / scale, job.triangleArea, header[0].minArea,
+                            header[0].minSliver))
+        {
+            return false;
+        }
     }
     const float grow = footprint - height;
     for (int i = 0; i < 3; ++i)

@@ -156,6 +156,17 @@ struct ViewerTabPrivate
     Button* shaderViewEnvironmentBrowse = nullptr;
     Label* shaderViewRotationLabel = nullptr;
     SpinBox* shaderViewRotation = nullptr;
+    Label* shaderViewTiltLabel = nullptr;
+    SpinBox* shaderViewTilt = nullptr;
+    Button* shaderViewResetLights = nullptr;
+    // Whether a plain drag turns the lights, as the shader view row last showed.
+    bool shaderLightsDraggable = false;
+    // A drag of the shader view's lights in the viewer: its undo gesture, whether it turned draft
+    // rendering on, and the values it started from.
+    UndoGesture shaderLightsGesture;
+    bool shaderLightsDraft = false;
+    double shaderLightsRotationOnPress = 0.;
+    double shaderLightsTiltOnPress = 0.;
     // Which bars the user shows, saved with the viewer; the 2D flags apply while it shows an image.
     Serialization::ViewerBarsSerialization bars;
     QAction* toggleToolBarAction;

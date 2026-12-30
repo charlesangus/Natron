@@ -171,7 +171,8 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamShaderUdimAll,
     kViewerParamShaderSize,
     kViewerParamShaderEnvironment,
-    kViewerParamShaderEnvironmentRotation,
+    kViewerParamShaderLightRotation,
+    kViewerParamShaderLightTilt,
 };
 
 bool
@@ -2264,7 +2265,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         refreshPlateControls();
     } else if ((name == kViewerParamShaderShape) || (name == kViewerParamShaderRenderer) || (name == kViewerParamShaderResolution) || (name == kViewerParamShaderSamples)
                || (name == kViewerParamShaderUdimTile) || (name == kViewerParamShaderUdimAll) || (name == kViewerParamShaderSize) || (name == kViewerParamShaderEnvironment)
-               || (name == kViewerParamShaderEnvironmentRotation)) {
+               || (name == kViewerParamShaderLightRotation) || (name == kViewerParamShaderLightTilt)) {
         refreshShaderViewRow();
     }
 }
@@ -2403,8 +2404,16 @@ ViewerTab::createShaderViewRow()
     layout->addWidget(_imp->shaderViewEnvironmentBrowse);
     QObject::connect(_imp->shaderViewEnvironmentBrowse, &QAbstractButton::clicked, this, [this]() { browseShaderViewEnvironment(); });
 
-    _imp->shaderViewRotationLabel = addLabel(tr("Environment Rotation"), kViewerParamShaderEnvironmentRotation);
-    _imp->shaderViewRotation = addNumber(kViewerParamShaderEnvironmentRotation, tr("Environment Rotation"), false, -DBL_MAX, DBL_MAX);
+    _imp->shaderViewRotationLabel = addLabel(tr("Light Rotation"), kViewerParamShaderLightRotation);
+    _imp->shaderViewRotation = addNumber(kViewerParamShaderLightRotation, tr("Light Rotation"), false, -DBL_MAX, DBL_MAX);
+    _imp->shaderViewTiltLabel = addLabel(tr("Light Tilt"), kViewerParamShaderLightTilt);
+    _imp->shaderViewTilt = addNumber(kViewerParamShaderLightTilt, tr("Light Tilt"), false, -90., 90.);
+    _imp->shaderViewResetLights = new Button(tr("Reset Lights"), row);
+    _imp->shaderViewResetLights->setObjectName(QString::fromUtf8("resetLights"));
+    _imp->shaderViewResetLights->setFocusPolicy(Qt::NoFocus);
+    _imp->shaderViewResetLights->setToolTip(tr("Sets Light Rotation and Light Tilt back to 0. Double-clicking the viewer does the same."));
+    layout->addWidget(_imp->shaderViewResetLights);
+    QObject::connect(_imp->shaderViewResetLights, &QAbstractButton::clicked, this, [this]() { resetShaderLights(); });
     layout->addStretch();
 
     row->hide();
@@ -2436,13 +2445,15 @@ ViewerTab::browseShaderViewEnvironment()
 void
 ViewerTab::refreshShaderViewRow()
 {
+    _imp->shaderLightsDraggable = false;
     if (!_imp->shaderViewRow || !_imp->viewerNode) {
         return;
     }
     const ViewerInstance::ShaderViewInfo info = _imp->viewerNode->getActiveShaderViewInfo();
+    _imp->shaderLightsDraggable = info.shown && info.lit;
     QSignalBlocker b0(_imp->shaderViewShape), b1(_imp->shaderViewRenderer), b2(_imp->shaderViewResolution), b3(_imp->shaderViewSamples);
     QSignalBlocker b4(_imp->shaderViewUdimTile), b5(_imp->shaderViewUdimAll), b6(_imp->shaderViewSize), b7(_imp->shaderViewEnvironment);
-    QSignalBlocker b8(_imp->shaderViewRotation);
+    QSignalBlocker b8(_imp->shaderViewRotation), b9(_imp->shaderViewTilt);
 
     const int shape = _imp->viewerValue<int>(kViewerParamShaderShape, 0);
     _imp->shaderViewShape->setCurrentIndex_no_emit(shape);
@@ -2456,7 +2467,8 @@ ViewerTab::refreshShaderViewRow()
     showNumber(_imp->shaderViewSamples, _imp->viewerValue<int>(kViewerParamShaderSamples, 64));
     showNumber(_imp->shaderViewUdimTile, _imp->viewerValue<int>(kViewerParamShaderUdimTile, 1001));
     showNumber(_imp->shaderViewSize, _imp->viewerValue<double>(kViewerParamShaderSize, 1.));
-    showNumber(_imp->shaderViewRotation, _imp->viewerValue<double>(kViewerParamShaderEnvironmentRotation, 0.));
+    showNumber(_imp->shaderViewRotation, _imp->viewerValue<double>(kViewerParamShaderLightRotation, 0.));
+    showNumber(_imp->shaderViewTilt, _imp->viewerValue<double>(kViewerParamShaderLightTilt, 0.));
     const bool udimAll = _imp->viewerValue<bool>(kViewerParamShaderUdimAll, false);
     _imp->shaderViewUdimAll->setChecked(udimAll);
     const QString environment = QString::fromStdString(_imp->viewerValue<std::string>(kViewerParamShaderEnvironment, std::string()));
@@ -2471,7 +2483,8 @@ ViewerTab::refreshShaderViewRow()
         w->setEnabled(info.materialX);
     }
     for (QWidget* w : std::initializer_list<QWidget*> { _imp->shaderViewEnvironmentLabel, _imp->shaderViewEnvironment, _imp->shaderViewEnvironmentBrowse,
-                                                        _imp->shaderViewRotationLabel, _imp->shaderViewRotation }) {
+                                                        _imp->shaderViewRotationLabel, _imp->shaderViewRotation, _imp->shaderViewTiltLabel,
+                                                        _imp->shaderViewTilt, _imp->shaderViewResetLights }) {
         w->setEnabled(info.lit);
     }
     _imp->shaderViewRow->setProperty("natronShaderViewMaterialX", info.materialX);
@@ -2479,6 +2492,75 @@ ViewerTab::refreshShaderViewRow()
     if (_imp->shaderViewRow->isVisibleTo(this) != info.shown) {
         _imp->shaderViewRow->setVisible(info.shown);
     }
+}
+
+bool
+ViewerTab::canDragShaderLights() const
+{
+    return _imp->shaderLightsDraggable;
+}
+
+void
+ViewerTab::beginShaderLightsDrag()
+{
+    endShaderLightsDrag();
+    _imp->shaderLightsGesture.begin();
+    _imp->shaderLightsRotationOnPress = _imp->viewerValue<double>(kViewerParamShaderLightRotation, 0.);
+    _imp->shaderLightsTiltOnPress = _imp->viewerValue<double>(kViewerParamShaderLightTilt, 0.);
+}
+
+void
+ViewerTab::dragShaderLights(double dx,
+                            double dy)
+{
+    if (!_imp->shaderLightsGesture.isOpen()) {
+        return;
+    }
+    const double degreesPerPixel = 0.5;
+    const double rotation = _imp->shaderLightsRotationOnPress + degreesPerPixel * dx;
+    const double tilt = std::clamp(_imp->shaderLightsTiltOnPress + degreesPerPixel * dy, -90., 90.);
+    // Without draft, every move aborts the render still running, and none finishes until the drag stops.
+    if (getGui() && !_imp->shaderLightsDraft) {
+        _imp->shaderLightsDraft = true;
+        getGui()->setDraftRenderEnabled(true);
+    }
+    editViewerKnobs(tr("Rotate Lights"), [this, rotation, tilt]() {
+        _imp->setViewerValue<double>(kViewerParamShaderLightRotation, rotation);
+        _imp->setViewerValue<double>(kViewerParamShaderLightTilt, tilt); }, _imp->shaderLightsGesture.key());
+}
+
+void
+ViewerTab::endShaderLightsDrag()
+{
+    if (!_imp->shaderLightsGesture.isOpen()) {
+        return;
+    }
+    _imp->shaderLightsGesture.end();
+    const bool moved = _imp->shaderLightsDraft;
+    _imp->shaderLightsDraft = false;
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    if (moved) {
+        gui->setDraftRenderEnabled(false);
+    }
+    // A draft frame can be at a coarser mipmap level than the settled one.
+    if (moved && _imp->viewerNode && appPTR->getCurrentSettings()->isAutoProxyEnabled()) {
+        _imp->viewerNode->renderCurrentFrame(true);
+    }
+}
+
+void
+ViewerTab::resetShaderLights()
+{
+    if ((_imp->viewerValue<double>(kViewerParamShaderLightRotation, 0.) == 0.) && (_imp->viewerValue<double>(kViewerParamShaderLightTilt, 0.) == 0.)) {
+        return;
+    }
+    editViewerKnobs(tr("Reset Lights"), [this]() {
+        _imp->setViewerValue<double>(kViewerParamShaderLightRotation, 0.);
+        _imp->setViewerValue<double>(kViewerParamShaderLightTilt, 0.);
+    });
 }
 
 void

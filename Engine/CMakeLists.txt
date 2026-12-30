@@ -433,6 +433,12 @@ set(NatronEngine_NOISE_PROFILES_JSON ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Filter/da
 configure_file(${NatronEngine_NOISE_PROFILES_JSON} ${CMAKE_BINARY_DIR}/Resources/darktable/noiseprofiles.json COPYONLY)
 install(FILES ${NatronEngine_NOISE_PROFILES_JSON} DESTINATION Resources/darktable)
 
+# The Shader View's shader ball, built by tools/shaders/make_shader_ball.py and referenced at run
+# time from <bin>/../Resources/shaderball.
+set(NatronEngine_SHADER_BALL_USDC ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/Shaders/data/standard_shader_ball.usdc)
+configure_file(${NatronEngine_SHADER_BALL_USDC} ${CMAKE_BINARY_DIR}/Resources/shaderball/standard_shader_ball.usdc COPYONLY)
+install(FILES ${NatronEngine_SHADER_BALL_USDC} DESTINATION Resources/shaderball)
+
 # Some Linux dependencies (notably Qt) can expose the distribution FreeType
 # before this static library's transitive link interface is expanded.  The
 # ASWF image also provides HarfBuzz and a newer, ABI-compatible FreeType under

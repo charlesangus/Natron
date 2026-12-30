@@ -98,6 +98,8 @@ enum MouseStateEnum {
     eMouseStateDraggingWipeMixHandle,
     eMouseStateRotatingWipeHandle,
     eMouseStateZoomingImage,
+    // A plain left drag on a lit shader view turns its lights.
+    eMouseStateRotatingShaderLights,
     // A press waits for its overlay's pen map: the gesture's motions and release are queued.
     eMouseStateHeldForOverlayMap,
     eMouseStateUndefined

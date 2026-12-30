@@ -122,7 +122,8 @@
 #define kViewerParamShaderUdimAll "udimAll"
 #define kViewerParamShaderSize "size"
 #define kViewerParamShaderEnvironment "environment"
-#define kViewerParamShaderEnvironmentRotation "environmentRotation"
+#define kViewerParamShaderLightRotation "lightRotation"
+#define kViewerParamShaderLightTilt "lightTilt"
 
 NATRON_NAMESPACE_ENTER
 

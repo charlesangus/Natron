@@ -20,6 +20,7 @@
 #include "ShaderView.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <deque>
 #include <list>
@@ -479,7 +480,9 @@ ShaderViewRender::initializeKnobs()
     shape->setName(kShaderViewParamShape);
     shape->setHintToolTip(tr("What the shader is shown on. Tile is a flat square filling the image, showing a "
                              "value or pattern exactly at each pixel. Sphere and Shader Ball show it on a "
-                             "curved surface."));
+                             "curved surface; the Shader Ball is the ASWF Standard Shader Ball. Lit, it stands on a "
+                             "checkered ground and shows its grey core, base and subsurface bars, which keep their "
+                             "own neutral look."));
     shape->populateChoices(std::vector<ChoiceOption> {
         ChoiceOption(kShaderViewShapeTile, tr("Tile").toStdString(), ""),
         ChoiceOption(kShaderViewShapeSphere, tr("Sphere").toStdString(), ""),
@@ -570,15 +573,28 @@ ShaderViewRender::initializeKnobs()
     page->addKnob(environment);
     _environment = environment;
 
-    KnobDoublePtr environmentRotation = createKnob<KnobDouble>(tr("Environment Rotation"));
-    environmentRotation->setName(kShaderViewParamEnvironmentRotation);
-    environmentRotation->setHintToolTip(tr("The lighting's rotation about the up axis, in degrees."));
-    environmentRotation->setDisplayMinimum(-180.);
-    environmentRotation->setDisplayMaximum(180.);
-    environmentRotation->setDefaultValue(0.);
-    environmentRotation->setAnimationEnabled(false);
-    page->addKnob(environmentRotation);
-    _environmentRotation = environmentRotation;
+    KnobDoublePtr lightRotation = createKnob<KnobDouble>(tr("Light Rotation"));
+    lightRotation->setName(kShaderViewParamLightRotation);
+    lightRotation->setHintToolTip(tr("The lights' turn about the up axis, in degrees; drag in the viewer to set it."));
+    lightRotation->setDisplayMinimum(-180.);
+    lightRotation->setDisplayMaximum(180.);
+    lightRotation->setDefaultValue(0.);
+    lightRotation->setAnimationEnabled(false);
+    page->addKnob(lightRotation);
+    _lightRotation = lightRotation;
+
+    KnobDoublePtr lightTilt = createKnob<KnobDouble>(tr("Light Tilt"));
+    lightTilt->setName(kShaderViewParamLightTilt);
+    lightTilt->setHintToolTip(tr("The lights' tilt towards or away from the camera, in degrees; drag up or down in the "
+                                 "viewer to set it."));
+    lightTilt->setMinimum(-90.);
+    lightTilt->setMaximum(90.);
+    lightTilt->setDisplayMinimum(-90.);
+    lightTilt->setDisplayMaximum(90.);
+    lightTilt->setDefaultValue(0.);
+    lightTilt->setAnimationEnabled(false);
+    page->addKnob(lightTilt);
+    _lightTilt = lightTilt;
 
     KnobBoolPtr pauseRefinement = createKnob<KnobBool>(tr("Pause Refinement"));
     pauseRefinement->setName(kShaderViewParamPauseRefinement);
@@ -979,7 +995,8 @@ ShaderViewRender::prepare(const std::string& output,
     const KnobIntPtr udimKnob = _udimTile.lock();
     const KnobDoublePtr sizeKnob = _size.lock();
     const KnobFilePtr environmentKnob = _environment.lock();
-    const KnobDoublePtr rotationKnob = _environmentRotation.lock();
+    const KnobDoublePtr rotationKnob = _lightRotation.lock();
+    const KnobDoublePtr tiltKnob = _lightTilt.lock();
     const int shapeIndex = shapeKnob ? shapeKnob->getValue() : 0;
     const ShaderView::ShapeEnum shape = (shapeIndex == 1) ? ShaderView::eShapeSphere : (shapeIndex == 2) ? ShaderView::eShapeShaderBall
                                                                                                          : ShaderView::eShapeTile;
@@ -1058,7 +1075,8 @@ ShaderViewRender::prepare(const std::string& output,
     settings.udimTiles = gridTiles;
     settings.lit = setup->lit;
     settings.environmentPath = SceneNodeAuthoring::getAnchoredFilePath(environmentKnob);
-    settings.environmentRotation = rotationKnob ? rotationKnob->getValue() : 0.;
+    settings.lightRotation = rotationKnob ? rotationKnob->getValue() : 0.;
+    settings.lightTilt = tiltKnob ? tiltKnob->getValue() : 0.;
 
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
@@ -1079,6 +1097,8 @@ ShaderViewRender::prepare(const std::string& output,
 
             return false;
         }
+        // Only an unlit view is negated, and only a lit one has neutral prims.
+        assert(!negated || scene.neutralPaths.empty());
         const PXR_NS::SdfPath materialPath = scene.root.AppendChild(PXR_NS::TfToken(kMaterialName));
         ShaderView::NodeView authored;
         std::vector<std::string> gathered;

@@ -39,6 +39,11 @@ extern const char* const kCameraName;
 extern const char* const kLightsName;
 extern const char* const kDomeName;
 extern const char* const kKeyName;
+extern const char* const kCoreName;
+extern const char* const kBaseName;
+extern const char* const kBarsName;
+extern const char* const kGroundName;
+extern const char* const kNeutralMaterialName;
 // The primvars the shape authors besides its normals, all vertex-interpolated.
 extern const char* const kStPrimvar;
 extern const char* const kTangentsPrimvar;
@@ -51,12 +56,24 @@ extern const float kKeyAngle;
 extern const float kEnvironmentIntensity;
 // The vertical (and, the image being square, horizontal) field of view of the perspective camera.
 extern const double kFieldOfView;
+// The shader ball's sphere radius and the height of its centre above the ground, in scene units at Size 1.
+extern const double kShaderBallRadius;
+extern const double kShaderBallCenter;
+// The bundled shader ball's prim, holding the meshes named below, Y up, its base on y = 0.
+extern const char* const kShaderBallPrim;
+extern const char* const kShaderBallSurfaceName;
+extern const char* const kShaderBallCoreName;
+extern const char* const kShaderBallBaseName;
+extern const char* const kShaderBallBarsName;
 
 enum ShapeEnum {
     // A 0-1 UV square facing an orthographic camera that frames it exactly.
     eShapeTile = 0,
     eShapeSphere,
-    // A ball with a slice cut out of its top, standing on a pedestal with rounded edges.
+    /**
+     * The bundled Standard Shader Ball's test surface. Lit, it also gets the ball's grey core, base
+     * and subsurface bars, and stands on a ground disc with a two-tone grid.
+     **/
     eShapeShaderBall,
 };
 
@@ -76,8 +93,9 @@ struct SceneSettings {
     bool lit = false;
     // The latlong image the dome shows when lit; empty for the neutral dome and the key light.
     std::string environmentPath;
-    // The dome's rotation about the up axis, in degrees.
-    double environmentRotation = 0.;
+    // The lights' turn about the up axis, then their tilt about the camera's horizontal axis, in degrees.
+    double lightRotation = 0.;
+    double lightTilt = 0.;
     // The tile's quads along each side, enough to displace.
     int tileSubdivisions = 64;
 };
@@ -89,6 +107,8 @@ struct Scene {
     PXR_NS::SdfPathVector bindingPaths;
     // The lights authored, none when unlit.
     PXR_NS::SdfPathVector lights;
+    // The lit shader ball's core, base, bars, ground and the fixed material they are bound to; not in bindingPaths.
+    PXR_NS::SdfPathVector neutralPaths;
     // What udimTile adds to the shape's st; zero for a grid of udimTiles, whose st are the tiles' own.
     PXR_NS::GfVec2f stOffset;
     // The camera's frustum for an image of the shape's aspect: square, or a grid's columns by rows.
@@ -114,11 +134,21 @@ UdimGrid udimGrid(const std::vector<int>& tiles);
 bool udimOffset(int udimTile, PXR_NS::GfVec2f* offset);
 
 /**
+ * @brief <directory of the running executable>/../Resources/shaderball/standard_shader_ball.usdc,
+ * where the build tree and the bundle both put it, or an empty string when no file is there.
+ **/
+std::string shaderBallPath();
+
+/**
  * @brief Authors the scene that views a material on settings.shape at the edit target of stage, Y up:
- * the shape under kRootPath with normals, tangents and an st primvar laid out without overlap in
- * 0-1 then offset to settings.udimTile, a camera framing it for a square image, and the lights when
- * settings.lit. A Tile with settings.udimTiles is a grid of squares instead, framed whole. Returns false, adding to warnings why, when the settings are out of range or USD
- * cannot author the scene; out holds as much of it as was built.
+ * the shape under kRootPath with normals, tangents and an st primvar in 0-1 offset to
+ * settings.udimTile, a camera framing it for a square image, and the lights when settings.lit. The
+ * Tile's and Sphere's st are vertex-interpolated and laid out without overlap; a Tile with
+ * settings.udimTiles is a grid of squares instead, framed whole. The Shader Ball references the
+ * bundled ball's test surface, with faceVarying st; lit, it also references the ball's core, base
+ * and bars and gets a ground, whose st stay in 0-1. The camera frames the whole ball, lit or not.
+ * Returns false, adding to warnings why, when the settings are out of range, the bundled ball
+ * cannot be read, or USD cannot author the scene; out holds as much of it as was built.
  **/
 bool authorScene(const SceneSettings& settings,
                  const PXR_NS::UsdStageRefPtr& stage,

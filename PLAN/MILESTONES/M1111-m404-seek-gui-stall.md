@@ -52,13 +52,13 @@ Follow-up from M1015 - Gate Flakes Round 3. With the kept-frame sync fixed (a226
   - size: M
   - depends: M1111.P1.T2
 
-**Verification gate:** P1: one GUI-only rerun from an existing build. Fix: one remote gate with `--gui Tests/gui/m404_geo_solver.py`; [seek] and [cancel] stall checks pass at 100 ms on the first try, no StallMonitor stall >= 100 ms in either section.
-
 - [ ] M1111.P2.T6 Keep Storm frames from blocking main-thread presents on software GL
   - files: Gui/SceneViewport.cpp (render thread ~15200; fence/compose ~16214, 17795, 23075), Tests/gui/m404_geo_solver.py
   - approach: first A/B the cause cheaply (one GUI-only --from-run rerun with the skydome pass off or LP_NUM_THREADS=1 via the env file). Then fix: (b) skip HdxSkydomeTask when no dome light needs it, the cheap llvmpipe cost cut; and/or (a) pace render-thread submits while a main-thread repaint is pending, so Storm does not queue a frame ahead of the window swap. Keep the 100 ms bound.
   - verify: m404's stall log shows no main-thread stall >= 50 ms with glXSwapBuffers in [seek] or [cancel]; native gap under 100 ms; m404 passes in the gate.
   - size: L
+
+**Verification gate:** P1: one GUI-only rerun from an existing build. Fix: one remote gate with `--gui Tests/gui/m404_geo_solver.py`; [seek] and [cancel] stall checks pass at 100 ms on the first try, no StallMonitor stall >= 100 ms in either section.
 
 ## Decisions
 - Claimed 2026-12-27 by natron-executor-4 after M1015 merged. The [seek] heartbeat window spans the jump, the 3 s cook and the seek back, so the 119 ms gap is not yet attributed; existing StallMonitor (Gui/StallMonitor.h) and the native MainHeartbeat are used to attribute it on CI before any fix.

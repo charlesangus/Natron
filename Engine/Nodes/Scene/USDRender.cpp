@@ -1372,7 +1372,6 @@ USDRender::getSettingsSummary(double time,
         return readSettingsSummary(hash, time, view);
     }
     const_cast<USDRender*>(this)->markOutputMetadataProvisional();
-    const_cast<USDRender*>(this)->markActionResultsProvisional();
     if (post) {
         postSettingsRead(hash);
     }

@@ -5085,16 +5085,10 @@ protected:
         USDRenderAovTest::TearDown();
     }
 
-    /**
-     * Connects a native Write writing path to node and returns it, null after a gtest failure.
-     * *cachedAtConnect tells whether the main thread's answer to the connection was kept in node's
-     * actions cache.
-     **/
+    // Connects a native Write writing path to node and returns it, null after a gtest failure.
     NodePtr connectWriter(const NodePtr& node,
-                          const std::string& path,
-                          bool* cachedAtConnect)
+                          const std::string& path)
     {
-        *cachedAtConnect = false;
         NodePtr writer = createNativeWriter(path);
         if (!writer) {
             ADD_FAILURE() << "no native Write";
@@ -5102,10 +5096,23 @@ protected:
             return NodePtr();
         }
         connectNodes(node, writer, 0, true);
-        const double time = getApp()->getTimeLine()->currentFrame();
-        *cachedAtConnect = node->getEffectInstance()->hasMetadataInCache(node->getHashValue(), time, ViewIdx(0));
 
         return writer;
+    }
+
+    /**
+     * Asks the metadata of node at frame 1 on the main thread and tells whether that answer was
+     * kept in the actions cache. Probed under the very hash getMetadata() derived under, so
+     * that a kept answer is never missed for a key that differs from the one it was stored at.
+     **/
+    static bool mainThreadMetadataKept(const NodePtr& node)
+    {
+        U64 hash = 0;
+        const NodeMetadataConstPtr metadata = node->getEffectInstance()->getMetadata(1., ViewIdx(0), &hash);
+        EXPECT_TRUE(metadata != nullptr);
+        EXPECT_NE(0u, hash) << "the metadata answer was never validated";
+
+        return node->getEffectInstance()->hasMetadataInCache(hash, 1., ViewIdx(0));
     }
 
     // Renders frame 1 of writer blocking and returns the format a Read of path gives; empty after a gtest failure.
@@ -5151,20 +5158,21 @@ TEST_F(USDRenderFirstRenderTest, TheFirstWriteRenderHasTheFormatTheSettingsName)
     ASSERT_TRUE(node != nullptr);
     // The settings prim names Storm by default, which needs an OpenGL context the test hosts lack.
     ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
-    bool cachedAtConnect = false;
     NodePtr writer;
     {
-        // No read of these settings ends before the connection asks.
+        // No read of these settings ends before the connection and the probe ask.
         SceneWorker::InteractiveRender holdSettingsReads;
         ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 320, 180));
-        writer = connectWriter(node, path, &cachedAtConnect);
+        writer = connectWriter(node, path);
         ASSERT_TRUE(writer != nullptr);
+        EXPECT_FALSE(mainThreadMetadataKept(node)) << "the metadata derived from the provisional summary was cached";
     }
-    EXPECT_FALSE(cachedAtConnect) << "the metadata derived from the provisional summary was cached";
 
     const RectI format = renderAndReadFormat(writer, path);
     EXPECT_EQ(320, format.width());
     EXPECT_EQ(180, format.height());
+    // The render read the settings and built frame 1's prim-id table, so the answer is complete.
+    EXPECT_TRUE(mainThreadMetadataKept(node)) << "a complete metadata answer was not cached";
 }
 
 TEST_F(USDRenderFirstRenderTest, TheFirstWriteRenderWithoutASettingsPrimHasTheProjectFormat)
@@ -5176,13 +5184,13 @@ TEST_F(USDRenderFirstRenderTest, TheFirstWriteRenderWithoutASettingsPrimHasThePr
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     ASSERT_TRUE(reader && node);
     connectNodes(reader, node, 0, true);
-    bool cachedAtConnect = false;
-    NodePtr writer = connectWriter(node, path, &cachedAtConnect);
+    NodePtr writer = connectWriter(node, path);
     ASSERT_TRUE(writer != nullptr);
 
     const RectI format = renderAndReadFormat(writer, path);
     EXPECT_EQ(kProjectWidth, format.width());
     EXPECT_EQ(kProjectHeight, format.height());
+    EXPECT_TRUE(mainThreadMetadataKept(node)) << "a complete metadata answer was not cached";
 }
 
 // A texCoord2f var keeps its two channels when Cycles gives three: a render after the first moves

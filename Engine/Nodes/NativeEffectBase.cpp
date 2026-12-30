@@ -62,10 +62,6 @@ namespace {
 // How long the calling thread of parallelForCancellable() waits for the helpers before it asks
 // the effect again whether the render was aborted.
 const unsigned long kCancelPollMilliseconds = 10;
-
-// Set by markOutputMetadataProvisional() during the deriveOutputMetadata() call the thread is in;
-// one per thread because a derivation asks the nodes upstream for theirs on the same thread.
-thread_local bool derivingProvisionalMetadata = false;
 } // anonymous namespace
 
 RenderCancellation::RenderCancellation(const EffectInstance* effect)
@@ -527,14 +523,22 @@ NativeEffectBase::getOutputMetadata(double time,
         generation = _metadataGeneration;
     }
 
+    ImageMetadata derived;
+    if (findProvisionalOutputMetadata(hash, time, view, generation, &derived)) {
+        return derived;
+    }
+
     // Derived with the lock released: it asks upstream nodes, which take their own locks.
     const CleanHashSnapshot clean(node, context);
-    const bool outerProvisional = derivingProvisionalMetadata;
-    derivingProvisionalMetadata = false;
-    ImageMetadata derived = deriveOutputMetadata(time, view);
-    const bool provisional = derivingProvisionalMetadata;
-    // A provisional answer upstream makes the caller's answer, derived from it, provisional too.
-    derivingProvisionalMetadata = outerProvisional || provisional;
+    bool provisional;
+    {
+        const ProvisionalActionResultsScope provisionalScope;
+        derived = deriveOutputMetadata(time, view);
+        provisional = provisionalScope.provisional();
+        if (provisional && clean.allowsStoreUnder(hash)) {
+            rememberProvisionalOutputMetadata(hash, time, view, generation, derived);
+        }
+    }
     const bool storable = !provisional && clean.allowsStoreUnder(hash);
 
     {
@@ -579,7 +583,7 @@ NativeEffectBase::deriveOutputMetadata(double time,
 void
 NativeEffectBase::markOutputMetadataProvisional()
 {
-    derivingProvisionalMetadata = true;
+    markActionResultsProvisional();
 }
 
 void

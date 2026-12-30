@@ -23,13 +23,13 @@ A 3D-viewer gizmo drag with the Owner transform target that ends where it starte
 
 ## Phase 919.1: Drop zero-net drags
 
-- [ ] M919.P1.T1 — Skip the commit when the drag changes nothing
+- [x] M919.P1.T1 — Skip the commit when the drag changes nothing
   - files: `Gui/SceneTransformTarget.cpp` (`SceneTransformPolicyTarget::commit`, `getPrimDelta`), `Gui/SceneTransformTarget.h` (a small `isIdentityDrag(const SceneTransformDrag&)` helper), `Tests/SceneGizmo_Test.cpp` (or a new `Tests/SceneTransformTarget_Test.cpp` with its `Tests/CMakeLists.txt` entry if none covers the policy target)
   - approach: add the helper and call it first in `commit`; return false before touching the undo history. Keep the helper free of Qt and node types so it can be unit tested.
   - verify: gtest cases (old bundled gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`): identity delta true; identity within noise true; a 1e-6 translation false; a `uniformScale` of 1.0001 false; mixed `primDeltas` false when any prim moves.
   - size: M
 
-- [ ] M919.P1.T2 — GUI check: a zero-net drag adds no node
+- [x] M919.P1.T2 — GUI check: a zero-net drag adds no node
   - files: new `Tests/gui/m919_zero_net_drag.py` (follow `Tests/gui/scene_transform_policies.py`)
   - approach: with the Owner policy, drag a gizmo handle away and back to the start point in one press, release, and check that the node count is unchanged, no USDEditTransform exists, and the undo stack has no new entry. Then do a real drag and check that one USDEditTransform appears.
   - verify: passes under Xvfb locally or through a remote `--gui` gate run.

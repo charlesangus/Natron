@@ -30,9 +30,10 @@
 #   --quick           -> the cheap dev-loop tier, fast preset only: local preflight, then one
 #                        remote job that builds only the test targets and runs only the
 #                        suites tools/ci/local/related-tests.py selects from the branch's
-#                        changed test files. Preflight runs syntax-check.py (skipped with a
-#                        warning when the compile DB is missing) and `git clang-format
-#                        --diff` against the merge base with origin/main, the way the
+#                        changed test files. Preflight runs syntax-check.py on the C/C++
+#                        files committed since the merge base with origin/main (skipped
+#                        with a warning when the compile DB is missing) and `git
+#                        clang-format --diff` from that merge base to HEAD, the way the
 #                        Format check does; either failing aborts before any dispatch. It
 #                        needs git-clang-format and clang-format (set NATRON_CLANG_FORMAT to
 #                        a binary; 21.1.8 is the pinned version). It refuses to dispatch
@@ -571,14 +572,33 @@ QUICK_LABEL="[quick]"
 
 quick_preflight() {
     local main_root compdb base_rev cf_bin cf_version cf_pinned
+    local committed=() dirty=() file
+
+    if ! base_rev="$(git merge-base origin/main HEAD 2>/dev/null)"; then
+        echo "build.sh: no merge base with origin/main; fetch it first" >&2
+        exit 1
+    fi
 
     main_root="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
     compdb="${main_root}/build/fast/compile_commands.json"
     if [[ -f "${compdb}" ]]; then
-        echo "== build.sh: quick preflight: syntax-check =="
-        if ! python3 -I "${REPO_ROOT}/tools/ci/local/syntax-check.py" --root "${REPO_ROOT}"; then
-            echo "build.sh: syntax-check failed; nothing was dispatched" >&2
-            exit 1
+        # syntax-check.py otherwise adds working-tree and untracked files, which the run never builds.
+        while IFS= read -r file; do
+            [[ -f "${REPO_ROOT}/${file}" ]] && committed+=("${file}")
+        done < <(git -C "${REPO_ROOT}" diff --name-only --diff-filter=d "${base_rev}" HEAD -- \
+            '*.c' '*.cc' '*.cxx' '*.cpp' '*.h' '*.hh' '*.hpp')
+        if (( ${#committed[@]} == 0 )); then
+            echo "== build.sh: quick preflight: no committed C/C++ changes; skipping the syntax check =="
+        else
+            mapfile -t dirty < <(git -C "${REPO_ROOT}" diff --name-only HEAD -- "${committed[@]}")
+            if (( ${#dirty[@]} > 0 )); then
+                echo "build.sh: warning: syntax-check compiles the working-tree copies of these files, which differ from the pushed HEAD: ${dirty[*]}" >&2
+            fi
+            echo "== build.sh: quick preflight: syntax-check =="
+            if ! python3 -I "${REPO_ROOT}/tools/ci/local/syntax-check.py" --root "${REPO_ROOT}" "${committed[@]}"; then
+                echo "build.sh: syntax-check failed; nothing was dispatched" >&2
+                exit 1
+            fi
         fi
     else
         echo "build.sh: warning: no compile DB at ${compdb}; skipping the syntax check" >&2
@@ -595,12 +615,8 @@ quick_preflight() {
         echo "build.sh: warning: ${cf_bin} is '${cf_version}', not the pinned ${cf_pinned}; its verdict may differ from CI" >&2
     fi
 
-    if ! base_rev="$(git merge-base origin/main HEAD 2>/dev/null)"; then
-        echo "build.sh: no merge base with origin/main; fetch it first" >&2
-        exit 1
-    fi
-    echo "== build.sh: quick preflight: clang-format against ${base_rev:0:10} =="
-    if ! "${REPO_ROOT}/tools/ci/local/clang-format-check.sh" diff "${base_rev}" "${cf_bin}"; then
+    echo "== build.sh: quick preflight: clang-format from ${base_rev:0:10} to HEAD =="
+    if ! "${REPO_ROOT}/tools/ci/local/clang-format-check.sh" diff "${base_rev}" "${cf_bin}" HEAD; then
         echo "build.sh: clang-format wants changes on the lines above; nothing was dispatched" >&2
         exit 1
     fi

@@ -1067,7 +1067,7 @@ jobs:
             extra+=(--cmake-arg "$word")
           done
           for target in $BUILD_TARGETS; do
-            extra+=(--target "$target")
+            extra+=(--target-if-defined "$target")
           done
           tools/ci/local/build.sh "$PRESET" --tests "${extra[@]}" --no-ccache-stats
 

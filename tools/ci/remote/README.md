@@ -181,13 +181,18 @@ calls for) before opening a PR.
   changes are left out, since the run builds the pushed HEAD. Each changed test
   file maps to `Tests`, `GuiTests` or `GpuTests` through the object path in the
   main checkout's `build/fast/compile_commands.json`; a file missing from it
-  selects all three. Only those targets are built. A `--tests` regex builds all
-  three, since the regex cannot say which binary holds its suites. With no
-  selection at all, only `Tests` is built and no suite runs.
+  selects all three. Only those targets are built, less any the configured
+  tree does not define (`GpuTests` under `-DNATRON_GPU=OFF`). A `--tests` regex
+  builds all three, since the regex cannot say which binary holds its suites.
+  With no selection at all, only `Tests` is built and no suite runs.
 - Local preflight, after the check that HEAD is pushed and before anything is
-  dispatched: `syntax-check.py` (skipped with a warning when the compile DB is
-  missing) and `tools/ci/local/clang-format-check.sh diff` against the merge
-  base with `origin/main`, the same pathspec the Format check uses. The latter
+  dispatched: `syntax-check.py` on the C/C++ files changed in commits since
+  the merge base with `origin/main` (skipped with a warning when the compile DB
+  is missing), and `tools/ci/local/clang-format-check.sh diff` from that merge
+  base to HEAD, the same pathspec the Format check uses. Both cover what is
+  pushed, as selection does. The clang-format check reads the committed blobs;
+  syntax-check compiles the files on disk, so it warns when any of them has
+  uncommitted changes. The clang-format check
   needs `clang-format` and `git-clang-format`; set `NATRON_CLANG_FORMAT` to a
   binary (`clang-format-check.sh version` prints the pinned version, and a
   different one only warns). A failure aborts the run.

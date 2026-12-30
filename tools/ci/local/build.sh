@@ -9,6 +9,7 @@
 # Usage:
 #   tools/ci/local/build.sh [debug|release|fast] [--tests] [--reconfigure] [--no-ccache-stats]
 #                            [--cmake-arg <arg>]... [--target <name>]...
+#                            [--target-if-defined <name>]...
 #
 #   debug (default)      -> build/debug,   configured with -DCMAKE_BUILD_TYPE=Debug
 #   release               -> build/release, configured with NO explicit build
@@ -44,6 +45,11 @@
 #                            is unchanged, and the script has no post-build
 #                            steps, so nothing else is skipped. The tree under
 #                            build/ then holds only those targets' outputs.
+#   --target-if-defined <name>
+#                          -> like --target, but skipped with a note when the
+#                            configured tree does not define it, as GpuTests
+#                            under -DNATRON_GPU=OFF. Fails when every requested
+#                            target is skipped, rather than building everything.
 #
 # Environment:
 #   NATRON_BUILD_JOBS=<n>  -> ninja job count. Default: min(nproc - 1,
@@ -111,6 +117,7 @@ SHOW_CCACHE_STATS=1
 WANT_TESTS_FLAG=0
 EXTRA_CMAKE_ARGS=()
 BUILD_TARGETS=()
+OPTIONAL_TARGETS=()
 # The loop below shifts its arguments away; the container re-exec needs them.
 ORIG_ARGS=("$@")
 
@@ -146,9 +153,17 @@ while [[ $# -gt 0 ]]; do
             BUILD_TARGETS+=("$1")
             shift
             ;;
+        --target-if-defined)
+            if [[ $# -eq 0 ]]; then
+                echo "build.sh: --target-if-defined needs an argument" >&2
+                exit 1
+            fi
+            OPTIONAL_TARGETS+=("$1")
+            shift
+            ;;
         *)
             echo "build.sh: unknown argument '${arg}'" >&2
-            echo "usage: build.sh [debug|release|fast] [--tests] [--reconfigure] [--no-ccache-stats] [--cmake-arg <arg>]... [--target <name>]..." >&2
+            echo "usage: build.sh [debug|release|fast] [--tests] [--reconfigure] [--no-ccache-stats] [--cmake-arg <arg>]... [--target <name>]... [--target-if-defined <name>]..." >&2
             exit 1
             ;;
     esac
@@ -447,6 +462,20 @@ else
     echo "+ cd ${BUILD_DIR}"
     echo "+ cmake ${CMAKE_ARGS[*]}"
     ( cd "${BUILD_DIR}" && cmake "${CMAKE_ARGS[@]}" )
+fi
+
+if (( ${#OPTIONAL_TARGETS[@]} > 0 )); then
+    for target in "${OPTIONAL_TARGETS[@]}"; do
+        if ( cd "${BUILD_DIR}" && ninja -t query "${target}" >/dev/null 2>&1 ); then
+            BUILD_TARGETS+=("${target}")
+        else
+            echo "== build.sh: the configured tree defines no target '${target}' -- skipping it =="
+        fi
+    done
+    if (( ${#BUILD_TARGETS[@]} == 0 )); then
+        echo "build.sh: none of the requested targets (${OPTIONAL_TARGETS[*]}) is defined in ${BUILD_DIR}" >&2
+        exit 1
+    fi
 fi
 
 echo "== build.sh: building (${BUILD_TYPE}) with ninja -j${JOBS} (${JOBS_SOURCE}), ${LINK_JOBS} link jobs (${LINK_JOBS_SOURCE}) =="

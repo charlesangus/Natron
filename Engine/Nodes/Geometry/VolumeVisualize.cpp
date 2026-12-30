@@ -227,6 +227,10 @@ VolumeVisualize::initializeKnobs()
     {
         KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Range").toStdString(), 2);
         range->setName(kVolumeVisualizeParamRange);
+        for (int d = 0; d < 2; ++d) {
+            range->setDisplayMinimum(0., d);
+            range->setDisplayMaximum(10., d);
+        }
         range->setHintToolTip(tr("The values at the start and the end of Color Ramp; values outside take the end "
                                  "colours. In Vectors mode a vector as long as the end is drawn one voxel long. SDFs "
                                  "ignore it and map their band around the middle of the ramp instead.")

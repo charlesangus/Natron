@@ -29,6 +29,7 @@
 
 #include <QComboBox>
 #include <QHBoxLayout>
+#include <QPointer>
 #include <QStringList>
 #include <QTimer>
 #include <QToolButton>
@@ -39,6 +40,7 @@
 #include "Gui/GuiAppInstance.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
+#include "Gui/OverflowBar.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -178,21 +180,39 @@ NodeSourceBar::NodeSourceBar(Gui* gui,
 {
     QHBoxLayout* layout = new QHBoxLayout(this);
     layout->setContentsMargins(2, 2, 2, 0);
-    layout->setSpacing(4);
+    layout->setSpacing(0);
+    OverflowBar* row = new OverflowBar(Qt::Horizontal, this);
+    row->setObjectName(objectNamePrefix + QString::fromUtf8("SourceBar"));
+    row->setSpacing(4);
+    row->setCentresAcross(false);
+    layout->addWidget(row);
 
     _imp->pinButton = new QToolButton(this);
     _imp->pinButton->setObjectName(objectNamePrefix + QString::fromUtf8("Pin"));
     _imp->pinButton->setText(tr("Pin"));
     _imp->pinButton->setCheckable(true);
     _imp->pinButton->setToolTip(toolTips.pin);
-    layout->addWidget(_imp->pinButton);
+    row->addButton(_imp->pinButton, tr("Pin"));
 
     _imp->followChooser = new QComboBox(this);
     _imp->followChooser->setObjectName(objectNamePrefix + QString::fromUtf8("Follow"));
     _imp->followChooser->addItem(tr("Viewer"));
     _imp->followChooser->addItem(tr("Node Selection"));
     _imp->followChooser->setToolTip(toolTips.follow);
-    layout->addWidget(_imp->followChooser);
+    {
+        QPointer<QComboBox> chooser(_imp->followChooser);
+        row->addWidget(_imp->followChooser,
+                       makeChoiceStandIn(tr("Follow"), [chooser]() {
+                                             QStringList items;
+                                             for (int i = 0; chooser && i < chooser->count(); ++i) {
+                                                 items << chooser->itemText(i);
+                                             }
+
+                                             return items; }, [chooser]() { return chooser ? chooser->currentIndex() : -1; }, [chooser](int index) {
+                                             if (chooser) {
+                                                 chooser->setCurrentIndex(index);
+                                             } }, row));
+    }
 
     _imp->nodeChooser = new CandidateChooser(gui, isCandidate, this);
     _imp->nodeChooser->setObjectName(objectNamePrefix + QString::fromUtf8("Node"));
@@ -202,7 +222,34 @@ NodeSourceBar::NodeSourceBar(Gui* gui,
     _imp->nodeChooser->followLabel = followLabelOf(eFollowViewer);
     _imp->nodeChooser->currentNode = [this]() { return getPinnedNode(); };
     _imp->nodeChooser->populate(NodePtr());
-    layout->addWidget(_imp->nodeChooser, 1);
+    // It takes the room the bar leaves, as the chooser that names the node matters most there.
+    _imp->nodeChooser->setSizePolicy(QSizePolicy::Expanding, _imp->nodeChooser->sizePolicy().verticalPolicy());
+    {
+        QPointer<CandidateChooser> chooser(_imp->nodeChooser);
+        row->addWidget(_imp->nodeChooser,
+                       makeChoiceStandIn(tr("Node"), [this, chooser]() {
+                                             QStringList items;
+                                             if (!chooser) {
+                                                 return items;
+                                             }
+                                             const bool blocked = chooser->blockSignals(true);
+                                             chooser->populate(getPinnedNode());
+                                             chooser->blockSignals(blocked);
+                                             for (int i = 0; i < chooser->count(); ++i) {
+                                                 items << chooser->itemText(i);
+                                             }
+
+                                             return items; }, [chooser]() { return chooser ? chooser->currentIndex() : -1; }, [chooser](int index) {
+                                             if (chooser) {
+                                                 chooser->setCurrentIndex(index);
+                                                 Q_EMIT chooser->activated(index);
+                                             } }, row));
+    }
+    {
+        // The "»" button is no taller than the choosers, so the row keeps its height.
+        const int height = _imp->followChooser->sizeHint().height();
+        row->setOverflowButtonSize(QSize(height, height));
+    }
 
     _imp->selectionPoll.setSingleShot(true);
     _imp->selectionPoll.setInterval(kSelectionSettleMs);

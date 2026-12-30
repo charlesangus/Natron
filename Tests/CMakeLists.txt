@@ -583,6 +583,7 @@ set(GuiTests_SOURCES
     DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
+    EdgeLabelPlacement_Test.cpp
     EdgeNearbyGrab_Test.cpp
     ExportPreviewModel_Test.cpp
     GeoDisplayMarkers_Test.cpp
@@ -610,6 +611,8 @@ set(GuiTests_SOURCES
     NodeGraphAnchorCycle_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
+    NodeGraphClickSelect_Test.cpp
+    NodeGraphViewerKeyPick_Test.cpp
     NodeGraphItemGrid_Test.cpp
     QtEnumConvertMnemonics_Test.cpp
     NodeGraphKiss_Test.cpp
@@ -621,6 +624,7 @@ set(GuiTests_SOURCES
     NodeGuiForcedBadge_Test.cpp
     NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
+    OverflowBar_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
     RenderDialogRange_Test.cpp

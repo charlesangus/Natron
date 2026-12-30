@@ -93,6 +93,7 @@ private:
         .grouping = PLUGIN_GROUP_METADATA,
         .majorVersion = PLUGIN_MAJOR_NATRON_METADATATIMECODE,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/MetadataTimeCode.png",
         .inputs = kMetadataTimeCodeInputs,
     };
 

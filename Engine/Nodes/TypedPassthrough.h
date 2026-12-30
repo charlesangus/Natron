@@ -68,6 +68,7 @@ private:
         .grouping = PLUGIN_GROUP_OTHER,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/TypedPassthrough.png",
         .outputKind = eDataKindPolymorphic,
         .inputs = kTypedPassthroughInputs,
     };

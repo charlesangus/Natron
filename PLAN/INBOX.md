@@ -1,6 +1,4 @@
 ## Pending
-- **2026-12-29 · change-request · refs: (new)** From natron-executor-2. `Tests/gui/m214_colour_balance_rgb.py` fails 8 checks on main ("the panel has a 4 Ways tab", "[wheels] the 4 Ways tab shows Global Offset/Shadows Lift/Highlights Gain/Power/Values"): M308 - Knob Label Cleanup (#713, e67cf4223c) renamed the ColorBalanceRGB tab label to "Four Ways" (Engine/Nodes/Color/ColorBalanceRGB.cpp:577) but the script still looks up "4 Ways" (TABS at line 22). Seen in F51 - UI Polish Batch IV gate run 52629350972 and reproduced locally on a pre-fix F51 build; unrelated to F51. Fix: update the script's tab label (script-only).
-
 ### change-request — Map-driven GPU nodes: record for the real map range
 - refs: M294
 - date: 2026-12-29
@@ -21,11 +19,6 @@ New milestone (investigation first, then fix): several GPU nodes record for a wo
 - type: change-request
 - refs: none
 - Found while implementing M489 - Curve Sources From Shapes, Tracks And Cameras (P3.T3). When Tracker settings change while a transform solve is running, a second solve starts and replaces data the first solve's worker threads are still reading (`TrackerContextPrivate` solve path, Engine/TrackerContext*.cpp). M489's new export-driven re-solves wait for a running solve, but the existing settings-change trigger doesn't. Make every solve trigger serialise (or cancel and wait for) a running solve before replacing its inputs.
-
-### 2026-12-28 — GeoPin and RenderOutput fail the node icon and geometry menu GUI checks on main
-- type: change-request
-- refs: none
-- Seen in M489 - Curve Sources From Shapes, Tracks And Cameras' gate 11 (run 52241267115) and locally against its AppImage; both nodes come from main, not F32. `Tests/gui/node_icons_present.py`: "every native node's menu entry has an icon (iconless ['GeoPin', 'RenderOutput'])" and "[shot] the Modify submenu is open with an icon on each of its 43 nodes" (GeoPin sits in Geometry > Modify without an icon). `Tests/gui/geometry_toolbar_menu.py`: "the Geometry menu lists exactly the geometry nodes (extra ['GeoPin'])"; `Tests/gui/geometry_toolbar_submenus.py`: Modify holds an extra GeoPin. Add icons for GeoPin (F47) and RenderOutput, and add GeoPin to the two geometry menu scripts' expected lists.
 
 ### 2026-12-28 — new milestone (F32): rename curve_Wrangle to a curve kernel node
 - type: change-request

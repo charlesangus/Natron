@@ -680,3 +680,15 @@ TEST_F(CurveKernelGraphTest, OutputWinsOverWriteAttributeV)
     EXPECT_EQ(std::vector<double>({ 3., 6., 12., 24. }), written.curve(0).samples());
     EXPECT_FALSE(hasMessage(output, eMessageTypeWarning));
 }
+
+TEST_F(CurveKernelGraphTest, CurveViewerTakesAKernelGraph)
+{
+    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(_container->getEffectInstance().get());
+    ASSERT_TRUE(network != nullptr);
+    const NodePtr viewer = network->getCurveViewerNode();
+    ASSERT_TRUE(bool(viewer));
+
+    EXPECT_EQ(Node::eCanConnectInput_ok, viewer->canConnectInput(_graph, 0));
+    ASSERT_TRUE(viewer->connectInput(_graph, 0));
+    EXPECT_EQ(_graph, viewer->getInput(0));
+}

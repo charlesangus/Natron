@@ -131,22 +131,28 @@ nearestRecordedFile(const std::vector<SequenceFile>& files,
     return best;
 }
 
-bool
-readNativeFile(const std::string& path,
-               GeoDetailConstPtr* detail,
-               std::string* error)
+GeoFile::ReadFunc
+nativeReader(const EffectInstance* effect)
 {
-    try {
-        *detail = std::make_shared<const GeoDetail>(geoFileRead(path));
-    } catch (const std::exception& e) {
-        if (error) {
-            *error = e.what();
+    return [effect](const std::string& path,
+                    GeoDetailConstPtr* detail,
+                    std::string* error) {
+        GeoFileReadOptions options;
+        if (effect) {
+            options.aborted = [effect]() { return effect->aborted(); };
+        }
+        try {
+            *detail = std::make_shared<const GeoDetail>(geoFileRead(path, options));
+        } catch (const std::exception& e) {
+            if (error) {
+                *error = e.what();
+            }
+
+            return false;
         }
 
-        return false;
-    }
-
-    return true;
+        return true;
+    };
 }
 
 bool
@@ -411,7 +417,7 @@ GeoFile::readFrame(EffectInstance* effect,
                    GeoDetailConstPtr* detail,
                    std::string* error)
 {
-    return readFrameWith(effect, pattern, missing, frame, view, readNativeFile, detail, error);
+    return readFrameWith(effect, pattern, missing, frame, view, nativeReader(effect), detail, error);
 }
 
 bool
@@ -710,7 +716,7 @@ GeoFile::renderGeometry(const GeoRenderActionArgs& args,
                         std::string* errorMessage)
 {
     std::string error;
-    if (!readFrameAt(this, patternAt(args.time, args.view), _timeDomain.settingsAt(args.time), args.time, args.view, readNativeFile, outputDetail, &error)) {
+    if (!readFrameAt(this, patternAt(args.time, args.view), _timeDomain.settingsAt(args.time), args.time, args.view, nativeReader(this), outputDetail, &error)) {
         if (errorMessage) {
             *errorMessage = error;
         }

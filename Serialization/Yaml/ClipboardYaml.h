@@ -46,11 +46,17 @@ struct ClipboardSerialization {
 
     // Identifies the project the nodes were copied from, or empty if unknown.
     std::string sourceProject;
+
+    // The fully qualified name of the group the nodes were copied from, empty for the project's top level.
+    std::string sourceGroup;
+
+    // Whether the nodes were cut rather than copied.
+    bool cut = false;
 };
 
 /**
  * @brief The clipboard document: `format: natron-clipboard`, `formatVersion`, an optional
- * `sourceProject` and `nodes` in the
+ * `sourceProject`, `sourceGroup` and `cut`, and `nodes` in the
  * project.yaml node schema (so a node's inputs name its siblings by script name, and position,
  * size and colours sit on each node). Heavy roto and tracker tables are inlined as base64.
  **/

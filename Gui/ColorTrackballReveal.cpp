@@ -36,10 +36,13 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/AppManager.h"
+#include "Engine/EditModeRuler.h"
 
 #include "Gui/ColorModeDiscWidget.h"
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorWheelWidget.h"
+#include "Gui/EditModeGearIndicator.h"
+#include "Gui/EditModeRulerWidget.h"
 #include "Gui/ValueModeDiscWidget.h"
 
 NATRON_NAMESPACE_ENTER
@@ -50,9 +53,20 @@ const double kRevealDiameter = 240.0;
 
 const double kInvSqrt2 = 0.70710678118654752440;
 
-// Gaps before DPI scaling: pills from the outer ring, and the block from the bottom pill.
+// Gaps before DPI scaling: pills from the outer ring, and the value box and block from what
+// is above them.
 const double kPillGap = 6.0;
 const double kBlockGap = 8.0;
+const double kReadoutMinWidth = 180.0;
+// The ruler's readout: at least this share of the tape's width, with larger numbers.
+const double kRulerReadoutShare = 0.4;
+const double kCompactRulerReadoutShare = 0.7;
+const double kRulerReadoutFontPx = 20.0;
+const double kCompactRulerReadoutFontPx = 15.0;
+const double kRulerPillGap = 8.0;
+const double kRulerWidth = 440.0;
+const double kCompactRulerWidth = 176.0;
+const double kReadoutFontPx = 17.0;
 
 QString
 revealText(const char* text)
@@ -113,31 +127,31 @@ colorTrackballRevealPosition(const QPoint& centre,
 }
 
 ColorTrackballRevealLabels
-colorTrackballRevealDirectionLabels(ColorGlobalModeEnum mode)
+colorTrackballRevealDirectionLabels(ColorEditModeEnum mode)
 {
     // U+2212 MINUS SIGN, not a hyphen.
     const QString minus = QString(QChar(0x2212));
     ColorTrackballRevealLabels labels;
 
     switch (mode) {
-    case eColorGlobalModeS:
+    case eColorEditModeS:
         labels.right = QString::fromUtf8("+") + revealText("Hue");
         labels.left = minus + revealText("Hue");
         labels.top = QString::fromUtf8("+") + revealText("Sat");
         labels.bottom = minus + revealText("Sat");
         break;
-    case eColorGlobalModeT:
+    case eColorEditModeT:
         // Tint is positive toward magenta, and a drag up raises it.
         labels.right = revealText("Warmer");
         labels.left = revealText("Cooler");
         labels.top = revealText("Less green");
         labels.bottom = revealText("Greener");
         break;
-    case eColorGlobalModeV:
+    case eColorEditModeV:
         labels.right = labels.top = QString::fromUtf8("+") + revealText("Val");
         labels.left = labels.bottom = minus + revealText("Val");
         break;
-    case eColorGlobalModeC:
+    case eColorEditModeC:
         break;
     }
 
@@ -145,32 +159,32 @@ colorTrackballRevealDirectionLabels(ColorGlobalModeEnum mode)
 }
 
 QPointF
-colorTrackballRevealDiscPuck(ColorGlobalModeEnum mode,
+colorTrackballRevealDiscPuck(ColorEditModeEnum mode,
                              ColorKnobRoleEnum role,
                              double strokeDx,
                              double strokeDy,
                              const TrackballRates& rates)
 {
     switch (mode) {
-    case eColorGlobalModeS: {
+    case eColorEditModeS: {
         SliderRange hue = sliderMapping(eColorSliderKindHue, role, rates);
         SliderRange sat = sliderMapping(eColorSliderKindSat, role, rates);
 
         return QPointF(travelAcross(hue, strokeDx * rates.hueDegreesPerPixel), travelAcross(sat, -strokeDy * rates.satPlanePerPixel));
     }
-    case eColorGlobalModeT: {
+    case eColorEditModeT: {
         SliderRange temp = sliderMapping(eColorSliderKindTemp, role, rates);
         SliderRange tint = sliderMapping(eColorSliderKindTint, role, rates);
 
         return QPointF(travelAcross(temp, strokeDx * tempRatePerPixel(rates, role)), travelAcross(tint, -strokeDy * tintRatePerPixel(rates, role)));
     }
-    case eColorGlobalModeV: {
+    case eColorEditModeV: {
         SliderRange value = sliderMapping(eColorSliderKindValue, role, rates);
         double s = travelAcross(value, (strokeDx - strokeDy) * valueRatePerPixel(rates, role));
 
         return QPointF(s * kInvSqrt2, s * kInvSqrt2);
     }
-    case eColorGlobalModeC:
+    case eColorEditModeC:
         break;
     }
 
@@ -191,12 +205,36 @@ colorTrackballRevealWheelState(ColorKnobRoleEnum role,
     state.anchor = start;
     state.offset = offsetBetween(toPlane(role, basis, start), toPlane(role, basis, live));
     if (!state.offset.valid) {
-        state.offset.x = strokeDx * rates.globalTrackballPlanePerPixel;
-        state.offset.y = -strokeDy * rates.globalTrackballPlanePerPixel;
+        state.offset.x = strokeDx * rates.editModePlanePerPixel;
+        state.offset.y = -strokeDy * rates.editModePlanePerPixel;
         state.offset.valid = true;
     }
 
     return state;
+}
+
+ColorValueRulerSource
+colorValueRulerSource(ColorKnobRoleEnum role,
+                      const LumaBasis& basis,
+                      const KnobColorValue& start,
+                      double strokeDx,
+                      double strokeDy,
+                      const TrackballRates& rates)
+{
+    ColorValueRulerSource source;
+    const double perPixel = valueRatePerPixel(rates, role);
+
+    source.start = colorValueAxisLuma(role, basis, start);
+    source.travel = strokeDx - strokeDy;
+    if (isRatioRole(role)) {
+        source.spec.kind = eEditModeKindScale;
+        source.rates.scaleFractionPerPixel = std::expm1(perPixel * std::log(2.0));
+    } else {
+        source.spec.kind = eEditModeKindGeneric;
+        source.spec.increments.assign(1, perPixel);
+    }
+
+    return source;
 }
 
 ColorTrackballReveal::ColorTrackballReveal()
@@ -204,11 +242,17 @@ ColorTrackballReveal::ColorTrackballReveal()
     , _wheel(nullptr)
     , _disc(nullptr)
     , _valueDisc(nullptr)
+    , _ruler(nullptr)
+    , _gearArc(nullptr)
     , _showingValue(false)
-    , _mode(eColorGlobalModeC)
+    , _rulerShown(false)
+    , _mode(eColorEditModeC)
     , _role(eColorKnobRoleGain)
     , _basis(kRec709LumaWeights)
     , _pills()
+    , _labels()
+    , _pillsShown(true)
+    , _readout(nullptr)
     , _block(nullptr)
     , _discRect()
 {
@@ -231,6 +275,9 @@ ColorTrackballReveal::ColorTrackballReveal()
     _wheel->setPreferredDiameter(side);
     _disc->hide();
     _valueDisc->hide();
+    _ruler = new EditModeRulerWidget(this);
+    _ruler->hide();
+    _gearArc = new EditModeGearArcWidget(this);
 
     const char* pillNames[4] = { "ColorTrackballRevealPillRight", "ColorTrackballRevealPillLeft", "ColorTrackballRevealPillTop", "ColorTrackballRevealPillBottom" };
 
@@ -239,7 +286,11 @@ ColorTrackballReveal::ColorTrackballReveal()
         _pills[i]->setObjectName(QString::fromUtf8(pillNames[i]));
         _pills[i]->hide();
     }
+    _readout = new ColorTrackballReadoutBox(this);
+    _readout->setMinimumBoxWidth(kReadoutMinWidth);
+    _readout->hide();
     _block = new ColorTrackballHudBlock(this);
+    _block->setValueLineShown(false);
     relayout();
 }
 
@@ -271,14 +322,18 @@ ColorTrackballReveal::setKnob(ColorKnobRoleEnum role,
 }
 
 void
-ColorTrackballReveal::setMode(ColorGlobalModeEnum mode)
+ColorTrackballReveal::setMode(ColorEditModeEnum mode)
 {
     _mode = mode;
     _showingValue = false;
     _valueDisc->hide();
-    if (mode == eColorGlobalModeC) {
+    setRulerShown(mode == eColorEditModeV);
+    if (mode == eColorEditModeC) {
         _disc->hide();
         _wheel->show();
+    } else if (mode == eColorEditModeV) {
+        _disc->hide();
+        _wheel->hide();
     } else {
         _disc->setMode(mode);
         _wheel->hide();
@@ -287,13 +342,63 @@ ColorTrackballReveal::setMode(ColorGlobalModeEnum mode)
 }
 
 void
-ColorTrackballReveal::setValueKind(GlobalModeKindEnum kind)
+ColorTrackballReveal::setValueKind(EditModeKindEnum kind)
 {
     _showingValue = true;
     _wheel->hide();
     _disc->hide();
     _valueDisc->setKind(kind);
-    _valueDisc->show();
+    _valueDisc->setVisible(!editModeKindUsesRuler(kind));
+    setRulerShown(editModeKindUsesRuler(kind));
+}
+
+void
+ColorTrackballReveal::setRulerShown(bool shown)
+{
+    if (shown == _rulerShown) {
+        return;
+    }
+    _rulerShown = shown;
+    _ruler->setVisible(shown);
+    _gearArc->setVisible(!shown);
+    _readout->setValueFontPx(shown ? (_ruler->isCompact() ? kCompactRulerReadoutFontPx : kRulerReadoutFontPx) : kReadoutFontPx);
+    _readout->setMinimumBoxWidth(shown ? (_ruler->isCompact() ? kCompactRulerWidth * kCompactRulerReadoutShare : kRulerWidth * kRulerReadoutShare) : kReadoutMinWidth);
+    applyPillTexts();
+    relayout();
+}
+
+void
+ColorTrackballReveal::setRulerSource(const EditModeValueStrokeSpec& spec,
+                                     const EditModeValueRates& rates,
+                                     int dimension,
+                                     double start,
+                                     double travel,
+                                     bool strokeActive,
+                                     double startMark)
+{
+    _ruler->setSource(spec, rates, dimension, start, travel, strokeActive, startMark);
+}
+
+void
+ColorTrackballReveal::setRulerCompact(bool compact)
+{
+    if (compact == _ruler->isCompact()) {
+        return;
+    }
+    _ruler->setCompact(compact);
+    if (_rulerShown) {
+        _readout->setValueFontPx(compact ? kCompactRulerReadoutFontPx : kRulerReadoutFontPx);
+        _readout->setMinimumBoxWidth(compact ? kCompactRulerWidth * kCompactRulerReadoutShare : kRulerWidth * kRulerReadoutShare);
+        applyPillTexts();
+        relayout();
+    }
+}
+
+void
+ColorTrackballReveal::setGear(double gear)
+{
+    _ruler->setGear(gear);
+    _gearArc->setGear(gear);
 }
 
 void
@@ -303,10 +408,28 @@ ColorTrackballReveal::setValueTravel(double dx,
     _valueDisc->setTravel(dx, dy);
 }
 
+bool
+ColorTrackballReveal::applyPillTexts()
+{
+    ColorTrackballRevealLabels labels;
+
+    // A ruler only moves along its tape, so it names the two ends, and its small form has none.
+    if (_pillsShown && !(_rulerShown && _ruler->isCompact())) {
+        labels = _labels;
+        if (_rulerShown) {
+            labels.top.clear();
+            labels.bottom.clear();
+        }
+    }
+
+    return colorTrackballSetPillTexts(_pills, labels);
+}
+
 void
 ColorTrackballReveal::setPillTexts(const ColorTrackballRevealLabels& labels)
 {
-    if (colorTrackballSetPillTexts(_pills, labels)) {
+    _labels = labels;
+    if (applyPillTexts()) {
         relayout();
     }
 }
@@ -314,10 +437,22 @@ ColorTrackballReveal::setPillTexts(const ColorTrackballRevealLabels& labels)
 void
 ColorTrackballReveal::setHudState(const ColorTrackballHudState& state)
 {
-    const QSize before = _block->size();
+    const QSize blockBefore = _block->size();
+    const QSize readoutBefore = _readout->size();
+    const bool readoutWasShown = !_readout->isHidden();
+    bool changed = false;
 
     _block->setState(state);
-    if (_block->size() != before) {
+    _readout->setValues(state.values, state.strokeActive);
+    _readout->setVisible(!state.values.empty());
+    if (_pillsShown != colorTrackballHudShowsPills(state.level)) {
+        _pillsShown = !_pillsShown;
+        applyPillTexts();
+        _ruler->setCaptionsShown(_pillsShown);
+        _gearArc->setCaptionsShown(_pillsShown);
+        changed = true;
+    }
+    if (changed || (_block->size() != blockBefore) || (_readout->size() != readoutBefore) || (readoutWasShown == _readout->isHidden())) {
         relayout();
     }
 }
@@ -325,6 +460,12 @@ ColorTrackballReveal::setHudState(const ColorTrackballHudState& state)
 void
 ColorTrackballReveal::relayout()
 {
+    if (_rulerShown) {
+        relayoutRuler();
+
+        return;
+    }
+
     const QPoint globalDiscCentre = mapToGlobal(getDiscCentre());
     const int side = diameter();
     const double Ro = colorWheelRingOuterRadius(QSize(side, side));
@@ -340,11 +481,29 @@ ColorTrackballReveal::relayout()
     }
     colorTrackballPlacePills(reach, reach, pillSizes, pillRects);
 
+    _gearArc->setRingRadius(Ro);
+
+    const int arcHalf = (int)std::ceil(Ro) + EditModeGearArcWidget::reach(_gearArc->captionsShown());
+    const QRect arc(-arcHalf, 0, 2 * arcHalf, arcHalf);
+    const int arcBottom = (int)std::ceil(_gearArc->extentBelowCentre());
+
+    // The gear arc sits under the ring, so the bottom pill moves below it.
+    pillRects[ePillBottom].moveTop(std::max(pillRects[ePillBottom].top(), arcBottom + (int)std::ceil(gap)));
+
     const bool hasPills = !_pills[ePillBottom]->isHidden();
-    const int blockTop = (hasPills ? pillRects[ePillBottom].bottom() + 1 : (int)std::ceil(Ro)) + (int)std::ceil(TO_DPIY(kBlockGap));
+    const bool hasReadout = !_readout->isHidden();
+    const int gapBelow = (int)std::ceil(TO_DPIY(kBlockGap));
+    const int readoutTop = (hasPills ? pillRects[ePillBottom].bottom() + 1 : arcBottom) + gapBelow;
+    const QSize readoutSize = _readout->size();
+    const QRect readout(QPoint(-readoutSize.width() / 2, readoutTop), readoutSize);
+    const int blockTop = hasReadout ? readout.bottom() + 1 + gapBelow : readoutTop;
     const QSize blockSize = _block->size();
     QRect block(QPoint(-blockSize.width() / 2, blockTop), blockSize);
-    QRect bounds = disc.united(block);
+    QRect bounds = disc.united(block).united(arc);
+
+    if (hasReadout) {
+        bounds = bounds.united(readout);
+    }
 
     if (hasPills) {
         for (int i = 0; i < 4; ++i) {
@@ -358,9 +517,11 @@ ColorTrackballReveal::relayout()
     _wheel->setGeometry(_discRect);
     _disc->setGeometry(_discRect);
     _valueDisc->setGeometry(_discRect);
+    _gearArc->setGeometry(arc.translated(shift));
     for (int i = 0; i < 4; ++i) {
         _pills[i]->setGeometry(pillRects[i].translated(shift));
     }
+    _readout->setGeometry(readout.translated(shift));
     _block->setGeometry(block.translated(shift));
     setFixedSize(bounds.size());
 
@@ -368,8 +529,12 @@ ColorTrackballReveal::relayout()
     // let through.
     QRegion mask(_discRect, QRegion::Ellipse);
 
+    mask = mask.united(_gearArc->paintedRegion().translated(_gearArc->pos()));
     if (hasPills) {
         mask = mask.united(colorTrackballPillsRegion(_pills));
+    }
+    if (hasReadout) {
+        mask = mask.united(colorTrackballRoundedRegion(_readout->geometry(), colorTrackballHudBlockRadius()));
     }
     mask = mask.united(colorTrackballRoundedRegion(_block->geometry(), colorTrackballHudBlockRadius()));
     setMask(mask);
@@ -377,13 +542,76 @@ ColorTrackballReveal::relayout()
     move(globalDiscCentre - getDiscCentre());
 }
 
+void
+ColorTrackballReveal::relayoutRuler()
+{
+    const QPoint globalDiscCentre = mapToGlobal(getDiscCentre());
+    const QSize tapeSize = _ruler->getTapeRect().size();
+    const QSize rulerSize = _ruler->sizeHint();
+    // Laid out around a tape centred on the origin, then shifted so the window starts at 0, 0.
+    const QRect tape(-tapeSize.width() / 2, -tapeSize.height() / 2, tapeSize.width(), tapeSize.height());
+    const QRect ruler(tape.topLeft(), rulerSize);
+    const int pillGap = (int)std::lround(TO_DPIX(kRulerPillGap));
+    const bool hasPills = !_pills[ePillRight]->isHidden() || !_pills[ePillLeft]->isHidden();
+    const QSize rightSize = _pills[ePillRight]->sizeHint();
+    const QSize leftSize = _pills[ePillLeft]->sizeHint();
+    const QRect rightPill(QPoint(tape.right() + 1 + pillGap, -rightSize.height() / 2), rightSize);
+    const QRect leftPill(QPoint(tape.left() - pillGap - leftSize.width(), -leftSize.height() / 2), leftSize);
+    const bool hasReadout = !_readout->isHidden();
+    const int gapBelow = (int)std::ceil(TO_DPIY(kBlockGap));
+    const int readoutTop = ruler.bottom() + 1 + gapBelow;
+    const QSize readoutSize = _readout->size();
+    const QRect readout(QPoint(-readoutSize.width() / 2, readoutTop), readoutSize);
+    const int blockTop = hasReadout ? readout.bottom() + 1 + gapBelow : readoutTop;
+    const QSize blockSize = _block->size();
+    const QRect block(QPoint(-blockSize.width() / 2, blockTop), blockSize);
+    QRect bounds = ruler.united(block);
+
+    if (hasReadout) {
+        bounds = bounds.united(readout);
+    }
+    if (hasPills) {
+        bounds = bounds.united(rightPill).united(leftPill);
+    }
+
+    const QPoint shift = -bounds.topLeft();
+
+    _discRect = tape.translated(shift);
+    _ruler->setGeometry(ruler.translated(shift));
+    _pills[ePillRight]->setGeometry(rightPill.translated(shift));
+    _pills[ePillLeft]->setGeometry(leftPill.translated(shift));
+    _readout->setGeometry(readout.translated(shift));
+    _block->setGeometry(block.translated(shift));
+    setFixedSize(bounds.size());
+
+    QRegion mask = _ruler->paintedRegion().translated(_ruler->pos());
+
+    if (hasPills) {
+        mask = mask.united(colorTrackballPillsRegion(_pills));
+    }
+    if (hasReadout) {
+        mask = mask.united(colorTrackballRoundedRegion(_readout->geometry(), colorTrackballHudBlockRadius()));
+    }
+    mask = mask.united(colorTrackballRoundedRegion(_block->geometry(), colorTrackballHudBlockRadius()));
+    setMask(mask);
+
+    move(globalDiscCentre - getDiscCentre());
+} // ColorTrackballReveal::relayoutRuler
+
 QWidget*
 ColorTrackballReveal::getModeWidget() const
 {
     if (_showingValue) {
+        if (_rulerShown) {
+            return _ruler;
+        }
+
         return _valueDisc;
     }
-    if (_mode == eColorGlobalModeC) {
+    if (_rulerShown) {
+        return _ruler;
+    }
+    if (_mode == eColorEditModeC) {
         return _wheel;
     }
 
@@ -397,11 +625,19 @@ ColorTrackballReveal::setStroke(const KnobColorValue& start,
                                 double strokeDy,
                                 const TrackballRates& rates)
 {
-    if (_mode == eColorGlobalModeC) {
+    if (_mode == eColorEditModeC) {
         ColorTrackballRevealWheelState state = colorTrackballRevealWheelState(_role, _basis, start, live, strokeDx, strokeDy, rates);
 
         _wheel->setValue(state.anchor);
         _wheel->setDragOffset(state.offset);
+
+        return;
+    }
+    if (_mode == eColorEditModeV) {
+        const ColorValueRulerSource source = colorValueRulerSource(_role, _basis, start, strokeDx, strokeDy, rates);
+        const bool stroking = (strokeDx != 0.0) || (strokeDy != 0.0);
+
+        setRulerSource(source.spec, source.rates, 0, source.start, source.travel, stroking, source.start);
 
         return;
     }

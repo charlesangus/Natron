@@ -135,9 +135,8 @@ succeeded and, if requested, the AppImage was downloaded; otherwise it exits
 with the run's failure status (or 1).
 
 The workflow also runs once a day on `main` as a `fast` build with no tests
-and no AppImage. It only keeps the ccache warm for branch runs. Only runs on
-`main` save an `actions/cache` ccache entry; branch runs restore it and share
-their own objects through the remote ccache below.
+and no AppImage. It only keeps main's objects warm in the remote ccache below,
+which branch runs read from.
 
 ## Polling and the shared run watcher
 
@@ -172,8 +171,9 @@ Without the variable, each `build.sh` polls its own run.
 
 ## Shared remote ccache
 
-The build job layers a shared ccache remote storage server on top of the
-`actions/cache` ccache restore. The repo secret `CCACHE_REMOTE_STORAGE` holds
+The build job runs ccache against a shared remote storage server only
+(`remote_only`, nothing stored locally) when the secret is usable; otherwise
+it uses a local-only cache for that job, sized for one whole build. The repo secret `CCACHE_REMOTE_STORAGE` holds
 the URL only, in the form `https://USER:PASS@cache.example.com`, without a
 `url=` key or quotes. The workflow tolerates a leading `url=`, quotes and
 surrounding whitespace, but a value that is not an `http://` or `https://`
@@ -197,9 +197,11 @@ tools/ci/remote/build.sh fast --no-remote-ccache
 gh workflow run remote-build.yml --ref <branch> -f remote_ccache=false
 ```
 
-Runs where the secret is empty, such as fork PRs, and runs where the server is
-down or slow, build with the local ccache only; the build never fails because
-of the cache.
+Runs where the secret is empty or rejected, such as fork PRs, and runs with
+`remote_ccache=false`, build with a local-only ccache. When the server is down
+or slow during the build, remote-only stays on: every compile runs, nothing is
+cached for that job, and the summary shows the remote errors and timeouts. The
+build never fails because of the cache.
 
 A branch whose history predates remote storage support never writes to it, so
 builds of objects only such branches have compiled find nothing remotely (0

@@ -34,7 +34,8 @@
 namespace Natron {
 namespace Optics {
 
-    // Cylinders have power in one plane only: CylinderX in y-z, CylinderY in x-z.
+    // Cylinders have power in one plane only: CylinderX in y-z, CylinderY in x-z. Biconic and toroidal
+    // surfaces have their own power in each.
     enum class Meridian {
         YZ,
         XZ,
@@ -72,6 +73,14 @@ namespace Optics {
                  std::string* error,
                  const std::vector<double>& mediumIndex = {},
                  Meridian meridian = Meridian::YZ);
+
+    // The anamorphic squeeze: the y-z focal length over the x-z one, so a lens that fits twice the
+    // width into the frame gives 2, and a rotationally symmetric one 1. False with *error set when
+    // either meridian has no focal length.
+    bool squeeze(const Prescription& lens,
+                 double* out,
+                 std::string* error,
+                 const std::vector<double>& mediumIndex = {});
 
 } // namespace Optics
 } // namespace Natron

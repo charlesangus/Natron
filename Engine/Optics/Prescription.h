@@ -46,6 +46,13 @@ namespace Optics {
         ExtendedOddAsphere,
         CylinderX,
         CylinderY,
+        // z = (cx x^2 + cy y^2) / (1 + sqrt(1 - (1 + kx) cx^2 x^2 - (1 + ky) cy^2 y^2)): curvature and
+        // conic are cy and ky, curvatureX and conicX are cx and kx.
+        Biconic,
+        // The y-z curve z = g(y), a conic of curvature and conic plus coefficients[i] y^(2i+2), rotated
+        // about the line parallel to y through z = rotationRadius; a rotationRadius of 0 is a cylinder
+        // curved in y only.
+        Toroidal,
     };
 
     struct Surface {
@@ -57,12 +64,18 @@ namespace Optics {
         double semiDiameter = 0.;
         double conic = 0.;
         // Even and extended aspheres: coefficients[i] multiplies r^(2i+2). Extended odd asphere:
-        // coefficients[i] multiplies r^(i+1). Terms past the end are zero.
+        // coefficients[i] multiplies r^(i+1). Toroidal: coefficients[i] multiplies y^(2i+2). Terms past
+        // the end are zero.
         std::vector<double> coefficients;
         // Refractive index at the d line and Abbe number of the medium after this surface; nd 1 is
         // air, vd 0 is unknown.
         double nd = 1.;
         double vd = 0.;
+        // Biconic only: the x-z section's curvature and conic.
+        double curvatureX = 0.;
+        double conicX = 0.;
+        // Toroidal only: signed distance from the vertex to the axis of rotation; 0 is infinite.
+        double rotationRadius = 0.;
 
         double radius() const { return curvature == 0. ? 0. : 1. / curvature; }
         double coefficient(size_t i) const { return i < coefficients.size() ? coefficients[i] : 0.; }
@@ -71,6 +84,8 @@ namespace Optics {
             return type == SurfaceType::EvenAsphere || type == SurfaceType::ExtendedAsphere || type == SurfaceType::ExtendedOddAsphere;
         }
         bool isCylinder() const { return type == SurfaceType::CylinderX || type == SurfaceType::CylinderY; }
+        // Not rotationally symmetric by type, whatever the values.
+        bool isAnamorphic() const { return isCylinder() || type == SurfaceType::Biconic || type == SurfaceType::Toroidal; }
         bool isGlass() const { return nd > 1.; }
     };
 
@@ -96,7 +111,7 @@ namespace Optics {
         int stopIndex() const;
         int stopCount() const;
         bool hasAspheres() const;
-        bool hasCylinders() const;
+        bool isAnamorphic() const;
         std::vector<SurfaceLayout> layout() const;
         // Distance from the first vertex to the last one.
         double totalTrack() const;

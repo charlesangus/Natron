@@ -44,7 +44,7 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief One gesture's edit of every dimension of one or two numeric knobs (KnobDouble or
- * KnobInt), such as a global-mode stroke on skewX and skewY together. Moves write straight
+ * KnobInt), such as an Edit Mode stroke on skewX and skewY together. Moves write straight
  * through the knobs so the viewer follows the drag; end() puts the knobs back to where the
  * gesture began and pushes a single undo command whose redo writes the final values, so one
  * undo restores every knob and removes any key the gesture added at the current frame.

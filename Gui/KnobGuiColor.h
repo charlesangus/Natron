@@ -162,13 +162,13 @@ public:
 
     /**
      * @brief The sunken block drawn behind the knob's row and its open panel, in the page's
-     * grid; null or hidden while the panel is closed, unless global mode is engaged on the
+     * grid; null or hidden while the panel is closed, unless Edit Mode is engaged on the
      * knob, when it surrounds the row alone. While engaged its outline takes the
      * selection colour.
      **/
     QWidget* getOpenBackdrop() const;
 
-    bool isGlobalModeHighlighted() const;
+    bool isEditModeHighlighted() const;
 
     ColorKnobEditSession* getEditSession();
 
@@ -178,8 +178,8 @@ public:
     ColorAdjustPanel::DisplayConverter getDisplayConverter() const;
 
     /**
-     * @brief Records this knob as the last one touched on its panel, for the global trackball
-     * mode's target resolution. Called on every edit session's Start, and by the app-wide
+     * @brief Records this knob as the last one touched on its panel, for the Edit
+     * Mode's target resolution. Called on every edit session's Start, and by the app-wide
      * ColorKnobTouchTracker filter when a press, wheel or focus-in lands on the row or panel
      * without going through a session (for example a plain spinbox click).
      **/
@@ -188,7 +188,7 @@ public:
     /**
      * @brief The knob's colour role, luma-chroma basis, current value, and whether it can be
      * edited right now (not disabled, no expression or slave on an RGB dimension). Used by the
-     * adjustment panel and the global trackball mode to run their edit gestures through the
+     * adjustment panel and the Edit Mode to run their edit gestures through the
      * same edit session.
      **/
     ColorKnobRoleEnum getColorRole() const;
@@ -197,28 +197,28 @@ public:
     bool isColorEditable() const;
 
     /**
-     * @brief The row's own container widget, which the global trackball mode highlights and a
+     * @brief The row's own container widget, which the Edit Mode highlights and a
      * readout of the mode can scroll into view. Null for knobs without an adjustment panel.
      **/
-    QWidget* getGlobalModeRowWidget() const;
+    QWidget* getEditModeRowWidget() const;
 
     /**
-     * @brief The knob's whole below-row column: the row, the channel lines, the global-mode
+     * @brief The knob's whole below-row column: the row, the channel lines, the Edit Mode
      * HUD once attached, and the adjust panel, top to bottom. Null for knobs without an
-     * adjustment panel. The global trackball mode scrolls this into view on engage and on
+     * adjustment panel. The Edit Mode scrolls this into view on engage and on
      * every knob switch, so the row, the HUD and the panel all stay visible together.
      **/
-    QWidget* getGlobalModeColumnWidget() const;
+    QWidget* getEditModeColumnWidget() const;
 
 public Q_SLOTS:
 
     /**
-     * @brief Engages the global trackball mode on this knob. Does nothing on simplified and
+     * @brief Engages the Edit Mode on this knob. Does nothing on simplified and
      * viewer knobs, which have no adjustment panel.
      **/
-    void engageGlobalMode();
+    void engageEditMode();
 
-    void setGlobalModeHighlighted(bool highlighted);
+    void setEditModeHighlighted(bool highlighted);
 
     void updateColorSelector();
 
@@ -304,7 +304,7 @@ private:
     ColorPickerLabel *_colorLabel;
     ColorSelectorWidget *_colorSelector;
     QToolButton *_colorSelectorButton;
-    QToolButton* _globalModeButton;
+    QToolButton* _editModeButton;
     std::vector<double> _lastColor;
     bool _useSimplifiedUI;
     // Holds the panel in the row's below-row slot; only the holder exists until the panel is first needed.
@@ -327,7 +327,7 @@ private:
     // The label and field cells that keep the block's side padding at all times.
     QPointer<QWidget> _paddedLabelCell;
     QPointer<QWidget> _paddedFieldCell;
-    bool _globalModeHighlighted;
+    bool _editModeHighlighted;
 };
 
 NATRON_NAMESPACE_EXIT

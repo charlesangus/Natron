@@ -41,6 +41,7 @@
 #include "Engine/Nodes/Geometry/GeoPolyReduce.h"
 #include "Engine/Nodes/Geometry/GeoRemesh.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Pyro/PyroSourceNode.h"
 
 NATRON_NAMESPACE_USING
 
@@ -151,9 +152,11 @@ enum GroupProbeEnum {
     eGroupProbeAttribCreate,
     eGroupProbePeak,
     eGroupProbeDelete,
+    eGroupProbePyroSource,
 };
 
-// What the node changed: moved or written points, or deleted primitives for GeoDelete.
+// What the node changed: moved or written points, deleted primitives for GeoDelete, or the points
+// PyroSource keeps.
 bool
 runProbe(GroupProbeEnum probe,
          const GeoDetail& source,
@@ -161,7 +164,8 @@ runProbe(GroupProbeEnum probe,
          std::vector<GeoOffset>* affected,
          std::string* error)
 {
-    GeoDetailBuilder builder(source);
+    // PyroSource builds its output from nothing; the others edit a copy of their input.
+    GeoDetailBuilder builder = probe == eGroupProbePyroSource ? GeoDetailBuilder() : GeoDetailBuilder(source);
     bool ok = false;
     switch (probe) {
     case eGroupProbeTransform: {
@@ -198,6 +202,13 @@ runProbe(GroupProbeEnum probe,
         ok = GeoDelete::deleteElements(builder, params, error);
         break;
     }
+    case eGroupProbePyroSource: {
+        PyroSourceParams params;
+        params.group = group;
+        params.mode = ePyroSourceModeKeepInput;
+        ok = pyroSourceGeometry(source, nullptr, params, builder, nullptr, error);
+        break;
+    }
     }
     if (!ok) {
         return false;
@@ -231,6 +242,17 @@ runProbe(GroupProbeEnum probe,
             });
             if (!alive) {
                 affected->push_back(prim);
+            }
+        });
+        break;
+    case eGroupProbePyroSource:
+        source.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset p) {
+            bool kept = false;
+            out.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset o) {
+                kept = kept || out.pointPosition(o) == source.pointPosition(p);
+            });
+            if (kept) {
+                affected->push_back(p);
             }
         });
         break;
@@ -284,6 +306,11 @@ const std::vector<GroupCase> kGroupCases = {
     { "GeoDelete", eGroupProbeDelete, "corner", { 0 } },
     { "GeoDelete", eGroupProbeDelete, "right", { 1 } },
     { "GeoDelete", eGroupProbeDelete, "nowhere", kNone },
+    { "PyroSource", eGroupProbePyroSource, "", kEveryPoint },
+    { "PyroSource", eGroupProbePyroSource, "left", kLeftPoints },
+    { "PyroSource", eGroupProbePyroSource, "corner", { 0 } },
+    { "PyroSource", eGroupProbePyroSource, "right", kRightPoints },
+    { "PyroSource", eGroupProbePyroSource, "nowhere", kNone },
 };
 
 class GeoGroupNodesTest

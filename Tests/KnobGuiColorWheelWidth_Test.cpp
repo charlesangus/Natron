@@ -551,7 +551,7 @@ TEST_F(KnobGuiColorWheelWidth, AnOpenPanelAndItsRowSitInOneSunkenBlock)
     EXPECT_EQ(QMargins(), _gui->getFullWidthRowWidget()->contentsMargins());
 }
 
-TEST_F(KnobGuiColorWheelWidth, GlobalModeOutlinesTheOpenKnobsSunkenBlockInTheSelectionColour)
+TEST_F(KnobGuiColorWheelWidth, EditModeOutlinesTheOpenKnobsSunkenBlockInTheSelectionColour)
 {
     build(600);
     setExpanded(true);
@@ -565,9 +565,9 @@ TEST_F(KnobGuiColorWheelWidth, GlobalModeOutlinesTheOpenKnobsSunkenBlockInTheSel
     const QRgb selection = ThemedIcon::themeSelectionColor().rgb();
     ASSERT_NE(selection, normal.edge.rgb());
 
-    _gui->setGlobalModeHighlighted(true);
+    _gui->setEditModeHighlighted(true);
     settle();
-    EXPECT_TRUE(_gui->isGlobalModeHighlighted());
+    EXPECT_TRUE(_gui->isEditModeHighlighted());
     ASSERT_EQ(backdrop, _gui->getOpenBackdrop());
     EXPECT_TRUE(backdrop->isVisible());
     EXPECT_TRUE(backdrop->geometry().contains(rectIn(panel(), _page.get()))) << "the panel";
@@ -588,10 +588,10 @@ TEST_F(KnobGuiColorWheelWidth, GlobalModeOutlinesTheOpenKnobsSunkenBlockInTheSel
     // The row no longer carries the stylesheet border that drew the selection colour around it.
     EXPECT_FALSE(_field->property("_natronColorTrackballTarget").isValid());
 
-    // Leaving global mode gives the open knob its plain sunken block back.
-    _gui->setGlobalModeHighlighted(false);
+    // Leaving Edit Mode gives the open knob its plain sunken block back.
+    _gui->setEditModeHighlighted(false);
     settle();
-    EXPECT_FALSE(_gui->isGlobalModeHighlighted());
+    EXPECT_FALSE(_gui->isEditModeHighlighted());
     ASSERT_TRUE(_gui->getOpenBackdrop());
     EXPECT_TRUE(_gui->getOpenBackdrop()->isVisible());
     const BackdropColors after = backdropColors(_gui->getOpenBackdrop());
@@ -601,12 +601,12 @@ TEST_F(KnobGuiColorWheelWidth, GlobalModeOutlinesTheOpenKnobsSunkenBlockInTheSel
     EXPECT_EQ(plainBlock, _gui->getOpenBackdrop()->geometry());
 }
 
-TEST_F(KnobGuiColorWheelWidth, GlobalModeOnAClosedKnobShowsTheBlockAroundItsRowAlone)
+TEST_F(KnobGuiColorWheelWidth, EditModeOnAClosedKnobShowsTheBlockAroundItsRowAlone)
 {
     build(600);
     EXPECT_TRUE(!_gui->getOpenBackdrop() || !_gui->getOpenBackdrop()->isVisible());
 
-    _gui->setGlobalModeHighlighted(true);
+    _gui->setEditModeHighlighted(true);
     settle();
     EXPECT_FALSE(_gui->isAdjustPanelExpanded());
     QWidget* backdrop = _gui->getOpenBackdrop();
@@ -630,7 +630,7 @@ TEST_F(KnobGuiColorWheelWidth, GlobalModeOnAClosedKnobShowsTheBlockAroundItsRowA
     EXPECT_EQ(ThemedIcon::themeSelectionColor().rgb(), engaged.edge.rgb());
     EXPECT_EQ(ThemedIcon::themeSelectionColor().rgb(), engaged.bottomEdge.rgb());
 
-    _gui->setGlobalModeHighlighted(false);
+    _gui->setEditModeHighlighted(false);
     settle();
     EXPECT_TRUE(!_gui->getOpenBackdrop() || !_gui->getOpenBackdrop()->isVisible());
     EXPECT_FALSE(_label->property("_natronColorAdjustOpen").toBool());
@@ -639,12 +639,12 @@ TEST_F(KnobGuiColorWheelWidth, GlobalModeOnAClosedKnobShowsTheBlockAroundItsRowA
     EXPECT_EQ(QMargins(0, 0, blockPadX(), 0), _field->contentsMargins());
 }
 
-// Global mode highlights a knob first and then opens it, and a knob switch does the reverse on
+// Edit Mode highlights a knob first and then opens it, and a knob switch does the reverse on
 // the knob it leaves, which stays open.
 TEST_F(KnobGuiColorWheelWidth, OpeningAnEngagedKnobGrowsTheHighlightedBlockToThePanel)
 {
     build(600);
-    _gui->setGlobalModeHighlighted(true);
+    _gui->setEditModeHighlighted(true);
     settle();
     ASSERT_TRUE(_gui->getOpenBackdrop());
     const BackdropColors rowOnly = backdropColors(_gui->getOpenBackdrop());
@@ -659,7 +659,7 @@ TEST_F(KnobGuiColorWheelWidth, OpeningAnEngagedKnobGrowsTheHighlightedBlockToThe
 
     EXPECT_EQ(rowOnly.edge.rgb(), backdropColors(backdrop).edge.rgb());
 
-    _gui->setGlobalModeHighlighted(false);
+    _gui->setEditModeHighlighted(false);
     settle();
     ASSERT_TRUE(_gui->getOpenBackdrop());
     EXPECT_TRUE(_gui->getOpenBackdrop()->isVisible());
@@ -667,7 +667,7 @@ TEST_F(KnobGuiColorWheelWidth, OpeningAnEngagedKnobGrowsTheHighlightedBlockToThe
     EXPECT_NE(rowOnly.edge.rgb(), backdropColors(_gui->getOpenBackdrop()).edge.rgb());
 
     // Closing the panel while engaged keeps the highlighted block, shrunk back to the row.
-    _gui->setGlobalModeHighlighted(true);
+    _gui->setEditModeHighlighted(true);
     settle();
     setExpanded(false);
     backdrop = _gui->getOpenBackdrop();

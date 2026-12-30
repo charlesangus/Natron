@@ -104,3 +104,4 @@ Let the user pick a group in the project and run it on each viewer's image befor
 - 2026-12-23 — Context-driven process (a ViewerProcessInput node inside a group), not input substitution or a hidden group: correct hashing, A/B wipe with no copies, visible and undoable (opus consultant, user accepted).
 - 2026-12-23 — Per-viewer choice with a project default; only groups that contain a ViewerProcessInput can be chosen; the picker shows pre-process values; gain order is a viewer knob (user).
 - 2026-12-23 — Lands first on its own PR; the ODT route is re-evaluated afterwards (user; `DECISIONS/2026-12-23-open-display-transform-integration.md`).
+- 2026-12-29 — (user) M1017 - Viewer Process Node taken by natron-executor-1 to unblock F64 - Display Rendering And Print; it ships to main on its own PR.

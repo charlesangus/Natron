@@ -175,20 +175,26 @@ tools/ci/remote/build.sh fast --quick [--tests <regex>]
 replaces the full gate: run the gate (`--tests`, plus whatever the milestone
 calls for) before opening a PR.
 
-- Selection: `tools/ci/local/related-tests.py` picks every gtest suite defined
-  in a `Tests/**/*.cpp` the branch changed (committed since the merge base,
-  modified, or untracked), plus the suites `--tests <regex>` matches. Each
-  changed test file maps to `Tests` or `GuiTests` through the object path in
-  the main checkout's `build/fast/compile_commands.json`; a file missing from
-  it selects both. Only those targets are built. With a `--tests` regex and no
-  changed test file both targets are built, since the regex cannot say which
-  binary holds the suites. With no selection at all, only `Tests` is built and
-  no suite runs.
-- Local preflight, before anything is dispatched: `syntax-check.py` (skipped
-  with a warning when the compile DB is missing) and `git clang-format --diff`
-  against the merge base with `origin/main`. The latter needs `clang-format`
-  and `git-clang-format`; set `NATRON_CLANG_FORMAT` to a binary (21.1.8 is the
-  pinned version, and a different one only warns). A failure aborts the run.
+- Selection: `tools/ci/local/related-tests.py --committed-only` picks every
+  gtest suite defined in a `Tests/**/*.cpp` the branch changed in commits since
+  the merge base, plus the suites `--tests <regex>` matches. Uncommitted test
+  changes are left out, since the run builds the pushed HEAD. Each changed test
+  file maps to `Tests`, `GuiTests` or `GpuTests` through the object path in the
+  main checkout's `build/fast/compile_commands.json`; a file missing from it
+  selects all three. Only those targets are built. A `--tests` regex builds all
+  three, since the regex cannot say which binary holds its suites. With no
+  selection at all, only `Tests` is built and no suite runs.
+- Local preflight, after the check that HEAD is pushed and before anything is
+  dispatched: `syntax-check.py` (skipped with a warning when the compile DB is
+  missing) and `tools/ci/local/clang-format-check.sh diff` against the merge
+  base with `origin/main`, the same pathspec the Format check uses. The latter
+  needs `clang-format` and `git-clang-format`; set `NATRON_CLANG_FORMAT` to a
+  binary (`clang-format-check.sh version` prints the pinned version, and a
+  different one only warns). A failure aborts the run.
+- GL suites (`GLScheduler`, `OSGLContext`, `KnobChangeGLContext`,
+  `GlHostWrap`) the selection matches run a second time under Xvfb with
+  `NATRON_TEST_REQUIRE_GL=1`, as in the full gate, so a missing GL context
+  fails them instead of skipping them.
 - Remote lint: a `Quick · lint` job on a bare runner repeats the clang-format
   check and runs shellcheck on the changed scripts CI lints. The build job
   waits for it, so a lint failure ends the run before anything compiles.
@@ -200,8 +206,10 @@ calls for) before opening a PR.
   recording. It is the `fast` preset, which builds with `NDEBUG`, so debug
   asserts are not exercised; PR CI is the check for those. The options
   `--gui`, `--appimage`, `--repeat-test`, `--record-goldens`,
-  `--ctest-regex`, `--shuffle-seeds`, `--debug-symbols`, `--from-run` and
-  `--attach` are rejected, as are the `release` and `debug` presets.
+  `--ctest-regex`, `--shuffle-seeds`, `--debug-symbols`, `--from-run`,
+  `--attach`, `--measure-link-memory` and `--deps-mirror-only` are rejected,
+  as are the `release` and `debug` presets. `--cmake-arg` is passed through
+  to the build.
 
 Examples:
 
@@ -217,7 +225,8 @@ tools/ci/remote/build.sh fast --quick --tests '^(NativeBlurTest|NativeMergeTest)
 ```
 
 The run title carries `[quick]`, and the run id is printed and watched like
-any other. A build-only run downloads no ctest logs.
+any other. A build-only run is dispatched without tests, so neither the
+launcher nor a later `--attach` looks for ctest logs.
 
 ## Polling and the shared run watcher
 

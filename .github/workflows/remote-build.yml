@@ -939,12 +939,7 @@ jobs:
 
       - name: Install clang-format
         shell: bash
-        run: |
-          set -euo pipefail
-          tmp="$(mktemp -d)"
-          wheel="${tmp}/clang_format-21.1.8-py2.py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
-          python3 -I tools/ci/local/deps/fetch.py clang-format "${wheel}"
-          pip install --disable-pip-version-check --no-index "${wheel}"
+        run: tools/ci/local/clang-format-check.sh install
 
       - name: Install shellcheck
         shell: bash
@@ -966,29 +961,13 @@ jobs:
           git fetch --no-tags --quiet origin main
           echo "rev=$(git merge-base origin/main HEAD)" >> "$GITHUB_OUTPUT"
 
-      # The exclusions are explained in checks.yml's format job.
       - name: Check clang-format on changed lines
         shell: bash
         env:
           BASE_REV: ${{ steps.base.outputs.rev }}
         run: |
-          set -euo pipefail
-          clang_format_bin="$(python3 -c 'import clang_format, os; print(os.path.join(os.path.dirname(clang_format.__file__), "data", "bin", "clang-format"))')"
           echo "Checking changed C/C++ lines against ${BASE_REV}"
-          git clang-format --binary "$clang_format_bin" \
-            --extensions c,cc,cpp,h,hpp,mm \
-            --diff "$BASE_REV" \
-            -- . ':(exclude)Documentation/templates/' \
-               ':(exclude)libs/VulkanMemoryAllocator/' \
-               ':(exclude)libs/SPIRV-Reflect/' \
-               ':(exclude)libs/xxhash/' \
-               ':(exclude)libs/nanovdb/' \
-               ':(exclude)libs/CDT/' \
-               ':(exclude)libs/mikktspace/' \
-               ':(exclude)Global/gladRel/' \
-               ':(exclude)Global/gladDeb/' \
-               ':(exclude)tools/spikes/noise/fn2lib/' \
-               ':(exclude)tools/spikes/noise/fnl/'
+          tools/ci/local/clang-format-check.sh diff "$BASE_REV"
 
       # Only the scripts checks.yml lints, so a changed script that CI leaves alone cannot fail here.
       - name: Run shellcheck on changed shell scripts
@@ -1081,12 +1060,26 @@ jobs:
         id: build
         env:
           BUILD_TARGETS: ${{ inputs.build_targets }}
+          CMAKE_ARGS: ${{ inputs.cmake_args }}
         run: |
-          targets=()
-          for target in $BUILD_TARGETS; do
-            targets+=(--target "$target")
+          extra=()
+          for word in $CMAKE_ARGS; do
+            extra+=(--cmake-arg "$word")
           done
-          tools/ci/local/build.sh "$PRESET" --tests "${targets[@]}" --no-ccache-stats
+          for target in $BUILD_TARGETS; do
+            extra+=(--target "$target")
+          done
+          tools/ci/local/build.sh "$PRESET" --tests "${extra[@]}" --no-ccache-stats
+
+      # See the remote-build job's step of the same name.
+      - name: Link build tree
+        if: steps.build.outcome == 'success'
+        env:
+          BUILD_DIR: ${{ steps.build.outputs.build_dir }}
+        run: |
+          if [[ "$(basename "$BUILD_DIR")" != "$PRESET" ]]; then
+            ln -sfn "$(basename "$BUILD_DIR")" "build/$PRESET"
+          fi
 
       # See the ctest job's step of the same name.
       - name: Detect GPU build
@@ -1116,6 +1109,31 @@ jobs:
           export NATRON_TEST_STALL_LOG_DIR="$PWD/ctest-logs/stall-shard1"
           mkdir -p ctest-logs "$NATRON_TEST_STALL_LOG_DIR"
           tools/ci/local/test.sh ctest "$PRESET" 2>&1 | tee ctest-logs/ctest-shard1.log
+
+      # The selected GL suites skip and pass in the step above, which has no display; see the
+      # ctest job's step of the same name.
+      - name: Run GL suites
+        if: (success() || failure()) && inputs.ctest_regex != '' && steps.build.outcome == 'success'
+        timeout-minutes: 5
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          OFX_PLUGIN_PATH: ${{ github.workspace }}/build/assets/Plugins
+          NATRON_TEST_REQUIRE_GL: 1
+          NATRON_CTEST_REGEX: ${{ inputs.ctest_regex }}
+        working-directory: build/${{ env.PRESET }}
+        run: |
+          set -o pipefail
+          mapfile -t gl < <(ctest -N -R "$NATRON_CTEST_REGEX" \
+            | sed -nE 's/^ *Test +#[0-9]+: (GLScheduler|OSGLContext|KnobChangeGLContext|GlHostWrap)$/\1/p')
+          if (( ${#gl[@]} == 0 )); then
+            echo "No GL suite selected."
+            exit 0
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/ctest-logs"
+          names=$(IFS='|'; echo "${gl[*]}")
+          xvfb-run --auto-servernum ctest -R "^($names)\$" --no-tests=error \
+            --timeout 240 --output-on-failure 2>&1 | tee "$GITHUB_WORKSPACE/ctest-logs/ctest-gl.log"
 
       - name: Note a build-only run
         if: inputs.ctest_regex == ''

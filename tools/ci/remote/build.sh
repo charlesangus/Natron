@@ -40,8 +40,9 @@
 #                        never cancels it. Nothing selected builds the Tests target and runs
 #                        no suite.
 #                        Takes none of --gui, --appimage, --repeat-test, --record-goldens,
-#                        --ctest-regex, --from-run, --attach, --debug-symbols or
-#                        --shuffle-seeds, and no release or debug preset. The run title
+#                        --ctest-regex, --from-run, --attach, --debug-symbols,
+#                        --shuffle-seeds, --measure-link-memory or --deps-mirror-only, and no
+#                        release or debug preset. The run title
 #                        carries "[quick]"; the run id is printed and watched as usual.
 #   --tests <regex>   -> with --quick only: also select the suites matching <regex> (passed
 #                        to related-tests.py --tests). Without --quick, --tests takes no
@@ -567,10 +568,9 @@ if [[ -n "${REPEAT_TEST}" ]]; then
 fi
 
 QUICK_LABEL="[quick]"
-PINNED_CLANG_FORMAT="21.1.8"
 
 quick_preflight() {
-    local main_root compdb base_rev cf_bin cf_version
+    local main_root compdb base_rev cf_bin cf_version cf_pinned
 
     main_root="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
     compdb="${main_root}/build/fast/compile_commands.json"
@@ -590,8 +590,9 @@ quick_preflight() {
         exit 1
     fi
     cf_version="$("${cf_bin}" --version 2>&1 || true)"
-    if [[ "${cf_version}" != *"${PINNED_CLANG_FORMAT}"* ]]; then
-        echo "build.sh: warning: ${cf_bin} is '${cf_version}', not the pinned ${PINNED_CLANG_FORMAT}; its verdict may differ from CI" >&2
+    cf_pinned="$("${REPO_ROOT}/tools/ci/local/clang-format-check.sh" version)"
+    if [[ "${cf_version}" != *"${cf_pinned}"* ]]; then
+        echo "build.sh: warning: ${cf_bin} is '${cf_version}', not the pinned ${cf_pinned}; its verdict may differ from CI" >&2
     fi
 
     if ! base_rev="$(git merge-base origin/main HEAD 2>/dev/null)"; then
@@ -599,20 +600,7 @@ quick_preflight() {
         exit 1
     fi
     echo "== build.sh: quick preflight: clang-format against ${base_rev:0:10} =="
-    if ! git clang-format --binary "${cf_bin}" \
-        --extensions c,cc,cpp,h,hpp,mm \
-        --diff "${base_rev}" \
-        -- . ':(exclude)Documentation/templates/' \
-        ':(exclude)libs/VulkanMemoryAllocator/' \
-        ':(exclude)libs/SPIRV-Reflect/' \
-        ':(exclude)libs/xxhash/' \
-        ':(exclude)libs/nanovdb/' \
-        ':(exclude)libs/CDT/' \
-        ':(exclude)libs/mikktspace/' \
-        ':(exclude)Global/gladRel/' \
-        ':(exclude)Global/gladDeb/' \
-        ':(exclude)tools/spikes/noise/fn2lib/' \
-        ':(exclude)tools/spikes/noise/fnl/'; then
+    if ! "${REPO_ROOT}/tools/ci/local/clang-format-check.sh" diff "${base_rev}" "${cf_bin}"; then
         echo "build.sh: clang-format wants changes on the lines above; nothing was dispatched" >&2
         exit 1
     fi
@@ -623,7 +611,7 @@ quick_cap_check() {
     local active
     active="$(gh run list --workflow "${WORKFLOW}" --branch "${BRANCH}" \
         --json databaseId,displayTitle,status --limit 30 \
-        --jq ".[] | select(.status == \"in_progress\" or .status == \"queued\" or .status == \"waiting\" or .status == \"pending\") | select(.displayTitle | contains(\"${QUICK_LABEL}\")) | \"\\(.databaseId) \\(.displayTitle)\"" \
+        --jq ".[] | select(.status != \"completed\") | select(.displayTitle | contains(\"${QUICK_LABEL}\")) | \"\\(.databaseId) \\(.displayTitle)\"" \
         | head -n1)" || {
         echo "build.sh: could not list the runs of ${WORKFLOW} on ${BRANCH}; nothing was dispatched" >&2
         exit 1
@@ -640,13 +628,14 @@ quick_select() {
     if [[ -n "${QUICK_TESTS}" ]]; then
         args=(--tests "${QUICK_TESTS}")
     fi
-    json="$(python3 -I "${REPO_ROOT}/tools/ci/local/related-tests.py" --root "${REPO_ROOT}" ${args[@]+"${args[@]}"})" || {
+    json="$(python3 -I "${REPO_ROOT}/tools/ci/local/related-tests.py" --root "${REPO_ROOT}" --committed-only ${args[@]+"${args[@]}"})" || {
         echo "build.sh: related-tests.py failed; nothing was dispatched" >&2
         exit 1
     }
     QUICK_REGEX="$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["regex"])' <<<"${json}")"
     BUILD_TARGETS="$(python3 -I -c 'import json,sys; print(" ".join(json.load(sys.stdin)["targets"]))' <<<"${json}")"
     if [[ -z "${QUICK_REGEX}" ]]; then
+        RUN_TESTS=false
         echo "== build.sh: no tests selected: build only (targets '${BUILD_TARGETS}') =="
         return
     fi
@@ -738,12 +727,6 @@ else
         exit 1
     fi
 
-    if [[ "${QUICK}" == "true" ]]; then
-        quick_preflight
-        quick_cap_check
-        quick_select
-    fi
-
     if ! git fetch --quiet origin "${BRANCH}"; then
         echo "build.sh: could not fetch origin/${BRANCH}; has the branch been pushed?" >&2
         exit 1
@@ -755,6 +738,12 @@ else
         echo "build.sh: HEAD (${HEAD_SHA:0:10}) is not origin/${BRANCH} (${REMOTE_SHA:0:10})." >&2
         echo "The remote build runs the pushed commit, so push first; this script never pushes." >&2
         exit 1
+    fi
+
+    if [[ "${QUICK}" == "true" ]]; then
+        quick_preflight
+        quick_cap_check
+        quick_select
     fi
 
     if [[ -z "${FROM_RUN}" ]]; then
@@ -1141,8 +1130,7 @@ if [[ "${DEBUG_SYMBOLS}" == "true" ]] && download_artifact "natron-symbols-${PRE
     fi
 fi
 
-# A build-only quick run uploads no ctest logs.
-if [[ "${RUN_TESTS}" == "true" && ( "${QUICK}" != "true" || -n "${QUICK_REGEX}" ) ]]; then
+if [[ "${RUN_TESTS}" == "true" ]]; then
     if download_artifact "ctest-logs-${PRESET}-${HEAD_SHA}"; then
         CTEST_LOG_DIR="${OUT_DIR}"
         merge_ctest_shards "${CTEST_LOG_DIR}"

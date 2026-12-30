@@ -2,17 +2,17 @@
 """Select the gtest suites and test targets a branch's test changes touch.
 
 Suites are every suite defined in a Tests/**/*.cpp the branch changed (committed since the merge
-base with the base ref, modified in the working tree, or untracked), plus whatever --tests
-matches. Prints JSON {"regex", "targets", "suites"}: regex is for `ctest -R`, targets are the
+base with the base ref, modified in the working tree, or untracked; with --committed-only, only
+committed changes), plus whatever --tests matches. Prints JSON {"regex", "targets", "suites"}: regex is for `ctest -R`, targets are the
 test binaries to build.
 
 Base ref: --base if given; else the current branch's upstream when that is a feature/* branch;
 else origin/main (main when there is no origin/main).
 
-Targets: each changed test file maps to Tests or GuiTests through the object path in the compile
-database; a file the database does not list selects both. With no changed test file the target is
-Tests when nothing is selected, and both when only --tests selects suites, since the regex cannot
-say which binary holds them.
+Targets: each changed test file maps to Tests, GuiTests or GpuTests through the object path in the
+compile database; a file the database does not list selects all three. --tests selects all three
+whatever the changed files select, since the regex cannot say which binary holds its suites. With
+nothing selected the target is Tests.
 """
 
 import argparse
@@ -22,7 +22,7 @@ import re
 import subprocess
 import sys
 
-ALL_TARGETS = ["Tests", "GuiTests"]
+ALL_TARGETS = ["Tests", "GuiTests", "GpuTests"]
 MACRO_RE = re.compile(r"\b(?:TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P)\s*\(\s*([A-Za-z_]\w*)")
 TARGET_RE = re.compile(r"CMakeFiles/([^/]+)\.dir/")
 
@@ -45,12 +45,16 @@ def detect_base(root):
     return "main"
 
 
-def changed_files(root, base):
+def changed_files(root, base, committed_only):
     files = set()
     merge_base = git(root, "merge-base", base, "HEAD", check=False)
-    diff_base = merge_base.strip() if merge_base else "HEAD"
-    files.update(git(root, "diff", "--name-only", diff_base).split())
-    files.update(git(root, "ls-files", "--others", "--exclude-standard").split())
+    if not merge_base:
+        sys.exit("related-tests.py: cannot find the merge base of %s and HEAD; pass --base" % base)
+    if committed_only:
+        files.update(git(root, "diff", "--name-only", merge_base.strip(), "HEAD").split())
+    else:
+        files.update(git(root, "diff", "--name-only", merge_base.strip()).split())
+        files.update(git(root, "ls-files", "--others", "--exclude-standard").split())
     return sorted(f for f in files if f.startswith("Tests/") and f.endswith(".cpp"))
 
 
@@ -95,20 +99,31 @@ def main():
     parser.add_argument("--base", help="ref the branch is compared against (see above)")
     parser.add_argument("--tests", default="", help="extra ctest -R regex to select suites")
     parser.add_argument("--compdb", help="compile_commands.json (default: main checkout build/fast)")
+    parser.add_argument(
+        "--committed-only",
+        action="store_true",
+        help="ignore working-tree and untracked changes, for a run that builds the pushed HEAD",
+    )
     args = parser.parse_args()
 
     root = os.path.abspath(args.root)
     base = args.base or detect_base(root)
-    files = changed_files(root, base)
+    files = changed_files(root, base, args.committed_only)
     compiled = load_targets(args.compdb or default_compdb(root))
 
     suites = set()
     targets = set()
     for rel in files:
-        path = os.path.join(root, rel)
-        if not os.path.isfile(path):
-            continue
-        found = suites_in(path)
+        if args.committed_only:
+            source = git(root, "show", "HEAD:" + rel, check=False)
+            if source is None:
+                continue
+            found = set(MACRO_RE.findall(source))
+        else:
+            path = os.path.join(root, rel)
+            if not os.path.isfile(path):
+                continue
+            found = suites_in(path)
         if found:
             suites |= found
             targets |= targets_for(rel, compiled)
@@ -117,16 +132,17 @@ def main():
     if suites:
         # A ctest entry is a suite as the binary lists it: "Suite", "Instance/Suite" for
         # parameterised suites and "Suite/0" for typed ones; "Suite.Case" entries also match.
+        # Tests/Gpu/CMakeLists.txt registers GpuTests twice, under the "Gpu." and
+        # "GpuNoPushDescriptor." prefixes.
         names = "|".join(sorted(suites))
-        parts.append("^([^/]+/)?(%s)([./].*)?$" % names)
+        parts.append(r"^(Gpu(NoPushDescriptor)?\.)?([^/]+/)?(%s)([./].*)?$" % names)
     if args.tests:
         parts.append(args.tests)
+        targets = set(ALL_TARGETS)
     regex = "|".join("(%s)" % p for p in parts)
 
     if not regex:
         targets = {"Tests"}
-    elif not targets:
-        targets = set(ALL_TARGETS)
     result = {
         "regex": regex,
         "targets": [t for t in ALL_TARGETS if t in targets],

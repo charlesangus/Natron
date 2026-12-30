@@ -1519,7 +1519,7 @@ consumerDevices(const FrameGraph& graph,
 /**
  * @brief For a task the device tier holds layer of only at a finer level: that entry box-downscaled on the device to
  * the task's level, over its renderedRoI, and cached in the tier under exact, the key the task's level is looked up by.
- * Null when no finer entry holds all of what the downscale reads, or the downscale cannot be made; also when the render
+ * The finer entries tried are those ImageKey::forEachServingKey offers for base. Null when no finer entry holds all of what the downscale reads, or the downscale cannot be made; also when the render
  * was aborted while the device ran it, which sets *aborted.
  **/
 CacheDeviceEntryPtr
@@ -1538,25 +1538,30 @@ downscaleFinerDeviceEntry(CacheDeviceTier& tier,
         return CacheDeviceEntryPtr();
     }
     const std::uint64_t generation = CacheDeviceTier::purgeGeneration();
-    for (unsigned int finer = level; finer-- > 0;) {
-        const CacheDeviceEntryPtr source = tier.findServing(base.forEntry(finer, layer, eImageBitDepthFloat));
+    CacheDeviceEntryPtr served;
+    base.forEachServingKey(level, 0, layer, eImageBitDepthFloat, [&](const ImageKey& candidate) {
+        const unsigned int finer = candidate._mipmapLevel;
+        if ((finer == level) || (candidate._layer != exact._layer) || (candidate._bitDepth != exact._bitDepth)) {
+            return false;
+        }
+        const CacheDeviceEntryPtr source = tier.findServing(candidate);
         if (!source) {
-            continue;
+            return false;
         }
         const GpuDeviceImagePtr& image = source->image();
         const GpuImageLayout& from = image->layout();
         if ((image->runtime() != runtime) || (from.mipmapLevel != finer) || (from.layer.getChannels() != layer.getChannels())) {
-            continue;
+            return false;
         }
         const unsigned int levels = level - finer;
         const RectI read = task.renderedRoI.upscalePowerOfTwo(levels).intersect(from.rod.toPixelEnclosing(finer, from.par));
         if (read.isNull() || !from.bounds.contains(read)) {
-            continue;
+            return false;
         }
         std::list<RectI> unrendered;
         source->header()->bitmap.minimalNonMarkedRects(read, unrendered);
         if (!unrendered.empty()) {
-            continue;
+            return false;
         }
 
         GpuImageLayout layout = from;
@@ -1565,15 +1570,15 @@ downscaleFinerDeviceEntry(CacheDeviceTier& tier,
         layout.key = exact;
         gpu::GpuBufferHandle handle;
         if (!runtime->acquire(layout.deviceBytes(), handle)) {
-            return CacheDeviceEntryPtr();
+            return true;
         }
         std::unique_ptr<gpu::GpuRecordContext> recorder;
         if (!runtime->newRecordContext(recorder) || !recorder) {
-            return CacheDeviceEntryPtr();
+            return true;
         }
         gpu::GpuBuffer* sourceBuffer = image->pin();
         if (!sourceBuffer) {
-            continue;
+            return false;
         }
         // The view holds only what the downscale reads, so that a partial edge block averages none of the entry's
         // pixels beyond the RoD.
@@ -1601,12 +1606,12 @@ downscaleFinerDeviceEntry(CacheDeviceTier& tier,
                 runtime->note(status);
             }
 
-            return CacheDeviceEntryPtr();
+            return true;
         }
 
         const GpuDeviceImagePtr downscaled = GpuDeviceImage::create(*runtime, handle, layout, stats);
         if (!downscaled) {
-            return CacheDeviceEntryPtr();
+            return true;
         }
         const CacheEntryHeaderPtr header = std::make_shared<CacheEntryHeader>();
         header->key = std::make_shared<const ImageKey>(exact);
@@ -1615,10 +1620,12 @@ downscaleFinerDeviceEntry(CacheDeviceTier& tier,
         header->bitmap.setTo1();
         header->recomputeCostNs.store(source->header()->recomputeCostNs.load());
 
-        return tier.insert(exact, downscaled, header, std::function<void()>(), generation);
-    }
+        served = tier.insert(exact, downscaled, header, std::function<void()>(), generation);
 
-    return CacheDeviceEntryPtr();
+        return true;
+    });
+
+    return served;
 } // downscaleFinerDeviceEntry
 #endif // NATRON_HAVE_GPU
 

@@ -42,9 +42,10 @@ The user chose Option A (2026-12-16). Option B was declined. The model now in fo
   `recordResampleGpu`) reads the source at the source clip's pixel aspect ratio, for both the matrix
   form and the offset form with `kClipsSourceToRoI`.
 
-Unchanged and filed as a follow-up: `transformInputRois` (T1), which still uses the node's own ratio
-on both sides of a concatenated matrix, and the identity-split RoD intersection (RR7). Rows the fix
-changed are marked **Done** in the audit below; every other row describes code the fix left alone.
+`transformInputRois` (T1) now takes the input clip's ratio on the consumer side of a concatenated
+matrix and the chain source's ratio on the other (M910 - Input RoI Pixel Aspect). The identity-split
+RoD intersection (RR7) is correct as it stands. Rows the fix changed are marked **Done** in the audit
+below; every other row describes code the fix left alone.
 
 ## Spaces
 
@@ -130,8 +131,8 @@ digest, keys.md:20 and :113).
 
 | # | Site | Pixel aspect | Maps | Purpose | Removing it changes pixels? |
 | --- | --- | --- | --- | --- | --- |
-| T1 | Engine/EffectInstance.cpp:3403-3405 `transformInputRois` | node's own, both sides | canonical ↔ pixel around a pixel-space matrix | moves an input RoI through a concatenated transform | Yes. For a node with several clip ratios the input side should be the input's; suspect, not the reported bug. Unchanged by the fix; filed as a follow-up |
-| T2 | Engine/ParallelRenderArgs.cpp:1101, :1276 | node's own | — | passes T1's `par` from the request pass | as T1 |
+| T1 | Engine/EffectInstance.cpp `transformInputRois` | input clip's to pixels, chain source's back | canonical ↔ pixel around a pixel-space matrix | moves an input RoI through a concatenated transform | Yes. **Done** (M910 - Input RoI Pixel Aspect): the matrix maps the source's pixels to the input clip's, which differ when a node of the chain changes the ratio or the consumer has several clip ratios; tested by PixelAspectMultiRatioTest |
+| T2 | Engine/ParallelRenderArgs.cpp request pass | — | — | calls T1 | No. **Done** (M910 - Input RoI Pixel Aspect): T1 reads the ratios from the metadata, so the request pass passes none |
 
 ### Request pass and scheduler
 
@@ -156,7 +157,7 @@ digest, keys.md:20 and :113).
 | RR4 | :934, :966 | own | level ↔ 0 | full-scale RoI | Round trip |
 | RR5 | :976 | own | pixel RoI → canonical | canonical RoI of the render | Yes |
 | RR6 | :1310 | own | paint stroke bbox → pixels | stroke clearing | Yes |
-| RR7 | :1483 | own | intersection of the inputs' canonical RoDs → pixels | identity-split optimisation | Yes; inputs' RoDs at this node's ratio. Unchanged by the fix; filed as a follow-up |
+| RR7 | :1483 | own | intersection of the inputs' canonical RoDs → pixels | identity-split optimisation | Yes. Correct: the intersection is canonical and the split rectangles are in this node's pixels, so this node's ratio is the right one. Runs only during a paint stroke, which no node with several clip ratios takes part in |
 | RR8 | :1581 | own | rect → canonical | render window handed to `renderInputImagesForRoI` and the RoI action | Yes |
 | RR9 | :1658 (→ EffectInstance.cpp:3311-3347) | own | — | `allocateImageLayer` label; bounds are passed in | Label |
 | RR10 | :1679-1684 | own; cached image's | RoD → pixels | downscale of a cached full-scale image | Yes |

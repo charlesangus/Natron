@@ -182,7 +182,11 @@ try:
         e = entry_named(name) or {}
         check(ok and e.get("status") == "stopped", "the entry stays, as Stopped (%r)" % e.get("status"))
         check(len(written("long")) < LONG_FRAMES, "the render stopped early (%d frames)" % len(written("long")))
-        check(e.get("thumbnailLoaded", False), "the stopped entry shows the last frame written")
+        # The thumbnail is decoded off the GUI thread once the card repaints after the entry ends.
+        loaded = yield ("until", lambda: entry_named(name) is not None and entry_named(name)["thumbnailLoaded"],
+                        POLL_TIMEOUT_S)
+        e = entry_named(name) or {}
+        check(loaded, "the stopped entry shows the last frame written (%r)" % e)
         shot("m574-jobs-03-stopped.png")
 
     def off_section():

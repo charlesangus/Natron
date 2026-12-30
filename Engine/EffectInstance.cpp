@@ -146,6 +146,37 @@ registerLiveEffect(EffectInstance* effect)
 // Set by markComponentsProvisional() during the getComponentsNeededAndProduced() call the thread
 // is in; one per thread because a node's answer asks the nodes upstream for theirs on the same thread.
 thread_local bool computingProvisionalComponents = false;
+
+// Set by markActionResultsProvisional() during the metadata or RoD derivation the thread is in; one
+// per thread for the same reason as computingProvisionalComponents.
+thread_local bool computingProvisionalActionResults = false;
+
+// Clears the flag for one derivation and, on leaving, ORs it into the enclosing one's: an answer
+// derived from a provisional one upstream is provisional too.
+class ProvisionalActionResultsScope {
+public:
+    ProvisionalActionResultsScope()
+        : _outer(computingProvisionalActionResults)
+    {
+        computingProvisionalActionResults = false;
+    }
+
+    ~ProvisionalActionResultsScope()
+    {
+        computingProvisionalActionResults = _outer || computingProvisionalActionResults;
+    }
+
+    ProvisionalActionResultsScope(const ProvisionalActionResultsScope&) = delete;
+    ProvisionalActionResultsScope& operator=(const ProvisionalActionResultsScope&) = delete;
+
+    bool provisional() const
+    {
+        return computingProvisionalActionResults;
+    }
+
+private:
+    const bool _outer;
+};
 } // anon namespace
 
 EffectInstance::EffectInstance(NodePtr node)
@@ -6360,6 +6391,14 @@ EffectInstance::hasComponentsNeededInCache(U64 hash,
 }
 
 bool
+EffectInstance::hasMetadataInCache(U64 hash,
+                                   double time,
+                                   ViewIdx view) const
+{
+    return (bool)_imp->actionsCache->getMetadataResult(hash, time, view);
+}
+
+bool
 EffectInstance::isRegionOfDefinitionInfinite(double time,
                                              ViewIdx view)
 {
@@ -6483,6 +6522,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
             }
         }
 
+        const ProvisionalActionResultsScope provisionalScope;
         // Cold, each input's query recurses into its own inputs, a stack frame chain as deep as the graph.
         warmInputRegionsOfDefinition(hash, time, view, mipmapLevel);
 
@@ -6506,7 +6546,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
 
             if ( rod->isNull() ) {
                 // RoD is empty, which means output is black and transparent
-                if (clean.allowsStoreUnder(hash)) {
+                if (!provisionalScope.provisional() && clean.allowsStoreUnder(hash)) {
                     _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, RectD());
                 }
 
@@ -6524,7 +6564,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
         assert(rod->x1 <= rod->x2 && rod->y1 <= rod->y2);
 
         //if (!isDuringStrokeCreation) {
-        if (clean.allowsStoreUnder(hash)) {
+        if (!provisionalScope.provisional() && clean.allowsStoreUnder(hash)) {
             _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, *rod);
         }
 
@@ -7372,6 +7412,12 @@ void
 EffectInstance::markComponentsProvisional()
 {
     computingProvisionalComponents = true;
+}
+
+void
+EffectInstance::markActionResultsProvisional()
+{
+    computingProvisionalActionResults = true;
 }
 
 EffectInstance::ComponentsNeededResultsPtr
@@ -9576,13 +9622,15 @@ EffectInstance::getMetadataAttempt(double time,
         return cached;
     }
     const U64 generation = _imp->actionsCache->getMetadataGeneration();
+    const ProvisionalActionResultsScope provisionalScope;
     NodeMetadataConstPtr metadata;
     {
         ActionContextScope derivingUnder(contexts, context);
         metadata = isOpenFX() ? getOpenFXMetadataAt(hash, time, view) : deriveMetadataAt(hash, time, view);
     }
     *validated = clean.allowsStoreUnder(hash) && (_imp->actionsCache->getMetadataGeneration() == generation);
-    if (*validated) {
+    // Still validated: deriving again could only give the same provisional answer.
+    if (*validated && !provisionalScope.provisional()) {
         _imp->actionsCache->setMetadataResult(hash, time, view, metadata, generation);
     }
 
@@ -9614,6 +9662,7 @@ EffectInstance::getTimeInvariantMetadata()
         return getOpenFXMetadataForInputsAt(hash, getCurrentTime(), getCurrentView(), NodeMetadataConstPtr());
     }
     const U64 generation = _imp->actionsCache->getMetadataGeneration();
+    const ProvisionalActionResultsScope provisionalScope;
     NodeMetadataConstPtr metadata;
     // Keyed by the node hash alone, so derived under the empty context whatever this thread renders under.
     ActionContextScope derivingUnder(renderContextsInUse(), RenderContextPtr());
@@ -9626,7 +9675,7 @@ EffectInstance::getTimeInvariantMetadata()
     } else {
         metadata = deriveTimeInvariantMetadata();
     }
-    if (clean.allowsStoreUnder(hash)) {
+    if (!provisionalScope.provisional() && clean.allowsStoreUnder(hash)) {
         _imp->actionsCache->setTimeInvariantMetadataResult(hash, metadata, generation);
     }
 

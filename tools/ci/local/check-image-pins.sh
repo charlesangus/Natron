@@ -63,6 +63,8 @@ workflow_wheel_version() {
 compare .git-hooks/pre-commit "$(script_pin .git-hooks/pre-commit)" clang-format version
 compare tools/install-git-hooks.sh "$(script_pin tools/install-git-hooks.sh)" clang-format version
 compare .github/workflows/checks.yml "$(workflow_wheel_version)" clang-format version
+compare tools/ci/local/README.md "$(sed -n 's/.*clang-format==\([0-9][0-9.]*\).*/\1/p' "${root}/tools/ci/local/README.md" | sort -u)" clang-format version
+compare "pins-image.json url" "$(pin_value clang-format url | wheel_version)" clang-format version
 compare "pins-image.json asset" "$(pin_value clang-format asset | wheel_version)" clang-format version
 
 exit "$status"

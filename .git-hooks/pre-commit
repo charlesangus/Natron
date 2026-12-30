@@ -37,8 +37,13 @@ fail_missing_tool() {
 # Hooks are shared by every worktree, including the .plan/ worktree of the
 # orphan plan branch, so a commit with no C/C++ to format must not demand the
 # pinned toolchain.
-if ! git diff --cached --name-only --diff-filter=ACMR "${PATHSPEC[@]}" |
-	grep -qE "\.(${EXTENSIONS//,/|})$"; then
+# A failing git must not read as an empty list, or the commit goes through
+# unformatted.
+if ! staged_list="$(git diff --cached --name-only --diff-filter=ACMR "${PATHSPEC[@]}")"; then
+	echo "git pre-commit hook: git diff --cached failed"
+	exit 1
+fi
+if ! echo "$staged_list" | grep -qE "\.(${EXTENSIONS//,/|})$"; then
 	exit 0
 fi
 
@@ -71,6 +76,9 @@ run_in_dev_container() {
 		devshell="$(git rev-parse --show-toplevel)/tools/ci/local/devshell.sh"
 	fi
 	[ -x "$devshell" ] || return 1
+	# Pulling the multi-GB image inside a commit is not acceptable, so only a
+	# locally present image qualifies.
+	docker image inspect "$("$(dirname "$devshell")/dev-image-tag.sh")" >/dev/null 2>&1 || return 1
 
 	env_args=(NATRON_IN_CONTAINER=1)
 	while IFS= read -r var; do
@@ -85,13 +93,12 @@ run_in_dev_container() {
 	hook="$(abs_path "$0")"
 
 	echo "-----> Pinned clang-format not found on the host; running this hook in the dev container"
-	echo "       (the first container start can take a while)"
-	# A commit must never wait on an image build; a failed pull falls through
-	# to the missing-tool message.
+	echo "       (starting the container can take a while)"
+	# NATRON_DEVSHELL_NO_BUILD keeps a commit from ever building the image.
 	# A separate probe keeps a devshell or mount failure distinguishable from
 	# the hook's own verdict, which shares exit status 1.
 	if ! NATRON_DEVSHELL_NO_BUILD=1 "$devshell" env "${env_args[@]}" bash -c \
-		'cd -- "$1" && [ -x "$2" ] && [ -f "${GIT_INDEX_FILE:-$(git rev-parse --git-path index)}" ] && git rev-parse --git-dir >/dev/null' \
+		'cd -- "$1" && [ -x "$2" ] && [ -f "${GIT_INDEX_FILE:-$(git rev-parse --git-path index)}" ] && git rev-parse --git-dir >/dev/null && git diff --cached --name-only >/dev/null' \
 		_ "$PWD" "$hook" </dev/null; then
 		echo "       The dev container could not run the hook."
 		return 1

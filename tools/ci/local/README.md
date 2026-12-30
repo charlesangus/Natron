@@ -28,7 +28,7 @@ Install the project's pre-commit hook to auto-format staged C/C++ changes locall
 
 ```shell
 tools/install-git-hooks.sh
-pip install --user --break-system-packages clang-format==21.1.8
+pip install --user --break-system-packages clang-format==21.1.8   # only without Docker
 ```
 
 This prevents formatting issues from reaching CI, using the same `clang-format==21.1.8` the `format` job uses. The natron-dev

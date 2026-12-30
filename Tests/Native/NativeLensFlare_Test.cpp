@@ -197,13 +197,15 @@ protected:
         Optics::GlassCatalogue::setSharedPath(kGlassCatalogue);
     }
 
-    void resetProject()
+    // Only the first setOrAddProjectFormat after setAutoSetProjectFormatEnabled makes its format the project's; a later
+    // one merely adds a choice to the format menu.
+    void resetProject(const Format& format = Format(0, 0, 64, 48, "nativeLensFlare", 1.))
     {
         ProjectPtr project = getApp()->getProject();
 
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
-        project->setOrAddProjectFormat(Format(0, 0, 64, 48, "nativeLensFlare", 1.));
+        project->setOrAddProjectFormat(format);
     }
 
     NodePtr makeNode()
@@ -1675,8 +1677,7 @@ isolateGhosts(const NodePtr& node,
 
 TEST_F(NativeLensFlareTest, AnamorphicGhostsAreElongatedAndSphericalOnesRound)
 {
-    resetProject();
-    getApp()->getProject()->setOrAddProjectFormat(Format(kGhostFrame.x1, kGhostFrame.y1, kGhostFrame.x2, kGhostFrame.y2, "nativeLensFlareGhosts", 1.));
+    resetProject(Format(kGhostFrame.x1, kGhostFrame.y1, kGhostFrame.x2, kGhostFrame.y2, "nativeLensFlareGhosts", 1.));
 
     {
         const char* const anamorphic = "Panavision/c50-50mm-t2.3";
@@ -1685,7 +1686,9 @@ TEST_F(NativeLensFlareTest, AnamorphicGhostsAreElongatedAndSphericalOnesRound)
         NodePtr node = makeNode();
         ASSERT_TRUE(node != nullptr);
         isolateGhosts(node, anamorphic, x, y);
-        const std::vector<int> ghosts = brightestGhosts(anamorphic, x, y, 6);
+        // The brightest ghosts bounce only between the front cylinders, which have no power in y: they focus to
+        // lines a pixel high whose sliver triangles fade out, so the search reaches the ghosts of the rear group.
+        const std::vector<int> ghosts = brightestGhosts(anamorphic, x, y, 16);
         ASSERT_FALSE(ghosts.empty());
         int lit = 0;
         double farthest = 0.;

@@ -34,6 +34,7 @@
 #include <limits>
 #include <numbers>
 #include <string>
+#include <utility>
 
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/PoolParallelFor.h"
@@ -245,6 +246,13 @@ namespace {
     // largest lit patch.
     constexpr int kBeamLatticeSteps = 64;
     constexpr int kFewMeridionalSamples = kBeamScanStepsPerRing;
+    // A beam narrower than the lattice step can fall between its samples while rays near it stay
+    // inside every clear aperture and only miss the stop. When no sample passes, this many of those
+    // nearest the stop's centre are walked towards it by Newton's method on the stop position.
+    constexpr int kStopSearchStarts = 8;
+    constexpr int kStopSearchIterations = 16;
+    // The search's finite-difference step, as a fraction of the lattice step.
+    constexpr double kStopSearchDifference = 1. / 1024.;
 
     class BeamProbe {
     public:
@@ -261,15 +269,27 @@ namespace {
         {
         }
 
+        // The ghost ray through the grid's local point.
+        Optics::TraceResult trace(double x,
+                                  double y) const
+        {
+            const Vec2 q = _grid.position(Vec2 { x, y });
+
+            return _system.traceGhost(_system.rayAtFrontSurface(q.x, q.y, _direction), _wavelengthIndex, _grid.path.bounce1,
+                                      _grid.path.bounce2);
+        }
+
+        // Whether r is a ray raysInsideGhost keeps by the stop.
+        bool passes(const Optics::TraceResult& r) const
+        {
+            return insideHousing(r) && insideStop(r, _stopLimit);
+        }
+
         // Whether the ray through the grid's local point is one raysInsideGhost keeps by the stop.
         bool passes(double x,
                     double y) const
         {
-            const Vec2 q = _grid.position(Vec2 { x, y });
-            const Optics::TraceResult r = _system.traceGhost(_system.rayAtFrontSurface(q.x, q.y, _direction), _wavelengthIndex,
-                                                             _grid.path.bounce1, _grid.path.bounce2);
-
-            return insideHousing(r) && insideStop(r, _stopLimit);
+            return passes(trace(x, y));
         }
 
         // How far the beam reaches from (x, y) along the unit direction at angle, walking out in stride
@@ -392,8 +412,81 @@ namespace {
         return extent;
     }
 
+    // A passing point found by Newton's method on the stop position from start, a point whose ray
+    // misses the stop, aiming at the stop's centre; steps are kept within maxStep and inside the
+    // front surface's radius rim, and halved while they land on a ray that is not traced.
+    bool
+    stopSearch(const BeamProbe& probe,
+               double rim,
+               Vec2 point,
+               double maxStep,
+               Vec2* found)
+    {
+        const double h = maxStep * kStopSearchDifference;
+        Optics::TraceResult at = probe.trace(point.x, point.y);
+        for (int iteration = 0; iteration < kStopSearchIterations && at.valid; ++iteration) {
+            if (probe.passes(at)) {
+                *found = point;
+
+                return true;
+            }
+            double jacobian[2][2];
+            for (int axis = 0; axis < 2; ++axis) {
+                double sign = 1.;
+                Optics::TraceResult moved = probe.trace(point.x + (axis == 0 ? h : 0.), point.y + (axis == 1 ? h : 0.));
+                if (!moved.valid) {
+                    sign = -1.;
+                    moved = probe.trace(point.x - (axis == 0 ? h : 0.), point.y - (axis == 1 ? h : 0.));
+                }
+                if (!moved.valid) {
+                    return false;
+                }
+                jacobian[0][axis] = sign * (moved.stopX - at.stopX) / h;
+                jacobian[1][axis] = sign * (moved.stopY - at.stopY) / h;
+            }
+            const double determinant = jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
+            if (!(std::fabs(determinant) > 0.) || !std::isfinite(determinant)) {
+                return false;
+            }
+            Vec2 delta { -(jacobian[1][1] * at.stopX - jacobian[0][1] * at.stopY) / determinant,
+                         -(-jacobian[1][0] * at.stopX + jacobian[0][0] * at.stopY) / determinant };
+            const double length = std::hypot(delta.x, delta.y);
+            if (length > maxStep) {
+                delta.x *= maxStep / length;
+                delta.y *= maxStep / length;
+            }
+            Optics::TraceResult next;
+            Vec2 candidate;
+            for (int halving = 0; halving < kStopSearchIterations; ++halving) {
+                candidate = Vec2 { point.x + delta.x, point.y + delta.y };
+                if (std::hypot(candidate.x, candidate.y) <= rim) {
+                    next = probe.trace(candidate.x, candidate.y);
+                    if (next.valid) {
+                        break;
+                    }
+                }
+                delta.x /= 2.;
+                delta.y /= 2.;
+            }
+            if (!next.valid) {
+                return false;
+            }
+            point = candidate;
+            at = next;
+        }
+        if (at.valid && probe.passes(at)) {
+            *found = point;
+
+            return true;
+        }
+
+        return false;
+    }
+
     // The lattice sample nearest the middle of the largest 4-connected patch of passing samples, and
-    // that patch's sample count; false when none passes. reach, when given, holds the lattice's
+    // that patch's sample count; with no passing sample, the point stopSearch finds from the samples
+    // inside every clear aperture nearest the stop's centre, and a count of 0; false when neither
+    // finds one. reach, when given, holds the lattice's
     // samples from latticeStart on.
     bool
     latticeSeed(const BeamProbe& probe,
@@ -406,11 +499,33 @@ namespace {
         const int side = kBeamLatticeSteps + 1;
         const int samples = side * side;
         std::vector<char> lit((size_t)samples, 0);
+        bool anyLit = false;
+        std::vector<std::pair<double, int>> housed;
         for (int k = 0; k < samples; ++k) {
             Vec2 q;
             if (latticePoint(grid, k, &q) && (!reach || (*reach)[latticeStart + (size_t)k] >= grid.path.bounce1)) {
-                lit[(size_t)k] = probe.passes(q.x, q.y) ? 1 : 0;
+                const Optics::TraceResult r = probe.trace(q.x, q.y);
+                lit[(size_t)k] = probe.passes(r) ? 1 : 0;
+                anyLit = anyLit || lit[(size_t)k];
+                if (!lit[(size_t)k] && insideHousing(r)) {
+                    housed.emplace_back(std::max(std::fabs(r.stopX), std::fabs(r.stopY)), k);
+                }
             }
+        }
+        if (!anyLit) {
+            std::sort(housed.begin(), housed.end());
+            const double latticeStep = 2. * grid.radius / kBeamLatticeSteps;
+            for (size_t i = 0; i < housed.size() && i < (size_t)kStopSearchStarts; ++i) {
+                Vec2 start;
+                latticePoint(grid, housed[i].second, &start);
+                if (stopSearch(probe, grid.radius, start, latticeStep, seed)) {
+                    *count = 0;
+
+                    return true;
+                }
+            }
+
+            return false;
         }
         std::vector<int> patch((size_t)samples, -1);
         std::vector<int> best;

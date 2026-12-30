@@ -370,7 +370,9 @@ SagSlope freeformSag(uint s, float x, float y)
 }
 
 // Newton's method on z(t) - sag(x(t), y(t)) from the vertex plane, as the CPU's intersectFreeform; a converged t
-// takes one more step, as there.
+// takes one more step, as there. t counts from the ray's vertex-plane crossing rather than from o: across a gap of
+// tens of millimetres, o.z + d.z t rounds to a float step wider than the tolerance, and the iteration can then cycle
+// between two t on either side of the surface without ever converging.
 bool intersectFreeform(uint s, float3 o, float3 d, out Hit hit)
 {
     hit = noHit();
@@ -378,11 +380,15 @@ bool intersectFreeform(uint s, float3 o, float3 d, out Hit hit)
     {
         return false;
     }
-    float t = max(1e-6, -o.z / d.z);
+    const float start = max(1e-6, -o.z / d.z);
+    const float3 origin = o + d * start;
+    // The CPU's 1e-6 minimum distance from o.
+    const float lowest = 1e-6 - start;
+    float t = 0.0;
     bool converged = false;
     for (int iteration = 0; iteration < kAsphereIterations; ++iteration)
     {
-        const float3 p = o + d * t;
+        const float3 p = origin + d * t;
         const SagSlope f = freeformSag(s, p.x, p.y);
         const float residual = p.z - f.sag;
         const float rate = d.z - (f.dx * d.x + f.dy * d.y);
@@ -401,19 +407,19 @@ bool intersectFreeform(uint s, float3 o, float3 d, out Hit hit)
         if (close)
         {
             converged = true;
-            if (next >= 1e-6)
+            if (next >= lowest)
             {
                 t = next;
             }
             break;
         }
-        if (next < 1e-6)
+        if (next < lowest)
         {
             break;
         }
         t = next;
     }
-    const float3 p = o + d * t;
+    const float3 p = origin + d * t;
     const SagSlope f = freeformSag(s, p.x, p.y);
     if (!converged)
     {

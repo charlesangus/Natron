@@ -112,29 +112,36 @@ try:
         else:
             report("NOTE could not save screenshot " + path)
 
-    def rgb_array(image):
-        import numpy
+    def rgbx_rows(image):
+        """The rows of image, a Format_RGBX8888 QImage, as bytes of four values per pixel."""
+        width, height, stride = image.width(), image.height(), image.bytesPerLine()
+        data = bytes(image.constBits())[:image.sizeInBytes()]
+        return [data[y * stride:y * stride + width * 4] for y in range(height)]
 
-        width, height = image.width(), image.height()
-        data = numpy.frombuffer(bytes(image.constBits())[:image.sizeInBytes()], numpy.uint8)
-        return data.reshape(height, image.bytesPerLine())[:, :width * 4].reshape(height, width, 4)[:, :, :3].astype(numpy.int16)
+    def channel_values(row):
+        """The R, G and B values of an RGBX row, the padding byte left out."""
+        return row[0::4] + row[1::4] + row[2::4]
 
     def lit_mask(image, reference):
-        """Boolean array of the pixels of image differing from reference by more than LIT_THRESHOLD, or None."""
+        """Rows of booleans: the pixels of image differing from reference by more than LIT_THRESHOLD, or None."""
         if image is None or reference is None or image.size() != reference.size():
             return None
-        return (abs(rgb_array(image) - rgb_array(reference)).sum(axis=2) > LIT_THRESHOLD)
+        mask = []
+        for a, b in zip(rgbx_rows(image), rgbx_rows(reference)):
+            mask.append([abs(a[i] - b[i]) + abs(a[i + 1] - b[i + 1]) + abs(a[i + 2] - b[i + 2]) > LIT_THRESHOLD
+                         for i in range(0, len(a), 4)])
+        return mask
 
     def regions(mask):
         """(pixel count, width, height) of each 8-connected region of True pixels in mask."""
-        height, width = mask.shape
-        seen = mask.copy()
+        height = len(mask)
+        width = len(mask[0]) if height else 0
+        seen = [list(row) for row in mask]
         found = []
-        ys, xs = seen.nonzero()
-        for y0, x0 in zip(ys.tolist(), xs.tolist()):
-            if not seen[y0, x0]:
+        for y0, x0 in [(y, x) for y in range(height) for x in range(width) if seen[y][x]]:
+            if not seen[y0][x0]:
                 continue
-            seen[y0, x0] = False
+            seen[y0][x0] = False
             stack = [(y0, x0)]
             count = 0
             x_lo = x_hi = x0
@@ -146,8 +153,8 @@ try:
                 y_lo, y_hi = min(y_lo, y), max(y_hi, y)
                 for ny in range(max(0, y - 1), min(height, y + 2)):
                     for nx in range(max(0, x - 1), min(width, x + 2)):
-                        if seen[ny, nx]:
-                            seen[ny, nx] = False
+                        if seen[ny][nx]:
+                            seen[ny][nx] = False
                             stack.append((ny, nx))
             found.append((count, x_hi - x_lo + 1, y_hi - y_lo + 1))
         return found
@@ -155,7 +162,21 @@ try:
     def mean_abs_error(a, b):
         if a is None or b is None or a.size() != b.size():
             return None
-        return float(abs(rgb_array(a) - rgb_array(b)).mean())
+        total = 0
+        count = 0
+        for row_a, row_b in zip(rgbx_rows(a), rgbx_rows(b)):
+            values_a, values_b = channel_values(row_a), channel_values(row_b)
+            total += sum(abs(x - y) for x, y in zip(values_a, values_b))
+            count += len(values_a)
+        return total / float(count) if count else 0.0
+
+    def stddev(image):
+        """The standard deviation of every channel value of image."""
+        values = b"".join(channel_values(row) for row in rgbx_rows(image))
+        if not values:
+            return 0.0
+        mean = sum(values) / float(len(values))
+        return (sum((v - mean) ** 2 for v in values) / float(len(values))) ** 0.5
 
     def set_zoom(text):
         """Picks text ("100%", "Fit"...) in the viewer's zoom menu."""
@@ -245,12 +266,9 @@ try:
         QApplication.processEvents()
         rect = grid.visualRect(cell)
         cell_image = grid.viewport().grab(rect).toImage().convertToFormat(QImage.Format_RGBX8888)
-        try:
-            stddev = float(rgb_array(cell_image).std())
-        except ImportError:
-            stddev = -1.0
-        check(stddev >= FLAT_STDDEV_MIN, "the %s thumbnail is not a flat placeholder (pixel stddev %.1f, want %.1f)"
-              % (LENS_ID, stddev, FLAT_STDDEV_MIN))
+        spread = stddev(cell_image)
+        check(spread >= FLAT_STDDEV_MIN, "the %s thumbnail is not a flat placeholder (pixel stddev %.1f, want %.1f)"
+              % (LENS_ID, spread, FLAT_STDDEV_MIN))
         gt.shot("m1151_browser.png")
 
         check(dialog.property("selectedLensId") == LENS_ID, "selecting the grid cell selects %s" % LENS_ID)

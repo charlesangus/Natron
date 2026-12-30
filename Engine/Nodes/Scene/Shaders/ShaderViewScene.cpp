@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #include "Engine/EffectInstance.h"
@@ -38,6 +39,9 @@ const char* const kCameraName = "camera";
 const char* const kLightsName = "lights";
 const char* const kDomeName = "dome";
 const char* const kKeyName = "key";
+const char* const kCoreName = "core";
+const char* const kGroundName = "ground";
+const char* const kNeutralMaterialName = "neutral";
 const char* const kStPrimvar = "st";
 const char* const kTangentsPrimvar = "tangents";
 const float kDomeIntensity = 0.3f;
@@ -45,6 +49,8 @@ const float kKeyIntensity = 2.f;
 const float kKeyAngle = 1.f;
 const float kEnvironmentIntensity = 1.f;
 const double kFieldOfView = 30.;
+const double kShaderBallRadius = 0.1;
+const double kShaderBallCenter = 2. * kShaderBallRadius;
 
 namespace {
     // The frame's margin around the bounding sphere of the sphere and the shader ball.
@@ -55,6 +61,18 @@ namespace {
     const double kShaderBallElevation = 18.;
     // Space between the shader ball's UV islands, so a filtered texture lookup does not bleed.
     const double kIslandPadding = 0.01;
+    // The shader ball's shell's inner radius, the bevel's width and the core's radius, as fractions of its outer radius.
+    const double kShellInner = 0.88;
+    const double kBevelWidth = 0.03;
+    const double kCoreRadius = 0.7;
+    const float kCoreGrey = 0.18f;
+    // The ground's checkered cells, in scene units at Size 1.
+    const double kGroundRadius = 0.5;
+    const double kGroundCell = 0.05;
+    // How far the ground sits under the pedestal's foot, so that the two never share a plane.
+    const double kGroundDrop = 0.001;
+    const float kGroundDark = 0.18f;
+    const float kGroundLight = 0.36f;
 
     struct UvRect {
         double u0;
@@ -66,11 +84,6 @@ namespace {
                    double b) const
         {
             return GfVec2d(u0 + a * (u1 - u0), v0 + b * (v1 - v0));
-        }
-
-        UvRect inset(double margin) const
-        {
-            return UvRect { u0 + margin, v0 + margin, u1 - margin, v1 - margin };
         }
     };
 
@@ -213,6 +226,36 @@ namespace {
                 && tangentPrimvar && tangentPrimvar.Set(tangentValues);
         }
 
+        // The lowest and highest st, for an island to be packed by.
+        void stBounds(GfVec2d* lo,
+                      GfVec2d* hi) const
+        {
+            *lo = GfVec2d(1e300, 1e300);
+            *hi = GfVec2d(-1e300, -1e300);
+            for (const GfVec2d& st : _st) {
+                *lo = GfVec2d(std::min((*lo)[0], st[0]), std::min((*lo)[1], st[1]));
+                *hi = GfVec2d(std::max((*hi)[0], st[0]), std::max((*hi)[1], st[1]));
+            }
+        }
+
+        // Adds other's faces, their st mapped to to + (st - from) * stScale.
+        void append(const MeshBuilder& other,
+                    const GfVec2d& from,
+                    double stScale,
+                    const GfVec2d& to)
+        {
+            const int base = (int)_points.size();
+            for (std::size_t i = 0; i < other._points.size(); ++i) {
+                _points.push_back(other._points[i]);
+                _normals.push_back(other._normals[i]);
+                _st.push_back(to + (other._st[i] - from) * stScale);
+            }
+            _counts.insert(_counts.end(), other._counts.begin(), other._counts.end());
+            for (int index : other._indices) {
+                _indices.push_back(base + index);
+            }
+        }
+
     private:
         std::vector<GfVec3d> _points;
         std::vector<GfVec3d> _normals;
@@ -287,17 +330,55 @@ namespace {
         return GfVec3d(r * std::sin(phi), y, r * std::cos(phi));
     }
 
+    double
+    profileLength(const std::vector<ProfileCurve>& curves)
+    {
+        double total = 0.;
+        const ProfilePoint* previous = nullptr;
+        for (const ProfileCurve& curve : curves) {
+            for (const ProfilePoint& p : curve) {
+                if (previous) {
+                    total += GfVec2d(p.r - previous->r, p.y - previous->y).GetLength();
+                }
+                previous = &p;
+            }
+        }
+
+        return total;
+    }
+
     /*
-     * Revolves curves about Y from phi0 to phi1, u following phi and v the length along the curves,
+     * The angles from `from` to `to`: both ends and every multiple of 2 pi / segments from origin
+     * between them, so that lathes on one grid meet vertex to vertex where they share an edge.
+     */
+    std::vector<double>
+    gridAngles(double from,
+               double to,
+               int segments,
+               double origin)
+    {
+        const double step = 2. * M_PI / segments;
+        std::vector<double> angles { from };
+        for (double k = std::ceil((from - origin) / step - 1e-9); origin + k * step < to - 1e-9; k += 1.) {
+            const double angle = origin + k * step;
+            if (angle > from + 1e-9) {
+                angles.push_back(angle);
+            }
+        }
+        angles.push_back(to);
+
+        return angles;
+    }
+
+    /*
+     * Revolves curves about Y through phis, u following phi and v the length along the curves,
      * mapped into rect. Curves meet at hard edges. A point on the axis gets a vertex per segment, at
      * the segment's middle u, so the triangles around it do not overlap in UV.
      */
     void
     addLathe(MeshBuilder* mesh,
              const std::vector<ProfileCurve>& curves,
-             double phi0,
-             double phi1,
-             int segments,
+             const std::vector<double>& phis,
              const UvRect& rect)
     {
         double total = 0.;
@@ -314,7 +395,10 @@ namespace {
             }
             lengths.push_back(along);
         }
-        if (total <= 0.) {
+        const int segments = (int)phis.size() - 1;
+        const double phi0 = phis.front();
+        const double span = phis.back() - phi0;
+        if ((total <= 0.) || (segments < 1) || !(std::abs(span) > 0.)) {
             return;
         }
 
@@ -330,8 +414,8 @@ namespace {
                     if (pole && (i == segments)) {
                         break;
                     }
-                    const double a = pole ? (i + 0.5) / segments : double(i) / segments;
-                    const double phi = phi0 + a * (phi1 - phi0);
+                    const double phi = pole ? 0.5 * (phis[i] + phis[i + 1]) : phis[i];
+                    const double a = (phi - phi0) / span;
                     row.push_back(mesh->addVertex(revolve(p.r, p.y, phi), revolve(p.nr, p.ny, phi), rect.at(a, v)));
                 }
                 rows.push_back(row);
@@ -356,65 +440,156 @@ namespace {
         }
     } // addLathe
 
+    // A lathe island at one st unit per unit of length along its curves and around its widest circle.
+    MeshBuilder
+    latheIsland(const std::vector<ProfileCurve>& curves,
+                const std::vector<double>& phis)
+    {
+        double widest = 0.;
+        for (const ProfileCurve& curve : curves) {
+            for (const ProfilePoint& p : curve) {
+                widest = std::max(widest, p.r);
+            }
+        }
+        MeshBuilder island;
+        addLathe(&island, curves, phis, UvRect { 0., 0., widest * std::abs(phis.back() - phis.front()), profileLength(curves) });
+
+        return island;
+    }
+
+    // st over (tangent, normal x tangent) at one st unit per unit of length, counter-clockwise seen from normal.
+    int
+    addPlanarVertex(MeshBuilder* mesh,
+                    const GfVec3d& point,
+                    const GfVec3d& normal,
+                    const GfVec3d& tangent)
+    {
+        return mesh->addVertex(point, normal, GfVec2d(GfDot(point, tangent), GfDot(point, GfCross(normal, tangent))));
+    }
+
+    // Quads between consecutive rows of points of a flat face facing normal.
+    void
+    addPlanarGrid(MeshBuilder* mesh,
+                  const std::vector<std::vector<GfVec3d>>& rows,
+                  const GfVec3d& normal,
+                  const GfVec3d& tangent)
+    {
+        std::vector<std::vector<int>> ids;
+        for (const std::vector<GfVec3d>& row : rows) {
+            std::vector<int> rowIds;
+            for (const GfVec3d& p : row) {
+                rowIds.push_back(addPlanarVertex(mesh, p, normal, tangent));
+            }
+            ids.push_back(rowIds);
+        }
+        for (std::size_t j = 0; j + 1 < ids.size(); ++j) {
+            for (std::size_t i = 0; i + 1 < ids[j].size(); ++i) {
+                mesh->addFace({ ids[j][i], ids[j][i + 1], ids[j + 1][i + 1], ids[j + 1][i] });
+            }
+        }
+    }
+
     /*
-     * A flat sector of a disc, center + rho * (cos a * axisA + sin a * axisB) for rho in 0-radius
-     * and a from fromAngle to toAngle, with normal facing. Its st is its planar projection onto
-     * (tangent, normal x tangent), scaled uniformly to fit rect.
+     * The bevelled edge between a ball's outer surface, ending on the meridian through sphereSide,
+     * and a flat wall, ending at radius - width on the meridian through wallSide: a strip from the
+     * equator over the top. Its normals face out of the solid, along the ball's normal plus
+     * wallNormal.
      */
     void
-    addSector(MeshBuilder* mesh,
-              const GfVec3d& center,
-              const GfVec3d& axisA,
-              const GfVec3d& axisB,
-              double radius,
-              double fromAngle,
-              double toAngle,
-              int rings,
-              int segments,
-              const GfVec3d& normal,
-              const GfVec3d& tangent,
-              const UvRect& rect)
+    addBevel(MeshBuilder* mesh,
+             const GfVec3d& center,
+             double radius,
+             double width,
+             const GfVec3d& sphereSide,
+             const GfVec3d& wallSide,
+             const GfVec3d& wallNormal,
+             int steps)
     {
-        const GfVec3d bitangent = GfCross(normal, tangent);
-        std::vector<GfVec3d> points;
-        points.push_back(center);
-        for (int k = 1; k <= rings; ++k) {
-            const double rho = radius * double(k) / rings;
-            for (int j = 0; j <= segments; ++j) {
-                const double a = fromAngle + (toAngle - fromAngle) * (double(j) / segments);
-                points.push_back(center + (axisA * std::cos(a) + axisB * std::sin(a)) * rho);
-            }
-        }
+        const GfVec3d up(0., 1., 0.);
+        const auto at = [&](double s, double e, GfVec3d* alongS, GfVec3d* alongE) {
+            const GfVec3d outer = center + (sphereSide * std::cos(e) + up * std::sin(e)) * radius;
+            const GfVec3d inner = center + (wallSide * std::cos(e) + up * std::sin(e)) * (radius - width);
+            *alongS = inner - outer;
+            *alongE = (up * std::cos(e) - sphereSide * std::sin(e)) * (radius * (1. - s)) + (up * std::cos(e) - wallSide * std::sin(e)) * ((radius - width) * s);
 
-        GfVec2d lo(1e300, 1e300);
-        GfVec2d hi(-1e300, -1e300);
-        std::vector<GfVec2d> planar;
-        for (const GfVec3d& p : points) {
-            const GfVec2d q(GfDot(p - center, tangent), GfDot(p - center, bitangent));
-            planar.push_back(q);
-            lo = GfVec2d(std::min(lo[0], q[0]), std::min(lo[1], q[1]));
-            hi = GfVec2d(std::max(hi[0], q[0]), std::max(hi[1], q[1]));
-        }
-        const GfVec2d extent = hi - lo;
-        const double fit = std::min((rect.u1 - rect.u0) / extent[0], (rect.v1 - rect.v0) / extent[1]);
-
-        std::vector<int> ids;
-        for (std::size_t i = 0; i < points.size(); ++i) {
-            const GfVec2d q = (planar[i] - lo) * fit;
-            ids.push_back(mesh->addVertex(points[i], normal, GfVec2d(rect.u0 + q[0], rect.v0 + q[1])));
-        }
-        const auto at = [segments, &ids](int ring, int j) {
-            return ids[1 + (ring - 1) * (segments + 1) + j];
+            return outer + (inner - outer) * s;
         };
-        for (int j = 0; j < segments; ++j) {
-            mesh->addFace({ ids[0], at(1, j), at(1, j + 1) });
+        GfVec3d alongS;
+        GfVec3d alongE;
+        const GfVec3d middle = at(0.5, M_PI / 4., &alongS, &alongE);
+        const double side = (GfDot(GfCross(alongS, alongE), (middle - center).GetNormalized() + wallNormal) < 0.) ? -1. : 1.;
+        at(0., 0., &alongS, &alongE);
+        const double across = alongS.GetLength();
+        const double meridian = radius - 0.5 * width;
+
+        const int widthSteps = 2;
+        std::vector<std::vector<int>> rows;
+        for (int j = 0; j <= steps; ++j) {
+            const double e = 0.5 * M_PI * double(j) / steps;
+            std::vector<int> row;
+            for (int i = 0; i <= widthSteps; ++i) {
+                const double s = double(i) / widthSteps;
+                const GfVec3d p = at(s, e, &alongS, &alongE);
+                // Mirrored where the strip runs the other way, so its st stays counter-clockwise about its normals.
+                const double u = (side > 0.) ? s : 1. - s;
+                row.push_back(mesh->addVertex(p, GfCross(alongS, alongE) * side, GfVec2d(u * across, e * meridian)));
+            }
+            rows.push_back(row);
         }
-        for (int k = 1; k < rings; ++k) {
-            for (int j = 0; j < segments; ++j) {
-                mesh->addFace({ at(k, j), at(k, j + 1), at(k + 1, j + 1), at(k + 1, j) });
+        for (int j = 0; j < steps; ++j) {
+            for (int i = 0; i < widthSteps; ++i) {
+                mesh->addFace({ rows[j][i], rows[j][i + 1], rows[j + 1][i + 1], rows[j + 1][i] });
             }
         }
-    } // addSector
+    } // addBevel
+
+    // Lays islands out in rows across 0-1, tallest first, at one shared scale: 1 if they fit.
+    void
+    packIslands(const std::vector<MeshBuilder>& islands,
+                MeshBuilder* mesh)
+    {
+        struct Placed {
+            std::size_t index;
+            GfVec2d lo;
+            GfVec2d size;
+            GfVec2d at;
+        };
+        std::vector<Placed> placed;
+        for (std::size_t i = 0; i < islands.size(); ++i) {
+            GfVec2d lo;
+            GfVec2d hi;
+            islands[i].stBounds(&lo, &hi);
+            placed.push_back(Placed { i, lo, hi - lo, GfVec2d(0.) });
+        }
+        std::stable_sort(placed.begin(), placed.end(), [](const Placed& a, const Placed& b) { return a.size[1] > b.size[1]; });
+
+        double scale = 1.;
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            double x = kIslandPadding;
+            double y = kIslandPadding;
+            double shelf = 0.;
+            double right = 0.;
+            for (Placed& p : placed) {
+                const GfVec2d size = p.size * scale;
+                if ((x > kIslandPadding) && (x + size[0] + kIslandPadding > 1.)) {
+                    x = kIslandPadding;
+                    y += shelf + kIslandPadding;
+                    shelf = 0.;
+                }
+                p.at = GfVec2d(x, y);
+                x += size[0] + kIslandPadding;
+                right = std::max(right, x);
+                shelf = std::max(shelf, size[1]);
+            }
+            if (((right <= 1.) && (y + shelf + kIslandPadding <= 1.)) || (attempt == 63)) {
+                break;
+            }
+            scale *= 0.95;
+        }
+        for (const Placed& p : placed) {
+            mesh->append(islands[p.index], p.lo, scale, p.at);
+        }
+    } // packIslands
 
     void
     buildTile(int subdivisions,
@@ -471,63 +646,273 @@ namespace {
         ProfileCurve meridian;
         appendArc(&meridian, GfVec2d(0., 0.), 0.5, -M_PI / 2., M_PI / 2., 32);
         // The seam faces away from the camera.
-        addLathe(mesh, { meridian }, M_PI, 3. * M_PI, 64, UvRect { 0., 0., 1., 1. });
+        addLathe(mesh, { meridian }, gridAngles(M_PI, 3. * M_PI, 64, M_PI), UvRect { 0., 0., 1., 1. });
     }
 
+    /*
+     * Each part is its own island at one st unit per scene unit, packed into 0-1. Around the ball,
+     * every lathe and the cut's floor share one grid of angles, plus the bevels' ends where they
+     * meet those, so their edges meet vertex to vertex.
+     */
     void
     buildShaderBall(MeshBuilder* mesh)
     {
-        const double ballRadius = 0.36;
-        const double ballCenter = 0.52;
-        const double baseRadius = 0.34;
-        const double baseHeight = 0.07;
-        const double baseFillet = 0.02;
-        const double neckRadius = 0.11;
-        const double neckFillet = 0.04;
-        // The neck ends inside the ball's closed lower half.
-        const double neckTop = ballCenter - std::sqrt(ballRadius * ballRadius - neckRadius * neckRadius) + 0.02;
+        const double radius = kShaderBallRadius;
+        const double inner = kShellInner * radius;
+        const double bevel = kBevelWidth * radius;
+        const double bevelAngle = bevel / radius;
+        const double cy = kShaderBallCenter;
+        const GfVec2d center(0., cy);
+        const GfVec3d origin(0., cy, 0.);
+        const GfVec3d up(0., 1., 0.);
+        const GfVec3d across(1., 0., 0.);
+        const int around = 64;
+        const int shellSteps = 24;
 
-        // The slice cut out of the top, between these angles about Y, turned off-centre from the camera.
+        // The wedge cut out of the top, between these angles about Y, turned off-centre from the camera.
         const double cutFrom = GfDegreesToRadians(-22.5);
         const double cutTo = GfDegreesToRadians(67.5);
+        const std::vector<double> full = gridAngles(M_PI, 3. * M_PI, around, M_PI);
 
-        const UvRect lowerRect = UvRect { 0., 0., 1., 0.25 }.inset(kIslandPadding);
-        const UvRect upperRect = UvRect { 0., 0.25, 0.75, 0.5 }.inset(kIslandPadding);
-        const UvRect wallFromRect = UvRect { 0.75, 0.25, 1., 0.5 }.inset(kIslandPadding);
-        const UvRect standRect = UvRect { 0., 0.5, 0.75, 0.75 }.inset(kIslandPadding);
-        const UvRect wallToRect = UvRect { 0.75, 0.5, 1., 0.75 }.inset(kIslandPadding);
-        const UvRect floorRect = UvRect { 0.75, 0.75, 1., 1. }.inset(kIslandPadding);
+        std::vector<MeshBuilder> islands;
 
-        const GfVec2d center(0., ballCenter);
-        ProfileCurve lower;
-        appendArc(&lower, center, ballRadius, -M_PI / 2., 0., 16);
-        addLathe(mesh, { lower }, M_PI, 3. * M_PI, 64, lowerRect);
+        const double stemRadius = 0.25 * radius;
+        const double joint = -std::acos(stemRadius / radius);
+        // The upper shell ends at the bevels, off the grid, so the lower one meets it there too.
+        std::vector<double> outerLowerAngles = full;
+        for (double phi : { cutFrom - bevelAngle, cutTo + bevelAngle }) {
+            outerLowerAngles.push_back(phi + 2. * M_PI);
+        }
+        std::sort(outerLowerAngles.begin(), outerLowerAngles.end());
+        ProfileCurve outerLower;
+        appendArc(&outerLower, center, radius, joint, 0., 16);
+        islands.push_back(latheIsland({ outerLower }, outerLowerAngles));
+        ProfileCurve outerUpper;
+        appendArc(&outerUpper, center, radius, 0., M_PI / 2., shellSteps);
+        islands.push_back(latheIsland({ outerUpper }, gridAngles(cutTo + bevelAngle, cutFrom - bevelAngle + 2. * M_PI, around, M_PI)));
+        ProfileCurve innerLower;
+        appendArc(&innerLower, center, inner, 0., -M_PI / 2., 16);
+        islands.push_back(latheIsland({ innerLower }, full));
+        ProfileCurve innerUpper;
+        appendArc(&innerUpper, center, inner, M_PI / 2., 0., shellSteps);
+        islands.push_back(latheIsland({ innerUpper }, gridAngles(cutTo, cutFrom + 2. * M_PI, around, M_PI)));
 
-        ProfileCurve upper;
-        appendArc(&upper, center, ballRadius, 0., M_PI / 2., 16);
-        addLathe(mesh, { upper }, cutTo, cutFrom + 2. * M_PI, 48, upperRect);
-
-        const GfVec3d up(0., 1., 0.);
-        const GfVec3d ballOrigin(0., ballCenter, 0.);
         const GfVec3d radialFrom = revolve(1., 0., cutFrom);
         const GfVec3d radialTo = revolve(1., 0., cutTo);
         const GfVec3d aroundFrom(std::cos(cutFrom), 0., -std::sin(cutFrom));
         const GfVec3d aroundTo(std::cos(cutTo), 0., -std::sin(cutTo));
-        // Each wall faces into the cut; its tangent is chosen so tangent x up is that facing.
-        addSector(mesh, ballOrigin, radialFrom, up, ballRadius, 0., M_PI / 2., 8, 16, aroundFrom, -radialFrom, wallFromRect);
-        addSector(mesh, ballOrigin, radialTo, up, ballRadius, 0., M_PI / 2., 8, 16, -aroundTo, radialTo, wallToRect);
-        addSector(mesh, ballOrigin, GfVec3d(0., 0., 1.), GfVec3d(1., 0., 0.), ballRadius, cutFrom, cutTo, 8, 16, up, GfVec3d(1., 0., 0.), floorRect);
+        // Each wall is the shell's section on one side of the cut, facing into it.
+        const auto wall = [&](const GfVec3d& radial, const GfVec3d& normal) {
+            std::vector<std::vector<GfVec3d>> rows;
+            const int rings = 4;
+            for (int k = 0; k <= rings; ++k) {
+                const double rho = inner + (radius - bevel - inner) * double(k) / rings;
+                std::vector<GfVec3d> row;
+                for (int j = 0; j <= shellSteps; ++j) {
+                    const double e = 0.5 * M_PI * double(j) / shellSteps;
+                    row.push_back(origin + (radial * std::cos(e) + up * std::sin(e)) * rho);
+                }
+                rows.push_back(row);
+            }
+            MeshBuilder island;
+            addPlanarGrid(&island, rows, normal, radial);
 
+            return island;
+        };
+        islands.push_back(wall(radialFrom, aroundFrom));
+        islands.push_back(wall(radialTo, -aroundTo));
+
+        MeshBuilder fromBevel;
+        addBevel(&fromBevel, origin, radius, bevel, revolve(1., 0., cutFrom - bevelAngle), radialFrom, aroundFrom, shellSteps);
+        islands.push_back(fromBevel);
+        MeshBuilder toBevel;
+        addBevel(&toBevel, origin, radius, bevel, revolve(1., 0., cutTo + bevelAngle), radialTo, -aroundTo, shellSteps);
+        islands.push_back(toBevel);
+
+        MeshBuilder cutFloor;
+        std::vector<std::vector<GfVec3d>> floorRows;
+        for (int k = 0; k <= 2; ++k) {
+            const double rho = inner + (radius - inner) * double(k) / 2.;
+            std::vector<GfVec3d> row;
+            for (double phi : gridAngles(cutFrom, cutTo, around, M_PI)) {
+                row.push_back(revolve(rho, cy, phi));
+            }
+            floorRows.push_back(row);
+        }
+        addPlanarGrid(&cutFloor, floorRows, up, across);
+        // Under each bevel the floor reaches out to where the outer surface ends.
+        const std::pair<double, double> corners[] = { { cutFrom, cutFrom - bevelAngle }, { cutTo, cutTo + bevelAngle } };
+        for (const std::pair<double, double>& corner : corners) {
+            const int a = addPlanarVertex(&cutFloor, revolve(radius - bevel, cy, corner.first), up, across);
+            const int b = addPlanarVertex(&cutFloor, revolve(radius, cy, corner.first), up, across);
+            const int c = addPlanarVertex(&cutFloor, revolve(radius, cy, corner.second), up, across);
+            cutFloor.addFace({ a, b, c });
+        }
+        islands.push_back(cutFloor);
+
+        // The pedestal's profile in units of the radius: a foot, a flare out to a rim thinner than
+        // the shell, a fin under the rim thinning to an edge, a flat shoulder and a neck up to the ball.
+        const auto at = [radius](double r, double y) {
+            return GfVec2d(r * radius, y * radius);
+        };
+        const double shoulder = 0.58;
         ProfileCurve bottom;
-        appendLine(&bottom, GfVec2d(0., 0.), GfVec2d(baseRadius, 0.), 6);
-        ProfileCurve body;
-        appendLine(&body, GfVec2d(baseRadius, 0.), GfVec2d(baseRadius, baseHeight - baseFillet), 3);
-        appendArc(&body, GfVec2d(baseRadius - baseFillet, baseHeight - baseFillet), baseFillet, 0., M_PI / 2., 8);
-        appendLine(&body, GfVec2d(baseRadius - baseFillet, baseHeight), GfVec2d(neckRadius + neckFillet, baseHeight), 8);
-        appendArc(&body, GfVec2d(neckRadius + neckFillet, baseHeight + neckFillet), neckFillet, -M_PI / 2., -M_PI, 8);
-        appendLine(&body, GfVec2d(neckRadius, baseHeight + neckFillet), GfVec2d(neckRadius, neckTop), 4);
-        addLathe(mesh, { bottom, body }, M_PI, 3. * M_PI, 64, standRect);
+        appendLine(&bottom, at(0., 0.), at(0.5, 0.), 6);
+        ProfileCurve flare;
+        appendLine(&flare, at(0.5, 0.), at(0.5, 0.12), 2);
+        appendArc(&flare, at(0.9, 0.12), 0.4 * radius, M_PI, M_PI / 2., 12);
+        ProfileCurve fin;
+        appendLine(&fin, at(0.9, 0.52), at(1., 0.12), 4);
+        ProfileCurve rim;
+        appendLine(&rim, at(1., 0.12), at(1., shoulder), 4);
+        islands.push_back(latheIsland({ bottom, flare, fin, rim }, full));
+
+        std::vector<std::vector<GfVec3d>> shoulderRows;
+        const int shoulderRings = 4;
+        for (int k = 0; k <= shoulderRings; ++k) {
+            const double rho = (0.45 + 0.55 * double(k) / shoulderRings) * radius;
+            std::vector<GfVec3d> row;
+            for (double phi : full) {
+                row.push_back(revolve(rho, shoulder * radius, phi));
+            }
+            shoulderRows.push_back(row);
+        }
+        MeshBuilder shoulderFacet;
+        addPlanarGrid(&shoulderFacet, shoulderRows, up, across);
+        islands.push_back(shoulderFacet);
+
+        ProfileCurve neck;
+        appendArc(&neck, at(0.45, shoulder + 0.2), 0.2 * radius, -M_PI / 2., -M_PI, 10);
+        appendLine(&neck, at(0.25, shoulder + 0.2), GfVec2d(stemRadius, cy + radius * std::sin(joint)), 4);
+        islands.push_back(latheIsland({ neck }, full));
+
+        packIslands(islands, mesh);
     } // buildShaderBall
+
+    void
+    buildCore(MeshBuilder* mesh)
+    {
+        ProfileCurve meridian;
+        appendArc(&meridian, GfVec2d(0., kShaderBallCenter), kCoreRadius * kShaderBallRadius, -M_PI / 2., M_PI / 2., 24);
+        addLathe(mesh, { meridian }, gridAngles(M_PI, 3. * M_PI, 48, M_PI), UvRect { 0., 0., 1., 1. });
+    }
+
+    // The part of the convex polygon on the left of the line from a to b.
+    std::vector<GfVec2d>
+    clipToLeftOf(const std::vector<GfVec2d>& polygon,
+                 const GfVec2d& a,
+                 const GfVec2d& b)
+    {
+        const GfVec2d edge = b - a;
+        const auto side = [&a, &edge](const GfVec2d& p) {
+            return edge[0] * (p[1] - a[1]) - edge[1] * (p[0] - a[0]);
+        };
+        std::vector<GfVec2d> out;
+        for (std::size_t i = 0; i < polygon.size(); ++i) {
+            const GfVec2d& p = polygon[i];
+            const GfVec2d& q = polygon[(i + 1) % polygon.size()];
+            const double sp = side(p);
+            const double sq = side(q);
+            if (sp >= 0.) {
+                out.push_back(p);
+            }
+            if ((sp >= 0.) != (sq >= 0.)) {
+                out.push_back(p + (q - p) * (sp / (sp - sq)));
+            }
+        }
+
+        return out;
+    }
+
+    // A disc just under y = 0 cut into a checkered grid of square cells, one grey per face in greys, st in 0-1.
+    void
+    buildGround(MeshBuilder* mesh,
+                std::vector<float>* greys)
+    {
+        const int sides = 128;
+        std::vector<GfVec2d> disc;
+        for (int i = 0; i < sides; ++i) {
+            const double a = 2. * M_PI * double(i) / sides;
+            disc.push_back(GfVec2d(std::cos(a), std::sin(a)) * kGroundRadius);
+        }
+        const GfVec3d up(0., 1., 0.);
+        const int cells = (int)std::lround(2. * kGroundRadius / kGroundCell);
+        for (int j = 0; j < cells; ++j) {
+            for (int i = 0; i < cells; ++i) {
+                const double x0 = -kGroundRadius + i * kGroundCell;
+                const double z0 = -kGroundRadius + j * kGroundCell;
+                std::vector<GfVec2d> polygon = { GfVec2d(x0, z0), GfVec2d(x0 + kGroundCell, z0), GfVec2d(x0 + kGroundCell, z0 + kGroundCell), GfVec2d(x0, z0 + kGroundCell) };
+                for (int s = 0; (s < sides) && !polygon.empty(); ++s) {
+                    polygon = clipToLeftOf(polygon, disc[s], disc[(s + 1) % sides]);
+                }
+                std::vector<GfVec2d> corners;
+                for (const GfVec2d& p : polygon) {
+                    if (corners.empty() || ((p - corners.back()).GetLength() > 1e-9)) {
+                        corners.push_back(p);
+                    }
+                }
+                while ((corners.size() > 1) && ((corners.front() - corners.back()).GetLength() <= 1e-9)) {
+                    corners.pop_back();
+                }
+                double area = 0.;
+                for (std::size_t k = 0; k < corners.size(); ++k) {
+                    const GfVec2d& p = corners[k];
+                    const GfVec2d& q = corners[(k + 1) % corners.size()];
+                    area += p[0] * q[1] - q[0] * p[1];
+                }
+                if ((corners.size() < 3) || (std::abs(area) < 1e-10)) {
+                    continue;
+                }
+                std::vector<int> ids;
+                for (const GfVec2d& p : corners) {
+                    const GfVec2d st(0.5 + p[0] / (2. * kGroundRadius), 0.5 - p[1] / (2. * kGroundRadius));
+                    ids.push_back(mesh->addVertex(GfVec3d(p[0], -kGroundDrop, p[1]), up, st));
+                }
+                mesh->addFace(ids);
+                greys->push_back(((i + j) % 2 == 0) ? kGroundDark : kGroundLight);
+            }
+        }
+    } // buildGround
+
+    UsdShadeMaterial
+    authorNeutralMaterial(const UsdStageRefPtr& stage,
+                          const SdfPath& path)
+    {
+        UsdShadeMaterial material = UsdShadeMaterial::Define(stage, path);
+        UsdShadeShader surface = UsdShadeShader::Define(stage, path.AppendChild(TfToken("surface")));
+        UsdShadeShader color = UsdShadeShader::Define(stage, path.AppendChild(TfToken("displayColor")));
+        if (!material || !surface || !color || !surface.CreateIdAttr(VtValue(TfToken("UsdPreviewSurface")))
+            || !color.CreateIdAttr(VtValue(TfToken("UsdPrimvarReader_float3")))) {
+            return UsdShadeMaterial();
+        }
+        const UsdShadeOutput colorOut = color.CreateOutput(TfToken("result"), SdfValueTypeNames->Float3);
+        const UsdShadeOutput surfaceOut = surface.CreateOutput(TfToken("surface"), SdfValueTypeNames->Token);
+        const bool authored = colorOut && surfaceOut
+            && color.CreateInput(TfToken("varname"), SdfValueTypeNames->String).Set(std::string("displayColor"))
+            && color.CreateInput(TfToken("fallback"), SdfValueTypeNames->Float3).Set(GfVec3f(kCoreGrey))
+            && surface.CreateInput(TfToken("diffuseColor"), SdfValueTypeNames->Color3f).ConnectToSource(colorOut)
+            && surface.CreateInput(TfToken("roughness"), SdfValueTypeNames->Float).Set(0.8f)
+            && material.CreateSurfaceOutput().ConnectToSource(surfaceOut);
+
+        return authored ? material : UsdShadeMaterial();
+    }
+
+    bool
+    authorNeutralMesh(const UsdStageRefPtr& stage,
+                      const SdfPath& path,
+                      const MeshBuilder& mesh,
+                      const VtVec3fArray& colors,
+                      const TfToken& interpolation,
+                      const UsdShadeMaterial& material)
+    {
+        const UsdGeomMesh prim = UsdGeomMesh::Define(stage, path);
+        if (!prim || !mesh.author(prim, GfVec2f(0.f))) {
+            return false;
+        }
+        const UsdGeomPrimvar color = prim.CreateDisplayColorPrimvar(interpolation);
+
+        return color && color.Set(colors) && UsdShadeMaterialBindingAPI::Apply(prim.GetPrim()).Bind(material);
+    }
 
     bool
     authorCamera(const UsdStageRefPtr& stage,
@@ -578,15 +963,23 @@ namespace {
 
     bool
     authorLights(const UsdStageRefPtr& stage,
-                 const SdfPath& scope,
+                 const SdfPath& rig,
                  const SceneSettings& settings,
                  const GfFrustum& view,
                  SdfPathVector* lights)
     {
-        if (!UsdGeomScope::Define(stage, scope)) {
+        // A Scope cannot carry a transform; the whole rig turns so the default key light moves with the dome.
+        UsdGeomXform xform = UsdGeomXform::Define(stage, rig);
+        if (!xform) {
             return false;
         }
-        const SdfPath domePath = scope.AppendChild(TfToken(kDomeName));
+        // The last op applies first: the turn about up, then the tilt about X, the camera's side axis.
+        const UsdGeomXformOp tilt = xform.AddRotateXOp();
+        const UsdGeomXformOp turn = xform.AddRotateYOp();
+        if (!tilt || !turn || !tilt.Set(float(settings.lightTilt)) || !turn.Set(float(settings.lightRotation))) {
+            return false;
+        }
+        const SdfPath domePath = rig.AppendChild(TfToken(kDomeName));
         const UsdLuxDomeLight dome = UsdLuxDomeLight::Define(stage, domePath);
         if (!dome) {
             return false;
@@ -597,12 +990,9 @@ namespace {
             return false;
         }
         if (!settings.environmentPath.empty()) {
-            const UsdGeomXformOp rotation = dome.AddRotateYOp();
-
             return dome.CreateIntensityAttr().Set(kEnvironmentIntensity)
                 && dome.CreateTextureFileAttr().Set(SdfAssetPath(settings.environmentPath))
-                && dome.CreateTextureFormatAttr().Set(UsdLuxTokens->latlong)
-                && rotation && rotation.Set(float(settings.environmentRotation));
+                && dome.CreateTextureFormatAttr().Set(UsdLuxTokens->latlong);
         }
         if (!dome.CreateIntensityAttr().Set(kDomeIntensity)) {
             return false;
@@ -616,7 +1006,7 @@ namespace {
         if (towardLight.Normalize() <= 0.) {
             return false;
         }
-        const SdfPath keyPath = scope.AppendChild(TfToken(kKeyName));
+        const SdfPath keyPath = rig.AppendChild(TfToken(kKeyName));
         const UsdLuxDistantLight key = UsdLuxDistantLight::Define(stage, keyPath);
         if (!key) {
             return false;
@@ -701,8 +1091,13 @@ authorScene(const SceneSettings& settings,
 
         return false;
     }
-    if (!std::isfinite(settings.environmentRotation)) {
-        *warnings += EffectInstance::tr("Environment Rotation is not a number.");
+    if (!std::isfinite(settings.lightRotation)) {
+        *warnings += EffectInstance::tr("Light Rotation is not a number.");
+
+        return false;
+    }
+    if (!std::isfinite(settings.lightTilt)) {
+        *warnings += EffectInstance::tr("Light Tilt is not a number.");
 
         return false;
     }
@@ -759,6 +1154,34 @@ authorScene(const SceneSettings& settings,
 
     if (settings.lit && !authorLights(stage, root.AppendChild(TfToken(kLightsName)), settings, out->frustum, &out->lights)) {
         return fail(EffectInstance::tr("lights"));
+    }
+
+    if (settings.lit && (settings.shape == eShapeShaderBall)) {
+        const SdfPath materialPath = root.AppendChild(TfToken(kNeutralMaterialName));
+        const UsdShadeMaterial material = authorNeutralMaterial(stage, materialPath);
+        if (!material) {
+            return fail(EffectInstance::tr("neutral material"));
+        }
+        MeshBuilder core;
+        buildCore(&core);
+        core.scale(settings.size);
+        const SdfPath corePath = root.AppendChild(TfToken(kCoreName));
+        if (!authorNeutralMesh(stage, corePath, core, VtVec3fArray(1, GfVec3f(kCoreGrey)), UsdGeomTokens->constant, material)) {
+            return fail(EffectInstance::tr("core"));
+        }
+        MeshBuilder ground;
+        std::vector<float> greys;
+        buildGround(&ground, &greys);
+        ground.scale(settings.size);
+        VtVec3fArray groundColors;
+        for (float grey : greys) {
+            groundColors.push_back(GfVec3f(grey));
+        }
+        const SdfPath groundPath = root.AppendChild(TfToken(kGroundName));
+        if (!authorNeutralMesh(stage, groundPath, ground, groundColors, UsdGeomTokens->uniform, material)) {
+            return fail(EffectInstance::tr("ground"));
+        }
+        out->neutralPaths = { corePath, groundPath, materialPath };
     }
 
     return true;

@@ -146,7 +146,11 @@ Nodes inside a shader Group can be viewed the same way.
 The picture is drawn on a shape, by a renderer, and a toolbar row under the
 viewer's own controls sets how. The row shows while input A is a shader node.
 
-- Shape: Tile (a flat square), Sphere or Shader Ball.
+- Shape: Tile (a flat square), Sphere or Shader Ball. The Shader Ball is a
+  hollow ball with a wedge cut from its top, so its walls, inside and a grey
+  core show, on a pedestal whose thin rim, tapering fin and flat shoulder show
+  transmission, subsurface and texture scale. Lit, it stands on a checkered
+  ground; the ground and core keep a neutral grey look whatever is viewed.
 - Renderer: Storm, Cycles or MoonRay. Cycles nodes always draw with Cycles,
   MoonRay nodes with MoonRay and preview nodes with Storm, so the choice
   matters only for MaterialX nodes, which use Storm unless you pick another.
@@ -158,7 +162,14 @@ viewer's own controls sets how. The row shows while input A is a shader node.
   Sphere or Shader Ball the row says so and tile 1001 is shown.
 - Size: scales the shape in the picture.
 - Environment: the image that lights a lit picture; it is disabled for values.
-- Environment Rotation: turns that image around the shape.
+- Light Rotation: turns the lights, the Environment image or the built-in
+  rig, around the shape's up axis.
+- Light Tilt: tilts the lights towards or away from the camera.
+- Reset Lights: sets Light Rotation and Light Tilt back to 0.
+
+Dragging in the Viewer of a lit picture turns the lights: left and right sets
+Light Rotation, up and down sets Light Tilt, and one undo puts back the whole
+drag. Double-clicking the Viewer resets both.
 
 Values and patterns are shown exactly and unlit: what you see on the Tile is
 the node's value, with no lighting or tone mapping. BSDFs and surfaces, and the

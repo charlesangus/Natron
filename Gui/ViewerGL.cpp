@@ -250,6 +250,7 @@ ViewerGL::resizeGL(int w,
 #ifdef NATRON_HAVE_GPU
     prepareHandoffAhead();
 #endif
+    cancelShaderLightsDrag();
     _imp->ms = eMouseStateUndefined;
     assert(_imp->viewerTab);
     ViewerInstance* viewer = _imp->viewerTab->getInternalNode();
@@ -2394,6 +2395,7 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
     if (_imp->ms == eMouseStateHeldForOverlayMap) {
         _imp->ms = eMouseStateUndefined;
     }
+    cancelShaderLightsDrag();
 
     if (isOverColorSpaceInset(e->position())) {
         _imp->colorSpaceViewCapture = true;
@@ -2672,6 +2674,12 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
         _imp->menu->exec( mapToGlobal( e->pos() ) );
         overlaysCaught = true;
     }
+    if (!overlaysCaught && (e->buttons() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && _imp->viewerTab->canDragShaderLights()) {
+        _imp->viewerTab->beginShaderLightsDrag();
+        _imp->ms = eMouseStateRotatingShaderLights;
+        setCursor(QCursor(Qt::SizeAllCursor));
+        overlaysCaught = true;
+    }
     if ( !overlaysCaught &&
          buttonDownIsLeft(e) ) {
         ///build selection rectangle
@@ -2773,6 +2781,8 @@ ViewerGL::mouseReleaseEvent(QMouseEvent* e)
         break;
     }
 
+    cancelShaderLightsDrag();
+
     _imp->hasMovedSincePress = false;
 
     // Always redraw if mouse state changes (e.g. from hovering something)
@@ -2829,7 +2839,9 @@ ViewerGL::mouseMoveEvent(QMouseEvent* e)
 
         return;
     }
-    if ( !penMotionInternal(e->position().x(), e->position().y(), /*pressure=*/ 1., currentTimeForEvent(e), e) ) {
+    // Rounded as e->pos() is on the press, so that a move measures its travel from the same pixel.
+    const QPoint pos = e->position().toPoint();
+    if (!penMotionInternal(pos.x(), pos.y(), /*pressure=*/1., currentTimeForEvent(e), e)) {
         QOpenGLWidget::mouseMoveEvent(e);
     }
 } // mouseMoveEvent
@@ -2876,7 +2888,8 @@ ViewerGL::tabletEvent(QTabletEvent* e)
         break;
     }
     case QEvent::TabletMove: {
-        if ( !penMotionInternal(e->position().x(), e->position().y(), pressure, currentTimeForEvent(e), e) ) {
+        const QPoint pos = e->position().toPoint();
+        if (!penMotionInternal(pos.x(), pos.y(), pressure, currentTimeForEvent(e), e)) {
             QOpenGLWidget::tabletEvent(e);
         } else {
             e->accept();
@@ -3248,6 +3261,17 @@ ViewerGL::penMotionInternal(int x,
         mustRedraw = true;
         break;
     }
+    case eMouseStateRotatingShaderLights: {
+        // A move with the left button up means the release went elsewhere.
+        const QSinglePointEvent* pointer = dynamic_cast<const QSinglePointEvent*>(event);
+        if (pointer && !(pointer->buttons() & Qt::LeftButton)) {
+            cancelShaderLightsDrag();
+            break;
+        }
+        _imp->viewerTab->dragShaderLights(x - oldClick.x(), y - oldClick.y());
+        cursorSet = true;
+        break;
+    }
     case eMouseStateSelecting: {
         _imp->refreshSelectionRectangle(zoomPos);
         mustRedraw = true;
@@ -3289,6 +3313,7 @@ ViewerGL::mouseDoubleClickEvent(QMouseEvent* e)
     if (_imp->ms == eMouseStateHeldForOverlayMap) {
         _imp->ms = eMouseStateUndefined;
     }
+    cancelShaderLightsDrag();
     if (isOverColorSpaceInset(e->position())) {
         e->accept();
 
@@ -3301,6 +3326,12 @@ ViewerGL::mouseDoubleClickEvent(QMouseEvent* e)
     }
     if ( _imp->viewerTab->notifyOverlaysPenDoubleClick(RenderScale::fromMipmapLevel(getCurrentMipmapLevel()), e->position(), pos_opengl) ) {
         update();
+    } else if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && _imp->viewerTab->canDragShaderLights()) {
+        _imp->viewerTab->resetShaderLights();
+        // The base handler would pass this on as a press, which would open a new lights drag.
+        e->accept();
+
+        return;
     }
     QOpenGLWidget::mouseDoubleClickEvent(e);
 }
@@ -3977,6 +4008,7 @@ ViewerGL::focusOutEvent(QFocusEvent* e)
     }
 
     _imp->viewerTab->cancelHeldPenForKey();
+    cancelShaderLightsDrag();
     if ( _imp->viewerTab->notifyOverlaysFocusLost(RenderScale::fromMipmapLevel(getCurrentMipmapLevel())) ) {
         update();
     }
@@ -4008,6 +4040,24 @@ ViewerGL::event(QEvent* e)
     const bool colorSpaceViewEvent = (type == QEvent::KeyRelease) || (type == QEvent::FocusOut) || (colorSpaceKeyDown && _imp && isColorSpaceInsetUnderPointer());
     if (colorSpaceViewEvent && _imp && _imp->colorSpaceView && _imp->colorSpaceView->event(e)) {
         return true;
+    }
+    if (_imp && (_imp->ms == eMouseStateRotatingShaderLights)) {
+        const bool escape = ((type == QEvent::ShortcutOverride) || (type == QEvent::KeyPress)) && (static_cast<QKeyEvent*>(e)->key() == Qt::Key_Escape);
+        // Accepting the override brings the key here as a press instead of to a shortcut.
+        if (escape && (type == QEvent::ShortcutOverride)) {
+            e->accept();
+
+            return true;
+        }
+        if (escape) {
+            cancelShaderLightsDrag();
+            e->accept();
+
+            return true;
+        }
+        if ((type == QEvent::Hide) || (type == QEvent::WindowDeactivate) || (type == QEvent::WindowBlocked) || (type == QEvent::UngrabMouse)) {
+            cancelShaderLightsDrag();
+        }
     }
     if ((type == QEvent::ShortcutOverride) && _imp && _imp->viewerTab) {
         // A key taken as a shortcut never reaches keyPressEvent, yet must drop a held press too.
@@ -4052,7 +4102,19 @@ ViewerGL::leaveEvent(QEvent* e)
     }
     _imp->infoViewer[0]->hideMouseInfo();
     _imp->infoViewer[1]->hideMouseInfo();
+    cancelShaderLightsDrag();
     QOpenGLWidget::leaveEvent(e);
+}
+
+void
+ViewerGL::cancelShaderLightsDrag()
+{
+    if (_imp->ms != eMouseStateRotatingShaderLights) {
+        return;
+    }
+    _imp->ms = eMouseStateUndefined;
+    _imp->viewerTab->endShaderLightsDrag();
+    unsetCursor();
 }
 
 void

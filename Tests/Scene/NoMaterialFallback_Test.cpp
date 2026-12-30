@@ -1,0 +1,227 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <set>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/imaging/hd/materialBindingSchema.h>
+#include <pxr/imaging/hd/materialBindingsSchema.h>
+#include <pxr/imaging/hd/materialNetworkSchema.h>
+#include <pxr/imaging/hd/materialNodeParameterSchema.h>
+#include <pxr/imaging/hd/materialNodeSchema.h>
+#include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/imaging/hd/primvarSchema.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
+#include <pxr/imaging/hd/retainedDataSource.h>
+#include <pxr/imaging/hd/retainedSceneIndex.h>
+#include <pxr/imaging/hd/sceneIndexObserver.h>
+#include <pxr/imaging/hd/tokens.h>
+
+#include "Engine/Nodes/Scene/NoMaterialFallback.h"
+
+NATRON_NAMESPACE_USING
+PXR_NAMESPACE_USING_DIRECTIVE
+
+namespace {
+
+const SdfPath kLook("/Looks/grey");
+const SdfPath kUnboundMesh("/unboundMesh");
+const SdfPath kBoundMesh("/boundMesh");
+const SdfPath kVolume("/volume");
+const SdfPath kPoints("/points");
+const SdfPath kTranslucentMesh("/translucentMesh");
+
+HdContainerDataSourceHandle
+boundTo(const SdfPath& material,
+        const TfToken& purpose)
+{
+    const HdDataSourceBaseHandle binding = HdMaterialBindingSchema::Builder()
+                                               .SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(material))
+                                               .Build();
+
+    return HdRetainedContainerDataSource::New(HdMaterialBindingsSchema::GetSchemaToken(), HdMaterialBindingsSchema::BuildRetained(1, &purpose, &binding));
+}
+
+HdContainerDataSourceHandle
+withDisplayOpacity()
+{
+    const HdDataSourceBaseHandle opacity = HdPrimvarSchema::Builder()
+                                               .SetPrimvarValue(HdRetainedSampledDataSource::New(VtValue(0.5f)))
+                                               .SetInterpolation(HdRetainedTypedSampledDataSource<TfToken>::New(HdPrimvarSchemaTokens->constant))
+                                               .Build();
+    const TfToken name = HdTokens->displayOpacity;
+
+    return HdRetainedContainerDataSource::New(HdPrimvarsSchema::GetSchemaToken(), HdPrimvarsSchema::BuildRetained(1, &name, &opacity));
+}
+
+SdfPath
+boundMaterial(const HdSceneIndexBaseRefPtr& scene,
+              const SdfPath& path,
+              const TfToken& purpose = HdMaterialBindingsSchemaTokens->allPurpose)
+{
+    const HdSceneIndexPrim prim = scene->GetPrim(path);
+    const HdPathDataSourceHandle material = HdMaterialBindingsSchema::GetFromParent(prim.dataSource).GetMaterialBinding(purpose).GetPath();
+
+    return material ? material->GetTypedValue(0.f) : SdfPath();
+}
+
+class Recorder
+    : public HdSceneIndexObserver {
+public:
+    void PrimsAdded(const HdSceneIndexBase& /*sender*/,
+                    const AddedPrimEntries& entries) override
+    {
+        for (const AddedPrimEntry& entry : entries) {
+            added.push_back(entry);
+        }
+    }
+
+    void PrimsRemoved(const HdSceneIndexBase& /*sender*/,
+                      const RemovedPrimEntries& /*entries*/) override
+    {
+    }
+
+    void PrimsDirtied(const HdSceneIndexBase& /*sender*/,
+                      const DirtiedPrimEntries& entries) override
+    {
+        for (const DirtiedPrimEntry& entry : entries) {
+            if (entry.dirtyLocators.Contains(HdMaterialBindingsSchema::GetDefaultLocator())) {
+                rebound.insert(entry.primPath);
+            }
+        }
+    }
+
+    void PrimsRenamed(const HdSceneIndexBase& sender,
+                      const RenamedPrimEntries& entries) override
+    {
+        ConvertPrimsRenamedToRemovedAndAdded(sender, entries, this);
+    }
+
+    std::vector<AddedPrimEntry> added;
+    std::set<SdfPath> rebound;
+};
+
+std::vector<HdSceneIndexObserver::AddedPrimEntry>::const_iterator
+findAdded(const std::vector<HdSceneIndexObserver::AddedPrimEntry>& added,
+          const SdfPath& path)
+{
+    return std::find_if(added.begin(), added.end(), [&path](const HdSceneIndexObserver::AddedPrimEntry& entry) { return entry.primPath == path; });
+}
+
+} // anonymous namespace
+
+TEST(NoMaterialFallback, BindsUnboundGeometryOnly)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    scene->AddPrims({ { kUnboundMesh, HdPrimTypeTokens->mesh, HdRetainedContainerDataSource::New() },
+                      { kBoundMesh, HdPrimTypeTokens->mesh, boundTo(kLook, HdTokens->full) },
+                      { kVolume, HdPrimTypeTokens->volume, HdRetainedContainerDataSource::New() },
+                      { kPoints, HdPrimTypeTokens->points, HdRetainedContainerDataSource::New() },
+                      { kTranslucentMesh, HdPrimTypeTokens->mesh, withDisplayOpacity() } });
+    const HdSceneIndexBaseRefPtr filter = NoMaterialFallback::New(scene);
+    ASSERT_TRUE(filter != nullptr);
+
+    EXPECT_EQ(boundMaterial(filter, kUnboundMesh), NoMaterialFallback::getMaterialPath());
+    EXPECT_EQ(boundMaterial(filter, kUnboundMesh, HdTokens->preview), NoMaterialFallback::getMaterialPath());
+    EXPECT_EQ(boundMaterial(filter, kPoints), NoMaterialFallback::getMaterialPath());
+    EXPECT_EQ(boundMaterial(filter, kTranslucentMesh), NoMaterialFallback::getOpacityMaterialPath());
+
+    // A binding for a purpose the renderer may not draw with still counts as bound.
+    EXPECT_TRUE(boundMaterial(filter, kBoundMesh).IsEmpty());
+    EXPECT_EQ(boundMaterial(filter, kBoundMesh, HdTokens->full), kLook);
+    EXPECT_TRUE(boundMaterial(filter, kVolume).IsEmpty());
+}
+
+TEST(NoMaterialFallback, ListsAndAnnouncesTheMaterials)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    const HdSceneIndexBaseRefPtr filter = NoMaterialFallback::New(scene);
+    ASSERT_TRUE(filter != nullptr);
+    Recorder recorder;
+    filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
+
+    const SdfPath& material = NoMaterialFallback::getMaterialPath();
+    const SdfPath scope = material.GetParentPath();
+    const SdfPathVector rootChildren = filter->GetChildPrimPaths(SdfPath::AbsoluteRootPath());
+    EXPECT_NE(std::find(rootChildren.begin(), rootChildren.end(), scope), rootChildren.end());
+    const SdfPathVector scopeChildren = filter->GetChildPrimPaths(scope);
+    EXPECT_NE(std::find(scopeChildren.begin(), scopeChildren.end(), material), scopeChildren.end());
+    EXPECT_NE(std::find(scopeChildren.begin(), scopeChildren.end(), NoMaterialFallback::getOpacityMaterialPath()), scopeChildren.end());
+
+    scene->AddPrims({ { kVolume, HdPrimTypeTokens->volume, HdRetainedContainerDataSource::New() } });
+    EXPECT_EQ(findAdded(recorder.added, material), recorder.added.end());
+
+    scene->AddPrims({ { kUnboundMesh, HdPrimTypeTokens->mesh, HdRetainedContainerDataSource::New() } });
+    const std::vector<HdSceneIndexObserver::AddedPrimEntry>::const_iterator announced = findAdded(recorder.added, material);
+    ASSERT_TRUE(announced != recorder.added.end());
+    EXPECT_EQ(announced->primType, HdPrimTypeTokens->material);
+    EXPECT_LT(findAdded(recorder.added, kUnboundMesh), announced);
+
+    const std::size_t count = recorder.added.size();
+    scene->AddPrims({ { kPoints, HdPrimTypeTokens->points, HdRetainedContainerDataSource::New() } });
+    EXPECT_EQ(recorder.added.size(), count + 1);
+
+    const HdSceneIndexPrim prim = filter->GetPrim(material);
+    EXPECT_EQ(prim.primType, HdPrimTypeTokens->material);
+    HdMaterialSchema schema = HdMaterialSchema::GetFromParent(prim.dataSource);
+    const HdMaterialNodeSchema reader = schema.GetMaterialNetwork().GetNodes().Get(material.AppendChild(TfToken("displayColorReader")).GetToken());
+    const HdTokenDataSourceHandle identifier = reader.GetNodeIdentifier();
+    ASSERT_TRUE(identifier != nullptr);
+    EXPECT_EQ(identifier->GetTypedValue(0.f), TfToken("UsdPrimvarReader_float3"));
+    const HdSampledDataSourceHandle fallback = reader.GetParameters().Get(TfToken("fallback")).GetValue();
+    ASSERT_TRUE(fallback != nullptr);
+    EXPECT_EQ(fallback->GetValue(0.f), VtValue(GfVec3f(NoMaterialFallback::kDiffuseGrey)));
+}
+
+TEST(NoMaterialFallback, WidensBindingAndOpacityDirties)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    scene->AddPrims({ { kUnboundMesh, HdPrimTypeTokens->mesh, HdRetainedContainerDataSource::New() },
+                      { kBoundMesh, HdPrimTypeTokens->mesh, boundTo(kLook, HdTokens->full) } });
+    const HdSceneIndexBaseRefPtr filter = NoMaterialFallback::New(scene);
+    ASSERT_TRUE(filter != nullptr);
+    Recorder recorder;
+    filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
+
+    scene->DirtyPrims({ { kBoundMesh, HdMaterialBindingsSchema::GetDefaultLocator().Append(HdTokens->full) },
+                        { kUnboundMesh, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity) } });
+    EXPECT_EQ(recorder.rebound.count(kBoundMesh), 1u);
+    EXPECT_EQ(recorder.rebound.count(kUnboundMesh), 1u);
+
+    recorder.rebound.clear();
+    scene->DirtyPrims({ { kUnboundMesh, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayColor) } });
+    EXPECT_TRUE(recorder.rebound.empty());
+
+    scene->AddPrims({ { kBoundMesh, HdPrimTypeTokens->mesh, HdRetainedContainerDataSource::New() } });
+    EXPECT_EQ(boundMaterial(filter, kBoundMesh), NoMaterialFallback::getMaterialPath());
+}

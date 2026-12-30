@@ -12,13 +12,16 @@ application it shares the viewer's OpenGL. Without a window system
 which Mesa's llvmpipe software renderer provides. If neither is available, the
 node reports why instead of rendering, and image-only graphs are unaffected.
 
+Geometry with no material renders the same in every renderer: as a default
+UsdPreviewSurface whose diffuse colour is the geometry's display colour (a 0.5
+grey without one) and whose opacity is its display opacity.
+
 Natron Utility is Natron's own ray tracer. It shades with the scene's materials
 and lights:
 
 - Materials: UsdPreviewSurface, its inputs constant, read from primvars or from
   textures (UDIM textures included), and the surface USDProject3D authors. A
-  prim with no material shades as a UsdPreviewSurface of its display colour
-  and display opacity. A material it cannot read renders magenta.
+  material it cannot read renders magenta.
 - Lights: the UsdLux distant, sphere, rect, disk, cylinder and dome lights,
   with their light and shadow links, casting shadows that surfaces with an
   opacity below 1 let some light through.

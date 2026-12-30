@@ -152,7 +152,8 @@ struct UtilityMaterialDesc {
     std::string unsupportedReason;
 
     // What geometry without a material shades as: displayColor and displayOpacity through the
-    // UsdPreviewSurface defaults.
+    // UsdPreviewSurface defaults, NoMaterialFallback::kDiffuseGrey without displayColor, the
+    // surface NoMaterialFallback binds unbound geometry to in the other renderers.
     static const UtilityMaterialDesc& fallback();
 
     // The texture coordinate primvar the textures read.

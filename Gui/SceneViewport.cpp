@@ -1910,8 +1910,8 @@ struct SceneViewportRenderer::Implementation {
     bool showGrid = true;
     bool showGuides = true;
     bool showProxy = true;
-    bool showRender = true;
-    bool showGuidePurpose = true;
+    bool showRender = false;
+    bool showGuidePurpose = false;
     LightingModeEnum lightingMode = eLightingModeAuto;
     // Whether the stage's lights lit the last frame rendered; written by the render thread.
     std::atomic<bool> sceneLit { false };
@@ -11430,7 +11430,8 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         view.time = UsdTimeCode(_imp->timeCode());
         view.showRender = _imp->showRender;
         view.showProxy = _imp->showProxy;
-        view.showGuides = _imp->showGuidePurpose;
+        const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
+        view.showGuides = _imp->showGuidePurpose || (editor && editor->showsGuidePurpose());
         _imp->sceneLit = _imp->usesSceneLights();
         view.headlight = !_imp->sceneLit;
         progressive.setMaxSamples(_imp->maxSamples);

@@ -587,12 +587,9 @@ protected:
         return n;
     }
 
-    // Renders until done says the refinement is where it should be and, unless midway, the render
-    // drew its converged frame; or until the delegate fails or the time is up. True if both held.
-    // render() reports a delegate's frame drawn only once the refinement converged, so a refinement
-    // checked midway is judged by its status alone.
-    bool refineUntil(const std::function<bool(const SceneViewportRenderer::RefineStatus&)>& done,
-                     bool midway = false)
+    // Renders until done says the refinement is where it should be and the render drew its
+    // converged frame, the delegate fails, or the time is up. True if both held.
+    bool refineUntil(const std::function<bool(const SceneViewportRenderer::RefineStatus&)>& done)
     {
         _watchdog.setPhase("refineTo");
         const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(120);
@@ -604,7 +601,7 @@ protected:
 
                 return false;
             }
-            if ((drawn || midway) && done(_renderer.getRefineStatus())) {
+            if (drawn && done(_renderer.getRefineStatus())) {
                 return true;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -2155,9 +2152,8 @@ TEST_F(SceneViewportStorm, TheRefinementDrawsItsNewFrameAfterASwitchOfRenderer)
     EXPECT_NE(first, _fbo->toImage());
 }
 
-// A switch made while Cycles refines, four times over: the status Cycles left goes at once, the
-// renderer gone to is the active one, and it draws a frame of its own; back on Cycles, Cycles
-// refines again.
+// Single-threaded: covers the status and frame reset only, not the viewer lock; the GUI script
+// covers that path.
 TEST_F(SceneViewportStorm, ASwitchDuringRefinementResetsTheStatusAndTheFrame)
 {
     if (_skip || !CyclesTestUtils::cyclesOrSkip()) {
@@ -2172,7 +2168,8 @@ TEST_F(SceneViewportStorm, ASwitchDuringRefinementResetsTheStatusAndTheFrame)
         std::printf("[   NOTE   ] MoonRay is not available here: every switch goes to Storm\n");
     }
     targets.push_back(kRenderDelegateStormId);
-    // Far more than a round reaches, so that every switch lands mid-refinement.
+    // Far more than a round reaches, so that every switch lands mid-refinement. Under a cap of
+    // 1 << 20 Cycles published no frame here within two minutes.
     _renderer.setMaxSamples(4096);
 
     for (int round = 0; round < kRounds; ++round) {
@@ -2181,9 +2178,8 @@ TEST_F(SceneViewportStorm, ASwitchDuringRefinementResetsTheStatusAndTheFrame)
             setRenderer(kRenderDelegateCyclesId);
             ASSERT_TRUE(refineUntil([](const SceneViewportRenderer::RefineStatus& status) {
                 return status.active && !status.converged && (status.frames >= 2) && (status.samples >= 2) && (status.drawnSamples >= 2);
-            },
-                                    true))
-                << "round " << round << ": Cycles did not refine";
+            })) << "round "
+                << round << ": Cycles did not refine";
             const SceneViewportRenderer::RefineStatus cycles = _renderer.getRefineStatus();
 
             setRenderer(target);
@@ -2200,9 +2196,8 @@ TEST_F(SceneViewportStorm, ASwitchDuringRefinementResetsTheStatusAndTheFrame)
             } else {
                 EXPECT_TRUE(refineUntil([this, &target](const SceneViewportRenderer::RefineStatus& status) {
                     return status.active && (status.frames >= 1) && (status.drawnSamples >= 1) && (_renderer.getActiveRendererId() == target);
-                },
-                                        true))
-                    << "round " << round << ": " << target << " drew no frame of its own";
+                })) << "round "
+                    << round << ": " << target << " drew no frame of its own";
             }
             EXPECT_EQ(target, _renderer.getActiveRendererId()) << "round " << round;
             EXPECT_TRUE(_renderer.getRendererError().empty()) << _renderer.getRendererError();

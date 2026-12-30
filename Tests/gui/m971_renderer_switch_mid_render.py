@@ -1,27 +1,8 @@
-"""Renderer switches mid-render: the scene view's Renderer submenu is driven Cycles -> MoonRay ->
-Storm -> Cycles, NATRON_M971_ROUNDS times (default 4), each switch landing while the renderer being
-left is still refining. Every switch must land and show the new renderer's result, and the render
-it replaced must stop.
+"""Drives the scene view's Renderer submenu Cycles -> MoonRay -> Storm -> Cycles while the renderer
+being left is still refining, and checks each switch lands and the replaced render stops.
 
-Graph: USDCube and a USDLight merged into Viewer1, with the Viewer's Max Samples at 1 << 20 so a
-render never converges. If the submenu has no available Cycles entry the run is skipped (exit 0); a
-MoonRay this build lacks is dropped from the chain with a NOTE.
-
-Before each switch away from a refining renderer the script waits for natronSceneSamples >= 2.
-After each switch, within SWITCH_TIMEOUT_S:
-  - natronSceneActiveRenderer is the new renderer's id;
-  - natronSceneFrameHolds no longer has renderThreadBusy;
-  - a refining renderer publishes new frames (natronSceneRefineFrames rises) and draws at least
-    one sample (natronSceneDrawnSamples >= 1); Storm reports no samples (natronSceneSamples -1)
-    and draws a frame begun after the pick (natronSceneStormPaints rises past its count from before
-    the pick);
-  - within OLD_RENDER_S of it landing, the HUD stops showing the samples line it showed before the
-    switch, so the old render is not what is still on screen.
-A switch that does not land reports the view's state, takes a screenshot and dumps the Python
-stacks, then ends the run.
-
-Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
-(default build/gui-test-out/). Exit status 0 only if every check passed.
+NATRON_M971_ROUNDS sets the number of rounds (default 4). The run is skipped when the submenu has
+no available Cycles entry; a missing MoonRay is dropped from the chain.
 """
 import os
 import sys

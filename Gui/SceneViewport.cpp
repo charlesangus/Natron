@@ -2048,9 +2048,6 @@ struct SceneViewportRenderer::Implementation {
     // Written under stageMutex and this, so that the main thread reads them with neither while the
     // render thread switches renderers.
     mutable std::mutex rendererIdMutex;
-    // Counts switches, under stageMutex. A return to Storm owes a fresh frame even for the same view
-    // and stage, so a background view taken before a switch never matches one taken after.
-    U64 rendererSwitches = 0;
     mutable std::mutex rendererErrorMutex;
     std::string rendererError;
     // Why the refinement's delegate is not rendering now, from its status: unlike rendererError it
@@ -2146,11 +2143,10 @@ struct SceneViewportRenderer::Implementation {
         double gamma = 1.;
         float background[3] = { 0.f, 0.f, 0.f };
         PlateDraw plate;
-        U64 rendererSwitches = 0;
 
         bool operator==(const BackgroundView& other) const
         {
-            return valid && other.valid && (rendererSwitches == other.rendererSwitches) && (width == other.width) && (height == other.height) && (viewMatrix == other.viewMatrix)
+            return valid && other.valid && (width == other.width) && (height == other.height) && (viewMatrix == other.viewMatrix)
                 && (projection == other.projection) && (params == other.params) && (lightingMode == other.lightingMode)
                 && (displayProcessor == other.displayProcessor) && (gain == other.gain) && (gamma == other.gamma)
                 && std::equal(background, background + 3, other.background) && (plate == other.plate);
@@ -2525,7 +2521,6 @@ struct SceneViewportRenderer::Implementation {
             std::lock_guard<std::mutex> idLock(rendererIdMutex);
             rendererId = renderer;
         }
-        ++rendererSwitches;
         setRendererErrorCopy(std::string());
         setRefineErrorCopy(std::string());
         targetGeometry();
@@ -8558,7 +8553,6 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     view.gamma = _imp->displayTransform.gamma;
     std::copy(_imp->backgroundShown, _imp->backgroundShown + 3, view.background);
     view.plate = _imp->platePass(frustum);
-    view.rendererSwitches = _imp->rendererSwitches;
     if (!stageChanged && (view == _imp->backgroundView)) {
         return false;
     }

@@ -170,16 +170,15 @@ try:
         return last
 
     def steps():
-        yield ("until", gt.viewer_up, 60.0)
-        require(gt.viewer_up(), "the viewer is up")
-
         grey = create("Constant")
         set_colour(grey, GREY)
         bright = create("Constant")
         set_colour(bright, BRIGHT)
-        gt.close_all_panels()
-        viewer = app.getNode("Viewer1") or app.createNode("Viewer")
+        viewer = app.getNode("Viewer1") or create("Viewer")
         require(viewer is not None, "a Viewer node exists")
+        ok = yield ("until", gt.viewer_up, 60.0)
+        require(ok, "the viewer is up")
+        gt.close_all_panels()
         require(viewer.connectInput(0, grey), "the Viewer shows the grey Constant on input A")
         py_viewer = app.getViewer(viewer.getScriptName())
         require(py_viewer is not None, "the Viewer has a Python wrapper")
@@ -218,6 +217,7 @@ try:
         require(grade.getParam("multiply") is not None, "the Grade has a multiply parameter")
         grade.getParam("multiply").set(GRADE_MULTIPLY, GRADE_MULTIPLY, GRADE_MULTIPLY, 1.0)
         require(grade.connectInput(0, vpi), "the Grade reads the ViewerProcessInput")
+        output[0].disconnectInput(0)
         require(output[0].connectInput(0, grade), "the Output reads the Grade")
         gt.close_all_panels()
         processed = yield from settle(gl, centre)
@@ -251,12 +251,14 @@ try:
         yield ("sleep", RENDER_MS)
 
         gt.section("display encoded")
-        before = yield from settle(gl, centre)
+        # Off the centre, where the point pick left its marker drawn over the image.
+        probe = QPointF(gl.width() / 2.0, gl.height() * 0.4)
+        before = yield from settle(gl, probe)
         encoded = menu_action(button, DISPLAY_ENCODED)
         require(encoded is not None, "the menu offers " + DISPLAY_ENCODED)
         check(not encoded.isChecked(), "Display Encoded starts off")
         encoded.trigger()
-        after = yield from settle(gl, centre, before)
+        after = yield from settle(gl, probe, before)
         gt.shot("viewer-process-display-encoded.png")
         check(menu_action(button, DISPLAY_ENCODED).isChecked(), "Display Encoded is checked once toggled")
         check(after != before, "Display Encoded changes the drawn pixel (%r, before %r)" % (after, before))

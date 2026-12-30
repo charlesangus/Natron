@@ -114,14 +114,15 @@ protected:
         return node;
     }
 
-    static void setViewerGain(ViewerInstance* viewer,
-                              double gain)
+    // The viewer's Gain knob is in f-stops.
+    static void setViewerGainStops(ViewerInstance* viewer,
+                                   double stops)
     {
         KnobBool* enable = dynamic_cast<KnobBool*>(viewer->getKnobByName(kViewerParamEnableGain).get());
         KnobDouble* knob = dynamic_cast<KnobDouble*>(viewer->getKnobByName(kViewerParamGain).get());
         ASSERT_TRUE(enable && knob);
         enable->setValue(true);
-        knob->setValue(gain);
+        knob->setValue(stops);
     }
 
     // Renders node's RGBA through the scheduler and returns its first pixel's red, or -1.
@@ -220,7 +221,7 @@ TEST_F(ViewerProcessTest, AWriterStyleRenderMatchesTheViewerProcess)
     ViewerInstance* viewer = 0;
     ASSERT_TRUE(bool(createViewer(source, &viewer)));
     viewer->setViewerProcessChoice(group->getFullyQualifiedName());
-    setViewerGain(viewer, 2.);
+    setViewerGainStops(viewer, 1.);
 
     EffectInstancePtr root;
     RenderContextPtr viewerContext;

@@ -183,7 +183,7 @@ TEST_F(ViewerProcessInputTest, InputOrGainChangesTheKeyNotTheUpstreamHash)
     setGain(host, 2.);
     EXPECT_EQ(6.f, renderFirstPixel(host));
     setSource(host, other->getFullyQualifiedName());
-    EXPECT_EQ(4.f, renderFirstPixel(host));
+    EXPECT_EQ(8.f, renderFirstPixel(host));
     EXPECT_EQ(sourceHash, source->getEffectInstance()->getHash());
     EXPECT_EQ(0U, restrictContextToNode(base, source, 0));
 }

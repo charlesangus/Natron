@@ -2104,8 +2104,13 @@ NativeWrite::fileColourSpace(const OCIO_NAMESPACE::ConstConfigRcPtr& config) con
     std::string display, view;
     resolvedOutputDisplayView(&display, &view, NULL);
     const char* displaySpace = config->getDisplayViewColorSpaceName(display.c_str(), view.c_str());
+    if (!displaySpace || !*displaySpace) {
+        return std::string();
+    }
+    // Shared views name their colourspace by this token, and OpenColorIO hands it back as is.
+    const std::string named = std::strcmp(displaySpace, OCIO_NAMESPACE::OCIO_VIEW_USE_DISPLAY_NAME) == 0 ? display : std::string(displaySpace);
 
-    return displaySpace ? IoColorSpace::nameInConfig(config, displaySpace) : std::string();
+    return IoColorSpace::nameInConfig(config, named);
 }
 
 NativeWrite::EmbeddedProfile

@@ -1771,12 +1771,34 @@ TEST_F(NativeLensFlareTest, LightSizeGivesAnamorphicLinesHeightWithoutTracing)
     const std::vector<RenderedPlane> before = renderLayers(node, kGhostFrame, flare);
     ASSERT_EQ(1u, before.size());
 
+    // renderLayers() clears every cache before and after it renders, the node's traces with them, so
+    // the renders that must reuse this ghost's trace go through the caches instead.
+    const auto cachedBox = [&]() -> GhostBox {
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        if (!renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, kGhostFrame, flare, &planes, &error, false)) {
+            ADD_FAILURE() << error;
+
+            return GhostBox();
+        }
+        if (planes.size() != 1 || planes[0].pixels.size() != (std::size_t)kGhostFrame.width() * kGhostFrame.height() * 3) {
+            ADD_FAILURE() << "expected one RGB plane over the frame";
+
+            return GhostBox();
+        }
+
+        return ghostBox(planes[0].pixels, kGhostFrame);
+    };
+    ASSERT_TRUE(cachedBox().lit);
+
     const std::uint64_t traces = LensFlare::traceCount();
     int previous = point.height;
     // On this 384 px frame the lines are about 7 px high at 0.25 degrees and 13 px at 0.5.
     for (const double size : { 0.25, 0.5 }) {
         ASSERT_TRUE(setKnobValues(node, kLensFlareParamLightSize, { size }));
-        const GhostBox box = isolatedGhostBox(node, line);
+        const std::uint64_t draws = LensFlare::drawCount();
+        const GhostBox box = cachedBox();
+        EXPECT_LT(draws, LensFlare::drawCount()) << size << " degrees came from the render cache";
         ASSERT_TRUE(box.lit) << size;
         EXPECT_GT(box.height, previous + 2) << size << " degrees: " << box.width << " x " << box.height;
         EXPECT_GE(box.width, point.width - 2) << size << " degrees: " << box.width << " x " << box.height;

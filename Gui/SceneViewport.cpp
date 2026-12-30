@@ -13954,6 +13954,8 @@ struct NodeTargetResolution {
     std::vector<U64> nodeMarks;
     std::shared_ptr<const ScenePayloadImpl> shown;
     std::vector<SceneNodeTarget> targets;
+    // Per selected node, whether it is a USDEditTransform matching a prim of the shown scene.
+    std::vector<bool> editMatches;
 };
 
 /*
@@ -23584,7 +23586,8 @@ SceneViewport::refreshSelectedNodeTargets()
     for (const NodePtr& node : selected) {
         nodeMarks.push_back(node->getHashMarkCount());
     }
-    const std::shared_ptr<const ScenePayloadImpl> shown = _imp->renderer.getSyncedPayload().getImpl();
+    const ScenePayload shownPayload = _imp->renderer.getSyncedPayload();
+    const std::shared_ptr<const ScenePayloadImpl> shown = shownPayload.getImpl();
     bool upToDate = cached.valid && (cached.tool == tool) && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
         && (cached.nodeMarks == nodeMarks) && (cached.shown == shown) && (cached.nodes.size() == selected.size());
     for (std::size_t i = 0; upToDate && (i < selected.size()); ++i) {
@@ -23594,9 +23597,13 @@ SceneViewport::refreshSelectedNodeTargets()
         const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
         cached.targets.clear();
         cached.nodes.clear();
+        cached.editMatches.clear();
         for (const NodePtr& node : selected) {
             cached.targets.push_back(resolveSceneNodeTarget(viewed, node, context));
             cached.nodes.push_back(node);
+            const USDEditTransform* edit = dynamic_cast<const USDEditTransform*>(node->getEffectInstance().get());
+            std::string primPath, opName;
+            cached.editMatches.push_back(edit && edit->getHandleTarget(shownPayload, &primPath, &opName));
         }
         cached.tool = tool;
         cached.frame = _imp->frame;
@@ -23623,7 +23630,9 @@ SceneViewport::refreshSelectedNodeTargets()
                                            QString::fromStdString(target.primPath),
                                            target.replacedBy ? QString::fromStdString(target.replacedBy->getFullyQualifiedName()) : QString() });
         if (dynamic_cast<const USDEditTransform*>(node->getEffectInstance().get())) {
-            if ((i + 1 == selected.size()) && (target.status == eSceneNodeTargetDraggable)) {
+            // One matching no prim has no handles to show, so the picked prims keep theirs and
+            // the Open Edit Node preference can add them to its pattern.
+            if ((i + 1 == selected.size()) && (target.status == eSceneNodeTargetDraggable) && cached.editMatches[i]) {
                 editTransform = node;
             }
             continue;
@@ -25116,7 +25125,7 @@ SceneViewport::resolveGeoHandle(NodePtr* node,
         return false;
     }
     if (isMovingTransformTool(tool)) {
-        const NodePtr selected = findSelectedGeoHandleNode(viewed, getSelectedNodes(), time);
+        const NodePtr selected = findSelectedGeoHandleNode(viewed, getSelectedNodes(), time, (SceneTransform::ToolEnum)tool);
         if (selected) {
             *node = selected;
 

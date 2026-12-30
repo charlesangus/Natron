@@ -911,7 +911,8 @@ findGeoHandleOwner(const NodePtr& viewed,
 NodePtr
 findSelectedGeoHandleNode(const NodePtr& viewed,
                           const std::vector<NodePtr>& selected,
-                          double time)
+                          double time,
+                          SceneTransform::ToolEnum tool)
 {
     if (!viewed) {
         return NodePtr();
@@ -936,8 +937,13 @@ findSelectedGeoHandleNode(const NodePtr& viewed,
         }
         const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(node->getEffectInstance().get());
         std::vector<GeoNodeHandle> handles;
-        if (native && native->getGeoNodeHandles(time, &handles) && !handles.empty()) {
-            return node;
+        if (!native || !native->getGeoNodeHandles(time, &handles) || handles.empty()) {
+            continue;
+        }
+        for (int part = 0; part < GeoNodeHandle::kNumParts; ++part) {
+            if (!handles.front().bindings[std::size_t(part)].empty() && SceneTransformWidget::isToolHandle(tool, part)) {
+                return node;
+            }
         }
     }
 

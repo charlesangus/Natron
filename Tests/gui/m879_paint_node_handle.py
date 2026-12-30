@@ -124,12 +124,10 @@ try:
         QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(QPointF(pos))), button,
                                               buttons, Qt.NoModifier))
 
-    def drag(v, start, delta, back=False):
-        """A left drag from start by delta; with back, it returns to start before the release."""
+    def drag(v, start, delta):
+        """A left drag from start by delta."""
         mouse(v, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
         path = [delta * (i / float(DRAG_STEPS)) for i in range(1, DRAG_STEPS + 1)]
-        if back:
-            path += [delta * (1. - i / float(DRAG_STEPS)) for i in range(1, DRAG_STEPS + 1)]
         for offset in path:
             yield ("sleep", DRAG_STEP_MS)
             mouse(v, QEvent.MouseMove, start + offset, Qt.NoButton, Qt.LeftButton)
@@ -245,7 +243,8 @@ try:
         before = (strokes(), bake_generation())
         drags_before = int(prop("natronSceneTransformDrags") or 0)
         v.setProperty("natronSceneTransformRecordOnly", True)
-        yield from drag(v, start, QPointF(width * 0.1, 0.), back=True)
+        # A drag back to its start is a zero-net drag, which the view drops unrecorded.
+        yield from drag(v, start, QPointF(width * 0.1, 0.))
         yield ("sleep", QUIET_MS)
         ok = yield ("until", settled, SETTLE_TIMEOUT_S)
         v.setProperty("natronSceneTransformRecordOnly", False)

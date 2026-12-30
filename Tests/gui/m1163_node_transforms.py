@@ -2,7 +2,9 @@
 
 Graph, all into USDMerge Merge, into Viewer1: USDCard Card (/Card), USDCamera Cam (/Cam), USDLight
 Key (/Key), USDCube Box (/Box) under USDXformPrim Rig (/Rig, rotate Y 30), so its prim is /Rig/Box,
-and USDCamera FileCam (/FileCam) reading scene-camera-tracked.usda with Edit Transform off.
+USDCamera FileCam (/FileCam) reading scene-camera-tracked.usda with Edit Transform off, and USDCube
+Extent (/Extent) beyond the file camera. Cameras and lights have no extent for the view's framing to
+include, so Extent stretches it over the file camera and Cam.
 
 Checks:
   - For each of Card, Cam, Key and Box: with only that node selected and no prim picked, the
@@ -87,12 +89,14 @@ try:
     file_cam.getParam("file").setValue(camera_path)
     file_cam.getParam("readFromFile").setValue(True)
     file_cam.getParam("editTransform").setValue(False)
+    extent = make("USDCube", "Extent", "/Extent", 750, 0)
+    extent.getParam("translate").set(7.0, 2.5, 13.0)
     merge = app.createNode("USDMerge")
     require(merge is not None, "create USDMerge", plugin_problem("USDMerge"))
     merge.setScriptName("Merge")
     merge.setPosition(300, 250)
     require(rig.connectInput(0, box), "connect Box into Rig")
-    for i, node in enumerate((card, cam, key_light, rig, file_cam)):
+    for i, node in enumerate((card, cam, key_light, rig, file_cam, extent)):
         require(merge.connectInput(i, node), "connect %s into Merge" % node.getScriptName())
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -283,6 +287,7 @@ try:
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         v = view()
         require(ok, "the scene view shows the scene (%r)" % (v.property("natronSceneError") if v else None,))
+        guides()
         v.activateWindow()
         v.setFocus()
         QTest.keyClick(v, Qt.Key_A)
@@ -332,6 +337,8 @@ try:
         section("node wins over a picked prim")
         app.clearSelection()
         yield from choose_tool("select", "sceneToolSelect")
+        ok = yield ("until", lambda: LIGHT in guides(), POLL_TIMEOUT_S)
+        check(ok, "the light's guide is drawn (%r)" % (sorted(guides()),))
         point = guides().get(LIGHT)
         require(point is not None and click(v, point) == [LIGHT], "a click on the light guide picks %s (got %r)"
                 % (LIGHT, selection()))

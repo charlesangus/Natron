@@ -1106,6 +1106,16 @@ TEST_F(SceneGizmoDragTest, ASelectedEditTransformShowsItsOwnHandlesUnderEachTool
     EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved) << deferredInputState();
     EXPECT_EQ(1, _history.count());
 
+    // Selected but matching no prim, it has no handles to show, so the picked prim keeps its own.
+    KnobString* pattern = dynamic_cast<KnobString*>(_transform->getKnobByName(kUSDEditTransformParamPrimPattern).get());
+    ASSERT_TRUE(pattern != nullptr);
+    pattern->setValue(std::string("/Elsewhere"));
+    showScene();
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getRenderer().hasSelectionHandles());
+    pattern->setValue(std::string("/Thing"));
+    showScene();
+
     // Not selected, the node's handles are the Node Handle tool's alone again, and the picked prim
     // gets the selection's.
     selection.clear();

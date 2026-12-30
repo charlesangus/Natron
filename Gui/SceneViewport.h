@@ -781,6 +781,12 @@ public:
     void cancelBackgroundFrame();
 
     /**
+     * @brief Whether the prepared frame has been stopped or cancelled since it was prepared, or a
+     * thread waits to edit the stage. The thread holding the engine; reads atomics only.
+     **/
+    bool isBackgroundFrameCalledOff() const;
+
+    /**
      * @brief Passes load requests on to the stage, which takes them when serviceStageLoads() next
      * runs. Before the first sync has made the stage they wait, in order, for it to; the cancels
      * drop them alike. See SceneStage::requestLoad().

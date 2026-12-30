@@ -113,6 +113,17 @@ ImageKey::nonDraft() const
     return key;
 }
 
+ImageKey
+ImageKey::withFullScale(bool fullScaleWithDownscaleInputs) const
+{
+    ImageKey key(*this);
+
+    key._fullScaleWithDownscaleInputs = fullScaleWithDownscaleInputs;
+    key.resetHash();
+
+    return key;
+}
+
 const ImageLayerDesc*
 ImageKey::cachedLayerForRequest(const ImageLayerDesc& requested,
                                 const std::list<ImageLayerDesc>& outputComponents)
@@ -154,14 +165,25 @@ ImageKey::forEachServingKey(unsigned int coarsestMipmapLevel,
     const bool probeRGBA = layer.isColorLayer() && ((nComps == 1) || (nComps == 3));
     const ImageLayerDesc* layers[] = { &layer, probeRGBA ? &ImageLayerDesc::getRGBAComponents() : nullptr };
 
+    // A request without the full-scale flag comes from a node whose flagged entries are its level-0
+    // renders, made from level-0 inputs: finer than the request, they serve it as well as an
+    // unflagged entry would. At the request's own level only the exact flag answers.
+    const ImageKey fullScaleKey = withFullScale(true);
+    const ImageKey* const flags[] = { this, _fullScaleWithDownscaleInputs ? nullptr : &fullScaleKey };
+
     for (unsigned int mipmapLevel = coarsestMipmapLevel;; --mipmapLevel) {
-        for (const ImageLayerDesc* candidate : layers) {
-            if (!candidate) {
+        for (const ImageKey* flagKey : flags) {
+            if (!flagKey || ((flagKey != this) && (mipmapLevel == coarsestMipmapLevel))) {
                 continue;
             }
-            for (int d = firstDepth; d < nDepths; ++d) {
-                if (visitor(forEntry(mipmapLevel, *candidate, depths[d]))) {
-                    return true;
+            for (const ImageLayerDesc* candidate : layers) {
+                if (!candidate) {
+                    continue;
+                }
+                for (int d = firstDepth; d < nDepths; ++d) {
+                    if (visitor(flagKey->forEntry(mipmapLevel, *candidate, depths[d]))) {
+                        return true;
+                    }
                 }
             }
         }

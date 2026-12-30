@@ -2695,6 +2695,14 @@ EffectInstance::getOverriddenContextVariables(int /*inputNb*/) const
     return RenderContextReadSet();
 }
 
+bool
+EffectInstance::getInputContextForKey(int /*inputNb*/,
+                                      const RenderContextPtr& /*base*/,
+                                      RenderContextPtr* /*out*/) const
+{
+    return false;
+}
+
 void
 Node::getContextReadSuccessors(std::vector<NodePtr>* successors,
                                std::vector<RenderContextReadSet>* overridden) const
@@ -3070,5 +3078,229 @@ Node::getUpstreamPathVariableFiles() const
 
     return visits[0].closure;
 } // Node::getUpstreamPathVariableFiles
+
+namespace {
+
+// The nodes whose getUpstreamKeyOverlays() walk runs on this thread, which a cycle through an
+// expression would otherwise enter again.
+thread_local std::vector<const Node*> keyOverlayWalks;
+
+/**
+ * @brief Whether effect keys by the context it gives input inputNb: it sets a project variable
+ * there that the input reads and a path upstream of the input spells a project variable, or the
+ * input is itself keyed by such contexts farther up, which this one may change.
+ **/
+bool
+keysByInputContext(const EffectInstance& effect,
+                   int inputNb,
+                   const NodePtr& input,
+                   const Project* project)
+{
+    if (!input || !project) {
+        return false;
+    }
+    if ((std::find(keyOverlayWalks.begin(), keyOverlayWalks.end(), input.get()) == keyOverlayWalks.end()) && !input->getUpstreamKeyOverlays()->empty()) {
+        return true;
+    }
+    const RenderContextReadSetConstPtr reads = input->getUpstreamContextReadSet();
+    if (!reads || reads->empty()) {
+        return false;
+    }
+    // Held by name: names() refers into the set, which a temporary would take away before the loop.
+    const RenderContextReadSet overridden = effect.getOverriddenContextVariables(inputNb);
+    bool setsRead = false;
+    for (const RenderContextName& name : overridden.names()) {
+        if (name.ns.empty() && (reads->readsAll() || reads->contains(name)) && RFV::findDeclaredVariable(project, name.name)) {
+            setsRead = true;
+            break;
+        }
+    }
+
+    return setsRead && !input->getUpstreamPathVariableFiles()->empty();
+}
+} // anonymous namespace
+
+Node::KeyOverlaysPtr
+Node::getUpstreamKeyOverlays() const
+{
+    const U64 generation = getRenderContextReadsGeneration();
+    const auto memoOf = [generation](const Node* node) {
+        std::lock_guard<std::mutex> l(node->_imp->keyOverlaysMutex);
+
+        return (node->_imp->keyOverlaysGeneration == generation) ? node->_imp->keyOverlays : KeyOverlaysPtr();
+    };
+    if (KeyOverlaysPtr memo = memoOf(this)) {
+        return memo;
+    }
+
+    static const KeyOverlaysPtr noOverlays = std::make_shared<const std::vector<KeyOverlay>>();
+
+    struct WalkScope {
+        explicit WalkScope(const Node* node)
+        {
+            keyOverlayWalks.push_back(node);
+        }
+
+        ~WalkScope()
+        {
+            keyOverlayWalks.pop_back();
+        }
+    };
+    const WalkScope walking(this);
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+
+    // Tarjan's strongly connected components, iteratively, as getUpstreamPathVariableFiles() walks,
+    // and with the same sharing of lists along a chain.
+    struct Visit {
+        const Node* node;
+        NodePtr hold;
+        std::vector<NodePtr> successors;
+        std::size_t next;
+        std::size_t index;
+        std::size_t lowlink;
+        bool onStack;
+        std::vector<KeyOverlay> own;
+        std::vector<KeyOverlaysPtr> below;
+        KeyOverlaysPtr closure;
+    };
+    std::vector<Visit> visits;
+    std::unordered_map<const Node*, std::size_t> visitOf;
+    std::vector<std::size_t> callStack;
+    std::vector<std::size_t> componentStack;
+
+    auto open = [&](const Node* node,
+                    const NodePtr& hold) {
+        const std::size_t v = visits.size();
+        visits.emplace_back();
+        Visit& visit = visits.back();
+        visit.node = node;
+        visit.hold = hold;
+        visit.next = 0;
+        visit.index = v;
+        visit.lowlink = v;
+        visit.onStack = true;
+        std::vector<NodePtr> successors;
+        std::vector<RenderContextReadSet> overridden;
+        node->getContextReadSuccessors(&successors, &overridden);
+        std::set<const Node*> keyed;
+        if (const EffectInstancePtr effect = node->_imp->effectForWorker()) {
+            for (U32 i = 0, n = node->getInputSlotCount(); i < n; ++i) {
+                const NodePtr input = node->getInput(i);
+                if (!input || (input.get() == node) || !effect->getInputContextForKey((int)i, RenderContextPtr(), nullptr)) {
+                    continue;
+                }
+                // What lies beyond is keyed by the input's own key under the context given.
+                keyed.insert(input.get());
+                const std::shared_ptr<const Node> self = node->weak_from_this().lock();
+                if (self && keysByInputContext(*effect, (int)i, input, project.get())) {
+                    KeyOverlay overlay;
+                    overlay.node = std::const_pointer_cast<Node>(self);
+                    overlay.inputNb = (int)i;
+                    visit.own.push_back(overlay);
+                }
+            }
+        }
+        for (NodePtr& successor : successors) {
+            if (successor && !keyed.count(successor.get())) {
+                visit.successors.push_back(std::move(successor));
+            }
+        }
+        visitOf[node] = v;
+        callStack.push_back(v);
+        componentStack.push_back(v);
+    };
+    const auto addBelow = [](Visit* visit,
+                             const KeyOverlaysPtr& overlays) {
+        if (overlays && !overlays->empty()) {
+            visit->below.push_back(overlays);
+        }
+    };
+
+    open(this, NodePtr());
+    while (!callStack.empty()) {
+        const std::size_t v = callStack.back();
+        if (visits[v].next < visits[v].successors.size()) {
+            const NodePtr w = visits[v].successors[visits[v].next++];
+            std::unordered_map<const Node*, std::size_t>::const_iterator found = visitOf.find(w.get());
+            if (found == visitOf.end()) {
+                if (KeyOverlaysPtr memo = memoOf(w.get())) {
+                    addBelow(&visits[v], memo);
+                } else {
+                    open(w.get(), w);
+                }
+            } else if (visits[found->second].onStack) {
+                visits[v].lowlink = std::min(visits[v].lowlink, visits[found->second].index);
+            } else {
+                addBelow(&visits[v], visits[found->second].closure);
+            }
+            continue;
+        }
+
+        callStack.pop_back();
+        if (visits[v].lowlink == visits[v].index) {
+            std::size_t first = componentStack.size();
+            do {
+                --first;
+            } while (componentStack[first] != v);
+            std::size_t nOwn = 0;
+            std::vector<KeyOverlaysPtr> below;
+            for (std::size_t i = first; i < componentStack.size(); ++i) {
+                const Visit& member = visits[componentStack[i]];
+                nOwn += member.own.size();
+                for (const KeyOverlaysPtr& overlays : member.below) {
+                    if (std::find(below.begin(), below.end(), overlays) == below.end()) {
+                        below.push_back(overlays);
+                    }
+                }
+            }
+            KeyOverlaysPtr closure;
+            if ((nOwn == 0) && below.empty()) {
+                closure = noOverlays;
+            } else if ((nOwn == 0) && (below.size() == 1)) {
+                closure = below.front();
+            } else {
+                std::vector<KeyOverlay> overlays;
+                std::set<std::pair<const Node*, int>> seen;
+                const auto add = [&overlays, &seen](const KeyOverlay& overlay) {
+                    const NodePtr node = overlay.node.lock();
+                    if (node && seen.insert(std::make_pair(node.get(), overlay.inputNb)).second) {
+                        overlays.push_back(overlay);
+                    }
+                };
+                for (std::size_t i = first; i < componentStack.size(); ++i) {
+                    for (const KeyOverlay& overlay : visits[componentStack[i]].own) {
+                        add(overlay);
+                    }
+                }
+                for (const KeyOverlaysPtr& list : below) {
+                    for (const KeyOverlay& overlay : *list) {
+                        add(overlay);
+                    }
+                }
+                closure = std::make_shared<const std::vector<KeyOverlay>>(std::move(overlays));
+            }
+            for (std::size_t i = first; i < componentStack.size(); ++i) {
+                Visit& member = visits[componentStack[i]];
+                member.closure = closure;
+                member.onStack = false;
+                member.below.clear();
+                std::lock_guard<std::mutex> l(member.node->_imp->keyOverlaysMutex);
+                member.node->_imp->keyOverlaysGeneration = generation;
+                member.node->_imp->keyOverlays = closure;
+            }
+            componentStack.resize(first);
+        }
+        if (!callStack.empty()) {
+            Visit& parent = visits[callStack.back()];
+            parent.lowlink = std::min(parent.lowlink, visits[v].lowlink);
+            if (!visits[v].onStack) {
+                addBelow(&parent, visits[v].closure);
+            }
+        }
+    }
+
+    return visits[0].closure;
+} // Node::getUpstreamKeyOverlays
 
 NATRON_NAMESPACE_EXIT

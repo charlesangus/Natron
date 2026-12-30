@@ -1386,6 +1386,7 @@ AppInstance::createReader(const std::string& filename,
                           CreateNodeArgs& args)
 {
     args.addParamDefaultValue<std::string>(kOfxImageEffectFileParamName, filename);
+    args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
     const std::string readerID = appPTR->getReaderPluginIDForFile(filename, getProject());
     if (!readerID.empty()) {
         args.setProperty<std::string>(kCreateNodeArgsPropPluginID, readerID);
@@ -1979,6 +1980,9 @@ AppInstance::createNode(CreateNodeArgs & args)
     if (step) {
         NodeCreationStageLog::Scope stage("undoStepCommit");
         step.reset();
+    }
+    if (node && args.getProperty<bool>(kCreateNodeArgsPropNewFileReader)) {
+        KnobFile::refreshStaleStampsOfNodes(NodesList(1, node));
     }
 
     return node;

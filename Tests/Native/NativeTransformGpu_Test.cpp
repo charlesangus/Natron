@@ -654,7 +654,9 @@ TEST_P(NativeTransformGpuFilterTest, ResamplingMatchesTheCpuRender)
     EXPECT_GT(nCompared, 0);
 }
 
-INSTANTIATE_TEST_CASE_P(Filters, NativeTransformGpuFilterTest, ::testing::Range(0, (int)Resampler::eFilterBicubic + 1));
+// Two instantiations, each registered as its own ctest test, so that each runs in about half the time.
+INSTANTIATE_TEST_CASE_P(FiltersFirstHalf, NativeTransformGpuFilterTest, ::testing::Range(0, ((int)Resampler::eFilterBicubic + 1) / 2));
+INSTANTIATE_TEST_CASE_P(FiltersSecondHalf, NativeTransformGpuFilterTest, ::testing::Range(((int)Resampler::eFilterBicubic + 1) / 2, (int)Resampler::eFilterBicubic + 1));
 
 namespace {
 

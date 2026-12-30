@@ -690,8 +690,10 @@ private:
 
 /**
  * @brief context restricted to what node's output can read, written to restricted when given
- * (null when empty), and its hash: the node's context key under context. Returns 0 without
- * computing node's read-set when context is null or empty.
+ * (null when empty), and its hash: the node's context key under context. The nearest inputs set
+ * under a context of their own upstream (see Node::getUpstreamKeyOverlays()) add their own keys
+ * under it, so a node below them is keyed by the files read there even under the empty context.
+ * Returns 0 without computing node's read-set when context is null or empty and there are none.
  **/
 U64 restrictContextToNode(const RenderContextPtr& context,
                           const NodePtr& node,

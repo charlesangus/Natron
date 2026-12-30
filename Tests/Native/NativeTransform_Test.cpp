@@ -875,7 +875,7 @@ TEST_F(NativeTransformEdgeModeTest, AConcatenatedWindowPastTheSourceReadsTheSour
 
         RoIMap rois;
         std::map<int, EffectInstancePtr> reroutes;
-        effect->getRegionsOfInterest_public(kTime, RenderScale::identity, RectD(rod.x1, rod.y1, rod.x2, rod.y2), window, ViewIdx(0), &rois, transforms, 1., &reroutes);
+        effect->getRegionsOfInterest_public(kTime, RenderScale::identity, RectD(rod.x1, rod.y1, rod.x2, rod.y2), window, ViewIdx(0), &rois, transforms, &reroutes);
         RoIMap::const_iterator found = rois.find(source->getEffectInstance());
         if (sourceMode == EdgeMode::Stretch) {
             ASSERT_TRUE(found != rois.end()) << what;

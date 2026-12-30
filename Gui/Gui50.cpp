@@ -1421,7 +1421,7 @@ Gui::handleOpenFilesFromUrls(const QList<QUrl>& urls,
                 args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, graphScenePos.x(), 0);
                 args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, graphScenePos.y(), 1);
                 args.addParamDefaultValue<std::string>(kOfxImageEffectFileParamName, pattern);
-
+                args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
 
                 NodePtr n = getApp()->createNode(args);
 

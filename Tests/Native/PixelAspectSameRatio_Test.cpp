@@ -134,7 +134,7 @@ samePlaneBits(const RenderedPlane& a,
             std::ostringstream ss;
             ss.precision(9);
             ss << "first at (" << (a.window.x1 + (int)(pixel % a.window.width())) << "," << (a.window.y1 + (int)(pixel / a.window.width())) << ") channel "
-               << (i % nComps) << ": cold " << a.pixels[i] << ", warm " << b.pixels[i];
+               << (i % nComps) << ": expected " << a.pixels[i] << ", warm " << b.pixels[i];
             *first = ss.str();
 
             return false;
@@ -271,15 +271,16 @@ protected:
     }
 
     // Renders through the cache from an empty one, then again with only the source's whole RoD
-    // cached, and checks both bit for bit against each other and the cold render against its golden.
-    // The second render must take the source from the cache when the cached entry can serve it: a
-    // plan that depended on what the source's entry covers would show up as a difference.
+    // cached, and checks the cold render against its golden and the warm one bit for bit against the
+    // cold one, or against a cold render of warmReference when given. The second render must take the
+    // source from the cache: a plan that depended on what the source's entry covers would show up as
+    // a difference.
     void checkCase(const NodePtr& node,
                    const NodePtr& source,
                    bool deepSource,
                    const std::string& caseName,
                    unsigned mipmapLevel,
-                   bool warmReadsCachedSource = true)
+                   const NodePtr& warmReference = NodePtr())
     {
         GpuPlacementOffGuard cpuOnly;
         std::list<ImageLayerDesc> layers;
@@ -293,6 +294,13 @@ protected:
         std::string error;
         ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), mipmapLevel, window, layers, &cold, &error, false /*byPassCache*/)) << caseName << " cold: " << error;
 
+        std::vector<RenderedPlane> reference;
+        if (warmReference) {
+            appPTR->clearAllCaches();
+            ASSERT_TRUE(renderNodePlanesDirect(warmReference, kTime, ViewIdx(0), mipmapLevel, window, layers, &reference, &error, false /*byPassCache*/))
+                << caseName << " warm reference: " << error;
+        }
+
         appPTR->clearAllCaches();
         cacheWholeSource(source, deepSource, caseName);
         if (HasFatalFailure()) {
@@ -301,18 +309,16 @@ protected:
         source->takeExecutionCount(Node::eExecutionDeviceCpu);
         std::vector<RenderedPlane> warm;
         ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), mipmapLevel, window, layers, &warm, &error, false /*byPassCache*/)) << caseName << " warm: " << error;
-        const int sourceRuns = source->takeExecutionCount(Node::eExecutionDeviceCpu);
-        if (warmReadsCachedSource) {
-            EXPECT_EQ(0, sourceRuns) << caseName << ": the warm render ran the source instead of reading its cached entry";
-        }
+        EXPECT_EQ(0, source->takeExecutionCount(Node::eExecutionDeviceCpu)) << caseName << ": the warm render ran the source instead of reading its cached entry";
         appPTR->clearAllCaches();
 
+        const std::vector<RenderedPlane>& expected = warmReference ? reference : cold;
         ASSERT_EQ(layers.size(), cold.size()) << caseName;
-        ASSERT_EQ(cold.size(), warm.size()) << caseName;
-        for (std::size_t i = 0; i < cold.size(); ++i) {
+        ASSERT_EQ(expected.size(), warm.size()) << caseName;
+        for (std::size_t i = 0; i < expected.size(); ++i) {
             std::string first;
-            EXPECT_TRUE(samePlaneBits(cold[i], warm[i], &first)) << caseName << " plane " << cold[i].layer.getLayerID()
-                                                                 << ": the render with the source cached differs from the cold one; " << first;
+            EXPECT_TRUE(samePlaneBits(expected[i], warm[i], &first)) << caseName << " plane " << expected[i].layer.getLayerID() << ": the render with the source cached differs from "
+                                                                     << (warmReference ? "the warm reference" : "the cold one") << "; " << first;
         }
         checkGoldenPlanes(cold, kGroup, caseName);
     }
@@ -413,8 +419,28 @@ TEST_F(PixelAspectSameRatioTest, GoldenNoRenderScaleAtMipmap1)
         ASSERT_NE(nullptr, grade.get());
         ASSERT_TRUE(setKnobValues(grade, "multiply", { 1.25 }));
         ASSERT_TRUE(expectRatio({ source, fullScale, grade }, ratio));
-        // The Blur pulls its input at level 1, whose key lacks the full-scale flag of the source's level 0 entry.
-        checkCase(grade, source, false, "NoRenderScale_" + ratioName(ratio) + "_s05", 1, false /*warmReadsCachedSource*/);
+
+        // The warm render reads the source's level-0 entry box-downscaled to level 1, where a cold one
+        // renders the noise at level 1. A source without render scale renders level 0 and downscales
+        // it the same way, so the same graph over it gives what the warm render must.
+        NodePtr referenceSource = makeSource();
+        ASSERT_NE(nullptr, referenceSource.get());
+        referenceSource->getEffectInstance()->setSupportsRenderScaleMaybe(EffectInstance::eSupportsNo);
+        NodePtr referenceBlur;
+        {
+            RenderScaleDisabledGuard noRenderScale(PLUGINID_NATRON_BLUR);
+            ASSERT_TRUE(noRenderScale.valid());
+            referenceBlur = make(PLUGINID_NATRON_BLUR, PLUGIN_MAJOR_NATRON_BLUR, referenceSource);
+        }
+        ASSERT_NE(nullptr, referenceBlur.get());
+        ASSERT_EQ(EffectInstance::eSupportsNo, referenceBlur->getEffectInstance()->supportsRenderScaleMaybe());
+        ASSERT_TRUE(setKnobValues(referenceBlur, kBlurParamSize, { 3. }));
+        NodePtr referenceGrade = make(PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE, referenceBlur);
+        ASSERT_NE(nullptr, referenceGrade.get());
+        ASSERT_TRUE(setKnobValues(referenceGrade, "multiply", { 1.25 }));
+        ASSERT_TRUE(expectRatio({ referenceSource, referenceBlur, referenceGrade }, ratio));
+
+        checkCase(grade, source, false, "NoRenderScale_" + ratioName(ratio) + "_s05", 1, referenceGrade);
     }
 }
 

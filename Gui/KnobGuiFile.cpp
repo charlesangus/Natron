@@ -192,6 +192,7 @@ KnobGuiFile::open_file()
         return;
     }
     oldPattern = knob->getValue();
+    const std::string previousResolvedPath = knob->getResolvedPath();
     std::string selectedFile = dialog.selectedFiles();
     std::string originalSelectedFile = selectedFile;
     path = SequenceParsing::removePath(selectedFile);
@@ -204,6 +205,7 @@ KnobGuiFile::open_file()
         UndoStepGuard undoStep(effect ? effect->getApp() : AppInstancePtr(), tr("Set Frame Range").toStdString());
         ReadTimeDomainKnobs::limitToFrames(effect, range->first, range->second);
     }
+    knob->refreshStaleStampOnNewPath(previousResolvedPath);
 }
 
 void
@@ -249,8 +251,9 @@ KnobGuiFile::onTextEdited()
 //        Project::findReplaceVariable(envvar,str);
 //    }
 
-
+    const std::string previousResolvedPath = knob->getResolvedPath();
     pushUndoCommand( new KnobUndoCommand<std::string>( shared_from_this(), oldValue, str ) );
+    knob->refreshStaleStampOnNewPath(previousResolvedPath);
 }
 
 void

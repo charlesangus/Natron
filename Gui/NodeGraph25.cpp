@@ -768,6 +768,7 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
                         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, hint.x(), 0);
                         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, hint.y(), 1);
                         args.setProperty<bool>(kCreateNodeArgsPropDeferSettingsPanel, true);
+                        args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
                         getGui()->getApp()->createNode(args);
                         buildScheduledPanels();
 

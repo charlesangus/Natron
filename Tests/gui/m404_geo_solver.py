@@ -66,7 +66,7 @@ BODY = "@P += @v * @TimeInc;"
 BODY_EDITED = "@P += 2 * @v * @TimeInc;"
 
 try:
-    from PySide6.QtCore import Q_ARG, QMetaObject, QTimer
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject, Qt, QTimer
     from PySide6.QtWidgets import QApplication, QTabBar
     from pxr import Usd, UsdGeom
 
@@ -121,9 +121,21 @@ try:
     require(py_viewer is not None, "the viewer has a Python handle")
     counter = [0]
 
+    found_view = [None]
+
     def view():
+        # Scanning every widget costs the main thread tens of milliseconds on the CI runner, inside
+        # the heartbeat window the seek and cancel phases time, so a view still shown is kept.
+        v = found_view[0]
+        if v is not None:
+            try:
+                if v.isVisible():
+                    return v
+            except RuntimeError:
+                pass
         views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
-        return views[0] if views else None
+        found_view[0] = views[0] if views else None
+        return found_view[0]
 
     def scene_drawn():
         v = view()
@@ -154,15 +166,15 @@ try:
         app.renderBlocking(probe, frame, frame)
         return Usd.Stage.Open(path) if os.path.isfile(path) else None
 
-    def mean_y(stage):
-        """The mean y over every Mesh point of the stage, or None for none."""
+    def mean_y(stage, frame):
+        """The mean y over every Mesh point of the stage at frame, or None for none."""
         total = 0.0
         count = 0
         for prim in stage.Traverse():
             mesh = UsdGeom.Mesh(prim)
             if not mesh:
                 continue
-            for p in mesh.GetPointsAttr().Get() or []:
+            for p in mesh.GetPointsAttr().Get(Usd.TimeCode(frame)) or []:
                 total += p[1]
                 count += 1
         return (total / count) if count else None
@@ -173,7 +185,7 @@ try:
         """Checks that the stage at frame holds the cube risen SPEED * factor * (frame - 1) / fps."""
         stage = read_stage(frame)
         require(stage is not None, "the GeoToUSD flattens to a stage at frame %d" % frame)
-        y = mean_y(stage)
+        y = mean_y(stage, frame)
         require(y is not None, "the stage at frame %d holds the cube" % frame)
         if rest[0] is None:
             rest[0] = y if frame == 1 else None
@@ -182,18 +194,54 @@ try:
         check(abs((y - rest[0]) - expected) < TOLERANCE,
               "frame %d: the cube has risen %.4f (%.4f)" % (frame, expected, y - rest[0]))
 
-    gaps = {"last": None, "max_ms": 0.0, "ticks": 0}
+    gaps = {"last": None, "max_ms": 0.0, "ticks": 0, "max_at": None}
     heartbeat = QTimer()
     heartbeat.setInterval(5)
 
     def tick():
         now = time.monotonic()
         if gaps["last"] is not None:
-            gaps["max_ms"] = max(gaps["max_ms"], (now - gaps["last"]) * 1000.0)
+            gap_ms = (now - gaps["last"]) * 1000.0
+            if gap_ms > gaps["max_ms"]:
+                gaps["max_ms"] = gap_ms
+                gaps["max_at"] = now
         gaps["last"] = now
         gaps["ticks"] += 1
 
     heartbeat.timeout.connect(tick)
+
+    toggle = [0]
+
+    def native_heartbeat():
+        """Natron's main-thread heartbeat, there when NATRON_MAIN_HEARTBEAT=1."""
+        instance = QApplication.instance()
+        return instance.findChild(QObject, "natronMainHeartbeat", Qt.FindDirectChildrenOnly) if instance is not None else None
+
+    def native_gaps(label, reset=False):
+        """Reports the native heartbeat's longest gap and its gaps over 100 ms; reset clears them first."""
+        hb = native_heartbeat()
+        if hb is None:
+            report("NOTE %s: no native main-thread heartbeat" % label)
+            return
+        # Qt reports a property change only when the value differs.
+        toggle[0] += 1
+        hb.setProperty("natronMainGapSample", toggle[0])
+        if reset:
+            toggle[0] += 1
+            hb.setProperty("natronMainGapReset", toggle[0])
+        over = hb.property("natronMainGapsOver100") or []
+        report("NOTE %s: monotonic %.3f, native longest main-thread gap %.1f ms, %d gap(s) over 100 ms %r"
+               % (label, time.monotonic(), float(hb.property("natronMainGapMaxMs") or 0.0), len(over), list(over)))
+
+    def scene_wait_max_ms():
+        v = view()
+        value = v.property("natronSceneMainWaitMaxMs") if v is not None else None
+        return float(value) if value is not None else 0.0
+
+    def report_section_end(label, wait_before):
+        native_gaps("%s end" % label)
+        report("NOTE %s: scene view main-thread wait max went from %.1f to %.1f ms"
+               % (label, wait_before, scene_wait_max_ms()))
 
     def show(frame, since_ms=None):
         """Moves the timeline to frame and waits for the scene view to show it, synced no earlier than since_ms."""
@@ -261,8 +309,13 @@ try:
         gaps["last"] = None
         gaps["max_ms"] = 0.0
         gaps["ticks"] = 0
+        gaps["max_at"] = None
+        wait_before = scene_wait_max_ms()
+        native_gaps("seek start", reset=True)
+        report("NOTE seek: heartbeat start at monotonic %.3f" % time.monotonic())
         heartbeat.start()
         jump_ms = now_ms()
+        report("NOTE seek: jump to frame %d at monotonic %.3f" % (JUMP_FRAME, time.monotonic()))
         py_viewer.seek(JUMP_FRAME)
         yield ("sleep", LONG_COOK_MS)
         check(synced_at_ms() < jump_ms,
@@ -270,11 +323,15 @@ try:
         report("NOTE %r scene syncs requested before seeking back to frame %d" % (sync_requests(), SEEK_KEPT_FRAME))
         started = time.monotonic()
         back_ms = now_ms()
+        report("NOTE seek: seek back to frame %d at monotonic %.3f" % (SEEK_KEPT_FRAME, started))
         py_viewer.seek(SEEK_KEPT_FRAME)
         ok = yield ("until", lambda: app.timelineGetTime() == SEEK_KEPT_FRAME and synced_at_ms() >= back_ms and scene_drawn(),
                     SEEK_TIMEOUT_S)
         took = time.monotonic() - started
         heartbeat.stop()
+        report("NOTE seek: awaited sync seen at monotonic %.3f; the longest heartbeat gap ended at monotonic %s"
+               % (time.monotonic(), "%.3f" % gaps["max_at"] if gaps["max_at"] is not None else "never"))
+        report_section_end("seek", wait_before)
         report("NOTE %r scene syncs requested when the wait for frame %d ended" % (sync_requests(), SEEK_KEPT_FRAME))
         report("NOTE kept frame %d shown %.2f s after seeking back from the jump; longest heartbeat gap %.1f ms over %d ticks"
                % (SEEK_KEPT_FRAME, took, gaps["max_ms"], gaps["ticks"]))
@@ -289,9 +346,14 @@ try:
         gaps["last"] = None
         gaps["max_ms"] = 0.0
         gaps["ticks"] = 0
+        gaps["max_at"] = None
+        wait_before = scene_wait_max_ms()
+        native_gaps("cancel start", reset=True)
+        report("NOTE cancel: heartbeat start at monotonic %.3f" % time.monotonic())
         heartbeat.start()
         # The timeline is at the jump before the edit, so the edit's own refresh is the jump and no
         # shorter solve (the kept frame's) can finish and sync inside the wait.
+        report("NOTE cancel: jump to frame %d at monotonic %.3f" % (JUMP_FRAME, time.monotonic()))
         py_viewer.seek(JUMP_FRAME)
         param(end, "substeps").setValue(SLOW_SUBSTEPS)
         long_edit_ms = now_ms()
@@ -301,12 +363,16 @@ try:
               "the jump to frame %d is still solving after %d ms (no scene synced since)" % (JUMP_FRAME, LONG_COOK_MS))
         started = time.monotonic()
         back_ms = now_ms()
+        report("NOTE cancel: seek to frame %d at monotonic %.3f" % (SCRUB_FRAME, started))
         param(end, "substeps").setValue(1)
         py_viewer.seek(SCRUB_FRAME)
         ok = yield ("until", lambda: app.timelineGetTime() == SCRUB_FRAME and synced_at_ms() >= back_ms and scene_drawn(),
                     CANCEL_TIMEOUT_S)
         took = time.monotonic() - started
         heartbeat.stop()
+        report("NOTE cancel: awaited sync seen at monotonic %.3f; the longest heartbeat gap ended at monotonic %s"
+               % (time.monotonic(), "%.3f" % gaps["max_at"] if gaps["max_at"] is not None else "never"))
+        report_section_end("cancel", wait_before)
         report("NOTE frame %d shown %.2f s after leaving the jump; longest heartbeat gap %.1f ms over %d ticks"
                % (SCRUB_FRAME, took, gaps["max_ms"], gaps["ticks"]))
         check(ok, "the jump is cancelled and frame %d shown within %g s" % (SCRUB_FRAME, CANCEL_TIMEOUT_S))

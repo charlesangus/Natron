@@ -5232,7 +5232,11 @@ protected:
 #endif // NATRON_HAVE_GPU
 };
 
-TEST_F(ParticleGpuBirthTest, BirthTablesUploadOncePerSourceChange)
+// Two suites, so that each runs as its own ctest test inside the default timeout.
+class ParticleGpuBirthPart1 : public ParticleGpuBirthTest { };
+class ParticleGpuBirthPart2 : public ParticleGpuBirthTest { };
+
+TEST_F(ParticleGpuBirthPart1, BirthTablesUploadOncePerSourceChange)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5272,7 +5276,7 @@ TEST_F(ParticleGpuBirthTest, BirthTablesUploadOncePerSourceChange)
 
 // Each solver's tables age by its own frames, so a still source keeps its table however many
 // other solvers give birth between two of its frames.
-TEST_F(ParticleGpuBirthTest, InterleavedSolversUploadOncePerSourceChange)
+TEST_F(ParticleGpuBirthPart1, InterleavedSolversUploadOncePerSourceChange)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5321,7 +5325,7 @@ TEST_F(ParticleGpuBirthTest, InterleavedSolversUploadOncePerSourceChange)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, AnAnimatedSourceUploadsItsEndpointsPerFrame)
+TEST_F(ParticleGpuBirthPart1, AnAnimatedSourceUploadsItsEndpointsPerFrame)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5375,7 +5379,7 @@ TEST_F(ParticleGpuBirthTest, AnAnimatedSourceUploadsItsEndpointsPerFrame)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuPoints)
+TEST_F(ParticleGpuBirthPart1, GpuBirthsMatchTheCpuPoints)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5387,7 +5391,7 @@ TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuPoints)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuSurface)
+TEST_F(ParticleGpuBirthPart1, GpuBirthsMatchTheCpuSurface)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5399,7 +5403,7 @@ TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuSurface)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuCurves)
+TEST_F(ParticleGpuBirthPart1, GpuBirthsMatchTheCpuCurves)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5420,7 +5424,7 @@ TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuCurves)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuVolumeSdf)
+TEST_F(ParticleGpuBirthPart2, GpuBirthsMatchTheCpuVolumeSdf)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5432,7 +5436,7 @@ TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuVolumeSdf)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuVolumeFog)
+TEST_F(ParticleGpuBirthPart2, GpuBirthsMatchTheCpuVolumeFog)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5444,7 +5448,7 @@ TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuVolumeFog)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuAffineVolume)
+TEST_F(ParticleGpuBirthPart2, GpuBirthsMatchTheCpuAffineVolume)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5463,7 +5467,7 @@ TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuAffineVolume)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuIn2D)
+TEST_F(ParticleGpuBirthPart2, GpuBirthsMatchTheCpuIn2D)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5475,7 +5479,7 @@ TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuIn2D)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, AnUnsupportedInheritedAttributeBirthsOnTheCpu)
+TEST_F(ParticleGpuBirthPart2, AnUnsupportedInheritedAttributeBirthsOnTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -5489,7 +5493,7 @@ TEST_F(ParticleGpuBirthTest, AnUnsupportedInheritedAttributeBirthsOnTheCpu)
 #endif
 }
 
-TEST_F(ParticleGpuBirthTest, NoInt64BirthsOnTheCpu)
+TEST_F(ParticleGpuBirthPart2, NoInt64BirthsOnTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");

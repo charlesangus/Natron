@@ -164,6 +164,30 @@ expectUnboundLevels(const char* delegate,
     HydraRender::releaseAllCpuEngines();
 }
 
+// Under the white dome, expects renderer to shade the unbound implicit Plane card as it shades the
+// mesh card bound to a UsdPreviewSurface at the fallback grey.
+void
+expectUnboundImplicitLevels(const char* delegate,
+                            const std::string& renderer,
+                            const std::map<std::string, PXR_NS::VtValue>& settings)
+{
+    const WhiteEnvironment environment;
+    const std::vector<LightCase> cases = lightCases(environment.path());
+    const LightCase& dome = domeCase(cases);
+    double unbound = 0.;
+    double surface = 0.;
+    if (!meanLevel(renderer, dome.light, dome.metersPerUnit, settings, &unbound, eCardMaterialNone, std::string(), nullptr, eCardShapePlane)
+        || !meanLevel(renderer, dome.light, dome.metersPerUnit, settings, &surface, eCardMaterialPreviewSurface)) {
+        HydraRender::releaseAllCpuEngines();
+
+        return;
+    }
+    ASSERT_GT(surface, 0.) << delegate;
+    std::printf("[          ] %s, unbound implicit plane: level %.4f, preview surface %.4f, ratio %.4f\n", delegate, unbound, surface, unbound / surface);
+    EXPECT_NEAR(surface, unbound, kTolerance * surface) << delegate;
+    HydraRender::releaseAllCpuEngines();
+}
+
 // Under the white dome, expects renderer to shade the unbound card's constant displayColor channel
 // by channel as Natron Utility does.
 void
@@ -396,6 +420,30 @@ TEST(DelegateLightLevels, MoonRayShadesUnboundGeometryAsTheFallbackSurface)
         return;
     }
     expectUnboundLevels("MoonRay", kMoonRayRendererId, moonRaySettings());
+}
+
+TEST(DelegateLightLevels, StormShadesUnboundImplicitShapesAsTheFallbackSurface)
+{
+    if (!stormOrSkip()) {
+        return;
+    }
+    expectUnboundImplicitLevels("Storm", kRenderDelegateStormId, std::map<std::string, PXR_NS::VtValue>());
+}
+
+TEST(DelegateLightLevels, CyclesShadesUnboundImplicitShapesAsTheFallbackSurface)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectUnboundImplicitLevels("Cycles", kRenderDelegateCyclesId, cyclesSettings(true));
+}
+
+TEST(DelegateLightLevels, MoonRayShadesUnboundImplicitShapesAsTheFallbackSurface)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    expectUnboundImplicitLevels("MoonRay", kMoonRayRendererId, moonRaySettings());
 }
 
 TEST(DelegateLightLevels, NatronUtilityShadesUnboundGeometryAsTheFallbackSurface)

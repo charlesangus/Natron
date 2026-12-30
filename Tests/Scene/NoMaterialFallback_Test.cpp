@@ -62,6 +62,9 @@ const SdfPath kPoints("/points");
 const SdfPath kTranslucentMesh("/translucentMesh");
 const SdfPath kColoredMesh("/coloredMesh");
 const SdfPath kColoredTranslucentMesh("/coloredTranslucentMesh");
+const SdfPath kUnboundCube("/unboundCube");
+const SdfPath kUnboundSphere("/unboundSphere");
+const SdfPath kBoundCube("/boundCube");
 
 HdContainerDataSourceHandle
 boundTo(const SdfPath& material,
@@ -183,6 +186,23 @@ TEST(NoMaterialFallback, BindsUnboundGeometryOnly)
     EXPECT_TRUE(boundMaterial(filter, kBoundMesh).IsEmpty());
     EXPECT_EQ(boundMaterial(filter, kBoundMesh, HdTokens->full), kLook);
     EXPECT_TRUE(boundMaterial(filter, kVolume).IsEmpty());
+}
+
+// Some delegates convert implicit shapes to meshes downstream of this filter, so it sees them unconverted.
+TEST(NoMaterialFallback, BindsUnboundImplicitShapes)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    scene->AddPrims({ { kUnboundCube, HdPrimTypeTokens->cube, HdRetainedContainerDataSource::New() },
+                      { kUnboundSphere, HdPrimTypeTokens->sphere, withPrimvars(true, false) },
+                      { kBoundCube, HdPrimTypeTokens->cube, boundTo(kLook, HdMaterialBindingsSchemaTokens->allPurpose) } });
+    const HdSceneIndexBaseRefPtr filter = NoMaterialFallback::New(scene);
+    ASSERT_TRUE(filter != nullptr);
+
+    EXPECT_EQ(filter->GetPrim(kUnboundCube).primType, HdPrimTypeTokens->cube);
+    EXPECT_EQ(boundMaterial(filter, kUnboundCube), NoMaterialFallback::getMaterialPath());
+    EXPECT_EQ(boundMaterial(filter, kUnboundCube, HdTokens->preview), NoMaterialFallback::getMaterialPath());
+    EXPECT_EQ(boundMaterial(filter, kUnboundSphere), NoMaterialFallback::getColorMaterialPath());
+    EXPECT_EQ(boundMaterial(filter, kBoundCube), kLook);
 }
 
 TEST(NoMaterialFallback, ListsAndAnnouncesTheMaterials)

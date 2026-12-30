@@ -66,11 +66,15 @@ namespace {
         return path;
     }
 
+    // Implicit shapes are matched before they become meshes: this filter may sit upstream of a
+    // delegate's implicit-surface conversion, which keeps the prim's bindings when it converts.
     bool
     takesFallback(const TfToken& primType)
     {
         return (primType == HdPrimTypeTokens->mesh) || (primType == HdPrimTypeTokens->basisCurves) || (primType == HdPrimTypeTokens->points)
-            || (primType == HdPrimTypeTokens->nurbsPatch) || (primType == HdPrimTypeTokens->nurbsCurves);
+            || (primType == HdPrimTypeTokens->nurbsPatch) || (primType == HdPrimTypeTokens->nurbsCurves) || (primType == HdPrimTypeTokens->cube)
+            || (primType == HdPrimTypeTokens->sphere) || (primType == HdPrimTypeTokens->cylinder) || (primType == HdPrimTypeTokens->cone)
+            || (primType == HdPrimTypeTokens->capsule) || (primType == HdPrimTypeTokens->plane);
     }
 
     HdDataSourceBaseHandle

@@ -1,4 +1,9 @@
 ## Pending
+### 2026-12-30 — test-failure: USDRenderMoonRayTest.RerunIsIdentical flips between two values at one pixel
+- type: change-request
+- refs: none (flake; from natron-executor-7's F56 - Delegate Render Fixes batch 1 gate)
+- Gate run 52684947827 (release, integration/f56-batch1 37f2b16e11) failed `USDRenderMoonRayTest.RerunIsIdentical` on both attempts (`Tests/Scene/USDRenderMoonRay_Test.cpp` ~1313/1317, 3 differing values). Both attempts differ at the same pixel (index 1864, pixel 466), and only two values ever appear: first attempt 0.0691 then 0.0493, ctest rerun 0.0493 then 0.0691. So each render independently lands in one of two discrete states, not a first-vs-second-render difference. A read-only trace found nothing in the batch (M426, M945, M971, M995) that touches this scene (two unbound implicit Cubes, a DistantLight, a DomeLight, 32x32); the M252 - MoonRay Rendering decision of 2026-11-03 already notes single-machine MoonRay final renders are progressive-only with atomically summed overlapping passes. Suggested diagnosis: read MoonRay's per-pixel weight/sample-count AOV for both renders; if they differ at that pixel the read-back takes a frame whose last pass overshot or hadn't finished, and the fix is in `HydraRenderImpl.cpp`'s completion wait (`moonRaySamplesOf` ~554-583, convergence waits ~4457/~4618) or in hdMoonray stopping exactly at the sample target. Not loosening the tolerance.
+
 ### 2026-12-29 — follow-up: superseded cooks erase a standing failure
 - type: change-request
 - refs: none (new milestone; found in M1160 - Curve Cook Test Flakes)

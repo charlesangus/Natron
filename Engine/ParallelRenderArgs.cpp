@@ -452,13 +452,17 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
         // An unplanned region is the consumer's canonical one, read at the consumer's clip ratio as
         // getImage() reads it; a source a concatenated transform reroutes to is read at its own.
         const bool rerouted = inputEffect != effect->getInput(inputNb);
-        double clipPar = effect->getRenderMetadata(time, view)->getPixelAspectRatio(inputNb);
+        const NodeMetadataConstPtr clipMetadata = effect->getRenderMetadata(time, view);
+        double clipPar = clipMetadata ? clipMetadata->getPixelAspectRatio(inputNb) : 1.;
 
         // The input's metadata, read below for the depth to pull it at, is the one of the context
         // it is pulled under.
         inputContext.install();
         if (rerouted) {
-            clipPar = inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1);
+            const NodeMetadataConstPtr sourceMetadata = inputEffect->getRenderMetadata(time, view);
+            if (sourceMetadata) {
+                clipPar = sourceMetadata->getPixelAspectRatio(-1);
+            }
         }
 
         {

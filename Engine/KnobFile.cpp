@@ -320,8 +320,11 @@ KnobFile::refreshStaleStamp()
         return false;
     }
     EffectInstance* effect = dynamic_cast<EffectInstance*>(getHolder());
-    if (effect && effect->getApp() && effect->getApp()->isReplayingUndo()) {
-        return false;
+    if (effect && effect->getApp()) {
+        const AppInstancePtr app = effect->getApp();
+        if (app->isReplayingUndo() || (app->getProject() && app->getProject()->isLoadingProject())) {
+            return false;
+        }
     }
     const std::string path = getResolvedPath();
     if (path.empty() || !FileStampRegistry::instance().isRecordedAndStale(path)) {

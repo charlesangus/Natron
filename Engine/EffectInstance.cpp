@@ -2373,7 +2373,13 @@ EffectInstance::getImage(int inputNb,
     const NodeMetadataConstPtr thisMetadata = getRenderMetadata(thisEffectRenderTime, thisEffectRenderView);
     // A concatenated transform redirects the fetch to the chain's source, whose pixels and
     // region transformInputRois() left at the source's own ratio, not at this clip's.
-    const double par = redirected ? inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1) : thisMetadata->getPixelAspectRatio(inputNb);
+    double par = thisMetadata->getPixelAspectRatio(inputNb);
+    if (redirected) {
+        const NodeMetadataConstPtr sourceMetadata = inputEffect->getRenderMetadata(time, view);
+        if (sourceMetadata) {
+            par = sourceMetadata->getPixelAspectRatio(-1);
+        }
+    }
     ImageBitDepthEnum depth = thisMetadata->getBitDepth(inputNb);
     ImageLayerDesc components;
     ImageLayerDesc clipPrefComps, clipPrefMappedComps;

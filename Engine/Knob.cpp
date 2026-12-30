@@ -8791,12 +8791,16 @@ contentWriteState()
 
     return state;
 }
+
+// A write open on the waiting thread cannot end while that thread waits.
+thread_local int tContentWritesOpenHere = 0;
 }
 
 KnobContentWrite::KnobContentWrite()
     : _open(true)
 {
     contentWriteState().fetch_add(kContentWriteBegun + 1);
+    ++tContentWritesOpenHere;
 }
 
 KnobContentWrite::~KnobContentWrite()
@@ -8810,6 +8814,7 @@ KnobContentWrite::finish()
     if (_open) {
         _open = false;
         contentWriteState().fetch_sub(1);
+        --tContentWritesOpenHere;
     }
 }
 
@@ -8836,6 +8841,9 @@ KnobContentWrite::awaitNoneInFlight(U64 limitMicroseconds)
 {
     if (noneInFlight()) {
         return true;
+    }
+    if (tContentWritesOpenHere > 0) {
+        return false;
     }
     const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(limitMicroseconds);
     for (;;) {

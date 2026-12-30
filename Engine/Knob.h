@@ -1774,7 +1774,8 @@ public:
     /**
      * @brief Waits, yielding, until no write is in flight, for at most limitMicroseconds; returns
      * whether that happened. Only for callers that cannot refresh a hash and must not sleep, since
-     * a write's in-flight span covers just its store and the marks it raises.
+     * a write's in-flight span covers just its store and the marks it raises. Returns false at
+     * once when the calling thread has a write open itself.
      **/
     static bool awaitNoneInFlight(U64 limitMicroseconds);
 

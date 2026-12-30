@@ -947,11 +947,11 @@ future core work has solid ground to build on.
 | M876 | Surface Overlay Handle Depth | todo | - | | E23 |  |  | [M876-surface-overlay-handle-depth.md](PLAN/MILESTONES/M876-surface-overlay-handle-depth.md) |
 | M858 | Scene Camera Menu Helper | todo | M470 | | E24 |  | | [M858-scene-camera-menu-helper.md](PLAN/MILESTONES/M858-scene-camera-menu-helper.md) |
 | M859 | MaterialX Translation Cost | done | M442 | natron-executor-7 | E9 | F26 | | [M859-materialx-translation-cost.md](PLAN/MILESTONES/M859-materialx-translation-cost.md) |
-| M860 | Geometry Drag Transform Preview | todo | - | | E9 | F59 | | [M860-geometry-drag-transform-preview.md](PLAN/MILESTONES/M860-geometry-drag-transform-preview.md) |
+| M860 | Geometry Drag Transform Preview | doing | - | natron-executor-2 | E9 | F59 | | [M860-geometry-drag-transform-preview.md](PLAN/MILESTONES/M860-geometry-drag-transform-preview.md) |
 | M861 | Photo Default Raw Take | done | - | natron-executor-7 | E29 | F45 | | [M861-photo-default-raw-take.md](PLAN/MILESTONES/M861-photo-default-raw-take.md) |
 | M862 | Stills Crop Node | done | M861 | natron-executor-7 | E29 | F45 | | [M862-stills-crop-node.md](PLAN/MILESTONES/M862-stills-crop-node.md) |
 | M863 | Photo Starter Templates | done | M861 | natron-executor-7 | E29 | F45 | | [M863-photo-starter-templates.md](PLAN/MILESTONES/M863-photo-starter-templates.md) |
-| M864 | USDEditTransform Handles After Rename | todo | - | | E9 | F59 | | [M864-usdedittransform-handles-after-rename.md](PLAN/MILESTONES/M864-usdedittransform-handles-after-rename.md) |
+| M864 | USDEditTransform Handles After Rename | doing | - | natron-executor-2 | E9 | F59 | | [M864-usdedittransform-handles-after-rename.md](PLAN/MILESTONES/M864-usdedittransform-handles-after-rename.md) |
 | M865 | ncnn Vulkan Optical Flow | todo | M772, M773, M774, M804, M805, M806 | | E16 |  | | [M865-ncnn-vulkan-optical-flow.md](PLAN/MILESTONES/M865-ncnn-vulkan-optical-flow.md) |
 | M866 | Project User Pages In Graph Ops | done | M247 | natron-executor-3 | E14 |  | | [M866-project-user-pages-in-graph-ops.md](PLAN/MILESTONES/M866-project-user-pages-in-graph-ops.md) |
 | M867 | GeoScatter Pscale Cache | done | - | natron-executor-6 | E9 |  | | [M867-geoscatter-pscale-cache.md](PLAN/MILESTONES/M867-geoscatter-pscale-cache.md) |
@@ -987,7 +987,7 @@ future core work has solid ground to build on.
 | M916 | Tests Link Runner OOM | done | M768 | natron-executor-4 | E2 |  |  | [M916-tests-link-runner-oom.md](PLAN/MILESTONES/M916-tests-link-runner-oom.md) |
 | M917 | NodeGroup Input Order Survives Load | todo | M482 |  | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
 | M918 | Island Load Below Stall | todo | - |  | E9 | F60 |  | [M918-island-load-below-stall.md](PLAN/MILESTONES/M918-island-load-below-stall.md) |
-| M919 | Zero-Net Gizmo Drag Inserts Nothing | todo | M879 |  | E9 | F59 |  | [M919-zero-net-gizmo-drag-inserts-nothing.md](PLAN/MILESTONES/M919-zero-net-gizmo-drag-inserts-nothing.md) |
+| M919 | Zero-Net Gizmo Drag Inserts Nothing | doing | M879 | natron-executor-2 | E9 | F59 |  | [M919-zero-net-gizmo-drag-inserts-nothing.md](PLAN/MILESTONES/M919-zero-net-gizmo-drag-inserts-nothing.md) |
 | M920 | GeoSolverEnd Commit Race | todo | M841 |  | E22 |  |  | [M920-geosolverend-commit-race.md](PLAN/MILESTONES/M920-geosolverend-commit-race.md) |
 | M921 | Empty Prim Pattern Warning | todo | M664 |  | E9 |  |  | [M921-empty-prim-pattern-warning.md](PLAN/MILESTONES/M921-empty-prim-pattern-warning.md) |
 | M922 | NetworkBuilder Panels Open On Controls | done | M482 | natron-executor-2 | E10 | F51 |  | [M922-networkbuilder-panels-open-on-controls.md](PLAN/MILESTONES/M922-networkbuilder-panels-open-on-controls.md) |
@@ -1330,7 +1330,7 @@ future core work has solid ground to build on.
 | F56 | Delegate Render Fixes | open |  |  | feature/f56-delegate-render-fixes | Ship the Cycles and Storm delegate render fixes (UDIM, connected IOR, volumes, non-finite pixels, shutter, fallbacks, re-render and renderer-switch bugs) on one build and one UAT. |
 | F57 | Utility Renderer Batch | open |  |  | feature/f57-utility-renderer-batch | Ship the Nucleon Utility follow-ups (displacement, volumes, normal maps, motion samples, exposure, memory and readback fixes) together, cutting rebase churn in the renderer. |
 | F58 | Cache Key Correctness | open |  |  | feature/f58-cache-key-correctness | Make cache keys and hashes correct across planes, stamps, RoI and render scale, in one change set over the shared hash and cache paths. |
-| F59 | 3D Viewer Interaction Follow-ups | open |  |  | feature/f59-3d-viewer-interaction-follow-ups | Ship the 3D viewer interaction fixes — handles, drags, picks, purposes, paint preview and labels — on one build and one UAT. |
+| F59 | 3D Viewer Interaction Follow-ups | open | natron-executor-2 |  | feature/f59-3d-viewer-interaction-follow-ups | Ship the 3D viewer interaction fixes — handles, drags, picks, purposes, paint preview and labels — on one build and one UAT. |
 | F60 | 3D Viewer Performance Follow-ups | open |  |  | feature/f60-3d-viewer-performance-follow-ups | Make the 3D viewer fast on heavy scenes — orbit budget, forest scale, one present per frame, Island loads and ray casts — measured together. |
 | F61 | Roto Performance | open |  |  | feature/f61-roto-performance | Make Roto fast at still frames, edits, shape inserts, lone benches and dense overlays under zoom, in one pass over the Roto paths. |
 | F62 | Layered File Import | open |  |  | feature/f62-layered-file-import | Read layered files properly: break out layered Reads and flatten Krita and Photoshop files, accepted in one UAT. |

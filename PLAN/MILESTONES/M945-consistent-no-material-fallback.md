@@ -33,12 +33,12 @@ Acceptance sketch:
 
 ## Phase 945.1: Shared fallback filter
 
-- [ ] M945.P1.T1 — Add the NoMaterialFallback scene-index filter and register it for Storm, Cycles and MoonRay
+- [x] M945.P1.T1 — Add the NoMaterialFallback scene-index filter and register it for Storm, Cycles and MoonRay
   - files: `Engine/Nodes/Scene/NoMaterialFallback.{h,cpp}` (new), `Engine/Nodes/Scene/EngineLifecycle.cpp`, `Engine/Nodes/Scene/Utility/UtilityMaterial.{h,cpp}`
   - approach: an `HdSingleInputFilteringSceneIndexBase` modelled on `StormVolumeDefaultMaterial.cpp`. It holds one material prim at its own scope `/__NatronSurfaceDefaults/NoMaterial` (never `/__NatronDefaults`, whose children the volume filter answers alone). Network: UsdPreviewSurface with no constants authored; diffuseColor <- UsdPrimvarReader_float3 (varname displayColor, fallback = Storm's current fallback grey, confirmed from the USD source's HdSt fallback surface and recorded in Decisions); opacity <- UsdPrimvarReader_float (displayOpacity, fallback 1), and change `UtilityMaterialDesc::fallback()`'s default diffuse (`Utility/UtilityMaterial.h`) to the same value so Utility matches. `GetPrim` overlays an allPurpose + preview `materialBindings` on mesh/basisCurves/points/nurbs prims with no non-empty binding. Announce the scope and material after the first such rprim in `_PrimsAdded` (same ordering as the volume filter, `StormAddedPrimDedupe.h`). Widen materialBindings dirties. Merge root children in `GetChildPrimPaths`. `registerForRenderers()`: once_flag, InsertionOrderAtStart for "GL", `kRenderDelegateCyclesDisplayName` and "Moonray", not Utility, on its own line before `StormPtexBindingFilter::registerForStorm()` (`EngineLifecycle.cpp` ~178-190). Sources are globbed, so no CMake edit.
   - verify: `tools/ci/local/syntax-check.py --root <wt>` on the new files and EngineLifecycle.cpp
   - size: L
-- [ ] M945.P1.T2 — Unit-test the filter on a retained scene index
+- [x] M945.P1.T2 — Unit-test the filter on a retained scene index
   - files: `Tests/Scene/NoMaterialFallback_Test.cpp` (new)
   - approach: an `HdRetainedSceneIndex` holding an unbound mesh, a bound mesh, a volume and a points prim. Expect the unbound mesh and points bound to the fallback path, the bound mesh and the volume untouched, the material listed under the root and announced, and a materialBindings dirty forwarded. Old gtest: no GTEST_SKIP; `ASSERT_TRUE(ptr != nullptr)`.
   - verify: syntax-check; runs in the gate
@@ -46,12 +46,12 @@ Acceptance sketch:
 
 ## Phase 945.2: Level parity tests
 
-- [ ] M945.P2.T1 — Add the unbound-card case to DelegateLightLevels
+- [x] M945.P2.T1 — Add the unbound-card case to DelegateLightLevels
   - files: `Tests/Scene/LightLevelsTestUtils.h`, `Tests/Scene/DelegateLightLevels_Test.cpp`
   - approach: give `litCard()` a material parameter (current Grey by default; "none" drops the binding and the Material; "default" binds a PreviewSurface with only `info:id` authored), threaded through `meanLevel()`. A test per delegate (Storm via `stormOrSkip`, Cycles via `cyclesSettings(true)`, MoonRay via `moonRayOrSkip`, plus Utility) under the white dome: unbound vs default-bound within `kTolerance`, and each delegate's unbound vs Utility's unbound within `kTolerance`, printing ratios like `expectUsdLuxLevels`.
   - verify: syntax-check; ratios printed in the gate log
   - size: M
-- [ ] M945.P2.T2 — Cover authored constant displayColor on unbound geometry
+- [x] M945.P2.T2 — Cover authored constant displayColor on unbound geometry
   - files: `Tests/Scene/LightLevelsTestUtils.h`, `Tests/Scene/DelegateLightLevels_Test.cpp`
   - approach: an unbound card with constant `primvars:displayColor` (0.5, 0.25, 0.1); each delegate's per-channel means vs Utility's within `kTolerance`. If Cycles misses a constant displayColor through the primvar reader, report it rather than widening the tolerance.
   - verify: syntax-check; runs in the gate
@@ -64,7 +64,7 @@ Acceptance sketch:
   - approach: change expected values to the new fallback and re-record GL goldens in the published image; never `git add -A Tests`.
   - verify: the failing cases pass in the re-run gate
   - size: M
-- [ ] M945.P3.T2 — State the fallback in the USDRender doc
+- [x] M945.P3.T2 — State the fallback in the USDRender doc
   - files: `Engine/Nodes/Scene/docs/USDRender.md`
   - approach: one sentence: geometry with no material renders as a default UsdPreviewSurface reading displayColor (Storm's fallback grey without it) in every renderer.
   - verify: read back
@@ -76,3 +76,4 @@ Acceptance sketch:
 
 - 2026-12-29 (opus consultant, natron-executor-7) — One Natron-side scene-index filter for Storm, Cycles and MoonRay binds unbound geometry to a default UsdPreviewSurface reading displayColor (0.18 fallback), the network Natron Utility's fallback already uses. No fork change or pin bump: Cycles' default (`src/hydra/session.cpp` ~74-87, ObjectInfo colour into a Diffuse BSDF) and hdMoonray's (`RenderDelegate.cc` ~654-679, 0.5 grey, roughness 0.3) would each need one, and Storm would still need a filter. MoonRay differs today too and is included. The filter has its own scope path and registration line, so M1092 - Storm Untextured Dome Light won't collide with it.
 - 2026-12-29 (user) — Use the current Storm fallback value: the shared fallback applies always, in every renderer and the viewer, at Storm's current level rather than 0.18, so the Storm viewer's unbound geometry keeps its look and Cycles, MoonRay and Natron Utility move to it.
+- 2026-12-29 (natron-executor-7) — Committed as e80fd20a62. Storm's current fallback is 0.5 grey (`hdSt/shaders/mesh.glslfx` ~1486, `usdImaging/gprimAdapter.cpp` ~816) lit by `simpleLightingMaterial` (diffuse plus a small Blinn-Phong term), so under the dome a 0.5 PreviewSurface matches within a few percent, but front-lit unbound cards in the viewer lose that small highlight. Two fallback materials: prims with displayOpacity bind `NoMaterialOpacity`, the rest one with opacity unconnected, because Storm puts any material with a connected opacity in the translucent pass. Utility's grey is set in `UtilityMaterialDesc::fallback()`; the struct default stays 0.18, because the PreviewSurface spec default must hold for authored materials. P2.T1 compares unbound against a PreviewSurface with `diffuseColor = 0.5` authored, since a default one is 0.18.

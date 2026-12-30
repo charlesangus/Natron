@@ -42,11 +42,18 @@ Cycles stops clamping indirect light by default, so interiors lit through window
 
 ## Phase 995.2: MoonRay clamp
 
-- [ ] M995.P2.T1 — Checkpoint: measure MoonRay's clamp and report to the user
+- [x] M995.P2.T1 — Checkpoint: measure MoonRay's clamp and report to the user
   - files: `tools/moonray-deep/mr_probe.cpp` and `tools/moonray-deep/fog-probe.sh` (read; extend only if a scene variable cannot be passed), no product change
   - approach: read the fork's `SceneVariables.cc` around :562 for the clamp variable names, default and depth. In natron-dev render the T1 scene (dome 12000 behind refracting glass) through the probe with the default and with the clamp variables raised to 0 or a very large value; record the pixel and the whole-frame mean. Report the names, the default, the measured effect and a proposed knob (label, default, tooltip) to the user and wait for the decision. If the user says add it, append a task for `MoonRaySettings.cpp` (settings use `moonray:sceneVariable:<name>`, ~47) with a test; if not, record that in Decisions.
   - verify: the report to the user with the measured numbers.
   - size: M
 
+- [ ] M995.P2.T2 — MoonRay Sample Clamping Value knob at MoonRay's default
+  - files: `Engine/Nodes/Scene/MoonRaySettings.cpp` (settings use `moonray:sceneVariable:<name>`, ~47), the MoonRay settings test that lists knobs (grep `MoonRaySettings` in `Tests/Scene/`), `Tests/gui/m253_render_settings_layout.py` only if it pins the MoonRay knob list
+  - approach: expose `sample_clamping_value` as "Sample Clamping Value" (`sampleClampingValue`), default 10 (MoonRay's own; user 2026-12-29), range 0 to 1000 in the same group as the other sampling settings. Tooltip: "Limits how bright any one indirect light sample can be, after the first diffuse bounce. Lower values remove fireflies but lose energy; 0 turns the limit off." Follow how neighbouring settings declare a default equal to MoonRay's own. Leave `sample_clamping_depth` unexposed unless the neighbouring settings expose depth knobs of the same kind.
+  - verify: a test that the knob exists with default 10 and that setting it to 0 writes `sample_clamping_value = 0` to the scene variables; layout tests stay green.
+  - size: M
+
 **Verification gate:** `tools/ci/remote/build.sh fast --tests`, PR CI green. User UAT of the Lobby (`.local/World_Lobby.usd`, CamLobbyWide) in Cycles: window pixels read 10 to 12 after exposure (Xvfb screenshot to the user). Not applicable: GUI bench.
 - 2026-12-29 (natron-executor-7) — P2.T1 measurement, T1's scene (dome 12000 behind clear refracting glass, white diffuse cards) through `tools/moonray-deep/mr_probe` at 32 px, image 72ba24a71e445928. MoonRay's clamp is the `sample_clamping_value` scene variable (scene_rdl2 `SceneVariables.cc` ~561, default 10, 0 = off), applied after `sample_clamping_depth` non-specular bounces (default 1). Behind the glass: default 9021 max, clamp off 9617, so the default loses about 6%; frame mean 10502 vs 11058. Clear-glass refraction is specular, so the clamp only bites after the diffuse bounce, unlike Cycles.
+- 2026-12-29 (user) — Expose MoonRay's clamp as a knob at MoonRay's default (10): all relevant renderer settings should be exposed. Task P2.T2.

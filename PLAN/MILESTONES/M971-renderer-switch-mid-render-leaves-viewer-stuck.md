@@ -26,7 +26,7 @@ Acceptance sketch:
 
 ## Phase 971.1: Reproduce
 
-- [ ] M971.P1.T1 — GUI script that switches renderers mid-render and catches a stuck switch
+- [x] M971.P1.T1 — GUI script that switches renderers mid-render and catches a stuck switch
   - files: new `Tests/gui/m971_renderer_switch_mid_render.py`. Copy, don't import: Renderer-submenu driving from `Tests/gui/m254_progressive_viewer.py` (`post_context_menu`, `open_renderer_submenu`, ~L130-180), delegate ids from `Tests/gui/scene_live_texture_delegates.py` L29.
   - approach:
     - Scene: USDCube + light into Viewer1, Max Samples 1<<20 so a render never converges.
@@ -37,12 +37,12 @@ Acceptance sketch:
     - Name no other applications.
   - verify: `tools/ci/remote/build.sh release --gui "Tests/gui/m971_renderer_switch_mid_render.py"` gives PASS, or a FAIL whose report says which step stuck.
   - size: M
-- [ ] M971.P1.T2 — ProgressiveRender gtest: chained renderer switches mid-pass
+- [x] M971.P1.T2 — ProgressiveRender gtest: chained renderer switches mid-pass
   - files: `Tests/Scene/ProgressiveRender_Test.cpp`, near `interruptsMidPass` (~L960-1040) and `CyclesSurvivesRepeatedChangesMidPass` (~L2564)
   - approach: `TEST_F(ProgressiveRenderTest, ChainedRendererSwitchesMidPassEachPublish)`, guarded by `cyclesOrSkip()` plus early `return`. 4 rounds of `setRenderer` Cycles → MoonRay (if available) → "" → Cycles, each during `heavyPass`, each returning under `kReturnMs`. After "": `!status.active` and `getFrame()==nullptr` within 2 s. After a delegate: a frame with `frame->restart == status.restarts` within the fixture's `waitUntil` bound. End: `waitForDetachedWorkers(kEndMs)`, live count unchanged.
   - verify: ctest `ProgressiveRender_Test` green in the P1 gate.
   - size: M
-- [ ] M971.P1.T3 — SceneViewportRenderer gtest: a switch during refinement resets status and frame
+- [x] M971.P1.T3 — SceneViewportRenderer gtest: a switch during refinement resets status and frame
   - files: `Tests/SceneViewport_Test.cpp`, using the fixture's `setRenderer`/`refineUntil` (~L512-610)
   - approach: refine Cycles to >= 2 samples, then `setRenderer(MoonRay or Storm)`: `getRefineStatus()` is no longer Cycles' (`active` false or restarts reset), `getActiveRendererId()` is the new id, and `refineUntil` reaches a new-renderer frame. 4 rounds under the fixture watchdog.
   - verify: ctest `SceneViewport_Test` green in the P1 gate.
@@ -66,3 +66,4 @@ Acceptance sketch:
 ## Decisions
 
 - 2026-12-29 (opus consultant, natron-executor-7) — Reproduce first, fix only on a repro: the freeze was seen once and the F26 scripts are gone. If 5 × 10 rounds pass, the script stays as a regression test and P2 is dropped. Hypotheses, ranked: (1) the switch job blocks in `lockExclusive` (`Gui/SceneViewport.cpp` ~L1414) behind a reader while `rendererSwitchRunning` holds paints, so `setRenderer("")` never resets the HUD; (2) the refine worker spinning on `try_lock_shared` (`HydraRenderImpl.cpp` ~L7635) closes a cycle with a writer-preferring mutex; (3) `serviceOwedEngineWork` returns on a failed `trySetRendererId` with no retry armed (~L19918); (4) `renderRefinementIfIdle` keeps the last target while the lock is held (~L10961); (5) the new engine waits in `waitForReaperIdle`/`CyclesThreads::open` (less likely: the status would already be reset).
+- 2026-12-29 (natron-executor-7) — P1.T1–T3 committed as 115df1d889. The script polls `natronSceneStormPaints` (`natronSceneStormFrames` is capped at 16), starts the 5 s old-render check when the switch lands, and stops with a NOTE when under 120 s of `GUI_TEST_TIMEOUT` is left. The two gtests rely on the fixture watchdog's 150 s; raise it with `_watchdog.start(n)` if the gate times out.

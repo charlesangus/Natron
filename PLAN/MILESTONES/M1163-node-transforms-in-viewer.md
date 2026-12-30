@@ -37,7 +37,7 @@ Selecting a node that has its own transform (USDCamera, USDCard, USDLight, ...) 
 
 ## Phase 1163.1: Owner drags on primitives and volumes
 
-- [ ] M1163.P1.T1 — Find the op each owner node really authors
+- [x] M1163.P1.T1 — Find the op each owner node really authors
   - files: `Gui/SceneTransformTarget.cpp` (`getOwnerOpName` ~385, its callers in `commit` ~880 and `resolvePlacers` ~1005), `Tests/SceneGizmo_Test.cpp` (`SceneTransformOwnerTest` ~1012)
   - approach: return the `xformOp:transform` name for `ScenePrimitiveNode` and `USDVolume` as well as `SceneReparentNode`, and `xformOp:translate` for USDCamera and USDLight. Prefer deriving it from the ops on the dragged prim over a type list: take whichever of the two unsuffixed names is present. The exception is a USDCamera with Read From File and Edit Transform on, which has the file's `xformOp:transform` followed by the knobs' translate, rotate and scale ops, so translate must win when both exist. Fix the wrong comment there. Add gtests that build a `SceneTransformDrag` with `SceneTransformWidget::describePrim` and commit it through `SceneTransformPolicyTarget` for a USDCard, a USDCube, a USDVolume-style single-matrix prim, a USDCamera and a USDLight.
   - verify: in each test the owner's `translate` knob changes by the drag's delta and the project's node count is unchanged. The card and cube cases fail without the fix (check once). `python3 tools/ci/local/syntax-check.py` passes on both files.
@@ -103,3 +103,4 @@ Selecting a node that has its own transform (USDCamera, USDCard, USDLight, ...) 
 - 2026-12-29 (user) — A file camera with Edit Transform off shows no handles and a message: nothing changes by accident.
 - 2026-12-29 (user) — The selected node always wins over a picked prim: one rule for what a drag edits.
 - 2026-12-29 — A selected USDEditTransform uses its op handles, not the selection handles: its one transform applies in each matched prim's own frame, which the selection preview would show wrongly (code finding).
+- 2026-12-30 — P1.T1 (43bba426ed): `findOwnerOp` returns nothing when the owner's translate knob is disabled, so a file camera with Edit Transform off keeps today's USDEditTransform fallback until Phase 2 replaces it with "no handles, plus a message". The volume case hand-builds the single-matrix prim USDVolume writes, because USDVolume needs a grid file to write one.

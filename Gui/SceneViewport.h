@@ -89,6 +89,7 @@ class TryWaiter;
 class SceneStage;
 class LiveTextureBuffer;
 struct GeoNodeHandle;
+struct GeoHandleKnobValue;
 struct SceneDrawDelta;
 struct SceneDrawChange;
 class SceneDrawStates;
@@ -458,6 +459,9 @@ public:
 
     // The serial of the last sync the stage took, counts and summary included: 0 before the first.
     U64 getStageSyncSerial() const;
+
+    // The payload the shown stage was last synced to, as given to syncScene(); empty when nothing is shown. MT-safe.
+    ScenePayload getSyncedPayload() const;
 
     // Whether the free camera has been framed on a scene, or placed, yet.
     bool isFramed() const;
@@ -1421,6 +1425,20 @@ public:
 
     // Drops the drag preview when a scene requested after serial is synced.
     void clearTransformPreviewAfter(U64 serial);
+
+    /** @brief Whether Storm draws and native geometry is served from the scene index now. */
+    bool servesGeometryFromIndex() const;
+
+    /**
+     * @brief Moves the native geometry served from the scene index by the world-space @p delta
+     * (row vectors, as GfMatrix4d applies it) until the drag preview is dropped, at draw rate and
+     * without cooking anything. False, moving nothing, when an edit holds the stage, which sets
+     * @p busy.
+     **/
+    bool previewGeoDrag(const std::array<double, 16>& delta, bool* busy = nullptr);
+
+    /** @brief The delta previewGeoDrag() moves the served geometry by; false when none is set. */
+    bool getGeoDragPreview(std::array<double, 16>* delta) const;
 
     /**
      * @brief Draws into the framebuffer fbo of the current context, width x height pixels, and
@@ -3155,6 +3173,16 @@ private:
      * restores what the drag wrote. True if a commit wrote an edit.
      **/
     bool writeGeoDrag(const SceneTransform::Change& change, bool commit);
+
+    /**
+     * @brief The knob values the geometry handle drag under way gives for change, with the
+     * recentring values merged in. False, with none, when the change moves nothing.
+     **/
+    bool computeGeoDragValues(const SceneTransform::Change& change, std::vector<GeoHandleKnobValue>* values) const;
+
+    // Moves the served geometry by the node's answer for change; false when the node can't answer,
+    // and busy set when the stage was held, so the move is owed.
+    bool previewGeoDragMove(const SceneTransform::Change& change, bool* busy);
 
     /**
      * @brief Mirrors the handles drawn into natronSceneTransformHandles (handle, x, y in widget

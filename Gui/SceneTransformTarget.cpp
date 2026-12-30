@@ -411,17 +411,18 @@ openSettingsPanel(const NodePtr& node)
     }
 }
 
-// Whether the USDEditTransform node matches exactly the prims.
+// Whether the USDEditTransform node matches exactly the prims in the scene shown.
 bool
 matchesExactly(const NodePtr& node,
-               const std::vector<const SceneTransformPrim*>& prims)
+               const std::vector<const SceneTransformPrim*>& prims,
+               const ScenePayload& shown)
 {
     USDEditTransform* edit = toEditTransform(node);
     if (!edit) {
         return false;
     }
     std::vector<std::string> matched, opNames;
-    edit->getMatchedPrims(&matched, &opNames);
+    edit->getMatchedPrims(shown, &matched, &opNames);
     std::set<std::string> selected;
     for (const SceneTransformPrim* prim : prims) {
         selected.insert(prim->path);
@@ -456,7 +457,8 @@ editExistingNode(const NodePtr& node,
                  const std::vector<const SceneTransformPrim*>& prims,
                  const SceneTransformDrag& drag,
                  UndoHistory* history,
-                 const QString& text)
+                 const QString& text,
+                 const ScenePayload& shown)
 {
     const double frame = drag.frame;
     USDEditTransform* edit = toEditTransform(node);
@@ -465,7 +467,7 @@ editExistingNode(const NodePtr& node,
         return false;
     }
     std::vector<std::string> matched, opNames;
-    edit->getMatchedPrims(&matched, &opNames);
+    edit->getMatchedPrims(shown, &matched, &opNames);
     const SceneTransformPrim* reference = nullptr;
     GfMatrix4d space(1.);
     std::vector<std::string> missing;
@@ -838,6 +840,46 @@ createGeoTransformAfter(const NodePtr& viewed,
     return node;
 }
 
+static bool
+isIdentityMatrix(const double* m)
+{
+    const double tolerance = 1e-9;
+
+    for (int i = 0; i < 16; ++i) {
+        const double expected = (i % 5 == 0) ? 1. : 0.;
+        if (!(std::abs(m[i] - expected) <= tolerance)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+isIdentityPrimDelta(const SceneTransformDrag& drag,
+                    std::size_t i)
+{
+    if (!(std::abs(drag.uniformScale - 1.) <= 1e-9)) {
+        return false;
+    }
+
+    return isIdentityMatrix((i < drag.primDeltas.size()) ? drag.primDeltas[i].data() : drag.delta);
+}
+
+bool
+isIdentityDrag(const SceneTransformDrag& drag)
+{
+    const std::size_t count = std::max<std::size_t>(1, std::max(drag.prims.size(), drag.primDeltas.size()));
+
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!isIdentityPrimDelta(drag, i)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 SceneTransformPolicyTarget::SceneTransformPolicyTarget(const Context& context)
     : _context(context)
 {
@@ -848,10 +890,11 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
 {
     NodePtr viewed = _context.viewedNode ? _context.viewedNode() : NodePtr();
 
-    if (!viewed || drag.prims.empty()) {
+    if (!viewed || drag.prims.empty() || isIdentityDrag(drag)) {
         return false;
     }
     const SceneEvaluationContext evaluation = _context.evaluationContext ? _context.evaluationContext() : SceneEvaluationContext();
+    const ScenePayload shown = _context.shownScene ? _context.shownScene() : ScenePayload();
     UndoHistory* history = _context.undoHistory ? _context.undoHistory() : nullptr;
     const Settings::Viewer3DTransformTargetEnum policy = appPTR->getCurrentSettings()->getViewer3DTransformTarget();
     const QString text = QObject::tr("Move %1").arg(QString::fromStdString(drag.prims.back().path));
@@ -860,9 +903,12 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
         history->openStep(text);
     }
     bool written = false;
-    std::vector<const SceneTransformPrim*> rest;
-    for (const SceneTransformPrim& prim : drag.prims) {
-        rest.push_back(&prim);
+    std::vector<const SceneTransformPrim*> selected, rest;
+    for (std::size_t i = 0; i < drag.prims.size(); ++i) {
+        selected.push_back(&drag.prims[i]);
+        if (!isIdentityPrimDelta(drag, i)) {
+            rest.push_back(&drag.prims[i]);
+        }
     }
 
     switch (policy) {
@@ -892,7 +938,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
             }
         }
         for (const std::pair<NodePtr, std::vector<const SceneTransformPrim*>>& group : replacing) {
-            if (editExistingNode(group.first, group.second, drag, history, text)) {
+            if (editExistingNode(group.first, group.second, drag, history, text, shown)) {
                 written = true;
             }
         }
@@ -901,7 +947,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
         NodePtr open = _context.openEditNode ? _context.openEditNode() : NodePtr();
         if (USDEditTransform* edit = toEditTransform(open)) {
             std::vector<std::string> matched, opNames;
-            edit->getMatchedPrims(&matched, &opNames);
+            edit->getMatchedPrims(shown, &matched, &opNames);
             std::vector<const SceneTransformPrim*> targeted;
             for (const SceneTransformPrim* prim : unowned) {
                 if (std::find(matched.begin(), matched.end(), prim->path) != matched.end()) {
@@ -910,7 +956,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
                     rest.push_back(prim);
                 }
             }
-            if (!targeted.empty() && editExistingNode(open, targeted, drag, history, text)) {
+            if (!targeted.empty() && editExistingNode(open, targeted, drag, history, text, shown)) {
                 written = true;
             }
         } else {
@@ -921,7 +967,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
     case Settings::eViewer3DTransformTargetOpenEdit: {
         NodePtr open = _context.openEditNode ? _context.openEditNode() : NodePtr();
         if (toEditTransform(open)) {
-            written = editExistingNode(open, rest, drag, history, text);
+            written = editExistingNode(open, rest, drag, history, text, shown);
             rest.clear();
         }
         break;
@@ -929,11 +975,13 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
     case Settings::eViewer3DTransformTargetAlwaysEdit: {
         // A new node per edit, but a node already moving exactly these prims, the one whose
         // panel is open (as the drag that made it leaves it) or the viewed one, is that edit.
+        // Matched against the whole selection, so a selected prim the drag left in place does
+        // not send the edit to a new node.
         NodePtr open = _context.openEditNode ? _context.openEditNode() : NodePtr();
-        const NodePtr reused = matchesExactly(open, rest) ? open : matchesExactly(viewed, rest) ? viewed
-                                                                                                : NodePtr();
+        const NodePtr reused = matchesExactly(open, selected, shown) ? open : matchesExactly(viewed, selected, shown) ? viewed
+                                                                                                                      : NodePtr();
         if (reused) {
-            written = editExistingNode(reused, rest, drag, history, text);
+            written = editExistingNode(reused, rest, drag, history, text, shown);
             rest.clear();
         }
         break;
@@ -965,10 +1013,11 @@ SceneTransformPolicyTarget::resolvePlacers(const SceneTransformDrag& drag) const
     if (!toEditTransform(open)) {
         open.reset();
     }
+    const ScenePayload shown = _context.shownScene ? _context.shownScene() : ScenePayload();
     // A USDEditTransform names the op it authors on each prim it matches.
-    const auto editOpName = [](const NodePtr& node, const std::string& path, std::string* opName) {
+    const auto editOpName = [&shown](const NodePtr& node, const std::string& path, std::string* opName) {
         std::vector<std::string> matched, opNames;
-        toEditTransform(node)->getMatchedPrims(&matched, &opNames);
+        toEditTransform(node)->getMatchedPrims(shown, &matched, &opNames);
         const std::vector<std::string>::const_iterator it = std::find(matched.begin(), matched.end(), path);
         if (it == matched.end()) {
             return false;
@@ -986,8 +1035,8 @@ SceneTransformPolicyTarget::resolvePlacers(const SceneTransformDrag& drag) const
         for (const SceneTransformPrim& prim : drag.prims) {
             prims.push_back(&prim);
         }
-        reused = matchesExactly(open, prims) ? open : matchesExactly(viewed, prims) ? viewed
-                                                                                    : NodePtr();
+        reused = matchesExactly(open, prims, shown) ? open : matchesExactly(viewed, prims, shown) ? viewed
+                                                                                                  : NodePtr();
     }
 
     for (const SceneTransformPrim& prim : drag.prims) {

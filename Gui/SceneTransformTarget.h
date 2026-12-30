@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -38,6 +39,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/SceneLoadSet.h"
+#include "Engine/ScenePayload.h"
 #include "Gui/GuiFwd.h"
 
 // Where a drag of the 3D view's transform widget lands. Matrices are Gf (row-vector) matrices
@@ -116,6 +118,19 @@ struct SceneTransformDrag {
     double frame = 0.;
     double pivot[3] = { 0., 0., 0. };
 };
+
+/**
+ * @brief Whether drag changes nothing: every prim's delta is the identity to within an absolute
+ * 1e-9 on each entry, and uniformScale is 1. Below anything a viewport pixel can produce, so only
+ * float noise from a round trip through a decomposition is treated as no change.
+ **/
+bool isIdentityDrag(const SceneTransformDrag& drag);
+
+/**
+ * @brief Whether drag leaves prims[i] unchanged, by the same tolerance: its delta is
+ * primDeltas[i] when there is one, else delta, and uniformScale, which applies to every prim, is 1.
+ **/
+bool isIdentityPrimDelta(const SceneTransformDrag& drag, std::size_t i);
 
 class SceneTransformTarget {
 public:
@@ -264,6 +279,8 @@ public:
         std::function<SceneEvaluationContext()> evaluationContext;
         // The USDEditTransform whose settings panel is open, if any.
         std::function<NodePtr()> openEditNode;
+        // The payload the 3D view's stage is synced to: a USDEditTransform's ops are looked up in it.
+        std::function<ScenePayload()> shownScene;
         std::function<UndoHistory*()> undoHistory;
     };
 

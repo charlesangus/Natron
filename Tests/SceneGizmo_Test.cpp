@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -830,7 +831,7 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
 {
     ASSERT_TRUE(_viewport->getRenderer().hasTransformHandles());
     std::string primPath, opName;
-    ASSERT_TRUE(_effect->getHandleTarget(&primPath, &opName));
+    ASSERT_TRUE(_effect->getHandleTarget(_viewport->getRenderer().getSyncedPayload(), &primPath, &opName));
     EXPECT_EQ(std::string("/Thing"), primPath);
 
     const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
@@ -1117,4 +1118,119 @@ TEST_F(SceneTransformOwnerTest, AReplaceTransformUpstreamOfAGraftOwnsTheGraftedP
     evaluate();
 
     EXPECT_EQ(_transform, findSceneTransformOwner(graft, "/Grp/Box", SceneEvaluationContext(viewer.id, viewer.loadSet)));
+}
+
+namespace {
+
+SceneTransformDrag
+makeIdentityDrag(std::size_t primCount)
+{
+    SceneTransformDrag drag;
+
+    for (int i = 0; i < 16; ++i) {
+        drag.delta[i] = (i % 5 == 0) ? 1. : 0.;
+    }
+    drag.prims.resize(primCount);
+
+    return drag;
+}
+
+std::array<double, 16>
+identityArray()
+{
+    std::array<double, 16> m;
+
+    for (int i = 0; i < 16; ++i) {
+        m[i] = (i % 5 == 0) ? 1. : 0.;
+    }
+
+    return m;
+}
+
+} // namespace
+
+TEST(SceneTransformIdentityDragTest, AnIdentityDeltaIsIdentity)
+{
+    EXPECT_TRUE(isIdentityDrag(makeIdentityDrag(1)));
+}
+
+TEST(SceneTransformIdentityDragTest, FloatNoiseIsIdentity)
+{
+    SceneTransformDrag drag = makeIdentityDrag(1);
+
+    drag.delta[12] = 1e-12;
+    drag.delta[0] = 1. + 1e-12;
+    drag.uniformScale = 1. + 1e-12;
+    EXPECT_TRUE(isIdentityDrag(drag));
+}
+
+TEST(SceneTransformIdentityDragTest, ASmallTranslationIsNotIdentity)
+{
+    SceneTransformDrag drag = makeIdentityDrag(1);
+
+    drag.delta[12] = 1e-6;
+    EXPECT_FALSE(isIdentityDrag(drag));
+}
+
+TEST(SceneTransformIdentityDragTest, AUniformScaleOffOneIsNotIdentity)
+{
+    SceneTransformDrag drag = makeIdentityDrag(1);
+
+    drag.uniformScale = 1.0001;
+    EXPECT_FALSE(isIdentityDrag(drag));
+}
+
+TEST(SceneTransformIdentityDragTest, PerPrimDeltasAreIdentityOnlyWhenEveryPrimIs)
+{
+    SceneTransformDrag drag = makeIdentityDrag(2);
+
+    drag.primDeltas.push_back(identityArray());
+    drag.primDeltas.push_back(identityArray());
+    EXPECT_TRUE(isIdentityDrag(drag));
+    drag.primDeltas[1][13] = 0.5;
+    EXPECT_FALSE(isIdentityDrag(drag));
+}
+
+TEST(SceneTransformIdentityDragTest, PerPrimDeltasOverrideTheSharedDelta)
+{
+    SceneTransformDrag drag = makeIdentityDrag(1);
+
+    drag.delta[12] = 3.;
+    drag.primDeltas.push_back(identityArray());
+    EXPECT_TRUE(isIdentityDrag(drag));
+}
+
+TEST(SceneTransformIdentityDragTest, PrimsPastThePerPrimDeltasTakeTheSharedDelta)
+{
+    SceneTransformDrag drag = makeIdentityDrag(2);
+
+    drag.delta[12] = 3.;
+    drag.primDeltas.push_back(identityArray());
+    EXPECT_FALSE(isIdentityDrag(drag));
+    EXPECT_TRUE(isIdentityPrimDelta(drag, 0));
+    EXPECT_FALSE(isIdentityPrimDelta(drag, 1));
+}
+
+TEST(SceneTransformIdentityDragTest, OnlyTheMovedPrimsOfAMixedDragChange)
+{
+    SceneTransformDrag drag = makeIdentityDrag(3);
+
+    drag.primDeltas.push_back(identityArray());
+    drag.primDeltas.push_back(identityArray());
+    drag.primDeltas.push_back(identityArray());
+    drag.primDeltas[1][12] = 0.5;
+    EXPECT_FALSE(isIdentityDrag(drag));
+    EXPECT_TRUE(isIdentityPrimDelta(drag, 0));
+    EXPECT_FALSE(isIdentityPrimDelta(drag, 1));
+    EXPECT_TRUE(isIdentityPrimDelta(drag, 2));
+}
+
+TEST(SceneTransformIdentityDragTest, AUniformScaleChangesEveryPrim)
+{
+    SceneTransformDrag drag = makeIdentityDrag(2);
+
+    drag.primDeltas.push_back(identityArray());
+    drag.uniformScale = 2.;
+    EXPECT_FALSE(isIdentityPrimDelta(drag, 0));
+    EXPECT_FALSE(isIdentityPrimDelta(drag, 1));
 }

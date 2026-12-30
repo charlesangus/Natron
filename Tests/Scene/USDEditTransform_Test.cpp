@@ -45,7 +45,9 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -114,6 +116,33 @@ protected:
             << error;
 
         return payload;
+    }
+
+    // node's output in a context of its own, with no payload loaded.
+    static ScenePayload evaluateElsewhere(const NodePtr& node)
+    {
+        const SceneEvaluationContext context(SceneEvaluationContext::makeId(), std::make_shared<const SceneLoadSet>(SceneLoadSet::none()));
+        ScenePayload payload;
+        std::string error;
+
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0), context), &payload, &error))
+            << error;
+
+        return payload;
+    }
+
+    USDEditTransform* editEffect() const
+    {
+        return dynamic_cast<USDEditTransform*>(_transform->getEffectInstance().get());
+    }
+
+    // The op the handles target on shown, empty for none.
+    std::string handleOp(const ScenePayload& shown) const
+    {
+        std::string primPath, op;
+
+        return editEffect()->getHandleTarget(shown, &primPath, &op) ? op : std::string();
     }
 
     /**
@@ -220,7 +249,8 @@ TEST_F(USDEditTransformTest, AWildcardAuthorsTheOpOnEveryMatch)
     setString(_transform, kUSDEditTransformParamPrimPattern, "/World/*");
     getDoubleKnob(_transform, kSceneParamTranslate)->setValue(1., ViewSpec::all(), 2);
 
-    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(_transform));
+    const ScenePayload payload = evaluate(_transform);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
     ASSERT_TRUE(bool(stage));
     for (const char* path : { "/World/A", "/World/B" }) {
         SCOPED_TRACE(path);
@@ -237,7 +267,7 @@ TEST_F(USDEditTransformTest, AWildcardAuthorsTheOpOnEveryMatch)
     USDEditTransform* effect = dynamic_cast<USDEditTransform*>(_transform->getEffectInstance().get());
     ASSERT_TRUE(effect != NULL);
     std::string primPath, op;
-    ASSERT_TRUE(effect->getHandleTarget(&primPath, &op));
+    ASSERT_TRUE(effect->getHandleTarget(payload, &primPath, &op));
     EXPECT_EQ(std::string("/World/A"), primPath);
     EXPECT_EQ(opName(), op);
 }
@@ -278,6 +308,86 @@ TEST_F(USDEditTransformTest, TheOpFollowsARename)
     stage = SceneOps::compose(evaluate(_transform));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(PXR_NS::TfToken("xformOp:transform:Lift"), getOpOrder(stage, "/World/B").back());
+}
+
+TEST_F(USDEditTransformTest, TheHandlesTargetTheOpOfTheSceneShownAfterARenameBack)
+{
+    buildGraph();
+    ASSERT_TRUE(editEffect() != nullptr);
+    _transform->setScriptName("Lift");
+    setString(_transform, kUSDEditTransformParamPrimPattern, "/World/B");
+    const ScenePayload lifted = evaluate(_transform);
+
+    _transform->setScriptName("Drop");
+    const ScenePayload dropped = evaluate(_transform);
+    EXPECT_NE(lifted.getStackHash(), dropped.getStackHash());
+
+    // No evaluation follows this name change, so the viewer can still be showing either earlier scene.
+    _transform->setScriptName("Lift");
+    EXPECT_EQ(std::string("xformOp:transform:Lift"), handleOp(lifted));
+    EXPECT_EQ(std::string("xformOp:transform:Drop"), handleOp(dropped));
+    std::vector<std::string> paths, ops;
+    editEffect()->getMatchedPrims(lifted, &paths, &ops);
+    ASSERT_EQ((std::size_t)1, paths.size());
+    EXPECT_EQ(std::string("/World/B"), paths[0]);
+    EXPECT_EQ(std::string("xformOp:transform:Lift"), ops[0]);
+    std::string primPath, op;
+    ASSERT_TRUE(editEffect()->getHandleTarget(lifted, &primPath, &op));
+    EXPECT_EQ(std::string("/World/B"), primPath);
+}
+
+TEST_F(USDEditTransformTest, TheHandlesReadTheShownStageOnceItsEvaluationIsDropped)
+{
+    buildGraph();
+    ASSERT_TRUE(editEffect() != nullptr);
+    _transform->setScriptName("Lift");
+    setString(_transform, kUSDEditTransformParamPrimPattern, "/World/B");
+    const ScenePayload lifted = evaluate(_transform);
+
+    // More evaluations under another name, each in a context of its own, than results are kept.
+    _transform->setScriptName("Drop");
+    for (int i = 0; i < 5; ++i) {
+        (void)evaluateElsewhere(_transform);
+    }
+    _transform->setScriptName("Lift");
+    const U64 before = editEffect()->getShownStageReadCount();
+    EXPECT_EQ(std::string("xformOp:transform:Lift"), handleOp(lifted));
+    EXPECT_EQ(before + 1, editEffect()->getShownStageReadCount());
+    // The stage is read once per shown scene and name.
+    EXPECT_EQ(std::string("xformOp:transform:Lift"), handleOp(lifted));
+    EXPECT_EQ(before + 1, editEffect()->getShownStageReadCount());
+
+    // A scene without the op has no target.
+    EXPECT_EQ(std::string(), handleOp(evaluate(_world)));
+}
+
+TEST_F(USDEditTransformTest, TheHandlesTargetTheNumberedOpOfAPrimHoldingTheName)
+{
+    buildGraph();
+    ASSERT_TRUE(editEffect() != nullptr);
+    _transform->setScriptName("Lift");
+    // /World/B already has an attribute of the node's op name, so the node authors Lift_2.
+    NodePtr holder = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSETATTRIBUTE));
+    ASSERT_TRUE(holder != nullptr);
+    setString(holder, kUSDSetAttributeParamPrimPattern, "/World/B");
+    setString(holder, kUSDSetAttributeParamAttributeName, "xformOp:transform:Lift");
+    ASSERT_TRUE(holder->connectInput(_world, 0));
+    _transform->disconnectInput(0);
+    ASSERT_TRUE(_transform->connectInput(holder, 0));
+    setString(_transform, kUSDEditTransformParamPrimPattern, "/World/B");
+    const ScenePayload lifted = evaluate(_transform);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(lifted);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::TfToken("xformOp:transform:Lift_2"), getOpOrder(stage, "/World/B").back());
+    EXPECT_EQ(std::string("xformOp:transform:Lift_2"), handleOp(lifted));
+
+    // Read off the shown stage, the numbered op is found too.
+    _transform->setScriptName("Drop");
+    for (int i = 0; i < 5; ++i) {
+        (void)evaluateElsewhere(_transform);
+    }
+    _transform->setScriptName("Lift");
+    EXPECT_EQ(std::string("xformOp:transform:Lift_2"), handleOp(lifted));
 }
 
 TEST_F(USDEditTransformTest, TheMatrixTurnsAndScalesAboutThePivot)

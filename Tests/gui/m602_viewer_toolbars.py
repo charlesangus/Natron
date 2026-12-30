@@ -65,6 +65,8 @@ try:
     require(primitive is not None, "create GeoPrimitive", plugin_problem("GeoPrimitive"))
     to_usd = app.createNode("GeoToUSD")
     require(to_usd is not None, "create GeoToUSD", plugin_problem("GeoToUSD"))
+    # The Path Prefix default follows the node name; pin it so MESH is stable.
+    to_usd.getParam("pathPrefix").setValue("/geo")
     require(to_usd.connectInput(0, primitive), "connect the GeoToUSD to the GeoPrimitive")
     edit = app.createNode("USDEditTransform")
     require(edit is not None, "create USDEditTransform", plugin_problem("USDEditTransform"))
@@ -475,7 +477,7 @@ try:
         check(len(bar_menu_texts("sceneTopBar", VIEW)) > 1, "the view control's menu lists the views")
         check(icon("sceneTopBar", VIEW) == "natron/view-perspective.svg",
               "the view control shows perspective (%r)" % (icon("sceneTopBar", VIEW),))
-        check(control("sceneTopBar", VIEW).toolTip() == "View: Free",
+        check(control("sceneTopBar", VIEW).toolTip().split(".")[0] == "View: Free",
               "the view control's tooltip names the free view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
         front = bar_menu_action("sceneTopBar", VIEW, "Front View")
         require(front is not None, "the view control's menu has an orthographic view")
@@ -483,7 +485,7 @@ try:
         ok = yield ("until", lambda: icon("sceneTopBar", VIEW) == "natron/view-orthographic.svg", POLL_TIMEOUT_S)
         check(ok, "an orthographic view puts the orthographic camera on the view control (%r, %r)"
               % (prop("natronSceneViewMode"), icon("sceneTopBar", VIEW)))
-        check(control("sceneTopBar", VIEW).toolTip() == "View: Front",
+        check(control("sceneTopBar", VIEW).toolTip().split(".")[0] == "View: Front",
               "the view control's tooltip names the axis view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
         bar_menu_texts("sceneTopBar", VIEW)
         checked = [a.text().replace("&", "") for a in control("sceneTopBar", VIEW).menu().actions() if a.isChecked()]
@@ -503,6 +505,7 @@ try:
         check(not options.isVisible(), "the tool options take no room with no panel open")
         view_input(edit, "USDEditTransform")
         yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(gt.node_error(edit) == "", "the USDEditTransform matches %s (%r)" % (MESH, gt.node_error(edit)))
         open_edit_panel()
         ok = yield ("until", lambda: options.isVisible(), POLL_TIMEOUT_S)
         check(ok, "opening the USDEditTransform panel shows its tool options in the top bar")

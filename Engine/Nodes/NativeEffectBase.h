@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <list>
@@ -55,6 +56,7 @@ NATRON_NAMESPACE_ENTER
 
 class GeoDetailBuilder;
 struct GeoNodeHandle;
+struct GeoHandleKnobValue;
 struct GpuPrepareArgs;
 struct GpuQuery;
 struct GpuRenderArgs;
@@ -296,6 +298,21 @@ public:
      **/
     virtual bool getGeoNodeHandles(double /*time*/,
                                    std::vector<GeoNodeHandle>* /*handles*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief The world-space transform that takes the node's output at @p time, as cooked from
+     * its knobs, to the output it would give with @p values written into those knobs: row-major
+     * and applied to row vectors, as GfMatrix4d is. False when no single transform does, which is
+     * the default. An empty @p values answers the identity whenever the node could answer at all.
+     * A 3D view moves the served output by it while a handle is dragged, rather than cooking each
+     * step.
+     **/
+    virtual bool getGeoDragPreview(double /*time*/,
+                                   const std::vector<GeoHandleKnobValue>& /*values*/,
+                                   std::array<double, 16>* /*delta*/) const WARN_UNUSED_RETURN
     {
         return false;
     }

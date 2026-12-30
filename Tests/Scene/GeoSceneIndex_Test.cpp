@@ -2860,3 +2860,159 @@ TEST(GeoSceneIndex, ReadersSeeOnlyTheServedPrimsWhilePreparing)
     EXPECT_EQ(failures.load(), 0);
     EXPECT_EQ(mismatches.load(), 0);
 }
+
+namespace {
+
+GfMatrix4d
+xformOf(const GeoSceneIndex& index,
+        const SdfPath& path)
+{
+    return typed<GfMatrix4d>(HdXformSchema::GetFromParent(index.GetPrim(path).dataSource).GetMatrix());
+}
+
+GfMatrix4d
+previewDelta()
+{
+    GfMatrix4d rotate(1.0);
+    rotate.SetRotate(GfRotation(GfVec3d(0., 0., 1.), 30.));
+    GfMatrix4d scale(1.0);
+    scale.SetScale(GfVec3d(2., 1., 0.5));
+    GfMatrix4d move(1.0);
+    move.SetTranslate(GfVec3d(5., -1., 2.));
+
+    return scale * rotate * move;
+}
+
+// The prims a preview transform moves: typed, outside any prototype, and neither a subset nor a field.
+std::set<std::string>
+movedPrims(const GeoSceneIndex& index)
+{
+    std::set<std::string> moved;
+    for (const auto& entry : pullAll(index)) {
+        const TfToken& type = entry.second;
+        if (type.IsEmpty() || (type == HdPrimTypeTokens->geomSubset) || (type == TfToken("openvdbAsset"))) {
+            continue;
+        }
+        if (HdInstancedBySchema::GetFromParent(index.GetPrim(entry.first).dataSource).IsDefined()) {
+            continue;
+        }
+        moved.insert(entry.first.GetString());
+    }
+
+    return moved;
+}
+
+void
+expectXformOnlyDirties(const Recorder& recorder,
+                       const std::set<std::string>& paths)
+{
+    EXPECT_TRUE(recorder.added.empty());
+    EXPECT_TRUE(recorder.removed.empty());
+    std::set<std::string> dirtied;
+    for (const auto& entry : recorder.dirtied) {
+        dirtied.insert(entry.first);
+        EXPECT_EQ(entry.second, locators({ HdXformSchema::GetDefaultLocator() })) << entry.first << ": " << describe(entry.second);
+    }
+    EXPECT_EQ(dirtied, paths);
+}
+
+} // namespace
+
+TEST(GeoSceneIndex, APreviewTransformMovesThePrimsOutsidePrototypes)
+{
+    const GfMatrix4d delta = previewDelta();
+    GfMatrix4d placed(1.0);
+    placed.SetTranslate(GfVec3d(1., 2., 3.));
+
+    const GeoSceneIndexRefPtr parent = serve(makeTransformedParent(1., 2., 3.));
+    pullAll(*parent);
+    EXPECT_FALSE(parent->hasPreviewTransform());
+    parent->setPreviewTransform(delta);
+    EXPECT_TRUE(parent->hasPreviewTransform());
+    EXPECT_EQ(parent->previewTransform(), delta);
+    const SdfPath mesh("/geo/xf/m");
+    const HdXformSchema xform = HdXformSchema::GetFromParent(parent->GetPrim(mesh).dataSource);
+    EXPECT_EQ(typed<GfMatrix4d>(xform.GetMatrix()), placed * delta);
+    EXPECT_TRUE(typed<bool>(xform.GetResetXformStack()));
+    EXPECT_TRUE(primvarValue(parent->GetPrim(mesh), HdPrimvarsSchemaTokens->points).IsHolding<VtVec3fArray>());
+    EXPECT_EQ(xformOf(*parent, SdfPath("/geo/xf")), placed);
+    parent->clearPreviewTransform();
+    EXPECT_FALSE(parent->hasPreviewTransform());
+    EXPECT_EQ(xformOf(*parent, mesh), placed);
+
+    const GeoSceneIndexRefPtr copies = serve(makeCopies(0.));
+    pullAll(*copies);
+    copies->setPreviewTransform(delta);
+    EXPECT_EQ(xformOf(*copies, instancerPath()), delta);
+    const SdfPath quad = quadRoot().AppendChild(TfToken("mesh_0"));
+    EXPECT_EQ(xformOf(*copies, quadRoot()), GfMatrix4d(1.0));
+    EXPECT_EQ(xformOf(*copies, quad), GfMatrix4d(1.0));
+}
+
+TEST(GeoSceneIndex, SettingChangingAndClearingAPreviewDirtiesOnlyMovedXforms)
+{
+    for (const GeoDetailConstPtr& detail : { makeTransformedParent(1., 2., 3.), makeCopies(0.) }) {
+        Observed o(serve(detail));
+        const std::set<std::string> moved = movedPrims(*o.index);
+        ASSERT_FALSE(moved.empty());
+        for (const std::string& path : moved) {
+            EXPECT_EQ(path.find("/Prototypes/"), std::string::npos) << path;
+        }
+        EXPECT_EQ(moved.count("/geo/xf"), 0u);
+
+        const std::size_t xformsBefore = o.index->dirtyCounts().xform;
+        o.index->setPreviewTransform(previewDelta());
+        expectXformOnlyDirties(o.recorder, moved);
+        EXPECT_EQ(o.index->dirtyCounts().xform, xformsBefore + moved.size());
+
+        o.recorder.clear();
+        o.index->setPreviewTransform(previewDelta());
+        EXPECT_TRUE(o.recorder.silent());
+
+        GfMatrix4d changed(1.0);
+        changed.SetTranslate(GfVec3d(0., 3., 0.));
+        o.index->setPreviewTransform(changed);
+        expectXformOnlyDirties(o.recorder, moved);
+
+        o.recorder.clear();
+        o.index->clearPreviewTransform();
+        expectXformOnlyDirties(o.recorder, moved);
+        EXPECT_EQ(o.index->dirtyCounts().xform, xformsBefore + 3 * moved.size());
+        EXPECT_EQ(o.index->dirtyCounts().pointsOnly, 0u);
+
+        o.recorder.clear();
+        o.index->clearPreviewTransform();
+        EXPECT_TRUE(o.recorder.silent());
+    }
+    EXPECT_EQ(movedPrims(*serve(makeTransformedParent(1., 2., 3.))), std::set<std::string>({ "/geo/xf/m" }));
+    EXPECT_EQ(movedPrims(*serve(makeCopies(0.))).count(instancerPath().GetString()), 1u);
+}
+
+TEST(GeoSceneIndex, AnUpdateKeepsThePreviewAndSendsItsUsualNotices)
+{
+    const GfMatrix4d delta = previewDelta();
+    const std::pair<GeoDetailConstPtr, GeoDetailConstPtr> cases[] = {
+        { makeTransformedParent(1., 2., 3.), makeTransformedParent(4., 2., 3.) },
+        { makeGrouped("b"), makeGrouped("c") },
+        { makeQuads(0.), makeQuads(3.) },
+    };
+    for (const auto& c : cases) {
+        const Transition plain(c.first, c.second);
+
+        Observed o(serve(c.first));
+        o.index->setPreviewTransform(delta);
+        pullAll(*o.index);
+        o.recorder.clear();
+        o.index->update(convertOf(c.second));
+        EXPECT_TRUE(o.index->hasPreviewTransform());
+        EXPECT_EQ(o.recorder.added, plain.recorder.added);
+        EXPECT_EQ(o.recorder.removed, plain.recorder.removed);
+        EXPECT_EQ(o.recorder.dirtied, plain.recorder.dirtied);
+
+        const std::set<std::string> moved = movedPrims(*o.index);
+        ASSERT_FALSE(moved.empty());
+        for (const std::string& path : moved) {
+            EXPECT_EQ(xformOf(*o.index, SdfPath(path)), xformOf(*plain.index, SdfPath(path)) * delta) << path;
+        }
+    }
+}

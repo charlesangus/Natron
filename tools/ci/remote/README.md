@@ -165,6 +165,44 @@ The workflow also runs once a day on `main` as a `fast` build with no tests
 and no AppImage. It only keeps main's objects warm in the remote ccache below,
 which branch runs read from.
 
+## Test tiers
+
+Suites carry a ctest label, `heavy`, for the slow or reference-sweep ones. Each
+workflow picks its tier:
+
+| Workflow | Build | ctest |
+| --- | --- | --- |
+| PR CI (`.github/workflows/ci.yml`) | debug | everything except `heavy` (`-LE heavy`); the job summary reports how many suites it skipped |
+| Remote gates (`remote-build.yml`, `--tests`) | `fast` or `release` | the full set, heavy included |
+| Nightly (`nightly.yml`), `nightly_gpu_off` | release, `-DNATRON_GPU=OFF` | the full set |
+| Nightly, `nightly_heavy_gpu` | fast, GPU on | only `heavy` (`NATRON_CTEST_LABEL=heavy`) |
+
+The nightly only runs when `main` has moved since the last published release.
+
+A suite joins or leaves `heavy` by being added to or removed from
+`_natron_heavy_suites` in `Tests/SuiteProperties.cmake`, nothing else. Add one
+that takes more than 45 s in the debug PR CI run, or that is a numerical
+reference or parity sweep.
+
+`tools/ci/local/test.sh ctest` filters by label through two environment
+variables, both regexes passed to ctest as `-L` and `-LE`:
+
+- `NATRON_CTEST_LABEL`: run only the suites with a matching label.
+- `NATRON_CTEST_LABEL_EXCLUDE`: skip the suites with a matching label.
+
+`NATRON_CTEST_SHARD=<i>/<n>` numbers the filtered list, so shards split the
+suites that survive `NATRON_CTEST_REGEX`, the label variables and the
+exclusion together, and n shards still cover each of them once.
+
+When the nightly fails, `tools/ci/nightly-issue.sh` opens, or comments on, the
+single `nightly-failure` issue with the failed jobs, the failing tests and the
+commits since the last green nightly; a green nightly comments and closes it.
+It makes no changes when the run is not on `main` (the workflow passes
+`--dry-run`).
+
+An open `nightly-failure` issue means main's CI is failing. Do not merge on a
+stale base until the nightly is green or the issue is closed as a flake.
+
 ## Polling and the shared run watcher
 
 The core API quota is 5,000 calls an hour, shared by every gate on the

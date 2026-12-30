@@ -621,11 +621,11 @@ SeedGrid::add(const Point& at,
     }
 }
 
-void
-SeedGrid::fillHoles()
+bool
+SeedGrid::fillHoles(const std::function<bool()>& aborted)
 {
     if (!_any) {
-        return;
+        return true;
     }
     std::vector<std::size_t> frontier;
     for (std::size_t index = 0; index < _distances.size(); ++index) {
@@ -633,9 +633,14 @@ SeedGrid::fillHoles()
             frontier.push_back(index);
         }
     }
+    const std::size_t cellsPerPoll = 65536;
+    std::size_t visited = 0;
     while (!frontier.empty()) {
         std::vector<std::size_t> next;
         for (std::size_t index : frontier) {
+            if ((visited++ % cellsPerPoll == 0) && aborted && aborted()) {
+                return false;
+            }
             const int i = (int)(index % _nx);
             const int j = (int)(index / _nx);
             const int neighbours[4][2] = { { i - 1, j }, { i + 1, j }, { i, j - 1 }, { i, j + 1 } };
@@ -655,6 +660,8 @@ SeedGrid::fillHoles()
         }
         frontier.swap(next);
     }
+
+    return true;
 }
 
 bool

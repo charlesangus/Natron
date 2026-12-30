@@ -223,6 +223,35 @@ public:
     static void reloadNodesReadingFiles(const std::vector<std::string>& paths,
                                         const EffectInstance* reloader);
 
+    /**
+     * @brief For a new reader of the file the knob names: if a stamp is recorded for its resolved
+     * path and the disk no longer matches it, reloads as the node's Reload does, which also
+     * refreshes every other node reading the file. Nothing is invalidated or purged otherwise, so
+     * a reader that was already reading the file is never refreshed by this alone. Returns
+     * whether it reloaded. Main thread only; does nothing elsewhere.
+     **/
+    bool refreshStaleStamp();
+
+    /**
+     * @brief refreshStaleStamp() if the knob's resolved path is no longer previousResolvedPath:
+     * for a path set on an existing node by the user, a script or a paste.
+     **/
+    bool refreshStaleStampOnNewPath(const std::string& previousResolvedPath);
+
+    /**
+     * @brief refreshStaleStamp() on every file knob of nodes and of the nodes inside any group
+     * among them: for nodes created or pasted as new readers.
+     **/
+    static void refreshStaleStampsOfNodes(const NodesList& nodes);
+
+    /**
+     * @brief Adds to paths every file and sequence the file knobs of the nodes of every open
+     * project but except name or have stamped under a render context, and every output pattern
+     * of their output file knobs: the stamps a reset of except must keep.
+     **/
+    static void appendPathsReadByOtherProjects(const Project* except,
+                                               std::vector<std::string>* paths);
+
 Q_SIGNALS:
 
     void openFile();

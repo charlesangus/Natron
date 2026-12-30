@@ -75,6 +75,10 @@ struct RenderContextName {
     // Set on a node's restricted context to the stamps of the files it reads at paths the context
     // changes (see restrictContextToNode()), so that a file edited there re-keys the node.
     static RenderContextName fileStamps();
+    // Set on a node's restricted context to the keys the nearest context-setting nodes upstream
+    // give their inputs (see restrictContextToNode()), so that a file a path reads under one of
+    // their settings re-keys every node below them.
+    static RenderContextName overriddenFileStamps();
     // A variable each value of which stands for a state only one render step reads, such as the
     // result a solver substep starts from; see renderContextHasOneUseVariables().
     static RenderContextName oneUse(const std::string& owner,

@@ -403,6 +403,15 @@ private:
     void onSequenceRenderFinished();
     void markNodeHashDirty();
 
+    // What Reload does: the written files are stamped and read again, by this node and by every
+    // other node reading them.
+    void reloadWrittenFiles();
+
+    // A Write that starts serving its files downstream is a new reader of them: a file changed on
+    // disk since a stamp was recorded for it is reloaded first, as Reload would. Main thread,
+    // never during a render, a project load or an undo replay.
+    void refreshStaleWrittenFiles();
+
     // Menus and visibility follow the format of the file name and the chosen compression.
     void refreshOptions();
 

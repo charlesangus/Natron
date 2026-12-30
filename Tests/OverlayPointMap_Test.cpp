@@ -1241,6 +1241,53 @@ TEST_F(OverlayPointMapTest, FetchRunsOffTheCallingThread)
     EXPECT_EQ(0.5f, value);
 }
 
+TEST_F(OverlayPointMapTest, ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain)
+{
+    NodePtr owner = constant(0.25, 0.5, 0., 1.);
+    ASSERT_TRUE(bool(owner));
+    std::atomic<int> notified(0);
+    const QMetaObject::Connection connection = QObject::connect(owner.get(), &Node::overlayMapChanged, [&notified]() { ++notified; });
+
+    for (bool succeeds : { true, false }) {
+        SCOPED_TRACE(succeeds ? "loaded" : "failed");
+        notified = 0;
+        std::atomic<int> runs(0);
+        std::atomic<bool> offThread(false);
+        const std::thread::id caller = std::this_thread::get_id();
+        const OverlayMapFetch::Work work = [&, succeeds](const std::function<bool()>&) -> std::shared_ptr<const void> {
+            ++runs;
+            offThread = std::this_thread::get_id() != caller;
+
+            return succeeds ? std::make_shared<const int>(7) : std::shared_ptr<const int>();
+        };
+        const std::string key = succeeds ? "good" : "bad";
+        std::shared_ptr<const void> loaded;
+        EXPECT_EQ(OverlayPointMap::ePending, OverlayMapFetch::load(owner->getEffectInstance(), 0, key, work, &loaded));
+        EXPECT_TRUE(loaded == nullptr);
+        ASSERT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+        EXPECT_EQ(1, notified.load());
+        EXPECT_TRUE(offThread.load());
+        const OverlayPointMap::Result expected = succeeds ? OverlayPointMap::eMapped : OverlayPointMap::eUnmappable;
+        EXPECT_EQ(expected, OverlayMapFetch::load(owner->getEffectInstance(), 0, key, work, &loaded));
+        EXPECT_EQ(succeeds, loaded != nullptr);
+        if (loaded) {
+            EXPECT_EQ(7, *static_cast<const int*>(loaded.get()));
+        }
+        // Another viewer's overlay finds it while the first holds it.
+        std::shared_ptr<const void> again;
+        EXPECT_EQ(expected, OverlayMapFetch::load(owner->getEffectInstance(), 0, key, work, &again));
+        EXPECT_TRUE(loaded == again);
+        ASSERT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+        EXPECT_EQ(1, runs.load());
+
+        const std::weak_ptr<const void> released = loaded;
+        loaded.reset();
+        again.reset();
+        EXPECT_TRUE(released.expired());
+    }
+    QObject::disconnect(connection);
+}
+
 TEST_F(OverlayPointMapTest, ProjectResetAbortsAFetchInFlight)
 {
     NodePtr field = createNodeAtMajor(getApp(), kTestPluginIDOverlayBlocking, -1);

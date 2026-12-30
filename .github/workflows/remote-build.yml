@@ -634,10 +634,10 @@ jobs:
             "Result: ${JOB_STATUS:-unknown}" \
             "Artifacts: ${artifacts[*]:-none}"
 
-  # Two shards off one build tree keep each within its step bound. ctest -I's stride splits
-  # the suites in registration order, so neighbouring suites land in different shards; a recent
-  # 1347-suite gate ran about 5095 s and 5189 s. A ctest_regex run has one shard, so it does not
-  # hold a second runner slot.
+  # Two shards off one build tree keep each within its step bound. test.sh splits the suites
+  # between them by the per-suite seconds recorded in Tests/ctest-costs.tsv, so the shards'
+  # predicted times match; without the table it falls back to ctest -I's count stride. A
+  # ctest_regex run has one shard, so it does not hold a second runner slot.
   ctest:
     name: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
     needs: [dev-image, assets-lookup, remote-build]
@@ -781,7 +781,9 @@ jobs:
           export NATRON_TEST_STALL_LOG_DIR="$PWD/ctest-logs/stall-shard${SHARD}"
           mkdir -p ctest-logs "$NATRON_TEST_STALL_LOG_DIR"
           rc=0
+          step_start=$(date +%s)
           tools/ci/local/test.sh ctest "$PRESET" 2>&1 | tee "ctest-logs/ctest-shard${SHARD}.log" || rc=$?
+          main_run_seconds=$(( $(date +%s) - step_start ))
           # Every seed runs even after a failure, so one dispatch reports all of them; the leg
           # fails if any run did.
           for seed in ${SHUFFLE_SEEDS//,/ }; do
@@ -789,6 +791,30 @@ jobs:
             GTEST_SHUFFLE=1 GTEST_RANDOM_SEED="$seed" tools/ci/local/test.sh ctest "$PRESET" 2>&1 \
               | tee "ctest-logs/ctest-shard${SHARD}-seed${seed}.log" || rc=$?
           done
+          # A step the timeout kills never gets here; this is for the shards that finish close to it.
+          elapsed_seconds=$(( $(date +%s) - step_start ))
+          cap_seconds=$(( STEP_TIMEOUT_MINUTES * 60 ))
+          if (( elapsed_seconds * 4 > cap_seconds * 3 )); then
+            echo "::warning::Test shard $SHARD used $(( elapsed_seconds / 60 )) of $STEP_TIMEOUT_MINUTES min"
+          fi
+          shard_log="ctest-logs/ctest-shard${SHARD}.log"
+          predicted=$(sed -nE "s/.*ctest-costs\.py: shard ${SHARD}\/[0-9]+: [0-9]+ tests, predicted ([0-9]+) s.*/\1/p" "$shard_log" | head -n1) || true
+          {
+            echo "### Test shard $SHARD timing"
+            echo
+            echo "- Step elapsed: $(( elapsed_seconds / 60 )) of $STEP_TIMEOUT_MINUTES min"
+            echo "- Main run: ${main_run_seconds} s, predicted from recorded costs: ${predicted:-unknown} s"
+            echo
+            echo "Slowest tests in the main run:"
+            echo
+            awk '
+              /Test +#[0-9]+: / && /[0-9.]+ sec/ {
+                for (i = 1; i < NF; i++) if ($i ~ /^#[0-9]+:$/) { name = $(i + 1); break }
+                if (!(name in seen)) { seen[name] = 1; print $(NF - 1), name }
+              }' "$shard_log" | sort -rn | head -n 5 | while read -r secs name; do
+              echo "- \`$name\`: $secs s"
+            done
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
           exit "$rc"
 
       # The GL suites skip and pass when no GL context can be made; REQUIRE_GL turns that into a

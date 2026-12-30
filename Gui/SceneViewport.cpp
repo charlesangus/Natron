@@ -150,6 +150,8 @@
 #include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -274,6 +276,7 @@
 #include "Gui/SelectionEngine.h"
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/WindowPresentPace.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -319,6 +322,9 @@ const int kScopedDrawBusyMs = 15;
 const std::chrono::milliseconds kFenceWatchInterval(1);
 // The longest a render thread job that has waited for the stage lock gives way to a compose.
 const std::chrono::milliseconds kComposeYieldLimit(50);
+// The longest a Storm frame on a software rasterizer waits for the window repaints queued before it.
+// About one repaint and swap of the main window there, and short next to the frame itself.
+const std::chrono::milliseconds kWindowPresentPaceLimit(30);
 // The longest a frame waits after the compose that asked for it for that compose's swap, which a
 // window not shown on screen never does.
 const int kFrameStartFallbackMs = 50;
@@ -1592,6 +1598,20 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<U64> absorbedEditCount { 0 };
     std::atomic<U64> absorbedLoadEditCount { 0 };
     std::atomic<std::size_t> absorbedParamsKey { 0 };
+    // The stage counts the Storm engine was last sent the stage's edits at, by applyStageEdits(),
+    // its filters reading prims as of then until the next; unknown with no engine.
+    std::atomic<bool> hydraStageKnown { false };
+    std::atomic<U64> hydraEditCount { 0 };
+    std::atomic<U64> hydraLoadEditCount { 0 };
+    // A sync left the editor's edits for after the next applyStageEdits(), which then calls
+    // stageEditsHeldListener.
+    std::atomic<bool> stageEditsHeld { false };
+    std::mutex stageEditsHeldListenerMutex;
+    std::function<void()> stageEditsHeldListener;
+    // A sync threw: the next sync edits even a stage it finds synced, and the next render makes
+    // another engine, Hydra having seen an unknown part of the edit.
+    std::atomic<bool> syncFailed { false };
+    std::atomic<bool> engineDiscardOwed { false };
 
     // Draw state deltas from the main thread, queued because applying one sends Hydra notices that
     // it must not wait for. drawRules is what a filter on a new engine starts from. drawMutex is
@@ -3273,15 +3293,49 @@ struct SceneViewportRenderer::Implementation {
             // The engine's Hgi goes with it, collecting as it does.
             section.collectWith(nullptr);
             discardFailedEngine(what.empty() ? std::string("unknown exception") : what);
+        } else {
+            noteHydraTookStage();
         }
 
         return !failed;
+    }
+
+    // Needs stageMutex. Only Storm's engine merges the editor's geometry scene index in.
+    void noteHydraTookStage()
+    {
+        if (!sceneStage || !RenderDelegates::isStorm(rendererId)) {
+            return;
+        }
+        hydraEditCount = sceneStage->getEditCount();
+        hydraLoadEditCount = sceneStage->getLoadEditCount();
+        hydraStageKnown = true;
+        if (stageEditsHeld.exchange(false)) {
+            std::function<void()> listener;
+            {
+                std::lock_guard<std::mutex> lock(stageEditsHeldListenerMutex);
+                listener = stageEditsHeldListener;
+            }
+            if (listener) {
+                listener();
+            }
+        }
+    }
+
+    /**
+     * Needs stageMutex. Whether the stage was edited since the Storm engine was last sent its edits.
+     * A notice of the geometry scene index then has the filters read, at the paths it names, the
+     * prims the stage's scene index still holds, which those edits may have expired.
+     **/
+    bool hydraLagsStage() const
+    {
+        return hydraStageKnown && sceneStage && ((sceneStage->getEditCount() != hydraEditCount) || (sceneStage->getLoadEditCount() != hydraLoadEditCount));
     }
 
     void forgetEngineInstance()
     {
         engineInstanceId.clear();
         texturesOwed = false;
+        hydraStageKnown = false;
     }
 
     // Needs stageMutex and a current GL context, before the frame's first render.
@@ -3441,6 +3495,13 @@ struct SceneViewportRenderer::Implementation {
             setEngineDeferred(false);
 
             return false;
+        }
+        if (engineDiscardOwed.exchange(false) && engine) {
+            retireEngine();
+            forgetEngineInstance();
+            engineHeld = false;
+            backgroundFrame.imageKept = false;
+            aovFrame.valid = false;
         }
         if (engine) {
             if (engineSelectionDirty) {
@@ -7504,6 +7565,29 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
                                  std::string* error,
                                  U64 serial)
 {
+    std::string what;
+    try {
+        return syncStage(payload, frame, framesPerSecond, error, serial);
+    } catch (const std::exception& e) {
+        what = e.what();
+    } catch (...) {
+    }
+    _imp->syncFailed = true;
+    _imp->engineDiscardOwed = true;
+    if (error) {
+        *error = "The scene could not be synced: " + (what.empty() ? std::string("unknown exception") : what);
+    }
+
+    return false;
+}
+
+bool
+SceneViewportRenderer::syncStage(const ScenePayload& payload,
+                                 double frame,
+                                 double framesPerSecond,
+                                 std::string* error,
+                                 U64 serial)
+{
     std::string runtimeError;
 
     if (!SceneOps::checkUsdRuntime(&runtimeError)) {
@@ -7549,7 +7633,7 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
             const Implementation::Span span(_imp.get(), "prepareSharedEdits");
             editor->prepareSharedEdits(*_imp->sceneStage);
         }
-        unchanged = _imp->sceneStage && _imp->sceneStage->isValid() && _imp->loadRulesMade && (_imp->shown == !payload.isEmpty())
+        unchanged = !_imp->syncFailed && _imp->sceneStage && _imp->sceneStage->isValid() && _imp->loadRulesMade && (_imp->shown == !payload.isEmpty())
             && !((serial != 0) && (serial > _imp->previewClearAfter.load())) && _imp->sceneStage->isSyncedTo(staged)
             && (_imp->sceneStage->getEditCount() == _imp->stageEditCount) && !(editor && editor->hasPendingEdits());
     }
@@ -7609,6 +7693,14 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         StageChangePaths changes(_imp->sceneStage->getStage());
         // A layer of the stack refreshed in place leaves the stack as it is: sync() edits nothing.
         const bool editedOutside = _imp->sceneStage->getEditCount() != _imp->stageEditCount;
+        // The scene index goes first, while Hydra's prims are the stage's; with the stage edited
+        // since Hydra took it, the editor waits for the next render to send that edit.
+        const bool hydraLagged = _imp->hydraLagsStage();
+        bool indexEdited = false;
+        bool indexRenderChanged = false;
+        if (editor && !hydraLagged) {
+            indexEdited = editor->editSceneIndex(*_imp->sceneStage, &indexRenderChanged);
+        }
         if (_imp->sceneStage->sync(staged)) {
             // An edit of the render settings prims alone restarts nothing here: what of it the
             // render takes, the active prim's settings for its renderer, reaches it through
@@ -7618,14 +7710,21 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         restart = restart || editedOutside;
         bool renderChanged = false;
         bool edited = false;
-        if (editor) {
+        if (editor && hydraLagged) {
+            _imp->stageEditsHeld = true;
+        } else if (editor) {
             const Implementation::Span span(_imp.get(), "editStage");
             edited = editor->editStage(*_imp->sceneStage, &renderChanged);
         }
-        if (edited) {
+        const bool stageMoved = _imp->hydraLagsStage();
+        if (edited || indexEdited) {
             _imp->sceneStage->noteLayerEdit();
             // Guide-purpose prims never reach the final render.
-            restart = restart || renderChanged;
+            restart = restart || (edited && renderChanged) || (indexEdited && indexRenderChanged);
+        }
+        if (indexEdited && !edited && !stageMoved && _imp->hydraStageKnown) {
+            // The edit counted is the scene index's alone, which Hydra has had.
+            _imp->noteHydraTookStage();
         }
         if (framesPerSecond > 0.) {
             _imp->frame = frame;
@@ -7637,6 +7736,7 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         _imp->timeCodesPerSecond = metadata.timeCodesPerSecond;
         _imp->shown = !payload.isEmpty();
         _imp->stageEditCount = _imp->sceneStage->getEditCount();
+        _imp->syncFailed = false;
     }
     if (restart) {
         _imp->progressive->invalidate();
@@ -7651,7 +7751,31 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
 }
 
 bool
-SceneViewportRenderer::refreshStageEdits()
+SceneViewportRenderer::refreshStageEdits(bool* failed)
+{
+    if (failed) {
+        *failed = false;
+    }
+    std::string what;
+    try {
+        return refreshEditor();
+    } catch (const std::exception& e) {
+        what = e.what();
+    } catch (...) {
+    }
+    if (failed) {
+        *failed = true;
+    }
+    _imp->syncFailed = true;
+    _imp->engineDiscardOwed = true;
+    // No sync reports it: the next paint takes it as a render's error.
+    _imp->setRenderErrorCopy("The scene could not be synced: " + (what.empty() ? std::string("unknown exception") : what));
+
+    return false;
+}
+
+bool
+SceneViewportRenderer::refreshEditor()
 {
     const std::lock_guard<std::mutex> syncLock(_imp->syncMutex);
     const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
@@ -7683,18 +7807,30 @@ SceneViewportRenderer::refreshStageEdits()
         if (!_imp->sceneStage || !_imp->sceneStage->isValid()) {
             return false;
         }
+        if (_imp->hydraLagsStage()) {
+            // As in syncScene(): the edits wait for the next render to send the stage's.
+            _imp->stageEditsHeld = true;
+
+            return false;
+        }
         const bool editedOutside = _imp->sceneStage->getEditCount() != _imp->stageEditCount;
+        bool indexRenderChanged = false;
+        const bool indexEdited = editor->editSceneIndex(*_imp->sceneStage, &indexRenderChanged);
         bool edited = false;
         {
             const Implementation::Span span(_imp.get(), "editStage");
             edited = editor->editStage(*_imp->sceneStage, &renderChanged);
         }
-        if (!edited) {
+        const bool stageMoved = _imp->hydraLagsStage();
+        if (!edited && !indexEdited) {
             return false;
         }
         _imp->sceneStage->noteLayerEdit();
         _imp->stageEditCount = _imp->sceneStage->getEditCount();
-        renderChanged = renderChanged || editedOutside;
+        if (!edited && !stageMoved && _imp->hydraStageKnown) {
+            _imp->noteHydraTookStage();
+        }
+        renderChanged = (edited && renderChanged) || (indexEdited && indexRenderChanged) || editedOutside;
     }
     if (renderChanged) {
         _imp->progressive->invalidate();
@@ -9050,12 +9186,22 @@ void
 SceneViewportRenderer::stopBackgroundFrame()
 {
     ++_imp->backgroundStops;
+    WindowPresentPace::wake();
 }
 
 void
 SceneViewportRenderer::cancelBackgroundFrame()
 {
     ++_imp->backgroundCancels;
+    WindowPresentPace::wake();
+}
+
+bool
+SceneViewportRenderer::isBackgroundFrameCalledOff() const
+{
+    const Implementation::BackgroundFrame& frame = _imp->backgroundFrame;
+
+    return (_imp->backgroundCancels != frame.cancels) || (_imp->backgroundStops != frame.stops) || (_imp->exclusiveWaiting > 0);
 }
 
 bool
@@ -12251,6 +12397,14 @@ SceneViewportRenderer::setRefineListener(const std::function<void()>& listener)
     std::lock_guard<std::mutex> lock(_imp->refineListenerMutex);
 
     _imp->refineListener = listener;
+}
+
+void
+SceneViewportRenderer::setStageEditsHeldListener(const std::function<void()>& listener)
+{
+    std::lock_guard<std::mutex> lock(_imp->stageEditsHeldListenerMutex);
+
+    _imp->stageEditsHeldListener = listener;
 }
 
 void
@@ -16969,6 +17123,7 @@ struct SceneViewport::Implementation {
         bool quit = false;
         // Jobs posted and not yet over, the one running included.
         std::atomic<int> outstanding { 0 };
+        std::atomic<bool> stopping { false };
         // Under mutex.
         SceneRenderPaintGate paintGate;
         // When a compose first kept the job running from starting. Render thread.
@@ -17179,11 +17334,14 @@ struct SceneViewport::Implementation {
             if (!thread.joinable()) {
                 return;
             }
+            stopping = true;
+            WindowPresentPace::wake();
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 quit = true;
             }
             changed.notify_one();
+            const WindowPresentPace::MainThreadBlocked blocked;
             thread.join();
         }
     };
@@ -17523,6 +17681,8 @@ struct SceneViewport::Implementation {
     // The frame running renders no pass, so work queued behind it waits no longer than a grade and
     // the selection pass.
     bool backgroundFrameTintOnly = false;
+    // Every frame's wait for the windows on software GL, for a test that times seeks to tell it from the frame's own cost.
+    double paceWaitMs = 0.;
     // Draw changes posted to the render thread and not yet taken in there.
     int drawJobsQueued = 0;
     // A renderer switch posted to the render thread, whose engine it drops, has not come back. The
@@ -17637,6 +17797,8 @@ struct SceneViewport::Implementation {
         std::mutex doneMutex;
         std::condition_variable doneChanged;
         bool done = false;
+
+        const WindowPresentPace::MainThreadBlocked blocked;
 
         // The main thread paints nothing while it waits, so the paints need no hold.
         renderLoop->post([&]() {
@@ -18614,6 +18776,14 @@ SceneViewport::SceneViewport(QWidget* parent)
 
             return imp->quit || imp->hasPending;
         };
+        const std::function<bool()> quitting = [imp]() {
+            std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+            return imp->quit;
+        };
+        // The lens maps of the projections the stage resolved at the last sync, which only its
+        // composition finds.
+        LiveTextureSourceList lensMaps;
         for (;;) {
             ScenePayload payload;
             U64 serial = 0;
@@ -18657,29 +18827,69 @@ SceneViewport::SceneViewport(QWidget* parent)
                 std::string error;
                 bool ok;
                 imp->renderer.setSyncEvaluatedFor(loadSet, reach);
-                if (liveTextures.empty()) {
+                const bool hasLiveTextures = !liveTextures.empty();
+                const std::function<bool()> superseded = [imp, &payload]() {
+                    std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+                    return imp->quit || (imp->hasPending && !imp->pending.isSameStack(payload));
+                };
+                // A prepare waiting for a pinned node would otherwise hold back every newer
+                // request and quit, which make this one stale.
+                bool stale = false;
+                const std::function<bool()> imagesAborted = [&newerRequest, &stale]() {
+                    stale = stale || newerRequest();
+
+                    return stale;
+                };
+                // The plates and the lens maps together, as a prepare holds only its own textures
+                // for the frame on screen. A stage that keeps its projections, as at a new frame,
+                // finds their maps before it draws them. A map that has to be loaded again is given
+                // up for a newer scene, and with the plates once they are.
+                LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, hasLiveTextures ? imagesAborted : quitting, [&stale, &superseded]() { return stale || superseded(); });
+                if (stale) {
+                    std::lock_guard<std::mutex> lock(imp->queueMutex);
+                    if ((framingId != 0) && (imp->pendingFramingId == 0)) {
+                        imp->pendingFramingId = framingId;
+                        imp->pendingFramingSelection.swap(framingSelection);
+                    }
+                    imp->pendingPivot = imp->pendingPivot || pivot;
+                    continue;
+                }
+                if (!hasLiveTextures) {
                     ok = imp->renderer.syncScene(payload, &error, serial);
                 } else {
-                    // A prepare waiting for a pinned node would otherwise hold back every newer
-                    // request and quit, which make this one stale.
-                    bool superseded = false;
-                    LiveTextureStore::instance().prepare(liveTextures, frame, [&newerRequest, &superseded]() {
-                        superseded = superseded || newerRequest();
-
-                        return superseded;
-                    });
-                    liveTextures.clear();
-                    if (superseded) {
-                        std::lock_guard<std::mutex> lock(imp->queueMutex);
-                        if ((framingId != 0) && (imp->pendingFramingId == 0)) {
-                            imp->pendingFramingId = framingId;
-                            imp->pendingFramingSelection.swap(framingSelection);
-                        }
-                        imp->pendingPivot = imp->pendingPivot || pivot;
-                        continue;
-                    }
                     ok = imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial);
                 }
+                lensMaps.clear();
+                std::vector<SceneLensMaps::Request> pendingLensMaps;
+                const std::function<void()> readLensMaps = [&]() {
+                    imp->renderer.readStage([&lensMaps, &pendingLensMaps](const SceneStage* stage) {
+                        if (stage) {
+                            lensMaps = stage->getProjectionLensMaps();
+                            pendingLensMaps = stage->getPendingLensMaps();
+                        }
+                    });
+                };
+                if (ok) {
+                    readLensMaps();
+                }
+                // Loaded here, where nothing of the stage is held and paints go on, then the same
+                // scene is synced again for its projections to find them. A newer scene cancels the
+                // load at once; the same scene at another frame only between two maps, or playback
+                // would cancel a load longer than a frame for ever.
+                if (!pendingLensMaps.empty() && SceneLensMapBake::loadMapsNearestLast(pendingLensMaps, frame, superseded, newerRequest)) {
+                    imp->renderer.setSyncEvaluatedFor(loadSet, reach);
+                    ok = hasLiveTextures ? imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial) : imp->renderer.syncScene(payload, &error, serial);
+                    if (ok) {
+                        readLensMaps();
+                    }
+                }
+                // Outside the stage's lock, before the view hears of the sync, with the plates
+                // again so they stay held beside the maps.
+                if (!lensMaps.empty()) {
+                    LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, quitting, superseded);
+                }
+                liveTextures.clear();
                 const QString qerror = QString::fromStdString(error);
                 // The first framing lands with the sync, so the first frame drawn is framed.
                 const SceneViewportRenderer::FrameBounds bounds = (!ok || imp->renderer.isFramed()) ? SceneViewportRenderer::FrameBounds() : imp->renderer.computeFrameBounds(std::vector<std::string>(), imp->renderer.getTimeCode());
@@ -18717,13 +18927,17 @@ SceneViewport::SceneViewport(QWidget* parent)
                     matchedRules = rules;
                 }
             }
-            if (stageEdit && !sync && imp->renderer.refreshStageEdits()) {
+            bool editFailed = false;
+            if (stageEdit && !sync && imp->renderer.refreshStageEdits(&editFailed)) {
                 imp->postToView([this]() {
                     if (_imp->renderer.dropMissingLookThroughCamera()) {
                         fallBackToFreeView();
                     }
                     update();
                 });
+            } else if (editFailed) {
+                // The error waits for a paint to take it.
+                imp->postToView([this]() { update(); });
             }
             if (framingId != 0) {
                 const SceneViewportRenderer::FrameBounds bounds = imp->renderer.computeFrameBounds(framingSelection, imp->renderer.getTimeCode());
@@ -18733,6 +18947,14 @@ SceneViewport::SceneViewport(QWidget* parent)
                 imp->renderer.computeFrameBounds(std::vector<std::string>(), imp->renderer.getTimeCode());
             }
         }
+    });
+    // The editor's edits a sync held back for a render come as a stage edit.
+    _imp->renderer.setStageEditsHeldListener([imp = _imp.get()]() {
+        {
+            std::lock_guard<std::mutex> lock(imp->queueMutex);
+            imp->pendingStageEdit = true;
+        }
+        imp->queueChanged.notify_one();
     });
     // A progressive render's new frame repaints.
     _imp->renderer.setRefineListener([this, imp = _imp.get()]() {
@@ -18795,6 +19017,7 @@ SceneViewport::~SceneViewport()
     _imp->renderer.watchLivePaint(std::function<void()>());
     _imp->drawStates.reset();
     _imp->renderer.setRefineListener(std::function<void()>());
+    _imp->renderer.setStageEditsHeldListener(std::function<void()>());
     _imp->geoDisplay->setMeshListener(std::function<void()>());
     _imp->geoDisplay->setServedVolumeListener(std::function<void()>());
     _imp->geoDisplay->setUVLabelListener(std::function<void()>());
@@ -19657,6 +19880,22 @@ epochMs()
 {
     return std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
+
+// Whether the viewer whose tab holds view is playing. Main thread.
+bool
+viewerIsPlaying(const QWidget* view)
+{
+    for (const QWidget* w = view->parentWidget(); w; w = w->parentWidget()) {
+        if (const ViewerTab* tab = dynamic_cast<const ViewerTab*>(w)) {
+            const ViewerInstance* viewer = tab->getInternalNode();
+            const RenderEnginePtr engine = viewer ? viewer->getRenderEngine() : RenderEnginePtr();
+
+            return engine && engine->isDoingSequentialRender();
+        }
+    }
+
+    return false;
+}
 } // anonymous namespace
 
 void
@@ -19708,8 +19947,15 @@ SceneViewport::startBackgroundFrame()
     frame.tintOnly = _imp->backgroundFrameTintOnly;
     _imp->runningFrameView = frame.view;
     _imp->runningFrameStopped = false;
+    const bool paced = WindowPresentPace::isEnabled() && WindowPresentPace::framePaces(frame.tintOnly, viewerIsPlaying(this));
     Implementation::RenderLoop* loop = _imp->renderLoop.get();
-    _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame]() {
+    _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame, paced]() {
+        double paceWaitMs = 0.;
+        if (paced) {
+            const std::chrono::steady_clock::time_point paceStart = std::chrono::steady_clock::now();
+            WindowPresentPace::awaitWindows(kWindowPresentPaceLimit, [imp, loop]() { return loop->stopping.load() || imp->renderer.isBackgroundFrameCalledOff(); });
+            paceWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - paceStart).count();
+        }
         const double startMs = epochMs();
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         const unsigned long long loadEditsBefore = imp->renderer.getDrawFilterStats().absorbedLoadEdits;
@@ -19739,10 +19985,12 @@ SceneViewport::startBackgroundFrame()
         finished.tookInLoad = (finishedStats.absorbedLoadEdits != loadEditsBefore);
         finished.live = imp->renderer.getLiveStamp();
         finished.budgetBoxes = imp->renderer.getRenderedBudgetBoxes();
-        const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart]() {
+        const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart, paceWaitMs]() {
             if (rendered) {
                 publishStormFrame(this, startMs, costMs, passes, fillCompleteAtStart);
             }
+            _imp->paceWaitMs += paceWaitMs;
+            setProperty("natronScenePaceWaitMs", _imp->paceWaitMs);
             const bool shown = fence && (generation == _imp->renderContextGeneration) && _imp->usesRenderThread;
             if (shown) {
                 Implementation::PresentFrame submitted = finished;

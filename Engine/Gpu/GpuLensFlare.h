@@ -338,6 +338,7 @@ struct GpuLensFlareRasterPass {
     float minFootprint = 1.f;
     uint32_t reserved0 = 0;
     uint32_t reserved1 = 0;
+    uint32_t reserved2 = 0;
 };
 static_assert(sizeof(GpuLensFlareRasterPass) == 80);
 

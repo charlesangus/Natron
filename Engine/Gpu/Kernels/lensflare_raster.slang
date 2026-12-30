@@ -56,6 +56,7 @@ struct RasterPass
     float minFootprint;
     uint reserved0;
     uint reserved1;
+    uint reserved2;
 };
 [[vk::push_constant]] ConstantBuffer<RasterPass> pass;
 

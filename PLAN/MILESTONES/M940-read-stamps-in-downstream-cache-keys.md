@@ -65,3 +65,4 @@ Acceptance sketch:
 ## Decisions
 - 2026-12-29 — Animated, expression and binding-driven paths keep per-launch keys: a key cannot list the files each frame names without evaluating them.
 - 2026-12-29 — Elaborated at claim (consultant); bug confirmed on main 65851c8230 (`RFVSet::appendNodeContentHash` still folds `sessionStamp()`).
+- 2026-12-29 — Implemented in 7ebce78189 (f58-set-stamps, uncompiled; gated with F58). A Set is a keyed overlay when its input reads one of its declared project variables and has upstream path files, or when its input has keyed Sets of its own (so farther Sets' stamps carry through). Test (c) checks only the context key: rewriting the project path's file legitimately changes the Read's own node hash. The nested-Set test uses two Sets of the same variable. Risk to watch at the gate: the extra key is still behind `renderContextsInUse()` on some paths, so a fresh launch's first render could key differently.

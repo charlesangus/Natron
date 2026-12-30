@@ -480,8 +480,9 @@ ShaderViewRender::initializeKnobs()
     shape->setName(kShaderViewParamShape);
     shape->setHintToolTip(tr("What the shader is shown on. Tile is a flat square filling the image, showing a "
                              "value or pattern exactly at each pixel. Sphere and Shader Ball show it on a "
-                             "curved surface. Lit, the Shader Ball stands on a checkered ground and has a "
-                             "grey core, which keep their own neutral look."));
+                             "curved surface; the Shader Ball is the ASWF Standard Shader Ball. Lit, it stands on a "
+                             "checkered ground and shows its grey core, base and subsurface bars, which keep their "
+                             "own neutral look."));
     shape->populateChoices(std::vector<ChoiceOption> {
         ChoiceOption(kShaderViewShapeTile, tr("Tile").toStdString(), ""),
         ChoiceOption(kShaderViewShapeSphere, tr("Sphere").toStdString(), ""),

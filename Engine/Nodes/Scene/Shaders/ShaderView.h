@@ -86,9 +86,9 @@ NATRON_NAMESPACE_ENTER
  *
  * Each output of the viewed node is a layer named by its port, and the Output node's connected
  * surface terminals are a layer each, drawn by the terminal's own renderer. The Color layer is the
- * output setViewedNode() names, with alpha the shape's coverage; a lit Shader Ball also stands on a
- * ground disc with a grey core inside, both in fixed neutral materials, so its alpha covers the
- * ground too. A render draws only the layers
+ * output setViewedNode() names, with alpha the shape's coverage; a lit Shader Ball also shows the
+ * ball's core, base and bars and stands on a ground disc, all in a fixed neutral material, so its
+ * alpha covers them too. A render draws only the layers
  * asked for, one Hydra render per output, as each output is its own material.
  *
  * What keeps the picture from being what was asked for is one persistent message on this node, naming

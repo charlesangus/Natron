@@ -1659,21 +1659,16 @@ isolatedGhostBox(const NodePtr& node,
     return ghostBox(planes[0].pixels, kGhostFrame);
 }
 
-NodePtr
-isolatingNode(const char* lensId,
+void
+isolateGhosts(const NodePtr& node,
+              const char* lensId,
               double x,
               double y)
 {
-    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_LENSFLARE), PLUGIN_MAJOR_NATRON_LENSFLARE);
-    if (!node) {
-        return node;
-    }
     makeQuick(node);
     EXPECT_TRUE(setKnobValue(node, "lens", std::string(lensId)));
     EXPECT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { x, y }));
     EXPECT_TRUE(setKnobValues(node, kLensFlareParamIsolateGhost, { 1. }));
-
-    return node;
 }
 
 } // namespace
@@ -1687,8 +1682,9 @@ TEST_F(NativeLensFlareTest, AnamorphicGhostsAreElongatedAndSphericalOnesRound)
         const char* const anamorphic = "Panavision/c50-50mm-t2.3";
         const double x = kGhostFrame.width() / 2. + 80.;
         const double y = kGhostFrame.height() / 2. + 50.;
-        NodePtr node = isolatingNode(anamorphic, x, y);
+        NodePtr node = makeNode();
         ASSERT_TRUE(node != nullptr);
+        isolateGhosts(node, anamorphic, x, y);
         const std::vector<int> ghosts = brightestGhosts(anamorphic, x, y, 6);
         ASSERT_FALSE(ghosts.empty());
         int lit = 0;
@@ -1707,8 +1703,9 @@ TEST_F(NativeLensFlareTest, AnamorphicGhostsAreElongatedAndSphericalOnesRound)
         const char* const spherical = "Classic Designs/dgauss50";
         const double x = kGhostFrame.width() / 2.;
         const double y = kGhostFrame.height() / 2.;
-        NodePtr node = isolatingNode(spherical, x, y);
+        NodePtr node = makeNode();
         ASSERT_TRUE(node != nullptr);
+        isolateGhosts(node, spherical, x, y);
         int measured = 0;
         for (const int ghost : brightestGhosts(spherical, x, y, 6)) {
             SCOPED_TRACE(ghost);

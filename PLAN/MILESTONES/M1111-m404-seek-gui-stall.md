@@ -52,10 +52,10 @@ Follow-up from M1015 - Gate Flakes Round 3. With the kept-frame sync fixed (a226
   - size: M
   - depends: M1111.P1.T2
 
-- [ ] M1111.P2.T6 Keep Storm frames from blocking main-thread presents on software GL
-  - files: Gui/SceneViewport.cpp (render thread ~15200; fence/compose ~16214, 17795, 23075), Tests/gui/m404_geo_solver.py
-  - approach: first A/B the cause cheaply (one GUI-only --from-run rerun with the skydome pass off or LP_NUM_THREADS=1 via the env file). Then fix: (b) skip HdxSkydomeTask when no dome light needs it, the cheap llvmpipe cost cut; and/or (a) pace render-thread submits while a main-thread repaint is pending, so Storm does not queue a frame ahead of the window swap. Keep the 100 ms bound.
-  - verify: m404's stall log shows no main-thread stall >= 50 ms with glXSwapBuffers in [seek] or [cancel]; native gap under 100 ms; m404 passes in the gate.
+- [ ] M1111.P2.T6 Pace Storm frames behind pending window repaints on software GL
+  - files: Gui/SceneViewport.cpp (render-thread job start, ~16999-17140, 17700-17760), Gui/SceneRenderPaintGate.h, the top-level window repaint hook it needs
+  - approach: on software GL only (llvmpipe/softpipe detected from the GL renderer string), before the render thread starts a Storm frame, wait while a top-level window repaint/present is pending, up to a cap (~30 ms) so renders are never starved; GPU path unchanged. The skydome pass is not the cost (it only clears when there is no dome light).
+  - verify: syntax-check; gate m404 [seek] and [cancel] pass at 100 ms with no main-thread glXSwapBuffers stall >= 100 ms in the stall log; scene GUI scripts and ctest green.
   - size: L
 
 **Verification gate:** P1: one GUI-only rerun from an existing build. Fix: one remote gate with `--gui Tests/gui/m404_geo_solver.py`; [seek] and [cancel] stall checks pass at 100 ms on the first try, no StallMonitor stall >= 100 ms in either section.
@@ -63,3 +63,4 @@ Follow-up from M1015 - Gate Flakes Round 3. With the kept-frame sync fixed (a226
 ## Decisions
 - Claimed 2026-12-27 by natron-executor-4 after M1015 merged. The [seek] heartbeat window spans the jump, the 3 s cook and the seek back, so the 119 ms gap is not yet attributed; existing StallMonitor (Gui/StallMonitor.h) and the native MainHeartbeat are used to attribute it on CI before any fix.
 - 2026-12-29 attribution (P1.T2, diag run 52130774642, 153/153 pass, max 61 ms in checked windows): every main-thread stall >= 50 ms in [seek] and [cancel] is the GUI thread in state S waiting in glXSwapBuffers (QWidgetRepaintManager::paintAndFlush -> QRhi::endFrame -> gallium cond_wait), while the NatronSceneRndr thread runs a Storm frame (UsdImagingGLEngine::Render -> HdxSkydomeTask / HdSt_RenderPass -> HgiGL submit) in the same llvmpipe rasterizer. natronSceneMainWaitMaxMs stayed 0 (no Natron lock). 90–98 ms swap-wait stalls recur through the whole log, so the 100–145 ms CI failures are that distribution's tail. P2.T1–T4 dropped; new P2.T6. Bound stays 100 ms: these are real blocks, not preemption.
+- 2026-12-29 (user): fix by pacing Storm frames behind pending window repaints on software GL only, with a cap; not a test-only llvmpipe tweak and not a cheaper/different viewer draw. (b) skydome skip was wrong: HdxSkydomeTask only clears AOVs without a dome light and must stay first in the graph.

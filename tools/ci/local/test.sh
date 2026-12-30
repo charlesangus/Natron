@@ -449,6 +449,13 @@ case "${SUBCOMMAND}" in
         }
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
+        EXCLUDED_COUNT_FILE="${BUILD_DIR}/Testing/Temporary/ctest-excluded.count"
+        rm -f "${EXCLUDED_COUNT_FILE}"
+        if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
+            # summary.sh runs outside the container, where ctest may not exist, so the count is recorded here.
+            ctest -N -L "${NATRON_CTEST_LABEL_EXCLUDE}" 2>/dev/null \
+                | sed -n 's/^Total Tests: \([0-9][0-9]*\).*/\1/p' > "${EXCLUDED_COUNT_FILE}" || true
+        fi
         RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"
         rm -f "${RETRIED_LIST}" "${BUILD_DIR}/Testing/Temporary/ctest-rerun-stdout.log" "${BUILD_DIR}/Testing/Temporary/ctest-rerun-passed.log"
         if [[ "${CTEST_JOBS}" -eq 1 ]]; then

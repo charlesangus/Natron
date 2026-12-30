@@ -161,7 +161,7 @@ USDRenderSettings::initializeKnobs()
     overrideShutter->setHintToolTip(tr("Replaces the render camera's shutter with Shutter Open and Shutter Close, for every "
                                        "renderer. The render camera is the Camera knob's; with none chosen and Make Active off, it is the "
                                        "camera of the settings prim the input scene makes active, else the input scene's first camera, "
-                                       "which a USDRender then renders through (a render product's own camera is not followed); with none chosen and "
+                                       "which a USDRender without an active settings prim renders through (a render product's own camera is not followed); with none chosen and "
                                        "Make Active on, nothing is overridden, since a USDRender then fails on the prim's missing "
                                        "camera. A camera node after this one has the last word."));
     overrideShutter->setDefaultValue(false);

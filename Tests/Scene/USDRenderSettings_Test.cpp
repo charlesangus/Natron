@@ -1722,6 +1722,7 @@ TEST_F(USDRenderSettingsTest, WithAnActivePrimNamingNoInputCameraTheShutterOverr
         ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close)) << path;
         EXPECT_DOUBLE_EQ(-0.25, open) << path;
         EXPECT_DOUBLE_EQ(0.25, close) << path;
+        EXPECT_FALSE(bool(stage->GetPrimAtPath(SdfPath("/World/Missing")))) << path;
     }
     EXPECT_FALSE(node->hasPersistentMessage());
 }

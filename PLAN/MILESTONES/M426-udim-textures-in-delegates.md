@@ -17,17 +17,17 @@ M343 - Live Textures In Delegates, an F9 member).
 
 ## Phase 426.1: Delegates
 
-- [ ] M426.P1.T1 — Tile-patterned shared-memory names
+- [x] M426.P1.T1 — Tile-patterned shared-memory names
   - files: `Engine/Nodes/Scene/LiveTextureSharedMemory.{h,cpp}`, `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp`, `Tests/Scene/LiveTexture_Test.cpp`
   - approach: name tile files `natron-<session>-<hash(set URI)>.<tile>.natron`. For a `<UDIM>` URI the filter holds every declared tile (stand-ins included) and rewrites `file` to the same name with `<UDIM>` in the tile's place; unchanged tiles can be hard-linked into a new set version's name instead of copied. Single textures keep their current name; Storm's path is unchanged. Today `filterNetwork` looks up the whole set URI, finds no single buffer and shows the set magenta.
   - verify: gtest — substituting each declared tile for `<UDIM>` opens a file holding that tile's pixels; two sets share no file prefix; Storm's UDIM golden still matches.
   - size: M
-- [ ] M426.P1.T2 — UDIM live textures in Cycles
+- [x] M426.P1.T2 — UDIM live textures in Cycles
   - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp`, `Tests/Scene/USDRenderCycles_Test.cpp`, golden `CyclesUdimTiles.f32`
   - approach: in the Cycles branch of the filter, set a `tiles` `VtIntArray` parameter of the declared tiles next to the `alpha_type` override. hdCycles maps parameters onto sockets by name (`src/hydra/material.cpp`), converts int arrays (`node_util.cpp`), and `ImageTextureNode`'s `tiles` socket makes `add_image` substitute `%04d` (`src/scene/image.cpp`). There is no fork change.
   - verify: a two-tile CPU golden shows both tiles; a failed tile renders magenta with the store's warning; Storm's UDIM golden still matches.
   - size: M
-- [ ] M426.P1.T3 — UDIM live textures in MoonRay
+- [x] M426.P1.T3 — UDIM live textures in MoonRay
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp`, golden `MoonRayUdimTiles.f32`; `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp` only if needed
   - approach: first read UdimTexture at the pinned `moonray/moonray` submodule commit (`tools/ci/local/deps/pins-image.json`). hdMoonray passes a `<UDIM>` path straight to `ImageMap.texture`. T1's per-set names should be enough; patch only if MoonRay needs more.
   - verify: a two-tile CPU golden shows both tiles; two UDIM sets in one scene don't pick up each other's tiles.
@@ -39,3 +39,4 @@ M343 - Live Textures In Delegates, an F9 member).
 
 - 2026-12-17: freshness check (opus consultant, natron-executor-5). Cycles needs no fork patch, because hdCycles already maps a `tiles` int-array parameter onto `ImageTextureNode`. Shared-memory names become per set and per tile, so `<UDIM>` substitution works in both delegates. The claim was handed back because M311's code is not on main until F11 - Texture Painting lands. UDIM files on disk (Read-based) never reach Cycles' `tiles` either, which is separate scope for the inbox.
 - 2026-12-29: freshness check (natron-executor-7). F11 - Texture Painting has landed, so M311's UDIM code is on main; `filterNetwork` and the `alpha_type` override are still in `LiveTextureSceneIndex.cpp`. Tasks unchanged.
+- 2026-12-29: P1.T1–T3 committed as 8d4df95234 on milestone/m426-udim-textures-in-delegates. T1 also changed `LiveTextureStore.{h,cpp}` (new `getHeldTiles`, hard-linked reused tiles). T3: MoonRay's UdimTexture at the pin globs the per-set prefix, so no MoonRay-side change was needed. Goldens are recorded by the gate.

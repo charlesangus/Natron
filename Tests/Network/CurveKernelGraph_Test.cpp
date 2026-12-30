@@ -687,6 +687,7 @@ TEST_F(CurveKernelGraphTest, CurveViewerTakesAKernelGraph)
     ASSERT_TRUE(network != nullptr);
     const NodePtr viewer = network->getCurveViewerNode();
     ASSERT_TRUE(bool(viewer));
+    viewer->disconnectInput(0);
 
     EXPECT_EQ(Node::eCanConnectInput_ok, viewer->canConnectInput(_graph, 0));
     ASSERT_TRUE(viewer->connectInput(_graph, 0));

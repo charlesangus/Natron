@@ -357,11 +357,14 @@ protected:
         appPTR->clearAllCaches();
         out->delegateWarnings = warnings.messages();
         if (!rendered || (planes.size() != 1) || (planes[0].pixels.size() != (std::size_t)_size * (std::size_t)_size * 4)) {
-            // The wait has no timeout, so a false return is the render finishing, never a stall;
-            // an empty error string means renderRoI failed or was aborted without a message.
+            // The wait has no timeout, so a false return is the render finishing, never a stall.
             std::ostringstream why;
             why << (rendered ? std::string("the render returned") : std::string("renderRoI failed")) << " after " << elapsedMs << " ms (the helper waits with no timeout); ";
-            why << "error string: " << (error.empty() ? std::string("(none; the render was aborted or failed without a message)") : error) << "; ";
+            if (!rendered) {
+                why << "error string: " << (error.empty() ? std::string("(none; the render was aborted or failed without a message)") : error) << "; ";
+            } else if (!error.empty()) {
+                why << "error string: " << error << "; ";
+            }
             why << planes.size() << " plane(s)";
             if (planes.size() == 1) {
                 why << " of " << planes[0].pixels.size() << " values, expected " << (std::size_t)_size * (std::size_t)_size * 4;

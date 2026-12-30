@@ -58,7 +58,10 @@ public:
      * @brief Every CG iteration records a whole V-cycle, a few hundred dispatches at the default
      * sweeps, and a software device under load can take seconds over each. Bounding the iterations
      * a fenced wait covers keeps a slow device inside the wait's limit; the dispatches, and so the
-     * results, are the same as one command buffer per read.
+     * results, are the same as one command buffer per read. chargeWork() alone does not bound it:
+     * it counts threads, not dispatches, and never ends a buffer below 2^24 threads, while these
+     * dispatches are small enough that their fixed cost on a software device dominates, so a
+     * buffer at that floor can hold several iterations.
      **/
     static constexpr int kIterationsPerWait = 1;
 

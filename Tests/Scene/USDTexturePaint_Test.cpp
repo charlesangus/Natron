@@ -8451,16 +8451,15 @@ protected:
         return snapshot;
     }
 
-    // One line for a stroke: each commit-adoption counter and the store's rewrite counters that moved
-    // since before, so a failing comparison shows a refused adoption or a catch-up paint.
+    // One line labelled `label`: the delta of each commit-adoption and store rewrite counter against
+    // `before`, so a failing comparison shows a refused adoption or a catch-up paint.
     static void appendStrokeDiag(std::string* diag,
-                                 const char* run,
-                                 int stroke,
+                                 const std::string& label,
                                  const AdoptSnapshot& before)
     {
         const AdoptSnapshot after = snapshotAdopt();
         std::ostringstream line;
-        line << run << " stroke " << stroke << ":";
+        line << label << ":";
         const auto delta = [&line](const char* name, quint64 was, quint64 now) {
             if (now != was) {
                 line << " " << name << "+" << (now - was);
@@ -8506,10 +8505,11 @@ protected:
         for (int i = 0; i < count; ++i) {
             const AdoptSnapshot before = snapshotAdopt();
             stroke(scene, i);
-            ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000)) << "stroke " << i;
+            const bool strokeSynced = pumpUntil([&]() { return synced(scene); }, 30000);
             if (diag) {
-                appendStrokeDiag(diag, "synchronous", i, before);
+                appendStrokeDiag(diag, "synchronous stroke " + std::to_string(i), before);
             }
+            ASSERT_TRUE(strokeSynced) << "stroke " << i << (diag ? "\n" + *diag : std::string());
         }
         readStored(scene, stored);
         renderStraight(scene, rendered);
@@ -8625,6 +8625,7 @@ TEST_F(USDTexturePaintSyncTest, StrokesLaidWhileThePenUpSyncRunsLayAsASynchronou
     std::string diag;
     paintSynchronously(referenceDir, kStrokes, &expectedStored, &expectedRendered, &diag);
     ASSERT_FALSE(HasFatalFailure());
+    EXPECT_EQ(0u, differences(expectedStored, expectedRendered)) << diag;
 
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -8637,12 +8638,16 @@ TEST_F(USDTexturePaintSyncTest, StrokesLaidWhileThePenUpSyncRunsLayAsASynchronou
     for (int i = 0; i < kStrokes; ++i) {
         const AdoptSnapshot before = snapshotAdopt();
         stroke(scene, i);
-        ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000)) << "stroke " << i;
+        const bool strokeLanded = pumpUntil([&]() { return landed(scene); }, 30000);
+        appendStrokeDiag(&diag, "penUpSync stroke " + std::to_string(i), before);
+        ASSERT_TRUE(strokeLanded) << "stroke " << i << "\n"
+                                  << diag;
         expectSyncOwed(scene);
-        appendStrokeDiag(&diag, "penUpSync", i, before);
     }
-    ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
-    appendStrokeDiag(&diag, "penUpSync total", kStrokes, beforeStrokes);
+    const bool allSynced = pumpUntil([&]() { return synced(scene); }, 30000);
+    appendStrokeDiag(&diag, "penUpSync total", beforeStrokes);
+    ASSERT_TRUE(allSynced) << "the last pen-up sync\n"
+                           << diag;
     EXPECT_EQ(replays, scene.effect->getDirectReplayCount()) << "each stroke carried on from the pages held";
 
     Tiles stored;

@@ -587,9 +587,12 @@ protected:
         return n;
     }
 
-    // Renders until done says the refinement is where it should be and the render drew its
-    // converged frame, the delegate fails, or the time is up. True if both held.
-    bool refineUntil(const std::function<bool(const SceneViewportRenderer::RefineStatus&)>& done)
+    // Renders until done says the refinement is where it should be and, unless midway, the render
+    // drew its converged frame; or until the delegate fails or the time is up. True if both held.
+    // render() reports a delegate's frame drawn only once the refinement converged, so a refinement
+    // checked midway is judged by its status alone.
+    bool refineUntil(const std::function<bool(const SceneViewportRenderer::RefineStatus&)>& done,
+                     bool midway = false)
     {
         _watchdog.setPhase("refineTo");
         const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(120);
@@ -601,7 +604,7 @@ protected:
 
                 return false;
             }
-            if (drawn && done(_renderer.getRefineStatus())) {
+            if ((drawn || midway) && done(_renderer.getRefineStatus())) {
                 return true;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -2178,8 +2181,9 @@ TEST_F(SceneViewportStorm, ASwitchDuringRefinementResetsTheStatusAndTheFrame)
             setRenderer(kRenderDelegateCyclesId);
             ASSERT_TRUE(refineUntil([](const SceneViewportRenderer::RefineStatus& status) {
                 return status.active && !status.converged && (status.frames >= 2) && (status.samples >= 2) && (status.drawnSamples >= 2);
-            })) << "round "
-                << round << ": Cycles did not refine";
+            },
+                                    true))
+                << "round " << round << ": Cycles did not refine";
             const SceneViewportRenderer::RefineStatus cycles = _renderer.getRefineStatus();
 
             setRenderer(target);
@@ -2196,8 +2200,9 @@ TEST_F(SceneViewportStorm, ASwitchDuringRefinementResetsTheStatusAndTheFrame)
             } else {
                 EXPECT_TRUE(refineUntil([this, &target](const SceneViewportRenderer::RefineStatus& status) {
                     return status.active && (status.frames >= 1) && (status.drawnSamples >= 1) && (_renderer.getActiveRendererId() == target);
-                })) << "round "
-                    << round << ": " << target << " drew no frame of its own";
+                },
+                                        true))
+                    << "round " << round << ": " << target << " drew no frame of its own";
             }
             EXPECT_EQ(target, _renderer.getActiveRendererId()) << "round " << round;
             EXPECT_TRUE(_renderer.getRendererError().empty()) << _renderer.getRendererError();

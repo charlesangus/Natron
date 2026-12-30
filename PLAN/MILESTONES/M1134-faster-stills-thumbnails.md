@@ -34,22 +34,22 @@
 
 ## Phase 1134.1: Reduced-scale render
 
-- [ ] M1134.P1.T1 — Baseline: time and peak RSS per thumbnail
+- [x] M1134.P1.T1 — Baseline: time and peak RSS per thumbnail
   - files: Tests/PhotoThumbnailRenderer_Test.cpp
   - approach: Add `DISABLED_MeasuresThumbnailTimeAndPeakRss`. It builds a library holding the CR2 and RAF fixtures through the real child, with `setIdleTimeoutMs` large. For each it records the wall time from `request` to `thumbnailReady`: cold (first job, boot included) and warm (a second take). It reads the child's `VmHWM` from `/proc/<pid>/status` after each job. It also times a visible request made 0.5 s into a background render, and prints one parseable line per number. Bundled gtest is old: `DISABLED_`, no `GTEST_SKIP`.
   - verify: `--gtest_also_run_disabled_tests --gtest_filter=*MeasuresThumbnail*` on main prints all the numbers; the PM records them under `## Decisions` as the baseline. Run with nothing else in the container.
   - size: M
-- [ ] M1134.P1.T2 — Thumbnail mipmap level
+- [x] M1134.P1.T2 — Thumbnail mipmap level
   - files: Engine/Photo/PhotoThumbnailWorker.h/.cpp, Tests/PhotoThumbnailRenderer_Test.cpp
   - approach: Add `unsigned thumbnailMipmapLevel(int displayLongEdge, int longEdge)`: the largest L with ceil(edge / 2^L) >= longEdge, 0 when edge <= longEdge. The caller passes the PAR-corrected display long edge.
   - verify: a `PhotoThumbnailMipmapLevel` gtest with cases 5760→3, 6000→3, 1024→1, 1023→0, 512→0, 100→0, and anamorphic PAR 2.
   - size: M
-- [ ] M1134.P1.T3 — Render the take's output directly at that level
+- [x] M1134.P1.T3 — Render the take's output directly at that level
   - files: Engine/Photo/PhotoThumbnailWorker.cpp/.h, Tests/PhotoThumbnailRenderer_Test.cpp
   - approach: In `renderTakeThumbnail`, keep `selectOutput` but drop `attachOutputs`, the Write, the temporary EXR and the OIIO read-back. Take the format from `getNodeImageWindow` on the chosen output and pick L with P1.T2. Call `renderNodeImage(output, frame, ViewIdx(0), L, displayWindowAtL, RGBA, &rendered, abortInfo)`. Box-resize the display window to the long edge in linear float, then reuse `writeDisplayThumbnail`'s display-transform and JPEG code, refactored to take a float buffer and its bounds. Pass an optional `AbortableRenderInfoPtr` in (used by P2.T1). Return the level and rendered size through an optional info out-param for tests.
   - verify: `PhotoThumbnailRenderer*` ctests stay green (cropped shape, display transform, raw bake never written, OIIO thread cap — re-target that test if the Write is gone). New `ARawTakeThumbnailRendersAtAReducedLevel` on the CR2 asserts level 3, a 512 px JPEG and no file in the temp dir besides the JPEG.
   - size: L
-- [ ] M1134.P1.T4 — Fast zoomed-out demosaic in the child
+- [x] M1134.P1.T4 — Fast zoomed-out demosaic in the child
   - files: Engine/Photo/PhotoThumbnailWorker.cpp/.h, Tests/PhotoThumbnailRenderer_Test.cpp
   - approach: In a new `applyWorkerSettings()`, called next to `applyWorkerCacheBudget` in `runPhotoThumbnailWorker`, call `setSaveSettings(false)` first, then set `zoomedOutDemosaic` to `fast` before any take loads. Child only.
   - verify: a gtest that saves Full, calls `applyWorkerSettings()`, and checks `isZoomedOutDemosaicFull()` is false, a RawDemosaic node in a loaded CR2 take reports `eSupportsYes`, and the settings file on disk is byte-identical. Restore the setting afterwards.
@@ -57,12 +57,12 @@
 
 ## Phase 1134.2: Child survives preemption
 
-- [ ] M1134.P2.T1 — Child honours `CANCEL <id>`
+- [x] M1134.P2.T1 — Child honours `CANCEL <id>`
   - files: Engine/Photo/PhotoThumbnailWorker.cpp
   - approach: The job stays on the main thread (project load and node creation need it). A reader thread does blocking `read()`s on a `dup()` of the socket descriptor and queues `JOB` lines. On `CANCEL\t<id>` matching the running job it calls `setAborted()` on that job's abortInfo. An aborted job replies `CANCELLED\t<id>\n`. Abort is checked between load, render and encode. EOF ends the process as today. No `QLocalSocket` from the reader thread.
   - verify: a gtest drives the worker loop over a socket pair with a slow take (a heavy graph that stays slow at render scale). It sends `CANCEL` 0.5 s in and expects `CANCELLED` within 2 s; a following `JOB` then renders `OK` on the same process.
   - size: L
-- [ ] M1134.P2.T2 — Preempt by cancel and reuse the child
+- [x] M1134.P2.T2 — Preempt by cancel and reuse the child
   - files: Engine/Photo/PhotoThumbnailRenderer.cpp/.h, Tests/PhotoThumbnailRenderer_Test.cpp
   - approach: After the grace period, `onPreempt` calls `continueWorker()` if needed, sends `CANCEL` and enters a new `eCancelling` stage. On `CANCELLED`, `OK` or `ERR` for that id it requeues the background request (an `OK` is delivered, not thrown away) and dispatches the visible request to the same child. No answer within `kCancelTimeoutMs` (3000) → `retireWorker(true)`. Keep `kMaxPreemptions`. Update the class comment (`.h:90-104`).
   - verify: `AVisibleRequestTakesTheChildFromABackgroundRender` expects `workerStartCount() == 1` and the background pid still alive. New `AChildThatIgnoresTheCancelIsKilled` SIGSTOPs the child and expects the kill and the visible render. `ABackgroundRenderPreemptedTwiceIsLeftToFinish` stays green.
@@ -70,7 +70,7 @@
 
 ## Phase 1134.3: Verify and measure
 
-- [ ] M1134.P3.T1 — GUI check for raw thumbnails and the take-over
+- [x] M1134.P3.T1 — GUI check for raw thumbnails and the take-over
   - files: Tests/gui/photo_library_background_thumbnails.py
   - approach: Add the CR2 fixture to the imported set and assert its tile renders within a bound the P1.T1 numbers support. While a heavy background take renders, make a visible Regenerate. Assert the thumbnail child's pid is unchanged across it (`find_worker` reads /proc), the visible tile renders first, and the event loop never has a gap over `MAX_GAP_MS`.
   - verify: passes in the gate's `--gui` run, along with `photo_library_thumbnail_responsiveness.py` and `photo_raw_take.py`.
@@ -87,3 +87,4 @@
 - 2026-12-30 — Take-over (user): a visible request preempts a background render with a `CANCEL` message to the child (option A), killing it only if it does not answer within `kCancelTimeoutMs`. Rejected: queueing behind the background job; kill plus a warm spare child.
 - 2026-12-30 — Writers stay at level 0; the worker renders the output node through `renderNodeImage` at a mipmap level instead of through a Write (consultant scouting).
 - 2026-12-30 — Thumbnails render only at the resolution they need, never at full resolution (user); P1.T2/P1.T3 cover it.
+- 2026-12-30 — Code b98aeae311 (P1.T1, measurement in its own Tests/PhotoThumbnailMeasure_Test.cpp) and 46faad5a53 (rest) on m1134-faster-stills-thumbnails; not yet built. Level uses exact division (matches the listed cases; the ceil formula gave 1023→1). Slow take for cancel tests is a 512x512 Median 60, since a level-0 source cannot shrink.

@@ -30,7 +30,7 @@ Let the user pick a group in the project and run it on each viewer's image befor
 
 ## Phase 1017.1: Engine
 
-- [ ] M1017.P1.T1 — Add the ViewerProcessInput node
+- [x] M1017.P1.T1 — Add the ViewerProcessInput node
   - files: new Engine/Nodes/Color/ViewerProcessInput.{h,cpp,reg.inc}; new Tests/Native/ViewerProcessInput_Test.cpp; Tests CMake list
   - approach:
     - A native source node (NativeEffectBase, see Engine/Nodes/README.md and NativeEffectBase.h's worked example).
@@ -40,7 +40,7 @@ Let the user pick a group in the project and run it on each viewer's image befor
   - verify: ctest ViewerProcessInput_Test: identity output equals the input; the gain entry scales it; changing the input or gain entry changes the hash while the upstream hash stays fixed; no entry gives black plus a warning.
   - size: L
 
-- [ ] M1017.P1.T2 — Viewer renders the chosen process as its root
+- [x] M1017.P1.T2 — Viewer renders the chosen process as its root
   - files: Engine/ViewerInstance.{h,cpp} (getRenderViewerArgsAndCheckCache ~4622-4721, setupMinimalUpdateViewerParams ~3949-4034, buildViewerFrameGraph ~2278-2300, FrameKey ~5696-5710, cleanHash ~4602); Engine/ViewerHandoff*/ViewerGpuProcess* if the root assumption breaks; Engine/Project.cpp colour page (the project default knob); Tests/ViewerDisplayTransform_Test.cpp
   - approach:
     - Add knobs `viewerProcess` (label "Viewer Process", choices "None" plus groups containing a ViewerProcessInput, default "Project Default"), `processOutput` ("Process Output") and `gainOrder` ("Gain Order"). Add a project knob `viewerProcess` (label "Viewer Process").
@@ -52,7 +52,7 @@ Let the user pick a group in the project and run it on each viewer's image befor
   - verify: ctest ViewerDisplayTransform_Test new cases: the A and B inputs give different keys; a gain change with Before Process re-renders the process only (upstream cache hit); After Process redraws without a render; Display Encoded skips the view; no process matches the old output bit-exactly.
   - size: L
 
-- [ ] M1017.P1.T3 — Picker and pixel info read the pre-process image
+- [x] M1017.P1.T3 — Picker and pixel info read the pre-process image
   - files: Engine/ViewerInstance.cpp (last rendered image ~7425); Gui/ViewerGL.cpp (picker ~6023-6068); Tests/ViewerDisplayTransform_Test.cpp
   - approach:
     - While a process is active, keep the active input's image for the displayed frame and tile set next to the process output. Take it from the scheduler's intermediate result, not from a second render.
@@ -61,13 +61,13 @@ Let the user pick a group in the project and run it on each viewer's image befor
   - verify: ctest: with a process that multiplies by 2, the picked value equals the input value, not the doubled one; with no process the picked value equals the drawn value.
   - size: M
 
-- [ ] M1017.P1.T4 — Rename tracking and missing-process banner
+- [x] M1017.P1.T4 — Rename tracking and missing-process banner
   - files: Engine/ViewerInstance.cpp; Engine/Project.cpp; the node-rename notification path (find where node-name knobs follow renames, e.g. grep for `onNodeNameChanged` or the expression rename fixer); Tests/ViewerDisplayTransform_Test.cpp
   - approach: Store the group's script name. Follow renames on the viewer and project knobs. On deletion, or when the group no longer contains a ViewerProcessInput, fall back to no process and raise the viewer warning banner (M326's warning path) naming the missing process.
   - verify: ctest: renaming the group updates the knob; deleting it gives "None" plus the banner text.
   - size: M
 
-- [ ] M1017.P1.T5 — Export-facing ViewerProcess API
+- [x] M1017.P1.T5 — Export-facing ViewerProcess API
   - files: new Engine/ViewerProcess.{h,cpp}; Engine/CMakeLists.txt; Tests/ViewerProcess_Test.cpp
   - approach: `ViewerProcess::resolve(ViewerInstance*)` returns the root node, encoded flag and gain order. `ViewerProcess::buildRenderContext(...)` returns the context a writer render needs to run the same process over a given input. Use them from T2 so the viewer and exports share one resolver.
   - verify: ctest ViewerProcess_Test: resolve matches the viewer's knobs (including Project Default); a writer-style render through buildRenderContext matches the viewer's process output for the same input.
@@ -75,7 +75,7 @@ Let the user pick a group in the project and run it on each viewer's image befor
 
 ## Phase 1017.2: GUI
 
-- [ ] M1017.P2.T1 — Viewer toolbar controls and creation actions
+- [x] M1017.P2.T1 — Viewer toolbar controls and creation actions
   - files: Gui/ViewerTab*.cpp (toolbar, next to the display/view menus); Gui/NodeGraph menus for "Wrap Selection"; new Tests/gui/viewer_process.py
   - approach:
     - Add a Viewer Process menu: the process list, a Process Output toggle, a Gain Order toggle, "New Viewer Process" (creates a Group with ViewerProcessInput → Output) and "Wrap Selection as Viewer Process".
@@ -88,7 +88,7 @@ Let the user pick a group in the project and run it on each viewer's image befor
 
 ## Phase 1017.3: Docs
 
-- [ ] M1017.P3.T1 — Viewer process docs and tooltips
+- [x] M1017.P3.T1 — Viewer process docs and tooltips
   - files: new docs/design/viewer-process.md; docs/cache-invalidation/viewer-and-timeline.md; Engine/Nodes/Color/docs/ViewerProcessInput.md; knob tooltips from P1 and P2
   - approach:
     - Explain the order: gain (when Before Process) → process → OCIO view (skipped when Display Encoded) → gamma.
@@ -105,3 +105,4 @@ Let the user pick a group in the project and run it on each viewer's image befor
 - 2026-12-23 — Per-viewer choice with a project default; only groups that contain a ViewerProcessInput can be chosen; the picker shows pre-process values; gain order is a viewer knob (user).
 - 2026-12-23 — Lands first on its own PR; the ODT route is re-evaluated afterwards (user; `DECISIONS/2026-12-23-open-display-transform-integration.md`).
 - 2026-12-29 — (user) M1017 - Viewer Process Node taken by natron-executor-1 to unblock F64 - Display Rendering And Print; it ships to main on its own PR.
+- 2026-12-29 — All tasks implemented in f77bd6b2b5 (milestone/m1017-viewer-process-node). With Gain After Process the order is process → gain → view (skipped when Display Encoded) → gamma, because the viewer shader applies gain before the view transform. The viewer stores the process group's full name so a nested process stays distinct. Known limits: with only a GPU texture the picker reads the drawn image; New Viewer Process from the toolbar is two undo steps.

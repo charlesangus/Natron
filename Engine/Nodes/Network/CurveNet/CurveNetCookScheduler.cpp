@@ -340,6 +340,16 @@ struct Task {
 
 typedef std::shared_ptr<Task> TaskPtr;
 
+// A dependency may hold the last reference to a deleted node, so its tasks go to a list the
+// caller keeps until it has left its loop over the tasks.
+static void
+releaseAwaited(Task& task,
+               std::vector<TaskPtr>& released)
+{
+    released.insert(released.end(), task.awaited.begin(), task.awaited.end());
+    task.awaited.clear();
+}
+
 struct Failure {
     std::string error;
     int count = 0;
@@ -941,6 +951,7 @@ void
 CurveNetCookScheduler::Implementation::collectFinished()
 {
     // Released last, outside the loop: a node may go with its task.
+    std::vector<TaskPtr> released;
     std::vector<TaskPtr> finished;
 
     for (std::vector<TaskPtr>::iterator it = tasks.begin(); it != tasks.end();) {
@@ -957,7 +968,7 @@ CurveNetCookScheduler::Implementation::collectFinished()
         const bool marked = task->node->getHashMarkCount() != task->marks;
         Record* const record = taskRecord(task);
         task->collected = true;
-        task->awaited.clear();
+        releaseAwaited(*task, released);
         if (record) {
             record->task.reset();
         }
@@ -1005,6 +1016,7 @@ CurveNetCookScheduler::Implementation::submitPublishedDependents()
         }
     }
 
+    std::vector<TaskPtr> released;
     std::vector<JobPtr> superseded;
     std::vector<JobPtr> ready;
     for (const TaskPtr& task : waiting) {
@@ -1028,14 +1040,14 @@ CurveNetCookScheduler::Implementation::submitPublishedDependents()
         // result is shown the same way.
         if (unpublished || (!shownOnly && (task->node->getContentHash() != task->hash))) {
             task->retired = true;
-            task->awaited.clear();
+            releaseAwaited(*task, released);
             superseded.push_back(task->job);
             if (Record* const record = taskRecord(task)) {
                 record->task.reset();
             }
             continue;
         }
-        task->awaited.clear();
+        releaseAwaited(*task, released);
         task->againstShown = shownOnly;
         task->leftRunning = task->leftRunning || shownOnly;
         ready.push_back(task->job);
@@ -1425,6 +1437,7 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
 void
 CurveNetCookScheduler::Implementation::retireUnwanted()
 {
+    std::vector<TaskPtr> released;
     std::vector<JobPtr> unwanted;
 
     for (const TaskPtr& task : tasks) {
@@ -1432,7 +1445,7 @@ CurveNetCookScheduler::Implementation::retireUnwanted()
             continue;
         }
         task->retired = true;
-        task->awaited.clear();
+        releaseAwaited(*task, released);
         unwanted.push_back(task->job);
         if (Record* const record = taskRecord(task)) {
             record->task.reset();
@@ -1447,13 +1460,14 @@ CurveNetCookScheduler::Implementation::cancelByUser(const NodePtr& node)
     if (!node || stopped) {
         return;
     }
+    std::vector<TaskPtr> released;
     std::vector<JobPtr> jobs;
     for (const TaskPtr& task : tasks) {
         if ((task->node != node) || task->retired) {
             continue;
         }
         task->retired = true;
-        task->awaited.clear();
+        releaseAwaited(*task, released);
         jobs.push_back(task->job);
         if (Record* const record = taskRecord(task)) {
             record->task.reset();

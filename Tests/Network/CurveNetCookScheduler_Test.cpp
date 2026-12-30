@@ -532,9 +532,9 @@ protected:
 
     // Idle with no job of the node left unfinished. A cook superseded or cancelled does not count
     // as cooking, yet until it returns it may still evaluate an expression and so change the
-    // node's hash, which a refresh then cooks for. A job counts from its submission, before its
-    // cook starts, until after its cook has returned and every change it made is posted, so
-    // draining the event loop once none is left leaves the scheduler at its final state.
+    // node's hash, which a refresh then cooks for. A job counts from the moment it is made, while
+    // it waits for its inputs, until after its cook has returned and every change it made is
+    // posted, so draining the event loop once none is left leaves the scheduler at its final state.
     bool isSettled(const NodePtr& node)
     {
         if (CurveNetCookScheduler::unfinishedCooksOf(effectOf(node), false) != 0) {

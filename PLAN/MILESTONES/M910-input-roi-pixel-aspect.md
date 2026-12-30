@@ -62,3 +62,4 @@ Origin: the M366 - Mixed Pixel Aspect Tiles audit (`docs/pixel-aspect.md`, rows 
 ## Decisions
 
 - 2026-12-16 — Test first, fix only on failure: the M366 audit calls T1 "suspect, not the reported bug" and no multi-ratio node was seen concatenating (natron-executor-3, inbox).
+- 2026-12-29 — `transformInputRois` / `getRegionsOfInterest_public` read clip ratios from metadata instead of taking a `par` argument (input side = input clip's ratio, source side = chain source's). RR7's identity split runs only during paint strokes, where no multi-ratio node takes part; it is correct as written (the canonical intersection converts at the node's own ratio), so P1.T2/P2.T2 close with no code change.

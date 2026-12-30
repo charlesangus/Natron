@@ -47,3 +47,4 @@ Reproducer: `PixelAspectSameRatioTest.GoldenNoRenderScaleAtMipmap1` (`Tests/Nati
 ## Decisions
 
 - 2026-12-17 — Recommended fix: serve across the flag rather than drop it from the key, since the flag still separates exact entries of nodes that render at full scale (inbox offered both; planner pick, change at review if the test in T3 disagrees).
+- 2026-12-29 — T1 implemented (uncommitted, f58-pixel-aspect). A warm level-1 render now reads the source's level-0 entry and box-downscales it, as same-flag finer entries already are served; a cold level-1 render point-samples the noisy ParitySource, so warm-vs-cold bit equality can't hold. T2/T3 compare the warm result with a box downscale of the level-0 render (the served data) instead of a cold level-1 render, and still require zero source runs. The device-tier lookups in `Engine/RenderScheduler.cpp` (~1542, ~1655) get the same serving across the flag.

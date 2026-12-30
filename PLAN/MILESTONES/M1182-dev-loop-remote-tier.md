@@ -56,7 +56,7 @@ Suites are the `--tests` regex plus every suite defined in a test source the bra
 
 ## Phase 1182.2: The quick remote job
 
-- [ ] M1182.P2.T1 — Add `--target` to the local build script
+- [x] M1182.P2.T1 — Add `--target` to the local build script
   - files: tools/ci/local/build.sh (option parsing around line 115, the ninja/cmake build call, header)
   - approach: Accept `--target <name>`, repeatable, and pass the names to the build step as `cmake --build <dir> --target a b`, or the ninja equivalent the script uses. Without it, nothing changes.
   - verify: `tools/ci/local/build.sh fast --tests --target Tests` in the devshell builds `build/fast/Tests/Tests` and leaves the app binary untouched (mtime unchanged). Without `--target`, the full build is unchanged.

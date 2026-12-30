@@ -45,6 +45,7 @@
 
 #define kUSDProjectUVParamCamera "camera"
 #define kUSDProjectUVParamCameraPath "cameraPath"
+#define kUSDProjectUVParamLens "lens"
 #define kUSDProjectUVParamPrimPattern "primPattern"
 #define kUSDProjectUVParamProjection "projection"
 #define kUSDProjectUVParamPlane "plane"
@@ -130,8 +131,9 @@ public:
     /**
      * @brief Starts listing every camera of the camera scene (the Camera input's, else the Scene
      * input's) at the current frame for the camera menu, then Camera Path when none of them has
-     * it.
-     * The menu keeps its entries until applyCameraMenu() fills it with the job's result, which
+     * it, and the lenses of the camera Camera Path names (the first camera when empty) for the
+     * Lens menu.
+     * The menus keep their entries until applyCameraMenu() fills them with the job's result, which
      * the job queues to the main thread when it ends; a later refresh supersedes it. The search
      * runs on a worker, on the load set of the viewer showing the node (nothing loaded when none
      * does), and the menu ends with a row counting the unloaded branches not searched, when
@@ -141,7 +143,7 @@ public:
     std::shared_ptr<SceneMenuJob> refreshCameraMenu();
 
     /**
-     * @brief Fills the camera menu from job, unless a later refresh superseded it or it is not
+     * @brief Fills the camera and Lens menus from job, unless a later refresh superseded it or it is not
      * done. Returns whether it did. Main thread.
      **/
     bool applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job);
@@ -178,8 +180,10 @@ private:
     // Greys out the knobs the chosen projection does not read.
     void refreshProjectionKnobs();
 
-    // The format the UVs map the camera's aperture to, as a width over height in square pixels.
-    double getFormatAspect() const;
+    // The format the UVs map the camera's aperture to, in pixels, and its pixel aspect ratio.
+    void getFormat(double* width,
+                   double* height,
+                   double* par) const;
 
     // Defined where USD is included.
     struct Settings;
@@ -188,6 +192,7 @@ private:
     std::unique_ptr<Implementation> _imp;
 
     SceneCameraPathKnobs _camera;
+    KnobChoiceWPtr _lens;
     PrimSelector _primPattern;
     KnobChoiceWPtr _projection;
     KnobChoiceWPtr _plane;

@@ -50,6 +50,7 @@
 
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
@@ -565,16 +566,32 @@ SceneStage::getPayload() const
 }
 
 bool
+SceneStage::needsProjectionSync() const
+{
+    if (!_pendingLensMaps.empty()) {
+        return true;
+    }
+
+    return (_forgottenLensFailures != SceneLensMapBake::getForgottenFailures())
+        && std::any_of(_unresolvedProjections.begin(), _unresolvedProjections.end(), [](const SceneProjectionCameras::Unresolved& projection) { return !projection.lensError.empty(); });
+}
+
+bool
 SceneStage::isSyncedTo(const ScenePayload& payload) const
 {
-    return _stage && (payload.getMetadata() == _metadata)
+    return _stage && !needsProjectionSync() && (payload.getMetadata() == _metadata)
         && (SceneOps::getExpressionVariables(SceneOps::getExplicitMetadata(payload)) == _expressionVariables)
         && (SceneOps::getSubLayerPaths(payload) == _subLayerPaths) && sameConfig(SceneOps::getStageConfig(payload), _config);
 }
 
 bool
-SceneStage::sync(const ScenePayload& payload)
+SceneStage::sync(const ScenePayload& payload,
+                 const std::function<bool()>& stop,
+                 bool* stopped)
 {
+    if (stopped) {
+        *stopped = false;
+    }
     const utilityProfile::Scope timed(utilityProfile::Stage::SceneStageSync);
     if (!_stage) {
         return false;
@@ -593,11 +610,24 @@ SceneStage::sync(const ScenePayload& payload)
         // Same layers, possibly through another payload object: keep the new one, which holds
         // the same layers.
         _payload = payload;
-        if (!configChanged) {
+        const bool projectionsStale = needsProjectionSync();
+        if (!configChanged && !projectionsStale) {
             return false;
         }
-        _config = config;
-        applyConfig();
+        bool edited = false;
+        if (configChanged) {
+            _config = config;
+            applyConfig();
+            edited = true;
+        }
+        if (projectionsStale) {
+            const U64 digest = _projectionsDigest;
+            syncProjections();
+            edited = edited || (_projectionsDigest != digest);
+        }
+        if (!edited) {
+            return false;
+        }
         ++_editCount;
 
         return true;
@@ -643,6 +673,16 @@ SceneStage::sync(const ScenePayload& payload)
             }
             lineageLayers.push_back(composed);
         }
+    }
+
+    // Not inside the change block: stopping partway through the transfers would leave lineage
+    // layers shared with other stages half-filled.
+    if (stop && stop()) {
+        if (stopped) {
+            *stopped = true;
+        }
+
+        return false;
     }
 
     {
@@ -707,6 +747,9 @@ void
 SceneStage::syncProjections()
 {
     _unresolvedProjections.clear();
+    _projectionLensMaps.clear();
+    _pendingLensMaps.clear();
+    _forgottenLensFailures = SceneLensMapBake::getForgottenFailures();
     const bool deferred = SceneOps::hasDeferredProjections(_payload);
     if (!deferred && (_projectionsDigest == 0)) {
         return;
@@ -717,7 +760,7 @@ SceneStage::syncProjections()
     if (!resolved) {
         return;
     }
-    const U64 digest = deferred ? SceneProjectionCameras::resolve(_stage, resolved, &_unresolvedProjections, _projectionsDigest) : 0;
+    const U64 digest = deferred ? SceneProjectionCameras::resolve(_stage, resolved, &_unresolvedProjections, &_projectionLensMaps, _projectionsDigest, SceneOps::getLiveTextures(_payload), &_pendingLensMaps) : 0;
     if (digest == _projectionsDigest) {
         return;
     }
@@ -729,6 +772,18 @@ const std::vector<SceneProjectionCameras::Unresolved>&
 SceneStage::getUnresolvedProjections() const
 {
     return _unresolvedProjections;
+}
+
+const LiveTextureSourceList&
+SceneStage::getProjectionLensMaps() const
+{
+    return _projectionLensMaps;
+}
+
+const std::vector<SceneLensMaps::Request>&
+SceneStage::getPendingLensMaps() const
+{
+    return _pendingLensMaps;
 }
 
 std::size_t
@@ -1841,10 +1896,15 @@ SceneStage::getLoadSet() const
 }
 
 bool
-SceneStage::applyLoadSet(const SceneLoadSetPtr& requested)
+SceneStage::applyLoadSet(const SceneLoadSetPtr& requested,
+                         const std::function<bool()>& stop,
+                         bool* stopped)
 {
     _appliedLoadSet = requested;
     _loadSetDriven = true;
+    if (stopped) {
+        *stopped = false;
+    }
     if (!_stage) {
         return false;
     }
@@ -1852,19 +1912,28 @@ SceneStage::applyLoadSet(const SceneLoadSetPtr& requested)
     bool edited = setMasks(requested ? requested->getMasks() : SceneLoadSet::Masks(), &rewalk);
     const SceneLoadSetPtr loadSet = SceneLoadSet::configure(_config, requested);
     const SceneLoadSetPtr before = (rewalk || _masks.variantFallbacks.empty()) ? SceneLoadSetPtr() : SceneOps::makeLoadSet(_stage->GetLoadRules());
-    const bool loadsEdited = SceneOps::applyLoadSet(_stage, loadSet.get());
+    bool wasStopped = false;
+    const bool loadsEdited = SceneOps::applyLoadSet(_stage, loadSet.get(), stop, &wasStopped);
     edited = edited || loadsEdited;
-    PXR_NS::SdfPathVector roots;
-    if (rewalk) {
-        roots.push_back(PXR_NS::SdfPath::AbsoluteRootPath());
-    } else if (loadsEdited && before) {
-        for (const std::string& path : SceneLoadSet::getChangedPaths(before.get(), loadSet.get())) {
-            if (PXR_NS::SdfPath::IsValidPathString(path)) {
-                roots.push_back(PXR_NS::SdfPath(path));
+    if (wasStopped) {
+        // Some of the load edits are in and some are not: the stage holds neither set.
+        _appliedLoadSet = getLoadSet();
+        if (stopped) {
+            *stopped = true;
+        }
+    } else {
+        PXR_NS::SdfPathVector roots;
+        if (rewalk) {
+            roots.push_back(PXR_NS::SdfPath::AbsoluteRootPath());
+        } else if (loadsEdited && before) {
+            for (const std::string& path : SceneLoadSet::getChangedPaths(before.get(), loadSet.get())) {
+                if (PXR_NS::SdfPath::IsValidPathString(path)) {
+                    roots.push_back(PXR_NS::SdfPath(path));
+                }
             }
         }
+        edited = refreshFallbacks(roots) || edited;
     }
-    edited = refreshFallbacks(roots) || edited;
     if (!edited) {
         return false;
     }

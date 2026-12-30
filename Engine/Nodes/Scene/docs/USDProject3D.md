@@ -85,7 +85,9 @@ Controls:
   ignores it, with a warning.
 - Crop: beyond the camera's frame the surface shows Outside, and inside it, where the
   image has no data, black. Off, the image's data beyond its format shows there, and
-  its edge pixels extend beyond that. A baked export cannot crop, so it shows the
+  its edge pixels extend beyond that. Through a lens, Crop on shows the plate only where
+  the lens puts a point inside the image's format; off, the image's data beyond its
+  format shows through the lens as well. A baked export cannot crop, so it shows the
   overscan, with a warning.
 - Clip Near Far: nearer than the camera's near plane or beyond its far one, the
   surface shows Outside. A baked export ignores it, with a warning.
@@ -96,6 +98,22 @@ Controls:
   USDRender.
 - Use Frame Hold, Frame Hold: project through the camera as it is at Frame Hold on
   every frame. The image still plays.
+- Lens: the lens the projection follows. Default is the camera's first lens; the
+  menu also lists the camera's other lenses by name. None projects through the ideal camera, with no distortion. With a lens the
+  projection is the plate as a camera with that lens saw it: points of the scene fall
+  where the lens put them on the plate, and where the lens has no position for a point,
+  or puts it beyond the plate (its format with Crop on, its data with Crop off), the
+  surface shows what lies outside the plate. A camera
+  without a lens distortion projects as None does. With Use Frame Hold on, the lens is
+  taken at Frame Hold, as the camera is. When the camera comes from downstream, the
+  lens is found on the camera there. The lens is baked internally into an undistort map
+  per lens sample, over the image's format, or with Crop off its data beyond the format
+  at every frame, and the overscan the lens needs to reach it; a lens given as maps
+  reaches only as far as its undistort map has positions with an alpha. So a lens
+  that does not change is baked once and a lens animated over time is baked once per
+  frame, without Use Frame Hold. A baked export (USDWrite's Export Live Textures) writes
+  the map beside the other live textures, and a projection baked to UVs carries the lens
+  in its UVs.
 
 There is no occlusion: the image falls on every face in the frustum, hidden ones
 included. Without an Image input the projection is black, with a warning. If the

@@ -250,6 +250,7 @@ USDLightLink remove1 reason: the number at the end of the script name is the rul
 USDLightLink reversed1 reason: the label names what the option does, reading the rule from the prims, which its short script name only implies, and the rule row's group shows the row number
 USDLightLink rule1 reason: the number at the end of the script name is the rule row's, which the label sets apart with a space
 USDLightLink type1 reason: the knob repeats once per rule row, so its script name ends in the row number, and the label leaves the number to the row's own group
+USDLensDistortion idistortScale reason: the name is the NatronLens schema attribute the knob is authored to, and the label keeps the map type's spelling IDistort
 USDMaterialSettings moonRay reason: the name is a camelCase group name; the label is the product spelling MoonRay, which no camelCase name reads as
 USDOpenPBR coat_ior reason: the name is the OpenPBR input token the knob is authored to; the label is the usual acronym IOR
 USDOpenPBR coat_ior_texture reason: the name is the OpenPBR input token the texture feeds, plus _texture; the label is the usual acronym IOR

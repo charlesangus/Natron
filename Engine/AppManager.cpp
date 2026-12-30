@@ -196,6 +196,7 @@
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
@@ -811,6 +812,10 @@ AppManager::loadFromArgs(const CLArgs& cl)
         if (!GeoLayers::registerPlugin(&geoLayerError)) {
             std::cerr << geoLayerError << std::endl;
         }
+        std::string lensSchemaError;
+        if (!SceneSchemas::registerLensSchema(&lensSchemaError)) {
+            std::cerr << lensSchemaError << std::endl;
+        }
     }
     // Every MaterialX backend must be registered before this, as it registers each renderer once.
     registerMtlxCyclesBackend();
@@ -949,6 +954,10 @@ AppManager::~AppManager()
     // started since from reaching the QApplication or Python torn down below.
     setTeardownStage("waiting for the scene queries of expressions");
     SceneCaches::shutDownExpressionQueries(5000);
+    // A stage built for a render that was cancelled still composes on its own thread, unlike
+    // the render threads waited for above.
+    setTeardownStage("stopping the scene query builds");
+    SceneCaches::stopQueryBuilds(5000);
 
     // What the closed projects let go of still uses OpenUSD, the caches and the plug-ins' libraries.
     setTeardownStage("closing the released scenes");

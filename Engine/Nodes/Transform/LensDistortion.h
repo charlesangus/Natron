@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -35,6 +38,10 @@
 #include "Engine/Nodes/Image/FilterKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
+#include "Engine/Nodes/Scene/SceneLensSource.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -50,94 +57,13 @@
 #define kLensDistortionParamOverscan "overscan"
 #define kLensDistortionParamCropToFormat "cropToFormat"
 #define kLensDistortionParamUseRoD "useSourceROD"
+#define kLensDistortionParamModelSource "modelSource"
+#define kLensDistortionParamCamera "camera"
+#define kLensDistortionParamCameraPath "cameraPath"
+#define kLensDistortionParamLens "lens"
 
-// Nuke
-#define kLensDistortionParamK1 "k1"
-#define kLensDistortionParamK2 "k2"
-#define kLensDistortionParamCenter "center"
-#define kLensDistortionParamSqueeze "anamorphicSqueeze"
-#define kLensDistortionParamAsymmetric "asymmetricDistortion"
-
-// PFBarrel
-#define kLensDistortionParamPFFile "pfFile"
-#define kLensDistortionParamPFC3 "pfC3"
-#define kLensDistortionParamPFC5 "pfC5"
-#define kLensDistortionParamPFP "pfP"
-#define kLensDistortionParamPFSqueeze "pfSqueeze"
-
-// The 3DE4 camera, shared by every 3DE model.
-#define kLensDistortionParam3DEFovXA "tde4_field_of_view_xa_unit"
-#define kLensDistortionParam3DEFovYA "tde4_field_of_view_ya_unit"
-#define kLensDistortionParam3DEFovXB "tde4_field_of_view_xb_unit"
-#define kLensDistortionParam3DEFovYB "tde4_field_of_view_yb_unit"
-#define kLensDistortionParam3DEFocalLength "tde4_focal_length_cm"
-#define kLensDistortionParam3DEFocusDistance "tde4_custom_focus_distance_cm"
-#define kLensDistortionParam3DEFilmbackWidth "tde4_filmback_width_cm"
-#define kLensDistortionParam3DEFilmbackHeight "tde4_filmback_height_cm"
-#define kLensDistortionParam3DELensCenterOffsetX "tde4_lens_center_offset_x_cm"
-#define kLensDistortionParam3DELensCenterOffsetY "tde4_lens_center_offset_y_cm"
-#define kLensDistortionParam3DEPixelAspect "tde4_pixel_aspect"
-
-// 3DE Classic
-#define kLensDistortionParam3DEDistortion "tde4_Distortion"
-#define kLensDistortionParam3DEAnamorphicSqueeze "tde4_Anamorphic_Squeeze"
-#define kLensDistortionParam3DECurvatureX "tde4_Curvature_X"
-#define kLensDistortionParam3DECurvatureY "tde4_Curvature_Y"
-#define kLensDistortionParam3DEQuarticDistortion "tde4_Quartic_Distortion"
-
-// 3DE4 Radial Standard Degree 4 and Radial Fisheye Degree 8
-#define kLensDistortionParam3DEDistortionDegree2 "tde4_Distortion_Degree_2"
-#define kLensDistortionParam3DEUDegree2 "tde4_U_Degree_2"
-#define kLensDistortionParam3DEVDegree2 "tde4_V_Degree_2"
-#define kLensDistortionParam3DEQuarticDistortionDegree4 "tde4_Quartic_Distortion_Degree_4"
-#define kLensDistortionParam3DEUDegree4 "tde4_U_Degree_4"
-#define kLensDistortionParam3DEVDegree4 "tde4_V_Degree_4"
-#define kLensDistortionParam3DEPhiCylindricDirection "tde4_Phi_Cylindric_Direction"
-#define kLensDistortionParam3DEBCylindricBending "tde4_B_Cylindric_Bending"
-#define kLensDistortionParam3DEDegree6 "tde4_Degree_6"
-#define kLensDistortionParam3DEDegree8 "tde4_Degree_8"
-
-// 3DE4 Anamorphic Degree 6 and Anamorphic Standard Degree 4
-#define kLensDistortionParam3DECx02 "tde4_Cx02_Degree_2"
-#define kLensDistortionParam3DECy02 "tde4_Cy02_Degree_2"
-#define kLensDistortionParam3DECx22 "tde4_Cx22_Degree_2"
-#define kLensDistortionParam3DECy22 "tde4_Cy22_Degree_2"
-#define kLensDistortionParam3DECx04 "tde4_Cx04_Degree_4"
-#define kLensDistortionParam3DECy04 "tde4_Cy04_Degree_4"
-#define kLensDistortionParam3DECx24 "tde4_Cx24_Degree_4"
-#define kLensDistortionParam3DECy24 "tde4_Cy24_Degree_4"
-#define kLensDistortionParam3DECx44 "tde4_Cx44_Degree_4"
-#define kLensDistortionParam3DECy44 "tde4_Cy44_Degree_4"
-#define kLensDistortionParam3DELensRotation "tde4_Lens_Rotation"
-#define kLensDistortionParam3DESqueezeX "tde4_Squeeze_X"
-#define kLensDistortionParam3DESqueezeY "tde4_Squeeze_Y"
-#define kLensDistortionParam3DECx06 "tde4_Cx06_Degree_6"
-#define kLensDistortionParam3DECy06 "tde4_Cy06_Degree_6"
-#define kLensDistortionParam3DECx26 "tde4_Cx26_Degree_6"
-#define kLensDistortionParam3DECy26 "tde4_Cy26_Degree_6"
-#define kLensDistortionParam3DECx46 "tde4_Cx46_Degree_6"
-#define kLensDistortionParam3DECy46 "tde4_Cy46_Degree_6"
-#define kLensDistortionParam3DECx66 "tde4_Cx66_Degree_6"
-#define kLensDistortionParam3DECy66 "tde4_Cy66_Degree_6"
-
-// PanoTools
-#define kLensDistortionParamPanoToolsA "pt_a"
-#define kLensDistortionParamPanoToolsB "pt_b"
-#define kLensDistortionParamPanoToolsC "pt_c"
-#define kLensDistortionParamPanoToolsD "pt_d"
-#define kLensDistortionParamPanoToolsE "pt_e"
-#define kLensDistortionParamPanoToolsG "pt_g"
-#define kLensDistortionParamPanoToolsT "pt_t"
-
-// Option IDs of the model choice, in LensModels::ModelType order.
-#define kLensDistortionModelNuke "nuke"
-#define kLensDistortionModelPFBarrel "pfbarrel"
-#define kLensDistortionModel3DEClassic "3declassic"
-#define kLensDistortionModel3DEAnamorphic6 "3deanamorphic6"
-#define kLensDistortionModel3DEFisheye8 "3defisheye8"
-#define kLensDistortionModel3DEStandard "3deradial4"
-#define kLensDistortionModel3DEAnamorphic4 "3deanamorphic4"
-#define kLensDistortionModelPanoTools "panotools"
+#define kLensDistortionModelSourceKnobs "knobs"
+#define kLensDistortionModelSourceScene "scene"
 
 #define kLensDistortionDirectionDistort "distort"
 #define kLensDistortionDirectionUndistort "undistort"
@@ -147,12 +73,14 @@
 
 #define kLensDistortionInputSource 0
 #define kLensDistortionInputMask 1
+#define kLensDistortionInputScene 2
 
 NATRON_NAMESPACE_ENTER
 
 inline constexpr InputSpec kLensDistortionInputs[] = {
     InputSpec { .label = "Source" },
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
+    InputSpec { .label = "Scene", .kind = eDataKindScene, .role = InputRole::Aux, .optional = true },
 };
 
 inline constexpr NodeSpec kLensDistortionNodeSpec = {
@@ -170,6 +98,11 @@ inline constexpr NodeSpec kLensDistortionNodeSpec = {
                    "format each pixel reads, and in alpha 1 where the model has a solution and 0 where it has none. "
                    "Fed to the UV input of STMap with the footage on its Source input, it applies the same transform "
                    "without solving the model again for every frame, unless the parameters are animated.\n"
+                   "With Model Source set to Scene, the model and its parameters come from a lens of a camera of the "
+                   "Scene input, at each frame, over the reference format; the model parameters then show the "
+                   "scene's values and cannot be edited. A lens with lens maps and no model warps the Source through "
+                   "its maps, as STMap would. A pixel where the map's alpha is 0, or past the image the map file holds, "
+                   "is black.\n"
                    "Strong Nuke distortion on an anamorphic format leaves black corners: the solve leaves the model's "
                    "domain there.",
     .grouping = PLUGIN_GROUP_TRANSFORM,
@@ -209,76 +142,20 @@ public:
                                              ViewIdx view,
                                              RectD* rod) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /// The model the knobs give at (time, view) over the reference format the node resolves.
+    LensModels::Model modelAt(double time, ViewIdx view) WARN_UNUSED_RETURN;
+
+    using ModelParam = LensModelParams::Param;
+
     /**
-     * @brief The double knobs of the lens models, in panel order. Two-dimensional ones (the
-     * centres and the asymmetry) are one entry each.
+     * @brief Refreshes the Camera and Lens menus and, with Model Source set to Scene, the model
+     * knobs' shown values, from the Scene input at the current time. The scene is searched on a
+     * worker; applyScene() applies the job on the main thread when it ends. Main thread.
      **/
-    enum ModelParam {
-        eParamK1 = 0,
-        eParamK2,
-        eParamCenter,
-        eParamSqueeze,
-        eParamAsymmetric,
-        eParamPFC3,
-        eParamPFC5,
-        eParamPFP,
-        eParamPFSqueeze,
-        eParam3DEFovXA,
-        eParam3DEFovYA,
-        eParam3DEFovXB,
-        eParam3DEFovYB,
-        eParam3DEFocalLength,
-        eParam3DEFocusDistance,
-        eParam3DEFilmbackWidth,
-        eParam3DEFilmbackHeight,
-        eParam3DELensCenterOffsetX,
-        eParam3DELensCenterOffsetY,
-        eParam3DEPixelAspect,
-        eParam3DEDistortion,
-        eParam3DEAnamorphicSqueeze,
-        eParam3DECurvatureX,
-        eParam3DECurvatureY,
-        eParam3DEQuarticDistortion,
-        eParam3DEDistortionDegree2,
-        eParam3DEUDegree2,
-        eParam3DEVDegree2,
-        eParam3DEQuarticDistortionDegree4,
-        eParam3DEUDegree4,
-        eParam3DEVDegree4,
-        eParam3DEPhiCylindricDirection,
-        eParam3DEBCylindricBending,
-        eParam3DECx02,
-        eParam3DECy02,
-        eParam3DECx22,
-        eParam3DECy22,
-        eParam3DECx04,
-        eParam3DECy04,
-        eParam3DECx24,
-        eParam3DECy24,
-        eParam3DECx44,
-        eParam3DECy44,
-        eParam3DECx06,
-        eParam3DECy06,
-        eParam3DECx26,
-        eParam3DECy26,
-        eParam3DECx46,
-        eParam3DECy46,
-        eParam3DECx66,
-        eParam3DECy66,
-        eParam3DELensRotation,
-        eParam3DESqueezeX,
-        eParam3DESqueezeY,
-        eParam3DEDegree6,
-        eParam3DEDegree8,
-        eParamPanoToolsA,
-        eParamPanoToolsB,
-        eParamPanoToolsC,
-        eParamPanoToolsD,
-        eParamPanoToolsE,
-        eParamPanoToolsG,
-        eParamPanoToolsT,
-        eParamCount
-    };
+    std::shared_ptr<SceneMenuJob> refreshScene();
+
+    /// Applies a job refreshScene() started; false when a later refresh superseded it. Main thread.
+    bool applyScene(const std::shared_ptr<SceneMenuJob>& job);
 
     virtual bool getCanInverseWarp() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
@@ -311,6 +188,15 @@ public:
                                                      const RenderScale& scale,
                                                      bool draftRender,
                                                      const RectD& window) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief With Model Source set to Scene, builds its maps on the model the scene gives as the
+     * chain is put together, and declines when the scene gives none; getInverseWarpMap() otherwise.
+     **/
+    virtual InverseWarpChain::MapFactory getInverseWarpMapFactory(double time,
+                                                                  ViewIdx view,
+                                                                  const RenderScale& scale,
+                                                                  bool draftRender) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief The Source in Image output mode, on the conditions canOfferInverseWarp() has, since
@@ -353,6 +239,19 @@ private:
         double sourcePar = 1.;
     };
 
+    // The lens of a render: a model, or with mapped set the maps of a scene lens without one.
+    struct RenderLens {
+        LensModels::Model model;
+        bool mapped = false;
+        SceneLensMaps::Request maps;
+        // What the maps' format spans, in lens pixels.
+        LensModels::Frame frame {};
+        // What to tell the user once the map is loaded.
+        std::string message;
+        // Set by loadLensMap().
+        SceneLensMaps::MapConstPtr map;
+    };
+
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     virtual bool knobChanged(KnobI* k,
@@ -363,7 +262,26 @@ private:
 
     virtual void onKnobsLoaded() OVERRIDE FINAL;
 
-    // Transparent black while Source is disconnected.
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
+
+    virtual void refreshExtraStateAfterTimeChanged(bool isPlayback,
+                                                   double time) OVERRIDE FINAL;
+
+    // The Scene input gives no image: it is neither fetched nor planned.
+    virtual FramesNeededMap getFramesNeeded(double time,
+                                            ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void addInputLayersNeeded(double time,
+                                      ViewIdx view,
+                                      const std::list<ImageLayerDesc>& producedPlanes,
+                                      EffectInstance::ComponentsNeededMap* comps) OVERRIDE FINAL;
+
+    // Transparent black while Source is disconnected; the Source, at time, when Model Source is
+    // Scene and the scene gives no lens.
     virtual Route route(double time,
                         ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -385,10 +303,23 @@ private:
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     // Accepts what the stages accept in float; with a concatenated Source, only without a mask, a
-    // mix or an unprocessed channel, outside STMap output, and when every step has a GPU form.
+    // mix or an unprocessed channel, outside STMap output, and when every step has a GPU form. The
+    // STMap output of a scene lens's map is the CPU's.
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Loads the map of a scene lens before the render, which renderOpGpu() then only looks
+     * up: loading a live image there would render a node while a GPU region holds its device
+     * buffers. The continuation holds the map until the render has read it.
+     **/
+    virtual bool getRenderContinuation(const RenderContinuationArgs& args,
+                                       RenderContinuation* continuation) OVERRIDE FINAL;
+
+    virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual bool getOpGpuInputLayer(int inputNb,
                                     const ImageLayerDesc& plane,
@@ -401,6 +332,14 @@ private:
                                    ViewIdx view,
                                    const RectI& outputRect,
                                    const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The Scene input is evaluated by the render itself, not handed over as an image.
+     **/
+    virtual bool readsGpuInput(int inputNb,
+                               const ImageLayerDesc& plane,
+                               double time,
+                               ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void readSettings(double time, ViewIdx view, Settings* settings) const;
 
@@ -415,6 +354,36 @@ private:
     // The model the knobs give at (time, view) over the reference format.
     LensModels::Model buildModel(double time, ViewIdx view, const Geometry& geometry) const WARN_UNUSED_RETURN;
 
+    bool modelFromScene(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    // The lens of the Scene input at (time, view) over the reference format, with its message
+    // posted on the node, except that of a lens with maps, which loadLensMap() posts.
+    SceneLensSource::Resolved sceneModel(double time, ViewIdx view, const Geometry& geometry) WARN_UNUSED_RETURN;
+
+    // The lens a render uses: the knobs', or, with Model Source set to Scene, the scene's, whose
+    // maps are not loaded. False when the scene's lens cannot be used.
+    bool renderModel(double time, ViewIdx view, const Geometry& geometry, RenderLens* lens) WARN_UNUSED_RETURN;
+
+    InverseWarpMapConstPtr inverseWarpMap(double time, ViewIdx view, const RenderScale& scale, const Geometry& geometry, const LensModels::Model& model, const RectD& rod) WARN_UNUSED_RETURN;
+
+    // getRegionOfDefinition() through model when given, so that it does not read the scene again.
+    void regionOfDefinition(double time, const RenderScale& scale, ViewIdx view, const LensModels::Model* model, RectD* rod);
+
+    // Loads the map renders read under direction, and posts the outcome on the node. False when it
+    // cannot be read, or when the render was aborted. Not for the main thread.
+    bool loadLensMap(LensModels::Direction direction, RenderLens* lens) WARN_UNUSED_RETURN;
+
+    // renderOpGpu() of a lens with maps in Image output mode.
+    StatusEnum renderMapGpu(const GpuRenderArgs& args, const Settings& settings, const Geometry& geometry, const RenderLens& lens) WARN_UNUSED_RETURN;
+
+    // Shows message as a warning or an error, or withdraws the one posted here when empty.
+    void postSceneMessage(MessageTypeEnum type, const std::string& message);
+
+    void scheduleSceneRefresh();
+
+    // Writes the scene lens's values into the model knobs, for display only.
+    void showSceneValues(const SceneLensSource::MenuFound& found);
+
     // The point under the lens model, in the direction the render moves pixels when forward. STMap
     // output moves no pixels, so it maps every point to itself.
     virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
@@ -426,7 +395,8 @@ private:
 
     double paramValue(ModelParam param, double time, ViewIdx view, int dimension = 0) const WARN_UNUSED_RETURN;
 
-    // Shows the knobs of the selected model and hides the others.
+    // Shows the knobs of the selected model and hides the others; with Model Source set to Scene,
+    // disables them.
     void updateModelVisibility();
 
     // Reads the PFBarrel file the File knob names into the PFBarrel knobs, keyframed when the
@@ -439,12 +409,23 @@ private:
     KnobChoiceWPtr _outputMode;
     KnobDoubleWPtr _overscan;
     KnobFileWPtr _pfFile;
-    KnobDoubleWPtr _params[eParamCount];
+    KnobDoubleWPtr _params[LensModelParams::eParamCount];
     KnobChoiceWPtr _filter;
     KnobBoolWPtr _clamp;
     Resampler::FilterKnobs _filterKnobs;
     KnobBoolWPtr _cropToFormat;
     KnobBoolWPtr _useRoD;
+    KnobChoiceWPtr _modelSource;
+    SceneCameraPathKnobs _camera;
+    KnobChoiceWPtr _lens;
+    std::atomic<bool> _sceneRefreshPending;
+    SceneMenuRefresh _sceneRefresh;
+    mutable SceneLensSource::Cache _sceneCache;
+    std::mutex _sceneMessageLock;
+    std::string _postedSceneMessage;
+    // Whether the scene's lens resolved to maps since the node's hash last changed. A stale value
+    // costs a probe that finds nothing, or a GPU render that finds no map and goes to the CPU.
+    std::atomic<bool> _sceneMaps { false };
 };
 
 NATRON_NAMESPACE_EXIT

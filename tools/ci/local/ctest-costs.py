@@ -12,6 +12,10 @@
       Prints the comma-separated ctest numbers of shard i, for `ctest -I
       0,0,0,<numbers>`. The partition is greedy longest-processing-time over
       all registered tests, so every shard job derives the same one.
+
+  ctest-costs.py costdata --build-dir DIR [--table Tests/ctest-costs.tsv]
+      Writes DIR/Testing/Temporary/CTestCostData.txt from the table so ctest
+      starts the longest tests first.
 """
 
 import argparse
@@ -160,6 +164,43 @@ def cmd_assign(args):
     return 0
 
 
+def cmd_costdata(args):
+    try:
+        costs = load_costs(args.table)
+    except OSError as error:
+        print("ctest-costs.py: cannot read %s: %s" % (args.table, error.strerror),
+              file=sys.stderr)
+        return 1
+    if not costs:
+        print("ctest-costs.py: no costs in %s" % args.table, file=sys.stderr)
+        return 1
+    default = statistics.median(costs.values())
+    try:
+        listing = json.loads(run_ctest(args.build_dir, "--show-only=json-v1"))
+        names = [test["name"] for test in listing.get("tests", [])]
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError,
+            AttributeError) as error:
+        print("ctest-costs.py: cannot list tests: %s" % error, file=sys.stderr)
+        return 1
+    if not names:
+        print("ctest-costs.py: ctest listed no tests", file=sys.stderr)
+        return 1
+    # ctest splits each cost line on spaces, so a name containing whitespace
+    # would be misparsed.
+    usable = [name for name in names if not re.search(r"\s", name)]
+    directory = os.path.join(args.build_dir, "Testing", "Temporary")
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "CTestCostData.txt"), "w") as out:
+        for name in usable:
+            out.write("%s 1 %.2f\n" % (name, costs.get(name, default)))
+        out.write("---\n")
+    print("ctest-costs.py: wrote %d of %d tests (%d at the median, %d skipped for "
+          "whitespace in the name)"
+          % (len(usable), len(names), sum(1 for n in usable if n not in costs),
+             len(names) - len(usable)), file=sys.stderr)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -175,6 +216,10 @@ def main():
     assign.add_argument("--list-file")
     assign.add_argument("--json-file")
     assign.set_defaults(func=cmd_assign)
+    costdata = sub.add_parser("costdata")
+    costdata.add_argument("--build-dir", required=True)
+    costdata.add_argument("--table", default="Tests/ctest-costs.tsv")
+    costdata.set_defaults(func=cmd_costdata)
     args = parser.parse_args()
     return args.func(args)
 

@@ -43,6 +43,7 @@
 
 #include "Engine/EffectInstance.h" // for PLUGINID_NATRON_WRITE
 #include "Engine/EngineFwd.h"
+#include "Engine/Icc/IccProfile.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
@@ -75,6 +76,8 @@
 #define kNatronWriteParamTileSize "tileSize"
 #define kNatronWriteParamFrameRange "frameRange"
 #define kNatronWriteParamPartSplitting "partSplitting"
+#define kNatronWriteParamEmbedProfile "embedProfile"
+#define kNatronWriteParamPixelsPerInch "pixelsPerInch"
 #define kNatronWriteParamMetadata "metadata"
 #define kNatronWriteMetadataNone "none"
 #define kNatronWriteMetadataDefault "default"
@@ -116,7 +119,7 @@ NATRON_NAMESPACE_ENTER
  * outputView, outputLook, the ocioContext group contextKey1..4 and contextValue1..4, the hidden
  * ocioConfigFile and ocioWorkingSpace, bitDepth,
  * compression, quality, dwaCompressionLevel, zipCompressionLevel, tileSize, partSplitting,
- * views, metadata, readBack, reload.
+ * views, embedProfile, pixelsPerInch, metadata, readBack, reload.
  *
  * The file always takes the input's format; a Reformat upstream changes it.
  **/
@@ -247,6 +250,20 @@ public:
      * Cineon). Integer samples of other formats are display-referred.
      **/
     bool writesSceneReferredSamples() const WARN_UNUSED_RETURN;
+
+    struct EmbeddedProfile {
+        IccProfile::Ptr profile; //< null when the file gets none
+        bool sRGB = false; //< the profile is the built-in sRGB one
+        std::string warning; //< why a file that should get a profile gets none, empty otherwise
+    };
+
+    /**
+     * @brief The profile the colour of the file embeds with the current knobs, matched by the
+     * colours of the colourspace the file is written in. None, without a warning, when
+     * embedProfile is off, the format takes no profile, the samples are scene-referred or the
+     * colourspace is data. Any thread; renders in another process get the same answer.
+     **/
+    EmbeddedProfile embeddedProfile() const WARN_UNUSED_RETURN;
 
 private:
     /**
@@ -426,6 +443,10 @@ private:
     // file is tagged with, empty for none. False with \p error set when it cannot be built.
     bool outputProcessor(double time, OCIO_NAMESPACE::ConstCPUProcessorRcPtr* processor, std::string* tag, std::string* error) const;
 
+    // The config's colourspace the file holds: the one chosen, or the one the display and view
+    // end in. Empty when there is none.
+    std::string fileColourSpace(const OCIO_NAMESPACE::ConstConfigRcPtr& config) const WARN_UNUSED_RETURN;
+
     OcioSpaceKnobs _outputSpace;
     KnobChoiceWPtr _outputTransform;
     KnobStringWPtr _outputDisplay;
@@ -442,6 +463,8 @@ private:
     KnobChoiceWPtr _tileSize;
     KnobChoiceWPtr _partSplitting;
     KnobChoiceWPtr _metadata;
+    KnobBoolWPtr _embedProfile;
+    KnobIntWPtr _pixelsPerInch;
     KnobBoolWPtr _readBack;
     KnobButtonWPtr _reload;
     KnobStringWPtr _readBackStatusKnob;

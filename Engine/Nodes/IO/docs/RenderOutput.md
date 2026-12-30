@@ -39,6 +39,15 @@ nothing.
   - `bitDepth`: the Write's ids (`auto` default, `8i`, `10i`, `12i`, `16i`,
     `16f`, `32i`, `32f`, `64i`, `64f`).
   - `quality`: 0 to 100, default 90.
+  - Pixels per inch and the ICC profile have no node setting. The attached
+    Write keeps `embedProfile` on, so a JPEG, PNG or TIFF with integer samples
+    embeds the built-in profile matching its colours. A display-referred file
+    states `RenderOutputOverrides::pixelsPerInch` in `pixelsPerInch`,
+    `kRenderOutputDefaultPixelsPerInch` (300) when the caller leaves it
+    unset; a scene-referred file states none. A Stills Library export reports
+    a file written without a profile, because none matches its colourspace or
+    display, as a warning on its item (`PhotoExportJob::warnings()`, shown in
+    the export summary), which does not fail the item.
   - `fileNameTemplate`: default `{stem}_{purpose}`; tokens `{stem}`, `{ext}`,
     `{purpose}`, `{take}`, `{version}`, `{date}`. The node stores the text; the
     code that attaches the Write expands it in one pass: token values are

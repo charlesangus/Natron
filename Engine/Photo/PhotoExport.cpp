@@ -920,6 +920,8 @@ struct WriterRun {
     NodePtr writer;
     OutputEffectInstance* effect = nullptr;
     std::string file;
+    // Known at attach: the render runs in another process, whose node messages never come back.
+    std::string profileWarning;
     bool existed = false;
     QDateTime modifiedBefore;
     ProcessHandlerPtr process;
@@ -1067,6 +1069,7 @@ PhotoExportJob::Implementation::prepare(int index)
     if (!error.empty()) {
         status[index].files.clear();
         status[index].kept.clear();
+        status[index].warnings.clear();
         // Skipped items set their state in attach().
         if (status[index].state == eItemPending) {
             setState(index, eItemFailed, error);
@@ -1151,6 +1154,9 @@ PhotoExportJob::Implementation::attach(int index, ItemRun& run, const AppInstanc
         if (!w->effect) {
             return "the Write after a RenderOutput cannot render";
         }
+        if (const NativeWrite* nativeWriter = dynamic_cast<const NativeWrite*>(w->effect)) {
+            w->profileWarning = nativeWriter->embeddedProfile().warning;
+        }
         writers.push_back(w);
     }
     queue.insert(queue.end(), writers.begin(), writers.end());
@@ -1210,6 +1216,9 @@ PhotoExportJob::Implementation::writerFinished(WriterRun* w, int code)
     const bool rewritten = after.exists() && (!done->existed || (after.lastModified() != done->modifiedBefore));
     if ((code == 0) && rewritten) {
         status[done->item].files.push_back(done->file);
+        if (!done->profileWarning.empty()) {
+            status[done->item].warnings.push_back(QFileInfo(fromStd(done->file)).fileName().toStdString() + ": " + done->profileWarning);
+        }
         ++run.written;
     } else {
         keepLeftover(*done);
@@ -1516,6 +1525,19 @@ PhotoExportJob::errors() const
     for (const ItemStatus& s : _imp->status) {
         if ((s.state == eItemFailed) || (s.state == eItemSkipped)) {
             out.push_back(s.label + ": " + s.message);
+        }
+    }
+
+    return out;
+}
+
+std::vector<std::string>
+PhotoExportJob::warnings() const
+{
+    std::vector<std::string> out;
+    for (const ItemStatus& s : _imp->status) {
+        for (const std::string& warning : s.warnings) {
+            out.push_back(s.label + ": " + warning);
         }
     }
 

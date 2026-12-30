@@ -703,6 +703,8 @@ paramVisibility(const std::string& formatName,
         }
     }
     v.views = isEXR;
+    v.embedProfile = takesProfile(format);
+    v.pixelsPerInch = v.embedProfile;
 
     return v;
 }
@@ -1253,6 +1255,64 @@ applyMetadata(OIIO::ImageSpec& spec,
     if (!dropped.empty()) {
         qDebug() << "Metadata not written to" << formatName.c_str() << "file:" << dropped.c_str();
     }
+}
+
+bool
+takesProfile(const std::string& formatName)
+{
+    return isOneOf(lowerCase(formatName), { "jpeg", "png", "tiff" });
+}
+
+void
+removeProfile(OIIO::ImageSpec& spec)
+{
+    static const std::string suffix = "iccprofile";
+    std::vector<std::string> names;
+    for (const OIIO::ParamValue& attribute : spec.extra_attribs) {
+        const std::string name = lowerCase(attribute.name().string());
+        if ((name.size() >= suffix.size()) && (name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+            names.push_back(attribute.name().string());
+        }
+    }
+    for (const std::string& name : names) {
+        spec.erase_attribute(name);
+    }
+}
+
+bool
+embedProfile(OIIO::ImageSpec& spec,
+             const std::string& formatName,
+             const std::vector<unsigned char>& profile,
+             bool isSRGB,
+             std::string* error)
+{
+    if ((lowerCase(formatName) == "jpeg") && (profile.size() > kMaxJpegProfileBytes)) {
+        *error = "The ICC profile is " + std::to_string(profile.size()) + " bytes, and a JPEG file holds at most " + std::to_string(kMaxJpegProfileBytes);
+
+        return false;
+    }
+    removeProfile(spec);
+    spec.erase_attribute("oiio:ColorSpace", OIIO::TypeUnknown, false);
+    spec.erase_attribute("Exif:ColorSpace", OIIO::TypeUnknown, false);
+    if (!profile.empty()) {
+        spec.attribute("ICCProfile", OIIO::TypeDesc(OIIO::TypeDesc::UINT8, (int)profile.size()), profile.data());
+    }
+    // Exif knows sRGB alone; 0xFFFF is its "uncalibrated", which tells readers to use the profile.
+    spec.attribute("Exif:ColorSpace", isSRGB ? 1 : 0xFFFF);
+
+    return true;
+}
+
+void
+setPixelsPerInch(OIIO::ImageSpec& spec,
+                 int pixelsPerInch)
+{
+    spec.erase_attribute("XResolution", OIIO::TypeUnknown, false);
+    spec.erase_attribute("YResolution", OIIO::TypeUnknown, false);
+    spec.erase_attribute("ResolutionUnit", OIIO::TypeUnknown, false);
+    spec.attribute("XResolution", (float)pixelsPerInch);
+    spec.attribute("YResolution", (float)pixelsPerInch);
+    spec.attribute("ResolutionUnit", "in");
 }
 } // namespace OiioWriteSupport
 

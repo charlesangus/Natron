@@ -49,6 +49,9 @@ struct RenderOutputViewTransform {
     std::string look; ///< empty applies no look
 };
 
+/// What a display-referred file attached to a RenderOutput prints at unless told otherwise.
+constexpr int kRenderOutputDefaultPixelsPerInch = 300;
+
 struct RenderOutputOverrides {
     /// The folder the files are written to. Required.
     std::string folder;
@@ -69,6 +72,9 @@ struct RenderOutputOverrides {
     std::optional<std::string> outputColourspace; ///< a colourspace menu id
     std::optional<std::string> bitDepth; ///< a bit depth id, as NativeWrite's
     std::optional<int> quality;
+    /// The resolution a display-referred file states, kRenderOutputDefaultPixelsPerInch when
+    /// unset; 0 states none. Scene-referred files never state one.
+    std::optional<int> pixelsPerInch;
     std::optional<std::string> fileNameTemplate;
     /// When set, a Write whose colourspace neither these overrides nor its RenderOutput set writes
     /// a display-referred file through this display and view (NativeWrite's Display and View).

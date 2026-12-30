@@ -864,6 +864,10 @@ Gui::createMenuActions()
         });
     }
     _imp->menuEdit->addAction(_imp->actionPreferences);
+    QAction* outputRecipes = new QAction(tr("Output Recipes..."), this);
+    outputRecipes->setObjectName(QString::fromLatin1("actionOutputRecipes"));
+    QObject::connect(outputRecipes, &QAction::triggered, this, &Gui::showOutputRecipes);
+    _imp->menuEdit->addAction(outputRecipes);
 
     _imp->menuLayout->addAction(_imp->actionImportLayout);
     _imp->menuLayout->addAction(_imp->actionExportLayout);

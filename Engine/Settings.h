@@ -633,6 +633,10 @@ public:
     bool removeAssetGalleryPath(const std::string& path);
     KnobPathPtr getAssetGalleryPathsKnob() const;
 
+    // The shared output recipe folders, in search order, as entered.
+    void getRecipeFolders(std::list<std::string>* paths) const;
+    KnobPathPtr getRecipeFoldersKnob() const;
+
     std::string getOnProjectCreatedCB();
     std::string getDefaultOnProjectLoadedCB();
     std::string getDefaultOnProjectSaveCB();
@@ -847,6 +851,7 @@ private:
     KnobPagePtr _ocioTab;
     KnobChoicePtr _ocioConfigKnob;
     KnobFilePtr _customOcioConfigFile;
+    KnobPathPtr _recipeFolders;
 
     // Caching
     KnobPagePtr _cachingTab;

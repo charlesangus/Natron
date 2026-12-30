@@ -62,6 +62,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/FileStampRegistry.h"
+#include "Engine/Icc/IccColourSpaceMatch.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
@@ -1191,6 +1192,26 @@ NativeWrite::initializeKnobs()
     page->addKnob(views);
     _views = views;
 
+    KnobBoolPtr embedProfile = createKnob<KnobBool>(tr("Embed Profile"));
+    embedProfile->setName(kNatronWriteParamEmbedProfile);
+    embedProfile->setHintToolTip(tr("Embeds the ICC profile whose colours match those of the colourspace the file is written in, so that other applications show it as it looks here: sRGB, Adobe RGB compatible or Display P3. When none matches, the file has no profile and the node says so. Replaces any profile of the input's metadata. [JPEG, PNG, TIFF with integer samples]"));
+    embedProfile->setDefaultValue(true);
+    embedProfile->setAnimationEnabled(false);
+    page->addKnob(embedProfile);
+    _embedProfile = embedProfile;
+
+    KnobIntPtr pixelsPerInch = createKnob<KnobInt>(tr("Pixels Per Inch"));
+    pixelsPerInch->setName(kNatronWriteParamPixelsPerInch);
+    pixelsPerInch->setHintToolTip(tr("The resolution the file states, which sets the size it prints at. 0 sets none, and the input's own resolution, if its metadata has one, is written. [JPEG, PNG, TIFF]"));
+    pixelsPerInch->setMinimum(0);
+    pixelsPerInch->setMaximum(100000);
+    pixelsPerInch->setDisplayMinimum(0);
+    pixelsPerInch->setDisplayMaximum(1200);
+    pixelsPerInch->setDefaultValue(0);
+    pixelsPerInch->setAnimationEnabled(false);
+    page->addKnob(pixelsPerInch);
+    _pixelsPerInch = pixelsPerInch;
+
     KnobChoicePtr metadata = createKnob<KnobChoice>(tr("Metadata"));
     metadata->setName(kNatronWriteParamMetadata);
     metadata->setHintToolTip(tr("Which metadata of the input image is written to the file. Formats without custom attributes (TIFF, JPEG, DPX) only take their standard tags, whatever the choice."));
@@ -2063,16 +2084,83 @@ NativeWrite::outputProcessor(double time,
         return false;
     }
     *processor = shown->cpu;
-    const OCIO_NAMESPACE::ConstConfigRcPtr config = colorManagement->getConfig();
-    if (config) {
-        const char* displaySpace = config->getDisplayViewColorSpaceName(display.c_str(), view.c_str());
-        const std::string space = displaySpace ? IoColorSpace::nameInConfig(config, displaySpace) : std::string();
-        if (!space.empty()) {
-            *tag = IoColorSpace::fileTag(*project, space);
-        }
+    const std::string space = fileColourSpace(colorManagement->getConfig());
+    if (!space.empty()) {
+        *tag = IoColorSpace::fileTag(*project, space);
     }
 
     return true;
+}
+
+std::string
+NativeWrite::fileColourSpace(const OCIO_NAMESPACE::ConstConfigRcPtr& config) const
+{
+    if (!writesDisplayView()) {
+        return _outputSpace.space();
+    }
+    if (!config) {
+        return std::string();
+    }
+    std::string display, view;
+    resolvedOutputDisplayView(&display, &view, NULL);
+    const char* displaySpace = config->getDisplayViewColorSpaceName(display.c_str(), view.c_str());
+    if (!displaySpace || !*displaySpace) {
+        return std::string();
+    }
+    // Shared views name their colourspace by this token, and OpenColorIO hands it back as is.
+    const std::string named = std::strcmp(displaySpace, OCIO_NAMESPACE::OCIO_VIEW_USE_DISPLAY_NAME) == 0 ? display : std::string(displaySpace);
+
+    return IoColorSpace::nameInConfig(config, named);
+}
+
+NativeWrite::EmbeddedProfile
+NativeWrite::embeddedProfile() const
+{
+    EmbeddedProfile embedded;
+    const KnobBoolPtr embedKnob = _embedProfile.lock();
+    const KnobOutputFilePtr filename = _filename.lock();
+    if (!embedKnob || !embedKnob->getValue() || !filename) {
+        return embedded;
+    }
+    const std::string path = filename->getValue();
+    const std::string formatName = path.empty() ? std::string() : OiioWriteSupport::formatNameForWritableExtension(extensionOf(path));
+    if (!OiioWriteSupport::takesProfile(formatName) || writesSceneReferredSamples()) {
+        return embedded;
+    }
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    const ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    const OCIO_NAMESPACE::ConstConfigRcPtr config = colorManagement ? colorManagement->getConfig() : OCIO_NAMESPACE::ConstConfigRcPtr();
+    if (!config) {
+        return embedded;
+    }
+    const std::string space = fileColourSpace(config);
+    OCIO_NAMESPACE::ConstColorSpaceRcPtr colourSpace;
+    try {
+        colourSpace = space.empty() ? OCIO_NAMESPACE::ConstColorSpaceRcPtr() : config->getColorSpace(space.c_str());
+    } catch (const OCIO_NAMESPACE::Exception&) {
+        colourSpace.reset();
+    }
+    if (!colourSpace || colourSpace->isData()) {
+        return embedded;
+    }
+    const std::optional<IccProfile::Builtin> builtin = IccColourSpaceMatch::builtinFor(config, space);
+    if (builtin) {
+        embedded.profile = IccProfile::builtin(*builtin);
+        embedded.sRGB = *builtin == IccProfile::eBuiltinSRGB;
+    }
+    if (embedded.profile) {
+        return embedded;
+    }
+    if (writesDisplayView()) {
+        std::string display, view;
+        resolvedOutputDisplayView(&display, &view, NULL);
+        embedded.warning = tr("No built-in ICC profile matches the colours of the display %1 with the view %2, so the file has no profile").arg(QString::fromStdString(display), QString::fromStdString(view)).toStdString();
+    } else {
+        embedded.warning = tr("No built-in ICC profile matches the colours of %1, so the file has no profile").arg(QString::fromStdString(space)).toStdString();
+    }
+
+    return embedded;
 }
 
 bool
@@ -2220,6 +2308,8 @@ NativeWrite::refreshOptions()
     setSecretAndDisabled(_dwaCompressionLevel.lock(), !visible.dwaCompressionLevel);
     setSecretAndDisabled(_zipCompressionLevel.lock(), !visible.zipCompressionLevel);
     setSecretAndDisabled(_tileSize.lock(), !visible.tileSize);
+    setSecretAndDisabled(_embedProfile.lock(), !visible.embedProfile);
+    setSecretAndDisabled(_pixelsPerInch.lock(), !visible.pixelsPerInch);
     setSecretAndDisabled(_partSplitting.lock(), !visible.views);
     setSecretAndDisabled(_views.lock(), !visible.views || hasViewToken(path));
     setSecretAndDisabled(_clipToRoD.lock(), !caps.displayWindow);
@@ -2809,6 +2899,7 @@ NativeWrite::render(const RenderActionArgs& args)
     RenderCancellation cancel(this);
     bool wrote = false;
     std::string writeError;
+    std::string profileWarning;
     if (!exists && !plan.planes.empty() && !written.empty()) {
         Window window;
         if (!resolveWindow(args.time, args.view, &window)) {
@@ -2879,6 +2970,18 @@ NativeWrite::render(const RenderActionArgs& args)
         }
         if (formatName == "openexr") {
             spec.attribute(kNatronWriteOutputHashAttribute, outputHashText(outputHash));
+        }
+        // After the metadata, so the source's profile never survives and a set pixelsPerInch replaces
+        // its resolution.
+        OiioWriteSupport::removeProfile(spec);
+        EmbeddedProfile embedded;
+        if (OiioWriteSupport::takesProfile(formatName)) {
+            const KnobIntPtr pixelsPerInch = _pixelsPerInch.lock();
+            const int ppi = pixelsPerInch ? pixelsPerInch->getValue() : 0;
+            if (ppi > 0) {
+                OiioWriteSupport::setPixelsPerInch(spec, ppi);
+            }
+            embedded = embeddedProfile();
         }
 
         const std::string compressionID = activeID(compression);
@@ -2952,7 +3055,24 @@ NativeWrite::render(const RenderActionArgs& args)
             const std::string splitID = activeID(_partSplitting.lock());
             split = splitID == kNatronWritePartSplittingViewsLayers ? ePartSplitViewsLayers : (splitID == kNatronWritePartSplittingViews ? ePartSplitViews : ePartSplitSingle);
         }
-        const PartLayout layout = layoutParts(spec, viewPlanes, split);
+        PartLayout layout = layoutParts(spec, viewPlanes, split);
+        for (std::size_t part = 0; part < layout.parts.size(); ++part) {
+            const std::vector<FrameSource>& frames = layout.frames[part];
+            const bool hasColour = std::any_of(frames.begin(), frames.end(), [](const FrameSource& frame) { return frame.colour; });
+            if (!hasColour) {
+                continue;
+            }
+            if (embedded.profile) {
+                std::string profileError;
+                if (!OiioWriteSupport::embedProfile(layout.parts[part].spec, formatName, embedded.profile->bytes(), embedded.sRGB, &profileError)) {
+                    setPersistentMessage(eMessageTypeError, profileError);
+
+                    return eStatusFailed;
+                }
+            } else if (!embedded.warning.empty()) {
+                profileWarning = embedded.warning;
+            }
+        }
 
         const int nThreads = appPTR->getNCPUsAvailableForEffect();
         const int rowsPerChunk = std::max(1, kMinBandPixels / std::max(1, spec.width));
@@ -3026,8 +3146,19 @@ NativeWrite::render(const RenderActionArgs& args)
     } else if (aborted()) {
         return eStatusOK;
     }
+    std::vector<std::string> warnings;
     if (wrote && warnDropped) {
-        setPersistentMessage(eMessageTypeWarning, tr("%1 cannot hold more than four channels: only the colour was written, not %2").arg(QString::fromStdString(formatName), QString::fromStdString(droppedNames)).toStdString());
+        warnings.push_back(tr("%1 cannot hold more than four channels: only the colour was written, not %2").arg(QString::fromStdString(formatName), QString::fromStdString(droppedNames)).toStdString());
+    }
+    if (wrote && !profileWarning.empty()) {
+        warnings.push_back(profileWarning);
+    }
+    if (!warnings.empty()) {
+        std::string text;
+        for (const std::string& warning : warnings) {
+            text += (text.empty() ? std::string() : std::string("\n")) + warning;
+        }
+        setPersistentMessage(eMessageTypeWarning, text);
     } else if (wrote || exists) {
         clearPersistentMessage(false);
     }

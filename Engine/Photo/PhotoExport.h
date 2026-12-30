@@ -230,6 +230,7 @@ public:
         std::vector<std::string> files; ///< written
         std::vector<std::string> kept; ///< existing files the skip policy left alone
         std::string message; ///< why the item was skipped, failed or was cancelled
+        std::vector<std::string> warnings; ///< "<file name>: <warning>" for a file written short of what was asked
     };
 
     /// How long rendering outputs have, once cancelled, to stop before their processes are killed.
@@ -277,6 +278,10 @@ public:
 
     /// "<label>: <message>" for each item that failed or was skipped.
     std::vector<std::string> errors() const;
+
+    /// "<label>: <warning>" for each warning of the items, such as a file written without an ICC
+    /// profile because none matches its colours. A warning never fails its item.
+    std::vector<std::string> warnings() const;
 
 Q_SIGNALS:
     void itemChanged(int index);

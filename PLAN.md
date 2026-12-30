@@ -1219,7 +1219,7 @@ future core work has solid ground to build on.
 | M1153 | Shader View Placeholder Parity | todo |  |  |  |  |  | [M1153-shader-view-placeholder-parity.md](PLAN/MILESTONES/M1153-shader-view-placeholder-parity.md) |
 | M1154 | Shared Material Builder Base | todo |  |  |  |  |  | [M1154-shared-material-builder-base.md](PLAN/MILESTONES/M1154-shared-material-builder-base.md) |
 | M1155 | USDDiff Node | todo |  |  |  |  |  | [M1155-usddiff-node.md](PLAN/MILESTONES/M1155-usddiff-node.md) |
-| M1156 | Patent Lens Corrections | todo |  |  |  |  |  | [M1156-three-patent-lenses-out-of-focus.md](PLAN/MILESTONES/M1156-three-patent-lenses-out-of-focus.md) |
+| M1156 | Patent Lens Corrections | todo | - |  | E24 |  |  | [M1156-three-patent-lenses-out-of-focus.md](PLAN/MILESTONES/M1156-three-patent-lenses-out-of-focus.md) |
 | M1157 | Stale GUI Script Expectations | todo | - |  | E14 |  |  | [M1157-stale-gui-script-expectations.md](PLAN/MILESTONES/M1157-stale-gui-script-expectations.md) |
 | M1158 | Serialised Tracker Solves | todo | M489 |  | E14 |  |  | [M1158-serialised-tracker-solves.md](PLAN/MILESTONES/M1158-serialised-tracker-solves.md) |
 | M1159 | Curve Kernel Rename | todo | M488, M1067 |  | E26 | F32 |  | [M1159-curve-kernel-rename.md](PLAN/MILESTONES/M1159-curve-kernel-rename.md) |

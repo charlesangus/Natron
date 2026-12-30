@@ -26,4 +26,4 @@ Two curve network tests failed and passed on retry in M489 - Curve Sources From 
   - verify: 200 repeats under load pass; the cause is recorded in this file's Decisions.
   - size: M
 
-**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test CurveNet:40` green with no retries, on top of `feature/f32-channel-networks`. May share one gate with M1159 - Curve Kernel Rename. No UAT of its own.
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test CurveNetImageSample:40` green with no retries, and the same repeat for `CurveNetCookSchedulerTest` (one case per run; the second can be local), on top of `feature/f32-channel-networks`. May share one gate with M1159 - Curve Kernel Rename. No UAT of its own.

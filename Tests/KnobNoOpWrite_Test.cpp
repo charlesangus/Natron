@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -245,4 +246,16 @@ TEST_F(BaseTest, SameChoiceIsNoWrite)
     }
     EXPECT_EQ(2, knob->getValue());
     EXPECT_EQ(std::string("c"), knob->getActiveEntry().id);
+}
+
+// A scene layer check can run inside a write's span on the writing thread. Waiting there could
+// never see the write end, so it must refuse at once rather than spin to its limit.
+TEST_F(BaseTest, AwaitNoneInFlightRefusesAtOnceUnderTheCallersOwnWrite)
+{
+    KnobContentWrite write;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(KnobContentWrite::awaitNoneInFlight(30000000));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+    write.finish();
+    EXPECT_TRUE(KnobContentWrite::awaitNoneInFlight(5000000));
 }

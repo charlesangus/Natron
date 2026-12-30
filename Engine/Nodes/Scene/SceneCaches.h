@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <vector>
 
 NATRON_NAMESPACE_ENTER
 
@@ -44,6 +45,12 @@ namespace SceneCaches {
  * kept open. Borrowed stages are dropped when they come back past the pool's capacity. MT-safe.
  **/
 void releaseIdleQueryStages();
+
+/**
+ * @brief Appends the real path of every file layer OpenUSD still has open, layers waiting for
+ * SceneTeardown included. Opening such a file again gives that layer, not the file on disk. MT-safe.
+ **/
+void appendOpenFileLayerPaths(std::vector<std::string>* paths);
 
 /**
  * @brief Stops the triangle hierarchies building for overlays on surfaces and drops them with

@@ -1771,6 +1771,14 @@ public:
     /// True if no write is in flight at the call. CleanHashSnapshot relies on it.
     static bool noneInFlight();
 
+    /**
+     * @brief Waits, yielding, until no write is in flight, for at most limitMicroseconds; returns
+     * whether that happened. Only for callers that cannot refresh a hash and must not sleep, since
+     * a write's in-flight span covers just its store and the marks it raises. Returns false at
+     * once when the calling thread has a write open itself.
+     **/
+    static bool awaitNoneInFlight(U64 limitMicroseconds);
+
 private:
     bool _open;
 };
@@ -2136,6 +2144,14 @@ public:
      * @brief For tests: how many listener refreshes refreshListenersAfterValueChange() made.
      **/
     static U64 getListenerRefreshCount();
+
+    /**
+     * @brief For tests: called with the knob at the start of each content hash invalidation, on
+     * the writing thread, after the edit is stored and before any hash is marked. An empty
+     * function removes it; a call already in progress runs on.
+     **/
+    typedef std::function<void(const KnobI* knob)> ContentInvalidationHook;
+    static void setContentInvalidationHookForTesting(const ContentInvalidationHook& hook);
     virtual std::string getExpression(int dimension) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual const std::vector<std::shared_ptr<Curve>  > & getCurves() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setAnimationEnabled(bool val) OVERRIDE FINAL;
@@ -2508,7 +2524,16 @@ protected:
     }
 
 private:
-    typedef std::set<std::pair<const KnobHelper*, int>> ContentHashPath;
+    /**
+     * @brief The state of one getDimensionContentHash() call: the knob dimensions on the current
+     * path, the finished hashes of those whose walk met no cycle marker, and how many markers were
+     * returned so far.
+     **/
+    struct ContentHashPass {
+        std::set<std::pair<const KnobHelper*, int>> path;
+        std::map<std::pair<const KnobHelper*, int>, U64> finished;
+        U64 cycleMarkers = 0;
+    };
 
     /**
      * @brief True, with message set, if the expression at dimension reading read's readDimension
@@ -2517,7 +2542,7 @@ private:
     bool expressionReadClosesMetadataCycle(int dimension, int readDimension, const KnobHelper* read, std::string* message) const;
 
     U64 getOwnDimensionContentHash(int dimension) const;
-    U64 getDimensionContentHashRecursive(int dimension, ContentHashPath& path) const;
+    U64 getDimensionContentHashRecursive(int dimension, ContentHashPass& pass) const;
 
     void setLinkGroupInternal(int dimension, const KnobLinkGroupPtr& group);
     bool linkDimensionTo(int dimension, const KnobIPtr& other, int otherDimension);

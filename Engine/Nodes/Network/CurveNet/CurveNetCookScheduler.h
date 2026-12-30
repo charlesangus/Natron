@@ -72,7 +72,9 @@ class CurveNetCookable;
  *    published and the subscribers told, since a render inside its cook reads their published
  *    sets, not the results their jobs hand over. Should the node's hash have moved meanwhile, as
  *    it does when a knob it folds takes one of those sets, the next refresh cooks it again
- *    instead. A dependency whose result was not published sends the node back to that refresh.
+ *    instead. A dependency whose result was neither published nor shown sends the node back to
+ *    that refresh. One shown through edits that keep coming (see Failures) is cooked against
+ *    all the same, and the node's result is shown as that set is, left running through its edits.
  *  - A worker takes Queued to Cooking and Cooking to Finished, and posts to the main thread.
  *  - The main thread publishes: it caches the set under the hash noted at the start, posts or clears
  *    the node's error, or else the warnings of the cook that made the set, and calls the
@@ -328,6 +330,14 @@ public:
      **/
     static void quitCooksOf(const CurveNetCookable* node,
                             bool wait);
+
+    /**
+     * @brief The jobs of node, in every project, that are not Finished: waiting for their inputs
+     * or dependencies, queued or cooking. With submittedOnly, only those handed to the pool. A job
+     * leaves the count once its cook has returned and its result is posted. Any thread. For tests.
+     **/
+    static int unfinishedCooksOf(const CurveNetCookable* node,
+                                 bool submittedOnly) WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether a subscription's extra demand is cooked apart from the project range, into

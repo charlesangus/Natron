@@ -86,7 +86,7 @@ Dockerfile, the hook, `tools/install-git-hooks.sh` and the CI `format` job on on
 
 ## Phase 1184.2: Hook Fallback
 
-- [ ] M1184.P2.T1 — Run the pre-commit hook inside devshell when the host lacks the pin
+- [x] M1184.P2.T1 — Run the pre-commit hook inside devshell when the host lacks the pin
   - files: .git-hooks/pre-commit, tools/ci/local/README.md
   - approach: Put the fallback after the "no C/C++ staged" early exit and before the tool
     checks. If the pinned binary can't be resolved, `NATRON_IN_CONTAINER` is unset, and
@@ -117,3 +117,5 @@ Dockerfile, the hook, `tools/install-git-hooks.sh` and the CI `format` job on on
 copy (P1.T2's verify). P2.T1's hook cases (a)–(d) and the no-Docker case behave as listed, from
 the main checkout and from a lane worktree. PR CI is green, including the dev-image job that
 builds the new image with its in-RUN clang-format checks, and the `format` job.
+
+- 2026-12-30 — The hook uses the main checkout's devshell.sh (found via `--git-common-dir`), not the worktree's: a worktree-created container would mount only that worktree, not the shared git dir. devshell.sh gained `NATRON_DEVSHELL_NO_BUILD=1`, which the hook sets so a commit never starts a local image build. Hook cases (a)–(d) and no-Docker verified from a scratch clone and its lane worktree against a locally built test image, under a separate container name.

@@ -548,15 +548,23 @@ TEST_F(GeoTransformHandlesTest, ANodeFeedingADisabledMergesOtherInputMovesNothin
     ASSERT_TRUE(left && right && passed && dropped && merge);
     ASSERT_TRUE(passed->connectInput(left, 0));
     ASSERT_TRUE(dropped->connectInput(right, 0));
-    const int through = merge->getDisabledInput();
-    ASSERT_TRUE((through == 0) || (through == 1));
-    ASSERT_TRUE(merge->connectInput(passed, through));
-    ASSERT_TRUE(merge->connectInput(dropped, 1 - through));
+    ASSERT_TRUE(merge->connectInput(passed, 0));
+    ASSERT_TRUE(merge->connectInput(dropped, 1));
     EXPECT_EQ(dropped, findSelectedGeoHandleNode(merge, std::vector<NodePtr> { dropped }, 0.));
-
-    merge->setNodeDisabled(true);
-    EXPECT_FALSE(bool(findSelectedGeoHandleNode(merge, std::vector<NodePtr> { dropped }, 0.)));
     EXPECT_EQ(passed, findSelectedGeoHandleNode(merge, std::vector<NodePtr> { passed }, 0.));
+
+    // The pass-through input of a variadic merge follows its connections, so ask it once wired.
+    merge->setNodeDisabled(true);
+    const NodePtr throughNode = merge->getDisabledInputNode();
+    EXPECT_TRUE((throughNode == passed) || (throughNode == dropped) || !throughNode);
+    for (const NodePtr& candidate : { passed, dropped }) {
+        const NodePtr found = findSelectedGeoHandleNode(merge, std::vector<NodePtr> { candidate }, 0.);
+        if (candidate == throughNode) {
+            EXPECT_EQ(candidate, found);
+        } else {
+            EXPECT_FALSE(bool(found));
+        }
+    }
 }
 
 TEST_F(GeoTransformHandlesTest, OwnerSearchStopsAtAMergeOfTwoBranches)

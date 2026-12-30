@@ -2880,6 +2880,9 @@ public:
 
     bool hasComponentsNeededInCache(U64 hash, double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
+    // Whether getMetadata() answers at hash/time/view from the actions cache, without deriving.
+    bool hasMetadataInCache(U64 hash, double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
     /**
      * @brief Whether getRegionOfDefinition_public() answers at hash/time/scale/view without computing: the RoD, empty
      * or not, is cached, or it failed within this thread's RegionOfDefinitionFailureScope.
@@ -4542,6 +4545,14 @@ protected:
      * one is available, so that the readers given the incomplete one ask again.
      **/
     void markComponentsProvisional();
+
+    /**
+     * @brief Called while deriving this effect's metadata or region of definition when the answer
+     * is incomplete for now: neither it nor the answers of the nodes downstream derived from it on
+     * the same thread are kept in the actions cache, so a render thread derives its own rather than
+     * reading the incomplete one under the same hash.
+     **/
+    void markActionResultsProvisional();
 
     /**
      * @brief Whether a non-multiplanar effect reads input inputNb in layers its own selectors

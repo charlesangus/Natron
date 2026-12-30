@@ -159,8 +159,11 @@ resolvePickOutput(const Gui* gui,
 ViewerGL::ViewerGL(ViewerTab* parent,
                    const QOpenGLWidget* shareWidget)
     : QOpenGLWidget(parent)
-    , _imp( new Implementation(this, parent) )
+    , _imp()
 {
+    // Made in the body so that _imp reads null, not uninitialized, while the Implementation
+    // constructor's widgets parented to this send it events.
+    _imp.reset(new Implementation(this, parent));
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -4030,8 +4033,11 @@ ViewerGL::enterEvent(QEnterEvent* e)
 bool
 ViewerGL::event(QEvent* e)
 {
-    // Test the event type before touching _imp: the Implementation constructor parents its
-    // context menu to this widget, so a ChildAdded event arrives while _imp is still unset.
+    // The Implementation constructor parents its context menu to this widget, so a ChildAdded
+    // event arrives while _imp is still null.
+    if (!_imp) {
+        return QOpenGLWidget::event(e);
+    }
     const QEvent::Type type = e->type();
     // Space reaches the inset only while the pointer is over it or a drag in it runs, so that it
     // keeps its viewer binding elsewhere; a release always does, to end a hold begun there.
@@ -4040,7 +4046,7 @@ ViewerGL::event(QEvent* e)
     if (colorSpaceViewEvent && _imp && _imp->colorSpaceView && _imp->colorSpaceView->event(e)) {
         return true;
     }
-    if (_imp && (_imp->ms == eMouseStateRotatingShaderLights)) {
+    if (_imp->ms == eMouseStateRotatingShaderLights) {
         const bool escape = ((type == QEvent::ShortcutOverride) || (type == QEvent::KeyPress)) && (static_cast<QKeyEvent*>(e)->key() == Qt::Key_Escape);
         // Accepting the override brings the key here as a press instead of to a shortcut.
         if (escape && (type == QEvent::ShortcutOverride)) {

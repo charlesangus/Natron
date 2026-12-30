@@ -38,7 +38,7 @@ This milestone proves the coloured-points case is fixed by restoring colour pari
 
 ## Phase 914.1: Prove or fix
 
-- [ ] M914.P1.T1 — Restore colour to the Cycles points parity
+- [x] M914.P1.T1 — Restore colour to the Cycles points parity
   - files: `Tests/Scene/NatronUtilityPointsParity_Test.cpp` (`sphereStage()` ~161-195 and its comment, `PlainSpheresRenderInCyclesAndReleaseCleanly` ~199, `SpheresCoverAsInCycles` ~209, `expectCyclesRendersAndReleases`)
   - approach:
     - Give `sphereStage()` a vertex `color3f[] primvars:displayColor` with a distinct colour per sphere, and bind a material to the points: a UsdPreviewSurface reading displayColor. Drop the heap-corruption comment.
@@ -75,3 +75,4 @@ This milestone proves the coloured-points case is fixed by restoring colour pari
 - 2026-12-16 — M363 fixed the float3 primvar stride overrun and turned the length `assert` into a check on fork branch `natron/m363-primvar-size-check` (`b51f7a9ef`, `624bebc41`), and main's image pins `624bebc41`. Other open fork branches (F24/F26) need the commit when they next bump the pin.
 - 2026-12-18 — Planned as verify-first (planner). The points path calls the same `ApplyPrimvars` float3 branch M363 fixed, so restoring colour parity on the current image is expected to pass. A fork fix is planned only if it doesn't.
 - 2026-12-29: freshness check (natron-executor-7). Main's image now pins cycles `9d7eccb94ea5`, which contains `624bebc41`. M852 has merged, so the parity test is on main. If P1.T2 is needed, branch the fork off `9d7eccb94ea5`, not `624bebc41`.
+- 2026-12-29: P1.T1 committed as 23d127c52f on milestone/m914-cycles-coloured-points-heap-corruption; gate pending.

@@ -274,6 +274,7 @@
 #include "Gui/SelectionEngine.h"
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/WindowPresentPace.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -319,6 +320,9 @@ const int kScopedDrawBusyMs = 15;
 const std::chrono::milliseconds kFenceWatchInterval(1);
 // The longest a render thread job that has waited for the stage lock gives way to a compose.
 const std::chrono::milliseconds kComposeYieldLimit(50);
+// The longest a Storm frame on a software rasterizer waits for the window repaints queued before it.
+// About one repaint and swap of the main window there, and short next to the frame itself.
+const std::chrono::milliseconds kWindowPresentPaceLimit(30);
 // The longest a frame waits after the compose that asked for it for that compose's swap, which a
 // window not shown on screen never does.
 const int kFrameStartFallbackMs = 50;
@@ -9180,12 +9184,22 @@ void
 SceneViewportRenderer::stopBackgroundFrame()
 {
     ++_imp->backgroundStops;
+    WindowPresentPace::wake();
 }
 
 void
 SceneViewportRenderer::cancelBackgroundFrame()
 {
     ++_imp->backgroundCancels;
+    WindowPresentPace::wake();
+}
+
+bool
+SceneViewportRenderer::isBackgroundFrameCalledOff() const
+{
+    const Implementation::BackgroundFrame& frame = _imp->backgroundFrame;
+
+    return (_imp->backgroundCancels != frame.cancels) || (_imp->backgroundStops != frame.stops) || (_imp->exclusiveWaiting > 0);
 }
 
 bool
@@ -17107,6 +17121,7 @@ struct SceneViewport::Implementation {
         bool quit = false;
         // Jobs posted and not yet over, the one running included.
         std::atomic<int> outstanding { 0 };
+        std::atomic<bool> stopping { false };
         // Under mutex.
         SceneRenderPaintGate paintGate;
         // When a compose first kept the job running from starting. Render thread.
@@ -17317,11 +17332,14 @@ struct SceneViewport::Implementation {
             if (!thread.joinable()) {
                 return;
             }
+            stopping = true;
+            WindowPresentPace::wake();
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 quit = true;
             }
             changed.notify_one();
+            const WindowPresentPace::MainThreadBlocked blocked;
             thread.join();
         }
     };
@@ -17661,6 +17679,8 @@ struct SceneViewport::Implementation {
     // The frame running renders no pass, so work queued behind it waits no longer than a grade and
     // the selection pass.
     bool backgroundFrameTintOnly = false;
+    // Every frame's wait for the windows on software GL, for a test that times seeks to tell it from the frame's own cost.
+    double paceWaitMs = 0.;
     // Draw changes posted to the render thread and not yet taken in there.
     int drawJobsQueued = 0;
     // A renderer switch posted to the render thread, whose engine it drops, has not come back. The
@@ -17775,6 +17795,8 @@ struct SceneViewport::Implementation {
         std::mutex doneMutex;
         std::condition_variable doneChanged;
         bool done = false;
+
+        const WindowPresentPace::MainThreadBlocked blocked;
 
         // The main thread paints nothing while it waits, so the paints need no hold.
         renderLoop->post([&]() {
@@ -19808,6 +19830,22 @@ epochMs()
 {
     return std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
+
+// Whether the viewer whose tab holds view is playing. Main thread.
+bool
+viewerIsPlaying(const QWidget* view)
+{
+    for (const QWidget* w = view->parentWidget(); w; w = w->parentWidget()) {
+        if (const ViewerTab* tab = dynamic_cast<const ViewerTab*>(w)) {
+            const ViewerInstance* viewer = tab->getInternalNode();
+            const RenderEnginePtr engine = viewer ? viewer->getRenderEngine() : RenderEnginePtr();
+
+            return engine && engine->isDoingSequentialRender();
+        }
+    }
+
+    return false;
+}
 } // anonymous namespace
 
 void
@@ -19859,8 +19897,15 @@ SceneViewport::startBackgroundFrame()
     frame.tintOnly = _imp->backgroundFrameTintOnly;
     _imp->runningFrameView = frame.view;
     _imp->runningFrameStopped = false;
+    const bool paced = WindowPresentPace::isEnabled() && WindowPresentPace::framePaces(frame.tintOnly, viewerIsPlaying(this));
     Implementation::RenderLoop* loop = _imp->renderLoop.get();
-    _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame]() {
+    _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame, paced]() {
+        double paceWaitMs = 0.;
+        if (paced) {
+            const std::chrono::steady_clock::time_point paceStart = std::chrono::steady_clock::now();
+            WindowPresentPace::awaitWindows(kWindowPresentPaceLimit, [imp, loop]() { return loop->stopping.load() || imp->renderer.isBackgroundFrameCalledOff(); });
+            paceWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - paceStart).count();
+        }
         const double startMs = epochMs();
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         const unsigned long long loadEditsBefore = imp->renderer.getDrawFilterStats().absorbedLoadEdits;
@@ -19890,10 +19935,12 @@ SceneViewport::startBackgroundFrame()
         finished.tookInLoad = (finishedStats.absorbedLoadEdits != loadEditsBefore);
         finished.live = imp->renderer.getLiveStamp();
         finished.budgetBoxes = imp->renderer.getRenderedBudgetBoxes();
-        const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart]() {
+        const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart, paceWaitMs]() {
             if (rendered) {
                 publishStormFrame(this, startMs, costMs, passes, fillCompleteAtStart);
             }
+            _imp->paceWaitMs += paceWaitMs;
+            setProperty("natronScenePaceWaitMs", _imp->paceWaitMs);
             const bool shown = fence && (generation == _imp->renderContextGeneration) && _imp->usesRenderThread;
             if (shown) {
                 Implementation::PresentFrame submitted = finished;

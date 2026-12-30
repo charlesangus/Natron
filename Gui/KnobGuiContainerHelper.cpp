@@ -46,6 +46,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Gui/ClickableLabel.h"
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/FocusChain.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDensity.h"
@@ -743,6 +744,20 @@ KnobGuiContainerHelper::buildKnobRow(const KnobGuiPtr& ret,
             label->setText_overload(labelStr);
         }
         QObject::connect(label, SIGNAL(clicked(bool)), ret.get(), SIGNAL(labelClicked(bool)));
+        {
+            KnobGuiWPtr labelKnob = ret;
+
+            QObject::connect(label, &ClickableLabel::clicked, label, [labelKnob, label](bool) {
+                if (KnobGuiPtr knobGui = labelKnob.lock()) {
+                    selectEditModeKnobFromLabel(knobGui.get(), label->isFinishingDoubleClick());
+                }
+            });
+            QObject::connect(label, &KnobClickableLabel::doubleClicked, label, [labelKnob]() {
+                if (KnobGuiPtr knobGui = labelKnob.lock()) {
+                    engageEditModeFromLabel(knobGui.get());
+                }
+            });
+        }
 
         if (makeNewLine) {
             labelLayout->addWidget(label);

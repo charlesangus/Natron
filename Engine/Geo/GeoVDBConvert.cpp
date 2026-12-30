@@ -466,6 +466,44 @@ convertGrid(const FromGridT& from)
     return out;
 }
 
+template <typename GridT>
+GeoVDBGridBaseConstPtr
+halfStoredCopy(const GridT& grid)
+{
+    using HalfT = openvdb::HalfGrid::ValueType;
+    using ValueT = typename GridT::ValueType;
+    const auto rounded = [](const ValueT& v) {
+        if constexpr (openvdb::VecTraits<ValueT>::IsVec) {
+            return ValueT(float(HalfT(v[0])), float(HalfT(v[1])), float(HalfT(v[2])));
+        } else {
+            return ValueT(float(HalfT(v)));
+        }
+    };
+    typename GridT::Ptr copy = grid.deepCopy();
+    // Rounding in memory too keeps what is drawn and sampled the same as what the file holds.
+    for (auto it = copy->tree().beginValueAll(); it; ++it) {
+        it.setValue(rounded(*it));
+    }
+    copy->tree().root().setBackground(rounded(copy->background()), false);
+    copy->setSaveFloatAsHalf(true);
+
+    return copy;
+}
+
+/** @p grid as half floats (see eGeoVDBPrecision16); itself for a grid OpenVDB stores no halves of. Values are rounded even when the grid is already flagged, since edits keep the flag. */
+GeoVDBGridBaseConstPtr
+halfStored(const GeoVDBGridBaseConstPtr& grid)
+{
+    if (const openvdb::FloatGrid* g = dynamic_cast<const openvdb::FloatGrid*>(grid.get())) {
+        return halfStoredCopy(*g);
+    }
+    if (const openvdb::Vec3SGrid* g = dynamic_cast<const openvdb::Vec3SGrid*>(grid.get())) {
+        return halfStoredCopy(*g);
+    }
+
+    return grid;
+}
+
 using ConvertibleGridTypes = openvdb::TypeList<openvdb::FloatGrid,
                                                openvdb::DoubleGrid,
                                                openvdb::Int32Grid,
@@ -1818,6 +1856,9 @@ geoVDBConvertValues(const GeoVDBGridBaseConstPtr& grid,
         if (converted && (converted->type() == g.type())) {
             converted = grid;
         }
+        if (converted && (precision == eGeoVDBPrecision16)) {
+            converted = halfStored(converted);
+        }
     };
     if (!grid->apply<ConvertibleGridTypes>(op)) {
         fail(error, grid->getName() + " holds " + grid->valueType() + " values, which cannot be converted.");
@@ -1835,6 +1876,9 @@ geoCleanupVDB(const openvdb::GridBase& grid,
         using GridT = std::decay_t<decltype(g)>;
         using ValueT = typename GridT::ValueType;
         typename GridT::Ptr copy = g.deepCopy();
+        if (params.clearHalfFlag) {
+            copy->setSaveFloatAsHalf(false);
+        }
         pruneGrid(*copy, params.pruneTolerance);
         if constexpr (std::is_floating_point_v<ValueT>) {
             if (copy->getGridClass() == openvdb::GRID_LEVEL_SET) {

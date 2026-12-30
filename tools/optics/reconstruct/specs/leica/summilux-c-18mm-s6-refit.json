@@ -1,0 +1,61 @@
+{
+  "vendor": "Leica",
+  "name": "summilux-c-18mm-t1.4",
+  "mode": "optimise",
+  "targets": {
+    "efl": 18.253,
+    "fnum": 1.4,
+    "bfdMin": 40,
+    "gate": [
+      19.799,
+      19.799
+    ]
+  },
+  "seed": "tools/optics/reconstruct/seeds/summilux-c-18mm-us8508864-ex1-s32.zmx",
+  "seedCharacter": "The patent lens itself with S32's 12th-order sign corrected; only the outer zone of its S6 asphere changes.",
+  "variables": {
+    "asphere": {
+      "6": [
+        4,
+        6,
+        8,
+        10,
+        12,
+        14,
+        16
+      ]
+    }
+  },
+  "holdSag": {
+    "surface": 6,
+    "rMax": 20,
+    "tol": 0.001,
+    "weight": 0.1
+  },
+  "distortion": {
+    "target": 0,
+    "field": 1.41421,
+    "weight": 1
+  },
+  "bounds": {
+    "asphereDeparture": 20
+  },
+  "glassVendor": "Ohara",
+  "maxEvaluations": 400,
+  "check": {
+    "distortion": 3
+  },
+  "sources": [
+    "https://patents.google.com/patent/US8508864B2"
+  ],
+  "meta": {
+    "product": "Leica Summilux-C 18mm T1.4",
+    "patent": "US 8,508,864",
+    "example": "Example 1",
+    "basis": "US 8,508,864 Ex 1 (S32 E sign corrected, S6 outer zone refitted)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Clean, high-contrast modern rendering with low breathing, little colour fringing and smooth round bokeh.",
+    "efl": 18.25,
+    "imageCircle": 28,
+    "notes": "Every surface but S6 is the patent's Example 1 as printed: radii, spacings, Ohara glasses at catalogue nd/vd, the S32 asphere and the focus gaps' infinity column, except that S32's 12th-order term E is -0.1305e-16: S32 E sign corrected (presumed misprint; patent prints +). As printed it gives a 1.15 mm marginal ray error at f/1.4; with the sign flipped the fan stays within 0.02 mm. The printed S6 asphere (K 0.2145, A4 to A14) is not physical: its sag flattens at about r = 20.5 mm and its slope reverses to -2.3 at r = 26.2 mm, inside its 26.45 mm clear semi-diameter, so light past about 32 degrees of field is totally internally reflected there and nothing reaches past about 10 mm image height, against the patent's 37.13 degree field and 28 mm image diagonal. S6 keeps the printed conic and its printed sag within 1 micron out to r = 20 mm; its A4 to A16 terms were refitted as plain even-asphere terms, under a sag hold whose weight starts low and grows until the hold is met, so the outer zone carries the full field with near-zero distortion at the 14 mm image height. Rims are sized for the traced beam. Image circle: the patent's 28 mm; the maker rates 33 mm."
+  }
+}

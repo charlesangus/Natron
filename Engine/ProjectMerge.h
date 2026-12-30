@@ -464,7 +464,8 @@ bool takeKnobOperations(const ProjectPtr& project,
 /**
  * @brief The operations that delete added nodes, by ID. The nodes reading from one are connected
  * to the source of the input Node::getInputReconnectedOnDelete() names, as deleting the node in
- * the graph connects them, and are disconnected when it names none. Nodes that are not added in
+ * the graph connects them, and are disconnected when it names none or when they are Links or
+ * Local Links. Nodes that are not added in
  * summary are skipped.
  **/
 std::vector<Serialization::GraphOp> removeAddedOperations(const ProjectPtr& project,

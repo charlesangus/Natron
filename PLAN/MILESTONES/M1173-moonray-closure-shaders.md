@@ -1,0 +1,101 @@
+# M1173 - MoonRay Closure Shaders
+
+Give our MoonRay fork one material shader per MaterialX closure, so a tree of BSDFs renders lobe by lobe in MoonRay. Each shader is a `Material` DSO named after its nodedef (`ND_oren_nayar_diffuse_bsdf`, `ND_mix_bsdf`, `ND_surface`), as `materialx_shaders` names its maps. A leaf adds its lobes to MoonRay's `BsdfBuilder`; a combiner shades its child materials into the same builder. MoonRay's builder stacks lobes in one line and can't mix two complete stacks, so it gains nested branches. That and subsurface are the open technical questions, and Phase 1 settles them before the bulk of the shaders is written. Natron's translator starts using the shaders in M1174 - MoonRay Closure Translation. Fork references are to the pinned commits of 2026-12-30 (moonray `d9dd91a`); re-check them at claim. Member of F71 - MaterialX Closures And Bumps.
+
+## Scope
+
+**In:**
+- Nested branches in `BsdfBuilder`, C++ and ISPC, with no change to any existing material's render.
+- Leaf shaders: `ND_oren_nayar_diffuse_bsdf`, `ND_burley_diffuse_bsdf`, `ND_translucent_bsdf`, `ND_dielectric_bsdf`, `ND_conductor_bsdf`, `ND_generalized_schlick_bsdf`, `ND_sheen_bsdf`, `ND_subsurface_bsdf`.
+- Combiners: `ND_layer_bsdf`, `ND_mix_bsdf`, `ND_add_bsdf`, `ND_multiply_bsdfF`, `ND_multiply_bsdfC`.
+- The root `ND_surface`, with BSDF, emission colour, opacity and thin-walled inputs, and `ND_mix_surfaceshader`.
+- An `ND_artistic_ior` map shader.
+- The pin bump and the image build.
+
+**Out:**
+- Hair closures, and conical, measured and generalized Schlick EDFs: none.
+- Volume closures: they stay on `BaseVolume`.
+- Existing direct surface mappings (OpenPBR, standard_surface and the rest) stay on `DwaBaseMaterial`: none.
+- Thin film on the closures beyond what MoonRay's lobes take: approximate, noted by M1174 - MoonRay Closure Translation.
+- MoonRay's GPU (XPU) path, which our build leaves out.
+
+**Edge cases:**
+- A child input with nothing connected: adds no lobes, as MaterialX defines a missing closure.
+- One closure read by two parents: shaded once for each.
+- A mix of 0 or 1 at a shading point: the unseen side isn't shaded.
+- More than 16 lobes at one hit (`Bsdf::maxLobes`): MoonRay drops the later ones and logs it, as it does today. Never a crash. The two-label adds skip that check today and must gain it.
+- A child that is a `DwaBaseMaterial`, such as OpenPBR under `ND_mix_surfaceshader`: works, since combiners only call the child's shade function.
+- Opacity 0: the hit is skipped through the material's presence.
+
+**Assumptions:**
+- Unverified: a subsurface lobe added by a child material samples correctly. MoonRay stores the material on the lobe and compares it with the hit's material (`PathIntegratorSubsurface.cc` ~730, ~924), so it probably needs the root. P1.T2 settles it.
+- hdMoonray binds a material to a material-typed input: true today for `DwaLayerMaterial` (`Tests/Scene/USDRenderMoonRayBindings_Test.cpp` ~75).
+
+## Phase 1173.1: Builder
+
+- [ ] M1173.P1.T1 — Nested branches in the C++ builder
+  - files: moonray fork `lib/rendering/shading/BsdfBuilder.{h,cc}`, `lib/rendering/shading/LobeAttenuator.h`
+  - approach: add calls to begin a weighted branch, move to its sibling and end the group. A branch starts from the state saved at the group's start: transmittance, active attenuators and the adjacent-block flag. Its colour weight multiplies every lobe, subsurface and emission added inside it; the `add##Type` macros (~2280) can apply it to what each call added. Ending the group leaves lower layers attenuated by the weighted average of the branches. The scalar transmittance averages directly; the Fresnel attenuators need a weighted form. Branches nest. Without a branch, the code path must stay exactly as it is.
+  - verify: a unit test or small harness in the fork — a mix of two one-lobe branches at 0.25 gives lobe scales 0.75 and 0.25; a nested mix gives the products; a layer over a mix attenuates both sides; a sequence with no branches gives the same lobes as before.
+  - size: L
+
+- [ ] M1173.P1.T2 — Settle subsurface and energy in nested stacks
+  - files: moonray fork `lib/rendering/pbr/integrator/PathIntegratorSubsurface.cc` and its ISPC counterpart, `lib/rendering/shading/BsdfComponent.h`; findings only
+  - approach: trace how a subsurface lobe's material and normal function are used, scalar and vector, and decide what a child passes: the root, itself, or a change to the builder that substitutes the root. Check what happens with two subsurface lobes at one hit. Write down how each MaterialX closure maps to a MoonRay component, with the inputs that only approximate, and how `layer` maps onto over/under for dielectric, sheen and other tops. No code.
+  - verify: the Decisions entry has the subsurface rule for both paths and a table covering every closure in Scope **In**.
+  - size: L
+
+- [ ] M1173.P1.T3 — Nested branches in the ISPC builder
+  - files: moonray fork `lib/rendering/shading/ispc/BsdfBuilder.ispc` and `.isph`
+  - approach: mirror M1173.P1.T1 in the vector builder. Branch weights and visibility are varying, so a lane whose weight is 0 is masked off. Honour the per-lane lobe limit (~266).
+  - verify: the same cases as M1173.P1.T1 agree with the C++ builder; with no branches the output is unchanged.
+  - size: L
+
+## Phase 1173.2: Shaders
+
+- [ ] M1173.P2.T1 — Combiners and the surface root
+  - files: moonray fork `dso/material/CMakeLists.txt` and one new directory per class (`.json`, `.cc`, `.ispc`), following `dso/material/RaySwitch`
+  - approach: input names match the nodedefs. Children are material-typed scene objects and are shaded through `moonray::shading::shade`. `mix` uses branches weighted 1−m and m; `layer` shades `top`, then `base` under it; `add` uses sibling branches of weight 1; `multiply` is one weighted branch. `ND_surface` takes an emission colour in place of an EDF, implements presence from opacity and sets thin geometry. `ND_mix_surfaceshader` also mixes its children's presence. Declare label and required attributes as the existing materials do.
+  - verify: the fork builds; each class loads and lists its attributes in the image's DSO check; the renders are covered by M1173.P3.T1.
+  - size: L
+
+- [ ] M1173.P2.T2 — Diffuse, translucent and sheen shaders
+  - files: moonray fork `dso/material/` new directories for `ND_oren_nayar_diffuse_bsdf`, `ND_burley_diffuse_bsdf`, `ND_translucent_bsdf`, `ND_sheen_bsdf`
+  - approach: map each onto the component M1173.P1.T2's table gives (Oren-Nayar, Lambertian transmission, velvet), scalar and ISPC. `weight` and `color` are bindable. `normal` is a NormalMap input like `DwaBaseMaterial`'s `input_normal`, and unset means the shading normal.
+  - verify: the fork builds and each class loads; the renders are covered by M1173.P3.T1.
+  - size: L
+
+- [ ] M1173.P2.T3 — Dielectric, conductor and Schlick shaders
+  - files: moonray fork `dso/material/` new directories for `ND_dielectric_bsdf`, `ND_conductor_bsdf`, `ND_generalized_schlick_bsdf`
+  - approach: map onto the microfacet BRDF, BTDF and BSDF components, choosing by `scatter_mode` (R, T, RT) and using the isotropic form when both roughnesses match. `roughness` is a vector2 as in MaterialX, `ior` and `extinction` are bindable colours on the conductor, and `tangent` sets the shading tangent. A top dielectric must attenuate what lies under it by its Fresnel. Square or don't square roughness to match MaterialX's alpha.
+  - verify: the fork builds and each class loads; the renders are covered by M1173.P3.T1.
+  - size: L
+
+- [ ] M1173.P2.T4 — Subsurface shader and artistic IOR map
+  - files: moonray fork `dso/material/` new directory for `ND_subsurface_bsdf`; a new map DSO `ND_artistic_ior` beside it under `dso/`
+  - approach: subsurface uses the component and material rule from M1173.P1.T2, with `color`, `radius` and `weight` bindable. `ND_artistic_ior` computes MaterialX's formula for ior and extinction; MoonRay maps have one output, so an integer attribute picks which one.
+  - verify: the fork builds and both classes load; the map's two results match MaterialX's formula at three input pairs.
+  - size: M
+
+## Phase 1173.3: Pin and proof
+
+- [ ] M1173.P3.T1 — Move the pin and prove the shaders
+  - files: the openmoonray fork's gitlink, `tools/ci/local/deps/pins-image.json`, `Tests/Scene/USDRenderMoonRayClosures_Test.cpp`, `Tests/CMakeLists.txt`, reference crops (≤256 px, half-float, zip)
+  - approach: follow the README's "To move the pin" steps, starting from whatever commit main pins at the time. The test authors `moonray`-context networks by hand, so it needs no translator. Where an answer is known, test against it instead of a reference image: a white-furnace render for energy, a mix at 0.5 against the average of its two sides rendered alone, a layer under a zero-weight top against its base. Run in scalar and vectorized execution modes.
+  - verify: gtest — every class in Scope **In** renders without a delegate warning; the mix equals the average within noise; no closure exceeds 1 in the furnace beyond a stated tolerance; scalar and vectorized agree.
+  - size: L
+
+- [ ] M1173.P3.T2 — Keep the shaders out of the node menus
+  - files: `tools/shaders/generate_moonray_manifest.py`, `Engine/Nodes/Scene/Shaders/manifest/moonray.json`, `tools/release/stage-bundle.sh`
+  - approach: the manifest generator skips classes starting with `ND_`; confirm that covers materials as well as maps and regenerate for the new pin. The bundle check compares `ND_*` counts, so confirm the new files are copied.
+  - verify: `check_manifest_drift.sh` passes; no `ND_*` class appears in the manifest; the staged bundle holds the new DSOs.
+  - size: S
+
+**Verification gate:** the dev image builds on the new pin; the release gate is green; `USDRenderMoonRayClosures_Test` passes in scalar and vectorized modes; every existing `USDRenderMoonRay*` golden passes without re-recording, which shows the builder change leaves other materials alone.
+
+## Decisions
+
+- 2026-12-30 — **A full closure shader in the fork (user):** chosen over mapping BSDF stacks onto `DwaBaseMaterial` and `DwaLayerMaterial`, which needs no fork change but blends parameters instead of lobes. See `DECISIONS/2026-12-30-moonray-closure-shaders.md`.
+- 2026-12-30 — **One DSO per closure, not one shader that decodes a tree (cat-plan):** the network maps to shaders one to one, textures bind to ordinary attributes, and the installed `ND_*` files tell the translator what it can use.
+- 2026-12-30 — **The shaders live in the moonray fork (cat-plan):** they depend on the builder change there, and `materialx_shaders` stays unforked.
+- 2026-12-30 — **Batch fork changes (cat-plan):** every pin move rebuilds MoonRay in the image, so finish each phase in the fork before moving the pin. F55 - MoonRay Fixes may move the same pin; whoever is second merges the other's fork commits first.

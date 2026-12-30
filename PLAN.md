@@ -1149,7 +1149,7 @@ future core work has solid ground to build on.
 | M1079 | Shader Groups | done | - | natron-executor-7 | E9 | F67 |  | [M1079-shader-groups.md](PLAN/MILESTONES/M1079-shader-groups.md) |
 | M1080 | USDEditMaterial Node | done | M1079 | natron-executor-7 | E9 | F67 |  | [M1080-usdeditmaterial-node.md](PLAN/MILESTONES/M1080-usdeditmaterial-node.md) |
 | M1081 | Edit Native Shader Materials | todo | M1080 |  | E9 |  |  | [M1081-edit-native-shader-materials.md](PLAN/MILESTONES/M1081-edit-native-shader-materials.md) |
-| M1082 | Cycles Height To Normal | todo | - |  | E9 |  |  | [M1082-cycles-height-to-normal.md](PLAN/MILESTONES/M1082-cycles-height-to-normal.md) |
+| M1082 | Cycles Height To Normal | todo | - |  | E9 | F71 |  | [M1082-cycles-height-to-normal.md](PLAN/MILESTONES/M1082-cycles-height-to-normal.md) |
 | M1083 | Replace An Assigned Material | done | - | natron-executor-7 | E9 | F67 |  | [M1083-replace-an-assigned-material.md](PLAN/MILESTONES/M1083-replace-an-assigned-material.md) |
 | M1084 | Material Node Viewing | done | M1079 | natron-executor-7 | E9 | F67 |  | [M1084-material-node-viewing.md](PLAN/MILESTONES/M1084-material-node-viewing.md) |
 | M1085 | Bake Shader Outputs | todo | M1084 |  | E9 |  |  | [M1085-bake-shader-outputs.md](PLAN/MILESTONES/M1085-bake-shader-outputs.md) |
@@ -1236,6 +1236,9 @@ future core work has solid ground to build on.
 | M1171 | Reset Keeps Other Projects' Stamps | todo |  |  |  |  |  | [M1171-reset-keeps-other-projects-stamps.md](PLAN/MILESTONES/M1171-reset-keeps-other-projects-stamps.md) |
 | M1172 | GUI Scripts Read Time-Sampled Geometry | doing | - | natron-executor-4 |  |  |  | [M1172-gui-scripts-read-time-sampled-geometry.md](PLAN/MILESTONES/M1172-gui-scripts-read-time-sampled-geometry.md) |
 | M1168 | Gate Flakes Round 5 | doing |  | natron-executor-4 |  |  |  | [M1168-gate-flakes-round-5.md](PLAN/MILESTONES/M1168-gate-flakes-round-5.md) |
+| M1173 | MoonRay Closure Shaders | todo | - |  | E9 | F71 |  | [M1173-moonray-closure-shaders.md](PLAN/MILESTONES/M1173-moonray-closure-shaders.md) |
+| M1174 | MoonRay Closure Translation | todo | M1173 |  | E9 | F71 |  | [M1174-moonray-closure-translation.md](PLAN/MILESTONES/M1174-moonray-closure-translation.md) |
+| M1175 | MoonRay Height To Normal | todo | - |  | E9 | F71 |  | [M1175-moonray-height-to-normal.md](PLAN/MILESTONES/M1175-moonray-height-to-normal.md) |
 
 # Epics
 
@@ -1350,6 +1353,7 @@ future core work has solid ground to build on.
 | F68 | Geometry USD Bridge Fixes | landed | natron-executor-3 |  | feature/f68-geometry-usd-bridge-fixes | Take a USD asset through geometry and back without crashes or lost data: a viewer that survives the switch, right normals on mixed meshes, layered export with the geometry in it, and deletes that stick, accepted in one UAT on Tantive IV. |
 | F69 | Vector Icons | open |  |  | feature/f69-vector-icons | Draw every node and interface icon from SVG in one line style with colour accents, sharp at every node graph zoom. |
 | F70 | High-Res Pyro Looks | open |  |  | feature/f70-high-res-pyro-looks | Show Pyro at near-production quality: a lookdev stage plus chimney smoke, campfire, gasoline explosion and coloured dust toolsets. Waits for F35 - Pyro to land. |
+| F71 | MaterialX Closures And Bumps | open |  |  | feature/f71-materialx-closures-and-bumps | Render production MaterialX built from BSDFs and height-driven bumps, such as Blender exports, in Cycles and MoonRay without the magenta fallback, accepted in one UAT on the Tantive IV. |
 
 # Open questions
 

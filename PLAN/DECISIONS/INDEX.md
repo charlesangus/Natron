@@ -188,3 +188,4 @@
 - [2026-12-26 Viewer toolbar placement](2026-12-26-viewer-toolbar-placement.md) — node-specific tools in the top toolbar; side toolbar for universal tools only (user)
 - 2026-12-26 — ffmpeg-movies-and-audio: FFmpeg linked statically with every decoder; Read opens movies one frame per project frame; audio is curves only; no movie writing (user) → DECISIONS/2026-12-26-ffmpeg-movies-and-audio.md
 - [Lens distortion controls live on USDLensDistortion, not the camera](2026-12-27-lens-distortion-off-the-camera.md) — user, F34 UAT r2
+- 2026-12-30 — moonray-closure-shaders: MaterialX BSDF networks render in MoonRay through one shader per closure in our fork, not a mapping onto Dwa materials → DECISIONS/2026-12-30-moonray-closure-shaders.md

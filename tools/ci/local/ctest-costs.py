@@ -175,14 +175,18 @@ def cmd_costdata(args):
         print("ctest-costs.py: no costs in %s" % args.table, file=sys.stderr)
         return 1
     default = statistics.median(costs.values())
-    tests = json.loads(run_ctest(args.build_dir, "--show-only=json-v1")).get("tests", [])
-    names = [test["name"] for test in tests]
+    try:
+        listing = json.loads(run_ctest(args.build_dir, "--show-only=json-v1"))
+        names = [test["name"] for test in listing.get("tests", [])]
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError,
+            AttributeError) as error:
+        print("ctest-costs.py: cannot list tests: %s" % error, file=sys.stderr)
+        return 1
     if not names:
         print("ctest-costs.py: ctest listed no tests", file=sys.stderr)
         return 1
-    # ctest splits each cost line on spaces and stops reading at the first line
-    # with fewer than three fields, so a name containing whitespace can't be
-    # represented and would truncate the file.
+    # ctest splits each cost line on spaces, so a name containing whitespace
+    # would be misparsed.
     usable = [name for name in names if not re.search(r"\s", name)]
     directory = os.path.join(args.build_dir, "Testing", "Temporary")
     os.makedirs(directory, exist_ok=True)

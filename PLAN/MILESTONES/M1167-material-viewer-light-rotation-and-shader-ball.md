@@ -60,7 +60,7 @@ F67 - Material Editing UAT feedback (user, 2026-12-29), on the material/shader n
   - size: M
 
 
-- [ ] M1167.P2.T3 — Replace the generated ball with the ASWF Standard Shader Ball
+- [x] M1167.P2.T3 — Replace the generated ball with the ASWF Standard Shader Ball
   - files: Engine/Nodes/Scene/Shaders/ShaderViewScene.{h,cpp}, a new bundled ball asset under the app's resources, install/packaging rules, Gui/AboutWindow.cpp third-party licences, Tests/Scene/ShaderViewScene_Test.cpp, Tests/Scene/ShaderView_Test.cpp, docs
   - approach: ship only the ball's own prims from .local/StandardShaderBall (CC BY 4.0) as a trimmed binary layer, not the room, walls, cards, camera or environment. Normalise units, up axis and size to the current ball so Size still works. The material under test binds only to the ball's material_surface; the rest keep a neutral material that renders in Storm, Cycles and MoonRay. Keep the generated ground with its grid (always on) and the light rig. Remove the generated ball code. Add the attribution, licence text and a note of the changes made to the About window's third-party licences.
   - verify: full ctest and the F67 GUI scripts in a remote gate; screenshots of the new ball in Storm and Cycles to the user

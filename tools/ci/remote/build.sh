@@ -197,7 +197,8 @@ for interval_var in FIND_INTERVAL_SECS WATCH_INTERVAL_SECS; do
 done
 
 usage() {
-    echo "usage: build.sh fast --quick [--tests <regex>]\n       build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-no-load] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
+    echo "usage: build.sh fast --quick [--tests <regex>]" >&2
+    echo "       build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-no-load] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
     echo "       build.sh <fast|release|debug> --attach <run-id>" >&2
     echo "       build.sh <fast|release> --from-run <run-id> [--gui-ref <ref>] --gui \"<script> ...\"" >&2
     echo "       build.sh --mode" >&2
@@ -1134,7 +1135,8 @@ if [[ "${DEBUG_SYMBOLS}" == "true" ]] && download_artifact "natron-symbols-${PRE
     fi
 fi
 
-if [[ "${RUN_TESTS}" == "true" ]]; then
+# A build-only quick run uploads no ctest logs.
+if [[ "${RUN_TESTS}" == "true" && ( "${QUICK}" != "true" || -n "${QUICK_REGEX}" ) ]]; then
     if download_artifact "ctest-logs-${PRESET}-${HEAD_SHA}"; then
         CTEST_LOG_DIR="${OUT_DIR}"
         merge_ctest_shards "${CTEST_LOG_DIR}"

@@ -1226,6 +1226,8 @@ future core work has solid ground to build on.
 | M1160 | Curve Cook Test Flakes | todo | M489, M490 |  | E26 | F32 |  | [M1160-curve-cook-test-flakes.md](PLAN/MILESTONES/M1160-curve-cook-test-flakes.md) |
 | M1161 | Zero Shutter Warning | todo | - |  | E9 |  |  | [M1161-zero-shutter-warning.md](PLAN/MILESTONES/M1161-zero-shutter-warning.md) |
 | M1162 | GPU Map Range Recording | todo | M294 |  | E5 |  |  | [M1162-gpu-map-range-recording.md](PLAN/MILESTONES/M1162-gpu-map-range-recording.md) |
+| M1163 | Node Transforms In Viewer | todo | - |  | E9 | F59 |  | [M1163-node-transforms-in-viewer.md](PLAN/MILESTONES/M1163-node-transforms-in-viewer.md) |
+| M1164 | Double-Click Edit Targets | todo | M1163 |  | E9 | F59 |  | [M1164-double-click-edit-targets.md](PLAN/MILESTONES/M1164-double-click-edit-targets.md) |
 
 # Epics
 

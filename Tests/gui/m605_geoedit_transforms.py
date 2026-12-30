@@ -384,6 +384,8 @@ try:
             ok = yield wait_handles([TRANSLATE_X])
             require(ok, "the picked point has the translate arrows")
             check(prop("natronSceneTransformPivot") == "selectionCentre", "the pivot is Selection Centre (%r)" % (prop("natronSceneTransformPivot"),))
+            yield ("until", lambda: frame_origin() is not None
+                   and all(abs(abs(c) - CUBE_HALF) <= TOL for c in frame_origin()), PICK_TIMEOUT_S)
             at = frame_origin()
             check(at is not None and all(abs(abs(c) - CUBE_HALF) <= TOL for c in at),
                   "the handle sits on the picked corner (%r)" % (at,))
@@ -420,6 +422,7 @@ try:
             check(prop("natronSceneTransformSpace") == "world" and world.isChecked(),
                   "a Global Edit shows World Space (%r)" % (prop("natronSceneTransformSpace"),))
             check(not parent.isEnabled(), "Parent Space is greyed out for a GeoEdit")
+            yield ("until", lambda: near_axis(frame_axis(2), [0.0, 0.0, 1.0]) and frame_origin() is not None, PICK_TIMEOUT_S)
             check(near_axis(frame_axis(2), [0.0, 0.0, 1.0]), "World Space: the handle's Z is world Z (%r)" % (frame_axis(2),))
             at = frame_origin()
             local.trigger()

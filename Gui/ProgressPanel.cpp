@@ -58,18 +58,18 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Settings.h"
 #include "Engine/Utils.h" // convertFromPlainText
 
+#include "Gui/Button.h"
 #include "Gui/Gui.h"
+#include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDefines.h"
 #include "Gui/Label.h"
-#include "Gui/ProgressTaskInfo.h"
-#include "Gui/GuiAppInstance.h"
-#include "Gui/Button.h"
-#include "Gui/Menu.h"
 #include "Gui/LogWindow.h"
+#include "Gui/Menu.h"
 #include "Gui/NodeGui.h"
+#include "Gui/OverflowBar.h"
+#include "Gui/ProgressTaskInfo.h"
 #include "Gui/TableModelView.h"
-
 
 #define COL_TIME_REMAINING 4
 #define COL_LAST 7
@@ -84,7 +84,6 @@ struct ProgressPanelPrivate
 {
     QVBoxLayout* mainLayout;
     QWidget* headerContainer;
-    QHBoxLayout* headerLayout;
     QCheckBox* queueTasksCheckbox;
     QCheckBox* removeTasksAfterFinishCheckbox;
     TableModel* model;
@@ -100,7 +99,6 @@ struct ProgressPanelPrivate
     ProgressPanelPrivate()
         : mainLayout(0)
         , headerContainer(0)
-        , headerLayout(0)
         , queueTasksCheckbox(0)
         , removeTasksAfterFinishCheckbox(0)
         , model(0)
@@ -156,9 +154,12 @@ ProgressPanel::ProgressPanel(Gui* gui)
     _imp->mainLayout->setContentsMargins(0, 0, 0, 0);
     _imp->mainLayout->setSpacing(0);
     _imp->headerContainer = new QWidget(this);
-    _imp->headerLayout = new QHBoxLayout(_imp->headerContainer);
-    _imp->headerLayout->setSpacing(0);
-    // _imp->headerLayout->setContentsMargins(0, 0, 0, 0);
+    QHBoxLayout* headerLayout = new QHBoxLayout(_imp->headerContainer);
+    headerLayout->setSpacing(0);
+    OverflowBar* headerBar = new OverflowBar(Qt::Horizontal, _imp->headerContainer);
+    headerBar->setObjectName(QString::fromUtf8("progressPanelHeader"));
+    headerBar->setCentresAcross(false);
+    headerLayout->addWidget(headerBar);
     _imp->mainLayout->addWidget(_imp->headerContainer);
 
 
@@ -166,18 +167,21 @@ ProgressPanel::ProgressPanel(Gui* gui)
     _imp->queueTasksCheckbox->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("When checked, renders will be queued in the Progress Panel and will start only when all other prior renders are done. This does not apply to other tasks such as Tracking or analysis."), NATRON_NAMESPACE::WhiteSpaceNormal) );
     _imp->queueTasksCheckbox->setChecked( appPTR->getCurrentSettings()->isRenderQueuingEnabled() );
     QObject::connect( _imp->queueTasksCheckbox, SIGNAL(stateChanged(int)), this, SLOT(onQueueRendersCheckboxChecked()) );
-    _imp->headerLayout->addWidget(_imp->queueTasksCheckbox);
+    headerBar->addButton(_imp->queueTasksCheckbox);
 
-    _imp->headerLayout->addSpacing( TO_DPIX(20) );
+    headerBar->addSpacing(TO_DPIX(20));
 
     _imp->removeTasksAfterFinishCheckbox = new QCheckBox(tr("Remove Finished Tasks"), _imp->headerContainer);
     _imp->removeTasksAfterFinishCheckbox->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("When checked, finished tasks that can be paused"  " will be automatically removed from the task list when they are finished. When unchecked, the tasks may be restarted."), NATRON_NAMESPACE::WhiteSpaceNormal) );
     _imp->removeTasksAfterFinishCheckbox->setChecked(false);
-    _imp->headerLayout->addWidget(_imp->removeTasksAfterFinishCheckbox);
+    headerBar->addButton(_imp->removeTasksAfterFinishCheckbox);
 
-
-    _imp->headerLayout->addStretch();
-
+    headerBar->addStretch();
+    {
+        // The "»" button is no taller than the check boxes, so the header keeps its height.
+        const int height = _imp->queueTasksCheckbox->sizeHint().height();
+        headerBar->setOverflowButtonSize(QSize(height, height));
+    }
 
     _imp->view = new TableView(this);
     _imp->view->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);

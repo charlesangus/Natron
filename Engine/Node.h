@@ -490,6 +490,27 @@ public:
     std::shared_ptr<const std::vector<KnobFileWPtr>> getUpstreamPathVariableFiles() const;
 
     /**
+     * @brief An input whose effect gives it a context to key by (see
+     * EffectInstance::getInputContextForKey()).
+     **/
+    struct KeyOverlay {
+        NodeWPtr node;
+        int inputNb = -1;
+    };
+    typedef std::shared_ptr<const std::vector<KeyOverlay>> KeyOverlaysPtr;
+
+    /**
+     * @brief The nearest inputs, of this node and of the nodes its read-set folds in (see
+     * getContextReadSuccessors()), whose effect gives a context to key by, nothing beyond them
+     * being walked. Each is kept only when the effect sets a project variable there that the input
+     * reads and a file path upstream of the input spells a project variable, or when the input has
+     * such inputs of its own: the files read at another path than the project's then key this
+     * node's output. The members of a cycle share one list. Memoized until the next
+     * invalidateRenderContextReads(). MT-safe.
+     **/
+    KeyOverlaysPtr getUpstreamKeyOverlays() const;
+
+    /**
      * @brief Context variables the node reads that no knob source reports. Defaults to the
      * effect's EffectInstance::getExtraContextReads().
      **/
@@ -2063,6 +2084,7 @@ private:
     void declareGeoGroupHint();
 
     void initializeDefaultKnobs(bool loadingSerialization);
+    void moveNodePageAfterBuilderPages();
 
     void findPluginFormatKnobs(const KnobsVec & knobs, bool loadingSerialization);
 

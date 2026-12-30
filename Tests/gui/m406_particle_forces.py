@@ -244,7 +244,7 @@ try:
         require(stage is not None, "the GeoToUSD flattens to a stage at frame %d" % frame)
         points = points_prim(stage)
         require(points is not None, "the stage at frame %d has a Points prim" % frame)
-        positions = [tuple(p) for p in (points.GetPointsAttr().Get() or [])]
+        positions = [tuple(p) for p in (points.GetPointsAttr().Get(Usd.TimeCode(frame)) or [])]
         check(len(positions) > 0, "frame %d: the Points prim holds particles (%d)" % (frame, len(positions)))
         return stage, points, positions
 
@@ -284,7 +284,7 @@ try:
         base = digest(base_positions)
         base_y = mean_y(base_positions)
         report("NOTE frame %d: %d points, mean height %.4f" % (LAST_FRAME, base[0], base_y))
-        widths = list(points.GetWidthsAttr().Get() or [])
+        widths = list(points.GetWidthsAttr().Get(Usd.TimeCode(LAST_FRAME)) or [])
         check(bool(points.GetWidthsAttr().HasAuthoredValue()) and len(widths) > 0 and all(w > 0.0 for w in widths),
               "frame 48: the particles have positive widths from the ParticleKernel's pscale (%s)" % (widths[:3],))
 

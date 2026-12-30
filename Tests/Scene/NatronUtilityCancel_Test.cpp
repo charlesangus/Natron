@@ -1348,8 +1348,9 @@ TEST_P(NatronUtilityCancelTest, AnEditDuringAFrameRestartsItAndTheOldFrameNeverL
         const GfVec4f centre = centreOf(*frame);
 
         EXPECT_GT(centre[1], centre[0]) << "frame " << frame->serial << " of render " << frame->restart << " shows the colour from before the edit";
-        EXPECT_TRUE(frame->converged);
     }
+    // A refining render publishes passes before its last, and only that one is converged.
+    EXPECT_TRUE(frames.back()->converged);
 }
 
 TEST_P(NatronUtilityCancelTest, StopDuringAFramePublishesNothingAndResumeFinishesIt)

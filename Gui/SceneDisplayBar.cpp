@@ -48,6 +48,7 @@
 #include "Gui/GeoDisplay.h"
 #include "Gui/GeoVisualiserPanel.h"
 #include "Gui/GuiDensity.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/SceneBarCommon.h"
 #include "Gui/SceneViewport.h"
 
@@ -156,8 +157,13 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     setObjectName(QString::fromUtf8("sceneDisplayBar"));
     setFixedWidth(TO_DPIX(SceneBar::kBarSize));
     QVBoxLayout* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(TO_DPIX(2), TO_DPIY(2), TO_DPIX(2), TO_DPIY(2));
-    layout->setSpacing(TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    OverflowBar* bar = new OverflowBar(Qt::Vertical, this);
+    bar->setObjectName(QString::fromUtf8("overflowBar"));
+    bar->setContentsMargins(TO_DPIX(2), TO_DPIY(2), TO_DPIX(2), TO_DPIY(2));
+    bar->setSpacing(TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
+    layout->addWidget(bar);
 
     _drawMode = makeMenuButton(this, "sceneDrawMode", "natron/draw-shaded.svg",
                                tr("Draw Mode: unshaded, shaded or wireframe."), &_drawModeMenu);
@@ -188,10 +194,10 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
         refreshDisplay();
     });
     for (QToolButton* button : { _drawMode, _purposes, _lighting, _showGrid }) {
-        layout->addWidget(button, 0, Qt::AlignHCenter);
+        bar->addButton(button);
     }
 
-    layout->addWidget(SceneBar::makeSeparator(this, true));
+    bar->addSeparator();
 
     // Without shortcuts, the buttons take the actions' text, tooltip and checked state directly.
     const struct
@@ -225,7 +231,7 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
             editSettings([m, checked](ViewerMarkerSettings& settings) { settings.shown[m] = checked; });
         });
         _geometryToggles.push_back(action);
-        layout->addWidget(button, 0, Qt::AlignHCenter);
+        bar->addButton(button);
     }
 
     _displayOptions = SceneBar::makeIconButton(this, "sceneDisplayOptions", "lucide/settings.svg", false);
@@ -363,10 +369,10 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
         _options.showVisualisers = checked;
         edited();
     });
-    layout->addWidget(_groupList, 0, Qt::AlignHCenter);
-    layout->addWidget(_showVisualisers, 0, Qt::AlignHCenter);
-    layout->addWidget(_displayOptions, 0, Qt::AlignHCenter);
-    layout->addStretch();
+    bar->addButton(_groupList);
+    bar->addButton(_showVisualisers);
+    bar->addButton(_displayOptions);
+    bar->addStretch();
 
     QObject::connect(_category, qOverload<int>(&QComboBox::activated), this, [this](int index) {
         _editedCategory = ViewerMarkerCategoryEnum(index);

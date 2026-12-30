@@ -391,6 +391,7 @@ set(Tests_SOURCES
     TimeVaryingLayers_Test.cpp
     TrackerLayer_Test.cpp
     Tracker_Test.cpp
+    OnTheFlyPlanes_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
     UdimTileVersion_Test.cpp
@@ -399,6 +400,7 @@ set(Tests_SOURCES
     WeightedInterpolation_Test.cpp
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
+    ImageKeyServing_Test.cpp
     ImageMetadata_Test.cpp
     NativeKnobRepeat_Test.cpp
     NativeMetadata_Test.cpp
@@ -583,6 +585,7 @@ set(GuiTests_SOURCES
     DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
+    EdgeLabelPlacement_Test.cpp
     EdgeNearbyGrab_Test.cpp
     ExportPreviewModel_Test.cpp
     GeoDisplayMarkers_Test.cpp
@@ -610,6 +613,8 @@ set(GuiTests_SOURCES
     NodeGraphAnchorCycle_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
+    NodeGraphClickSelect_Test.cpp
+    NodeGraphViewerKeyPick_Test.cpp
     NodeGraphItemGrid_Test.cpp
     QtEnumConvertMnemonics_Test.cpp
     NodeGraphKiss_Test.cpp
@@ -621,6 +626,7 @@ set(GuiTests_SOURCES
     NodeGuiForcedBadge_Test.cpp
     NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
+    OverflowBar_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
     RenderDialogRange_Test.cpp
@@ -657,6 +663,7 @@ set(GuiTests_SOURCES
     ViewerStaleCueTiming_Test.cpp
     ViewerZoomLadder_Test.cpp
     WindowPlacement_Test.cpp
+    WindowPresentPace_Test.cpp
     TestExitReport.cpp
     guimain.cpp
 )

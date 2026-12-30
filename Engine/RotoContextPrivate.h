@@ -787,6 +787,7 @@ public:
     {
         translate = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemTranslateParamLabel), 2, true);
         translate->setName(kRotoDrawableItemTranslateParam);
+        translate->setSpatial(true);
         translate->setHintToolTip(tr(kRotoDrawableItemTranslateParamHint));
         translate->populate();
         knobs->push_back(translate);
@@ -838,6 +839,7 @@ public:
 
         center = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemCenterParamLabel), 2, true);
         center->setName(kRotoDrawableItemCenterParam);
+        center->setSpatial(true);
         center->setHintToolTip(tr(kRotoDrawableItemCenterParamHint));
         center->populate();
         knobs->push_back(center);
@@ -1421,6 +1423,7 @@ public:
 
         cloneTranslate = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoBrushTranslateParamLabel), 2, true);
         cloneTranslate->setName(kRotoBrushTranslateParam);
+        cloneTranslate->setSpatial(true);
         cloneTranslate->setHintToolTip( tr(kRotoBrushTranslateParamHint) );
         cloneTranslate->populate();
         knobs.push_back(cloneTranslate);
@@ -1472,6 +1475,7 @@ public:
 
         cloneCenter = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoBrushCenterParamLabel), 2, true);
         cloneCenter->setName(kRotoBrushCenterParam);
+        cloneCenter->setSpatial(true);
         cloneCenter->setHintToolTip( tr(kRotoBrushCenterParamHint) );
         cloneCenter->populate();
         knobs.push_back(cloneCenter);
@@ -2029,6 +2033,7 @@ public:
 
             KnobDoublePtr translate = AppManager::createKnob<KnobDouble>(effect.get(), tr(kRotoBrushTranslateParamLabel), 2, true);
             translate->setName(kRotoBrushTranslateParam);
+            translate->setSpatial(true);
             translate->setHintToolTip( tr(kRotoBrushTranslateParamHint) );
             translate->setDefaultAllDimensionsEnabled(false);
             translate->setIncrement(10);
@@ -2116,6 +2121,7 @@ public:
 
             KnobDoublePtr center = AppManager::createKnob<KnobDouble>(effect.get(), tr(kRotoBrushCenterParamLabel), 2, true);
             center->setName(kRotoBrushCenterParam);
+            center->setSpatial(true);
             center->setHintToolTip( tr(kRotoBrushCenterParamHint) );
             center->setDefaultAllDimensionsEnabled(false);
             center->setDefaultValuesAreNormalized(true);
@@ -2511,6 +2517,7 @@ public:
 
         KnobDoublePtr translate = AppManager::createKnob<KnobDouble>(effect.get(), tr(kRotoDrawableItemTranslateParamLabel), 2, true);
         translate->setName(kRotoDrawableItemTranslateParam);
+        translate->setSpatial(true);
         translate->setHintToolTip(tr(kRotoDrawableItemTranslateParamHint));
         translate->setDefaultAllDimensionsEnabled(false);
         translate->setIncrement(10);
@@ -2591,6 +2598,7 @@ public:
 
         KnobDoublePtr center = AppManager::createKnob<KnobDouble>(effect.get(), tr(kRotoDrawableItemCenterParamLabel), 2, true);
         center->setName(kRotoDrawableItemCenterParam);
+        center->setSpatial(true);
         center->setHintToolTip(tr(kRotoDrawableItemCenterParamHint));
         center->setDefaultAllDimensionsEnabled(false);
         center->setDefaultValuesAreNormalized(true);

@@ -568,6 +568,10 @@ PyroDissipate::initializeKnobs()
 
     KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Color Control Range").toStdString(), 2);
     range->setName(kPyroDissipateParamColorControlRange);
+    for (int d = 0; d < 2; ++d) {
+        range->setDisplayMinimum(0., d);
+        range->setDisplayMaximum(10., d);
+    }
     range->setHintToolTip(tr("The values of Color Control Field mapped to 0 and 1; values outside are clamped.").toStdString());
     range->setDefaultValue(control.remap.range[0], 0);
     range->setDefaultValue(control.remap.range[1], 1);

@@ -25,12 +25,12 @@ Acceptance sketch:
   - approach: with Tests/ctest-costs.tsv present, map names to numbers via `ctest -N`, greedy longest-first into n bins; cost divided by NATRON_CTEST_JOBS except RUN_SERIAL suites (full); unknown suites get the median; pass `-I 0,0,0,<nums>`. No table: keep the stride. Print each shard's predicted seconds.
   - verify: locally under `ctest -N`, shards 1/2 and 2/2 together hold every test exactly once; predicted totals within 10%.
   - size: M
-- [ ] M962.P1.T3 Warn when a shard nears its cap
+- [x] M962.P1.T3 Warn when a shard nears its cap
   - files: .github/workflows/remote-build.yml (Run ctest suite step, job summary), tools/ci/summary.sh if it renders the summary
   - approach: past 75% of STEP_TIMEOUT_MINUTES emit `::warning::Test shard $SHARD used X of Y min`; summary shows elapsed vs predicted and the 5 slowest suites. Keep caps 60/75/120; fix the stale comment near line 603.
   - verify: actionlint passes; the gate's summaries show elapsed vs predicted.
   - size: M
-- [ ] M962.P1.T4 Document refreshing the cost table
+- [x] M962.P1.T4 Document refreshing the cost table
   - files: tools/ci/remote/README.md, tools/ci/remote/build.sh header (21-30)
   - approach: describe the cost-weighted split and regenerating the TSV from a gate's ctest-logs artifact.
   - verify: doc matches the code.
@@ -41,3 +41,4 @@ Acceptance sketch:
 ## Decisions
 - Claimed 2026-12-27 by natron-executor-4. Measured on 11 remote gates since 12-26: fast shards' ctest takes 22-37 min against a 60 min cap (45 when this was written); release worst 45.2 min; shards split by count (`ctest -I i,,n`) and lopsided up to 1.7x. Scope narrowed to a cost-weighted split plus a near-cap warning. PR CI's debug leg (82-136 min unsharded) is a follow-up once the asset cache is fixed. The asset fetch (50-85 min per job) is split into M1122 - Asset Cache Restore.
 - M962.P1.T1 and M962.P1.T2 in cdac2e2b67: Tests/ctest-costs.tsv seeded from gates 52048115633 and 52050766479 (1836 tests); test.sh assigns shards greedily by cost and falls back to the stride. M962.P1.T3 edits remote-build.yml, so it waits for M1122 - Asset Cache Restore's workflow changes.
+- M962.P1.T3 and M962.P1.T4 in 11f61bb920 (main merged at 322633d1bd): the ctest step warns past 75% of its cap and writes a per-shard timing section (elapsed vs cap, actual vs predicted, 5 slowest); a shard killed by its timeout never reaches it. README and build.sh header document refreshing Tests/ctest-costs.tsv with `ctest-costs.py record`.

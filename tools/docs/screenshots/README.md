@@ -36,24 +36,29 @@ explicitly). No Docker, FUSE or GPU is needed: GL is mesa's software renderer.
 
 | Scene | Shows |
 |---|---|
-| `ui-tour` | The default layout with a small graph (ColorWheel, Grade, CheckerBoard, Text, two Merges), the Grade panel open. |
 | `first-comp-1` | A ColorWheel, standing in for a Read, in the Viewer, its panel open. |
-| `first-comp-2` | A Grade added after it, its panel open. |
+| `first-comp-2` | A Grade added after it, its Gain warmed, its panel open. |
+| `first-comp-edit-mode` | The first-comp-2 graph with Edit Mode on the Grade's Gain in T, mid-stroke over the Viewer, the disc and hint block at the press point. |
 | `first-comp-3` | A Merge putting the graded wheel over a CheckerBoard, its panel open. |
 | `first-comp-4` | A Write after the Merge, its panel open. |
-| `properties` | The Grade panel alone, cropped from the Properties pane. |
+| `ui-tour-edit-mode` | Edit Mode on a Grade's Gain in C, mid-stroke over the Viewer, the trackball disc and hint block at the press point. |
+| `ui-tour-colour-panel` | The Grade panel with Gain's colour adjustment panel (trackball wheel and sliders) open, cropped to the panel. |
+| `ui-tour-3d-view` | A GeoPrimitive cube through a GeoTransform in the Viewer's 3D view, the GeoTransform's tool options in the top bar. |
+| `ui-tour-gpu` | A chain split by a TimeBlur into two GPU regions in an enlarged Node Graph, with device badges and the CheckerBoard faded after the Blur below it is edited. |
+| `ui-tour-knob-edit` | A Blur panel in Knob Edit Mode with a Float and a Color user parameter added, the Color's properties shown, cropped to the panel. |
+| `ui-tour-deep` | Three deep-merged DeepConstants, a DeepSample probe with Accumulate on and its sample table in the panel. |
 | `landing-graph` | A 20-node keying comp (ChromaKeyer, despill, sky, background blur, title, Glow, Write) in an enlarged Node Graph, the keyer panel open. |
 | `landing-viewer` | Glowing highlights over a colour wheel, zoomed in to fill an enlarged Viewer under the ACES 2.0 SDR view. |
 | `landing-3d` | A USD floor, sphere, cube and cylinder with preview surfaces and key, fill and dome lights, drawn by Storm in the Viewer's 3D view. |
 | `landing-deep` | Three DeepConstant layers deep-merged, a DeepSample probe in the Viewer and its sample table in the panel. |
 | `landing-gpu` | GPU-capable native nodes with the GPU region overlay on in the Node Graph. |
 
-`landing-gpu` only shows regions when GPU compute starts. On a host without a hardware Vulkan
+`landing-gpu` and `ui-tour-gpu` only show regions when GPU compute starts. On a host without a hardware Vulkan
 device, run capture.sh with `NATRON_GPU=force NATRON_GPU_DEVICE=llvmpipe` to use lavapipe;
-otherwise the scene fails. Set `DOCS_SHOTS_ALLOW_NO_GPU=1` to keep the shot without regions
+otherwise the scenes fail. Set `DOCS_SHOTS_ALLOW_NO_GPU=1` to keep the shot without regions
 instead, with `results.txt` noting why.
 
-The first-comp steps share `scenes/_firstcomp.py`; every scene uses `scenes/_docshot.py`.
+The first-comp steps share `scenes/_firstcomp.py` and the ui-tour scenes `scenes/_uitour.py`; every scene uses `scenes/_docshot.py`.
 
 ## Writing a scene
 

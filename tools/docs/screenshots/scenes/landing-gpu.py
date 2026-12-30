@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "tools", "docs", "screenshots", "scenes"))
 
-PREF_NAME = "showGpuRegions"
+PREF_NAME = "showGPURegions"
 GPU_READY = "GPU compute ready on "
 GPU_UNAVAILABLE = "GPU compute is unavailable: "
 GPU_STATE_TIMEOUT_S = 60.0

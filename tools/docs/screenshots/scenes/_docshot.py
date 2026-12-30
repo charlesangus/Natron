@@ -1,8 +1,9 @@
 """Shared steps for the docs screenshot scenes, which tools/docs/screenshots/capture.sh runs.
 
-A scene calls run(app, build, region): build(app) is a generator that makes the graph (it may
-yield guitest steps), region() returns the global rectangle to keep, or None for the whole
-1920x1080 window. The picture is written to $DOCS_SHOT_PATH once it has stopped changing, as a
+A scene calls run(app, build, region, overlays): build(app) is a generator that makes the graph
+(it may yield guitest steps), region() returns the global rectangle to keep, or None for the whole
+1920x1080 window, and overlays() returns the floating top-level windows to paint over the grab
+(see floating_windows), or overlays is None for none. The picture is written to $DOCS_SHOT_PATH once it has stopped changing, as a
 full-colour PNG when that fits under $DOCS_SHOT_MAX_BYTES, else reduced to a 256-colour palette.
 The process exits 0 only if the PNG was written, is not one flat colour and fits the limit.
 """
@@ -16,7 +17,7 @@ sys.path.insert(0, os.path.join(ROOT, "Tests", "gui"))
 
 import NatronEngine
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMetaObject, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QGuiApplication, QImage, QWheelEvent
+from PySide6.QtGui import QGuiApplication, QImage, QPainter, QWheelEvent
 from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter
 
 import guitest as gt
@@ -159,12 +160,39 @@ def panel_region():
     return QRect(panel.mapToGlobal(visible.topLeft()), visible.size())
 
 
-def grab_screen(region=None):
+def floating_windows():
+    """The visible frameless, input-transparent top-level windows: the Edit Mode reveal and the
+    hint block that follows the pointer."""
+    wanted = Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+    out = []
+    for w in QApplication.topLevelWidgets():
+        try:
+            if w.isVisible() and (w.windowFlags() & wanted) == wanted:
+                out.append(w)
+        except RuntimeError:
+            continue
+    _held.extend(out)
+    return out
+
+
+def grab_screen(region=None, overlays=None):
     """A grab of the root window rather than of a widget: a widget grab of the GL viewer can
-    come out blank under llvmpipe."""
+    come out blank under llvmpipe.
+
+    Each overlay window is lowered out of the root grab and painted from its own widget grab
+    instead: Xvfb runs no window manager, so a stay-on-top window ends up under the main window
+    once that is raised, and with no compositor a translucent window would show a black box."""
+    QApplication.processEvents()
+    for w in overlays or ():
+        w.lower()
     QApplication.processEvents()
     pixmap = QGuiApplication.primaryScreen().grabWindow(0)
     image = pixmap.toImage().convertToFormat(QImage.Format_RGB32)
+    if overlays:
+        painter = QPainter(image)
+        for w in overlays:
+            painter.drawPixmap(w.mapToGlobal(QPoint(0, 0)), w.grab())
+        painter.end()
     if region is not None:
         image = image.copy(region)
     return image
@@ -212,7 +240,7 @@ def _sample(image):
     return _pixels(image)[::4 * SETTLE_SAMPLE_STEP]
 
 
-def settled_grab(region):
+def settled_grab(region, overlays=None):
     """The grab once two in a row SETTLE_MS apart agree, as renders, previews and the cache line
     finish at their own pace."""
     deadline = time.time() + SETTLE_TIMEOUT_S
@@ -221,7 +249,11 @@ def settled_grab(region):
     while time.time() < deadline:
         yield ("sleep", SETTLE_MS)
         rect = region() if region is not None else None
-        image = grab_screen(rect)
+        windows = None
+        if overlays is not None:
+            windows = overlays()
+            gt.require(len(windows) > 0, "the floating overlay is up at the grab")
+        image = grab_screen(rect, windows)
         now = _sample(image)
         if previous is not None and len(previous) == len(now):
             differ = sum(1 for a, b in zip(previous, now) if a != b)
@@ -299,7 +331,7 @@ def activate():
     gt.require(ok, "the main window is active")
 
 
-def _steps(app, build, region):
+def _steps(app, build, region, overlays):
     ok = yield ("until", lambda: root_graph() is not None and main_window() is not None, STARTUP_TIMEOUT_S)
     gt.require(ok, "the main window and node graph are up")
     yield from fill_screen()
@@ -307,12 +339,12 @@ def _steps(app, build, region):
     gt.close_all_panels()
     yield from build(app)
     yield from activate()
-    image = yield from settled_grab(region)
+    image = yield from settled_grab(region, overlays)
     gt.require(image is not None, "grabbed the screen")
     write_png(image)
 
 
-def run(app, build, region=None):
+def run(app, build, region=None, overlays=None):
     if os.path.exists(OUT_PATH):
         os.remove(OUT_PATH)
-    gt.run(_steps(app, build, region))
+    gt.run(_steps(app, build, region, overlays))

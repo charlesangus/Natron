@@ -1,84 +1,111 @@
 # UI Tour
 
-Natron opens in its default layout: the viewer at the top left, the timeline under it, the node graph at the bottom left, the properties pane on the right, and a toolbar down the left edge.
+Natron opens with the viewer at the top left, the timeline under it, the node graph at the bottom left and the properties pane on the right. This tour assumes you already work in node-based compositors and 3D/USD packages, so it skips the basics and covers what Natron adds on top of them.
 
-![The default layout, with a small graph loaded and the Grade1 node's panel open](../img/getting-started/ui-tour.png)
+## Edit Mode: grade by dragging anywhere
 
-The screenshot shows a small graph: a ColorWheel is graded and merged over a CheckerBoard, a Text node is merged on top, and the result goes to the viewer. The regions of the window are:
+![Edit Mode on a Grade's Gain in C, mid-drag over the viewer, with the trackball disc and hint block at the press point](../img/getting-started/ui-tour-edit-mode.png)
 
-- **Menu bar**, along the top: File, Edit, Layout, Display, Render, Cache and Help.
-- **Left toolbar**, down the left edge: one button per node category.
-- **Viewer**, top left: two rows of toolbars above the image, and an information bar below it.
-- **Timeline**, the ruler and playback controls under the viewer.
-- **Node graph**, bottom left, sharing its pane with the **Curve Editor** and **Dope Sheet** tabs.
-- **Properties pane**, the right-hand column, here showing the panel of Grade1.
+Edit Mode turns the whole window into one big slider for a single knob. You don't have to aim at a small widget: you click and drag anywhere. While it is on, the knob's row and the window get an orange outline, the pointer becomes a crosshair with a hint block beside it, and a press shows the mode's graphic and the hint block at the press point for the length of the stroke. The shot shows a stroke with the default feedback; screenshots leave out the pointer, so the crosshair does not show.
 
-## Panes and tabs
+- **Engage it** with **Ctrl+E** on the selected, hovered or last-touched knob, or with the Edit Mode button on a colour knob's row. Press **Ctrl+E** again, **Esc** or **Enter** to leave.
+- **On a colour knob**, a key picks what a drag adjusts:
+    - **C**: hue and saturation on a trackball. The shot shows this, with the disc drawn where the drag started.
+    - **S**: hue on x, saturation on y.
+    - **T**: temperature and tint.
+    - **V**: value.
+- **On a value knob**, **Q**, **W**, **E** and **R** lock the drag to the first to fourth dimension, and **A** frees them all again.
+- **On a transform**:
+    - **Q** translates, **W** rotates, **E** scales, **R** skews and **T** moves the centre.
+    - **1** and **2** lock x or y, and **A** frees both.
+- **Gears**:
+    - **Ctrl** makes a drag 10 times finer, **Ctrl+Shift** 100 times finer, and **Shift** makes it 4 times coarser.
+    - Each stroke is one undo step. **Ctrl+Z** undoes and **Ctrl+Shift+Z** or **Ctrl+Y** redoes, between strokes.
+- **Move to the next knob**: **Ctrl+Up** and **Ctrl+Down** step to the previous or next knob without leaving the mode.
+- **Pick a knob from a pie**: hold **Ctrl+E** over a panel to open a pie of the knobs on its page, then flick towards one and release to engage it.
 
-Each pane has a tab bar. The buttons at the right end of a tab bar float the pane in its own window or close it. The **Layout** menu imports and exports layouts, restores the default layout, and moves between and closes tabs.
+The **User Interface** page of the preferences sets how the mode looks:
 
-## Left toolbar
+- **Edit Mode Feedback**: **Crosshair + reveal** (the default, as in the shot) shows the graphic at the press point; **Widget cursor** puts the graphic on the pointer, where it freezes on press; **Crosshair only** never shows the graphic, only the crosshair and its hint block.
+- **Edit Mode Hint Display**: how much the hint block explains. **Basic** (the default, as in the shot) lists the knob's name, its keys, the rate, the gear keys and the accept and knob-switch keys; **Advanced** keeps the name, keys and rate; **Expert** keeps only the name.
+- **Edit Mode Rotate Clockwise**: whether dragging right or up turns clockwise or counter-clockwise.
+- **Color Trackball Wheel Width**: the width of the trackball wheel.
 
-Each button opens a menu of the nodes in one category, such as Image, Draw, Time, Channel, Color, Filter, Keyer, Merge, Transform and 3D. Hover over a button to see its category. Choosing a node adds it to the node graph.
+Knob labels take gestures of their own:
 
-In the node graph, Tab opens a search field that creates a node by name.
+- A click selects a label, and a double-click engages Edit Mode on it.
+- Dragging a label onto a knob of another node copies the value. Hold **Shift** to copy the animation instead, **Ctrl** to link the two, or **Ctrl+Shift** to link them with an expression.
 
-## Viewer
+## The colour adjustment panel
 
-The viewer shows the output of the node connected to it: in the screenshot, Merge2, the last node of the graph. The dotted frame is the project format, labelled `HD` at its lower right corner.
+![The Grade panel with the colour adjustment panel of its Gain open](../img/getting-started/ui-tour-colour-panel.png)
 
-**First toolbar row**, from the left:
+Each colour knob row has a button that opens the colour adjustment panel. The panel is a trackball wheel with hue, saturation, value, temperature and tint sliders, and it sits right in the node's panel. The shot shows it open under the Gain of a Grade. A second click on the same button closes it.
 
-- **Layer**, **Alpha channel** and **Display Channels** (`rgba`, `rgba.A`, `RGB`): which layer is shown, which channel counts as alpha, and which channels are displayed (RGB, red, green, blue, alpha or luminance).
-- **Zoom** (`31%`). Its menu also holds Fit, zoom in, zoom out and 100%.
-- **Proxy mode** and its scale factor (`2`), then **Auto Proxy**, which drafts at a lower resolution while you scrub the timeline or drag a control.
-- **Refresh**, which forces a new render of the current frame, and **Pause Updates**.
-- **A** and **B** (`Merge2` in both): the two viewer inputs. The menu between them (`-`) sets how they are compared: a wipe, or stacked.
+## The 3D view and its node tools
 
-**Second toolbar row**, from the left:
+![A cube through a GeoTransform in the viewer's 3D view, with the GeoTransform's tool options in the top bar](../img/getting-started/ui-tour-3d-view.png)
 
-- **Gain**, in f-stops (`0.0`). The image is multiplied by 2 to the power of the gain before display.
-- **Cam Exp**, which applies a scene camera's exposure while the 3D view looks through that camera. It is greyed out in the 2D view.
-- **Gamma** (`1.0`), applied after the gain and the display transform.
-- **Display**, **View** and **Look**: the OpenColorIO display device, how the image is rendered for it, and an optional creative look applied before the display transform. The screenshot shows the project's default display, Rec.709, and no look.
-- **Checkerboard**, which draws a checkerboard under input A instead of black. It is off in the screenshot: the checks in the image come from the CheckerBoard node.
-- **Siblings**, then the colour picker button, which shows or hides the information bar.
+The viewer draws USD scenes and geometry as well as images. The **View 3D** button in the viewer's toolbar shows the 3D scene of the viewed node instead of its image. The button is greyed out for nodes that have no scene. Scene nodes always show in 3D.
 
-**Information bar**, under the image: the layer and pixel format of input A (`rgba.RGBA32f`), the project format (`HD 1920x1080`), and the region of definition (`RoD`), the area the image covers.
+- **Top bar**, above the view:
+    - The **Renderer** menu picks the render delegate that draws the view.
+    - Next to it are the view control menu and the **Clipping** menu, which sets the near and far planes or fits them to the scene.
+    - The plate controls (**Plate**, **Plate Input**, **Plate Opacity**) show the plate input behind the scene while you look through a camera.
+    - **Max Samples**, **Pause** and **Render Everything** steer renderers that refine over time. They hide for renderers that don't.
+- **Node tools**: while a scene or geometry node's panel is open, its viewer tools join the top bar after the node's name. In the shot that is the GeoTransform's **Group** and **Centre Pivot**.
+- **Tool bar**, on the left edge:
+    - The tools are **Select**, **Translate**, **Rotate**, **Scale** and **Transform**, with **Space** and **Pivot** settings.
+    - The pick modes are **Objects**, **Points**, **Edges**, **Primitives** and **Vertices**.
+- **Display bar**, on the right edge: **Draw Mode**, **Purposes**, **Lighting**, **Show Grid**, the point, number and normal markers, and **Display Options**.
+- **Keys over the view**:
+    - **Framing**: **F** frames the selection and **A** frames everything.
+    - **Views**: **V** is the perspective view. **Z**, **X** and **C** are front, right and top, and with **Shift** they give back, left and bottom. **Ctrl+L** locks the view.
+    - **Draw modes**: **Ctrl+4**, **Ctrl+5** and **Ctrl+6** switch to wireframe, shaded and unshaded drawing.
+    - **Overlays**: **Ctrl+G** toggles the grid and **Ctrl+Shift+G** the guides.
+    - **Tools**: **Q** (or **Esc**) selects, **T** translates, **R** rotates, **E** scales and **Y** cycles the tools. **Enter** switches to the node's own handle.
+    - **Transform handle**: **D** toggles its space, **+** and **-** resize it, and **K** keys the transform.
 
-With the pointer over the viewer, F fits the image to the viewer.
+## GPU placement in the node graph
 
-## Timeline
+![A chain split into two GPU regions by a TimeBlur, with device badges and the CheckerBoard faded because it came from the cache](../img/getting-started/ui-tour-gpu.png)
 
-The ruler under the viewer spans the project frame range, 1 to 250 by default. The orange marker is the current frame. Click or drag in the ruler to change frame.
+The node graph shows where each render runs. Turn on **Show GPU Regions** with **Shift+G** in the node graph, from the node graph's **View** menu, or in the preferences.
 
-The row under the ruler holds, from the left: the in point, the frame rate (`fps`), the current frame, the play, step and jump buttons, the increment the jump buttons use (`10`), and the out point.
+- **Regions**: the graph outlines each group of nodes whose images stayed on the GPU in the active viewer's last render.
+- **Exits**: a red X marks each pipe where a region ends, with the reason, for example *no GPU path*, *cached*, *identity*, *forced CPU*, *region split* or *CPU fallback*.
+- **Badges**: each node is badged **GPU**, **CPU** or **CPU+GPU**.
+- **Faded nodes**: nodes drawn faded computed no pixels in that render, because their image came from the cache or they passed their input through.
 
-## Node graph
+In the shot, a TimeBlur, which has no GPU path, splits the chain into two regions. The first Blur's size was just changed, so the CheckerBoard above it is faded: its image came from the cache. A region needs enough work to beat the cost of moving images to the GPU, so a lone light node, or a viewer zoomed out so far that it renders few pixels, stays on the CPU, and its exit reads *cost model*.
 
-The node graph holds the nodes of the project and the connections between them. Images flow along the arrows, from the output at the bottom of a node into an input of the next.
+## Knob Edit Mode: build panels in place
 
-In the screenshot:
+![A Blur panel in Knob Edit Mode, with a Float and a Color user parameter added and the Color's properties shown](../img/getting-started/ui-tour-knob-edit.png)
 
-- ColorWheel1, CheckerBoard1 and Text1 generate images and have no inputs.
-- Grade1 has a **Source** input and a **Mask** input. The text under its name, `(rgba.rgb)`, shows the channels it processes.
-- Merge1 and Merge2 each take a background on **B** and a foreground on **A**, combine them with the operation shown under the name (`over`), and also have **A2** and **Mask** inputs.
-- Viewer1 has numbered inputs. Select a node and press 1 to connect it to input 1 of the viewer.
+Knob Edit Mode lets you edit a panel's user parameters right in the panel. Turn it on with the pencil button in the panel header, or with **Knob Edit Mode** in the panel's right-click menu.
 
-F frames all the nodes. The navigator at the lower right shows the whole graph and the part of it in view. Double-click a node to open its panel in the properties pane.
+- **Add parameters**: the palette at the top lists every parameter type, from Int, Float and Color to Page, Group, Separator and Label. Click an entry to add it after the selection, or drag it into the panel.
+- **Edit the selection**: the form below the palette sets the selected parameter's script name, label, tooltip, default, range, dimensions and flags.
+- **Rearrange**: drag a parameter to reorder it, or drop it on the palette to delete it.
+- **Link or copy**: drag a parameter in from another node's panel to link to it, or **Ctrl**-drag it to add an independent copy.
 
-## Curve Editor and Dope Sheet
+## Deep sample readout
 
-These tabs share the pane with the node graph. The **Curve Editor** shows the animation curves of the animated parameters, for editing keyframes and their interpolation. The **Dope Sheet** shows the keyframes of all animated nodes against time, for retiming them.
+![A DeepSample probe over three deep-merged layers, its table listing the samples with Accumulate on](../img/getting-started/ui-tour-deep.png)
 
-## Properties pane
+The DeepSample node lists every sample of one deep pixel, so you can look inside a deep image directly.
 
-The properties pane holds the panels of the nodes you open, one under another.
+- **Pick the pixel**: drag the **Position** handle in the viewer, or turn on the picker button and **Ctrl**+click a pixel.
+- **Read the table**: it shows Z, ZBack, A, R, G and B for each sample.
+- **Accumulate**: turn it on to sort the samples front to back, with each row showing the composite of the samples up to it.
+- **Copy**: right-click the table for **Copy** or **Copy All**.
 
-![The panel of the Grade1 node](../img/getting-started/properties.png)
+## Shift-drop to create a node on a pipe
 
-- **Header**: the node's icon, a button that centres the node graph on the node, the node's name (`Grade1`, editable), a swatch with its colour in the node graph, undo, redo and restore-defaults buttons for its parameters, and buttons for help, minimising, floating and closing the panel.
-- **Controls** tab: the node's parameters. Next to a colour parameter, the **4** button splits it into separate red, green, blue and alpha values. In the screenshot, **Multiply** is split, with red raised to 1.20 and blue lowered to 0.80. The swatch beside it opens a colour picker.
-- **Node** and **Info** tabs: settings every node shares, and information about the node and its plugin.
+Drag a pipe in the node graph and release it on empty space with **Shift** held. The Tab menu opens with only the node types that can take that pipe.
 
-Above the panels, the number (`10`) is the most panels the pane keeps open at once; `0` means no limit. The buttons next to it minimise or maximise all panels, and close them all.
+- **Placement**: the node you choose lands at the drop point and is wired into the pipe.
+- **Choose the input**: while you choose the connection, the inputs the pipe could feed are highlighted. **Down** and **Up**, or **Shift**+wheel, move the connection among them.
+- **Keep or cancel**: **Enter**, a letter key or a click keeps the connection, and **Esc** cancels.
+- **Undo**: one undo removes the node and its wiring.

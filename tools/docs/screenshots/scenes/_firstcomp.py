@@ -2,7 +2,7 @@
 
 A ColorWheel stands in for the Read so that the scenes need no image files:
   1. the source, in the Viewer;
-  2. a Grade after it;
+  2. a Grade after it, its Gain warmed;
   3. a Merge putting the graded wheel over a CheckerBoard background;
   4. a Write after the Merge.
 The node added at the step has its panel open; the Viewer shows the last image node.
@@ -10,20 +10,19 @@ The node added at the step has its panel open; the Viewer shows the last image n
 import _docshot as ds
 
 WRITE_FILENAME = "renders/first_comp.####.exr"
-GRADE_MULTIPLY = (1.25, 1.0, 0.75, 1.0)
-GRADE_GAMMA = (1.1, 1.1, 1.1, 1.0)
+GRADE_GAIN = (1.2, 1.0, 0.8, 1.0)
 ROW = 110
 
 
-def build(step):
+def build(step, finish=None):
+    """Steps building the graph up to `step`; `finish(app)`, a generator, runs once the Viewer shows."""
     def steps(app):
         source = ds.create(app, "ColorWheel", 0, 0, panel=step == 1)
         shown = source
         if step >= 2:
             grade = ds.create(app, "Grade", 0, ROW, panel=step == 2)
             ds.connect(grade, 0, source)
-            ds.set_values(grade, "multiply", *GRADE_MULTIPLY)
-            ds.set_values(grade, "gamma", *GRADE_GAMMA)
+            ds.set_values(grade, "gain", *GRADE_GAIN)
             shown = grade
         if step >= 3:
             background = ds.create(app, "CheckerBoard", 300, 0, panel=False)
@@ -43,4 +42,6 @@ def build(step):
         ds.fit_graph(app)
         yield from ds.wait_for_viewer()
         ds.fit_graph(app)
+        if finish is not None:
+            yield from finish(app)
     return steps

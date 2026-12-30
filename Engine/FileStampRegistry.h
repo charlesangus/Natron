@@ -88,9 +88,10 @@ struct SequenceFile {
  * @brief Process-wide, thread-safe source of file identity stamps. A stamp hashes the path with
  * the file's modification time (ns), size and inode, so a file changed on disk gets a new stamp.
  * A file or sequence is looked at on disk once, the first time its stamp is asked for, and the
- * stamp is kept until invalidate() is called for it: nothing watches or stats the files again.
- * Stamping on first use rather than keeping stamps across sessions is what keys a file changed
- * while the application was closed differently in the disk cache.
+ * stamp is kept until invalidate() is called for it or a project reset drops it (clearExcept()):
+ * nothing watches or stats the files again. Stamping on first use rather than keeping stamps
+ * across sessions is what keys a file changed while the application was closed differently in the
+ * disk cache, and dropping them on a reset makes a new project see the files as a new launch does.
  **/
 class FileStampRegistry {
 public:
@@ -156,6 +157,23 @@ public:
      * pattern, every single file in that directory, since those stamps cover the same files.
      **/
     void invalidate(const std::string& path);
+
+    /**
+     * @brief Drops every recorded stamp and identity, of files and of sequences, except those that
+     * invalidating a path in keep would drop (coversSameFiles()), so the next request for any
+     * other file looks at the disk again.
+     **/
+    void clearExcept(const std::vector<std::string>& keep);
+
+    /**
+     * @brief True if a stamp is recorded for the file or sequence pattern at path and the disk no
+     * longer matches it: for a file, its identity; for a sequence, its membership or the identity
+     * of any member, including a member stamped as a file of its own. Records nothing: false when
+     * no stamp is recorded. Costs one stat, or for a sequence one directory scan and a stat per
+     * member, made only when something in its directory is recorded; none counts in
+     * diskAccessCount().
+     **/
+    bool isRecordedAndStale(const std::string& path);
 
     /**
      * @brief True if path contains a frame-number or view pattern (#, %04d, %v, %V) and so

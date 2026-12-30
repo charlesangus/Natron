@@ -181,6 +181,11 @@
 
 set -euo pipefail
 
+# Bash reads a script as it runs, so a checkout or edit of this file during a
+# long quick preflight shifts the read offset and runs the tail of an
+# already-executed line. The group is parsed whole before anything runs.
+{
+
 WORKFLOW="remote-build.yml"
 # The run can appear many minutes after the dispatch when the Actions queue is backed up.
 FIND_TIMEOUT_SECS="${FIND_TIMEOUT_SECS:-900}"
@@ -1289,3 +1294,4 @@ elif [[ "${MEASURE_LINK_MEMORY}" == "true" ]]; then
 fi
 
 exit "${RUN_STATUS}"
+}

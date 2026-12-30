@@ -499,6 +499,10 @@ public:
     mutable U64 pathVariableFilesGeneration = 0;
     mutable std::shared_ptr<const std::vector<KnobFileWPtr>> pathVariableFiles;
 
+    mutable std::mutex keyOverlaysMutex; //< protects the two below; no other lock is taken under it
+    mutable U64 keyOverlaysGeneration = 0;
+    mutable Node::KeyOverlaysPtr keyOverlays;
+
     // The knob part of the content hash, memoized against the effect's knobs content generation.
     // Knobs that read another knob or a file are kept as live entries and hashed on every use.
     struct KnobsDigestEntry {

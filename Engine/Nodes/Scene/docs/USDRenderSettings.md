@@ -49,11 +49,16 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   authored as an `over` of the camera's `shutter:open` and `shutter:close`
   (doubles) in this node's layer. The render camera is the camera a
   USDRender renders through: the Camera knob's camera when one is chosen.
-  With no camera chosen and Make Active off, it is the first camera of the
-  input scene at this node, the one a USDRender without an active render
-  settings prim falls back to. A camera added after this node that comes
-  first in the scene is the one USDRender renders through, and it has no
-  override from this node. With no camera chosen and Make Active on, no
+  With no camera chosen and Make Active off, it is the camera of the render
+  settings prim the input scene already makes active, when that prim's camera
+  relationship names a camera of the input (its first target when it has
+  several); otherwise it is the first camera of the input scene at this node,
+  the one a USDRender without an active render settings prim falls back to. A
+  render product's own camera is not followed: the override goes to the
+  active prim's camera even when a product of that prim renders through
+  another one. A camera added after this node that comes first in the scene
+  is the one USDRender renders through, and it has no override from this
+  node. With no camera chosen and Make Active on, no
   shutter is authored: a USDRender using the prim fails because it names no
   camera. Nor is one authored when the input has no camera. Disable Motion
   Blur closes the same camera's shutter. A Shutter Close that is not after

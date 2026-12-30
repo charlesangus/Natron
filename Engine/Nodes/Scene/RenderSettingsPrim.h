@@ -99,6 +99,9 @@ PXR_NS::UsdRenderSettings activePrim(const PXR_NS::UsdStageRefPtr& stage,
                                      const std::string& overridePath,
                                      std::string* errorMessage);
 
+// The first target of the prim's own camera relationship, ignoring its products'; empty when it has none.
+PXR_NS::SdfPath primCamera(const PXR_NS::UsdRenderSettings& settings);
+
 // The UsdRenderSettingsBase attributes a render takes from the prim.
 struct StandardAttributes {
     // Empty when the camera relationship has no target.

@@ -5,8 +5,6 @@ Storm. Split out of M311's Phase 311.4 (user, 2026-11-13) so F11 - Texture Paint
 wait on F9 - Delegate Projection; this milestone waits for F9 to land instead (its `Deps` name
 M343 - Live Textures In Delegates, an F9 member).
 
-Blocked on: F11 - Texture Painting landing on main. M311's UDIM code is only on `ship/f11-texture-painting` (checked 2026-12-17).
-
 ## Scope
 
 **In:**
@@ -40,3 +38,4 @@ Blocked on: F11 - Texture Painting landing on main. M311's UDIM code is only on 
 ## Decisions
 
 - 2026-12-17: freshness check (opus consultant, natron-executor-5). Cycles needs no fork patch, because hdCycles already maps a `tiles` int-array parameter onto `ImageTextureNode`. Shared-memory names become per set and per tile, so `<UDIM>` substitution works in both delegates. The claim was handed back because M311's code is not on main until F11 - Texture Painting lands. UDIM files on disk (Read-based) never reach Cycles' `tiles` either, which is separate scope for the inbox.
+- 2026-12-29: freshness check (natron-executor-7). F11 - Texture Painting has landed, so M311's UDIM code is on main; `filterNetwork` and the `alpha_type` override are still in `LiveTextureSceneIndex.cpp`. Tasks unchanged.

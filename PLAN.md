@@ -896,7 +896,7 @@ future core work has solid ground to build on.
 | M806 | ncnn Flow Model Re-export | done | M770, M772, M804, M805, M773 | natron-executor-3 | E16 | F49 |  | [M806-ncnn-flow-model-re-export.md](PLAN/MILESTONES/M806-ncnn-flow-model-re-export.md) |
 | M807 | Cycles Cancel Without Blocking Teardown | done | M748 | natron-executor-6 | E14 |  |  | [M807-cycles-cancel-without-blocking-teardown.md](PLAN/MILESTONES/M807-cycles-cancel-without-blocking-teardown.md) |
 | M808 | Deleted Driver Invalidates Expressions | done | M507 | | E14 |  |  | [M808-deleted-driver-invalidates-expressions.md](PLAN/MILESTONES/M808-deleted-driver-invalidates-expressions.md) |
-| M809 | Produced Planes Keep Channels | todo | M469 |  | E14 | F58 |  | [M809-produced-planes-keep-channels.md](PLAN/MILESTONES/M809-produced-planes-keep-channels.md) |
+| M809 | Produced Planes Keep Channels | doing | M469 | natron-executor-3 | E14 | F58 |  | [M809-produced-planes-keep-channels.md](PLAN/MILESTONES/M809-produced-planes-keep-channels.md) |
 | M810 | MoonRay Startup Stall Bound | todo | - |  | E14 | F55 |  | [M810-moonray-startup-stall-bound.md](PLAN/MILESTONES/M810-moonray-startup-stall-bound.md) |
 | M811 | Cycles Volume Shutter Test Race | done | - | natron-executor-4 | E14 |  |  | [M811-cycles-volume-shutter-test-race.md](PLAN/MILESTONES/M811-cycles-volume-shutter-test-race.md) |
 | M812 | Roto Shape Insert Engine Cost | todo | M508, M766 |  | E6 | F61 |  | [M812-roto-shape-insert-engine-cost.md](PLAN/MILESTONES/M812-roto-shape-insert-engine-cost.md) |
@@ -918,7 +918,7 @@ future core work has solid ground to build on.
 | M829 | Overlay Curve Density Under Zoom | todo | M766 |  | E23 | F61 |  | [M829-overlay-curve-density-under-zoom.md](PLAN/MILESTONES/M829-overlay-curve-density-under-zoom.md) |
 | M830 | CardProject25D Follow-ups | done | M437 | natron-executor-5 | E23 | F25 |  | [M830-cardproject25d-follow-ups.md](PLAN/MILESTONES/M830-cardproject25d-follow-ups.md) |
 | M831 | GPU Pipeline Warm-up | todo | - |  | E5 |  |  | [M831-gpu-pipeline-warm-up.md](PLAN/MILESTONES/M831-gpu-pipeline-warm-up.md) |
-| M833 | Scene Layer Key Stale Hashes | todo | - |  | E14 | F58 |  | [M833-scene-layer-key-stale-hashes.md](PLAN/MILESTONES/M833-scene-layer-key-stale-hashes.md) |
+| M833 | Scene Layer Key Stale Hashes | doing | - | natron-executor-3 | E14 | F58 |  | [M833-scene-layer-key-stale-hashes.md](PLAN/MILESTONES/M833-scene-layer-key-stale-hashes.md) |
 | M834 | Background Render Of Grouped Writes | done | - | natron-executor-6 | E14 |  |  | [M834-background-render-of-grouped-writes.md](PLAN/MILESTONES/M834-background-render-of-grouped-writes.md) |
 | M835 | Gate Flakes And Weak Checks | done | - | natron-executor-3 | E14 |  |  | [M835-gate-flakes-and-weak-checks.md](PLAN/MILESTONES/M835-gate-flakes-and-weak-checks.md) |
 | M836 | GUI Watchdog Native Stacks | done | - | natron-executor-6 | E2 |  |  | [M836-gui-watchdog-native-stacks.md](PLAN/MILESTONES/M836-gui-watchdog-native-stacks.md) |
@@ -978,12 +978,12 @@ future core work has solid ground to build on.
 | M907 | Main GUI Script Failures | done | - | natron-executor-4 | E14 |  |  | [M907-main-gui-script-failures.md](PLAN/MILESTONES/M907-main-gui-script-failures.md) |
 | M908 | MoonRay First Pass Blocks Cancel | done | M678 | natron-executor-4 | E8 |  |  | [M908-moonray-first-pass-blocks-cancel.md](PLAN/MILESTONES/M908-moonray-first-pass-blocks-cancel.md) |
 | M909 | Lavapipe Progressive Utility GPU Free | todo | - |  | E14 |  |  | [M909-lavapipe-progressive-utility-gpu-free.md](PLAN/MILESTONES/M909-lavapipe-progressive-utility-gpu-free.md) |
-| M910 | Input RoI Pixel Aspect | todo | M366 |  | E14 | F58 |  | [M910-input-roi-pixel-aspect.md](PLAN/MILESTONES/M910-input-roi-pixel-aspect.md) |
-| M911 | No-Render-Scale Cache Reuse | todo | M366 |  | E14 | F58 |  | [M911-no-render-scale-cache-reuse.md](PLAN/MILESTONES/M911-no-render-scale-cache-reuse.md) |
+| M910 | Input RoI Pixel Aspect | doing | M366 | natron-executor-3 | E14 | F58 |  | [M910-input-roi-pixel-aspect.md](PLAN/MILESTONES/M910-input-roi-pixel-aspect.md) |
+| M911 | No-Render-Scale Cache Reuse | doing | M366 | natron-executor-3 | E14 | F58 |  | [M911-no-render-scale-cache-reuse.md](PLAN/MILESTONES/M911-no-render-scale-cache-reuse.md) |
 | M912 | Natron Utility Black Frame | todo | - |  | E19 | F57 |  | [M912-natron-utility-black-frame.md](PLAN/MILESTONES/M912-natron-utility-black-frame.md) |
 | M913 | Override Shutter With Active Render Settings | todo | M750 |  | E9 | F56 |  | [M913-override-shutter-with-active-render-settings.md](PLAN/MILESTONES/M913-override-shutter-with-active-render-settings.md) |
 | M914 | Cycles Coloured Points Heap Corruption | todo | M852 |  | E9 | F56 |  | [M914-cycles-coloured-points-heap-corruption.md](PLAN/MILESTONES/M914-cycles-coloured-points-heap-corruption.md) |
-| M915 | Unpublished On-The-Fly Planes | todo | M201 |  | E14 | F58 |  | [M915-unpublished-on-the-fly-planes.md](PLAN/MILESTONES/M915-unpublished-on-the-fly-planes.md) |
+| M915 | Unpublished On-The-Fly Planes | doing | M201 | natron-executor-3 | E14 | F58 |  | [M915-unpublished-on-the-fly-planes.md](PLAN/MILESTONES/M915-unpublished-on-the-fly-planes.md) |
 | M916 | Tests Link Runner OOM | done | M768 | natron-executor-4 | E2 |  |  | [M916-tests-link-runner-oom.md](PLAN/MILESTONES/M916-tests-link-runner-oom.md) |
 | M917 | NodeGroup Input Order Survives Load | todo | M482 |  | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
 | M918 | Island Load Below Stall | todo | - |  | E9 | F60 |  | [M918-island-load-below-stall.md](PLAN/MILESTONES/M918-island-load-below-stall.md) |
@@ -1008,7 +1008,7 @@ future core work has solid ground to build on.
 | M937 | Texture Paint Sharpen Button | todo | - |  | E9 | F59 |  | [M937-texture-paint-sharpen-button.md](PLAN/MILESTONES/M937-texture-paint-sharpen-button.md) |
 | M938 | Paint Preview Follows Upstream Rewiring | todo | - |  | E9 | F59 |  | [M938-paint-preview-follows-upstream-rewiring.md](PLAN/MILESTONES/M938-paint-preview-follows-upstream-rewiring.md) |
 | M939 | Cubic Curve Slopes Independent Of Edit Order | todo | M369 |  | E14 |  |  | [M939-cubic-curve-slopes-independent-of-edit-order.md](PLAN/MILESTONES/M939-cubic-curve-slopes-independent-of-edit-order.md) |
-| M940 | Read Stamps In Downstream Cache Keys | todo | - |  | E14 | F58 |  | [M940-read-stamps-in-downstream-cache-keys.md](PLAN/MILESTONES/M940-read-stamps-in-downstream-cache-keys.md) |
+| M940 | Read Stamps In Downstream Cache Keys | doing | - | natron-executor-3 | E14 | F58 |  | [M940-read-stamps-in-downstream-cache-keys.md](PLAN/MILESTONES/M940-read-stamps-in-downstream-cache-keys.md) |
 | M941 | Geometry Labels Only When Shown | todo | M868 |  | E9 | F59 |  | [M941-geometry-labels-only-when-shown.md](PLAN/MILESTONES/M941-geometry-labels-only-when-shown.md) |
 | M942 | Knob YAML Rejects Unknown Keys | todo | - |  | E14 |  |  | [M942-knob-yaml-rejects-unknown-keys.md](PLAN/MILESTONES/M942-knob-yaml-rejects-unknown-keys.md) |
 | M943 | Reserved Project Knob Names | todo | - |  | E14 |  |  | [M943-reserved-project-knob-names.md](PLAN/MILESTONES/M943-reserved-project-knob-names.md) |
@@ -1057,7 +1057,7 @@ future core work has solid ground to build on.
 | M987 | Knob Dependency Fixes | todo | - |  | E14 |  |  | [M987-knob-dependency-fixes.md](PLAN/MILESTONES/M987-knob-dependency-fixes.md) |
 | M988 | Deep Merge Keeps Largest Object ID | todo | - |  | E8 |  |  | [M988-deep-merge-keeps-largest-object-id.md](PLAN/MILESTONES/M988-deep-merge-keeps-largest-object-id.md) |
 | M989 | Component Thumbnail Camera Exposure | todo | M367 |  | E9 |  |  | [M989-component-thumbnail-camera-exposure.md](PLAN/MILESTONES/M989-component-thumbnail-camera-exposure.md) |
-| M990 | Expression Hash Diamond Memoisation | todo | - |  | E6 | F58 |  | [M990-expression-hash-diamond-memoisation.md](PLAN/MILESTONES/M990-expression-hash-diamond-memoisation.md) |
+| M990 | Expression Hash Diamond Memoisation | doing | - | natron-executor-3 | E6 | F58 |  | [M990-expression-hash-diamond-memoisation.md](PLAN/MILESTONES/M990-expression-hash-diamond-memoisation.md) |
 | M991 | GeoWrangle Clears Stale Errors | todo | - |  | E25 |  |  | [M991-geowrangle-clears-stale-errors.md](PLAN/MILESTONES/M991-geowrangle-clears-stale-errors.md) |
 | M992 | USDAssignMaterial Collection Mode | todo | M567 |  | E27 |  |  | [M992-usdassignmaterial-collection-mode.md](PLAN/MILESTONES/M992-usdassignmaterial-collection-mode.md) |
 | M993 | USDPrune Keeps Reference Sources | todo | M576 |  | E27 |  |  | [M993-usdprune-keeps-reference-sources.md](PLAN/MILESTONES/M993-usdprune-keeps-reference-sources.md) |
@@ -1154,7 +1154,7 @@ future core work has solid ground to build on.
 | M1084 | Material Node Viewing | done | M1079 | natron-executor-7 | E9 | F67 |  | [M1084-material-node-viewing.md](PLAN/MILESTONES/M1084-material-node-viewing.md) |
 | M1085 | Bake Shader Outputs | todo | M1084 |  | E9 |  |  | [M1085-bake-shader-outputs.md](PLAN/MILESTONES/M1085-bake-shader-outputs.md) |
 | M1096 | Gate Flakes Round 4 | doing | M1015 | natron-executor-4 | E14 |  |  | [M1096-gate-flakes-round-4.md](PLAN/MILESTONES/M1096-gate-flakes-round-4.md) |
-| M1086 | Fresh File Stamps For New Readers | todo | - |  | E14 | F58 |  | [M1086-fresh-file-stamps-for-new-readers.md](PLAN/MILESTONES/M1086-fresh-file-stamps-for-new-readers.md) |
+| M1086 | Fresh File Stamps For New Readers | doing | - | natron-executor-3 | E14 | F58 |  | [M1086-fresh-file-stamps-for-new-readers.md](PLAN/MILESTONES/M1086-fresh-file-stamps-for-new-readers.md) |
 | M1088 | StillsCrop Overlay On Served Files | todo | - |  | E29 |  |  | [M1088-stillscrop-overlay-on-served-files.md](PLAN/MILESTONES/M1088-stillscrop-overlay-on-served-files.md) |
 | M1087 | Raw Grade | todo | - |  | E29 |  |  | [M1087-raw-grade.md](PLAN/MILESTONES/M1087-raw-grade.md) |
 | M1089 | Per-Layer Geometry Edit Counts | todo | - |  | E9 | F60 |  | [M1089-per-layer-geometry-edit-counts.md](PLAN/MILESTONES/M1089-per-layer-geometry-edit-counts.md) |

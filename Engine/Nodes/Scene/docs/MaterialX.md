@@ -262,7 +262,9 @@ from closures.
   transforms.
 - **Expansions:** MoonRay maps have one output, so `separate2`, `separate3` and `separate4` become
   one `extract` per connected output. `dot` nodes are removed and their links joined, and an
-  unconnected `dot` becomes a constant of its type. `normalmap` feeds the material's normal input;
+  unconnected `dot` becomes a constant of its type. `normalmap` feeds the material's normal input
+  through an `RgbToNormalMap`, after MoonRay's own `normalmap` has turned the tangent-space colour
+  into a render-space normal, which is what MoonRay's normal maps hand the material;
   on `open_pbr_surface`, one on `geometry_coat_normal` feeds the clearcoat's own normal.
   MoonRay's `switch` stops at `in5`, so a constant `which` that selects `in6` to `in10` has that
   input moved to `in1`. The worley `style` input is dropped at its default, the distance style,

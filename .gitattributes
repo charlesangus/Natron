@@ -41,6 +41,7 @@ PKGBUILD eol=lf
 *.vec binary
 *.doc binary
 *.gz binary
+*.usdc binary
 *.S text
 *.xml -text
 *.yml -text

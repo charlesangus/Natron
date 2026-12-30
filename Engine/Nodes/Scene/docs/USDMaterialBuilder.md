@@ -146,11 +146,11 @@ Nodes inside a shader Group can be viewed the same way.
 The picture is drawn on a shape, by a renderer, and a toolbar row under the
 viewer's own controls sets how. The row shows while input A is a shader node.
 
-- Shape: Tile (a flat square), Sphere or Shader Ball. The Shader Ball is a
-  hollow ball with a wedge cut from its top, so its walls, inside and a grey
-  core show, on a pedestal whose thin rim, tapering fin and flat shoulder show
-  transmission, subsurface and texture scale. Lit, it stands on a checkered
-  ground; the ground and core keep a neutral grey look whatever is viewed.
+- Shape: Tile (a flat square), Sphere or Shader Ball. The Shader Ball is the
+  ASWF Standard Shader Ball's test surface: a ball with a cut-away showing its
+  inside, on a rim whose thin parts show transmission. Lit, it also shows the
+  ball's grey core, base and subsurface bars and stands on a checkered ground;
+  these keep a neutral grey look whatever is viewed.
 - Renderer: Storm, Cycles or MoonRay. Cycles nodes always draw with Cycles,
   MoonRay nodes with MoonRay and preview nodes with Storm, so the choice
   matters only for MaterialX nodes, which use Storm unless you pick another.

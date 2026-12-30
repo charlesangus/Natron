@@ -80,6 +80,8 @@ set(_natron_long_suite_timeouts
     USDRenderCyclesMtlxSurfacesTest 900
     # About 42 s alone for its 48 sphere renders, about four times that beside other suites.
     USDRenderMoonRayMtlxSurfacesTest 900
+    # Eight 64 px renders and six timed 512 px ones; the timeout is headroom for a loaded runner.
+    USDRenderMoonRayMtlxBumpTest 900
     # Six 64 px renders per delegate at low sample counts; the timeout is headroom for a loaded runner.
     USDOpenPBRRenderMoonRayTest 600
     USDOpenPBRRenderCyclesTest 600
@@ -309,7 +311,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest
             USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
-            USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
+            USDRenderMoonRayMtlxTerminalsTest USDRenderMoonRayMtlxBumpTest MtlxCoverage USDOpenPBRRenderMoonRayTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
             USDRenderMoonRayGeometrySettingsTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)

@@ -1,0 +1,103 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 0.01
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    # The camera frames x and y in [-2, 2] at the plane, which is u and v in [0, 1]: column c of an
+    # N pixel render covers u in [c, c + 1] / N. The plane runs past the frame so that no pixel's
+    # filter reaches its edge.
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 14
+        float verticalAperture = 14
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Mesh "Plane" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2.5, -2.5, 0), (2.5, -2.5, 0), (2.5, 2.5, 0), (-2.5, 2.5, 0)]
+        texCoord2f[] primvars:st = [(-0.125, -0.125), (1.125, -0.125), (1.125, 1.125), (-0.125, 1.125)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Bumped>
+    }
+
+    # Lights from +x, 45 degrees off the plane's normal: the light points down its -z, turned about y.
+    # Intensity is radiance over a 0.5 degree disc.
+    def DistantLight "Sun"
+    {
+        float inputs:intensity = 48000
+        float inputs:angle = 0.5
+        float3 xformOp:rotateXYZ = (0, 45, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    # A diffuse standard_surface whose normal comes from the image's height,
+    # h = 0.5 + 0.5 sin(2 pi u), read at Tiling's multiple of the UVs.
+    def Scope "Looks"
+    {
+        def Material "Bumped"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Bumped/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_standard_surface_surfaceshader"
+                float inputs:base = 1
+                color3f inputs:base_color = (0.8, 0.8, 0.8)
+                float inputs:specular = 0
+                float3 inputs:normal.connect = </World/Looks/Bumped/NormalMap.outputs:out>
+                token outputs:out
+            }
+
+            def Shader "NormalMap"
+            {
+                uniform token info:id = "ND_normalmap_float"
+                float3 inputs:in.connect = </World/Looks/Bumped/Bump.outputs:out>
+                float3 outputs:out
+            }
+
+            def Shader "Bump"
+            {
+                uniform token info:id = "ND_heighttonormal_vector3"
+                float inputs:in.connect = </World/Looks/Bumped/Height.outputs:out>
+                float inputs:scale = 1
+                float3 outputs:out
+            }
+
+            def Shader "Height"
+            {
+                uniform token info:id = "ND_image_float"
+                asset inputs:file = @./height-to-normal-sine.exr@
+                float2 inputs:texcoord.connect = </World/Looks/Bumped/Tiling.outputs:out>
+                float outputs:out
+            }
+
+            def Shader "Tiling"
+            {
+                uniform token info:id = "ND_multiply_vector2"
+                float2 inputs:in1.connect = </World/Looks/Bumped/UV.outputs:out>
+                float2 inputs:in2 = (1, 1)
+                float2 outputs:out
+            }
+
+            def Shader "UV"
+            {
+                uniform token info:id = "ND_texcoord_vector2"
+                float2 outputs:out
+            }
+        }
+    }
+}

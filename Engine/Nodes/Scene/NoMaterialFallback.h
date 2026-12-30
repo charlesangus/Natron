@@ -39,14 +39,12 @@ NATRON_NAMESPACE_ENTER
  * @brief Gives geometry that no material is bound to the same surface in every renderer.
  *
  * Each render delegate has its own look for unbound geometry, at levels far apart under the same
- * light. This filter binds every mesh, basis curve, NURBS and point prim that has no non-empty
- * binding for any purpose to a material the filter itself holds: a UsdPreviewSurface at its
- * defaults. A prim with a displayColor primvar gets a material whose diffuseColor reads it
- * (getColorMaterialPath()); any other gets a constant kDiffuseGrey, as Cycles reads black from a
- * reader whose primvar is missing. A prim with displayOpacity is bound to the variant whose
- * opacity reads it too (getOpacityMaterialPath(), getColorOpacityMaterialPath()); the others
- * leave opacity unconnected, as a connected opacity makes Storm draw the
- * prim as translucent. Natron Utility shades unbound geometry through the same network itself.
+ * light. This filter binds gprims and implicit shapes with no non-empty binding for any purpose
+ * to a UsdPreviewSurface with diffuseColor kDiffuseGrey, held by the filter itself. Only prims
+ * with displayColor get a diffuseColor reader, as Cycles reads black from a reader whose primvar
+ * is missing, and only prims with displayOpacity get an opacity reader, as a connected opacity
+ * puts the prim in Storm's translucent pass. Natron Utility shades unbound geometry through the
+ * same network itself.
  *
  * The materials and the bindings exist only in the render index: the stage, USDWrite and the
  * viewer's own bindings never see them. Volumes are left to StormVolumeDefaultMaterial.
@@ -54,6 +52,10 @@ NATRON_NAMESPACE_ENTER
 namespace NoMaterialFallback {
 // Storm's displayColor where a prim has none, which its fallback surface shades with.
 const float kDiffuseGrey = 0.5f;
+
+// The reader nodes' names in the fallback networks, which the default holdout material shares.
+constexpr char kDisplayColorReader[] = "displayColorReader";
+constexpr char kDisplayOpacityReader[] = "displayOpacityReader";
 
 const PXR_NS::SdfPath& getMaterialPath();
 
@@ -67,7 +69,10 @@ const PXR_NS::SdfPath& getColorOpacityMaterialPath();
 // process; MT-safe.
 void registerForRenderers();
 
-PXR_NS::HdSceneIndexBaseRefPtr New(const PXR_NS::HdSceneIndexBaseRefPtr& input);
+// With readsInstancerPrimvars, a prim whose instancers carry instance-rate displayColor or
+// displayOpacity gets the readers too, for a delegate whose primvar readers see instance primvars.
+PXR_NS::HdSceneIndexBaseRefPtr New(const PXR_NS::HdSceneIndexBaseRefPtr& input,
+                                   bool readsInstancerPrimvars = false);
 } // namespace NoMaterialFallback
 
 NATRON_NAMESPACE_EXIT

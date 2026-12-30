@@ -29,6 +29,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <QString>
@@ -426,9 +427,6 @@ struct HoldoutPlan {
     bool defineScope = false;
 };
 
-const char kDisplayColorReader[] = "displayColorReader";
-const char kDisplayOpacityReader[] = "displayOpacityReader";
-
 bool
 hasPrimvarValue(const PXR_NS::UsdPrim& prim,
                 const PXR_NS::TfToken& name)
@@ -508,8 +506,8 @@ isHoldoutVariantOf(const PXR_NS::UsdPrim& prim,
         return specializesOriginal;
     }
 
-    return !specializesAny && (prim.GetChild(PXR_NS::TfToken(kDisplayColorReader)).IsValid() == variant.readsColor)
-        && (prim.GetChild(PXR_NS::TfToken(kDisplayOpacityReader)).IsValid() == variant.readsOpacity);
+    return !specializesAny && (prim.GetChild(PXR_NS::TfToken(NoMaterialFallback::kDisplayColorReader)).IsValid() == variant.readsColor)
+        && (prim.GetChild(PXR_NS::TfToken(NoMaterialFallback::kDisplayOpacityReader)).IsValid() == variant.readsOpacity);
 }
 
 PXR_NS::SdfPath
@@ -691,7 +689,7 @@ private:
             variant.readsColor = hasPrimvarValue(gprim, PXR_NS::UsdGeomTokens->primvarsDisplayColor);
             variant.readsOpacity = hasPrimvarValue(gprim, PXR_NS::UsdGeomTokens->primvarsDisplayOpacity);
         }
-        const VariantKey key(variant.original, (variant.readsColor ? 1 : 0) + (variant.readsOpacity ? 2 : 0));
+        const VariantKey key(variant.original, variant.readsColor, variant.readsOpacity);
         const std::map<VariantKey, PXR_NS::SdfPath>::const_iterator found = _variants.find(key);
         if (found != _variants.end()) {
             return found->second;
@@ -736,8 +734,9 @@ private:
     std::set<PXR_NS::SdfPath> _visited;
     std::set<PXR_NS::SdfPath> _taken;
     std::set<PXR_NS::SdfPath> _reboundOwners;
-    // The original material, and for the default one which primvars it reads.
-    typedef std::pair<PXR_NS::SdfPath, int> VariantKey;
+    // The original material, and for the default one whether it reads displayColor and
+    // displayOpacity.
+    typedef std::tuple<PXR_NS::SdfPath, bool, bool> VariantKey;
     std::map<VariantKey, PXR_NS::SdfPath> _variants;
     // Keyed by the winning binding relationship's path.
     std::map<PXR_NS::SdfPath, std::size_t> _collections;
@@ -765,7 +764,7 @@ connectOpacity(const PXR_NS::UsdStageRefPtr& stage,
                const PXR_NS::SdfPath& material,
                PXR_NS::UsdShadeShader surface)
 {
-    PXR_NS::UsdShadeShader opacity = defineShader(stage, material, kDisplayOpacityReader, "UsdPrimvarReader_float");
+    PXR_NS::UsdShadeShader opacity = defineShader(stage, material, NoMaterialFallback::kDisplayOpacityReader, "UsdPrimvarReader_float");
     if (!opacity || !opacity.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String).Set(std::string("displayOpacity"))
         || !opacity.CreateInput(PXR_NS::TfToken("fallback"), PXR_NS::SdfValueTypeNames->Float).Set(1.f)) {
         return false;
@@ -796,7 +795,7 @@ authorDefaultSurface(const PXR_NS::UsdStageRefPtr& stage,
     if (!variant.readsColor) {
         return diffuseColor.Set(PXR_NS::GfVec3f(NoMaterialFallback::kDiffuseGrey)) && (!variant.readsOpacity || connectOpacity(stage, path, surface));
     }
-    PXR_NS::UsdShadeShader color = defineShader(stage, path, kDisplayColorReader, "UsdPrimvarReader_float3");
+    PXR_NS::UsdShadeShader color = defineShader(stage, path, NoMaterialFallback::kDisplayColorReader, "UsdPrimvarReader_float3");
     if (!color || !color.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String).Set(std::string("displayColor"))
         || !color.CreateInput(PXR_NS::TfToken("fallback"), PXR_NS::SdfValueTypeNames->Float3).Set(PXR_NS::GfVec3f(NoMaterialFallback::kDiffuseGrey))) {
         return false;

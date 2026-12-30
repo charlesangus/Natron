@@ -34,12 +34,14 @@
 #include <gtest/gtest.h>
 
 #include <pxr/base/gf/vec3f.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/materialNetworkSchema.h>
 #include <pxr/imaging/hd/materialNodeParameterSchema.h>
 #include <pxr/imaging/hd/materialNodeSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/primvarSchema.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
@@ -79,7 +81,8 @@ boundTo(const SdfPath& material,
 
 HdContainerDataSourceHandle
 withPrimvars(bool color,
-             bool opacity)
+             bool opacity,
+             const TfToken& interpolation = HdPrimvarSchemaTokens->constant)
 {
     std::vector<TfToken> names;
     std::vector<HdDataSourceBaseHandle> values;
@@ -87,7 +90,7 @@ withPrimvars(bool color,
         names.push_back(name);
         values.push_back(HdPrimvarSchema::Builder()
                              .SetPrimvarValue(HdRetainedSampledDataSource::New(value))
-                             .SetInterpolation(HdRetainedTypedSampledDataSource<TfToken>::New(HdPrimvarSchemaTokens->constant))
+                             .SetInterpolation(HdRetainedTypedSampledDataSource<TfToken>::New(interpolation))
                              .Build());
     };
     if (color) {
@@ -104,6 +107,22 @@ HdContainerDataSourceHandle
 withDisplayOpacity()
 {
     return withPrimvars(false, true);
+}
+
+HdDataSourceBaseHandle
+instancedBy(const SdfPath& instancer)
+{
+    return HdInstancedBySchema::Builder().SetPaths(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(VtArray<SdfPath> { instancer })).Build();
+}
+
+// An instanced prim, with its own primvars when given them.
+HdContainerDataSourceHandle
+instancedPrim(const SdfPath& instancer,
+              const HdContainerDataSourceHandle& own = HdContainerDataSourceHandle())
+{
+    const HdContainerDataSourceHandle prim = HdRetainedContainerDataSource::New(HdInstancedBySchema::GetSchemaToken(), instancedBy(instancer));
+
+    return own ? HdOverlayContainerDataSource::New(prim, own) : prim;
 }
 
 SdfPath
@@ -288,6 +307,61 @@ TEST(NoMaterialFallback, WidensBindingAndOpacityDirties)
     scene->DirtyPrims({ { kUnboundMesh, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->points) } });
     EXPECT_TRUE(recorder.rebound.empty());
 
+    // A whole-primvars dirty, as native geometry edits send, rebinds only the prim shown the fallback.
+    scene->DirtyPrims({ { kUnboundMesh, HdPrimvarsSchema::GetDefaultLocator() },
+                        { kBoundMesh, HdPrimvarsSchema::GetDefaultLocator() } });
+    EXPECT_EQ(recorder.rebound.count(kUnboundMesh), 1u);
+    EXPECT_EQ(recorder.rebound.count(kBoundMesh), 0u);
+
+    recorder.rebound.clear();
+    scene->DirtyPrims({ { kBoundMesh, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayColor) },
+                        { kBoundMesh, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity) } });
+    EXPECT_TRUE(recorder.rebound.empty());
+
     scene->AddPrims({ { kBoundMesh, HdPrimTypeTokens->mesh, HdRetainedContainerDataSource::New() } });
     EXPECT_EQ(boundMaterial(filter, kBoundMesh), NoMaterialFallback::getMaterialPath());
+}
+
+TEST(NoMaterialFallback, ReadsInstancerPrimvarsWhereTheDelegateDoes)
+{
+    const SdfPath outer("/outer");
+    const SdfPath instancer("/outer/instancer");
+    const SdfPath prototype("/outer/instancer/prototype");
+    const SdfPath boundPrototype("/outer/instancer/boundPrototype");
+    const SdfPath constantInstancer("/constantInstancer");
+    const SdfPath constantPrototype("/constantInstancer/prototype");
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    scene->AddPrims({ { outer, HdPrimTypeTokens->instancer, withPrimvars(false, true, HdPrimvarSchemaTokens->instance) },
+                      { instancer, HdPrimTypeTokens->instancer, instancedPrim(outer, withPrimvars(true, false, HdPrimvarSchemaTokens->instance)) },
+                      { prototype, HdPrimTypeTokens->mesh, instancedPrim(instancer) },
+                      { boundPrototype, HdPrimTypeTokens->mesh, instancedPrim(instancer, boundTo(kLook, HdMaterialBindingsSchemaTokens->allPurpose)) },
+                      { constantInstancer, HdPrimTypeTokens->instancer, withPrimvars(true, true) },
+                      { constantPrototype, HdPrimTypeTokens->mesh, instancedPrim(constantInstancer) } });
+
+    const HdSceneIndexBaseRefPtr storm = NoMaterialFallback::New(scene, true);
+    const HdSceneIndexBaseRefPtr cycles = NoMaterialFallback::New(scene, false);
+    ASSERT_TRUE(storm != nullptr);
+    ASSERT_TRUE(cycles != nullptr);
+
+    // Colour from the instancer, opacity from the one instancing it.
+    EXPECT_EQ(boundMaterial(storm, prototype), NoMaterialFallback::getColorOpacityMaterialPath());
+    EXPECT_EQ(boundMaterial(cycles, prototype), NoMaterialFallback::getMaterialPath());
+    EXPECT_EQ(boundMaterial(storm, boundPrototype), kLook);
+    // Storm does not read an instancer's constant primvars per instance either.
+    EXPECT_EQ(boundMaterial(storm, constantPrototype), NoMaterialFallback::getMaterialPath());
+
+    Recorder recorder;
+    storm->AddObserver(HdSceneIndexObserverPtr(&recorder));
+    scene->DirtyPrims({ { outer, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity) } });
+    EXPECT_EQ(recorder.rebound.count(prototype), 1u);
+    EXPECT_EQ(recorder.rebound.count(boundPrototype), 0u);
+
+    recorder.rebound.clear();
+    scene->DirtyPrims({ { instancer, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->points) } });
+    EXPECT_TRUE(recorder.rebound.empty());
+
+    recorder.rebound.clear();
+    scene->RemovePrims({ outer });
+    scene->DirtyPrims({ { outer, HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity) } });
+    EXPECT_TRUE(recorder.rebound.empty());
 }

@@ -151,9 +151,9 @@ struct UtilityMaterialDesc {
     // Why the material is unsupported: the shader ids not understood.
     std::string unsupportedReason;
 
-    // What geometry without a material shades as: displayColor and displayOpacity through the
-    // UsdPreviewSurface defaults, NoMaterialFallback::kDiffuseGrey without displayColor, the
-    // surface NoMaterialFallback binds unbound geometry to in the other renderers.
+    // Matches the surface NoMaterialFallback binds in the Hydra delegates: displayColor and
+    // displayOpacity through the UsdPreviewSurface defaults, NoMaterialFallback::kDiffuseGrey
+    // without displayColor.
     static const UtilityMaterialDesc& fallback();
 
     // The texture coordinate primvar the textures read.

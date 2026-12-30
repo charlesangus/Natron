@@ -125,6 +125,7 @@ domeCase(const std::vector<LightCase>& cases)
             return c;
         }
     }
+    ADD_FAILURE() << "lightCases() has no \"dome\" case";
 
     return cases.front();
 }

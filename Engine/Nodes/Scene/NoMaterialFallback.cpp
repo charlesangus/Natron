@@ -25,12 +25,15 @@
 #include "NoMaterialFallback.h"
 
 #include <algorithm>
+#include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/materialConnectionSchema.h>
@@ -116,8 +119,8 @@ namespace {
                   bool readsOpacity)
     {
         const SdfPath surface = material.AppendChild(TfToken("surface"));
-        const SdfPath colorReader = material.AppendChild(TfToken("displayColorReader"));
-        const SdfPath opacityReader = material.AppendChild(TfToken("displayOpacityReader"));
+        const SdfPath colorReader = material.AppendChild(TfToken(kDisplayColorReader));
+        const SdfPath opacityReader = material.AppendChild(TfToken(kDisplayOpacityReader));
         const TfToken result("result");
 
         const HdDataSourceBaseHandle color = connection(colorReader, result);
@@ -204,6 +207,18 @@ namespace {
         return bool(HdPrimvarsSchema::GetFromParent(primSource).GetPrimvar(HdTokens->displayColor));
     }
 
+    // As Storm's HdStIsInstancePrimvarExistentAndValid, which its fallback surface follows.
+    bool
+    hasInstancePrimvar(const HdContainerDataSourceHandle& instancerSource,
+                       const TfToken& name)
+    {
+        const HdPrimvarSchema primvar = HdPrimvarsSchema::GetFromParent(instancerSource).GetPrimvar(name);
+        const HdTokenDataSourceHandle interpolation = primvar.GetInterpolation();
+        const HdSampledDataSourceHandle value = primvar.GetPrimvarValue();
+
+        return interpolation && (interpolation->GetTypedValue(0.f) == HdPrimvarSchemaTokens->instance) && value && !value->GetValue(0.f).IsEmpty();
+    }
+
     bool
     isFallbackMaterial(const SdfPath& path)
     {
@@ -216,9 +231,10 @@ namespace {
     class FallbackFilter
         : public HdSingleInputFilteringSceneIndexBase {
     public:
-        static FallbackFilterRefPtr New(const HdSceneIndexBaseRefPtr& input)
+        static FallbackFilterRefPtr New(const HdSceneIndexBaseRefPtr& input,
+                                        bool readsInstancerPrimvars)
         {
-            return TfCreateRefPtr(new FallbackFilter(input));
+            return TfCreateRefPtr(new FallbackFilter(input, readsInstancerPrimvars));
         }
 
         HdSceneIndexPrim GetPrim(const SdfPath& path) const override
@@ -242,8 +258,12 @@ namespace {
             if (!takesFallback(prim.primType) || !prim.dataSource || hasBinding(prim.dataSource)) {
                 return prim;
             }
-            const bool opacity = hasDisplayOpacity(prim.dataSource);
-            const HdContainerDataSourceHandle& bindings = hasDisplayColor(prim.dataSource) ? (opacity ? _colorOpacityBindings : _colorBindings) : (opacity ? _opacityBindings : _bindings);
+            bool color = hasDisplayColor(prim.dataSource);
+            bool opacity = hasDisplayOpacity(prim.dataSource);
+            if (_readsInstancerPrimvars) {
+                addInstancerPrimvars(path, prim.dataSource, &color, &opacity);
+            }
+            const HdContainerDataSourceHandle& bindings = color ? (opacity ? _colorOpacityBindings : _colorBindings) : (opacity ? _opacityBindings : _bindings);
             prim.dataSource = HdOverlayContainerDataSource::New(bindings, prim.dataSource);
 
             return prim;
@@ -306,6 +326,9 @@ namespace {
                     if (getScopePath().HasPrefix(entry.primPath)) {
                         _announced = false;
                     }
+                    for (std::map<SdfPath, SdfPathSet>::iterator it = _dependents.lower_bound(entry.primPath); (it != _dependents.end()) && it->first.HasPrefix(entry.primPath);) {
+                        it = _dependents.erase(it);
+                    }
                 }
             }
             _SendPrimsRemoved(entries);
@@ -314,37 +337,48 @@ namespace {
         void _PrimsDirtied(const HdSceneIndexBase& /*sender*/,
                            const HdSceneIndexObserver::DirtiedPrimEntries& entries) override
         {
-            // Whether the fallback binding is overlaid, and which, follows any purpose's binding
-            // and the displayOpacity and displayColor primvars, so a dirty of any dirties all of
-            // materialBindings.
-            static const HdDataSourceLocatorSet kDependencies = { HdMaterialBindingsSchema::GetDefaultLocator(),
-                                                                  HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity),
-                                                                  HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayColor) };
+            // A bound prim keeps its binding whatever its primvars do, so only prims shown the
+            // fallback have their materialBindings dirtied with the primvars that pick the variant.
             static const HdDataSourceLocator& kBindings = HdMaterialBindingsSchema::GetDefaultLocator();
-            bool widened = false;
-            for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
-                if (entry.dirtyLocators.Intersects(kDependencies) && !entry.dirtyLocators.Contains(kBindings)) {
-                    widened = true;
-                    break;
+            static const HdDataSourceLocatorSet kInstancerDependencies = { HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity),
+                                                                           HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayColor),
+                                                                           HdInstancedBySchema::GetDefaultLocator() };
+            std::vector<std::size_t> widened;
+            HdSceneIndexObserver::DirtiedPrimEntries dependents;
+            for (std::size_t i = 0; i < entries.size(); ++i) {
+                const HdSceneIndexObserver::DirtiedPrimEntry& entry = entries[i];
+                if (!entry.dirtyLocators.Intersects(_dependencies)) {
+                    continue;
+                }
+                if (!entry.dirtyLocators.Contains(kBindings) && showsFallback(entry.primPath)) {
+                    widened.push_back(i);
+                }
+                if (_readsInstancerPrimvars && entry.dirtyLocators.Intersects(kInstancerDependencies)) {
+                    for (const SdfPath& dependent : dependentsOf(entry.primPath)) {
+                        if (showsFallback(dependent)) {
+                            dependents.emplace_back(dependent, HdDataSourceLocatorSet { kBindings });
+                        }
+                    }
                 }
             }
-            if (!widened) {
+            if (widened.empty() && dependents.empty()) {
                 _SendPrimsDirtied(entries);
 
                 return;
             }
             HdSceneIndexObserver::DirtiedPrimEntries forwarded(entries);
-            for (HdSceneIndexObserver::DirtiedPrimEntry& entry : forwarded) {
-                if (entry.dirtyLocators.Intersects(kDependencies)) {
-                    entry.dirtyLocators.insert(kBindings);
-                }
+            for (const std::size_t i : widened) {
+                forwarded[i].dirtyLocators.insert(kBindings);
             }
+            forwarded.insert(forwarded.end(), dependents.begin(), dependents.end());
             _SendPrimsDirtied(forwarded);
         }
 
     private:
-        explicit FallbackFilter(const HdSceneIndexBaseRefPtr& input)
+        FallbackFilter(const HdSceneIndexBaseRefPtr& input,
+                       bool readsInstancerPrimvars)
             : HdSingleInputFilteringSceneIndexBase(input)
+            , _readsInstancerPrimvars(readsInstancerPrimvars)
             , _material(buildMaterial(getMaterialPath(), false, false))
             , _opacityMaterial(buildMaterial(getOpacityMaterialPath(), false, true))
             , _colorMaterial(buildMaterial(getColorMaterialPath(), true, false))
@@ -355,7 +389,69 @@ namespace {
             , _colorOpacityBindings(buildBindings(getColorOpacityMaterialPath()))
         {
             SetDisplayName("Natron: fallback material for unbound geometry");
+            _dependencies.insert(HdMaterialBindingsSchema::GetDefaultLocator());
+            _dependencies.insert(HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayOpacity));
+            _dependencies.insert(HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->displayColor));
+            if (_readsInstancerPrimvars) {
+                _dependencies.insert(HdInstancedBySchema::GetDefaultLocator());
+            }
         }
+
+        bool showsFallback(const SdfPath& path) const
+        {
+            const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(path);
+
+            return takesFallback(prim.primType) && prim.dataSource && !hasBinding(prim.dataSource);
+        }
+
+        // Walks every instancer above the prim, nested ones included, and records the prim as
+        // depending on each so that their primvar dirties reach it.
+        void addInstancerPrimvars(const SdfPath& path,
+                                  const HdContainerDataSourceHandle& primSource,
+                                  bool* color,
+                                  bool* opacity) const
+        {
+            std::vector<HdContainerDataSourceHandle> pending { primSource };
+            SdfPathSet instancers;
+            while (!pending.empty()) {
+                const HdContainerDataSourceHandle source = pending.back();
+                pending.pop_back();
+                const HdPathArrayDataSourceHandle paths = HdInstancedBySchema::GetFromParent(source).GetPaths();
+                if (!paths) {
+                    continue;
+                }
+                for (const SdfPath& instancer : paths->GetTypedValue(0.f)) {
+                    if (!instancers.insert(instancer).second) {
+                        continue;
+                    }
+                    const HdSceneIndexPrim instancerPrim = _GetInputSceneIndex()->GetPrim(instancer);
+                    if (!instancerPrim.dataSource) {
+                        continue;
+                    }
+                    *color = *color || hasInstancePrimvar(instancerPrim.dataSource, HdTokens->displayColor);
+                    *opacity = *opacity || hasInstancePrimvar(instancerPrim.dataSource, HdTokens->displayOpacity);
+                    pending.push_back(instancerPrim.dataSource);
+                }
+            }
+            if (instancers.empty()) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(_mutex);
+            for (const SdfPath& instancer : instancers) {
+                _dependents[instancer].insert(path);
+            }
+        }
+
+        SdfPathVector dependentsOf(const SdfPath& instancer) const
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            const std::map<SdfPath, SdfPathSet>::const_iterator found = _dependents.find(instancer);
+
+            return (found == _dependents.end()) ? SdfPathVector() : SdfPathVector(found->second.begin(), found->second.end());
+        }
+
+        const bool _readsInstancerPrimvars;
+        HdDataSourceLocatorSet _dependencies;
 
         const HdContainerDataSourceHandle _material;
         const HdContainerDataSourceHandle _opacityMaterial;
@@ -367,6 +463,8 @@ namespace {
         const HdContainerDataSourceHandle _colorOpacityBindings;
         mutable std::mutex _mutex;
         bool _announced = false;
+        // Instanced prims shown the fallback, keyed by each instancer above them.
+        mutable std::map<SdfPath, SdfPathSet> _dependents;
     };
 } // anonymous namespace
 
@@ -407,11 +505,15 @@ registerForRenderers()
 {
     static std::once_flag once;
     std::call_once(once, []() {
-        for (const char* renderer : { kStormDisplayName, kRenderDelegateCyclesDisplayName, kMoonRayDisplayName }) {
+        // Only Storm is known to resolve a primvar reader against instance primvars; hdCycles
+        // drops them, so its readers would shade black.
+        const std::pair<const char*, bool> renderers[] = { { kStormDisplayName, true }, { kRenderDelegateCyclesDisplayName, false }, { kMoonRayDisplayName, false } };
+        for (const std::pair<const char*, bool>& renderer : renderers) {
+            const bool readsInstancerPrimvars = renderer.second;
             HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
-                renderer,
-                [](const std::string& /*renderInstanceId*/, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& /*args*/) -> HdSceneIndexBaseRefPtr {
-                    return New(input);
+                renderer.first,
+                [readsInstancerPrimvars](const std::string& /*renderInstanceId*/, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& /*args*/) -> HdSceneIndexBaseRefPtr {
+                    return New(input, readsInstancerPrimvars);
                 },
                 HdContainerDataSourceHandle(),
                 0,
@@ -421,9 +523,10 @@ registerForRenderers()
 }
 
 HdSceneIndexBaseRefPtr
-New(const HdSceneIndexBaseRefPtr& input)
+New(const HdSceneIndexBaseRefPtr& input,
+    bool readsInstancerPrimvars)
 {
-    return FallbackFilter::New(input);
+    return FallbackFilter::New(input, readsInstancerPrimvars);
 }
 } // namespace NoMaterialFallback
 

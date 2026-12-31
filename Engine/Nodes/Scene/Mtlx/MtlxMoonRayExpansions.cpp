@@ -1147,6 +1147,15 @@ flipNormalMapBitangent(MtlxExpansion& e, MtlxNode& node, const Classes& classes)
 {
     const bool perAxis = node.nodeDef == "ND_normalmap_vector2";
     node.nodeDef = "ND_normalmap_vector2";
+    // A bound bitangent replaces the shader's own, and the translator binds the default world
+    // bitangent of the MaterialX node definition, which would undo the flip below.
+    const auto bitangent = node.connections.find("bitangent");
+    if (bitangent != node.connections.end()) {
+        const MtlxNode* source = e.nativeNode(bitangent->second.node);
+        if (source && source->nodeDef == "ND_bitangent_vector3") {
+            node.connections.erase(bitangent);
+        }
+    }
     const PXR_NS::GfVec2f flip(1.f, -1.f);
     const auto connection = node.connections.find("scale");
     if (connection != node.connections.end()) {

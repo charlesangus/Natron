@@ -62,7 +62,8 @@ enum Variant {
     eAuthoredOptics,
     eFreeCamera,
     ePlusDome,
-    eRayMode
+    eRayMode,
+    eNormalized
 };
 
 // The reported scene: a size-2 cube with only displayColor, a root DistantLight of intensity 3 and a
@@ -87,12 +88,16 @@ meshBoxPrim()
            "}\n";
 }
 
+// UsdLux gives an un-normalized distant light's intensity as radiance over its cone, so the light a
+// surface gets scales with pi * sin^2(angle / 2): about 6.7e-5 at the default 0.53 degrees, which
+// leaves this scene near black. With inputs:normalize on, intensity is illuminance, whatever the angle.
 std::string
-distantLightPrim()
+distantLightPrim(bool normalized)
 {
     return "def DistantLight \"Sun\" {\n"
-           "    float inputs:intensity = 3\n"
-           "}\n";
+        + std::string(normalized ? "    bool inputs:normalize = 1\n" : "")
+        + "    float inputs:intensity = 3\n"
+          "}\n";
 }
 
 std::string
@@ -127,7 +132,7 @@ usdaFor(Variant variant)
 {
     return std::string("#usda 1.0\n")
         + (variant == eMeshBox ? meshBoxPrim() : cubePrim())
-        + distantLightPrim()
+        + distantLightPrim(variant == eNormalized)
         + (variant == ePlusDome ? domeLightPrim() : std::string())
         + cameraPrim(variant == eAuthoredOptics);
 }
@@ -214,7 +219,16 @@ protected:
         }
         report << "; device = " << result.device << "; warning = [" << result.warning << "]; errors = [" << result.errors << "]";
 
-        EXPECT_GT(luminance(r, g, b), 0.05f) << report.str();
+        const float centreLuminance = luminance(r, g, b);
+
+        if (GetParam() == eNormalized || GetParam() == ePlusDome) {
+            EXPECT_GT(centreLuminance, 0.05f) << report.str();
+        } else {
+            EXPECT_GT(centreLuminance, 0.f) << report.str();
+            EXPECT_LT(centreLuminance, 1e-3f) << report.str();
+            EXPECT_GT(coveredPixels, std::size_t(0)) << report.str();
+            EXPECT_NE(std::string::npos, report.str().find("/Cube")) << report.str();
+        }
     }
 };
 } // anon namespace
@@ -246,3 +260,4 @@ INSTANTIATE_TEST_CASE_P(AuthoredOptics, NatronUtilityBlackFrame, ::testing::Valu
 INSTANTIATE_TEST_CASE_P(FreeCamera, NatronUtilityBlackFrame, ::testing::Values(eFreeCamera));
 INSTANTIATE_TEST_CASE_P(PlusDome, NatronUtilityBlackFrame, ::testing::Values(ePlusDome));
 INSTANTIATE_TEST_CASE_P(RayMode, NatronUtilityBlackFrame, ::testing::Values(eRayMode));
+INSTANTIATE_TEST_CASE_P(Normalized, NatronUtilityBlackFrame, ::testing::Values(eNormalized));

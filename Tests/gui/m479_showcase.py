@@ -92,8 +92,12 @@ VINTAGE = {"model": "database", "lens": "Classic Designs/petzval100", "focalLeng
 TRACED = {"model": "database", "lens": "Classic Designs/dgauss50", "focalLength": 50.0, "fStop": 1.4,
           "focalPlane": 0.4}
 ANAMORPHIC_LENS_FILE = os.path.join(ROOT, "Tests", "fixtures", "optics", "anamorphic_2x.zmx")
-ANAMORPHIC = {"model": "fromFile", "lensFile": ANAMORPHIC_LENS_FILE, "fStop": 1.4, "focalPlane": 2.0,
+# The fixture's front cylinders are focused for 5 m and the lens focuses by moving the sensor, so its x and y
+# foci only coincide near 5 m. Focused there, a highlight much nearer is clearly taller than wide; at the
+# ramp's 6-10 m the disc is small and barely elongated, so this section puts every highlight at one depth.
+ANAMORPHIC = {"model": "fromFile", "lensFile": ANAMORPHIC_LENS_FILE, "fStop": 1.4, "focalPlane": 5.0,
               "plate": "desqueezed"}
+ANAMORPHIC_DEPTH_M = 0.8
 
 CAT_EYE = 1.0
 CAT_EYE_COVERAGE = 2.0
@@ -281,7 +285,7 @@ try:
             mapping.connect("in2.#%d" % c, "out1.#%d" % c)
         mapping.connect("in1.#0", "out1.#3")
         param(plate, "bbox").set("2")
-        _scene.update({"card": card, "card_depth": card_depth, "colour": colour, "depth": depth})
+        _scene.update({"card": card, "card_depth": card_depth, "colour": colour, "depth": depth, "ramp": ramp})
         return plate, nodes + [card, colour, ramp, card_depth, depth, plate]
 
     def viewer_node():
@@ -713,8 +717,22 @@ try:
     def section_anamorphic(node):
         gt.section("anamorphic")
         plain = yield from baseline(node, "plain")
-        img = yield from shoot("the anamorphic lens desqueezed", "m479-anamorphic-desqueezed.png",
-                               lambda: configure(node, ANAMORPHIC))
+        ramp = _scene["ramp"]
+
+        def set_depth(near, far):
+            param(ramp, "color0").set(near, near, near, near)
+            param(ramp, "color1").set(far, far, far, far)
+
+        def anamorphic():
+            configure(node, ANAMORPHIC)
+            set_depth(ANAMORPHIC_DEPTH_M, ANAMORPHIC_DEPTH_M)
+
+        try:
+            img = yield from shoot("the anamorphic lens desqueezed", "m479-anamorphic-desqueezed.png", anamorphic)
+        finally:
+            before = stale_transitions()
+            set_depth(DEPTH_NEAR_M, DEPTH_FAR_M)
+            yield from wait_finished(before, "the depth ramp put back")
         check(param(node, "lensFile").get() == ANAMORPHIC_LENS_FILE, "the lens file is the 2x anamorphic fixture")
         check(param(node, "anamorphicPlate").get() == find_option(param(node, "anamorphicPlate"), "desqueezed"),
               "Anamorphic Plate is Desqueezed")

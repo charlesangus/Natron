@@ -1225,6 +1225,82 @@ TEST(SceneDrawBoxes, DemotedInstancesTooSmallToSeeApartShareABudgetBox)
     EXPECT_EQ(hit.instance, 0u);
 }
 
+// One draw takes every range, so each maps the unit cube: an instance's rows carry its
+// prototype's box, a flat one keeping a sliver of thickness for picking.
+TEST(SceneDrawBoxes, BudgetBoxRowsFoldThePrototypeBoxSoEveryRangeIsTheUnitCube)
+{
+    std::shared_ptr<SceneDrawBoxes::Instances> instances = std::make_shared<SceneDrawBoxes::Instances>();
+    SceneDrawBoxes::Prototype flat;
+    flat.path = SdfPath("/World/Instancer/Prototypes/Card");
+    flat.min = GfVec3f(-2, -1, 0);
+    flat.max = GfVec3f(2, 3, 0);
+    flat.bounded = true;
+    flat.faces = 2;
+    SceneDrawBoxes::Prototype offset;
+    offset.path = SdfPath("/World/Instancer/Prototypes/Crate");
+    offset.min = GfVec3f(0, 0, 0);
+    offset.max = GfVec3f(1, 2, 3);
+    offset.bounded = true;
+    offset.faces = 6;
+    instances->prototypes.push_back(flat);
+    instances->prototypes.push_back(offset);
+    instances->protoIndices.push_back(0);
+    instances->positions.push_back(GfVec3f(0, 0, -1));
+    instances->scales.push_back(GfVec3f(2, 2, 2));
+    instances->protoIndices.push_back(1);
+    instances->positions.push_back(GfVec3f(5, 0, -2));
+    instances->scales.push_back(GfVec3f(1, 1, 1));
+    SceneDrawBoxes::Unit unit;
+    unit.path = SdfPath("/World/Instancer");
+    unit.bounded = true;
+    unit.faces = 8;
+    unit.instances = instances;
+    const std::vector<SceneDrawBoxes::Unit> units { unit };
+    SceneViewBudget::Result result;
+    result.valid = true;
+    SceneViewBudget::InstancerResult& record = result.instancers[unit.path];
+    record.demoted.assign(2, true);
+    record.demotedCount = 2;
+
+    SceneDrawBoxes::BudgetBoxSet set;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), []() { return false; }, &set));
+    ASSERT_TRUE(set.clusters.empty());
+    ASSERT_EQ(set.groups.size(), 2u);
+    std::size_t groupRanges = 0;
+    for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
+        EXPECT_TRUE(range.bounded);
+        EXPECT_EQ(range.min, GfVec3f(0.f));
+        EXPECT_EQ(range.max, GfVec3f(1.f));
+        if (range.kind != SceneDrawBoxes::eBudgetBoxRangeGroup) {
+            continue;
+        }
+        ++groupRanges;
+        ASSERT_EQ(range.count, 1u);
+        const float* r = &set.rows[range.first * 12];
+        const GfVec3d low(r[9], r[10], r[11]);
+        const GfVec3d high = low + GfVec3d(r[0], r[1], r[2]) + GfVec3d(r[3], r[4], r[5]) + GfVec3d(r[6], r[7], r[8]);
+        const SceneDrawBoxes::BudgetBoxGroup& group = set.groups[range.at];
+        if (group.prototype == flat.path) {
+            EXPECT_TRUE(GfIsClose(low, GfVec3d(-4, -2, -1), 1e-4)) << low;
+            EXPECT_TRUE(GfIsClose(high, GfVec3d(4, 6, -1), 1e-4)) << high;
+            EXPECT_GT(GfVec3d(r[6], r[7], r[8]).GetLength(), 0.);
+        } else {
+            EXPECT_EQ(group.prototype, offset.path);
+            EXPECT_TRUE(GfIsClose(low, GfVec3d(5, 0, -2), 1e-5)) << low;
+            EXPECT_TRUE(GfIsClose(high, GfVec3d(6, 2, 1), 1e-5)) << high;
+        }
+    }
+    EXPECT_EQ(groupRanges, 2u);
+
+    // The flat box still picks, where it lies.
+    SceneDrawBoxes::BudgetBoxHit hit;
+    ASSERT_TRUE(SceneDrawBoxes::pickBudgetBox(set, viewProjection(), 100, 100, GfVec2d(50, 50), 4., false, &hit));
+    EXPECT_TRUE(hit.isInstance);
+    EXPECT_EQ(hit.path, flat.path);
+    EXPECT_EQ(hit.instance, 0u);
+    EXPECT_NEAR(hit.point[2], -1., 1e-3);
+}
+
 TEST(SceneDrawBoxes, TheOrderPutsWhatCoversMoreOfTheViewFirstAndTheNearerOfTwoThatCoverNothing)
 {
     SceneDrawBoxes::List list;

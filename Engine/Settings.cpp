@@ -2417,7 +2417,7 @@ Settings::setDefaultValues()
     _viewerUVSnapPixelWidth->setDefaultValue(0);
     _viewerUVSnapPixelHeight->setDefaultValue(0);
     _viewer3DPolygonBudget->setDefaultValue(true);
-    _viewer3DPolygonLimit->setDefaultValue(20000000);
+    _viewer3DPolygonLimit->setDefaultValue(10000000);
     _viewer3DLoadBudget->setDefaultValue(false);
     _viewer3DLoadLimit->setDefaultValue(200000000);
     _viewer3DCountWholeScene->setDefaultValue(false);

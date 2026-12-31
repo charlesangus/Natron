@@ -1479,7 +1479,7 @@ ViewerInstance::initializeKnobs()
     polygonLimit->setIncrement(1.);
     polygonLimit->setDisplayMinimum(0);
     polygonLimit->setDisplayMaximum(100000000);
-    polygonLimit->setDefaultValue(20000000);
+    polygonLimit->setDefaultValue(10000000);
     k.polygonLimit = polygonLimit;
 
     KnobBoolPtr loadBudget = createViewerKnob<KnobBool>(this, page, tr("Load Budget"), kViewerParamLoadBudget,

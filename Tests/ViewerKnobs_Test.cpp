@@ -1026,8 +1026,8 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsDefault)
     KnobChoicePtr budgetBoxes = knobOf<KnobChoice>(node, kViewerParamBudgetBoxes);
     ASSERT_TRUE(budget != nullptr && limit != nullptr && budgetBoxes != nullptr);
     EXPECT_TRUE(budget->getDefaultValue(0));
-    EXPECT_DOUBLE_EQ(20000000., limit->getDefaultValue(0));
-    // Loading is not limited unless asked; its limit is ten times the draw limit.
+    EXPECT_DOUBLE_EQ(10000000., limit->getDefaultValue(0));
+    // Loading is not limited unless asked.
     EXPECT_FALSE(knobOf<KnobBool>(node, kViewerParamLoadBudget)->getDefaultValue(0));
     EXPECT_DOUBLE_EQ(200000000., knobOf<KnobDouble>(node, kViewerParamLoadLimit)->getDefaultValue(0));
     EXPECT_FALSE(knobOf<KnobBool>(node, kViewerParamCountWholeScene)->getDefaultValue(0));
@@ -1053,7 +1053,7 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsSurviveSaveAndLoad)
     knobOf<KnobDouble>(node, kViewerParamPolygonLimit)->setValue(4321.);
     knobOf<KnobDouble>(node, kViewerParamCullDistance)->setValue(75.);
     knobOf<KnobChoice>(node, kViewerParamBudgetBoxes)->setValue(int(ViewerInstance::eBudgetBoxesBoxShaded));
-    EXPECT_DOUBLE_EQ(20000000., knobOf<KnobDouble>(other, kViewerParamPolygonLimit)->getValue());
+    EXPECT_DOUBLE_EQ(10000000., knobOf<KnobDouble>(other, kViewerParamPolygonLimit)->getValue());
     EXPECT_DOUBLE_EQ(0., knobOf<KnobDouble>(other, kViewerParamCullDistance)->getValue());
 
     QTemporaryDir tmp;
@@ -1077,7 +1077,7 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsSurviveSaveAndLoad)
     EXPECT_DOUBLE_EQ(4321., knobOf<KnobDouble>(loaded, kViewerParamPolygonLimit)->getValue());
     EXPECT_DOUBLE_EQ(75., knobOf<KnobDouble>(loaded, kViewerParamCullDistance)->getValue());
     EXPECT_EQ(int(ViewerInstance::eBudgetBoxesBoxShaded), knobOf<KnobChoice>(loaded, kViewerParamBudgetBoxes)->getValue());
-    EXPECT_DOUBLE_EQ(20000000., knobOf<KnobDouble>(loadedOther, kViewerParamPolygonLimit)->getValue());
+    EXPECT_DOUBLE_EQ(10000000., knobOf<KnobDouble>(loadedOther, kViewerParamPolygonLimit)->getValue());
     EXPECT_DOUBLE_EQ(0., knobOf<KnobDouble>(loadedOther, kViewerParamCullDistance)->getValue());
 }
 

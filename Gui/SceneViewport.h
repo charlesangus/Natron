@@ -1684,7 +1684,7 @@ public:
 
     // As SceneViewBudget::Settings has them.
     struct BudgetSettings {
-        unsigned long long limit = 20000000;
+        unsigned long long limit = 10000000;
         bool countWholeScene = false;
         double cullDistance = 0.;
         double fractionDistance = 0.;

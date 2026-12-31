@@ -1123,14 +1123,14 @@ const int kComponentPeakHandle = SceneGizmo::kNumAllHandles;
 const double kComponentPeakDistance = 1.3;
 const double kComponentPeakSize = 0.08;
 
-// A budget box is boxMin..boxMax mapped by its instance's rows, row vectors on the left as
-// SceneViewBudget::Instances::instanceTransform() has them; a marker sits at the box's centre.
+// A budget box is the unit cube mapped by its instance's rows, row vectors on the left as
+// SceneDrawBoxes::BudgetBoxSet::rows has them; a row whose linear part is zero is a marker, at its
+// translation. One draw takes every row of a set whatever it is, so a vertex a pass leaves out is
+// sent beyond the right and top planes, which clip its whole primitive even under depth clamping. Passes: 0 boxes as edges and markers,
+// 1 boxes as faces, 2 markers alone, 3 everything as markers at the boxes' centres.
 const char* const kBudgetBoxVertexShader = "#version 330 core\n"
                                            "uniform mat4 viewProjection;\n"
-                                           "uniform vec3 boxMin;\n"
-                                           "uniform vec3 boxMax;\n"
-                                           "uniform int markers;\n"
-                                           "uniform int shaded;\n"
+                                           "uniform int drawPass;\n"
                                            "uniform vec2 markerScale;\n"
                                            "layout(location = 0) in vec3 corner;\n"
                                            "layout(location = 1) in vec3 row0;\n"
@@ -1139,14 +1139,23 @@ const char* const kBudgetBoxVertexShader = "#version 330 core\n"
                                            "layout(location = 4) in vec3 row3;\n"
                                            "out float shade;\n"
                                            "const float kFaceShades[6] = float[6](0.55, 0.85, 0.65, 1.0, 0.7, 0.9);\n"
+                                           "const vec2 kArms[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));\n"
                                            "void main() {\n"
-                                           "    vec3 local = (markers != 0) ? mix(boxMin, boxMax, vec3(0.5)) : mix(boxMin, boxMax, corner);\n"
+                                           "    bool point = (row0 == vec3(0.0)) && (row1 == vec3(0.0)) && (row2 == vec3(0.0));\n"
+                                           "    bool marker = point || (drawPass == 3);\n"
+                                           "    shade = 1.0;\n"
+                                           "    if ((point && (drawPass == 1)) || (!point && (drawPass == 2)) || (marker && (gl_VertexID >= 4))) {\n"
+                                           "        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
+                                           "        return;\n"
+                                           "    }\n"
+                                           "    vec3 local = marker ? vec3(0.5) : corner;\n"
                                            "    vec3 world = local.x * row0 + local.y * row1 + local.z * row2 + row3;\n"
                                            "    vec4 clip = viewProjection * vec4(world, 1.0);\n"
-                                           "    if (markers != 0) {\n"
-                                           "        clip += vec4(corner.xy * markerScale * clip.w, 0.0, 0.0);\n"
+                                           "    if (marker) {\n"
+                                           "        clip += vec4(kArms[gl_VertexID] * markerScale * clip.w, 0.0, 0.0);\n"
+                                           "    } else if (drawPass == 1) {\n"
+                                           "        shade = kFaceShades[min(gl_VertexID / 6, 5)];\n"
                                            "    }\n"
-                                           "    shade = (shaded != 0) ? kFaceShades[min(gl_VertexID / 6, 5)] : 1.0;\n"
                                            "    gl_Position = clip;\n"
                                            "}\n";
 const char* const kBudgetBoxFragmentShader = "#version 330 core\n"
@@ -7236,8 +7245,6 @@ struct SceneViewportRenderer::Implementation {
         }
     } // recordDrawnBudgetBoxes
 
-    // In the budget's tint, depth-tested against the frame's depth like the boxes: one instanced
-    // draw for the gprims' boxes, one for their markers, and one per prototype of each instancer.
     // The budget whose boxes the overlays draw: the one the render under them had, when known.
     SceneDrawBoxes::BudgetPtr shownBudget(const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes) const
     {
@@ -7263,6 +7270,8 @@ struct SceneViewportRenderer::Implementation {
         return shown ? set : std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet>();
     }
 
+    // In the budget's tint, depth-tested against the frame's depth like the boxes: one instanced
+    // draw per set of rows, and a second for the markers among shaded boxes.
     // Shaded boxes write depth, so they hide one another.
     void drawBudgetBoxes(const GfFrustum& frustum,
                          int width,
@@ -7311,36 +7320,44 @@ struct SceneViewportRenderer::Implementation {
             glUniformMatrix4fv(glGetUniformLocation(budgetBoxProgram, "viewProjection"), 1, GL_FALSE, viewProjection.GetArray());
             glUniform3fv(glGetUniformLocation(budgetBoxProgram, "tint"), 1, kBudgetBoxTint);
             glUniform2f(glGetUniformLocation(budgetBoxProgram, "markerScale"), 2.f * kMarkerPixels / float(width), 2.f * kMarkerPixels / float(height));
-            const GLint boxMinAt = glGetUniformLocation(budgetBoxProgram, "boxMin");
-            const GLint boxMaxAt = glGetUniformLocation(budgetBoxProgram, "boxMax");
-            const GLint markersAt = glGetUniformLocation(budgetBoxProgram, "markers");
-            const GLint shadedAt = glGetUniformLocation(budgetBoxProgram, "shaded");
+            const GLint passAt = glGetUniformLocation(budgetBoxProgram, "drawPass");
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
             glDisable(GL_BLEND);
             glDisable(GL_CULL_FACE);
             glLineWidth(1.f);
+            const auto drawRows = [&](GLuint buffer, std::size_t count, int pass, int shape) {
+                glUniform1i(passAt, pass);
+                glDepthMask((pass == 1) ? GL_TRUE : GL_FALSE);
+                glBindVertexArray(budgetBoxVaos[shape]);
+                glBindBuffer(GL_ARRAY_BUFFER, buffer);
+                for (GLuint attribute = 1; attribute <= 4; ++attribute) {
+                    const std::size_t offset = (attribute - 1) * 3 * sizeof(GLfloat);
+                    glVertexAttribPointer(attribute, 3, GL_FLOAT, GL_FALSE, kBudgetBoxRowFloats * sizeof(GLfloat), reinterpret_cast<const void*>(offset));
+                }
+                const GLenum primitive = (shape == 1) ? GL_TRIANGLES : GL_LINES;
+                glDrawArraysInstanced(primitive, 0, (shape == 2) ? 4 : ((shape == 1) ? 36 : 24), GLsizei(count));
+            };
             const auto drawRanges = [&](const SceneDrawBoxes::BudgetBoxSet& set, GLuint buffer, unsigned long long* gprimsShown) {
+                bool anyMarker = false;
                 for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
                     const bool marker = (mode == SceneViewportRenderer::eBudgetBoxesMarker) || !range.bounded;
-                    const bool shaded = !marker && (mode == SceneViewportRenderer::eBudgetBoxesBoxShaded);
-                    const int shape = marker ? 2 : (shaded ? 1 : 0);
-                    glDepthMask(shaded ? GL_TRUE : GL_FALSE);
-                    glUniform3f(boxMinAt, range.min[0], range.min[1], range.min[2]);
-                    glUniform3f(boxMaxAt, range.max[0], range.max[1], range.max[2]);
-                    glUniform1i(markersAt, marker ? 1 : 0);
-                    glUniform1i(shadedAt, shaded ? 1 : 0);
-                    glBindVertexArray(budgetBoxVaos[shape]);
-                    glBindBuffer(GL_ARRAY_BUFFER, buffer);
-                    for (GLuint attribute = 1; attribute <= 4; ++attribute) {
-                        const std::size_t offset = (std::size_t(range.first) * kBudgetBoxRowFloats + (attribute - 1) * 3) * sizeof(GLfloat);
-                        glVertexAttribPointer(attribute, 3, GL_FLOAT, GL_FALSE, kBudgetBoxRowFloats * sizeof(GLfloat), reinterpret_cast<const void*>(offset));
-                    }
-                    glDrawArraysInstanced(shaded ? GL_TRIANGLES : GL_LINES, 0, marker ? 4 : (shaded ? 36 : 24), GLsizei(range.count));
+                    anyMarker = anyMarker || !range.bounded;
                     (range.kind == SceneDrawBoxes::eBudgetBoxRangeGprims ? *gprimsShown : instancesShown) += range.count;
                     if (marker) {
                         markersShown += range.count;
                     }
+                }
+                const std::size_t count = set.rows.size() / kBudgetBoxRowFloats;
+                if (mode == SceneViewportRenderer::eBudgetBoxesMarker) {
+                    drawRows(buffer, count, 3, 2);
+                } else if (mode == SceneViewportRenderer::eBudgetBoxesBoxShaded) {
+                    drawRows(buffer, count, 1, 1);
+                    if (anyMarker) {
+                        drawRows(buffer, count, 2, 2);
+                    }
+                } else {
+                    drawRows(buffer, count, 0, 0);
                 }
             };
             if (budget && !budget->budgetBoxSet.empty()) {

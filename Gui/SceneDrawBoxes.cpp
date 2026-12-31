@@ -1938,6 +1938,22 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
     }
     const std::size_t groupsFirst = ranges.size() - budgetBoxSet->groups.size();
     rows.resize(rowCount * kBudgetBoxRowFloats);
+    // Each group's prototype box is folded into its rows, so that every range maps the unit cube and
+    // one draw takes them all. A flat axis keeps a sliver of thickness, as a pick inverts the rows.
+    std::vector<GfVec3f> foldMin(budgetBoxSet->groups.size());
+    std::vector<GfVec3f> foldSize(budgetBoxSet->groups.size());
+    for (std::size_t at = 0; at < budgetBoxSet->groups.size(); ++at) {
+        BudgetBoxRange& range = ranges[groupsFirst + at];
+        GfVec3f size = range.max - range.min;
+        const float sliver = (std::max)({ size[0], size[1], size[2] }) * 1e-6f;
+        for (int axis = 0; axis < 3; ++axis) {
+            size[axis] = (std::max)(size[axis], sliver);
+        }
+        foldMin[at] = range.min;
+        foldSize[at] = range.bounded ? size : GfVec3f(0.f);
+        range.min = GfVec3f(0.f);
+        range.max = range.bounded ? GfVec3f(1.f) : GfVec3f(0.f);
+    }
     SceneViewBudget::forEachAtOnce(budgetBoxSet->groups.size(), [&](std::size_t at) {
         budgetBoxSet->groups[at].indices.resize(ranges[groupsFirst + at].count);
     });
@@ -1979,13 +1995,18 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
             const std::size_t into = firstGroup[piece.placement] + slot.first;
             std::size_t* indices = budgetBoxSet->groups[into].indices.data() + slot.second;
             float* row = rows.data() + (ranges[groupsFirst + into].first + slot.second) * kBudgetBoxRowFloats;
+            const GfVec3d low(foldMin[into]);
+            const GfVec3d size(foldSize[into]);
             for (const std::size_t index : chunk.members[local]) {
                 *indices++ = index;
                 const GfMatrix4d transform = instances.instanceTransform(index);
-                for (int r = 0; r < 4; ++r) {
+                for (int r = 0; r < 3; ++r) {
                     for (int column = 0; column < 3; ++column) {
-                        *row++ = float(transform[r][column]);
+                        *row++ = float(transform[r][column] * size[r]);
                     }
+                }
+                for (int column = 0; column < 3; ++column) {
+                    *row++ = float(low[0] * transform[0][column] + low[1] * transform[1][column] + low[2] * transform[2][column] + transform[3][column]);
                 }
             }
         }

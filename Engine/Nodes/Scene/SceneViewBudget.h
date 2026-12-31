@@ -175,7 +175,7 @@ public:
     };
 
     struct Settings {
-        U64 limit = 20000000;
+        U64 limit = 10000000;
         bool countWholeScene = false;
         // 0 is off.
         double cullDistance = 0.;

@@ -194,7 +194,8 @@ public:
         eBudgetBoxRangeGroup
     };
 
-    // Rows drawn as one instanced box: the box min..max in each row's space.
+    // Consecutive rows of one kind: the box min..max in each row's space, the unit cube or, for
+    // markers, its origin.
     struct BudgetBoxRange {
         BudgetBoxRangeEnum kind = eBudgetBoxRangeGprims;
         std::size_t first = 0;
@@ -213,8 +214,9 @@ public:
         std::vector<BudgetBoxGroup> groups;
         std::vector<BudgetBoxCluster> clusters;
         // Twelve per box drawn, in the order of ranges, ready to upload: the rows of a linear map,
-        // then a translation, row vectors on the left as instanceTransform() has them. Gprims and
-        // clusters map the unit cube onto their world box.
+        // then a translation, row vectors on the left as instanceTransform() has them. Every row
+        // maps the unit cube onto its world box, an instance's with its prototype's box folded in,
+        // and a marker's linear rows are zero.
         std::vector<float> rows;
         std::vector<BudgetBoxRange> ranges;
         // The demoted and fractioned instances the groups and clusters stand for.

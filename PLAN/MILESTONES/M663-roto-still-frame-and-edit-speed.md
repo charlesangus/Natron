@@ -70,7 +70,19 @@ Code base: M299's direct composite in `Engine/RotoPaint.cpp` (the direct path st
   - verify: New gtests compare the region-bounded fold with the forced full-width fold, equal as floats (−0 == +0; NaN where NaN), for 1, 30 and 100 still shapes, keyed shapes, shapes partly outside the window, an inverted shape, a non-over item mid-stack, foldAlpha on and off, and more items than one Merge's A inputs. RotoPaintDirectComposite_Test, the RotoPaintReference goldens and the BezierEdit and RotoFeatherBanding goldens stay unchanged.
   - size: M
 
+- [ ] M663.P3.T4 — Trim the in-place band so heavy-upstream strokes are not slower
+  - size: M
+  - files: Engine/RotoPaint.cpp, Engine/Nodes/Merge/Merge.cpp, Tests/RotoPaintDirectComposite_Test.cpp
+  - approach: In the region-bounded fold (c674eefeaf), copy B's alpha only where an item will step instead of the full row; vectorise or drop the per-pixel `alphaOf().at()` loop; drop the double-precision `0.0*(1-a)` loop in `readItemSpan` where the bit-exact goldens allow. Keep the output bit-identical to the full-width fold.
+  - verify: remote fast ctest Roto|Bezier|Merge passes; P4.T1's stroke records show no upstream-300 op slower than 1.10x at p50/p95.
+
 ## Phase 663.4: Re-bench
+
+- [ ] M663.P4.T2 — Time the render without the EXR write
+  - size: M
+  - files: tools/bench/roto_render_bench.py, tools/bench/compare.py (or whatever compares render records), tools/bench/README.md
+  - approach: The bench renders Read -> Grade -> Roto -> Write, so every frame and edit time includes EXR encode and file write, which roto does not own. Make the timed figures exclude the write (render the roto output without encoding, or time the Write separately and report a compute figure), keeping the old figure only if it is still useful as a total. The gate reads the compute figure.
+  - verify: a local dry run prints the compute figure for both builds; P4.T1's tables use it.
 
 - [ ] M663.P4.T1 — Before/after bench on a cloud VM in one sitting
   - files: `tools/bench/BASELINE.md`, `tools/bench/baselines/roto-render.jsonl`, `tools/bench/gui/baselines/` (a roto stroke baseline, new), this file's `## Decisions`
@@ -91,3 +103,4 @@ Code base: M299's direct composite in `Engine/RotoPaint.cpp` (the direct path st
 - 2026-12-31 — Targets confirmed and raised (PM, from the profile): still UHD 100-shape later frame ≥1.5x and edit_color/edit_grade ≥1.4x vs current main; no frame median slower than 1.05x; stroke latency p50/p95 not slower than 1.10x. Estimated gain ~1.8-2.4x with the fold falling from ~675 ms to ~50-100 ms.
 - 2026-12-31 — The Write (~20%, mostly single-threaded EXR) and Read decode (~19%) are outside Roto/RotoPaint: follow-up M1201 - Parallel EXR Write For Renders. `analyze_stacks.py` counts threads blocked in `pthread_cond_wait`/TBB semaphores as busy: follow-up M1202 - Stack Analyzer Skips Blocked Threads.
 - 2026-12-31 — P3.T3 landed in c674eefeaf (+ 626adca940, which drops a test for roto inversion, compiled out by `NATRON_ROTO_INVERTIBLE`). Remote fast ctest Roto|Bezier|Merge: 68/68. P4.T1 before = main nightly 52893010351 (46cdb51b66, the merge base); after = a remote release AppImage of the milestone head.
+- 2026-12-31 — First before/after (76-vCPU VM, frames include EXR write): still UHD 100-shape later frame x1.23 (target 1.5x), edits x1.22-1.29 (1.4x); upstream-300 strokes render 4-14 ms slower. Write+read are about half the after frame. User (2026-12-31): trim the band (P3.T4), then decide; and asked why a roto bench measures EXR write, so P4.T2 makes the timed figure exclude it. P4.T1 re-runs after both.

@@ -5,7 +5,9 @@
 #   - Slang: cmake/FetchSlang.cmake
 #   - clang-format: .git-hooks/pre-commit, tools/install-git-hooks.sh, the
 #     wheel name in .github/workflows/checks.yml and the pins entry's asset.
-# Reads files only; no network access.
+# The openmoonray pin must also carry the mcrt_computation Watcher fix, which
+# is checked through the GitHub API and skipped with a notice when gh, a token
+# or the network is unavailable. Everything else reads files only.
 #
 # Usage: check-image-pins.sh [repo-root]
 
@@ -66,5 +68,50 @@ compare .github/workflows/checks.yml "$(workflow_wheel_version)" clang-format ve
 compare tools/ci/local/README.md "$(sed -n 's/.*clang-format==\([0-9][0-9.]*\).*/\1/p' "${root}/tools/ci/local/README.md" | sort -u)" clang-format version
 compare "pins-image.json url" "$(pin_value clang-format url | wheel_version)" clang-format version
 compare "pins-image.json asset" "$(pin_value clang-format asset | wheel_version)" clang-format version
+
+# The pinned openmoonray super-repo carries mcrt_computation as a submodule.
+# Its Watcher fix changes state and notifies under the mutex; without it a
+# MoonRay session can sleep forever in Watcher::boot after a lost wakeup. A
+# re-pin that moves the submodule to a commit without the fix brings the hang
+# back, so the submodule commit must descend from the fix.
+# CHECK_IMAGE_PINS_MCRT_SHA replaces the pinned commit, for testing the check.
+readonly watcher_fix_sha=2a06ad43
+readonly mcrt_computation_repo=charlesangus/mcrt_computation
+
+check_watcher_fix() {
+    local sha="${CHECK_IMAGE_PINS_MCRT_SHA:-}" compare_status
+    if [ -z "$sha" ]; then
+        sha="$(python3 -I -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    for entry in json.load(f):
+        if entry["name"] == "openmoonray":
+            print(entry.get("submodule_commits", {}).get("moonray/moonray_arras/mcrt_computation", ""))
+' "$pins_file")"
+    fi
+    if [ -z "$sha" ]; then
+        echo "check-image-pins: pins-image.json has no openmoonray mcrt_computation submodule commit" >&2
+        status=1
+        return
+    fi
+    if ! command -v gh >/dev/null 2>&1 || ! gh api rate_limit >/dev/null 2>&1; then
+        echo "check-image-pins: notice: skipping the mcrt_computation Watcher fix check (gh, a token or the network is unavailable)" >&2
+        return
+    fi
+    if ! compare_status="$(gh api "repos/${mcrt_computation_repo}/compare/${watcher_fix_sha}...${sha}" --jq .status 2>/dev/null)"; then
+        echo "check-image-pins: could not compare mcrt_computation ${sha} with the Watcher fix ${watcher_fix_sha}; is the commit pushed to ${mcrt_computation_repo}?" >&2
+        status=1
+        return
+    fi
+    case "$compare_status" in
+    ahead | identical) ;;
+    *)
+        echo "check-image-pins: openmoonray's mcrt_computation ${sha} lacks the Watcher fix ${watcher_fix_sha} (change state and notify under the mutex; compare status '${compare_status}'). Re-pin to a commit that contains it." >&2
+        status=1
+        ;;
+    esac
+}
+
+check_watcher_fix
 
 exit "$status"

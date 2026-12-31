@@ -972,6 +972,9 @@ preprocessGhosts(const Optics::TraceSystem& system,
     }
 
     *survivors = selectGhosts(grids, stats, settings);
+    if (!settings.measureSourceJacobian) {
+        return true;
+    }
     parallelForOnGlobalPool((int)survivors->size(), maxThreads, [&](int i) {
         if (stopped.load(std::memory_order_relaxed)) {
             return;

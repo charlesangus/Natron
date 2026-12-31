@@ -367,7 +367,7 @@ bool onFold(uint3 corners, uint k, uint next)
         const uint bits = orientations[corners[i]];
         for (int j = 0; j < 2; ++j)
         {
-            if (ws[j] < 16 && ((bits >> (2 * ws[j])) & 3u) == 3u)
+            if (ws[j] < kOrientationWavelengths && ((bits >> (2 * ws[j])) & 3u) == 3u)
             {
                 return true;
             }

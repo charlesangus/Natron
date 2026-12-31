@@ -93,9 +93,6 @@ float triangleIntensity(float2 a, float2 b, float2 c, float originalArea, float 
     return intensity * fade;
 }
 
-// LensFlareGhosts::kOrientationWavelengths: two bits each in a uint.
-static const uint kOrientationWavelengths = 16;
-
 bool rayUsable(TracedRay r)
 {
     return r.valid != 0 && !isinf(r.reflectance) && !isnan(r.reflectance);

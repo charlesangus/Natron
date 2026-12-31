@@ -48,6 +48,9 @@ static const float kHalfPi = 1.57079632679489662;
 // LensFlareGhosts::insideClearApertures.
 static const float kClearApertureTolerance = 1e-5;
 
+// LensFlareGhosts::kOrientationWavelengths: two bits each in a uint.
+static const uint kOrientationWavelengths = 16;
+
 bool insideClearApertures(float rrel)
 {
     return rrel <= 1.0 + kClearApertureTolerance;

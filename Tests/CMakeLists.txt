@@ -102,6 +102,7 @@ set(Tests_SOURCES
     GeoBezier_Test.cpp
     GeoBench_Test.cpp
     GeoClean_Test.cpp
+    GeoCluster_Test.cpp
     GeoBoolean_Test.cpp
     GeoConvert_Test.cpp
     GeoCopyToPoints_Test.cpp
@@ -138,7 +139,10 @@ set(Tests_SOURCES
     GeoPolyReduce_Test.cpp
     GeoRemesh_Test.cpp
     GeoPolyExtrude_Test.cpp
+    GeoPointTransform_Test.cpp
     GeoPrimitive_Test.cpp
+    GeoPrototypes_Test.cpp
+    GeoPrune_Test.cpp
     GeoPython_Test.cpp
     GeoRay_Test.cpp
     GeoRender_Test.cpp
@@ -154,6 +158,7 @@ set(Tests_SOURCES
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
+    GeoUniformNoise_Test.cpp
     GeoUVEditOps_Test.cpp
     GeoUVEdit_Test.cpp
     GeoUVFlatten_Test.cpp

@@ -651,6 +651,18 @@ public:
 
     void getDefaultDisplayView(std::string* display, std::string* view) const;
 
+    /**
+     * @brief The id the Viewer Process knob holds, the process of viewers set to Project Default:
+     * kViewerProcessChoiceNone or a group's full name, listed or not. MT-safe.
+     **/
+    std::string getViewerProcessChoice() const;
+
+    // Selects the Viewer Process entry whose id is choice; an unlisted group is kept as it is.
+    void setViewerProcessChoice(const std::string& choice);
+
+    // Lists the project's Viewer Process groups in the Viewer Process menu, after None. Main thread.
+    void refreshViewerProcessChoices();
+
     ProjectColorManagementPtr getColorManagement() const;
 
     /**

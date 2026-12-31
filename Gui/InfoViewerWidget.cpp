@@ -423,12 +423,17 @@ InfoViewerWidget::setColor(float r,
 } // setColor
 
 void
-InfoViewerWidget::setColorSource(bool fromInput)
+InfoViewerWidget::setColorSource(bool fromInput,
+                                 bool beforeProcess)
 {
     const QFont& font = colorSource->font();
+    QString source = fromInput ? QString::fromUtf8("in") : QString::fromUtf8("out");
+    if (beforeProcess) {
+        source += tr(" before Viewer Process");
+    }
 
     colorSource->setText(QString::fromUtf8("<font color=\"#DBE0E0\" face=\"%2\" size=%3>%1</font>")
-                             .arg(fromInput ? QString::fromUtf8("in") : QString::fromUtf8("out"))
+                             .arg(source)
                              .arg(font.family())
                              .arg(font.pixelSize()));
 }

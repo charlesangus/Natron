@@ -758,11 +758,15 @@ protected:
     // How many layers emitSceneLayer() has authored.
     U64 getSceneLayerAuthorCount() const WARN_UNUSED_RETURN;
 
-private:
+protected:
+    /**
+     * @brief The metadata of connected, as getUpstreamMetadata() reads that of an input.
+     **/
     static ImageMetadata getInputEffectMetadata(const EffectInstancePtr& connected,
                                                 double time,
                                                 ViewIdx view) WARN_UNUSED_RETURN;
 
+private:
     typedef std::pair<double, int> MetadataKey;
 
     // A leaf lock: never held while another effect is asked for its metadata, and taken by

@@ -416,6 +416,9 @@ gpuStripCost(const GpuStripGraph& graph,
                 bufferOf[s] = -1;
             }
         }
+        if (member.scratchBytes) {
+            total += allocated(limits, member.scratchBytes(rects[member.outSlot]));
+        }
     }
     cost.peakBytes = total;
 

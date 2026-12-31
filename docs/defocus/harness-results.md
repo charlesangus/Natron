@@ -11,8 +11,13 @@ This report scores today's ZDefocus against a test-only port of Niik-l's scatter
   - **RMSE** over the whole frame.
   - **Edge RMSE** over the edge band: pixels within the larger circle of confusion of any depth discontinuity in the pinhole depth. This is the main score.
   - **Halo**: colour the candidate adds where the truth is uncovered. **Hole**: colour it loses where the truth is covered. Both are averaged per pixel of the frame.
+  - **Eclipsed disc RMSE**, **halo** and **hole**: the same, but only over the eclipsed-disc mask, and with halo and hole averaged per mask pixel. The mask lies over an opaque backdrop, so its halo is the positive colour error where the truth is dark (below a quarter of the 90th percentile of the mask's brightest truth channel), not where it is uncovered. The mask is built from the analytic scene, not from any render. It holds the out-of-focus discs of the emissive points the pinhole image sees within one foreground blur radius of the foreground's edge. Each disc is drawn at its point's circle of confusion plus the point's own radius. Scenes with no such disc report n/a.
   - **Seconds**: wall time of one CPU render. ZDefocus's figure includes the node graph's overhead, Niik-l's is a bare function call, and each is a single run, so treat them as orders of magnitude, not a benchmark.
 - The truth carries Monte Carlo noise that every candidate pays equally. Differences in the fourth significant digit are within that noise.
+
+ZDefocus's configurations are knob overrides by script name (`layers` for the layer count), passed to `ZDefocusCandidate::render`. The engine variants below (`hard`, `additive`, `populated` and the `grouped` gaps) were diagnosis-only engine switches, since removed; ZDefocus now groups with a 3 px gap. With `NATRON_DEFOCUS_DIAGNOSIS=1`, `DefocusHarnessDiagnosisTest` reruns the shipping engine's layer-count tables.
+
+To refresh this report, run the full mode with `NATRON_DEFOCUS_HARNESS_REPORT=<dir>` set (gtest filter `DefocusHarnessTest.FullReport`). It writes `results.csv`, `results.md` and the crops, and covers every configuration above plus every engine variant. The layer-count diagnosis also runs on its own at 256×144 with 64 samples per pixel, as the ctest entry `DefocusHarnessDiagnosisTest`, which needs no environment. It prints its CSV and tables to standard output between `----- BEGIN defocus-diagnosis ... -----` and `----- END ... -----` lines, so `ctest -V -R DefocusHarness` keeps them in the log.
 
 The crops in `harness/` are 256×256 half-float EXRs centred on each scene's edge band. Files ending in `-diff` hold candidate minus truth.
 
@@ -108,6 +113,60 @@ Edge RMSE as Niik-l's ideas are added one at a time, against ZDefocus's best:
 - **Fill** is the largest single gain. It improves every scene and takes blurFgSharpBg from 0.12739 to 0.032236, about half of ZDefocus's 0.060859.
 - **Edge split** gains on edges that mix two depths: aliasedEdge goes from 0.049354 to 0.024011 with Unmix, and blurFgSharpBg from 0.032236 to 0.027563. It is neutral elsewhere. Unmix and Snap are level overall: Unmix is better on blurFgSharpBg, Snap by a hair on aliasedEdge.
 - **Forced slice boundaries** (Split against Fast) give identical scores in five scenes. On grazingFloor, Split is much worse (0.065936 against 0.024732) and takes 0.94489 s against 0.47521 s.
+
+## Layer count and edge error
+
+At 8, 16 and 32 layers, today's ZDefocus edge RMSE rises with the layer count on grazingFloor (0.020349, 0.031808, 0.027623) and aliasedEdge (0.03526, 0.041524, 0.043135). Three suspects, each with a test-only engine variant:
+
+- **Adjacent slices of one surface occlude each other.** The tent split gives a pixel's weight to two neighbouring slices, and the nearer one is composited over the farther one. Variant `additive`: neighbouring slices add instead. Each slice still occludes everything behind its farther neighbour, by the two slices' combined coverage.
+- **Aliased intermediate-depth pixels are isolated in a slice of their own** once the slices are dense. Variant `hard`: each pixel goes whole to its nearest slice, with no tent between two.
+- **The slices span the lens's whole circle-of-confusion range**, not the range the image's depth holds. Variant `populated`: the slices span only the largest front and back circles of confusion any pixel has.
+
+Edge RMSE at 8 / 16 / 32 layers, diagnosis run (256×144, 64 samples per pixel).
+
+| Scene | Shipping | `hard` | `additive` | `populated` |
+|---|---|---|---|---|
+| sharpFgBlurBg | 0.0622 / 0.0635 / 0.0650 | 0.0634 / 0.0678 / 0.0681 | 0.0621 / 0.0627 / 0.0629 | 0.0635 / 0.0650 / 0.0654 |
+| blurFgSharpBg | 0.0578 / 0.0578 / 0.0577 | 0.0579 / 0.0580 / 0.0576 | 0.0628 / 0.0578 / 0.0578 | 0.0577 / 0.0577 / 0.0577 |
+| aliasedEdge | 0.0308 / 0.0364 / 0.0365 | 0.0413 / 0.0417 / 0.0424 | 0.0360 / 0.0340 / 0.0380 | 0.0383 / 0.0381 / 0.0380 |
+| grazingFloor | 0.0243 / 0.0338 / 0.0310 | 0.0379 / 0.0367 / 0.0336 | 0.0257 / 0.0225 / 0.0404 | 0.0243 / 0.0338 / 0.0305 |
+| highlightsBehindEdge | 0.1061 / 0.1024 / 0.1017 | 0.1091 / 0.1091 / 0.1091 | 0.1061 / 0.1029 / 0.1024 | 0.1024 / 0.1017 / 0.1058 |
+| eclipsedBokeh | 0.1205 / 0.1256 / 0.1278 | 0.1490 / 0.1214 / 0.1214 | 0.1221 / 0.1197 / 0.1214 | 0.1190 / 0.1214 / 0.1214 |
+
+**Cause.** A continuous surface occludes itself. The tent split spreads it over neighbouring slices, and back-to-front over-compositing lets each nearer slice's blurred spread hide the farther slices of the same surface. The divide by coverage corrects the colour only where coverage is uniform, and more layers put more slice boundaries within a blur radius. Slice spacing alone sets the effect: `populated` at N layers reproduces shipping at 2N exactly on sharpFgBlurBg and highlightsBehindEdge. Hard assignment is worse at every count, so the tent is not at fault. Adding adjacent slices (`additive`) removes most of the growth up to 16 layers but fails at 32, where a surface spans more than two slices, and stops real occlusion at 8 layers (blurFgSharpBg 0.0628). The candidate fix is grouped occlusion, measured below at 512×288.
+
+### Grouped occlusion (512×288)
+
+Edge RMSE at 8 / 16 / 32 / 64 layers (512×288, 64 samples per pixel). In `grouped`, each slice joins the group of the slices behind it while its signed blur radius is within G of the group's farthest slice; a group's colour and coverage add, and groups over-composite.
+
+| Scene | Configuration | 8 | 16 | 32 | 64 |
+|---|---|---:|---:|---:|---:|
+| grazingFloor | Shipping | 0.0253 | 0.0352 | 0.0315 | 0.0278 |
+| grazingFloor | `additive` | 0.0288 | 0.0252 | 0.0426 | 0.0331 |
+| grazingFloor | `grouped`, G = 3 px | 0.0288 | 0.0282 | 0.0282 | 0.0279 |
+| grazingFloor | `grouped`, G = 6 px | 0.0362 | 0.0354 | 0.0334 | 0.0328 |
+| grazingFloor | `grouped`, G = 0.25 of the radius | 0.0253 | 0.0243 | 0.0228 | 0.0265 |
+| grazingFloor | `grouped`, G = 0.35 of the radius | 0.0283 | 0.0275 | 0.0285 | 0.0284 |
+| aliasedEdge | Shipping | 0.0363 | 0.0425 | 0.0441 | 0.0450 |
+| aliasedEdge | `additive` | 0.0386 | 0.0392 | 0.0489 | 0.0472 |
+| aliasedEdge | `grouped`, G = 3 px | 0.0390 | 0.0386 | 0.0387 | 0.0385 |
+| aliasedEdge | `grouped`, G = 6 px | 0.0373 | 0.0374 | 0.0372 | 0.0372 |
+| aliasedEdge | `grouped`, G = 0.25 of the radius | 0.0363 | 0.0392 | 0.0391 | 0.0391 |
+| aliasedEdge | `grouped`, G = 0.35 of the radius | 0.0353 | 0.0388 | 0.0388 | 0.0389 |
+| blurFgSharpBg | Shipping | 0.0611 | 0.0611 | 0.0612 | 0.0611 |
+| blurFgSharpBg | `additive` | 0.0675 | 0.0611 | 0.0611 | 0.0611 |
+| blurFgSharpBg | `grouped`, G = 3 px | 0.0611 | 0.0611 | 0.0611 | 0.0611 |
+| blurFgSharpBg | `grouped`, G = 6 px | 0.0675 | 0.0675 | 0.0677 | 0.0675 |
+| blurFgSharpBg | `grouped`, G = 0.25 of the radius | 0.0611 | 0.0611 | 0.0611 | 0.0611 |
+| blurFgSharpBg | `grouped`, G = 0.35 of the radius | 0.0611 | 0.0611 | 0.0613 | 0.0611 |
+| eclipsedBokeh | Shipping | 0.1465 | 0.1364 | 0.1390 | 0.1299 |
+| eclipsedBokeh | `additive` | 0.1442 | 0.1284 | 0.1315 | 0.1313 |
+| eclipsedBokeh | `grouped`, G = 3 px | 0.1465 | 0.1284 | 0.1283 | 0.1282 |
+| eclipsedBokeh | `grouped`, G = 6 px | 0.1442 | 0.1284 | 0.1283 | 0.1282 |
+| eclipsedBokeh | `grouped`, G = 0.25 of the radius | 0.1465 | 0.1284 | 0.1283 | 0.1282 |
+| eclipsedBokeh | `grouped`, G = 0.35 of the radius | 0.1442 | 0.1284 | 0.1283 | 0.1282 |
+
+**Adopted: grouped occlusion with a fixed 3 px gap**, scaled with the render scale and measured from the group's farthest slice, with the two sides of the focal plane never in one group. It is the only setting whose edge RMSE stays flat from 8 to 64 layers on every scene: aliasedEdge 0.0390 / 0.0386 / 0.0387 / 0.0385 against shipping's 0.0363 rising to 0.0450, grazingFloor 0.0282 from 16 layers on against shipping's 0.0352 / 0.0315 / 0.0278, and eclipsedBokeh 0.1283 from 16 layers on against shipping's 0.1364 / 0.1390 / 0.1299. Real occlusion survives: blurFgSharpBg stays at 0.0611. A 6 px gap is too wide: it merges the out-of-focus foreground of blurFgSharpBg with what it hides (0.0675) and raises grazingFloor to 0.033 to 0.036. The relative gaps do best on grazingFloor but still rise with the layer count on aliasedEdge, from 0.0363 at 8 layers to 0.0392 with 0.25 and from 0.0353 to 0.0388 with 0.35, and a gap in pixels is the one the slice spacing actually needs. aliasedEdge's real occluder sits about 8.2 px of radius from what it hides, across the focal plane, so 3 px leaves it occluding. The GPU does not group slices yet, so ZDefocus's Result output renders on the CPU.
 
 ## GPU residency
 

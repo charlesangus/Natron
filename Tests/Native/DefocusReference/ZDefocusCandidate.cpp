@@ -85,6 +85,31 @@ const double kRenderTime = 1.;
 
 } // namespace
 
+ZDefocusKnobOverride
+zdefocusKnobOverride(const std::string& name,
+                     const std::vector<double>& values)
+{
+    ZDefocusKnobOverride o;
+
+    o.name = name;
+    o.values = values;
+
+    return o;
+}
+
+ZDefocusKnobOverride
+zdefocusKnobOverride(const std::string& name,
+                     const std::string& text)
+{
+    ZDefocusKnobOverride o;
+
+    o.name = name;
+    o.text = text;
+    o.isText = true;
+
+    return o;
+}
+
 ImageLayerDesc
 defocusHarnessDepthLayer()
 {
@@ -231,6 +256,7 @@ ZDefocusCandidate::ZDefocusCandidate(const AppInstancePtr& app)
     : _app(app)
     , _source()
     , _zdefocus()
+    , _overridden()
 {
 }
 
@@ -274,7 +300,7 @@ ZDefocusCandidate::prepare(std::string* error)
 bool
 ZDefocusCandidate::render(const DefocusReference::Camera& camera,
                           const DefocusReference::PinholeImage& pinhole,
-                          int layers,
+                          const std::vector<ZDefocusKnobOverride>& overrides,
                           std::vector<float>* rgba,
                           std::string* error)
 {
@@ -306,9 +332,25 @@ ZDefocusCandidate::render(const DefocusReference::Camera& camera,
         || !setKnobValues(_zdefocus, kZDefocusParamFocalLength, { camera.focalLength })
         || !setKnobValues(_zdefocus, kZDefocusParamFStop, { camera.fStop })
         || !setKnobValues(_zdefocus, kZDefocusParamFilmBackWidth, { camera.filmBackWidth })
-        || !setKnobValues(_zdefocus, kZDefocusParamMaxSize, { std::min(500., std::ceil(maxDiameter)) })
-        || !setKnobValues(_zdefocus, kZDefocusParamLayers, { (double)layers })) {
+        || !setKnobValues(_zdefocus, kZDefocusParamMaxSize, { std::min(500., std::ceil(maxDiameter)) })) {
         return fail("could not set the ZDefocus lens");
+    }
+    for (const std::string& name : _overridden) {
+        KnobIPtr knob = _zdefocus->getKnobByName(name);
+        if (!knob) {
+            return fail("ZDefocus has no knob " + name);
+        }
+        for (int d = 0; d < knob->getDimension(); ++d) {
+            knob->resetToDefaultValue(d);
+        }
+    }
+    _overridden.clear();
+    for (const ZDefocusKnobOverride& o : overrides) {
+        const bool ok = o.isText ? setKnobValue(_zdefocus, o.name, o.text) : setKnobValues(_zdefocus, o.name, o.values);
+        _overridden.push_back(o.name);
+        if (!ok) {
+            return fail("could not set the ZDefocus knob " + o.name);
+        }
     }
 
     std::list<ImageLayerDesc> planesWanted;

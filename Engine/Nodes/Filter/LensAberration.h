@@ -58,6 +58,27 @@ enum class CatEyeOrientation {
 constexpr double kLensCellSize = 32.;
 constexpr double kLensFineCellSize = 16.;
 
+/**
+ * @brief The ratio of a traced lens's cell side to its kernels' radius that lensCellSizeFor()
+ * aims for, past the base side.
+ *
+ * A traced kernel radius pixels across changes little over a cell much smaller than radius, so
+ * a wide kernel is drawn at fewer field positions: its shape still comes from the true defocus
+ * at each cell's centre, only the positions are sparser. A side a fixed fraction of the radius
+ * makes a slice's kernel count fall as the square of the radius while each kernel's build grows
+ * as it, so that the widest slices cost no more to build than mid-sized ones.
+ **/
+constexpr double kLensCellRadiusFraction = 1.;
+
+/**
+ * @brief The side, in full-resolution pixels, of the cells of a traced lens's kernels of radius
+ * radius full-resolution pixels over a base grid baseCell a side: baseCell times the power of two
+ * nearest radius x kLensCellRadiusFraction / baseCell, and never less than baseCell. Whole powers
+ * of two put every cell's centre on a base cell's centre, the same field position bit for bit, so
+ * that grids of different sides read the lens at positions they share.
+ **/
+double lensCellSizeFor(double baseCell, double radius) WARN_UNUSED_RETURN;
+
 struct LensAberrationParams {
     // How far the second aperture is offset at the format's corners, in kernel radii, and
     // proportionally nearer the centre; 0 leaves every kernel whole.
@@ -330,6 +351,41 @@ private:
 };
 
 /**
+ * @brief Where a cell's kernel centres its light, in pixels of the kernel's offsets, and how far
+ * its runs may be moved, loX .. hiX and loY .. hiY, so that they stay within the halo they were
+ * cropped to and a render reads the same pixels whatever its window.
+ **/
+struct LensCellCentre {
+    double x = 0.;
+    double y = 0.;
+    int loX = 0;
+    int hiX = 0;
+    int loY = 0;
+    int hiY = 0;
+};
+
+/**
+ * @brief A kernel's weights as one dense block, row by row from dy = -haloY, each row from
+ * dx = -haloX, with the centre lensCellCentre() gives its runs.
+ **/
+struct BokehDenseKernel {
+    int haloX = 0;
+    int haloY = 0;
+    std::vector<float> weights;
+    LensCellCentre centre;
+
+    int width() const
+    {
+        return 2 * haloX + 1;
+    }
+
+    int height() const
+    {
+        return 2 * haloY + 1;
+    }
+};
+
+/**
  * @brief The runs of BokehKernel::gatherKernel() by shape, radii and clip, of
  * BokehKernel::fromImage() by image, radii and clip, and of BokehKernel::fromTraced() by
  * everything that shapes them, kept across renders. Past budget bytes of runs it drops the least
@@ -340,6 +396,7 @@ private:
 class BokehRunCache {
 public:
     using Runs = std::shared_ptr<const std::vector<BokehRun>>;
+    using Dense = std::shared_ptr<const BokehDenseKernel>;
 
     static constexpr std::size_t kDefaultBudget = (std::size_t)64 << 20;
 
@@ -404,11 +461,27 @@ public:
                     const std::function<std::vector<BokehRun>()>& build,
                     const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The dense exact weights of a traced kernel, as tracedRuns() keeps its runs: keyed by
+     * traced, except that its fastRounding, which only rounds runs, does not tell dense kernels
+     * apart, and built by build on a miss, outside the lock. A request that waits on another's
+     * build polls cancelled and returns null once it answers true; a build that throws is not kept.
+     **/
+    Dense tracedDense(const BokehShapeParams& shape,
+                      double radiusX,
+                      double radiusY,
+                      const TracedKey& traced,
+                      const std::function<BokehDenseKernel()>& build,
+                      const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
+
     /// A hash of the bits of width x height values.
     static uint64_t imageHash(const float* values, int width, int height) WARN_UNUSED_RETURN;
 
     /// The bytes an entry of runs counts against the budget.
     static std::size_t entryBytes(const std::vector<BokehRun>& runs) WARN_UNUSED_RETURN;
+
+    /// The bytes an entry of a dense kernel counts against the budget.
+    static std::size_t entryBytes(const BokehDenseKernel& dense) WARN_UNUSED_RETURN;
 
     /// Kernels built so far, on misses.
     std::size_t buildCount() const
@@ -427,6 +500,7 @@ private:
         double radiusX = 0.;
         double radiusY = 0.;
         bool traced = false;
+        bool dense = false;
         TracedKey tracedKey;
     };
 
@@ -434,15 +508,25 @@ private:
         bool operator()(const Key& a, const Key& b) const;
     };
 
+    // An entry holds runs, or a dense kernel for a dense key.
+    struct Value {
+        Runs runs;
+        Dense dense;
+    };
+
     struct Entry {
         Key key;
-        Runs runs;
+        Value value;
         std::size_t bytes = 0;
     };
 
-    Runs lookup(const Key& key,
-                const std::function<std::vector<BokehRun>()>& build,
-                const std::function<bool()>& cancelled = {});
+    Value lookup(const Key& key,
+                 const std::function<Value()>& build,
+                 const std::function<bool()>& cancelled = {});
+
+    Runs lookupRuns(const Key& key,
+                    const std::function<std::vector<BokehRun>()>& build,
+                    const std::function<bool()>& cancelled = {});
 
     std::mutex _mutex;
     std::size_t _budget;
@@ -452,21 +536,7 @@ private:
     std::list<Entry> _entries;
     std::map<Key, std::list<Entry>::iterator, KeyLess> _index;
     // The kernels being built, for the requests that arrive meanwhile.
-    std::map<Key, std::shared_future<Runs>, KeyLess> _building;
-};
-
-/**
- * @brief Where a cell's kernel centres its light, in pixels of the kernel's offsets, and how far
- * its runs may be moved, loX .. hiX and loY .. hiY, so that they stay within the halo they were
- * cropped to and a render reads the same pixels whatever its window.
- **/
-struct LensCellCentre {
-    double x = 0.;
-    double y = 0.;
-    int loX = 0;
-    int hiX = 0;
-    int loY = 0;
-    int hiY = 0;
+    std::map<Key, std::shared_future<Value>, KeyLess> _building;
 };
 
 /// The centre of the runs of a kernel cropped to capX x capY.
@@ -582,6 +652,43 @@ void lensBlendGatherRow(const LensAberration& lens,
                         LensBlendScratch* scratch,
                         float* dst);
 
+/**
+ * @brief What lensBlendRow() reads a cell's kernel through: into dst[0 .. x2 - x1), the gather of
+ * group's kernel of cell (i, j) at row y - dy, pixel x read at x - moveX[x - x1].
+ **/
+using LensBlendGather = std::function<void(int i, int j, int dy, int x1, int x2, const int* moveX, float* dst)>;
+
+/**
+ * @brief lensBlendGatherRow() with each cell's gather read through gather, which may use
+ * scratch's acc but nothing else of it: the same cells, moves and weights.
+ **/
+void lensBlendRow(const LensAberration& lens,
+                  const LensBandRuns& runs,
+                  const LensBand& band,
+                  int group,
+                  int originX,
+                  int originY,
+                  int y,
+                  int x1,
+                  int x2,
+                  LensBlendScratch* scratch,
+                  const LensBlendGather& gather,
+                  float* dst);
+
+/**
+ * @brief The smallest rect of area's pixels holding every pixel of band's rows that
+ * lensBlendRow() reads cell (i, j)'s gather for, empty when it reads none: area at the tables'
+ * coordinates, originX, originY their (0, 0) at the render's scale.
+ **/
+RectI lensBlendCellRect(const LensAberration& lens,
+                        const LensBandRuns& runs,
+                        const LensBand& band,
+                        int i,
+                        int j,
+                        int originX,
+                        int originY,
+                        const RectI& area) WARN_UNUSED_RETURN;
+
 /// The width, in cells, of the strip across each cell edge in which lensBlendGatherRow() blends.
 constexpr double kLensBlendBand = 0.4;
 
@@ -625,6 +732,13 @@ public:
     bool over() const
     {
         return _over.load(std::memory_order_relaxed);
+    }
+
+    /// The bytes counted so far.
+    uint64_t bytes()
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return _bytes;
     }
 
 private:

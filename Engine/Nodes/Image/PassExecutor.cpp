@@ -1554,6 +1554,7 @@ recordPassesGpu(EffectInstance& effect,
     io.nComps = nComps;
     io.channels = plan.processChannels;
     io.continuationState = args.continuationState;
+    io.aborted = [&effect]() { return effect.aborted(); };
     // The other inputs as the CPU passes read them through getImage(): over their own region of
     // definition only.
     io.inputs.resize(args.inputs.size());

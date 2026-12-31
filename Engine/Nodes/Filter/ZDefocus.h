@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <list>
@@ -35,6 +36,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -46,6 +48,7 @@
 #include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
+#include "Engine/Nodes/Filter/ZDefocusEdgeSplit.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Optics/ApertureKnobs.h"
@@ -86,6 +89,15 @@
 #define kZDefocusParamSceneUnitFeet "feet"
 #define kZDefocusParamFocalPoint "focalPoint"
 #define kZDefocusParamLayers "layers"
+#define kZDefocusParamAutoLayerStep "autoLayerStep"
+#define kZDefocusParamAutoLayerStepHybrid "hybrid"
+#define kZDefocusParamAutoLayerStepAbsolute "absolute"
+#define kZDefocusParamAutoLayerStepRelative "relative"
+#define kZDefocusParamEdgeSplit "edgeSplit"
+#define kZDefocusParamEdgeSplitOff "off"
+#define kZDefocusParamEdgeSplitSnap "snap"
+#define kZDefocusParamEdgeSplitUnmix "unmix"
+#define kZDefocusParamFillBehind "fillBehind"
 #define kZDefocusParamAspectRatio "aspectRatio"
 #define kZDefocusParamKernelType "kernelType"
 #define kZDefocusParamKernelTypeDisc "disc"
@@ -95,6 +107,9 @@
 #define kZDefocusParamRotation "rotation"
 #define kZDefocusParamRoundness "roundness"
 #define kZDefocusParamKernelChannel "kernelChannel"
+#define kZDefocusParamKernelPrecision "kernelPrecision"
+#define kZDefocusParamKernelPrecisionAccurate "accurate"
+#define kZDefocusParamKernelPrecisionFast "fast"
 #define kZDefocusParamHighlightThreshold "highlightThreshold"
 #define kZDefocusParamHighlightGain "highlightGain"
 #define kZDefocusParamHighlightGamma "highlightGamma"
@@ -104,6 +119,8 @@
 #define kZDefocusParamOutputFocalPlane "focalPlane"
 #define kZDefocusParamOutputBlurRadius "blurRadius"
 #define kZDefocusParamOutputSlices "slices"
+#define kZDefocusParamOutputEdgeSplit "edgeSplit"
+#define kZDefocusParamOutputDefocusError "defocusError"
 #define kZDefocusParamLensModelProcedural kTracedLensModelProcedural
 #define kZDefocusParamLensCharacter kTracedLensParamCharacter
 #define kZDefocusParamLensColour kTracedLensParamColour
@@ -122,13 +139,84 @@ NATRON_NAMESPACE_ENTER
 
 struct DefocusKernelImage;
 struct DefocusSideInputs;
+struct ZDefocusOccupancy;
+
+/**
+ * @brief Whether a CPU render gathers a traced lens's kernels by FFT: where it is estimated to be
+ * faster than the runs (Auto), or, for tests comparing the two, always or never.
+ **/
+enum class ZDefocusFftMode {
+    Auto,
+    Always,
+    Never
+};
+
+/// Whether a render gathers one blurred slice's kernels of one lens group by FFT or from runs.
+struct ZDefocusSliceChoice {
+    int slice = 0;
+    int group = 0;
+    bool byFft = false;
+};
+
+/**
+ * @brief For one cell kernel a GPU recording rounded into runs: the steps per octave and octaves
+ * of the floor the device's Accurate rounding chose and the centre its runs got, against
+ * BokehKernel::tracedChoice() of the CPU's kernel for the same cell and lensCellCentre() of the
+ * CPU's runs. gpuRounded is false where the device wrote no choice, as Fast and exact rounding do.
+ **/
+struct ZDefocusRoundProbe {
+    int slice = 0;
+    int group = 0;
+    int i = 0;
+    int j = 0;
+    bool gpuRounded = false;
+    int gpuSteps = 0;
+    int gpuOctaves = 0;
+    int cpuSteps = 0;
+    int cpuOctaves = 0;
+    double gpuCentreX = 0.;
+    double gpuCentreY = 0.;
+    double cpuCentreX = 0.;
+    double cpuCentreY = 0.;
+};
+
+/**
+ * @brief What the FFT gather of one CPU render did: the slices and the cell kernels it gathered,
+ * once per band that reads them, the distinct slice, group and cell those are, the milliseconds
+ * that took summed over threads, the scratches it built, their bytes at the most, the most bytes
+ * one block's transform needs, and the gather each used, blurred slice and group took, by slice
+ * then group.
+ **/
+struct ZDefocusFftStats {
+    std::size_t slices = 0;
+    std::size_t cells = 0;
+    std::size_t distinctCells = 0;
+    double milliseconds = 0.;
+    std::size_t scratches = 0;
+    std::size_t bytes = 0;
+    std::size_t blockBytes = 0;
+    std::vector<ZDefocusSliceChoice> choices;
+};
 
 /// The Output knob's options, in its order.
 enum class ZDefocusOutput {
     Result,
     FocalPlane,
     BlurRadius,
-    Slices
+    Slices,
+    EdgeSplit,
+    DefocusError
+};
+
+/**
+ * The Auto Layer Step knob's options, in its order: how far apart in blur radius Auto places the
+ * slices, 1 px up to kAutoHybridKnee px then kAutoRelativeStep of the radius, 1 px everywhere, or
+ * kAutoRelativeStep of the radius everywhere.
+ **/
+enum class ZDefocusAutoLayerStep {
+    Hybrid,
+    Absolute,
+    Relative
 };
 
 struct ZDefocusParams {
@@ -136,7 +224,11 @@ struct ZDefocusParams {
     /// The sampled depth becomes depth * depthGain + depthBias, before the depth units apply.
     double depthGain = 1.;
     double depthBias = 0.;
-    int layers = 16;
+    /// The slices, 0 for as many as the blur's range needs at autoLayerStep's spacing.
+    int layers = 0;
+    ZDefocusAutoLayerStep autoLayerStep = ZDefocusAutoLayerStep::Hybrid;
+    ZDefocusEdgeSplitMode edgeSplit = ZDefocusEdgeSplitMode::Unmix;
+    bool fillBehind = true;
     double aspectRatio = 1.;
     BokehShapeParams shape;
     LensAberrationParams lens;
@@ -148,10 +240,10 @@ struct ZDefocusParams {
     /// Whether a front filter reads the FrontFilter input: its image, read at render time, is the filter's.
     bool frontFilterImage = false;
 
-    /// Whether the output is the defocus; every other output is computed per pixel.
+    /// Whether the output runs the defocus's gather: Result, and Defocus Error, which reports on it.
     bool gathers() const
     {
-        return output == ZDefocusOutput::Result;
+        return (output == ZDefocusOutput::Result) || (output == ZDefocusOutput::DefocusError);
     }
 
     bool adjustsDepth() const
@@ -219,6 +311,55 @@ struct ZDefocusSlice {
     }
 };
 
+/**
+ * @brief A coarse mask over a width x height image cut into square tiles of side tile, columns x
+ * rows of them, row by row from the bottom: which tiles hold, or need, anything.
+ **/
+struct ZDefocusTileMask {
+    int tile = 32;
+    int width = 0;
+    int height = 0;
+    int columns = 0;
+    int rows = 0;
+    std::vector<unsigned char> bits;
+
+    /// Every tile of a width x height image set to value.
+    void reset(int tileSide,
+               int imageWidth,
+               int imageHeight,
+               unsigned char value)
+    {
+        tile = std::max(1, tileSide);
+        width = std::max(0, imageWidth);
+        height = std::max(0, imageHeight);
+        columns = (width + tile - 1) / tile;
+        rows = (height + tile - 1) / tile;
+        bits.assign((std::size_t)columns * (std::size_t)rows, value);
+    }
+
+    bool at(int tx,
+            int ty) const WARN_UNUSED_RETURN
+    {
+        return bits[(std::size_t)ty * (std::size_t)columns + (std::size_t)tx] != 0;
+    }
+};
+
+/**
+ * @brief The offsets from an output pixel to the source pixels a gather reads, x0 .. x1 and
+ * y0 .. y1, both inclusive; empty when the gather reads nothing.
+ **/
+struct ZDefocusReach {
+    int x0 = 0;
+    int x1 = -1;
+    int y0 = 0;
+    int y1 = -1;
+
+    bool empty() const WARN_UNUSED_RETURN
+    {
+        return (x0 > x1) || (y0 > y1);
+    }
+};
+
 class ZDefocus
     : public StagedImageEffect {
 public:
@@ -266,10 +407,35 @@ public:
     static constexpr int kCappedSlicesFront = 4;
     static constexpr int kCappedSlicesBehind = 3;
 
+    /// Auto's Hybrid step is 1 px of blur radius up to this radius, in canonical pixels.
+    static constexpr double kAutoHybridKnee = 16.;
+    /// The ratio less 1 between neighbouring slices' blur radii where Auto steps relatively.
+    static constexpr double kAutoRelativeStep = 0.05;
+    /// The most slices Auto places on one side of focus, which Absolute reaches past 256 px of radius.
+    static constexpr int kMaxAutoSlicesPerSide = 256;
+
+    /**
+     * @brief How many slices Auto places on a side of focus whose largest blur radius is radius
+     * canonical pixels: 0 for none, otherwise at least 1 and at most kMaxAutoSlicesPerSide.
+     **/
+    static int autoSliceCount(ZDefocusAutoLayerStep step,
+                              double radius) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The unsigned circles of confusion of Auto's slices on a side of focus whose largest
+     * is side, ascending and ending at side, for a kernel radiusPerCoc canonical pixels of radius
+     * per unit of circle of confusion; the slice in focus is not among them. Past the step's knee
+     * the slices sit at each whole pixel of radius up to it, then at a constant ratio up to side;
+     * otherwise they are spaced evenly in radius.
+     **/
+    static std::vector<double> autoSideCocs(ZDefocusAutoLayerStep step,
+                                            double side,
+                                            double radiusPerCoc) WARN_UNUSED_RETURN;
+
     /**
      * @brief The slices, nearest first, at context's scale: one in focus and the others spread
      * evenly over the circles of confusion in front of it and behind it, in proportion to those
-     * ranges. Empty when no slice blurs at this scale. A traced lens whose Max Size caps some
+     * ranges, or with Layers at 0 placed by autoSideCocs() on each side that blurs. Empty when no slice blurs at this scale. A traced lens whose Max Size caps some
      * depths' circles adds kCappedSlicesFront and kCappedSlicesBehind capped slices past the
      * outermost one of each side, spread in relative defocus up to its extreme, so that capped
      * blurs keep the shape of their true defocus.
@@ -296,6 +462,9 @@ public:
 
     /// Each depth's ZDefocusCocClass under dof.
     static ZDefocusDepthClasses blurRadiusClasses(const DepthOfField& dof) WARN_UNUSED_RETURN;
+
+    /// 1 for each depth whose bokeh Max Size limits under dof, else 0.
+    static ZDefocusDepthClasses maxSizeClasses(const DepthOfField& dof) WARN_UNUSED_RETURN;
 
     /// Each depth's sliceOf() its pixelCoc() among slices at context's scale.
     static ZDefocusDepthClasses sliceClasses(const ZDefocusParams& params,
@@ -359,6 +528,17 @@ public:
                            int* capY);
 
     /**
+     * @brief The side, in full-resolution pixels, of the cells slice's kernels are drawn and
+     * gathered over, which the CPU and the GPU share: for a traced lens, lensCellSizeFor() of the
+     * lens's cell side and the larger of the slice's radii and, with table, its tracedCaps(); for
+     * any other, the lens's cell side.
+     **/
+    static double sliceCellSize(const ZDefocusParams& params,
+                                const PassContext& context,
+                                const ZDefocusSlice& slice,
+                                const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
+
+    /**
      * @brief The runs of a traced lens's kernel for slice in cell (i, j) of lens and channel group
      * group, whose thin-lens radii are r: drawn at the slice's shapeCoc() and cut to its tracedCaps().
      * A capped slice is the true defocus's shape scaled to the cap.
@@ -375,10 +555,23 @@ public:
                                                int j,
                                                const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
 
+    /// tracedSliceRuns()'s kernel before Kernel Precision rounds it: tracedKernelDense()'s.
+    static BokehRunCache::Dense tracedSliceDense(const ZDefocusParams& params,
+                                                 const PassContext& context,
+                                                 const LensTrace::LensTable& table,
+                                                 const LensAberration& lens,
+                                                 BokehRunCache& cache,
+                                                 const ZDefocusSlice& slice,
+                                                 const std::pair<double, double>& r,
+                                                 int group,
+                                                 int i,
+                                                 int j,
+                                                 const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
+
     /**
      * @brief Whether the GPU records the passes, before any stages' pass: an output other than
-     * Result, or a kernel, a traced lens's with its table, whose halo is within the GPU kernels'
-     * cap.
+     * Result, or slices to gather, a traced lens's with its table. No halo is too wide: the
+     * recording fails only on what the device's buffers cannot hold.
      **/
     static bool fitsGpu(const ZDefocusParams& params,
                         const PassContext& context,
@@ -403,17 +596,236 @@ public:
                                       const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>(),
                                       const DefocusKernelImage* kernelImage = nullptr) WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Near the most device bytes recordPassesGpu() allocates for params at context's scale
+     * to produce output over domain, with format and table as it gets them: its work buffer and,
+     * with a traced lens, its traced builds, batches and table, for only the slices with a cell
+     * that output reads when occupancy, the probe's, covers output, on a device whose scratch
+     * buffers hold at most maxScratchBytes. What its passes record for the strip planner; 0
+     * without a GPU.
+     **/
+    static std::uint64_t gpuScratchBytes(const ZDefocusParams& params,
+                                         const PassContext& context,
+                                         const RectI& format,
+                                         const LensTrace::LensTable* table,
+                                         const RectI& output,
+                                         const RectI& domain,
+                                         std::uint64_t maxScratchBytes,
+                                         const ZDefocusOccupancy* occupancy = nullptr) WARN_UNUSED_RETURN;
+
+    /// What bokehGatherRow() of runs reads around each pixel.
+    static ZDefocusReach runsReach(const std::vector<BokehRun>& runs) WARN_UNUSED_RETURN;
+
+    /// What a kernel reading at most radiusX and radiusY pixels, or a traced one cut to caps of those, reads.
+    static ZDefocusReach radiusReach(int radiusX,
+                                     int radiusY) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Into needed, over occupied's image and tiles, the tiles where a gather reading reach
+     * around each pixel, under edgeMode, reads any of occupied's tiles. A gather everywhere else
+     * reads only zeros, and so gives exactly 0.
+     **/
+    static void neededTiles(const ZDefocusTileMask& occupied,
+                            const ZDefocusReach& reach,
+                            EdgeMode edgeMode,
+                            ZDefocusTileMask* needed);
+
+    /**
+     * @brief Whether CPU renders skip the kernels and gathers of tiles neededTiles() leaves out,
+     * on unless a test turns it off to compare with renders that gather everywhere.
+     **/
+    static bool tileSkipping() WARN_UNUSED_RETURN;
+    static void setTileSkipping(bool skip);
+
+    /**
+     * @brief Whether GPU traced builds that skip tiles run the spot mesh's sums and splat over
+     * the kernels drawn alone, on unless a test turns it off to compare with dispatches over every
+     * kernel of the build.
+     **/
+    static bool gpuMeshLists() WARN_UNUSED_RETURN;
+    static void setGpuMeshLists(bool listed);
+
+    /**
+     * @brief The FFT gather's mode, Auto unless NATRON_ZDEFOCUS_FFT is "always" or "never" or a
+     * test sets it.
+     **/
+    static ZDefocusFftMode fftMode() WARN_UNUSED_RETURN;
+    static void setFftMode(ZDefocusFftMode mode);
+
+    /**
+     * @brief Whether a traced kernel's gather of fftCost per pixel goes by FFT rather than over
+     * its runs, which read about runs per pixel: in Auto, when fftCost is lower.
+     **/
+    static bool useFftGather(double runs,
+                             double fftCost) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether a slice's kernels of one group, capped at capX x capY, gather by FFT rather
+     * than over runs: in Auto, where useFftGather() finds it cheaper for the kernel of the cell at
+     * the format's centre, which dense and runs build, so that every window of a frame chooses
+     * alike. The GPU uses it only outside Auto or where the host builds the kernels. The FFT pays
+     * per piece of a cell's blend that a band of the CPU gather holds, each piece padded by the
+     * whole kernel; the runs pay for rounding the kernel as well as for reading it. The caps, then the dense kernel's rows and taps, bound the
+     * runs, so the runs are only built where those leave it open.
+     **/
+    static bool tracedGathersByFft(const LensAberration& lens,
+                                   int formatWidth,
+                                   int formatHeight,
+                                   int capX,
+                                   int capY,
+                                   const std::function<BokehRunCache::Dense()>& dense,
+                                   const std::function<BokehRunCache::Runs()>& runs) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether the run gather of a traced kernel reads its exact weights rather than those
+     * Kernel Precision rounds, on both devices; off unless a test compares it with the FFT gather.
+     **/
+    static bool exactTracedRuns() WARN_UNUSED_RETURN;
+    static void setExactTracedRuns(bool exact);
+
+    /**
+     * @brief The bytes of host-built traced runs, those of aperture layers the device cannot
+     * draw, a GPU frame's run table may hold before it leaves the frame to the CPU: UINT64_MAX,
+     * the device's scratch, unless a test sets it.
+     **/
+    static std::uint64_t gpuRunTableBudget() WARN_UNUSED_RETURN;
+    static void setGpuRunTableBudget(std::uint64_t bytes);
+
+    /**
+     * @brief The bytes of traced kernels, lookups and queries one GPU FFT build may hold, past
+     * which a slice builds its kernels a few held rows at a time: UINT64_MAX, 256 MiB or a
+     * quarter of the device's scratch when less, unless a test sets it. A build always holds
+     * three rows.
+     **/
+    static std::uint64_t gpuFftBuildBudget() WARN_UNUSED_RETURN;
+    static void setGpuFftBuildBudget(std::uint64_t bytes);
+
+    /**
+     * @brief The bytes a traced GPU gather's buffers ahead of its FFT and run builds may take
+     * before its per-cell work starts, past which it records nothing, with "work-estimate": the
+     * region runs again as shorter strips when the thinnest strip's buffers would fit, and falls
+     * back to the CPU otherwise. UINT64_MAX, the device's scratch, unless a test sets it.
+     **/
+    static std::uint64_t gpuWorkEstimateBudget() WARN_UNUSED_RETURN;
+    static void setGpuWorkEstimateBudget(std::uint64_t bytes);
+
+    /**
+     * @brief The widest and tallest piece, in taps, of a kernel one GPU transform convolves: 0,
+     * as wide as the largest transform leaves room for, unless a test narrows it so that small
+     * kernels split into pieces as kernels past the largest transform do.
+     **/
+    static int gpuFftKernelPiece() WARN_UNUSED_RETURN;
+    static void setGpuFftKernelPiece(int taps);
+
+    /**
+     * @brief Whether a GPU frame estimates its host-built traced run table from a few kernels
+     * before it builds them all, on unless a test turns it off to reach a table found too big
+     * only while it is built.
+     **/
+    static bool gpuRunTableEstimates() WARN_UNUSED_RETURN;
+    static void setGpuRunTableEstimates(bool on);
+
+    /**
+     * @brief Whether the GPU rounds traced kernels into runs in single precision even on a device
+     * with shaderFloat64, as a device without it does; off unless a test reaches that variant.
+     **/
+    static bool gpuRoundSinglePrecision() WARN_UNUSED_RETURN;
+    static void setGpuRoundSinglePrecision(bool single);
+
+    /// What the last CPU render that gathered a traced lens did of the FFT gather.
+    static ZDefocusFftStats lastFftStats() WARN_UNUSED_RETURN;
+
+    /// Why the last GPU recording of a gather left the frame to the CPU, empty when it recorded.
+    static std::string lastGpuFallback() WARN_UNUSED_RETURN;
+
+    /// The cell kernels the last GPU recording of a gather gathers by FFT, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuFftCells() WARN_UNUSED_RETURN;
+
+    /// The traced builds the last GPU recording of a gather made for its FFT cells, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuFftBuilds() WARN_UNUSED_RETURN;
+
+    /// The kernel pieces, over every FFT cell, the last GPU recording of a gather convolved with, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuFftKernelPieces() WARN_UNUSED_RETURN;
+
+    /// The blocks, over every FFT cell and piece, the last GPU recording of a gather convolved, and the batches it recorded them in, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuFftBlocks() WARN_UNUSED_RETURN;
+    static std::uint64_t lastGpuFftBatches() WARN_UNUSED_RETURN;
+
+    /// The run kernels the last GPU recording of a gather asked the host to build, cache hits included, whether or not it recorded.
+    static std::uint64_t lastGpuHostKernels() WARN_UNUSED_RETURN;
+
+    /// The probe kernels, one per blurred slice and group, the last GPU recording of a traced gather asked the host to build for its FFT-or-runs choice, whether or not it recorded.
+    static std::uint64_t lastGpuProbeKernels() WARN_UNUSED_RETURN;
+
+    /// The bytes the last GPU recording of a traced gather estimated its buffers ahead of the FFT and run builds at, and those of its thinnest strip, whether or not it recorded; 0 when it stopped before the estimate.
+    static std::uint64_t lastGpuWorkEstimate() WARN_UNUSED_RETURN;
+    static std::uint64_t lastGpuThinnestWorkEstimate() WARN_UNUSED_RETURN;
+
+    /// The device scratch bytes the last GPU recording of a gather allocated, and those gpuScratchBytes() expected of it, whether or not it recorded.
+    static std::uint64_t lastGpuScratchBytes() WARN_UNUSED_RETURN;
+    static std::uint64_t lastGpuScratchEstimate() WARN_UNUSED_RETURN;
+
+    /// The traced kernels the last GPU recording of a gather built and rounded into runs on the device, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuRoundedKernels() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The rounding variants the last GPU recording of a gather ran, comma separated in
+     * the order fast_f64, fast_f32, accurate_f64, accurate_f32, exact_f64, exact_f32; empty when
+     * it rounded nothing or left the frame to the CPU.
+     **/
+    static std::string lastGpuRoundVariant() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The gather the last GPU recording of a traced gather chose for each blurred slice and
+     * group, by slice then group, empty when it left the frame to the CPU. Given the probe's
+     * occupancy it chooses, as the CPU does, only for the slices a pixel uses; without it, for
+     * every slice.
+     **/
+    static std::vector<ZDefocusSliceChoice> lastGpuSliceChoices() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief With probes on, which only tests turn on, each GPU recording also reads back what its
+     * device rounding chose for every run kernel and builds the CPU's choice for the same cells.
+     * Turning them off drops what the last recording left.
+     **/
+    static void setGpuRoundProbes(bool on);
+
+    /// The probes of the last GPU recording with probes on, by slice, group and build, once the device has run it; empty when it rounded nothing.
+    static std::vector<ZDefocusRoundProbe> lastGpuRoundProbes() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief With phase times on, as with NATRON_ZDEFOCUS_STATS set, each GPU recording of a
+     * gather stamps the device's clock between its phases and reads the stamps once the device has
+     * run the work. Turning them on or off drops what the last recording left.
+     **/
+    static void setGpuPhaseTimes(bool on);
+
+    /// The device milliseconds by phase of the last timed GPU recording of a gather, then "total"; empty when its work did not all run or the device keeps no timestamps.
+    static std::vector<std::pair<std::string, double>> lastGpuPhaseTimes() WARN_UNUSED_RETURN;
+
+    /// The cell kernels every CPU render has gathered by FFT so far.
+    static std::uint64_t fftCellsGathered() WARN_UNUSED_RETURN;
+
     /// Whether a render of params reads the Aperture, FrontFilter or, with kernelConnected, Kernel input.
     static bool readsSideInputs(const ZDefocusParams& params,
                                 bool kernelConnected) WARN_UNUSED_RETURN;
 
-    // While a side input is connected: its probe reads those the params at the task's time use on the CPU, before the
-    // render.
+    /// The slices with a cell the gathers of the last traced CPU render read, and those cells.
+    static std::uint64_t lastOccupiedSlices() WARN_UNUSED_RETURN;
+    static std::uint64_t lastOccupiedCells() WARN_UNUSED_RETURN;
+
+    /// The slices with a traced cell the last GPU recording of a gather kept, and those cells, by FFT or runs; 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuOccupiedSlices() WARN_UNUSED_RETURN;
+    static std::uint64_t lastGpuOccupiedCells() WARN_UNUSED_RETURN;
+
+    // While a side input, or with the traced lens Source, is connected: its probe reads the side inputs the params at
+    // the task's time use on the CPU, before the render, and for a traced GPU recording which cells the region reads.
+    // The lens model is not animatable, so the traced answers hold at every time.
     virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    // The Aperture, FrontFilter and Kernel inputs only.
+    // The Aperture, FrontFilter and Kernel inputs, and with the traced lens Source.
     virtual bool renderContinuationReadsInput(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    // No requests; the side inputs, read as the render reads them, as the state.
+    // No requests; the side inputs, read as the render reads them, and the traced occupancy as the state.
     virtual bool getRenderContinuation(const RenderContinuationArgs& args,
                                        RenderContinuation* continuation) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -464,6 +876,31 @@ private:
                               ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief renderOp() with probedInputs, when not null, as the side inputs; with occupancy, only
+     * up to the occupancy passes of a traced Result render, into occupancy, writing no output.
+     **/
+    StatusEnum renderResult(const RenderActionArgs& args,
+                            const StagePlan& plan,
+                            const std::shared_ptr<const DefocusSideInputs>& probedInputs,
+                            ZDefocusOccupancy* occupancy) WARN_UNUSED_RETURN;
+
+    /// Runs list over the scratch rendered runs over, filled from the source of args, into occupancy.
+    StatusEnum runOccupancyPasses(const RenderActionArgs& args,
+                                  const StagePlan& plan,
+                                  const PassList& list,
+                                  const PassList& rendered,
+                                  ZDefocusOccupancy* occupancy) WARN_UNUSED_RETURN;
+
+    /// The occupancy of the traced Result render of args.roi, the probe's; null when it fails or is cancelled.
+    std::shared_ptr<const ZDefocusOccupancy> probeOccupancy(const RenderContinuationArgs& args,
+                                                            const std::shared_ptr<const DefocusSideInputs>& inputs);
+
+    /// Whether the lens the render uses is the traced one.
+    bool tracedLensChosen() const WARN_UNUSED_RETURN;
+    /// Whether the probe reads Source for the occupancy a GPU recording of the traced Result uses.
+    bool probesTracedOccupancy() const WARN_UNUSED_RETURN;
     /// Only the Result output is masked and mixed; the debug outputs always show their full value.
     virtual bool appliesMaskMix(double time,
                                 ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -481,8 +918,14 @@ private:
                                       const PassContext& context) const WARN_UNUSED_RETURN;
 
     bool isImageKernel(double time, ViewIdx view) const WARN_UNUSED_RETURN;
-    /// Whether the Output is Result, the one output that gathers and so the one that reads the Kernel.
+    /// Whether the Output gathers, Result or Defocus Error, and so reads the Kernel.
     bool gathersAt(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+    /**
+     * @brief Whether params' output is Defocus Error with nothing to gather, no slice blurring or an
+     * Image kernel unconnected, so that it is computed per pixel, as the other views are.
+     **/
+    bool defocusErrorPerPixel(const ZDefocusParams& params,
+                              const PassContext& context) const WARN_UNUSED_RETURN;
     bool resolveKernelChannel(double time,
                               ViewIdx view,
                               ImageLayerDesc* layer,
@@ -560,8 +1003,12 @@ private:
     KnobChoiceWPtr _sceneUnit;
     KnobDoubleWPtr _focalPoint;
     KnobIntWPtr _layers;
+    KnobChoiceWPtr _autoLayerStep;
+    KnobChoiceWPtr _edgeSplit;
+    KnobBoolWPtr _fillBehind;
     KnobDoubleWPtr _aspectRatio;
     KnobChoiceWPtr _kernelType;
+    KnobChoiceWPtr _kernelPrecision;
     KnobIntWPtr _blades;
     KnobDoubleWPtr _rotation;
     KnobDoubleWPtr _roundness;

@@ -100,6 +100,8 @@ struct TracedLensSettings {
     bool clampToLens = false;
     // Turns each traced kernel half a turn about its centre.
     bool flipInternals = false;
+    // Rounds each kernel's weights coarsely (BokehTracedParams::fastRounding) for fewer gather runs.
+    bool fastKernels = false;
     // The image stages' amounts, applied after the defocus.
     LensTrace::LensStageAmounts stages;
     // The filter in front of the lens, weighting each stop point of every kernel; its Image's pixels are read at render time.
@@ -416,6 +418,113 @@ BokehRunCache::Runs tracedKernelRuns(const LensTrace::LensTable& table,
                                      int i,
                                      int j,
                                      const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
+
+/**
+ * @brief tracedKernelRuns()'s kernel before its weights are rounded, through cache: the dense
+ * weights of BokehKernel::fromTracedExact() with their halo and the centre lensCellCentre() gives
+ * their runs at capX and capY. Settings' Kernel Precision does not change it. Null once cancelled
+ * answers true while another thread builds the same kernel.
+ **/
+BokehRunCache::Dense tracedKernelDense(const LensTrace::LensTable& table,
+                                       const TracedLensSettings& settings,
+                                       const LensAberration& lens,
+                                       const BokehShapeParams& shape,
+                                       BokehRunCache& cache,
+                                       double u,
+                                       double radiusX,
+                                       double radiusY,
+                                       double infX,
+                                       double infY,
+                                       int capX,
+                                       int capY,
+                                       int group,
+                                       int i,
+                                       int j,
+                                       const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
+
+/**
+ * @brief For tests: BokehKernel::tracedChoice() of tracedKernelDense()'s kernel, uncached, the
+ * candidate Accurate Kernel Precision rounds it by.
+ **/
+BokehTracedChoice tracedKernelChoice(const LensTrace::LensTable& table,
+                                     const TracedLensSettings& settings,
+                                     const LensAberration& lens,
+                                     const BokehShapeParams& shape,
+                                     double u,
+                                     double radiusX,
+                                     double radiusY,
+                                     double infX,
+                                     double infY,
+                                     int capX,
+                                     int capY,
+                                     int group,
+                                     int i,
+                                     int j) WARN_UNUSED_RETURN;
+
+/**
+ * @brief tracedKernelRuns()'s kernel as zdefocus_traced.slang builds it: the query its lookup and
+ * build read, kQueryFloats floats, and the iris and traced settings the kernel's slice record
+ * holds, whose field and chief slope the query overrides.
+ **/
+struct TracedGpuQuery {
+    static constexpr int kQueryFloats = 16;
+    float query[kQueryFloats] = {};
+    BokehShapeParams shape;
+    BokehTracedParams traced;
+};
+
+TracedGpuQuery tracedGpuQuery(const LensTrace::LensTable& table,
+                              const TracedLensSettings& settings,
+                              const LensAberration& lens,
+                              const BokehShapeParams& shape,
+                              double u,
+                              double infX,
+                              double infY,
+                              int capX,
+                              int capY,
+                              int group,
+                              int i,
+                              int j) WARN_UNUSED_RETURN;
+
+/**
+ * @brief At least as many samples as the spot mesh of tracedKernelRuns()'s kernel splats, for
+ * thin-lens radii radiusX and radiusY, the float rounding of a device's count included; 0 when the
+ * kernel is not drawn from a mesh.
+ **/
+uint64_t tracedMeshSamplesBound(const LensTrace::LensTable& table,
+                                const TracedLensSettings& settings,
+                                const LensAberration& lens,
+                                const BokehShapeParams& shape,
+                                double u,
+                                double radiusX,
+                                double radiusY,
+                                double infX,
+                                double infY,
+                                int capX,
+                                int capY,
+                                int group,
+                                int i,
+                                int j) WARN_UNUSED_RETURN;
+
+/**
+ * @brief tracedGpuQuery() and, into *meshSamples, tracedMeshSamplesBound() of one kernel, from
+ * one request.
+ **/
+TracedGpuQuery tracedGpuQueryAndMeshBound(const LensTrace::LensTable& table,
+                                          const TracedLensSettings& settings,
+                                          const LensAberration& lens,
+                                          const BokehShapeParams& shape,
+                                          double u,
+                                          double radiusX,
+                                          double radiusY,
+                                          double infX,
+                                          double infY,
+                                          int capX,
+                                          int capY,
+                                          int group,
+                                          int i,
+                                          int j,
+                                          uint64_t* meshSamples) WARN_UNUSED_RETURN;
 
 /**
  * @brief A defocus node's settings as the lens browser's bokeh preview reads them: its traced lens

@@ -50,6 +50,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -216,7 +217,8 @@ namespace LensTrace {
     // A spot mesh's reach in mm from the chief ray:
     // within it, at every lens character, the kernel keeps all but the fraction tail of the light
     // through the round stop inside k's rim outline, which at character ch cuts stop point s where
-    // it cuts ch s. The kernel's halo is at least sqrt(2) times the thin-lens radius r, and a stop
+    // it cuts ch s. Below full character the kernel's halo is (1 - ch) r plus the reach times
+    // (1 - (1 - ch) / sqrt(2)), r the thin-lens radius (BokehKernel::tracedExtent()), and a stop
     // point lands within (1 - ch) r + ch |m| of the centre, m its mesh offset in thin-lens radii at
     // infinity, so at ch the halo cuts only points whose |m| passes the reach times
     // (1 - (1 - ch) / sqrt(2)) / ch, whatever r. The cut leaves the least light at ch = 1, so the
@@ -530,6 +532,90 @@ namespace LensTrace {
         bool halfTurn = false;
     };
 
+    // The words of LensTable::gpuLayout(), which Engine/Gpu/Kernels/zdefocus_traced.slang mirrors.
+    // Every value is a 32-bit word, a float by its bits, and every offset is in words from the
+    // layout's first. The layout holds the plain table and, with lobes, the two lobe tables, each as a
+    // block, and the lookup terms that act on all of them.
+    namespace LensTableGpu {
+        constexpr uint32_t kMagic = 0x4C544731u;
+        constexpr uint32_t kNone = 0xFFFFFFFFu;
+        // The longest u, field radius or field axis, and the largest lobe count, the device's lookup
+        // loops over: the loops have fixed bounds.
+        constexpr uint32_t kMaxAxis = 64;
+        constexpr uint32_t kMaxLobeCount = 16;
+
+        // The header.
+        constexpr uint32_t kHdrMagic = 0;
+        constexpr uint32_t kHdrFlags = 1;
+        // The plain, cosine and sine lobe tables' blocks; the lobe tables' are kNone without lobes.
+        constexpr uint32_t kHdrPlain = 2;
+        constexpr uint32_t kHdrCos = 3;
+        constexpr uint32_t kHdrSin = 4;
+        constexpr uint32_t kHdrLobeCount = 5;
+        // cos and sin of lobeCount times lobeAngle.
+        constexpr uint32_t kHdrLobeX = 6;
+        constexpr uint32_t kHdrLobeY = 7;
+        constexpr uint32_t kHdrPhaseStrength = 8;
+        constexpr uint32_t kHdrPhaseSize = 9;
+        constexpr uint32_t kHdrPhaseMean = 10;
+        constexpr uint32_t kHdrPhaseWidth = 11;
+        constexpr uint32_t kHdrPhaseHeight = 12;
+        constexpr uint32_t kHdrPhaseImage = 13;
+        constexpr uint32_t kHdrRInf = 14;
+        constexpr uint32_t kHdrWords = 15;
+        constexpr uint32_t kHeaderWords = 16;
+
+        constexpr uint32_t kFlagGrid = 1;
+        constexpr uint32_t kFlagLobes = 2;
+        constexpr uint32_t kFlagFaceCenter = 4;
+        // The pupil phase image moves the meshes: it is active and the thin-lens radius is positive.
+        constexpr uint32_t kFlagPhase = 8;
+
+        // A block: one table's axes and entries.
+        constexpr uint32_t kBlkU = 0;
+        constexpr uint32_t kBlkAxis = 1;
+        constexpr uint32_t kBlkPerU = 2;
+        constexpr uint32_t kBlkRings = 3;
+        constexpr uint32_t kBlkMeshN = 4;
+        constexpr uint32_t kBlkRInf = 5;
+        constexpr uint32_t kBlkUOffset = 6;
+        // The field radii of a radial table, the field axis of a 2D one.
+        constexpr uint32_t kBlkAxisOffset = 7;
+        constexpr uint32_t kBlkEntries = 8;
+        // A radial table's, per channel and u row, the last field radius index whose entry passes
+        // light, as an int, -1 for none.
+        constexpr uint32_t kBlkLastLit = 9;
+        // Whether a radial table's field radii reach past the frame corner.
+        constexpr uint32_t kBlkBeyond = 10;
+        // A 2D table's, per grid position y * axis + x, the cosine and sine of its direction.
+        constexpr uint32_t kBlkDirections = 11;
+        constexpr uint32_t kBlkGrid = 12;
+        constexpr uint32_t kBlockWords = 16;
+
+        // An entry, in the order of LensTable's [channel][u][field] entries.
+        constexpr uint32_t kEntA = 0;
+        constexpr uint32_t kEntShift = 4;
+        constexpr uint32_t kEntCentroid = 5;
+        constexpr uint32_t kEntEnergy = 6;
+        constexpr uint32_t kEntRimCx = 7;
+        constexpr uint32_t kEntRimCuts = 8;
+        // Where the entry's mesh, footprint and slope start, 2 meshN^2 floats each, or kNone.
+        constexpr uint32_t kEntMesh = 9;
+        constexpr uint32_t kEntFootprint = 10;
+        constexpr uint32_t kEntSlope = 11;
+        constexpr uint32_t kEntDensity = 12;
+        constexpr uint32_t kEntRimR = kEntDensity + TracedKernel::kMaxRings;
+        constexpr uint32_t kEntRimRLow = kEntRimR + RimOutline::kSamples;
+        constexpr uint32_t kEntryWords = kEntRimRLow + RimOutline::kSamples;
+    } // namespace LensTableGpu
+
+    struct LensTableGpuLayout {
+        // Empty when the table exceeds what the device's lookup holds.
+        std::vector<uint32_t> words;
+        // Of the words: equal layouts upload once.
+        uint64_t hash = 0;
+    };
+
     class LensTable {
     public:
         // Null with *error set when the lens cannot be focused or traced, or cancelled() returned
@@ -639,14 +725,18 @@ namespace LensTrace {
         // hold the relative kernel.
         double absMax() const { return _absMax; }
         double relEnd() const { return _relEnd; }
-        // The larger of the two for a thin-lens radius and radius at infinity in one unit.
-        double reach(double radius,
-                     double radiusAtInfinity) const
-        {
-            return std::max(_absMax * std::fabs(radiusAtInfinity), _relEnd * std::fabs(radius));
-        }
+        // How far a lookup() at u puts all but kReachTail of its light from the kernel's centre, drawn
+        // at thin-lens radius radius and radius at infinity radiusAtInfinity in one unit.
+        double reach(double u,
+                     double radius,
+                     double radiusAtInfinity) const;
         // Unique to this table among all built in the process, unlike its address.
         uint64_t serial() const { return _serial; }
+
+        // Everything lookup() and lookupAtAngle() read, the lobe tables and the lookup terms
+        // included, laid out as LensTableGpu says; built on the first call. Its hash, unlike
+        // serial(), tells withLookupTerms()' views apart.
+        const LensTableGpuLayout& gpuLayout() const;
 
         // Field maps at the focus distance, sampled uniformly over the normalised field radius
         // 0..mapRhoMax() with mapSize() samples:
@@ -751,6 +841,16 @@ namespace LensTrace {
         // table. The plain table's own bake has no lobes.
         std::shared_ptr<const LensTable> _lobeCos, _lobeSin;
 
+        // Appends this table's block to words; false when an axis is longer than
+        // LensTableGpu::kMaxAxis.
+        bool appendGpuBlock(std::vector<uint32_t>* words) const;
+        struct GpuLayoutCache {
+            std::once_flag once;
+            LensTableGpuLayout layout;
+        };
+        // Not shared with a copy whose lookup terms differ: withLookupTerms() gives each view its own.
+        std::shared_ptr<GpuLayoutCache> _gpuLayout = std::make_shared<GpuLayoutCache>();
+
         LensTableParams _p;
         double _fNumber = 2.8, _widestF = 1., _bfd = 0., _sensorZ = 0., _rInfMm = 0.;
         bool _chromatic = false;
@@ -764,6 +864,9 @@ namespace LensTrace {
         double _absMax = 0., _relEnd = 0.;
         // With phaseSlopes: the reach before the phase image widens it, and the largest slope component.
         double _plainAbsMax = 0., _plainRelEnd = 0., _slopeMax = 0.;
+        // Per u row, the most any entry of the row reaches, as absMax() is of all of them, and the
+        // most its map and shift alone do. _plainRowReach is _rowReach before the phase image.
+        std::vector<double> _rowReach, _rowMapReach, _plainRowReach;
         uint64_t _serial = 0;
         size_t _meshBytes = 0;
         int _meshEntries = 0;

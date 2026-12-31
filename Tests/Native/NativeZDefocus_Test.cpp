@@ -34,6 +34,9 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -57,7 +60,9 @@
 #include "RenderBothWays.h"
 #include "ofxNatron.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/Image.h"
@@ -73,6 +78,8 @@
 #include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
+#include "Engine/Nodes/Filter/ZDefocusEdgeSplit.h"
+#include "Engine/Nodes/Filter/ZDefocusFill.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Noise.h"
 #include "Engine/Nodes/Generator/Ramp.h"
@@ -87,7 +94,10 @@
 #include "Engine/Optics/ZemaxParser.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/RectD.h"
 #include "Engine/RectI.h"
+#include "Engine/RenderScale.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -205,6 +215,130 @@ goldenVariant(const std::string& name,
     return v;
 }
 
+// Sets the FFT gather's mode and whether traced kernels gather over their exact weights, and puts
+// both back on leaving the scope.
+class FftModeGuard {
+public:
+    explicit FftModeGuard(ZDefocusFftMode mode,
+                          bool exactRuns = false)
+        : _mode(ZDefocus::fftMode())
+        , _exact(ZDefocus::exactTracedRuns())
+    {
+        ZDefocus::setFftMode(mode);
+        ZDefocus::setExactTracedRuns(exactRuns);
+    }
+
+    ~FftModeGuard()
+    {
+        ZDefocus::setFftMode(_mode);
+        ZDefocus::setExactTracedRuns(_exact);
+    }
+
+    FftModeGuard(const FftModeGuard&) = delete;
+    FftModeGuard& operator=(const FftModeGuard&) = delete;
+
+private:
+    ZDefocusFftMode _mode;
+    bool _exact;
+};
+
+bool
+fourKRequested()
+{
+    const char* v = std::getenv("NATRON_ZDEFOCUS_4K");
+
+    return v && (std::string(v) == "1");
+}
+
+struct AbortedCpuRender {
+    EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeFailed;
+    bool fired = false;
+    double abortToEndMs = 0.;
+    std::string error;
+};
+
+/**
+ * @brief Renders the RGBA plane of `node` over `window` through renderRoI on this thread, with the
+ * cache bypassed, and aborts the render from another thread once `trigger` first answers true.
+ * abortToEndMs is the time from the abort to renderRoI's return.
+ **/
+AbortedCpuRender
+renderAbortedWhen(const NodePtr& node,
+                  const RectI& window,
+                  const std::function<bool()>& trigger)
+{
+    AbortedCpuRender result;
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    ParallelRenderArgsSetter frameArgs(kTime,
+                                       ViewIdx(0),
+                                       false /*isRenderUserInteraction*/,
+                                       false /*isSequential*/,
+                                       abortInfo,
+                                       node,
+                                       0 /*textureIndex*/,
+                                       node->getApp()->getTimeLine().get(),
+                                       NodePtr(),
+                                       false /*isAnalysis*/,
+                                       false /*draftMode*/,
+                                       RenderStatsPtr());
+    EffectInstancePtr effect = node->getEffectInstance();
+    const RectD canonicalWindow = window.toCanonical_noClipping(0, effect->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
+    FrameRequestMap request;
+    if (EffectInstance::computeRequestPass(kTime, ViewIdx(0), 0 /*mipmapLevel*/, canonicalWindow, node, request) == eStatusFailed) {
+        result.error = "request pass failed";
+
+        return result;
+    }
+    frameArgs.updateNodesRequest(request);
+
+    std::list<ImageLayerDesc> components;
+    components.push_back(ImageLayerDesc::getRGBAComponents());
+    EffectInstance::RenderRoIArgs args(kTime,
+                                       RenderScale::fromMipmapLevel(0),
+                                       0 /*mipmapLevel*/,
+                                       ViewIdx(0),
+                                       true /*byPassCache*/,
+                                       window,
+                                       RectD(),
+                                       components,
+                                       eImageBitDepthFloat,
+                                       false /*calledFromGetImage*/,
+                                       0 /*caller*/,
+                                       eStorageModeRAM,
+                                       kTime);
+
+    std::atomic<bool> finished { false };
+    std::atomic<bool> fired { false };
+    std::chrono::steady_clock::time_point firedAt;
+    std::thread watcher([&]() {
+        while (!finished.load()) {
+            if (trigger()) {
+                firedAt = std::chrono::steady_clock::now();
+                fired.store(true);
+                abortInfo->setAborted();
+
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    std::map<ImageLayerDesc, ImagePtr> planes;
+    try {
+        result.code = effect->renderRoI(args, &planes);
+    } catch (const std::exception& e) {
+        result.code = EffectInstance::eRenderRoIRetCodeFailed;
+        result.error = std::string("renderRoI threw: ") + e.what();
+    }
+    const std::chrono::steady_clock::time_point endedAt = std::chrono::steady_clock::now();
+    finished.store(true);
+    watcher.join();
+    result.fired = fired.load();
+    if (result.fired) {
+        result.abortToEndMs = std::chrono::duration<double, std::milli>(endedAt - firedAt).count();
+    }
+
+    return result;
+}
 } // namespace
 
 class NativeZDefocusTest
@@ -279,11 +413,16 @@ protected:
         return setKnobValues(zdefocus, std::string(kEnableMaskKnobName) + "_Mask", { on ? 1. : 0. }) && setKnobValues(zdefocus, kOfxMixParamName, { on ? mix : 1. });
     }
 
-    // A ZDefocus of `source` reading its depth from `depthChannel`, in Manual mode at `size`.
+    /**
+     * A ZDefocus of `source` reading its depth from `depthChannel`, in Manual mode at `size`. Unless
+     * shipping, at 16 fixed layers with Edge Split and Fill Behind off, which the tests here measure
+     * the gather's own properties against; shipping keeps the node's defaults.
+     **/
     NodePtr makeZDefocus(const NodePtr& source,
                          const std::string& depthChannel,
                          double focalPlane,
-                         double size)
+                         double size,
+                         bool shipping = false)
     {
         NodePtr zdefocus = createNode(QString::fromUtf8(PLUGINID_NATRON_ZDEFOCUS), PLUGIN_MAJOR_NATRON_ZDEFOCUS);
 
@@ -297,6 +436,11 @@ protected:
         EXPECT_TRUE(setDepthChannel(zdefocus, depthChannel));
         EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalPlane, { focalPlane }));
         EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamSize, { size }));
+        if (!shipping) {
+            EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 16. }));
+            EXPECT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitOff)));
+            EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 0. }));
+        }
 
         return zdefocus;
     }
@@ -353,6 +497,44 @@ class NativeZDefocusCreativeTest
 
 class NativeZDefocusPupilPhaseTest
     : public NativeZDefocusTest {
+};
+
+class NativeZDefocusSmallFilmBackTest
+    : public NativeZDefocusTest {
+protected:
+    // The traced Double-Gauss on half a millimetre of film back: its circle at infinity is hundreds
+    // of pixels across, far past a Max Size of 40 two to one, so most slices are capped.
+    bool setSmallFilmBack(const NodePtr& zdefocus)
+    {
+        return setTracedDoubleGauss(zdefocus) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 0.5 }) && setKnobValues(zdefocus, kZDefocusParamMaxSize, { 40. }) && setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 2. }) && setKnobValues(zdefocus, kZDefocusParamLayers, { 8. });
+    }
+
+    /**
+     * Depth in alpha: far behind the focus, then boxes just behind, just in front of and far in
+     * front of it, through the small film back. Sets source, when given, to the image defocused.
+     **/
+    NodePtr makeSmallFilmBackScene(NodePtr* source = nullptr)
+    {
+        NodePtr image = makeConstant(kWindow, { 0.2, 0.4, 0.6, 2. });
+        image = makeBoxOver(image, RectI(8, 6, 30, 20), { 0.9, 0.7, 0.2, 0.52 });
+        image = makeBoxOver(image, RectI(36, 10, 58, 30), { 0.1, 0.8, 0.5, 0.48 });
+        image = makeBoxOver(image, RectI(20, 26, 40, 42), { 3., 2., 1., 0.3 });
+        image = makeBoxOver(image, RectI(50, 40, 51, 41), { 8., 8., 8., 2. });
+        if (source) {
+            *source = image;
+        }
+        EXPECT_TRUE(bool(image));
+        if (!image) {
+            return image;
+        }
+        NodePtr zdefocus = makeZDefocus(image, std::string(kNatronColorViewRGBA) + ".A", 0.5, 0.);
+        EXPECT_TRUE(bool(zdefocus));
+        if (zdefocus) {
+            EXPECT_TRUE(setSmallFilmBack(zdefocus));
+        }
+
+        return zdefocus;
+    }
 };
 
 // Every pixel at the focal plane leaves the image unchanged bit for bit, through the layered
@@ -516,12 +698,16 @@ TEST_F(NativeZDefocusTest, FrontFilterOffIsBitIdenticalAndImageWithoutInputBehav
 // dark as the filter gets, and the kernel's shares can only move towards even. The filter is larger
 // than the element so that the moved patch stays on the image: past its edge the filter is clear,
 // which would brighten the side the patch moves towards.
+// The point shares the plane's depth, so every pixel lands in the same slices with the same
+// weights and the measure is a fixed blend of those slices' kernels, whatever the compositing. A
+// point of alpha 0.3 laid over the plane would be 0.51 deep, behind the plane, and its share would
+// also depend on how the plane's nearer slices hide or add to its light.
 TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKernels)
 {
     const int px = 52;
     const int py = 24;
     NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
-    NodePtr points = makeBoxOver(black, RectI(px, py, px + 1, py + 1), { 1., 1., 1., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(px, py, px + 1, py + 1), { 1., 1., 1., 0. });
     NodePtr filter = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
     ASSERT_TRUE(bool(points) && bool(filter));
     ASSERT_TRUE(setKnobValues(filter, kRampParamPoint0, { (double)kWindow.x1, 0. }));
@@ -989,7 +1175,7 @@ TEST_F(NativeZDefocusTest, OnlyTheResultOutputHonoursMaskAndMix)
     NodePtr mask = makeConstant(RectI(0, 0, maskWidth, kWindow.height()), { 1., 1., 1., 1. });
     ASSERT_TRUE(bool(mask));
 
-    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices }) {
+    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices, kZDefocusParamOutputEdgeSplit, kZDefocusParamOutputDefocusError }) {
         ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(output)));
         ASSERT_TRUE(setMaskMix(zdefocus, mask, false, 1.));
         RenderedPlane plain;
@@ -1032,6 +1218,191 @@ TEST_F(NativeZDefocusTest, OnlyTheResultOutputHonoursMaskAndMix)
     }
     EXPECT_GT(defocused, 0u);
     EXPECT_EQ(0u, wrong);
+}
+
+// The Edge Split output over an aliased edge between a near card and a far background, depth in
+// the red: the one-pixel column between them is half of each, colour and depth. Off splits
+// nothing; Unmix finds half of that column in front and the card's pixel beside it all in front;
+// Snap moves the card's edge pixel wholly to the front and the background's to the back.
+TEST_F(NativeZDefocusTest, EdgeSplitOutputIsTheFrontShareOfEachPixel)
+{
+    NodePtr background = makeConstant(kWindow, { 0.25, 0., 1., 1. });
+    NodePtr column = makeBoxOver(background, RectI(20, 0, 21, 48), { 0.625, 0.5, 0.5, 1. });
+    NodePtr source = makeBoxOver(column, RectI(0, 0, 20, 48), { 1., 1., 0., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputEdgeSplit)));
+    const int row = 24;
+
+    const auto expectInRange = [&](const RenderedPlane& plane, const char* split) {
+        std::size_t outside = 0;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const float v = pixelAt(plane, x, y, c);
+                    if (!(v >= 0.f) || !(v <= 1.f)) {
+                        ++outside;
+                    }
+                }
+                EXPECT_EQ(1.f, pixelAt(plane, x, y, 3)) << split << " alpha at " << x << "," << y;
+            }
+        }
+        EXPECT_EQ(0u, outside) << split;
+    };
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitOff)));
+    {
+        RenderedPlane off;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &off));
+        expectInRange(off, "off");
+        std::size_t nonZero = 0;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    nonZero += (pixelAt(off, x, y, c) != 0.f) ? 1 : 0;
+                }
+            }
+        }
+        EXPECT_EQ(0u, nonZero);
+    }
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitUnmix)));
+    {
+        RenderedPlane unmix;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &unmix));
+        expectInRange(unmix, "unmix");
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(0.5f, pixelAt(unmix, 20, row, c), 1e-4f) << "the mixed column, channel " << c;
+            EXPECT_EQ(1.f, pixelAt(unmix, 19, row, c)) << "the card's edge, channel " << c;
+            EXPECT_EQ(0.f, pixelAt(unmix, 10, row, c)) << "inside the card, channel " << c;
+            EXPECT_EQ(0.f, pixelAt(unmix, 40, row, c)) << "inside the background, channel " << c;
+        }
+
+        // Mask and Mix leave it as it is.
+        NodePtr mask = makeConstant(RectI(0, 0, kWindow.width() / 2, kWindow.height()), { 1., 1., 1., 1. });
+        ASSERT_TRUE(bool(mask));
+        ASSERT_TRUE(setMaskMix(zdefocus, mask, true, 0.5));
+        RenderedPlane masked;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &masked));
+        EXPECT_EQ(0u, countDiffering(unmix.pixels, masked.pixels));
+        ASSERT_TRUE(setMaskMix(zdefocus, mask, false, 1.));
+    }
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitSnap)));
+    {
+        RenderedPlane snap;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &snap));
+        expectInRange(snap, "snap");
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_EQ(1.f, pixelAt(snap, 19, row, c)) << "the card's edge, channel " << c;
+            EXPECT_EQ(0.f, pixelAt(snap, 21, row, c)) << "the background's edge, channel " << c;
+            EXPECT_EQ(0.f, pixelAt(snap, 10, row, c)) << "inside the card, channel " << c;
+            const float v = pixelAt(snap, 20, row, c);
+            EXPECT_TRUE((v == 0.f) || (v == 1.f)) << "the mixed column moves whole, channel " << c << ": " << v;
+        }
+    }
+
+    // A window of the image reads the depths and colours past it, as the whole image does.
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitUnmix)));
+    RenderedPlane full;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &full));
+    const RectI part(19, 20, 22, 23);
+    RenderedPlane window;
+    ASSERT_TRUE(renderRGBA(zdefocus, part, &window));
+    for (int y = part.y1; y < part.y2; ++y) {
+        for (int x = part.x1; x < part.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                EXPECT_EQ(pixelAt(full, x, y, c), pixelAt(window, x, y, c)) << x << "," << y << " channel " << c;
+            }
+        }
+    }
+}
+
+// The Defocus Error output over a sharp middle distance, a nearer card blurred over it and a far
+// background, depth in the red. Its red is the share of each pixel's coverage that Fill Behind
+// made up: 0 everywhere with the fill off, and above 0 where the card's blur reveals the middle
+// distance it hides with the fill on, never past 1. Its green flags exactly the pixels whose
+// depth's bokeh is larger than Max Size; its blue is 0 and its alpha 1.
+TEST_F(NativeZDefocusTest, DefocusErrorOutputIsTheFilledShareAndTheMaxSizeFlag)
+{
+    NodePtr background = makeConstant(kWindow, { 0.25, 0., 0., 1. });
+    NodePtr middle = makeBoxOver(background, RectI(21, 0, 42, 48), { 0.5, 0., 0., 1. });
+    NodePtr source = makeBoxOver(middle, RectI(0, 0, 21, 48), { 1., 0., 0., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputDefocusError)));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const auto depthAt = [](int x) {
+        return (x < 21) ? 1.f : ((x < 42) ? 0.5f : 0.25f);
+    };
+
+    const auto expectFlags = [&](const RenderedPlane& plane, const std::string& what) {
+        const DepthOfField dof(effect->getParams(kTime, ViewIdx(0)).dof);
+        std::size_t wrong = 0;
+        std::size_t flagged = 0;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+                const bool beyond = std::abs(dof.uncappedCoc(depthAt(x))) > dof.maxSize();
+                const float green = pixelAt(plane, x, y, 1);
+                wrong += (green != (beyond ? 1.f : 0.f)) ? 1 : 0;
+                flagged += beyond ? 1 : 0;
+                wrong += (pixelAt(plane, x, y, 2) != 0.f) ? 1 : 0;
+                wrong += (pixelAt(plane, x, y, 3) != 1.f) ? 1 : 0;
+            }
+        }
+        EXPECT_EQ(0u, wrong) << what;
+
+        return flagged;
+    };
+
+    RenderedPlane off;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &off));
+    EXPECT_EQ(0u, expectFlags(off, "max size 50")) << "nothing is beyond Max Size 50";
+    std::size_t filled = 0;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            filled += (pixelAt(off, x, y, 0) != 0.f) ? 1 : 0;
+        }
+    }
+    EXPECT_EQ(0u, filled) << "fill off";
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    RenderedPlane on;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &on));
+    expectFlags(on, "fill on");
+    float largest = 0.f;
+    std::size_t outside = 0;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            const float red = pixelAt(on, x, y, 0);
+            outside += (!(red >= 0.f) || !(red <= 1.f)) ? 1 : 0;
+            if (x < 21) {
+                largest = std::max(largest, red);
+            }
+        }
+    }
+    EXPECT_EQ(0u, outside);
+    EXPECT_GT(largest, 0.f) << "nothing was filled behind the card";
+
+    // Max Size 15 limits the card's 20 and leaves the background's 10.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 15. }));
+    RenderedPlane capped;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &capped));
+    EXPECT_EQ((std::size_t)21 * kWindow.height(), expectFlags(capped, "max size 15"));
+    EXPECT_EQ(1.f, pixelAt(capped, 10, 24, 1));
+    EXPECT_EQ(0.f, pixelAt(capped, 31, 24, 1));
+    EXPECT_EQ(0.f, pixelAt(capped, 52, 24, 1));
+
+    // Mask and Mix leave it as it is.
+    NodePtr mask = makeConstant(RectI(0, 0, kWindow.width() / 2, kWindow.height()), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(mask));
+    ASSERT_TRUE(setMaskMix(zdefocus, mask, true, 0.));
+    RenderedPlane masked;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &masked));
+    EXPECT_EQ(0u, countDiffering(capped.pixels, masked.pixels));
 }
 
 // A debug output's depth classes, which the GPU looks up rather than re-deriving them in float,
@@ -1227,13 +1598,20 @@ TEST_F(NativeZDefocusTest, DebugOutputsRequestNeitherMaskNorKernel)
     ASSERT_TRUE(rois.count(kernel->getEffectInstance()) == 1) << "result";
     EXPECT_LE(rois[kernel->getEffectInstance()].x1, 0.) << "result reads the whole Kernel";
 
-    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices }) {
+    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices, kZDefocusParamOutputEdgeSplit }) {
         ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(output)));
         rois = regions(zdefocus);
         EXPECT_TRUE(rois.count(source->getEffectInstance()) == 1) << output;
         EXPECT_TRUE(rois.count(mask->getEffectInstance()) == 0) << output;
         EXPECT_TRUE(rois.count(kernel->getEffectInstance()) == 0) << output;
     }
+
+    // Defocus Error gathers as Result does, through the Kernel, but leaves the Mask out.
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputDefocusError)));
+    rois = regions(zdefocus);
+    EXPECT_TRUE(rois.count(source->getEffectInstance()) == 1) << "defocus error";
+    EXPECT_TRUE(rois.count(mask->getEffectInstance()) == 0) << "defocus error";
+    EXPECT_TRUE(rois.count(kernel->getEffectInstance()) == 1) << "defocus error";
 
     // The Source as the Mask and the Kernel too.
     NodePtr shared = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 0.5, 9.);
@@ -1890,6 +2268,281 @@ TEST_F(NativeZDefocusTest, RegionIndependence)
     }
 }
 
+// The passes' halo of a traced lens follows the kernels its slices draw: it holds every slice's
+// kernel in every cell and channel group, and is not much wider than the widest of them, where the
+// lens's farthest reach at any defocus, scaled by the circle at infinity, is several times wider.
+TEST_F(NativeZDefocusSmallFilmBackTest, TracedHaloHoldsEveryKernelAndIsNotMuchWider)
+{
+    NodePtr placeholder = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(placeholder));
+    ASSERT_TRUE(setSmallFilmBack(placeholder));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(placeholder->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    ASSERT_TRUE(params.traced.enabled);
+    const double cocAtInfinity = DepthOfField(params.dof).uncappedCoc(0.);
+    ASSERT_TRUE(std::isfinite(cocAtInfinity));
+    ASSERT_GT(cocAtInfinity, 4. * params.dof.maxSize);
+
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string buildError;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTableCache::global().get(lens, catalogue, params.traced.table, &buildError);
+    ASSERT_TRUE(table != nullptr) << buildError;
+
+    const std::vector<ZDefocusSlice> sliceList = ZDefocus::slices(params, context);
+    bool anyCapped = false;
+    for (const ZDefocusSlice& slice : sliceList) {
+        anyCapped = anyCapped || slice.capped;
+    }
+    EXPECT_TRUE(anyCapped);
+    int haloX = 0;
+    int haloY = 0;
+    ZDefocus::halo(params, context, sliceList, table.get(), &haloX, &haloY);
+
+    // Cells out to the corners of a frame, where the field moves the kernels most.
+    LensAberrationParams aberration = params.lens;
+    aberration.perCell = true;
+    aberration.cellSize = kLensCellSize;
+    aberration.coverage = 1.;
+    const RectI frame(0, 0, 400, 300);
+    const LensAberration cells(aberration, frame, 1., 1., 1.);
+    BokehRunCache cache;
+    int widestX = 0;
+    int widestY = 0;
+    int kernels = 0;
+    for (const ZDefocusSlice& slice : sliceList) {
+        for (int group = 0; group < cells.groupCount(); ++group) {
+            double rx = 0.;
+            double ry = 0.;
+            ZDefocus::radii(params, context, slice.coc, cells.groupScale(group), &rx, &ry);
+            if (BokehKernel::isIdentityRadius(rx, ry)) {
+                continue;
+            }
+            int capX = 0;
+            int capY = 0;
+            ZDefocus::tracedCaps(params, context, table.get(), slice.shapeCoc(), rx, ry, slice.shapeScale, &capX, &capY);
+            EXPECT_LE(capX, haloX) << "slice of circle " << slice.coc << " group " << group;
+            EXPECT_LE(capY, haloY) << "slice of circle " << slice.coc << " group " << group;
+            for (int j = cells.cellRow(frame.y1); j <= cells.cellRow(frame.y2 - 1); ++j) {
+                for (int i = cells.cellColumn(frame.x1); i <= cells.cellColumn(frame.x2 - 1); ++i) {
+                    const BokehRunCache::Runs runs = ZDefocus::tracedSliceRuns(params, context, *table, cells, cache, slice, std::make_pair(rx, ry), group, i, j);
+                    ASSERT_TRUE(bool(runs));
+                    int kernelX = 0;
+                    int kernelY = 0;
+                    for (const BokehRun& run : *runs) {
+                        kernelX = std::max({ kernelX, std::abs(run.dx0), std::abs(run.dx0 + run.length - 1) });
+                        kernelY = std::max(kernelY, std::abs(run.dy));
+                    }
+                    EXPECT_LE(kernelX, haloX) << "slice of circle " << slice.coc << " group " << group << " cell " << i << "," << j;
+                    EXPECT_LE(kernelY, haloY) << "slice of circle " << slice.coc << " group " << group << " cell " << i << "," << j;
+                    widestX = std::max(widestX, kernelX);
+                    widestY = std::max(widestY, kernelY);
+                    ++kernels;
+                }
+            }
+        }
+    }
+    ASSERT_GT(kernels, 0);
+    ASSERT_GT(widestX, 0);
+    ASSERT_GT(widestY, 0);
+    std::printf("ZDefocusTracedHalo halo=%dx%d widest=%dx%d kernels=%d\n", haloX, haloY, widestX, widestY, kernels);
+    std::fflush(stdout);
+    EXPECT_LE(haloX, 1.35 * widestX);
+    EXPECT_LE(haloY, 1.35 * widestY);
+}
+
+// With the lens's table a traced slice's cells follow the larger of its thin-lens radius and its
+// traced cap, so that a kernel reaching far past its radius is not drawn once per small cell.
+TEST_F(NativeZDefocusSmallFilmBackTest, TracedSliceCellsFollowTheTracedCap)
+{
+    NodePtr placeholder = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(placeholder));
+    ASSERT_TRUE(setSmallFilmBack(placeholder));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(placeholder->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    ASSERT_TRUE(params.traced.enabled);
+
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string buildError;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTableCache::global().get(lens, catalogue, params.traced.table, &buildError);
+    ASSERT_TRUE(table != nullptr) << buildError;
+
+    std::size_t grown = 0;
+    for (const ZDefocusSlice& slice : ZDefocus::slices(params, context)) {
+        int capX = 0;
+        int capY = 0;
+        ZDefocus::tracedCaps(params, context, table.get(), slice.shapeCoc(), slice.radiusX, slice.radiusY, slice.shapeScale, &capX, &capY);
+        const double reach = std::max({ slice.radiusX, slice.radiusY, (double)capX, (double)capY });
+        const double side = ZDefocus::sliceCellSize(params, context, slice, table.get());
+        EXPECT_EQ(lensCellSizeFor(params.lens.cellSize, reach), side) << "slice of circle " << slice.coc;
+        EXPECT_LE(ZDefocus::sliceCellSize(params, context, slice), side) << "slice of circle " << slice.coc;
+        grown += (side > ZDefocus::sliceCellSize(params, context, slice)) ? 1 : 0;
+    }
+    std::printf("ZDefocusTracedCells grown=%zu\n", grown);
+    std::fflush(stdout);
+}
+
+// A render of part of the image matches the same part of a whole render bit for bit through a
+// traced lens whose halo follows its slices' kernels, with capped slices on both sides of focus.
+TEST_F(NativeZDefocusSmallFilmBackTest, TracedLensRegionIndependence)
+{
+    NodePtr source;
+    NodePtr zdefocus = makeSmallFilmBackScene(&source);
+    ASSERT_TRUE(bool(zdefocus));
+
+    RenderedPlane full;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &full));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    // The FFT gather's blocks follow the window, so its rounding does too: there a window only
+    // matches the whole frame to within float rounding.
+    const bool byFft = ZDefocus::lastFftStats().cells > 0;
+    RenderedPlane input;
+    ASSERT_TRUE(renderRGBA(source, kWindow, &input));
+    EXPECT_GT(countDiffering(input.pixels, full.pixels), 0u) << "the lens defocuses the image";
+    const RectI windows[] = { RectI(10, 7, 37, 29), RectI(0, 0, 9, 48), RectI(50, 40, 64, 48), RectI(31, 23, 32, 24) };
+    for (const RectI& window : windows) {
+        RenderedPlane part;
+        ASSERT_TRUE(renderRGBA(zdefocus, window, &part));
+        std::size_t differing = 0;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    const float got = pixelAt(part, x, y, c);
+                    const float want = pixelAt(full, x, y, c);
+                    const bool same = byFft ? (std::fabs(got - want) <= 1e-6 * std::max(1.f, std::fabs(want))) : (got == want);
+                    if (!same) {
+                        ++differing;
+                    }
+                }
+            }
+        }
+        EXPECT_EQ(0u, differing) << window.x1 << "," << window.y1 << " " << window.x2 << "," << window.y2;
+    }
+}
+
+// Gathered by FFT, the traced kernels give what their exact weights give gathered over runs.
+TEST_F(NativeZDefocusSmallFilmBackTest, TracedFftGatherMatchesTheExactRuns)
+{
+    NodePtr zdefocus = makeSmallFilmBackScene();
+    ASSERT_TRUE(bool(zdefocus));
+
+    RenderedPlane runs;
+    {
+        FftModeGuard overRuns(ZDefocusFftMode::Never, true);
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &runs));
+        EXPECT_EQ(0u, ZDefocus::lastFftStats().cells);
+    }
+    RenderedPlane fft;
+    ZDefocusFftStats stats;
+    {
+        FftModeGuard byFft(ZDefocusFftMode::Always);
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &fft));
+        stats = ZDefocus::lastFftStats();
+    }
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    EXPECT_GT(stats.slices, 0u);
+    EXPECT_GT(stats.cells, 0u);
+    EXPECT_GT(stats.scratches, 0u);
+    EXPECT_LE(stats.scratches, (std::size_t)std::max(1, appPTR->getStableNCPUsForEffect()));
+    EXPECT_GT(stats.blockBytes, 0u);
+    EXPECT_LE(stats.bytes, stats.scratches * stats.blockBytes);
+
+    ASSERT_EQ(runs.pixels.size(), fft.pixels.size());
+    std::size_t differing = 0;
+    double worst = 0.;
+    for (std::size_t i = 0; i < runs.pixels.size(); ++i) {
+        const double want = runs.pixels[i];
+        const double error = std::fabs((double)fft.pixels[i] - want) / std::max(1., std::fabs(want));
+        worst = std::max(worst, error);
+        differing += (error <= 1e-6) ? 0 : 1;
+    }
+    EXPECT_EQ(0u, differing) << "worst relative error " << worst;
+}
+
+TEST(NativeZDefocusFftChoiceTest, FollowsTheModeAndTheCost)
+{
+    {
+        FftModeGuard automatic(ZDefocusFftMode::Auto);
+        EXPECT_TRUE(ZDefocus::useFftGather(100., 50.));
+        EXPECT_FALSE(ZDefocus::useFftGather(100., 100.));
+        EXPECT_FALSE(ZDefocus::useFftGather(100., 150.));
+        EXPECT_FALSE(ZDefocus::useFftGather(100., std::numeric_limits<double>::infinity()));
+        EXPECT_FALSE(ZDefocus::useFftGather(100., std::numeric_limits<double>::quiet_NaN()));
+    }
+    {
+        FftModeGuard always(ZDefocusFftMode::Always);
+        EXPECT_TRUE(ZDefocus::useFftGather(1., 1e9));
+    }
+    {
+        FftModeGuard never(ZDefocusFftMode::Never);
+        EXPECT_FALSE(ZDefocus::useFftGather(1e9, 1.));
+    }
+}
+
+// A disc of 191 px read over 800 runs: on 32 px cells, whose blends the CPU's bands cut into
+// pieces each padded by the whole kernel, its runs and their rounding cost less than its FFT,
+// which a cost of one transform over the whole blend would not find; on 256 px cells the FFT
+// costs far less. A small kernel keeps its runs on either.
+TEST(NativeZDefocusFftChoiceTest, ChargesBandPiecesAndRounding)
+{
+    FftModeGuard automatic(ZDefocusFftMode::Auto);
+    const RectI format(0, 0, 1920, 1080);
+    const auto lensOf = [&format](double cellSize) {
+        LensAberrationParams params;
+        params.perCell = true;
+        params.cellSize = cellSize;
+
+        return LensAberration(params, format, 1., 1., 1.);
+    };
+    const auto disc = [](int halo) {
+        auto kernel = std::make_shared<BokehDenseKernel>();
+        kernel->haloX = halo;
+        kernel->haloY = halo;
+        kernel->weights.assign((std::size_t)kernel->width() * (std::size_t)kernel->height(), 0.f);
+        for (int y = -halo; y <= halo; ++y) {
+            for (int x = -halo; x <= halo; ++x) {
+                if (x * x + y * y <= halo * halo) {
+                    kernel->weights[(std::size_t)(y + halo) * (std::size_t)kernel->width() + (std::size_t)(x + halo)] = 1.f;
+                }
+            }
+        }
+
+        return BokehRunCache::Dense(kernel);
+    };
+    const auto runsOf = [](std::size_t count) {
+        return BokehRunCache::Runs(std::make_shared<std::vector<BokehRun>>(count));
+    };
+    const LensAberration small = lensOf(32.);
+    const LensAberration large = lensOf(256.);
+    ASSERT_TRUE(small.hasCatEye());
+    ASSERT_EQ(32, small.columnStart(1) - small.columnStart(0));
+    ASSERT_EQ(256, large.columnStart(1) - large.columnStart(0));
+    const BokehRunCache::Dense big = disc(95);
+    const BokehRunCache::Runs bigRuns = runsOf(800);
+    EXPECT_FALSE(ZDefocus::tracedGathersByFft(small, format.width(), format.height(), 95, 95, [&]() { return big; }, [&]() { return bigRuns; }));
+    EXPECT_TRUE(ZDefocus::tracedGathersByFft(large, format.width(), format.height(), 95, 95, [&]() { return big; }, [&]() { return bigRuns; }));
+
+    const BokehRunCache::Dense little = disc(8);
+    const BokehRunCache::Runs littleRuns = runsOf(17);
+    EXPECT_FALSE(ZDefocus::tracedGathersByFft(small, format.width(), format.height(), 8, 8, [&]() { return little; }, [&]() { return littleRuns; }));
+    EXPECT_FALSE(ZDefocus::tracedGathersByFft(large, format.width(), format.height(), 8, 8, [&]() { return little; }, [&]() { return littleRuns; }));
+}
+
 // A traced Double-Gauss gives the bokeh of a point at the format's centre and of one towards its
 // corner different shapes, where the procedural lens draws both alike.
 TEST_F(NativeZDefocusTest, TracedLensVariesAcrossTheField)
@@ -2189,6 +2842,49 @@ TEST_F(NativeZDefocusTest, TracedLensCellFollowsLensQuality)
     EXPECT_EQ(16., kLensFineCellSize);
 }
 
+// A traced slice's cells grow with its blur: a narrow slice keeps the lens's cell, a wide one gets
+// a coarser grid, the same at any render scale; no other lens's cells grow.
+TEST(NativeZDefocusCells, TracedSliceCellsGrowOnlyForWideBlur)
+{
+    ZDefocusParams params;
+    params.lens.perCell = true;
+    params.lens.cellSize = kLensCellSize;
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    ZDefocusSlice narrow;
+    narrow.radiusX = 8.;
+    narrow.radiusY = 8.;
+    ZDefocusSlice wide;
+    wide.radiusX = 128.;
+    wide.radiusY = 128.;
+
+    EXPECT_EQ(kLensCellSize, ZDefocus::sliceCellSize(params, context, wide)) << "a lens that is not traced keeps its cell";
+
+    params.traced.enabled = true;
+    EXPECT_EQ(kLensCellSize, ZDefocus::sliceCellSize(params, context, narrow));
+    EXPECT_EQ(lensCellSizeFor(kLensCellSize, 128.), ZDefocus::sliceCellSize(params, context, wide));
+    EXPECT_LT(kLensCellSize, ZDefocus::sliceCellSize(params, context, wide));
+
+    // An anamorphic slice's cells follow its wider radius.
+    ZDefocusSlice tall;
+    tall.radiusX = 8.;
+    tall.radiusY = 128.;
+    EXPECT_EQ(ZDefocus::sliceCellSize(params, context, wide), ZDefocus::sliceCellSize(params, context, tall));
+
+    // At half scale the same blur has half the radii, and the cells, in full-resolution pixels, stay.
+    PassContext half = context;
+    half.scale = RenderScale::fromMipmapLevel(1);
+    ZDefocusSlice halfWide;
+    halfWide.radiusX = 64.;
+    halfWide.radiusY = 64.;
+    EXPECT_EQ(ZDefocus::sliceCellSize(params, context, wide), ZDefocus::sliceCellSize(params, half, halfWide));
+
+    params.lens.cellSize = kLensFineCellSize;
+    EXPECT_EQ(kLensFineCellSize, ZDefocus::sliceCellSize(params, context, narrow));
+    EXPECT_EQ(lensCellSizeFor(kLensFineCellSize, 128.), ZDefocus::sliceCellSize(params, context, wide));
+}
+
 // Tiles asking for one traced kernel at once build it once, and all get that build.
 TEST(BokehRunCacheTraced, ConcurrentRequestsBuildEachKernelOnce)
 {
@@ -2444,7 +3140,7 @@ TEST_F(NativeZDefocusTest, GoldenTracedLens)
         setParitySourceNoise(source, true);
         setParitySourceOrigin(source, 0, 0);
         setParitySourceExtraLayer(source, true);
-        NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", c.focalPlane, 0.);
+        NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", c.focalPlane, 0., true);
         ASSERT_TRUE(bool(zdefocus));
         ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
         ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
@@ -2469,6 +3165,101 @@ TEST_F(NativeZDefocusTest, GoldenTracedLens)
             checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_" + c.name + "_rgba_s05", 1);
         }
     }
+}
+
+// The Double-Gauss case of GoldenTracedLens with every traced kernel gathered by FFT.
+TEST_F(NativeZDefocusTest, GoldenTracedLensFft)
+{
+    GpuPlacementOffGuard cpuOnly;
+    FftModeGuard byFft(ZDefocusFftMode::Always);
+
+    ProjectPtr project = getApp()->getProject();
+    project->reset(false, true);
+    project->setAutoSetProjectFormatEnabled(true);
+    project->setOrAddProjectFormat(Format(0, 0, kGoldenWidth, kGoldenHeight, "nativeGolden64x48", 1.));
+
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    ASSERT_TRUE(bool(source));
+    setParitySourceNoise(source, true);
+    setParitySourceOrigin(source, 0, 0);
+    setParitySourceExtraLayer(source, true);
+    NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", 2., 0., true);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50")));
+
+    checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_dgauss50Fft_rgba_s1", 0);
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    EXPECT_GT(ZDefocus::lastFftStats().cells, 0u) << "the render gathered nothing by FFT";
+}
+
+/**
+ * Opt-in with NATRON_ZDEFOCUS_4K=1: a 4K CPU render through the Wide-angle 22 mm at f/2 on a 24 mm
+ * film back, Max Size 256, whose largest kernels gather by FFT, stops soon after an abort that
+ * comes once it has gathered a cell; and a clean render of part of it holds no more FFT scratch
+ * than one block set per thread.
+ **/
+TEST_F(NativeZDefocusTest, FourKWide22FftAbortsFastWithBoundedScratch)
+{
+    if (!fourKRequested()) {
+        std::cout << "skipped: set NATRON_ZDEFOCUS_4K=1 to run the 4K cases\n";
+
+        return;
+    }
+    GpuPlacementOffGuard cpuOnly;
+    FftModeGuard automatic(ZDefocusFftMode::Auto);
+    const int kWidth = 3840;
+    const int kHeight = 2160;
+    setFormat(kWidth, kHeight);
+    const RectI frame(0, 0, kWidth, kHeight);
+    // Depth in metres in red, focused at 1 m: a card at 0.1 m whose circle is past Max Size,
+    // small squares at other depths, and a background at 8 m.
+    NodePtr depth = makeConstant(frame, { 8., 8., 8., 1. });
+    depth = makeBoxOver(depth, RectI(900, 500, 2400, 1500), { 0.1, 0.1, 0.1, 1. });
+    depth = makeBoxOver(depth, RectI(300, 300, 324, 324), { 30., 30., 30., 1. });
+    depth = makeBoxOver(depth, RectI(3200, 1700, 3224, 1724), { 0.3, 0.3, 0.3, 1. });
+    depth = makeBoxOver(depth, RectI(2600, 200, 2624, 224), { 2., 2., 2., 1. });
+    ASSERT_TRUE(bool(depth));
+    NodePtr zdefocus = makeZDefocus(depth, std::string(kNatronColorViewRGBA) + ".R", 1., 0., true);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamSceneUnit, std::string(kZDefocusParamSceneUnitMetres)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/wide22")));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 22. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 24. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 256. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 8. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+
+    const std::uint64_t before = ZDefocus::fftCellsGathered();
+    const AbortedCpuRender aborted = renderAbortedWhen(zdefocus, frame, [before]() {
+        return ZDefocus::fftCellsGathered() > before;
+    });
+    ASSERT_TRUE(aborted.error.empty()) << aborted.error;
+    ASSERT_TRUE(aborted.fired) << "the render gathered no cell by FFT before it ended";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, aborted.code);
+    EXPECT_LT(aborted.abortToEndMs, 2000.);
+
+    // The card's corner, where its widest kernels meet the background's.
+    RenderedPlane part;
+    ASSERT_TRUE(renderRGBA(zdefocus, RectI(2272, 1372, 2528, 1628), &part));
+    const ZDefocusFftStats stats = ZDefocus::lastFftStats();
+    EXPECT_GT(stats.cells, 0u);
+    EXPECT_GT(stats.scratches, 0u);
+    EXPECT_LE(stats.scratches, (std::size_t)std::max(1, appPTR->getStableNCPUsForEffect()));
+    EXPECT_GT(stats.blockBytes, 0u);
+    EXPECT_LE(stats.bytes, stats.scratches * stats.blockBytes);
+    std::cout << "FFT scratch " << stats.bytes << " bytes in " << stats.scratches << " scratches, one block set " << stats.blockBytes << " bytes, abort to end " << aborted.abortToEndMs << " ms\n";
 }
 
 // Each creative term through the 50 mm Double-Gauss at Draft quality, on a 3 x 3 grid of point
@@ -2519,7 +3310,7 @@ TEST_F(NativeZDefocusCreativeTest, GoldenCreativeTerms)
             }
         }
 
-        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0., true);
         ASSERT_TRUE(bool(zdefocus));
         ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
         ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
@@ -2584,7 +3375,7 @@ TEST_F(NativeZDefocusTest, GoldenApertureAndFrontFilter)
             }
         }
 
-        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0., true);
         ASSERT_TRUE(bool(zdefocus));
         ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
         ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
@@ -2671,7 +3462,7 @@ TEST_F(NativeZDefocusTest, GoldenAnamorphicLens)
         }
     }
 
-    NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0., true);
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
@@ -2858,6 +3649,60 @@ TEST_F(NativeZDefocusTest, LensCoverageScalesTheFieldRadiusOfTheTracedKernels)
 
     // Coverage 2 at half the field radius reads what coverage 1 does at the full one.
     EXPECT_TRUE(same(corner, runsAt(wide, aberration(2.), 3, 0), 1e-6));
+}
+
+TEST_F(NativeZDefocusTest, KernelPrecisionDefaultsToAccurateAndFastSetsTheTracedRounding)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    EXPECT_FALSE(effect->getParams(kTime, ViewIdx(0)).traced.fastKernels);
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelPrecision, std::string(kZDefocusParamKernelPrecisionFast)));
+    EXPECT_TRUE(effect->getParams(kTime, ViewIdx(0)).traced.fastKernels);
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelPrecision, std::string(kZDefocusParamKernelPrecisionAccurate)));
+    EXPECT_FALSE(effect->getParams(kTime, ViewIdx(0)).traced.fastKernels);
+}
+
+// Kernel Precision is part of a traced kernel's cache key: switching it builds the kernels afresh,
+// the two renders differ on an aberrated lens, and each is the same as it was when rendered again.
+TEST_F(NativeZDefocusTest, KernelPrecisionChangesTheTracedKernelsAndTheirCacheKey)
+{
+    setFormat(128, 96);
+    const RectI window(0, 0, 128, 96);
+    NodePtr points = makeConstant(window, { 0., 0., 0., 0.5 });
+    points = makeBoxOver(points, RectI(40, 30, 41, 31), { 1., 1., 1., 0. });
+    points = makeBoxOver(points, RectI(100, 70, 101, 71), { 1., 1., 1., 0. });
+    ASSERT_TRUE(bool(points));
+    NodePtr zdefocus = makeZDefocus(points, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeComa, { 0.04 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeAstigmatism, { 0.05 }));
+    const std::shared_ptr<BokehRunCache>& cache = BokehRunCache::shared();
+
+    RenderedPlane accurate;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &accurate));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    const std::size_t afterAccurate = cache->buildCount();
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelPrecision, std::string(kZDefocusParamKernelPrecisionFast)));
+    RenderedPlane fast;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &fast));
+    EXPECT_GT(cache->buildCount(), afterAccurate) << "the kernels are rebuilt, not read from the other precision's";
+    EXPECT_GT(countDiffering(accurate.pixels, fast.pixels), 0u);
+
+    RenderedPlane fastAgain;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &fastAgain));
+    EXPECT_EQ(0u, countDiffering(fast.pixels, fastAgain.pixels));
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelPrecision, std::string(kZDefocusParamKernelPrecisionAccurate)));
+    RenderedPlane accurateAgain;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &accurateAgain));
+    EXPECT_EQ(0u, countDiffering(accurate.pixels, accurateAgain.pixels));
 }
 
 TEST_F(NativeZDefocusTest, CreativeKnobsDefaultToNeutralTerms)
@@ -3048,7 +3893,8 @@ lobedTerms(double angle)
 // The Double-Gauss's kernel at cell (i, j) of a 400 x 300 format, at relative defocus u (in front
 // of the focus by default), for a Draft table baked with terms; group is the colour channel when the
 // table traces colour, and the table traces only green, as 0, when colour is false (its kernel is
-// the colour table's green). Cell (8, 0) lies past the frame's edge, at the corner's field radius.
+// the colour table's green), rounded as Kernel Precision Fast when fastKernels. Cell (8, 0) lies
+// past the frame's edge, at the corner's field radius.
 DenseKernel
 creativeKernel(const Optics::PupilTerms& terms,
                bool colour,
@@ -3056,7 +3902,8 @@ creativeKernel(const Optics::PupilTerms& terms,
                int group,
                int i,
                int j,
-               double u = -0.5)
+               double u = -0.5,
+               bool fastKernels = false)
 {
     const std::shared_ptr<const LensTrace::LensTable> table = creativeTable(terms, colour);
     if (!table) {
@@ -3071,6 +3918,7 @@ creativeKernel(const Optics::PupilTerms& terms,
     const LensAberration cells(params, format, 1., 1., 1.);
     TracedLensSettings settings {};
     settings.flipInternals = flipInternals;
+    settings.fastKernels = fastKernels;
     const BokehShapeParams shape {};
     BokehRunCache cache;
     const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, u, 8., 8., 16., 16., 40, 40, group, i, j);
@@ -3081,22 +3929,41 @@ creativeKernel(const Optics::PupilTerms& terms,
 
 // The direction (radians from +x, counterclockwise) a corner of kernel's m lobes points, from the
 // m-th angular harmonic of its weights less plain's, the same kernel without lobes; *strength takes
-// that harmonic's size relative to the kernel's mean radius to the m.
+// that harmonic's size relative to the kernel's mean radius to the m. Only the spot's body counts,
+// the cells at least a 64th of its peak: the harmonic weighs a cell by its radius to the m, so the
+// faint far halo of a spot in front of the focus would otherwise steer the angle with light that
+// is no part of the spot's visible shape.
 double
 lobeCorner(const DenseKernel& kernel,
            const DenseKernel& plain,
            int m,
            double* strength = nullptr)
 {
+    const auto bodyFloor = [](const DenseKernel& k) {
+        double peak = 0.;
+        for (const auto& entry : k) {
+            peak = std::max(peak, entry.second);
+        }
+
+        return peak / 64.;
+    };
+    const double kernelFloor = bodyFloor(kernel);
+    const double plainFloor = bodyFloor(plain);
     std::complex<double> harmonic(0., 0.);
     double reach = 0., total = 0.;
     for (const auto& entry : kernel) {
+        if (entry.second < kernelFloor) {
+            continue;
+        }
         const std::complex<double> z((double)entry.first.first, -(double)entry.first.second);
         harmonic += entry.second * std::pow(z, m);
         reach += entry.second * std::pow(std::abs(z), m);
         total += entry.second;
     }
     for (const auto& entry : plain) {
+        if (entry.second < plainFloor) {
+            continue;
+        }
         const std::complex<double> z((double)entry.first.first, -(double)entry.first.second);
         harmonic -= entry.second * std::pow(z, m);
     }
@@ -3330,6 +4197,8 @@ TEST_F(NativeZDefocusCreativeTest, CreativeEvenLobesTurnAndSwapThroughTheFocus)
     ASSERT_FALSE(behind.empty());
     EXPECT_LT(lobeGap(lobeCorner(behind, creativeKernel(none, false, false, 0, 0, 0, 0.5), 4), 0.3, 4), 0.03);
     EXPECT_LT(lobeGap(lobeCorner(front, creativeKernel(none, false, false, 0, 0, 0, -0.5), 4), 0.3 + pi / 4., 4), 0.03);
+    const DenseKernel frontFast = creativeKernel(four, false, false, 0, 0, 0, -0.5, true);
+    EXPECT_LT(lobeGap(lobeCorner(frontFast, creativeKernel(none, false, false, 0, 0, 0, -0.5, true), 4), 0.3 + pi / 4., 4), 0.03);
     // A half turn is a whole number of periods, so Flip Internals leaves the lobes where they were.
     EXPECT_LT(lobeGap(lobeCorner(creativeKernel(four, false, true, 0, 0, 0, 0.5), creativeKernel(none, false, false, 0, 0, 0, 0.5), 4), 0.3, 4), 0.03);
     Optics::PupilTerms turned = four;
@@ -3552,8 +4421,7 @@ TEST_F(NativeZDefocusPupilPhaseTest, FlatPupilPhaseKernelIsTheKernelOfNoPhase)
 // The kernel's mesh is shifted by the table's recorded ray slopes; the prediction here traces the
 // rays again with the sensor plane moved by the same image (LensTable's
 // PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes holds the mesh to the trace itself). The drawn
-// kernel is quantised to 32 levels of its peak so that its runs stay long, which drops the thin tail
-// the phase stretches the light into: its centroid moves about two thirds of the traced shift.
+// kernel's rounding keeps the faint tail the phase stretches the light into, and with it the shift.
 TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
 {
     const Optics::PupilTerms terms = phaseTerms(1., true, 0.f);
@@ -3571,8 +4439,8 @@ TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsTheKernelByTheTracedLan
     const std::pair<double, double> none = kernelCentroid(creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0));
     const std::pair<double, double> ramp = kernelCentroid(creativeKernel(terms, false, false, 0, 0, 0));
     const double movedX = ramp.first - none.first;
-    EXPECT_LT(movedX, 0.5 * expectedX) << "the kernel moves towards -x by at least half the traced shift";
-    EXPECT_GT(movedX, 0.85 * expectedX) << "and by less than all of it, its tail cut";
+    EXPECT_LT(movedX, 0.95 * expectedX) << "the kernel moves towards -x by nearly the full traced shift";
+    EXPECT_GT(movedX, 1.05 * expectedX) << "and by no more than it";
     EXPECT_NEAR(expectedY, ramp.second - none.second, 0.05);
 }
 
@@ -3722,4 +4590,839 @@ TEST_F(NativeZDefocusTest, SideInputReadStopsWithinARowOfACancel)
 
     EXPECT_TRUE(readImageChannel(image, 3, RectI(0, 0, 16, 8), &values, std::function<bool()>()));
     EXPECT_EQ((std::size_t)16 * 8, values.size());
+}
+
+// A two-depth edge whose depth is aliased: column 4 holds 30% of the front colour over the back
+// one, yet carries the front's circle of confusion, as a renderer that writes the nearest depth
+// leaves it.
+TEST(NativeZDefocusEdgeSplitTest, UnmixRecoversFrontCoverageOfAnAliasedEdge)
+{
+    const int width = 9;
+    const int height = 9;
+    const int edgeX = 4;
+    const float coverage = 0.3f;
+    const float front[3] = { 1.f, 0.2f, 0.1f };
+    const float back[3] = { 0.1f, 0.3f, 0.9f };
+    std::vector<float> coc((std::size_t)width * height);
+    std::vector<std::vector<float>> planes(3, std::vector<float>((std::size_t)width * height));
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = (std::size_t)y * width + x;
+            coc[i] = (x <= edgeX) ? -20.f : 10.f;
+            for (int p = 0; p < 3; ++p) {
+                planes[p][i] = (x < edgeX) ? front[p] : ((x == edgeX) ? coverage * front[p] + (1.f - coverage) * back[p] : back[p]);
+            }
+        }
+    }
+    std::vector<unsigned char> edge((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            float lo = 0.f;
+            float hi = 0.f;
+            ZDefocusEdgeSplit::range(coc.data(), width, height, x, y, &lo, &hi);
+            edge[(std::size_t)y * width + x] = ZDefocusEdgeSplit::isEdge(lo, hi) ? 1 : 0;
+        }
+    }
+    const float* const data[3] = { planes[0].data(), planes[1].data(), planes[2].data() };
+
+    float lo = 0.f;
+    float hi = 0.f;
+    ZDefocusEdgeSplit::range(coc.data(), width, height, edgeX, 4, &lo, &hi);
+    ZDefocusEdgeCandidate candidate;
+    ASSERT_TRUE(ZDefocusEdgeSplit::candidate(coc.data(), edge.data(), width, height, edgeX, 4, lo, hi, &candidate));
+    EXPECT_EQ(-20.f, candidate.frontCoc);
+    EXPECT_EQ(10.f, candidate.backCoc);
+    const ZDefocusEdgeUnmix split = ZDefocusEdgeSplit::unmix(candidate, data, 3, width, height, edgeX, 4);
+    EXPECT_FALSE(split.whole);
+    EXPECT_FALSE(split.proportional);
+    EXPECT_NEAR(coverage, split.frontWeight, 0.02);
+    EXPECT_NEAR(1.f - coverage, split.backWeight, 0.02);
+    float frontColour[3] = {};
+    ZDefocusEdgeSplit::frontColour(candidate, split, data, 3, width, height, edgeX, 4, frontColour);
+    for (int p = 0; p < 3; ++p) {
+        EXPECT_NEAR(coverage * front[p], frontColour[p], 1e-4) << p;
+    }
+
+    // The first column behind is pure background: it goes whole to the back.
+    ZDefocusEdgeSplit::range(coc.data(), width, height, edgeX + 1, 4, &lo, &hi);
+    ASSERT_TRUE(ZDefocusEdgeSplit::candidate(coc.data(), edge.data(), width, height, edgeX + 1, 4, lo, hi, &candidate));
+    const ZDefocusEdgeUnmix behind = ZDefocusEdgeSplit::unmix(candidate, data, 3, width, height, edgeX + 1, 4);
+    EXPECT_FALSE(behind.whole);
+    EXPECT_EQ(0.f, behind.frontWeight);
+    EXPECT_EQ(1.f, behind.backWeight);
+
+    // Away from the edge nothing is split.
+    ZDefocusEdgeSplit::range(coc.data(), width, height, 1, 4, &lo, &hi);
+    EXPECT_FALSE(ZDefocusEdgeSplit::isEdge(lo, hi));
+    EXPECT_EQ(-20.f, ZDefocusEdgeSplit::snapped(-20.f, lo, hi));
+}
+
+TEST(NativeZDefocusEdgeSplitTest, SnapMovesToTheNearerEnd)
+{
+    EXPECT_EQ(-20.f, ZDefocusEdgeSplit::snapped(-12.f, -20.f, 10.f));
+    EXPECT_EQ(10.f, ZDefocusEdgeSplit::snapped(0.f, -20.f, 10.f));
+    // Within the threshold, no edge: the pixel keeps its own.
+    EXPECT_EQ(0.5f, ZDefocusEdgeSplit::snapped(0.5f, 0.f, 1.5f));
+}
+
+TEST(NativeZDefocusFillTest, FloodFindsTheNearestSeedWithinReach)
+{
+    const int width = 40;
+    const int height = 30;
+    // The group covers columns 0 .. 9, nearer content columns 10 .. 24.
+    std::vector<float> hole((std::size_t)width * height, 0.f);
+    std::vector<float> weight((std::size_t)width * height, 0.f);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            weight[(std::size_t)y * width + x] = (x < 10) ? 1.f : 0.f;
+            hole[(std::size_t)y * width + x] = ((x >= 10) && (x < 25)) ? 1.f : 0.f;
+        }
+    }
+    std::vector<int32_t> a((std::size_t)width * height);
+    std::vector<int32_t> b((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, a.data());
+    }
+    const std::vector<int> steps = ZDefocusFill::floodSteps(20.);
+    EXPECT_GE(ZDefocusFill::floodReach(steps), 20);
+    int32_t* from = a.data();
+    int32_t* to = b.data();
+    for (int step : steps) {
+        for (int y = 0; y < height; ++y) {
+            ZDefocusFill::floodRow(from, width, height, y, step, to);
+        }
+        std::swap(from, to);
+    }
+    // Column 9 touches the hole, so the last seed is column 8.
+    for (int x = 9; x < 30; ++x) {
+        ASSERT_TRUE(from[(std::size_t)15 * width + x] >= 0) << x;
+        EXPECT_EQ(15 * width + 8, from[(std::size_t)15 * width + x]) << x;
+    }
+
+    // Nearer content 5 pixels of blur in front of the focus over a group 3 behind it.
+    std::vector<float> reach((std::size_t)width * height, -5.f);
+    std::vector<float> radius((std::size_t)width * height, 3.f);
+    std::vector<int32_t> seed((std::size_t)width * height);
+    std::vector<float> scale((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), from, width, y, seed.data(), scale.data());
+    }
+    // Filled out to 5 + 3 + the slack from the seed, inside the hole only.
+    EXPECT_EQ(5. + 3. + ZDefocusFill::kSlackPixels, ZDefocusFill::occlusionReach(-5., 3.));
+    for (int x = 0; x < width; ++x) {
+        const bool filled = (x >= 10) && (x <= 8 + 5 + 3 + (int)ZDefocusFill::kSlackPixels);
+        EXPECT_EQ(filled, seed[(std::size_t)15 * width + x] >= 0) << x;
+        if (filled) {
+            EXPECT_EQ(1.f, scale[(std::size_t)15 * width + x]) << x;
+        }
+    }
+}
+
+TEST(NativeZDefocusFillTest, NothingNearerFillsNothing)
+{
+    const int width = 16;
+    const int height = 8;
+    std::vector<float> hole((std::size_t)width * height, 0.f);
+    std::vector<float> weight((std::size_t)width * height, 0.f);
+    for (int x = 0; x < 6; ++x) {
+        weight[(std::size_t)3 * width + x] = 1.f;
+    }
+    std::vector<float> reach((std::size_t)width * height, 0.f);
+    std::vector<float> radius((std::size_t)width * height, 4.f);
+    std::vector<int32_t> nearest((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, nearest.data());
+    }
+    std::vector<int32_t> seed((std::size_t)width * height);
+    std::vector<float> scale((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), nearest.data(), width, y, seed.data(), scale.data());
+    }
+    for (std::size_t i = 0; i < seed.size(); ++i) {
+        EXPECT_EQ(-1, seed[i]) << i;
+        EXPECT_EQ(0.f, scale[i]) << i;
+    }
+}
+
+TEST(NativeZDefocusFillTest, OcclusionReachFollowsTheDepthStep)
+{
+    // A blurred occluder over an in-focus group reveals as far as its own blur, plus the slack.
+    EXPECT_EQ(8. + ZDefocusFill::kSlackPixels, ZDefocusFill::occlusionReach(-8., 0.));
+    // Across the focus the two blurs add.
+    EXPECT_NEAR(6.8 + 3.8 + ZDefocusFill::kSlackPixels, ZDefocusFill::occlusionReach(-6.8, 3.8), 1e-9);
+    // On one side of the focus only their difference shows.
+    EXPECT_NEAR(6. + ZDefocusFill::kSlackPixels, ZDefocusFill::occlusionReach(4., 10.), 1e-9);
+    // An in-focus occluder lets nothing through its edge.
+    EXPECT_EQ(0., ZDefocusFill::occlusionReach(0., 5.));
+    // Below the parallax that tells an occluder from one surface, nothing is filled.
+    EXPECT_LT(ZDefocusFill::occlusionReach(-3.1, -2.8), 0.);
+    EXPECT_LT(ZDefocusFill::occlusionReach(1.3, 1.6), 0.);
+}
+
+// A floor receding from the bottom row, its blur growing by a quarter pixel a row, cut into a near
+// group below row 20 and a far one from row 20 up: nothing hides the far group, so nothing fills it.
+TEST(NativeZDefocusFillTest, RecedingPlaneFillsNothing)
+{
+    const int width = 24;
+    const int height = 40;
+    const int seam = 20;
+    std::vector<float> hole((std::size_t)width * height, 0.f);
+    std::vector<float> weight((std::size_t)width * height, 0.f);
+    std::vector<float> reach((std::size_t)width * height, 0.f);
+    std::vector<float> radius((std::size_t)width * height, 0.f);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = (std::size_t)y * width + x;
+            const float r = -6.f + 0.25f * y;
+            hole[i] = (y < seam) ? 1.f : 0.f;
+            weight[i] = (y < seam) ? 0.f : 1.f;
+            reach[i] = (y < seam) ? r : 0.f;
+            radius[i] = r;
+        }
+    }
+    std::vector<int32_t> a((std::size_t)width * height);
+    std::vector<int32_t> b((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, a.data());
+    }
+    int32_t* from = a.data();
+    int32_t* to = b.data();
+    for (int step : ZDefocusFill::floodSteps(20.)) {
+        for (int y = 0; y < height; ++y) {
+            ZDefocusFill::floodRow(from, width, height, y, step, to);
+        }
+        std::swap(from, to);
+    }
+    ASSERT_TRUE(from[(std::size_t)(seam - 1) * width + 5] >= 0);
+    std::vector<int32_t> seed((std::size_t)width * height);
+    std::vector<float> scale((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), from, width, y, seed.data(), scale.data());
+    }
+    for (std::size_t i = 0; i < seed.size(); ++i) {
+        EXPECT_EQ(-1, seed[i]) << i;
+    }
+}
+
+// One depth behind the focus: every pixel is in the one occlusion group, so nothing is hidden.
+TEST_F(NativeZDefocusTest, FillBehindIsANoOpWithNothingNearer)
+{
+    NodePtr background = makeConstant(kWindow, { 0.2, 0.4, 0.1, 0.1 });
+    NodePtr source = makeBoxOver(background, RectI(20, 14, 44, 34), { 1., 0.5, 0.25, 0.1 });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 1., 20.);
+    ASSERT_TRUE(bool(zdefocus));
+
+    RenderedPlane off;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &off));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    RenderedPlane on;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &on));
+    std::size_t differing = 0;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                if (pixelAt(on, x, y, c) != pixelAt(off, x, y, c)) {
+                    ++differing;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0u, differing);
+}
+
+// A plane receding from the focus at the bottom row to far behind it at the top, its colour
+// changing with its depth: the occlusion groups cut it into bands, but nothing hides any of it.
+TEST_F(NativeZDefocusTest, FillBehindLeavesARecedingPlaneAlone)
+{
+    NodePtr plane = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(bool(plane));
+    ASSERT_TRUE(setKnobValues(plane, kRampParamPoint0, { 0., (double)kWindow.y1 }));
+    ASSERT_TRUE(setKnobValues(plane, kRampParamPoint1, { 0., (double)kWindow.y2 }));
+    ASSERT_TRUE(setKnobValues(plane, kRampParamColor0, { 0.9, 0.2, 0.1, 1. }));
+    ASSERT_TRUE(setKnobValues(plane, kRampParamColor1, { 0.1, 0.4, 0.9, 0.4 }));
+    NodePtr zdefocus = makeZDefocus(plane, std::string(kNatronColorViewRGBA) + ".A", 1., 30.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 30. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 8. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string("stretch")));
+
+    RenderedPlane off;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &off));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    RenderedPlane on;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &on));
+    float largest = 0.f;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                largest = std::max(largest, std::abs(pixelAt(on, x, y, c) - pixelAt(off, x, y, c)));
+            }
+        }
+    }
+    EXPECT_LT(largest, 1e-5f);
+}
+
+// The edge split and the fill read past each pixel, so a part of the image renders as the whole does.
+TEST_F(NativeZDefocusTest, EdgeSplitAndFillAreRegionIndependent)
+{
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, 0, 0);
+    setParitySourceExtraLayer(source, true);
+    NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", 0.5, 12.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 20. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 8. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightGain, { 3. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightThreshold, { 0.4 }));
+
+    const char* const modes[] = { kZDefocusParamEdgeSplitSnap, kZDefocusParamEdgeSplitUnmix, kZDefocusParamEdgeSplitOff, kZDefocusParamEdgeSplitUnmix };
+    const double fills[] = { 0., 0., 1., 1. };
+    const RectI windows[] = { RectI(10, 7, 37, 29), RectI(0, 0, 9, 48), RectI(50, 40, 64, 48), RectI(31, 23, 32, 24) };
+    for (int config = 0; config < 4; ++config) {
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(modes[config])));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { fills[config] }));
+        RenderedPlane full;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &full));
+        for (const RectI& window : windows) {
+            RenderedPlane part;
+            ASSERT_TRUE(renderRGBA(zdefocus, window, &part));
+            std::size_t differing = 0;
+            for (int y = window.y1; y < window.y2; ++y) {
+                for (int x = window.x1; x < window.x2; ++x) {
+                    for (int c = 0; c < 4; ++c) {
+                        if (pixelAt(part, x, y, c) != pixelAt(full, x, y, c)) {
+                            ++differing;
+                        }
+                    }
+                }
+            }
+            EXPECT_EQ(0u, differing) << modes[config] << " fill " << fills[config] << " " << window.x1 << "," << window.y1 << " " << window.x2 << "," << window.y2;
+        }
+    }
+}
+
+// A new node cuts its slices by Auto at the Hybrid step, with Edge Split on Unmix and Fill Behind on.
+TEST_F(NativeZDefocusTest, DefaultsAreAutoLayersWithUnmixAndFill)
+{
+    NodePtr zdefocus = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".A", 1., 10., true);
+    ASSERT_TRUE(bool(zdefocus));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    EXPECT_EQ(0, params.layers);
+    EXPECT_TRUE(params.autoLayerStep == ZDefocusAutoLayerStep::Hybrid);
+    EXPECT_TRUE(params.edgeSplit == ZDefocusEdgeSplitMode::Unmix);
+    EXPECT_TRUE(params.fillBehind);
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 1. }));
+    EXPECT_EQ(2, effect->getParams(kTime, ViewIdx(0)).layers);
+}
+
+// Each Auto Layer Step's slices per side of focus, by the side's largest blur radius in pixels.
+TEST(NativeZDefocusAutoLayersTest, SliceCountsFollowTheStepRule)
+{
+    const ZDefocusAutoLayerStep hybrid = ZDefocusAutoLayerStep::Hybrid;
+    const ZDefocusAutoLayerStep absolute = ZDefocusAutoLayerStep::Absolute;
+    const ZDefocusAutoLayerStep relative = ZDefocusAutoLayerStep::Relative;
+
+    EXPECT_EQ(0, ZDefocus::autoSliceCount(hybrid, 0.));
+    EXPECT_EQ(1, ZDefocus::autoSliceCount(absolute, 0.4));
+    EXPECT_EQ(1, ZDefocus::autoSliceCount(relative, 1.));
+    EXPECT_EQ(16, ZDefocus::autoSliceCount(hybrid, 16.));
+    EXPECT_EQ(16, ZDefocus::autoSliceCount(absolute, 16.));
+    // 16 + ln(8) / ln(1.05) = 58.6 and 16 + ln(16) / ln(1.05) = 72.8.
+    EXPECT_EQ(59, ZDefocus::autoSliceCount(hybrid, 128.));
+    EXPECT_EQ(73, ZDefocus::autoSliceCount(hybrid, 256.));
+    EXPECT_EQ(128, ZDefocus::autoSliceCount(absolute, 128.));
+    // 1 + ln(128) / ln(1.05) = 100.4.
+    EXPECT_EQ(101, ZDefocus::autoSliceCount(relative, 128.));
+    EXPECT_EQ(ZDefocus::kMaxAutoSlicesPerSide, ZDefocus::autoSliceCount(absolute, 1000.));
+}
+
+// Auto's slices on a side rise to the side's largest circle of confusion, each at most a pixel of
+// radius or 5% of the radius past the one before, whichever is more, and only Hybrid's and
+// Relative's ever more than a pixel.
+TEST(NativeZDefocusAutoLayersTest, SlicesAreNoFartherApartThanTheStep)
+{
+    const double radiusPerCoc = 0.5;
+    for (ZDefocusAutoLayerStep step : { ZDefocusAutoLayerStep::Hybrid, ZDefocusAutoLayerStep::Absolute, ZDefocusAutoLayerStep::Relative }) {
+        for (double radius : { 0.7, 3., 16., 40., 128., 250. }) {
+            SCOPED_TRACE(std::to_string((int)step) + " at " + std::to_string(radius));
+            const double side = radius / radiusPerCoc;
+            const std::vector<double> cocs = ZDefocus::autoSideCocs(step, side, radiusPerCoc);
+            ASSERT_EQ((std::size_t)ZDefocus::autoSliceCount(step, radius), cocs.size());
+            EXPECT_DOUBLE_EQ(side, cocs.back());
+            double previous = 0.;
+            for (double coc : cocs) {
+                const double r = coc * radiusPerCoc;
+                ASSERT_GT(r, previous);
+                const double allowed = (step == ZDefocusAutoLayerStep::Absolute) ? previous + 1. : std::max(previous + 1., previous * (1. + ZDefocus::kAutoRelativeStep));
+                EXPECT_LE(r, allowed + 1e-9) << "after " << previous;
+                previous = r;
+            }
+        }
+    }
+}
+
+// Auto places its slices at the same circles of confusion at every render scale, only their
+// kernels shrinking with it, and one side's count follows that side's largest blur radius.
+TEST_F(NativeZDefocusTest, AutoSlicesAreTheSameAtEveryRenderScale)
+{
+    NodePtr zdefocus = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".A", 0.5, 60., true);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 60. }));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    ASSERT_EQ(0, params.layers);
+    const DepthOfField dof(params.dof);
+
+    PassContext full;
+    full.scale = RenderScale::fromMipmapLevel(0);
+    full.pixelAspectRatio = 1.;
+    PassContext half = full;
+    half.scale = RenderScale::fromMipmapLevel(1);
+    const std::vector<ZDefocusSlice> atFull = ZDefocus::slices(params, full);
+    const std::vector<ZDefocusSlice> atHalf = ZDefocus::slices(params, half);
+    // A kernel's radius in canonical pixels per unit of circle of confusion, its diameter.
+    const double radiusOfCoc = 0.5;
+    const int nFront = ZDefocus::autoSliceCount(params.autoLayerStep, dof.frontMax() * radiusOfCoc);
+    const int nBack = ZDefocus::autoSliceCount(params.autoLayerStep, dof.backMax() * radiusOfCoc);
+    ASSERT_GT(nFront + nBack, 0);
+    ASSERT_EQ((std::size_t)(nFront + 1 + nBack), atFull.size());
+    ASSERT_EQ(atFull.size(), atHalf.size());
+    EXPECT_EQ(0., atFull[(std::size_t)nFront].coc);
+    for (std::size_t k = 0; k < atFull.size(); ++k) {
+        EXPECT_DOUBLE_EQ(atFull[k].coc, atHalf[k].coc) << k;
+        EXPECT_NEAR(atFull[k].radiusX / 2., atHalf[k].radiusX, 1e-9) << k;
+        EXPECT_NEAR(atFull[k].radiusY / 2., atHalf[k].radiusY, 1e-9) << k;
+        if (k > 0) {
+            EXPECT_LT(atFull[k - 1].coc, atFull[k].coc) << k;
+        }
+    }
+}
+
+/**
+ * A bright line across a depth ramp from in front of the focus at the left to behind it at the
+ * right, each column's blur radius its distance in pixels from the middle: Auto at the Hybrid step
+ * renders every row within 1% L1 of Auto at the Absolute step, whose 129 slices sit a pixel of
+ * radius apart as 128 layers' would, and the red along the line keeps the dense render's slope,
+ * with no step where Hybrid's slices are 5% apart.
+ **/
+TEST_F(NativeZDefocusTest, AutoLayersMatchADenseRenderOnAHighlightRamp)
+{
+    const int width = 128;
+    const int height = 40;
+    const int line = 20;
+    setFormat(width, height);
+    const RectI window(0, 0, width, height);
+
+    // Inverse distance from 2 to 0, focused at 1 with a Size of 128: coc = 128 (1 - depth).
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint0, { 0., 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint1, { (double)width, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor0, { 0., 0., 0., 2. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor1, { 0., 0., 0., 0. }));
+    NodePtr highlight = makeConstant(RectI(0, line, width, line + 1), { 4., 4., 4., 0. });
+    ASSERT_TRUE(bool(highlight));
+    setBlackOutside(highlight, true);
+    NodePtr plus = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+    ASSERT_TRUE(bool(plus));
+    ASSERT_TRUE(setKnobValue(plus, kNativeMergeParamOperation, std::string("plus")));
+    connectNodes(ramp, plus, 0, true);
+    connectNodes(highlight, plus, 1, true);
+
+    NodePtr zdefocus = makeZDefocus(plus, std::string(kNatronColorViewRGBA) + ".A", 1., 128.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 128. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 0. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamAutoLayerStep, std::string(kZDefocusParamAutoLayerStepAbsolute)));
+    RenderedPlane dense;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &dense));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamAutoLayerStep, std::string(kZDefocusParamAutoLayerStepHybrid)));
+    RenderedPlane hybrid;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &hybrid));
+
+    std::vector<double> rowSums((std::size_t)height, 0.);
+    std::vector<double> rowDiffs((std::size_t)height, 0.);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                rowSums[(std::size_t)y] += std::abs((double)pixelAt(dense, x, y, c));
+                rowDiffs[(std::size_t)y] += std::abs((double)pixelAt(hybrid, x, y, c) - (double)pixelAt(dense, x, y, c));
+            }
+        }
+    }
+    const double brightest = *std::max_element(rowSums.begin(), rowSums.end());
+    ASSERT_GT(brightest, 0.);
+    for (int y = 0; y < height; ++y) {
+        if (rowSums[(std::size_t)y] < 0.01 * brightest) {
+            continue;
+        }
+        EXPECT_LE(rowDiffs[(std::size_t)y], 0.01 * rowSums[(std::size_t)y]) << "row " << y;
+    }
+
+    // Past Hybrid's 16 pixel knee, where its slices thin out. Slices off whole pixels of radius cut
+    // their discs' edges at other fractions of a pixel than Absolute's do, which alternates the
+    // line's slope from pixel to pixel around the dense one even where Hybrid slices more densely;
+    // a 1 2 1 filter cancels that alternation and keeps a step a slice spacing of 2 px or more
+    // leaves.
+    const auto radiusAt = [width](int x) {
+        return std::abs(x + 0.5 - width / 2.);
+    };
+    const auto smoothed = [line](const RenderedPlane& plane,
+                                 int x) {
+        return 0.25 * (double)pixelAt(plane, x - 1, line, 0) + 0.5 * (double)pixelAt(plane, x, line, 0) + 0.25 * (double)pixelAt(plane, x + 1, line, 0);
+    };
+    double denseSlope = 0.;
+    double slopeError = 0.;
+    int worst = -1;
+    int compared = 0;
+    for (int x = 1; x + 2 < width; ++x) {
+        if ((radiusAt(x - 1) < 17.) || (radiusAt(x + 2) < 17.)) {
+            continue;
+        }
+        const double d = smoothed(dense, x + 1) - smoothed(dense, x);
+        const double h = smoothed(hybrid, x + 1) - smoothed(hybrid, x);
+        denseSlope = std::max(denseSlope, std::abs(d));
+        if (std::abs(h - d) > slopeError) {
+            slopeError = std::abs(h - d);
+            worst = x;
+        }
+        ++compared;
+    }
+    ASSERT_GT(compared, 0);
+    ASSERT_GT(denseSlope, 0.);
+    std::printf("Hybrid slope error %.6f at x %d (radius %.1f), dense slope up to %.6f\n", slopeError, worst, worst >= 0 ? radiusAt(worst) : 0., denseSlope);
+    EXPECT_LE(slopeError, 0.1 * denseSlope);
+}
+
+namespace {
+
+// Turns ZDefocus's tile skipping off while it lives, and back on whatever the test does.
+struct NoTileSkipping {
+    NoTileSkipping()
+    {
+        ZDefocus::setTileSkipping(false);
+    }
+
+    ~NoTileSkipping()
+    {
+        ZDefocus::setTileSkipping(true);
+    }
+};
+
+// What neededTiles() should give: each tile whose pixels read, at any offset of reach, a pixel of
+// an occupied tile, clamped into the image under Stretch and skipped past it under Black.
+ZDefocusTileMask
+neededByEveryPixel(const ZDefocusTileMask& occupied,
+                   const ZDefocusReach& reach,
+                   EdgeMode edgeMode)
+{
+    ZDefocusTileMask needed;
+    needed.reset(occupied.tile, occupied.width, occupied.height, 0);
+    for (int y = 0; y < occupied.height; ++y) {
+        for (int x = 0; x < occupied.width; ++x) {
+            bool reads = false;
+            for (int dy = reach.y0; !reads && (dy <= reach.y1); ++dy) {
+                for (int dx = reach.x0; !reads && (dx <= reach.x1); ++dx) {
+                    int sx = x + dx;
+                    int sy = y + dy;
+                    if (edgeMode == EdgeMode::Stretch) {
+                        sx = std::clamp(sx, 0, occupied.width - 1);
+                        sy = std::clamp(sy, 0, occupied.height - 1);
+                    } else if ((sx < 0) || (sy < 0) || (sx >= occupied.width) || (sy >= occupied.height)) {
+                        continue;
+                    }
+                    reads = occupied.at(sx / occupied.tile, sy / occupied.tile);
+                }
+            }
+            if (reads) {
+                needed.bits[(std::size_t)(y / occupied.tile) * (std::size_t)occupied.columns + (std::size_t)(x / occupied.tile)] = 1;
+            }
+        }
+    }
+
+    return needed;
+}
+
+} // anon namespace
+
+// The tiles a gather needs are those whose pixels read an occupied tile, at the edges as each
+// edge mode reads, for reaches that stay inside the image and ones that lie wholly past it.
+TEST(NativeZDefocusTilesTest, NeededTilesAreThoseThatReadAnOccupiedTile)
+{
+    uint32_t state = 12345u;
+    const auto next = [&state](int n) {
+        state = state * 1664525u + 1013904223u;
+
+        return (int)((state >> 8) % (uint32_t)n);
+    };
+    for (int trial = 0; trial < 80; ++trial) {
+        ZDefocusTileMask occupied;
+        occupied.reset(8, 17 + next(20), 9 + next(20), 0);
+        for (unsigned char& bit : occupied.bits) {
+            bit = (next(5) == 0) ? 1 : 0;
+        }
+        ZDefocusReach reach;
+        reach.x0 = next(50) - 35;
+        reach.x1 = reach.x0 + next(10);
+        reach.y0 = next(50) - 15;
+        reach.y1 = reach.y0 + next(10);
+        for (EdgeMode mode : { EdgeMode::Black, EdgeMode::Stretch }) {
+            ZDefocusTileMask needed;
+            ZDefocus::neededTiles(occupied, reach, mode, &needed);
+            const ZDefocusTileMask expected = neededByEveryPixel(occupied, reach, mode);
+            ASSERT_EQ(expected.bits.size(), needed.bits.size());
+            EXPECT_TRUE(expected.bits == needed.bits) << "trial " << trial << " stretch " << (mode == EdgeMode::Stretch);
+        }
+    }
+
+    // A reach wholly past the top reads nothing under Black, and the top row under Stretch.
+    ZDefocusTileMask occupied;
+    occupied.reset(8, 32, 24, 0);
+    occupied.bits[2 * 4 + 1] = 1;
+    ZDefocusReach above;
+    above.x0 = above.x1 = 0;
+    above.y0 = above.y1 = 30;
+    ZDefocusTileMask needed;
+    ZDefocus::neededTiles(occupied, above, EdgeMode::Black, &needed);
+    EXPECT_EQ(0, std::count(needed.bits.begin(), needed.bits.end(), 1));
+    ZDefocus::neededTiles(occupied, above, EdgeMode::Stretch, &needed);
+    EXPECT_EQ(3, std::count(needed.bits.begin(), needed.bits.end(), 1));
+    EXPECT_TRUE(needed.at(1, 0) && needed.at(1, 1) && needed.at(1, 2));
+
+    // A gather of no runs reads nothing.
+    ZDefocus::neededTiles(occupied, ZDefocus::runsReach(std::vector<BokehRun>()), EdgeMode::Stretch, &needed);
+    EXPECT_EQ(0, std::count(needed.bits.begin(), needed.bits.end(), 1));
+}
+
+// runsReach() is what bokehGatherRow() reads: a lone source pixel reaches exactly the output
+// pixels the reach's offsets put it under.
+TEST(NativeZDefocusTilesTest, RunsReachIsWhatTheGatherReads)
+{
+    const std::vector<BokehRun> runs = { BokehRun { 2, -3, 4, 0.5f }, BokehRun { -1, 1, 2, 0.25f } };
+    const ZDefocusReach reach = ZDefocus::runsReach(runs);
+    const int width = 24;
+    const int height = 16;
+    const int sx = 11;
+    const int sy = 7;
+    std::vector<float> source((std::size_t)width * height, 0.f);
+    source[(std::size_t)sy * width + sx] = 1.f;
+    std::vector<double> tables((std::size_t)(width + 1) * height);
+    for (int y = 0; y < height; ++y) {
+        bokehPrefixRow(source.data() + (std::size_t)y * width, width, tables.data() + (std::size_t)y * (width + 1));
+    }
+    std::vector<double> acc(width);
+    std::vector<float> row(width);
+    for (int y = 0; y < height; ++y) {
+        bokehGatherRow(tables.data(), width, height, runs, y, 0, width, EdgeMode::Black, acc.data(), row.data());
+        for (int x = 0; x < width; ++x) {
+            const bool within = (sx - x >= reach.x0) && (sx - x <= reach.x1) && (sy - y >= reach.y0) && (sy - y <= reach.y1);
+            if (!within) {
+                EXPECT_EQ(0.f, row[x]) << x << "," << y;
+            }
+        }
+    }
+    EXPECT_EQ(-2, reach.x0);
+    EXPECT_EQ(3, reach.x1);
+    EXPECT_EQ(-2, reach.y0);
+    EXPECT_EQ(1, reach.y1);
+}
+
+// The seeds, the flood and the fill kept within the flood's reach of the holes' bounds give the
+// fill of the whole window, whatever the buffers held before.
+TEST(NativeZDefocusFillTest, FillBoundedToTheHolesMatchesTheWholeWindow)
+{
+    const int width = 72;
+    const int height = 54;
+    const std::size_t pixels = (std::size_t)width * height;
+    std::vector<float> hole(pixels, 0.f);
+    std::vector<float> weight(pixels, 0.f);
+    std::vector<float> reach(pixels, 0.f);
+    std::vector<float> radius(pixels, 3.f);
+    uint32_t state = 777u;
+    const auto unit = [&state]() {
+        state = state * 1664525u + 1013904223u;
+
+        return (float)(state >> 8) / (float)(1u << 24);
+    };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = (std::size_t)y * width + x;
+            weight[i] = (x < 40) ? 0.4f + 0.6f * unit() : 0.f;
+            hole[i] = ((x >= 30) && (x < 44) && (y >= 20) && (y < 31)) ? unit() : 0.f;
+            reach[i] = -2.f - 6.f * unit();
+            radius[i] = 1.f + 4.f * unit();
+        }
+    }
+    const std::vector<int> steps = ZDefocusFill::floodSteps(12.);
+
+    // The whole window.
+    std::vector<int32_t> flood[2] = { std::vector<int32_t>(pixels), std::vector<int32_t>(pixels) };
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, flood[0].data());
+    }
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        for (int y = 0; y < height; ++y) {
+            ZDefocusFill::floodRow(flood[i % 2].data(), width, height, y, steps[i], flood[(i + 1) % 2].data());
+        }
+    }
+    std::vector<int32_t> seed(pixels);
+    std::vector<float> scale(pixels);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), flood[steps.size() % 2].data(), width, y, seed.data(), scale.data());
+    }
+
+    // Within reach of the holes alone, over buffers holding a seed that is not the nearest.
+    int box[4] = { width, height, 0, 0 };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = (std::size_t)y * width + x;
+            if (ZDefocusFill::isHole(hole[i], weight[i])) {
+                box[0] = std::min(box[0], x);
+                box[1] = std::min(box[1], y);
+                box[2] = std::max(box[2], x + 1);
+                box[3] = std::max(box[3], y + 1);
+            }
+        }
+    }
+    ASSERT_LT(box[0], box[2]);
+    const auto span = [&](int y, int margin, int* x1, int* x2) {
+        if ((y < box[1] - margin) || (y >= box[3] + margin)) {
+            return false;
+        }
+        *x1 = std::max(0, box[0] - margin);
+        *x2 = std::min(width, box[2] + margin);
+
+        return *x1 < *x2;
+    };
+    std::vector<int32_t> bounded[2] = { std::vector<int32_t>(pixels, 5), std::vector<int32_t>(pixels, 5) };
+    for (int y = 0; y < height; ++y) {
+        int x1 = 0;
+        int x2 = 0;
+        if (span(y, ZDefocusFill::floodReach(steps), &x1, &x2)) {
+            ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, x1, x2, bounded[0].data());
+        }
+    }
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const int margin = ZDefocusFill::floodReach(std::vector<int>(steps.begin() + i + 1, steps.end()));
+        for (int y = 0; y < height; ++y) {
+            int x1 = 0;
+            int x2 = 0;
+            if (span(y, margin, &x1, &x2)) {
+                ZDefocusFill::floodRow(bounded[i % 2].data(), width, height, y, steps[i], x1, x2, bounded[(i + 1) % 2].data());
+            }
+        }
+    }
+    std::vector<int32_t> boundedSeed(pixels, -1);
+    std::vector<float> boundedScale(pixels, 0.f);
+    for (int y = 0; y < height; ++y) {
+        int x1 = 0;
+        int x2 = 0;
+        if (span(y, 0, &x1, &x2)) {
+            ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), bounded[steps.size() % 2].data(), width, y, x1, x2, boundedSeed.data(), boundedScale.data());
+        }
+    }
+    std::size_t filled = 0;
+    for (std::size_t i = 0; i < pixels; ++i) {
+        EXPECT_EQ(seed[i], boundedSeed[i]) << i;
+        EXPECT_EQ(std::bit_cast<uint32_t>(scale[i]), std::bit_cast<uint32_t>(boundedScale[i])) << i;
+        filled += (seed[i] >= 0) ? 1 : 0;
+    }
+    EXPECT_GT(filled, 0u) << "the case fills something";
+}
+
+namespace {
+
+/**
+ * Renders zdefocus over the window with tile skipping on and off, and expects the same bits;
+ * label names the case.
+ **/
+void
+expectTileSkippingIsExact(const NodePtr& zdefocus,
+                          const RectI& window,
+                          const std::string& label)
+{
+    RenderedPlane skipped;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &skipped)) << label;
+    RenderedPlane everywhere;
+    {
+        NoTileSkipping off;
+        ASSERT_TRUE(renderRGBA(zdefocus, window, &everywhere)) << label;
+    }
+    ASSERT_EQ(everywhere.pixels.size(), skipped.pixels.size()) << label;
+    std::size_t differing = 0;
+    for (std::size_t i = 0; i < skipped.pixels.size(); ++i) {
+        differing += (std::bit_cast<uint32_t>(skipped.pixels[i]) != std::bit_cast<uint32_t>(everywhere.pixels[i])) ? 1 : 0;
+    }
+    EXPECT_EQ(0u, differing) << label;
+}
+
+} // anon namespace
+
+// Skipping the kernels and gathers of tiles a slice spreads nothing to leaves every bit of the
+// output as gathering everywhere does: for the thin lens's kernels at either edge mode, with
+// Edge Split and Fill Behind, with the cat-eye and chromatic aberration, and through a traced lens.
+TEST_F(NativeZDefocusTest, TileSkippingIsBitIdentical)
+{
+    const int width = 224;
+    const int height = 160;
+    setFormat(width, height);
+    const RectI format(0, 0, width, height);
+    // Depth in alpha: a far background, then small boxes just behind, just in front of and far in
+    // front of the focus, and a lone highlight, each slice holding only a few tiles.
+    NodePtr source = makeConstant(format, { 0.2, 0.4, 0.6, 2. });
+    source = makeBoxOver(source, RectI(20, 18, 52, 40), { 0.9, 0.7, 0.2, 0.52 });
+    source = makeBoxOver(source, RectI(150, 30, 176, 70), { 0.1, 0.8, 0.5, 0.48 });
+    source = makeBoxOver(source, RectI(90, 100, 120, 130), { 3., 2., 1., 0.3 });
+    source = makeBoxOver(source, RectI(200, 140, 201, 141), { 8., 8., 8., 0.1 });
+    ASSERT_TRUE(bool(source));
+    const RectI windows[] = { format, RectI(60, 50, 170, 150) };
+
+    for (const char* edge : { "black", "stretch" }) {
+        for (const char* type : { kZDefocusParamKernelTypeDisc, kZDefocusParamKernelTypeBlades }) {
+            NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 0.5, 14.);
+            ASSERT_TRUE(bool(zdefocus));
+            ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 24. }));
+            ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(type)));
+            ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string(edge)));
+            for (const RectI& window : windows) {
+                expectTileSkippingIsExact(zdefocus, window, std::string(edge) + " " + type);
+            }
+        }
+    }
+
+    NodePtr shipping = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 0.5, 14., true);
+    ASSERT_TRUE(bool(shipping));
+    ASSERT_TRUE(setKnobValues(shipping, kZDefocusParamMaxSize, { 24. }));
+    for (const RectI& window : windows) {
+        expectTileSkippingIsExact(shipping, window, "edge split and fill");
+    }
+
+    NodePtr catEye = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 0.5, 14.);
+    ASSERT_TRUE(bool(catEye));
+    ASSERT_TRUE(setKnobValues(catEye, kBokehParamCatEye, { 1. }));
+    ASSERT_TRUE(setKnobValues(catEye, kBokehParamChromaticAberration, { 0.5 }));
+    for (const RectI& window : windows) {
+        expectTileSkippingIsExact(catEye, window, "cat-eye");
+    }
+
+    // The same boxes in metres, the background far behind the 10 m focus.
+    NodePtr metres = makeConstant(format, { 0.2, 0.4, 0.6, 40. });
+    metres = makeBoxOver(metres, RectI(20, 18, 52, 40), { 0.9, 0.7, 0.2, 12. });
+    metres = makeBoxOver(metres, RectI(150, 30, 176, 70), { 0.1, 0.8, 0.5, 3. });
+    metres = makeBoxOver(metres, RectI(90, 100, 120, 130), { 3., 2., 1., 0.5 });
+    metres = makeBoxOver(metres, RectI(200, 140, 201, 141), { 8., 8., 8., 0.3 });
+    ASSERT_TRUE(bool(metres));
+    NodePtr traced = makeZDefocus(metres, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(traced));
+    ASSERT_TRUE(setTracedDoubleGauss(traced));
+    for (const RectI& window : windows) {
+        expectTileSkippingIsExact(traced, window, "traced");
+    }
+    EXPECT_TRUE(persistentMessage(traced).isEmpty()) << persistentMessage(traced).toStdString();
 }

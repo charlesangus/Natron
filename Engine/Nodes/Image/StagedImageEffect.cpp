@@ -26,6 +26,7 @@
 #include "StagedImageEffect.h"
 
 #include <bitset>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -266,6 +267,25 @@ StagedImageEffect::getGpuInputRoI(int inputNb,
     }
 
     return stretchGpuInputRoI(*this, inputNb, getInputReadTimes(inputNb, time, view), [&](double t) { return inputEdgeMode(inputNb, t, view); }, view, roi, roiScale);
+}
+
+NativeEffectBase::GpuScratchEstimate
+StagedImageEffect::getGpuScratchEstimate(double time,
+                                         ViewIdx view,
+                                         const RenderScale& scale,
+                                         std::uint64_t maxScratchBytes) const
+{
+    if (imagePipelineSpec().op != OpKind::Passes) {
+        return GpuScratchEstimate();
+    }
+    std::shared_ptr<const PassList> list = std::make_shared<const PassList>(opPasses(time, view, scale));
+    if (!list->gpuScratchBytes) {
+        return GpuScratchEstimate();
+    }
+
+    return [list, maxScratchBytes](const RectI& outputRect) {
+        return list->gpuScratchBytes(outputRect, passListSourceRoI(outputRect, *list), maxScratchBytes);
+    };
 }
 
 bool

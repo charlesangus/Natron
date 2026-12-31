@@ -117,6 +117,20 @@ private:
 ImageLayerDesc defocusHarnessDepthLayer();
 
 /**
+ * @brief A ZDefocus knob a harness render sets: `values` per dimension, or `text` for a choice
+ * or string knob when `isText`.
+ **/
+struct ZDefocusKnobOverride {
+    std::string name;
+    std::vector<double> values;
+    std::string text;
+    bool isText = false;
+};
+
+ZDefocusKnobOverride zdefocusKnobOverride(const std::string& name, const std::vector<double>& values);
+ZDefocusKnobOverride zdefocusKnobOverride(const std::string& name, const std::string& text);
+
+/**
  * @brief Today's ZDefocus as a harness candidate: a harness source into a ZDefocus in Lens mode
  * at the scene camera's lens, depth in metres, Stretch edges and a Max Size that covers the
  * image's largest circle of confusion. Its nodes are made in `app`'s project on prepare() or the
@@ -129,10 +143,11 @@ public:
     // Makes and wires the nodes, so a timed render() does not pay for it. Safe to call again.
     bool prepare(std::string* error);
 
-    // Defocuses `pinhole` with `layers` depth slices into premultiplied RGBA of its size.
+    // Defocuses `pinhole` into premultiplied RGBA of its size, with `overrides` set over the
+    // camera's lens. The knobs one render overrides go back to their defaults before the next.
     bool render(const DefocusReference::Camera& camera,
                 const DefocusReference::PinholeImage& pinhole,
-                int layers,
+                const std::vector<ZDefocusKnobOverride>& overrides,
                 std::vector<float>* rgba,
                 std::string* error);
 
@@ -140,6 +155,7 @@ private:
     AppInstancePtr _app;
     NodePtr _source;
     NodePtr _zdefocus;
+    std::vector<std::string> _overridden;
 };
 
 NATRON_NAMESPACE_EXIT

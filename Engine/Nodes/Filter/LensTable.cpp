@@ -31,8 +31,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <thread>
@@ -42,6 +44,10 @@
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Trace.h"
 #include "Engine/Optics/TraceDelta.h"
+
+// Header-only and defined only in this translation unit so the XXH symbols stay internal.
+#define XXH_INLINE_ALL
+#include "xxhash.h"
 
 namespace Natron {
 namespace LensTrace {
@@ -3424,7 +3430,7 @@ namespace LensTrace {
         // entries' absolute kernels (8 on the 2D grid) with convex weights, so each stop point lands
         // within the farthest of its landings: an entry leaves a quarter (an eighth) of the tail, and
         // no lookup puts more than kReachTail of its light past the farthest entry's reach.
-        std::vector<double> entryReach(tab->_k->size(), 0.);
+        std::vector<double> entryReach(tab->_k->size(), 0.), entryMapReach(tab->_k->size(), 0.);
         // Calls f with every entry around e in defocus and field that a lookup can blend it with, and with e.
         const auto around = [&](size_t e, const auto& f) {
             const size_t iu = (e / nR) % nU, ir = e % nR, row = e - iu * nR - ir;
@@ -3487,6 +3493,7 @@ namespace LensTrace {
                     const TracedKernel& k = (*tab->_k)[e];
                     double& reach = entryReach[e];
                     reach = std::fabs(tab->_u[(e / nR) % nU]) * (largestSingularValue(k.a) + std::fabs(k.shift));
+                    entryMapReach[e] = reach;
                     if (k.mesh.empty()) {
                         continue;
                     }
@@ -3552,6 +3559,8 @@ namespace LensTrace {
                 ++tab->_meshEntries;
             }
         }
+        tab->_rowReach.assign(nU, 0.);
+        tab->_rowMapReach.assign(nU, 0.);
         for (size_t e = 0; e < tab->_k->size(); ++e) {
             const size_t iu = (e / nR) % nU;
             const double reach = entryReach[e];
@@ -3559,6 +3568,10 @@ namespace LensTrace {
                 continue;
             }
             tab->_absMax = std::max(tab->_absMax, reach);
+            tab->_rowReach[iu] = std::max(tab->_rowReach[iu], reach);
+            if (std::isfinite(entryMapReach[e])) {
+                tab->_rowMapReach[iu] = std::max(tab->_rowMapReach[iu], entryMapReach[e]);
+            }
             if ((iu == 0) || (iu + 1 == nU)) {
                 tab->_relEnd = std::max(tab->_relEnd, reach / std::fabs(tab->_u[iu]));
             }
@@ -3689,6 +3702,7 @@ namespace LensTrace {
         if (built && baked.phaseSlopes) {
             built->_plainAbsMax = built->_absMax;
             built->_plainRelEnd = built->_relEnd;
+            built->_plainRowReach = built->_rowReach;
             for (const TracedKernel& k : *built->_k) {
                 for (const float v : k.slope) {
                     if (std::isfinite(v)) {
@@ -3765,7 +3779,7 @@ namespace LensTrace {
         const size_t nU = tab->_u.size();
         const size_t nR = tab->_perU;
         const double tailShare = tab->_fieldGrid ? 0.125 : 0.25;
-        std::vector<double> entryReach(tab->_k->size(), 0.);
+        std::vector<double> entryReach(tab->_k->size(), 0.), entryMapReach(tab->_k->size(), 0.);
         // Without colour the red and blue entries are copies of the green ones.
         const size_t perChannel = nU * nR;
         const size_t endEntry = tab->_p.colour ? tab->_k->size() : 2 * perChannel;
@@ -3782,6 +3796,20 @@ namespace LensTrace {
                     return;
                 }
                 const TracedKernel& k0 = (*tab->_k)[e];
+                // The map and shift take the lobes the way the mesh does, so the same bound holds them.
+                {
+                    const TracedKernel& kc = (*pattern[0]->_k)[e];
+                    const TracedKernel& ks = (*pattern[1]->_k)[e];
+                    double dc[4], ds[4];
+                    for (int i = 0; i < 4; ++i) {
+                        dc[i] = kc.a[i] - k0.a[i];
+                        ds[i] = ks.a[i] - k0.a[i];
+                    }
+                    const double au = std::fabs(tab->_u[(e / nR) % nU]);
+                    const double c = largestSingularValue(dc) + std::fabs(kc.shift - k0.shift);
+                    const double sn = largestSingularValue(ds) + std::fabs(ks.shift - k0.shift);
+                    entryMapReach[e] = au * (largestSingularValue(k0.a) + std::fabs(k0.shift) + std::hypot(c, sn));
+                }
                 const std::vector<float>& mc = (*pattern[0]->_k)[e].mesh;
                 const std::vector<float>& ms = (*pattern[1]->_k)[e].mesh;
                 if (k0.mesh.empty() || mc.size() != k0.mesh.size() || ms.size() != k0.mesh.size() || !(tab->_rInfMm > 0.)) {
@@ -3825,8 +3853,19 @@ namespace LensTrace {
                 continue;
             }
             tab->_absMax = std::max(tab->_absMax, reach);
+            tab->_rowReach[iu] = std::max(tab->_rowReach[iu], reach);
             if ((iu == 0) || (iu + 1 == nU)) {
                 tab->_relEnd = std::max(tab->_relEnd, reach / std::fabs(tab->_u[iu]));
+            }
+        }
+        for (size_t e = 0; e < tab->_k->size(); ++e) {
+            const size_t iu = (e / nR) % nU;
+            if (std::isfinite(entryMapReach[e])) {
+                tab->_rowReach[iu] = std::max(tab->_rowReach[iu], entryMapReach[e]);
+                tab->_rowMapReach[iu] = std::max(tab->_rowMapReach[iu], entryMapReach[e]);
+                if ((iu == 0) || (iu + 1 == nU)) {
+                    tab->_relEnd = std::max(tab->_relEnd, entryMapReach[e] / std::fabs(tab->_u[iu]));
+                }
             }
         }
 
@@ -3846,6 +3885,7 @@ namespace LensTrace {
             return baked;
         }
         std::shared_ptr<LensTable> view = std::make_shared<LensTable>(*baked);
+        view->_gpuLayout = std::make_shared<GpuLayoutCache>();
         view->_p.terms.lobeAngle = terms.lobeAngle;
         view->_p.terms.lobesFaceCenter = terms.lobesFaceCenter;
         if (!samePhase) {
@@ -3879,6 +3919,7 @@ namespace LensTrace {
         const Optics::PupilPhase& phase = _p.terms.phase;
         _absMax = _plainAbsMax;
         _relEnd = _plainRelEnd;
+        _rowReach = _plainRowReach;
         if (!phase.active() || !(_rInfMm > 0.) || !(_slopeMax > 0.)) {
             return;
         }
@@ -3888,10 +3929,44 @@ namespace LensTrace {
         // share of the nearest row's thin-lens radius.
         const double extra = 2. * phase.maxTravel() * _slopeMax * std::sqrt(2.) / _rInfMm;
         _absMax += extra;
+        for (double& r : _rowReach) {
+            r += extra;
+        }
         const double endU = std::min(std::fabs(_u.front()), std::fabs(_u.back()));
         if (endU > 0.) {
             _relEnd += extra / endU;
         }
+    }
+
+    double
+    LensTable::reach(double u,
+                     double radius,
+                     double radiusAtInfinity) const
+    {
+        const double r = std::fabs(radius);
+        const double inf = std::fabs(radiusAtInfinity);
+        const size_t nU = _u.size();
+        if (!std::isfinite(u) || (nU < 2) || (_rowReach.size() != nU) || (_rowMapReach.size() != nU)) {
+            return std::max(_absMax * inf, _relEnd * r);
+        }
+        const double a = std::fabs(u);
+        if ((u < _u.front()) || (u > _u.back())) {
+            // Past the ends the lookup is the end row's relative kernel: a mesh scaled by u against
+            // the radius at infinity, a map by the thin-lens radius.
+            return _relEnd * std::max(r, a * inf);
+        }
+        size_t iu = 0;
+        while ((iu + 2 < nU) && (u > _u[iu + 1])) {
+            ++iu;
+        }
+        // Within the table the blend is of the two rows' absolute kernels, so each stop point lands
+        // within the farther row's reach. A mesh draws it against the radius at infinity; a map is
+        // made relative to u again and drawn against the thin-lens radius, which Max Size or a lens
+        // scale may hold away from u times the radius at infinity.
+        const double meshReach = std::max(_rowReach[iu], _rowReach[iu + 1]) * inf;
+        const double mapReach = std::max(_rowMapReach[iu], _rowMapReach[iu + 1]) * r / std::max(a, 1e-6);
+
+        return std::max(meshReach, mapReach);
     }
 
     double
@@ -4789,6 +4864,174 @@ namespace LensTrace {
         }
 
         return true;
+    }
+
+    namespace {
+        uint32_t
+        floatWord(double v)
+        {
+            return std::bit_cast<uint32_t>((float)v);
+        }
+
+        // Appends n floats, returning where they start.
+        uint32_t
+        appendFloats(std::vector<uint32_t>* words,
+                     const float* v,
+                     size_t n)
+        {
+            const size_t at = words->size();
+            words->resize(at + n);
+            std::memcpy(words->data() + at, v, n * sizeof(float));
+
+            return (uint32_t)at;
+        }
+    } // namespace
+
+    bool
+    LensTable::appendGpuBlock(std::vector<uint32_t>* words) const
+    {
+        namespace G = LensTableGpu;
+        const size_t nU = _u.size();
+        const std::vector<double>& axis = _fieldGrid ? _field : _rho;
+        const size_t nA = axis.size();
+        if ((nU < 2) || (nU > G::kMaxAxis) || (nA < 2) || (nA > G::kMaxAxis) || (_k->size() != 3 * nU * _perU)) {
+            return false;
+        }
+        const size_t meshFloats = 2 * (size_t)_meshN * (size_t)_meshN;
+        const size_t block = words->size();
+        words->resize(block + G::kBlockWords, 0u);
+        (*words)[block + G::kBlkU] = (uint32_t)nU;
+        (*words)[block + G::kBlkAxis] = (uint32_t)nA;
+        (*words)[block + G::kBlkPerU] = (uint32_t)_perU;
+        (*words)[block + G::kBlkRings] = (uint32_t)_rings;
+        (*words)[block + G::kBlkMeshN] = (uint32_t)_meshN;
+        (*words)[block + G::kBlkRInf] = floatWord(_rInfMm);
+        (*words)[block + G::kBlkGrid] = _fieldGrid ? 1u : 0u;
+        (*words)[block + G::kBlkBeyond] = (!_fieldGrid && (_rho.back() > 1.)) ? 1u : 0u;
+
+        (*words)[block + G::kBlkUOffset] = (uint32_t)words->size();
+        for (double u : _u) {
+            words->push_back(floatWord(u));
+        }
+        (*words)[block + G::kBlkAxisOffset] = (uint32_t)words->size();
+        for (double a : axis) {
+            words->push_back(floatWord(a));
+        }
+        (*words)[block + G::kBlkLastLit] = (uint32_t)words->size();
+        for (int ch = 0; ch < 3; ++ch) {
+            for (size_t iu = 0; iu < nU; ++iu) {
+                int ir = _fieldGrid ? -1 : (int)_rho.size() - 1;
+                while ((ir >= 0) && !(at(ch, (int)iu, ir).valid && (at(ch, (int)iu, ir).energy > 0.))) {
+                    --ir;
+                }
+                words->push_back(std::bit_cast<uint32_t>((int32_t)ir));
+            }
+        }
+        (*words)[block + G::kBlkDirections] = (uint32_t)words->size();
+        if (_fieldGrid) {
+            // In double, as the CPU's frame turn takes the angle, so that only the lookup's own
+            // direction rounds on the device.
+            for (size_t iy = 0; iy < nA; ++iy) {
+                for (size_t ix = 0; ix < nA; ++ix) {
+                    const double angle = std::atan2(_field[iy], _field[ix]);
+                    words->push_back(floatWord(std::cos(angle)));
+                    words->push_back(floatWord(std::sin(angle)));
+                }
+            }
+        }
+
+        const size_t entries = words->size();
+        (*words)[block + G::kBlkEntries] = (uint32_t)entries;
+        words->resize(entries + _k->size() * G::kEntryWords, 0u);
+        for (size_t e = 0; e < _k->size(); ++e) {
+            const TracedKernel& k = (*_k)[e];
+            const size_t w = entries + e * G::kEntryWords;
+            for (int i = 0; i < 4; ++i) {
+                (*words)[w + G::kEntA + i] = floatWord(k.a[i]);
+            }
+            (*words)[w + G::kEntShift] = floatWord(k.shift);
+            (*words)[w + G::kEntCentroid] = floatWord(k.centroid);
+            (*words)[w + G::kEntEnergy] = floatWord(k.energy);
+            (*words)[w + G::kEntRimCx] = floatWord(k.rim.cx);
+            (*words)[w + G::kEntRimCuts] = k.rim.cuts ? 1u : 0u;
+            for (int i = 0; i < TracedKernel::kMaxRings; ++i) {
+                (*words)[w + G::kEntDensity + i] = floatWord(k.density[i]);
+            }
+            for (int i = 0; i < RimOutline::kSamples; ++i) {
+                (*words)[w + G::kEntRimR + i] = std::bit_cast<uint32_t>(k.rim.r[i]);
+                (*words)[w + G::kEntRimRLow + i] = std::bit_cast<uint32_t>(k.rim.rLow[i]);
+            }
+            const std::vector<float>* fields[3] = { &k.mesh, &k.footprint, &k.slope };
+            const uint32_t slotEntries[3] = { G::kEntMesh, G::kEntFootprint, G::kEntSlope };
+            for (int f = 0; f < 3; ++f) {
+                if (fields[f]->empty()) {
+                    (*words)[w + slotEntries[f]] = G::kNone;
+                    continue;
+                }
+                if (fields[f]->size() != meshFloats) {
+                    return false;
+                }
+                const uint32_t at = appendFloats(words, fields[f]->data(), meshFloats);
+                (*words)[w + slotEntries[f]] = at;
+            }
+        }
+
+        return true;
+    }
+
+    const LensTableGpuLayout&
+    LensTable::gpuLayout() const
+    {
+        std::call_once(_gpuLayout->once, [this] {
+            namespace G = LensTableGpu;
+            std::vector<uint32_t> words(G::kHeaderWords, 0u);
+            const Optics::PupilTerms& terms = _p.terms;
+            const bool lobes = _lobeCos && _lobeSin;
+            const bool phase = terms.phase.active() && (_rInfMm > 0.);
+            const double m = terms.lobeCount;
+            bool ok = !lobes || ((m == std::floor(m)) && (m >= 0.) && (m <= G::kMaxLobeCount));
+            words[G::kHdrMagic] = G::kMagic;
+            words[G::kHdrFlags] = (_fieldGrid ? G::kFlagGrid : 0u) | (lobes ? G::kFlagLobes : 0u) | (terms.lobesFaceCenter ? G::kFlagFaceCenter : 0u) | (phase ? G::kFlagPhase : 0u);
+            words[G::kHdrLobeCount] = (ok && lobes) ? (uint32_t)m : 0u;
+            words[G::kHdrLobeX] = floatWord(std::cos(m * terms.lobeAngle));
+            words[G::kHdrLobeY] = floatWord(std::sin(m * terms.lobeAngle));
+            words[G::kHdrRInf] = floatWord(_rInfMm);
+            words[G::kHdrCos] = G::kNone;
+            words[G::kHdrSin] = G::kNone;
+            words[G::kHdrPhaseImage] = G::kNone;
+            words[G::kHdrPlain] = (uint32_t)words.size();
+            ok = ok && appendGpuBlock(&words);
+            if (ok && lobes) {
+                // The device reads a 2D table's lobe entries at the plain table's indices, as
+                // lookupPlain() does, and blends every block's meshes vertex for vertex.
+                const auto sameShape = [this](const LensTable& t) {
+                    return (t._meshN == _meshN) && (t._fieldGrid == _fieldGrid) && (!_fieldGrid || ((t._u.size() == _u.size()) && (t._field.size() == _field.size()) && (t._perU == _perU)));
+                };
+                ok = sameShape(*_lobeCos) && sameShape(*_lobeSin);
+                words[G::kHdrCos] = (uint32_t)words.size();
+                ok = ok && _lobeCos->appendGpuBlock(&words);
+                words[G::kHdrSin] = (uint32_t)words.size();
+                ok = ok && _lobeSin->appendGpuBlock(&words);
+            }
+            if (ok && phase) {
+                const Optics::PupilPhase& image = terms.phase;
+                words[G::kHdrPhaseStrength] = floatWord(image.strength);
+                words[G::kHdrPhaseSize] = floatWord(image.size);
+                words[G::kHdrPhaseMean] = floatWord(image.mean);
+                words[G::kHdrPhaseWidth] = (uint32_t)image.width;
+                words[G::kHdrPhaseHeight] = (uint32_t)image.height;
+                words[G::kHdrPhaseImage] = appendFloats(&words, image.image->data(), (size_t)image.width * (size_t)image.height);
+            }
+            ok = ok && (words.size() <= (size_t)UINT32_MAX);
+            LensTableGpuLayout& layout = _gpuLayout->layout;
+            if (ok) {
+                words[G::kHdrWords] = (uint32_t)words.size();
+                layout.hash = XXH3_64bits(words.data(), words.size() * sizeof(uint32_t));
+                layout.words = std::move(words);
+            }
+        });
+
+        return _gpuLayout->layout;
     }
 
 } // namespace LensTrace

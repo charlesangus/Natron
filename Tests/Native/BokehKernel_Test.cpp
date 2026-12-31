@@ -26,19 +26,28 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstddef>
+#include <cstdio>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Filter/BokehKernel.h"
+#include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Prescription.h"
 
@@ -1179,7 +1188,9 @@ TEST(BokehKernel, TracedSpotMeshDrawsTheTracedCornerSpot)
     std::vector<double> hx, hy;
     ASSERT_TRUE(table->tracePoint(u, 1., 1, 400, &hx, &hy));
     const double toPx = rInf / table->thinLensRadiusAtInfinityMm();
-    // Splatted as the kernel splats the stop, and cut where the kernel's quantisation drops a tap.
+    // Splatted as the kernel splats the stop. The fan and the drawn kernel are both cut at the same
+    // fraction of their peaks, under which a handful of the 400x400 traced rays says little about a
+    // tap. The gather's rounding is left out: it moves weights near any such cut across it.
     std::map<std::pair<int, int>, double> hits;
     for (size_t i = 0; i < hx.size(); ++i) {
         const double x = hx[i] * toPx, y = hy[i] * toPx;
@@ -1194,19 +1205,37 @@ TEST(BokehKernel, TracedSpotMeshDrawsTheTracedCornerSpot)
     for (const auto& h : hits) {
         peak = std::max(peak, h.second);
     }
+    const double cut = 1. / 256.;
     std::set<std::pair<int, int>> fan, taps;
     for (const auto& h : hits) {
-        if (h.second * 2 * BokehKernel::kTextureLevels >= peak) {
+        if (h.second >= cut * peak) {
             fan.insert(h.first);
         }
     }
-    for (int dy = -meshed.haloY(); dy <= meshed.haloY(); ++dy) {
-        for (int dx = -meshed.haloX(); dx <= meshed.haloX(); ++dx) {
-            if (meshed.at(dx, dy) > 0.f) {
+    const BokehKernel drawn = BokehKernel::fromTracedExact(lens, u * rInf, u * rInf, BokehShapeParams(), traced);
+    float drawnPeak = 0.f;
+    for (const float w : drawn.weights()) {
+        drawnPeak = std::max(drawnPeak, w);
+    }
+    for (int dy = -drawn.haloY(); dy <= drawn.haloY(); ++dy) {
+        for (int dx = -drawn.haloX(); dx <= drawn.haloX(); ++dx) {
+            if (drawn.at(dx, dy) >= cut * drawnPeak) {
                 taps.emplace(dx, dy);
             }
         }
     }
+    // Rounded for the gather, the kernel reads no tap the drawn spot leaves dark.
+    ASSERT_EQ(meshed.haloX(), drawn.haloX());
+    ASSERT_EQ(meshed.haloY(), drawn.haloY());
+    int strays = 0;
+    for (int dy = -meshed.haloY(); dy <= meshed.haloY(); ++dy) {
+        for (int dx = -meshed.haloX(); dx <= meshed.haloX(); ++dx) {
+            if ((meshed.at(dx, dy) != 0.f) && (drawn.at(dx, dy) == 0.f)) {
+                ++strays;
+            }
+        }
+    }
+    EXPECT_EQ(strays, 0);
     size_t both = 0;
     for (const auto& t : taps) {
         both += fan.count(t);
@@ -1238,6 +1267,37 @@ TEST(BokehKernel, TracedSpotMeshKernelsSumToOne)
                 const BokehKernel kernel = BokehKernel::fromTraced(lens, std::abs(u) * 24., std::abs(u) * 18., iris, traced);
                 EXPECT_NEAR(kernelSum(kernel), 1., 1e-6) << u << " " << rho;
             }
+        }
+    }
+}
+
+TEST(BokehKernel, TracedRoundingDefaultsToAccurateAndFastIsPlainQuantising)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+    EXPECT_FALSE(BokehTracedParams().fastRounding);
+    for (const double u : { -1., 0.5 }) {
+        for (const double rho : { 0.3, 0.9 }) {
+            LensTrace::KernelLookup k = {};
+            table->lookup(u, rho, 1, &k);
+            const LensTrace::KernelLookup lens = copyLookup(k);
+            BokehTracedParams traced;
+            traced.fieldX = 0.6;
+            traced.fieldY = 0.8;
+            traced.beyondFocus = u > 0.;
+            traced.radiusAtInfinityX = 24.;
+            traced.radiusAtInfinityY = 24.;
+            const double r = std::abs(u) * 24.;
+            const BokehKernel exact = BokehKernel::fromTracedExact(lens, r, r, BokehShapeParams(), traced);
+            const BokehKernel accurate = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+            EXPECT_EQ(exact.tracedQuantised().weights(), accurate.weights()) << u << " " << rho;
+
+            traced.fastRounding = true;
+            const BokehKernel fast = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+            const BokehKernel plain = exact.quantised(BokehKernel::kTextureLevels);
+            EXPECT_EQ(plain.haloX(), fast.haloX()) << u << " " << rho;
+            EXPECT_EQ(plain.haloY(), fast.haloY()) << u << " " << rho;
+            EXPECT_EQ(plain.weights(), fast.weights()) << u << " " << rho;
         }
     }
 }
@@ -1722,4 +1782,683 @@ TEST(BokehKernel, FrontFilterOffIsBitIdenticalWithOrWithoutTheFootprint)
     stripped.useFootprint = false;
     const BokehKernel without = BokehKernel::fromTraced(stripped, 20., 20., BokehShapeParams(), traced);
     EXPECT_EQ(kernelDifference(with, without), 0.);
+}
+
+namespace {
+
+// The Double Gauss at f/2 focused at 5 m on a 20 mm field, green only, at Draft quality, with terms.
+std::shared_ptr<const LensTrace::LensTable>
+draftDoubleGauss(const Optics::PupilTerms& terms)
+{
+    static Optics::GlassCatalogue catalogue;
+    static const bool loaded = [] {
+        std::string error;
+        const bool ok = catalogue.load(kGlassJson, &error);
+        EXPECT_TRUE(ok) << error;
+
+        return ok;
+    }();
+    if (!loaded) {
+        return nullptr;
+    }
+    Optics::Prescription lens;
+    EXPECT_TRUE(Optics::builtinLens("dgauss50", &lens));
+    LensTrace::LensTableParams p;
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.;
+    p.focusDistanceMm = 5000.;
+    p.fieldRadiusMm = 20.;
+    p.colour = false;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    p.terms = terms;
+    std::string error;
+    std::shared_ptr<const LensTrace::LensTable> built = LensTrace::LensTable::build(lens, catalogue, p, &error);
+    EXPECT_TRUE(built != nullptr) << error;
+
+    return built;
+}
+
+// A pupil phase image of 256 x 256 pixels rising from 0 at the left to 1 at the right.
+Optics::PupilTerms
+rampPhase(double strength)
+{
+    const int n = 256;
+    std::shared_ptr<std::vector<float>> image = std::make_shared<std::vector<float>>((std::size_t)n * n);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            (*image)[(std::size_t)y * n + x] = (float)x / (float)(n - 1);
+        }
+    }
+    Optics::PupilTerms terms;
+    terms.phase.strength = strength;
+    terms.phase.setImage(image, n, n, 11);
+
+    return terms;
+}
+
+// The kernel of the green channel at relative defocus u and field radius rho along +x, drawn by its
+// spot mesh at rInf pixels of blur radius at infinity; *cuts takes whether the lens's rims cut it.
+BokehKernel
+meshKernel(const LensTrace::LensTable& table,
+           double u,
+           double rho,
+           double rInf,
+           bool exact,
+           bool* cuts = nullptr)
+{
+    // The lookup holds some tens of kilobytes of mesh.
+    std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
+    table.lookupAtAngle(u, rho, 1, 0., lookup.get());
+    EXPECT_TRUE(lookup->useMesh);
+    if (cuts) {
+        *cuts = lookup->rim.cuts;
+    }
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+    traced.beyondFocus = u > 0.;
+    traced.radiusAtInfinityX = rInf;
+    traced.radiusAtInfinityY = rInf;
+    const double r = std::abs(u) * rInf;
+
+    return exact ? BokehKernel::fromTracedExact(*lookup, r, r, BokehShapeParams(), traced) : BokehKernel::fromTraced(*lookup, r, r, BokehShapeParams(), traced);
+}
+
+struct KernelMoments {
+    double x = 0.;
+    double y = 0.;
+    // The mean squared distance of the weight from its centroid.
+    double spread = 0.;
+};
+
+KernelMoments
+kernelMoments(const BokehKernel& kernel)
+{
+    double sum = 0.;
+    double mx = 0.;
+    double my = 0.;
+    double mxx = 0.;
+
+    for (int dy = -kernel.haloY(); dy <= kernel.haloY(); ++dy) {
+        for (int dx = -kernel.haloX(); dx <= kernel.haloX(); ++dx) {
+            const double w = kernel.at(dx, dy);
+            sum += w;
+            mx += w * dx;
+            my += w * dy;
+            mxx += w * ((double)dx * dx + (double)dy * dy);
+        }
+    }
+    KernelMoments m;
+    if (sum > 0.) {
+        m.x = mx / sum;
+        m.y = my / sum;
+        m.spread = mxx / sum - m.x * m.x - m.y * m.y;
+    }
+
+    return m;
+}
+
+// The part of exact's centroid offset from the centre tap that rounded's centroid keeps, along it.
+double
+centroidKept(const KernelMoments& rounded,
+             const KernelMoments& exact)
+{
+    const double shift2 = exact.x * exact.x + exact.y * exact.y;
+
+    return shift2 > 0. ? (rounded.x * exact.x + rounded.y * exact.y) / shift2 : 1.;
+}
+} // anonymous namespace
+
+// Coma, a pupil phase ramp and a cat-eye cut move a traced spot's light to one side, much of it in
+// weights far below the spot's caustic peak. Rounded for the gather, the kernel keeps that shift and
+// its spread.
+TEST(BokehKernel, TracedQuantisationKeepsTheCentroidAndSpread)
+{
+    Optics::PupilTerms coma;
+    coma.coma = -0.8;
+    const std::shared_ptr<const LensTrace::LensTable> comaTable = draftDoubleGauss(coma);
+    const std::shared_ptr<const LensTrace::LensTable> phaseTable = draftDoubleGauss(rampPhase(1.));
+    const std::shared_ptr<const LensTrace::LensTable> catEyeTable = doubleGauss();
+    ASSERT_TRUE(comaTable != nullptr);
+    ASSERT_TRUE(phaseTable != nullptr);
+    ASSERT_TRUE(catEyeTable != nullptr);
+
+    struct Fixture {
+        const char* name;
+        const LensTrace::LensTable* table;
+        double rho;
+        bool cut;
+    };
+    const Fixture fixtures[] = {
+        { "pupil phase", phaseTable.get(), 0., false },
+        { "coma", comaTable.get(), 0.7, false },
+        { "cat-eye", catEyeTable.get(), 1., true },
+    };
+    const double u = -0.5;
+    const double rInf = 48.;
+    for (const Fixture& f : fixtures) {
+        bool cuts = false;
+        const BokehKernel exact = meshKernel(*f.table, u, f.rho, rInf, true, &cuts);
+        const BokehKernel gathered = meshKernel(*f.table, u, f.rho, rInf, false);
+        if (f.cut) {
+            EXPECT_TRUE(cuts) << f.name;
+        }
+        ASSERT_EQ(exact.haloX(), gathered.haloX()) << f.name;
+        ASSERT_EQ(exact.haloY(), gathered.haloY()) << f.name;
+        EXPECT_EQ(exact.tracedQuantised().weights(), gathered.weights()) << f.name;
+        EXPECT_NEAR(kernelSum(gathered), 1., 1e-5) << f.name;
+
+        const KernelMoments e = kernelMoments(exact);
+        const KernelMoments g = kernelMoments(gathered);
+        ASSERT_GT(std::hypot(e.x, e.y), 1.) << f.name << ": the fixture must move the light measurably";
+        const double kept = centroidKept(g, e);
+        EXPECT_GE(kept, 0.95) << f.name;
+        EXPECT_LE(kept, 1.05) << f.name;
+        EXPECT_NEAR(g.spread / e.spread, 1., 0.02) << f.name;
+
+        const BokehKernel coarse = exact.quantised(BokehKernel::kTextureLevels);
+        const KernelMoments c = kernelMoments(coarse);
+        const std::size_t coarseRuns = coarse.runs().size();
+        const std::size_t gatheredRuns = gathered.runs().size();
+        std::printf("%s: centroid (%.3f, %.3f) px, kept %.4f traced, %.4f at %d levels; spread %+.4f, %+.4f; "
+                    "runs %zu traced, %zu at %d levels (x%.2f), exact %zu\n",
+                    f.name, e.x, e.y, kept, centroidKept(c, e), BokehKernel::kTextureLevels, g.spread / e.spread - 1.,
+                    c.spread / e.spread - 1., gatheredRuns, coarseRuns, BokehKernel::kTextureLevels,
+                    coarseRuns ? (double)gatheredRuns / (double)coarseRuns : 0., exact.runs().size());
+    }
+}
+
+namespace {
+// tracedQuantised() as a plain search over every candidate on the whole window, the choice the
+// faster search must make for every kernel.
+struct ReferenceMoments {
+    double x = 0.;
+    double y = 0.;
+    double spread = 0.;
+};
+
+ReferenceMoments
+referenceMoments(const std::vector<float>& weights,
+                 int haloX,
+                 int haloY)
+{
+    const int w = 2 * haloX + 1;
+    double sum = 0., mx = 0., my = 0., mrr = 0.;
+
+    for (int dy = -haloY; dy <= haloY; ++dy) {
+        const float* row = &weights[(std::size_t)(dy + haloY) * w];
+        for (int dx = -haloX; dx <= haloX; ++dx) {
+            const double v = row[dx + haloX];
+            sum += v;
+            mx += v * dx;
+            my += v * dy;
+            mrr += v * ((double)dx * dx + (double)dy * dy);
+        }
+    }
+    ReferenceMoments m;
+    if (sum > 0.) {
+        m.x = mx / sum;
+        m.y = my / sum;
+        m.spread = mrr / sum - m.x * m.x - m.y * m.y;
+    }
+
+    return m;
+}
+
+constexpr int kReferenceHarmonics = 6;
+
+struct ReferenceHarmonics {
+    std::complex<double> h[kReferenceHarmonics + 1];
+    double reach[kReferenceHarmonics + 1] = {};
+};
+
+ReferenceHarmonics
+referenceHarmonics(const std::vector<float>& weights,
+                   int haloX,
+                   int haloY,
+                   double cx,
+                   double cy)
+{
+    const int w = 2 * haloX + 1;
+    ReferenceHarmonics out;
+    double sum = 0.;
+
+    for (int dy = -haloY; dy <= haloY; ++dy) {
+        const float* row = &weights[(std::size_t)(dy + haloY) * w];
+        for (int dx = -haloX; dx <= haloX; ++dx) {
+            const double v = row[dx + haloX];
+            if (v == 0.) {
+                continue;
+            }
+            sum += v;
+            const std::complex<double> z((double)dx - cx, (double)dy - cy);
+            const double r = std::abs(z);
+            std::complex<double> zm = z;
+            double rm = r;
+            for (int m = 2; m <= kReferenceHarmonics; ++m) {
+                zm *= z;
+                rm *= r;
+                out.h[m] += v * zm;
+                out.reach[m] += v * rm;
+            }
+        }
+    }
+    if (sum > 0.) {
+        for (int m = 2; m <= kReferenceHarmonics; ++m) {
+            out.h[m] /= sum;
+            out.reach[m] /= sum;
+        }
+    }
+
+    return out;
+}
+
+std::size_t
+referenceRunCount(const std::vector<float>& weights,
+                  int width)
+{
+    std::size_t n = 0;
+
+    for (std::size_t start = 0; start + width <= weights.size(); start += width) {
+        for (int k = 0; k < width; ++k) {
+            const float v = weights[start + k];
+            if ((v != 0.f) && ((k == 0) || (v != weights[start + k - 1]))) {
+                ++n;
+            }
+        }
+    }
+
+    return n;
+}
+
+std::vector<float>
+referenceOctaveRounded(const std::vector<float>& weights,
+                       float peak,
+                       int steps,
+                       int octaves,
+                       int linear)
+{
+    std::vector<float> out(weights.size(), 0.f);
+    const double linearStep = (double)peak / linear;
+
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const float w = weights[i];
+        if (!(w > 0.f)) {
+            continue;
+        }
+        const int octave = std::clamp(std::ilogb((double)peak / (double)w), 0, octaves);
+        const double step = std::min(linearStep, std::ldexp((double)peak / steps, -(octave + 1)));
+        out[i] = (float)(std::round(w / step) * step);
+    }
+
+    return out;
+}
+
+bool
+referenceNormalise(std::vector<float>* weights)
+{
+    double sum = 0.;
+
+    for (float w : *weights) {
+        sum += w;
+    }
+    if (!(sum > 0.) || !std::isfinite(sum)) {
+        return false;
+    }
+    for (float& w : *weights) {
+        w = (float)(w / sum);
+    }
+
+    return true;
+}
+
+std::vector<float>
+referenceTracedQuantised(const BokehKernel& kernel)
+{
+    const std::vector<float>& weights = kernel.weights();
+    if (kernel.isIdentity()) {
+        return weights;
+    }
+    float peak = 0.f;
+    for (float w : weights) {
+        peak = std::max(peak, w);
+    }
+    if (!(peak > 0.f)) {
+        return weights;
+    }
+    const int haloX = kernel.haloX();
+    const int haloY = kernel.haloY();
+    const int w = kernel.width();
+    const ReferenceMoments exact = referenceMoments(weights, haloX, haloY);
+    const double shiftTolerance = 0.02 * std::hypot(exact.x, exact.y) + 0.02;
+    const double spreadTolerance = 0.015 * exact.spread;
+    const ReferenceHarmonics exactShape = referenceHarmonics(weights, haloX, haloY, exact.x, exact.y);
+    const auto keepsShape = [&](const std::vector<float>& candidate) {
+        const ReferenceHarmonics shape = referenceHarmonics(candidate, haloX, haloY, exact.x, exact.y);
+        for (int m = 2; m <= kReferenceHarmonics; ++m) {
+            if (std::abs(shape.h[m] - exactShape.h[m]) > 0.01 * exactShape.reach[m]) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+    std::vector<float> best = weights;
+    std::size_t bestRuns = referenceRunCount(weights, w);
+    for (const int steps : { 2, 3, 4 }) {
+        for (const int octaves : { 4, 6, 8, 10, 12, 16, 20 }) {
+            std::vector<float> candidate = referenceOctaveRounded(weights, peak, steps, octaves, BokehKernel::kTextureLevels);
+            if (!referenceNormalise(&candidate)) {
+                continue;
+            }
+            const ReferenceMoments m = referenceMoments(candidate, haloX, haloY);
+            if ((std::hypot(m.x - exact.x, m.y - exact.y) > shiftTolerance) || (std::abs(m.spread - exact.spread) > spreadTolerance) || !keepsShape(candidate)) {
+                continue;
+            }
+            const std::size_t runs = referenceRunCount(candidate, w);
+            if (runs < bestRuns) {
+                best = std::move(candidate);
+                bestRuns = runs;
+            }
+            break;
+        }
+    }
+
+    return best;
+}
+} // anonymous namespace
+
+// The rounding of traced kernels searches only the candidates that can change its choice, over the
+// box of their light: across lenses, defocus, field and size it chooses as the whole search does.
+TEST(BokehKernel, TracedQuantisationChoosesAsTheFullSearch)
+{
+    Optics::PupilTerms coma;
+    coma.coma = -0.8;
+    const std::shared_ptr<const LensTrace::LensTable> comaTable = draftDoubleGauss(coma);
+    const std::shared_ptr<const LensTrace::LensTable> phaseTable = draftDoubleGauss(rampPhase(1.));
+    const std::shared_ptr<const LensTrace::LensTable> gaussTable = doubleGauss();
+    ASSERT_TRUE(comaTable != nullptr);
+    ASSERT_TRUE(phaseTable != nullptr);
+    ASSERT_TRUE(gaussTable != nullptr);
+
+    const std::pair<const char*, const LensTrace::LensTable*> tables[] = {
+        { "pupil phase", phaseTable.get() },
+        { "coma", comaTable.get() },
+        { "double gauss", gaussTable.get() },
+    };
+    int compared = 0;
+    int rounded = 0;
+    for (const auto& table : tables) {
+        for (const double u : { -1., -0.5, -0.15, 0.3, 0.9 }) {
+            for (const double rho : { 0., 0.5, 0.8, 1. }) {
+                for (const double rInf : { 6., 20., 48. }) {
+                    for (const bool mesh : { true, false }) {
+                        std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
+                        if (mesh) {
+                            table.second->lookupAtAngle(u, rho, 1, 0.3, lookup.get());
+                        } else {
+                            table.second->lookup(u, rho, 1, lookup.get());
+                        }
+                        BokehTracedParams traced;
+                        traced.fieldX = rho * std::cos(0.3);
+                        traced.fieldY = rho * std::sin(0.3);
+                        traced.beyondFocus = u > 0.;
+                        traced.radiusAtInfinityX = rInf;
+                        traced.radiusAtInfinityY = rInf;
+                        const double r = std::abs(u) * rInf;
+                        const BokehKernel exact = BokehKernel::fromTracedExact(*lookup, r, r, BokehShapeParams(), traced);
+                        const std::vector<float> expected = referenceTracedQuantised(exact);
+                        const BokehKernel chosen = exact.tracedQuantised();
+                        EXPECT_EQ(chosen.haloX(), exact.haloX()) << table.first << " " << u << " " << rho << " " << rInf << " " << mesh;
+                        EXPECT_EQ(chosen.haloY(), exact.haloY()) << table.first << " " << u << " " << rho << " " << rInf << " " << mesh;
+                        EXPECT_TRUE(chosen.weights() == expected) << table.first << " " << u << " " << rho << " " << rInf << " " << mesh;
+                        ++compared;
+                        rounded += (expected != exact.weights()) ? 1 : 0;
+                    }
+                }
+            }
+        }
+    }
+    for (const double radius : { 3., 11.5, 40. }) {
+        BokehShapeParams disc;
+        const BokehKernel exact = BokehKernel::shaped(disc, radius, radius * 0.7);
+        EXPECT_TRUE(exact.tracedQuantised().weights() == referenceTracedQuantised(exact)) << radius;
+    }
+    // The spread must reach kernels the search rounds, not only ones it keeps exact.
+    EXPECT_GT(rounded, 0);
+    std::printf("%d of %d traced kernels rounded\n", rounded, compared);
+}
+
+namespace {
+
+LensAberration
+denseCells()
+{
+    LensAberrationParams params;
+    params.perCell = true;
+    params.cellSize = kLensCellSize;
+    params.coverage = 1.;
+
+    return LensAberration(params, RectI(0, 0, 400, 300), 1., 1., 1.);
+}
+
+BokehRunCache::TracedKey
+denseTestKey(uint64_t table)
+{
+    BokehRunCache::TracedKey key;
+    key.table = table;
+    key.u = -0.5;
+    key.rho = 0.9;
+    key.traced.radiusAtInfinityX = 6.;
+    key.traced.radiusAtInfinityY = 6.;
+
+    return key;
+}
+
+BokehDenseKernel
+oneTap()
+{
+    BokehDenseKernel dense;
+    dense.weights.assign(1, 1.f);
+
+    return dense;
+}
+
+} // anonymous namespace
+
+// A cell's dense kernel is fromTracedExact() of the cell's own lookup, unrounded, with the centre
+// its exact runs give, and Kernel Precision, which only rounds runs, does not change it.
+TEST(TracedDenseKernel, IsFromTracedExactOfTheCellsLookup)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+    const LensAberration cells = denseCells();
+    const TracedLensSettings settings {};
+    const BokehShapeParams shape {};
+    const int group = 1;
+    const int i = 3;
+    const int j = -2;
+    const double u = -0.5;
+    const double radius = 8.;
+    const double infinity = 16.;
+    const int cap = 40;
+    BokehRunCache cache;
+    const BokehRunCache::Dense dense = tracedKernelDense(*table, settings, cells, shape, cache, u, radius, radius, infinity, infinity, cap, cap, group, i, j);
+    ASSERT_TRUE(bool(dense));
+
+    const double stopScale = tracedStopScale(*table, settings);
+    double px = 0.;
+    double py = 0.;
+    cells.cellPosition(i, j, &px, &py);
+    const double frameRadius = std::hypot(px, py);
+    px /= tracedDesqueeze(*table, settings);
+    LensTrace::LobeLookup lobes;
+    lobes.frameRadius = frameRadius;
+    std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
+    if (table->fieldGrid()) {
+        table->lookup(u, px, py, 1, lookup.get(), lobes);
+    } else {
+        table->lookupAtAngle(u, std::min(1., std::hypot(px, py)), 1, std::atan2(py, px), lookup.get(), lobes);
+    }
+    for (double& a : lookup->a) {
+        a *= stopScale;
+    }
+    lookup->shift *= stopScale;
+    BokehShapeParams iris = shape;
+    iris.maskChannel = group;
+    BokehTracedParams traced;
+    traced.character = settings.character;
+    traced.clipSoftness = settings.clipSoftness;
+    traced.fieldX = px;
+    traced.fieldY = py;
+    traced.beyondFocus = false;
+    traced.radiusAtInfinityX = stopScale * infinity;
+    traced.radiusAtInfinityY = stopScale * infinity;
+    traced.maxHaloX = cap;
+    traced.maxHaloY = cap;
+    const BokehKernel exact = BokehKernel::fromTracedExact(*lookup, radius, radius, iris, traced);
+
+    EXPECT_EQ(exact.haloX(), dense->haloX);
+    EXPECT_EQ(exact.haloY(), dense->haloY);
+    EXPECT_TRUE(exact.weights() == dense->weights);
+    const LensCellCentre centre = lensCellCentre(exact.runs(), cap, cap);
+    EXPECT_EQ(centre.x, dense->centre.x);
+    EXPECT_EQ(centre.y, dense->centre.y);
+    EXPECT_EQ(centre.loX, dense->centre.loX);
+    EXPECT_EQ(centre.hiX, dense->centre.hiX);
+    EXPECT_EQ(centre.loY, dense->centre.loY);
+    EXPECT_EQ(centre.hiY, dense->centre.hiY);
+
+    const std::size_t builds = cache.buildCount();
+    TracedLensSettings fast = settings;
+    fast.fastKernels = true;
+    EXPECT_EQ(dense, tracedKernelDense(*table, fast, cells, shape, cache, u, radius, radius, infinity, infinity, cap, cap, group, i, j));
+    EXPECT_EQ(builds, cache.buildCount());
+}
+
+// Tiles asking for one dense kernel at once build it once and all get that build; a dense kernel
+// and the runs of the same key are kept apart.
+TEST(TracedDenseKernel, ConcurrentRequestsBuildOnce)
+{
+    BokehRunCache cache;
+    const BokehRunCache::TracedKey key = denseTestKey(1);
+    std::atomic<int> calls(0);
+    const auto build = [&calls]() {
+        ++calls;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        return oneTap();
+    };
+
+    const int count = 8;
+    std::vector<BokehRunCache::Dense> got(count);
+    std::vector<std::thread> tiles;
+    for (int t = 0; t < count; ++t) {
+        tiles.emplace_back([&, t] {
+            got[t] = cache.tracedDense(BokehShapeParams(), 3., 3., key, build);
+        });
+    }
+    for (std::thread& t : tiles) {
+        t.join();
+    }
+    EXPECT_EQ(1, calls.load());
+    EXPECT_EQ(1u, cache.buildCount());
+    for (const BokehRunCache::Dense& dense : got) {
+        EXPECT_TRUE(bool(dense));
+        EXPECT_EQ(got[0], dense);
+    }
+
+    BokehRunCache::TracedKey other = key;
+    other.table = 2;
+    EXPECT_NE(cache.tracedDense(BokehShapeParams(), 3., 3., other, build), got[0]);
+    other = key;
+    other.traced.fastRounding = !key.traced.fastRounding;
+    EXPECT_EQ(cache.tracedDense(BokehShapeParams(), 3., 3., other, build), got[0]);
+    EXPECT_EQ(2, calls.load());
+
+    const BokehRunCache::Runs runs = cache.tracedRuns(BokehShapeParams(), 3., 3., key, []() {
+        return std::vector<BokehRun>(1, BokehRun());
+    });
+    EXPECT_TRUE(bool(runs));
+    EXPECT_EQ(3u, cache.buildCount());
+    EXPECT_EQ(cache.tracedDense(BokehShapeParams(), 3., 3., key, build), got[0]);
+    EXPECT_EQ(2, calls.load());
+}
+
+// A dense build that throws leaves nothing behind, so that the next request builds again.
+TEST(TracedDenseKernel, AFailedBuildIsNotKept)
+{
+    BokehRunCache cache;
+    const BokehRunCache::TracedKey key = denseTestKey(4);
+    bool threw = false;
+    try {
+        (void)cache.tracedDense(BokehShapeParams(), 3., 3., key, []() -> BokehDenseKernel {
+            throw std::bad_alloc();
+        });
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    EXPECT_TRUE(threw);
+    const BokehRunCache::Dense dense = cache.tracedDense(BokehShapeParams(), 3., 3., key, oneTap);
+    EXPECT_TRUE(bool(dense));
+    EXPECT_EQ(1u, cache.buildCount());
+}
+
+// A request waiting on another's build of its dense kernel returns null once cancelled, while the
+// build goes on and still lands in the cache for the next request.
+TEST(TracedDenseKernel, AWaitingRequestReturnsWhenCancelled)
+{
+    struct Shared {
+        BokehRunCache cache;
+        BokehRunCache::TracedKey key;
+        std::atomic<bool> building { false };
+        std::atomic<bool> release { false };
+        std::atomic<bool> builderDone { false };
+        std::atomic<bool> waiterDone { false };
+        BokehRunCache::Dense built, waited;
+    };
+    const std::shared_ptr<Shared> sh = std::make_shared<Shared>();
+    sh->key = denseTestKey(3);
+
+    // Detached, holding the shared state, so that a hang fails the test instead of blocking it.
+    std::thread([sh] {
+        sh->built = sh->cache.tracedDense(BokehShapeParams(), 3., 3., sh->key, [sh]() {
+            sh->building = true;
+            while (!sh->release.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
+            return oneTap();
+        });
+        sh->builderDone = true;
+    }).detach();
+    const auto until = [](const std::function<bool()>& done) {
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!done() && (std::chrono::steady_clock::now() < deadline)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return done();
+    };
+    Shared* const raw = sh.get();
+    const bool building = until([raw] { return raw->building.load(); });
+    if (building) {
+        std::thread([sh] {
+            const auto rebuild = []() -> BokehDenseKernel {
+                ADD_FAILURE() << "a second build of a kernel already building";
+
+                return oneTap();
+            };
+            sh->waited = sh->cache.tracedDense(BokehShapeParams(), 3., 3., sh->key, rebuild, [] { return true; });
+            sh->waiterDone = true;
+        }).detach();
+    }
+    const bool returned = building && until([raw] { return raw->waiterDone.load(); });
+    sh->release = true;
+    ASSERT_TRUE(building);
+    EXPECT_TRUE(returned) << "the cancelled request still waits on the build";
+    ASSERT_TRUE(until([raw] { return raw->builderDone.load(); }));
+    EXPECT_FALSE(bool(sh->waited));
+    ASSERT_TRUE(bool(sh->built));
+    EXPECT_EQ(sh->cache.tracedDense(BokehShapeParams(), 3., 3., sh->key, oneTap), sh->built);
+    EXPECT_EQ(1u, sh->cache.buildCount());
 }

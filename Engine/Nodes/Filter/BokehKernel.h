@@ -361,6 +361,39 @@ struct BokehTracedParams {
     // y up, pointing the way the position does: the filter's parallax shifts the patch against it.
     double chiefSlopeX = 0.;
     double chiefSlopeY = 0.;
+    // Rounds the weights by quantised(kTextureLevels) instead of tracedQuantised(): fewer gather
+    // runs on a caustic kernel, at the cost of part of its faint tails' shift and spread.
+    bool fastRounding = false;
+};
+
+// The candidates and bounds BokehKernel::tracedQuantised() chooses by; zdefocus_round.slang holds
+// the same numbers.
+namespace BokehTracedRounding {
+// The centroid and spread tracedQuantised() keeps. The floor keeps a near-symmetric kernel, whose
+// centroid barely moves, from demanding unrounded weights for a hundredth of a pixel.
+constexpr double kTracedShiftKept = 0.02;
+constexpr double kTracedShiftFloorPx = 0.02;
+constexpr double kTracedSpreadKept = 0.015;
+// The grid's square steps round a round spot's contours into a fourfold pattern, and an elliptical
+// or lobed one's into others, that the centroid and spread cannot see: rounding is kept to 1% of
+// the m-fold pattern of light all on m spokes at the spot's reach, for each m up to the sixth, so
+// that the faint lobes of a pupil's terms keep their angle rather than turning to the grid's axes.
+constexpr int kTracedHarmonics = 6;
+constexpr double kTracedShapeKept = 0.01;
+
+// Splat noise in a faint spread crosses a fine step on nearly every pixel, so fewer steps can mean
+// fewer runs even where the floor must sit lower.
+constexpr int kTracedStepsPerOctave[] = { 2, 3, 4 };
+constexpr int kTracedOctaves[] = { 4, 6, 8, 10, 12, 16, 20 };
+} // namespace BokehTracedRounding
+
+/**
+ * @brief The candidate tracedQuantised() rounds a kernel by: steps per octave and the octaves of the
+ * floor, both 0 when it leaves the weights unrounded.
+ **/
+struct BokehTracedChoice {
+    int stepsPerOctave = 0;
+    int octaves = 0;
 };
 
 /**
@@ -438,12 +471,36 @@ public:
     BokehKernel quantised(int levels) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief This kernel with its weights rounded for the gather as fromTraced() rounds them. A
+     * traced spot is often a caustic, its peak a hundred times its mean weight, with much of its light
+     * in a wide, faint spread that carries the centroid of coma, a pupil phase or a cat-eye cut; levels
+     * of the peak drop that spread. Each weight is instead rounded to a few steps per octave below the
+     * peak, down to a floor some octaves under it, never coarser than kTextureLevels levels of the
+     * peak, and then the sum is normalised to 1 again: the rounding error is relative, so the faint
+     * spread keeps its light, and the bright octaves keep the spot's shape. Of a few step counts and
+     * floors, the one with the fewest runs that keeps the centroid within 2% of its shift (plus 0.02
+     * px), the spread, the mean squared distance from the centroid, within 1.5%, and each angular
+     * harmonic m = 2 .. 6 about the centroid within 1% of the spot's m-th radial moment is used, or
+     * the weights unrounded when none does. Equal weights stay equal.
+     **/
+    BokehKernel tracedQuantised() const WARN_UNUSED_RETURN;
+
+    /// For tests: the candidate tracedQuantised() picks.
+    BokehTracedChoice tracedChoice() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The nanoseconds the calling thread has spent in fromTraced() rounding traced kernels'
+     * weights, so that a caller timing a build can tell the rounding from the tracing.
+     **/
+    static std::uint64_t tracedRoundingNs() WARN_UNUSED_RETURN;
+
+    /**
      * @brief The kernel of a traced lens at thin-lens radii radiusX and radiusY, in pixels, as the
      * defocus filters gather it. iris's Disc or Blades shape is the stop: it is mapped through the
      * lens's 2x2 map, cut by its rim outline, shifted by its coma and weighted by its radial profile,
      * then by iris's texture (inner ring, catadioptric hole, filter shape; its spherical aberration
-     * and clip are the lens's own here and are ignored) and aperture extras, normalised to sum to 1 and quantised() to
-     * kTextureLevels. traced.character blends the map, shift, rims and profile towards the ideal
+     * and clip are the lens's own here and are ignored) and aperture extras, normalised to sum to 1 and
+     * tracedQuantised(). traced.character blends the map, shift, rims and profile towards the ideal
      * lens; at 0 the kernel is exactly gatherKernel() of iris without its spherical aberration or
      * clip. A map that leaves the kernel under half a pixel gives the single tap.
      * Where lens.useMesh and traced's radii at infinity are set, the lens's spot mesh draws the
@@ -459,6 +516,17 @@ public:
                                   const BokehShapeParams& iris,
                                   const BokehTracedParams& traced,
                                   double* clipped = nullptr) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief fromTraced() before its weights are rounded: normalised to sum to 1 but not tracedQuantised(),
+     * and at character 0 exactly shaped() of iris without its spherical aberration or clip.
+     **/
+    static BokehKernel fromTracedExact(const LensTrace::KernelLookup& lens,
+                                       double radiusX,
+                                       double radiusY,
+                                       const BokehShapeParams& iris,
+                                       const BokehTracedParams& traced,
+                                       double* clipped = nullptr) WARN_UNUSED_RETURN;
 
     /**
      * @brief The mean transmission of filter over the rays of the stop that a lookup at field
@@ -477,12 +545,13 @@ public:
 
     /**
      * @brief The halo, on an axis of thin-lens radius radius in pixels, that holds fromTraced()'s
-     * kernel when the lookup's map and shift over the stop, and its spot mesh scaled by the radius at
-     * infinity, put the light that counts within lensReach pixels of the kernel's centre, the map
-     * and shift relative to radius.
+     * kernel at Lens Character character when the lookup's map and shift over the stop, and its
+     * spot mesh scaled by the radius at infinity, put the light that counts within lensReach pixels
+     * of the kernel's centre, the map and shift relative to radius.
      **/
     static int tracedExtent(double radius,
-                            double lensReach) WARN_UNUSED_RETURN;
+                            double lensReach,
+                            double character) WARN_UNUSED_RETURN;
 
     /**
      * @brief The kernel of an image of width x height values, row 0 at the bottom, its longer side
@@ -540,6 +609,22 @@ private:
 
     // Divides by the sum; false, leaving the kernel as it is, when the sum is not positive.
     bool normalise();
+
+    // fromTraced(), or fromTracedExact() when exact.
+    static BokehKernel buildTraced(const LensTrace::KernelLookup& lens,
+                                   double radiusX,
+                                   double radiusY,
+                                   const BokehShapeParams& iris,
+                                   const BokehTracedParams& traced,
+                                   double* clipped,
+                                   bool exact) WARN_UNUSED_RETURN;
+
+    // The weights as fromTraced() rounds them: quantised() when fast, else tracedQuantised(),
+    // timed into tracedRoundingNs().
+    BokehKernel roundedTraced(bool fast) const WARN_UNUSED_RETURN;
+
+    // tracedQuantised(), setting *choice to the candidate it picks.
+    BokehKernel tracedQuantised(BokehTracedChoice* choice) const WARN_UNUSED_RETURN;
 
     int _haloX = 0;
     int _haloY = 0;

@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <map>
@@ -379,6 +380,24 @@ public:
                                  const RenderScale& /*scale*/) const WARN_UNUSED_RETURN
     {
         return outputRect;
+    }
+
+    /// The device bytes renderGpu() allocates for itself to produce an output rect.
+    typedef std::function<std::uint64_t(const RectI& outputRect)> GpuScratchEstimate;
+
+    /**
+     * @brief What renderGpu() allocates for itself at time and view, beside its input and output images, to produce
+     * any output rect on a device whose scratch buffers hold at most maxScratchBytes, held until the region's strip
+     * is submitted. The strip planner asks it for every strip it tries, so it holds whatever the node needs to answer
+     * without redoing its setup; strips run together then fit the budget before any is recorded. Null, the default,
+     * for none.
+     **/
+    virtual GpuScratchEstimate getGpuScratchEstimate(double /*time*/,
+                                                     ViewIdx /*view*/,
+                                                     const RenderScale& /*scale*/,
+                                                     std::uint64_t /*maxScratchBytes*/) const WARN_UNUSED_RETURN
+    {
+        return GpuScratchEstimate();
     }
 
     /**

@@ -27,9 +27,14 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstdint>
+#include <iterator>
+#include <list>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -413,7 +418,7 @@ shapeWeights(const ShapeTest& test,
 // where there is one. Empty when it has neither.
 struct ApertureExtras {
     Optics::ApertureFrame frame;
-    std::vector<float> transmission;
+    std::shared_ptr<const std::vector<float>> transmission;
     const BokehApertureMap* map = nullptr;
     int channel = 1;
     // The front filter, where the kernel is traced. A stop point's ray crosses the front element at
@@ -429,7 +434,7 @@ struct ApertureExtras {
 
     bool active() const
     {
-        return !transmission.empty() || map || filter;
+        return transmission || map || filter;
     }
 
     void setFilter(const BokehFrontFilter& f,
@@ -470,8 +475,8 @@ struct ApertureExtras {
         const double x = std::min(1., std::max(-1., qx));
         const double y = std::min(1., std::max(-1., qy));
         double v = 1.;
-        if (!transmission.empty()) {
-            v = Optics::sampleApertureAtStop(transmission.data(), frame, x, y);
+        if (transmission) {
+            v = Optics::sampleApertureAtStop(transmission->data(), frame, x, y);
         }
         if (map && (v > 0.)) {
             Optics::ApertureFrame mapFrame;
@@ -486,6 +491,107 @@ struct ApertureExtras {
 
 // Below this share of a sample the disc the extras are drawn in covers, the extras read as clear.
 const float kApertureCoverFloor = 1e-3f;
+
+// What the transmission of p's layers over size x size samples depends on, with p's own size,
+// shape, rotation and image already set aside.
+typedef std::array<uint64_t, 24> ApertureTransmissionKey;
+
+ApertureTransmissionKey
+apertureTransmissionKey(const Optics::ApertureParams& p,
+                        int size)
+{
+    const double values[22] = {
+        p.irisSize,
+        p.irisSoftness,
+        p.gratingStrength,
+        p.gratingDensity,
+        p.gratingLength,
+        p.gratingWidth,
+        p.gratingSoftness,
+        p.scratchesStrength,
+        p.scratchesDensity,
+        p.scratchesLength,
+        p.scratchesWidth,
+        p.scratchesRotation,
+        p.scratchesRotationVariation,
+        p.scratchesSoftness,
+        p.scratchesParallaxX,
+        p.scratchesParallaxY,
+        p.dustStrength,
+        p.dustDensity,
+        p.dustRadius,
+        p.dustSoftness,
+        p.dustParallaxX,
+        p.dustParallaxY,
+    };
+    ApertureTransmissionKey key = {};
+    for (int i = 0; i < 22; ++i) {
+        key[i] = std::bit_cast<uint64_t>(values[i]);
+    }
+    key[22] = (uint64_t)(uint32_t)p.blades;
+    key[23] = (uint64_t)(uint32_t)size;
+
+    return key;
+}
+
+// Every kernel of a frame at one size shares its layers' transmission, and a frame of traced
+// kernels builds thousands: rasterising the dust's specks for each would dominate their build.
+class ApertureTransmissionCache {
+public:
+    static ApertureTransmissionCache& global()
+    {
+        static ApertureTransmissionCache cache;
+
+        return cache;
+    }
+
+    std::shared_ptr<const std::vector<float>> find(const ApertureTransmissionKey& key)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (std::list<Entry>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
+            if (it->key == key) {
+                _entries.splice(_entries.begin(), _entries, it);
+
+                return _entries.front().value;
+            }
+        }
+
+        return std::shared_ptr<const std::vector<float>>();
+    }
+
+    void insert(const ApertureTransmissionKey& key,
+                const std::shared_ptr<const std::vector<float>>& value)
+    {
+        const std::size_t bytes = value->size() * sizeof(float);
+        if (bytes > kBudgetBytes) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (const Entry& e : _entries) {
+            if (e.key == key) {
+                return;
+            }
+        }
+        _entries.push_front(Entry { key, value });
+        _bytes += bytes;
+        while (_bytes > kBudgetBytes) {
+            _bytes -= _entries.back().value->size() * sizeof(float);
+            _entries.pop_back();
+        }
+    }
+
+private:
+    struct Entry {
+        ApertureTransmissionKey key;
+        std::shared_ptr<const std::vector<float>> value;
+    };
+
+    static constexpr std::size_t kBudgetBytes = std::size_t(64) << 20;
+
+    std::mutex _mutex;
+    std::list<Entry> _entries;
+    std::size_t _bytes = 0;
+};
 
 ApertureExtras
 makeApertureExtras(const BokehShapeParams& shape,
@@ -512,28 +618,34 @@ makeApertureExtras(const BokehShapeParams& shape,
     p.softness = 0.;
     p.rotation = 0.;
     p.imageStrength = 0.;
+    extras.frame.width = size;
+    extras.frame.height = size;
+    ApertureTransmissionCache& cache = ApertureTransmissionCache::global();
+    const ApertureTransmissionKey key = apertureTransmissionKey(p, size);
+    extras.transmission = cache.find(key);
+    if (extras.transmission) {
+        return extras;
+    }
     Optics::ApertureParams clear = p;
     clear.gratingStrength = 0.;
     clear.scratchesStrength = 0.;
     clear.dustStrength = 0.;
     clear.irisSize = 1.;
     clear.irisSoftness = 0.;
-    extras.frame.width = size;
-    extras.frame.height = size;
     const std::size_t n = (std::size_t)size * size;
     std::vector<float> masked(n, 0.f);
     std::vector<float> open(n, 0.f);
     const Optics::ApertureImage noImage;
     if (!Optics::rasteriseApertureRows(Optics::buildApertureTables(p, extras.frame, 0, 0), noImage, 0, size, masked.data(), (std::size_t)size)
         || !Optics::rasteriseApertureRows(Optics::buildApertureTables(clear, extras.frame, 0, 0), noImage, 0, size, open.data(), (std::size_t)size)) {
-        extras.transmission.clear();
-
         return extras;
     }
-    extras.transmission.resize(n);
+    std::shared_ptr<std::vector<float>> transmission = std::make_shared<std::vector<float>>(n);
     for (std::size_t i = 0; i < n; ++i) {
-        extras.transmission[i] = (open[i] > kApertureCoverFloor) ? std::min(1.f, std::max(0.f, masked[i] / open[i])) : 1.f;
+        (*transmission)[i] = (open[i] > kApertureCoverFloor) ? std::min(1.f, std::max(0.f, masked[i] / open[i])) : 1.f;
     }
+    extras.transmission = transmission;
+    cache.insert(key, extras.transmission);
 
     return extras;
 }
@@ -1462,6 +1574,397 @@ BokehKernel::quantised(int levels) const
     return kernel;
 }
 
+using namespace BokehTracedRounding;
+
+namespace {
+
+struct WeightMoments {
+    double x = 0.;
+    double y = 0.;
+    double spread = 0.;
+};
+
+// Weights held as rows of a window at offsets (ox + i, oy + j) from the kernel's centre. The
+// rounding only works inside the box of a kernel's nonzero weights: a weight outside it adds nothing
+// to a sum, and the box's weights are taken in the order of the whole window's, so that every sum
+// below comes out to the same bits as over the whole window.
+struct WeightWindow {
+    const float* data = nullptr;
+    int stride = 0;
+    int columns = 0;
+    int rows = 0;
+    int ox = 0;
+    int oy = 0;
+
+    const float* row(int j) const
+    {
+        return data + (std::size_t)j * stride;
+    }
+};
+
+WeightMoments
+weightMoments(const WeightWindow& weights)
+{
+    double sum = 0., mx = 0., my = 0., mrr = 0.;
+
+    for (int j = 0; j < weights.rows; ++j) {
+        const float* row = weights.row(j);
+        const int dy = weights.oy + j;
+        for (int i = 0; i < weights.columns; ++i) {
+            const double v = row[i];
+            const int dx = weights.ox + i;
+            sum += v;
+            mx += v * dx;
+            my += v * dy;
+            mrr += v * ((double)dx * dx + (double)dy * dy);
+        }
+    }
+    WeightMoments m;
+    if (sum > 0.) {
+        m.x = mx / sum;
+        m.y = my / sum;
+        m.spread = mrr / sum - m.x * m.x - m.y * m.y;
+    }
+
+    return m;
+}
+
+// The angular harmonics m = 2 .. kTracedHarmonics of weights about (cx, cy), of the weights
+// normalised to sum to 1: h[m] sums w z^m, reach[m] sums w |z|^m, when withReach.
+struct WeightHarmonics {
+    std::complex<double> h[kTracedHarmonics + 1];
+    double reach[kTracedHarmonics + 1] = {};
+};
+
+WeightHarmonics
+weightHarmonics(const WeightWindow& weights,
+                double cx,
+                double cy,
+                bool withReach)
+{
+    WeightHarmonics out;
+    double sum = 0.;
+
+    for (int j = 0; j < weights.rows; ++j) {
+        const float* row = weights.row(j);
+        const int dy = weights.oy + j;
+        for (int i = 0; i < weights.columns; ++i) {
+            const double v = row[i];
+            if (v == 0.) {
+                continue;
+            }
+            const int dx = weights.ox + i;
+            sum += v;
+            const std::complex<double> z((double)dx - cx, (double)dy - cy);
+            std::complex<double> zm = z;
+            if (withReach) {
+                const double r = std::abs(z);
+                double rm = r;
+                for (int m = 2; m <= kTracedHarmonics; ++m) {
+                    zm *= z;
+                    rm *= r;
+                    out.h[m] += v * zm;
+                    out.reach[m] += v * rm;
+                }
+            } else {
+                for (int m = 2; m <= kTracedHarmonics; ++m) {
+                    zm *= z;
+                    out.h[m] += v * zm;
+                }
+            }
+        }
+    }
+    if (sum > 0.) {
+        for (int m = 2; m <= kTracedHarmonics; ++m) {
+            out.h[m] /= sum;
+            out.reach[m] /= sum;
+        }
+    }
+
+    return out;
+}
+
+// The runs BokehKernel::runs() would give for the weights, none of them in the window's margin.
+std::size_t
+runCount(const WeightWindow& weights)
+{
+    std::size_t n = 0;
+
+    for (int j = 0; j < weights.rows; ++j) {
+        const float* row = weights.row(j);
+        for (int k = 0; k < weights.columns; ++k) {
+            const float v = row[k];
+            if ((v != 0.f) && ((k == 0) || (v != row[k - 1]))) {
+                ++n;
+            }
+        }
+    }
+
+    return n;
+}
+
+// The octave of weight w under peak, as octaveRounded() steps it before clamping.
+int
+weightOctave(float peak,
+             float w)
+{
+    return std::ilogb((double)peak / (double)w);
+}
+
+// Each weight rounded to steps steps per octave below peak, the octave of weights more than octaves
+// octaves under it taking the steps of the last. No step is coarser than linear's: the moments the
+// choice checks see a spot's shape only to its sixth harmonic, and a few steps across its bright
+// octaves band a lobed or elliptical spot into contours the grid squares off.
+std::vector<float>
+octaveRounded(const WeightWindow& weights,
+              float peak,
+              int steps,
+              int octaves,
+              int linear)
+{
+    std::vector<float> out((std::size_t)weights.columns * weights.rows, 0.f);
+    const double linearStep = (double)peak / linear;
+
+    for (int j = 0; j < weights.rows; ++j) {
+        const float* row = weights.row(j);
+        float* dst = &out[(std::size_t)j * weights.columns];
+        for (int i = 0; i < weights.columns; ++i) {
+            const float w = row[i];
+            if (!(w > 0.f)) {
+                continue;
+            }
+            const int octave = std::clamp(weightOctave(peak, w), 0, octaves);
+            const double step = std::min(linearStep, std::ldexp((double)peak / steps, -(octave + 1)));
+            dst[i] = (float)(std::round(w / step) * step);
+        }
+    }
+
+    return out;
+}
+
+// Divides octaveRounded() weights by their sum, which is exact so that the device, summing in another
+// order, normalises to the same bits. Each rounded weight is a float no finer than peak * 2^-46, so
+// in units of 2^-48 of peak's binade every weight is an integer below 2^50.
+bool
+normaliseRounded(std::vector<float>* weights,
+                 float peak)
+{
+    const int peakBinade = std::max(1, (int)((std::bit_cast<std::uint32_t>(peak) >> 23) & 0xFFu));
+    unsigned __int128 units = 0;
+
+    for (float w : *weights) {
+        if (!(w > 0.f)) {
+            continue;
+        }
+        const std::uint32_t bits = std::bit_cast<std::uint32_t>(w);
+        const int binade = (int)((bits >> 23) & 0xFFu);
+        const std::uint32_t mantissa = (bits & 0x7FFFFFu) | ((binade > 0) ? 0x800000u : 0u);
+        const int shift = std::min(71, std::max(1, binade) - peakBinade + 25);
+        if (shift >= 0) {
+            units += (unsigned __int128)mantissa << shift;
+        } else if (shift > -32) {
+            units += mantissa >> -shift;
+        }
+    }
+    if (units == 0) {
+        return false;
+    }
+    const double sum = std::ldexp((double)units, peakBinade - 127 - 48);
+    if (!(sum > 0.) || !std::isfinite(sum)) {
+        return false;
+    }
+    for (float& w : *weights) {
+        w = (float)(w / sum);
+    }
+
+    return true;
+}
+thread_local std::uint64_t tracedRoundingNsOnThread = 0;
+
+} // anonymous namespace
+
+std::uint64_t
+BokehKernel::tracedRoundingNs()
+{
+    return tracedRoundingNsOnThread;
+}
+
+BokehKernel
+BokehKernel::roundedTraced(bool fast) const
+{
+    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    BokehKernel rounded = fast ? quantised(kTextureLevels) : tracedQuantised();
+    tracedRoundingNsOnThread += (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count();
+
+    return rounded;
+}
+
+BokehKernel
+BokehKernel::tracedQuantised() const
+{
+    return tracedQuantised(nullptr);
+}
+
+BokehTracedChoice
+BokehKernel::tracedChoice() const
+{
+    BokehTracedChoice choice;
+    (void)tracedQuantised(&choice);
+
+    return choice;
+}
+
+BokehKernel
+BokehKernel::tracedQuantised(BokehTracedChoice* choice) const
+{
+    if (choice) {
+        *choice = BokehTracedChoice();
+    }
+    if (isIdentity()) {
+        return *this;
+    }
+    const int w = width();
+    const int h = 2 * _haloY + 1;
+    float peak = 0.f;
+    int x0 = w;
+    int x1 = -1;
+    int y0 = h;
+    int y1 = -1;
+    for (int y = 0; y < h; ++y) {
+        const float* row = &_weights[(std::size_t)y * w];
+        for (int x = 0; x < w; ++x) {
+            const float v = row[x];
+            peak = std::max(peak, v);
+            if (v != 0.f) {
+                x0 = std::min(x0, x);
+                x1 = std::max(x1, x);
+                y0 = std::min(y0, y);
+                y1 = std::max(y1, y);
+            }
+        }
+    }
+    if (!(peak > 0.f)) {
+        return *this;
+    }
+    WeightWindow box;
+    box.data = &_weights[(std::size_t)y0 * w + x0];
+    box.stride = w;
+    box.columns = x1 - x0 + 1;
+    box.rows = y1 - y0 + 1;
+    box.ox = x0 - _haloX;
+    box.oy = y0 - _haloY;
+    const auto boxOf = [&box](const std::vector<float>& weights) {
+        WeightWindow out = box;
+        out.data = weights.data();
+        out.stride = box.columns;
+
+        return out;
+    };
+
+    // Past the deepest octave of the weights a longer ladder of octaves rounds them the same way, so
+    // the candidates after the first that reaches it repeat it and cannot change the choice.
+    int deepest = 0;
+    for (int j = 0; j < box.rows; ++j) {
+        const float* row = box.row(j);
+        for (int i = 0; i < box.columns; ++i) {
+            if (row[i] > 0.f) {
+                deepest = std::max(deepest, std::clamp(weightOctave(peak, row[i]), 0, kTracedOctaves[std::size(kTracedOctaves) - 1]));
+            }
+        }
+    }
+    int ladders = 0;
+    while (ladders < (int)std::size(kTracedOctaves)) {
+        if (kTracedOctaves[ladders++] >= deepest) {
+            break;
+        }
+    }
+
+    const WeightMoments exact = weightMoments(box);
+    const double shiftTolerance = kTracedShiftKept * std::hypot(exact.x, exact.y) + kTracedShiftFloorPx;
+    const double spreadTolerance = kTracedSpreadKept * exact.spread;
+    const WeightHarmonics exactShape = weightHarmonics(box, exact.x, exact.y, true);
+    const auto keeps = [&](const std::vector<float>& weights) {
+        const WeightWindow window = boxOf(weights);
+        const WeightMoments m = weightMoments(window);
+        if ((std::hypot(m.x - exact.x, m.y - exact.y) > shiftTolerance) || (std::abs(m.spread - exact.spread) > spreadTolerance)) {
+            return false;
+        }
+        const WeightHarmonics shape = weightHarmonics(window, exact.x, exact.y, false);
+        for (int m = 2; m <= kTracedHarmonics; ++m) {
+            if (std::abs(shape.h[m] - exactShape.h[m]) > kTracedShapeKept * exactShape.reach[m]) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    struct Candidate {
+        bool made = false;
+        bool normalised = false;
+        std::vector<float> weights;
+        std::size_t runs = 0;
+    };
+    std::vector<float> best;
+    std::size_t bestRuns = runCount(box);
+    for (const int steps : kTracedStepsPerOctave) {
+        Candidate candidates[std::size(kTracedOctaves)];
+        const auto make = [&](int i) -> const Candidate& {
+            Candidate& c = candidates[i];
+            if (!c.made) {
+                c.made = true;
+                c.weights = octaveRounded(box, peak, steps, kTracedOctaves[i], kTextureLevels);
+                c.normalised = normaliseRounded(&c.weights, peak);
+                if (c.normalised) {
+                    c.runs = runCount(boxOf(c.weights));
+                }
+            }
+
+            return c;
+        };
+        // The first candidate of a ladder that keeps the shape ends it, and is chosen only with fewer
+        // runs than the best so far: one with no fewer matters only as the end of the ladder, which
+        // needs its checks only while a later candidate could still be chosen.
+        for (int i = 0; i < ladders; ++i) {
+            const Candidate& c = make(i);
+            if (!c.normalised) {
+                continue;
+            }
+            if (c.runs >= bestRuns) {
+                bool later = false;
+                for (int j = i + 1; (j < ladders) && !later; ++j) {
+                    const Candidate& next = make(j);
+                    later = next.normalised && (next.runs < bestRuns);
+                }
+                if (!later) {
+                    break;
+                }
+            }
+            if (!keeps(c.weights)) {
+                continue;
+            }
+            if (c.runs < bestRuns) {
+                best = std::move(candidates[i].weights);
+                bestRuns = c.runs;
+                if (choice) {
+                    choice->stepsPerOctave = steps;
+                    choice->octaves = kTracedOctaves[i];
+                }
+            }
+            break;
+        }
+    }
+    if (best.empty()) {
+        return *this;
+    }
+    std::vector<float> out(_weights.size(), 0.f);
+    for (int j = 0; j < box.rows; ++j) {
+        std::copy(&best[(std::size_t)j * box.columns], &best[(std::size_t)j * box.columns] + box.columns, &out[(std::size_t)(y0 + j) * w + x0]);
+    }
+
+    return BokehKernel(_haloX, _haloY, std::move(out));
+}
+
 BokehKernel
 BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
                         double radiusX,
@@ -1469,6 +1972,29 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
                         const BokehShapeParams& iris,
                         const BokehTracedParams& traced,
                         double* clipped)
+{
+    return buildTraced(lens, radiusX, radiusY, iris, traced, clipped, false);
+}
+
+BokehKernel
+BokehKernel::fromTracedExact(const LensTrace::KernelLookup& lens,
+                             double radiusX,
+                             double radiusY,
+                             const BokehShapeParams& iris,
+                             const BokehTracedParams& traced,
+                             double* clipped)
+{
+    return buildTraced(lens, radiusX, radiusY, iris, traced, clipped, true);
+}
+
+BokehKernel
+BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
+                         double radiusX,
+                         double radiusY,
+                         const BokehShapeParams& iris,
+                         const BokehTracedParams& traced,
+                         double* clipped,
+                         bool exact)
 {
     if (clipped) {
         *clipped = 0.;
@@ -1488,7 +2014,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         plain.filterSlopeX = traced.chiefSlopeX;
         plain.filterSlopeY = traced.chiefSlopeY;
 
-        return gatherKernel(plain, radiusX, radiusY);
+        return exact ? shaped(plain, radiusX, radiusY) : gatherKernel(plain, radiusX, radiusY);
     }
     plain.frontFilter = BokehFrontFilter();
     if (!std::isfinite(radiusX) || !std::isfinite(radiusY)) {
@@ -1601,7 +2127,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
             return BokehKernel();
         }
 
-        return kernel.quantised(kTextureLevels);
+        return exact ? kernel : kernel.roundedTraced(traced.fastRounding);
     }
     // The lens's map relative to the ideal lens, whose stop image is the iris as drawn; the stop's
     // inversion through focus is folded into the sign of the rims' side, o.
@@ -1737,8 +2263,8 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         return BokehKernel();
     }
 
-    return kernel.quantised(kTextureLevels);
-} // BokehKernel::fromTraced
+    return exact ? kernel : kernel.roundedTraced(traced.fastRounding);
+} // BokehKernel::buildTraced
 
 double
 BokehKernel::frontFilterMean(const LensTrace::KernelLookup& lens,
@@ -1794,11 +2320,26 @@ BokehKernel::frontFilterMean(const LensTrace::KernelLookup& lens,
 
 int
 BokehKernel::tracedExtent(double radius,
-                          double lensReach)
+                          double lensReach,
+                          double character)
 {
-    // fromTraced() blends each point between the ideal lens's, over the stop's square on a mesh,
-    // and the lens's; its thin-line fix widens the map by up to kTracedMinThickness.
-    const double reach = std::max(std::sqrt(2.) * std::abs(finiteOr(radius, 0.)), std::abs(finiteOr(lensReach, kMaxRadius)));
+    // A stop point s, |s| <= 1, lands at (1 - ch) r s plus ch times its lens offset. A map's offset
+    // is within lensReach for every s. A mesh's is not: below full character the rims cut less, and
+    // the vignetted rays they let through can land far out, so the lens's reach only holds its
+    // offsets at ch to within lensReach (1 - (1 - ch) / sqrt(2)) / ch (see meshEnergyReach()).
+    // That factor is above 1 below full character, so the blend of the two reaches is no bound
+    // there. The thin-line fix widens a map by up to kTracedMinThickness.
+    const double ch = clamp01(character, 1.);
+    const double r = std::abs(finiteOr(radius, 0.));
+    const double lens = std::abs(finiteOr(lensReach, kMaxRadius));
+    double reach;
+    if (ch <= 0.) {
+        reach = std::sqrt(2.) * r;
+    } else if (ch >= 1.) {
+        reach = lens;
+    } else {
+        reach = (1. - ch) * r + (1. - (1. - ch) / std::sqrt(2.)) * lens;
+    }
 
     return (int)std::ceil(std::min(kMaxRadius, reach) + kTracedMinThickness);
 }

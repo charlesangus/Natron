@@ -205,6 +205,11 @@ public:
     // A scratch request was refused for lack of device memory, which node code reports only as a failure to record.
     bool ranOutOfMemory() const { return outOfMemory_; }
 
+    // Node code that refuses to record because its work over this region would not fit the device, but would over
+    // fewer rows, says so before it reports the failure; the region then runs again as shorter strips.
+    void reportRegionTooLarge() { regionTooLarge_ = true; }
+    bool regionTooLarge() const { return regionTooLarge_; }
+
     // The largest buffer a dispatch binds: the device's maxStorageBufferRange, or the cap of
     // setMaxStorageBufferBytesForTests() when smaller. A dispatch binding a larger buffer fails.
     uint64_t maxStorageBufferBytes() const;
@@ -231,6 +236,10 @@ public:
     // Records a write of `data` into dst at `offset`, visible to later dispatches and, on a raster context,
     // to later draws. Both offset and size must be multiples of 4, and the size at most 65536 bytes.
     GpuStatus updateBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::span<const std::byte> data);
+
+    // As updateBuffer(), for data of any size: copies it into a staging buffer the context holds and records one copy
+    // from it, ordered and made visible as copyBuffer() is, rather than one write and barrier per 65536 bytes.
+    GpuStatus uploadBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::span<const std::byte> data);
 
     // The halves, on the context's own family, of the ownership transfers of uploads and downloads made with
     // ComputeHandoff::Record and StreamOptions::family set to handoffFamily(); the range must match the
@@ -300,8 +309,13 @@ public:
     GpuStatus chargeWork(uint64_t work);
 
     // The work a command buffer holds before chargeWork() ends it: what the device was last seen to finish in about
-    // a tenth of a second, or setBatchWorkForTests().
+    // a tenth of a second but no less than setBatchWorkFloor(), or setBatchWorkForTests().
     uint64_t batchWork() const;
+
+    // Raises this context's batchWork() to at least `work`, for a recording whose work would otherwise end more
+    // command buffers than their submits and fence waits are worth; 0 removes it. setBatchWorkForTests() still wins.
+    void setBatchWorkFloor(uint64_t work) { batchWorkFloor_ = work; }
+    uint64_t batchWorkFloor() const { return batchWorkFloor_; }
 
     // The most work any one of the context's command buffers holds so far. Submitting forgets the buffers.
     uint64_t largestBatch() const;
@@ -426,11 +440,13 @@ private:
     GpuBuffer* accelScratch_ = nullptr;
     std::vector<FinishedBatch> finished_;
     uint64_t work_ = 0;
+    uint64_t batchWorkFloor_ = 0;
     // Barriers name the conditional-rendering stage only where the device and the queue support it.
     bool conditionalStages() const;
 
     bool open_ = false;
     bool outOfMemory_ = false;
+    bool regionTooLarge_ = false;
     // The work was handed to the device to retire, which ends the registry's recording for it.
     bool retired_ = false;
 

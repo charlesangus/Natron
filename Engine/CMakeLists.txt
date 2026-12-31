@@ -495,6 +495,7 @@ target_include_directories(NatronEngine
         ../libs/Eigen3
         ../libs/SequenceParsing
         ../libs/xxhash
+        ../libs/pocketfft
         ${X11_INCLUDE_DIR}
         # ncnn's exported target only adds include/ncnn, and the sources include <ncnn/...>.
         ${NATRON_NCNN_ROOT}/include

@@ -693,36 +693,43 @@ tracedKernelCaps(const LensTrace::LensTable* table,
                  int* capY)
 {
     if (!table) {
-        *capX = BokehKernel::tracedExtent(radiusX, maxRadius);
-        *capY = BokehKernel::tracedExtent(radiusY, maxRadius);
+        // Whatever the character, a lens's reach could be as wide as maxRadius.
+        *capX = BokehKernel::tracedExtent(radiusX, maxRadius, 1.);
+        *capY = BokehKernel::tracedExtent(radiusY, maxRadius, 1.);
 
         return;
     }
     const double stopScale = tracedStopScale(*table, settings);
-    // Past a radius cap a mesh still scales with u.
-    const double a = std::abs(u);
-    *capX = BokehKernel::tracedExtent(radiusX, stopScale * table->reach(std::max(std::abs(radiusX), a * infX), infX));
-    *capY = BokehKernel::tracedExtent(radiusY, stopScale * table->reach(std::max(std::abs(radiusY), a * infY), infY));
+    *capX = BokehKernel::tracedExtent(radiusX, stopScale * table->reach(u, radiusX, infX), settings.character);
+    *capY = BokehKernel::tracedExtent(radiusY, stopScale * table->reach(u, radiusY, infY), settings.character);
 }
 
-BokehRunCache::Runs
-tracedKernelRuns(const LensTrace::LensTable& table,
-                 const TracedLensSettings& settings,
-                 const LensAberration& lens,
-                 const BokehShapeParams& mapShape,
-                 BokehRunCache& cache,
-                 double u,
-                 double radiusX,
-                 double radiusY,
-                 double infX,
-                 double infY,
-                 int capX,
-                 int capY,
-                 int group,
-                 int i,
-                 int j,
-                 const std::function<bool()>& cancelled)
+namespace {
+
+// What a traced kernel of a cell and group is keyed and looked up by, shared by its runs and its
+// dense weights.
+struct TracedRequest {
+    BokehShapeParams shape;
+    BokehRunCache::TracedKey key;
+    LensTrace::LobeLookup lobes;
+    double coverage = 1.;
+};
+
+TracedRequest
+tracedRequest(const LensTrace::LensTable& table,
+              const TracedLensSettings& settings,
+              const LensAberration& lens,
+              const BokehShapeParams& mapShape,
+              double u,
+              double infX,
+              double infY,
+              int capX,
+              int capY,
+              int group,
+              int i,
+              int j)
 {
+    TracedRequest request;
     const double stopScale = tracedStopScale(table, settings);
     const double desqueeze = tracedDesqueeze(table, settings);
     double px = 0.;
@@ -731,15 +738,16 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     const double frameRadius = std::hypot(px, py);
     px /= desqueeze;
 
-    BokehShapeParams shape = mapShape;
-    shape.maskChannel = std::clamp(group, 0, 3);
-    shape.frontFilter = BokehFrontFilter();
+    request.shape = mapShape;
+    request.shape.maskChannel = std::clamp(group, 0, 3);
+    request.shape.frontFilter = BokehFrontFilter();
 
-    BokehRunCache::TracedKey key;
+    BokehRunCache::TracedKey& key = request.key;
     key.table = table.serial();
     key.channel = (table.params().colour && (group < 3)) ? std::max(0, group) : 1;
     key.u = u;
-    const double coverage = lens.coverage();
+    request.coverage = lens.coverage();
+    const double coverage = request.coverage;
     key.rho = std::min(std::max(1., coverage), coverage * std::hypot(px, py));
     key.stopScale = stopScale;
     const Optics::PupilTerms& terms = table.params().terms;
@@ -766,6 +774,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     traced.maxHaloX = capX;
     traced.maxHaloY = capY;
     traced.flipInternals = settings.flipInternals;
+    traced.fastRounding = settings.fastKernels;
     traced.frontFilter = settings.frontFilter;
     if (traced.frontFilter.active()) {
         tracedChiefSlope(table, coverage, px, py, &traced.chiefSlopeX, &traced.chiefSlopeY);
@@ -773,27 +782,270 @@ tracedKernelRuns(const LensTrace::LensTable& table,
 
     // The flip turns the kernel half around after the lookup; the lobes are placed so that they
     // end at their angle on the sensor.
-    LensTrace::LobeLookup lobes;
-    lobes.frameRadius = frameRadius;
-    lobes.halfTurn = settings.flipInternals;
-    const auto build = [&table, &shape, &key, &lobes, radiusX, radiusY, coverage]() {
-        // Some tens of kilobytes of mesh, too much for a pool thread's stack.
-        std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
-        if (table.fieldGrid()) {
-            table.lookup(key.u, coverage * key.traced.fieldX, coverage * key.traced.fieldY, key.channel, lookup.get(), lobes);
-        } else {
-            table.lookupAtAngle(key.u, key.rho, key.channel, std::atan2(key.traced.fieldY, key.traced.fieldX), lookup.get(), lobes);
-        }
-        for (double& a : lookup->a) {
-            a *= key.stopScale;
-        }
-        lookup->shift *= key.stopScale;
+    request.lobes.frameRadius = frameRadius;
+    request.lobes.halfTurn = settings.flipInternals;
 
-        return BokehKernel::fromTraced(*lookup, radiusX, radiusY, shape, key.traced).runs();
+    return request;
+} // tracedRequest
+
+// The table's lookup for request, scaled to its stop. Some tens of kilobytes of mesh, too much
+// for a pool thread's stack.
+std::unique_ptr<LensTrace::KernelLookup>
+tracedLookup(const LensTrace::LensTable& table,
+             const TracedRequest& request)
+{
+    const BokehRunCache::TracedKey& key = request.key;
+    std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
+    if (table.fieldGrid()) {
+        table.lookup(key.u, request.coverage * key.traced.fieldX, request.coverage * key.traced.fieldY, key.channel, lookup.get(), request.lobes);
+    } else {
+        table.lookupAtAngle(key.u, key.rho, key.channel, std::atan2(key.traced.fieldY, key.traced.fieldX), lookup.get(), request.lobes);
+    }
+    for (double& a : lookup->a) {
+        a *= key.stopScale;
+    }
+    lookup->shift *= key.stopScale;
+
+    return lookup;
+}
+
+} // anonymous namespace
+
+BokehRunCache::Runs
+tracedKernelRuns(const LensTrace::LensTable& table,
+                 const TracedLensSettings& settings,
+                 const LensAberration& lens,
+                 const BokehShapeParams& mapShape,
+                 BokehRunCache& cache,
+                 double u,
+                 double radiusX,
+                 double radiusY,
+                 double infX,
+                 double infY,
+                 int capX,
+                 int capY,
+                 int group,
+                 int i,
+                 int j,
+                 const std::function<bool()>& cancelled)
+{
+    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
+    const auto build = [&table, &request, radiusX, radiusY]() {
+        return BokehKernel::fromTraced(*tracedLookup(table, request), radiusX, radiusY, request.shape, request.key.traced).runs();
     };
 
-    return cache.tracedRuns(shape, radiusX, radiusY, key, build, cancelled);
+    return cache.tracedRuns(request.shape, radiusX, radiusY, request.key, build, cancelled);
 } // tracedKernelRuns
+
+BokehRunCache::Dense
+tracedKernelDense(const LensTrace::LensTable& table,
+                  const TracedLensSettings& settings,
+                  const LensAberration& lens,
+                  const BokehShapeParams& mapShape,
+                  BokehRunCache& cache,
+                  double u,
+                  double radiusX,
+                  double radiusY,
+                  double infX,
+                  double infY,
+                  int capX,
+                  int capY,
+                  int group,
+                  int i,
+                  int j,
+                  const std::function<bool()>& cancelled)
+{
+    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
+    const auto build = [&table, &request, radiusX, radiusY, capX, capY]() {
+        const BokehKernel kernel = BokehKernel::fromTracedExact(*tracedLookup(table, request), radiusX, radiusY, request.shape, request.key.traced);
+        BokehDenseKernel dense;
+        dense.haloX = kernel.haloX();
+        dense.haloY = kernel.haloY();
+        dense.weights = kernel.weights();
+        dense.centre = lensCellCentre(kernel.runs(), capX, capY);
+
+        return dense;
+    };
+
+    return cache.tracedDense(request.shape, radiusX, radiusY, request.key, build, cancelled);
+} // tracedKernelDense
+
+BokehTracedChoice
+tracedKernelChoice(const LensTrace::LensTable& table,
+                   const TracedLensSettings& settings,
+                   const LensAberration& lens,
+                   const BokehShapeParams& mapShape,
+                   double u,
+                   double radiusX,
+                   double radiusY,
+                   double infX,
+                   double infY,
+                   int capX,
+                   int capY,
+                   int group,
+                   int i,
+                   int j)
+{
+    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
+
+    return BokehKernel::fromTracedExact(*tracedLookup(table, request), radiusX, radiusY, request.shape, request.key.traced).tracedChoice();
+}
+
+namespace {
+
+TracedGpuQuery
+requestGpuQuery(const TracedRequest& request)
+{
+    const BokehRunCache::TracedKey& key = request.key;
+    const BokehTracedParams& traced = key.traced;
+    TracedGpuQuery q;
+    q.shape = request.shape;
+    q.traced = traced;
+    const double angle = std::atan2(traced.fieldY, traced.fieldX);
+    q.query[0] = (float)key.u;
+    q.query[1] = (float)key.rho;
+    q.query[2] = (float)std::cos(angle);
+    q.query[3] = (float)std::sin(angle);
+    q.query[4] = (float)(request.coverage * traced.fieldX);
+    q.query[5] = (float)(request.coverage * traced.fieldY);
+    q.query[6] = (float)key.channel;
+    q.query[7] = (float)key.stopScale;
+    q.query[8] = (float)request.lobes.frameRadius;
+    q.query[9] = request.lobes.halfTurn ? 1.f : 0.f;
+    q.query[10] = (float)traced.fieldX;
+    q.query[11] = (float)traced.fieldY;
+    q.query[12] = (float)traced.chiefSlopeX;
+    q.query[13] = (float)traced.chiefSlopeY;
+
+    return q;
+} // requestGpuQuery
+
+uint64_t
+requestMeshSamplesBound(const LensTrace::LensTable& table,
+                        const TracedRequest& request,
+                        double radiusX,
+                        double radiusY)
+{
+    const BokehTracedParams& traced = request.key.traced;
+    const double ch = std::isfinite(traced.character) ? std::clamp(traced.character, 0., 1.) : 1.;
+    const double ix = std::isfinite(traced.radiusAtInfinityX) ? traced.radiusAtInfinityX : 0.;
+    const double iy = std::isfinite(traced.radiusAtInfinityY) ? traced.radiusAtInfinityY : 0.;
+    if (!(ch > 0.) || !(ix > 0.) || !(iy > 0.) || !std::isfinite(radiusX) || !std::isfinite(radiusY)) {
+        return 0;
+    }
+    const std::unique_ptr<LensTrace::KernelLookup> lookup = tracedLookup(table, request);
+    if (!lookup->useMesh) {
+        return 0;
+    }
+    const int n = std::clamp(lookup->meshSize, 2, LensTrace::TracedKernel::kMeshMax);
+    const double step = 2. / (n - 1);
+    double c = 1.;
+    double s = 0.;
+    const double field = std::hypot(std::isfinite(traced.fieldX) ? traced.fieldX : 0., std::isfinite(traced.fieldY) ? traced.fieldY : 0.);
+    if (field > 1e-9) {
+        c = traced.fieldX / field;
+        s = traced.fieldY / field;
+    }
+    const double o = traced.beyondFocus ? -1. : 1.;
+    const double rx = std::abs(radiusX);
+    const double ry = std::abs(radiusY);
+    std::vector<double> vx((std::size_t)n * n);
+    std::vector<double> vy((std::size_t)n * n);
+    for (int b = 0; b < n; ++b) {
+        for (int a = 0; a < n; ++a) {
+            const std::size_t v = (std::size_t)b * n + a;
+            const double mx = lookup->mesh[2 * v];
+            const double my = lookup->mesh[2 * v + 1];
+            const double sx = -1. + a * step;
+            const double sy = -1. + b * step;
+            vx[v] = (1. - ch) * rx * o * (c * sx - s * sy) + ch * ix * (c * mx - s * my);
+            vy[v] = (1. - ch) * ry * o * (s * sx + c * sy) + ch * iy * (s * mx + c * my);
+        }
+    }
+    // The device scales the vertices down past its largest radius, which only shortens the edges,
+    // and counts in float: the slack covers its rounding.
+    uint64_t samples = 0;
+    for (int b = 0; b + 1 < n; ++b) {
+        for (int a = 0; a + 1 < n; ++a) {
+            const std::size_t corners[4] = { (std::size_t)b * n + a, (std::size_t)b * n + a + 1, (std::size_t)(b + 1) * n + a, (std::size_t)(b + 1) * n + a + 1 };
+            double edge = 0.;
+            for (int p = 0; p < 4; ++p) {
+                for (int q = p + 1; q < 4; ++q) {
+                    edge = std::max(edge, std::hypot(vx[corners[p]] - vx[corners[q]], vy[corners[p]] - vy[corners[q]]));
+                }
+            }
+            if (std::isfinite(edge)) {
+                const double m = std::min(1024., std::max(1., std::ceil(edge / 0.5 * (1. + 1e-4) + 1e-3)));
+                samples += (uint64_t)m * (uint64_t)m;
+            }
+        }
+    }
+
+    return samples;
+} // requestMeshSamplesBound
+
+} // anonymous namespace
+
+TracedGpuQuery
+tracedGpuQuery(const LensTrace::LensTable& table,
+               const TracedLensSettings& settings,
+               const LensAberration& lens,
+               const BokehShapeParams& mapShape,
+               double u,
+               double infX,
+               double infY,
+               int capX,
+               int capY,
+               int group,
+               int i,
+               int j)
+{
+    return requestGpuQuery(tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j));
+}
+
+uint64_t
+tracedMeshSamplesBound(const LensTrace::LensTable& table,
+                       const TracedLensSettings& settings,
+                       const LensAberration& lens,
+                       const BokehShapeParams& mapShape,
+                       double u,
+                       double radiusX,
+                       double radiusY,
+                       double infX,
+                       double infY,
+                       int capX,
+                       int capY,
+                       int group,
+                       int i,
+                       int j)
+{
+    return requestMeshSamplesBound(table, tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j), radiusX, radiusY);
+}
+
+TracedGpuQuery
+tracedGpuQueryAndMeshBound(const LensTrace::LensTable& table,
+                           const TracedLensSettings& settings,
+                           const LensAberration& lens,
+                           const BokehShapeParams& mapShape,
+                           double u,
+                           double radiusX,
+                           double radiusY,
+                           double infX,
+                           double infY,
+                           int capX,
+                           int capY,
+                           int group,
+                           int i,
+                           int j,
+                           uint64_t* meshSamples)
+{
+    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
+    if (meshSamples) {
+        *meshSamples = requestMeshSamplesBound(table, request, radiusX, radiusY);
+    }
+
+    return requestGpuQuery(request);
+}
 
 namespace {
 

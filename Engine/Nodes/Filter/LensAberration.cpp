@@ -110,11 +110,11 @@ filterBits(const BokehShapeParams& s)
 }
 
 // A traced kernel's key besides its iris and radii, all 0 for any other kernel.
-std::array<uint64_t, 30>
+std::array<uint64_t, 31>
 tracedBits(bool traced,
            const BokehRunCache::TracedKey& k)
 {
-    std::array<uint64_t, 30> bits = {};
+    std::array<uint64_t, 31> bits = {};
     if (!traced) {
         return bits;
     }
@@ -144,11 +144,24 @@ tracedBits(bool traced,
              bitsOf(k.phaseStrength),
              bitsOf(k.phaseSize),
              k.phaseHash,
-             ((uint64_t)(uint32_t)k.phaseWidth << 32) | (uint32_t)k.phaseHeight };
+             ((uint64_t)(uint32_t)k.phaseWidth << 32) | (uint32_t)k.phaseHeight,
+             t.fastRounding ? 1u : 0u };
 
     return bits;
 }
 } // anonymous namespace
+
+double
+lensCellSizeFor(double baseCell,
+                double radius)
+{
+    const double base = (std::isfinite(baseCell) && (baseCell >= 1.)) ? baseCell : kLensCellSize;
+    const double ratio = radius * kLensCellRadiusFraction / base;
+    // Past 2^16 base cells a side every format is one cell.
+    const int octaves = (std::isfinite(ratio) && (ratio > 1.)) ? std::clamp((int)std::lround(std::log2(ratio)), 0, 16) : 0;
+
+    return std::ldexp(base, octaves);
+}
 
 LensAberration::LensAberration(const LensAberrationParams& params,
                                const RectI& format,
@@ -409,7 +422,7 @@ BokehRunCache::KeyLess::operator()(const Key& a,
         return std::make_tuple((int)s.shape, s.blades, bitsOf(s.rotation), bitsOf(s.roundness), bitsOf(s.clip.offsetX), bitsOf(s.clip.offsetY), bitsOf(s.clip.radius),
                                bitsOf(s.innerSize), bitsOf(s.innerFeather), bitsOf(s.innerBrightness), s.catadioptric, bitsOf(s.catadioptricSize),
                                bitsOf(s.sphericalAberration), bitsOf(s.filterShape), apertureBits(s), filterBits(s), k.image, k.imageHash, k.imageWidth, k.imageHeight,
-                               bitsOf(k.radiusX), bitsOf(k.radiusY), k.traced, tracedBits(k.traced, k.tracedKey));
+                               bitsOf(k.radiusX), bitsOf(k.radiusY), k.traced, k.dense, tracedBits(k.traced, k.tracedKey));
     };
 
     return tie(a) < tie(b);
@@ -421,20 +434,26 @@ BokehRunCache::entryBytes(const std::vector<BokehRun>& runs)
     return runs.size() * sizeof(BokehRun) + sizeof(Entry) + sizeof(Key);
 }
 
-BokehRunCache::Runs
+std::size_t
+BokehRunCache::entryBytes(const BokehDenseKernel& dense)
+{
+    return dense.weights.size() * sizeof(float) + sizeof(BokehDenseKernel) + sizeof(Entry) + sizeof(Key);
+}
+
+BokehRunCache::Value
 BokehRunCache::lookup(const Key& key,
-                      const std::function<std::vector<BokehRun>()>& build,
+                      const std::function<Value()>& build,
                       const std::function<bool()>& cancelled)
 {
-    std::promise<Runs> promise;
-    std::shared_future<Runs> pending;
+    std::promise<Value> promise;
+    std::shared_future<Value> pending;
     {
         const std::lock_guard<std::mutex> lock(_mutex);
         const auto found = _index.find(key);
         if (found != _index.end()) {
             _entries.splice(_entries.begin(), _entries, found->second);
 
-            return found->second->runs;
+            return found->second->value;
         }
         const auto building = _building.find(key);
         if (building != _building.end()) {
@@ -446,16 +465,16 @@ BokehRunCache::lookup(const Key& key,
     if (pending.valid()) {
         while (pending.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready) {
             if (cancelled && cancelled()) {
-                return Runs();
+                return Value();
             }
         }
 
         return pending.get();
     }
 
-    Runs built;
+    Value built;
     try {
-        built = std::make_shared<const std::vector<BokehRun>>(build());
+        built = build();
     } catch (...) {
         {
             const std::lock_guard<std::mutex> lock(_mutex);
@@ -465,7 +484,7 @@ BokehRunCache::lookup(const Key& key,
         throw;
     }
     ++_builds;
-    const std::size_t bytes = entryBytes(*built);
+    const std::size_t bytes = built.dense ? entryBytes(*built.dense) : entryBytes(*built.runs);
     {
         // Out of the builds and into the entries at once, so that no request misses both.
         const std::lock_guard<std::mutex> lock(_mutex);
@@ -478,7 +497,7 @@ BokehRunCache::lookup(const Key& key,
             }
             Entry entry;
             entry.key = key;
-            entry.runs = built;
+            entry.value = built;
             entry.bytes = bytes;
             _entries.push_front(entry);
             _index.emplace(key, _entries.begin());
@@ -488,6 +507,21 @@ BokehRunCache::lookup(const Key& key,
     promise.set_value(built);
 
     return built;
+}
+
+BokehRunCache::Runs
+BokehRunCache::lookupRuns(const Key& key,
+                          const std::function<std::vector<BokehRun>()>& build,
+                          const std::function<bool()>& cancelled)
+{
+    const auto value = [&build]() {
+        Value built;
+        built.runs = std::make_shared<const std::vector<BokehRun>>(build());
+
+        return built;
+    };
+
+    return lookup(key, value, cancelled).runs;
 }
 
 const std::shared_ptr<BokehRunCache>&
@@ -513,7 +547,34 @@ BokehRunCache::tracedRuns(const BokehShapeParams& shape,
     key.traced = true;
     key.tracedKey = traced;
 
-    return lookup(key, build, cancelled);
+    return lookupRuns(key, build, cancelled);
+}
+
+BokehRunCache::Dense
+BokehRunCache::tracedDense(const BokehShapeParams& shape,
+                           double radiusX,
+                           double radiusY,
+                           const TracedKey& traced,
+                           const std::function<BokehDenseKernel()>& build,
+                           const std::function<bool()>& cancelled)
+{
+    Key key;
+    key.shape = shape;
+    key.radiusX = radiusX;
+    key.radiusY = radiusY;
+    key.traced = true;
+    key.dense = true;
+    key.tracedKey = traced;
+    key.tracedKey.traced.fastRounding = false;
+
+    const auto value = [&build]() {
+        Value built;
+        built.dense = std::make_shared<const BokehDenseKernel>(build());
+
+        return built;
+    };
+
+    return lookup(key, value, cancelled).dense;
 }
 
 BokehRunCache::Runs
@@ -526,7 +587,7 @@ BokehRunCache::runs(const BokehShapeParams& shape,
     key.radiusX = radiusX;
     key.radiusY = radiusY;
 
-    return lookup(key, [&shape, radiusX, radiusY]() {
+    return lookupRuns(key, [&shape, radiusX, radiusY]() {
         return BokehKernel::gatherKernel(shape, radiusX, radiusY).runs();
     });
 }
@@ -550,7 +611,7 @@ BokehRunCache::imageRuns(const float* values,
     key.radiusX = radiusX;
     key.radiusY = radiusY;
 
-    return lookup(key, [values, width, height, radiusX, radiusY, &clip]() {
+    return lookupRuns(key, [values, width, height, radiusX, radiusY, &clip]() {
         return BokehKernel::fromImage(values, width, height, radiusX, radiusY, nullptr, clip).runs();
     });
 }
@@ -613,7 +674,6 @@ appendLensRunTable(const LensBandRuns& runs,
         std::map<const std::vector<BokehRun>*, std::pair<uint32_t, uint32_t>>::const_iterator found = stored.find(kernel.get());
         if (found == stored.end()) {
             const std::pair<uint32_t, uint32_t> entry((uint32_t)words->size(), (uint32_t)kernel->size());
-            words->reserve(words->size() + 4 * kernel->size());
             for (const BokehRun& run : *kernel) {
                 words->push_back((uint32_t)run.dy);
                 words->push_back((uint32_t)run.dx0);
@@ -699,21 +759,18 @@ bandWeight(double t)
 } // anon namespace
 
 void
-lensBlendGatherRow(const LensAberration& lens,
-                   const LensBandRuns& runs,
-                   const LensBand& band,
-                   int group,
-                   const double* tables,
-                   int width,
-                   int height,
-                   int originX,
-                   int originY,
-                   int y,
-                   int x1,
-                   int x2,
-                   EdgeMode edgeMode,
-                   LensBlendScratch* scratch,
-                   float* dst)
+lensBlendRow(const LensAberration& lens,
+             const LensBandRuns& runs,
+             const LensBand& band,
+             int group,
+             int originX,
+             int originY,
+             int y,
+             int x1,
+             int x2,
+             LensBlendScratch* scratch,
+             const LensBlendGather& gather,
+             float* dst)
 {
     const int n = x2 - x1;
     if (n <= 0) {
@@ -778,8 +835,7 @@ lensBlendGatherRow(const LensAberration& lens,
             while ((e < n) && (w[e] > 0.f) && std::equal(first, first + 3, k + (std::size_t)e * 3)) {
                 ++e;
             }
-            const std::vector<BokehRun>& kernel = runs.at(band, group, first[0], first[1]);
-            bokehGatherRow(tables, width, height, kernel, y - first[2], x1 + p, x1 + e, edgeMode, scratch->acc.data(), gathered + p, moveX + (std::size_t)q * n + p);
+            gather(first[0], first[1], first[2], x1 + p, x1 + e, moveX + (std::size_t)q * n + p, gathered + p);
             for (int t = p; t < e; ++t) {
                 sum[t] += (double)w[t] * gathered[t];
             }
@@ -789,7 +845,81 @@ lensBlendGatherRow(const LensAberration& lens,
     for (int p = 0; p < n; ++p) {
         dst[p] = (float)sum[p];
     }
-} // lensBlendGatherRow
+} // lensBlendRow
+
+RectI
+lensBlendCellRect(const LensAberration& lens,
+                  const LensBandRuns& runs,
+                  const LensBand& band,
+                  int i,
+                  int j,
+                  int originX,
+                  int originY,
+                  const RectI& area)
+{
+    if ((area.x1 >= area.x2) || (area.y1 >= area.y2)) {
+        return RectI();
+    }
+    const int iLo = runs.cells.i1 - runs.margin;
+    const int iHi = runs.cells.i1 + runs.cells.columns + runs.margin - 2;
+    const int jLo = band.j1 - runs.margin;
+    const int jHi = band.j2 + runs.margin - 2;
+    // As lensBlendRow() picks them: the lower cell weighs 1 - b and the higher b.
+    const auto reads = [](double f, int lo, int hi, int cell) {
+        const int k0 = std::clamp((int)std::floor(f), lo, hi);
+        const double b = bandWeight(std::clamp(f - k0, 0., 1.));
+
+        return ((k0 == cell) && (b < 1.)) || ((k0 + 1 == cell) && (b > 0.));
+    };
+    double fx = 0.;
+    double fy = 0.;
+    int x1 = area.x2;
+    int x2 = area.x1;
+    for (int x = area.x1; x < area.x2; ++x) {
+        lens.gridPosition(originX + x, originY + area.y1, &fx, &fy);
+        if (reads(fx, iLo, iHi, i)) {
+            x1 = std::min(x1, x);
+            x2 = x + 1;
+        }
+    }
+    int y1 = area.y2;
+    int y2 = area.y1;
+    for (int y = std::max(area.y1, band.y1 - originY); y < std::min(area.y2, band.y2 - originY); ++y) {
+        lens.gridPosition(originX + area.x1, originY + y, &fx, &fy);
+        if (reads(fy, jLo, jHi, j)) {
+            y1 = std::min(y1, y);
+            y2 = y + 1;
+        }
+    }
+    if ((x1 >= x2) || (y1 >= y2)) {
+        return RectI();
+    }
+
+    return RectI(x1, y1, x2, y2);
+} // lensBlendCellRect
+
+void
+lensBlendGatherRow(const LensAberration& lens,
+                   const LensBandRuns& runs,
+                   const LensBand& band,
+                   int group,
+                   const double* tables,
+                   int width,
+                   int height,
+                   int originX,
+                   int originY,
+                   int y,
+                   int x1,
+                   int x2,
+                   EdgeMode edgeMode,
+                   LensBlendScratch* scratch,
+                   float* dst)
+{
+    const LensBlendGather gather = [&](int i, int j, int dy, int xa, int xb, const int* moveX, float* out) {
+        bokehGatherRow(tables, width, height, runs.at(band, group, i, j), y - dy, xa, xb, edgeMode, scratch->acc.data(), out, moveX);
+    };
+    lensBlendRow(lens, runs, band, group, originX, originY, y, x1, x2, scratch, gather, dst);
+}
 
 void
 appendLensCellMaps(const LensAberration& lens,

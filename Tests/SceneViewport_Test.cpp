@@ -76,6 +76,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
@@ -586,9 +587,12 @@ protected:
         return n;
     }
 
-    // Renders until done says the refinement is where it should be and the render drew its
-    // converged frame, the delegate fails, or the time is up. True if both held.
-    bool refineUntil(const std::function<bool(const SceneViewportRenderer::RefineStatus&)>& done)
+    // Renders until done says the refinement is where it should be and, unless midway, the render
+    // drew its converged frame; or until the delegate fails or the time is up. True if both held.
+    // render() reports a delegate's frame drawn only once the refinement converged, so a refinement
+    // checked midway is judged by its status alone.
+    bool refineUntil(const std::function<bool(const SceneViewportRenderer::RefineStatus&)>& done,
+                     bool midway = false)
     {
         _watchdog.setPhase("refineTo");
         const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(120);
@@ -600,12 +604,14 @@ protected:
 
                 return false;
             }
-            if (drawn && done(_renderer.getRefineStatus())) {
+            if ((drawn || midway) && done(_renderer.getRefineStatus())) {
                 return true;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        ADD_FAILURE() << "the refinement did not get there in 120 s";
+        const SceneViewportRenderer::RefineStatus status = _renderer.getRefineStatus();
+        ADD_FAILURE() << "the refinement did not get there in 120 s: active " << status.active << ", stopped " << status.stopped << ", converged " << status.converged << ", samples " << status.samples << " / " << status.maxSamples << ", drawn " << status.drawnSamples
+                      << ", frames " << status.frames << ", restarts " << status.restarts << ", renderer " << _renderer.getActiveRendererId();
 
         return false;
     }
@@ -2147,6 +2153,61 @@ TEST_F(SceneViewportStorm, TheRefinementDrawsItsNewFrameAfterASwitchOfRenderer)
     setRenderer(kRenderDelegateCyclesId);
     ASSERT_TRUE(refineTo(1));
     EXPECT_NE(first, _fbo->toImage());
+}
+
+// Single-threaded: covers the status and frame reset only, not the viewer lock; the GUI script
+// covers that path.
+TEST_F(SceneViewportStorm, ASwitchDuringRefinementResetsTheStatusAndTheFrame)
+{
+    if (_skip || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const int kRounds = 4;
+    std::vector<std::string> targets;
+    RenderDelegates::Delegate moonRay;
+    if (RenderDelegates::find(kMoonRayRendererId, &moonRay) && moonRay.available) {
+        targets.push_back(kMoonRayRendererId);
+    } else {
+        std::printf("[   NOTE   ] MoonRay is not available here: every switch goes to Storm\n");
+    }
+    targets.push_back(kRenderDelegateStormId);
+    // Far more than a round reaches, so that every switch lands mid-refinement. Under a cap of
+    // 1 << 20 Cycles published no frame here within two minutes.
+    _renderer.setMaxSamples(4096);
+
+    for (int round = 0; round < kRounds; ++round) {
+        for (std::size_t t = 0; t < targets.size(); ++t) {
+            const std::string& target = targets[t];
+            setRenderer(kRenderDelegateCyclesId);
+            ASSERT_TRUE(refineUntil([](const SceneViewportRenderer::RefineStatus& status) {
+                return status.active && !status.converged && (status.frames >= 2) && (status.samples >= 2) && (status.drawnSamples >= 2);
+            },
+                                    true))
+                << "round " << round << ": Cycles did not refine";
+            const SceneViewportRenderer::RefineStatus cycles = _renderer.getRefineStatus();
+
+            setRenderer(target);
+            EXPECT_EQ(target, _renderer.getActiveRendererId()) << "round " << round;
+            const SceneViewportRenderer::RefineStatus after = _renderer.getRefineStatus();
+            EXPECT_TRUE(!after.active || (after.frames < cycles.frames))
+                << "round " << round << ", " << target << ": the status is still Cycles' (frames " << after.frames << ", samples " << after.samples << ", restarts " << after.restarts << ")";
+
+            if (target == kRenderDelegateStormId) {
+                EXPECT_TRUE(refineUntil([](const SceneViewportRenderer::RefineStatus& status) {
+                    return !status.active;
+                })) << "round "
+                    << round << ": Storm did not draw";
+            } else {
+                EXPECT_TRUE(refineUntil([this, &target](const SceneViewportRenderer::RefineStatus& status) {
+                    return status.active && (status.frames >= 1) && (status.drawnSamples >= 1) && (_renderer.getActiveRendererId() == target);
+                },
+                                        true))
+                    << "round " << round << ": " << target << " drew no frame of its own";
+            }
+            EXPECT_EQ(target, _renderer.getActiveRendererId()) << "round " << round;
+            EXPECT_TRUE(_renderer.getRendererError().empty()) << _renderer.getRendererError();
+        }
+    }
 }
 
 // A throw on the refinement's worker shows as the renderer's error only until the next edit.

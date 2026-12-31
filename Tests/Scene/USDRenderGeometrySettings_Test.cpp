@@ -44,6 +44,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/NoMaterialFallback.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -835,8 +836,8 @@ TEST_F(USDRenderGeometrySettingsTest, HoldoutBindsHoldoutVariantsKeepingPurposeA
     ASSERT_TRUE(defaultMaterial.GetPrim().IsValid());
 }
 
-// Each renderer's surface is the look it gives a gprim with no material, so a held-out unbound
-// gprim shadows and bounces light as before; a renderer with neither falls back to its own.
+// The default holdout is the surface NoMaterialFallback gives a gprim with no material in every
+// renderer, so a held-out unbound gprim shadows and bounces light as before.
 TEST_F(USDRenderGeometrySettingsTest, TheDefaultHoldoutLooksLikeNoMaterialInEachRenderer)
 {
     NodePtr node = createSettings("/World/Group");
@@ -844,35 +845,73 @@ TEST_F(USDRenderGeometrySettingsTest, TheDefaultHoldoutLooksLikeNoMaterialInEach
     setHoldout(node, true);
     PXR_NS::UsdStageRefPtr stage = composeOutput(node);
     ASSERT_TRUE(stage != nullptr);
-    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(defaultHoldoutUnder(PXR_NS::SdfPath::AbsoluteRootPath())));
-    ASSERT_TRUE(material.GetPrim().IsValid());
+    const PXR_NS::UsdPrim materialPrim = stage->GetPrimAtPath(defaultHoldoutUnder(PXR_NS::SdfPath::AbsoluteRootPath()));
+    ASSERT_TRUE(materialPrim.IsValid());
+    const PXR_NS::UsdShadeMaterial material(materialPrim);
 
-    // A material schema reports a universal outputs:surface even when none is authored, so what
-    // matters is that it reads no shader.
-    EXPECT_FALSE(material.GetSurfaceOutput().HasConnectedSource());
-    EXPECT_TRUE(material.GetSurfaceOutput(PXR_NS::TfToken("moonray")).HasConnectedSource());
-    EXPECT_TRUE(material.GetSurfaceOutput(PXR_NS::TfToken("cycles")).HasConnectedSource());
+    // An output that was never authored is invalid, and asking an invalid output for its source throws.
+    for (const char* const context : { "moonray", "cycles" }) {
+        const PXR_NS::UsdShadeOutput contextOutput = material.GetSurfaceOutput(PXR_NS::TfToken(context));
+        EXPECT_TRUE(!contextOutput || !contextOutput.HasConnectedSource()) << context;
+    }
+    const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
+    ASSERT_EQ("UsdPreviewSurface", shaderIdOf(surface));
+    EXPECT_FALSE(surface.GetInput(PXR_NS::TfToken("diffuseColor")).HasConnectedSource());
+    PXR_NS::GfVec3f diffuse(0.f);
+    EXPECT_TRUE(surface.GetInput(PXR_NS::TfToken("diffuseColor")).Get(&diffuse));
+    EXPECT_EQ(PXR_NS::GfVec3f(NoMaterialFallback::kDiffuseGrey), diffuse);
+    EXPECT_FALSE(surface.GetInput(PXR_NS::TfToken("opacity")).IsDefined());
+    EXPECT_FALSE(surface.GetInput(PXR_NS::TfToken("roughness")).IsDefined());
+}
 
-    const PXR_NS::UsdShadeShader moonray = material.ComputeSurfaceSource(PXR_NS::TfTokenVector { PXR_NS::TfToken("moonray") });
-    ASSERT_EQ("UsdPreviewSurface", shaderIdOf(moonray));
-    float roughness = 0.f;
-    EXPECT_TRUE(moonray.GetInput(PXR_NS::TfToken("roughness")).Get(&roughness));
-    EXPECT_FLOAT_EQ(0.3f, roughness);
-    PXR_NS::UsdShadeConnectableAPI source;
-    PXR_NS::TfToken sourceName;
-    PXR_NS::UsdShadeAttributeType sourceType;
-    ASSERT_TRUE(moonray.GetInput(PXR_NS::TfToken("diffuseColor")).GetConnectedSource(&source, &sourceName, &sourceType));
-    const PXR_NS::UsdShadeShader displayColor(source.GetPrim());
-    ASSERT_EQ("UsdPrimvarReader_float3", shaderIdOf(displayColor));
-    std::string varname;
-    EXPECT_TRUE(displayColor.GetInput(PXR_NS::TfToken("varname")).Get(&varname));
-    EXPECT_EQ("displayColor", varname);
+// An unbound gprim with displayColor and displayOpacity gets a default holdout of its own whose
+// surface reads them, as NoMaterialFallback's does; one without keeps the constant grey.
+TEST_F(USDRenderGeometrySettingsTest, TheDefaultHoldoutReadsTheDisplayPrimvarsAPrimHas)
+{
+    const char* const asset = R"(#usda 1.0
+def Xform "World"
+{
+    def Mesh "Painted"
+    {
+        color3f[] primvars:displayColor = [(1, 0, 0)]
+        float[] primvars:displayOpacity = [0.5]
+    }
 
-    const PXR_NS::UsdShadeShader cycles = material.ComputeSurfaceSource(PXR_NS::TfTokenVector { PXR_NS::TfToken("cycles") });
-    ASSERT_EQ("cycles_diffuse_bsdf", shaderIdOf(cycles));
-    ASSERT_TRUE(cycles.GetInput(PXR_NS::TfToken("color")).GetConnectedSource(&source, &sourceName, &sourceType));
-    EXPECT_EQ("cycles_object_info", shaderIdOf(PXR_NS::UsdShadeShader(source.GetPrim())));
-    EXPECT_EQ("color", sourceName.GetString());
+    def Mesh "Plain"
+    {
+    }
+}
+)";
+    NodePtr node = createSettings("/World", asset);
+    ASSERT_TRUE(node != nullptr);
+    setHoldout(node, true);
+    PXR_NS::UsdStageRefPtr stage = composeOutput(node);
+    ASSERT_TRUE(stage != nullptr);
+
+    const PXR_NS::SdfPath plain = defaultHoldoutUnder(PXR_NS::SdfPath::AbsoluteRootPath());
+    const PXR_NS::SdfPath painted = boundMaterial(stage, "/World/Painted");
+    EXPECT_EQ(plain, boundMaterial(stage, "/World/Plain"));
+    ASSERT_FALSE(painted.IsEmpty());
+    EXPECT_NE(plain, painted);
+    EXPECT_TRUE(holdoutConfig(stage, painted));
+
+    const PXR_NS::UsdPrim paintedPrim = stage->GetPrimAtPath(painted);
+    ASSERT_TRUE(paintedPrim.IsValid());
+    const PXR_NS::UsdShadeMaterial material(paintedPrim);
+    const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
+    ASSERT_EQ("UsdPreviewSurface", shaderIdOf(surface));
+    const char* const readers[][3] = { { "diffuseColor", "UsdPrimvarReader_float3", "displayColor" }, { "opacity", "UsdPrimvarReader_float", "displayOpacity" } };
+    for (const auto& reader : readers) {
+        PXR_NS::UsdShadeConnectableAPI source;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        ASSERT_TRUE(surface.GetInput(PXR_NS::TfToken(reader[0])).GetConnectedSource(&source, &sourceName, &sourceType)) << reader[0];
+        const PXR_NS::UsdShadeShader shader(source.GetPrim());
+        EXPECT_EQ(reader[1], shaderIdOf(shader));
+        std::string varname;
+        EXPECT_TRUE(shader.GetInput(PXR_NS::TfToken("varname")).Get(&varname));
+        EXPECT_EQ(reader[2], varname);
+    }
 }
 
 TEST_F(USDRenderGeometrySettingsTest, HoldoutOffWritesOnlyTheCyclesPrimvar)

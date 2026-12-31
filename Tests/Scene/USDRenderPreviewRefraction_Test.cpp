@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +60,7 @@
 #include <pxr/usd/sdf/types.h>
 
 #include "BaseTest.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
@@ -67,6 +69,7 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -101,6 +104,7 @@ const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-preview-refractio
 const char* const kGlass = "/World/Looks/Glass/Surface";
 const char* const kCamera = "/World/Cam";
 const char* const kCyclesRendererId = "HdCyclesPlugin";
+const char* const kSampleClampIndirectKey = "cycles:integrator:sample_clamp_indirect";
 const int kSize = 32;
 const int kRow = 16;
 const int kCardLeftColumn = 2;
@@ -279,6 +283,32 @@ expectOpaque(const std::vector<float>& rgba)
     EXPECT_LT(right.r, 0.25f * at(rgba, kCardLeftColumn).r);
     EXPECT_LT(right.g, 0.25f * at(rgba, kCardRightColumn).g);
     EXPECT_NEAR(1.f, left.a, 1e-3f);
+}
+
+// The glass ball in front of white cards, lit only by a dome far brighter than the indirect clamp's
+// usual limits: what reaches the camera through the ball is the dome's light after a refraction and
+// a diffuse bounce.
+const char* const kBrightDomeScene = "over \"World\"\n{\n"
+                                     "    def DomeLight \"Dome\"\n    {\n        float inputs:intensity = 12000\n    }\n"
+                                     "    over \"Looks\"\n    {\n"
+                                     "        over \"Red\"\n        {\n            over \"Surface\"\n            {\n"
+                                     "                color3f inputs:diffuseColor = (1, 1, 1)\n                color3f inputs:emissiveColor = (0, 0, 0)\n"
+                                     "            }\n        }\n"
+                                     "        over \"Green\"\n        {\n            over \"Surface\"\n            {\n"
+                                     "                color3f inputs:diffuseColor = (1, 1, 1)\n                color3f inputs:emissiveColor = (0, 0, 0)\n"
+                                     "            }\n        }\n"
+                                     "    }\n}\n";
+
+float
+brightestThroughTheBall(const std::vector<float>& rgba)
+{
+    float brightest = 0.f;
+    for (int column : { kBallLeftColumn, kBallRightColumn }) {
+        const Rgba p = at(rgba, column);
+        brightest = std::max(brightest, std::max(p.r, std::max(p.g, p.b)));
+    }
+
+    return brightest;
 }
 
 const char* const kIorOne = "float inputs:ior = 1";
@@ -512,9 +542,12 @@ protected:
         return writeScene(sceneName, text, &scene) && renderScene(renderer, scene, rgba);
     }
 
+    // With reportedClamp, the caches are kept through the render so that the engine stays to report
+    // the indirect clamp it renders with.
     bool renderScene(const std::string& renderer,
                      const std::string& scene,
-                     std::vector<float>* rgba)
+                     std::vector<float>* rgba,
+                     PXR_NS::VtValue* reportedClamp = nullptr)
     {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
@@ -542,16 +575,35 @@ protected:
         if (!RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize)) {
             return false;
         }
+        if (_sampleClampIndirect >= 0.) {
+            USDRenderSettings* settingsEffect = dynamic_cast<USDRenderSettings*>(settings->getEffectInstance().get());
+            const RenderSettingsKnobs* knobs = settingsEffect ? settingsEffect->renderSettings() : nullptr;
+            KnobDouble* clamp = knobs ? dynamic_cast<KnobDouble*>(knobs->knob(kCyclesRendererId, kSampleClampIndirectKey).get()) : nullptr;
+            if (!clamp) {
+                ADD_FAILURE() << "the settings node has no Cycles indirect clamp knob";
+
+                return false;
+            }
+            clamp->setValue(_sampleClampIndirect);
+        }
 
         std::list<ImageLayerDesc> layers;
         layers.push_back(ImageLayerDesc::getRGBAComponents());
         std::vector<RenderedPlane> planes;
         std::string error;
+        if (reportedClamp) {
+            appPTR->clearAllCaches();
+        }
         TestWatchdog::setPhase("render");
-        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error);
+        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error, !reportedClamp);
         TestWatchdog::setPhase("test body");
         if (!ok) {
             ADD_FAILURE() << error;
+
+            return false;
+        }
+        if (reportedClamp && !HydraRender::engineSetting(dynamic_cast<USDRender*>(node->getEffectInstance().get()), kSampleClampIndirectKey, reportedClamp)) {
+            ADD_FAILURE() << "the USDRender node has no engine after its render";
 
             return false;
         }
@@ -596,6 +648,8 @@ protected:
 
     QTemporaryDir _dir;
     std::vector<float> _rendered;
+    // Negative leaves the Cycles Sample Clamp Indirect knob at its default.
+    double _sampleClampIndirect = -1.;
 };
 
 class USDRenderCyclesPreviewRefractionTest
@@ -731,6 +785,59 @@ TEST_F(USDRenderCyclesPreviewRefractionTest, EmissionSurvivesRefraction)
     expectRefracted(glass);
     ASSERT_TRUE(render(kCyclesRendererId, kBlueEmissionOpaque, &opaque, "emissive-opaque.usda"));
     expectEmissionUndimmed(glass, opaque);
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, IndirectClampIsOffByDefault)
+{
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    ASSERT_TRUE(bool(settings));
+    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(settings->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    const RenderSettingsKnobs* knobs = effect->renderSettings();
+    ASSERT_TRUE(knobs != nullptr);
+    KnobDouble* clamp = dynamic_cast<KnobDouble*>(knobs->knob(kCyclesRendererId, kSampleClampIndirectKey).get());
+    ASSERT_TRUE(clamp != nullptr);
+    EXPECT_EQ(0., clamp->getDefaultValue(0));
+    EXPECT_EQ(0., clamp->getValue());
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, ABrightDomeThroughGlassKeepsItsLightByDefault)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n" + kBrightDomeScene;
+    std::string scene;
+    ASSERT_TRUE(writeScene("bright-dome.usda", text, &scene));
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderScene(kCyclesRendererId, scene, &rgba));
+    EXPECT_GT(brightestThroughTheBall(rgba), 100.f) << "the indirect clamp dims the dome's light through the glass";
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, AnIndirectClampOfTenStillLimitsTheLightThroughGlass)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n" + kBrightDomeScene;
+    std::string scene;
+    ASSERT_TRUE(writeScene("bright-dome-clamped.usda", text, &scene));
+    std::vector<float> unclamped;
+    PXR_NS::VtValue offClamp;
+    ASSERT_TRUE(renderScene(kCyclesRendererId, scene, &unclamped, &offClamp));
+    EXPECT_EQ(PXR_NS::VtValue(0.f), offClamp);
+    HydraRender::releaseAllCpuEngines();
+    _sampleClampIndirect = 10.;
+    std::vector<float> clamped;
+    PXR_NS::VtValue tenClamp;
+    ASSERT_TRUE(renderScene(kCyclesRendererId, scene, &clamped, &tenClamp));
+    EXPECT_EQ(PXR_NS::VtValue(10.f), tenClamp);
+    // Only light after a bounce is limited: the dome's reflection off the glass's own surface is
+    // direct light and stays, so the clamp is measured against the unclamped render, not as an
+    // absolute bound.
+    const float off = brightestThroughTheBall(unclamped);
+    const float ten = brightestThroughTheBall(clamped);
+    EXPECT_LT(ten, 0.5f * off) << "clamped " << ten << ", unclamped " << off;
 }
 
 // Edits of the glass on one live engine, each on top of the fixture as a downstream node's layer.

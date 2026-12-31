@@ -64,6 +64,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/LibraryBinary.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/OSGLContext.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
@@ -351,6 +352,9 @@ GuiApplicationManager::checkGLContextRequirements()
     // Qt makes the GUI's contexts lazily inside window events, and a software rasterizer compiles shaders
     // in each, so on one no guard can be scoped to the driver calls.
     if (OSGLContext::noteSoftwareRenderer(info.renderer.toStdString())) {
+        // USDRender's Storm context shares this one, so it is on the same software renderer even
+        // when the startup probe also lists a hardware GPU.
+        StormTextureBudget::limitAnisotropyForSoftwareGL();
         WindowPresentPace::enableFor(info.renderer.toUtf8().constData());
 #ifdef DEBUG
         qDebug().noquote() << "Float traps are off: the GL renderer" << info.renderer << "is software.";

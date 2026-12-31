@@ -50,10 +50,12 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/LibraryBinary.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/Metadata/MetadataModify.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -360,6 +362,27 @@ private:
     std::set<int> _formatFailing;
     std::map<int, std::string> _tilesByFrame;
 };
+
+// Sets a MetadataModify node's first row to declare tiles; false if the node lacks a knob the row needs.
+inline bool
+declareUdimTiles(const NodePtr& modify,
+                 const std::string& tiles)
+{
+    KnobChoice* operation = dynamic_cast<KnobChoice*>(modify->getKnobByName("operation1").get());
+    KnobStringBase* key = dynamic_cast<KnobStringBase*>(modify->getKnobByName("key1").get());
+    KnobChoice* type = dynamic_cast<KnobChoice*>(modify->getKnobByName("type1").get());
+    KnobStringBase* value = dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get());
+
+    if (!operation || !key || !type || !value) {
+        return false;
+    }
+    operation->setValue((int)MetadataModify::eOperationSet);
+    key->setValue(std::string(kNatronMetadataKeyUdimTiles));
+    type->setValue((int)MetadataModify::eValueTypeString);
+    value->setValue(tiles);
+
+    return true;
+}
 
 inline void
 registerUdimTilesTestEffectOnce()

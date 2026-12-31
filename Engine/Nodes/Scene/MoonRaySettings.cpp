@@ -164,6 +164,8 @@ make()
     add("sampling", sceneVariable("bsdf_samples", "bsdfSamples", "The square root of the samples each part of a material gets where a camera ray lands. Higher cleans up noisy reflections and bounced light and takes longer; 2 is a good start, 3 or 4 for noisy reflections.", VtValue(2), 0, 16));
     add("sampling", sceneVariable("bssrdf_samples", "bssrdfSamples", "The square root of the subsurface scattering samples where a camera ray lands. Higher cleans up skin and wax and takes longer; 2 is a good start, and it has no cost in scenes without subsurface scattering.", VtValue(2), 0, 16));
 
+    add("sampling", sceneVariable("sample_clamping_value", "sampleClampingValue", "Limits how bright any one indirect light sample can be, after the first diffuse bounce. Lower values remove fireflies but lose energy; 0 turns the limit off.", VtValue(10.f), 0, 1000));
+
     add("depth", sceneVariable("max_depth", "maxDepth", "The most diffuse, glossy and mirror bounces in total, and a ceiling for those three limits; volumes have their own. Lower is faster but darker; 5 is a good start.", VtValue(5), 0, 32));
     add("depth", sceneVariable("max_diffuse_depth", "maxDiffuseDepth", "The most bounces off matte surfaces. Higher brightens interiors and corners and takes longer; 2 is a good start, 3 or 4 for interiors.", VtValue(2), 0, 32));
     add("depth", sceneVariable("max_glossy_depth", "maxGlossyDepth", "The most bounces off shiny surfaces. Higher shows reflections within reflections and takes longer; 2 is a good start.", VtValue(2), 0, 32));

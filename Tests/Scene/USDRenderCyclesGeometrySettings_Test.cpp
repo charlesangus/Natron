@@ -405,7 +405,7 @@ TEST_F(USDRenderCyclesGeometrySettingsTest, HoldoutMakesTheBallTransparent)
     EXPECT_GT(regionAlpha(held.rgba, open), 0.95) << "the holdout reached the ground";
 }
 
-// A held-out gprim with no material keeps the look Cycles gives it without one, so the ground in
+// A held-out gprim with no material keeps the fallback surface it has without holdout, so the ground in
 // front of it gets the same bounce light as before; turning its diffuse visibility off shows that the
 // ground does get bounce light from it.
 TEST_F(USDRenderCyclesGeometrySettingsTest, HoldoutKeepsTheBounceOfAnUnboundPrim)

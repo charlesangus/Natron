@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <map>
@@ -1075,6 +1076,12 @@ noteCurrentGLContext()
     }
     refreshLimit();
     noteFreeMemory(memory);
+}
+
+void
+limitAnisotropyForSoftwareGL()
+{
+    ::setenv("HGI_MAX_ANISOTROPY", "1", 0);
 }
 
 void

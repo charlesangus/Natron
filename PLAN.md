@@ -854,7 +854,7 @@ future core work has solid ground to build on.
 | M748 | USDRender Progressive Viewer | done | - | natron-executor-1 | E9 |  |  | [M748-usdrender-progressive-viewer.md](PLAN/MILESTONES/M748-usdrender-progressive-viewer.md) |
 | M749 | USDRender Settings Freshness | done | - | natron-executor-6 | E9 |  | | [M749-usdrender-settings-freshness.md](PLAN/MILESTONES/M749-usdrender-settings-freshness.md) |
 | M750 | USDRender Settings Without A Camera | done | - | natron-executor-6 | E9 |  | | [M750-usdrender-settings-without-a-camera.md](PLAN/MILESTONES/M750-usdrender-settings-without-a-camera.md) |
-| M751 | Traced Lens Off-Axis And Virtual Focus | doing | M473, M476 | natron-executor-6 | E24 | F13 | | [M751-traced-lens-off-axis-and-virtual-focus.md](PLAN/MILESTONES/M751-traced-lens-off-axis-and-virtual-focus.md) |
+| M751 | Traced Lens Off-Axis And Virtual Focus | doing | M473, M476 | natron-executor-6 | E24 | F13 | response | [M751-traced-lens-off-axis-and-virtual-focus.md](PLAN/MILESTONES/M751-traced-lens-off-axis-and-virtual-focus.md) |
 | M752 | Finish App-Names Docs Sweep | todo | - |  | E3 |  | | [M752-finish-app-names-docs-sweep.md](PLAN/MILESTONES/M752-finish-app-names-docs-sweep.md) |
 | M753 | Time Nodes On Geometry | done | M726 | natron-executor-4 | E9 |  |  | [M753-time-nodes-on-geometry.md](PLAN/MILESTONES/M753-time-nodes-on-geometry.md) |
 | M754 | Time Nodes On USD Scenes | todo | M726, M753 |  | E9 |  | | [M754-time-nodes-on-usd-scenes.md](PLAN/MILESTONES/M754-time-nodes-on-usd-scenes.md) |
@@ -1395,6 +1395,8 @@ future core work has solid ground to build on.
 | F71 | MaterialX Closures And Bumps | open | natron-executor-5 |  | feature/f71-materialx-closures-and-bumps | Render production MaterialX built from BSDFs and height-driven bumps, such as Blender exports, in Cycles and MoonRay without the magenta fallback, accepted in one UAT on the Tantive IV. |
 
 # Open questions
+
+- M751 - Traced Lens Off-Axis And Virtual Focus (natron-executor-6, 2026-12-31): a traced Focal Plane nearer than the focal length has no real image (the sensor would have to sit past infinity). It now fails with "cannot focus at that distance" (it used to clamp silently to 1.01 × f). Recommended: render at the closest focus the traced lens can reach and show a node-status warning. Or keep the error?
 - M1136 - Icon Accent Style: final look at the revised sample sheet (light/dark line flip by contrast, TimeBlur ticks along the circle), sent in chat 2026-12-31 (natron-executor-3)
 
 - **M388 - Docs Site Scaffold (natron-executor-3, 2026-12-30):** does the widened UI Tour (sent as rendered sections) meet the second-round feedback, and should the node-graph shots be cropped to the graph pane? On approval the PM merges main, marks PR #684 ready and merges.

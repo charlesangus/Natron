@@ -610,6 +610,7 @@ set(GuiTests_SOURCES
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
     HotboxMenu_Test.cpp
+    IccTestProfiles.cpp
     KernelCodeEditEditing_Test.cpp
     KernelCodeEditSync_Test.cpp
     KernelCompletion_Test.cpp
@@ -622,6 +623,9 @@ set(GuiTests_SOURCES
     PhotoLibraryModel_Test.cpp
     LayerChannelRow_Test.cpp
     MainThreadEventLog_Test.cpp
+    MonitorProfileColord_Test.cpp
+    MonitorProfileManager_Test.cpp
+    MonitorProfileX11_Test.cpp
     NearestMemberLines_Test.cpp
     NodeGraphAnchorCycle_Test.cpp
     NodeGraphConnect_Test.cpp
@@ -693,10 +697,13 @@ target_link_libraries(GuiTests
         NatronGui
         NatronEngine
         Qt::Core
+        Qt::DBus
         Qt::Widgets
         Qt::Test
         Python3::Python
         Exiv2::exiv2lib
+        LCMS2::LCMS2
+        X11::xcb
         ${NATRON_USD_ENGINE_LIBRARIES}
         usdVol
 )

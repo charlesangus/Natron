@@ -83,8 +83,12 @@ target_link_libraries(NatronGui
         Qt::Widgets
         ${QT_OPENGLWIDGETS}
         Qt::Svg
+        Qt::DBus
         Python3::Module
         NatronEngine
+        # The monitor profile readers: the root window's properties and the RandR monitors.
+        X11::xcb
+        X11::xcb_randr
     PRIVATE
         qhttpserver
         ${NATRON_USD_GUI_LIBRARIES}

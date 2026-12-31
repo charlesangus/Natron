@@ -85,6 +85,12 @@ public:
         eColorTrackballWheelWidthFifth
     };
 
+    enum MonitorProfileModeEnum {
+        eMonitorProfileModeAutomatic = 0,
+        eMonitorProfileModeChooseFile,
+        eMonitorProfileModeNone
+    };
+
     enum RotoShapeDragRenderEnum {
         eRotoShapeDragRenderAdaptive = 0,
         eRotoShapeDragRenderAlwaysLive,
@@ -645,6 +651,12 @@ public:
     void getRecipeFolders(std::list<std::string>* paths) const;
     KnobPathPtr getRecipeFoldersKnob() const;
 
+    MonitorProfileModeEnum getMonitorProfileMode() const;
+    // The Monitor Profile File as entered; only used in Choose File mode.
+    std::string getMonitorProfileFile() const;
+    KnobChoicePtr getMonitorProfileModeKnob() const;
+    KnobFilePtr getMonitorProfileFileKnob() const;
+
     std::string getOnProjectCreatedCB();
     std::string getDefaultOnProjectLoadedCB();
     std::string getDefaultOnProjectSaveCB();
@@ -860,6 +872,8 @@ private:
     KnobChoicePtr _ocioConfigKnob;
     KnobFilePtr _customOcioConfigFile;
     KnobPathPtr _recipeFolders;
+    KnobChoicePtr _monitorProfile;
+    KnobFilePtr _monitorProfileFile;
 
     // Caching
     KnobPagePtr _cachingTab;

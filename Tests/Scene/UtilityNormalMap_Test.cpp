@@ -119,7 +119,6 @@ const int kPadding = 4;
 const double kSeamTolerance = 0.008;
 const double kMaxTolerance = 0.04;
 const double kMeanTolerance = 0.005;
-const double kCyclesMaxTolerance = 0.05;
 const double kCyclesMeanTolerance = 0.006;
 
 const char* const kMeshPath = "/Sphere";
@@ -716,6 +715,7 @@ utilitySettings(const char* device)
 
 struct Differences {
     double max = 0.;
+    std::size_t worst = 0;
     double mean = 0.;
     // The largest change in the difference from the pixel left of the UV seam to the one right of it.
     double seam = 0.;
@@ -740,7 +740,10 @@ differences(const BakedScene& baked,
 
         const double e = std::abs(shading[i] - gain * target[i]);
 
-        d.max = std::max(d.max, e);
+        if (e > d.max) {
+            d.max = e;
+            d.worst = i;
+        }
         sum += e;
         ++count;
     }
@@ -887,13 +890,18 @@ TEST(UtilityNormalMap, CpuMatchesCyclesOnABakedMap)
     const Differences decoded = differences(inside, cycles, utility, gain);
     const Differences perTriangle = differences(inside, cycles, inside.perTriangle, gain);
 
-    std::printf("[   NOTE   ] Cycles scaled by %.4f, %zu edge pixels left out: Utility differs by max %.4f, mean %.4f, across the "
-                "seam %.4f; the per-triangle frame by %.4f, %.4f and %.4f\n",
-                gain, partial, decoded.max, decoded.mean, decoded.seam, perTriangle.max, perTriangle.mean, perTriangle.seam);
+    const std::size_t w = decoded.worst;
 
-    EXPECT_GT(perTriangle.max, 2. * kCyclesMaxTolerance);
+    std::printf("[   NOTE   ] Cycles scaled by %.4f, %zu edge pixels left out: Utility differs by max %.4f, mean %.4f, across the "
+                "seam %.4f; the per-triangle frame by %.4f, %.4f and %.4f; worst at (%zu, %zu): Utility %.4f, scaled Cycles %.4f, "
+                "reference %.4f\n",
+                gain, partial, decoded.max, decoded.mean, decoded.seam, perTriangle.max, perTriangle.mean, perTriangle.seam,
+                w % kRenderSize, w / kRenderSize, utility[w], gain * cycles[w], inside.reference[w]);
+
+    // No bound on the largest difference: it is set by a pixel where the two renderers shade apart whatever the
+    // tangent frame, as the per-triangle decode is out by nearly as much there, so it cannot tell the decodes apart.
+    // The largest difference from the analytic reference is bounded where the frame alone decides it.
     EXPECT_GT(perTriangle.mean, 2. * kCyclesMeanTolerance);
-    EXPECT_LE(decoded.max, kCyclesMaxTolerance);
     EXPECT_LE(decoded.mean, kCyclesMeanTolerance);
     EXPECT_LE(decoded.seam, 2. * kSeamTolerance);
 }

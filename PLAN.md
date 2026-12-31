@@ -883,7 +883,7 @@ future core work has solid ground to build on.
 | M791 | Retime Instances | done | M576 | natron-executor-5 | E30 | F50 | | [M791-retime-instances.md](PLAN/MILESTONES/M791-retime-instances.md) |
 | M792 | Instance Overlap Removal | done | M783 | natron-executor-5 | E30 | F50 | | [M792-instance-overlap-removal.md](PLAN/MILESTONES/M792-instance-overlap-removal.md) |
 | M793 | USD Scatter Instances | todo | M745, M783, M792, M1115 |  | E30 | F48 | | [M793-usd-scatter-instances.md](PLAN/MILESTONES/M793-usd-scatter-instances.md) |
-| M794 | Attribute From Map | todo | - |  | E30 | F48 | | [M794-attribute-from-map.md](PLAN/MILESTONES/M794-attribute-from-map.md) |
+| M794 | Attribute From Map | doing | - | natron-executor-1 | E30 | F48 | | [M794-attribute-from-map.md](PLAN/MILESTONES/M794-attribute-from-map.md) |
 | M1113 | Geometry Mask Nodes | doing | - | natron-executor-1 | E9 | F48 |  | [M1113-geometry-mask-nodes.md](PLAN/MILESTONES/M1113-geometry-mask-nodes.md) |
 | M1114 | Point Prune Cluster And Transform | doing | - | natron-executor-1 | E9 | F48 |  | [M1114-point-prune-cluster-and-transform.md](PLAN/MILESTONES/M1114-point-prune-cluster-and-transform.md) |
 | M1115 | Frustum Culling | doing | - | natron-executor-1 | E9 | F48 |  | [M1115-frustum-culling.md](PLAN/MILESTONES/M1115-frustum-culling.md) |

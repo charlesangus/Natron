@@ -85,7 +85,7 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
   - approach: Add a Displacement Texture (knob `displacementTexture`, image input), mirroring Roughness Texture (scalar `r`, raw colour space). Connect `material.CreateDisplacementOutput()` to the shader's displacement output only when Displacement is non-zero or textured.
   - verify: gtests check the authored layer for the knob (default off), the connection, the texture network, and that zero/untextured authors no output.
   - size: M
-- [ ] M287.P3.T2 — Write the render integration tests
+- [x] M287.P3.T2 — Write the render integration tests (0437d23a7f; built with the phase 3 gate)
   - files: `Tests/Scene/NatronUtilityDisplacement_Test.cpp`
   - approach: An edge-on displaced plane's primId mask rises by d on the CPU and GPU devices. A plane displaced into view from below the frame shows no faceting compared with a bound-0 control (triangle stats). A closed mesh with an st seam leaves no background pixels inside its mask. Raster mode matches ray mode's silhouette.
   - verify: the suite passes.

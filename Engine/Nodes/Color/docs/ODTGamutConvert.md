@@ -20,7 +20,8 @@ open-display-transform by Jed Smith, <https://github.com/jedypod/open-display-tr
 ## One node for both DCTLs
 
 - **Chromatic Adaptation** picks the DCTL. CAT02, the default, is GamutConvertFull. None is
-  GamutConvert, whose precomputed matrices convert through XYZ without adapting the white.
+  GamutConvert, whose fixed matrices convert through D65 XYZ: gamuts whose white is not D65 are
+  CAT02-adapted to D65 there, and no further adaptation is made between the two sides.
   Bradford is in GamutConvertFull's `cat()` but not in its menu.
 - **The menu is the union of both menus,** in GamutConvertFull's order, with Fujifilm F-GamutC
   from GamutConvert after Panasonic V-Gamut.
@@ -36,7 +37,7 @@ open-display-transform by Jed Smith, <https://github.com/jedypod/open-display-tr
 - **In equals Out** passes the image through, with Invert on as well, as upstream does.
 - **XYZ to XYZ D65 and back** is an identity. GamutConvertFull reads an uninitialised `chr` for
   this pair (`GamutConvertFull.dctl:244-247`), so the parity tests leave it out.
-- **XYZ D65 with None** is the same as XYZ, since None adapts no white.
+- **XYZ D65 with None** is the same as XYZ: under None both XYZ entries are GamutConvert's D65 XYZ.
 - **RGB only.** Alpha, and 1- and 2-channel images, pass through. The project's working space is
   ignored, as upstream ignores it.
 - NaN and infinity pass through the arithmetic unchanged.

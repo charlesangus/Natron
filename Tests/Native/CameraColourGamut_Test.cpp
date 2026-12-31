@@ -301,10 +301,10 @@ TEST(CameraColourGamut, RowSumsAreTheWhite)
         }
 
         const std::array<double, 3> white = xyToXyz(info.chromaticities.w);
-        const std::array<double, 3> native = apply(npm(info.chromaticities), { 1., 1., 1. });
+        const std::array<double, 3> native = matVec(npm(info.chromaticities), { 1., 1., 1. });
 
         for (Adaptation a : { Adaptation::CAT02, Adaptation::Bradford }) {
-            const std::array<double, 3> adapted = apply(rgbToXyzAdapted(info.chromaticities, whitePoint(White::D65), a), { 1., 1., 1. });
+            const std::array<double, 3> adapted = matVec(rgbToXyzAdapted(info.chromaticities, whitePoint(White::D65), a), { 1., 1., 1. });
 
             for (int k = 0; k < 3; ++k) {
                 EXPECT_NEAR(white[k], native[k], kExact) << info.id;
@@ -325,7 +325,7 @@ TEST(CameraColourGamut, AdaptedRgbToRgbKeepsWhite)
                 continue;
             }
             for (Adaptation a : { Adaptation::CAT02, Adaptation::Bradford }) {
-                const std::array<double, 3> w = apply(gamutConvertMatrix(in, out, a, false), { 1., 1., 1. });
+                const std::array<double, 3> w = matVec(gamutConvertMatrix(in, out, a, false), { 1., 1., 1. });
 
                 for (int k = 0; k < 3; ++k) {
                     EXPECT_NEAR(1., w[k], kExact) << pairName(in, out, a, false);

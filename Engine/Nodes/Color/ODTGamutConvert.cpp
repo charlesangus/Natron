@@ -56,7 +56,7 @@ constexpr uint32_t kColorMatrixGpuThreeByThree = 4;
 
 // Where each menu gamut's primaries and white come from, in CameraColour::Gamut order.
 const char* const kGamutSources[CameraColour::kMenuGamutCount] = {
-    "CIE 1931 XYZ. The other gamut's white is kept: no chromatic adaptation applies.",
+    "CIE 1931 XYZ. With CAT02 or Bradford the other gamut's white is kept; with None this is D65 XYZ.",
     "CIE 1931 XYZ, with the other gamut's white adapted to D65. With Chromatic Adaptation None it is the same as XYZ.",
     "ACES 2065-1 (SMPTE ST 2065-1): the AP0 primaries and the ACES white.",
     "ACEScg (ACES S-2014-004): the AP1 primaries and the ACES white.",
@@ -83,10 +83,10 @@ const char* const kGamutSources[CameraColour::kMenuGamutCount] = {
 };
 
 const char* const kAdaptationHints[CameraColour::kAdaptationCount] = {
-    "The CAT02 von Kries transform, as the full gamut conversion upstream computes it.",
+    "The CAT02 von Kries transform.",
     "The Bradford von Kries transform.",
-    "No adaptation of its own: each side goes through D65 XYZ with fixed matrices, gamuts whose white is not D65 "
-    "being carried to it by CAT02, as the simple gamut conversion upstream does. XYZ D65 is then the same as XYZ.",
+    "Fixed matrices through D65 XYZ; gamuts whose white is not D65 are carried to it by CAT02. "
+    "XYZ D65 is then the same as XYZ.",
 };
 
 KnobChoicePtr

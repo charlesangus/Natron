@@ -141,7 +141,7 @@ bool adaptationFromId(const std::string& id, Adaptation* adaptation);
 
 Mat3 identity();
 Mat3 multiply(const Mat3& a, const Mat3& b);
-std::array<double, 3> apply(const Mat3& m, const std::array<double, 3>& v);
+std::array<double, 3> matVec(const Mat3& m, const std::array<double, 3>& v);
 // The identity for a singular matrix, as upstream's inv().
 Mat3 inverse(const Mat3& m);
 

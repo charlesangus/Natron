@@ -1802,6 +1802,57 @@ TEST(MtlxMoonRayBackend, TransmittingDielectricOverAConnectedBaseReflectsOnly)
     EXPECT_EQ(1, countNodes(translation, "ND_dielectric_bsdf"));
 }
 
+TEST(MtlxMoonRayBackend, TransmittingSchlickOverAConnectedBaseReflectsOnly)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+    addNode(network, "Coat", "ND_generalized_schlick_bsdf").parameters[TfToken("scatter_mode")] = VtValue(std::string("RT"));
+    addNode(network, "Base", "ND_oren_nayar_diffuse_bsdf");
+    addNode(network, "Layer", "ND_layer_bsdf");
+    connect(network, "Coat", "out", "Layer", "top");
+    connect(network, "Base", "out", "Layer", "base");
+    connect(network, "Layer", "out", "Surface", "bsdf");
+
+    const MtlxTranslation translation = translateWith(network, closureClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* root = materialOf(translation);
+    ASSERT_NE(nullptr, root);
+    const MtlxNode* layer = upstreamOf(translation, *root, "bsdf");
+    ASSERT_NE(nullptr, layer);
+    const MtlxNode* top = upstreamOf(translation, *layer, "top");
+    ASSERT_NE(nullptr, top);
+    EXPECT_EQ("ND_generalized_schlick_bsdf", top->nodeDef);
+    ASSERT_EQ(1u, top->parameters.count("scatter_mode"));
+    EXPECT_EQ(VtValue(std::string("R")), top->parameters.at("scatter_mode").value);
+    EXPECT_EQ(1, countNodes(translation, "ND_generalized_schlick_bsdf"));
+}
+
+TEST(MtlxMoonRayBackend, TransmissionOnlyDielectricOverAConnectedBaseStaysTransmittingWithANote)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+    addNode(network, "Coat", "ND_dielectric_bsdf").parameters[TfToken("scatter_mode")] = VtValue(std::string("T"));
+    addNode(network, "Base", "ND_oren_nayar_diffuse_bsdf");
+    addNode(network, "Layer", "ND_layer_bsdf");
+    connect(network, "Coat", "out", "Layer", "top");
+    connect(network, "Base", "out", "Layer", "base");
+    connect(network, "Layer", "out", "Surface", "bsdf");
+
+    const MtlxTranslation translation = translateWith(network, closureClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* root = materialOf(translation);
+    ASSERT_NE(nullptr, root);
+    const MtlxNode* layer = upstreamOf(translation, *root, "bsdf");
+    ASSERT_NE(nullptr, layer);
+    const MtlxNode* top = upstreamOf(translation, *layer, "top");
+    ASSERT_NE(nullptr, top);
+    EXPECT_EQ("ND_dielectric_bsdf", top->nodeDef);
+    ASSERT_EQ(1u, top->parameters.count("scatter_mode"));
+    EXPECT_EQ(VtValue(std::string("T")), top->parameters.at("scatter_mode").value);
+    EXPECT_EQ(1, countNodes(translation, "ND_dielectric_bsdf"));
+    EXPECT_EQ(1, countApproximations(translation, "ND_dielectric_bsdf", "scatter_mode"));
+}
+
 namespace {
 std::set<std::string>
 emissionClasses()

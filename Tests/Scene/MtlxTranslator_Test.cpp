@@ -77,6 +77,16 @@ const char* const kTestLibrary = R"(<?xml version="1.0"?>
     <input name="in" type="float" value="0.0" />
     <output name="out" type="float" />
   </nodedef>
+  <nodedef name="ND_natron_test_unknown_mix_bsdf" node="natron_test_unknown_mix" nodegroup="pbr">
+    <input name="in" type="BSDF" />
+    <output name="out" type="BSDF" />
+  </nodedef>
+  <nodegraph name="NG_natron_test_unknown_mix_bsdf" nodedef="ND_natron_test_unknown_mix_bsdf">
+    <mix name="blend" type="BSDF" nodedef="ND_natron_missing_mix_bsdf">
+      <input name="fg" type="BSDF" interfacename="in" />
+    </mix>
+    <output name="out" type="BSDF" nodename="blend" />
+  </nodegraph>
 </materialx>
 )";
 
@@ -1017,6 +1027,21 @@ TEST(MtlxTranslatorDeadClosures, CombinerTheBackendLacksStillFolds)
     expectWellFormed(translation.network);
     EXPECT_EQ((std::set<std::string> { "Specular", "Surface", "geomprop_Nworld", "geomprop_Tworld" }), nodeNamesOf(translation));
     EXPECT_EQ("Specular", upstreamOf(translation, "Surface", "bsdf"));
+}
+
+TEST(MtlxTranslatorDeadClosures, CombinerWithoutANodeDefIsReportedRatherThanFolded)
+{
+    HdMaterialNetwork2 network = closureSurface("Graph");
+    closureNode(network, "Graph", "ND_natron_test_unknown_mix_bsdf");
+    closureNode(network, "Diffuse", "ND_oren_nayar_diffuse_bsdf");
+    connectInput(network, "Graph", "in", "Diffuse");
+
+    const MtlxTranslation translation = translate(network, nativeBackend());
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(hasUntranslatable(translation, MtlxUntranslatable::Reason::UnknownNodeDef, "/Mat/Graph",
+                                  "ND_natron_missing_mix_bsdf"))
+        << describe(translation);
 }
 
 TEST(MtlxTranslatorDeadClosures, EverythingFoldedAwayLeavesASurfaceWithoutABsdf)

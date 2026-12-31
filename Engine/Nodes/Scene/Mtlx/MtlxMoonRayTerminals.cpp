@@ -482,9 +482,8 @@ normalDisplacement()
 } // anon namespace
 
 bool
-mtlxMoonRayCarryEmission(MtlxExpansion& e, const std::set<std::string>& shaderClasses, const char* input, MtlxNode* to, const char* colourAttribute, const char* intensityAttribute)
+mtlxMoonRayCarryEmission(MtlxExpansion& e, const std::set<std::string>& classes, const char* input, MtlxNode* to, const char* colourAttribute, const char* intensityAttribute)
 {
-    const std::set<std::string>& classes = shaderClasses;
     bool connected = false;
     const MtlxNode* edf = upstreamEdf(e, input, &connected);
     if (!connected) {

@@ -394,7 +394,6 @@ struct Scope {
 
 struct Entry {
     bool inProgress = false;
-    bool failed = false;
     mx::NodeDefPtr nodeDef;
     std::string name;
     mx::NodeGraphPtr graph;
@@ -669,7 +668,11 @@ private:
         }
         node.connections = std::move(connections);
         visiting.erase(name);
-        const Folded folded = isClosureType(node.type) ? foldClosure(node) : Folded();
+        // A stand-in without a nodedef never had its inputs resolved, so it reads as unconnected
+        // and would fold away with its error.
+        const auto deferred = _deferred.find(name);
+        const bool opaque = deferred != _deferred.end() && deferred->second.opaque;
+        const Folded folded = isClosureType(node.type) && !opaque ? foldClosure(node) : Folded();
         memo[name] = folded;
         return folded;
     }
@@ -1010,7 +1013,7 @@ private:
         standIn.nodeDef = error.nodeDef;
         standIn.category = entry->nodeDef ? entry->nodeDef->getNodeString() : node->getCategory();
         standIn.type = entry->nodeDef ? entry->nodeDef->getType() : node->getType();
-        _deferred[entry->name] = Deferred { std::move(error), _shadowDepth > 0 };
+        _deferred[entry->name] = Deferred { std::move(error), _shadowDepth > 0, !entry->nodeDef };
         _deferredOrder.push_back(entry->name);
         if (entry->nodeDef) {
             ++_shadowDepth;
@@ -1031,9 +1034,6 @@ private:
         }
         if (!entry) {
             entry = createEntry(scope, node, slot);
-        }
-        if (entry->failed) {
-            return Resolved();
         }
         const std::string output = !outputName.empty() ? outputName : entry->nodeDef ? defaultOutputName(entry->nodeDef)
                                                                                      : std::string("out");
@@ -1381,6 +1381,7 @@ private:
     struct Deferred {
         MtlxUntranslatable error;
         bool shadow = false;
+        bool opaque = false;
     };
     std::map<std::string, Deferred> _deferred;
     std::vector<std::string> _deferredOrder;

@@ -259,8 +259,9 @@ that ships them, and without one such a material falls back (see Magenta fallbac
   (`lama_mix_bsdf`, `lama_add_bsdf`, `lama_layer_bsdf`) are built from those. `mix_surfaceshader`
   mixes two surfaces of any kind, `OpenPBR` included, and `artistic_ior` becomes one map for each
   output that is read. Branches a constant weight or mix switches off are dropped before anything
-  is mapped, so an unsupported closure behind a zero weight does not stop the material. A surface
-  over a single lama lobe still becomes that lobe's `DwaBaseMaterial`.
+  is mapped, so an unsupported closure behind a zero weight does not stop the material. A broken
+  graph still does wherever it sits: a cycle, a connection to a missing node or a missing nodegraph
+  output. A surface over a single lama lobe still becomes that lobe's `DwaBaseMaterial`.
 - **Emission:** an EDF (`uniform_edf`, `mix_edf`, `add_edf`, `multiply_edfF`, `multiply_edfC` and
   the lama equivalents) is carried as the colour it emits, so the same EDF drives a surface's
   `edf` and a volume's. A surface with an EDF and no BSDF translates.

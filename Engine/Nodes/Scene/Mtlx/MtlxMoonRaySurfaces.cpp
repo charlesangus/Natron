@@ -1491,7 +1491,9 @@ expandClosureLeaf(MtlxExpansion& e, const ClosureLeaf& kind, const std::set<std:
 
 // top as a layer over a connected base must scatter as reflection only: MoonRay shades the base as a
 // branch of its own, so a top that also transmits would count the light reaching the base twice.
-// Combiners on the way to a dielectric are copied with the copy below them.
+// Only RT drops its transmission: a top that only transmits authored no reflection to keep, so it
+// stays as it is, under the scatter_mode note its leaf already raises. Combiners on the way to a
+// dielectric are copied with the copy below them.
 MtlxConnection
 reflectingTop(MtlxExpansion& e, const MtlxConnection& top)
 {
@@ -1499,8 +1501,8 @@ reflectingTop(MtlxExpansion& e, const MtlxConnection& top)
     if (!node) {
         return top;
     }
-    if (node->nodeDef == "ND_dielectric_bsdf") {
-        if (scatterMode(*node) == "R") {
+    if (node->nodeDef == "ND_dielectric_bsdf" || node->nodeDef == "ND_generalized_schlick_bsdf") {
+        if (scatterMode(*node) != "RT") {
             return top;
         }
         MtlxNode reflection = *node;

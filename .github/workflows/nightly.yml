@@ -243,9 +243,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.1
         with:
           name: nightly-ctest-gpu-off
-          path: |
-            ${{ github.workspace }}/build/release/Testing/Temporary/LastTestsFailed.log
-            ${{ github.workspace }}/build/release/Testing/Temporary/LastTest.log
+          path: ${{ github.workspace }}/build/release/Testing/Temporary/LastTestsFailed.log
           if-no-files-found: ignore
 
       - name: Show ccache stats

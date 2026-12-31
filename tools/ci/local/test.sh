@@ -50,8 +50,8 @@
 #                              it empty. Forwarded into the container when set.
 #   NATRON_CTEST_LABEL      -> ctest only: run just the entries with a label
 #                              matching this regex (`ctest -L`). Combines with
-#                              NATRON_CTEST_REGEX (both must match) and applies
-#                              to the serial re-run. Forwarded when set.
+#                              NATRON_CTEST_REGEX (both must match).
+#                              Forwarded when set.
 #   NATRON_CTEST_LABEL_EXCLUDE
 #                           -> ctest only: skip the entries with a label
 #                              matching this regex (`ctest -LE`), e.g. `heavy`
@@ -360,13 +360,6 @@ case "${SUBCOMMAND}" in
         if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
             CTEST_FILTER+=(-LE "${NATRON_CTEST_LABEL_EXCLUDE}")
         fi
-        RERUN_FILTER=()
-        if [[ -n "${NATRON_CTEST_LABEL:-}" ]]; then
-            RERUN_FILTER+=(-L "${NATRON_CTEST_LABEL}")
-        fi
-        if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
-            RERUN_FILTER+=(-LE "${NATRON_CTEST_LABEL_EXCLUDE}")
-        fi
         if [[ -n "${NATRON_CTEST_SHARD:-}" ]]; then
             if [[ ! "${NATRON_CTEST_SHARD}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] \
                 || (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
@@ -458,6 +451,7 @@ case "${SUBCOMMAND}" in
         if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
             # summary.sh runs outside the container, where ctest may not exist, so the count is recorded here.
             ctest -N -L "${NATRON_CTEST_LABEL_EXCLUDE}" ${NATRON_CTEST_REGEX:+-R "${NATRON_CTEST_REGEX}"} \
+                ${NATRON_CTEST_LABEL:+-L "${NATRON_CTEST_LABEL}"} \
                 | sed -n 's/^Total Tests: \([0-9][0-9]*\).*/\1/p' > "${EXCLUDED_COUNT_FILE}" || true
         fi
         RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"
@@ -518,9 +512,9 @@ case "${SUBCOMMAND}" in
             done < "${FAILED_LIST}"
             RERUN_STDOUT="${BUILD_DIR}/Testing/Temporary/ctest-rerun-stdout.log"
             echo "== test.sh: re-running failed cases serially, ctest --rerun-failed -V (${BUILD_TYPE}) =="
-            echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest --rerun-failed -V --timeout ${CTEST_TIMEOUT_SECONDS}${RERUN_FILTER[*]:+ ${RERUN_FILTER[*]}}"
+            echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest --rerun-failed -V --timeout ${CTEST_TIMEOUT_SECONDS}"
             set +e
-            xvfb-run --auto-servernum ctest --rerun-failed -V --timeout "${CTEST_TIMEOUT_SECONDS}" ${RERUN_FILTER[@]+"${RERUN_FILTER[@]}"} 2>&1 | tee "${RERUN_STDOUT}"
+            xvfb-run --auto-servernum ctest --rerun-failed -V --timeout "${CTEST_TIMEOUT_SECONDS}" 2>&1 | tee "${RERUN_STDOUT}"
             pipe_status=("${PIPESTATUS[@]}")
             rerun_rc=${pipe_status[0]}
             set -e

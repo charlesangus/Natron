@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -41,10 +42,14 @@
 #include "Engine/Format.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -122,6 +127,9 @@ struct NetworkProjection {
     bool clip = false;
     int outside = USDProject3D::eOutsideBlack;
     bool hasPlate = false;
+    // The frame's coordinates go through a lens map to the plate's, which lensMapValues() can
+    // still disable.
+    bool hasLensMap = false;
 };
 
 // Shader nodes under one material, any failure remembered so a network is checked once.
@@ -298,7 +306,27 @@ public:
             projected[k] = math(SceneProjectionCameras::cyclesProjectorOffset(k), "add", dot, ShaderOperand());
         }
         const ShaderSocket frame = combine("CyclesFrame", math("CyclesFrameU", "divide", projected[0], projected[3]), math("CyclesFrameV", "divide", projected[1], projected[3]), 0.f);
-        const ShaderSocket uv = vectorMath(kSceneProjectionCyclesPlateTransform, "multiply_add", frame, ShaderOperand(), ShaderOperand());
+        // Where the lens puts the frame's point on the plate's format, and whether it has one.
+        ShaderSocket platePosition = frame;
+        ShaderSocket lensValid;
+        if (projection.hasLensMap) {
+            const ShaderSocket lensSt = vectorMath(kSceneProjectionCyclesLensMapTransform, "multiply_add", frame, ShaderOperand(), ShaderOperand());
+            PXR_NS::UsdShadeShader lensMap = node(kSceneProjectionCyclesLensMapTexture, "UsdUVTexture");
+            connect(lensMap, "st", PXR_NS::SdfValueTypeNames->Float2, lensSt);
+            for (const char* name : { "wrapS", "wrapT" }) {
+                setToken(lensMap, name, "black");
+            }
+            // Positions, not colours: neither transformed nor premultiplied. Interpolated, as the
+            // map samples a smooth function: nearest texels would step the plate one map texel at a
+            // time. The bake stores positions past the plate's edge too, so only alpha falls there.
+            setToken(lensMap, "sourceColorSpace", "data");
+            setToken(lensMap, "alpha_type", "channel_packed");
+            setToken(lensMap, "interpolation", "linear");
+            const ShaderSocket delta = vectorMath("CyclesLensMapDelta", "subtract", ShaderSocket { lensMap, "rgb" }, frame);
+            platePosition = vectorMath(kSceneProjectionCyclesLensMapSelect, "multiply_add", delta, ShaderOperand(), frame);
+            lensValid = math(kSceneProjectionCyclesLensMapValid, "multiply_add", math("CyclesLensMapCovers", "greater_than", ShaderSocket { lensMap, "a" }, 0.5f), ShaderOperand(), ShaderOperand());
+        }
+        const ShaderSocket uv = vectorMath(kSceneProjectionCyclesPlateTransform, "multiply_add", platePosition, ShaderOperand(), ShaderOperand());
 
         ShaderSocket inside = math("CyclesInFront", "greater_than", projected[3], 0.f);
         // Authored either way: projectorValues() sets its inputs.
@@ -339,9 +367,12 @@ public:
             alpha = ShaderSocket { texture, "a" };
         }
         if (projection.crop) {
-            const ShaderSocket cell = vectorMath("CyclesFrameCell", "floor", frame);
+            const ShaderSocket cell = vectorMath("CyclesFrameCell", "floor", platePosition);
             const ShaderSocket offFrame = vectorMath("CyclesFrameCellLength", "length", cell, ShaderOperand(), ShaderOperand(), ShaderOperand(), "value");
             alpha = math("CyclesCroppedAlpha", "multiply", alpha, math("CyclesInFrame", "less_than", offFrame, 0.5f));
+        }
+        if (lensValid.node) {
+            alpha = math("CyclesLensMapAlpha", "multiply", alpha, lensValid);
         }
         ShaderSocket coverage;
         if (projection.outside == USDProject3D::eOutsideBlack) {
@@ -473,7 +504,23 @@ public:
         connect(combined, kChannels[1], PXR_NS::SdfValueTypeNames->Float, op("MoonRayFrameV", "divide", projected[1], projected[3]));
         setValue(combined, kChannels[2], PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue(0.f));
         const ShaderSocket frame { combined, "out" };
-        const ShaderSocket uv = op(kSceneProjectionMoonRayPlateOffset, "add", op(kSceneProjectionMoonRayPlateScale, "multiply", frame, ShaderOperand()), ShaderOperand());
+        // As for Cycles: interpolated, with the alpha threshold keeping the plate's edge sharp.
+        ShaderSocket platePosition = frame;
+        ShaderSocket lensValid;
+        if (projection.hasLensMap) {
+            const ShaderSocket lensSt = op(kSceneProjectionMoonRayLensMapOffset, "add", op(kSceneProjectionMoonRayLensMapScale, "multiply", frame, ShaderOperand()), ShaderOperand());
+            PXR_NS::UsdShadeShader lensMap = node(kSceneProjectionMoonRayLensMapTexture, "UsdUVTexture");
+            connect(lensMap, "st", PXR_NS::SdfValueTypeNames->Float2, lensSt);
+            for (const char* name : { "wrapS", "wrapT" }) {
+                setToken(lensMap, name, "black");
+            }
+            setToken(lensMap, "sourceColorSpace", "raw");
+            const ShaderSocket delta = op("MoonRayLensMapDelta", "subtract", ShaderSocket { lensMap, "rgb" }, frame);
+            platePosition = op("MoonRayLensMapPosition", "add", op(kSceneProjectionMoonRayLensMapSelect, "multiply", delta, ShaderOperand()), frame);
+            const ShaderSocket covers = op("MoonRayLensMapCovers", "greater_than", ShaderSocket { lensMap, "a" }, 0.5f);
+            lensValid = op(kSceneProjectionMoonRayLensMapValid, "add", op(kSceneProjectionMoonRayLensMapUse, "multiply", covers, ShaderOperand()), ShaderOperand());
+        }
+        const ShaderSocket uv = op(kSceneProjectionMoonRayPlateOffset, "add", op(kSceneProjectionMoonRayPlateScale, "multiply", platePosition, ShaderOperand()), ShaderOperand());
 
         ShaderSocket inside = op("MoonRayInFront", "greater_than", projected[3], 0.f);
         // Authored either way: projectorValues() sets its inputs.
@@ -527,8 +574,11 @@ public:
             alpha = ShaderSocket { texture, "a" };
         }
         if (projection.crop) {
-            const ShaderSocket offFrame = op("MoonRayFrameCellLength", "length", op("MoonRayFrameCell", "floor", frame, ShaderOperand()), ShaderOperand());
+            const ShaderSocket offFrame = op("MoonRayFrameCellLength", "length", op("MoonRayFrameCell", "floor", platePosition, ShaderOperand()), ShaderOperand());
             alpha = op("MoonRayCroppedAlpha", "multiply", alpha, op("MoonRayInFrame", "less_than", offFrame, 0.5f));
+        }
+        if (lensValid.node) {
+            alpha = op("MoonRayLensMapAlpha", "multiply", alpha, lensValid);
         }
         ShaderSocket coverage = op("MoonRayInsideAlpha", "multiply", alpha, inside);
         if (projection.outside == USDProject3D::eOutsideBlack) {
@@ -589,6 +639,82 @@ private:
 
     static constexpr const char* kChannels[3] = { "R", "G", "B" };
 };
+
+QString
+lensMessage(const std::string& message)
+{
+    return EffectInstance::tr("Lens: %1").arg(QString::fromStdString(message));
+}
+
+std::vector<SceneProjectionCameras::ShaderValue>
+getLensMapValues(const SceneLensMapBake::Request& request)
+{
+    double scale[2];
+    double translation[2];
+    request.getUvTransform(scale, translation);
+
+    return SceneProjectionCameras::lensMapValues(PXR_NS::GfVec4f((float)scale[0], (float)scale[1], (float)translation[0], (float)translation[1]), true);
+}
+
+/*
+ * What a lens map covers with Crop off: the image's data window at every frame its texture is
+ * authored at, as recordLiveTexture() finds them, so that one map serves a lens that does not
+ * change while the data window does.
+ */
+bool
+getLensCoverage(const LiveTextureSource& plate,
+                const SceneLayerMemo::Key& layerKey,
+                const std::function<bool()>& isAborted,
+                SceneLensMapBake::Coverage* coverage)
+{
+    *coverage = SceneLensMapBake::Coverage();
+    const NodePtr node = plate.node.lock();
+    if (!node || plate.isUdim()) {
+        return true;
+    }
+    SceneLayerEdit range;
+    range.firstFrame = layerKey.firstFrame;
+    range.lastFrame = layerKey.lastFrame;
+    LiveTextureSource recorded = plate;
+    recorded.firstFrame = range.firstFrame;
+    recorded.lastFrame = range.lastFrame;
+    const std::vector<double> frames = plate.varying ? SceneNodeAuthoring::getSampleFrames(range) : std::vector<double>(1, recorded.getSourceFrame(range.firstFrame));
+    for (double frame : frames) {
+        if (isAborted()) {
+            return false;
+        }
+        LiveTextureWindow window;
+        if (!getNodeImageWindow(node, frame, ViewIdx(0), &window.format, &window.window, &window.pixelAspectRatio)) {
+            continue;
+        }
+        double scale[2];
+        double translation[2];
+        window.getUvTransform(scale, translation);
+        coverage->unite(SceneLensMapBake::makeCoverage(false, scale, translation));
+    }
+
+    return true;
+}
+
+/*
+ * What getLensCoverage() reads changes only with the plate's identity and hash, the frame range,
+ * and the project format an image without one falls back on.
+ */
+U64
+getLensCoverageKey(const LiveTextureSource& plate,
+                   const SceneLayerMemo::Key& layerKey,
+                   const Format& projectFormat)
+{
+    ContentHasher h;
+    SceneNodeAuthoring::appendLiveTextureSource(plate, &h);
+    h.appendDouble(layerKey.firstFrame);
+    h.appendDouble(layerKey.lastFrame);
+    for (int side : { projectFormat.x1, projectFormat.y1, projectFormat.x2, projectFormat.y2 }) {
+        h.appendI64(side);
+    }
+
+    return h.finalize();
+}
 } // anonymous namespace
 
 // The camera as the shader reads it, once, or at every frame of the project range.
@@ -606,6 +732,17 @@ struct USDProject3D::CameraSamples {
     // The camera read, the first one of the scene when Camera Path is empty.
     std::string cameraPath;
     U64 digest = 0;
+    // The lens's undistort maps: one authored as the default value when lensFrames is empty, else
+    // one per frame of lensFrames. None without a lens.
+    std::vector<double> lensFrames;
+    std::vector<SceneLensMapBake::Request> lensMaps;
+    std::vector<std::string> lensMapUris;
+    std::vector<std::string> lensWarnings;
+    // Whether the lens maps cover the plate's data windows, with Crop off, and the
+    // getLensCoverageKey() and coverage they were made for.
+    bool lensCoverageRead = false;
+    U64 lensCoverageKey = 0;
+    SceneLensMapBake::Coverage lensCoverage;
 };
 
 // The last material topology built, which only a change to what shapes the networks replaces.
@@ -679,6 +816,24 @@ USDProject3D::initializeKnobs()
                       "from the scene the projection renders in, such as a USDMerge with the camera below the "
                       "geometry; USDRender warns when that scene has no camera at the path."));
 
+    KnobChoicePtr lens = createKnob<KnobChoice>(tr("Lens"));
+    lens->setName(kUSDProject3DParamLens);
+    lens->setHintToolTip(tr("The camera's lens. The image is taken as shot through it: each point projects where the lens "
+                            "puts it on the image, its aperture conformed to the image's format by Fit Mode and read at "
+                            "Frame Hold under Use Frame Hold. Default is the camera's first lens; None and a camera with no "
+                            "lens distort nothing."));
+    lens->setMatchesExactID(true);
+    lens->setAnimationEnabled(false);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
+        options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
+        lens->populateChoices(options);
+    }
+    lens->setDefaultValue(0);
+    page->addKnob(lens);
+    _lens = lens;
+
     KnobChoicePtr projectionSpace = createKnob<KnobChoice>(tr("Projection Space"));
     projectionSpace->setName(kUSDProject3DParamProjectionSpace);
     projectionSpace->setHintToolTip(tr("What the projection is fixed to once the material is connected to a geometry node."));
@@ -720,7 +875,8 @@ USDProject3D::initializeKnobs()
     crop->setName(kUSDProject3DParamCrop);
     crop->setHintToolTip(tr("Outside the camera's frame, which the image's format fills, the image is transparent black. Off, "
                             "the image's data beyond its format shows there. Beyond the image's data it is transparent "
-                            "black either way, as the Viewer shows it."));
+                            "black either way, as the Viewer shows it. Through a lens, on crops where the lens puts a point "
+                            "past the image's format; off, the data beyond the format shows through the lens too."));
     crop->setDefaultValue(true);
     crop->setAnimationEnabled(false);
     page->addKnob(crop);
@@ -881,9 +1037,10 @@ USDProject3D::refreshCameraMenu()
         }
         context.reach = std::make_shared<SceneLoadReach>();
     }
-    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context](const SceneMenuJob& job,
-                                                                                             SceneMenuJob::Result* result) {
-        result->lists.resize(1);
+    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context, cameraPath = _camera.getPath()](const SceneMenuJob& job,
+                                                                                                                             SceneMenuJob::Result* result) {
+        // The cameras, then the ids and labels of the Lens menu.
+        result->lists.resize(3);
         // The menu lists what the whole stage holds.
         if (context.reach) {
             context.reach->add(std::vector<std::string>(1, std::string("/")));
@@ -897,6 +1054,15 @@ USDProject3D::refreshCameraMenu()
             result->lists[0].push_back(path.GetString());
         }
         result->unsearched = SceneNodeAuthoring::countMenuUnsearched(lease.getStage(), context);
+        std::string camera = cameraPath;
+        if (camera.empty() && !result->lists[0].empty()) {
+            camera = result->lists[0].front();
+        }
+        const bool validPath = PXR_NS::SdfPath::IsValidPathString(camera) && PXR_NS::SdfPath(camera).IsAbsoluteRootOrPrimPath();
+        for (const SceneLens::MenuEntry& entry : SceneLens::menuEntries(lease.getStage(), validPath ? PXR_NS::SdfPath(camera) : PXR_NS::SdfPath())) {
+            result->lists[1].push_back(entry.id);
+            result->lists[2].push_back(entry.label);
+        }
     };
 
     return _cameraMenuRefresh.start(this, context, noViewer, work, [this](const std::shared_ptr<SceneMenuJob>& job) { applyCameraMenu(job); });
@@ -909,7 +1075,10 @@ USDProject3D::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
         return false;
     }
     const SceneMenuJob::Result result = job->getResult();
-    _camera.refreshMenu(result.lists.empty() ? std::vector<std::string>() : result.lists[0], true, result.unsearched, job->hasNoViewer());
+    const std::vector<std::string> none;
+    _camera.refreshMenu(result.lists.empty() ? none : result.lists[0], true, result.unsearched, job->hasNoViewer());
+    SceneLensSource::applyLensMenu(_lens.lock(), (result.lists.size() > 1) ? result.lists[1] : none, (result.lists.size() > 2) ? result.lists[2] : none,
+                                   tr("The camera has no lens of this name: nothing is distorted until it has one.").toStdString());
 
     return true;
 }
@@ -933,6 +1102,32 @@ USDProject3D::getPlateAspect(double time) const
     getApp()->getProject()->getProjectDefaultFormat(&format);
 
     return (format.height() > 0) ? format.width() * format.getPixelAspectRatio() / format.height() : 1.;
+}
+
+void
+USDProject3D::getPlateFormat(double time,
+                             RectI* format,
+                             double* pixelAspectRatio) const
+{
+    EffectInstancePtr input = getInput(kUSDProject3DInputImage);
+    if (input) {
+        input = input->getNearestNonIdentity(time);
+    }
+    const NodeMetadataConstPtr metadata = input ? input->getMetadata(time, ViewIdx(0)) : NodeMetadataConstPtr();
+    if (metadata) {
+        const RectI& inputFormat = metadata->getOutputFormat();
+        const double par = metadata->getPixelAspectRatio(-1);
+        if ((inputFormat.width() > 0) && (inputFormat.height() > 0) && (par > 0.)) {
+            *format = inputFormat;
+            *pixelAspectRatio = par;
+
+            return;
+        }
+    }
+    Format projectFormat;
+    getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
+    *format = projectFormat;
+    *pixelAspectRatio = (projectFormat.getPixelAspectRatio() > 0.) ? projectFormat.getPixelAspectRatio() : 1.;
 }
 
 SceneEvaluationContext
@@ -982,7 +1177,8 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     KnobBoolPtr useFrameHoldKnob = _useFrameHold.lock();
     KnobDoublePtr frameHoldKnob = _frameHold.lock();
     KnobStringPtr primPathKnob = _primPath.lock();
-    if (!projectOnKnob || !cropKnob || !clipKnob || !outsideKnob || !fitKnob || !spaceKnob || !useFrameHoldKnob || !frameHoldKnob || !primPathKnob) {
+    KnobChoicePtr lensKnob = _lens.lock();
+    if (!projectOnKnob || !cropKnob || !clipKnob || !outsideKnob || !fitKnob || !spaceKnob || !useFrameHoldKnob || !frameHoldKnob || !primPathKnob || !lensKnob) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return eStatusFailed;
@@ -1013,6 +1209,21 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     const bool useFrameHold = useFrameHoldKnob->getValue();
     const double frameHold = frameHoldKnob->getValue();
     const double aspect = getPlateAspect(args.time);
+    std::string lensId = lensKnob->getActiveEntry().id;
+    if (lensId.empty()) {
+        lensId = SceneLensSource::defaultLensId();
+    }
+    const bool lensWanted = lensId != SceneLensSource::noneLensId();
+    RectI plateFormat;
+    double platePar = 1.;
+    getPlateFormat(args.time, &plateFormat, &platePar);
+    // The image's identity and hash, without rendering it: the layer reads nothing else of it.
+    LiveTextureSource plate;
+    const bool hasPlate = SceneNodeAuthoring::getLiveTextureSource(*this, kUSDProject3DInputImage, kLiveTextureLayer, &plate);
+    const bool lensCoverageWanted = lensWanted && !crop && hasPlate;
+    Format projectFormat;
+    getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
+    const std::function<bool()> isAborted = [this]() { return aborted(); };
 
     ContentHasher keyHasher;
     keyHasher.appendU64(layerKey.nodeDigest);
@@ -1022,6 +1233,13 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     keyHasher.appendU64(cameraScene.getContentHash());
     keyHasher.appendString(cameraPath);
     keyHasher.appendDouble(aspect);
+    keyHasher.appendString(lensId);
+    keyHasher.appendI64(fitValue);
+    for (int side : { plateFormat.x1, plateFormat.y1, plateFormat.x2, plateFormat.y2 }) {
+        keyHasher.appendI64(side);
+    }
+    keyHasher.appendDouble(platePar);
+    keyHasher.appendBool(lensCoverageWanted);
     // Looking for the first camera searches the scene as the camera input loads it.
     if (cameraPath.empty()) {
         const SceneEvaluationContext& cameraContext = args.getInputContext(kUSDProject3DInputCamera);
@@ -1037,6 +1255,38 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         std::lock_guard<std::mutex> l(_imp->lock);
         if (_imp->samplesValid && (_imp->samplesKey == samplesKey)) {
             samples = _imp->samples;
+        }
+    }
+    // Samples read across a knob or project edit must not serve the new key.
+    const auto keepSamples = [this, &layerKey, samplesKey](const std::shared_ptr<const CameraSamples>& kept) {
+        SceneLayerMemo::Key keyNow;
+        if (getSceneLayerKey(SceneLayerReads(), &keyNow, 0) && (keyNow == layerKey)) {
+            std::lock_guard<std::mutex> l(_imp->lock);
+            _imp->samplesValid = true;
+            _imp->samplesKey = samplesKey;
+            _imp->samples = kept;
+        }
+    };
+    // Reading the data windows can mean reading a file header at every frame of the range: they
+    // are read only for a camera with a lens, and again only when what they come from changes.
+    U64 lensCoverageKey = 0;
+    SceneLensMapBake::Coverage lensCoverage;
+    bool lensCoverageKnown = false;
+    if (samples && samples->lensCoverageRead) {
+        lensCoverageKey = getLensCoverageKey(plate, layerKey, projectFormat);
+        if (lensCoverageKey != samples->lensCoverageKey) {
+            if (!getLensCoverage(plate, layerKey, isAborted, &lensCoverage)) {
+                return eStatusFailed;
+            }
+            lensCoverageKnown = true;
+            if (lensCoverage == samples->lensCoverage) {
+                std::shared_ptr<CameraSamples> rekeyed = std::make_shared<CameraSamples>(*samples);
+                rekeyed->lensCoverageKey = lensCoverageKey;
+                samples = rekeyed;
+                keepSamples(samples);
+            } else {
+                samples.reset();
+            }
         }
     }
     if (!cameraPath.empty() && !(PXR_NS::SdfPath::IsValidPathString(cameraPath) && PXR_NS::SdfPath(cameraPath).IsAbsolutePath() && PXR_NS::SdfPath(cameraPath).IsPrimPath())) {
@@ -1073,6 +1323,11 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
 
             return missing;
         };
+        // A lens map can take as long to load as a live map takes to render: it loads with the
+        // camera stage back in the pool, from the lenses resolved while it was borrowed.
+        const LensModels::Frame lensFormat = { (double)plateFormat.x1, (double)plateFormat.y1, (double)plateFormat.x2, (double)plateFormat.y2, platePar };
+        std::vector<double> lensFrames;
+        std::vector<SceneLensSource::Resolved> lensResolved;
         std::shared_ptr<CameraSamples> computed;
         if (cameraScene.isEmpty()) {
             if (cameraPath.empty()) {
@@ -1089,9 +1344,12 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
             }
             const SceneLoadSetPtr cameraLoadSet = cameraPath.empty() ? args.getInputContext(kUSDProject3DInputCamera).loadSet
                                                                      : SceneLoadSet::withPaths(args.getInputContext(kUSDProject3DInputCamera).loadSet, std::vector<std::string>(1, cameraPath));
-            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(cameraScene, cameraLoadSet, errorMessage);
+            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(cameraScene, cameraLoadSet, errorMessage, [this]() { return aborted(); });
             const PXR_NS::UsdStageRefPtr stage = lease.getStage();
             if (!stage) {
+                if (lease.wasAborted()) {
+                    return eStatusFailed;
+                }
                 if (errorMessage->empty()) {
                     *errorMessage = tr("USD could not compose the camera scene.").toStdString();
                 }
@@ -1146,26 +1404,120 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                 }
                 digest.appendU64(computed->frames.size());
                 computed->digest = digest.finalize();
+
+                // A lens's model and whether the camera has one never animate, so only a modelled
+                // or mapped lens is read at every frame.
+                if (lensWanted) {
+                    lensFrames = useFrameHold ? std::vector<double>(1, frameHold) : SceneNodeAuthoring::getSampleFrames(range);
+                    for (double frame : lensFrames) {
+                        SceneLensSource::Resolved resolved;
+                        SceneLensSource::resolveOnStage(stage, cameraPath, lensId, PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(cameraScene, frame, fps)), lensFormat, fitValue, &resolved);
+                        if (resolved.status == SceneLensSource::Resolved::eStatusError) {
+                            *errorMessage = lensMessage(resolved.message).toStdString();
+
+                            return fail();
+                        }
+                        // Most cameras have no lens: only a lens the user named is worth a warning.
+                        const bool named = lensId != SceneLensSource::defaultLensId();
+                        const bool modelled = resolved.status == SceneLensSource::Resolved::eStatusModel;
+                        const bool mapped = resolved.status == SceneLensSource::Resolved::eStatusMaps;
+                        if (!resolved.message.empty() && (modelled || mapped || named)
+                            && (std::find(computed->lensWarnings.begin(), computed->lensWarnings.end(), resolved.message) == computed->lensWarnings.end())) {
+                            computed->lensWarnings.push_back(resolved.message);
+                        }
+                        if (!modelled && !mapped) {
+                            if (!lensResolved.empty()) {
+                                *errorMessage = lensMessage(tr("The lens has no map at frame %1.").arg(frame).toStdString()).toStdString();
+
+                                return fail();
+                            }
+                            break;
+                        }
+                        lensResolved.push_back(resolved);
+                    }
+                }
             }
             lease.release();
         }
-
-        samples = computed;
-        // Samples read across a knob or project edit must not serve the new key.
-        SceneLayerMemo::Key keyNow;
-        if (getSceneLayerKey(SceneLayerReads(), &keyNow, 0) && (keyNow == layerKey)) {
-            std::lock_guard<std::mutex> l(_imp->lock);
-            _imp->samplesValid = true;
-            _imp->samplesKey = samplesKey;
-            _imp->samples = samples;
+        if (!lensResolved.empty() && lensCoverageWanted) {
+            if (!lensCoverageKnown) {
+                lensCoverageKey = getLensCoverageKey(plate, layerKey, projectFormat);
+                if (!getLensCoverage(plate, layerKey, isAborted, &lensCoverage)) {
+                    return eStatusFailed;
+                }
+            }
+            computed->lensCoverageRead = true;
+            computed->lensCoverageKey = lensCoverageKey;
+            computed->lensCoverage = lensCoverage;
         }
+        if (!lensResolved.empty()) {
+            std::string previousMapKey;
+            LensModels::Frame previousMapFrame = lensFormat;
+            bool lensVaries = false;
+            for (std::size_t i = 0; i < lensResolved.size(); ++i) {
+                const SceneLensSource::Resolved& resolved = lensResolved[i];
+                const double frame = lensFrames[i];
+                SceneLensMapBake::Request request;
+                if (resolved.status == SceneLensSource::Resolved::eStatusMaps) {
+                    SceneLensMaps::Request maps = resolved.maps;
+                    maps.frame = frame;
+                    const std::string mapKey = SceneLensMaps::getLoadKey(maps);
+                    if (!computed->lensMaps.empty() && (mapKey == previousMapKey) && (resolved.frame == previousMapFrame)) {
+                        const SceneLensMapBake::Request same = computed->lensMaps.back();
+                        const std::string sameUri = computed->lensMapUris.back();
+                        computed->lensMaps.push_back(same);
+                        computed->lensMapUris.push_back(sameUri);
+                        continue;
+                    }
+                    previousMapKey = mapKey;
+                    previousMapFrame = resolved.frame;
+                    maps.liveTextures = SceneOps::getLiveTextures(cameraScene);
+                    std::string mapError;
+                    const SceneLensMaps::Status loaded = SceneLensMapBake::makeMapRequest(maps, resolved.frame, lensFormat, [this]() { return aborted(); }, &request, &mapError);
+                    if (loaded == SceneLensMaps::eStatusAborted) {
+                        return eStatusFailed;
+                    }
+                    if (loaded != SceneLensMaps::eStatusLoaded) {
+                        *errorMessage = lensMessage(mapError).toStdString();
+
+                        return fail();
+                    }
+                    request.coverage = lensCoverage;
+                } else if (!SceneLensMapBake::makeRequest(resolved.model, plateFormat, platePar, lensCoverage, &request, errorMessage)) {
+                    *errorMessage = lensMessage(*errorMessage).toStdString();
+
+                    return fail();
+                }
+                const std::string uri = SceneLensMapBake::getUri(request);
+                lensVaries = lensVaries || (!computed->lensMapUris.empty() && (uri != computed->lensMapUris.front()));
+                computed->lensMaps.push_back(request);
+                computed->lensMapUris.push_back(uri);
+            }
+            if (lensVaries) {
+                computed->lensFrames = lensFrames;
+            } else {
+                computed->lensMaps.resize(1);
+                computed->lensMapUris.resize(1);
+            }
+        }
+        samples = computed;
+        keepSamples(samples);
     }
 
-    // The image's identity and hash, without rendering it: the layer reads nothing else of it.
-    LiveTextureSource plate;
-    const bool hasPlate = SceneNodeAuthoring::getLiveTextureSource(*this, kUSDProject3DInputImage, kLiveTextureLayer, &plate);
     ContentHasher facts;
     facts.appendU64(samples->digest);
+    facts.appendString(lensId);
+    for (int side : { plateFormat.x1, plateFormat.y1, plateFormat.x2, plateFormat.y2 }) {
+        facts.appendI64(side);
+    }
+    facts.appendDouble(platePar);
+    facts.appendU64(samples->lensFrames.size());
+    for (double frame : samples->lensFrames) {
+        facts.appendDouble(frame);
+    }
+    for (const std::string& uri : samples->lensMapUris) {
+        facts.appendString(uri);
+    }
     facts.appendString(shaderPath);
     facts.appendU64((U64)space);
     facts.appendI64(fitValue);
@@ -1177,8 +1529,6 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     if (hasPlate) {
         SceneNodeAuthoring::appendLiveTextureSource(plate, &facts);
         // The texture's window falls back on the project format for an image without one.
-        Format projectFormat;
-        getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
         for (int side : { projectFormat.x1, projectFormat.y1, projectFormat.x2, projectFormat.y2 }) {
             facts.appendI64(side);
         }
@@ -1186,7 +1536,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
-    reads.frameRange = !samples->frames.empty() || (hasPlate && plate.varying);
+    reads.frameRange = !samples->frames.empty() || !samples->lensFrames.empty() || (hasPlate && plate.varying);
     reads.valuesRead = true;
     reads.valuesReadUnder = layerKey;
 
@@ -1289,6 +1639,32 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
 
             return false;
         }
+        if (network.hasLensMap) {
+            // Read at the frame's coordinates the shader computes, so its st, like the plate's,
+            // only needs connecting. Linear filtering, as in Cycles and MoonRay.
+            PXR_NS::UsdShadeShader lensMap = PXR_NS::UsdShadeShader::Define(stage, path.AppendChild(PXR_NS::TfToken(kUSDProject3DLensMapTextureName)));
+            ok = lensMap && lensMap.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdUVTexture")));
+            const PXR_NS::UsdShadeInput lensSt = ok ? lensMap.CreateInput(PXR_NS::TfToken("st"), PXR_NS::SdfValueTypeNames->Float2) : PXR_NS::UsdShadeInput();
+            ok = lensSt && lensSt.ConnectToSource(readerOutput);
+            const std::pair<const char*, const char*> tokens[] = {
+                { "wrapS", "black" },
+                { "wrapT", "black" },
+                { "sourceColorSpace", "raw" },
+                { "minFilter", "linear" },
+                { "magFilter", "linear" },
+            };
+            for (const std::pair<const char*, const char*>& token : tokens) {
+                const PXR_NS::UsdShadeInput input = ok ? lensMap.CreateInput(PXR_NS::TfToken(token.first), PXR_NS::SdfValueTypeNames->Token) : PXR_NS::UsdShadeInput();
+                ok = input && input.Set(PXR_NS::TfToken(token.second));
+            }
+            const PXR_NS::UsdShadeOutput lensRgba = ok ? lensMap.CreateOutput(PXR_NS::TfToken("rgba"), PXR_NS::SdfValueTypeNames->Float4) : PXR_NS::UsdShadeOutput();
+            const PXR_NS::UsdShadeInput lensMapInput = lensRgba ? shader.CreateInput(PXR_NS::TfToken(kUSDProject3DInputLensMap), PXR_NS::SdfValueTypeNames->Float4) : PXR_NS::UsdShadeInput();
+            if (!lensMapInput || !lensMapInput.ConnectToSource(lensRgba)) {
+                *error = tr("USD could not author the lens map texture of the material at %1.").arg(pathString).toStdString();
+
+                return false;
+            }
+        }
 
         if (!CyclesNetwork(stage, path).author(material, network)) {
             *error = tr("USD could not author the Cycles projection network of the material at %1.").arg(pathString).toStdString();
@@ -1304,8 +1680,15 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         return true;
     };
     const std::shared_ptr<ProjectionTopologyMemo> topologyMemo = _imp->topology;
+    // Without maps, still the consumer the network's textures are marked with.
+    LiveTextureSource lensMapSource;
+    if (!samples->lensMaps.empty()) {
+        lensMapSource = SceneLensMapBake::makeSource(samples->lensFrames, samples->lensMaps);
+    }
+    lensMapSource.consumer = getNode();
+    lensMapSource.consumerName = getNode()->getFullyQualifiedName();
     SceneLayerMemo::AuthorFunc author = [samples, topologyMemo, authorTopology, path, shaderPath, space, useFrameHold, frameHold, projectOn, crop, clip, outside, hasPlate, plate, cameraPath, aspect, fitValue,
-                                         framesPerSecond](const SceneLayerEdit& edit, std::string* error) {
+                                         framesPerSecond, lensWanted, lensId, plateFormat, platePar, lensMapSource](const SceneLayerEdit& edit, std::string* error) {
         PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!stage) {
             return false;
@@ -1324,6 +1707,9 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         network.clip = clip;
         network.outside = outside;
         network.hasPlate = hasPlate;
+        // A camera resolved downstream may have a lens: the networks read the map, disabled until
+        // the stage that renders them finds one.
+        network.hasLensMap = !samples->lensMaps.empty() || (samples->missing && lensWanted);
         ContentHasher topologyHasher;
         topologyHasher.appendString(path.GetString());
         topologyHasher.appendString(shaderPath);
@@ -1335,6 +1721,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         topologyHasher.appendBool(clip);
         topologyHasher.appendU64((U64)outside);
         topologyHasher.appendBool(hasPlate);
+        topologyHasher.appendBool(network.hasLensMap);
         const U64 topologyKey = topologyHasher.finalize();
         PXR_NS::SdfLayerRefPtr topology;
         {
@@ -1380,6 +1767,13 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
             const PXR_NS::VtDoubleArray frames(samples->deferredFrames.begin(), samples->deferredFrames.end());
             ok = camera && camera.Set(cameraPath) && cameraAspect && cameraAspect.Set(aspect) && cameraFit && cameraFit.Set(fitValue) && cameraFrames && cameraFrames.Set(frames)
                 && cameraRate && cameraRate.Set(framesPerSecond);
+            if (ok && lensWanted) {
+                const PXR_NS::UsdAttribute lens = prim.CreateAttribute(PXR_NS::TfToken(kUSDProject3DAttrLens), PXR_NS::SdfValueTypeNames->Token, true);
+                const PXR_NS::UsdAttribute lensFormat = prim.CreateAttribute(PXR_NS::TfToken(kUSDProject3DAttrLensFormat), PXR_NS::SdfValueTypeNames->Int4, true);
+                const PXR_NS::UsdAttribute lensPar = prim.CreateAttribute(PXR_NS::TfToken(kUSDProject3DAttrLensPixelAspect), PXR_NS::SdfValueTypeNames->Double, true);
+                ok = lens && lens.Set(PXR_NS::TfToken(lensId)) && lensFormat && lensFormat.Set(PXR_NS::GfVec4i(plateFormat.x1, plateFormat.y1, plateFormat.x2, plateFormat.y2)) && lensPar
+                    && lensPar.Set(platePar);
+            }
             if (ok && edit.deferredProjections) {
                 *edit.deferredProjections = true;
             }
@@ -1435,6 +1829,46 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                 ok = attribute && attribute.Set(value.value);
             }
         }
+        if (network.hasLensMap) {
+            for (const PXR_NS::TfToken& name : SceneProjectionCameras::lensMapTextures()) {
+                ok = ok && SceneNodeAuthoring::markLiveTexture(stage->GetPrimAtPath(path.AppendChild(name)), lensMapSource);
+            }
+        }
+        if (samples->lensMaps.empty() && network.hasLensMap) {
+            for (const SceneProjectionCameras::ShaderValue& value : SceneProjectionCameras::lensMapValues(PXR_NS::GfVec4f(1.f, 1.f, 0.f, 0.f), false)) {
+                const PXR_NS::UsdAttribute attribute = ok ? inputOf(value) : PXR_NS::UsdAttribute();
+                ok = attribute && attribute.Set(value.value);
+            }
+        }
+        if (!samples->lensMaps.empty()) {
+            std::vector<PXR_NS::UsdAttribute> files;
+            for (const PXR_NS::TfToken& name : SceneProjectionCameras::lensMapTextures()) {
+                PXR_NS::UsdShadeShader owner(stage->GetPrimAtPath(path.AppendChild(name)));
+                const PXR_NS::UsdShadeInput file = owner ? owner.CreateInput(PXR_NS::TfToken("file"), PXR_NS::SdfValueTypeNames->Asset) : PXR_NS::UsdShadeInput();
+                ok = ok && file;
+                files.push_back(file.GetAttr());
+            }
+            std::vector<PXR_NS::UsdAttribute> inputs;
+            for (const SceneProjectionCameras::ShaderValue& value : getLensMapValues(samples->lensMaps.front())) {
+                inputs.push_back(ok ? inputOf(value) : PXR_NS::UsdAttribute());
+                ok = ok && inputs.back();
+            }
+            for (std::size_t i = 0; ok && (i < samples->lensMaps.size()); ++i) {
+                const PXR_NS::UsdTimeCode time = samples->lensFrames.empty() ? PXR_NS::UsdTimeCode::Default() : SceneNodeAuthoring::frameToTimeCode(edit, samples->lensFrames[i]);
+                const PXR_NS::SdfAssetPath uri(samples->lensMapUris[i]);
+                for (const PXR_NS::UsdAttribute& file : files) {
+                    ok = ok && file.Set(uri, time);
+                }
+                const std::vector<SceneProjectionCameras::ShaderValue> values = getLensMapValues(samples->lensMaps[i]);
+                for (std::size_t v = 0; ok && (v < inputs.size()); ++v) {
+                    ok = inputs[v].Set(values[v].value, time);
+                }
+            }
+            // Baked by whoever reads the stage, as plates are rendered, before Hydra reads the map.
+            if (ok && edit.liveTextures) {
+                edit.liveTextures->push_back(lensMapSource);
+            }
+        }
         if (samples->frames.empty()) {
             for (const SceneProjectionCameras::ShaderValue& value : SceneProjectionCameras::projectorValues(samples->worldToProjector.front(), samples->origin.front())) {
                 const PXR_NS::UsdAttribute attribute = ok ? inputOf(value) : PXR_NS::UsdAttribute();
@@ -1462,6 +1896,15 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
 
     // Checked on every evaluation: the layer can stay the same while the texture fails.
     QStringList warnings;
+    for (const std::string& lensWarning : samples->lensWarnings) {
+        warnings.push_back(lensMessage(lensWarning));
+    }
+    if (!samples->lensMaps.empty()) {
+        const std::string lensFailure = LiveTextureStore::instance().getFailure(lensMapSource.getUri(args.time));
+        if (!lensFailure.empty()) {
+            warnings.push_back(lensMessage(lensFailure));
+        }
+    }
     if (!hasPlate) {
         warnings.push_back(tr("Nothing is connected to the Image input: the projection is black."));
     } else {

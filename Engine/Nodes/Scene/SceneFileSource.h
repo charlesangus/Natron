@@ -156,9 +156,9 @@ public:
      * @brief Reads again every file layer the last walk found and every open layer it brings in
      * or, before any walk, those of the file at path if another consumer has it open
      * (SceneOps::requestFileLayerReload()). Opens nothing: the next walk() walks afresh, which
-     * finds files that were missing. Drops the stamps of those files and takes them again into the
-     * digest, unless a load() came meanwhile, then calls done with whether the reload worked, the
-     * error if not, and those files. On the main thread done may run later, from the event loop,
+     * finds files that were missing, and takes the stamps of those files, dropped here, into the
+     * digest. Until then the digest is a new one, unless a load() came meanwhile. Calls done with
+     * whether the reload worked, the error if not, and those files. On the main thread done may run later, from the event loop,
      * and neither runs once owner, which owns this source, is gone.
      **/
     void reload(const std::string& path,
@@ -167,7 +167,8 @@ public:
 
     /**
      * @brief EffectInstance::refreshFileDependencies() for the node: when the closure holds one of
-     * paths, takes the stamps into the digest and returns true. The next walk() walks afresh.
+     * paths, changes the digest and returns true. The next walk() walks afresh and takes the stamps
+     * into it.
      **/
     bool refresh(const std::vector<std::string>& paths);
 
@@ -180,8 +181,8 @@ public:
                                    const EffectInstance* reloader);
 
     /**
-     * @brief Drops the stamps of the files the last walk found and takes them again into the
-     * digest getDigest() returns. Edits no layer.
+     * @brief Drops the stamps of the files the last walk found; the next walk() takes them again.
+     * Edits no layer and reads no file, so it is safe on the main thread.
      **/
     void purgeStamps();
 
@@ -204,13 +205,13 @@ private:
 
     void setClosure(const PXR_NS::SdfLayerRefPtr& layer);
 
-    // Stamps of the walked closure when there is one, else a new digest for an unwalked file.
-    void takeDigest();
+    // Gives a named file a new digest, which lasts until the next walk() stamps its closure:
+    // stamping here would have the main thread wait on the disk.
+    void renewDigest();
 
-    // Hashes the registry's stamps of _closurePaths: those recorded when each file was first
-    // looked at, until a Reload drops them.
-    U64 stampClosurePaths() const;
-
+    // Hashes the registry's stamps of paths, those recorded when each file was first looked at
+    // until a Reload drops them, and SceneLensMapBake::getForgottenFailures(), as the files may
+    // name lens maps.
     static U64 stampPaths(const std::vector<std::string>& paths);
 
     // Held across a walk, so two evaluations walk once. Taken before _mutex.
@@ -218,7 +219,9 @@ private:
     mutable std::mutex _mutex;
     std::string _path;
     std::uint64_t _loadCount;
-    // Whether _closure is of _path. Until then the digest is not made of stamps.
+    // Counts renewDigest(), so that a walk begun before one, on the stamps dropped, is not kept.
+    std::uint64_t _renewCount;
+    // Whether _digest is made of the stamps of _closure, the files of _path.
     bool _walked;
     PXR_NS::SdfLayerRefPtr _layer;
     // Every file layer _layer brings in, its own first, as of the last walk: what reload() reads
@@ -227,9 +230,9 @@ private:
     // The closure of the file named before _path, until a walk releases it off the main thread.
     std::vector<PXR_NS::SdfLayerRefPtr> _retired;
     // Their files on disk, in the same order, then the files the closure names that could not be
-    // opened, then its payloads' files, which stay closed. The last two are stamped from what
-    // stat() says, so a missing file appearing or a payload changing re-keys the node at the next
-    // Reload or session.
+    // opened, then its payloads' files, which stay closed, then the lens map files its layers name.
+    // The last three are stamped from what stat() says, so a missing file appearing, or a payload
+    // or map changing, re-keys the node at the next Reload or session.
     std::vector<std::string> _closurePaths;
     SceneLinkIndex _links;
     // SceneOps::getFileLayerReloadCount() when _closure was walked: hold() skips the walk, which

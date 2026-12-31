@@ -54,6 +54,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/InverseWarpChain.h"
 #include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobChannelSet.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
@@ -1349,6 +1350,66 @@ TEST_F(NativeSplineWarpTest, OutputMaskCreatesItsLayerOnAnRgbSource)
     EXPECT_EQ(1.f, mask.pixels[(std::size_t)(24 - window.y1) * window.width() + (32 - window.x1)]) << "inside the cutter";
     EXPECT_EQ(0.f, mask.pixels[(std::size_t)(4 - window.y1) * window.width() + (4 - window.x1)]) << "outside the cutter";
     EXPECT_FALSE(warp->hasPersistentMessage());
+}
+
+// The Channels knob chooses the channels of the Source planes it warps; the Output Mask plane is
+// the warp's own, so a Channels row without alpha must not narrow it on the CPU (the render's
+// per-plane bits) or on the GPU (getProcessChannelsForPlane()), and the mask is still written.
+TEST_F(NativeSplineWarpTest, OutputMaskKeepsEveryChannelUnderANarrowedChannelSet)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr warp = makeSplineWarp(source);
+    ASSERT_TRUE(source && warp);
+    SplineWarpContextPtr ctx = contextOf(warp);
+    ASSERT_TRUE(bool(ctx));
+    BezierPtr cutter = makeRectangle(ctx, 16., 12., 48., 36.);
+    ASSERT_TRUE(bool(cutter));
+    ctx->setCookieCutter(cutter, true);
+
+    KnobChannelSetPtr channels = std::dynamic_pointer_cast<KnobChannelSet>(warp->getKnobByName(kNodeParamChannelSet));
+    ASSERT_TRUE(bool(channels));
+    const std::vector<std::string> rgb = { "R", "G", "B" };
+    channels->setLayer(0, kNatronColorViewRGBA, &rgb);
+
+    EffectInstancePtr effect = warp->getEffectInstance();
+    const U64 hash = effect->getRenderHash();
+    EffectInstance::ComponentsNeededMap comps;
+    std::list<ImageLayerDesc> passThroughLayers;
+    double passThroughTime = 0.;
+    int passThroughView = 0;
+    std::bitset<4> processChannels;
+    EffectInstance::ProcessChannelsPerPlaneMap processChannelsPerPlane;
+    int passThroughInput = -1;
+    effect->getComponentsNeededAndProduced_public(hash, kTime, ViewIdx(0), &comps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInput);
+    EXPECT_FALSE(processChannels[3]) << "the Channels row leaves alpha out";
+
+    const ImageLayerDesc* maskPlane = NULL;
+    for (const ImageLayerDesc& plane : comps[-1]) {
+        if (plane.getLayerID() == kSplineWarpOutputMaskLayer) {
+            maskPlane = &plane;
+        }
+    }
+    ASSERT_TRUE(maskPlane != NULL);
+    std::bitset<4> all;
+    all.set();
+    EXPECT_EQ(all, EffectInstance::processChannelsForPlane(processChannelsPerPlane, *maskPlane, processChannels)) << "CPU";
+    EXPECT_EQ(all, effect->getProcessChannelsForPlane(hash, kTime, ViewIdx(0), *maskPlane)) << "GPU";
+
+    const RectI window(0, 0, kParitySourceWidth, kParitySourceHeight);
+    RenderedPlane mask;
+    ASSERT_TRUE(renderLayer(warp, window, outputMaskLayer(), &mask));
+    ASSERT_EQ(1u, mask.channels.size());
+    for (int y = window.y1; y < window.y2; ++y) {
+        for (int x = window.x1; x < window.x2; ++x) {
+            const float m = mask.pixels[(std::size_t)(y - window.y1) * window.width() + (x - window.x1)];
+            if ((x >= 18) && (x < 46) && (y >= 14) && (y < 34)) {
+                EXPECT_EQ(1.f, m) << x << ", " << y << " is well inside the cutter";
+            } else if ((x < 14) || (x >= 50) || (y < 10) || (y >= 38)) {
+                EXPECT_EQ(0.f, m) << x << ", " << y << " is well outside the cutter";
+            }
+        }
+    }
 }
 
 // Crop To Format samples the Source only inside its format and keeps the output there; off, the

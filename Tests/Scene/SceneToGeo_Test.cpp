@@ -121,8 +121,8 @@ translation(const GeoMatrix4& m)
 }
 
 // Reading from USD records on every primitive the prim it came from and the transforms baked into
-// it, and on the detail every prim read, all of which change what GeoToUSD authors and so stay in
-// the content hash; the round trip is otherwise the identity.
+// it, and on the detail every prim and attribute read, all of which change what GeoToUSD authors
+// and so stay in the content hash; the round trip is otherwise the identity.
 GeoDetail
 withoutUsdSource(const GeoDetail& detail)
 {
@@ -137,6 +137,7 @@ withoutUsdSource(const GeoDetail& detail)
     }
     EXPECT_TRUE(detail.findAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr) != nullptr);
     b.removeAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
+    b.removeAttribute(eGeoAttribClassDetail, kGeoUsdReadAttributesAttr);
 
     return b.finish();
 }

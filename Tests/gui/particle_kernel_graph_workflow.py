@@ -211,7 +211,7 @@ try:
         stage = Usd.Stage.Open(path)
         for prim in stage.Traverse():
             if prim.IsA(UsdGeom.Points):
-                return [tuple(p) for p in (UsdGeom.Points(prim).GetPointsAttr().Get() or [])]
+                return [tuple(p) for p in (UsdGeom.Points(prim).GetPointsAttr().Get(Usd.TimeCode(frame)) or [])]
         return []
 
     def largest_difference(a, b):

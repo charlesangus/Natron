@@ -25,6 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <bitset>
 #include <cstddef>
@@ -47,7 +50,9 @@
 #include "RenderBothWays.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -92,6 +97,20 @@ writeFlatExr(const std::string& path,
 }
 
 const std::vector<std::string> kRgba = { "R", "G", "B", "A" };
+
+// Distinct times make each rewrite a change of identity whatever the clock's resolution.
+void
+setMTime(const std::string& path,
+         time_t seconds)
+{
+    struct timespec times[2];
+
+    times[0].tv_sec = seconds;
+    times[0].tv_nsec = 0;
+    times[1].tv_sec = seconds;
+    times[1].tv_nsec = 0;
+    ASSERT_EQ(0, utimensat(AT_FDCWD, path.c_str(), times, 0));
+}
 } // namespace
 
 class NativeReadReloadTest
@@ -169,6 +188,46 @@ protected:
         }
 
         return true;
+    }
+
+    // A Read as the user creates one: a new reader of its file.
+    NodePtr createNewFileRead(const std::string& path)
+    {
+        CreateNodeArgs args(_readPluginID.toStdString(), getApp()->getProject());
+
+        args.addParamDefaultValue<std::string>(kOfxImageEffectFileParamName, path);
+        args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
+        NodePtr reader = getApp()->createNode(args);
+        EXPECT_TRUE(bool(reader));
+        if (reader) {
+            readInWorkingSpace(reader);
+        }
+
+        return reader;
+    }
+
+    static bool outputIsFlat(const NodePtr& reader,
+                             float value)
+    {
+        std::vector<RenderedPlane> planes;
+        std::string error;
+
+        if (!renderNodePlanesDirect(reader, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error) || (planes.size() != 1) || planes[0].pixels.empty()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < planes[0].pixels.size(); ++i) {
+            const float want = (i % 4 == 3) ? 1.f : value;
+            if (planes[0].pixels[i] != want) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    static KnobFile* fileKnobOf(const NodePtr& reader)
+    {
+        return dynamic_cast<KnobFile*>(reader->getKnobByName(kOfxImageEffectFileParamName).get());
     }
 
     QTemporaryDir _dir;
@@ -291,4 +350,98 @@ TEST_F(NativeReadReloadTest, FilenameEditsKeepTheReadersHashesRecoverable)
     // the reader from finding the renders of the state it returned to.
     EXPECT_EQ(0u, _read->getMetadataRevision());
     EXPECT_EQ(before, modify->getHashValue());
+}
+
+TEST_F(NativeReadReloadTest, ANewReadOfAFileRewrittenSinceADeletedReadReadsTheNewFile)
+{
+    ASSERT_TRUE(writeFlatExr(_path, kWidth, kHeight, kRgba, kFirst));
+    setMTime(_path, 1000000);
+    {
+        NodePtr first = createNewFileRead(_path);
+        ASSERT_TRUE(bool(first));
+        ASSERT_TRUE(outputIsFlat(first, kFirst));
+        first->destroyNode(true, false);
+    }
+    ASSERT_TRUE(FileStampRegistry::instance().recordedStamp(_path, NULL));
+
+    ASSERT_TRUE(writeFlatExr(_path, kWidth, kHeight, kRgba, kSecond));
+    setMTime(_path, 2000000);
+    _read = createNewFileRead(_path);
+    ASSERT_TRUE(bool(_read));
+    EXPECT_TRUE(outputIsFlat(_read, kSecond));
+    EXPECT_FALSE(_read->hasPersistentMessage());
+}
+
+TEST_F(NativeReadReloadTest, GivingAReadAFileRewrittenSinceReloadsEveryReadOfIt)
+{
+    const std::string other = (_dir.path() + QString::fromUtf8("/other.exr")).toStdString();
+    ASSERT_TRUE(writeFlatExr(_path, kWidth, kHeight, kRgba, kFirst));
+    ASSERT_TRUE(writeFlatExr(other, kWidth, kHeight, kRgba, kFirst));
+    setMTime(_path, 1000000);
+    setMTime(other, 1000000);
+    NodePtr live = createNewFileRead(_path);
+    ASSERT_TRUE(bool(live));
+    ASSERT_TRUE(outputIsFlat(live, kFirst));
+    const U64 liveHash = live->getHashValue();
+    _read = createNewFileRead(other);
+    ASSERT_TRUE(bool(_read));
+    ASSERT_TRUE(outputIsFlat(_read, kFirst));
+
+    ASSERT_TRUE(writeFlatExr(_path, kWidth, kHeight, kRgba, kSecond));
+    setMTime(_path, 2000000);
+    KnobFile* file = fileKnobOf(_read);
+    ASSERT_TRUE(file != NULL);
+    const std::string previous = file->getResolvedPath();
+    file->setValue(_path);
+    EXPECT_TRUE(file->refreshStaleStampOnNewPath(previous));
+
+    EXPECT_TRUE(outputIsFlat(_read, kSecond));
+    EXPECT_FALSE(_read->hasPersistentMessage());
+    EXPECT_NE(liveHash, live->getHashValue());
+    EXPECT_TRUE(outputIsFlat(live, kSecond));
+    EXPECT_FALSE(live->hasPersistentMessage());
+}
+
+TEST_F(NativeReadReloadTest, ANewReadOfAnUnchangedFileInvalidatesNothing)
+{
+    ASSERT_TRUE(writeFlatExr(_path, kWidth, kHeight, kRgba, kFirst));
+    setMTime(_path, 1000000);
+    NodePtr live = createNewFileRead(_path);
+    ASSERT_TRUE(bool(live));
+    ASSERT_TRUE(outputIsFlat(live, kFirst));
+    const U64 liveHash = live->getHashValue();
+    U64 stamp = 0;
+    ASSERT_TRUE(FileStampRegistry::instance().recordedStamp(_path, &stamp));
+
+    _read = createNewFileRead(_path);
+    ASSERT_TRUE(bool(_read));
+    EXPECT_FALSE(fileKnobOf(_read)->refreshStaleStamp());
+    U64 after = 0;
+    ASSERT_TRUE(FileStampRegistry::instance().recordedStamp(_path, &after));
+    EXPECT_EQ(stamp, after);
+    EXPECT_EQ(liveHash, live->getHashValue());
+    EXPECT_TRUE(outputIsFlat(_read, kFirst));
+}
+
+TEST_F(NativeReadReloadTest, UndoingADeletionKeepsTheStampTheReadWasReadingUnder)
+{
+    ASSERT_TRUE(writeFlatExr(_path, kWidth, kHeight, kRgba, kFirst));
+    setMTime(_path, 1000000);
+    _read = createNewFileRead(_path);
+    ASSERT_TRUE(bool(_read));
+    ASSERT_TRUE(outputIsFlat(_read, kFirst));
+    const U64 hash = _read->getHashValue();
+    U64 stamp = 0;
+    ASSERT_TRUE(FileStampRegistry::instance().recordedStamp(_path, &stamp));
+
+    _read->deactivate();
+    ASSERT_TRUE(writeFlatExr(_path, kWidth, kHeight, kRgba, kSecond));
+    setMTime(_path, 2000000);
+    _read->activate();
+
+    U64 after = 0;
+    ASSERT_TRUE(FileStampRegistry::instance().recordedStamp(_path, &after));
+    EXPECT_EQ(stamp, after);
+    EXPECT_EQ(hash, _read->getHashValue());
+    EXPECT_FALSE(outputIsFlat(_read, kSecond));
 }

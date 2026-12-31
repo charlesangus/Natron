@@ -1291,3 +1291,88 @@ TEST(GeoUsdConvert, ElementValuesOnPointsTakePointsOnly)
     }
     EXPECT_TRUE(sawPoints);
 }
+
+TEST(GeoUsdConvert, VertexNormalsWinOverPrimitiveNormalsWithAWarningNamingN)
+{
+    GeoDetailBuilder b;
+    addQuad(b, 0.);
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, "/geo/a");
+    GeoAttributeDesc nDesc;
+    nDesc.name = "N";
+    nDesc.storage = eGeoStorageFloat32;
+    nDesc.tupleSize = 3;
+    nDesc.typeInfo = eGeoTypeInfoNormal;
+    GeoAttribute& corners = b.addAttribute(eGeoAttribClassVertex, nDesc);
+    const GfVec3f expected[4] = { GfVec3f(1.f, 0.f, 0.f), GfVec3f(0.f, 1.f, 0.f), GfVec3f(0.f, 0.f, 1.f), GfVec3f(-1.f, 0.f, 0.f) };
+    const GeoVertexRange r = b.detail().primitiveVertices(GeoOffset(0));
+    ASSERT_EQ(r.count, GeoOffset(4));
+    for (GeoOffset v = 0; v < 4; ++v) {
+        corners.setTuple<float>(std::size_t(r.start + v), std::span<const float>(expected[v].data(), 3));
+    }
+    b.addAttribute(eGeoAttribClassPrimitive, nDesc);
+
+    const GeoUsdConvert convert(std::make_shared<const GeoDetail>(b.finish()), GeoUsdConvertOptions());
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const UsdGeomPointBased mesh(stage->GetPrimAtPath(SdfPath("/geo/a")));
+    ASSERT_TRUE(static_cast<bool>(mesh));
+    EXPECT_EQ(mesh.GetNormalsInterpolation(), UsdGeomTokens->faceVarying);
+    VtVec3fArray normals;
+    ASSERT_TRUE(mesh.GetNormalsAttr().Get(&normals));
+    ASSERT_EQ(normals.size(), std::size_t(4));
+    for (std::size_t i = 0; i < 4; ++i) {
+        EXPECT_EQ(normals[i], expected[i]) << "corner " << i;
+    }
+    const std::vector<std::string>& warnings = convert.warnings();
+    EXPECT_TRUE(std::any_of(warnings.begin(), warnings.end(), [](const std::string& w) { return w.find("The attribute N maps to normals") != std::string::npos; }));
+}
+
+TEST(GeoUsdConvert, AMeshAndPointsReadTogetherExportTheirOwnNormals)
+{
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("normals.usda");
+    ASSERT_TRUE(layer->ImportFromString("#usda 1.0\n"
+                                        "def Mesh \"m\"\n"
+                                        "{\n"
+                                        "    int[] faceVertexCounts = [4]\n"
+                                        "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                        "    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                        "    normal3f[] normals = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0)] (interpolation = \"faceVarying\")\n"
+                                        "}\n"
+                                        "def Points \"p\"\n"
+                                        "{\n"
+                                        "    point3f[] points = [(0, 0, 0), (1, 0, 0)]\n"
+                                        "    normal3f[] normals = [(0, 1, 0), (0, 0, 1)] (interpolation = \"vertex\")\n"
+                                        "}\n"));
+    const UsdStageRefPtr input = UsdStage::Open(layer);
+    ASSERT_TRUE(static_cast<bool>(input));
+    GeoDetailBuilder b;
+    for (const char* path : { "/m", "/p" }) {
+        std::string err;
+        ASSERT_TRUE(geoUsdReadPrim(input->GetPrimAtPath(SdfPath(path)), UsdTimeCode::Default(), nullptr, b, nullptr, &err)) << err;
+    }
+    const GeoDetailConstPtr detail = std::make_shared<const GeoDetail>(b.finish());
+    // The mesh's points take the points prim's point N as zeros.
+    ASSERT_TRUE(detail->findAttribute(eGeoAttribClassVertex, "N") != nullptr);
+    ASSERT_TRUE(detail->findAttribute(eGeoAttribClassPoint, "N") != nullptr);
+
+    GeoUsdConvertOptions options;
+    options.mode = eGeoUsdModeCreatePrims;
+    const GeoUsdConvert convert(detail, options);
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const UsdGeomPointBased mesh(stage->GetPrimAtPath(SdfPath("/m")));
+    ASSERT_TRUE(static_cast<bool>(mesh));
+    EXPECT_EQ(mesh.GetNormalsInterpolation(), UsdGeomTokens->faceVarying);
+    VtVec3fArray normals;
+    ASSERT_TRUE(mesh.GetNormalsAttr().Get(&normals));
+    EXPECT_EQ(normals, (VtVec3fArray { GfVec3f(1.f, 0.f, 0.f), GfVec3f(0.f, 1.f, 0.f), GfVec3f(0.f, 0.f, 1.f), GfVec3f(-1.f, 0.f, 0.f) }));
+
+    const UsdGeomPointBased points(stage->GetPrimAtPath(SdfPath("/p")));
+    ASSERT_TRUE(static_cast<bool>(points));
+    EXPECT_EQ(points.GetNormalsInterpolation(), UsdGeomTokens->vertex);
+    ASSERT_TRUE(points.GetNormalsAttr().Get(&normals));
+    EXPECT_EQ(normals, (VtVec3fArray { GfVec3f(0.f, 1.f, 0.f), GfVec3f(0.f, 0.f, 1.f) }));
+}

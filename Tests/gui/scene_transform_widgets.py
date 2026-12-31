@@ -216,6 +216,7 @@ try:
         check(tool() == "translate", "T picks the translate tool (got %r)" % (tool(),))
         check(handle_kinds() == [0], "the translate tool draws arrows only (kinds %r)" % (handle_kinds(),))
         check(view().property("natronSceneTransformSpace") == "world", "the frame starts in world space")
+        yield ("until", lambda: len(frame()) == 12 and near(frame()[3], 1.0) and near(frame()[11], 1.0), POLL_TIMEOUT_S)
         world_frame = frame()
         check(len(world_frame) == 12 and all(near(world_frame[3 + i], 1.0 if i in (0, 4, 8) else 0.0) for i in range(9)),
               "the world frame's axes are the world's (%r)" % (world_frame,))
@@ -266,6 +267,7 @@ try:
         key(v, Qt.Key_D)
         yield settle()
         check(view().property("natronSceneTransformSpace") == "local", "D switches to local space")
+        yield ("until", lambda: len(frame()) == 12 and not near(frame()[5], 0.0, 1e-4), POLL_TIMEOUT_S)
         local_frame = frame()
         report("NOTE local frame %r" % (local_frame,))
         angle = math.radians(RIG_ANGLE)

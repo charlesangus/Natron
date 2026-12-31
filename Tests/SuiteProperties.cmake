@@ -22,6 +22,10 @@ set(_natron_serial_suites
     TrimapPublishBenchTest
     # Holds frames for most of a one-second no-progress limit, which a loaded machine's stalls would use up.
     NatronUtilityGpuPhase
+    # Bounds the median of a hover hit-test at 5 ms, which a busy neighbour's preemption can exceed.
+    RotoHoverSpeed24PointsEmptySpace
+    # Bounds a 100,000-image query at 200 ms of wall time, which competing threads stretch.
+    PhotoFilterPerf
 )
 
 # Each suite below keeps every core busy for minutes: whole-frame darktable-parity denoises of
@@ -31,6 +35,8 @@ set(_natron_core_hogging_suites
     NativeDenoiseProfiledReferenceTest
     NativeLoopFoldGpuTest
     NativeVectorGeneratorGpuTest
+    # Whole pyro steps on lavapipe, each pressure solve hundreds of dispatches per CG iteration.
+    PyroCollisionTest
 )
 
 # Suites whose cases add up to more than the default 300 s, at three times the slower of the
@@ -109,16 +115,23 @@ set(_natron_long_suite_timeouts
     # Natron Utility case compiles every kernel on a fresh device at the viewer worker's low priority, the lost-GPU
     # case twice.
     USDRenderNodeTest 900
+    # About 107 s beside other suites on lavapipe, 54 s of it one GPU-against-CPU step case; debug
+    # reached 300 s.
+    PyroCollisionTest 900
 )
 
 # Suites whose every case sits inside #ifdef NATRON_HAVE_GPU, so they are registered only in a
 # build with NATRON_GPU on. The other *Gpu* suites keep unguarded cases and register either way.
 if(NATRON_GPU)
-    list(APPEND _natron_core_hogging_suites NativeDenoiseProfiledGpuTest)
+    list(APPEND _natron_core_hogging_suites NativeDenoiseProfiledGpuTest
+        FiltersFirstHalf/NativeTransformGpuFilterTest FiltersSecondHalf/NativeTransformGpuFilterTest)
     list(APPEND _natron_long_suite_timeouts
         # Debug llvmpipe: about 153 s alone.
         NativeDenoiseProfiledGpuTest 900
         NativeFilterSpecGpuTest 900
+        # Passes alone in 94 s; reached 310 s beside other suites.
+        FiltersFirstHalf/NativeTransformGpuFilterTest 600
+        FiltersSecondHalf/NativeTransformGpuFilterTest 600
     )
 endif()
 

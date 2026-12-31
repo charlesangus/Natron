@@ -55,7 +55,7 @@ float3 aroundAxis(float3 axis, float cosTheta, float phi)
     return sinTheta * (cos(phi) * t + sin(phi) * b) + cosTheta * axis;
 }
 
-// As aroundAxis, from 1 - cos(theta), which stays exact in float for angles whose cosine rounds to 1.
+// As aroundAxis, from 1 - cos(theta), which keeps full relative precision in float for angles whose cosine rounds to 1.
 float3 aroundAxisFromVersine(float3 axis, float oneMinusCos, float phi)
 {
     const float3 helper = abs(axis.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);

@@ -269,6 +269,8 @@ protected:
         const double sinHalfAngle = std::sin(0.53 * M_PI / 360.);
         const double coneFactor = M_PI * sinHalfAngle * sinHalfAngle;
 
+        EXPECT_GT(shot.centreLuminance, 0.9 * lambert * coneFactor) << shot.report;
+        EXPECT_LT(shot.centreLuminance, 1.3 * lambert * coneFactor) << shot.report;
         EXPECT_NEAR(coneFactor, shot.centreLuminance / normalizedShot.centreLuminance, 0.02 * coneFactor)
             << shot.report << "; normalized: " << normalizedShot.report;
     }

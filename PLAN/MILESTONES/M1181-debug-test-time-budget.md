@@ -22,7 +22,7 @@ The suite grew from 1708 to 1877 tests between 2026-12-25 and 2026-12-30. The ne
 
 ## Phase 1181.1: Budget check
 
-- [ ] M1181.P1.T1 — Add a `budget` subcommand to ctest-costs.py
+- [x] M1181.P1.T1 — Add a `budget` subcommand to ctest-costs.py
   - files: tools/ci/local/ctest-costs.py
   - approach: `budget --build-dir <dir> --log <ctest-stdout.log> [--seconds 60] [--label heavy]`.
     - Parse `Test #N: <name> ... Passed <s> sec` lines with the existing `RESULT_RE`.

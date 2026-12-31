@@ -198,6 +198,13 @@ colour stops changing while Storm's keeps following the spectrum. A Blackbody
 with an empty Temperature Field gives off no light in any renderer, and the
 node warns. Emission Color Field is ignored in this mode.
 
+Like the other colours of this node, the Planck colour is in the project
+working space. A working space with no linear matrix to CIE XYZ, such as a log
+one, gives linear Rec.709 and a warning. Storm and MoonRay author the colour in
+the project working space; Cycles converts it into the scene_linear space of
+the preferences' colour configuration, so it matches them only while the two
+are the same space.
+
 MoonRay's maps read the volume's temperature grid directly: an `OpenVdbMap`
 named `MoonRayTemperature` samples the grid called Temperature Field in the
 file of the volume the material is bound to, `RgbToFloatMap` takes its value,

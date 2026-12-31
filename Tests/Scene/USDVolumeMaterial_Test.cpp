@@ -1772,6 +1772,8 @@ TEST_F(USDVolumeMaterialTest, ThePlanckColourBrightensAndWhitensWithTemperature)
 // initialises the library, which would hide a Cycles delegate that does not.
 class USDVolumeMaterialStorm
     : public USDVolumeMaterialTest {
+protected:
+    void expectTheBlackbodyIn(const char* workingSpace);
 };
 
 class USDVolumeMaterialCycles
@@ -1791,12 +1793,27 @@ TEST_F(USDVolumeMaterialStorm, TheLookFollowsTheKnobs)
 }
 
 // Storm's Planck function, at one temperature throughout the volume, glows brighter and whiter as
-// the temperature climbs, in step with the spectrum the C++ integrates.
+// the temperature climbs, in step with the spectrum the C++ integrates, and in the Planck colour of
+// the project working space.
 TEST_F(USDVolumeMaterialStorm, TheBlackbodyBrightensAndWhitensWithTemperature)
+{
+    expectTheBlackbodyIn(nullptr);
+}
+
+TEST_F(USDVolumeMaterialStorm, TheBlackbodyBrightensAndWhitensWithTemperatureInLinearRec709)
+{
+    expectTheBlackbodyIn("Linear Rec.709 (sRGB)");
+}
+
+void
+USDVolumeMaterialStorm::expectTheBlackbodyIn(const char* workingSpace)
 {
     if (skipWithoutGL()) {
         return;
     }
+    const Matrix3 toWorking = xyzToWorking(workingSpace);
+    double luma[3];
+    appPTR->getTopLevelInstance()->getProject()->getColorManagement()->getWorkingLuma(luma);
     NodePtr material;
     NodePtr assign = createGraph(&material);
     ASSERT_NE(assign, nullptr);
@@ -1826,8 +1843,12 @@ TEST_F(USDVolumeMaterialStorm, TheBlackbodyBrightensAndWhitensWithTemperature)
         const double r = volumeMean(glow, 0) - volumeMean(baseline, 0);
         const double g = volumeMean(glow, 1) - volumeMean(baseline, 1);
         const double b = volumeMean(glow, 2) - volumeMean(baseline, 2);
-        const double luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const double luminance = luma[0] * r + luma[1] * g + luma[2] * b;
         ASSERT_GT(r, 0.) << t << " K";
+        const PXR_NS::GfVec3f planck = blackbodyInWorking(toWorking, t);
+        ASSERT_GT(planck[0], 0.f) << t << " K";
+        EXPECT_NEAR(1., (g / r) / ((double)planck[1] / planck[0]), 0.05) << t << " K g/r";
+        EXPECT_NEAR(1., (b / r) / ((double)planck[2] / planck[0]), 0.05) << t << " K b/r";
         EXPECT_GT(luminance, previousLuminance) << t << " K";
         EXPECT_GT(b / r, previousBlue) << t << " K";
         if (i == 0) {

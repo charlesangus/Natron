@@ -597,10 +597,12 @@ USDVolumeMaterial::initializeKnobs()
                                 "brightness. Storm: the Planck spectrum summed in the shader. MoonRay: an OpenVdbMap of the "
                                 "bound volume's temperature grid through a RampMap tabulating the Planck colour into "
                                 "emission_color, which MoonRay multiplies by the field bound as emission. Emission Grid, "
-                                "Emission Color Field, Emission Strength and Emission Color do not apply. Unlike the "
-                                "other colours of this node, the Planck colour is not in the project working space: "
-                                "Storm and MoonRay give it in linear Rec.709, Cycles in the scene_linear space of its "
-                                "colour configuration, so the renderers agree only while that is linear Rec.709.")
+                                "Emission Color Field, Emission Strength and Emission Color do not apply. Like the "
+                                "other colours of this node, the Planck colour is in the project working space; a "
+                                "working space with no linear matrix to CIE XYZ, such as a log one, gives linear "
+                                "Rec.709 and a warning. Cycles converts it into the scene_linear space of the "
+                                "preferences' colour configuration, not the project's, so it matches the other "
+                                "renderers only while the two are the same space.")
                                  .arg(kStormRampStops));
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("grid", tr("Grid").toStdString(), ""));

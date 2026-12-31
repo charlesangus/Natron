@@ -1327,7 +1327,7 @@ extractedDecoder(const MtlxTranslation& translation)
     if (!material) {
         return nullptr;
     }
-    const MtlxNode* pick = upstreamOf(translation, *material, "specular_roughness");
+    const MtlxNode* pick = upstreamOf(translation, *material, "roughness");
     return pick ? upstreamOf(translation, *pick, "in") : nullptr;
 }
 } // anon namespace

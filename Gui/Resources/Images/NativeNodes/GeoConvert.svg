@@ -9,8 +9,10 @@
   stroke-linecap="round"
   stroke-linejoin="round"
 >
-  <path d="M2 14c2-8 6-8 8 0" />
-  <path d="M15 9h7" stroke-dasharray="1 2.5" />
-  <path d="M14 18l2-6 3-2 3 8" />
-  <circle cx="14" cy="18" r="1.5" fill="currentColor" stroke="none" /><circle cx="16" cy="12" r="1.5" fill="currentColor" stroke="none" /><circle cx="19" cy="10" r="1.5" fill="currentColor" stroke="none" /><circle cx="22" cy="18" r="1.5" fill="currentColor" stroke="none" />
+  <g transform="translate(-0.25 -1.25)">
+    <path d="M2 14c2-8 6-8 8 0" />
+    <path d="M15 9h7" stroke-dasharray="1 2.5" />
+    <path d="M14 18l2-6 3-2 3 8" />
+    <circle cx="14" cy="18" r="1.5" fill="currentColor" stroke="none" /><circle cx="16" cy="12" r="1.5" fill="currentColor" stroke="none" /><circle cx="19" cy="10" r="1.5" fill="currentColor" stroke="none" /><circle cx="22" cy="18" r="1.5" fill="currentColor" stroke="none" />
+  </g>
 </svg>

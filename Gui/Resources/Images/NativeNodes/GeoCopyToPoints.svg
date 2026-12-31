@@ -9,8 +9,10 @@
   stroke-linecap="round"
   stroke-linejoin="round"
 >
-  <path d="M3 9l3-5 3 5z" />
-  <path d="M15 9l3-5 3 5z" />
-  <path d="M9 20l3-5 3 5z" />
-  <circle cx="6" cy="11.5" r="1.5" fill="currentColor" stroke="none" /><circle cx="18" cy="11.5" r="1.5" fill="currentColor" stroke="none" /><circle cx="12" cy="22.5" r="1.2" fill="currentColor" stroke="none" />
+  <g transform="translate(0 -1.375)">
+    <path d="M3 9l3-5 3 5z" />
+    <path d="M15 9l3-5 3 5z" />
+    <path d="M9 20l3-5 3 5z" />
+    <circle cx="6" cy="11.5" r="1.5" fill="currentColor" stroke="none" /><circle cx="18" cy="11.5" r="1.5" fill="currentColor" stroke="none" /><circle cx="12" cy="22.5" r="1.2" fill="currentColor" stroke="none" />
+  </g>
 </svg>

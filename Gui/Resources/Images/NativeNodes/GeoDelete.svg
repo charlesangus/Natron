@@ -9,7 +9,9 @@
   stroke-linecap="round"
   stroke-linejoin="round"
 >
-  <path d="M2 20L8 5l10 9z" />
-  <circle cx="17.5" cy="17.5" r="4.5" />
-  <path d="M15.5 15.5l4 4M19.5 15.5l-4 4" />
+  <g transform="translate(0 -1.5)">
+    <path d="M2 20L8 5l10 9z" />
+    <circle cx="17.5" cy="17.5" r="4.5" />
+    <path d="M15.5 15.5l4 4M19.5 15.5l-4 4" />
+  </g>
 </svg>

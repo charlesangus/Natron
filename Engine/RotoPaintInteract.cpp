@@ -1069,7 +1069,7 @@ RotoPaintInteract::beginStrokePreview(const QPointF& pos,
         }
         OverlaySupport* overlay = getHost()->getCurrentViewportForOverlays();
         ViewerInstance* viewer = overlay ? overlay->getInternalViewerNode() : 0;
-        ProjectColorManagement::DisplayProcessorPtr processor = viewer ? viewer->getDisplayProcessor() : ProjectColorManagement::DisplayProcessorPtr();
+        ProjectColorManagement::DisplayProcessorPtr processor = viewer ? viewer->getResolvedDisplayProcessor() : ProjectColorManagement::DisplayProcessorPtr();
         if (viewer && processor) {
             applyViewerDisplayTransform(*processor, rgba, 1, viewer->getGain(), 0., viewer->getGamma());
         }

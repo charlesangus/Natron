@@ -46,9 +46,11 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Lut.h"
 #include "Engine/ProjectColorManagement.h"
+#include "Engine/RenderContext.h"
 #include "Engine/TextureRect.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
+#include "Engine/ViewerProcess.h"
 
 NATRON_NAMESPACE_USING
 
@@ -61,7 +63,8 @@ const char* const kSDRView = "ACES 2.0 - SDR 100 nits (Rec.709)";
 
 FrameKey
 makeKey(U64 displayTransformHash,
-        bool useShaders)
+        bool useShaders,
+        U64 processKey = 0)
 {
     std::vector<std::string> channels;
     channels.push_back("R");
@@ -85,7 +88,8 @@ makeKey(U64 displayTransformHash,
                     layer,
                     "rgba.A",
                     useShaders,
-                    false);
+                    false,
+                    processKey);
 }
 
 class ViewerDisplayTransformOCIO
@@ -353,6 +357,33 @@ TEST_F(ViewerDisplayTransformOCIO, DifferentViewsGiveDifferentFrameKeys)
     EXPECT_NE(sdr->cacheHash, withLook->cacheHash);
 }
 
+// Display Encoded draws the process output through the no-op processor: only gain and gamma move it.
+TEST_F(ViewerDisplayTransformOCIO, DisplayEncodedSkipsTheViewAndKeepsGamma)
+{
+    const ProjectColorManagement::DisplayProcessorPtr noOp = ProjectColorManagement::getNoOpDisplayProcessor();
+    ProjectColorManagement::DisplayProcessorPtr sdr = processor(kSDRView);
+    ASSERT_TRUE(noOp && sdr);
+    EXPECT_NE(noOp->cacheHash, sdr->cacheHash);
+
+    float rgba[8] = { 0.18f, 0.5f, 2.f, 0.3f,
+                      -0.25f, 0.f, 1.f, 1.f };
+    const float expected[8] = { 0.18f, 0.5f, 2.f, 0.3f,
+                                -0.25f, 0.f, 1.f, 1.f };
+    applyViewerDisplayTransform(*noOp, rgba, 2, 1., 0., 1.);
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_EQ(expected[i], rgba[i]) << "index " << i;
+    }
+
+    float withGamma[4] = { 0.25f, 0.25f, 0.25f, 0.5f };
+    applyViewerDisplayTransform(*noOp, withGamma, 1, 1., 0., 2.);
+    EXPECT_NEAR(0.5f, withGamma[0], 1e-5);
+    EXPECT_EQ(0.5f, withGamma[3]);
+
+    float viewed[4] = { 0.18f, 0.18f, 0.18f, 1.f };
+    applyViewerDisplayTransform(*sdr, viewed, 1, 1., 0., 1.);
+    EXPECT_GT(std::abs(viewed[0] - 0.18f), 1e-3);
+}
+
 TEST_F(ViewerDisplayTransformOCIO, FullHDFrameTiming)
 {
     ProjectColorManagement::DisplayProcessorPtr p = processor(kSDRView);
@@ -421,9 +452,51 @@ TEST(ViewerDisplayTransform, FrameKeyHashIgnoresTransformWithShaders)
     EXPECT_TRUE(a == b);
 }
 
+// Each side of a wipe keys its texture by the process it is drawn through.
+TEST(ViewerDisplayTransform, DifferentProcessesGiveDifferentFrameKeys)
+{
+    for (bool shaders : { false, true }) {
+        const FrameKey a = makeKey(0x1111, shaders, 0xaaaa);
+        const FrameKey b = makeKey(0x1111, shaders, 0xbbbb);
+        const FrameKey aAgain = makeKey(0x1111, shaders, 0xaaaa);
+
+        EXPECT_NE(a.getHash(), b.getHash()) << "shaders " << shaders;
+        EXPECT_FALSE(a == b);
+        EXPECT_FALSE(a.hasTheDisplaySettingsOf(b));
+        EXPECT_EQ(a.getHash(), aAgain.getHash());
+        EXPECT_TRUE(a == aAgain);
+    }
+}
+
+TEST(ViewerDisplayTransform, NoProcessKeepsTheKeyOfAViewerWithout)
+{
+    const FrameKey without = makeKey(0x1111, false);
+    const FrameKey zero = makeKey(0x1111, false, 0);
+
+    EXPECT_EQ(0U, without.getProcessKey());
+    EXPECT_EQ(without.getHash(), zero.getHash());
+    EXPECT_TRUE(without == zero);
+    EXPECT_NE(without.getHash(), makeKey(0x1111, false, 1).getHash());
+}
+
+// With Gain before the process the gain is in the process's pixels, so it re-keys the process
+// even when shaders apply the rest of the display.
+TEST(ViewerDisplayTransform, AGainBeforeTheProcessChangesTheProcessContext)
+{
+    const RenderContextPtr one = ViewerProcess::buildRenderContext(RenderContextPtr(), NodePtr(), 7, true, 1.5);
+    const RenderContextPtr two = ViewerProcess::buildRenderContext(RenderContextPtr(), NodePtr(), 7, true, 2.);
+    const RenderContextPtr after = ViewerProcess::buildRenderContext(RenderContextPtr(), NodePtr(), 7, false, 2.);
+    const RenderContextPtr afterOther = ViewerProcess::buildRenderContext(RenderContextPtr(), NodePtr(), 7, false, 3.);
+    ASSERT_TRUE(one && two && after && afterOther);
+
+    EXPECT_NE(one->hash(), two->hash());
+    EXPECT_EQ(after->hash(), afterOther->hash());
+    EXPECT_NE(makeKey(0x1111, true, one->hash()).getHash(), makeKey(0x1111, true, two->hash()).getHash());
+}
+
 TEST(ViewerDisplayTransform, FrameKeyRoundTripsThroughSerialization)
 {
-    FrameKey original = makeKey(0x123456789abcdef0ULL, false);
+    FrameKey original = makeKey(0x123456789abcdef0ULL, false, 0x0fedcba987654321ULL);
 
     std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
     {
@@ -438,6 +511,7 @@ TEST(ViewerDisplayTransform, FrameKeyRoundTripsThroughSerialization)
     }
 
     EXPECT_EQ(original.getDisplayTransformHash(), restored.getDisplayTransformHash());
+    EXPECT_EQ(original.getProcessKey(), restored.getProcessKey());
     EXPECT_TRUE(original == restored);
     EXPECT_EQ(original.getHash(), restored.getHash());
 }

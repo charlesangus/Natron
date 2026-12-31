@@ -50,3 +50,4 @@ Code:
   5. `WavefrontCpu.cpp` at -O2 in Debug: 2-5%. Skipped, under the 10% bar.
   Debug and release timings go in the table once remote ctest gives them.
 - 2026-12-31 — P2.T1: fix 1 applied (70e8a93ac7). Fix 2 (adaptive tiles) not applied: Embree's 16-ray packets are cut from per-tile ray lists (EmbreeTracer.cpp:1136-1156), so packet membership changes with tiling and packet vs single-ray traversal could move edge-tie bits. A thread-count-driven tile size would also make output machine-dependent. Left out, since fix 1 alone is expected to clear the 3x gate.
+- 2026-12-31 — Baseline, debug build before fix 1 (run 53011994189, 4 Utility refraction suites run in parallel): GlassRefractsTheCardBehindIt 77.9 s, AnIorOfOneIsPlainTransparency 84.3 s, PresenceFadesWithoutRefracting 82.8 s, OpacityBelowTheThresholdIsCutAway 3.2 s.

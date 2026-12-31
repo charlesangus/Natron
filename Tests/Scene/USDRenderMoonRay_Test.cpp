@@ -1304,16 +1304,20 @@ TEST_F(USDRenderMoonRayTest, RerunIsIdentical)
     const std::size_t primIdPlane = 2;
     for (std::size_t plane = 0; plane < first.size(); ++plane) {
         std::size_t differing = 0;
+        std::ostringstream values;
+        values.precision(9);
+        const std::size_t channels = first[plane].pixels.size() / ((std::size_t)kSize * (std::size_t)kSize);
         for (std::size_t i = 0; i < first[plane].pixels.size(); ++i) {
             const float a = first[plane].pixels[i];
             const float b = second[plane].pixels[i];
             const bool same = (plane == primIdPlane) ? (bitsOf(a) == bitsOf(b)) : withinHalfStep(a, b);
-            if (!same && (differing == 0)) {
-                ADD_FAILURE() << "plane " << plane << " value " << i << ": " << a << " then " << b;
+            if (!same && (differing < 32)) {
+                const std::size_t at = i / channels;
+                values << "\n  value " << i << " (pixel " << at << ", x " << (at % kSize) << ", y " << (at / kSize) << ", channel " << (i % channels) << "): " << a << " then " << b;
             }
             differing += same ? 0 : 1;
         }
-        EXPECT_EQ(0u, differing) << "plane " << plane << " differs between two renders on this host";
+        EXPECT_EQ(0u, differing) << "plane " << plane << " differs between two renders on this host" << values.str();
     }
 }
 
@@ -3224,6 +3228,15 @@ TEST_F(USDRenderMoonRayProjectionTest, Project3DMatchesStormsPlate)
         SCOPED_TRACE("Overscan");
         expectStormsOverscanPlate(kStormMaxToleranceMoonRay);
     }
+}
+
+// Through a barrel lens the card shows the plate LensDistortion undistorts, as Storm does.
+TEST_F(USDRenderMoonRayProjectionTest, Project3DUndoesTheLens)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    expectALensUndoesTheDistortion(kStormMaxToleranceMoonRay);
 }
 
 // The plate's alpha is the card's opacity over what is behind it, its colour straight.

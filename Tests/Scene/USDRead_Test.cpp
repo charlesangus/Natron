@@ -50,8 +50,10 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -1144,4 +1146,74 @@ TEST_F(USDReadTest, ToKindStopsAtAnUnloadedPayload)
     EXPECT_EQ(eSceneDrawStateBBox, policy["/World/Block/Building"].state);
     EXPECT_EQ(reader->getScriptName(), policy["/World/Block/Building"].origin);
     EXPECT_FALSE(bool(PXR_NS::SdfLayer::Find(building))) << "a payload layer was opened";
+}
+
+namespace {
+const PXR_NS::SdfPath kLensCamera("/World/cam");
+
+// A file holding /World/cam, with a lens keyed on its first parameter when withLens.
+void
+writeLensScene(const std::string& path,
+               bool withLens)
+{
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateNew(path);
+    ASSERT_TRUE(static_cast<bool>(stage));
+    stage->DefinePrim(PXR_NS::SdfPath("/World"), PXR_NS::TfToken("Xform"));
+    const PXR_NS::UsdGeomCamera camera = PXR_NS::UsdGeomCamera::Define(stage, kLensCamera);
+    ASSERT_TRUE(static_cast<bool>(camera));
+    if (withLens) {
+        SceneLens::LensValues values;
+        values.model = LensModels::eModelNuke;
+        values.params[LensModelParams::eParamK1].times = { 1., 2. };
+        values.params[LensModelParams::eParamK1].values = { { 0.1, 0. }, { 0.3, 0. } };
+        std::string error;
+        ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "lens", values, SceneLens::eAddModeAppend, &error)) << error;
+    }
+    ASSERT_TRUE(stage->GetRootLayer()->Save());
+}
+
+SceneLens::LensSample
+resolveCameraLens(const PXR_NS::UsdStageRefPtr& stage,
+                  double time)
+{
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+    EXPECT_TRUE(SceneLens::resolve(stage, kLensCamera, SceneLens::LensChoice(), PXR_NS::UsdTimeCode(time), &sample, &warning, &error)) << error;
+
+    return sample;
+}
+} // anonymous namespace
+
+TEST_F(USDReadTest, ALensTravelsWithTheFileAndAFileWithoutOneHasNone)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string withLens = dir.filePath(QString::fromUtf8("lens.usda")).toStdString();
+    writeLensScene(withLens, true);
+
+    NodePtr reader = createReader(withLens);
+    ASSERT_TRUE(bool(reader));
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(reader, &payload, &error)) << error;
+    SceneQueryPool::Lease lease = borrow(payload);
+    ASSERT_TRUE(bool(lease.getStage()));
+    for (double time : { 1., 1.5, 2. }) {
+        const SceneLens::LensSample sample = resolveCameraLens(lease.getStage(), time);
+        ASSERT_TRUE(sample.active) << time;
+        EXPECT_EQ(LensModels::eModelNuke, sample.model);
+        EXPECT_NEAR(0.1 + 0.2 * (time - 1.), sample.params[LensModelParams::eParamK1][0], 1e-6) << time;
+    }
+
+    const std::string withoutLens = dir.filePath(QString::fromUtf8("plain.usda")).toStdString();
+    writeLensScene(withoutLens, false);
+    NodePtr plain = createReader(withoutLens);
+    ASSERT_TRUE(bool(plain));
+    ScenePayload plainPayload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(plain, &plainPayload, &error)) << error;
+    SceneQueryPool::Lease plainLease = borrow(plainPayload);
+    ASSERT_TRUE(bool(plainLease.getStage()));
+    EXPECT_FALSE(resolveCameraLens(plainLease.getStage(), 1.).active);
 }

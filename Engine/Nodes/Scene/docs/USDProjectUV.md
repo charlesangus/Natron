@@ -44,6 +44,19 @@ vertices the projection does not fall on keep the value the primvar already has,
 or (0, 0) if the mesh has none. Invert U and Invert V flip the result (1 - U,
 1 - V).
 
+Lens, for Perspective, takes the camera's lens distortion from the scene: each
+point's UV is where the lens puts its undistorted aperture position on the
+distorted plate, so a texture of the distorted plate lands where the plate saw
+the point. The lens spans the camera's aperture as Fit Mode places it over
+Format. It lists Default (the camera's first lens), None and the lenses of the
+camera at Camera Path (the first camera when empty); a chosen lens the camera
+lacks stays listed as missing, with a warning, and distorts nothing. Default on a
+camera with no lens is silent. The lens is read at the node's frame, or at Frame
+Hold under Use Frame Hold. Only the points are distorted and the UVs are
+interpolated straight between them, so the mesh needs enough vertices to follow
+the lens's curvature. Points behind the camera keep their clamped UVs; a point the
+lens has no distorted position for keeps its undistorted UV, with a warning.
+
 Use Frame Hold projects through the camera as it is at Frame Hold on every frame;
 the meshes still move. When a mesh or the (unheld) camera moves, the UVs are a
 time sample at every frame of the project range; otherwise a default value.

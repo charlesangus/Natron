@@ -24,6 +24,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <functional>
 #include <string>
 
 #include <QString>
@@ -58,6 +59,8 @@ struct SceneSettings {
     bool defaultLights = true;
     // Whatever the Thumbnail Scene input adds: a backdrop, lights, cameras.
     ScenePayload extraScene;
+    // Whether to stop building; called on the thread building the scene.
+    std::function<bool()> aborted;
 };
 
 struct Scene {
@@ -86,7 +89,8 @@ struct Scene {
  * settings.topPath in, as USDReference would load it, its default variant selections included,
  * with every payload loaded. Returns false, adding to warnings why nothing can be rendered, when
  * the top file cannot be read, the component has nothing to frame at the frame, or a set camera
- * is not renderable; out holds as much of the scene as was built.
+ * is not renderable; out holds as much of the scene as was built. Returns false with no warning
+ * when settings.aborted stops it.
  **/
 bool buildScene(const SceneSettings& settings,
                 Scene* out,

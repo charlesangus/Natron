@@ -21,6 +21,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 #include "Engine/ContentHasher.h"
@@ -141,6 +142,10 @@ buildScene(const SceneSettings& settings,
     stacks.push_back(settings.extraScene);
     stacks.push_back(SceneOps::appendLayer(ScenePayload(), component, uniqueLayerHash(component)));
     out->payload = USDMerge::mergeStacks(stacks);
+    // The lights added below bring no projection: this serves both compositions.
+    if (!SceneOps::loadProjectionLensMaps(out->payload, settings.aborted)) {
+        return false;
+    }
     out->stage = SceneOps::compose(out->payload);
     out->rootPath = rootPath;
     if (!out->stage) {

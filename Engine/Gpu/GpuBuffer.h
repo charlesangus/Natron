@@ -75,6 +75,12 @@ public:
     // host-coherent. Call it after waiting for the submission that wrote it and before reading.
     GpuStatus invalidate(VkDeviceSize offset, VkDeviceSize bytes) const;
 
+    // invalidate(offset, bytes), then the host pointer at `offset`. `*out` is null on failure.
+    GpuStatus mappedForRead(VkDeviceSize offset, VkDeviceSize bytes, const void** out) const;
+
+    // Successful invalidate() calls made by this process, across all buffers.
+    static uint64_t invalidateCountForTests();
+
     VkDeviceMemory memory() const { return memory_; }
     VkDeviceSize memoryOffset() const { return memoryOffset_; }
 

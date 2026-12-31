@@ -25,6 +25,8 @@
 
 #include "GeoWindingLabels.h"
 
+#include "Engine/Geo/GeoWindingNumber.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -240,12 +242,7 @@ generalizedWinding(const GeoMeshArrangement& arr,
         const Vec3 a = sub(arr.points[std::size_t(tri.points[0])], q);
         const Vec3 b = sub(arr.points[std::size_t(tri.points[1])], q);
         const Vec3 c = sub(arr.points[std::size_t(tri.points[2])], q);
-        const double la = length(a);
-        const double lb = length(b);
-        const double lc = length(c);
-        const double numerator = dot(a, cross(b, c));
-        const double denominator = la * lb * lc + dot(a, b) * lc + dot(a, c) * lb + dot(b, c) * la;
-        sum[std::size_t(tri.operand)] += 2. * std::atan2(numerator, denominator);
+        sum[std::size_t(tri.operand)] += geoTriangleSolidAngleTerm(a, b, c);
     }
 
     return { sum[0] / (4. * M_PI), sum[1] / (4. * M_PI) };

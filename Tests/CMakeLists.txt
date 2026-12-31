@@ -129,6 +129,12 @@ set(Tests_SOURCES
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
+    GeoMaskBuilder_Test.cpp
+    GeoMaskByCurve_Test.cpp
+    GeoMaskByFeature_Test.cpp
+    GeoMaskByGeometry_Test.cpp
+    GeoMaskCommon_Test.cpp
+    GeoMaskNoise_Test.cpp
     GeoMeasure_Test.cpp
     GeoMerge_Test.cpp
     GeoMeshArrangement_Test.cpp

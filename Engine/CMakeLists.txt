@@ -247,6 +247,12 @@ qt_add_resources(NatronEngine KernelCatalogue
     FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/Kernel/KernelCatalogue.json"
 )
+# GeoMaskBuilder's bundled noise presets, read as :/GeoMask/GeoMaskBuilderPresets.json.
+qt_add_resources(NatronEngine GeoMaskBuilderPresets
+    PREFIX "/GeoMask"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/GeoMaskBuilderPresets.json"
+)
 # The nodes whose docs/<PluginID>.md is a user-facing reference rather than a developer note
 # are bundled as :/Docs/Nodes/<PluginID>.md; Node::makeDocumentation appends it to the node's
 # Help page.
@@ -294,6 +300,10 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPointDeform.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribBlur.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribRandomize.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMaskBuilder.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMaskByCurve.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMaskByFeature.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMaskByGeometry.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMeasure.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoConnectivity.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoSort.md

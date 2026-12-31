@@ -1860,7 +1860,7 @@ TEST_F(USDRenderSettingsCameraTopologyTest, ACameraReplacedUpstreamRendersAgainT
     ASSERT_EQ(std::string("/CamA"), _cameraKnob->getActiveEntry().id);
 
     NodePtr second = camera("/CamB");
-    ASSERT_TRUE(second);
+    ASSERT_TRUE(second != nullptr);
     (void)_merge->disconnectInput(1);
     ASSERT_TRUE(_merge->connectInput(second, 1));
     _requests = 0;
@@ -1909,7 +1909,7 @@ TEST_F(USDRenderSettingsCameraTopologyTest, AnAutomaticallyPickedCameraFollowsTh
     EXPECT_FALSE(namesNoCamera()) << message();
 
     NodePtr second = camera("/Cam2");
-    ASSERT_TRUE(second);
+    ASSERT_TRUE(second != nullptr);
     (void)_merge->disconnectInput(1);
     ASSERT_TRUE(_merge->connectInput(second, 1));
     _requests = 0;
@@ -1939,7 +1939,7 @@ TEST_F(USDRenderSettingsCameraTopologyTest, AChosenCameraStaysChosenWhenTheScene
     (void)render(&error);
 
     NodePtr second = camera("/Cam2");
-    ASSERT_TRUE(second);
+    ASSERT_TRUE(second != nullptr);
     (void)_merge->disconnectInput(1);
     ASSERT_TRUE(_merge->connectInput(second, 1));
     applyMenu();
@@ -2016,7 +2016,7 @@ TEST_F(USDRenderSettingsCameraTopologyTest, SaveAndLoadKeepWhetherTheCameraWasCh
     EXPECT_EQ(std::string("/Cam"), pickedCamera->getActiveEntry().id);
 
     NodePtr second = camera("/Cam2");
-    ASSERT_TRUE(second);
+    ASSERT_TRUE(second != nullptr);
     (void)merge->disconnectInput(1);
     ASSERT_TRUE(merge->connectInput(second, 1));
     for (const NodePtr& node : { chosen, pickedLoaded }) {

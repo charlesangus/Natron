@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -429,6 +430,272 @@ TEST(NatronUtilityTexelTable, AnImagePastHalfRangeKeepsFloatBesideHalfOnes)
 
     EXPECT_EQ(100000.f, utilityTexelAt(texels, true, last)[2]);
     EXPECT_EQ(0.1f * 3 + 0.01f * 2, utilityTexelAt(texels, true, 2 * kSizes[1][0] + 3)[0]);
+}
+
+namespace {
+// A width by height float image whose texel at (x, y) is value(x, y), through the converter the loader uses, rows
+// from the bottom.
+UtilityTextureImage
+makeImage(int width,
+          int height,
+          const std::function<GfVec4f(int, int)>& value)
+{
+    std::vector<GfVec4f> pixels;
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            pixels.push_back(value(x, y));
+        }
+    }
+
+    UtilityTextureImage image;
+
+    image.width = width;
+    image.height = height;
+    image.levels = utilityMipLevels(width, height);
+    EXPECT_TRUE(utilityConvertTexels(reinterpret_cast<const unsigned char*>(pixels.data()), pixels.size(), HioTypeFloat, 4, false, &image));
+
+    return image;
+}
+
+UtilityTextureAsset
+singleTileAsset(const UtilityTextureImage& image)
+{
+    UtilityTextureAsset asset;
+
+    asset.tiles.push_back(std::make_shared<const UtilityTextureImage>(image));
+
+    return asset;
+}
+
+UtilityTextureRef
+plainRef()
+{
+    UtilityTextureRef ref;
+
+    ref.wrapS = UtilityTextureRef::eWrapClamp;
+    ref.wrapT = UtilityTextureRef::eWrapClamp;
+
+    return ref;
+}
+
+void
+expectVec(const GfVec4f& expected,
+          const GfVec4f& actual)
+{
+    for (int k = 0; k < 4; ++k) {
+        EXPECT_EQ(expected[k], actual[k]) << k;
+    }
+}
+} // anon namespace
+
+TEST(NatronUtilityTexelTable, SamplerReadsTexelCentresExactlyAndBlendsBetweenThem)
+{
+    const UtilityTextureImage image = makeImage(4, 2, [](int x, int y) { return GfVec4f(float(x), float(y), float(x + 10 * y), 1.f); });
+
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const GfVec2f uv((x + 0.5f) / 4.f, (y + 0.5f) / 2.f);
+
+            expectVec(GfVec4f(float(x), float(y), float(x + 10 * y), 1.f),
+                      utilitySampleImage(image, uv, kUtilityFinestLevel, UtilityTextureRef::eWrapClamp, UtilityTextureRef::eWrapClamp));
+        }
+    }
+    // Halfway between the four texels around (1, 0) and (2, 1).
+    expectVec(GfVec4f(1.5f, 0.5f, 1.5f + 5.f, 1.f),
+              utilitySampleImage(image, GfVec2f(0.5f, 0.5f), kUtilityFinestLevel, UtilityTextureRef::eWrapClamp, UtilityTextureRef::eWrapClamp));
+}
+
+TEST(NatronUtilityTexelTable, SamplerAppliesEachWrapModeOutsideTheImage)
+{
+    const UtilityTextureImage image = makeImage(4, 1, [](int x, int) { return GfVec4f(10.f * (x + 1), 0.f, 0.f, 1.f); });
+    const float before = -0.125f;
+    const float after = 1.125f;
+    const auto at = [&](float u, UtilityTextureRef::Wrap wrap) {
+        return utilitySampleImage(image, GfVec2f(u, 0.5f), kUtilityFinestLevel, wrap, UtilityTextureRef::eWrapClamp)[0];
+    };
+
+    EXPECT_EQ(10.f, at(before, UtilityTextureRef::eWrapClamp));
+    EXPECT_EQ(40.f, at(after, UtilityTextureRef::eWrapClamp));
+    EXPECT_EQ(40.f, at(before, UtilityTextureRef::eWrapRepeat));
+    EXPECT_EQ(10.f, at(after, UtilityTextureRef::eWrapRepeat));
+    EXPECT_EQ(10.f, at(before, UtilityTextureRef::eWrapMirror));
+    EXPECT_EQ(40.f, at(after, UtilityTextureRef::eWrapMirror));
+    EXPECT_EQ(0.f, at(before, UtilityTextureRef::eWrapBlack));
+    EXPECT_EQ(0.f, at(after, UtilityTextureRef::eWrapBlack));
+    // Half a texel in from the edge, a black wrap blends the edge texel with nothing.
+    EXPECT_EQ(5.f, at(0.f, UtilityTextureRef::eWrapBlack));
+    EXPECT_EQ(20.f, at(1.f, UtilityTextureRef::eWrapBlack));
+
+    UtilityTextureImage metadata = image;
+    UtilityTextureRef ref = plainRef();
+
+    metadata.metadataWrap[0] = UtilityTextureRef::eWrapRepeat;
+    ref.wrapS = UtilityTextureRef::eWrapUseMetadata;
+
+    const UtilityTextureAsset asset = singleTileAsset(metadata);
+
+    EXPECT_EQ(40.f, utilitySampleTexture(ref, &asset, GfVec2f(before, 0.5f), kUtilityFinestLevel)[0]);
+    ref.wrapS = UtilityTextureRef::eWrapClamp;
+    EXPECT_EQ(10.f, utilitySampleTexture(ref, &asset, GfVec2f(before, 0.5f), kUtilityFinestLevel)[0]);
+}
+
+TEST(NatronUtilityTexelTable, SamplerFindsUdimTilesAndFallsBackWhereThereIsNone)
+{
+    UtilityTextureAsset asset;
+
+    asset.udim = true;
+    asset.tiles.resize(UtilityTextureAsset::kUdimTileCount);
+    asset.tiles[0] = std::make_shared<const UtilityTextureImage>(makeImage(2, 2, [](int, int) { return GfVec4f(1.f, 2.f, 3.f, 4.f); }));
+    asset.tiles[11] = std::make_shared<const UtilityTextureImage>(makeImage(2, 2, [](int, int) { return GfVec4f(5.f, 6.f, 7.f, 8.f); }));
+
+    UtilityTextureRef ref = plainRef();
+
+    ref.fallback = GfVec4f(0.25f, 0.5f, 0.75f, 1.f);
+    ref.scale = GfVec4f(2.f);
+    ref.bias = GfVec4f(1.f);
+
+    expectVec(GfVec4f(3.f, 5.f, 7.f, 9.f), utilitySampleTexture(ref, &asset, GfVec2f(0.5f, 0.5f), kUtilityFinestLevel));
+    expectVec(GfVec4f(11.f, 13.f, 15.f, 17.f), utilitySampleTexture(ref, &asset, GfVec2f(1.5f, 1.5f), kUtilityFinestLevel));
+    // The tile's coordinates are the fractional part: its far corner clamps to its own edge.
+    expectVec(GfVec4f(11.f, 13.f, 15.f, 17.f), utilitySampleTexture(ref, &asset, GfVec2f(1.99f, 1.99f), kUtilityFinestLevel));
+
+    const GfVec4f fallback(1.5f, 2.f, 2.5f, 3.f);
+
+    expectVec(fallback, utilitySampleTexture(ref, &asset, GfVec2f(2.5f, 0.5f), kUtilityFinestLevel));
+    expectVec(fallback, utilitySampleTexture(ref, &asset, GfVec2f(-0.5f, 0.5f), kUtilityFinestLevel));
+    expectVec(fallback, utilitySampleTexture(ref, &asset, GfVec2f(0.5f, 10.5f), kUtilityFinestLevel));
+    expectVec(fallback, utilitySampleTexture(ref, nullptr, GfVec2f(0.5f, 0.5f), kUtilityFinestLevel));
+
+    ref.firstChannel = 2;
+    expectVec(GfVec4f(2.5f, 3.f, 0.f, 0.f), utilitySampleTexture(ref, nullptr, GfVec2f(0.5f, 0.5f), kUtilityFinestLevel));
+}
+
+TEST(NatronUtilityTexelTable, SamplerPicksAndBlendsMipLevelsByFootprint)
+{
+    const UtilityTextureImage image = makeImage(4, 4, [](int x, int y) { return GfVec4f(float(x + 4 * y), 0.f, 0.f, 1.f); });
+    const UtilityTextureRef::Wrap clamp = UtilityTextureRef::eWrapClamp;
+    const auto at = [&](const GfVec2f& uv, float footprint) { return utilitySampleImage(image, uv, footprint, clamp, clamp)[0]; };
+
+    // Levels of 4 by 4, 2 by 2 and 1 by 1; a footprint of -2 is one texel of the full level.
+    EXPECT_EQ(2.5f, utilitySampleImageLevel(image, 1, GfVec2f(0.25f, 0.25f), clamp, clamp)[0]);
+    EXPECT_EQ(4.5f, utilitySampleImageLevel(image, 1, GfVec2f(0.75f, 0.25f), clamp, clamp)[0]);
+    EXPECT_EQ(7.5f, utilitySampleImageLevel(image, 2, GfVec2f(0.1f, 0.9f), clamp, clamp)[0]);
+    EXPECT_EQ(7.5f, utilitySampleImageLevel(image, 9, GfVec2f(0.1f, 0.9f), clamp, clamp)[0]);
+
+    EXPECT_EQ(5.f, at(GfVec2f(0.375f, 0.375f), -2.f));
+    EXPECT_EQ(5.f, at(GfVec2f(0.375f, 0.375f), kUtilityFinestLevel));
+    EXPECT_EQ(5.f, at(GfVec2f(0.375f, 0.375f), -5.f));
+    EXPECT_EQ(utilitySampleImageLevel(image, 1, GfVec2f(0.375f, 0.375f), clamp, clamp)[0], at(GfVec2f(0.375f, 0.375f), -1.f));
+    EXPECT_EQ(7.5f, at(GfVec2f(0.375f, 0.375f), 0.f));
+    EXPECT_EQ(7.5f, at(GfVec2f(0.375f, 0.375f), 12.f));
+    // Between level 0 (0 at this corner) and level 1 (2.5), half way.
+    EXPECT_EQ(1.25f, at(GfVec2f(0.125f, 0.125f), -1.5f));
+    EXPECT_EQ(5.f, at(GfVec2f(0.375f, 0.375f), std::nanf("")));
+}
+
+TEST(NatronUtilityTexelTable, ConvertRecordsEachChannelsRangeAndTheBoundFollowsScaleAndBias)
+{
+    const UtilityTextureImage image = makeImage(2, 1, [](int x, int) { return x == 0 ? GfVec4f(1.f, 2.f, 3.f, 1.f) : GfVec4f(3.f, -4.f, 5.f, 1.f); });
+
+    EXPECT_EQ(1.f, image.channelMin[0]);
+    EXPECT_EQ(3.f, image.channelMax[0]);
+    EXPECT_EQ(-4.f, image.channelMin[1]);
+    EXPECT_EQ(2.f, image.channelMax[1]);
+    EXPECT_EQ(3.f, image.channelMin[2]);
+    EXPECT_EQ(5.f, image.channelMax[2]);
+    EXPECT_EQ(1.f, image.channelMin[3]);
+    EXPECT_EQ(1.f, image.channelMax[3]);
+
+    // Half-stored texels are ranged as stored, alpha left linear.
+    const unsigned char bytes[8] = { 0, 0, 0, 255, 255, 255, 255, 128 };
+    UtilityTextureImage ldr;
+
+    ldr.width = 2;
+    ldr.height = 1;
+    ldr.levels = 2;
+    ASSERT_TRUE(utilityConvertTexels(bytes, 2, HioTypeUnsignedByte, 4, true, &ldr));
+    EXPECT_FALSE(ldr.storesFloat);
+    EXPECT_EQ(0.f, ldr.channelMin[0]);
+    EXPECT_NEAR(1.f, ldr.channelMax[0], 1e-3f);
+    EXPECT_EQ(float(GfHalf(128.f / 255.f)), ldr.channelMin[3]);
+    EXPECT_EQ(1.f, ldr.channelMax[3]);
+
+    UtilityTextureRef ref = plainRef();
+
+    ref.scale = GfVec4f(2.f, -1.f, 1.f, 1.f);
+    ref.bias = GfVec4f(-1.f, 0.5f, 0.f, 0.f);
+
+    const UtilityTextureAsset asset = singleTileAsset(image);
+
+    expectVec(GfVec4f(5.f, 4.5f, 5.f, 1.f), utilityTextureOutputBound(ref, &asset));
+
+    ref.firstChannel = 1;
+    expectVec(GfVec4f(4.5f, 5.f, 1.f, 0.f), utilityTextureOutputBound(ref, &asset));
+
+    // A black wrap adds zero to the values, so the bias shows.
+    ref = plainRef();
+    ref.scale = GfVec4f(2.f, 1.f, 1.f, 1.f);
+    ref.bias = GfVec4f(-4.f, 0.f, 0.f, 0.f);
+    EXPECT_EQ(2.f, utilityTextureOutputBound(ref, &asset)[0]);
+    ref.wrapS = UtilityTextureRef::eWrapBlack;
+    EXPECT_EQ(4.f, utilityTextureOutputBound(ref, &asset)[0]);
+
+    // Without an image, and where a UDIM tile can be missing, the fallback counts.
+    ref = plainRef();
+    ref.scale = GfVec4f(2.f, 1.f, 1.f, 1.f);
+    ref.bias = GfVec4f(-4.f, 0.f, 0.f, 0.f);
+    ref.fallback = GfVec4f(10.f, 0.f, 0.f, 1.f);
+    EXPECT_EQ(16.f, utilityTextureOutputBound(ref, nullptr)[0]);
+
+    UtilityTextureAsset udim = asset;
+
+    udim.udim = true;
+    EXPECT_EQ(16.f, utilityTextureOutputBound(ref, &udim)[0]);
+    ref.fallback = GfVec4f(2.f, 0.f, 0.f, 1.f);
+    EXPECT_EQ(2.f, utilityTextureOutputBound(ref, &udim)[0]);
+}
+
+TEST(NatronUtilityTexelTable, SampledOutputStaysWithinTheBound)
+{
+    const UtilityTextureImage image = makeImage(5, 3, [](int x, int y) { return GfVec4f(0.5f * x - y, float(x * y) - 3.f, 2.f - x, 0.25f * y); });
+    const UtilityTextureAsset asset = singleTileAsset(image);
+    UtilityTextureRef ref = plainRef();
+
+    ref.scale = GfVec4f(3.f, -2.f, 0.5f, 4.f);
+    ref.bias = GfVec4f(-1.f, 1.f, 2.f, -3.f);
+    ref.wrapS = UtilityTextureRef::eWrapRepeat;
+    ref.wrapT = UtilityTextureRef::eWrapMirror;
+
+    const GfVec4f bound = utilityTextureOutputBound(ref, &asset);
+
+    for (int i = -12; i <= 12; ++i) {
+        for (int j = -12; j <= 12; ++j) {
+            for (float footprint : { kUtilityFinestLevel, -1.f, 0.f, 3.f }) {
+                const GfVec4f out = utilitySampleTexture(ref, &asset, GfVec2f(0.37f * i, 0.41f * j), footprint);
+
+                for (int k = 0; k < 4; ++k) {
+                    EXPECT_LE(std::abs(out[k]), bound[k] * (1.f + 1e-5f) + 1e-5f) << i << " " << j << " " << k;
+                }
+            }
+        }
+    }
+}
+
+TEST(NatronUtilityTexelTable, TransformStAppliesScaleRotationAndTranslationInThatOrder)
+{
+    UtilityTextureRef ref;
+
+    ref.uvScale = GfVec2f(2.f, 4.f);
+    ref.uvRotationDegrees = 90.f;
+    ref.uvTranslation = GfVec2f(1.f, -1.f);
+
+    const GfVec2f st = utilityTransformSt(ref, GfVec2f(0.5f, 0.25f));
+
+    // (0.5, 0.25) scales to (1, 1), a quarter turn takes that to (-1, 1), and the translation brings it to the origin.
+    EXPECT_NEAR(0.f, st[0], 1e-6f);
+    EXPECT_NEAR(0.f, st[1], 1e-6f);
+    EXPECT_NEAR(1.5f, utilityTransformFootprint(ref), 1e-6f);
 }
 
 #ifdef NATRON_HAVE_GPU

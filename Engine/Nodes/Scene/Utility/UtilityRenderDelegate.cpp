@@ -667,6 +667,12 @@ UtilityRenderParam::isStopped() const
     return _stop.load();
 }
 
+const std::atomic<bool>&
+UtilityRenderParam::stopFlag() const
+{
+    return _stop;
+}
+
 void
 UtilityRenderParam::stop(bool blocking)
 {

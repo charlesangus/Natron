@@ -58,6 +58,7 @@
 #define kUSDPreviewSurfaceParamIor "ior"
 #define kUSDPreviewSurfaceParamOcclusion "occlusion"
 #define kUSDPreviewSurfaceParamDisplacement "displacement"
+#define kUSDPreviewSurfaceParamDisplacementTexture "displacementTexture"
 #define kUSDPreviewSurfaceParamUseAlpha "useAlpha"
 #define kUSDPreviewSurfaceParamDiffuseMultiplyByPrimvar "diffuseMultiplyByPrimvar"
 #define kUSDPreviewSurfaceParamDiffusePrimvar "diffusePrimvar"
@@ -70,7 +71,8 @@
 #define kUSDPreviewSurfaceInputMetallic 2
 #define kUSDPreviewSurfaceInputNormal 3
 #define kUSDPreviewSurfaceInputEmissiveColor 4
-#define kUSDPreviewSurfaceInputCount 5
+#define kUSDPreviewSurfaceInputDisplacement 5
+#define kUSDPreviewSurfaceInputCount 6
 
 NATRON_NAMESPACE_ENTER
 
@@ -106,6 +108,7 @@ public:
         InputSpec { .label = "Metallic", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
         InputSpec { .label = "Normal", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
         InputSpec { .label = "Emissive Color", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
+        InputSpec { .label = "Displacement", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
     };
 
     static constexpr NodeSpec kNodeSpec = {
@@ -178,6 +181,7 @@ private:
     KnobDoubleWPtr _ior;
     KnobDoubleWPtr _occlusion;
     KnobDoubleWPtr _displacement;
+    KnobFileWPtr _displacementTexture;
     KnobBoolWPtr _useAlpha;
     KnobBoolWPtr _diffuseMultiplyByPrimvar;
     KnobStringWPtr _diffusePrimvar;

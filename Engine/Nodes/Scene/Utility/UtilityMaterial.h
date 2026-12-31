@@ -29,6 +29,7 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -147,6 +148,11 @@ struct UtilityMaterialDesc {
     // Into textureRefs, -1 for the constant.
     int textures[eSlotCount] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     std::vector<UtilityTextureRef> textureRefs;
+    // From the shader at the material's displacement terminal, along the normal in object units. The
+    // texture replaces the constant, which is 0 without a terminal. It stays out of textureRefs, which the
+    // device binds and uploads, as only the host reads it, at dice time.
+    float displacement = 0.f;
+    std::optional<UtilityTextureRef> displacementTexture;
     UtilityProjection projection;
     // Why the material is unsupported: the shader ids not understood.
     std::string unsupportedReason;

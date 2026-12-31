@@ -300,6 +300,8 @@ public:
     Snapshot snapshot() const;
     // The textures every snapshot's materials read from.
     const std::shared_ptr<UtilityTexturePool>& textures() const;
+    // The material setMaterial() last gave path, null for none.
+    std::shared_ptr<const UtilityMaterialDesc> material(const PXR_NS::SdfPath& path) const;
     /**
      * @brief What the scene draws other than as authored, one line per problem: the unsupported
      * materials bound to visible geometry, textured geometry without texture coordinates, textures

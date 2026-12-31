@@ -65,11 +65,13 @@
 #include <pxr/imaging/pxOsd/subdivTags.h>
 #include <pxr/imaging/pxOsd/tokens.h>
 
+#include "Engine/Nodes/Scene/Utility/UtilityDisplacement.h"
 #include "Engine/Nodes/Scene/Utility/UtilityInstancer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityPrimvars.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/Nodes/Scene/Utility/UtilityTextures.h"
 
 #include "mikktspace.h"
 
@@ -390,6 +392,35 @@ channelIndex(const TfTokenVector& names,
     const auto it = std::find(names.begin(), names.end(), name);
 
     return it == names.end() ? -1 : static_cast<int>(it - names.begin());
+}
+
+bool
+sameTextureRef(const UtilityTextureRef& a,
+               const UtilityTextureRef& b)
+{
+    return a.asset == b.asset && a.scale == b.scale && a.bias == b.bias && a.fallback == b.fallback && a.uvScale == b.uvScale
+        && a.uvTranslation == b.uvTranslation && a.uvRotationDegrees == b.uvRotationDegrees && a.wrapS == b.wrapS
+        && a.wrapT == b.wrapT && a.colorSpace == b.colorSpace && a.firstChannel == b.firstChannel && a.primvar == b.primvar;
+}
+
+// The source a material displaces by; displaces is false for one that moves nothing, which leaves the limit
+// surface and its normals exactly as evaluated.
+UtilityDisplacementSource
+displacementSource(const std::shared_ptr<const UtilityMaterialDesc>& material,
+                   const UtilityTextureAsset* asset,
+                   bool* displaces)
+{
+    if (!material) {
+        *displaces = false;
+
+        return UtilityDisplacementSource();
+    }
+
+    const UtilityDisplacementSource source = UtilityDisplacementSource::fromMaterial(*material, asset);
+
+    *displaces = source.texture || (std::isfinite(source.constant) && source.constant != 0.f);
+
+    return source;
 }
 
 // The values of a pulled channel for the kept triangles, bound like the colours; false when stopped.
@@ -764,6 +795,7 @@ UtilityMesh::dicingRates(const UtilityDicingCamera* camera,
         return std::vector<int>();
     }
     settings.multiplier = _dicingMultiplier;
+    settings.displacementBound = _displacement.bound;
 
     std::vector<VtVec3fArray> shapes(1, _points);
 
@@ -804,7 +836,7 @@ UtilityMesh::dicingRates(const UtilityDicingCamera* camera,
                 }
             }
 
-            const UtilityDicingBound bound(*camera, settings.offscreenScale);
+            const UtilityDicingBound bound(*camera, settings.offscreenScale, settings.displacementBound);
             std::vector<std::pair<double, std::size_t>> sizes;
 
             sizes.reserve(instanceCount);
@@ -960,7 +992,8 @@ UtilityMesh::dice(HdSceneDelegate* sceneDelegate,
             VtVec3fArray normals;
             std::shared_ptr<const UtilityScene::PointMotion> motion;
 
-            if (!tessellation->evaluate(_points, &points, &normals, stopped) || !evaluateMotion(*tessellation, stopped, &motion)) {
+            if (!tessellation->evaluate(_points, &points, &normals, stopped) || !evaluateMotion(*tessellation, stopped, &motion)
+                || !displace(sceneDelegate, *tessellation, stopped, &points, &normals, &motion)) {
                 return halt();
             }
 
@@ -1010,7 +1043,8 @@ UtilityMesh::dice(HdSceneDelegate* sceneDelegate,
             VtVec3fArray normals;
             std::shared_ptr<const UtilityScene::PointMotion> motion;
 
-            if (!_subdiv->evaluate(_points, &points, &normals, stopped) || !evaluateMotion(*_subdiv, stopped, &motion)) {
+            if (!_subdiv->evaluate(_points, &points, &normals, stopped) || !evaluateMotion(*_subdiv, stopped, &motion)
+                || !displace(sceneDelegate, *_subdiv, stopped, &points, &normals, &motion)) {
                 return halt();
             }
             _refinedPoints = points;
@@ -1050,6 +1084,150 @@ UtilityMesh::dice(HdSceneDelegate* sceneDelegate,
     }
     applyEdits(param->scene(), &edits);
     _dicePending = 0;
+    _displaced = _displacement;
+
+    return true;
+}
+
+bool
+UtilityMesh::syncDisplacement(HdRenderParam* renderParam)
+{
+    UtilityRenderParam* param = static_cast<UtilityRenderParam*>(renderParam);
+    UtilityScene* scene = param->scene();
+    Displacement next;
+
+    if (!GetMaterialId().IsEmpty()) {
+        next.material = scene->material(GetMaterialId());
+    }
+    if (next.material) {
+        const UtilityMaterialDesc& material = *next.material;
+
+        if (material.kind == UtilityMaterialDesc::eKindPreviewSurface && material.displacementTexture && scene->textures()) {
+            const UtilityTextureRef& ref = *material.displacementTexture;
+
+            if (!ref.asset.empty()) {
+                next.asset = scene->textures()->acquire(ref.asset, ref.colorSpace, &param->stopFlag());
+                if (!next.asset && param->isStopped()) {
+                    return false;
+                }
+                // The sampler would otherwise build a tile's mips on its first coarse read, inside the
+                // displacement, where nothing could stop the build.
+                if (next.asset) {
+                    for (const UtilityTextureImageConstPtr& tile : next.asset->tiles) {
+                        if (tile && tile->levels > 1 && !tile->mips(&param->stopFlag())) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+
+        bool displaces = false;
+        const UtilityDisplacementSource source = displacementSource(next.material, next.asset.get(), &displaces);
+
+        next.bound = displaces ? utilityDisplacementBound(source) : 0.f;
+    }
+    if (!sameDisplacement(next, _displaced)) {
+        _dicePending |= kDiceRates | kDiceEvaluation;
+    }
+    _displacement = next;
+
+    return true;
+}
+
+bool
+UtilityMesh::sameDisplacement(const Displacement& a,
+                              const Displacement& b)
+{
+    bool aDisplaces = false;
+    bool bDisplaces = false;
+    const UtilityDisplacementSource x = displacementSource(a.material, a.asset.get(), &aDisplaces);
+    const UtilityDisplacementSource y = displacementSource(b.material, b.asset.get(), &bDisplaces);
+
+    if (!aDisplaces || !bDisplaces) {
+        return aDisplaces == bDisplaces;
+    }
+    if (!x.texture || !y.texture) {
+        return !x.texture && !y.texture && x.constant == y.constant;
+    }
+
+    return sameTextureRef(*x.texture, *y.texture) && x.asset == y.asset;
+}
+
+bool
+UtilityMesh::displace(HdSceneDelegate* sceneDelegate,
+                      const UtilitySubdivTessellation& tessellation,
+                      const UtilitySubdivSurfaces::StopCheck& stopped,
+                      VtVec3fArray* points,
+                      VtVec3fArray* normals,
+                      std::shared_ptr<const UtilityScene::PointMotion>* motion) const
+{
+    bool displaces = false;
+    const UtilityDisplacementSource source = displacementSource(_displacement.material, _displacement.asset.get(), &displaces);
+
+    if (!displaces) {
+        return true;
+    }
+
+    const VtVec3iArray& triangles = tessellation.triangles();
+    UtilityDisplacementSt st;
+
+    if (source.texture) {
+        const TfToken name = stPrimvarName(sceneDelegate);
+        bool halted = false;
+        const Channel<GfVec2f> channel = pullChannel<GfVec2f>(sceneDelegate, GetId(), name, _topology, _points.size(), triangles.size(), GfVec2f(0.f), &tessellation, channelIndex(_channelNames, name), stopped, &halted);
+
+        if (halted) {
+            return false;
+        }
+        if (channel.found) {
+            switch (channel.rate) {
+            case eChannelRateConstant:
+                st.binding = UtilityScene::eColorBindingConstant;
+                st.values = VtVec2fArray(1, channel.values.cdata()[0]);
+                break;
+            case eChannelRateUniform: {
+                const VtIntArray& coarseFaces = tessellation.coarseFaces();
+
+                if (coarseFaces.size() == triangles.size()) {
+                    st.binding = UtilityScene::eColorBindingTriangle;
+                    st.values.resize(triangles.size());
+                    for (std::size_t t = 0; t < triangles.size(); ++t) {
+                        if (haltedAt(t, stopped)) {
+                            return false;
+                        }
+
+                        const int face = coarseFaces.cdata()[t];
+
+                        if (face < 0 || static_cast<std::size_t>(face) >= channel.values.size()) {
+                            st.values = VtVec2fArray();
+                            break;
+                        }
+                        st.values[t] = channel.values.cdata()[face];
+                    }
+                }
+                break;
+            }
+            case eChannelRateVertex:
+                st.binding = UtilityScene::eColorBindingVertex;
+                st.values = channel.values;
+                break;
+            case eChannelRateCorner:
+                st.binding = UtilityScene::eColorBindingCorner;
+                st.values = channel.values;
+                break;
+            }
+        }
+    }
+
+    UtilityDisplaced displaced;
+
+    if (!utilityDisplace(*points, *normals, *motion, triangles, st, source, stopped, &displaced)) {
+        return false;
+    }
+    *points = displaced.points;
+    *normals = displaced.normals;
+    *motion = displaced.motion;
 
     return true;
 }

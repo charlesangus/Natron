@@ -60,6 +60,10 @@ struct UtilityDicingSettings {
     float offscreenScale = 4.f;
     // The mesh's own scale on the rate: 2 dices it twice as coarse.
     float multiplier = 1.f;
+    // The most displacement moves a point, in the mesh's own units. What it can move into view is diced
+    // at the on-screen rate; infinite counts everything as in view. Each mesh sets its own on its copy, so the
+    // render pass's settings always hold 0.
+    float displacementBound = 0.f;
 };
 
 // The dicing camera through the shutter.
@@ -125,12 +129,14 @@ public:
      * @brief No less than the pixels a unit of the mesh's own length covers, as edgeRates measures it,
      * anywhere within bounds placed by transform, the most over the camera's samples. A box wholly out
      * of view counts offscreenScale times less. A box reaching behind the eye is measured at the
-     * nearest of it left in view, floored at the depth edgeRates floors an edge at.
+     * nearest of it left in view, floored at the depth edgeRates floors an edge at. A box that
+     * displacementBound, in the mesh's own units, can bring into view counts as in view.
      **/
     static double pixelsPerUnitBound(const PXR_NS::GfRange3d& bounds,
                                      const PXR_NS::GfMatrix4d& transform,
                                      const UtilityDicingCamera& camera,
-                                     float offscreenScale);
+                                     float offscreenScale,
+                                     float displacementBound = 0.f);
 
     // Rounds segments up to a power of two within 1 and 2^maxLevel.
     static int quantize(double segments,
@@ -145,7 +151,8 @@ public:
 class UtilityDicingBound {
 public:
     UtilityDicingBound(const UtilityDicingCamera& camera,
-                       float offscreenScale);
+                       float offscreenScale,
+                       float displacementBound = 0.f);
 
     double operator()(const PXR_NS::GfRange3d& bounds,
                       const PXR_NS::GfMatrix4d& transform) const;
@@ -154,6 +161,7 @@ private:
     std::vector<UtilityDicingView> _views;
     bool _orthographic = false;
     double _offscreen = 1.;
+    double _displacement = 0.;
 };
 
 NATRON_NAMESPACE_EXIT

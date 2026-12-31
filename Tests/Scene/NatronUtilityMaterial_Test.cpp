@@ -640,6 +640,117 @@ TEST(NatronUtilityMaterial, TwoTexturesReadingOneTextureCoordinateSetAreSupporte
     EXPECT_EQ(2u, desc.textureRefs.size());
 }
 
+const SdfPath kDisplacementShader("/Material/Displacement");
+
+// A UsdPreviewSurface at the displacement terminal.
+void
+addDisplacementTerminal(HdMaterialNetwork2& network)
+{
+    network.nodes[kDisplacementShader].nodeTypeId = TfToken("UsdPreviewSurface");
+    network.terminals[HdMaterialTerminalTokens->displacement] = HdMaterialConnection2 { kDisplacementShader, TfToken("displacement") };
+}
+
+TEST(NatronUtilityMaterial, AConstantDisplacementComesFromTheDisplacementTerminal)
+{
+    HdMaterialNetwork2 network = networkOf(TfToken("UsdPreviewSurface"));
+
+    addDisplacementTerminal(network);
+    set(network, kDisplacementShader, "displacement", VtValue(0.25f));
+
+    const UtilityMaterialDesc desc = utilityMaterialFromNetwork(network);
+
+    ASSERT_EQ(UtilityMaterialDesc::eKindPreviewSurface, desc.kind) << desc.unsupportedReason;
+    EXPECT_FLOAT_EQ(0.25f, desc.displacement);
+    EXPECT_FALSE(desc.displacementTexture.has_value());
+    EXPECT_TRUE(desc.textureRefs.empty());
+}
+
+TEST(NatronUtilityMaterial, ADisplacementTextureKeepsItsChannelScaleBiasWrapAndTransform)
+{
+    HdMaterialNetwork2 network = networkOf(TfToken("UsdPreviewSurface"));
+    const SdfPath transform("/Material/Transform");
+
+    addDisplacementTerminal(network);
+    network.nodes[kImage].nodeTypeId = TfToken("UsdUVTexture");
+    network.nodes[kReader].nodeTypeId = TfToken("UsdPrimvarReader_float2");
+    network.nodes[transform].nodeTypeId = TfToken("UsdTransform2d");
+    set(network, kImage, "file", VtValue(SdfAssetPath("/textures/height.<UDIM>.exr", "/textures/height.<UDIM>.exr")));
+    set(network, kImage, "wrapS", VtValue(TfToken("clamp")));
+    set(network, kImage, "wrapT", VtValue(TfToken("mirror")));
+    set(network, kImage, "scale", VtValue(GfVec4f(0.5f)));
+    set(network, kImage, "bias", VtValue(GfVec4f(-0.25f)));
+    set(network, kImage, "fallback", VtValue(GfVec4f(0.75f)));
+    set(network, kReader, "varname", VtValue(std::string("uv")));
+    set(network, transform, "scale", VtValue(GfVec2f(2.f, 3.f)));
+    connect(network, transform, "in", kReader, "result");
+    connect(network, kImage, "st", transform, "result");
+    connect(network, kDisplacementShader, "displacement", kImage, "g");
+
+    const UtilityMaterialDesc desc = utilityMaterialFromNetwork(network);
+
+    ASSERT_EQ(UtilityMaterialDesc::eKindPreviewSurface, desc.kind) << desc.unsupportedReason;
+    ASSERT_TRUE(desc.displacementTexture.has_value());
+    // Only the host reads it, so the device's bindings leave it out.
+    EXPECT_TRUE(desc.textureRefs.empty());
+
+    const UtilityTextureRef& texture = *desc.displacementTexture;
+
+    EXPECT_EQ("/textures/height.<UDIM>.exr", texture.asset);
+    EXPECT_EQ(1, texture.firstChannel);
+    EXPECT_EQ(GfVec4f(0.5f), texture.scale);
+    EXPECT_EQ(GfVec4f(-0.25f), texture.bias);
+    EXPECT_EQ(GfVec4f(0.75f), texture.fallback);
+    EXPECT_EQ(UtilityTextureRef::eWrapClamp, texture.wrapS);
+    EXPECT_EQ(UtilityTextureRef::eWrapMirror, texture.wrapT);
+    EXPECT_EQ(GfVec2f(2.f, 3.f), texture.uvScale);
+    EXPECT_EQ("uv", texture.primvar);
+    EXPECT_EQ("uv", desc.stPrimvar());
+    EXPECT_TRUE(desc.readsTextureCoordinates());
+    for (int slot = 0; slot < UtilityMaterialDesc::eSlotCount; ++slot) {
+        EXPECT_EQ(-1, desc.textures[slot]);
+    }
+}
+
+TEST(NatronUtilityMaterial, ASurfaceOnlyNetworkHasNoDisplacement)
+{
+    HdMaterialNetwork2 network = texturedDiffuse("/textures/wood.png");
+
+    set(network, kSurface, "displacement", VtValue(0.5f));
+
+    UtilityMaterialDesc desc = utilityMaterialFromNetwork(network);
+
+    ASSERT_EQ(UtilityMaterialDesc::eKindPreviewSurface, desc.kind) << desc.unsupportedReason;
+    EXPECT_FLOAT_EQ(0.f, desc.displacement);
+    EXPECT_FALSE(desc.displacementTexture.has_value());
+
+    connect(network, kSurface, "displacement", kImage, "r");
+    desc = utilityMaterialFromNetwork(network);
+    ASSERT_EQ(UtilityMaterialDesc::eKindPreviewSurface, desc.kind) << desc.unsupportedReason;
+    EXPECT_FLOAT_EQ(0.f, desc.displacement);
+    EXPECT_FALSE(desc.displacementTexture.has_value());
+}
+
+TEST(NatronUtilityMaterial, ADisplacementTextureReadingASecondTextureCoordinateSetIsUnsupported)
+{
+    HdMaterialNetwork2 network = texturedDiffuse("/textures/wood.png");
+    const SdfPath height("/Material/Height");
+    const SdfPath heightReader("/Material/HeightReader");
+
+    addDisplacementTerminal(network);
+    network.nodes[height].nodeTypeId = TfToken("UsdUVTexture");
+    network.nodes[heightReader].nodeTypeId = TfToken("UsdPrimvarReader_float2");
+    set(network, height, "file", VtValue(SdfAssetPath("/textures/height.png", "/textures/height.png")));
+    set(network, heightReader, "varname", VtValue(std::string("st1")));
+    connect(network, height, "st", heightReader, "result");
+    connect(network, kDisplacementShader, "displacement", height, "r");
+
+    const UtilityMaterialDesc desc = utilityMaterialFromNetwork(network);
+
+    EXPECT_EQ(UtilityMaterialDesc::eKindUnsupported, desc.kind);
+    EXPECT_NE(std::string::npos, desc.unsupportedReason.find("st1")) << desc.unsupportedReason;
+    EXPECT_NE(std::string::npos, desc.unsupportedReason.find("uv")) << desc.unsupportedReason;
+}
+
 TEST(NatronUtilityMaterial, AConstantNormalIsKeptAndPacked)
 {
     HdMaterialNetwork2 network = networkOf(TfToken("UsdPreviewSurface"));

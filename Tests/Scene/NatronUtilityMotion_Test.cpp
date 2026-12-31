@@ -417,6 +417,8 @@ public:
 
             _engine.reset(new UsdImagingGLEngine(parameters));
         }
+        _delegate = UtilityRenderDelegate::lastLive();
+        EXPECT_TRUE(_delegate != nullptr);
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
         _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(device)));
@@ -486,6 +488,16 @@ public:
         _engine->SetRendererSetting(TfToken(key), value);
     }
 
+    // The scene as the delegate holds it, after the last render.
+    UtilityScene::Snapshot snapshot() const
+    {
+        UtilityScene* const scene = _delegate ? static_cast<UtilityRenderParam*>(_delegate->GetRenderParam())->scene() : nullptr;
+
+        EXPECT_TRUE(scene != nullptr);
+
+        return scene ? scene->snapshot() : UtilityScene::Snapshot();
+    }
+
     // How many pixels of the middle row are partly covered.
     int partialInMiddleRow() const
     {
@@ -522,6 +534,7 @@ private:
     SdfLayerRefPtr _layer;
     UsdStageRefPtr _stage;
     std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
+    UtilityRenderDelegate* _delegate = nullptr;
 };
 
 const char* const kStripeTopology = "    int[] faceVertexCounts = [4]\n"
@@ -1105,6 +1118,194 @@ TEST(NatronUtilityMotionDelegate, PixelSpaceDicingTakesTheLargestSampleInTheShut
     EXPECT_EQ(2u * 8u * 8u, dicedAt(GfVec2d(0., 0.), 1.));
     EXPECT_EQ(2u * 32u * 32u, dicedAt(GfVec2d(0., 0.), 2.));
     EXPECT_EQ(2u * 32u * 32u, dicedAt(GfVec2d(0., 1.), 1.));
+}
+
+namespace {
+const double kGridHalf = 2.;
+const float kGridDisplacement = 3.f;
+
+// A Catmull-Clark grid of 4 by 4 quads in z = 0, x and y from -2 to 2, wound to face +z and bound to a
+// UsdPreviewSurface that displaces it along its normals by kGridDisplacement. Its points turn a quarter
+// about y within the shutter, which takes +z to +x: the quad's points go from (x, y, 0) to (0, y, -x).
+std::string
+displacedTurningGrid()
+{
+    const int n = 4;
+    std::string faces;
+    std::string counts;
+    std::string first;
+    std::string last;
+
+    for (int f = 0; f < n * n; ++f) {
+        counts += std::string(f ? ", " : "") + "4";
+    }
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const int corner = y * (n + 1) + x;
+
+            faces += std::string((x || y) ? ", " : "") + std::to_string(corner) + ", " + std::to_string(corner + 1) + ", " + std::to_string(corner + n + 2) + ", " + std::to_string(corner + n + 1);
+        }
+    }
+    for (int y = 0; y <= n; ++y) {
+        for (int x = 0; x <= n; ++x) {
+            const std::string sep = (x || y) ? ", " : "";
+            const double px = -kGridHalf + 2. * kGridHalf * x / n;
+            const double py = -kGridHalf + 2. * kGridHalf * y / n;
+
+            first += sep + "(" + std::to_string(px) + ", " + std::to_string(py) + ", 0)";
+            last += sep + "(0, " + std::to_string(py) + ", " + std::to_string(-px) + ")";
+        }
+    }
+
+    return cubeStage("def Material \"Mat\" {\n"
+                     "    token outputs:surface.connect = </Mat/Surface.outputs:surface>\n"
+                     "    token outputs:displacement.connect = </Mat/Surface.outputs:displacement>\n"
+                     "    def Shader \"Surface\" {\n"
+                     "        uniform token info:id = \"UsdPreviewSurface\"\n"
+                     "        color3f inputs:diffuseColor = (0.5, 0.5, 0.5)\n"
+                     "        float inputs:displacement = "
+                     + std::to_string(kGridDisplacement) + "\n"
+                                                           "        token outputs:surface\n"
+                                                           "        token outputs:displacement\n"
+                                                           "    }\n"
+                                                           "}\n"
+                                                           "def Mesh \"Grid\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                                                           "    uniform token subdivisionScheme = \"catmullClark\"\n"
+                                                           "    int[] faceVertexCounts = ["
+                     + counts + "]\n    int[] faceVertexIndices = [" + faces + "]\n    point3f[] points.timeSamples = { 1: [" + first + "], 2: [" + last + "] }\n"
+                                                                                                                                                           "    rel material:binding = </Mat>\n"
+                                                                                                                                                           "}\n");
+}
+
+const UtilityScene::Geometry*
+findGrid(const UtilityScene::Snapshot& snapshot)
+{
+    for (const auto& entry : snapshot.geometries) {
+        if (entry.second.path == SdfPath("/Grid")) {
+            return &entry.second;
+        }
+    }
+    ADD_FAILURE() << "no geometry at /Grid";
+
+    return nullptr;
+}
+
+// How much of the pixel [p - 8, p - 7) the grid's silhouette covers, averaged over the shutter: its
+// extent in x runs from -half to half at open to the single value d at close, linearly between.
+double
+turningGridCoverage(int pixel,
+                    double d)
+{
+    const double left = pixel - kHalfSize;
+    const int steps = 20000;
+    double sum = 0.;
+
+    for (int i = 0; i < steps; ++i) {
+        const double u = (i + 0.5) / steps;
+        const double a = (1. - u) * -kGridHalf + u * d;
+        const double b = (1. - u) * kGridHalf + u * d;
+
+        sum += std::max(0., std::min(left + 1., b) - std::max(left, a));
+    }
+
+    return sum / steps;
+}
+} // anon namespace
+
+// Every step of the shutter holds the grid's points on their own unmoved surface plus the displacement
+// along that step's normal: +z at open, +x at close, where the turn has taken the grid.
+TEST(NatronUtilityMotionDelegate, ADisplacedDeformingGridStepsAlongEachStepsNormals)
+{
+    MotionRender render(displacedTurningGrid(), GfVec2d(0., 1.), 1, 1, true);
+
+    render.render(1.);
+
+    const UtilityScene::Snapshot snapshot = render.snapshot();
+    const UtilityScene::Geometry* const grid = findGrid(snapshot);
+
+    ASSERT_TRUE(grid != nullptr);
+    ASSERT_TRUE(grid->pointMotion != nullptr) << "a displaced mesh whose points move keeps its motion";
+    ASSERT_EQ(2u, grid->pointMotion->times.size());
+    EXPECT_GT(grid->points.size(), std::size_t(5 * 5)) << "the grid did not refine";
+
+    const UtilityScene::Snapshot sampled = UtilityScene::atShutter(snapshot, grid->pointMotion->times.front(), grid->pointMotion->times.back(), 1);
+    const UtilityScene::Geometry* const stepped = findGrid(sampled);
+
+    ASSERT_TRUE(stepped != nullptr);
+    ASSERT_EQ(2u, stepped->pointSteps.size());
+    ASSERT_EQ(2u, stepped->normalSteps.size());
+    ASSERT_EQ(grid->points.size(), stepped->pointSteps[0].size());
+    ASSERT_EQ(grid->points.size(), stepped->pointSteps[1].size());
+    ASSERT_EQ(grid->points.size(), stepped->normalSteps[0].size());
+    ASSERT_EQ(grid->points.size(), stepped->normalSteps[1].size());
+
+    // The float limit evaluation and the displacement each round once.
+    const float tolerance = 1e-4f;
+    float minimum = 1e9f;
+    float maximum = -1e9f;
+
+    for (std::size_t p = 0; p < grid->points.size(); ++p) {
+        const GfVec3f& open = stepped->pointSteps[0][p];
+        const GfVec3f& close = stepped->pointSteps[1][p];
+
+        // The unmoved point is (x, y, 0) at open and (0, y, -x) at close.
+        ASSERT_NEAR(kGridDisplacement, open[2], tolerance) << "point " << p;
+        ASSERT_NEAR(kGridDisplacement, close[0], tolerance) << "point " << p;
+        ASSERT_NEAR(open[1], close[1], tolerance) << "point " << p;
+        ASSERT_NEAR(-open[0], close[2], tolerance) << "point " << p;
+        ASSERT_NEAR(0.f, stepped->normalSteps[0][p][0], tolerance) << "point " << p;
+        ASSERT_NEAR(0.f, stepped->normalSteps[0][p][1], tolerance) << "point " << p;
+        ASSERT_NEAR(1.f, stepped->normalSteps[0][p][2], tolerance) << "point " << p;
+        ASSERT_NEAR(1.f, stepped->normalSteps[1][p][0], tolerance) << "point " << p;
+        ASSERT_NEAR(0.f, stepped->normalSteps[1][p][1], tolerance) << "point " << p;
+        ASSERT_NEAR(0.f, stepped->normalSteps[1][p][2], tolerance) << "point " << p;
+        ASSERT_NEAR(grid->points[p][0], open[0], tolerance) << "the frame is the shutter's open";
+        ASSERT_NEAR(grid->points[p][2], open[2], tolerance) << "the frame is the shutter's open";
+        minimum = std::min(minimum, open[0]);
+        maximum = std::max(maximum, open[0]);
+    }
+    EXPECT_NEAR(-kGridHalf, minimum, tolerance);
+    EXPECT_NEAR(kGridHalf, maximum, tolerance);
+}
+
+// The grid turns from facing the camera at z = 3 to edge-on at x = 3, so the silhouette reaches pixel 10,
+// [2, 3), which the cage alone, shrinking to x = 0, never touches. Seen from the front at every time, each
+// of its 64 samples a pixel at a time of its own, a pixel is covered by the share of the shutter that its
+// samples find the surface in.
+TEST_P(NatronUtilityMotionSubdiv, ADisplacedDeformingGridBlursOverTheDisplacedExtents)
+{
+    if (!ready()) {
+        return;
+    }
+    MotionRender render(displacedTurningGrid(), GfVec2d(0., 1.), 8, 1, true, device());
+
+    render.render(1.);
+    expectDevice(render);
+    for (int x = 0; x < kSize; ++x) {
+        EXPECT_NEAR(turningGridCoverage(x, kGridDisplacement), render.alphaAt(x), 0.1) << "pixel " << x;
+    }
+    EXPECT_NEAR(0.4, turningGridCoverage(10, kGridDisplacement), 1e-2);
+    EXPECT_GT(render.alphaAt(10), 0.25f) << "the displaced close of the shutter";
+    EXPECT_LT(render.alphaAt(11), 0.01f);
+    EXPECT_LT(render.alphaAt(5), 0.01f);
+    EXPECT_TRUE(VtDictionaryGet<std::string>(render.stats(), kUtilityStatMotionWarning, VtDefault = std::string()).empty());
+}
+
+// With the shutter closed the grid is at the frame, displaced along +z and covering [-2, 2) alone.
+TEST_P(NatronUtilityMotionSubdiv, AClosedShutterDrawsTheDisplacedGridAtTheFrame)
+{
+    if (!ready()) {
+        return;
+    }
+    MotionRender render(displacedTurningGrid(), GfVec2d(0., 0.), 8, 1, true, device());
+
+    render.render(1.);
+    expectDevice(render);
+    for (int x = 6; x <= 9; ++x) {
+        EXPECT_NEAR(1.f, render.alphaAt(x), 1e-5f) << "pixel " << x;
+    }
+    EXPECT_FLOAT_EQ(0.f, render.alphaAt(5));
+    EXPECT_FLOAT_EQ(0.f, render.alphaAt(10));
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityMotionSubdiv, ::testing::Values(Backend::Cpu, Backend::GpuFilm));

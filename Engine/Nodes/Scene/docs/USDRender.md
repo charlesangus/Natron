@@ -403,3 +403,29 @@ How finely a surface is diced into micropolygons:
 
 Changing any of these settings re-dices the meshes, in a running render and in
 the viewer.
+
+### Displacement
+
+Natron Utility displaces a subdivided mesh by its material's displacement, so
+a height texture raises real relief rather than shading it.
+
+- The material needs a displacement terminal. USDPreviewSurface authors it when
+  its Displacement is non-zero or animated, or its Displacement Texture file or
+  Displacement image input is set, even one that does not resolve; a material
+  without the terminal displaces nothing, even if the surface shader carries a
+  displacement input.
+- A material Natron Utility shades as unsupported is not displaced either, for
+  example one whose displacement texture reads a second texture coordinate
+  primvar.
+- Subdivision Surfaces must be on, and the mesh must subdivide, which means its
+  scheme is not `none`. Meshes that are not diced are not displaced.
+- Displacement is a scalar, applied in the mesh's object space along the
+  surface normal. A texture's scale and bias apply to it.
+- The displacement bound comes from the texture's value range, so no setting is
+  needed, and geometry displaced into view from outside the frame is still
+  drawn.
+- Displacement moves the diced vertices only. There is no bump between
+  vertices, so a texture finer than the dicing is smoothed away: dice finer to
+  keep it.
+- Where UV seams split a vertex into several texture samples, the samples are
+  averaged, so the surface stays closed and does not crack along the seam.

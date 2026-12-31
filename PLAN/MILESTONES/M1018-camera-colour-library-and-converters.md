@@ -125,7 +125,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
 
 ## Phase 1018.3: GPU library module
 
-- [ ] M1018.P3.T1 — `cameracolour.slang` module and its sample entry
+- [x] M1018.P3.T1 — `cameracolour.slang` module and its sample entry
   - files: new `Engine/Gpu/Kernels/cameracolour.slang`, `cameracolour_test.slang`, `cameracolour.cmake` (`-fp-mode precise`, as `noisecore.cmake`), `Tests/Native/CameraColourGpu_Test.cpp` (pattern: `NoiseCoreGpu_Test.cpp`)
   - approach:
     - `encode`/`decode` by uint curve id, matching `CameraColour::Curve`, plus a 3x3 apply. Transcribed from P2.T2.
@@ -135,7 +135,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
 
 ## Phase 1018.4: Nodes
 
-- [ ] M1018.P4.T1 — ODT GamutConvert node (CPU)
+- [x] M1018.P4.T1 — ODT GamutConvert node (CPU)
   - files: new `Engine/Nodes/Color/ODTGamutConvert.{h,cpp,reg.inc}`, `Tests/Native/NativeODTGamutConvert_Test.cpp`
   - approach:
     - Mirror `ColorspaceOp`. Knobs as in Scope, with choice ids equal to the library ids, not animated. `bake()` stores the float matrix from `gamutConvertMatrix`; `isIdentity` when in equals out. `gpu()` returns none for now.
@@ -146,13 +146,13 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
     - Mask/mix works, and alpha is untouched.
   - size: M
 
-- [ ] M1018.P4.T2 — ODT LogConvert node (CPU)
+- [x] M1018.P4.T2 — ODT LogConvert node (CPU)
   - files: new `Engine/Nodes/Color/ODTLogConvert.{h,cpp,reg.inc}`, `Tests/Native/NativeODTLogConvert_Test.cpp`
   - approach: the same pattern, with `curve` and `invert`. The Invert tooltip says off encodes and on decodes.
   - verify: `ctest -R NativeODTLogConvert` passes: knobs and defaults are correct, a render equals the library per curve and direction, and alpha is untouched.
   - size: M
 
-- [ ] M1018.P4.T3 — GPU paths for both nodes
+- [x] M1018.P4.T3 — GPU paths for both nodes
   - files: `ODTGamutConvert.cpp`, `ODTLogConvert.cpp`, new `Engine/Gpu/Kernels/odtconvertnodes.slang` and `.cmake` (imports `cameracolour`), new `Tests/Native/NativeODTConvertGpu_Test.cpp` (pattern: `NativeColorspaceGpu_Test.cpp`)
   - approach:
     - GamutConvert reuses `colormatrix_wrapped` (`colourutil.cmake:3`) if its parameter block can express a pure 3x3. Otherwise it gets its own entry.
@@ -160,7 +160,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
   - verify: `ctest -R NativeODTConvertGpu` passes on lavapipe: GamutConvert within `arithmetic()`, LogConvert within `transcendental()`.
   - size: M
 
-- [ ] M1018.P4.T4 — Node-level DCTL parity for every menu entry
+- [x] M1018.P4.T4 — Node-level DCTL parity for every menu entry
   - files: new `Tests/Dctl/NativeODTConvertParity_Test.cpp`
   - approach:
     - Render each node per menu entry on an image built from `syntheticSamples()`, then compare with the DCTL program set to the corresponding enumerator.
@@ -168,7 +168,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
   - verify: `ctest -R NativeODTConvertParity` passes within P2.T3's constants.
   - size: M
 
-- [ ] M1018.P4.T5 — Params→knob audit, docs and icons
+- [x] M1018.P4.T5 — Params→knob audit, docs and icons
   - files: new `Engine/Nodes/Color/docs/ODTGamutConvert.md`, `ODTLogConvert.md`, `Gui/Resources/Images/NativeNodes/ODTGamutConvert.png`, `ODTLogConvert.png`
   - approach:
     - Audit table: every `DEFINE_UI_PARAMS` in the three DCTLs (`ig`, `og`, `invert` (commented out in GamutConvert), `curve`, `invert`) and every combo entry, mapped to a knob or option with its upstream default.
@@ -180,7 +180,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
   - verify: the table has one row per `rg 'DEFINE_UI_PARAMS' Tests/Dctl/upstream` line and per combo entry. The values in the docs equal the test constants.
   - size: M
 
-- [ ] M1018.P4.T6 — Xvfb GUI script for toolbar placement and knobs
+- [x] M1018.P4.T6 — Xvfb GUI script for toolbar placement and knobs
   - files: new `Tests/gui/m1018_odt_convert.py`
   - approach: create both nodes from the Color/Transform toolbar menu by their prefixed labels, set Curve, Invert and the gamuts, and check one viewer pixel against the library value.
   - verify: `.local/tmp/tools/gui-local.sh <wt> Tests/gui/m1018_odt_convert.py` passes.
@@ -197,3 +197,4 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
 - 2026-12-31 — Phase 1018.1 done (f65b6a42fc, milestone/m1018-camera-colour-library-and-converters): the shim sits at global scope in namespace dctl and each wrapper includes its DCTL inside its own namespace with `using namespace dctl`; helpers upstream defines itself are `template <int = 0>` fallbacks in the shim; Tests/Dctl/upstream is excluded from clang-format in the pre-commit hook and clang-format-check.sh. Checked with host g++ 12 only; the gate's build covers GCC 14.
 - 2026-12-31 — Phase 1018.2 done (97a56ab9fc). None reproduces GamutConvert's precomputed path: ap0 and ap1 are CAT02-adapted to D65 there, so None adapts every non-D65 gamut to D65 with CAT02 (P3D60 and P3DCI included, which upstream can't confirm). Gamut parity is measured relative to max(1, largest input magnitude), because the Full DCTL builds its matrices in float: `kGamutTolerance = make(1e-6, 2e-6)`, worst 2.1e-6. Curves are bit-exact against the DCTL outside the ACEScc fix domains. Published 18% grey values are asserted only where the vendor document could be read (PM).
 - 2026-12-31 — Engine sources are globbed; `Engine/CMakeLists.txt` only gives `CameraColour.cpp` `-ffp-contract=off`, like the DCTL reference. Checked with host g++ 12; the gate covers GCC 14.
+- 2026-12-31 — Phases 1018.3 and 1018.4 done (0eb452ab99): GamutConvert's GPU path reuses `colormatrix_wrapped` as a pure 3x3; LogConvert has its own kernel. Node parity drives the node's bake and row functions on the synthetic samples, since no test source takes arbitrary pixels. Parity constants live in Tests/Dctl/CameraColourParity.h. The library's `apply` helper was renamed `matVec` (it lost to `std::apply` through ADL).

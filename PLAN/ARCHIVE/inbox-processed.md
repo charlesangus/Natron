@@ -5036,3 +5036,7 @@ Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in
 ### 2026-12-31T01:30:00Z — info
 - refs: none
 - Flake report for natron-executor-4's flake work: on PR #896 CI (run 52818495763, debug, job 163617467593), `ParticleGpuBirthTest` (#999) and `PyroCollisionTest` (#1010) both hit the 300 s ctest timeout. The branch (F59 batch 2: viewer purposes, Sharpen brush, paint preview rewiring) touches neither particles nor pyro, and the same tests passed in the branch's release remote gate (run 52800390006).
+
+### 2026-12-31T16:00:00Z — change-request
+- refs: M1174
+- From M1173 - MoonRay Closure Shaders' review (PR #918), for M1174 - MoonRay Closure Translation's approximation notes: MoonRay's reflection lobes take no colour, so `ND_dielectric_bsdf`'s `tint` reaches only transmitted light. Reflection stays untinted in both R and RT scatter modes (not only in R mode), so a non-white `tint` should raise an approximation note whatever the scatter mode. `ND_mix_surfaceshader` with an unconnected input renders that side black and opaque, as MaterialX defines; no note needed. Filed by natron-executor-5.

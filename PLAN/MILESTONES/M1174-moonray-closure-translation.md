@@ -49,7 +49,7 @@ Translate MaterialX closure networks for MoonRay onto the shaders of M1173 - Moo
   - verify: gtest — a surface with only a uniform EDF translates; a mix of two EDFs drives emission; the existing volume emission tests and goldens pass unchanged.
   - size: M
 
-- [ ] M1174.P1.T4 — Artistic IOR, surface mix and lama combiners
+- [x] M1174.P1.T4 — Artistic IOR, surface mix and lama combiners
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRayExpansions.cpp`, `Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.cpp` (`mtlxMoonRayUnsupportedSurfaces` ~1430), `Tests/Scene/MtlxMoonRayBackend_Test.cpp`
   - approach: `artistic_ior` becomes one map for each connected output, as `separate3` becomes extracts. Bind each output by name: `ior` and `extinction` must not be swapped, as the M1173 test once read ior where extinction was meant. `ND_mix_surfaceshader` passes through. Remove the lama combiners and `lama_generalized_schlick` from the unsupported table and let them inline, if everything inside is supported. Keep any that isn't, with its real reason.
   - verify: gtest — a conductor fed by both outputs gets two maps; a mix of OpenPBR and a closure surface translates; each lama combiner translates or is listed with a reason that names the missing node.

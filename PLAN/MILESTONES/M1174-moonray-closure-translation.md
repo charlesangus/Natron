@@ -69,7 +69,7 @@ Translate MaterialX closure networks for MoonRay onto the shaders of M1173 - Moo
   - verify: `MtlxCoverage_Test` passes, and fails if a surface can no longer take a uniform EDF; the doc's list matches the JSON.
   - size: M
 
-- [ ] M1174.P2.T3 — Render the Tantive asset in MoonRay
+- [x] M1174.P2.T3 — Render the Tantive asset in MoonRay
   - files: none committed; images under `.local/tmp/`
   - approach: render `.local/tantive-iv/Star Wars Tantive IV Model - cleaned.usdc` and the 12-sphere sheet with the rig in `.local/tmp/tiv-gap/`, from the gate's AppImage. Until M1175 - MoonRay Height To Normal is in the build, use the rig's flat-normal variant. Render Cycles beside it. Record translation and render times against Cycles.
   - verify: no material falls back; `glow` is lit; both images go to the user, one file each. Hull parts with an authored opacity of 0 are missing in both renderers and are reported, not worked around.
@@ -78,6 +78,8 @@ Translate MaterialX closure networks for MoonRay onto the shaders of M1173 - Moo
 **Verification gate:** the release gate is green with an AppImage; `Mtlx*_Test`, `USDRenderMoonRayMtlx*_Test` and `USDRenderCyclesMtlx_Test` pass; no Tantive material falls back in MoonRay with flat normals. The user's acceptance of the renders is collected at the UAT of F71 - MaterialX Closures And Bumps.
 
 ## Decisions
+
+- 2026-12-31: P2.T3 renders (gate-3 AppImage, c176ca525c; rig .local/tmp/m1174-tiv): Tantive and 12-sphere sheet render in MoonRay with no fallback; glow lit. MoonRay 342 s vs Cycles 15 s for the ship (translation not separable). Only notes: glass tangent/thin film. main_body, main_body_middle, grills, main_body_front_inside have texture-driven opacity that evaluates to 0 and vanish in both renderers (reported, not worked around). MoonRay glass reads less transparent than Cycles; MoonRay background black/white where Cycles shows the dome grey. Images sent to the user; acceptance at F71 UAT.
 
 - 2026-12-30 — **What MoonRay rejects in the Tantive (cat-plan, rendered from a release AppImage):** 10 materials for `ND_mix_bsdf` and `ND_mix_edf`, and `glow` for `ND_surface` over a bare `ND_uniform_edf`, which the coverage list calls supported. `glass`, an OpenPBR surface, renders. Behind those, the coverage list also rejects `ND_layer_bsdf`, the leaf BSDFs, `ND_artistic_ior` and `ND_heighttonormal_vector3`.
 - 2026-12-30 — **After folding, little is left (cat-plan):** each BSDF material in the Tantive keeps between 2 and 8 leaf closures out of 18 to 37: diffuse, dielectric reflection and, in `engines`, one conductor. That is well under the 16-lobe limit.

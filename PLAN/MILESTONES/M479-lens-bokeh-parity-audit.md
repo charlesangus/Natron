@@ -68,6 +68,12 @@ The audit must have a row for each, re-checked against the live guide at audit t
   - verify: as M479.P2.T2.
   - size: L
 
+- [ ] M479.P2.T4 — Traced anamorphic bokeh renders round
+  - files: `Engine/Nodes/Filter/` traced lens/kernel path, `Tests/Native/NativeZDefocus_Test.cpp`
+  - approach: The release render of `anamorphic_2x.zmx` gives round (or wider-than-tall) bokeh at every f-stop, and m476's isolated desqueezed GUI check now fails on F13, while the unit test that calls `tracedKernelRuns` directly at f/32 over a 4 mm field passes. Find the render-path difference or regression, fix it, and add a unit test on the render's own path.
+  - verify: the new unit test passes on the remote gate; `m476_anamorphic.py` and `m479_showcase.py` pass locally (gui-local.sh) and then remotely.
+  - size: L
+
 **Verification gate:** the audit has no MISSING rows and every Ruled out row cites a decision; the audit and showcase are shared with the user, who OKs parity before F13 - ZDefocus Rework's UAT; no committed file names Higx (`git grep -i higx` on the Feature branch is empty).
 
 ## Decisions

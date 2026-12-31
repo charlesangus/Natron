@@ -162,6 +162,39 @@ public:
     static QColor themeDisabledColor();
 
     /**
+     * @brief The two line colours an icon drawn over a node's own colours can take, whatever
+     * the theme: node colours do not follow the theme, so neither may the lines drawn on them.
+     **/
+    enum LineVariantEnum {
+        eLineVariantLight,
+        eLineVariantDark
+    };
+
+    // The WCAG 2 relative luminance of c, read as sRGB.
+    static double relativeLuminance(const QColor& c);
+
+    /**
+     * @brief The variant that contrasts better with background, by the rule node labels use:
+     * dark above a relative luminance of 0.179, where white and black give the same WCAG
+     * contrast ratio, light at or below it.
+     **/
+    static LineVariantEnum lineVariantFor(const QColor& background);
+
+    // Opaque white for the light variant, opaque black for the dark one.
+    static QColor lineVariantColor(LineVariantEnum variant);
+
+    // lineVariantColor(lineVariantFor(background)).
+    static QColor contrastingLineColor(const QColor& background);
+
+    /**
+     * @brief contrastingLineColor(background) blended 40% into background, the rule
+     * themeDisabledColor() applies to text, so a disabled icon keeps the contrast direction
+     * of its enabled lines over any node colour instead of fading towards the theme base.
+     * Its accents dim towards background too: pass background as dimAccentsTowards.
+     **/
+    static QColor disabledLineColor(const QColor& background);
+
+    /**
      * @brief Returns the key a renderPixmap() result for resourcePath/logicalSize/color/dpr
      * is cached under. Every argument has to contribute: callers ask for the same path at
      * several sizes (e.g. 24 and 18 px) and colours (Normal vs. Disabled) at once, and a key

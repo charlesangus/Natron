@@ -456,26 +456,18 @@ getPixmapForMergeOperator(const QString& op,
     }
 }
 
-static double
-srgbChannelToLinear(double c)
-{
-    return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
-}
-
 double
 NodeGui::wcagRelativeLuminance(const QColor& c)
 {
-    return 0.2126 * srgbChannelToLinear(c.redF())
-        + 0.7152 * srgbChannelToLinear(c.greenF())
-        + 0.0722 * srgbChannelToLinear(c.blueF());
+    return ThemedIcon::relativeLuminance(c);
 }
 
-// 0.179 is the luminance at which white and black text give the same WCAG contrast ratio
-// against the background, so it is the threshold rather than an arbitrary pick.
+// Node icon lines take the same light or dark colour, so the label and the icon on one body
+// always agree.
 QColor
 NodeGui::contrastingLabelTextColor(const QColor& background)
 {
-    return wcagRelativeLuminance(background) > 0.179 ? QColor(0, 0, 0, 255) : QColor(255, 255, 255, 255);
+    return ThemedIcon::contrastingLineColor(background);
 }
 
 // The label's font tag stays in the HTML handed to the text item, so an inline colour there would
@@ -1697,14 +1689,14 @@ NodeGui::createPluginIconItems(const NodeShape& tileShape)
     ThemedIcon::connectThemeChanged(this, [pluginIcon]() {
         pluginIcon->update();
     });
-    if (tileShape.iconArea != NodeShape::eIconAreaPluginColumn) {
-        return;
+    if (tileShape.iconArea == NodeShape::eIconAreaPluginColumn) {
+        _pluginIconFrame = new QGraphicsRectItem(this);
+        _pluginIconFrame->setZValue(getBaseDepth());
+        int r, g, b;
+        appPTR->getCurrentSettings()->getPluginIconFrameColor(&r, &g, &b);
+        _pluginIconFrame->setBrush(QColor(r, g, b));
     }
-    _pluginIconFrame = new QGraphicsRectItem(this);
-    _pluginIconFrame->setZValue(getBaseDepth());
-    int r, g, b;
-    appPTR->getCurrentSettings()->getPluginIconFrameColor(&r, &g, &b);
-    _pluginIconFrame->setBrush(QColor(r, g, b));
+    refreshPluginIconBackground();
 }
 
 void
@@ -3068,6 +3060,7 @@ NodeGui::refreshCurrentBrush()
     invalidateGraphNavigator();
     refreshUserColorBorder();
     refreshNameItemTextColor();
+    refreshPluginIconBackground();
     refreshExtraLabelColor();
     if (_graph) {
         _graph->noteNodeGeometryChanged(this);
@@ -3082,6 +3075,21 @@ NodeGui::refreshNameItemTextColor()
         return;
     }
     _nameItem->setDefaultTextColor(contrastingLabelTextColor(getNameBackgroundColor()));
+}
+
+void
+NodeGui::refreshPluginIconBackground()
+{
+    if (!_pluginIcon) {
+        return;
+    }
+    if (_pluginIconFrame) {
+        _pluginIcon->setSvgBackground(_pluginIconFrame->brush().color());
+    } else if (nodeShape().iconArea == NodeShape::eIconAreaPluginBeside) {
+        _pluginIcon->setSvgBackground(QColor());
+    } else {
+        _pluginIcon->setSvgBackground(getDrawnBodyColor());
+    }
 }
 
 bool

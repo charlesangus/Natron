@@ -1327,6 +1327,10 @@ private:
 
     void refreshNameItemTextColor();
 
+    // Tells the plug-in icon what it is drawn over, the frame, the body or the graph, so its
+    // lines contrast with it.
+    void refreshPluginIconBackground();
+
     void refreshPanelColorIndicator();
 
     void initializeInputsForInspector();

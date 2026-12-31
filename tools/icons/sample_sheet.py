@@ -6,9 +6,10 @@ Usage:
 
 For each NAME (default: the accent-style samples) the old PNG is taken from the icon
 directory if it is still there, else from git: HEAD, or the parent of the last commit
-that touched it. The new SVG is drawn the way ThemedIcon draws it: lines in the theme
-text colour at the theme stroke weight, and when disabled, lines and accents blended
-40% of the way from the theme base colour.
+that touched it. The new SVG is drawn the way the node graph draws it through ThemedIcon:
+lines in white or black, whichever contrasts better with the cell's background by the
+rule node labels use, at the theme stroke weight; when disabled, lines and accents are
+blended 40% of the way from that background.
 
 Writes, into DIR:
   sheet-<20|40>px-enabled.png     every background
@@ -33,8 +34,9 @@ REPO = Path(__file__).resolve().parents[2]
 ICON_DIR = REPO / "Gui" / "Resources" / "Images" / "NativeNodes"
 
 # Mirrors Engine/Settings.cpp defaults and Gui/ThemedIcon.cpp; keep in step with them.
-THEME_TEXT = QColor.fromRgbF(0.78, 0.78, 0.78)
-THEME_BASE = QColor.fromRgbF(0.19, 0.19, 0.19)
+LIGHT_LINE = QColor(255, 255, 255)
+DARK_LINE = QColor(0, 0, 0)
+DARK_LINE_ABOVE_LUMINANCE = 0.179
 ACCENTS = ["#ff2a3d", "#14a02a", "#2b86ff"]
 STROKE_WIDTH = 1.5
 STROKE_HOLD_SIZE = 18
@@ -88,28 +90,41 @@ def blend40(base, over):
     return QColor(mix(base.red(), over.red()), mix(base.green(), over.green()), mix(base.blue(), over.blue()))
 
 
+def srgb_to_linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def relative_luminance(color):
+    return (0.2126 * srgb_to_linear(color.redF()) + 0.7152 * srgb_to_linear(color.greenF())
+            + 0.0722 * srgb_to_linear(color.blueF()))
+
+
+def contrasting_line_color(background):
+    return DARK_LINE if relative_luminance(background) > DARK_LINE_ABOVE_LUMINANCE else LIGHT_LINE
+
+
 def stroke_width_for(size):
     if size <= 0 or size >= STROKE_HOLD_SIZE:
         return STROKE_WIDTH
     return min(MAX_STROKE_WIDTH, STROKE_WIDTH * STROKE_HOLD_SIZE / size)
 
 
-def themed_svg(data, size, disabled):
+def themed_svg(data, size, disabled, background):
     out = data
-    color = THEME_TEXT
+    color = contrasting_line_color(background)
     if disabled:
-        color = blend40(THEME_BASE, THEME_TEXT)
+        color = blend40(background, color)
         for accent in ACCENTS:
-            out = out.replace(accent.encode(), blend40(THEME_BASE, QColor(accent)).name().encode())
+            out = out.replace(accent.encode(), blend40(background, QColor(accent)).name().encode())
     out = out.replace(b"currentColor", color.name().encode())
     width = ("%g" % stroke_width_for(size)).encode()
     return out.replace(b'stroke-width="2"', b'stroke-width="' + width + b'"')
 
 
-def render_svg(data, size, disabled):
+def render_svg(data, size, disabled, background):
     img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
-    renderer = QSvgRenderer(QByteArray(themed_svg(data, size, disabled)))
+    renderer = QSvgRenderer(QByteArray(themed_svg(data, size, disabled, background)))
     p = QPainter(img)
     renderer.render(p, QRectF(0, 0, size, size))
     p.end()
@@ -154,11 +169,11 @@ class Icon:
         self.png = old_png(icon_dir, name)
         self._cache = {}
 
-    def image(self, kind, size, disabled):
-        key = (kind, size, disabled)
+    def image(self, kind, size, disabled, background):
+        key = (kind, size, disabled, background.name() if kind == "new" else None)
         if key not in self._cache:
             if kind == "new":
-                self._cache[key] = render_svg(self.svg, size, disabled)
+                self._cache[key] = render_svg(self.svg, size, disabled, background)
             else:
                 self._cache[key] = render_png(self.png, size, disabled) if self.png else None
         return self._cache[key]
@@ -219,8 +234,8 @@ def matrix_sheet(icons, size, rows, title, out):
                    bg + (" (disabled)" if disabled else ""))
         for i, icon in enumerate(icons):
             x = LABEL_W + i * pair_w
-            draw_cell(p, x, y, cell, bg_color(bg), icon.image("old", size, disabled))
-            draw_cell(p, x + cell, y, cell, bg_color(bg), icon.image("new", size, disabled))
+            draw_cell(p, x, y, cell, bg_color(bg), icon.image("old", size, disabled, bg_color(bg)))
+            draw_cell(p, x + cell, y, cell, bg_color(bg), icon.image("new", size, disabled, bg_color(bg)))
     p.end()
     sheet.save(str(out))
     print(out)
@@ -260,8 +275,8 @@ def large_sheet(icons, size, title, out):
         for g, (bg, dis) in enumerate(groups):
             x = LABEL_W + g * pair_w
             color = bg_color(bg or icon.category)
-            draw_cell(p, x, y, cell, color, icon.image("old", size, dis))
-            draw_cell(p, x + cell, y, cell, color, icon.image("new", size, dis))
+            draw_cell(p, x, y, cell, color, icon.image("old", size, dis, color))
+            draw_cell(p, x + cell, y, cell, color, icon.image("new", size, dis, color))
     p.end()
     sheet.save(str(out))
     print(out)

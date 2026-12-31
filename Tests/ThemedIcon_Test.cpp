@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include <QByteArray>
@@ -489,4 +490,131 @@ TEST_F(ThemedIconTest, NodeIconRejectsAMissingSvg)
 
     EXPECT_FALSE(item.setSvgIcon(glyphPath + QString::fromUtf8(".missing.svg"), kNodeIconLogicalSize));
     EXPECT_FALSE(item.hasSvgIcon());
+}
+
+namespace {
+double
+contrastRatio(const QColor& a,
+              const QColor& b)
+{
+    const double la = ThemedIcon::relativeLuminance(a);
+    const double lb = ThemedIcon::relativeLuminance(b);
+
+    return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+}
+
+const QColor kDarkBackground(0x30, 0x30, 0x30);
+const QColor kMidLightBackground(0x76, 0x76, 0x76);
+const QColor kMidDarkBackground(0x75, 0x75, 0x75);
+const QColor kLightBackground(0xe0, 0xe0, 0xe0);
+} // anon namespace
+
+TEST(ThemedIcon, LineVariantFollowsTheBackgroundLuminance)
+{
+    EXPECT_EQ(ThemedIcon::eLineVariantLight, ThemedIcon::lineVariantFor(kDarkBackground));
+    EXPECT_EQ(ThemedIcon::eLineVariantLight, ThemedIcon::lineVariantFor(kMidDarkBackground));
+    EXPECT_EQ(ThemedIcon::eLineVariantDark, ThemedIcon::lineVariantFor(kMidLightBackground));
+    EXPECT_EQ(ThemedIcon::eLineVariantDark, ThemedIcon::lineVariantFor(kLightBackground));
+    EXPECT_EQ(QColor(255, 255, 255), ThemedIcon::contrastingLineColor(kDarkBackground));
+    EXPECT_EQ(QColor(0, 0, 0), ThemedIcon::contrastingLineColor(kLightBackground));
+}
+
+TEST(ThemedIcon, ChosenLineVariantContrastsAtLeastAsWellAsTheOther)
+{
+    for (int r = 0; r < 256; r += 15) {
+        for (int g = 0; g < 256; g += 15) {
+            for (int b = 0; b < 256; b += 15) {
+                const QColor background(r, g, b);
+                const ThemedIcon::LineVariantEnum chosen = ThemedIcon::lineVariantFor(background);
+                const ThemedIcon::LineVariantEnum other = (chosen == ThemedIcon::eLineVariantLight) ? ThemedIcon::eLineVariantDark : ThemedIcon::eLineVariantLight;
+                EXPECT_GE(contrastRatio(ThemedIcon::lineVariantColor(chosen), background) + 1e-9,
+                          contrastRatio(ThemedIcon::lineVariantColor(other), background))
+                    << background.name().toStdString();
+            }
+        }
+    }
+}
+
+TEST(ThemedIcon, DisabledLinesStayVisibleOnEveryBackground)
+{
+    const QColor backgrounds[] = { kDarkBackground, kMidDarkBackground, kMidLightBackground, kLightBackground };
+
+    for (const QColor& background : backgrounds) {
+        const QColor line = ThemedIcon::contrastingLineColor(background);
+        const QColor disabled = ThemedIcon::disabledLineColor(background);
+        const double enabledContrast = contrastRatio(line, background);
+        const double disabledContrast = contrastRatio(disabled, background);
+        EXPECT_GE(disabledContrast, 1.5) << background.name().toStdString();
+        EXPECT_LT(disabledContrast, enabledContrast) << background.name().toStdString();
+        const bool lighterThanBackground = ThemedIcon::relativeLuminance(disabled) > ThemedIcon::relativeLuminance(background);
+        EXPECT_EQ(ThemedIcon::lineVariantFor(background) == ThemedIcon::eLineVariantLight, lighterThanBackground)
+            << background.name().toStdString();
+    }
+}
+
+TEST_F(ThemedIconAccentTest, DisabledIconOverANodeColourDimsTowardsThatColour)
+{
+    const QColor backgrounds[] = { kDarkBackground, kMidDarkBackground, kMidLightBackground, kLightBackground };
+
+    for (const QColor& background : backgrounds) {
+        const QImage image = ThemedIcon::renderPixmap(glyphPath, 24, ThemedIcon::disabledLineColor(background), 1., background).toImage();
+        ASSERT_FALSE(image.isNull());
+        EXPECT_EQ(ThemedIcon::disabledLineColor(background).name(), image.pixelColor(kLinePixel).name());
+        EXPECT_EQ(ThemedIcon::dimmedAccent(ThemedIcon::accentPalette().front(), background).name(), image.pixelColor(kAccentPixel).name());
+    }
+}
+
+namespace {
+QImage
+paintNodeIconImage(NodeGraphPixmapItem& item)
+{
+    QImage image(64, 64, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    QStyleOptionGraphicsItem option;
+    item.paint(&painter, &option, 0);
+
+    return image;
+}
+
+// Inside the accent glyph's line-coloured strip and its accent block at kNodeIconLogicalSize.
+const QPoint kNodeLinePixel(3, 10);
+const QPoint kNodeAccentPixel(15, 10);
+} // anon namespace
+
+TEST_F(ThemedIconAccentTest, NodeIconLinesContrastWithWhatTheyAreDrawnOver)
+{
+    NodeGraphPixmapItem item(0, 0);
+    ASSERT_TRUE(item.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+
+    EXPECT_EQ(ThemedIcon::themeTextColor(), item.svgLineColor());
+    EXPECT_EQ(ThemedIcon::themeTextColor().name(), paintNodeIconImage(item).pixelColor(kNodeLinePixel).name());
+
+    const QColor backgrounds[] = { kDarkBackground, kMidDarkBackground, kMidLightBackground, kLightBackground };
+    for (const QColor& background : backgrounds) {
+        item.setSvgBackground(background);
+        const QImage image = paintNodeIconImage(item);
+        EXPECT_EQ(ThemedIcon::contrastingLineColor(background).name(), image.pixelColor(kNodeLinePixel).name()) << background.name().toStdString();
+        EXPECT_EQ(ThemedIcon::accentPalette().front().name(), image.pixelColor(kNodeAccentPixel).name()) << background.name().toStdString();
+    }
+}
+
+TEST_F(ThemedIconAccentTest, NodeIconRendersAreSharedByLineVariant)
+{
+    NodeGraphPixmapItem dark(0, 0);
+    NodeGraphPixmapItem darker(0, 0);
+    NodeGraphPixmapItem light(0, 0);
+    ASSERT_TRUE(dark.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    ASSERT_TRUE(darker.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    ASSERT_TRUE(light.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    dark.setSvgBackground(kDarkBackground);
+    darker.setSvgBackground(QColor(0x10, 0x10, 0x10));
+    light.setSvgBackground(kLightBackground);
+
+    paintNodeIconImage(dark);
+    const int rendersBefore = ThemedIcon::svgRenderCount();
+    paintNodeIconImage(darker);
+    EXPECT_EQ(rendersBefore, ThemedIcon::svgRenderCount());
+    paintNodeIconImage(light);
+    EXPECT_EQ(rendersBefore + 1, ThemedIcon::svgRenderCount());
 }

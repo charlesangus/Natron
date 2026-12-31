@@ -315,6 +315,46 @@ ThemedIcon::themeDisabledColor()
     return blend40Percent(themeBaseColor(), themeTextColor());
 }
 
+namespace {
+double
+srgbChannelToLinear(double c)
+{
+    return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+}
+} // anon namespace
+
+double
+ThemedIcon::relativeLuminance(const QColor& c)
+{
+    return 0.2126 * srgbChannelToLinear(c.redF())
+        + 0.7152 * srgbChannelToLinear(c.greenF())
+        + 0.0722 * srgbChannelToLinear(c.blueF());
+}
+
+ThemedIcon::LineVariantEnum
+ThemedIcon::lineVariantFor(const QColor& background)
+{
+    return relativeLuminance(background) > 0.179 ? eLineVariantDark : eLineVariantLight;
+}
+
+QColor
+ThemedIcon::lineVariantColor(LineVariantEnum variant)
+{
+    return (variant == eLineVariantDark) ? QColor(0, 0, 0, 255) : QColor(255, 255, 255, 255);
+}
+
+QColor
+ThemedIcon::contrastingLineColor(const QColor& background)
+{
+    return lineVariantColor(lineVariantFor(background));
+}
+
+QColor
+ThemedIcon::disabledLineColor(const QColor& background)
+{
+    return blend40Percent(background, contrastingLineColor(background));
+}
+
 QString
 ThemedIcon::pixmapCacheKey(const QString& resourcePath,
                            int logicalSize,

@@ -329,13 +329,31 @@ NodeGraphPixmapItem::setSvgIcon(const QString& path,
     update();
 
     // The size it is drawn at with the graph unzoomed, which the first paint needs anyway.
-    if (ThemedIcon::cachedDevicePixmap(path, _svgLogicalSize, unzoomedDeviceSize(), ThemedIcon::themeTextColor()).isNull()) {
+    if (ThemedIcon::cachedDevicePixmap(path, _svgLogicalSize, unzoomedDeviceSize(), svgLineColor()).isNull()) {
         clearSvgIcon();
 
         return false;
     }
 
     return true;
+}
+
+void
+NodeGraphPixmapItem::setSvgBackground(const QColor& background)
+{
+    if (background == _svgBackground) {
+        return;
+    }
+    _svgBackground = background;
+    if (!_svgPath.isEmpty()) {
+        update();
+    }
+}
+
+QColor
+NodeGraphPixmapItem::svgLineColor() const
+{
+    return _svgBackground.isValid() ? ThemedIcon::contrastingLineColor(_svgBackground) : ThemedIcon::themeTextColor();
 }
 
 void
@@ -459,7 +477,7 @@ NodeGraphPixmapItem::paintIcon(QPainter* painter) const
     const QRectF mapped = world.mapRect(logical);
     const int targetSize = std::max(1, (int)std::lround(mapped.height() * dpr));
     const int renderSize = std::min(targetSize, maximumSvgRenderPx());
-    const QPixmap pix = svgPixmapFor(renderSize, ThemedIcon::themeTextColor());
+    const QPixmap pix = svgPixmapFor(renderSize, svgLineColor());
 
     if (pix.isNull()) {
         return;

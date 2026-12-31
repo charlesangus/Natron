@@ -469,7 +469,8 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
             USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
-            USDRenderMoonRayGeometrySettingsTest ShaderViewValuesMoonRayTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
+            USDRenderMoonRayGeometrySettingsTest ShaderViewValuesMoonRayTest MoonRayVdbMapRenderTest
+            MoonRayVdbMapRenderBlackbodyTest DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
         if(_natron_found)
             set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")

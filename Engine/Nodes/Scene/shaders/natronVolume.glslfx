@@ -84,6 +84,18 @@
             "default": 3000.0,
             "documentation": "The kelvin of a normalized temperature of 1, and the other end of the range temperatures are clamped to."
         },
+        "blackbodyXyzToWorkingR": {
+            "default": [3.2404542, -1.5371385, -0.4985314],
+            "documentation": "The first row of the matrix that takes the blackbody's CIE XYZ D65 to the working space; linear Rec.709's by default."
+        },
+        "blackbodyXyzToWorkingG": {
+            "default": [-0.9692660, 1.8760108, 0.0415560],
+            "documentation": "The second row of the matrix that takes the blackbody's CIE XYZ D65 to the working space."
+        },
+        "blackbodyXyzToWorkingB": {
+            "default": [0.0556434, -0.2040259, 1.0572252],
+            "documentation": "The third row of the matrix that takes the blackbody's CIE XYZ D65 to the working space."
+        },
         "emissionRamp0": {
             "default": [1.0, 1.0, 1.0],
             "documentation": "Emission ramp stop 0 of 16, evenly spaced over the emission range."
@@ -409,8 +421,8 @@ const vec3 natronVolumeBlackbodyWeights[41] = vec3[41](
 // The second radiation constant in micrometre kelvins.
 const float natronVolumePlanckC2 = 14387.769;
 
-// The blackbody's light at kelvin in linear Rec.709, its luminance relative to
-// a 2000 K blackbody's. The Planck term is written with exp(-x) so that it
+// The blackbody's light at kelvin in the working space, its luminance relative
+// to a 2000 K blackbody's. The Planck term is written with exp(-x) so that it
 // falls to 0 instead of overflowing at low temperatures.
 vec3
 natronVolumeBlackbody(float kelvin)
@@ -424,12 +436,11 @@ natronVolumeBlackbody(float kelvin)
         float e = exp(-natronVolumePlanckC2 / (wavelength * kelvin));
         xyz += natronVolumeBlackbodyWeights[i] * (e / (1.0 - e));
     }
-    const mat3 xyzToRec709 = mat3(
-        3.2404542, -0.9692660, 0.0556434,
-        -1.5371385, 1.8760108, -0.2040259,
-        -0.4985314, 0.0415560, 1.0572252);
+    vec3 rgb = vec3(dot(vec3(HdGet_blackbodyXyzToWorkingR()), xyz),
+                    dot(vec3(HdGet_blackbodyXyzToWorkingG()), xyz),
+                    dot(vec3(HdGet_blackbodyXyzToWorkingB()), xyz));
 
-    return max(xyzToRec709 * xyz, vec3(0.0));
+    return max(rgb, vec3(0.0));
 }
 
 // Clamped to kelvinMin..kelvinMax, the span of MoonRay's Planck table, so the

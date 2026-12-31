@@ -63,6 +63,8 @@
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/VdbMapStore.h"
+#include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 
 #include "Scene/MoonRayShaderTestUtils.h"
 #include "Tests/Native/NativeGolden.h"
@@ -631,10 +633,11 @@ struct Glow {
     double r = 0.;
     double g = 0.;
     double b = 0.;
+    double luma[3] = { 0.2126, 0.7152, 0.0722 };
 
     double luminance() const
     {
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return luma[0] * r + luma[1] * g + luma[2] * b;
     }
 };
 
@@ -642,9 +645,15 @@ struct Glow {
 Glow
 glowIn(const RenderedPlane& plane,
        int x0,
-       int x1)
+       int x1,
+       const double* luma = nullptr)
 {
     Glow sum;
+    if (luma) {
+        for (int c = 0; c < 3; ++c) {
+            sum.luma[c] = luma[c];
+        }
+    }
     for (int y = 0; y < kFrame; ++y) {
         for (int x = std::max(0, x0); x <= std::min(kFrame - 1, x1); ++x) {
             const float* p = pixel(plane, x, y);
@@ -658,14 +667,46 @@ glowIn(const RenderedPlane& plane,
 }
 } // anon namespace
 
-// With Kelvin Min and Kelvin Max equal the whole volume is at one temperature, and its glow grows
-// brighter and bluer with it, in step with the Planck luminance the ramp is tabulated from. Without a
-// temperature field it gives off nothing.
-TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyBrightensAndWhitensWithTemperature)
+class MoonRayVdbMapRenderBlackbodyTest
+    : public MoonRayVdbMapRenderTest {
+protected:
+    // With Kelvin Min and Kelvin Max equal the whole volume is at one temperature, and its glow grows
+    // brighter and bluer with it, in step with the Planck luminance the ramp is tabulated from, and
+    // has the Planck colour of the project working space. Without a temperature field it gives off
+    // nothing.
+    void expectTheBlackbodyIn(const char* workingSpace);
+};
+
+TEST_F(MoonRayVdbMapRenderBlackbodyTest, TheBlackbodyBrightensAndWhitensWithTemperature)
+{
+    expectTheBlackbodyIn(nullptr);
+}
+
+TEST_F(MoonRayVdbMapRenderBlackbodyTest, TheBlackbodyBrightensAndWhitensWithTemperatureInLinearRec709)
+{
+    expectTheBlackbodyIn("Linear Rec.709 (sRGB)");
+}
+
+void
+MoonRayVdbMapRenderBlackbodyTest::expectTheBlackbodyIn(const char* workingSpace)
 {
     if (!moonRayOrSkip()) {
         return;
     }
+    const ProjectPtr project = getApp()->getProject();
+    if (workingSpace) {
+        KnobChoicePtr choice = project->getKnobByNameAndType<KnobChoice>("workingSpace");
+        ASSERT_TRUE(bool(choice));
+        choice->setValueFromID(workingSpace, 0);
+        ASSERT_EQ(std::string(workingSpace), project->getWorkingColorSpace());
+    } else {
+        // A Rec.709 default would compare Rec.709 against Rec.709 and hide a missing conversion.
+        ASSERT_EQ(std::string("ACEScg"), project->getWorkingColorSpace());
+    }
+    double toWorking[9];
+    ASSERT_TRUE(USDVolumeMaterial::getXyzToWorking(project.get(), toWorking));
+    double luma[3];
+    project->getColorManagement()->getWorkingLuma(luma);
     buildScene(false);
     useTheBlackbody();
     if (HasFatalFailure()) {
@@ -687,8 +728,21 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyBrightensAndWhitensWithTemperature)
             saveForReview(rendered.rgba, "blackbody-hot");
         }
         expectOnlyTheTemperatureSkip(rendered.warning);
-        const Glow glow = glowIn(rendered.rgba, 0, kFrame - 1);
+        const Glow glow = glowIn(rendered.rgba, 0, kFrame - 1, luma);
         ASSERT_GT(glow.r, 0.) << t << " K";
+        const USDVolumeMaterial::RampColor planck = USDVolumeMaterial::getBlackbodyEmission(t, toWorking);
+        ASSERT_GT(planck[0], 0.f) << t << " K";
+        const double glowOverRed[3] = { 1., glow.g / glow.r, glow.b / glow.r };
+        const char* const ratioNames[3] = { "r/r", "g/r", "b/r" };
+        for (int c = 1; c < 3; ++c) {
+            // A cold blackbody's blue lies outside a narrow working space such as linear Rec.709,
+            // where the ramp clamps it to 0, so the glow has none to compare a ratio against.
+            if (planck[c] > 0.f) {
+                EXPECT_NEAR(1., glowOverRed[c] / ((double)planck[c] / planck[0]), 0.05) << t << " K " << ratioNames[c];
+            } else {
+                EXPECT_LT(glowOverRed[c], 1e-3) << t << " K " << ratioNames[c];
+            }
+        }
         EXPECT_GT(glow.luminance(), previousLuminance) << t << " K";
         EXPECT_GE(glow.b / glow.r, previousBlue) << t << " K";
         if (i == 0) {
@@ -710,7 +764,7 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyBrightensAndWhitensWithTemperature)
     field->setValue(std::string());
     MoonRayRender dark;
     ASSERT_TRUE(render(&dark));
-    const Glow none = glowIn(dark.rgba, 0, kFrame - 1);
+    const Glow none = glowIn(dark.rgba, 0, kFrame - 1, luma);
     EXPECT_LT(none.luminance(), 1e-3 * previousLuminance) << "the volume glows without a temperature field";
 }
 

@@ -49,6 +49,8 @@
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
 
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -63,6 +65,8 @@
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
+#include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -1036,6 +1040,70 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForCyclesAndStorm)
     EXPECT_FLOAT_EQ(1000.f, inputOf<float>(storm, kUSDVolumeMaterialParamKelvinMax));
 }
 
+namespace {
+
+// A Rec.709 default would compare Rec.709 against Rec.709 and hide a missing conversion.
+const char* const kDefaultWorkingSpace = "ACEScg";
+
+typedef std::array<double, 9> Matrix3;
+
+Matrix3
+invert(const Matrix3& m)
+{
+    const double c0 = m[4] * m[8] - m[5] * m[7];
+    const double c1 = m[5] * m[6] - m[3] * m[8];
+    const double c2 = m[3] * m[7] - m[4] * m[6];
+    const double det = m[0] * c0 + m[1] * c1 + m[2] * c2;
+    const Matrix3 result = { { c0 / det, (m[2] * m[7] - m[1] * m[8]) / det, (m[1] * m[5] - m[2] * m[4]) / det,
+                               c1 / det, (m[0] * m[8] - m[2] * m[6]) / det, (m[2] * m[3] - m[0] * m[5]) / det,
+                               c2 / det, (m[1] * m[6] - m[0] * m[7]) / det, (m[0] * m[4] - m[1] * m[3]) / det } };
+
+    return result;
+}
+
+// The project's XYZ to working-space matrix, with the working space switched to workingSpace
+// first when it is not null, and the default project's ACEScg checked when it is.
+Matrix3
+xyzToWorking(const char* workingSpace)
+{
+    const ProjectPtr project = appPTR->getTopLevelInstance()->getProject();
+    if (workingSpace) {
+        KnobChoicePtr knobChoice = project->getKnobByNameAndType<KnobChoice>("workingSpace");
+        EXPECT_TRUE(bool(knobChoice));
+        if (knobChoice) {
+            knobChoice->setValueFromID(workingSpace, 0);
+        }
+        EXPECT_EQ(std::string(workingSpace), project->getWorkingColorSpace());
+    } else {
+        EXPECT_EQ(std::string(kDefaultWorkingSpace), project->getWorkingColorSpace());
+    }
+    double m[9];
+    EXPECT_TRUE(project->getColorManagement()->getWorkingToXYZ(m));
+    const Matrix3 workingToXYZ = { { m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8] } };
+
+    return invert(workingToXYZ);
+}
+
+// The Planck colour converted from CIE XYZ, clamped in the working space: a clamp in Rec.709 first
+// would lose the blue a wider space keeps below about 2000 K. A blackbody's XYZ is never
+// negative, so the identity matrix's clamp leaves it whole.
+PXR_NS::GfVec3f
+blackbodyInWorking(const Matrix3& xyzToWorkingMatrix,
+                   double kelvin)
+{
+    const double identity[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+    const USDVolumeMaterial::RampColor xyz = USDVolumeMaterial::getBlackbodyEmission(kelvin, identity);
+    float out[3];
+    for (int r = 0; r < 3; ++r) {
+        const double value = xyzToWorkingMatrix[3 * r] * xyz[0] + xyzToWorkingMatrix[3 * r + 1] * xyz[1] + xyzToWorkingMatrix[3 * r + 2] * xyz[2];
+        out[r] = (float)(std::max)(value, 0.);
+    }
+
+    return PXR_NS::GfVec3f(out[0], out[1], out[2]);
+}
+
+} // namespace
+
 // MoonRay's BaseVolume takes its emission colour from the volume's own temperature grid, read by an
 // OpenVdbMap through RgbToFloatMap into a RampMap that holds the Planck colour from Kelvin Min to
 // Kelvin Max, brightness included, so it runs from a dim red to a bright white.
@@ -1087,6 +1155,7 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForMoonRay)
 
     const int stops = USDVolumeMaterial::kMoonRayBlackbodyStops;
     EXPECT_LE(stops, 20);
+    const Matrix3 toWorking = xyzToWorking(nullptr);
     const auto expectTheTable = [&](double low,
                                     double high,
                                     double firstPosition,
@@ -1105,13 +1174,15 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForMoonRay)
             const double fraction = double(i) / (stops - 1);
             const double kelvin = low + (high - low) * fraction;
             EXPECT_NEAR(firstPosition + (lastPosition - firstPosition) * fraction, positions[i], 1e-3 * (std::max)(1., std::fabs(lastPosition))) << i;
-            const USDVolumeMaterial::RampColor expected = USDVolumeMaterial::getBlackbodyEmission(kelvin);
-            expectNear(PXR_NS::GfVec3f(expected[0], expected[1], expected[2]), colors[i], "stop colour");
+            const PXR_NS::GfVec3f expected = blackbodyInWorking(toWorking, kelvin);
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(expected[c], colors[i][c], 1e-4 * (std::max)(1.f, std::fabs(expected[c]))) << kelvin << " K stop colour channel " << c;
+            }
             EXPECT_EQ(1, interpolations[i]) << i;
             const double luminance = 0.2126 * colors[i][0] + 0.7152 * colors[i][1] + 0.0722 * colors[i][2];
             EXPECT_GT(luminance, previousLuminance) << kelvin << " K";
             ASSERT_GT(colors[i][0], 0.f) << kelvin << " K";
-            // Below about 2000 K the blue falls outside Rec.709 and stays at nothing.
+            // In a narrow working space the blue of the coolest stops is clamped to nothing.
             const double blue = (double)colors[i][2] / colors[i][0];
             EXPECT_GE(blue, previousBlue) << kelvin << " K";
             previousLuminance = luminance;
@@ -1164,6 +1235,122 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForMoonRay)
     EXPECT_FALSE(bool(sourceOf(gridVolume, "emission_color")));
     EXPECT_FLOAT_EQ(2.f, inputOf<float>(gridVolume, "emission_intensity"));
     expectNear(PXR_NS::GfVec3f(0.1f, 0.2f, 0.3f), inputOf<PXR_NS::GfVec3f>(gridVolume, "emission_color"), "emission colour");
+}
+
+class USDVolumeMaterialBlackbodySpaceTest
+    : public USDVolumeMaterialTest {
+protected:
+    NodePtr blackbodyMaterial()
+    {
+        NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+        EXPECT_NE(material, nullptr);
+        knob<KnobChoice>(material, kUSDVolumeMaterialParamEmissionMode)->setValue((int)eUSDVolumeMaterialEmissionModeBlackbody);
+        setString(material, kUSDVolumeMaterialParamTemperatureField, "heat");
+        setDouble(material, kUSDVolumeMaterialParamKelvinMin, 1000.);
+        setDouble(material, kUSDVolumeMaterialParamKelvinMax, 6500.);
+
+        return material;
+    }
+
+    PXR_NS::VtVec3fArray moonRayColors(const NodePtr& material)
+    {
+        PXR_NS::UsdStageRefPtr stage;
+        PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+        EXPECT_TRUE(bool(shadeMaterial));
+        if (!shadeMaterial) {
+            return PXR_NS::VtVec3fArray();
+        }
+        const PXR_NS::UsdShadeShader table = childShader(stage, shadeMaterial, kUSDVolumeMaterialMoonRayBlackbody);
+
+        return inputOf<PXR_NS::VtVec3fArray>(table, "colors");
+    }
+
+    void expectTheRampIn(const Matrix3& toWorking,
+                         const PXR_NS::VtVec3fArray& colors)
+    {
+        const int stops = USDVolumeMaterial::kMoonRayBlackbodyStops;
+        ASSERT_EQ((std::size_t)stops, colors.size());
+        for (int i = 0; i < stops; ++i) {
+            const double kelvin = 1000. + (6500. - 1000.) * double(i) / (stops - 1);
+            const PXR_NS::GfVec3f expected = blackbodyInWorking(toWorking, kelvin);
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(expected[c], colors[i][c], 1e-4 * (std::max)(1.f, std::fabs(expected[c]))) << kelvin << " K channel " << c;
+            }
+        }
+    }
+
+    void expectMoonRayRamp(const char* workingSpace)
+    {
+        const Matrix3 toWorking = xyzToWorking(workingSpace);
+        NodePtr material = blackbodyMaterial();
+        expectTheRampIn(toWorking, moonRayColors(material));
+    }
+
+    void expectStormRows(const char* workingSpace)
+    {
+        const Matrix3 toWorking = xyzToWorking(workingSpace);
+        NodePtr material = blackbodyMaterial();
+        PXR_NS::UsdStageRefPtr stage;
+        PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+        ASSERT_TRUE(bool(shadeMaterial));
+        const PXR_NS::UsdShadeShader storm = volumeShaderOf(shadeMaterial, kStormContext);
+        ASSERT_TRUE(bool(storm));
+        const char* const names[3] = { "blackbodyXyzToWorkingR", "blackbodyXyzToWorkingG", "blackbodyXyzToWorkingB" };
+        for (int r = 0; r < 3; ++r) {
+            ASSERT_TRUE(bool(storm.GetInput(PXR_NS::TfToken(names[r])))) << names[r];
+            const PXR_NS::GfVec3f row = inputOf<PXR_NS::GfVec3f>(storm, names[r]);
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(toWorking[3 * r + c], row[c], 1e-4 * (std::max)(1., std::fabs(toWorking[3 * r + c]))) << names[r] << " component " << c;
+            }
+        }
+    }
+};
+
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheMoonRayRampIsInTheDefaultWorkingSpace)
+{
+    expectMoonRayRamp(nullptr);
+}
+
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheMoonRayRampIsInLinearRec709WhenTheProjectIsSwitched)
+{
+    expectMoonRayRamp("Linear Rec.709 (sRGB)");
+}
+
+// The project pushes a working space switch into the node, which re-authors its memoized layer.
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheMoonRayRampFollowsAWorkingSpaceSwitchAfterAuthoring)
+{
+    const Matrix3 toDefault = xyzToWorking(nullptr);
+    NodePtr material = blackbodyMaterial();
+    const PXR_NS::VtVec3fArray before = moonRayColors(material);
+    expectTheRampIn(toDefault, before);
+
+    const Matrix3 toRec709 = xyzToWorking("Linear Rec.709 (sRGB)");
+    KnobString* pushed = knob<KnobString>(material, "ocioWorkingSpace");
+    ASSERT_NE(pushed, nullptr);
+    EXPECT_EQ(std::string("Linear Rec.709 (sRGB)"), pushed->getValue());
+    const PXR_NS::VtVec3fArray after = moonRayColors(material);
+    expectTheRampIn(toRec709, after);
+    ASSERT_EQ(before.size(), after.size());
+    ASSERT_FALSE(after.empty());
+    double largestChange = 0.;
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        for (int c = 0; c < 3; ++c) {
+            if (before[i][c] > 1e-3f) {
+                largestChange = (std::max)(largestChange, std::fabs((double)after[i][c] / before[i][c] - 1.));
+            }
+        }
+    }
+    EXPECT_GT(largestChange, 0.05) << "the ramp kept the colours of the first working space";
+}
+
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheStormInputsAreTheXyzToWorkingRowsInTheDefaultWorkingSpace)
+{
+    expectStormRows(nullptr);
+}
+
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheStormInputsAreTheXyzToWorkingRowsInLinearRec709WhenTheProjectIsSwitched)
+{
+    expectStormRows("Linear Rec.709 (sRGB)");
 }
 
 // A second and a scatter emission join the primary one in a sum of colours that Cycles takes as
@@ -1568,7 +1755,7 @@ TEST_F(USDVolumeMaterialTest, ThePlanckColourBrightensAndWhitensWithTemperature)
         const double luminance = USDVolumeMaterial::getBlackbodyLuminance(t);
         EXPECT_GT(luminance, previousLuminance) << t << " K";
         previousLuminance = luminance;
-        const USDVolumeMaterial::RampColor rgb = USDVolumeMaterial::getBlackbodyEmission(t);
+        const USDVolumeMaterial::RampColor rgb = USDVolumeMaterial::getBlackbodyEmissionRec709(t);
         if (t >= 2000.) {
             ASSERT_GT(rgb[0], 0.f) << t << " K";
             const double blue = (double)rgb[2] / rgb[0];
@@ -1577,10 +1764,10 @@ TEST_F(USDVolumeMaterialTest, ThePlanckColourBrightensAndWhitensWithTemperature)
         }
         EXPECT_NEAR(1., USDVolumeMaterial::getBlackbodyLuminanceFit(t) / luminance, 0.03) << t << " K";
     }
-    const USDVolumeMaterial::RampColor red = USDVolumeMaterial::getBlackbodyEmission(1500.);
+    const USDVolumeMaterial::RampColor red = USDVolumeMaterial::getBlackbodyEmissionRec709(1500.);
     EXPECT_GT(red[0], 5.f * red[1]);
     EXPECT_GE(red[1], red[2]);
-    const USDVolumeMaterial::RampColor white = USDVolumeMaterial::getBlackbodyEmission(6500.);
+    const USDVolumeMaterial::RampColor white = USDVolumeMaterial::getBlackbodyEmissionRec709(6500.);
     EXPECT_NEAR(1., white[1] / white[0], 0.1);
     EXPECT_NEAR(1., white[2] / white[0], 0.1);
     const double rec709 = 0.2126 * white[0] + 0.7152 * white[1] + 0.0722 * white[2];
@@ -1591,6 +1778,8 @@ TEST_F(USDVolumeMaterialTest, ThePlanckColourBrightensAndWhitensWithTemperature)
 // initialises the library, which would hide a Cycles delegate that does not.
 class USDVolumeMaterialStorm
     : public USDVolumeMaterialTest {
+protected:
+    void expectTheBlackbodyIn(const char* workingSpace);
 };
 
 class USDVolumeMaterialCycles
@@ -1610,12 +1799,27 @@ TEST_F(USDVolumeMaterialStorm, TheLookFollowsTheKnobs)
 }
 
 // Storm's Planck function, at one temperature throughout the volume, glows brighter and whiter as
-// the temperature climbs, in step with the spectrum the C++ integrates.
+// the temperature climbs, in step with the spectrum the C++ integrates, and in the Planck colour of
+// the project working space.
 TEST_F(USDVolumeMaterialStorm, TheBlackbodyBrightensAndWhitensWithTemperature)
+{
+    expectTheBlackbodyIn(nullptr);
+}
+
+TEST_F(USDVolumeMaterialStorm, TheBlackbodyBrightensAndWhitensWithTemperatureInLinearRec709)
+{
+    expectTheBlackbodyIn("Linear Rec.709 (sRGB)");
+}
+
+void
+USDVolumeMaterialStorm::expectTheBlackbodyIn(const char* workingSpace)
 {
     if (skipWithoutGL()) {
         return;
     }
+    const Matrix3 toWorking = xyzToWorking(workingSpace);
+    double luma[3];
+    appPTR->getTopLevelInstance()->getProject()->getColorManagement()->getWorkingLuma(luma);
     NodePtr material;
     NodePtr assign = createGraph(&material);
     ASSERT_NE(assign, nullptr);
@@ -1628,16 +1832,16 @@ TEST_F(USDVolumeMaterialStorm, TheBlackbodyBrightensAndWhitensWithTemperature)
     setDouble(material, kUSDVolumeMaterialParamIntensity, 0.);
     ASSERT_TRUE(render(assign, kRenderDelegateStormId, &baseline));
     const double temperatures[] = { 2500., 3000., 3500., 4500. };
-    // Scaled to the hottest temperature so that no render's glow saturates, which would break the
-    // proportion to the Planck luminance measured below.
-    const double intensity = 1. / USDVolumeMaterial::getBlackbodyLuminance(temperatures[3]);
-    setDouble(material, kUSDVolumeMaterialParamIntensity, intensity);
 
     double firstLuminance = 0.;
     double previousLuminance = 0.;
     double previousBlue = -1.;
     for (std::size_t i = 0; i < sizeof(temperatures) / sizeof(temperatures[0]); ++i) {
         const double t = temperatures[i];
+        // Even brightness per temperature keeps a narrow space's small blue above half-float
+        // precision without saturating.
+        const double intensity = 1. / USDVolumeMaterial::getBlackbodyLuminance(t);
+        setDouble(material, kUSDVolumeMaterialParamIntensity, intensity);
         setDouble(material, kUSDVolumeMaterialParamKelvinMin, t);
         setDouble(material, kUSDVolumeMaterialParamKelvinMax, t);
         Render glow;
@@ -1645,8 +1849,12 @@ TEST_F(USDVolumeMaterialStorm, TheBlackbodyBrightensAndWhitensWithTemperature)
         const double r = volumeMean(glow, 0) - volumeMean(baseline, 0);
         const double g = volumeMean(glow, 1) - volumeMean(baseline, 1);
         const double b = volumeMean(glow, 2) - volumeMean(baseline, 2);
-        const double luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const double luminance = (luma[0] * r + luma[1] * g + luma[2] * b) / intensity;
         ASSERT_GT(r, 0.) << t << " K";
+        const PXR_NS::GfVec3f planck = blackbodyInWorking(toWorking, t);
+        ASSERT_GT(planck[0], 0.f) << t << " K";
+        EXPECT_NEAR(1., (g / r) / ((double)planck[1] / planck[0]), 0.05) << t << " K g/r";
+        EXPECT_NEAR(1., (b / r) / ((double)planck[2] / planck[0]), 0.05) << t << " K b/r";
         EXPECT_GT(luminance, previousLuminance) << t << " K";
         EXPECT_GT(b / r, previousBlue) << t << " K";
         if (i == 0) {
@@ -1712,8 +1920,8 @@ TEST_F(USDVolumeMaterialCycles, TheLookFollowsTheKnobs)
 }
 
 // Cycles' blackbody node and its brightness math, at one temperature throughout the volume, glow
-// brighter and whiter as the temperature climbs, in step with the Planck luminance, and in the
-// hue getBlackbodyEmission() gives Storm and MoonRay.
+// brighter and whiter as the temperature climbs, in step with the Planck luminance, and near the
+// hue of the linear Rec.709 Planck colour.
 TEST_F(USDVolumeMaterialCycles, TheBlackbodyBrightensAndWhitensWithTemperature)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
@@ -1761,9 +1969,9 @@ TEST_F(USDVolumeMaterialCycles, TheBlackbodyBrightensAndWhitensWithTemperature)
         previousLuminance = luminance;
         previousBlue = b / r;
     }
-    const USDVolumeMaterial::RampColor hottest = USDVolumeMaterial::getBlackbodyEmission(temperatures[3]);
+    const USDVolumeMaterial::RampColor hottest = USDVolumeMaterial::getBlackbodyEmissionRec709(temperatures[3]);
     ASSERT_GT(hottest[0], 0.f);
-    EXPECT_NEAR(1., previousBlue / (hottest[2] / hottest[0]), 0.25) << "the hue is not the Planck colour getBlackbodyEmission() gives";
+    EXPECT_NEAR(1., previousBlue / (hottest[2] / hottest[0]), 0.25) << "the hue is not the linear Rec.709 Planck colour";
 }
 
 TEST_F(USDVolumeMaterialMoonRay, TheLookFollowsTheKnobs)

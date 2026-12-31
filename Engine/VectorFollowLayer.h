@@ -52,6 +52,14 @@ struct VectorFollowLayerOffsets {
     double matrix[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
 };
 
+/// Frames from first to last; unbounded for a drive that holds at every frame.
+struct VectorFollowDrivenFrames {
+    bool driven = false;
+    bool unbounded = false;
+    double first = 0.;
+    double last = 0.;
+};
+
 enum class VectorFollowLayerRole {
     ePoint,
     eFeather,
@@ -155,6 +163,13 @@ void syncExports(const RotoDrawableItemPtr& item, bool enabled = true);
 
 /// The curves of item's layer that drive something of it, in the order they were made.
 std::vector<VectorFollowLayerCurve> curvesOf(const RotoDrawableItemPtr& item);
+
+/**
+ * @brief The frames over which curve networks drive item, its layer or any other export onto its
+ * points or knobs. The layer counts from the first to the last key of its curves; another export
+ * over the range of the curve it gives. Main thread only.
+ **/
+VectorFollowDrivenFrames drivenFrames(const RotoDrawableItemPtr& item);
 
 /// Whether item has a layer holding a curve that drives something of it.
 bool hasCurves(const RotoDrawableItemPtr& item);

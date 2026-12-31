@@ -296,6 +296,13 @@ CurveEditor::CurveEditor(Gui* gui,
                       this, SLOT(onItemSelectionChanged()) );
     QObject::connect( _imp->tree, SIGNAL(itemDoubleClicked(QTreeWidgetItem*,int)),
                       this, SLOT(onItemDoubleClicked(QTreeWidgetItem*,int)) );
+    if (GuiAppInstancePtr app = gui ? gui->getApp() : GuiAppInstancePtr()) {
+        // A drive starting or stopping moves the plotted curves while none of their keys change.
+        CurveWidget* const curveWidget = _imp->curveWidget;
+        QObject::connect(app.get(), &GuiAppInstance::curveNetDrivesChanged, curveWidget, [curveWidget]() {
+            curveWidget->update();
+        });
+    }
 }
 
 CurveEditor::~CurveEditor()

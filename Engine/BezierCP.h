@@ -283,6 +283,9 @@ public:
      **/
     void fromSerialization(const Serialization::BezierCPSerialization& serialization);
 
+    // The stored or track-linked position, before any override: where the point's own keys put it.
+    bool getUnoverriddenPositionAtTime(bool useGuiCurves, double time, double* x, double* y) const;
+
 private:
     /**
      * @brief Links the point to marker, taking the offsets of its values from the track's
@@ -299,9 +302,6 @@ private:
 
     // The point's own value, ignoring any link. which: 0 position, 1 left, 2 right.
     bool getStoredPointAtTime(bool useGuiCurves, int which, double time, double* x, double* y) const;
-
-    // The stored or track-linked position, before any override.
-    bool getUnoverriddenPositionAtTime(bool useGuiCurves, double time, double* x, double* y) const;
 
     // How far the overrides, its own or the ones it follows, move the point at time; false
     // when it has none.

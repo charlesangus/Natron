@@ -1167,6 +1167,66 @@ BezierCPCurveGui::evaluate(bool /*useExpr*/,
     return _dimension == 0 ? px : py;
 }
 
+double
+BezierCPCurveGui::evaluateOwn(bool /*useExpr*/,
+                              double x) const
+{
+    if (!_cp) {
+        return 0.;
+    }
+    double px = 0., py = 0.;
+    _cp->getUnoverriddenPositionAtTime(true, x, &px, &py);
+
+    return _dimension == 0 ? px : py;
+}
+
+bool
+BezierCPCurveGui::isKeysDimmed() const
+{
+    const KnobValueOverridePtr valueOverride = _cp ? _cp->getPositionOverride(true, _dimension) : KnobValueOverridePtr();
+
+    return valueOverride && !valueOverride->isAdditive();
+}
+
+void
+BezierCPCurveGui::drawCurve(int curveIndex,
+                            int curvesCount,
+                            double screenPixelRatio)
+{
+    CurveGui::drawCurve(curveIndex, curvesCount, screenPixelRatio);
+    if (!isVisible() || !_cp || !_cp->hasPositionOverride(true)) {
+        return;
+    }
+    const int width = _curveWidget->width();
+    if (width <= 0) {
+        return;
+    }
+    std::vector<float> vertices;
+    vertices.reserve(2 * (width + 1));
+    for (int i = 0; i <= width; ++i) {
+        const double x = toCurveCoordinates(i, 0).x();
+        vertices.push_back((float)x);
+        vertices.push_back((float)evaluate(false, x));
+    }
+    const QPointF btmLeft = toCurveCoordinates(0, _curveWidget->height() - 1);
+    const QPointF topRight = toCurveCoordinates(width - 1, 0);
+    double r, g, b;
+    appPTR->getCurrentSettings()->getDrivenColor(&r, &g, &b);
+    QColor color = QColor::fromRgbF(static_cast<float>(r), static_cast<float>(g), static_cast<float>(b));
+    if (isSelected()) {
+        color = color.lighter(130);
+    }
+    GLProtectAttrib a(GL_HINT_BIT | GL_ENABLE_BIT | GL_LINE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_LINE_SMOOTH);
+    glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE);
+    glLineWidth(1.5 * screenPixelRatio);
+    glColor4f(color.redF(), color.greenF(), color.blueF(), color.alphaF());
+    drawLineStrip(vertices, btmLeft, topRight);
+    glCheckError();
+}
+
 int
 BezierCPCurveGui::getKeyFrameIndex(double time) const
 {

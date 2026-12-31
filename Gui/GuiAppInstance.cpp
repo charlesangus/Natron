@@ -233,6 +233,7 @@ struct GuiAppInstancePrivate
     std::list<SequenceTime> timelineKeyframes, timelineUserKeys;
     // One sorted, duplicate-free set per owning panel.
     std::map<const void*, std::vector<SequenceTime>> panelKeys;
+    std::map<const void*, std::vector<std::pair<double, double>>> panelDrivenFrames;
     std::map<Node*, NodeWPtr> nodesShownOnTimeline;
     // Sorted, without duplicates, derived from nodesShownOnTimeline.
     std::vector<SequenceTime> nodeKeys;
@@ -263,6 +264,7 @@ struct GuiAppInstancePrivate
         , timelineKeyframes()
         , timelineUserKeys()
         , panelKeys()
+        , panelDrivenFrames()
         , nodesShownOnTimeline()
         , nodeKeys()
         , nodeKeysDirty(false)
@@ -379,6 +381,7 @@ GuiAppInstance::scheduleCurveExportLinesRefresh()
         if (_imp->_isClosing) {
             return;
         }
+        Q_EMIT curveNetDrivesChanged();
         std::vector<NodeGuiWPtr> previous;
         previous.swap(_imp->curveExportLineNodes);
         std::set<const NodeGui*> refreshed;
@@ -2209,6 +2212,46 @@ GuiAppInstance::clearPanelKeyframeIndicators(const void* owner)
     if (_imp->panelKeys.erase(owner) > 0) {
         Q_EMIT keyframeIndicatorsChanged();
     }
+}
+
+void
+GuiAppInstance::setPanelDrivenFrames(const void* owner,
+                                     const std::vector<std::pair<double, double>>& spans)
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    if (spans.empty()) {
+        clearPanelDrivenFrames(owner);
+
+        return;
+    }
+    std::vector<std::pair<double, double>>& stored = _imp->panelDrivenFrames[owner];
+    if (stored == spans) {
+        return;
+    }
+    stored = spans;
+    Q_EMIT drivenFramesChanged();
+}
+
+void
+GuiAppInstance::clearPanelDrivenFrames(const void* owner)
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    if (_imp->panelDrivenFrames.erase(owner) > 0) {
+        Q_EMIT drivenFramesChanged();
+    }
+}
+
+std::vector<std::pair<double, double>>
+GuiAppInstance::getDrivenFrames() const
+{
+    std::vector<std::pair<double, double>> spans;
+    for (std::map<const void*, std::vector<std::pair<double, double>>>::const_iterator it = _imp->panelDrivenFrames.begin(); it != _imp->panelDrivenFrames.end(); ++it) {
+        spans.insert(spans.end(), it->second.begin(), it->second.end());
+    }
+
+    return spans;
 }
 
 void

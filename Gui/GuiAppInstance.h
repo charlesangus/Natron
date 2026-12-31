@@ -237,6 +237,12 @@ Q_SIGNALS:
      **/
     void panelForegroundChanged();
 
+    /// What getDrivenFrames() gives has changed.
+    void drivenFramesChanged();
+
+    /// Emitted once per event-loop turn after curve-network exports or knob drivers change.
+    void curveNetDrivesChanged();
+
 public:
 
     virtual void* getOfxHostOSHandle() const OVERRIDE FINAL;
@@ -283,6 +289,16 @@ public:
     void onPanelForegroundChanged();
     virtual void setPanelKeyframeIndicators(const void* owner, const std::vector<SequenceTime>& keys) OVERRIDE FINAL;
     virtual void clearPanelKeyframeIndicators(const void* owner) OVERRIDE FINAL;
+
+    /**
+     * @brief Sets owner's frame spans, first to last, that the timeline marks as driven by a curve
+     * network; an unbounded span has infinite ends. Replaces what owner gave before.
+     **/
+    void setPanelDrivenFrames(const void* owner, const std::vector<std::pair<double, double>>& spans);
+    void clearPanelDrivenFrames(const void* owner);
+
+    /// Every panel's spans together.
+    std::vector<std::pair<double, double>> getDrivenFrames() const;
     virtual void getKeyframes(std::list<SequenceTime>* keys) const OVERRIDE FINAL;
     virtual void removeAllUserKeyframesIndicators() OVERRIDE FINAL;
     virtual void addUserKeyframeIndicator(SequenceTime time) OVERRIDE FINAL;

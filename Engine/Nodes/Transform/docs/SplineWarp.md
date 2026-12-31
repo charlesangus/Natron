@@ -233,7 +233,7 @@ it, is selected with a select tool, the viewer shows the transform handle; dragg
 item's transform, setting keys when auto-keying is on. Editing the curve's points wins over the
 handle where they overlap.
 
-**Follow Vectors:** the viewer's follow row and the Follow Vectors group (Follow Model, Follow
+**Follow Vectors:** the viewer's follow row and the Follow section of the panel (Follow Model, Follow
 Range Backward, Follow Backward To Start, Follow Backward One, Follow Forward One, Follow Forward
 To End, Follow Range Forward, Blend Between Keys, Follow Range, Follow In, Follow Out, Follow
 Confidence Threshold) key the selection along the motion
@@ -279,7 +279,7 @@ followed motion and the layer is unchanged. A curve whose transform is linked to
 gets a layer of its own, never the target's.
 
 Three icon buttons on the follow row, kept while the node has a follow layer even with the Vectors
-input disconnected, and on the panel beside Reduce Keyframes, act on the selected curves that have
+input disconnected, and in the Follow Layer section of the panel, act on the selected curves that have
 a layer; they are disabled while none does. Each is one undo step.
 
 - **Follow Layer Enabled** (`followLayerEnabled`) shows or hides the layers. Off, a curve shows its
@@ -288,7 +288,7 @@ a layer; they are disabled while none does. Each is one undo step.
 - **Bake Follow Layer** (`bakeFollowLayer`) keys each curve's own values, at every key of its layer
   and of its own, with what it shows with the layer on, then clears the layer.
 
-Reduce Keyframes, on the panel below the Follow Vectors group, removes the keys of the selected
+Reduce Keyframes, in the Reduce section of the panel, removes the keys of the selected
 curves within Reduce Range (All Keyframes, or Frame Range from Reduce In to Reduce Out) that the
 rest of their animation can do without, so that no point moves further than Reduce Tolerance
 (pixels, default 0.5) on any frame. **Reduce Target** (`reduceTarget`) chooses the keys: Follow

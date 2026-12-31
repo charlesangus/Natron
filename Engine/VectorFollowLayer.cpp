@@ -45,7 +45,10 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExport.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShapeTarget.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RotoContextPrivate.h"
@@ -1211,6 +1214,114 @@ VectorFollowLayer::curvesOf(const RotoDrawableItemPtr& item)
     }
 
     return curves;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+void
+extendDriven(double first,
+             double last,
+             VectorFollowDrivenFrames* frames)
+{
+    if (!frames->driven) {
+        frames->first = first;
+        frames->last = last;
+    } else {
+        frames->first = std::min(frames->first, first);
+        frames->last = std::max(frames->last, last);
+    }
+    frames->driven = true;
+}
+
+struct DrivenFramesScan {
+    LayerNodes layer;
+    bool layerKeyed = false;
+    double layerFirst = 0.;
+    double layerLast = 0.;
+    VectorFollowDrivenFrames frames;
+
+    void add(const KnobValueOverridePtr& valueOverride,
+             const NodePtr& exporter)
+    {
+        if (!valueOverride) {
+            return;
+        }
+        if (exporter && ((exporter == layer.addExport) || (exporter == layer.matrixExport))) {
+            // The layer's sampled curves span the whole network range; its keys are what a follow wrote.
+            if (layerKeyed) {
+                extendDriven(layerFirst, layerLast, &frames);
+            }
+
+            return;
+        }
+        CurveNetSampleSetConstPtr set;
+        std::size_t index = 0;
+        if (!valueOverride->getSampledCurve(&set, &index) || !set || (index >= set->curveCount()) || set->curve(index).isUnbounded()) {
+            frames.driven = true;
+            frames.unbounded = true;
+
+            return;
+        }
+        const CurveNetSampleSet::SampledCurve& curve = set->curve(index);
+        extendDriven(curve.startFrame(), curve.endFrame(), &frames);
+    }
+};
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+VectorFollowDrivenFrames
+VectorFollowLayer::drivenFrames(const RotoDrawableItemPtr& item)
+{
+    DrivenFramesScan scan;
+    if (!item) {
+        return scan.frames;
+    }
+    scan.layer = layerNodesOf(item);
+    for (const VectorFollowLayerCurve& curve : curvesOf(item)) {
+        const CurvePtr keys = curve.knob->getCurve(ViewIdx(0), 0);
+        const KeyFrameSet set = keys ? keys->getKeyFrames_mt_safe() : KeyFrameSet();
+        if (set.empty()) {
+            continue;
+        }
+        const double first = set.begin()->getTime();
+        const double last = set.rbegin()->getTime();
+        scan.layerFirst = scan.layerKeyed ? std::min(scan.layerFirst, first) : first;
+        scan.layerLast = scan.layerKeyed ? std::max(scan.layerLast, last) : last;
+        scan.layerKeyed = true;
+    }
+    const NodePtr host = hostOf(item);
+    const AppInstancePtr app = host ? host->getApp() : AppInstancePtr();
+    const CurveNetExports* const exports = app ? app->getCurveNetExports() : 0;
+
+    if (const BezierPtr bezier = std::dynamic_pointer_cast<Bezier>(item)) {
+        std::list<BezierCPPtr> points = bezier->getControlPoints_mt_safe();
+        const std::list<BezierCPPtr> feathers = bezier->getFeatherPoints_mt_safe();
+        points.insert(points.end(), feathers.begin(), feathers.end());
+        for (const BezierCPPtr& point : points) {
+            if (!point->hasPositionOverride(true)) {
+                continue;
+            }
+            const NodePtr exporter = exports ? CurveNetShapeTarget::exporterOf(*exports, point) : NodePtr();
+            for (int component = 0; component < 2; ++component) {
+                scan.add(point->getPositionOverride(true, component), exporter);
+            }
+        }
+    }
+    const std::list<KnobIPtr>& knobs = item->getKnobs();
+    for (const KnobIPtr& knob : knobs) {
+        const KnobHelper* const helper = dynamic_cast<const KnobHelper*>(knob.get());
+        if (!helper || !helper->hasValueOverrides()) {
+            continue;
+        }
+        for (int dimension = 0; dimension < knob->getDimension(); ++dimension) {
+            const KnobValueOverridePtr valueOverride = helper->getValueOverride(dimension);
+            if (valueOverride) {
+                scan.add(valueOverride, exports ? exports->getExporter(*knob, dimension) : NodePtr());
+            }
+        }
+    }
+
+    return scan.frames;
 }
 
 bool

@@ -1069,3 +1069,80 @@ TEST_F(VectorFollowLayerTest, LayerFoundThroughQualifiedTargets)
     }
     EXPECT_EQ(1, keyedNodes);
 }
+
+TEST_F(VectorFollowLayerTest, DrivenFramesSpanTheLayerKeys)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    EXPECT_FALSE(VectorFollowLayer::drivenFrames(square).driven);
+
+    CurveNetKeyed::CurveKeys keys;
+    keys.push_back(std::make_pair(VectorFollowLayer::pointCurveName("Blob", 0, false, 0), std::vector<CurveNetKeyed::Key> { { 3., 4. }, { 7., 4. } }));
+    keys.push_back(std::make_pair(VectorFollowLayer::translateCurveName(0), std::vector<CurveNetKeyed::Key> { { 5., 2. } }));
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, keys, &error)) << error;
+    ASSERT_TRUE(pumpUntil([&]() { return VectorFollowLayer::drivenFrames(square).driven; }));
+    pumpPosted();
+    const VectorFollowDrivenFrames driven = VectorFollowLayer::drivenFrames(square);
+    EXPECT_FALSE(driven.unbounded);
+    EXPECT_EQ(3., driven.first);
+    EXPECT_EQ(7., driven.last);
+
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    UndoCommandPtr undo;
+    EXPECT_EQ(1u, VectorFollowLayer::clearLayers(context, { square }, &undo).size());
+    ASSERT_TRUE(bool(undo));
+    ASSERT_TRUE(pumpUntil([&]() { return !VectorFollowLayer::drivenFrames(square).driven; }));
+
+    undo->undo();
+    ASSERT_TRUE(pumpUntil([&]() { return VectorFollowLayer::drivenFrames(square).driven; }));
+    EXPECT_EQ(3., VectorFollowLayer::drivenFrames(square).first);
+    EXPECT_EQ(7., VectorFollowLayer::drivenFrames(square).last);
+}
+
+// The Curve Editor plots a shape point's own curve through its keys, and the followed motion apart.
+TEST_F(VectorFollowLayerTest, OwnKeysStayOnTheOwnCurveWhileFollowing)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    const BezierCPPtr point = square->getControlPointAtIndex(0);
+    ASSERT_TRUE(bool(point));
+    std::set<double> ownTimes;
+    square->getKeyframeTimes(&ownTimes);
+    ASSERT_EQ(2u, ownTimes.size());
+    const double key = *ownTimes.rbegin();
+    const CurvePtr ownX = point->getXCurve();
+    ASSERT_TRUE(bool(ownX));
+    const double keyX = ownX->getValueAt(key, false);
+
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, bezierKeys(), &error)) << error;
+    ASSERT_TRUE(pumpUntil([&]() {
+        double x = 0., y = 0.;
+        point->getPositionAtTime(false, key, ViewIdx(0), &x, &y);
+
+        return x == keyX + 4.;
+    }));
+    pumpPosted();
+    double ownXAtKey = 0., ownYAtKey = 0.;
+    ASSERT_TRUE(point->getUnoverriddenPositionAtTime(true, key, &ownXAtKey, &ownYAtKey));
+    EXPECT_EQ(keyX, ownXAtKey);
+    std::set<double> followedTimes;
+    square->getKeyframeTimes(&followedTimes);
+    EXPECT_EQ(ownTimes, followedTimes);
+
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    UndoCommandPtr undo;
+    EXPECT_EQ(1u, VectorFollowLayer::clearLayers(context, { square }, &undo).size());
+    ASSERT_TRUE(pumpUntil([&]() {
+        double x = 0., y = 0.;
+        point->getPositionAtTime(false, key, ViewIdx(0), &x, &y);
+
+        return x == keyX;
+    }));
+    std::set<double> clearedTimes;
+    square->getKeyframeTimes(&clearedTimes);
+    EXPECT_EQ(ownTimes, clearedTimes);
+}

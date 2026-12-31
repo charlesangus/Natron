@@ -457,7 +457,18 @@ public:
     int getDimension() const { return _dimension; }
 
     virtual CurvePtr getInternalCurve() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /// Where the point is, any curve-network override included.
     virtual double evaluate(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /// Where the point's own keys put it, so that its curve passes through them.
+    virtual double evaluateOwn(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /// Draws the overridden motion over the point's own curve, in the driven colour.
+    virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio) OVERRIDE FINAL;
+
+    /// While an override replaces this axis outright, the keys give nothing.
+    virtual bool isKeysDimmed() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool areKeyFramesTimeClampedToIntegers() const OVERRIDE FINAL WARN_UNUSED_RETURN { return true; }
 
     virtual bool areKeyFramesValuesClampedToBooleans() const OVERRIDE FINAL WARN_UNUSED_RETURN { return false; }

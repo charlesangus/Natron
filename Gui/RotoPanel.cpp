@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <sstream> // stringstream
 #include <stdexcept>
 
@@ -579,6 +580,10 @@ RotoPanel::RotoPanel(const NodeGuiPtr&  n,
 {
     QObject::connect( _imp->context.get(), SIGNAL(selectionChanged(int)), this, SLOT(onSelectionChanged(int)) );
     QObject::connect( _imp->context.get(), SIGNAL(itemInserted(int,int)), this, SLOT(onItemInserted(int,int)) );
+    // A follow writes its layer's keys and then asks the overlays to redraw.
+    QObject::connect(_imp->context.get(), &RotoCurveContext::refreshViewerOverlays, this, [this]() {
+        _imp->scheduleMarkerRefresh();
+    });
     QObject::connect( _imp->context.get(), SIGNAL(itemRemoved(RotoItemPtr,int)), this, SLOT(onItemRemoved(RotoItemPtr,int)) );
     QObject::connect( n->getNode()->getApp()->getTimeLine().get(), SIGNAL(frameChanged(SequenceTime,int)), this,
                       SLOT(onTimeChanged(SequenceTime,int)) );
@@ -596,6 +601,9 @@ RotoPanel::RotoPanel(const NodeGuiPtr&  n,
         GuiAppInstancePtr guiApp = std::dynamic_pointer_cast<GuiAppInstance>(n->getNode()->getApp());
         if (guiApp) {
             QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, this, [this]() {
+                _imp->scheduleMarkerRefresh();
+            });
+            QObject::connect(guiApp.get(), &GuiAppInstance::curveNetDrivesChanged, this, [this]() {
                 _imp->scheduleMarkerRefresh();
             });
         }
@@ -807,6 +815,9 @@ RotoPanel::~RotoPanel()
     AppInstancePtr app = _imp->app.lock();
     if (app) {
         app->clearPanelKeyframeIndicators(this);
+    }
+    if (GuiAppInstance* guiApp = dynamic_cast<GuiAppInstance*>(app.get())) {
+        guiApp->clearPanelDrivenFrames(this);
     }
 }
 
@@ -2633,10 +2644,14 @@ void
 RotoPanelPrivate::publishMarkers()
 {
     AppInstancePtr app = this->app.lock();
+    GuiAppInstance* const guiApp = dynamic_cast<GuiAppInstance*>(app.get());
     if (!markersEnabled || !markersInView()) {
         rewireMarkerSources(std::set<RotoItemPtr>());
         if (app) {
             app->clearPanelKeyframeIndicators(publicInterface);
+        }
+        if (guiApp) {
+            guiApp->clearPanelDrivenFrames(publicInterface);
         }
 
         return;
@@ -2647,6 +2662,7 @@ RotoPanelPrivate::publishMarkers()
     syncActiveStroke(true);
     std::set<double> times;
     std::set<RotoItemPtr> wanted;
+    std::vector<std::pair<double, double>> drivenSpans;
     const auto onVisiblePage = [this](const KnobIPtr& knob) { return isItemKnobOnVisiblePage(knob); };
     const bool layersOwnTransforms = context && context->layersOwnTransforms();
     std::set<RotoLayerPtr> selectedLayers;
@@ -2696,6 +2712,12 @@ RotoPanelPrivate::publishMarkers()
                 collectItemKnobKeyframes(isDrawable, onVisiblePage, &times);
             }
             wanted.insert(isDrawable);
+            const VectorFollowDrivenFrames driven = VectorFollowLayer::drivenFrames(isDrawable);
+            if (driven.unbounded) {
+                drivenSpans.push_back(std::make_pair(-std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()));
+            } else if (driven.driven) {
+                drivenSpans.push_back(std::make_pair(driven.first, driven.last));
+            }
         }
         if (liveStroke) {
             times.insert(ownPaintedFrame(isStroke));
@@ -2713,6 +2735,9 @@ RotoPanelPrivate::publishMarkers()
         keys.push_back(*it);
     }
     app->setPanelKeyframeIndicators(publicInterface, keys);
+    if (guiApp) {
+        guiApp->setPanelDrivenFrames(publicInterface, drivenSpans);
+    }
 }
 
 void

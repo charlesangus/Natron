@@ -45,8 +45,14 @@
 #include "Engine/VectorFollowLayer.h"
 #include "Engine/VectorFollowTask.h"
 
-#define kFollowParamGroup "followVectors"
-#define kFollowParamGroupLabel "Follow Vectors"
+#define kFollowParamSection "follow"
+#define kFollowParamSectionLabel "Follow"
+
+#define kFollowParamLayerSection "followLayer"
+#define kFollowParamLayerSectionLabel "Follow Layer"
+
+#define kFollowParamReduceSection "reduce"
+#define kFollowParamReduceSectionLabel "Reduce"
 
 #define kFollowParamForwardLayer "followForwardLayer"
 #define kFollowParamForwardLayerLabel "Follow Forward Layer"
@@ -196,7 +202,6 @@ public:
     EffectInstance* host;
     RotoCurveInteract* interact;
     const int vectorsInput;
-    KnobGroupPtr group;
     KnobLayerSelectPtr forwardLayer;
     KnobLayerSelectPtr backwardLayer;
     KnobLayerSelectPtr confidenceLayer;
@@ -222,6 +227,7 @@ public:
     KnobButtonPtr bakeLayer;
     KnobDoublePtr confidenceThreshold;
     std::vector<KnobIWPtr> viewerKnobs;
+    std::vector<KnobIWPtr> vectorPanelKnobs;
     std::vector<KnobIWPtr> layerViewerKnobs;
     // Context of the connections and timers that call back into this, so they end with it.
     std::unique_ptr<QObject> callbacks;
@@ -247,7 +253,7 @@ public:
         return node ? node->getGuiInput(vectorsInput) : NodePtr();
     }
 
-    // Hidden rather than disabled: without vectors the row and the group would only take up room.
+    // Hidden rather than disabled: without vectors the row and the section would only take up room.
     void refreshVisibility()
     {
         const bool connected = bool(vectorsSource());
@@ -256,8 +262,10 @@ public:
                 knob->setInViewerContextSecret(!connected);
             }
         }
-        if (group) {
-            group->setSecret(!connected);
+        for (const KnobIWPtr& weak : vectorPanelKnobs) {
+            if (const KnobIPtr knob = weak.lock()) {
+                knob->setSecret(!connected);
+            }
         }
         // A layer outlives the vectors that wrote it, so its tools stay while there is one.
         const bool layerTools = connected || bool(VectorFollowLayer::networkOf(host->getNode()));
@@ -572,10 +580,19 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
 {
     EffectInstance* host = _imp->host;
 
-    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(host, std::string(kFollowParamGroupLabel));
-    group->setName(kFollowParamGroup);
-    page->addKnob(group);
-    _imp->group = group;
+    const auto makeSection = [&](const KnobPagePtr& onPage,
+                                 const char* name,
+                                 const char* label) {
+        KnobSeparatorPtr section = AppManager::createKnob<KnobSeparator>(host, std::string(label));
+        section->setName(name);
+        section->setIsPersistent(false);
+        section->setEvaluateOnChange(false);
+        section->setHashExempt(true);
+        onPage->addKnob(section);
+
+        return section;
+    };
+    _imp->vectorPanelKnobs.push_back(makeSection(page, kFollowParamSection, kFollowParamSectionLabel));
 
     const auto setUp = [&](const KnobIPtr& knob,
                            const char* name,
@@ -586,16 +603,17 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
         knob->setAnimationEnabled(false);
         knob->setHashExempt(true);
     };
-    const auto addToGroup = [&](const KnobIPtr& knob,
-                                const char* name,
-                                const char* viewerLabel,
-                                const char* hint,
-                                bool inViewer) {
+    const auto addToSection = [&](const KnobIPtr& knob,
+                                  const char* name,
+                                  const char* viewerLabel,
+                                  const char* hint,
+                                  bool inViewer) {
         setUp(knob, name, hint);
         if (viewerLabel) {
             knob->setInViewerContextLabel(QString::fromUtf8(viewerLabel));
         }
-        group->addKnob(knob);
+        page->addKnob(knob);
+        _imp->vectorPanelKnobs.push_back(knob);
         if (inViewer) {
             knob->setInViewerContextSecret(true);
             host->addKnobToViewerUI(knob);
@@ -613,7 +631,7 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
         button->setIsPersistent(false);
         button->setInViewerContextCanHaveShortcut(true);
         button->setAddNewLine(lastOnLine);
-        addToGroup(button, name, nullptr, hint, true);
+        addToSection(button, name, nullptr, hint, true);
 
         return button;
     };
@@ -628,7 +646,7 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
         layer->setAllowNone(allowNone);
         layer->setAllowAll(false);
         layer->setDefaultValue(layer->encode(defaultLayer, std::vector<std::string>()));
-        addToGroup(layer, name, nullptr, hint, false);
+        addToSection(layer, name, nullptr, hint, false);
         if (node) {
             node->declareLayerKnob(layer, _imp->vectorsInput, LayerKnobSpec::eRoleInputBound);
         }
@@ -650,7 +668,7 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
         options.push_back(ChoiceOption("perspective", "Perspective", "The shape's extra matrix follows a perspective fit of the motion inside it."));
         model->populateChoices(options);
     }
-    addToGroup(model, kFollowParamModel, kFollowParamModelLabel, kFollowParamModelHint, true);
+    addToSection(model, kFollowParamModel, kFollowParamModelLabel, kFollowParamModelHint, true);
     _imp->model = model;
 
     _imp->rangeBackward = makeButton(kFollowParamRangeBackward, kFollowParamRangeBackwardLabel, kFollowParamRangeBackwardHint, NATRON_ICONS_PATH "lucide/arrow-left-from-line.svg", false);
@@ -661,7 +679,8 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
     _imp->rangeForward = makeButton(kFollowParamRangeForward, kFollowParamRangeForwardLabel, kFollowParamRangeForwardHint, NATRON_ICONS_PATH "lucide/arrow-right-from-line.svg", false);
     _imp->blendBetweenKeys = makeButton(kFollowParamBlendBetweenKeys, kFollowParamBlendBetweenKeysLabel, kFollowParamBlendBetweenKeysHint, NATRON_ICONS_PATH "lucide/blend.svg", true);
 
-    // Outside the group, as the layer stays once the vectors are gone; on the follow row in the viewer.
+    // In a section of their own, as the layer stays once the vectors are gone; on the follow row in the viewer.
+    // They join the panel after Follow Out, since the two sections share a page on some hosts.
     const auto makeLayerButton = [&](const char* name,
                                      const char* label,
                                      const char* hint,
@@ -676,7 +695,6 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
         button->setAddNewLine(lastOnLine);
         button->setDefaultAllDimensionsEnabled(false);
         setUp(button, name, hint);
-        reducePage->addKnob(button);
         button->setInViewerContextSecret(true);
         host->addKnobToViewerUI(button);
         _imp->layerViewerKnobs.push_back(button);
@@ -694,7 +712,7 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
     confidence->setDisplayMinimum(0.);
     confidence->setDisplayMaximum(1.);
     confidence->setInViewerContextNewLineActivated(true);
-    addToGroup(confidence, kFollowParamConfidenceThreshold, kFollowParamConfidenceThresholdLabel, kFollowParamConfidenceThresholdHint, true);
+    addToSection(confidence, kFollowParamConfidenceThreshold, kFollowParamConfidenceThresholdLabel, kFollowParamConfidenceThresholdHint, true);
     _imp->confidenceThreshold = confidence;
 
     KnobChoicePtr range = AppManager::createKnob<KnobChoice>(host, std::string(kFollowParamRangeLabel));
@@ -705,23 +723,29 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
         range->populateChoices(options);
     }
     range->setAddNewLine(false);
-    addToGroup(range, kFollowParamRange, kFollowParamRangeLabel, kFollowParamRangeHint, false);
+    addToSection(range, kFollowParamRange, kFollowParamRangeLabel, kFollowParamRangeHint, false);
     _imp->range = range;
 
     KnobIntPtr in = AppManager::createKnob<KnobInt>(host, std::string(kFollowParamInLabel));
     in->setDefaultValue(1);
     in->setAddNewLine(false);
-    addToGroup(in, kFollowParamIn, kFollowParamInLabel, kFollowParamInHint, false);
+    addToSection(in, kFollowParamIn, kFollowParamInLabel, kFollowParamInHint, false);
     in->setDefaultAllDimensionsEnabled(false);
     _imp->in = in;
 
     KnobIntPtr out = AppManager::createKnob<KnobInt>(host, std::string(kFollowParamOutLabel));
     out->setDefaultValue(100);
-    addToGroup(out, kFollowParamOut, kFollowParamOutLabel, kFollowParamOutHint, false);
+    addToSection(out, kFollowParamOut, kFollowParamOutLabel, kFollowParamOutHint, false);
     out->setDefaultAllDimensionsEnabled(false);
     _imp->out = out;
 
-    // Outside the group: reduction needs no vectors, so it stays while the group hides.
+    makeSection(reducePage, kFollowParamLayerSection, kFollowParamLayerSectionLabel);
+    for (const KnobButtonPtr& button : { _imp->layerEnabled, _imp->clearLayer, _imp->bakeLayer }) {
+        reducePage->addKnob(button);
+    }
+
+    // Outside the Follow section: reduction needs no vectors, so it stays while that section hides.
+    makeSection(reducePage, kFollowParamReduceSection, kFollowParamReduceSectionLabel);
     KnobButtonPtr reduceKeyframes = AppManager::createKnob<KnobButton>(host, std::string(kFollowParamReduceKeyframesLabel));
     reduceKeyframes->setIsPersistent(false);
     reduceKeyframes->setAddNewLine(false);

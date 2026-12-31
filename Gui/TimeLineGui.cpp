@@ -25,10 +25,13 @@
 
 #include "TimeLineGui.h"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include <QFont>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
@@ -174,6 +177,8 @@ struct TimelineGuiPrivate
     CachedFrames cachedFrames;
     // Frames a simulation the viewer shows went on from a checkpoint read from disk.
     std::set<SequenceTime> resumeFrames;
+    // Spans of frames a curve network drives the selected shapes over, infinite for an unbounded drive.
+    std::vector<std::pair<double, double>> drivenFrames;
     mutable QMutex boundariesMutex;
     SequenceTime leftBoundary, rightBoundary;
     mutable QMutex frameRangeEditedMutex;
@@ -217,6 +222,7 @@ struct TimelineGuiPrivate
         , firstPaint(true)
         , cachedFrames()
         , resumeFrames()
+        , drivenFrames()
         , boundariesMutex()
         , leftBoundary(0)
         , rightBoundary(0)
@@ -308,6 +314,18 @@ struct TimelineGuiPrivate
         }
         parent->setProperty("natronResumeFrames", resumed);
     }
+
+    void publishDrivenFrames()
+    {
+        QVariantList spans;
+        for (const std::pair<double, double>& span : drivenFrames) {
+            QVariantList pair;
+            pair.push_back(QVariant(span.first));
+            pair.push_back(QVariant(span.second));
+            spans.push_back(QVariant(pair));
+        }
+        parent->setProperty("natronDrivenFrames", spans);
+    }
 };
 
 TimeLineGui::TimeLineGui(ViewerInstance* viewer,
@@ -346,13 +364,16 @@ TimeLineGui::setTimeline(const TimeLinePtr& timeline)
 
         //connect the gui to the internal timeline
         QObject::disconnect( app.get(), SIGNAL(keyframeIndicatorsChanged()), this, SLOT(onKeyframesIndicatorsChanged()) );
+        QObject::disconnect(app.get(), SIGNAL(drivenFramesChanged()), this, SLOT(onDrivenFramesChanged()));
     }
 
     //connect the internal timeline to the gui
     QObject::connect( timeline.get(), SIGNAL(frameChanged(SequenceTime,int)), this, SLOT(onFrameChanged(SequenceTime,int)), Qt::UniqueConnection );
     QObject::connect( app.get(), SIGNAL(keyframeIndicatorsChanged()), this, SLOT(onKeyframesIndicatorsChanged()), Qt::UniqueConnection );
+    QObject::connect(app.get(), SIGNAL(drivenFramesChanged()), this, SLOT(onDrivenFramesChanged()), Qt::UniqueConnection);
 
     _imp->timeline = timeline;
+    onDrivenFramesChanged();
 }
 
 TimeLinePtr
@@ -868,6 +889,24 @@ TimeLineGui::paintGL()
             }
         }
         glEnd();
+
+        if (!_imp->drivenFrames.empty()) {
+            double drivenR, drivenG, drivenB;
+            settings->getDrivenColor(&drivenR, &drivenG, &drivenB);
+            const double drivenLineYPos = toTimeLineCoordinates(0, lineYPosWidget + 1 + TO_DPIY(3)).y();
+            glColor4f(drivenR, drivenG, drivenB, 1.);
+            glBegin(GL_LINES);
+            for (const std::pair<double, double>& span : _imp->drivenFrames) {
+                // A span covers its last frame, as the cached line covers each cached frame.
+                const double left = std::max(span.first, (double)btmLeft.x());
+                const double right = std::min(span.second + 1., (double)topRight.x());
+                if (left < right) {
+                    glVertex2f(left, drivenLineYPos);
+                    glVertex2f(right, drivenLineYPos);
+                }
+            }
+            glEnd();
+        }
 
         if (!_imp->resumeFrames.empty()) {
             // Text colour, outlined in the background colour: every coloured mark on the line already
@@ -1422,6 +1461,19 @@ TimeLineGui::toWidgetCoordinates(double x,
 void
 TimeLineGui::onKeyframesIndicatorsChanged()
 {
+    _imp->startKeyframeChangesTimer();
+}
+
+void
+TimeLineGui::onDrivenFramesChanged()
+{
+    GuiAppInstancePtr app = _imp->gui->getApp();
+    std::vector<std::pair<double, double>> spans = app ? app->getDrivenFrames() : std::vector<std::pair<double, double>>();
+    if (spans == _imp->drivenFrames) {
+        return;
+    }
+    _imp->drivenFrames.swap(spans);
+    _imp->publishDrivenFrames();
     _imp->startKeyframeChangesTimer();
 }
 

@@ -333,29 +333,67 @@ TEST_F(SplineWarpFollowVectorsTest, TheVectorsInputFeedsOnlyTheFollowAndShowsIts
         "blendBetweenKeys",
         "followConfidenceThreshold",
     };
-    KnobIPtr group = _warpNode->getKnobByName("followVectors");
-    ASSERT_TRUE(bool(group));
+    const auto sectionNamed = [&](const char* name, const char* label) {
+        KnobIPtr knob = _warpNode->getKnobByName(name);
+        EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobSeparator>(knob))) << name;
+        if (knob) {
+            EXPECT_EQ(knob->getLabel(), std::string(label)) << name;
+        }
+
+        return knob;
+    };
+    KnobIPtr follow = sectionNamed("follow", "Follow");
+    KnobIPtr followLayer = sectionNamed("followLayer", "Follow Layer");
+    KnobIPtr reduce = sectionNamed("reduce", "Reduce");
+    ASSERT_TRUE(follow && followLayer && reduce);
+    const char* followPanelKnobs[] = {
+        "followForwardLayer",
+        "followBackwardLayer",
+        "followConfidenceLayer",
+        "followIn",
+        "followOut",
+    };
     const auto expectViewerSecret = [&](bool secret) {
         for (const char* name : viewerKnobs) {
             KnobIPtr knob = _warpNode->getKnobByName(name);
             ASSERT_TRUE(bool(knob)) << name;
             EXPECT_EQ(knob->getInViewerContextSecret(), secret) << name;
+            EXPECT_EQ(knob->getIsSecret(), secret) << name;
         }
-        EXPECT_EQ(group->getIsSecret(), secret);
+        for (const char* name : followPanelKnobs) {
+            EXPECT_EQ(_warpNode->getKnobByName(name)->getIsSecret(), secret) << name;
+        }
+        EXPECT_EQ(follow->getIsSecret(), secret);
+        EXPECT_FALSE(followLayer->getIsSecret());
+        EXPECT_FALSE(reduce->getIsSecret());
     };
     expectViewerSecret(true);
-    for (const char* name : { "followForwardLayer", "followBackwardLayer", "followConfidenceLayer" }) {
-        KnobIPtr knob = _warpNode->getKnobByName(name);
-        ASSERT_TRUE(bool(knob)) << name;
-        EXPECT_EQ(knob->getParentKnob(), group) << name;
-    }
-    // Reduction needs no vectors, so it stays on the panel, outside the group, while the group hides.
+
+    // Each section label sits on the panel right above the knobs it heads.
+    const KnobPagePtr page = follow->getTopLevelPage();
+    ASSERT_TRUE(bool(page));
+    const std::vector<KnobIPtr> children = page->getChildren();
+    const auto indexOf = [&](const char* name) {
+        const KnobIPtr knob = _warpNode->getKnobByName(name);
+        const auto it = std::find(children.begin(), children.end(), knob);
+        EXPECT_TRUE(it != children.end()) << name;
+
+        return (int)(it - children.begin());
+    };
+    EXPECT_EQ(indexOf("follow") + 1, indexOf("followForwardLayer"));
+    EXPECT_LT(indexOf("followForwardLayer"), indexOf("followOut"));
+    EXPECT_EQ(indexOf("followLayer") + 1, indexOf("followLayerEnabled"));
+    EXPECT_EQ(indexOf("reduce") + 1, indexOf("reduceKeyframes"));
+    EXPECT_LT(indexOf("followOut"), indexOf("followLayer"));
+    EXPECT_LT(indexOf("bakeFollowLayer"), indexOf("reduce"));
+    EXPECT_LT(indexOf("reduceKeyframes"), indexOf("reduceOut"));
+
+    // Reduction needs no vectors, so it stays on the panel while the Follow section hides.
     for (const char* name : { "reduceKeyframes", "reduceTolerance", "reduceRange", "reduceIn", "reduceOut" }) {
         KnobIPtr knob = _warpNode->getKnobByName(name);
         ASSERT_TRUE(bool(knob)) << name;
         EXPECT_FALSE(effect->isInViewerUIKnob(knob)) << name;
-        EXPECT_NE(knob->getParentKnob(), group) << name;
-        EXPECT_EQ(knob->getTopLevelPage(), group->getTopLevelPage()) << name;
+        EXPECT_EQ(knob->getTopLevelPage(), page) << name;
     }
     for (const char* name : { "reduceKeyframes", "reduceTolerance", "reduceRange" }) {
         EXPECT_FALSE(_warpNode->getKnobByName(name)->getIsSecret()) << name;

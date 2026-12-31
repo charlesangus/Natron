@@ -97,6 +97,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/PoolParallelFor.h"
 #include "Engine/Project.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RenderScheduler.h"
 #include "Engine/RenderStats.h"
@@ -732,8 +733,29 @@ ViewerInstance::forceFullComputationOnNextFrame()
 }
 
 void
+ViewerInstance::setPreProcessImage(int textureIndex,
+                                   const ImagePtr& image)
+{
+    if ((textureIndex == 0) || (textureIndex == 1)) {
+        _imp->preProcessImages[textureIndex] = image;
+    }
+}
+
+ImagePtr
+ViewerInstance::getPreProcessImage(int textureIndex) const
+{
+    if (((textureIndex != 0) && (textureIndex != 1)) || !isViewerProcessApplied(textureIndex)) {
+        return ImagePtr();
+    }
+
+    return _imp->preProcessImages[textureIndex];
+}
+
+void
 ViewerInstance::clearLastRenderedImage()
 {
+    _imp->preProcessImages[0].reset();
+    _imp->preProcessImages[1].reset();
     EffectInstance::clearLastRenderedImage();
 
     _imp->withUiContext([](OpenGLViewerI* uiContext) { uiContext->clearLastRenderedImage(); });
@@ -798,12 +820,17 @@ public:
                             const ViewerArgs& args,
                             double time,
                             ViewIdx view)
-        : _args(viewer, args.activeInputToRender, std::max(0, args.activeInputIndex), time, view)
     {
-        if (_args.args()) {
-            _args.install();
-        } else if (_args.context()) {
-            _actions.open(_args.context());
+        // Under a Viewer Process the viewer renders the process root, no input of its own, under
+        // the context naming the input the process reads.
+        if (args.processContext) {
+            _scope.emplace(viewer, args.processContext);
+        }
+        _args.emplace(viewer, args.activeInputToRender, args.processContext ? -1 : std::max(0, args.activeInputIndex), time, view);
+        if (_args->args()) {
+            _args->install();
+        } else if (_args->context()) {
+            _actions.open(_args->context());
         }
     }
 
@@ -811,9 +838,86 @@ public:
     ViewerInputContextScope& operator=(const ViewerInputContextScope&) = delete;
 
 private:
-    InputContextArgs _args;
+    std::optional<InputContextScope> _scope;
+    std::optional<InputContextArgs> _args;
     ActionContextScope _actions;
 };
+
+// The cache key a viewer texture shown through a Viewer Process adds: the root's context key,
+// which names the input and its hash, and the gain when the process applies it.
+U64
+viewerProcessKey(const ViewerArgs& args)
+{
+    if (!args.processContext) {
+        return 0;
+    }
+
+    return args.activeInputContextKey ? args.activeInputContextKey : 1;
+}
+
+// The viewer args whose request pass runs on this thread, read by the viewer's
+// getContextNodeRequests() to request that side's process root under that same context.
+thread_local const ViewerArgs* tViewerRequestArgs = nullptr;
+
+class ViewerRequestArgsScope {
+public:
+    explicit ViewerRequestArgsScope(const ViewerArgs* args)
+        : _previous(tViewerRequestArgs)
+    {
+        tViewerRequestArgs = args;
+    }
+
+    ~ViewerRequestArgsScope()
+    {
+        tViewerRequestArgs = _previous;
+    }
+
+    ViewerRequestArgsScope(const ViewerRequestArgsScope&) = delete;
+    ViewerRequestArgsScope& operator=(const ViewerRequestArgsScope&) = delete;
+
+private:
+    const ViewerArgs* _previous;
+};
+
+// The image of the input the Viewer Process read for the frame args renders. The frame's store holds it only until
+// the ViewerProcessInput releases it, so once the frame is done this usually asks the input again, which its cache
+// normally serves; null when that fails.
+ImagePtr
+fetchPreProcessImage(const ViewerArgs& args,
+                     const EffectInstance* consumer,
+                     double time,
+                     ViewIdx view,
+                     unsigned int mipmapLevel,
+                     const RectI& roi,
+                     const ImageLayerDesc& layer)
+{
+    const EffectInstancePtr& input = args.processInput;
+    if (!input || !args.processContext || (layer.getNumComponents() == 0)) {
+        return ImagePtr();
+    }
+    InputContextScope scope(consumer, args.processContext);
+    InputContextArgs inputContext(consumer, input, -1, time, view);
+    EffectInstance::RenderRoIArgs inputArgs(time,
+                                            RenderScale::fromMipmapLevel(mipmapLevel),
+                                            mipmapLevel,
+                                            view,
+                                            false,
+                                            roi,
+                                            RectD(),
+                                            std::list<ImageLayerDesc>(1, layer),
+                                            eImageBitDepthFloat,
+                                            false,
+                                            consumer,
+                                            eStorageModeRAM,
+                                            time);
+    std::map<ImageLayerDesc, ImagePtr> images;
+    if (EffectInstance::renderInputOrTakeFromStore(input, -1, &inputArgs, &images, consumer, &inputContext) != EffectInstance::eRenderRoIRetCodeOk) {
+        return ImagePtr();
+    }
+    const std::map<ImageLayerDesc, ImagePtr>::const_iterator found = images.find(layer);
+
+    return (found != images.end()) ? found->second : (images.empty() ? ImagePtr() : images.begin()->second);
+}
 
 template <class K>
 std::shared_ptr<K>
@@ -1074,6 +1178,12 @@ knobChangesDisplay(const std::string& name)
     return (name == kViewerParamEnableGain) || (name == kViewerParamGain) || (name == kViewerParamEnableGamma) || (name == kViewerParamGamma) || (name == kViewerParamDisplay) || (name == kViewerParamView) || (name == kViewerParamLook);
 }
 
+bool
+knobChangesViewerProcess(const std::string& name)
+{
+    return (name == kViewerParamEnableViewerProcess) || (name == kViewerParamViewerProcess) || (name == kViewerParamProcessOutput) || (name == kViewerParamGainOrder);
+}
+
 // The label is rich text: once edited in the panel its lines sit inside a font tag, possibly
 // ahead of a custom-data tag, so the lock lines have to go inside those too.
 QString
@@ -1189,7 +1299,7 @@ ViewerInstance::initializeKnobs()
     k.enableGamma = enableGamma;
 
     KnobDoublePtr gamma = createViewerKnob<KnobDouble>(this, page, tr("Gamma"), kViewerParamGamma,
-                                                       tr("Gamma correction, applied after gain and before the display transform."));
+                                                       tr("Gamma correction, applied after the display transform."));
     gamma->setDefaultValue(1.);
     gamma->setMinimum(0.);
     gamma->setDisplayMinimum(0.);
@@ -1217,6 +1327,49 @@ ViewerInstance::initializeKnobs()
         menu->setMatchesExactID(true);
     }
     refreshDisplayTransformChoices();
+
+    KnobBoolPtr enableViewerProcess = createViewerKnob<KnobBool>(this, page, tr("Enable Viewer Process"), kViewerParamEnableViewerProcess,
+                                                                 tr("Shows the viewer's inputs through the chosen Viewer Process. Off shows them as "
+                                                                    "they are and keeps the choice."));
+    enableViewerProcess->setDefaultValue(true);
+    k.enableViewerProcess = enableViewerProcess;
+
+    KnobChoicePtr viewerProcess = createViewerKnob<KnobChoice>(this, page, tr("Viewer Process"), kViewerParamViewerProcess,
+                                                               tr("A group holding a ViewerProcessInput the viewer shows its inputs through, each side of a wipe "
+                                                                  "through its own: the group's output, with the ViewerProcessInput outputting the input. "
+                                                                  "Project Default follows the project's Viewer Process. A group that is gone or holds no "
+                                                                  "ViewerProcessInput is kept, shows the input as it is and raises a warning."));
+    viewerProcess->setMatchesExactID(true);
+    k.viewerProcess = viewerProcess;
+    refreshViewerProcessChoices();
+
+    createViewerKnob<KnobButton>(this, page, tr("New Viewer Process"), kViewerParamNewViewerProcess,
+                                 tr("Creates a group holding a ViewerProcessInput feeding its Output, selects it as the Viewer Process "
+                                    "and enables it."));
+
+    KnobChoicePtr processOutput = createViewerKnob<KnobChoice>(this, page, tr("Process Output"), kViewerParamProcessOutput,
+                                                               tr("What the Viewer Process outputs. Scene Linear: values the display and view transform. "
+                                                                  "Display Encoded: values ready for the display, shown without the display and view, "
+                                                                  "with Gamma still applied."));
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption(kViewerProcessOutputSceneLinear, tr("Scene Linear").toStdString(), tr("The display and view transform the process output.").toStdString()));
+        entries.push_back(ChoiceOption(kViewerProcessOutputDisplayEncoded, tr("Display Encoded").toStdString(), tr("The process output is shown as it is, before Gamma.").toStdString()));
+        processOutput->populateChoices(entries);
+    }
+    k.processOutput = processOutput;
+
+    KnobChoicePtr gainOrder = createViewerKnob<KnobChoice>(this, page, tr("Gain Order"), kViewerParamGainOrder,
+                                                           tr("Where Gain applies while a Viewer Process does. Before Process: to the input, so "
+                                                              "the process sees it and a Gain edit renders the process again. After Process: to "
+                                                              "the process output when it is drawn."));
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption(kViewerProcessGainBefore, tr("Before Process").toStdString(), tr("Gain applies to the input of the process.").toStdString()));
+        entries.push_back(ChoiceOption(kViewerProcessGainAfter, tr("After Process").toStdString(), tr("Gain applies to the output of the process.").toStdString()));
+        gainOrder->populateChoices(entries);
+    }
+    k.gainOrder = gainOrder;
 
     std::vector<ChoiceOption> channelEntries;
     channelEntries.push_back(ChoiceOption("Luminance", tr("Luminance").toStdString(), ""));
@@ -1703,6 +1856,33 @@ ViewerInstance::knobChanged(KnobI* k,
         if (view && view->isActiveEntryUnmatchedByEntries()) {
             selectDisplayTransformEntry(view, std::string());
         }
+    }
+    if (name == kViewerParamNewViewerProcess) {
+        const AppInstancePtr app = getApp();
+        const NodePtr group = ViewerProcess::createGroup(app, NodeCollectionPtr());
+        if (group) {
+            ViewerProcess::refreshAll(app);
+            // The button's undo step takes the group; the knobs join it only once claimed.
+            recordKnobEdit(_imp->knobs.viewerProcess.lock());
+            recordKnobEdit(_imp->knobs.enableViewerProcess.lock());
+            setViewerProcessChoice(group->getFullyQualifiedName());
+            setViewerProcessEnabled(true);
+        }
+
+        return true;
+    }
+    if (knobChangesViewerProcess(name)) {
+        refreshViewerProcessRegistration();
+        requestRenderFromKnob();
+
+        return true;
+    }
+    const bool gainKnob = (name == kViewerParamGain) || (name == kViewerParamEnableGain);
+    if (gainKnob && (getViewerProcessGainOrder() == ViewerProcess::eGainOrderBeforeProcess) && (isViewerProcessApplied(0) || isViewerProcessApplied(1))) {
+        // The gain is in the process context: only the process subgraph renders again.
+        requestRenderFromKnob();
+
+        return true;
     }
     if (knobChangesDisplay(name)) {
         redrawOrRenderForColorChange();
@@ -3442,7 +3622,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
                                              args.draftModeEnabled,
                                              RenderStatsPtr());
 
-    getInputDisplayContext(args.activeInputToRender, &args.activeInputContextKey);
+    resolveActiveInputContext(&args);
     std::optional<ViewerInputContextScope> inputContext(std::in_place, this, args, time, view);
     const EffectInstance::SupportsEnum supportsRS = args.activeInputToRender->supportsRenderScaleMaybe();
     args.activeInputHash = args.activeInputToRender->getRenderHash();
@@ -3475,7 +3655,12 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
     std::shared_ptr<FrameRequestMap> request = std::make_shared<FrameRequestMap>();
     const RectD canonicalRoi = roi.toCanonical(mipmapLevel, args.params->pixelAspectRatio, rod);
     inputContext.reset();
-    if (EffectInstance::computeRequestPass(time, view, mipmapLevel, canonicalRoi, getNode(), *request) == eStatusFailed) {
+    StatusEnum requestStatus;
+    {
+        ViewerRequestArgsScope requestArgs(&args);
+        requestStatus = EffectInstance::computeRequestPass(time, view, mipmapLevel, canonicalRoi, getNode(), *request);
+    }
+    if (requestStatus == eStatusFailed) {
         builder->addUnplacedGraph();
 
         return;
@@ -4055,7 +4240,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     // It is the hash the metadata read here belong to, so the PAR placing the tiles looked up
     // under it describes that same state.
     U64 activeInputHash = 0;
-    getInputDisplayContext(outArgs->activeInputToRender, &outArgs->activeInputContextKey);
+    resolveActiveInputContext(outArgs);
     ViewerInputContextScope inputContext(this, *outArgs, time, view);
     const NodeMetadataConstPtr activeInputMetadata = outArgs->activeInputToRender->getMetadata(time, view, &activeInputHash);
     outArgs->activeInputHash = activeInputHash ? activeInputHash : outArgs->activeInputToRender->getRenderHash();
@@ -4102,7 +4287,8 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
 
     // These are the user settings from the viewer UI
     outArgs->channels = getChannels(textureIndex);
-    outArgs->params->gain = getGain();
+    const bool gainInProcess = outArgs->processContext && (getViewerProcessGainOrder() == ViewerProcess::eGainOrderBeforeProcess);
+    outArgs->params->gain = gainInProcess ? 1. : getGain();
     outArgs->params->gamma = getGamma();
     {
         QMutexLocker locker(&_imp->viewerParamsMutex);
@@ -4112,7 +4298,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
         outArgs->isDoingPartialUpdates = _imp->isDoingPartialUpdates;
     }
 
-    outArgs->params->displayProcessor = getDisplayProcessor();
+    outArgs->params->displayProcessor = (outArgs->processContext && isViewerProcessDisplayEncoded()) ? ProjectColorManagement::getNoOpDisplayProcessor() : getResolvedDisplayProcessor();
 
     // Flag that we are going to render
     outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>(getNode(), abortInfo);
@@ -4378,7 +4564,8 @@ ViewerInstance::getViewerRoIAndTexture(const RectD& rod,
                          outArgs->params->layer,
                          outArgs->params->alphaLayer.getLayerID() + outArgs->params->alphaChannelName,
                          outArgs->params->depth == eImageBitDepthFloat,
-                         isDraftMode);
+                         isDraftMode,
+                         viewerProcessKey(*outArgs));
             if (recordLookup) {
                 lookup.settings = key;
                 lookup.tiles.push_back(it->rect);
@@ -5143,6 +5330,13 @@ ViewerInstance::appendNodeContentHash(ContentHasher& h) const
 {
     const NodePtr preview = getAppliedGeometryPaintPreview();
     h.appendU64(preview ? preview->getStoredContentHash() : 0);
+    // The Viewer Process knobs are hash-exempt like every viewer knob, yet choose what the
+    // textures hold.
+    const ViewerProcess::Resolved process = ViewerProcess::resolve(this);
+    h.appendString(process.root ? process.root->getFullyQualifiedName() : std::string());
+    h.appendU64(process.root ? process.root->getStoredContentHash() : 0);
+    h.appendU64(process.displayEncoded ? 1 : 0);
+    h.appendU64((U64)process.gainOrder);
     // Textures are keyed by this hash, and a node reading viewer.display changes what the viewer
     // shows without moving any hash of its own: only its inputs' viewer context keys tell.
     const int nInputs = getNInputs();
@@ -5199,6 +5393,14 @@ ViewerInstance::appendExtraHashSources(std::vector<NodePtr>* sources) const
 {
     if (const NodePtr preview = getAppliedGeometryPaintPreview()) {
         sources->push_back(preview);
+    }
+    NodePtr process;
+    {
+        std::lock_guard<std::mutex> k(_imp->viewerProcessMutex);
+        process = _imp->viewerProcessRegistered.lock();
+    }
+    if (process) {
+        sources->push_back(process);
     }
 }
 
@@ -5448,6 +5650,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
         StatusEnum stat;
         {
             const utilityProfile::Span pass("request_pass");
+            ViewerRequestArgsScope requestArgs(&inArgs);
             stat = EffectInstance::computeRequestPass(inArgs.params->time, view, inArgs.params->mipmapLevel, canonicalRoi, getNode(), *requestPassData);
         }
         if (stat == eStatusFailed) {
@@ -5761,6 +5964,10 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 }
                 assert(colorImage);
                 inArgs.params->colorImage = colorImage;
+                // A partial rect never replaces the pre-process image the viewer shows (see isPartialRect).
+                if (inArgs.processContext && inArgs.processInput && !inArgs.isDoingPartialUpdates) {
+                    inArgs.params->preProcessImage = fetchPreProcessImage(inArgs, this, inArgs.params->time, view, inArgs.params->mipmapLevel, splitRoi[rectIndex], inArgs.params->layer);
+                }
             }
             inArgs.params->refining = inArgs.params->abortInfo && inArgs.params->abortInfo->isRefining();
             noteRefinementProgress(getRefinementSource(inArgs.activeInputToRender, inArgs.params->abortInfo), inArgs.params.get());
@@ -5853,7 +6060,8 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                              inArgs.params->layer,
                                              inArgs.params->alphaLayer.getLayerID() + inArgs.params->alphaChannelName,
                                              inArgs.params->depth == eImageBitDepthFloat,
-                                             inArgs.draftModeEnabled);
+                                             inArgs.draftModeEnabled,
+                                             viewerProcessKey(inArgs));
                     cacheTile.rectRounded = it->rectRounded;
                     updateParams->deviceCacheTiles.push_back(cacheTile);
                 }
@@ -6033,7 +6241,8 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                  inArgs.params->layer,
                                  inArgs.params->alphaLayer.getLayerID() + inArgs.params->alphaChannelName,
                                  inArgs.params->depth == eImageBitDepthFloat,
-                                 inArgs.draftModeEnabled);
+                                 inArgs.draftModeEnabled,
+                                 viewerProcessKey(inArgs));
 
                     FrameParamsPtr cachedFrameParams( new FrameParams(bounds , key.getBitDepth(), tileBounds, ImagePtr() ) );
                     bool cached = appPTR->getTextureOrCreate(key, cachedFrameParams, &entryLocker, &it->cachedData);
@@ -6070,6 +6279,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
 
                 if (it->cachedData) {
                     it->cachedData->setInternalImage(colorImage);
+                    it->cachedData->setPreProcessImage(inArgs.params->preProcessImage);
                 }
             }
         } // !useTextureCache
@@ -7563,6 +7773,13 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
     if (!params->isPartialRect) {
         viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
         showRefinementOverlay(*params);
+        ImagePtr preProcess = params->preProcessImage;
+        if (!preProcess && firstTile.cachedData) {
+            preProcess = firstTile.cachedData->getPreProcessImage();
+        }
+        if ((params->textureIndex == 0) || (params->textureIndex == 1)) {
+            preProcessImages[params->textureIndex] = preProcess;
+        }
     }
     viewer->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
 
@@ -7836,6 +8053,12 @@ ViewerInstance::onGainChanged(double exp)
         if (exp != 1.) {
             gain->setValue(std::log2(exp));
         }
+    }
+    if ((getViewerProcessGainOrder() == ViewerProcess::eGainOrderBeforeProcess) && (isViewerProcessApplied(0) || isViewerProcessApplied(1))) {
+        // The gain is in the process context: only the process subgraph renders again.
+        requestRenderFromKnob();
+
+        return;
     }
     redrawOrRenderForColorChange();
 }
@@ -8339,7 +8562,17 @@ ViewerInstance::fillUnsetUserRoI()
 }
 
 ProjectColorManagement::DisplayProcessorPtr
-ViewerInstance::getDisplayProcessor() const
+ViewerInstance::getDisplayProcessor(int textureIndex) const
+{
+    if (isViewerProcessDisplayEncoded() && isViewerProcessApplied(textureIndex)) {
+        return ProjectColorManagement::getNoOpDisplayProcessor();
+    }
+
+    return getResolvedDisplayProcessor();
+}
+
+ProjectColorManagement::DisplayProcessorPtr
+ViewerInstance::getResolvedDisplayProcessor() const
 {
     AppInstancePtr app = getApp();
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
@@ -8351,6 +8584,271 @@ ViewerInstance::getDisplayProcessor() const
     getResolvedDisplayTransform(&display, &view, &look);
 
     return colorManagement->getDisplayProcessor(project->getWorkingColorSpace(), display, view, look);
+}
+
+namespace {
+
+std::string
+activeEntryId(const KnobChoicePtr& knob)
+{
+    return knob ? knob->getActiveEntry().id : std::string();
+}
+
+} // namespace
+
+double
+ViewerInstance::getDisplayGain(int textureIndex) const
+{
+    if ((getViewerProcessGainOrder() == ViewerProcess::eGainOrderBeforeProcess) && isViewerProcessApplied(textureIndex)) {
+        return 1.;
+    }
+
+    return getGain();
+}
+
+std::string
+ViewerInstance::getViewerProcessChoice() const
+{
+    const std::string id = activeEntryId(_imp->knobs.viewerProcess.lock());
+
+    return id.empty() ? std::string(kViewerProcessChoiceProjectDefault) : id;
+}
+
+void
+ViewerInstance::setViewerProcessChoice(const std::string& choice)
+{
+    selectDisplayTransformEntry(_imp->knobs.viewerProcess.lock(), choice);
+}
+
+bool
+ViewerInstance::isViewerProcessEnabled() const
+{
+    const KnobBoolPtr knob = _imp->knobs.enableViewerProcess.lock();
+
+    return !knob || knob->getValue();
+}
+
+void
+ViewerInstance::setViewerProcessEnabled(bool enabled)
+{
+    const KnobBoolPtr knob = _imp->knobs.enableViewerProcess.lock();
+    if (knob && (knob->getValue() != enabled)) {
+        knob->setValue(enabled);
+    }
+}
+
+bool
+ViewerInstance::isViewerProcessDisplayEncoded() const
+{
+    return activeEntryId(_imp->knobs.processOutput.lock()) == kViewerProcessOutputDisplayEncoded;
+}
+
+ViewerProcess::GainOrderEnum
+ViewerInstance::getViewerProcessGainOrder() const
+{
+    return (activeEntryId(_imp->knobs.gainOrder.lock()) == kViewerProcessGainAfter) ? ViewerProcess::eGainOrderAfterProcess : ViewerProcess::eGainOrderBeforeProcess;
+}
+
+void
+ViewerInstance::setViewerProcessDisplayEncoded(bool encoded)
+{
+    selectDisplayTransformEntry(_imp->knobs.processOutput.lock(), encoded ? kViewerProcessOutputDisplayEncoded : kViewerProcessOutputSceneLinear);
+}
+
+void
+ViewerInstance::setViewerProcessGainOrder(ViewerProcess::GainOrderEnum order)
+{
+    selectDisplayTransformEntry(_imp->knobs.gainOrder.lock(), (order == ViewerProcess::eGainOrderAfterProcess) ? kViewerProcessGainAfter : kViewerProcessGainBefore);
+}
+
+void
+ViewerInstance::refreshViewerProcessChoices()
+{
+    if (KnobChoicePtr knob = _imp->knobs.viewerProcess.lock()) {
+        knob->populateChoices(ViewerProcess::choiceOptions(getApp(), true));
+    }
+    refreshViewerProcessRegistration();
+}
+
+void
+ViewerInstance::onProjectViewerProcessChanged()
+{
+    if (getViewerProcessChoice() != kViewerProcessChoiceProjectDefault) {
+        return;
+    }
+    refreshViewerProcessRegistration();
+    requestRenderFromKnob();
+}
+
+bool
+ViewerInstance::isViewerProcessApplied(int textureIndex) const
+{
+    int a = -1, b = -1;
+    getActiveInputs(a, b);
+    const int inputNb = (textureIndex == 0) ? a : b;
+    const EffectInstancePtr input = (inputNb >= 0) ? getInput(inputNb) : EffectInstancePtr();
+    if (!input || (getInputDataKindForTexture(textureIndex) != eDataKindImage) || input->producesDeepData()) {
+        return false;
+    }
+    if ((textureIndex == 0) && (getActiveInputDisplay() != eActiveDisplayImage)) {
+        return false;
+    }
+    const EffectInstancePtr nearest = input->getNearestNonDisabled(getCurrentTime());
+
+    return nearest && ViewerProcess::canProcess(ViewerProcess::resolve(this), nearest->getNode());
+}
+
+bool
+ViewerInstance::getViewerProcessRender(const EffectInstancePtr& input,
+                                       EffectInstancePtr* root,
+                                       RenderContextPtr* context) const
+{
+    root->reset();
+    context->reset();
+    if (!input || !input->getNode()) {
+        return false;
+    }
+    const ViewerProcess::Resolved resolved = ViewerProcess::resolve(this);
+    if (!ViewerProcess::canProcess(resolved, input->getNode())) {
+        return false;
+    }
+    const EffectInstancePtr rootEffect = resolved.root->getEffectInstance();
+    if (!rootEffect) {
+        return false;
+    }
+    // The input's hash under the context the viewer would request it under, so the process is
+    // keyed by what the input shows.
+    U64 inputKey = 0;
+    getInputDisplayContext(input, &inputKey);
+    const U64 inputHash = mixRenderContextKey(input->getHash(), inputKey);
+    const RenderContextPtr base = viewerDisplayHasReaders() ? withViewerDisplay(RenderContextPtr()) : RenderContextPtr();
+    const double gain = getGain();
+    const bool applyGain = (resolved.gainOrder == ViewerProcess::eGainOrderBeforeProcess) && (gain != 1.);
+    *context = ViewerProcess::buildRenderContext(base, input->getNode(), inputHash, applyGain, gain);
+    *root = rootEffect;
+
+    return true;
+}
+
+std::string
+ViewerInstance::getViewerProcessWarning() const
+{
+    const ViewerProcess::Resolved resolved = ViewerProcess::resolve(this);
+    if (!resolved.missing) {
+        return std::string();
+    }
+
+    return tr("The Viewer Process %1 is gone, holds no ViewerProcessInput or feeds nothing to its Output: the viewer shows its inputs without it.")
+        .arg(QString::fromUtf8(resolved.name.c_str()))
+        .toStdString();
+}
+
+void
+ViewerInstance::resolveActiveInputContext(ViewerArgs* args) const
+{
+    if (args->processInput) {
+        args->activeInputToRender = args->processInput;
+    }
+    args->processInput.reset();
+    args->processContext.reset();
+    args->activeInputContextKey = 0;
+    const bool image = args->activeInputToRender && !args->deepUpstream && !args->rawUpstream && !args->sceneUpstream && !args->geometryUpstream && !args->displaySource;
+    EffectInstancePtr root;
+    RenderContextPtr context;
+    if (image && getViewerProcessRender(args->activeInputToRender, &root, &context)) {
+        args->processInput = args->activeInputToRender;
+        args->processContext = context;
+        args->activeInputToRender = root;
+        args->activeInputContextKey = restrictContextToNode(context, root->getNode(), 0);
+
+        return;
+    }
+    getInputDisplayContext(args->activeInputToRender, &args->activeInputContextKey);
+}
+
+void
+ViewerInstance::refreshViewerProcessRegistration()
+{
+    const NodePtr self = getNode();
+    const ViewerProcess::Resolved resolved = ViewerProcess::resolve(this);
+    const NodeGroupPtr group = resolved.group ? std::dynamic_pointer_cast<NodeGroup>(resolved.group->getEffectInstance()) : NodeGroupPtr();
+    const NodePtr output = group ? group->getOutputNode(false) : NodePtr();
+    NodePtr previous;
+    {
+        std::lock_guard<std::mutex> k(_imp->viewerProcessMutex);
+        previous = _imp->viewerProcessRegistered.lock();
+        _imp->viewerProcessRegistered = output;
+    }
+    if (previous && (previous != output) && self) {
+        previous->removeOffGraphViewer(self.get());
+    }
+    // An edit inside the group reaches its Output, and so this viewer, as one upstream of an input would.
+    if (output && (output != previous)) {
+        output->addOffGraphViewer(self);
+    }
+    if (self) {
+        self->markHashDirty();
+    }
+    Q_EMIT viewerProcessChanged();
+}
+
+void
+ViewerInstance::getContextNodeRequests(double time,
+                                       ViewIdx view,
+                                       const RenderContextPtr& /*context*/,
+                                       const RectD& roi,
+                                       std::vector<ContextNodeRequest>* requests) const
+{
+    std::vector<std::pair<EffectInstancePtr, RenderContextPtr>> roots;
+    if (tViewerRequestArgs) {
+        if (tViewerRequestArgs->processContext && tViewerRequestArgs->activeInputToRender) {
+            roots.push_back(std::make_pair(tViewerRequestArgs->activeInputToRender, tViewerRequestArgs->processContext));
+        }
+    } else {
+        int a = -1, b = -1;
+        getActiveInputs(a, b);
+        const int inputs[2] = { a, b };
+        for (int i = 0; i < 2; ++i) {
+            const EffectInstancePtr input = (inputs[i] >= 0) ? getInput(inputs[i]) : EffectInstancePtr();
+            if (!input || (getInputDataKindForTexture(i) != eDataKindImage) || input->producesDeepData()) {
+                continue;
+            }
+            EffectInstancePtr root;
+            RenderContextPtr processContext;
+            if (getViewerProcessRender(input->getNearestNonDisabled(time), &root, &processContext)) {
+                roots.push_back(std::make_pair(root, processContext));
+            }
+        }
+    }
+    for (const std::pair<EffectInstancePtr, RenderContextPtr>& root : roots) {
+        ContextNodeRequest request;
+        request.node = root.first->getNode();
+        request.context = root.second;
+        request.time = time;
+        request.view = view;
+        request.roi = roi;
+        {
+            ActionContextScope actions(true, root.second);
+            const NodeMetadataConstPtr metadata = root.first->getRenderMetadata(time, view);
+            if (metadata) {
+                ImageLayerDesc layer, pairedLayer;
+                getLayersFromMetadata(*metadata, -1, &layer, &pairedLayer);
+                if (layer.getNumComponents() > 0) {
+                    request.comps.push_back(layer);
+                }
+            }
+        }
+        requests->push_back(request);
+    }
+}
+
+void
+ViewerInstance::appendExtraRenderTreeNodes(std::vector<NodePtr>* nodes) const
+{
+    const ViewerProcess::Resolved resolved = ViewerProcess::resolve(this);
+    if (resolved.root) {
+        nodes->push_back(resolved.root);
+    }
 }
 
 double

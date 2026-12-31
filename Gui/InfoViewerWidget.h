@@ -77,9 +77,9 @@ public:
 
     /**
      * @brief Marks the RGBA values as read from the viewed node's input ("in") or from its
-     * output ("out").
+     * output ("out"), and, with beforeProcess, as read before the Viewer Process.
      **/
-    void setColorSource(bool fromInput);
+    void setColorSource(bool fromInput, bool beforeProcess = false);
 
     void setMousePos(QPoint p);
 

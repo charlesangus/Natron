@@ -32,6 +32,11 @@
 #   BENCH_SETTINGS          free text recorded as "settings", the --setting flags the run was given
 #   BENCH_LABEL             free text recorded as "label"
 #   BENCH_OUT               JSON-lines file the record is appended to
+#   BENCH_ROTO_LOOP         later | edit_color | edit_grade: after the normal run, keep repeating that case for
+#                           BENCH_ROTO_LOOP_S seconds (default 60) so a sampler has time to attach. later renders
+#                           ever newer frames (BENCH_FRAMES+1, +2, ...), edit_color changes item 0's colour to a new
+#                           value, edit_grade the Grade's multiply, each before re-rendering frame BENCH_FRAMES.
+#   BENCH_ROTO_LOOP_READY   file that gets this process's pid when the loop starts (a sampler waits for it)
 #   NATRON_ROTO_RENDER_PROFILE  path of the per-stage profile; a profiled run is slower, so do not
 #                           compare its times with an unprofiled one
 #
@@ -296,6 +301,31 @@ def main():
     param(grade, "multiply").set(1.25, 1.0, 1.0, 1.0)
     edit_grade = render.frame(FRAMES)
 
+    loop = os.environ.get("BENCH_ROTO_LOOP", "")
+    loop_times = []
+    if loop:
+        if loop not in ("later", "edit_color", "edit_grade"):
+            raise RuntimeError("BENCH_ROTO_LOOP must be later, edit_color or edit_grade, not %s" % loop)
+        ready = os.environ.get("BENCH_ROTO_LOOP_READY", "")
+        if ready:
+            with open(ready, "w") as f:
+                f.write("%d\n" % os.getpid())
+        end = time.perf_counter() + float(os.environ.get("BENCH_ROTO_LOOP_S", "60"))
+        i = 0
+        while time.perf_counter() < end:
+            i += 1
+            phase = (i * 0.6180339887) % 1.0
+            if loop == "later":
+                t = FRAMES + i
+            else:
+                t = FRAMES
+                if loop == "edit_color":
+                    set_color(items[0], 0.1 + 0.8 * phase)
+                else:
+                    param(grade, "multiply").set(1.0 + 0.5 * phase, 1.0, 1.0, 1.0)
+            loop_times.append(render.frame(t))
+        log("loop %s: %d renders, median %.4fs" % (loop, len(loop_times), statistics.median(loop_times) if loop_times else -1))
+
     result = {
         "bench": "roto_render", "topo": topo, "n": N, "res": RES, "named": None, "settings": SETTINGS,
         "label": LABEL, "node": node, "source": SOURCE, "motion": motion, "feather": feather,
@@ -309,6 +339,7 @@ def main():
         "edit_grade_s": round(edit_grade, 5),
         "frames_s": [round(v, 5) for v in frames],
         "rss_before_mb": rss_before, "rss_peak_mb": vm("VmHWM"), "cpus": os.cpu_count(),
+        "loop": loop or None, "loop_frames_s": [round(v, 5) for v in loop_times] if loop else None,
         "profiled": bool(os.environ.get("NATRON_ROTO_RENDER_PROFILE")),
     }
     line = json.dumps(result)

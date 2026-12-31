@@ -55,7 +55,7 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 
 ## Phase 1014.2: Render parity for Storm and MoonRay
 
-- [ ] M1014.P2.T1 — Render tests compare the hue with the working-space Planck colour
+- [x] M1014.P2.T1 — Render tests compare the hue with the working-space Planck colour
   - files: Tests/Scene/USDVolumeMaterial_Test.cpp (USDVolumeMaterialStorm ~1614), Tests/Scene/MoonRayVdbMapRender_Test.cpp (~664)
   - approach: Run the existing BrightensAndWhitens loops in ACEScg and Linear Rec.709 (INSTANTIATE_TEST_CASE_P or two TEST_Fs). Weight luminance with getWorkingLuma, not hard-coded Rec.709 weights. Add b/r and g/r checks against the working-space expected colour within 5%.
   - verify: USDVolumeMaterialStorm and MoonRayVdbMapRender pass in both spaces; reverting T2/T3 locally fails the ACEScg case.
@@ -81,7 +81,7 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 
 ## Phase 1014.4: Documentation
 
-- [ ] M1014.P4.T1 — Tooltip says the Planck colour is in the working space
+- [x] M1014.P4.T1 — Tooltip says the Planck colour is in the working space
   - files: Engine/Nodes/Scene/USDVolumeMaterial.cpp (~538-542)
   - approach: Replace "Unlike the other colours ... only while that is linear Rec.709." with "Like the other colours of this node, the Planck colour is in the project working space; a working space with no linear matrix to CIE XYZ, such as a log one, gives linear Rec.709 and a warning." No other edits.
   - verify: the string compiles; clang-format clean.
@@ -94,3 +94,4 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 - 2026-12-31 (natron-executor-7) — Elaborated by an opus consultant. Relevant decisions: DECISIONS/2026-10-02-project-ocio-full-replacement.md, 2026-08-31-aces-via-ocio-builtin-config.md. Phase 1014.3 waits on Q1; a pin bump that changes Cycles' colorspace.cpp would silently break option A, which P3.T3's render test catches.
 - 2026-12-31 (natron-executor-7) — P1.T1 0442db0367 (milestone/m1014-blackbody-colour-in-the-working-space): fixture USDVolumeMaterialBlackbodySpaceTest, 4 tests; uncompiled, the phase builds once.
 - 2026-12-31 (natron-executor-7) — P1.T2+T3 7bd4d45cee: getBlackbodyEmission(kelvin, xyzToWorking) clamps after the conversion, as the edge case says; T1's expected colour and TheBlackbodyIsAuthoredForMoonRay now follow that (T1 clamped in Rec.709 first, and its exact Rec.709 matrix was 1.6e-4 off the node's rounded constants). Storm uses three row dot products rather than a mat3. Re-author path confirmed by reading: the pushed hidden knobs evaluate and dirty the hash. Uncompiled.
+- 2026-12-31 (natron-executor-7) — P2.T1+P4.T1 1b8717fe8a: Storm and MoonRay render loops in both working spaces (new MoonRay fixture MoonRayVdbMapRenderBlackbodyTest), getWorkingLuma weights, g/r and b/r within 5% (unmeasured). Tooltip and docs keep a Cycles caveat until Phase 1014.3. Uncompiled.

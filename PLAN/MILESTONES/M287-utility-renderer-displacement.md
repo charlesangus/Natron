@@ -49,7 +49,7 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
   - approach: Add `displacement` (constant) and `displacementTexture` (an index into textureRefs) as fields, not a kernel slot, so `Kernels/UtilityTypes.slang` is untouched. Read them from the UsdPreviewSurface at the displacement terminal, reusing the texture/parseSt path. Drop `displacement` from `kPreviewOtherInputs` (`UtilityMaterial.cpp:221`). Its st primvar joins the one-primvar check.
   - verify: gtests cover the constant, a texture ref (channel, scale, bias, wrap, transform), a surface-only network giving 0, and a second st primvar making the material unsupported.
   - size: M
-- [ ] M287.P1.T2 — Add a host texture sampler and per-image channel range
+- [x] M287.P1.T2 — Add a host texture sampler and per-image channel range (317497b187; built with the phase gate)
   - files: `Engine/Nodes/Scene/Utility/UtilityTextures.{h,cpp}`, `Tests/Scene/NatronUtilityTexelTable_Test.cpp`
   - approach: Port `sampleBinding` from `Kernels/Texture.slang:43-154` (transformSt, wrap modes, UDIM tile, trilinear over `mips()`, channel select, scale/bias, fallback) to C++. `utilityConvertTexels` records per-channel min/max, and a helper returns |scale·v+bias| bounds per ref.
   - verify: textures generated in the test check exact texels, each wrap mode, the UDIM tile choice, the mip level against footprint, and range bounds.
@@ -114,3 +114,4 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
 - Branch M287 from feature/f57-utility-renderer-batch after M671 - MikkTSpace Normal Map Decoding merges there; both edit `UtilityMesh.{h,cpp}`.
 - Risk to check in P3.T5: authoring `outputs:displacement` may change Storm's viewer. Hydra Cycles drops UsdPreviewSurface displacement (`build/forks/cycles/src/hydra/material.cpp` ~:226-230).
 - P1.T1: `UtilityMaterialDesc::displacement` (float) and `displacementTexture` (textureRefs index, -1 = none, overrides the constant), from the `displacement` terminal's UsdPreviewSurface. A non-UsdPreviewSurface shader at that terminal is unsupported. The surface shader's own `inputs:displacement` is skipped explicitly, so a surface-only network gives 0.
+- P1.T2: `utilitySampleTexture(ref, asset, uv, footprint)` mirrors the kernel's `sampleBinding` (`uv` already through `utilityTransformSt`); `utilityTextureOutputBound(ref, asset)` gives a per-output-channel |scale·v+bias| bound (it includes the fallback for UDIM or a missing asset, and 0 for black wrap); `UtilityTextureImage::channelMin/Max`.

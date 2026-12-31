@@ -22,9 +22,16 @@
 
   ctest-costs.py budget (--build-dir DIR | --labels-json FILE) --log LOG
                          [--seconds 60] [--label heavy] [--note-seconds 20]
-      Reads a ctest log and exits 1 when a Passed test without --label took
-      longer than --seconds. Failed and timed-out tests are skipped, since
-      they already fail the job. A test is judged by its first result line,
+                         [--costs Tests/ctest-costs.tsv] [--baseline 1.3]
+                         [--no-scale]
+      Reads a ctest log and exits 1 when a test without --label took longer
+      than --seconds times the runner's slowdown. The slowdown is the summed
+      log time of the Passed tests that are also in --costs over their summed
+      table cost, divided by --baseline and never below 1; per-test times are
+      used rather than the ctest wall time, which depends on -j. A missing
+      table, or one covering under half of the log's Passed tests, leaves the
+      slowdown at 1 and the report says so. --no-scale skips the scaling.
+      Failed and timed-out tests are skipped, since they already fail the job. A test is judged by its first result line,
       the parallel run, not a later serial re-run. Labels come from
       `ctest --show-only=json-v1` in --build-dir, or from a saved copy of that
       output given as --labels-json. Prints the violations slowest first, a
@@ -50,6 +57,7 @@ TOTAL_RE = re.compile(r"^\s*Total Tests:\s*(\d+)\s*$")
 
 PASSED_RE = re.compile(r"\sPassed\s+[0-9.]+\s+sec")
 SLOWEST_COUNT = 10
+MIN_COST_COVERAGE = 0.5
 
 SHARD_LOG_RE = re.compile(r"^ctest-shard\d+\.log$")
 
@@ -242,6 +250,28 @@ def cmd_costdata(args):
     return 0
 
 
+def runner_slowdown(results, costs_path, baseline):
+    """(slowdown, description, detail or None) of this run against the cost table."""
+    try:
+        costs = load_costs(costs_path)
+    except OSError as error:
+        return 1.0, "not scaled, cannot read the cost table %s (%s)" % (
+            costs_path, error.strerror), None
+    passed = [name for name, (_seconds, ok) in results.items() if ok]
+    both = [name for name in passed if name in costs]
+    expected = sum(costs[name] for name in both)
+    if not passed or len(both) < MIN_COST_COVERAGE * len(passed) or expected <= 0:
+        return 1.0, "not scaled, the cost table %s covers %d of %d passed tests" % (
+            costs_path, len(both), len(passed)), None
+    ratio = sum(results[name][0] for name in both) / expected
+    slowdown = max(1.0, ratio / baseline)
+    scaling = ("runner %.2fx the cost table, %.2fx after the %gx debug baseline"
+               % (ratio, slowdown, baseline))
+    detail = ("%d tests compared, %.0f s against %.0f s"
+              % (len(both), ratio * expected, expected))
+    return slowdown, scaling, detail
+
+
 def cmd_budget(args):
     try:
         if args.labels_json:
@@ -265,14 +295,21 @@ def cmd_budget(args):
     # there and passed the serial re-run is judged by its parallel time. A test
     # missing from the listing is judged as not heavy.
     unlisted = sorted(name for name in results if name not in labels)
+    if args.no_scale:
+        slowdown, scaling, detail = 1.0, "not scaled, --no-scale", None
+    else:
+        slowdown, scaling, detail = runner_slowdown(results, args.costs, args.baseline)
+    limit = args.seconds * slowdown
     over = sorted(((seconds, name) for name, (seconds, _ok) in judged.items()
-                   if args.label not in labels.get(name, ()) and seconds > args.seconds),
+                   if args.label not in labels.get(name, ()) and seconds > limit),
                   key=lambda item: (-item[0], item[1]))
     leave = sorted(((seconds, name) for name, (seconds, ok) in judged.items()
                     if ok and args.label in labels.get(name, ()) and seconds < args.note_seconds),
                    key=lambda item: (item[0], item[1]))
-    print("Test time budget: %d s per test not labelled '%s' (%d tests checked)"
-          % (args.seconds, args.label, len(judged)))
+    print("Test time budget: %s, budget %.0f s per test not labelled '%s' (%g s base; %s"
+          "%d tests checked)"
+          % (scaling, limit, args.label, args.seconds, detail + "; " if detail else "",
+             len(judged)))
     if over:
         print()
         print("%d test(s) over the budget, slowest first:" % len(over))
@@ -294,8 +331,9 @@ def cmd_budget(args):
               % (len(unlisted), args.label, ", ".join(unlisted)))
     for seconds, name in over:
         ok = results[name][1]
-        print("::error::Test over the time budget: %s%s"
-              % (name, "" if ok else " (failed in the parallel run, passed only on the re-run)"),
+        print("::error::Test over the time budget: %s, %.2f s against %.2f s%s"
+              % (name, seconds, limit,
+                 "" if ok else " (failed in the parallel run, passed only on the re-run)"),
               file=sys.stderr)
     print()
     print("%d slowest tests:" % SLOWEST_COUNT)
@@ -335,6 +373,11 @@ def main():
     budget.add_argument("--seconds", type=float, default=60)
     budget.add_argument("--label", default="heavy")
     budget.add_argument("--note-seconds", type=float, default=20)
+    budget.add_argument("--costs", default="Tests/ctest-costs.tsv")
+    # The cost table comes from NDEBUG remote-gate shards; a normal PR debug
+    # leg runs about 1.3x their per-test times.
+    budget.add_argument("--baseline", type=float, default=1.3)
+    budget.add_argument("--no-scale", action="store_true")
     budget.set_defaults(func=cmd_budget)
     args = parser.parse_args()
     return args.func(args)

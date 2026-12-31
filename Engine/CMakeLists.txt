@@ -449,6 +449,16 @@ configure_file(${NatronEngine_LENS_PLUGINFO} ${CMAKE_BINARY_DIR}/Resources/usd/n
 configure_file(${NatronEngine_LENS_SCHEMA} ${CMAKE_BINARY_DIR}/Resources/usd/natronLens/generatedSchema.usda COPYONLY)
 install(FILES ${NatronEngine_LENS_PLUGINFO} ${NatronEngine_LENS_SCHEMA} DESTINATION Resources/usd/natronLens)
 
+# The constant white latlong Storm is given for a dome light with no texture file, read at run time
+# from <bin>/../Resources/storm (StormDomeLightFilter::whiteEnvironmentPath). An 8x4 Radiance image
+# whose every texel is RGBE (128, 128, 128, 129), exactly 1; written here rather than kept as a
+# binary in the repository. The staging copy keeps the installed file's time unless its bytes change.
+string(ASCII 128 128 128 129 _natron_white_texel)
+string(REPEAT "${_natron_white_texel}" 32 _natron_white_texels)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/whiteDome.hdr.staging "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n${_natron_white_texels}")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/whiteDome.hdr.staging ${CMAKE_BINARY_DIR}/Resources/storm/whiteDome.hdr COPYONLY)
+install(FILES ${CMAKE_BINARY_DIR}/Resources/storm/whiteDome.hdr DESTINATION Resources/storm)
+
 # Serves live textures to OIIO in the Cycles delegate and in MoonRay's execComp, found at run time from
 # <bin>/../lib/oiio (SceneCaches::registerLiveTextures). A separate library as execComp loads it too.
 # Not named "natron": OIIO's EXR writer drops metadata prefixed with a format's name, natron:outputHash

@@ -314,6 +314,12 @@ if(_natron_found)
     set_tests_properties(USDOpenPBRRenderStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
 
+# The Storm untextured dome suite renders through a GL context and would otherwise pass by skipping.
+_natron_registered_suites(_natron_found StormDomeLight)
+if(_natron_found)
+    set_tests_properties(StormDomeLight PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+endif()
+
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)

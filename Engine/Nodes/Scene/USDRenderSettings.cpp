@@ -95,6 +95,8 @@ USDRenderSettings::initializeKnobs()
                               "chosen, a USDRender using the prim fails, its error saying the prim names no camera to "
                               "render through, until one is chosen."));
     camera->setAnimationEnabled(false);
+    // Choosing the camera already showing renders again, as an explicit pick.
+    camera->setNotifiesOnReselect(true);
     page->addKnob(camera);
     _camera = camera;
 
@@ -495,32 +497,35 @@ USDRenderSettings::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
     if (!camera) {
         return false;
     }
-    const SceneMenuJob::Result result = job->getResult();
-    std::vector<ChoiceOption> options;
-    if (!result.lists.empty()) {
-        for (const std::string& path : result.lists[0]) {
-            options.push_back(ChoiceOption(path, path, ""));
-        }
-    }
-    if (result.unsearched > 0) {
-        options.push_back(makeSceneUnsearchedOption(result.unsearched, job->hasNoViewer()));
-    }
-    // Repopulating an unchanged menu would move the hash and come back here.
-    const std::vector<ChoiceOption> current = camera->getEntries_mt_safe();
-    bool same = current.size() == options.size();
-    for (std::size_t i = 0; same && (i < options.size()); ++i) {
-        same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
-    }
-    if (!same) {
-        camera->populateChoices(options);
-    }
-    // A menu holding only the note lands on it; once cameras are listed the first is chosen, as
-    // it is when nothing was chosen.
-    if (!options.empty() && !isSceneUnsearchedOption(options[0].id) && isSceneUnsearchedOption(camera->getActiveEntry().id)) {
-        camera->setValue(0);
-    }
 
-    return true;
+    return SceneNodeAuthoring::applyMenuChoices(this, std::vector<KnobChoicePtr>(1, camera), [&job, &camera]() {
+        const SceneMenuJob::Result result = job->getResult();
+        std::vector<ChoiceOption> options;
+        if (!result.lists.empty()) {
+            for (const std::string& path : result.lists[0]) {
+                options.push_back(ChoiceOption(path, path, ""));
+            }
+        }
+        if (result.unsearched > 0) {
+            options.push_back(makeSceneUnsearchedOption(result.unsearched, job->hasNoViewer()));
+        }
+        // Repopulating an unchanged menu would move the hash and come back here.
+        const std::vector<ChoiceOption> current = camera->getEntries_mt_safe();
+        bool same = current.size() == options.size();
+        for (std::size_t i = 0; same && (i < options.size()); ++i) {
+            same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
+        }
+        if (!same) {
+            camera->populateChoices(options);
+        }
+        // A menu holding only the note lands on it; once cameras are listed the first is chosen, as
+        // it is when nothing was chosen.
+        if (!options.empty() && !isSceneUnsearchedOption(options[0].id) && isSceneUnsearchedOption(camera->getActiveEntry().id)) {
+            camera->setValue(0);
+        }
+
+        return true;
+    });
 }
 
 namespace {

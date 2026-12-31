@@ -131,7 +131,8 @@ public:
 
     /**
      * @brief Fills the camera menu from job, unless a later refresh superseded it or it is not
-     * done. Returns whether it did. Main thread.
+     * done, and evaluates the node when that moves the chosen camera
+     * (SceneNodeAuthoring::applyMenuChoices()). Returns whether it did. Main thread.
      **/
     bool applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job);
 

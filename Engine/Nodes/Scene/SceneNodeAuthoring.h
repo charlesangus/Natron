@@ -547,6 +547,17 @@ std::size_t countMenuUnsearched(const PXR_NS::UsdStageRefPtr& stage,
                                 const SceneEvaluationContext& context);
 
 /**
+ * @brief Runs apply, which fills choices from a menu refresh's result, and returns what it
+ * returns. When that leaves any of choices on another entry than before, marks effect's hash
+ * dirty and evaluates it (incrHashAndEvaluate()): a refresh ends after the render its topology
+ * change asked for, so only another render uses the choice it settled. New entries that keep
+ * every choice where it was evaluate nothing. Main thread, never from inside a hash recompute.
+ **/
+bool applyMenuChoices(EffectInstance* effect,
+                      const std::vector<KnobChoicePtr>& choices,
+                      const std::function<bool()>& apply);
+
+/**
  * @brief The context a camera input that is read but not composed into the output is evaluated
  * on: only the payloads on the way to cameraPath, whatever ctx loads, so that no load of the
  * output reaches it. ctx itself when cameraPath is not an absolute prim path, as when the first

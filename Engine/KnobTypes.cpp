@@ -1344,7 +1344,12 @@ KnobChoice::setValueFromID(const std::string & value,
     // index is marked by setValue() after its store, and a queued one when it is dequeued.
     KnobHelper::ValueChangedReturnCodeEnum ret = eValueChangedReturnCodeNothingChanged;
     if (i >= 0) {
-        ret = setValue(i, ViewIdx(0), dimension, turnOffAutoKeying);
+        if (!entryChanged && _notifiesOnReselect && (i == getValue())) {
+            KeyFrame k;
+            ret = setValue(i, ViewIdx(0), dimension, eValueChangedReasonNatronInternalEdited, turnOffAutoKeying ? NULL : &k, true);
+        } else {
+            ret = setValue(i, ViewIdx(0), dimension, turnOffAutoKeying);
+        }
     }
     if (entryChanged && (ret == eValueChangedReturnCodeNothingChanged)) {
         invalidateContentHash();

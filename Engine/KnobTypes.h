@@ -862,8 +862,9 @@ public:
 
     /**
      * @brief When set, the user picking the entry that is already selected still calls
-     * knobChanged, as a user edit. For a menu that stands for state it does not hold itself,
-     * such as whether the user chose its value at all.
+     * knobChanged, as a user edit, and setValueFromID() naming it does too, as an internal
+     * edit. For a menu that stands for state it does not hold itself, such as whether the user
+     * chose its value at all.
      **/
     void setNotifiesOnReselect(bool notifies)
     {

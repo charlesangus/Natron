@@ -49,6 +49,12 @@ Configured by the environment:
     ROTO_BENCH_STROKE_EVENTS  pen moves per stroke (default 60)
     ROTO_BENCH_PEN_INTERVAL_MS  pause between pen moves, as a tablet's report rate (default 8)
     ROTO_BENCH_DRAG_EVENTS  mouse moves per drag or hover pass (default 20)
+    ROTO_BENCH_SETTLE_MAX_MS  the longest wait for the first render of a viewed comp and for a
+                            stroke's renders to land (default 30000)
+    GUI_BENCH_TIMEOUT       the whole run's cap in seconds; the driver stops starting work 10% (at
+                            most 20 s) before it and writes a "capped" record for each op not run
+    ROTO_BENCH_MODAL_GRACE_S  how long a modal dialog may stay open before the driver rejects it and
+                            writes a "dialog" record naming it (default 10)
     ROTO_BENCH_ADD_SHAPE_TIMEOUT_S  how long add_shape waits for the new shape (default 10)
     ROTO_BENCH_OVERLAY_SHAPES  shape counts for overlay_draw (default 1,30,100)
     ROTO_BENCH_OVERLAY_ALL_SHAPES  shape counts for overlay_draw_all (default 30)
@@ -63,8 +69,11 @@ Configured by the environment:
     NATRON_ROTO_LATENCY_LOG the latency probe's log; without it no latency is reported
     NATRON_STALL_LOG        the stall monitor's log; stalls are attributed as in gui_bench.py
 
-Output: one host record, one setup record per stroke configuration and per shape count, then one
-record per op in gui_bench.py's form. median_ms and p95_ms are the op's headline cost, which is
+Output: one host record, one setup record per stroke configuration and per shape count, "stage"
+records giving the time of each stage of a stroke configuration (comp build, RotoPaint creation, first
+render of the viewed comp, calibration; a start record is written before the stage so a hang shows where),
+a "dialog" record for every modal dialog the driver answered or rejected (its title, text and
+the stage it opened in), then one record per op, written as soon as the op finishes in gui_bench.py's form. median_ms and p95_ms are the op's headline cost, which is
 what compare.py diffs: for stroke_* the pen-to-pixel latency over every stroke point, for pen_up
 the release, and for the shape ops the per-rep wall time (events forced through a synchronous
 viewer repaint, so overlay cost lands in the event that caused it); the record's headline field
@@ -81,6 +90,7 @@ import re
 import socket
 import statistics
 import sys
+import threading
 import time
 import traceback
 
@@ -95,7 +105,6 @@ STALL_FLUSH_MS = 120
 # The stall monitor's heartbeat period.
 STALL_HEARTBEAT_MS = 10
 LATENCY_QUIET_MS = 400
-LATENCY_SETTLE_MAX_MS = 30000
 FORMATS = {"2k": "2K_DCP", "4k": "UHD_4K"}
 PEN_UP_BRUSH = 50
 PEN_UP_EVENTS = 10
@@ -114,6 +123,13 @@ REPS = int(_reps_env) if _reps_env.isdigit() else 5
 ONLY_OPS = set(env_list("GUI_BENCH_OPS", ""))
 OP_TIMEOUT_S = float(os.environ.get("GUI_BENCH_OP_TIMEOUT_S", "120"))
 SEED = int(os.environ.get("GUI_BENCH_SEED", "1"))
+LATENCY_SETTLE_MAX_MS = float(os.environ.get("ROTO_BENCH_SETTLE_MAX_MS", "30000"))
+RUN_TIMEOUT_S = float(os.environ.get("GUI_BENCH_TIMEOUT", "0") or 0)
+# The run's own cap falls before run.sh's kill and the watchdog, which fire at GUI_BENCH_TIMEOUT, so
+# the "capped" record is written by the driver and not lost to them.
+RUN_CAP_MARGIN_S = min(20.0, 0.1 * RUN_TIMEOUT_S)
+VIEW_CONNECT_S = 10.0
+MODAL_GRACE_S = float(os.environ.get("ROTO_BENCH_MODAL_GRACE_S", "10"))
 WATCHDOG_S = int(os.environ.get("GUI_BENCH_WATCHDOG_S", str(6 * 3600)))
 STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
 LATENCY_LOG = os.environ.get("NATRON_ROTO_LATENCY_LOG", "")
@@ -162,9 +178,10 @@ def _fatal(text):
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow, QTreeWidget
+    from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialogButtonBox, QLabel, QMainWindow,
+                                   QTextEdit, QTreeWidget)
 
     import gen_graph
     import guitest as gt
@@ -180,13 +197,141 @@ try:
         os.makedirs(_out_dir)
     _out = open(OUT_PATH, "a")
 
+    _emit_lock = threading.Lock()
+
     def emit(record):
-        _out.write(json.dumps(record, sort_keys=True) + "\n")
-        _out.flush()
+        with _emit_lock:
+            if _out.closed:
+                return
+            _out.write(json.dumps(record, sort_keys=True) + "\n")
+            _out.flush()
 
     def mono_ms():
         # The C++ probes stamp std::chrono::steady_clock, which is this clock on Linux.
         return time.monotonic() * 1000.0
+
+    # ---- run cap and stage timing --------------------------------------------------------------
+
+    _run = {"start_ms": mono_ms(), "stage": "start", "capped": False}
+    RUN_DEADLINE_MS = (_run["start_ms"] + (RUN_TIMEOUT_S - RUN_CAP_MARGIN_S) * 1000.0) if RUN_TIMEOUT_S > 0 else None
+
+    def capped():
+        return RUN_DEADLINE_MS is not None and mono_ms() >= RUN_DEADLINE_MS
+
+    def emit_capped(where):
+        """One run-level record saying the cap was reached and what was running."""
+        if _run["capped"]:
+            return
+        _run["capped"] = True
+        emit({"type": "capped", "where": where, "stage": _run["stage"], "cap_s": RUN_TIMEOUT_S,
+              "elapsed_ms": round(mono_ms() - _run["start_ms"], 3)})
+        report("NOTE run capped at %s (%s)" % (where, _run["stage"]))
+
+    def _cap_timer():
+        # The main thread may sit in a call that never returns to the driver (a comp build, a render).
+        emit_capped("timer")
+
+    if RUN_DEADLINE_MS is not None:
+        _timer = threading.Timer(max(0.0, (RUN_DEADLINE_MS - mono_ms()) / 1000.0), _cap_timer)
+        _timer.daemon = True
+        _timer.start()
+
+    def stage_begin(name, **extra):
+        _run["stage"] = name
+        rec = {"type": "stage", "stage": name, "event": "start",
+               "at_ms": round(mono_ms() - _run["start_ms"], 3)}
+        rec.update(extra)
+        emit(rec)
+        return mono_ms()
+
+    def stage_end(name, t0, **extra):
+        rec = {"type": "stage", "stage": name, "event": "end", "ms": round(mono_ms() - t0, 3),
+               "at_ms": round(mono_ms() - _run["start_ms"], 3)}
+        rec.update(extra)
+        emit(rec)
+        _run["stage"] = "after " + name
+
+    # ---- modal dialogs ---------------------------------------------------------------------------
+
+    _modal = {"widget": None, "since_ms": 0.0}
+
+    def dialog_text(dialog):
+        parts = [w.text() for w in dialog.findChildren(QLabel) if w.text()]
+        parts += [w.toPlainText() for w in dialog.findChildren(QTextEdit) if w.toPlainText()]
+        return " | ".join(" ".join(p.split()) for p in parts)[:500]
+
+    def dialog_button(dialog, standard, label):
+        box = dialog.findChild(QDialogButtonBox)
+        button = box.button(standard) if box is not None else None
+        if button is not None:
+            return button
+        for b in dialog.findChildren(QAbstractButton):
+            if b.text().replace("&", "") == label and b.isVisible():
+                return b
+        return None
+
+    def note_dialog(dialog, answer, why):
+        rec = {"type": "dialog", "stage": _run["stage"], "class": dialog.metaObject().className(),
+               "title": dialog.windowTitle(), "text": dialog_text(dialog), "answer": answer, "why": why,
+               "at_ms": round(mono_ms() - _run["start_ms"], 3)}
+        emit(rec)
+        report("NOTE dialog during %s %s (%s): %s: %s" % (rec["stage"], answer, why, rec["title"], rec["text"]))
+
+    def _modal_tick():
+        # A Qt timer still fires inside a modal dialog's nested event loop, where the driver's own
+        # steps are stuck behind the exec() that opened it; nothing else can end that wait.
+        try:
+            if capped():
+                emit_capped("modal guard")
+            w = QApplication.activeModalWidget()
+            if w is None or not w.isVisible():
+                _modal["widget"] = None
+                return
+            if _modal["widget"] is not w:
+                _modal["widget"], _modal["since_ms"] = w, mono_ms()
+                return
+            waited_s = (mono_ms() - _modal["since_ms"]) / 1000.0
+            if waited_s < MODAL_GRACE_S and not capped():
+                return
+            note_dialog(w, "rejected", "run capped" if capped() else "open %.1f s" % waited_s)
+            _modal["widget"] = None
+            # The wrapper of an app-side dialog class can be a bare QWidget, so reject goes by slot name.
+            if w.metaObject().indexOfSlot("reject()") >= 0:
+                QMetaObject.invokeMethod(w, "reject")
+            else:
+                w.close()
+        except Exception:
+            report("NOTE modal guard failed: " + traceback.format_exc())
+
+    _modal_timer = QTimer()
+    _modal_timer.setInterval(500)
+    _modal_timer.timeout.connect(_modal_tick)
+    _modal_timer.start()
+
+    def reset_project_discarding():
+        """app.resetProject() without its "Save changes?" prompt: a project with unsaved changes opens
+        that prompt in a nested modal loop, which nobody answers in a bench run."""
+        state = {"returned": False}
+
+        def answer():
+            if state["returned"]:
+                return
+            w = QApplication.activeModalWidget()
+            button = dialog_button(w, QDialogButtonBox.Discard, "Discard") if w is not None and w.isVisible() else None
+            if button is None:
+                QTimer.singleShot(50, answer)
+                return
+            note_dialog(w, "Discard", "project reset")
+            button.click()
+
+        t0 = stage_begin("reset")
+        QTimer.singleShot(0, answer)
+        try:
+            ok = app.resetProject()
+        finally:
+            state["returned"] = True
+        stage_end("reset", t0, ok=bool(ok))
+        return ok
 
     # ---- host record ---------------------------------------------------------------------------
 
@@ -307,13 +452,14 @@ try:
         return out
 
     def latency_settle():
-        """Waits until the latency log has stopped growing: the stroke's renders have landed."""
+        """Waits until the latency log has stopped growing: the stroke's renders have landed. The
+        wait is bounded by LATENCY_SETTLE_MAX_MS and by the run's cap."""
         if not LATENCY_LOG:
             yield ("sleep", RENDER_MS)
             return
         start = mono_ms()
         last_size, last_change = -1, start
-        while mono_ms() - start < LATENCY_SETTLE_MAX_MS:
+        while mono_ms() - start < LATENCY_SETTLE_MAX_MS and not capped():
             size = os.path.getsize(LATENCY_LOG) if os.path.isfile(LATENCY_LOG) else 0
             if size != last_size:
                 last_size, last_change = size, mono_ms()
@@ -615,10 +761,17 @@ try:
 
     def view(node):
         v = viewer_node()
-        if v.getInput(0) is not None:
+        # getInput() reads the committed input, while connectInput() refuses an input still queued
+        # behind a render, so the input is cleared unconditionally and the connection retried
+        # until the queue is committed.
+        v.disconnectInput(0)
+        end = time.monotonic() + VIEW_CONNECT_S
+        while node is not None and not v.connectInput(0, node):
+            if time.monotonic() > end:
+                raise RuntimeError("the Viewer shows %s" % node.getLabel())
+            QApplication.processEvents()
+            time.sleep(0.05)
             v.disconnectInput(0)
-        if node is not None and not v.connectInput(0, node):
-            raise RuntimeError("the Viewer shows %s" % node.getLabel())
         QApplication.processEvents()
 
     def set_format(key):
@@ -689,8 +842,17 @@ try:
         event_max = 0.0
         events_per_rep = 0
         status, error = "ok", None
-        deadline = time.monotonic() + OP_TIMEOUT_S
         state_start = viewer_render_state()
+        if capped():
+            emit_capped("before " + name)
+            record = {"type": "op", "op": name, "kind": "roto", "topology": topology, "n": n,
+                      "status": "capped", "error": "the run's %g s cap was reached before the op started" % RUN_TIMEOUT_S}
+            record.update(extra)
+            emit(record)
+            report("RESULT " + json.dumps(record, sort_keys=True))
+            check(False, "%s %s n=%d: capped" % (name, topology, n))
+            return
+        op_start = stage_begin("op", op=name, topology=topology, n=n)
         try:
             if "setup" in op:
                 for cmd in steps_of(op["setup"](st)):
@@ -703,6 +865,8 @@ try:
                 yield ("sleep", 0)
                 gen = op["events"](st, rep)
                 count = 0
+                # Per rep, as in gui_bench.py: the hooks around the events have their own bounds.
+                deadline = time.monotonic() + OP_TIMEOUT_S
                 t0 = mono_ms()
                 while True:
                     e0 = mono_ms()
@@ -715,6 +879,10 @@ try:
                     if done:
                         break
                     count += 1
+                    if capped():
+                        status = "capped"
+                        gen.close()
+                        break
                     if time.monotonic() > deadline:
                         status = "timeout"
                         gen.close()
@@ -748,6 +916,7 @@ try:
         record = {
             "type": "op", "op": name, "kind": "roto", "topology": topology, "n": n,
             "status": status, "reps": len(times), "events_per_rep": events_per_rep,
+            "op_wall_ms": round(mono_ms() - op_start, 3), "settle_ms": round(st.get("settle_ms", 0.0), 3),
             "per_event_max_ms": round(event_max, 3),
             "stalls": attribute_stalls(windows),
         }
@@ -790,6 +959,9 @@ try:
         record.update(extra)
         record.update(st.get("record", {}))
         emit(record)
+        stage_end("op", op_start, op=name, topology=topology, n=n, status=status)
+        if status == "capped":
+            emit_capped("during " + name)
         report("RESULT " + json.dumps(record, sort_keys=True))
         check(status == "ok", "%s %s n=%d: %s%s" % (name, topology, n, status, (" (" + error + ")") if error else ""))
 
@@ -832,61 +1004,127 @@ try:
         def after(st, rep):
             if pen_up:
                 st["headline"].append(st["release"])
+            t0 = mono_ms()
             for cmd in latency_settle():
                 yield cmd
+            st["settle_ms"] = st.get("settle_ms", 0.0) + mono_ms() - t0
             # The stroke stays drawn under an idle cursor: the frame cost of the overlay over it.
             move(sc.gl, QPointF(sc.gl.width() / 2.0, sc.gl.height() / 2.0))
             for _ in range(3):
                 timed_repaint(sc.gl, st["overlay"])
             clear_strokes(sc.roto)
+            t0 = mono_ms()
             for cmd in latency_settle():
                 yield cmd
+            st["settle_ms"] += mono_ms() - t0
 
         return {"setup": setup, "events": events_gen, "after": after,
                 "headline": "values" if pen_up else "latency"}
 
+    def first_render_settle(gl):
+        """Waits, bounded by LATENCY_SETTLE_MAX_MS and the run's cap, until the viewer shows a
+        finished frame of the viewed comp; returns whether it did."""
+        start = mono_ms()
+        while mono_ms() - start < LATENCY_SETTLE_MAX_MS and not capped():
+            if not gl.property("natronViewerStale"):
+                return True
+            yield ("sleep", 50)
+        return False
+
+    def stroke_op_names():
+        names = ["stroke_%dpx" % b for b in BRUSHES] + ["pen_up"]
+        return [n for n in names if selected(n)]
+
+    def skip_capped_ops(topology, upstream, extra):
+        for name in stroke_op_names():
+            record = {"type": "op", "op": name, "kind": "roto", "topology": topology, "n": upstream,
+                      "status": "capped", "error": "the run's %g s cap was reached before the op started" % RUN_TIMEOUT_S}
+            record.update(extra)
+            emit(record)
+            check(False, "%s %s n=%d: capped" % (name, topology, upstream))
+
+    def need(ok, label):
+        """Like gt.require, but raises, so the caller records the failure and the run goes on."""
+        check(ok, label)
+        if not ok:
+            raise RuntimeError(label)
+
+    def stroke_config(rp, fkey, upstream, topology, extra, done):
+        t0 = stage_begin("first_render", format=fkey, n=upstream)
+        set_format(fkey)
+        view(rp)
+        yield ("sleep", RENDER_MS)
+        gl = viewer_gl()
+        need(gl is not None, "the viewer is visible")
+        fit_viewer(gl)
+        yield ("sleep", RENDER_MS)
+        settled = yield from first_render_settle(gl)
+        stage_end("first_render", t0, format=fkey, n=upstream, settled=settled)
+        t0 = stage_begin("calibrate", format=fkey, n=upstream)
+        vmap = ViewerMap(gl)
+        need(vmap.ok, "calibrated the viewer at %s" % fkey)
+        stage_end("calibrate", t0, format=fkey, n=upstream)
+        sc = StrokeCtx(rp, gl, vmap)
+        extra["pixel_scale"] = round(vmap.pixel_scale(), 4)
+        for brush in BRUSHES:
+            name = "stroke_%dpx" % brush
+            if selected(name):
+                e = dict(extra, brush_px=brush)
+                for cmd in run_op(name, stroke_op(sc, brush, STROKE_EVENTS, False), topology, upstream, e):
+                    yield cmd
+                done.add(name)
+        if selected("pen_up"):
+            e = dict(extra, brush_px=PEN_UP_BRUSH)
+            for cmd in run_op("pen_up", stroke_op(sc, PEN_UP_BRUSH, PEN_UP_EVENTS, True), topology, upstream, e):
+                yield cmd
+            done.add("pen_up")
+
     def stroke_phase():
-        comp_tail_node = None
+        # The comp does not depend on the format or the brush, so each size is built once and every
+        # RotoPaint after it reads the same tail.
+        comp_tails = {}
         for upstream in UPSTREAM:
-            if upstream > 0 and comp_tail_node is None:
+            if capped():
+                emit_capped("before the %d-node upstream" % upstream)
+                for fkey in FORMAT_KEYS:
+                    skip_capped_ops("roto-" + fkey, upstream,
+                                    {"format": FORMATS[fkey], "upstream": upstream})
+                continue
+            if upstream > 0 and upstream not in comp_tails:
                 # Built before the RotoPaint, so closing the generated nodes' panels leaves the
                 # RotoPaint's panel, and with it its viewer interact, as the only one open.
                 view(None)
-                t0 = mono_ms()
+                t0 = stage_begin("comp_build", n=upstream)
                 summary = gen_graph.build(app, "comp", upstream, SEED)
-                comp_tail_node = comp_tail(summary)
-                gt.require(comp_tail_node is not None, "found the end of the %d-node comp" % upstream)
+                comp_tails[upstream] = comp_tail(summary)
+                gt.require(comp_tails[upstream] is not None, "found the end of the %d-node comp" % upstream)
+                stage_end("comp_build", t0, n=upstream, nodes=summary["nodes"])
                 emit({"type": "setup", "what": "upstream", "topology": "comp", "n": upstream,
                       "nodes": summary["nodes"], "gen_ms": round(mono_ms() - t0, 3)})
+            t0 = stage_begin("roto_create", n=upstream)
             gt.close_all_panels()
             rp = create("RotoPaint", 0, 0)
             gt.require(rp.getRotoContext() is not None, "the RotoPaint node has a roto context")
             if upstream > 0:
-                gt.require(rp.connectInput(0, comp_tail_node), "the RotoPaint's Bg is the end of the comp")
+                gt.require(rp.connectInput(0, comp_tails[upstream]), "the RotoPaint's Bg is the end of the comp")
+            stage_end("roto_create", t0, n=upstream)
             for fkey in FORMAT_KEYS:
-                gt.section("stroke-%s-%d" % (fkey, upstream))
-                set_format(fkey)
-                view(rp)
-                yield ("sleep", RENDER_MS)
-                gl = viewer_gl()
-                gt.require(gl is not None, "the viewer is visible")
-                fit_viewer(gl)
-                yield ("sleep", RENDER_MS)
-                vmap = ViewerMap(gl)
-                gt.require(vmap.ok, "calibrated the viewer at %s" % fkey)
-                sc = StrokeCtx(rp, gl, vmap)
                 topology = "roto-" + fkey
-                extra = {"format": FORMATS[fkey], "upstream": upstream, "pixel_scale": round(vmap.pixel_scale(), 4)}
-                for brush in BRUSHES:
-                    name = "stroke_%dpx" % brush
-                    if selected(name):
-                        e = dict(extra, brush_px=brush)
-                        for cmd in run_op(name, stroke_op(sc, brush, STROKE_EVENTS, False), topology, upstream, e):
-                            yield cmd
-                if selected("pen_up"):
-                    e = dict(extra, brush_px=PEN_UP_BRUSH)
-                    for cmd in run_op("pen_up", stroke_op(sc, PEN_UP_BRUSH, PEN_UP_EVENTS, True), topology, upstream, e):
+                extra = {"format": FORMATS[fkey], "upstream": upstream}
+                if capped():
+                    emit_capped("before %s with %d upstream" % (topology, upstream))
+                    skip_capped_ops(topology, upstream, extra)
+                    continue
+                gt.section("stroke-%s-%d" % (fkey, upstream))
+                done = set()
+                try:
+                    for cmd in stroke_config(rp, fkey, upstream, topology, extra, done):
                         yield cmd
+                except Exception:
+                    # Each op of the configuration gets its error record, and the next one still runs.
+                    for name in [n for n in stroke_op_names() if n not in done]:
+                        brush = PEN_UP_BRUSH if name == "pen_up" else int(name[len("stroke_"):-len("px")])
+                        record_op_error(name, topology, upstream, dict(extra, brush_px=brush, phase="setup"))
             view(None)
             rp.destroy(False)
             yield ("sleep", SETTLE_MS)
@@ -1805,8 +2043,10 @@ try:
         # Written before any wait, so a run that never gets going still leaves a record of having started.
         emit(host_record())
         report("NOTE roto bench started; results in %s" % OUT_PATH)
+        t0 = stage_begin("main_window")
         ok = yield ("until", lambda: main_window() is not None, STARTUP_TIMEOUT_S)
         gt.require(ok, "the main window is up")
+        stage_end("main_window", t0)
         gt.close_all_panels()
         activate()
         if not STALL_LOG:
@@ -1824,26 +2064,39 @@ try:
         if any(selected("stroke_%dpx" % b) for b in BRUSHES) or selected("pen_up"):
             for cmd in guarded("stroke", stroke_phase()):
                 yield cmd
-            if not app.resetProject():
+            # A reset with the viewer still connected can crash Natron: the viewer tab drops its
+            # node before the reset disconnects the node's input, and its inputChanged slot then
+            # reads the dropped node.
+            try:
+                view(None)
+            except Exception:
+                report("NOTE clearing the viewer's input before the reset failed: " + short_error())
+            if not reset_project_discarding():
                 raise RuntimeError("resetProject failed")
             yield ("sleep", SETTLE_MS)
             viewer = app.getNode("Viewer1") or app.createNode("Viewer")
             gt.require(viewer is not None, "a Viewer node exists after the reset")
             _state["viewer"] = viewer
-        if any(selected(k) for k in ("drag_point", "drag_tangent", "drag_feather", "transform_box", "hover")):
+        if capped():
+            emit_capped("before the shape phase")
+        elif any(selected(k) for k in ("drag_point", "drag_tangent", "drag_feather", "transform_box", "hover")):
             for cmd in guarded("shapes", shape_phase()):
                 yield cmd
-        if selected("overlay_draw") or selected("overlay_draw_all"):
+        if capped():
+            emit_capped("before the overlay phases")
+        elif selected("overlay_draw") or selected("overlay_draw_all"):
             if not OVERLAY_DRAW_LOG:
                 report("NOTE NATRON_OVERLAY_DRAW_LOG is not set; overlay_draw has nothing to measure")
             for cmd in guarded("overlay_draw", overlay_shape_phase()):
                 yield cmd
-        if "overlay_warp" in ONLY_OPS:
+        if capped():
+            pass
+        elif "overlay_warp" in ONLY_OPS:
             if not OVERLAY_DRAW_LOG:
                 report("NOTE NATRON_OVERLAY_DRAW_LOG is not set; overlay_warp has nothing to measure")
             for cmd in guarded("overlay_warp", overlay_warp_phase()):
                 yield cmd
-        if selected("overlay_draw"):
+        if not capped() and selected("overlay_draw"):
             for cmd in guarded("overlay_draw", overlay_track_phase()):
                 yield cmd
         _out.close()

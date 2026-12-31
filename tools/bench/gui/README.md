@@ -393,6 +393,24 @@ tools/bench/gui/run.sh --xvfb --driver roto --reps 5
 tools/bench/gui/run.sh --host --driver roto --appimage Natron-x86_64.AppImage
 ```
 
+The stroke ops build the 300-node upstream comp once per size and reuse it for every format, brush and
+`pen_up`. Each op's record is written when the op finishes. The result also carries `stage` records
+(`main_window`, `comp_build`, `roto_create`, `first_render`, `calibrate`, each `op` and the `reset` after the stroke ops, a start record
+before the stage and an end record with `ms` after it), so a run shows where its time goes; a stage with a
+start and no end is where it hung. `first_render` waits for the viewed comp's first finished frame, at most
+`ROTO_BENCH_SETTLE_MAX_MS` (default 30000; its end record says whether it `settled`), and the same bound
+applies to each wait for a stroke's renders to land (the op record's `settle_ms` is their total and
+`op_wall_ms` the op's whole time). The driver stops starting work shortly before `GUI_BENCH_TIMEOUT` (10%,
+at most 20 s): each op not run gets a record with status `capped`, and a `capped` record names the stage
+that was running. `GUI_BENCH_OP_TIMEOUT_S` bounds each rep's events, as in `gui_bench.py` (status `timeout`);
+the waits around them have their own bounds. A format and upstream size whose setup fails gets an `error`
+record for each of its ops not yet run, and the next one still runs.
+
+The project reset after the stroke ops discards the strokes' unsaved changes, so it never stops on the
+"Save changes?" prompt. Any other modal dialog that stays open `ROTO_BENCH_MODAL_GRACE_S` (default 10 s),
+or is open when the cap is reached, is rejected from a Qt timer, which still runs inside the dialog's
+event loop, and leaves a `dialog` record with its title, text and the stage it opened in.
+
 The default roto run does everything (strokes over a 300-node graph, 200-key shapes, then the overlay
 ops) and takes hours on the N100 host. For the overlay draw bench use the overlay preset:
 

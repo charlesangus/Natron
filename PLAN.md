@@ -1261,6 +1261,7 @@ future core work has solid ground to build on.
 | M1189 | Anamorphic LensFlare Starburst | todo |  |  |  |  |  | [M1189-anamorphic-lensflare-starburst.md](PLAN/MILESTONES/M1189-anamorphic-lensflare-starburst.md) |
 | M1190 | MoonRay Missing Dome Texture | todo |  |  |  |  |  | [M1190-moonray-missing-dome-texture.md](PLAN/MILESTONES/M1190-moonray-missing-dome-texture.md) |
 | M1191 | Gate Flakes Round 6 | todo | - |  | E14 |  |  | [M1191-gate-flakes-round-6.md](PLAN/MILESTONES/M1191-gate-flakes-round-6.md) |
+| M1192 | Clang-Format Pin Single Source | doing | - | natron-executor-1 | E2 |  |  | [M1192-clang-format-pin-single-source.md](PLAN/MILESTONES/M1192-clang-format-pin-single-source.md) |
 
 # Epics
 

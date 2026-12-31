@@ -121,7 +121,7 @@ TERMS = (
     ("caRedBlue", {"caRedBlue": 0.5}, None),
     ("flipInternals", {"coma": 0.6, "flipInternals": True}, "coma"),
 )
-LOOKS = ("swirlEdges", "soapBubble", "creamy", "trefoil", "onionRings", "vintageFringe")
+LOOKS = ("swirlEdges", "soapBubble", "creamy", "trefoil", "onionRings", "vintageFringe", "smearedEdges")
 
 INPUT_APERTURE = 3
 INPUT_FRONT_FILTER = 4

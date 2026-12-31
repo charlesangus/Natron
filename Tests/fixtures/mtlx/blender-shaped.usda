@@ -1,0 +1,775 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+# Four materials in the shape Blender's MaterialX export writes: every Principled BSDF is a stack of
+# closures, most of them switched off by a constant weight or mix, with the BSDF and EDF inside a
+# nodegraph and ND_surface outside it. The camera frames x and y in [-2, 2] at z = 0, one material
+# per quadrant: Mixed top left, Metal top right, Plastic bottom left, Glow bottom right.
+def Xform "World"
+{
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 14
+        float verticalAperture = 14
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DomeLight "Fill"
+    {
+        float inputs:intensity = 1
+    }
+
+    # A patch rather than a sphere, since the checker that mixes its two stacks needs UVs.
+    def Mesh "Mixed" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.85, 0.15, 0), (-0.15, 0.15, 0), (-0.15, 1.85, 0), (-1.85, 1.85, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Mixed>
+    }
+
+    def Sphere "Metal" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double radius = 0.8
+        double3 xformOp:translate = (1, 1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Looks/Metal>
+    }
+
+    def Sphere "Plastic" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double radius = 0.8
+        double3 xformOp:translate = (-1, -1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Looks/Plastic>
+    }
+
+    def Sphere "Glow" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double radius = 0.8
+        double3 xformOp:translate = (1, -1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Looks/Glow>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Mixed"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Mixed/Mix.outputs:out>
+
+            def Shader "ASurface"
+            {
+                uniform token info:id = "ND_surface"
+                token inputs:bsdf.connect = </World/Looks/Mixed/NodeGraphs.outputs:ABSDF_out>
+                token inputs:edf.connect = </World/Looks/Mixed/NodeGraphs.outputs:AEDF_out>
+                float inputs:opacity = 1
+                token outputs:out
+            }
+
+            def Shader "BSurface"
+            {
+                uniform token info:id = "ND_surface"
+                token inputs:bsdf.connect = </World/Looks/Mixed/NodeGraphs.outputs:BBSDF_out>
+                token inputs:edf.connect = </World/Looks/Mixed/NodeGraphs.outputs:BEDF_out>
+                float inputs:opacity = 1
+                token outputs:out
+            }
+
+            def Shader "Mix"
+            {
+                uniform token info:id = "ND_mix_surfaceshader"
+                token inputs:fg.connect = </World/Looks/Mixed/BSurface.outputs:out>
+                token inputs:bg.connect = </World/Looks/Mixed/ASurface.outputs:out>
+                float inputs:mix.connect = </World/Looks/Mixed/NodeGraphs.outputs:Checker_out>
+                token outputs:out
+            }
+
+
+            def NodeGraph "NodeGraphs"
+            {
+                float outputs:Checker_out.connect = </World/Looks/Mixed/NodeGraphs/Checker.outputs:out>
+                token outputs:ABSDF_out.connect = </World/Looks/Mixed/NodeGraphs/ACoated.outputs:out>
+                token outputs:AEDF_out.connect = </World/Looks/Mixed/NodeGraphs/AEmission.outputs:out>
+                token outputs:BBSDF_out.connect = </World/Looks/Mixed/NodeGraphs/BCoated.outputs:out>
+                token outputs:BEDF_out.connect = </World/Looks/Mixed/NodeGraphs/BEmission.outputs:out>
+                def Shader "UV"
+                {
+                    uniform token info:id = "ND_texcoord_vector2"
+                    float2 outputs:out
+                }
+    
+                def Shader "Checker"
+                {
+                    uniform token info:id = "ND_image_float"
+                    asset inputs:file = @./blender-shaped-mix.png@
+                    float2 inputs:texcoord.connect = </World/Looks/Mixed/NodeGraphs/UV.outputs:out>
+                    float outputs:out
+                }
+    
+                def Shader "ADiffuse"
+                {
+                    uniform token info:id = "ND_oren_nayar_diffuse_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:color = (0.8, 0.8, 0.8)
+                    float inputs:roughness = 0
+                    token outputs:out
+                }
+    
+                def Shader "ASubsurface"
+                {
+                    uniform token info:id = "ND_subsurface_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:color = (0.8, 0.8, 0.8)
+                    color3f inputs:radius = (1, 0.2, 0.1)
+                    float inputs:anisotropy = 0
+                    token outputs:out
+                }
+    
+                def Shader "ADiffuseOrSubsurface"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Mixed/NodeGraphs/ASubsurface.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Mixed/NodeGraphs/ADiffuse.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "ASheen"
+                {
+                    uniform token info:id = "ND_sheen_bsdf"
+                    float inputs:weight = 0
+                    color3f inputs:color = (1, 1, 1)
+                    float inputs:roughness = 0.5
+                    token outputs:out
+                }
+    
+                def Shader "ASheened"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Mixed/NodeGraphs/ASheen.outputs:out>
+                    token inputs:base.connect = </World/Looks/Mixed/NodeGraphs/ADiffuseOrSubsurface.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "ATransmission"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:tint = (0.8, 0.8, 0.8)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.5, 0.5)
+                    string inputs:scatter_mode = "T"
+                    token outputs:out
+                }
+    
+                def Shader "ATransmitted"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Mixed/NodeGraphs/ATransmission.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Mixed/NodeGraphs/ASheened.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "ASpecular"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:tint = (1, 1, 1)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.5, 0.5)
+                    string inputs:scatter_mode = "R"
+                    token outputs:out
+                }
+    
+                def Shader "ADielectric"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Mixed/NodeGraphs/ASpecular.outputs:out>
+                    token inputs:base.connect = </World/Looks/Mixed/NodeGraphs/ATransmitted.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "AMetalIor"
+                {
+                    uniform token info:id = "ND_artistic_ior"
+                    color3f inputs:reflectivity = (0.8, 0.8, 0.8)
+                    color3f inputs:edge_color = (1, 1, 1)
+                    color3f outputs:ior
+                    color3f outputs:extinction
+                }
+    
+                def Shader "AMetal"
+                {
+                    uniform token info:id = "ND_conductor_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:ior.connect = </World/Looks/Mixed/NodeGraphs/AMetalIor.outputs:ior>
+                    color3f inputs:extinction.connect = </World/Looks/Mixed/NodeGraphs/AMetalIor.outputs:extinction>
+                    float2 inputs:roughness = (0.5, 0.5)
+                    token outputs:out
+                }
+    
+                def Shader "AMetallic"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Mixed/NodeGraphs/AMetal.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Mixed/NodeGraphs/ADielectric.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "ACoat"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 0
+                    color3f inputs:tint = (1, 1, 1)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.03, 0.03)
+                    string inputs:scatter_mode = "R"
+                    token outputs:out
+                }
+    
+                def Shader "ACoated"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Mixed/NodeGraphs/ACoat.outputs:out>
+                    token inputs:base.connect = </World/Looks/Mixed/NodeGraphs/AMetallic.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "AEmission"
+                {
+                    uniform token info:id = "ND_uniform_edf"
+                    color3f inputs:color = (0, 0, 0)
+                    token outputs:out
+                }
+    
+                def Shader "BDiffuse"
+                {
+                    uniform token info:id = "ND_oren_nayar_diffuse_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:color = (0.7, 0.1, 0.05)
+                    float inputs:roughness = 0
+                    token outputs:out
+                }
+    
+                def Shader "BSubsurface"
+                {
+                    uniform token info:id = "ND_subsurface_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:color = (0.7, 0.1, 0.05)
+                    color3f inputs:radius = (1, 0.2, 0.1)
+                    float inputs:anisotropy = 0
+                    token outputs:out
+                }
+    
+                def Shader "BDiffuseOrSubsurface"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Mixed/NodeGraphs/BSubsurface.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Mixed/NodeGraphs/BDiffuse.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "BSheen"
+                {
+                    uniform token info:id = "ND_sheen_bsdf"
+                    float inputs:weight = 0
+                    color3f inputs:color = (1, 1, 1)
+                    float inputs:roughness = 0.5
+                    token outputs:out
+                }
+    
+                def Shader "BSheened"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Mixed/NodeGraphs/BSheen.outputs:out>
+                    token inputs:base.connect = </World/Looks/Mixed/NodeGraphs/BDiffuseOrSubsurface.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "BTransmission"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:tint = (0.7, 0.1, 0.05)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.2, 0.2)
+                    string inputs:scatter_mode = "T"
+                    token outputs:out
+                }
+    
+                def Shader "BTransmitted"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Mixed/NodeGraphs/BTransmission.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Mixed/NodeGraphs/BSheened.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "BSpecular"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:tint = (1, 1, 1)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.2, 0.2)
+                    string inputs:scatter_mode = "R"
+                    token outputs:out
+                }
+    
+                def Shader "BDielectric"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Mixed/NodeGraphs/BSpecular.outputs:out>
+                    token inputs:base.connect = </World/Looks/Mixed/NodeGraphs/BTransmitted.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "BMetalIor"
+                {
+                    uniform token info:id = "ND_artistic_ior"
+                    color3f inputs:reflectivity = (0.7, 0.1, 0.05)
+                    color3f inputs:edge_color = (1, 1, 1)
+                    color3f outputs:ior
+                    color3f outputs:extinction
+                }
+    
+                def Shader "BMetal"
+                {
+                    uniform token info:id = "ND_conductor_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:ior.connect = </World/Looks/Mixed/NodeGraphs/BMetalIor.outputs:ior>
+                    color3f inputs:extinction.connect = </World/Looks/Mixed/NodeGraphs/BMetalIor.outputs:extinction>
+                    float2 inputs:roughness = (0.2, 0.2)
+                    token outputs:out
+                }
+    
+                def Shader "BMetallic"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Mixed/NodeGraphs/BMetal.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Mixed/NodeGraphs/BDielectric.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "BCoat"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 0
+                    color3f inputs:tint = (1, 1, 1)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.03, 0.03)
+                    string inputs:scatter_mode = "R"
+                    token outputs:out
+                }
+    
+                def Shader "BCoated"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Mixed/NodeGraphs/BCoat.outputs:out>
+                    token inputs:base.connect = </World/Looks/Mixed/NodeGraphs/BMetallic.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "BEmission"
+                {
+                    uniform token info:id = "ND_uniform_edf"
+                    color3f inputs:color = (0, 0, 0)
+                    token outputs:out
+                }
+    
+            }
+        }
+
+        def Material "Metal"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Metal/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_surface"
+                token inputs:bsdf.connect = </World/Looks/Metal/NodeGraphs.outputs:BSDF_out>
+                token inputs:edf.connect = </World/Looks/Metal/NodeGraphs.outputs:EDF_out>
+                float inputs:opacity = 1
+                token outputs:out
+            }
+
+
+            def NodeGraph "NodeGraphs"
+            {
+                token outputs:BSDF_out.connect = </World/Looks/Metal/NodeGraphs/Coated.outputs:out>
+                token outputs:EDF_out.connect = </World/Looks/Metal/NodeGraphs/Emission.outputs:out>
+                def Shader "Diffuse"
+                {
+                    uniform token info:id = "ND_oren_nayar_diffuse_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:color = (0.9, 0.6, 0.3)
+                    float inputs:roughness = 0
+                    token outputs:out
+                }
+    
+                def Shader "Subsurface"
+                {
+                    uniform token info:id = "ND_subsurface_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:color = (0.9, 0.6, 0.3)
+                    color3f inputs:radius = (1, 0.2, 0.1)
+                    float inputs:anisotropy = 0
+                    token outputs:out
+                }
+    
+                def Shader "DiffuseOrSubsurface"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Metal/NodeGraphs/Subsurface.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Metal/NodeGraphs/Diffuse.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "Sheen"
+                {
+                    uniform token info:id = "ND_sheen_bsdf"
+                    float inputs:weight = 0
+                    color3f inputs:color = (1, 1, 1)
+                    float inputs:roughness = 0.5
+                    token outputs:out
+                }
+    
+                def Shader "Sheened"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Metal/NodeGraphs/Sheen.outputs:out>
+                    token inputs:base.connect = </World/Looks/Metal/NodeGraphs/DiffuseOrSubsurface.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Transmission"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:tint = (0.9, 0.6, 0.3)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.3, 0.3)
+                    string inputs:scatter_mode = "T"
+                    token outputs:out
+                }
+    
+                def Shader "Transmitted"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Metal/NodeGraphs/Transmission.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Metal/NodeGraphs/Sheened.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "Specular"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:tint = (1, 1, 1)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.3, 0.3)
+                    string inputs:scatter_mode = "R"
+                    token outputs:out
+                }
+    
+                def Shader "Dielectric"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Metal/NodeGraphs/Specular.outputs:out>
+                    token inputs:base.connect = </World/Looks/Metal/NodeGraphs/Transmitted.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "MetalIor"
+                {
+                    uniform token info:id = "ND_artistic_ior"
+                    color3f inputs:reflectivity = (0.9, 0.6, 0.3)
+                    color3f inputs:edge_color = (1, 0.9, 0.7)
+                    color3f outputs:ior
+                    color3f outputs:extinction
+                }
+    
+                def Shader "Metal"
+                {
+                    uniform token info:id = "ND_conductor_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:ior.connect = </World/Looks/Metal/NodeGraphs/MetalIor.outputs:ior>
+                    color3f inputs:extinction.connect = </World/Looks/Metal/NodeGraphs/MetalIor.outputs:extinction>
+                    float2 inputs:roughness = (0.3, 0.3)
+                    token outputs:out
+                }
+    
+                def Shader "Metallic"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Metal/NodeGraphs/Metal.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Metal/NodeGraphs/Dielectric.outputs:out>
+                    float inputs:mix = 1
+                    token outputs:out
+                }
+    
+                def Shader "Coat"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 0
+                    color3f inputs:tint = (1, 1, 1)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.03, 0.03)
+                    string inputs:scatter_mode = "R"
+                    token outputs:out
+                }
+    
+                def Shader "Coated"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Metal/NodeGraphs/Coat.outputs:out>
+                    token inputs:base.connect = </World/Looks/Metal/NodeGraphs/Metallic.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Emission"
+                {
+                    uniform token info:id = "ND_uniform_edf"
+                    color3f inputs:color = (0, 0, 0)
+                    token outputs:out
+                }
+    
+            }
+        }
+
+        def Material "Plastic"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Plastic/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_surface"
+                token inputs:bsdf.connect = </World/Looks/Plastic/NodeGraphs.outputs:BSDF_out>
+                token inputs:edf.connect = </World/Looks/Plastic/NodeGraphs.outputs:EDF_out>
+                float inputs:opacity = 1
+                token outputs:out
+            }
+
+
+            def NodeGraph "NodeGraphs"
+            {
+                token outputs:BSDF_out.connect = </World/Looks/Plastic/NodeGraphs/Coated.outputs:out>
+                token outputs:EDF_out.connect = </World/Looks/Plastic/NodeGraphs/Emission.outputs:out>
+                def Shader "Height"
+                {
+                    uniform token info:id = "ND_heighttonormal_vector3"
+                    float inputs:in = 0.5
+                    float inputs:scale = 1
+                    float3 outputs:out
+                }
+    
+                def Shader "Bump"
+                {
+                    uniform token info:id = "ND_normalmap_float"
+                    float3 inputs:in.connect = </World/Looks/Plastic/NodeGraphs/Height.outputs:out>
+                    float inputs:scale = 1
+                    float3 outputs:out
+                }
+    
+                def Shader "Diffuse"
+                {
+                    uniform token info:id = "ND_oren_nayar_diffuse_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:color = (0.1, 0.6, 0.2)
+                    float inputs:roughness = 0
+                    float3 inputs:normal.connect = </World/Looks/Plastic/NodeGraphs/Bump.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Subsurface"
+                {
+                    uniform token info:id = "ND_subsurface_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:color = (0.1, 0.6, 0.2)
+                    color3f inputs:radius = (1, 0.2, 0.1)
+                    float inputs:anisotropy = 0
+                    float3 inputs:normal.connect = </World/Looks/Plastic/NodeGraphs/Bump.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "DiffuseOrSubsurface"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Plastic/NodeGraphs/Subsurface.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Plastic/NodeGraphs/Diffuse.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "Sheen"
+                {
+                    uniform token info:id = "ND_sheen_bsdf"
+                    float inputs:weight = 0
+                    color3f inputs:color = (1, 1, 1)
+                    float inputs:roughness = 0.5
+                    float3 inputs:normal.connect = </World/Looks/Plastic/NodeGraphs/Bump.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Sheened"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Plastic/NodeGraphs/Sheen.outputs:out>
+                    token inputs:base.connect = </World/Looks/Plastic/NodeGraphs/DiffuseOrSubsurface.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Transmission"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:tint = (0.1, 0.6, 0.2)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.4, 0.4)
+                    string inputs:scatter_mode = "T"
+                    float3 inputs:normal.connect = </World/Looks/Plastic/NodeGraphs/Bump.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Transmitted"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Plastic/NodeGraphs/Transmission.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Plastic/NodeGraphs/Sheened.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "Specular"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:tint = (1, 1, 1)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.4, 0.4)
+                    string inputs:scatter_mode = "R"
+                    float3 inputs:normal.connect = </World/Looks/Plastic/NodeGraphs/Bump.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Dielectric"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Plastic/NodeGraphs/Specular.outputs:out>
+                    token inputs:base.connect = </World/Looks/Plastic/NodeGraphs/Transmitted.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "MetalIor"
+                {
+                    uniform token info:id = "ND_artistic_ior"
+                    color3f inputs:reflectivity = (0.1, 0.6, 0.2)
+                    color3f inputs:edge_color = (1, 1, 1)
+                    color3f outputs:ior
+                    color3f outputs:extinction
+                }
+    
+                def Shader "Metal"
+                {
+                    uniform token info:id = "ND_conductor_bsdf"
+                    float inputs:weight = 1
+                    color3f inputs:ior.connect = </World/Looks/Plastic/NodeGraphs/MetalIor.outputs:ior>
+                    color3f inputs:extinction.connect = </World/Looks/Plastic/NodeGraphs/MetalIor.outputs:extinction>
+                    float2 inputs:roughness = (0.4, 0.4)
+                    float3 inputs:normal.connect = </World/Looks/Plastic/NodeGraphs/Bump.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Metallic"
+                {
+                    uniform token info:id = "ND_mix_bsdf"
+                    token inputs:fg.connect = </World/Looks/Plastic/NodeGraphs/Metal.outputs:out>
+                    token inputs:bg.connect = </World/Looks/Plastic/NodeGraphs/Dielectric.outputs:out>
+                    float inputs:mix = 0
+                    token outputs:out
+                }
+    
+                def Shader "Coat"
+                {
+                    uniform token info:id = "ND_dielectric_bsdf"
+                    float inputs:weight = 0
+                    color3f inputs:tint = (1, 1, 1)
+                    float inputs:ior = 1.5
+                    float2 inputs:roughness = (0.03, 0.03)
+                    string inputs:scatter_mode = "R"
+                    float3 inputs:normal.connect = </World/Looks/Plastic/NodeGraphs/Bump.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Coated"
+                {
+                    uniform token info:id = "ND_layer_bsdf"
+                    token inputs:top.connect = </World/Looks/Plastic/NodeGraphs/Coat.outputs:out>
+                    token inputs:base.connect = </World/Looks/Plastic/NodeGraphs/Metallic.outputs:out>
+                    token outputs:out
+                }
+    
+                def Shader "Emission"
+                {
+                    uniform token info:id = "ND_uniform_edf"
+                    color3f inputs:color = (0, 0, 0)
+                    token outputs:out
+                }
+    
+            }
+        }
+
+        def Material "Glow"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Glow/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_surface"
+                token inputs:edf.connect = </World/Looks/Glow/NodeGraphs.outputs:EDF_out>
+                float inputs:opacity = 1
+                token outputs:out
+            }
+
+
+            def NodeGraph "NodeGraphs"
+            {
+                token outputs:EDF_out.connect = </World/Looks/Glow/NodeGraphs/Emission.outputs:out>
+                def Shader "Emission"
+                {
+                    uniform token info:id = "ND_uniform_edf"
+                    color3f inputs:color = (1, 0.45, 0.15)
+                    token outputs:out
+                }
+    
+            }
+        }
+    }
+}

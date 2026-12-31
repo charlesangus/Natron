@@ -57,6 +57,7 @@
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/plug/registry.h>
+#include <pxr/base/tf/diagnosticMgr.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/materialNetwork2Interface.h>
@@ -66,12 +67,14 @@
 #endif
 
 #include "BaseTest.h"
+#include "CyclesTestUtils.h"
 
 #include "Engine/AppManager.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
@@ -290,13 +293,15 @@ protected:
         return renderStageFile(stage, kSize, rgba, render);
     }
 
-    // Renders the stage file through kCamera at size x size pixels with MoonRay; *seconds, when
-    // given, gets the wall time of the render call alone. False after a gtest failure.
+    // Renders the stage file through kCamera at size x size pixels with the renderer, MoonRay
+    // unless given; *seconds, when given, gets the wall time of the render call alone. False after
+    // a gtest failure.
     bool renderStageFile(const QString& stage,
                          int size,
                          RenderedPlane* rgba,
                          NodePtr* render,
-                         double* seconds = nullptr)
+                         double* seconds = nullptr,
+                         const char* rendererId = kMoonRayRendererId)
     {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
@@ -314,8 +319,8 @@ protected:
             return false;
         }
         file->setValue(stage.toStdString());
-        if (!selectRenderer(renderer, kMoonRayRendererId)) {
-            ADD_FAILURE() << "the Renderer menu has no " << kMoonRayRendererId;
+        if (!selectRenderer(renderer, rendererId)) {
+            ADD_FAILURE() << "the Renderer menu has no " << rendererId;
 
             return false;
         }
@@ -1733,4 +1738,148 @@ TEST_F(USDRenderMoonRayMtlxBumpTest, HeightOnA2KImageCostIsPrinted)
     std::printf("[ timing ] heighttonormal on a 2048 x 2048 height, %d x %d px: bumped %.3f s, no normal input %.3f s "
                 "(ratio %.2f), the image read once %.3f s (ratio %.2f)\n",
                 kTimingSize, kTimingSize, best[0], best[2], best[0] / best[2], best[1], best[0] / best[1]);
+}
+
+namespace {
+const char* const kBlenderFixture = NATRON_TESTS_FIXTURES_DIR "/mtlx/blender-shaped.usda";
+// The camera frames four units across, so each material's quadrant, its crop, is 64 pixels.
+const int kBlenderSize = 128;
+const int kQuadrant = kBlenderSize / 2;
+
+struct BlenderMaterial {
+    const char* name;
+    const char* golden;
+    // The quadrant's lower left corner, rows counted from the bottom.
+    int x;
+    int y;
+    // Half the side of the square measured for the mean, inside the object's silhouette.
+    int halfWidth;
+};
+
+const BlenderMaterial kBlenderMaterials[] = {
+    { "Mixed", "MoonRayMtlxBlenderMixedStacks", 0, kQuadrant, 20 },
+    { "Metal", "MoonRayMtlxBlenderMetal", kQuadrant, kQuadrant, 14 },
+    { "Plastic", "MoonRayMtlxBlenderFlatBump", 0, 0, 14 },
+    { "Glow", "MoonRayMtlxBlenderEmission", kQuadrant, 0, 14 },
+};
+
+// The emission-only material's EDF colour in the fixture: with no BSDF, the dome adds nothing.
+const double kGlowColour[3] = { 1., 0.45, 0.15 };
+const double kGlowTolerance = 0.03;
+
+// The delegates differ in their diffuse and microfacet models, in the energy compensation of rough
+// lobes and in the inputs MoonRay only approximates, which moves a material's mean by a few percent;
+// a lost or doubled lobe moves it by a quarter or more. Colour is each channel's share of the sum.
+const double kCyclesLuminanceTolerance = 0.15;
+const double kCyclesShareTolerance = 0.05;
+
+RectI
+quadrant(const BlenderMaterial& material)
+{
+    return RectI(material.x, material.y, material.x + kQuadrant, material.y + kQuadrant);
+}
+
+std::vector<double>
+materialMean(const RenderedPlane& plane,
+             const BlenderMaterial& material)
+{
+    const int cx = material.x + kQuadrant / 2;
+    const int cy = material.y + kQuadrant / 2;
+    return ProjectionTestUtils::meanIn(plane, RectI(cx - material.halfWidth, cy - material.halfWidth, cx + material.halfWidth, cy + material.halfWidth));
+}
+
+double
+luminance(const std::vector<double>& rgba)
+{
+    return 0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2];
+}
+
+std::string
+describeMean(const std::vector<double>& rgba)
+{
+    return "(" + std::to_string(rgba[0]) + ", " + std::to_string(rgba[1]) + ", " + std::to_string(rgba[2]) + ")";
+}
+
+bool
+isFallbackMagenta(const std::vector<double>& rgba)
+{
+    return rgba[0] > 0.5 && std::fabs(rgba[0] - rgba[2]) < 0.1 * rgba[0] && rgba[1] < 0.1 * rgba[0];
+}
+} // anon namespace
+
+class USDRenderMoonRayMtlxBlenderTest
+    : public USDRenderMoonRayMtlxTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderMoonRayMtlxTest::SetUp();
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(16));
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+        USDRenderMoonRayMtlxTest::TearDown();
+    }
+
+    bool renderFixture(const char* rendererId,
+                       RenderedPlane* rgba)
+    {
+        HydraRender::releaseAllCpuEngines();
+        NodePtr render;
+        if (!renderStageFile(QString::fromUtf8(kBlenderFixture), kBlenderSize, rgba, &render, nullptr, rendererId)) {
+            return false;
+        }
+        EXPECT_FALSE(hasWarning(render)) << rendererId << ": " << messageOf(render);
+        for (const BlenderMaterial& material : kBlenderMaterials) {
+            const std::vector<double> mean = materialMean(*rgba, material);
+            EXPECT_FALSE(isFallbackMagenta(mean)) << rendererId << ", " << material.name << " " << describeMean(mean);
+            EXPECT_GT(luminance(mean), 0.05) << rendererId << ", " << material.name << " renders black: " << describeMean(mean);
+        }
+        return true;
+    }
+};
+
+// Principled stacks of about nine closures each, most of them switched off by constant weights,
+// two of them mixed by a texture, a metal fed by artistic_ior, a flat bump and an emission-only
+// surface all translate, and each renders as its recorded crop.
+TEST_F(USDRenderMoonRayMtlxBlenderTest, GoldenBlenderShapedMaterialsRenderWithoutFallback)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    RenderedPlane rgba;
+    ASSERT_TRUE(renderFixture(kMoonRayRendererId, &rgba));
+
+    const std::vector<double> glow = materialMean(rgba, kBlenderMaterials[3]);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(kGlowColour[c], glow[c], kGlowTolerance) << "Glow, channel " << c << ": " << describeMean(glow);
+    }
+    for (const BlenderMaterial& material : kBlenderMaterials) {
+        ProjectionTestUtils::matchGoldenCrop(rgba, quadrant(material), material.golden);
+    }
+}
+
+TEST_F(USDRenderMoonRayMtlxBlenderTest, BlenderShapedMaterialsMatchCyclesInMeanBrightnessAndColour)
+{
+    if (!moonRayOrSkip() || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    RenderedPlane moonRay;
+    RenderedPlane cycles;
+    ASSERT_TRUE(renderFixture(kMoonRayRendererId, &moonRay));
+    ASSERT_TRUE(renderFixture(kRenderDelegateCyclesId, &cycles));
+    for (const BlenderMaterial& material : kBlenderMaterials) {
+        const std::vector<double> ours = materialMean(moonRay, material);
+        const std::vector<double> theirs = materialMean(cycles, material);
+        const std::string where = std::string(material.name) + ": MoonRay " + describeMean(ours) + ", Cycles " + describeMean(theirs);
+        EXPECT_NEAR(luminance(theirs), luminance(ours), kCyclesLuminanceTolerance * luminance(theirs)) << where;
+        const double ourSum = ours[0] + ours[1] + ours[2];
+        const double theirSum = theirs[0] + theirs[1] + theirs[2];
+        ASSERT_GT(ourSum, 0.) << where;
+        ASSERT_GT(theirSum, 0.) << where;
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(theirs[c] / theirSum, ours[c] / ourSum, kCyclesShareTolerance) << where << ", channel " << c;
+        }
+    }
 }

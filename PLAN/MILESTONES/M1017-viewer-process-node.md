@@ -112,3 +112,4 @@ Let the user pick a group in the project and run it on each viewer's image befor
 - 2026-12-30 — (user) Toggle icon: option A, a monitor with two linked node boxes inside (Lucide-style 24-unit SVG, single icon, checked state drawn in the selection colour).
 - 2026-12-30 — (user) Final screenshots (toolbar toggle off/on, process in use) accepted.
 - 2026-12-30 — Review finding 2 declined: a deleted process group keeps its name in the viewer's choice while the viewer renders with no process and shows the banner, so undoing the delete brings the process back; this supersedes T4's verify wording ("falls back to None"). Findings 0, 3, 8 deferred to M1187 - Viewer Process Picker Without Re-Render.
+- 2026-12-31 — Merged PR #907 as 2642bfb1a7 (PR CI 52888071958 green; main moved disjointly).

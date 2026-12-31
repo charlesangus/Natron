@@ -29,6 +29,7 @@
 #include <chrono>
 #include <exception>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -609,13 +610,10 @@ namespace {
 bool
 isOpenLayer(const std::string& path)
 {
-    // Find() takes its reference under the layer registry's lock, so a layer whose last reference
-    // goes away meanwhile is not found. A listing of the open layers cannot do that: a layer it
-    // holds may be freed while it is read. Find() drops that reference before returning a weak
-    // handle, so the handle must stay weak: promoting it to a TfRefPtr here adds a reference
-    // without the lock, which revives a layer another thread is destroying and frees it twice.
-    // Testing the handle reads only its remnant, never the layer. Layers opened with file format
-    // arguments are not found by their path alone; those are not the paths that get stamped.
+    // Find() promotes under the layer registry's lock and returns a weak handle. Promoting that
+    // handle here would add a reference without the lock and revive a layer being destroyed, so
+    // the handle is only tested, which reads its remnant. Layers opened with file format
+    // arguments are not found by path alone.
     const PXR_NS::SdfLayerHandle layer = PXR_NS::SdfLayer::Find(path);
 
     return bool(layer);
@@ -646,9 +644,13 @@ appendOpenFileLayerPaths(const std::vector<std::string>& files,
                          const std::vector<std::pair<std::string, std::vector<std::string>>>& sequences,
                          std::vector<std::string>* paths)
 {
+    std::set<std::string> checked;
+    std::set<std::string> open;
     for (const std::string& file : files) {
+        checked.insert(file);
         if (!file.empty() && hasLayerFormat(file) && isOpenLayer(file)) {
             paths->push_back(file);
+            open.insert(file);
         }
     }
     for (const std::pair<std::string, std::vector<std::string>>& sequence : sequences) {
@@ -656,7 +658,10 @@ appendOpenFileLayerPaths(const std::vector<std::string>& files,
             continue;
         }
         for (const std::string& member : sequence.second) {
-            if (!member.empty() && isOpenLayer(member)) {
+            // Members are normally stamped files of their own, already looked up above.
+            const bool isOpen = (checked.count(member) != 0) ? (open.count(member) != 0)
+                                                             : (!member.empty() && isOpenLayer(member));
+            if (isOpen) {
                 paths->push_back(sequence.first);
                 break;
             }

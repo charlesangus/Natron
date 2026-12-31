@@ -58,7 +58,8 @@ bool stopQueryBuilds(int waitMs);
  * @brief Appends each of @p files that OpenUSD still has open as a layer, layers waiting for
  * SceneTeardown included, and each pattern of @p sequences (pattern, member paths) of a layer
  * format with any member open. Opening such a file again gives that layer, not the file on disk.
- * Can wait for a layer still loading, so the candidates are a copy taken beforehand
+ * Can wait for a layer still loading, and can run the last release of a layer on the calling
+ * thread, so the candidates are a copy taken beforehand
  * (FileStampRegistry::recordedPaths()), not read under a lock. MT-safe.
  **/
 void appendOpenFileLayerPaths(const std::vector<std::string>& files,

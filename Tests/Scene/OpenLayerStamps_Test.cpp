@@ -167,17 +167,19 @@ TEST_F(OpenLayerStampsTest, TheScanSurvivesLayersClosingWhileItRuns)
         std::this_thread::yield();
     }
 
-    bool onlyKnown = true;
+    int scansWithOpenLayer = 0;
     for (int i = 0; i < 20000; ++i) {
-        for (const std::string& path : scanOpenStampedLayers()) {
-            if (known.find(path) == known.end()) {
-                onlyKnown = false;
-            }
+        const std::vector<std::string> open = scanOpenStampedLayers();
+        for (const std::string& path : open) {
+            ASSERT_TRUE(known.find(path) != known.end());
+        }
+        if (!open.empty()) {
+            ++scansWithOpenLayer;
         }
     }
     stop.store(true);
     opener.join();
 
-    EXPECT_TRUE(onlyKnown);
+    EXPECT_GT(scansWithOpenLayer, 0);
     registry.clearExcept(std::vector<std::string>());
 }

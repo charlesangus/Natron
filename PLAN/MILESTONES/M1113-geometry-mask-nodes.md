@@ -43,28 +43,29 @@ References and code (origin/main cd500e4239, 2026-12-26):
 - 2026-12-26 — One node per tool, not folded into GeoAttribNoise or GeoDelete (user).
 - 2026-12-26 — The source swaps Minimum and Maximum in its noise layers (menu order against code order). Ours do what the label says (planner).
 - 2026-12-26 — Curves are evaluated directly, so Bezier curves need no resampling first; the source only warns about them (planner).
+- 2026-12-31 — All tasks implemented in e28a23a3eb on milestone/m1113-geometry-mask-nodes (unbuilt; verified in the combined F48 gate). Winding-number formula moved to Engine/Geo/GeoWindingNumber.h, shared by GeoWindingLabels and GeoMaskByGeometry. Presets live in GeoMaskPresets.{h,cpp}; Save Preset reads a Preset Name knob, not a dialog. Slope/Altitude section knobs are labelled Operation/Blend/Input Min with script names slopeOperation etc. — checked against KnobLabels_Test at integration. GUI script pixel thresholds are first estimates.
 
 ## Phase 1113.1: Shared stage and noise
 
-- [ ] M1113.P1.T1 — Shared mask output stage
+- [x] M1113.P1.T1 — Shared mask output stage
   - files: `Engine/Nodes/Geometry/GeoMaskCommon.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/GeoMaskCommon_Test.cpp` (new)
   - approach: a knob bundle (`GeoMaskOutputKnobs`: Attribute, Enable Remap, Remap, Operation, Blend, Clamp) and a pure function that takes the selected points and one mask value each, and applies remap, operation, blend and clamp to the float point attribute, creating it when missing. Expose the operation as its own function so layers and the feature sections reuse it.
   - verify: gtests: each of the seven operations on known values; Blend 0.5 is halfway; Clamp holds 0–1; points outside the group are untouched; dividing by 0 leaves the value.
   - size: M
 
-- [ ] M1113.P1.T2 — Mask noise functions
+- [x] M1113.P1.T2 — Mask noise functions
   - files: `Engine/Geo/GeoMaskNoise.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/GeoMaskNoise_Test.cpp` (new)
   - approach: CPU functions returning 0–1 for a position and roughness: Perlin (5 octaves through `NoiseCore::noise4`, mapped from ±0.75 to 0–1), Alligator (new: per cell, a jittered feature point with a random height and smooth distance falloff; the value is the largest contribution minus the second largest over the 27 neighbour cells; 5 octaves, 0–0.7 mapped to 0–1) and Worley (single-octave F1 distance, not remapped). Alligator stays here; `NoiseCore` and its Slang twin are not touched.
   - verify: gtests: values are finite and in range over 100k positions; the same input gives the same value; each noise is continuous (a 1e-4 step changes it by less than 1e-2); the median of each lies between 0.2 and 0.8.
   - size: M
 
-- [ ] M1113.P1.T3 — GeoMaskBuilder node
+- [x] M1113.P1.T3 — GeoMaskBuilder node
   - files: `Engine/Nodes/Geometry/GeoMaskBuilder.{h,cpp,reg.inc}` (new), `Engine/Nodes/Geometry/docs/GeoMaskBuilder.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoMaskBuilder_Test.cpp` (new)
   - approach: the knobs under Scope In with a repeatable Noises list, each layer combining through T1's operation function at position `(P / scale - offset) / layerScale + layerIndex * 1234`, then the shared output stage. No presets yet.
   - verify: gtests: one Perlin layer equals T2's function through its ramp; a disabled layer changes nothing; Set then Multiply equals the product; the layer list survives project save and load.
   - size: M
 
-- [ ] M1113.P1.T4 — Noise presets
+- [x] M1113.P1.T4 — Noise presets
   - files: `Engine/Nodes/Geometry/GeoMaskBuilder.{h,cpp}`, `Engine/Nodes/Geometry/GeoMaskBuilderPresets.json` (new resource), `Engine/Nodes/Geometry/docs/GeoMaskBuilder.md`, `Tests/GeoMaskBuilder_Test.cpp`
   - approach: bundle the ten presets from the source's `presets.json` as a Qt resource, recording the source and licence where the repo records copied third-party data. Presets menu, Save (asks for a name), Delete and Reload. User presets are one JSON file in the user settings folder with the same schema (`noise_type`, `op`, `scale`, `roughness`, `keys`, `values`). Loading a preset is one undo step.
   - verify: gtests: every built-in preset loads and gives a mask with both values under 0.1 and over 0.9 on a 10×10 grid; save, reload and delete round-trip in a temporary folder; editing a layer selects Custom; a broken file warns.
@@ -72,19 +73,19 @@ References and code (origin/main cd500e4239, 2026-12-26):
 
 ## Phase 1113.2: Feature, curve and geometry
 
-- [ ] M1113.P2.T1 — GeoMaskByFeature node
+- [x] M1113.P2.T1 — GeoMaskByFeature node
   - files: `Engine/Nodes/Geometry/GeoMaskByFeature.{h,cpp,reg.inc}` (new), `Engine/Nodes/Geometry/docs/GeoMaskByFeature.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoMaskByFeature_Test.cpp` (new)
   - approach: Slope then Altitude, each fitted from Input Min/Max to 0–1, through its ramp when on, then combined with its own Operation and Blend. The Compute Range buttons evaluate the input at the current frame off the GUI thread and set the two knobs.
   - verify: gtests: on a unit sphere the default slope mask is 1 at the top, 0 at the equator and below; altitude with Input Min -1 and Max 1 is 0.5 at the equator; Multiply combines both; Compute Range on a tilted grid gives its true range.
   - size: M
 
-- [ ] M1113.P2.T2 — GeoMaskByCurve node
+- [x] M1113.P2.T2 — GeoMaskByCurve node
   - files: `Engine/Nodes/Geometry/GeoMaskByCurve.{h,cpp,reg.inc}` (new), `Engine/Nodes/Geometry/docs/GeoMaskByCurve.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoMaskByCurve_Test.cpp` (new)
   - approach: project curves and points onto the curves' best-fit plane. `inside` is the even-odd test against closed curves (none when Force Open is on). `dc` is the distance to closed curves and `do` to open ones, each infinite when there are none. `sd = max(inside ? dc : -dc, thickness - do)`. The mask is `clamp((sd + offset * radius) / radius, 0, 1)`, or `sd >= 0` when Radius is 0. Polylines and Bezier curves, with Beziers flattened to a tolerance. Show Curves draws the curves in the viewer.
   - verify: gtests: a closed square with Radius 0 gives 1 inside and 0 outside; a square inside a square gives a hole; Radius 1 at Offset 1 reaches 0 one unit outside, and at Offset 0 one unit inside is 1; an open line with Thickness 0.5 masks a 1-wide band; a tilted copy of the setup gives the same mask.
   - size: M
 
-- [ ] M1113.P2.T3 — GeoMaskByGeometry node
+- [x] M1113.P2.T3 — GeoMaskByGeometry node
   - files: `Engine/Nodes/Geometry/GeoMaskByGeometry.{h,cpp,reg.inc}` (new), `Engine/Nodes/Geometry/docs/GeoMaskByGeometry.md` (new), `Engine/Geo/GeoWindingNumber.{h,cpp}` (new), `Engine/Geo/GeoWindingLabels.cpp`, `Engine/CMakeLists.txt`, `Tests/GeoMaskByGeometry_Test.cpp` (new)
   - approach: move the solid-angle winding number out of `GeoWindingLabels.cpp` into a shared helper, with no behaviour change there. Expand packed primitives of input 2 and get the distance from `GeoBVH::closest`. Inside means an odd rounded winding number for Solid and the side the winding sign gives for Surface. The mask falls from 1 to 0 over Radius: by distance (from Surface), by depth inside (Inside; 1 everywhere outside), or by distance outside (Outside; 1 everywhere inside). Show Geometry draws input 2 as a viewer guide.
   - verify: gtests: with a unit sphere, Outside at Radius 0 gives 1 inside and 0 outside, Outside at Radius 1 gives 0.5 at half a unit away, Inside gives 0 at the centre and 1 outside; packed input matches expanded; a single grid as Surface separates above from below. The GeoBoolean tests pass unchanged.
@@ -92,13 +93,13 @@ References and code (origin/main cd500e4239, 2026-12-26):
 
 ## Phase 1113.3: Viewer and audit
 
-- [ ] M1113.P3.T1 — Mask display while the panel is open
+- [x] M1113.P3.T1 — Mask display while the panel is open
   - files: `Gui/GeoAttribPaintTool.cpp`, `Engine/Nodes/Geometry/GeoMaskCommon.{h,cpp}`, `Tests/gui/m1113_mask_nodes.py` (new)
   - approach: reuse the attribute display GeoAttribPaint turns on for its paint target, through a small interface the four nodes implement (which attribute to show). It follows the Attribute knob and restores the viewer's own visualiser when the panel closes. Nothing in the geometry changes.
   - verify: Xvfb script: chain the four nodes on a hilly grid, view each one, check the grid shows the false-colour ramp with a panel open and its normal look after closing. One captioned screenshot per node.
   - size: M
 
-- [ ] M1113.P3.T2 — Parameter audit
+- [x] M1113.P3.T2 — Parameter audit
   - files: report only (PR body); the four node headers, this milestone's Scope In
   - approach: tabulate every parameter listed under Scope In against the knob, its default and its behaviour; flag any gap.
   - verify: the table covers every listed parameter with no unexplained gap.

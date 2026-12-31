@@ -54,7 +54,7 @@ This milestone bisects the differences between the black scene and the working o
 
 ## Phase 912.2: Fix or document
 
-- [ ] M912.P2.T1 — Fix the factor the bisect names, or document it
+- [x] M912.P2.T1 — Fix the factor the bisect names, or document it (ebd2aecaa9; documented, see Decisions)
   - files: depends on the bisect.
     - Cube or displayColor: `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, the mesh rprim sync and primvar reading in `Engine/Nodes/Scene/Utility/`, `Kernels/ShadeHit.slang` (~168-182), `Kernels/Surface.slang` (~33-35).
     - Camera: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`cameraFrustum` ~5045, `setEngineCamera` ~5069), `Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp` (~1185).

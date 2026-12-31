@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -46,10 +47,14 @@
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoEdit.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -1112,13 +1117,14 @@ TEST_F(SceneGizmoDragTest, ASelectedEditTransformShowsItsOwnHandlesUnderEachTool
     EXPECT_TRUE(_translate->isAnimated(0));
     EXPECT_EQ(2, _history.count());
 
-    // Selected but matching no prim, it has no handles to show, so the picked prim keeps its own.
+    // Selected but matching no prim, it has no handles to show, and the picked prim alone gets
+    // none.
     KnobString* pattern = dynamic_cast<KnobString*>(_transform->getKnobByName(kUSDEditTransformParamPrimPattern).get());
     ASSERT_TRUE(pattern != nullptr);
     pattern->setValue(std::string("/Elsewhere"));
     showScene();
     _viewport->refreshTransformHandles();
-    EXPECT_TRUE(_viewport->getRenderer().hasSelectionHandles());
+    EXPECT_FALSE(_viewport->getRenderer().hasSelectionHandles());
     pattern->setValue(std::string("/Thing"));
     showScene();
 
@@ -1133,10 +1139,10 @@ TEST_F(SceneGizmoDragTest, ASelectedEditTransformShowsItsOwnHandlesUnderEachTool
     selection = { transform };
 
     // Not selected, the node's handles are the Node Handle tool's alone again, and the picked prim
-    // gets the selection's.
+    // alone gets no selection handles.
     selection.clear();
     _viewport->refreshTransformHandles();
-    EXPECT_TRUE(_viewport->getRenderer().hasSelectionHandles());
+    EXPECT_FALSE(_viewport->getRenderer().hasSelectionHandles());
     _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
 }
 
@@ -1402,14 +1408,13 @@ TEST_F(SceneGizmoDragTest, ASelectedCardOwnsTheHandlesUnderTheMovingTools)
     });
     showScene(card);
 
-    // A prim picked with no node selected moves by the preference's policy, named by no node.
+    // A prim picked with no node selected and not targeted has no handles.
     _viewport->selectPaths(QStringList { QString::fromUtf8("/Card") });
     _viewport->setTransformTool(SceneTransform::eToolTranslate);
     _viewport->refreshTransformHandles();
     SceneTransformDrag drag;
-    ASSERT_TRUE(selectionTargets(&drag));
-    ASSERT_EQ(1u, drag.prims.size());
-    EXPECT_FALSE(bool(drag.prims.front().node.lock()));
+    EXPECT_FALSE(selectionTargets(&drag));
+    EXPECT_FALSE(_viewport->getRenderer().hasSelectionHandles());
     _viewport->selectPaths(QStringList());
 
     selection = { card };
@@ -1431,6 +1436,394 @@ TEST_F(SceneGizmoDragTest, ASelectedCardOwnsTheHandlesUnderTheMovingTools)
     SceneTransformDrag none;
     EXPECT_FALSE(selectionTargets(&none));
     _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
+}
+
+// The edit target, not the picked prims, owns the selection's handles, each prim moved by the node
+// that places it.
+class SceneEditTargetTest
+    : public SceneGizmoDragTest {
+protected:
+    void SetUp() override
+    {
+        SceneGizmoDragTest::SetUp();
+        if (HasFatalFailure()) {
+            return;
+        }
+        _card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+        ASSERT_TRUE(bool(_card));
+        NodePtr card = _card;
+        _viewport->setViewedNodeProvider([card]() {
+            return card;
+        });
+        _viewport->setSelectedNodesProvider([this]() {
+            return _selection;
+        });
+        showScene(card);
+        _viewport->setTransformTool(SceneTransform::eToolTranslate);
+        _viewport->refreshTransformHandles();
+        const auto primHit = [this](const QPoint&) {
+            return _hit;
+        };
+        const auto componentsHit = [this](const QPoint&) {
+            return _componentsHit;
+        };
+        _viewport->setPickOverrideForTests(primHit, componentsHit);
+        // As the node graph does, the owners become the selected nodes.
+        _viewport->setEditTargetHandler([this](const std::vector<NodePtr>& owners, const NodePtr& opened) {
+            _told.push_back(owners);
+            _opened.push_back(opened);
+            _selection = owners;
+        });
+    }
+
+    // A double click as Qt delivers it: press, release, double click, release.
+    void doubleClick(const QPointF& pos)
+    {
+        sendMouse(_viewport.get(), QEvent::MouseButtonPress, pos, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonDblClick, pos, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+        waitForDeferredInput();
+        _viewport->refreshTransformHandles();
+    }
+
+    void click(const QPointF& pos)
+    {
+        sendMouse(_viewport.get(), QEvent::MouseButtonPress, pos, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+        waitForDeferredInput();
+        _viewport->refreshTransformHandles();
+    }
+
+    static QStringList paths(std::initializer_list<const char*> names)
+    {
+        QStringList list;
+        for (const char* name : names) {
+            list.push_back(QString::fromUtf8(name));
+        }
+
+        return list;
+    }
+
+    void TearDown() override
+    {
+        if (_viewport) {
+            _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
+            _viewport->setEditTargetHandler(std::function<void(const std::vector<NodePtr>&, const NodePtr&)>());
+            _viewport->setPickOverrideForTests(std::function<QString(const QPoint&)>(), std::function<GeoComponentSelection(const QPoint&)>());
+        }
+        _selection.clear();
+        _card.reset();
+        SceneGizmoDragTest::TearDown();
+    }
+
+    QStringList publishedTarget() const
+    {
+        return _viewport->property("natronSceneEditTarget").toStringList();
+    }
+
+    NodePtr _card;
+    std::vector<NodePtr> _selection;
+    // What a click picks, and what the edit target handler was told.
+    QString _hit;
+    GeoComponentSelection _componentsHit;
+    std::vector<std::vector<NodePtr>> _told;
+    std::vector<NodePtr> _opened;
+};
+
+TEST_F(SceneEditTargetTest, APickedPrimAloneHasNoHandlesButATargetedOneDoes)
+{
+    _viewport->selectPaths(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    SceneTransformDrag drag;
+    EXPECT_FALSE(selectionTargets(&drag));
+
+    _viewport->setEditTarget(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    ASSERT_TRUE(selectionTargets(&drag));
+    ASSERT_EQ(1u, drag.prims.size());
+    EXPECT_EQ(std::string("/Card"), drag.prims.front().path);
+    EXPECT_TRUE(drag.prims.front().node.lock() == _card);
+    EXPECT_EQ(QStringList { QString::fromUtf8("/Card") }, publishedTarget());
+
+    _viewport->clearEditTarget();
+    _viewport->refreshTransformHandles();
+    EXPECT_FALSE(selectionTargets(&drag));
+    EXPECT_TRUE(publishedTarget().isEmpty());
+}
+
+TEST_F(SceneEditTargetTest, SelectingOtherNodesDropsTheEditTarget)
+{
+    _viewport->setEditTarget(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    SceneTransformDrag drag;
+    ASSERT_TRUE(selectionTargets(&drag));
+
+    // The same set of nodes, here none, keeps it.
+    _viewport->refreshTransformHandles();
+    EXPECT_EQ(QStringList { QString::fromUtf8("/Card") }, _viewport->getEditTarget());
+
+    // A node not in the viewed scene has no handles of its own, so none are left.
+    _selection = { _prim };
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+    EXPECT_TRUE(publishedTarget().isEmpty());
+    EXPECT_FALSE(selectionTargets(&drag));
+
+    // Kept while the selection stays the set it was when targeted.
+    _viewport->setEditTarget(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    EXPECT_EQ(QStringList { QString::fromUtf8("/Card") }, _viewport->getEditTarget());
+    _selection.clear();
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+}
+
+TEST_F(SceneEditTargetTest, PersistentHandlesKeepTheEditTarget)
+{
+    _viewport->setEditTarget(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    _viewport->setTransformPersistent(true);
+    _selection = { _prim };
+    _viewport->refreshTransformHandles();
+    EXPECT_EQ(QStringList { QString::fromUtf8("/Card") }, _viewport->getEditTarget());
+    SceneTransformDrag drag;
+    ASSERT_TRUE(selectionTargets(&drag));
+    ASSERT_EQ(1u, drag.prims.size());
+    EXPECT_EQ(std::string("/Card"), drag.prims.front().path);
+    EXPECT_TRUE(drag.prims.front().node.lock() == _card);
+
+    _viewport->setTransformPersistent(false);
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+    EXPECT_FALSE(selectionTargets(&drag));
+}
+
+// A double click targets the prim it hits and tells the handler its owner, under the Select tool
+// too, which it leaves on; a single click only selects.
+TEST_F(SceneEditTargetTest, ADoubleClickTargetsOnePrim)
+{
+    const QPointF corner(5., 5.);
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _hit = QString::fromUtf8("/Card");
+    click(corner);
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+    EXPECT_TRUE(_told.empty());
+
+    doubleClick(corner);
+    EXPECT_EQ((int)SceneTransform::eToolSelect, _viewport->getRenderer().getTransformTool());
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getEditTarget());
+    ASSERT_EQ(1u, _told.size());
+    ASSERT_EQ(1u, _told.front().size());
+    EXPECT_TRUE(_told.front().front() == _card);
+    EXPECT_TRUE(_opened.front() == _card);
+    SceneTransformDrag drag;
+    EXPECT_FALSE(selectionTargets(&drag));
+
+    _viewport->setTransformTool(SceneTransform::eToolTranslate);
+    _viewport->refreshTransformHandles();
+    ASSERT_TRUE(selectionTargets(&drag));
+    ASSERT_EQ(1u, drag.prims.size());
+    EXPECT_EQ(std::string("/Card"), drag.prims.front().path);
+    EXPECT_TRUE(drag.prims.front().node.lock() == _card);
+}
+
+TEST_F(SceneEditTargetTest, ADoubleClickOnOneOfThreeSelectedPrimsTargetsAllThree)
+{
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _viewport->selectPaths(paths({ "/X", "/Card", "/Y" }));
+    _hit = QString::fromUtf8("/Card");
+    doubleClick(QPointF(5., 5.));
+    EXPECT_EQ(paths({ "/X", "/Y", "/Card" }), _viewport->getSelection());
+    EXPECT_EQ(paths({ "/X", "/Y", "/Card" }), _viewport->getEditTarget());
+    ASSERT_EQ(1u, _told.size());
+    // The prims no node places have no owner to select.
+    ASSERT_EQ(1u, _told.front().size());
+    EXPECT_TRUE(_told.front().front() == _card);
+    EXPECT_TRUE(_opened.front() == _card);
+}
+
+TEST_F(SceneEditTargetTest, ADoubleClickOutsideTheSelectionTargetsThePrimAlone)
+{
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _viewport->selectPaths(paths({ "/X", "/Y" }));
+    _hit = QString::fromUtf8("/Card");
+    doubleClick(QPointF(5., 5.));
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getEditTarget());
+}
+
+TEST_F(SceneEditTargetTest, ADoubleClickOnEmptySpaceClearsTheTarget)
+{
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _viewport->setEditTarget(paths({ "/Card" }));
+    _viewport->selectPaths(paths({ "/Card" }));
+    _hit.clear();
+    doubleClick(QPointF(5., 5.));
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+    EXPECT_TRUE(publishedTarget().isEmpty());
+    EXPECT_TRUE(_viewport->getSelection().isEmpty());
+    EXPECT_TRUE(_told.empty());
+    EXPECT_EQ((int)SceneTransform::eToolSelect, _viewport->getRenderer().getTransformTool());
+}
+
+// In the geometry context a double click targets the picked components for the GeoTransform that
+// groups exactly them, or for one the release of a drag inserts.
+class SceneEditGeoTargetTest
+    : public SceneEditTargetTest {
+protected:
+    void SetUp() override
+    {
+        SceneEditTargetTest::SetUp();
+        if (HasFatalFailure()) {
+            return;
+        }
+        _source = createUnconnected(PLUGINID_NATRON_GEOPRIMITIVE);
+        _grouped = createUnconnected(PLUGINID_NATRON_GEOTRANSFORM);
+        ASSERT_TRUE(_source && _grouped);
+        ASSERT_TRUE(_grouped->connectInput(_source, 0));
+        KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(_grouped->getKnobByName(kGeoTransformParamGroup));
+        KnobChoicePtr groupType = std::dynamic_pointer_cast<KnobChoice>(_grouped->getKnobByName(kGeoTransformParamGroupType));
+        ASSERT_TRUE(group && groupType);
+        group->setValue(std::string("1"));
+        groupType->setValueFromID("primitives", 0);
+        view(_grouped);
+        _viewport->setGeometryContext(true);
+        showGeometry();
+        _viewport->setGeoPickMode(eGeoComponentPrimitives);
+        _viewport->setTransformTool(SceneTransform::eToolTranslate);
+        _viewport->refreshTransformHandles();
+    }
+
+    void TearDown() override
+    {
+        if (_viewport) {
+            _viewport->setGeometryContext(false);
+        }
+        _source.reset();
+        _grouped.reset();
+        _layer.reset();
+        _detail.reset();
+        SceneEditTargetTest::TearDown();
+    }
+
+    NodePtr createUnconnected(const char* pluginID)
+    {
+        CreateNodeArgs args(pluginID, _app->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+
+        return _app->createNode(args);
+    }
+
+    void view(const NodePtr& node)
+    {
+        _viewport->setViewedNodeProvider([node]() {
+            return node;
+        });
+    }
+
+    // A cube of six primitives served as the geometry the view shows.
+    void showGeometry()
+    {
+        GeoShapeParams params;
+        params.shape = eGeoShapeCube;
+        params.cubeSubdivisions = { 1, 1, 1 };
+        GeoDetailBuilder builder;
+        buildGeoShape(params, builder);
+        _detail = std::make_shared<const GeoDetail>(builder.finish());
+        _layer = std::make_shared<GeoViewerLayer>("SceneEditGeoTargetTest");
+        _layer->serve(_detail);
+        _viewport->setScene(ScenePayload().withGeometry(_layer), 1., 24.);
+        QElapsedTimer timer;
+        timer.start();
+        while (!(_viewport->isSceneSynced() && _viewport->shownDetail()) && (timer.elapsed() < 30000)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        ASSERT_TRUE(_viewport->isSceneSynced());
+        ASSERT_TRUE(bool(_viewport->shownDetail()));
+    }
+
+    static GeoComponentSelection primitive(GeoIndex index)
+    {
+        GeoComponentSelection selection;
+        selection.type = eGeoComponentPrimitives;
+        selection.elements.push_back(index);
+
+        return selection;
+    }
+
+    NodePtr _source, _grouped;
+    GeoDetailConstPtr _detail;
+    std::shared_ptr<GeoViewerLayer> _layer;
+};
+
+TEST_F(SceneEditGeoTargetTest, ASinglePickShowsNoHandles)
+{
+    _componentsHit = primitive(1);
+    click(QPointF(5., 5.));
+    EXPECT_TRUE(_viewport->getComponentSelection() == primitive(1));
+    EXPECT_FALSE(_viewport->getRenderer().hasGeoHandles());
+    EXPECT_TRUE(_told.empty());
+}
+
+TEST_F(SceneEditGeoTargetTest, ADoubleClickTargetsTheGeoTransformGroupingThePick)
+{
+    _componentsHit = primitive(1);
+    doubleClick(QPointF(5., 5.));
+    EXPECT_TRUE(_viewport->getComponentSelection() == primitive(1));
+    ASSERT_EQ(1u, _told.size());
+    ASSERT_EQ(1u, _told.front().size());
+    EXPECT_TRUE(_told.front().front() == _grouped);
+    EXPECT_TRUE(_opened.front() == _grouped);
+    EXPECT_TRUE(_viewport->getRenderer().hasGeoHandles());
+}
+
+TEST_F(SceneEditGeoTargetTest, WithoutAGroupingGeoTransformADragInsertsOneInOneStep)
+{
+    _componentsHit = primitive(2);
+    doubleClick(QPointF(5., 5.));
+    ASSERT_EQ(1u, _told.size());
+    EXPECT_TRUE(_told.front().empty());
+    ASSERT_TRUE(_viewport->getRenderer().hasGeoHandles());
+
+    const NodesList before = _app->getProject()->getNodes();
+    const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
+    bool busy = false;
+    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), hitTestUntilNotBusy(press, &busy));
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+    waitForDeferredInput();
+
+    NodePtr created;
+    for (const NodePtr& node : _app->getProject()->getNodes()) {
+        if ((node->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) && (std::find(before.begin(), before.end(), node) == before.end())) {
+            created = node;
+        }
+    }
+    ASSERT_TRUE(bool(created)) << deferredInputState();
+    EXPECT_TRUE(created->getInput(0) == _grouped);
+    EXPECT_TRUE(geoTransformGroupMatches(created, _detail.get(), primitive(2)));
+    EXPECT_FALSE(geoTransformGroupMatches(created, _detail.get(), primitive(1)));
+    EXPECT_EQ(1, _history.count());
+}
+
+// A viewed GeoEdit's picked components have handles of their own, which a single click shows.
+TEST_F(SceneEditGeoTargetTest, AViewedGeoEditsPickedComponentsDragAfterASingleClick)
+{
+    NodePtr edit = createUnconnected(PLUGINID_NATRON_GEOEDIT);
+    ASSERT_TRUE(bool(edit));
+    ASSERT_TRUE(edit->connectInput(_source, 0));
+    view(edit);
+    _viewport->refreshTransformHandles();
+    _componentsHit = primitive(1);
+    click(QPointF(5., 5.));
+    EXPECT_TRUE(_viewport->getComponentSelection() == primitive(1));
+    EXPECT_TRUE(_viewport->getRenderer().hasComponentHandles());
+    EXPECT_TRUE(_told.empty());
 }
 
 // A file camera whose transform the file drives shows no handles, even on its picked prim, and

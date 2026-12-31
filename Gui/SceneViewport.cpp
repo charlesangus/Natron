@@ -2326,14 +2326,18 @@ struct SceneViewportRenderer::Implementation {
     double dragChange = 0.;
     double dragSecond = 0.;
     bool dragChanged = false;
-    // The selection handles' options. persistentPaths is the selection when persistent was set;
-    // detachedOrigin is taken from the first frame computed once detached.
+    // The selection handles' options. persistentPaths is the prims the handles sat on when
+    // persistent was set; detachedOrigin is taken from the first frame computed once detached.
     bool pivotMode = false;
     double handleScale = 1.;
     bool persistent = false;
     std::vector<std::string> persistentPaths;
     std::vector<NodeWPtr> persistentNodes;
-    // The selected nodes' prims, which take the selected prims' place while nodeTargetsActive.
+    // The prims targeted for editing, which the handles sit on while editTargetActive, else the
+    // selected nodes' prims while nodeTargetsActive.
+    bool editTargetActive = false;
+    std::vector<std::string> editTargetPaths;
+    std::vector<NodeWPtr> editTargetNodes;
     bool nodeTargetsActive = false;
     std::vector<std::string> nodeTargetPaths;
     std::vector<NodeWPtr> nodeTargetNodes;
@@ -4840,20 +4844,38 @@ struct SceneViewportRenderer::Implementation {
         return SceneGizmo::View(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix(), width, height);
     }
 
-    // The selected prims the transform widget moves. Needs stageMutex.
-    std::vector<UsdPrim> transformablePrims() const
+    // The prims the transform widget sits on, and the nodes their drags write. Picked prims alone
+    // have no handles.
+    const std::vector<std::string>& handlePaths() const
     {
-        return SceneTransformWidget::getTransformablePrims(currentStage(), persistent ? persistentPaths : (nodeTargetsActive ? nodeTargetPaths : selected));
+        static const std::vector<std::string> none;
+
+        return persistent ? persistentPaths : editTargetActive ? editTargetPaths
+            : nodeTargetsActive                                ? nodeTargetPaths
+                                                               : none;
     }
 
-    // The node whose knobs a drag of the prim at path writes; null for a selected prim.
+    const std::vector<NodeWPtr>& handleNodes() const
+    {
+        static const std::vector<NodeWPtr> none;
+
+        return persistent ? persistentNodes : editTargetActive ? editTargetNodes
+            : nodeTargetsActive                                ? nodeTargetNodes
+                                                               : none;
+    }
+
+    // The prims the transform widget moves. Needs stageMutex.
+    std::vector<UsdPrim> transformablePrims() const
+    {
+        return SceneTransformWidget::getTransformablePrims(currentStage(), handlePaths());
+    }
+
+    // The node whose knobs a drag of the prim at path writes; null for one the transform target
+    // resolves.
     NodeWPtr transformNodeAt(const std::string& path) const
     {
-        const std::vector<std::string>& paths = persistent ? persistentPaths : nodeTargetPaths;
-        const std::vector<NodeWPtr>& nodes = persistent ? persistentNodes : nodeTargetNodes;
-        if (!persistent && !nodeTargetsActive) {
-            return NodeWPtr();
-        }
+        const std::vector<std::string>& paths = handlePaths();
+        const std::vector<NodeWPtr>& nodes = handleNodes();
         for (std::size_t i = 0; (i < paths.size()) && (i < nodes.size()); ++i) {
             if (paths[i] == path) {
                 return nodes[i];
@@ -10509,6 +10531,23 @@ SceneViewportRenderer::clearNodeTransformTargets()
 }
 
 void
+SceneViewportRenderer::setEditTarget(const std::vector<std::string>& paths,
+                                     const std::vector<NodeWPtr>& nodes)
+{
+    _imp->editTargetActive = true;
+    _imp->editTargetPaths = paths;
+    _imp->editTargetNodes = nodes;
+}
+
+void
+SceneViewportRenderer::clearEditTarget()
+{
+    _imp->editTargetActive = false;
+    _imp->editTargetPaths.clear();
+    _imp->editTargetNodes.clear();
+}
+
+void
 SceneViewportRenderer::setComponentHandles(const double origin[3],
                                            const double axes[9],
                                            bool peak)
@@ -10680,11 +10719,12 @@ SceneViewportRenderer::setTransformPersistent(bool persistent)
     _imp->persistentPaths.clear();
     _imp->persistentNodes.clear();
     _imp->persistentOpHandles = persistent && _imp->opHandlesUnderTools;
-    if (persistent && _imp->nodeTargetsActive) {
+    if (persistent && _imp->editTargetActive) {
+        _imp->persistentPaths = _imp->editTargetPaths;
+        _imp->persistentNodes = _imp->editTargetNodes;
+    } else if (persistent && _imp->nodeTargetsActive) {
         _imp->persistentPaths = _imp->nodeTargetPaths;
         _imp->persistentNodes = _imp->nodeTargetNodes;
-    } else if (persistent) {
-        _imp->persistentPaths = _imp->selected;
     }
 }
 
@@ -13938,6 +13978,7 @@ struct GeoHandleResolution {
     std::vector<U64> selectedMarks;
     GeoDetailConstPtr detail;
     GeoComponentEnum pickMode = eGeoComponentObjects;
+    bool targeted = false;
     GeoComponentSelection selection;
     int pivot = 0;
     int space = 0;
@@ -15579,6 +15620,8 @@ struct SceneViewport::Implementation {
         bool emptySelects = true;
         // Picks components rather than prims.
         bool components = false;
+        // A double click's: targets what it picks for editing.
+        bool target = false;
         SelectionModeEnum mode = eSelectionModeReplace;
         PressView view;
         // Made on a fully drawn frame: it waits for the stage to be drawn as fully again.
@@ -15646,6 +15689,25 @@ struct SceneViewport::Implementation {
     std::function<NodePtr()> transformNodeProvider;
     std::function<std::vector<NodePtr>()> selectedNodesProvider;
     std::function<SceneEvaluationContext()> evaluationContextProvider;
+    std::function<void(const std::vector<NodePtr>&, const NodePtr&)> editTargetHandler;
+    std::function<QString(const QPoint&)> pickPrimOverride;
+    std::function<GeoComponentSelection(const QPoint&)> pickComponentsOverride;
+    // The prims targeted for editing, the owner of each as resolved when it was targeted and
+    // whether that owner's transform was locked then, and the node graph's selection the target
+    // is kept for.
+    bool editTargetActive = false;
+    std::vector<std::string> editTargetPaths;
+    std::vector<NodeWPtr> editTargetOwners;
+    std::vector<bool> editTargetLocked;
+    std::vector<NodeWPtr> editTargetSelection;
+    // The geometry targeted for editing: the components, or with none, the whole geometry.
+    bool geoTargetActive = false;
+    GeoComponentSelection geoTarget;
+    // What a click replaced, which a double click on part of it targets whole.
+    QStringList selectionBeforeClick;
+    GeoComponentSelection componentsBeforeClick;
+    // The press of a double click, whose release targets what it picks instead of selecting it.
+    bool pressTargets = false;
     std::function<NodePtr()> paintNodeProvider;
     // The node of the stroke under way, and whether a tablet pen, rather than the mouse, draws it.
     NodeWPtr paintNode;
@@ -20570,7 +20632,12 @@ SceneViewport::serviceDeferredInput()
                     if (!picked.edges.empty()) {
                         applyUVSeamEdges(picked.edges);
                     }
+                } else if (deferred.target) {
+                    targetComponentsClicked(picked);
                 } else if (!picked.empty() || deferred.emptySelects) {
+                    if (!deferred.marquee) {
+                        rememberSelectionBeforeClick();
+                    }
                     selectComponents(picked, deferred.mode);
                 }
                 continue;
@@ -20592,7 +20659,12 @@ SceneViewport::serviceDeferredInput()
             }
             _imp->deferredSelections.pop_front();
             publishDeferred(paths.isEmpty() ? "missed" : "picked");
-            if (!paths.isEmpty() || deferred.emptySelects) {
+            if (deferred.target) {
+                targetPrimClicked(paths.isEmpty() ? QString() : paths.front());
+            } else if (!paths.isEmpty() || deferred.emptySelects) {
+                if (!deferred.marquee) {
+                    rememberSelectionBeforeClick();
+                }
                 select(paths, deferred.mode);
             }
             continue;
@@ -22576,6 +22648,9 @@ QString
 SceneViewport::pickPrimAt(const QPoint& pos,
                           bool* busy)
 {
+    if (_imp->pickPrimOverride) {
+        return _imp->pickPrimOverride(pos);
+    }
     std::string path;
 
     if (_imp->glInitialized && _imp->renderer.hasScene() && context()) {
@@ -23248,6 +23323,9 @@ SceneViewport::pickComponentsAt(const QPoint& pos,
 {
     GeoComponentSelection selection;
     selection.type = _imp->geoPickMode;
+    if (componentsPickable() && _imp->pickComponentsOverride) {
+        return _imp->pickComponentsOverride(pos);
+    }
     if (!componentsPickable() || !_imp->glInitialized || !_imp->renderer.hasScene() || !context()) {
         return selection;
     }
@@ -23569,6 +23647,138 @@ sceneNodeTargetStatusName(SceneNodeTargetStatusEnum status)
 }
 
 void
+SceneViewport::setEditTargetHandler(const std::function<void(const std::vector<NodePtr>& owners, const NodePtr& opened)>& handler)
+{
+    _imp->editTargetHandler = handler;
+}
+
+void
+SceneViewport::setPickOverrideForTests(const std::function<QString(const QPoint&)>& prim,
+                                       const std::function<GeoComponentSelection(const QPoint&)>& components)
+{
+    _imp->pickPrimOverride = prim;
+    _imp->pickComponentsOverride = components;
+}
+
+// Whether a and b list the same nodes, in any order.
+static bool
+sameNodeSet(const std::vector<NodePtr>& a, const std::vector<NodeWPtr>& b)
+{
+    std::vector<const Node*> left, right;
+    for (const NodePtr& node : a) {
+        if (node) {
+            left.push_back(node.get());
+        }
+    }
+    for (const NodeWPtr& weak : b) {
+        if (const NodePtr node = weak.lock()) {
+            right.push_back(node.get());
+        }
+    }
+    std::sort(left.begin(), left.end());
+    left.erase(std::unique(left.begin(), left.end()), left.end());
+    std::sort(right.begin(), right.end());
+    right.erase(std::unique(right.begin(), right.end()), right.end());
+
+    return left == right;
+}
+
+void
+SceneViewport::setEditTarget(const QStringList& paths)
+{
+    if (_imp->handle != SceneGizmo::kNoHandle) {
+        return;
+    }
+    std::vector<std::string> targeted;
+    for (const QString& path : paths) {
+        const std::string primPath = path.toStdString();
+        if (!primPath.empty() && (std::find(targeted.begin(), targeted.end(), primPath) == targeted.end())) {
+            targeted.push_back(primPath);
+        }
+    }
+    if (targeted.empty()) {
+        clearEditTarget();
+
+        return;
+    }
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
+    std::vector<NodePtr> owners;
+    for (const std::string& path : targeted) {
+        owners.push_back(viewed ? findSceneTransformOwner(viewed, path, context) : NodePtr());
+    }
+    applyEditTarget(targeted, owners);
+    update();
+}
+
+void
+SceneViewport::clearEditTarget()
+{
+    if (_imp->handle != SceneGizmo::kNoHandle) {
+        return;
+    }
+    resetEditTarget();
+    update();
+}
+
+QStringList
+SceneViewport::getEditTarget() const
+{
+    QStringList paths;
+    for (const std::string& path : _imp->editTargetPaths) {
+        paths.push_back(QString::fromStdString(path));
+    }
+
+    return paths;
+}
+
+void
+SceneViewport::applyEditTarget(const std::vector<std::string>& paths, const std::vector<NodePtr>& owners)
+{
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
+    _imp->editTargetActive = !paths.empty();
+    _imp->geoTargetActive = false;
+    _imp->geoTarget = GeoComponentSelection();
+    _imp->editTargetPaths = paths;
+    _imp->editTargetOwners.clear();
+    _imp->editTargetLocked.clear();
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const NodePtr owner = (i < owners.size()) ? owners[i] : NodePtr();
+        _imp->editTargetOwners.push_back(owner);
+        const bool locked = owner && viewed && !dynamic_cast<const USDEditTransform*>(owner->getEffectInstance().get())
+            && (resolveSceneNodeTarget(viewed, owner, context).status == eSceneNodeTargetLocked);
+        _imp->editTargetLocked.push_back(locked);
+    }
+    _imp->editTargetSelection.clear();
+    for (const NodePtr& node : getSelectedNodes()) {
+        if (node) {
+            _imp->editTargetSelection.push_back(node);
+        }
+    }
+    _imp->editedPivotDirty = true;
+    setProperty("natronSceneEditTarget", getEditTarget());
+}
+
+void
+SceneViewport::resetEditTarget()
+{
+    if (!_imp->editTargetActive && !_imp->geoTargetActive) {
+        return;
+    }
+    _imp->geoTargetActive = false;
+    _imp->geoTarget = GeoComponentSelection();
+    _imp->editTargetActive = false;
+    _imp->editTargetPaths.clear();
+    _imp->editTargetOwners.clear();
+    _imp->editTargetLocked.clear();
+    _imp->editTargetSelection.clear();
+    _imp->renderer.clearEditTarget();
+    _imp->editedPivotDirty = true;
+    setProperty("natronSceneEditTarget", QStringList());
+}
+
+void
 SceneViewport::refreshSelectedNodeTargets()
 {
     // A selection changed mid-drag leaves the drag on the nodes it started with.
@@ -23637,8 +23847,7 @@ SceneViewport::refreshSelectedNodeTargets()
                                            QString::fromStdString(target.primPath),
                                            target.replacedBy ? QString::fromStdString(target.replacedBy->getFullyQualifiedName()) : QString() });
         if (dynamic_cast<const USDEditTransform*>(node->getEffectInstance().get())) {
-            // One matching no prim has no handles to show, so the picked prims keep theirs and
-            // the Open Edit Node preference can add them to its pattern.
+            // One matching no prim has no handles of its own to show.
             if ((i + 1 == selected.size()) && (target.status == eSceneNodeTargetDraggable) && cached.editMatches[i]) {
                 editTransform = node;
             }
@@ -23674,6 +23883,36 @@ SceneViewport::refreshSelectedNodeTargets()
         _imp->renderer.setNodeTransformTargets(paths, owners);
     } else {
         _imp->renderer.clearNodeTransformTargets();
+    }
+
+    if (_imp->editTargetActive) {
+        std::vector<std::string> targetPaths;
+        std::vector<NodeWPtr> targetNodes;
+        bool allEditTransform = bool(editTransform);
+        for (std::size_t i = 0; i < _imp->editTargetPaths.size(); ++i) {
+            const NodePtr owner = _imp->editTargetOwners[i].lock();
+            bool locked = _imp->editTargetLocked[i];
+            for (std::size_t j = 0; j < selected.size(); ++j) {
+                if (selected[j] == owner) {
+                    locked = cached.targets[j].status == eSceneNodeTargetLocked;
+                }
+            }
+            allEditTransform = allEditTransform && (owner == editTransform);
+            if (locked) {
+                continue;
+            }
+            targetPaths.push_back(_imp->editTargetPaths[i]);
+            // A USDEditTransform's prims, and those no node places, go to the transform target,
+            // which writes the edit node or makes one.
+            const bool ownerWrites = owner && !dynamic_cast<const USDEditTransform*>(owner->getEffectInstance().get());
+            targetNodes.push_back(ownerWrites ? owner : NodePtr());
+        }
+        _imp->renderer.setEditTarget(targetPaths, targetNodes);
+        if (!allEditTransform) {
+            editTransform.reset();
+        }
+    } else {
+        _imp->renderer.clearEditTarget();
     }
     // While persistent the renderer keeps the op handles it had, so their node stays too.
     if (!_imp->renderer.isTransformPersistent()) {
@@ -25146,21 +25385,25 @@ SceneViewport::resolveGeoHandle(NodePtr* node,
             return handleOf(selected, handle);
         }
     }
+    // Picked components alone have no handles: a double click targets them.
+    if (!_imp->geoTargetActive) {
+        return false;
+    }
     const GeoDetailConstPtr detail = shownDetail();
-    const GeoComponentSelection selection = (_imp->geoPickMode == eGeoComponentObjects) ? GeoComponentSelection() : _imp->componentSelection;
+    const GeoComponentSelection& selection = _imp->geoTarget;
     SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
     const Settings::Viewer3DTransformTargetEnum policy = settings ? settings->getViewer3DTransformTarget() : Settings::eViewer3DTransformTargetOwner;
 
+    bool reuse = true;
     switch (policy) {
     case Settings::eViewer3DTransformTargetOwner:
         *node = findGeoHandleOwner(viewed, detail.get(), selection);
-        if (!*node) {
-            *problem = tr("Nothing to move: no GeoTransform upstream transforms this selection");
-
-            return false;
+        if (*node) {
+            return handleOf(*node, handle);
         }
-
-        return handleOf(*node, handle);
+        // Nothing transforms exactly the target yet, so the release inserts a GeoTransform.
+        reuse = false;
+        break;
     case Settings::eViewer3DTransformTargetOpenEdit:
         *node = getHandleNode();
         if (!handleOf(*node, handle)) {
@@ -25177,7 +25420,7 @@ SceneViewport::resolveGeoHandle(NodePtr* node,
     // one, is edited when it is enabled and its group is exactly the selection; otherwise a new
     // one is made on release, its pivot at the centre of what it moves.
     for (const NodePtr& candidate : { getHandleNode(), viewed }) {
-        if (!candidate || (candidate->getPluginID() != PLUGINID_NATRON_GEOTRANSFORM) || candidate->isNodeDisabled()) {
+        if (!reuse || !candidate || (candidate->getPluginID() != PLUGINID_NATRON_GEOTRANSFORM) || candidate->isNodeDisabled()) {
             continue;
         }
         KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kGeoTransformParamGroup));
@@ -25257,7 +25500,7 @@ SceneViewport::refreshGeoHandles()
     const bool upToDate = cached.valid && sameSelected && (cached.selectedMarks == selectedMarks) && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool) && (cached.policy == policy)
         && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
         && (cached.open.lock() == open) && (cached.openMarks == openMarks) && (cached.detail == detail)
-        && (cached.pickMode == _imp->geoPickMode) && (cached.selection == _imp->componentSelection) && (cached.pivot == pivot)
+        && (cached.pickMode == _imp->geoPickMode) && (cached.targeted == _imp->geoTargetActive) && (cached.selection == _imp->geoTarget) && (cached.pivot == pivot)
         && (cached.space == space) && (!cached.found || cached.node.lock());
     if (!upToDate) {
         NodePtr resolvedNode;
@@ -25266,10 +25509,11 @@ SceneViewport::refreshGeoHandles()
         cached.creates = false;
         cached.problem.clear();
         cached.found = resolveGeoHandle(&resolvedNode, &cached.handle, &cached.creates, &cached.problem);
-        const bool picked = (_imp->geoPickMode != eGeoComponentObjects) && !_imp->componentSelection.empty();
+        const GeoComponentSelection& target = _imp->geoTarget;
+        const bool picked = _imp->geoTargetActive && !target.empty();
         std::array<double, 3> centre;
         if (cached.found && !cached.creates && picked && detail && (pivot == SceneTransform::ePivotSelectionCentre)
-            && GeoEdit::centre(*detail, GeoEdit::targets(*detail, _imp->componentSelection), &centre)) {
+            && GeoEdit::centre(*detail, GeoEdit::targets(*detail, target), &centre)) {
             GeoNodeHandle recentred;
             if (geoHandleRecentre(cached.handle, centre, &recentred, &cached.recentre)) {
                 cached.handle = recentred;
@@ -25279,7 +25523,7 @@ SceneViewport::refreshGeoHandles()
         // orients it by default; without picked components it is the transform's own.
         GeoEditFrame componentFrame;
         const bool componentLocal = cached.found && picked && detail && (space == SceneTransform::eSpaceLocal)
-            && GeoEdit::localFrame(*detail, _imp->componentSelection, eGeoEditFrameMethodComponent, &componentFrame);
+            && GeoEdit::localFrame(*detail, target, eGeoEditFrameMethodComponent, &componentFrame);
         if (cached.found && !cached.creates) {
             // Geometry has no parent space: Parent is greyed out for it and taken as World.
             cached.handle = componentLocal ? geoHandleInFrame(cached.handle, componentFrame.axes)
@@ -25302,7 +25546,8 @@ SceneViewport::refreshGeoHandles()
         cached.selectedMarks = selectedMarks;
         cached.detail = detail;
         cached.pickMode = _imp->geoPickMode;
-        cached.selection = _imp->componentSelection;
+        cached.targeted = _imp->geoTargetActive;
+        cached.selection = _imp->geoTarget;
         cached.pivot = pivot;
         cached.space = space;
         cached.valid = true;
@@ -25342,6 +25587,12 @@ SceneViewport::refreshGeoHandles()
 void
 SceneViewport::refreshTransformHandles()
 {
+    // A drag keeps its target whatever it selects in the node graph.
+    const bool dragging = (_imp->handle != SceneGizmo::kNoHandle) || _imp->renderer.isGeoTransformDrag();
+    if ((_imp->editTargetActive || _imp->geoTargetActive) && !dragging && !_imp->renderer.isTransformPersistent()
+        && !sameNodeSet(getSelectedNodes(), _imp->editTargetSelection)) {
+        resetEditTarget();
+    }
     refreshComponentHandles();
     refreshGeoHandles();
     refreshSelectedNodeTargets();
@@ -27908,6 +28159,8 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     deferred.view = _imp->pressView;
     deferred.drawn = _imp->pressDrawn;
     const bool owed = _imp->pressOwedPick || _imp->pressOwedHandle;
+    const bool targets = _imp->pressTargets && !dragged;
+    deferred.target = targets;
     clearGesture();
 
     const bool marqueeSelects = dragged && (role == Implementation::eDragRoleMarquee);
@@ -27942,10 +28195,14 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
         deferred.handleOnly = true;
         _imp->deferredSelections.push_back(deferred);
         serviceDeferredInput();
+    } else if (targets) {
+        targetPrimClicked(pressPrim);
     } else if (!dragged && clickSelects) {
+        rememberSelectionBeforeClick();
         select(pressPrim.isEmpty() ? QStringList() : QStringList(pressPrim), mode);
     } else if (dragged && clickSelects && (role == Implementation::eDragRoleNone) && !pressPrim.isEmpty()) {
         // A drag that no binding gives a role is a click on the prim it started from.
+        rememberSelectionBeforeClick();
         select(QStringList(pressPrim), mode);
     } else if (!dragged && menu) {
         showContextMenu(e->globalPosition().toPoint());
@@ -27970,9 +28227,113 @@ SceneViewport::clearGesture()
     _imp->menuOnRelease = false;
     _imp->pressOwedHandle = false;
     _imp->pressOwedPick = false;
+    _imp->pressTargets = false;
     if (marquee) {
         updateOverlay();
     }
+}
+
+void
+SceneViewport::mouseDoubleClickEvent(QMouseEvent* e)
+{
+    // The second press of a double click is offered as any press is first, so the handles,
+    // overlays and paint, pin and UV tools keep it; what is left of a click selection targets.
+    mousePressEvent(e);
+    const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
+    if ((e->button() == Qt::LeftButton) && (_imp->button == Qt::LeftButton) && _imp->clickSelects && (_imp->selectionMode == eSelectionModeReplace)
+        && viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DSelect, modifiers, e->button())) {
+        _imp->pressTargets = true;
+    }
+}
+
+void
+SceneViewport::rememberSelectionBeforeClick()
+{
+    _imp->selectionBeforeClick = getSelection();
+    _imp->componentsBeforeClick = _imp->componentSelection;
+}
+
+void
+SceneViewport::targetPrimClicked(const QString& hit)
+{
+    if (hit.isEmpty()) {
+        resetEditTarget();
+        select(QStringList(), eSelectionModeReplace);
+        update();
+
+        return;
+    }
+    if (_imp->geometryContext) {
+        // Objects are picked whole, so the whole geometry is the target.
+        targetGeometry(GeoComponentSelection());
+
+        return;
+    }
+    QStringList paths;
+    if (_imp->selectionBeforeClick.contains(hit)) {
+        paths = _imp->selectionBeforeClick;
+        paths.removeAll(hit);
+    }
+    paths.push_back(hit);
+    select(paths, eSelectionModeReplace);
+
+    std::vector<std::string> targeted;
+    for (const QString& path : paths) {
+        targeted.push_back(path.toStdString());
+    }
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
+    std::vector<NodePtr> owners, distinct;
+    for (const std::string& path : targeted) {
+        const NodePtr owner = viewed ? findSceneTransformOwner(viewed, path, context) : NodePtr();
+        owners.push_back(owner);
+        if (owner && (std::find(distinct.begin(), distinct.end(), owner) == distinct.end())) {
+            distinct.push_back(owner);
+        }
+    }
+    if (_imp->editTargetHandler) {
+        _imp->editTargetHandler(distinct, owners.back());
+    }
+    applyEditTarget(targeted, owners);
+    update();
+}
+
+void
+SceneViewport::targetComponentsClicked(const GeoComponentSelection& hit)
+{
+    if (hit.empty()) {
+        resetEditTarget();
+        selectComponents(hit, eSelectionModeReplace);
+        update();
+
+        return;
+    }
+    GeoComponentSelection before = _imp->componentsBeforeClick;
+    GeoComponentSelection picked = hit;
+    before.normalize();
+    picked.normalize();
+    const bool inBefore = (before.type == picked.type) && !before.empty()
+        && std::includes(before.elements.begin(), before.elements.end(), picked.elements.begin(), picked.elements.end())
+        && std::includes(before.edges.begin(), before.edges.end(), picked.edges.begin(), picked.edges.end());
+    const GeoComponentSelection target = inBefore ? before : picked;
+    selectComponents(target, eSelectionModeReplace);
+    _imp->componentLead = picked;
+    targetGeometry(target);
+}
+
+void
+SceneViewport::targetGeometry(const GeoComponentSelection& selection)
+{
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    const GeoDetailConstPtr detail = shownDetail();
+    const NodePtr owner = viewed ? findGeoHandleOwner(viewed, detail.get(), selection) : NodePtr();
+    if (_imp->editTargetHandler) {
+        _imp->editTargetHandler(owner ? std::vector<NodePtr> { owner } : std::vector<NodePtr>(), owner);
+    }
+    applyEditTarget(std::vector<std::string>(), std::vector<NodePtr>());
+    _imp->geoTargetActive = true;
+    _imp->geoTarget = selection;
+    update();
 }
 
 bool
@@ -28615,7 +28976,7 @@ SceneViewport::beginGeoDrag()
     _imp->geoDragWritten = false;
     _imp->geoDragEdits.clear();
     _imp->geoDragDetail = shownDetail();
-    _imp->geoDragSelection = (_imp->geoPickMode == eGeoComponentObjects) ? GeoComponentSelection() : _imp->componentSelection;
+    _imp->geoDragSelection = _imp->geoTarget;
     {
         const NodePtr dragged = _imp->geoHandleNode.lock();
         const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();

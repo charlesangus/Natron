@@ -685,6 +685,11 @@ public:
         KnobChoiceWPtr display;
         KnobChoiceWPtr view;
         KnobChoiceWPtr look;
+        // Entry ids: kViewerProcessChoiceProjectDefault, kViewerProcessChoiceNone or a group's full name.
+        KnobBoolWPtr enableViewerProcess;
+        KnobChoiceWPtr viewerProcess;
+        KnobChoiceWPtr processOutput;
+        KnobChoiceWPtr gainOrder;
 
         KnobChoiceWPtr displayChannels[2];
         KnobLayerSelectWPtr layer;
@@ -813,6 +818,11 @@ public:
     NodeWPtr geometryPaintPreview;
     // geometryPaintPreview while it applies; the node this viewer is registered with.
     NodeWPtr geometryPaintPreviewApplied;
+    mutable std::mutex viewerProcessMutex; // protects viewerProcessRegistered
+    // The Output of the Viewer Process group this viewer is registered with.
+    NodeWPtr viewerProcessRegistered;
+    // Per texture, the image of the input the Viewer Process read for the frame shown. Main thread.
+    ImagePtr preProcessImages[2];
 
     // Keeps the nodes' memoized layers for this viewer's evaluations apart from other evaluators'.
     const U64 sceneContextId = SceneEvaluationContext::makeId();

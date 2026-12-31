@@ -661,7 +661,7 @@ TEST(NatronUtilityMaterial, AConstantDisplacementComesFromTheDisplacementTermina
 
     ASSERT_EQ(UtilityMaterialDesc::eKindPreviewSurface, desc.kind) << desc.unsupportedReason;
     EXPECT_FLOAT_EQ(0.25f, desc.displacement);
-    EXPECT_EQ(-1, desc.displacementTexture);
+    EXPECT_FALSE(desc.displacementTexture.has_value());
     EXPECT_TRUE(desc.textureRefs.empty());
 }
 
@@ -689,10 +689,11 @@ TEST(NatronUtilityMaterial, ADisplacementTextureKeepsItsChannelScaleBiasWrapAndT
     const UtilityMaterialDesc desc = utilityMaterialFromNetwork(network);
 
     ASSERT_EQ(UtilityMaterialDesc::eKindPreviewSurface, desc.kind) << desc.unsupportedReason;
-    ASSERT_EQ(0, desc.displacementTexture);
-    ASSERT_EQ(1u, desc.textureRefs.size());
+    ASSERT_TRUE(desc.displacementTexture.has_value());
+    // Only the host reads it, so the device's bindings leave it out.
+    EXPECT_TRUE(desc.textureRefs.empty());
 
-    const UtilityTextureRef& texture = desc.textureRefs[0];
+    const UtilityTextureRef& texture = *desc.displacementTexture;
 
     EXPECT_EQ("/textures/height.<UDIM>.exr", texture.asset);
     EXPECT_EQ(1, texture.firstChannel);
@@ -720,13 +721,13 @@ TEST(NatronUtilityMaterial, ASurfaceOnlyNetworkHasNoDisplacement)
 
     ASSERT_EQ(UtilityMaterialDesc::eKindPreviewSurface, desc.kind) << desc.unsupportedReason;
     EXPECT_FLOAT_EQ(0.f, desc.displacement);
-    EXPECT_EQ(-1, desc.displacementTexture);
+    EXPECT_FALSE(desc.displacementTexture.has_value());
 
     connect(network, kSurface, "displacement", kImage, "r");
     desc = utilityMaterialFromNetwork(network);
     ASSERT_EQ(UtilityMaterialDesc::eKindPreviewSurface, desc.kind) << desc.unsupportedReason;
     EXPECT_FLOAT_EQ(0.f, desc.displacement);
-    EXPECT_EQ(-1, desc.displacementTexture);
+    EXPECT_FALSE(desc.displacementTexture.has_value());
 }
 
 TEST(NatronUtilityMaterial, ADisplacementTextureReadingASecondTextureCoordinateSetIsUnsupported)

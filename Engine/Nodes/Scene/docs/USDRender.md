@@ -410,9 +410,13 @@ Natron Utility displaces a subdivided mesh by its material's displacement, so
 a height texture raises real relief rather than shading it.
 
 - The material needs a displacement terminal. USDPreviewSurface authors it when
-  its Displacement is non-zero or its Displacement Texture is connected; a
-  material without the terminal displaces nothing, even if the surface shader
-  carries a displacement input.
+  its Displacement is non-zero or animated, or its Displacement Texture file or
+  Displacement image input is set, even one that does not resolve; a material
+  without the terminal displaces nothing, even if the surface shader carries a
+  displacement input.
+- A material Natron Utility shades as unsupported is not displaced either, for
+  example one whose displacement texture reads a second texture coordinate
+  primvar.
 - Subdivision Surfaces must be on, and the mesh must subdivide, which means its
   scheme is not `none`. Meshes that are not diced are not displaced.
 - Displacement is a scalar, applied in the mesh's object space along the

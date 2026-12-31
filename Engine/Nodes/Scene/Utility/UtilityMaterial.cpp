@@ -254,8 +254,8 @@ public:
                     primvars.insert(_desc.textureRefs[t].primvar);
                 }
             }
-            if (_desc.displacementTexture >= 0) {
-                primvars.insert(_desc.textureRefs[_desc.displacementTexture].primvar);
+            if (_desc.displacementTexture) {
+                primvars.insert(_desc.displacementTexture->primvar);
             }
             // Meshes carry one texture coordinate set.
             if (primvars.size() > 1) {
@@ -343,6 +343,14 @@ private:
     int parseTexture(const HdMaterialNode2& texture,
                      const TfToken& output)
     {
+        _desc.textureRefs.push_back(readTexture(texture, output));
+
+        return static_cast<int>(_desc.textureRefs.size()) - 1;
+    }
+
+    UtilityTextureRef readTexture(const HdMaterialNode2& texture,
+                                  const TfToken& output)
+    {
         UtilityTextureRef ref;
 
         if (const VtValue* v = parameter(texture, "file")) {
@@ -382,9 +390,8 @@ private:
             : name == "a"                                ? 3
                                                          : 0;
         parseSt(texture, &ref);
-        _desc.textureRefs.push_back(ref);
 
-        return static_cast<int>(_desc.textureRefs.size()) - 1;
+        return ref;
     }
 
     void parsePreviewSurface(const HdMaterialNode2& surface)
@@ -446,7 +453,7 @@ private:
             const HdMaterialNode2* upstream = node(source->upstreamNode);
 
             if (upstream && upstream->nodeTypeId == TfToken("UsdUVTexture")) {
-                _desc.displacementTexture = parseTexture(*upstream, source->upstreamOutputName);
+                _desc.displacementTexture = readTexture(*upstream, source->upstreamOutputName);
             } else if (upstream) {
                 unsupported(upstream->nodeTypeId);
             }
@@ -618,8 +625,8 @@ UtilityMaterialDesc::stPrimvar() const
             return textureRefs[textures[slot]].primvar;
         }
     }
-    if (displacementTexture >= 0) {
-        return textureRefs[displacementTexture].primvar;
+    if (displacementTexture) {
+        return displacementTexture->primvar;
     }
 
     return "st";
@@ -632,7 +639,7 @@ UtilityMaterialDesc::readsTextureCoordinates() const
         return false;
     }
 
-    return std::any_of(std::begin(textures), std::end(textures), [](int t) { return t >= 0; }) || displacementTexture >= 0;
+    return std::any_of(std::begin(textures), std::end(textures), [](int t) { return t >= 0; }) || displacementTexture.has_value();
 }
 
 UtilityMaterialDesc

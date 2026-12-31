@@ -61,7 +61,8 @@ struct UtilityDicingSettings {
     // The mesh's own scale on the rate: 2 dices it twice as coarse.
     float multiplier = 1.f;
     // The most displacement moves a point, in the mesh's own units. What it can move into view is diced
-    // at the on-screen rate; infinite counts everything as in view.
+    // at the on-screen rate; infinite counts everything as in view. Each mesh sets its own on its copy, so the
+    // render pass's settings always hold 0.
     float displacementBound = 0.f;
 };
 

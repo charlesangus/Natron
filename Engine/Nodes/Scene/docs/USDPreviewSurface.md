@@ -30,14 +30,17 @@ lets it through unbent. In the Presence mode the missing opacity is a hole, with
 no refraction. Above 0, Opacity Threshold cuts the surface out wherever its
 opacity is below the threshold.
 
-Each input has a texture file knob; the Displacement one is Displacement Texture. A texture that is set replaces the input's
-value with a `UsdUVTexture` shader named after the input (`diffuseColorTexture`,
-for example), read at the bound prims' `st` primvar through one shared
+Each input has a texture file knob, such as Displacement Texture for
+Displacement. A texture that is set replaces the input's value with a
+`UsdUVTexture` shader named after the input (`diffuseColorTexture`, for
+example), read at the bound prims' `st` primvar through one shared
 `UsdPrimvarReader_float2` named `TexCoordReader`. Colour textures feed the input
 from their `rgb` output; Metallic, Roughness and Displacement textures feed it from `r` and
 are read as raw values. The file path is authored as written, even when it does
 not resolve; the node then sets a warning that names each such path, and the
-renderer draws the surface without that texture.
+renderer draws the surface without that texture. The Displacement Texture moves
+geometry rather than shading it, and in Natron Utility only on diced meshes:
+see the Displacement section of USDRender.
 
 The node has six optional image inputs: Diffuse Color, Roughness, Metallic,
 Normal, Emissive Color and Displacement. A connected input drives the shader input of the same
@@ -101,6 +104,7 @@ MaterialX is not supported.
 Tolerance: none recorded.
 
 The material's `outputs:displacement` is connected to the shader's displacement
-output only when Displacement is non-zero or animated, or a displacement texture
-or image is set. At zero with no texture the node authors no displacement output,
-so renderers that honour it are unaffected by default.
+output only when Displacement is non-zero or animated, or a Displacement Texture
+file or Displacement image input is set, even one that does not resolve. At zero
+with no texture the node authors no displacement output, so renderers that
+honour it are unaffected by default.

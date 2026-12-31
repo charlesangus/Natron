@@ -4,8 +4,9 @@ Scene (a stage the script writes with pxr): a Catmull-Clark grid in the XZ plane
 primvar, seen from above and in front by one camera. Graph: USDRead into USDAssignMaterial (the
 material on its Material input is a USDPreviewSurface) into USDRenderSettings (Default Renderer
 Natron Utility) into a USDRender with Renderer Natron Utility and its Headlight on, into Viewer1.
-In a 1920x1080 window the script checks that the viewer re-renders, with its image changing and
-the main thread's heartbeat staying within budget, after each of:
+In a 1920x1080 window the script checks that the viewer re-renders, which it reads as the viewer
+going stale after the edit and then showing a lit, settled image, with its image changing and the
+main thread's heartbeat staying within budget, after each of:
   - the flat grid with Subdivision Surfaces off;
   - Subdivision Surfaces on;
   - a constant Displacement;
@@ -32,6 +33,8 @@ POLL_TIMEOUT_S = 30.0
 RENDER_TIMEOUT_S = 120.0
 WATCHDOG_S = 280
 SETTLE_MS = 500
+# How long the viewer's image must hold still before a render counts as finished.
+STABLE_S = 1.0
 HEARTBEAT_MS = 10
 HEARTBEAT_BUDGET_MS = 100.0
 # Software GL holds the main thread 75-170 ms on any repaint, with no read at all, waiting for the
@@ -328,16 +331,46 @@ try:
         require(gl is not None, "the viewer is visible")
         centre = (FORMAT_W / 2.0, FORMAT_H / 2.0)
 
-        def centre_lit():
+        def centre_lit_in(image):
             if bool(gl.property("natronViewerStale")):
                 return False
             pos = to_widget(gl, centre)
-            return pos is not None and gl.rect().contains(pos.toPoint()) and lit(grab(gl), pos)
+            return pos is not None and gl.rect().contains(pos.toPoint()) and lit(image, pos)
 
-        def settle():
-            yield ("sleep", SETTLE_MS)
-            ok = yield ("until", centre_lit, RENDER_TIMEOUT_S)
-            yield ("sleep", SETTLE_MS)
+        def centre_lit():
+            return centre_lit_in(grab(gl))
+
+        def stale_transitions():
+            return int(gl.property("natronViewerStaleTransitions") or 0)
+
+        def rendered_since(transitions_before):
+            """True once the viewer has gone stale after transitions_before, is current again with the
+            centre lit, and two grabs STABLE_S apart match, so the image is one rendered after the edit."""
+            last = {"image": None, "since": 0.0}
+
+            def predicate():
+                if stale_transitions() <= transitions_before:
+                    return False
+                image = grab(gl)
+                if not centre_lit_in(image):
+                    last["image"] = None
+                    return False
+                now = time.monotonic()
+                if last["image"] is not None and image == last["image"]:
+                    return now - last["since"] >= STABLE_S
+                last["image"] = image
+                last["since"] = now
+                return False
+
+            return predicate
+
+        def settle(transitions_before=None):
+            if transitions_before is None:
+                yield ("sleep", SETTLE_MS)
+                ok = yield ("until", centre_lit, RENDER_TIMEOUT_S)
+                yield ("sleep", SETTLE_MS)
+                return ok
+            ok = yield ("until", rendered_since(transitions_before), RENDER_TIMEOUT_S)
             return ok
 
         state = {}
@@ -346,8 +379,9 @@ try:
             """Applies edit, waits for the viewer to settle and checks the image against the last state."""
             beat = Heartbeat()
             beat.start()
+            transitions = stale_transitions()
             edit()
-            ok = yield from settle()
+            ok = yield from settle(transitions)
             check_heartbeat(beat, label)
             check(ok, "%s: the viewer re-renders" % label)
             image = grab(gl)
@@ -394,8 +428,9 @@ try:
 
         section("storm")
         renderer = render.getParam("renderer")
+        transitions = stale_transitions()
         require(choose(renderer, STORM_ID), "USDRender's Renderer lists Storm")
-        ok = yield from settle()
+        ok = yield from settle(transitions)
         check(ok, "Storm draws the material that authors a displacement output")
         save_viewer(gl, "m287-displacement-8-storm.png")
         faulthandler.cancel_dump_traceback_later()

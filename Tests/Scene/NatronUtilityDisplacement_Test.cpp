@@ -64,8 +64,6 @@
 #include <pxr/imaging/hdx/tokens.h>
 #include <pxr/imaging/hio/image.h>
 #include <pxr/imaging/hio/types.h>
-#include <pxr/imaging/pxOsd/meshTopology.h>
-#include <pxr/imaging/pxOsd/tokens.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/attribute.h>
@@ -421,13 +419,21 @@ TEST(NatronUtilityDisplacement, TheSourceAndBoundComeFromTheMaterial)
     EXPECT_EQ(nullptr, constant.texture);
     EXPECT_FLOAT_EQ(0.5f, constant.constant);
 
-    material.displacementTexture = 0;
+    material.displacementTexture = ref;
 
     const UtilityDisplacementSource textured = UtilityDisplacementSource::fromMaterial(material, &asset);
 
-    ASSERT_EQ(&material.textureRefs[0], textured.texture);
+    ASSERT_EQ(&*material.displacementTexture, textured.texture);
     EXPECT_EQ(&asset, textured.asset);
     EXPECT_NEAR(0.9375f, utilityDisplacementBound(textured), 1e-6f);
+
+    material.kind = UtilityMaterialDesc::eKindUnsupported;
+
+    const UtilityDisplacementSource unsupported = UtilityDisplacementSource::fromMaterial(material, &asset);
+
+    EXPECT_EQ(nullptr, unsupported.texture);
+    EXPECT_FLOAT_EQ(0.f, unsupported.constant);
+    EXPECT_FLOAT_EQ(0.f, utilityDisplacementBound(unsupported));
 }
 
 TEST(NatronUtilityDisplacement, AStopEndsWithinABatchAndLeavesTheOutputs)
@@ -726,14 +732,16 @@ public:
         _engine->Render(stage->GetPseudoRoot(), params);
     }
 
-    bool stop()
-    {
-        return _engine->StopRenderer();
-    }
-
     void restart()
     {
         EXPECT_TRUE(_engine->RestartRenderer());
+    }
+
+    // A stop from inside the render, which must not wait for the frame it runs in.
+    void stopWithoutWaiting()
+    {
+        ASSERT_TRUE(_delegate != nullptr);
+        EXPECT_TRUE(_delegate->Stop(false));
     }
 
     std::size_t stat(const char* key) const
@@ -892,69 +900,31 @@ TEST(NatronUtilityDisplacementRender, ADiffuseOnlyEditDoesNotDisplaceAgain)
 }
 
 namespace {
-const int kStopGrid = 96;
+// Big enough that displacing the diced grid polls the stop check more than once.
+const int kStopGrid = 16;
 const int kStopLevel = 4;
 
-// How long evaluating the stop grid's limit surface takes here, which the render's own evaluation of it then
-// takes too: one evaluation of the diced grid, timed.
-std::chrono::microseconds
-stopGridEvaluationTime()
-{
-    const int n = kStopGrid;
-    VtIntArray counts(n * n, 4);
-    VtIntArray indices;
-    VtVec3fArray points;
-
-    for (int y = 0; y < n; ++y) {
-        for (int x = 0; x < n; ++x) {
-            const int corner = y * (n + 1) + x;
-
-            indices.push_back(corner);
-            indices.push_back(corner + 1);
-            indices.push_back(corner + n + 2);
-            indices.push_back(corner + n + 1);
-        }
-    }
-    for (int y = 0; y <= n; ++y) {
-        for (int x = 0; x <= n; ++x) {
-            points.push_back(GfVec3f(-10.f + 20.f * x / n, -10.f + 20.f * y / n, 0.f));
-        }
+// Clears the displacement poll hook however the test ends.
+struct PollHookScope {
+    explicit PollHookScope(std::function<void()> hook)
+    {
+        utilitySetDisplacementPollHookForTests(std::move(hook));
     }
 
-    std::string error;
-    const PxOsdMeshTopology topology(PxOsdOpenSubdivTokens->catmullClark, PxOsdOpenSubdivTokens->rightHanded, counts, indices);
-    const UtilitySubdivSurfacesPtr surfaces = UtilitySubdivSurfaces::get(topology, std::vector<VtIntArray>(), &error);
-
-    EXPECT_TRUE(surfaces != nullptr) << error;
-    if (!surfaces) {
-        return std::chrono::microseconds(0);
+    ~PollHookScope()
+    {
+        utilitySetDisplacementPollHookForTests(std::function<void()>());
     }
-
-    UtilitySubdivSurfaces::Outcome outcome = UtilitySubdivSurfaces::Outcome::Failed;
-    const UtilitySubdivTessellationPtr tessellation = UtilitySubdivTessellation::make(surfaces, std::vector<int>(surfaces->edgeCount(), 1 << kStopLevel), std::vector<int>(), UtilitySubdivSurfaces::StopCheck(), &outcome, &error);
-
-    EXPECT_TRUE(tessellation != nullptr) << error;
-    if (!tessellation) {
-        return std::chrono::microseconds(0);
-    }
-
-    VtVec3fArray refined;
-    VtVec3fArray normals;
-    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-
-    EXPECT_TRUE(tessellation->evaluate(points, &refined, &normals, UtilitySubdivSurfaces::StopCheck()));
-
-    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
-}
+};
 } // anon namespace
 
-// A displacement edit evaluates the huge grid again and displaces it; the stop lands once that evaluation has had
-// half again its own time to finish, so in the displacement that follows it. The scene must keep the previous
+// A displacement edit evaluates the grid again and displaces it; the stop is raised from the displacement's own
+// first poll of the stop check, so it lands inside the displacement every run. The scene must keep the previous
 // displaced points whole, and the edit must land in full once the delegate restarts.
 TEST(NatronUtilityDisplacementRender, AStopWhileDisplacingKeepsThePreviousPoints)
 {
-    typedef std::chrono::steady_clock Clock;
-    const std::chrono::microseconds evaluation = stopGridEvaluationTime();
+    ASSERT_GT(std::size_t((kStopGrid << kStopLevel) + 1) * std::size_t((kStopGrid << kStopLevel) + 1), 2 * kUtilityDisplacementBatch);
+
     DisplacementRender render(displacedGrid(kStopGrid, 0.25f));
 
     render.setLevel(kStopLevel);
@@ -966,30 +936,21 @@ TEST(NatronUtilityDisplacementRender, AStopWhileDisplacingKeepsThePreviousPoints
 
     const UtilitySubdivSurfaces::Stats before = UtilitySubdivSurfaces::stats();
     const std::size_t pointUpdates = render.stat(kUtilityStatPointUpdates);
+    std::atomic<int> polls { 0 };
 
     render.setDisplacement(0.75f);
+    {
+        const PollHookScope hook([&]() {
+            if (polls.fetch_add(1) == 0) {
+                render.stopWithoutWaiting();
+            }
+        });
 
-    std::atomic<bool> returned { false };
-    std::thread thread([&]() {
         render.renderOnce();
-        returned.store(true);
-    });
-    const Clock::time_point giveUp = Clock::now() + std::chrono::seconds(60);
-
-    while (UtilitySubdivSurfaces::stats().evaluations == before.evaluations && !returned.load() && Clock::now() < giveUp) {
-        std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
-
-    const bool evaluating = UtilitySubdivSurfaces::stats().evaluations > before.evaluations && !returned.load();
-
-    std::this_thread::sleep_for(evaluation + evaluation / 2);
-
-    const bool stopped = render.stop();
-
-    thread.join();
-    ASSERT_TRUE(evaluating) << "the render ended without evaluating the surfaces again";
-    EXPECT_TRUE(stopped);
-    ASSERT_EQ(pointUpdates, render.stat(kUtilityStatPointUpdates)) << "the displacement finished before the stop landed";
+    ASSERT_GT(UtilitySubdivSurfaces::stats().evaluations, before.evaluations) << "the render ended without evaluating the surfaces again";
+    ASSERT_EQ(1, polls.load()) << "the displacement went on polling after the stop";
+    ASSERT_EQ(pointUpdates, render.stat(kUtilityStatPointUpdates)) << "the displacement finished despite the stop";
 
     const UtilityScene::Geometry kept = render.grid();
 
@@ -1423,6 +1384,118 @@ TEST_P(NatronUtilityDisplacementDevice, AClosedMeshWithAFaceVaryingStSeamHasNoCr
     expectWatertight(cube);
     EXPECT_GT(coverage(frame.alpha), 40.f);
     EXPECT_EQ(0, holesIn(frame.alpha));
+}
+
+namespace {
+// A Catmull-Clark grid of 4 by 4 quads in z = 0 with vertex primvars st and st1, its diffuse colour read from the ramp
+// at path by st and its displacement, a constant 0.25 through a texture, by heightPrimvar.
+std::string
+twoTextureGrid(const std::string& path,
+               const char* heightPrimvar)
+{
+    const int n = 4;
+    std::ostringstream usda;
+
+    usda << "#usda 1.0\n"
+            "def Material \"Mat\" {\n"
+            "    token outputs:surface.connect = </Mat/Surface.outputs:surface>\n"
+            "    token outputs:displacement.connect = </Mat/Surface.outputs:displacement>\n"
+            "    def Shader \"Surface\" {\n"
+            "        uniform token info:id = \"UsdPreviewSurface\"\n"
+            "        color3f inputs:diffuseColor.connect = </Mat/Colour.outputs:rgb>\n"
+            "        float inputs:displacement.connect = </Mat/Height.outputs:r>\n"
+            "        token outputs:surface\n"
+            "        token outputs:displacement\n"
+            "    }\n"
+            "    def Shader \"Colour\" {\n"
+            "        uniform token info:id = \"UsdUVTexture\"\n"
+            "        asset inputs:file = @"
+         << path << "@\n"
+                    "        float2 inputs:st.connect = </Mat/St.outputs:result>\n"
+                    "        float3 outputs:rgb\n"
+                    "    }\n"
+                    "    def Shader \"Height\" {\n"
+                    "        uniform token info:id = \"UsdUVTexture\"\n"
+                    "        asset inputs:file = @"
+         << path << "@\n"
+                    "        token inputs:sourceColorSpace = \"raw\"\n"
+                    "        float4 inputs:scale = (0, 0, 0, 0)\n"
+                    "        float4 inputs:bias = (0.25, 0.25, 0.25, 0.25)\n"
+                    "        float2 inputs:st.connect = </Mat/HeightSt.outputs:result>\n"
+                    "        float outputs:r\n"
+                    "    }\n"
+                    "    def Shader \"St\" {\n"
+                    "        uniform token info:id = \"UsdPrimvarReader_float2\"\n"
+                    "        string inputs:varname = \"st\"\n"
+                    "        float2 outputs:result\n"
+                    "    }\n"
+                    "    def Shader \"HeightSt\" {\n"
+                    "        uniform token info:id = \"UsdPrimvarReader_float2\"\n"
+                    "        string inputs:varname = \""
+         << heightPrimvar << "\"\n"
+                             "        float2 outputs:result\n"
+                             "    }\n"
+                             "}\n"
+                             "def Mesh \"Grid\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                             "    uniform token subdivisionScheme = \"catmullClark\"\n"
+                             "    int[] faceVertexCounts = [";
+    for (int f = 0; f < n * n; ++f) {
+        usda << (f ? ", " : "") << 4;
+    }
+    usda << "]\n    int[] faceVertexIndices = [";
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const int corner = y * (n + 1) + x;
+
+            usda << ((x || y) ? ", " : "") << corner << ", " << corner + 1 << ", " << corner + n + 2 << ", " << corner + n + 1;
+        }
+    }
+
+    std::ostringstream points;
+    std::ostringstream st;
+
+    for (int y = 0; y <= n; ++y) {
+        for (int x = 0; x <= n; ++x) {
+            const char* const comma = (x || y) ? ", " : "";
+
+            points << comma << "(" << -10. + 20. * x / n << ", " << -10. + 20. * y / n << ", 0)";
+            st << comma << "(" << double(x) / n << ", " << double(y) / n << ")";
+        }
+    }
+    usda << "]\n    point3f[] points = [" << points.str() << "]\n"
+         << "    texCoord2f[] primvars:st = [" << st.str() << "] (interpolation = \"vertex\")\n"
+         << "    texCoord2f[] primvars:st1 = [" << st.str() << "] (interpolation = \"vertex\")\n"
+         << "    rel material:binding = </Mat>\n"
+            "}\n";
+
+    return usda.str();
+}
+} // anon namespace
+
+// A displacement texture on a second coordinate set makes the material unsupported, and what the renderer cannot
+// shade it must not displace either; the same material reading one set displaces the grid.
+TEST(NatronUtilityDisplacementRender, AnUnsupportedMaterialDoesNotDisplace)
+{
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string path = dir.filePath(QString::fromUtf8("ramp.png")).toStdString();
+
+    ASSERT_TRUE(writeRampTexture(path));
+    {
+        DisplacementRender render(twoTextureGrid(path, "st"));
+
+        render.setLevel(2);
+        render.render();
+        expectGridAt(render.grid(), 0.25f, false);
+    }
+
+    DisplacementRender render(twoTextureGrid(path, "st1"));
+
+    render.setLevel(2);
+    render.render();
+    expectGridAt(render.grid(), 0.f, false);
 }
 
 #ifdef NATRON_HAVE_GPU

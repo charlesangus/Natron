@@ -1101,15 +1101,23 @@ UtilityMesh::syncDisplacement(HdRenderParam* renderParam)
     }
     if (next.material) {
         const UtilityMaterialDesc& material = *next.material;
-        const int index = material.displacementTexture;
 
-        if (index >= 0 && static_cast<std::size_t>(index) < material.textureRefs.size() && scene->textures()) {
-            const UtilityTextureRef& ref = material.textureRefs[index];
+        if (material.kind == UtilityMaterialDesc::eKindPreviewSurface && material.displacementTexture && scene->textures()) {
+            const UtilityTextureRef& ref = *material.displacementTexture;
 
             if (!ref.asset.empty()) {
                 next.asset = scene->textures()->acquire(ref.asset, ref.colorSpace, &param->stopFlag());
                 if (!next.asset && param->isStopped()) {
                     return false;
+                }
+                // The sampler would otherwise build a tile's mips on its first coarse read, inside the
+                // displacement, where nothing could stop the build.
+                if (next.asset) {
+                    for (const UtilityTextureImageConstPtr& tile : next.asset->tiles) {
+                        if (tile && tile->levels > 1 && !tile->mips(&param->stopFlag())) {
+                            return false;
+                        }
+                    }
                 }
             }
         }

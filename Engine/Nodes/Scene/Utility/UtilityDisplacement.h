@@ -54,7 +54,8 @@ struct UtilityDisplacementSource {
     // The asset UtilityTexturePool::acquire() returned for texture, null when it has none, which reads the fallback.
     const UtilityTextureAsset* asset = nullptr;
 
-    // material's displacement: its displacementTexture's ref when that indexes textureRefs, its constant otherwise.
+    // material's displacement: its displacementTexture when it has one, its constant otherwise; nothing for a
+    // material of a kind other than eKindPreviewSurface.
     static UtilityDisplacementSource fromMaterial(const UtilityMaterialDesc& material,
                                                   const UtilityTextureAsset* asset);
 };
@@ -75,6 +76,10 @@ typedef std::function<bool()> UtilityDisplacementStopCheck;
 
 // The points or triangles worked on between two polls of the stop check.
 extern const std::size_t kUtilityDisplacementBatch;
+
+// For tests: hook, when set, runs on the displacing thread at each poll, before the stop check is read, so a test
+// can stop a render at a known point inside the displacement. An empty hook clears it.
+void utilitySetDisplacementPollHookForTests(std::function<void()> hook);
 
 /**
  * @brief The largest |amount| source can displace a point by: |constant|, or the first channel of

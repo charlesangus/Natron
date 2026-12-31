@@ -26,7 +26,10 @@
 #include "UtilityDisplacement.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 #include <pxr/base/gf/vec2f.h>
@@ -42,11 +45,44 @@ NATRON_NAMESPACE_ENTER
 const std::size_t kUtilityDisplacementBatch = 1 << 14;
 
 namespace {
+struct PollHook {
+    std::mutex mutex;
+    std::function<void()> hook;
+    std::atomic<bool> set { false };
+};
+
+PollHook&
+pollHook()
+{
+    static PollHook hook;
+
+    return hook;
+}
+
 bool
 haltedAt(std::size_t i,
          const UtilityDisplacementStopCheck& stopped)
 {
-    return i > 0 && i % kUtilityDisplacementBatch == 0 && stopped && stopped();
+    if (i == 0 || i % kUtilityDisplacementBatch != 0) {
+        return false;
+    }
+
+    PollHook& poll = pollHook();
+
+    if (poll.set.load(std::memory_order_acquire)) {
+        std::function<void()> hook;
+
+        {
+            const std::lock_guard<std::mutex> l(poll.mutex);
+
+            hook = poll.hook;
+        }
+        if (hook) {
+            hook();
+        }
+    }
+
+    return stopped && stopped();
 }
 
 float
@@ -253,16 +289,30 @@ displaceWithSign(const VtVec3fArray& points,
 }
 } // anon namespace
 
+void
+utilitySetDisplacementPollHookForTests(std::function<void()> hook)
+{
+    PollHook& poll = pollHook();
+    const std::lock_guard<std::mutex> l(poll.mutex);
+
+    poll.set.store(static_cast<bool>(hook), std::memory_order_release);
+    poll.hook = std::move(hook);
+}
+
 UtilityDisplacementSource
 UtilityDisplacementSource::fromMaterial(const UtilityMaterialDesc& material,
                                         const UtilityTextureAsset* asset)
 {
     UtilityDisplacementSource source;
-    const int index = material.displacementTexture;
 
+    // What the renderer shades as unsupported it does not displace either, so the geometry never moves by data
+    // it has said it cannot read, such as a texture on a second coordinate set.
+    if (material.kind != UtilityMaterialDesc::eKindPreviewSurface) {
+        return source;
+    }
     source.constant = material.displacement;
-    if (index >= 0 && static_cast<std::size_t>(index) < material.textureRefs.size()) {
-        source.texture = &material.textureRefs[index];
+    if (material.displacementTexture) {
+        source.texture = &*material.displacementTexture;
         source.asset = asset;
     }
 

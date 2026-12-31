@@ -944,7 +944,6 @@ UtilityRenderPass::DicingKey::operator==(const DicingKey& other) const
     return settings.enabled == other.settings.enabled && settings.dicingCamera == other.settings.dicingCamera
         && settings.maxTriangles == other.settings.maxTriangles && a.rate == b.rate && a.maxLevel == b.maxLevel
         && a.space == b.space && a.offscreenScale == b.offscreenScale && a.multiplier == b.multiplier
-        && a.displacementBound == b.displacementBound
         && camera.viewProjections == other.camera.viewProjections && camera.width == other.camera.width
         && camera.height == other.camera.height && camera.orthographic == other.camera.orthographic;
 }

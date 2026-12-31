@@ -43,6 +43,8 @@ public:
         eCounterItemByNameCompared,
         eCounterProxyKnobStateRefreshes,
         eCounterTransformKnobTieRefreshes,
+        eCounterItemMirrors,
+        eCounterProxyShows,
         eCounterCount
     };
 
@@ -85,6 +87,12 @@ public:
 
     /// Calls of RotoCurveContext::refreshTransformKnobTies().
     static unsigned long long transformKnobTieRefreshes() { return get(eCounterTransformKnobTieRefreshes); }
+
+    /// Calls of RotoCurveContext::mirrorItem().
+    static unsigned long long itemMirrors() { return get(eCounterItemMirrors); }
+
+    /// Item knobs shown on the node's item knobs.
+    static unsigned long long proxyShows() { return get(eCounterProxyShows); }
 
 private:
     static std::atomic<unsigned long long>* counters()

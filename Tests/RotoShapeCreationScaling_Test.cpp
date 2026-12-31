@@ -44,6 +44,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/Bezier.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
@@ -100,6 +101,10 @@ counterLabel(int counter)
         return "proxyRefresh";
     case RotoWorkCounters::eCounterTransformKnobTieRefreshes:
         return "tieRefresh";
+    case RotoWorkCounters::eCounterItemMirrors:
+        return "mirrors";
+    case RotoWorkCounters::eCounterProxyShows:
+        return "proxyShows";
     default:
         return "?";
     }
@@ -494,6 +499,7 @@ TEST_F(RotoShapeCreationScalingTest, CreateIsLinear)
     expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCompared);
     expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCalls);
     expectFlatPerBlock(RotoWorkCounters::eCounterNodesConnectionRefreshes);
+    expectFlatPerBlock(RotoWorkCounters::eCounterLayerItemListCopies);
     for (std::size_t i = 0; i < _blocks.size(); ++i) {
         EXPECT_LE(_blocks[i].values[RotoWorkCounters::eCounterNodesConnectionRefreshes], 2ull * kBlock) << "block " << i;
         EXPECT_EQ((unsigned long long)kBlock, _blocks[i].values[RotoWorkCounters::eCounterTreeRefreshes]) << "block " << i;
@@ -565,6 +571,7 @@ TEST_F(RotoShapeCreationScalingTest, SelectAllIsLinear)
     _context->clearSelection(RotoItem::eSelectionReasonOther);
 
     printHeader("SelectAllIsLinear (select all of N shapes)");
+    unsigned long long firstShows = 0;
     for (int n = kBlock; n <= kShapes; n += kBlock) {
         std::list<RotoItemPtr> subset;
         std::list<RotoItemPtr>::const_iterator it = _items.begin();
@@ -577,9 +584,64 @@ TEST_F(RotoShapeCreationScalingTest, SelectAllIsLinear)
         printRow(n, before, after);
         EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes] - before.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes]) << n << " shapes";
         EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes] - before.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes]) << n << " shapes";
+        // The node's item knobs are made to show the last shape only: the others' shows would
+        // all be replaced by its own.
+        EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterItemMirrors] - before.values[RotoWorkCounters::eCounterItemMirrors]) << n << " shapes";
+        const unsigned long long shows = after.values[RotoWorkCounters::eCounterProxyShows] - before.values[RotoWorkCounters::eCounterProxyShows];
+        if (n == kBlock) {
+            firstShows = shows;
+        }
+        EXPECT_LE(shows, 2 * std::max(firstShows, 1ull)) << n << " shapes";
         EXPECT_EQ((std::size_t)n, _context->getSelectedItems().size());
         _context->clearSelection(RotoItem::eSelectionReasonOther);
     }
+}
+
+// Selecting many items at once leaves the node's item knobs showing and following the last one,
+// with edits on them reaching every item selected, as selecting them one by one would.
+TEST_F(RotoShapeCreationScalingTest, SelectManyShowsTheLastItem)
+{
+    // base: L1[B1, B2], B3, B4
+    RotoLayerPtr l1 = addLayerInBase();
+    BezierPtr b1 = addSquareInBase(1);
+    BezierPtr b2 = addSquareInBase(2);
+    BezierPtr b3 = addSquareInBase(3);
+    BezierPtr b4 = addSquareInBase(4);
+    ASSERT_TRUE(l1 && b1 && b2 && b3 && b4);
+    RotoLayerPtr base = _context->getBaseLayer();
+    ASSERT_NE(base, nullptr);
+    l1->addItem(b1);
+    l1->addItem(b2);
+    base->addItem(l1);
+    b1->getOpacityKnob()->setValue(0.1);
+    b2->getOpacityKnob()->setValue(0.2);
+    b3->getOpacityKnob()->setValue(0.3);
+    b4->getOpacityKnob()->setValue(0.4);
+    KnobDoublePtr shown = std::dynamic_pointer_cast<KnobDouble>(_node->getKnobByName("opacity"));
+    ASSERT_NE(shown, nullptr);
+
+    _context->clearSelection(RotoItem::eSelectionReasonOther);
+    _context->select(std::list<RotoItemPtr> { b3, b4 }, RotoItem::eSelectionReasonSettingsPanel);
+    EXPECT_DOUBLE_EQ(0.4, shown->getValue());
+    // Only the shown item's own edits reach the node's knob.
+    b3->getOpacityKnob()->setValue(0.35);
+    EXPECT_DOUBLE_EQ(0.4, shown->getValue());
+    b4->getOpacityKnob()->setValue(0.45);
+    EXPECT_DOUBLE_EQ(0.45, shown->getValue());
+    shown->setValue(0.5);
+    EXPECT_DOUBLE_EQ(0.5, b3->getOpacityKnob()->getValue());
+    EXPECT_DOUBLE_EQ(0.5, b4->getOpacityKnob()->getValue());
+    EXPECT_DOUBLE_EQ(0.1, b1->getOpacityKnob()->getValue());
+
+    // A layer's children are shown in turn, the last of them staying.
+    _context->clearSelection(RotoItem::eSelectionReasonOther);
+    const unsigned long long mirrorsBefore = RotoWorkCounters::itemMirrors();
+    _context->select(l1, RotoItem::eSelectionReasonSettingsPanel);
+    EXPECT_EQ(1ull, RotoWorkCounters::itemMirrors() - mirrorsBefore);
+    EXPECT_DOUBLE_EQ(0.2, shown->getValue());
+    b2->getOpacityKnob()->setValue(0.25);
+    EXPECT_DOUBLE_EQ(0.25, shown->getValue());
+    _context->clearSelection(RotoItem::eSelectionReasonOther);
 }
 
 TEST_F(RotoShapeCreationScalingTest, LayeredSelection)

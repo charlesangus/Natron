@@ -1867,6 +1867,8 @@ public:
     std::list<RotoItemPtr> selectedThroughLayer;
     // The selected item the node's item knobs show.
     RotoDrawableItemWPtr mirroredItem;
+    // While non-null, selectInternal() collects here the items to mirror instead of mirroring them.
+    std::vector<RotoDrawableItemPtr>* deferredMirrors = nullptr;
     // The selected layer the node's transform knobs show and edit instead, when it is the one
     // transform tied to them and the layers own transforms.
     RotoLayerWPtr mirroredLayer;

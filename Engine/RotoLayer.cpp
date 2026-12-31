@@ -457,6 +457,14 @@ RotoLayer::getItemBelow(const RotoItem* item) const
     return (it == _imp->items.end()) ? RotoItemPtr() : *it;
 }
 
+bool
+RotoLayer::hasItems_mt_safe() const
+{
+    QMutexLocker l(&itemMutex);
+
+    return !_imp->items.empty();
+}
+
 RotoItems
 RotoLayer::getItems_mt_safe() const
 {
@@ -534,8 +542,13 @@ RotoLayer::appendLiveContentHashWithout(ContentHasher& h,
         }
     }
 
-    // Children render in reverse list order, so the order is part of the content.
-    RotoItems items = getItems_mt_safe();
+    // Children render in reverse list order, so the order is part of the content. Every shape's
+    // own paint node holds an empty context that is rehashed whenever the tree changes, so the
+    // empty case skips the copy.
+    RotoItems items;
+    if (hasItems_mt_safe()) {
+        items = getItems_mt_safe();
+    }
     h.appendU64(items.size() - std::size_t(std::count_if(items.begin(), items.end(), [skipped](const RotoItemPtr& item) { return item.get() == skipped; })));
     for (RotoItems::const_iterator it = items.begin(); it != items.end(); ++it) {
         if (it->get() != skipped) {

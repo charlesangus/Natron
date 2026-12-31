@@ -1287,6 +1287,9 @@ RotoCurveContext::getMaskRegionOfDefinition(double time,
         QMutexLocker l(&_imp->rotoContextMutex);
 
         for (std::list<RotoLayerPtr>::const_iterator it = _imp->layers.begin(); it != _imp->layers.end(); ++it) {
+            if (!(*it)->hasItems_mt_safe()) {
+                continue;
+            }
             RotoItems items = (*it)->getItems_mt_safe();
             for (RotoItems::iterator it2 = items.begin(); it2 != items.end(); ++it2) {
                 allItems.push_back(*it2);
@@ -1364,7 +1367,7 @@ void
 RotoCurveContext::select(const RotoItemPtr& b,
                          RotoItem::SelectionReasonEnum reason)
 {
-    if (selectInternal(b)) {
+    if (selectItemsInternal(std::list<RotoItemPtr> { b }, true)) {
         refreshSelectionKnobs();
     }
     Q_EMIT selectionChanged((int)reason);
@@ -1374,7 +1377,7 @@ void
 RotoCurveContext::selectFromLayer(const RotoItemPtr& b,
                                   RotoItem::SelectionReasonEnum reason)
 {
-    if (selectInternal(b, false)) {
+    if (selectItemsInternal(std::list<RotoItemPtr> { b }, false)) {
         refreshSelectionKnobs();
     }
     Q_EMIT selectionChanged((int)reason);
@@ -1384,11 +1387,8 @@ void
 RotoCurveContext::select(const std::list<RotoDrawableItemPtr>& beziers,
                          RotoItem::SelectionReasonEnum reason)
 {
-    bool changed = false;
-    for (std::list<RotoDrawableItemPtr>::const_iterator it = beziers.begin(); it != beziers.end(); ++it) {
-        changed |= selectInternal(*it);
-    }
-    if (changed) {
+    const std::list<RotoItemPtr> items(beziers.begin(), beziers.end());
+    if (selectItemsInternal(items, true)) {
         refreshSelectionKnobs();
     }
 
@@ -1399,11 +1399,7 @@ void
 RotoCurveContext::select(const std::list<RotoItemPtr>& items,
                          RotoItem::SelectionReasonEnum reason)
 {
-    bool changed = false;
-    for (std::list<RotoItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
-        changed |= selectInternal(*it);
-    }
-    if (changed) {
+    if (selectItemsInternal(items, true)) {
         refreshSelectionKnobs();
     }
 
@@ -1515,7 +1511,11 @@ RotoCurveContext::selectInternal(const RotoItemPtr& item, bool forwardEdits)
     RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(item);
 
     if (isDrawable) {
-        mirrorItem(isDrawable);
+        if (_imp->deferredMirrors) {
+            _imp->deferredMirrors->push_back(isDrawable);
+        } else {
+            mirrorItem(isDrawable);
+        }
     } else if (isLayer) {
         const RotoItems& children = isLayer->getItems();
         for (RotoItems::const_iterator it = children.begin(); it != children.end(); ++it) {
@@ -1534,6 +1534,33 @@ RotoCurveContext::selectInternal(const RotoItemPtr& item, bool forwardEdits)
 
     return true;
 } // selectInternal
+
+bool
+RotoCurveContext::selectItemsInternal(const std::list<RotoItemPtr>& items,
+                                      bool forwardEdits)
+{
+    std::vector<RotoDrawableItemPtr> mirrors;
+    std::vector<RotoDrawableItemPtr>* const outer = _imp->deferredMirrors;
+    bool changed = false;
+    {
+        struct Restore {
+            std::vector<RotoDrawableItemPtr>*& slot;
+            std::vector<RotoDrawableItemPtr>* value;
+            ~Restore() { slot = value; }
+        } restore { _imp->deferredMirrors, outer };
+        _imp->deferredMirrors = &mirrors;
+        for (std::list<RotoItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+            changed |= selectInternal(*it, forwardEdits);
+        }
+    }
+    if (outer) {
+        outer->insert(outer->end(), mirrors.begin(), mirrors.end());
+    } else {
+        mirrorItems(mirrors);
+    }
+
+    return changed;
+}
 
 namespace {
 class ProxySyncScope {
@@ -1700,6 +1727,7 @@ void
 showOnProxy(const KnobIPtr& proxy,
             KnobI* own)
 {
+    RotoWorkCounters::add(RotoWorkCounters::eCounterProxyShows);
     proxy->discardQueuedValues();
     proxy->discardGuiCurveChanges();
     proxy->cloneAndUpdateGui(own);
@@ -2095,6 +2123,7 @@ RotoCurveContext::connectProxyKnobs()
 void
 RotoCurveContext::mirrorItem(const RotoDrawableItemPtr& item)
 {
+    RotoWorkCounters::add(RotoWorkCounters::eCounterItemMirrors);
     RotoDrawableItemPtr previous = _imp->mirroredItem.lock();
 
     if (previous && (previous != item)) {
@@ -2135,6 +2164,69 @@ RotoCurveContext::mirrorItem(const RotoDrawableItemPtr& item)
         }
         snapshotProxy(proxy);
     }
+}
+
+void
+RotoCurveContext::mirrorItems(const std::vector<RotoDrawableItemPtr>& items)
+{
+    if (items.empty()) {
+        return;
+    }
+    const RotoDrawableItemPtr& last = items.back();
+    if (items.size() > 1) {
+        connectProxyKnobs();
+        std::map<std::string, KnobIPtr> proxies;
+        for (std::list<KnobIWPtr>::const_iterator it = _imp->knobs.begin(); it != _imp->knobs.end(); ++it) {
+            if (KnobIPtr k = it->lock()) {
+                // The first of a name wins, as in proxyKnobNamed().
+                proxies.insert(std::make_pair(k->getName(), k));
+            }
+        }
+        const auto proxyOf = [&proxies](const KnobIPtr& own) {
+            std::map<std::string, KnobIPtr>::const_iterator found = proxies.find(own->getName());
+            if ((found == proxies.end()) || (found->second == own) || (found->second->getDimension() != own->getDimension())) {
+                return KnobIPtr();
+            }
+
+            return found->second;
+        };
+
+        // A node knob ends up showing the last item to show it and holding the baseline taken
+        // after that; the last item's own pass below covers the knobs it has.
+        std::set<const KnobI*> shown;
+        std::set<const KnobI*> snapshotted;
+        const std::list<KnobIPtr>& lastKnobs = last->getKnobs();
+        for (std::list<KnobIPtr>::const_iterator it = lastKnobs.begin(); it != lastKnobs.end(); ++it) {
+            if (KnobIPtr proxy = proxyOf(*it)) {
+                snapshotted.insert(proxy.get());
+                if (mirrorsKnob(*last, proxy.get())) {
+                    shown.insert(proxy.get());
+                }
+            }
+        }
+        std::vector<KnobIPtr> toSnapshot;
+        ProxySyncScope sync(_imp->proxySyncDepth);
+        for (std::vector<RotoDrawableItemPtr>::const_reverse_iterator item = items.rbegin() + 1; item != items.rend(); ++item) {
+            const std::list<KnobIPtr>& knobs = (*item)->getKnobs();
+            for (std::list<KnobIPtr>::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+                KnobIPtr proxy = proxyOf(*it);
+                if (!proxy) {
+                    continue;
+                }
+                if (!shown.count(proxy.get()) && mirrorsKnob(**item, proxy.get())) {
+                    showOnProxy(proxy, it->get());
+                    shown.insert(proxy.get());
+                }
+                if (snapshotted.insert(proxy.get()).second) {
+                    toSnapshot.push_back(proxy);
+                }
+            }
+        }
+        for (std::vector<KnobIPtr>::const_iterator it = toSnapshot.begin(); it != toSnapshot.end(); ++it) {
+            snapshotProxy(*it);
+        }
+    }
+    mirrorItem(last);
 }
 
 void
@@ -2818,6 +2910,10 @@ appendToSelectedCurvesRecursively(std::list<RotoDrawableItemPtr>* curves,
                                   bool onlyActives,
                                   bool addStrokes)
 {
+    // Each shape's own paint node holds an empty context, walked like any other.
+    if (!isLayer->hasItems_mt_safe()) {
+        return;
+    }
     RotoItems items = isLayer->getItems_mt_safe();
 
     for (RotoItems::const_iterator it = items.begin(); it != items.end(); ++it) {

@@ -35,6 +35,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 // clang-format off
 CLANG_DIAG_OFF(deprecated-declarations)
@@ -846,6 +847,9 @@ private:
     // Change the selection only, and return whether they did: the caller then calls
     // refreshSelectionKnobs() once.
     bool selectInternal(const RotoItemPtr& b, bool forwardEdits = true);
+    // As selectInternal() on each item in turn, with the node's item knobs made to show the
+    // items in one pass at the end.
+    bool selectItemsInternal(const std::list<RotoItemPtr>& items, bool forwardEdits);
     bool deselectInternal(RotoItemPtr b);
     void refreshSelectionKnobs();
 
@@ -854,6 +858,12 @@ private:
      * item they show. A null item stops the following.
      **/
     void mirrorItem(const RotoDrawableItemPtr& item);
+
+    /**
+     * @brief Leaves the node's item knobs as mirrorItem() on each of items in turn would, without
+     * the work on the items whose shows a later item replaces.
+     **/
+    void mirrorItems(const std::vector<RotoDrawableItemPtr>& items);
 
     /**
      * @brief Makes the node's transform knobs show layer's, and follow them, instead of the

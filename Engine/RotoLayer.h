@@ -102,6 +102,9 @@ public:
     ///MT-safe
     std::list<RotoItemPtr> getItems_mt_safe() const;
 
+    /// MT-safe; no copy of the list
+    bool hasItems_mt_safe() const;
+
     /**
      * @brief The first drawable after item in this layer's list, skipping layers, or null when
      * there is none or item is not in this layer. MT-safe; does not depend on the list's length.

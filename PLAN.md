@@ -1273,6 +1273,7 @@ future core work has solid ground to build on.
 | M1198 | GeoMaskByGeometry Fast Winding Number | todo |  |  |  |  |  | [M1198-geomaskbygeometry-fast-winding-number.md](PLAN/MILESTONES/M1198-geomaskbygeometry-fast-winding-number.md) |
 | M1199 | GeoPrototypes Per-Row Group Pickers | todo |  |  |  |  |  | [M1199-geoprototypes-per-row-group-pickers.md](PLAN/MILESTONES/M1199-geoprototypes-per-row-group-pickers.md) |
 | M1200 | GeoAttribFromMap Camera Path Gtest | todo |  |  |  |  |  | [M1200-geoattribfrommap-camera-path-gtest.md](PLAN/MILESTONES/M1200-geoattribfrommap-camera-path-gtest.md) |
+| M1204 | Cycles Holds Geometry Edits | doing | - | natron-executor-1 |  |  |  | [M1204-cycles-holds-geometry-edits.md](PLAN/MILESTONES/M1204-cycles-holds-geometry-edits.md) |
 
 # Epics
 

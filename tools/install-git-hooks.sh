@@ -65,6 +65,7 @@ if [ -L "$HOOK_FILE" ]; then
 		if ! check_clang_format; then
 			echo "The pinned clang-format the hook needs is not installed; install it with:"
 			echo "$PIN_INSTALL_CMD"
+echo "Without it, the hook runs in the dev container instead when Docker is reachable and the image is local."
 		fi
 		exit 0
 	fi
@@ -84,4 +85,5 @@ echo "Installed git hook."
 if ! check_clang_format; then
 	echo "The pinned clang-format the hook needs is not installed; install it with:"
 	echo "$PIN_INSTALL_CMD"
+echo "Without it, the hook runs in the dev container instead when Docker is reachable and the image is local."
 fi

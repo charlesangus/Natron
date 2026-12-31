@@ -205,3 +205,27 @@ RUN set -eu; \
     version="$(python3 -I /opt/natron-deps/fetch.py --list | awk -F'\t' '$1 == "mold" { print $2 }')"; \
     test -n "$version"; \
     test "$(ld.mold --version | cut -d' ' -f2)" = "$version"
+
+# --- clang-format: the pin the pre-commit hook and CI format job use --------
+# .git-hooks/pre-commit looks clang-format up through the clang_format Python
+# module, and the checks.yml format job installs the same wheel, so baking it
+# means a container commit formats exactly like CI with nothing to install.
+# This is the last layer so a pin bump rebuilds only this one and
+# --cache-from :latest keeps the Cycles and MoonRay layers above. The wheel
+# goes into the image's own Python, not --user: the container HOME is a volume.
+RUN set -eu; \
+    export NATRON_DEPS_PINS=/opt/natron-deps/pins-image.json; \
+    tmp="$(mktemp -d)"; \
+    url="$(python3 -I /opt/natron-deps/fetch.py --list | awk -F'\t' '$1 == "clang-format" { print $4 }')"; \
+    test -n "$url"; \
+    wheel="${url##*/}"; \
+    NATRON_DEPS_MIRROR_ONLY="$NATRON_DEPS_MIRROR_ONLY" \
+    python3 -I /opt/natron-deps/fetch.py clang-format "$tmp/$wheel"; \
+    PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install --no-cache-dir --no-index "$tmp/$wheel"; \
+    rm -rf "$tmp"; \
+    version="$(python3 -I /opt/natron-deps/fetch.py --list | awk -F'\t' '$1 == "clang-format" { print $2 }')"; \
+    test -n "$version"; \
+    cf="$(python3 -c 'import clang_format, os; print(os.path.join(os.path.dirname(clang_format.__file__), "data", "bin", "clang-format"))')"; \
+    test -x "$cf"; \
+    "$cf" --version | grep -F "$version"; \
+    command -v git-clang-format

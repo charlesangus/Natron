@@ -29,6 +29,12 @@
 #
 #   NATRON_DEV_CONTAINER=natron-dev-wt2 tools/ci/local/devshell.sh
 #
+# NATRON_DEVSHELL_NO_BUILD=1 makes a failed image pull an error instead of a
+# local `docker build` (hours for the heavy renderers); callers that must stay
+# quick, like the pre-commit hook, set it:
+#
+#   NATRON_DEVSHELL_NO_BUILD=1 tools/ci/local/devshell.sh true
+#
 # To fully tear down a container and its caches (rare -- normally you just
 # want --recreate, which keeps the ccache dir/home volume):
 #   docker rm -f "${NATRON_DEV_CONTAINER:-natron-dev}"
@@ -269,6 +275,10 @@ if [[ "${STATE}" == "missing" ]]; then
     if ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
         echo "devshell.sh: pulling ${IMAGE}..." >&2
         if ! docker pull "${IMAGE}" >&2; then
+            if [[ "${NATRON_DEVSHELL_NO_BUILD:-0}" == "1" ]]; then
+                echo "devshell.sh: pull of ${IMAGE} failed and NATRON_DEVSHELL_NO_BUILD=1 forbids a local build" >&2
+                exit 1
+            fi
             echo "devshell.sh: pull failed; building ${IMAGE} locally..." >&2
             DOCKER_BUILDKIT=1 docker build \
                 --build-arg BUILDKIT_INLINE_CACHE=1 \

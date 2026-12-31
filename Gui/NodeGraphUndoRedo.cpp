@@ -44,6 +44,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/GraphOpApply.h"
 #include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -632,6 +633,9 @@ ConnectCommand::undo()
               oldSrc,
               dst,
               _inputNb);
+    if (_changesLayer) {
+        applyViewerLayer(_oldLayer);
+    }
 
     ViewerInstance* isDstAViewer = dst->getNode()->isEffectViewer();
     if (!isDstAViewer) {
@@ -656,6 +660,9 @@ ConnectCommand::redo()
               newSrc,
               dst,
               _inputNb);
+    if (_changesLayer) {
+        applyViewerLayer(_newLayer);
+    }
 
     ViewerInstance* isDstAViewer = dst->getNode()->isEffectViewer();
     if (!isDstAViewer) {
@@ -663,6 +670,29 @@ ConnectCommand::redo()
     }
     _graph->update();
 } // redo
+
+void
+ConnectCommand::setViewerLayer(const std::string& layer)
+{
+    NodeGuiPtr dst = _dst.lock();
+    KnobLayerSelectPtr knob = dst ? std::dynamic_pointer_cast<KnobLayerSelect>(dst->getNode()->getKnobByName(kViewerParamLayer)) : KnobLayerSelectPtr();
+    if (!knob) {
+        return;
+    }
+    _changesLayer = true;
+    _oldLayer = knob->getLayer();
+    _newLayer = layer;
+}
+
+void
+ConnectCommand::applyViewerLayer(const std::string& layer) const
+{
+    NodeGuiPtr dst = _dst.lock();
+    KnobLayerSelectPtr knob = dst ? std::dynamic_pointer_cast<KnobLayerSelect>(dst->getNode()->getKnobByName(kViewerParamLayer)) : KnobLayerSelectPtr();
+    if (knob && (knob->getLayer() != layer)) {
+        knob->setLayer(layer);
+    }
+}
 
 void
 ConnectCommand::doConnect(const NodeGuiPtr &oldSrc,

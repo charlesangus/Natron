@@ -40,6 +40,14 @@
 #define kMtlxShaderNodeParamType "nodeType"
 // Whether the Type was chosen by hand; until then the first connection chooses it.
 #define kMtlxShaderNodeParamTypeSet "nodeTypeSet"
+// The info:id a loaded shader had when it differs from the Type's nodedef, such as an older version.
+#define kMtlxShaderNodeParamAuthoredId "authoredShaderId"
+// The prim path of the shader the node was loaded from.
+#define kMtlxShaderNodeParamSourcePrim "sourcePrim"
+// One "input<TAB>colour space" line per input whose value had a colour space.
+#define kMtlxShaderNodeParamColorSpaces "inputColorSpaces"
+// One "input<TAB>type<TAB>value<TAB>source" line per loaded input the Type has no attribute for.
+#define kMtlxShaderNodeParamKeptInputs "keptInputs"
 
 NATRON_NAMESPACE_ENTER
 
@@ -90,6 +98,51 @@ public:
 
     // Main thread.
     void applyTypeState(const TypeState& state);
+
+    /**
+     * @brief The authored id, until the Type is changed by hand; the Type's nodedef otherwise.
+     * Any thread.
+     **/
+    virtual std::string getShaderId() const OVERRIDE;
+
+    /**
+     * @brief Sets the Type to variant index as a loaded shader's, marked chosen, and keeps
+     * authoredId as the id to author, unless it is the Type's own. Main thread.
+     **/
+    void setLoadedType(int index,
+                       const std::string& authoredId);
+
+    // The info:id kept from the load; empty when the Type's nodedef is authored. Any thread.
+    std::string getAuthoredShaderId() const;
+
+    // Main thread.
+    void setSourcePrim(const std::string& primPath);
+
+    // Any thread.
+    std::string getSourcePrim() const;
+
+    // By input name. Main thread.
+    void setInputColorSpaces(const std::map<std::string, std::string>& colorSpaces);
+
+    // Any thread.
+    std::map<std::string, std::string> getInputColorSpaces() const;
+
+    /**
+     * @brief A loaded input the Type has no attribute for, kept so that it is not lost: its value
+     * encoded as MaterialNetworkLoader encodes them, and the property it connects to, if any.
+     **/
+    struct KeptInput {
+        std::string name;
+        std::string typeName;
+        std::string value;
+        std::string source;
+    };
+
+    // Main thread.
+    void setKeptInputs(const std::vector<KeptInput>& inputs);
+
+    // Any thread.
+    std::vector<KeptInput> getKeptInputs() const;
 
 protected:
     virtual void initializeKnobs() OVERRIDE;
@@ -156,6 +209,10 @@ private:
     std::atomic<int> _variant;
     KnobChoiceWPtr _typeKnob;
     KnobBoolWPtr _typeSetKnob;
+    KnobStringWPtr _authoredIdKnob;
+    KnobStringWPtr _sourcePrimKnob;
+    KnobStringWPtr _colorSpacesKnob;
+    KnobStringWPtr _keptInputsKnob;
     bool _settingType;
     bool _applyingTypeState;
     std::atomic<bool> _guiRefreshPending;

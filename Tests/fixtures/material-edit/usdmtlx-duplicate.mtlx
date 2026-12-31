@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <nodegraph name="Graph">
+    <input name="scale" type="float" value="4" />
+    <position name="Position" type="vector3" />
+    <multiply name="Scaled" type="vector3">
+      <input name="in1" type="vector3" nodename="Position" />
+      <input name="in2" type="float" interfacename="scale" />
+    </multiply>
+    <noise3d name="Noise" type="color3">
+      <input name="position" type="vector3" nodename="Scaled" />
+    </noise3d>
+    <output name="out" type="color3" nodename="Noise" />
+  </nodegraph>
+  <image name="Image" type="color3">
+    <input name="file" type="filename" value="plaster.png" colorspace="srgb_texture" />
+  </image>
+  <open_pbr_surface name="Surface" type="surfaceshader">
+    <input name="base_color" type="color3" nodename="Image" />
+    <input name="specular_color" type="color3" nodegraph="Graph" output="out" />
+  </open_pbr_surface>
+  <surfacematerial name="OpenPbr" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="Surface" />
+  </surfacematerial>
+</materialx>

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -83,6 +84,12 @@ bool parseShaderManifest(const QByteArray& manifest,
  * Main thread.
  **/
 void registerShaderPortTypeTables();
+
+/**
+ * @brief The type table of a shader target, one of the kShaderTarget names: every type its
+ * nodes' ports use, with its class. Empty for any other target.
+ **/
+const std::map<std::string, PortTypeClass>& shaderTargetPortTypeTable(const std::string& target);
 
 /**
  * @brief Registers a plug-in for every node of the built-in manifests and every node name of the

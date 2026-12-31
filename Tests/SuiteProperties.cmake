@@ -3,6 +3,23 @@
 # A name that matches no registered test would make set_tests_properties() skip it silently, so
 # each one is checked against the names the registrations recorded in NATRON_GTEST_SUITE_TESTS.
 
+# Sets <out> to those of the given suites that are registered. While every test binary is built, a
+# missing name is a renamed suite and fails. A binary that was not built, as when only some targets
+# are built for a quick run, registers nothing, and a missing name may be one of its suites, so it
+# is dropped instead; the full builds still catch the rename.
+function(_natron_registered_suites out)
+    set(_found "")
+    foreach(_suite IN LISTS ARGN)
+        if(_suite IN_LIST NATRON_GTEST_SUITE_TESTS)
+            list(APPEND _found "${_suite}")
+        elseif(NOT NATRON_GTEST_SUITES_NOT_BUILT)
+            message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
+                                "update the suite name or it would silently lose its properties.")
+        endif()
+    endforeach()
+    set(${out} "${_found}" PARENT_SCOPE)
+endfunction()
+
 # Each suite below asserts wall-clock bounds of a few seconds or less, or ratios between timings.
 # Under `ctest -j` the other suites' render threads compete for the same cores and can push them
 # past it, so they run alone.
@@ -35,6 +52,8 @@ set(_natron_core_hogging_suites
     NativeDenoiseProfiledReferenceTest
     NativeLoopFoldGpuTest
     NativeVectorGeneratorGpuTest
+    # Whole pyro steps on lavapipe, each pressure solve hundreds of dispatches per CG iteration.
+    PyroCollisionTest
 )
 
 # Each suite below took more than 45 s in the debug PR CI run, or is a numerical reference or parity
@@ -208,16 +227,23 @@ set(_natron_long_suite_timeouts
     # Natron Utility case compiles every kernel on a fresh device at the viewer worker's low priority, the lost-GPU
     # case twice.
     USDRenderNodeTest 900
+    # About 107 s beside other suites on lavapipe, 54 s of it one GPU-against-CPU step case; debug
+    # reached 300 s.
+    PyroCollisionTest 900
 )
 
 # Suites whose every case sits inside #ifdef NATRON_HAVE_GPU, so they are registered only in a
 # build with NATRON_GPU on. The other *Gpu* suites keep unguarded cases and register either way.
 if(NATRON_GPU)
-    list(APPEND _natron_core_hogging_suites NativeDenoiseProfiledGpuTest)
+    list(APPEND _natron_core_hogging_suites NativeDenoiseProfiledGpuTest
+        FiltersFirstHalf/NativeTransformGpuFilterTest FiltersSecondHalf/NativeTransformGpuFilterTest)
     list(APPEND _natron_long_suite_timeouts
         # Debug llvmpipe: about 153 s alone.
         NativeDenoiseProfiledGpuTest 900
         NativeFilterSpecGpuTest 900
+        # Passes alone in 94 s; reached 310 s beside other suites.
+        FiltersFirstHalf/NativeTransformGpuFilterTest 600
+        FiltersSecondHalf/NativeTransformGpuFilterTest 600
     )
 endif()
 
@@ -289,16 +315,17 @@ if(NOT NATRON_GPU_BUILT)
     set(_natron_long_suites ${_kept_suites})
     set(_natron_long_timeouts ${_kept_timeouts})
 endif()
-foreach(_suite IN LISTS _natron_serial_suites _natron_core_hogging_suites _natron_heavy_suites _natron_long_suites)
-    if(NOT _suite IN_LIST NATRON_GTEST_SUITE_TESTS)
-        message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
-                            "update the suite name or it would silently lose its properties.")
-    endif()
-endforeach()
+_natron_registered_suites(_natron_serial_suites ${_natron_serial_suites})
+_natron_registered_suites(_natron_core_hogging_suites ${_natron_core_hogging_suites})
+_natron_registered_suites(_natron_heavy_suites ${_natron_heavy_suites})
 
-set_tests_properties(${_natron_serial_suites} ${_natron_core_hogging_suites} PROPERTIES RUN_SERIAL TRUE)
+if(_natron_serial_suites OR _natron_core_hogging_suites)
+    set_tests_properties(${_natron_serial_suites} ${_natron_core_hogging_suites} PROPERTIES RUN_SERIAL TRUE)
+endif()
 
-set_tests_properties(${_natron_heavy_suites} PROPERTIES LABELS heavy)
+if(_natron_heavy_suites)
+    set_tests_properties(${_natron_heavy_suites} PROPERTIES LABELS heavy)
+endif()
 
 # Every registration sets NATRON_TEST_CTEST_TIMEOUT_S from its TIMEOUT through
 # ENVIRONMENT_MODIFICATION (cmake/NatronGtestSuites.cmake), which the test process reads to dump
@@ -316,8 +343,11 @@ endfunction()
 
 set(_natron_i 0)
 foreach(_suite IN LISTS _natron_long_suites)
-    list(GET _natron_long_timeouts ${_natron_i} _timeout)
-    _natron_set_timeout_and_env(${_suite} ${_timeout})
+    _natron_registered_suites(_natron_found ${_suite})
+    if(_natron_found)
+        list(GET _natron_long_timeouts ${_natron_i} _timeout)
+        _natron_set_timeout_and_env(${_suite} ${_timeout})
+    endif()
     math(EXPR _natron_i "${_natron_i} + 1")
 endforeach()
 
@@ -325,109 +355,96 @@ endforeach()
 # switch is read once, during start-up, so it has to be in the process environment.
 # NATRON_TEST_REQUIRE_GL=1 fails the suite instead of skipping it when no GLX context can be made,
 # since ctest runs under xvfb-run, where Qt's offscreen platform reaches GLX.
-if(NOT "GuiThreadGLBinding" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'GuiThreadGLBinding' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found GuiThreadGLBinding)
+if(_natron_found)
+    set_tests_properties(GuiThreadGLBinding PROPERTIES ENVIRONMENT "NATRON_DIAG_GL_FORCE_PROBE_CONTEXT=1;NATRON_TEST_REQUIRE_GL=1")
 endif()
-set_tests_properties(GuiThreadGLBinding PROPERTIES ENVIRONMENT "NATRON_DIAG_GL_FORCE_PROBE_CONTEXT=1;NATRON_TEST_REQUIRE_GL=1")
 
 # The TextRenderer suite checks glyph atlases with glIsTexture in several GLX contexts.
-if(NOT "TextRenderer" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'TextRenderer' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found TextRenderer)
+if(_natron_found)
+    set_tests_properties(TextRenderer PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
-set_tests_properties(TextRenderer PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
 # The HydraRenderCameraTest suite compares Storm renders, which skip without a GL context.
-if(NOT "HydraRenderCameraTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'HydraRenderCameraTest' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found HydraRenderCameraTest)
+if(_natron_found)
+    set_tests_properties(HydraRenderCameraTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
-set_tests_properties(HydraRenderCameraTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
 # The Storm volume suite renders through a GL context and would otherwise pass by skipping.
-if(NOT "VolumeRenderStorm" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'VolumeRenderStorm' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found VolumeRenderStorm)
+if(_natron_found)
+    set_tests_properties(VolumeRenderStorm PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
-set_tests_properties(VolumeRenderStorm PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
 # The Storm volume material suite renders through a GL context and would otherwise pass by skipping.
-if(NOT "USDVolumeMaterialStorm" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'USDVolumeMaterialStorm' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found USDVolumeMaterialStorm)
+if(_natron_found)
+    set_tests_properties(USDVolumeMaterialStorm PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
-set_tests_properties(USDVolumeMaterialStorm PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
 # The Storm comparison needs a context from the Hydra render thread; skipping would hide it.
-if(NOT "USDRenderStormPreviewRefractionTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'USDRenderStormPreviewRefractionTest' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found USDRenderStormPreviewRefractionTest)
+if(_natron_found)
+    set_tests_properties(USDRenderStormPreviewRefractionTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
-set_tests_properties(USDRenderStormPreviewRefractionTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
 # One MSAA sample puts Storm's depth at the pixel's centre for this suite's comparison with a ray. The
 # setting is read once per process and would change the bits of every other Storm render in it.
-if(NOT "USDRenderSingleSampleTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'USDRenderSingleSampleTest' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found USDRenderSingleSampleTest)
+if(_natron_found)
+    set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_SAMPLE_COUNT=1")
 endif()
-set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_SAMPLE_COUNT=1")
 
 # The MtlxManifest suite registers a probe MaterialX library from a fixture directory of its own.
 # USD reads the search path once per process, before any test runs, and the probe's nodedefs must
 # not reach the other suites of the shared binary, so only this suite's process gets the directory.
-if(NOT "MtlxManifest" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxManifest' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found MtlxManifest)
+if(_natron_found)
+    set_tests_properties(MtlxManifest PROPERTIES ENVIRONMENT_MODIFICATION
+        "NATRON_TEST_CTEST_TIMEOUT_S=set:${NATRON_TEST_DEFAULT_TIMEOUT_S};PXR_MTLX_PLUGIN_SEARCH_PATHS=path_list_prepend:${CMAKE_CURRENT_LIST_DIR}/fixtures/mtlx/manifest-probe")
 endif()
-set_tests_properties(MtlxManifest PROPERTIES ENVIRONMENT_MODIFICATION
-    "NATRON_TEST_CTEST_TIMEOUT_S=set:${NATRON_TEST_DEFAULT_TIMEOUT_S};PXR_MTLX_PLUGIN_SEARCH_PATHS=path_list_prepend:${CMAKE_CURRENT_LIST_DIR}/fixtures/mtlx/manifest-probe")
 
 # The MaterialX parity suite checks render output through a GL context and would otherwise pass by skipping.
-if(NOT "MtlxParity" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParity' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found MtlxParity)
+if(_natron_found)
+    set_tests_properties(MtlxParity PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
-set_tests_properties(MtlxParity PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
 # The Cycles parity sweep renders a card per case through MaterialX's GLSL reference and Cycles; a build
 # without Cycles skips it, so only a bundled one may require it.
-if(NOT "MtlxParityCyclesTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParityCyclesTest' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
-endif()
-if(NATRON_CYCLES_BUNDLED)
-    set_tests_properties(MtlxParityCyclesTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1;NATRON_TEST_REQUIRE_CYCLES=1")
-else()
-    set_tests_properties(MtlxParityCyclesTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+_natron_registered_suites(_natron_found MtlxParityCyclesTest)
+if(_natron_found)
+    if(NATRON_CYCLES_BUNDLED)
+        set_tests_properties(MtlxParityCyclesTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1;NATRON_TEST_REQUIRE_CYCLES=1")
+    else()
+        set_tests_properties(MtlxParityCyclesTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+    endif()
 endif()
 
 # The MoonRay parity sweep renders a card per case through MaterialX's GLSL reference and MoonRay; a
 # build without MoonRay skips it, so only a bundled one may require it.
-if(NOT "MtlxParityMoonRayTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParityMoonRayTest' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
-endif()
-if(NATRON_MOONRAY_BUNDLED)
-    set_tests_properties(MtlxParityMoonRayTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1;NATRON_TEST_REQUIRE_MOONRAY=1")
-else()
-    set_tests_properties(MtlxParityMoonRayTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+_natron_registered_suites(_natron_found MtlxParityMoonRayTest)
+if(_natron_found)
+    if(NATRON_MOONRAY_BUNDLED)
+        set_tests_properties(MtlxParityMoonRayTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1;NATRON_TEST_REQUIRE_MOONRAY=1")
+    else()
+        set_tests_properties(MtlxParityMoonRayTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+    endif()
 endif()
 
 # The USD read MaterialX suite includes a Storm render that needs a GL context and would otherwise pass by skipping.
-if(NOT "USDReadMtlxTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'USDReadMtlxTest' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found USDReadMtlxTest)
+if(_natron_found)
+    set_tests_properties(USDReadMtlxTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
-set_tests_properties(USDReadMtlxTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
 # The USDOpenPBR Storm suite renders through a GL context and would otherwise pass by skipping.
-if(NOT "USDOpenPBRRenderStormTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'USDOpenPBRRenderStormTest' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
+_natron_registered_suites(_natron_found USDOpenPBRRenderStormTest)
+if(_natron_found)
+    set_tests_properties(USDOpenPBRRenderStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
-set_tests_properties(USDOpenPBRRenderStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
@@ -441,11 +458,10 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
             USDRenderMoonRayGeometrySettingsTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
-        if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
-            message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
-                                "update the suite name or it would silently lose its properties.")
+        _natron_registered_suites(_natron_found ${_suite})
+        if(_natron_found)
+            set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
         endif()
-        set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
     endforeach()
 endif()
 
@@ -460,9 +476,9 @@ if(NATRON_CYCLES_BUNDLED)
             USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDOpenPBRRenderCyclesTest
             USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest
             DelegateLightLevels CyclesLightLevels)
-        if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
-            message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
-                                "update the suite name or it would silently lose its properties.")
+        _natron_registered_suites(_natron_found ${_suite})
+        if(NOT _natron_found)
+            continue()
         endif()
         # set_tests_properties replaces ENVIRONMENT, so the suites that need both requirements get them in one call.
         if(NATRON_MOONRAY_BUNDLED AND _suite MATCHES "^(DelegateLightLevels|CyclesLightLevels)$")

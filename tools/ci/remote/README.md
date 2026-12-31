@@ -178,6 +178,8 @@ workflow picks its tier:
 | Nightly, `nightly_heavy_gpu` | fast, GPU on | only `heavy` (`NATRON_CTEST_LABEL=heavy`) |
 
 The nightly only runs when `main` has moved since the last published release.
+Quick runs (`--quick`, under Dev loop below) apply no label filter: they run
+the suites they select, `heavy` ones included.
 
 A suite joins or leaves `heavy` by being added to or removed from
 `_natron_heavy_suites` in `Tests/SuiteProperties.cmake` (`_natron_gpu_heavy_suites`
@@ -203,6 +205,75 @@ when the run is not on `main` (the workflow passes `--dry-run`).
 
 An open `nightly-failure` issue means main's CI is failing. Do not merge on a
 stale base until the nightly is green or the issue is closed as a flake.
+## Dev loop
+
+```
+tools/ci/remote/build.sh fast --quick [--tests <regex>]
+```
+
+`--quick` is the cheap tier for the edit-build-test loop on a branch. It never
+replaces the full gate: run the gate (`--tests`, plus whatever the milestone
+calls for) before opening a PR.
+
+- Selection: `tools/ci/local/related-tests.py --committed-only` picks every
+  gtest suite defined in a `Tests/**/*.cpp` the branch changed in commits since
+  the merge base, plus the suites `--tests <regex>` matches. Uncommitted test
+  changes are left out, since the run builds the pushed HEAD. Each changed test
+  file maps to `Tests`, `GuiTests` or `GpuTests` through the object path in the
+  main checkout's `build/fast/compile_commands.json`; a file missing from it
+  selects all three. Only those targets are built, less any the configured
+  tree does not define (`GpuTests` under `-DNATRON_GPU=OFF`). A `--tests` regex
+  builds all three, since the regex cannot say which binary holds its suites.
+  With no selection at all, only `Tests` is built and no suite runs. The
+  selected suites run whatever their labels, so the `heavy` exclusion of PR CI
+  does not apply.
+- Local preflight, after the check that HEAD is pushed and before anything is
+  dispatched: `syntax-check.py` on the C/C++ files changed in commits since
+  the merge base with `origin/main` (skipped with a warning when the compile DB
+  is missing), and `tools/ci/local/clang-format-check.sh diff` from that merge
+  base to HEAD, the same pathspec the Format check uses. Both cover what is
+  pushed, as selection does. The clang-format check reads the committed blobs;
+  syntax-check compiles the files on disk, so it warns when any of them has
+  uncommitted changes. The clang-format check
+  needs `clang-format` and `git-clang-format`; set `NATRON_CLANG_FORMAT` to a
+  binary (`clang-format-check.sh version` prints the pinned version, and a
+  different one only warns). A failure aborts the run.
+- GL suites (`GLScheduler`, `OSGLContext`, `KnobChangeGLContext`,
+  `GlHostWrap`) the selection matches run a second time under Xvfb with
+  `NATRON_TEST_REQUIRE_GL=1`, as in the full gate, so a missing GL context
+  fails them instead of skipping them.
+- Remote lint: a `Quick · lint` job on a bare runner repeats the clang-format
+  check and runs shellcheck on the changed scripts CI lints. The build job
+  waits for it, so a lint failure ends the run before anything compiles.
+- Cost: one runner for the build job, plus the short lint runner ahead of it.
+  Only one quick run per branch may be in flight; a second is refused (the
+  script never cancels the first). Quick runs sit outside the two-gates-per-PM
+  budget.
+- Skipped: GUI scripts, the AppImage, ctest shards, repeats and golden
+  recording. It is the `fast` preset, which builds with `NDEBUG`, so debug
+  asserts are not exercised; PR CI is the check for those. The options
+  `--gui`, `--appimage`, `--repeat-test`, `--record-goldens`,
+  `--ctest-regex`, `--shuffle-seeds`, `--debug-symbols`, `--from-run`,
+  `--attach`, `--measure-link-memory` and `--deps-mirror-only` are rejected,
+  as are the `release` and `debug` presets. `--cmake-arg` is passed through
+  to the build.
+
+Examples:
+
+```
+# the suites defined in the test files this branch changed
+tools/ci/remote/build.sh fast --quick
+
+# those suites plus one more
+tools/ci/remote/build.sh fast --quick --tests '^NativeBlurTest$'
+
+# several suites by regex, whether or not their tests changed
+tools/ci/remote/build.sh fast --quick --tests '^(NativeBlurTest|NativeMergeTest)$'
+```
+
+The run title carries `[quick]`, and the run id is printed and watched like
+any other. A build-only run is dispatched without tests, so neither the
+launcher nor a later `--attach` looks for ctest logs.
 
 ## Polling and the shared run watcher
 

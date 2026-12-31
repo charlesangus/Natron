@@ -57,3 +57,4 @@ The suite grew from 1708 to 1877 tests between 2026-12-25 and 2026-12-30. The ne
   - NativeWarpGpuChainTest: 69-84 s
   - Per the tiering decision, 3be92cb53f moves them to heavy (the main list and its GPU append list). Re-run against that run's log, the budget exits 0.
   - The next slowest non-heavy suite is ColorEqualizerGpuRegionTest at 56 s, 4 s under the budget. If it flaps over, it belongs in heavy too.
+- 2026-12-31: PR CI 52950704563 on 3be92cb53f passed all 1780 tests, but the budget step flagged USDRenderNodeTest (83 s, against 40-50 s before) and NatronUtilityRasterPart6 (61 s, against 32-35 s). Whole-run time was lower, so these two ran slow next to heavy neighbours. The user chose to follow the rule and move both to heavy (800706f374), rather than add an over-twice re-check or make the step warn-only.

@@ -22,7 +22,7 @@ Storm lights nothing with a dome light that has no texture file, so a scene lit 
 
 ## Phase 1092.1: Fix
 
-- [ ] M1092.P1.T1 — Give untextured domes a white environment in Storm
+- [x] M1092.P1.T1 — Give untextured domes a white environment in Storm
   - files: new `Engine/Nodes/Scene/StormDomeLightFilter.{h,cpp}`; its registration where `StormLightUnitsFilter::registerForStorm()` is called (`Engine/Nodes/Scene/HydraRenderImpl.cpp` or `EngineLifecycle.cpp`); `Engine/CMakeLists.txt`; a bundled white image and its install rule; new `Tests/Scene/StormDomeLight_Test.cpp`
   - approach: a Storm-only filtering scene index, following `StormLightUnitsFilter.cpp` (registered once under Storm's display name "GL"). For each dome light prim whose texture file resolves to nothing, overlay the light's texture file with the bundled image's path and leave colour, intensity and exposure alone, so they scale the white. Forward dirtying of the texture file. Find the image as the app finds its other resources, in the build tree and in an AppImage.
   - verify: gtests on Storm: a white card under an untextured dome of intensity 1, 2 and exposure 1 matches the same dome with the test helper's white image within 1%; a UsdPreviewSurface under a coloured untextured dome is not black and takes the dome's hue; setting and clearing the texture live switches the level. All fail without the filter.
@@ -35,3 +35,7 @@ Storm lights nothing with a dome light that has no texture file, so a scene lit 
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests` green, with no Storm golden moved except scenes that hold an untextured dome (list them); PR CI green.
+
+## Decisions
+
+- 2026-12-30 (natron-executor-7) — T1 e429c69e3c: StormDomeLightFilter replaces every dome's texture file with a per-sample value (own file if it resolves, else a configure-generated 8x4 Radiance white at <exe>/../Resources/storm/whiteDome.hdr), so set/clear works live and a missing file counts as untextured. With camera visibility on, Storm draws the skydome texture without the light colour, so an untextured dome's background is white, exactly as a textured dome's shows its texture uncoloured; accepted as matching Storm's textured behaviour.

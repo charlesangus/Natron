@@ -1821,6 +1821,7 @@ TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTh
     instancer.GetProtoIndicesAttr().Set(protoIndices);
     instancer.GetPositionsAttr().Set(positions);
     std::mutex publishedMutex;
+    std::condition_variable publishedChanged;
     std::vector<U64> published;
     SceneDrawBoxes* self = nullptr;
     const std::unique_ptr<SceneDrawBoxes> boxes(new SceneDrawBoxes(
@@ -1828,11 +1829,14 @@ TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTh
         std::function<bool()>(),
         [&]() {
             const SceneDrawBoxes::BudgetPtr budget = self->getBudget();
-            std::lock_guard<std::mutex> lock(publishedMutex);
-            // Units and lists publish too, with the budget unchanged.
-            if (budget && (published.empty() || (published.back() != budget->serial))) {
-                published.push_back(budget->serial);
+            {
+                std::lock_guard<std::mutex> lock(publishedMutex);
+                // Units and lists publish too, with the budget unchanged.
+                if (budget && (published.empty() || (published.back() != budget->serial))) {
+                    published.push_back(budget->serial);
+                }
             }
+            publishedChanged.notify_all();
         }));
     self = boxes.get();
     boxes->setCounting(true);
@@ -1865,8 +1869,9 @@ TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTh
     EXPECT_LT(longestMs, 10.);
     ASSERT_TRUE(boxes->waitForBudget(serial, kWait));
     EXPECT_EQ(boxes->getBudget()->serial, serial);
-    std::lock_guard<std::mutex> lock(publishedMutex);
-    ASSERT_FALSE(published.empty());
+    // The callback runs after the budget becomes visible to waitForBudget, so wait for it as well.
+    std::unique_lock<std::mutex> lock(publishedMutex);
+    ASSERT_TRUE(publishedChanged.wait_for(lock, kWait, [&]() { return !published.empty() && (published.back() >= serial); }));
     EXPECT_EQ(published.back(), serial);
     EXPECT_LT(published.size(), std::size_t(requests) + 1u);
     for (std::size_t at = 1; at < published.size(); ++at) {

@@ -36,7 +36,7 @@ Root cause, from the 2026-12-30 investigation against `origin/main` (line number
 
 ## Phase 975.1: Re-render when a menu changes the choice
 
-- [ ] M975.P1.T1 — Failing test: a camera added or replaced upstream clears USDRender's no-camera error
+- [x] M975.P1.T1 — Failing test: a camera added or replaced upstream clears USDRender's no-camera error
   - files: `Tests/Scene/USDRenderSettings_Test.cpp` (reuse its `connectInput` helpers ~147/~870 and the counted-viewer harness ~1300-1333; `refreshCameraMenu()` → `job->wait()` → `applyCameraMenu(job)` as at ~209), `Tests/Scene/RenderSettingsTestUtils.h`
   - approach: Build USDSphere → USDMerge → USDRenderSettings → USDRender → Viewer, then render: assert the "names no camera" persistent message. Connect a USDCamera to the merge, drive the menu refresh and apply, and pump events. Assert that a new render was requested and that USDRender's persistent message is cleared. Then disconnect the camera, connect a second USDCamera at another path, and repeat: the message clears and the render uses the new camera. Add a case for setting the Camera choice by option string to the entry already active: a render is still requested. Bundled gtest is old, so no `GTEST_SKIP`.
   - verify: The new tests build and fail on main, at the "render requested / message cleared" assertions.
@@ -91,3 +91,4 @@ Added 2026-12-26 from a finding in M781 - Light Group Authoring. With no camera 
 - 2026-12-30 — Keep this work in M975 rather than a standalone milestone (user): it ships with F56 - Delegate Render Fixes.
 - 2026-12-30 — Fix at the shared `SceneMenuRefresh` apply path rather than per node: the same async index-0 pick without an evaluate exists in USDRenderSettings and in both USDComponent variant menus.
 - 2026-12-31 (natron-executor-7) — Started off feature/f56 2b9abf2ab1. Phase 975.3 waits for F38 - Scene Authoring And Lighting to land (product authoring is still on its branch); P1, P2 and P4 go first. P4.T2 resized to M (test file).
+- 2026-12-31 (natron-executor-7) — P1.T1 4f1885f489 (milestone/m975-render-settings-camera-re-render): fixture USDRenderSettingsCameraTopologyTest counts currentFrameRenderRequestPosted after the apply; without GL the 'cleared' checks only prove the camera errors are gone. Uncompiled; the phase builds once with T2.

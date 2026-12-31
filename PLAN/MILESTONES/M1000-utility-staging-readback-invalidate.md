@@ -29,10 +29,14 @@ Every GPU readback in Natron Utility reads mapped staging memory after the devic
   - verify: `GpuBufferInvalidate.CountsCalls` and `RejectsDeviceLocalAndOutOfRange` (an out-of-range range returns a failed status and no pointer).
   - size: M
 
-- [ ] M1000.P1.T2 — Use it in GpuTracer, UtilityRenderBuffer and WavefrontGpu, and check GpuTransfer
+- [x] M1000.P1.T2 — Use it in GpuTracer, UtilityRenderBuffer and WavefrontGpu, and check GpuTransfer (afb2ca4fbc)
   - files: `Engine/Nodes/Scene/Utility/GpuTracer.cpp` (1793, 1796), `UtilityRenderBuffer.cpp` (650, 855, 998), `WavefrontGpu.cpp` (2121, 4294, 4304, 4324-4337, 4979), `Engine/Gpu/GpuTransfer.cpp` (1281)
   - approach: After each `submitAndWait`/`sync`/`waitSemaphore` and before the first read, map through the helper for the range actually read (`n * sizeof` for the tracer, `bytes` for the film and pick readbacks, the planes' sizes for the wavefront tile; for 4324-4337 invalidate each readback buffer the tile exposes, before `tile` is built). On failure report through each file's existing failure path (`fail(...)`, `record(failure(...))`, `return fail(status.message)`). In `GpuTransfer.cpp` test the `VkResult` and raise the same error the surrounding wait failure raises.
   - verify: build; existing tracer, wavefront and film tests pass; a new `UtilityReadbackInvalidates` test renders a small scene through each of the tracer entry, the film readback, a pick and a wavefront tile and asserts `invalidateCountForTests()` rose for each.
   - size: M
 
 **Verification gate:** remote `tools/ci/remote/build.sh fast --tests`, PR CI green. llvmpipe cannot show the fault: the user's GPU host should render a Utility scene once and compare against the CPU tracer; note that in the PR. Not applicable: GUI check.
+
+## Decisions
+
+- T2 sites: GpuTracer batch readback (ids, values), UtilityRenderBuffer downloadFilm / UtilityPickSnapshot::readPlane / prim-id table, WavefrontGpu readFlags / bounce flags / deep bins / every tile plane / texel table, GpuTransfer drainLoop checked. Test `NatronUtilityRasterPart4.UtilityReadbackInvalidates` (Tests/Scene/NatronUtilityRaster_Test.cpp). Gate 1: fast --tests on afb2ca4fbc.

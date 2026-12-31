@@ -83,7 +83,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
 
 ## Phase 1018.2: Camera colour library (CPU)
 
-- [ ] M1018.P2.T1 — Gamut chromaticities, NPM, CAT and conversion matrices
+- [x] M1018.P2.T1 — Gamut chromaticities, NPM, CAT and conversion matrices
   - files: new `Engine/Nodes/Color/CameraColour.{h,cpp}`, `Tests/Native/CameraColourGamut_Test.cpp`
   - approach:
     - A `Gamut` enum with stable string ids and upstream labels.
@@ -98,7 +98,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
     - Row sums equal the white's XYZ.
   - size: M
 
-- [ ] M1018.P2.T2 — Log curves
+- [x] M1018.P2.T2 — Log curves
   - files: `Engine/Nodes/Color/CameraColour.{h,cpp}`, new `Tests/Native/CameraColourCurve_Test.cpp`
   - approach:
     - A `Curve` enum: 20 entries with stable ids, labels, and the source document from each DCTL comment.
@@ -111,7 +111,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
     - The ACEScc spec values hold.
   - size: M
 
-- [ ] M1018.P2.T3 — Library parity against the DCTL reference
+- [x] M1018.P2.T3 — Library parity against the DCTL reference
   - files: new `Tests/Dctl/CameraColourParity_Test.cpp`
   - approach:
     - Parameterised (`INSTANTIATE_TEST_CASE_P`). Cases:
@@ -195,3 +195,5 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
 - 2026-12-31 — Pinned upstream at d6e81ea69be2bea68ad93fc08bf4b711d1460395: unchanged since 2026-12-23, and the commit carries OpenDRT v1.1.0 (planner).
 - 2026-12-31 — Node prefix "ODT" (ODT GamutConvert, ODT LogConvert); one gamut node with a Chromatic Adaptation knob plus the gamuts upstream defines but leaves out of its menu; the ACEScc typos fixed to S-2014-003 (user). References are computed live rather than stored: no LFS, and repins are re-checked automatically (planner).
 - 2026-12-31 — Phase 1018.1 done (f65b6a42fc, milestone/m1018-camera-colour-library-and-converters): the shim sits at global scope in namespace dctl and each wrapper includes its DCTL inside its own namespace with `using namespace dctl`; helpers upstream defines itself are `template <int = 0>` fallbacks in the shim; Tests/Dctl/upstream is excluded from clang-format in the pre-commit hook and clang-format-check.sh. Checked with host g++ 12 only; the gate's build covers GCC 14.
+- 2026-12-31 — Phase 1018.2 done (97a56ab9fc). None reproduces GamutConvert's precomputed path: ap0 and ap1 are CAT02-adapted to D65 there, so None adapts every non-D65 gamut to D65 with CAT02 (P3D60 and P3DCI included, which upstream can't confirm). Gamut parity is measured relative to max(1, largest input magnitude), because the Full DCTL builds its matrices in float: `kGamutTolerance = make(1e-6, 2e-6)`, worst 2.1e-6. Curves are bit-exact against the DCTL outside the ACEScc fix domains. Published 18% grey values are asserted only where the vendor document could be read (PM).
+- 2026-12-31 — Engine sources are globbed; `Engine/CMakeLists.txt` only gives `CameraColour.cpp` `-ffp-contract=off`, like the DCTL reference. Checked with host g++ 12; the gate covers GCC 14.

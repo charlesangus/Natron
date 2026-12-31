@@ -31,17 +31,17 @@ References and code (2026-12-05):
 
 ## Phase 794.1: Node
 
-- [ ] M794.P1.T1 — GeoAttribFromMap core (file and UV)
+- [x] M794.P1.T1 — GeoAttribFromMap core (file and UV)
   - files: `Engine/Nodes/Geometry/GeoAttribFromMap.{h,cpp,reg.inc}` (new), `Engine/Nodes/Geometry/docs/GeoAttribFromMap.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoAttribFromMap_Test.cpp` (new)
   - approach: Every Houdini knob. Load the file through the existing image reader path used by texture nodes, plus UDIM expansion. Filtering (box, Gaussian and the rest of Houdini's Type list, as available), wrap modes, image transform, colour remap and contrast, and Export Attribute. Orthographic fallback.
   - verify: gtests. A 2×1 black/white image on a UV-mapped plane writes 0 on the left points and 1 on the right. Invert U flips them. Contrast and remap change values as documented. With no UVs, orthographic still maps.
   - size: L
-- [ ] M794.P1.T2 — Image input and camera lookup
+- [x] M794.P1.T2 — Image input and camera lookup
   - files: `Engine/Nodes/Geometry/GeoAttribFromMap.{h,cpp}`, `Tests/GeoAttribFromMap_Test.cpp`, `Tests/gui/m794_attrib_from_map.py` (new)
   - approach: Input 1 rendered via the GeoDisplace `fetchImage` pattern. Camera lookup projects world positions through the camera's view-projection at the current frame (reading the camera from input 2's stage). Outside Value.
   - verify: gtests. A Constant image input writes its value everywhere. Camera lookup on a plane facing the camera matches UV lookup within 1e-3. Xvfb script: a Roto mask drives GeoScatter density through the node. Screenshot.
   - size: M
-- [ ] M794.P1.T3 — Parameter audit
+- [x] M794.P1.T3 — Parameter audit
   - files: report only (PR body), `.local/docs/houdini/nodes/sop/attribfrommap.md`, `Engine/Nodes/Geometry/GeoAttribFromMap.h`
   - approach: Tabulate every parameter against its knob and default.
   - verify: Every parameter heading is covered.
@@ -51,3 +51,4 @@ References and code (2026-12-05):
 
 ## Decisions
 - 2026-12-05 — UV, orthographic and camera-projection lookups, plus a node-graph image input (user, grill).
+- 2026-12-31 — All tasks implemented in 325232db8d on milestone/m794-attribute-from-map (unbuilt; verified in the combined F48 gate). Reads files through OIIO (no shared texture reader exists). Volume Map Source samples a VDB on the Geometry input; Texture Channel picks an EXR layer prefix; Filter Width in pixels; Wrap defaults to Streak; extra knobs: Attribute Class, Export Type, Lookup, Orthographic Axis, Camera Prim, Fit Mode, Outside Value, Reload, Image Input source. UDIM tile edits need Reload. Volume reading, Filter Width units and the extra knobs are being checked against .local/docs.

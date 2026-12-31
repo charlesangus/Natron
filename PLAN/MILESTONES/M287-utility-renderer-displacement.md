@@ -90,12 +90,12 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
   - approach: An edge-on displaced plane's primId mask rises by d on the CPU and GPU devices. A plane displaced into view from below the frame shows no faceting compared with a bound-0 control (triangle stats). A closed mesh with an st seam leaves no background pixels inside its mask. Raster mode matches ray mode's silhouette.
   - verify: the suite passes.
   - size: M
-- [ ] M287.P3.T3 — Record the displacement golden
+- [x] M287.P3.T3 — Record the displacement golden (0485f2a645; goldens displacement_cpu/displacement_gpu recorded at the gate)
   - files: `Tests/Scene/NatronUtilityGolden_Test.cpp`, `Tests/fixtures/native-golden/NatronUtility/`
   - approach: A subdivided plane with a generated height texture, lit at a grazing angle, ray mode. A ≤256 px half-float crop per device, recorded with `--record-goldens`.
   - verify: the golden compares at the gate.
   - size: M
-- [ ] M287.P3.T4 — Document Utility displacement
+- [x] M287.P3.T4 — Document Utility displacement (0485f2a645)
   - files: `Engine/Nodes/Scene/docs/USDRender.md`
   - approach: The terminal requirement; needs Subdivision Surfaces; object-space along the normal; the automatic bound; no bump; seams average.
   - verify: a text review.

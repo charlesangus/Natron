@@ -126,22 +126,12 @@ rejectedClass(const std::string& name)
     return false;
 }
 
-// MoonRay's closure shaders and its artistic_ior map need more than a pass-through: surface keeps
-// its DwaBaseMaterial route over the lama lobes, so a closure network passed through would fail at
-// its surface instead of naming the closure, and artistic_ior returns its ior unless the map's
-// output attribute asks for the extinction, which an atomic mapping never sets.
+// MoonRay's artistic_ior map returns its ior unless the map's output attribute asks for the
+// extinction, which an atomic mapping never sets.
 bool
 needsOwnTranslation(const std::string& name)
 {
-    if (name == "ND_artistic_ior") {
-        return true;
-    }
-    const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(name);
-    if (!nodeDef) {
-        return false;
-    }
-    const std::string& type = nodeDef->getType();
-    return type == "BSDF" || type == "EDF" || type == "VDF" || type == "surfaceshader";
+    return name == "ND_artistic_ior";
 }
 
 // hdMoonray sets a shader's String attribute only from a string, and an asset path left on a file

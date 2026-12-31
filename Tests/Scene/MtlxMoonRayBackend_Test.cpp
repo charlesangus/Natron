@@ -1520,3 +1520,283 @@ TEST(MtlxMoonRayBackend, ConnectedNormalMapScaleOnTheSurfaceNormalLeavesTheDecod
     EXPECT_EQ(1, countNodes(translation, "ND_normalmap_vector2"));
     EXPECT_EQ(0, countNodes(translation, "ND_multiply_vector2FA"));
 }
+
+namespace {
+std::set<std::string>
+closureClasses()
+{
+    return withClasses({ "ND_surface", "ND_mix_surfaceshader", "ND_layer_bsdf", "ND_mix_bsdf", "ND_add_bsdf", "ND_multiply_bsdfC",
+                         "ND_multiply_bsdfF", "ND_oren_nayar_diffuse_bsdf", "ND_burley_diffuse_bsdf", "ND_translucent_bsdf",
+                         "ND_dielectric_bsdf", "ND_conductor_bsdf", "ND_generalized_schlick_bsdf", "ND_sheen_bsdf",
+                         "ND_subsurface_bsdf" });
+}
+
+// Two layered stacks mixed by a noise, so folding keeps both: a dielectric over a diffuse as fg and
+// a dielectric over a conductor as bg.
+HdMaterialNetwork2
+mixedStacks()
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+    addNode(network, "DiffuseA", "ND_oren_nayar_diffuse_bsdf");
+    addNode(network, "CoatA", "ND_dielectric_bsdf");
+    addNode(network, "LayerA", "ND_layer_bsdf");
+    addNode(network, "MetalB", "ND_conductor_bsdf");
+    addNode(network, "CoatB", "ND_dielectric_bsdf");
+    addNode(network, "LayerB", "ND_layer_bsdf");
+    addNode(network, "Amount", "ND_noise3d_float");
+    addNode(network, "Mix", "ND_mix_bsdf");
+    connect(network, "CoatA", "out", "LayerA", "top");
+    connect(network, "DiffuseA", "out", "LayerA", "base");
+    connect(network, "CoatB", "out", "LayerB", "top");
+    connect(network, "MetalB", "out", "LayerB", "base");
+    connect(network, "LayerA", "out", "Mix", "fg");
+    connect(network, "LayerB", "out", "Mix", "bg");
+    connect(network, "Amount", "out", "Mix", "mix");
+    connect(network, "Mix", "out", "Surface", "bsdf");
+    return network;
+}
+
+int
+countApproximations(const MtlxTranslation& translation,
+                    const std::string& nodeDef,
+                    const std::string& input)
+{
+    int count = 0;
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        count += (approximation.nodeDef == nodeDef && approximation.input == input) ? 1 : 0;
+    }
+    return count;
+}
+} // anon namespace
+
+TEST(MtlxMoonRayBackend, MixOfTwoLayeredStacksKeepsItsShape)
+{
+    HdMaterialNetwork2 network = mixedStacks();
+
+    const MtlxTranslation translation = translateWith(network, closureClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(0, countNodes(translation, kMtlxMoonRayMaterial));
+    const MtlxNode* root = materialOf(translation);
+    ASSERT_NE(nullptr, root);
+    EXPECT_EQ("ND_surface", root->nodeDef);
+    const MtlxNode* mix = upstreamOf(translation, *root, "bsdf");
+    ASSERT_NE(nullptr, mix);
+    EXPECT_EQ("ND_mix_bsdf", mix->nodeDef);
+    const MtlxNode* amount = upstreamOf(translation, *mix, "mix");
+    ASSERT_NE(nullptr, amount);
+    EXPECT_EQ("ND_noise3d_float", amount->nodeDef);
+    const struct {
+        const char* side;
+        const char* base;
+    } sides[] = { { "fg", "ND_oren_nayar_diffuse_bsdf" }, { "bg", "ND_conductor_bsdf" } };
+    for (const auto& side : sides) {
+        SCOPED_TRACE(side.side);
+        const MtlxNode* layer = upstreamOf(translation, *mix, side.side);
+        ASSERT_NE(nullptr, layer);
+        EXPECT_EQ("ND_layer_bsdf", layer->nodeDef);
+        const MtlxNode* top = upstreamOf(translation, *layer, "top");
+        const MtlxNode* base = upstreamOf(translation, *layer, "base");
+        ASSERT_NE(nullptr, top);
+        ASSERT_NE(nullptr, base);
+        EXPECT_EQ("ND_dielectric_bsdf", top->nodeDef);
+        EXPECT_EQ(side.base, base->nodeDef);
+        // MaterialX's default normal is a geometric property, which a NormalMap attribute cannot take.
+        EXPECT_EQ(0u, top->connections.count("normal"));
+        EXPECT_EQ(0u, base->connections.count("normal"));
+    }
+    EXPECT_TRUE(translation.approximations.empty());
+}
+
+TEST(MtlxMoonRayBackend, BumpOnOneSideReachesOnlyThatSidesLeaves)
+{
+    HdMaterialNetwork2 network = mixedStacks();
+    addNode(network, "Noise", "ND_noise3d_vector3");
+    addNode(network, "Bumps", "ND_normalmap_float");
+    connect(network, "Noise", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "CoatA", "normal");
+    connect(network, "Bumps", "out", "DiffuseA", "normal");
+
+    const MtlxTranslation translation = translateWith(network, closureClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* root = materialOf(translation);
+    ASSERT_NE(nullptr, root);
+    const MtlxNode* mix = upstreamOf(translation, *root, "bsdf");
+    ASSERT_NE(nullptr, mix);
+    for (const char* side : { "fg", "bg" }) {
+        SCOPED_TRACE(side);
+        const bool bumped = std::string(side) == "fg";
+        const MtlxNode* layer = upstreamOf(translation, *mix, side);
+        ASSERT_NE(nullptr, layer);
+        for (const char* input : { "top", "base" }) {
+            SCOPED_TRACE(input);
+            const MtlxNode* leaf = upstreamOf(translation, *layer, input);
+            ASSERT_NE(nullptr, leaf);
+            const MtlxNode* converter = upstreamOf(translation, *leaf, "normal");
+            if (!bumped) {
+                EXPECT_EQ(nullptr, converter);
+                continue;
+            }
+            ASSERT_NE(nullptr, converter);
+            EXPECT_EQ("RgbToNormalMap", converter->nodeDef);
+            const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+            ASSERT_NE(nullptr, decoder);
+            EXPECT_EQ("ND_normalmap_vector2", decoder->nodeDef);
+            ASSERT_EQ(1u, decoder->parameters.count("scale"));
+            EXPECT_EQ(GfVec2f(1.f, -1.f), decoder->parameters.at("scale").value.Get<GfVec2f>());
+            const MtlxNode* colour = upstreamOf(translation, *decoder, "in");
+            ASSERT_NE(nullptr, colour);
+            EXPECT_EQ("ND_noise3d_vector3", colour->nodeDef);
+        }
+    }
+    EXPECT_EQ(2, countNodes(translation, "RgbToNormalMap"));
+    EXPECT_FALSE(notedAsApproximate(translation, "normal"));
+}
+
+TEST(MtlxMoonRayBackend, OpacityReachesTheClosureRoot)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+    addNode(network, "Diffuse", "ND_oren_nayar_diffuse_bsdf");
+    addNode(network, "Cutout", "ND_noise3d_float");
+    connect(network, "Diffuse", "out", "Surface", "bsdf");
+    connect(network, "Cutout", "out", "Surface", "opacity");
+    network.nodes[SdfPath(kSurface)].parameters[TfToken("thin_walled")] = VtValue(true);
+
+    const MtlxTranslation translation = translateWith(network, closureClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* root = materialOf(translation);
+    ASSERT_NE(nullptr, root);
+    EXPECT_EQ("ND_surface", root->nodeDef);
+    const MtlxNode* opacity = upstreamOf(translation, *root, "opacity");
+    ASSERT_NE(nullptr, opacity);
+    EXPECT_EQ("ND_noise3d_float", opacity->nodeDef);
+    EXPECT_EQ(0u, root->parameters.count("opacity"));
+    ASSERT_EQ(1u, root->parameters.count("thin_walled"));
+    EXPECT_EQ(VtValue(true), root->parameters.at("thin_walled").value);
+    const MtlxNode* bsdf = upstreamOf(translation, *root, "bsdf");
+    ASSERT_NE(nullptr, bsdf);
+    EXPECT_EQ("ND_oren_nayar_diffuse_bsdf", bsdf->nodeDef);
+}
+
+TEST(MtlxMoonRayBackend, SingleLamaLobeKeepsItsDwaBaseMaterialWithClosureShaders)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+    addNode(network, "Lobe", "ND_lama_diffuse");
+    connect(network, "Lobe", "out", "Surface", "bsdf");
+
+    const MtlxTranslation translation = translateWith(network, closureClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* material = materialOf(translation);
+    ASSERT_NE(nullptr, material);
+    EXPECT_EQ(kMtlxMoonRayMaterial, material->nodeDef);
+    EXPECT_EQ(0, countNodes(translation, "ND_surface"));
+}
+
+TEST(MtlxMoonRayBackend, ClosureNetworkWithoutTheClosureShadersFallsBackNamingTheClosure)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+    addNode(network, "Glass", "ND_dielectric_bsdf").parameters[TfToken("tint")] = VtValue(GfVec3f(0.2f, 0.6f, 0.9f));
+    connect(network, "Glass", "out", "Surface", "bsdf");
+
+    const MtlxTranslation translation = translateWith(network, shaderClasses());
+
+    ASSERT_FALSE(translation.translated());
+    bool namesTheClosure = false;
+    for (const MtlxUntranslatable& u : translation.untranslatable) {
+        namesTheClosure = namesTheClosure || u.nodeDef == "ND_dielectric_bsdf";
+        EXPECT_NE("ND_surface", u.nodeDef) << describe(translation);
+    }
+    EXPECT_TRUE(namesTheClosure) << describe(translation);
+    const MtlxNetwork rendered = MtlxTranslator(*mtlxMoonRayBackend(shaderClasses()), MtlxLibrary::standard()).renderedNetwork(translation);
+    const auto surface = rendered.terminals.find("surface");
+    ASSERT_TRUE(surface != rendered.terminals.end());
+    ASSERT_EQ(1u, rendered.nodes.count(surface->second.node));
+    const MtlxNode& fallback = rendered.nodes.at(surface->second.node);
+    EXPECT_EQ(kMtlxMoonRayMaterial, fallback.nodeDef);
+    ASSERT_EQ(1u, fallback.parameters.count("emission"));
+    EXPECT_EQ(MtlxBackend::fallbackColour(), fallback.parameters.at("emission").value.Get<GfVec3f>());
+}
+
+TEST(MtlxMoonRayBackend, ClosureInputsMoonRayApproximatesAreNoted)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+    HdMaterialNode2& glass = addNode(network, "Glass", "ND_dielectric_bsdf");
+    glass.parameters[TfToken("tint")] = VtValue(GfVec3f(0.2f, 0.6f, 0.9f));
+    glass.parameters[TfToken("scatter_mode")] = VtValue(std::string("RT"));
+    addNode(network, "Clear", "ND_dielectric_bsdf").parameters[TfToken("tint")] = VtValue(GfVec3f(1.f));
+    addNode(network, "Rough", "ND_burley_diffuse_bsdf").parameters[TfToken("roughness")] = VtValue(0.5f);
+    addNode(network, "Smooth", "ND_burley_diffuse_bsdf");
+    addNode(network, "Amount", "ND_noise3d_float");
+    addNode(network, "Glasses", "ND_add_bsdf");
+    addNode(network, "Diffuses", "ND_add_bsdf");
+    addNode(network, "Mix", "ND_mix_bsdf");
+    connect(network, "Glass", "out", "Glasses", "in1");
+    connect(network, "Clear", "out", "Glasses", "in2");
+    connect(network, "Rough", "out", "Diffuses", "in1");
+    connect(network, "Smooth", "out", "Diffuses", "in2");
+    connect(network, "Glasses", "out", "Mix", "fg");
+    connect(network, "Diffuses", "out", "Mix", "bg");
+    connect(network, "Amount", "out", "Mix", "mix");
+    connect(network, "Mix", "out", "Surface", "bsdf");
+
+    const MtlxTranslation translation = translateWith(network, closureClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(1, countApproximations(translation, "ND_dielectric_bsdf", "tint"));
+    EXPECT_EQ(1, countApproximations(translation, "ND_burley_diffuse_bsdf", "roughness"));
+    EXPECT_EQ(2u, translation.approximations.size());
+}
+
+TEST(MtlxMoonRayBackend, ClosureNetworkPastSixteenLobesIsNoted)
+{
+    // Each dielectric in RT mode adds a reflection and a transmission lobe.
+    for (int leaves : { 8, 9 }) {
+        SCOPED_TRACE(leaves);
+        HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+        std::string sum = "Glass0";
+        addNode(network, sum, "ND_dielectric_bsdf").parameters[TfToken("scatter_mode")] = VtValue(std::string("RT"));
+        for (int i = 1; i < leaves; ++i) {
+            const std::string leaf = "Glass" + std::to_string(i);
+            const std::string add = "Add" + std::to_string(i);
+            addNode(network, leaf, "ND_dielectric_bsdf").parameters[TfToken("scatter_mode")] = VtValue(std::string("RT"));
+            addNode(network, add, "ND_add_bsdf");
+            connect(network, sum, "out", add, "in1");
+            connect(network, leaf, "out", add, "in2");
+            sum = add;
+        }
+        connect(network, sum, "out", "Surface", "bsdf");
+
+        const MtlxTranslation translation = translateWith(network, closureClasses());
+
+        ASSERT_TRUE(translation.translated()) << describe(translation);
+        EXPECT_EQ(leaves > 8 ? 1 : 0, countApproximations(translation, "ND_surface", "bsdf"));
+    }
+}
+
+TEST(MtlxMoonRayBackend, TransmittingDielectricOverAConnectedBaseReflectsOnly)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+    addNode(network, "Coat", "ND_dielectric_bsdf").parameters[TfToken("scatter_mode")] = VtValue(std::string("RT"));
+    addNode(network, "Base", "ND_oren_nayar_diffuse_bsdf");
+    addNode(network, "Layer", "ND_layer_bsdf");
+    connect(network, "Coat", "out", "Layer", "top");
+    connect(network, "Base", "out", "Layer", "base");
+    connect(network, "Layer", "out", "Surface", "bsdf");
+
+    const MtlxTranslation translation = translateWith(network, closureClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* root = materialOf(translation);
+    ASSERT_NE(nullptr, root);
+    const MtlxNode* layer = upstreamOf(translation, *root, "bsdf");
+    ASSERT_NE(nullptr, layer);
+    const MtlxNode* top = upstreamOf(translation, *layer, "top");
+    ASSERT_NE(nullptr, top);
+    EXPECT_EQ("ND_dielectric_bsdf", top->nodeDef);
+    ASSERT_EQ(1u, top->parameters.count("scatter_mode"));
+    EXPECT_EQ(VtValue(std::string("R")), top->parameters.at("scatter_mode").value);
+    EXPECT_EQ(1, countNodes(translation, "ND_dielectric_bsdf"));
+}

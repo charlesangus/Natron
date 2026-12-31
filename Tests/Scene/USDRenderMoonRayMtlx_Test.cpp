@@ -409,7 +409,7 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
 }
 
 // Only ND_*.so files count, a missing directory is skipped, and a rejected category, an unusable
-// class, a closure or artistic_ior stays out of the atomic set even when MoonRay ships a DSO for it.
+// class or artistic_ior stays out of the atomic set even when MoonRay ships a DSO for it.
 TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
 {
     QTemporaryDir first;
@@ -423,7 +423,7 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
     const std::string path = first.path().toStdString() + ":" + first.path().toStdString() + "/missing::" + second.path().toStdString();
 
     const std::set<std::string> classes = mtlxMoonRayShaderClasses(path);
-    EXPECT_EQ((std::set<std::string> { "ND_add_float", "ND_noise3d_color3" }), classes);
+    EXPECT_EQ((std::set<std::string> { "ND_add_float", "ND_mix_bsdf", "ND_mix_surfaceshader", "ND_noise3d_color3", "ND_surface" }), classes);
     EXPECT_TRUE(mtlxMoonRayShaderClasses(std::string()).empty());
 
     const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(classes);
@@ -432,7 +432,7 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
     EXPECT_FALSE(backend->isAtomic("ND_multiply_color3"));
     EXPECT_FALSE(backend->isAtomic("ND_blur_float"));
     EXPECT_FALSE(backend->isAtomic("ND_remap_color4"));
-    EXPECT_FALSE(backend->isAtomic("ND_mix_bsdf"));
+    EXPECT_TRUE(backend->isAtomic("ND_mix_bsdf"));
     EXPECT_FALSE(backend->isAtomic("ND_artistic_ior"));
 }
 

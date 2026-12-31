@@ -14,9 +14,8 @@ Checks:
   - FileCam selected: no handles and a message naming Edit Transform; with Edit Transform on, a
     drag writes its translate and one Undo restores it.
   - Card and Key selected together: one drag writes both, and one Undo restores both.
-  - The light picked in the view and Card selected: the drag writes Card, not Key.
-  - The viewer3DTransformTarget preference at Always Edit Node with Card selected: the drag
-    writes Card and adds no USDEditTransform.
+  - The light picked in the view and Card selected: the drag writes Card, not Key, and adds no
+    USDEditTransform.
 
 Screenshot: m1163-card-handles.png (full window), the translate handles on the selected card.
 
@@ -37,7 +36,6 @@ STARTUP_TIMEOUT_S = 60.0
 DRAG_PX = 100.0
 RIG_ANGLE = 30.0
 LIGHT = "/Key"
-POLICY_ALWAYS_EDIT = 2
 TRANSLATE_X = 0
 ROTATE_RINGS = (3, 4, 5)
 SCALE_X = 6
@@ -50,7 +48,6 @@ TOOLS = (
 )
 
 try:
-    import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtTest import QTest
@@ -61,11 +58,6 @@ try:
 
     camera_path = os.path.join(FIXTURES, "scene-camera-tracked.usda")
     require(os.path.isfile(camera_path), "fixture exists: " + camera_path)
-
-    settings = NatronEngine.natron.getSettings()
-    policy = settings.getParam("viewer3DTransformTarget")
-    require(policy is not None, "Preferences have a viewer3DTransformTarget parameter")
-    original_policy = policy.getValue()
 
     def make(plugin_id, name, prim, x, y):
         node = app.createNode(plugin_id)
@@ -347,29 +339,14 @@ try:
         ok = yield from wait_handles()
         if check(ok, "the selected card has handles while %s is picked" % LIGHT):
             key_before = values(key_light, "translate")
-            moved = yield from drag_tool(v, "translate", card, "translate")
-            check(moved, "the drag writes Card")
-            check(values(key_light, "translate") == key_before, "and leaves the picked light's Key alone")
-            if moved:
-                check(edit_undo(), "Edit > Undo is enabled after the drag")
-        yield from wait_scene()
-
-        section("Always Edit Node")
-        policy.setValue(POLICY_ALWAYS_EDIT)
-        select_nodes([card])
-        yield from clear_pick(v)
-        yield from choose_tool("translate", "sceneToolTranslate")
-        ok = yield from wait_handles()
-        if check(ok, "the selected card has handles under Always Edit Node"):
-            before = values(card, "translate")
             count = node_count()
             moved = yield from drag_tool(v, "translate", card, "translate")
             check(moved, "the drag writes Card")
+            check(values(key_light, "translate") == key_before, "and leaves the picked light's Key alone")
             check(node_count() == count and edit_nodes() == [], "and adds no USDEditTransform")
             if moved:
                 check(edit_undo(), "Edit > Undo is enabled after the drag")
-                check(values(card, "translate") == before, "one Undo restores Card's translate")
-        policy.setValue(original_policy)
+        yield from wait_scene()
 
     run(steps())
 except Exception:

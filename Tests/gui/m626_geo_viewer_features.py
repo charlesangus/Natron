@@ -19,8 +19,9 @@ Sections:
     edge (drawn as the SelectedEdges guide) and one primitive, each drawn;
   - GeoDisplay guides: Point Markers authors the PointMarkers guide, Point Size resizes it, and its
     pixels are drawn;
-  - Prim handles: Xform's translate arrows are drawn, a drag of one moves Xform along X, and the
-    arrows' pixels go with the Select tool;
+  - Prim handles: a double click on the cube selects Xform, the GeoTransform that moves it; then
+    Xform's translate arrows are drawn, a drag of one moves Xform along X, and the arrows' pixels go
+    with the Select tool;
   - Delegate switch: the scattered points are drawn on Storm, on Cycles and on Storm again.
 
 Skips the Cycles part (exit 0 on the rest) when the Renderer submenu has no available Cycles entry.
@@ -43,7 +44,6 @@ STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 700
 DEFAULT_NAVIGATION_PRESET = 0
 MAYA_PRESET = 1
-OWNER = 0
 CUBE = 2
 COUNT = 300
 PSCALE = 0.12
@@ -67,18 +67,14 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QWidget
 
-    from guitest import check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    from guitest import check, double_click, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
     from view_pixels_util import grab
 
     settings = NatronEngine.natron.getSettings()
     navigation = settings.getParam("viewer3DNavigation")
-    transform_target = settings.getParam("viewer3DTransformTarget")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
-    require(transform_target is not None, "Preferences have a viewer3DTransformTarget parameter")
     original_navigation = navigation.getValue()
-    original_target = transform_target.getValue()
     navigation.setValue(DEFAULT_NAVIGATION_PRESET)
-    transform_target.setValue(OWNER)
     _held = []
 
     def make(plugin_id, name, x, y):
@@ -613,6 +609,11 @@ try:
         section("Prim handles")
         navigation.setValue(MAYA_PRESET)
         pick_tool("sceneToolSelect", "Select")
+        app.clearSelection()
+        double_click(view(), hit if hit is not None else centre)
+        ok = yield ("until", lambda: [n.getScriptName() for n in app.getSelectedNodes()] == ["Xform"], POLL_TIMEOUT_S)
+        require(ok, "Prim handles: a double click on the cube selects Xform, the GeoTransform that moves it (%r)"
+                % ([n.getScriptName() for n in app.getSelectedNodes()],))
         yield settle()
         plain = pixels()
         pick_tool("sceneToolTranslate", "Translate")
@@ -675,7 +676,6 @@ try:
 
     def restore():
         navigation.setValue(original_navigation)
-        transform_target.setValue(original_target)
 
     def all_steps():
         try:

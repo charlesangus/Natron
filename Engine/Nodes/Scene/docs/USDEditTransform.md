@@ -47,4 +47,25 @@ With the node selected in the node graph, its panel open or not, the 3D view's
 Translate, Rotate, Scale and Transform tools draw these handles too, each tool only its
 own kind, in place of the picked prims' handles.
 
+## Double-click targeting
+
+A single click on a prim in the 3D viewer only selects it. A double click targets
+it for editing, and leaves the active tool as it is. A double click on a prim that is
+already part of a multi-selection targets the whole selection, so one drag moves
+them all. A double click on empty space, or selecting other nodes in the node
+graph, clears the target.
+
+A drag of the target's handles writes, for each prim:
+
+- the node that places it, such as the USDCard or USDLight that made it, or a
+  Replace-mode USDEditTransform whose pattern names it. The double click selects
+  that node and opens its settings panel;
+- otherwise a USDEditTransform whose settings panel is open and which already
+  moves the prim;
+- otherwise a new USDEditTransform, inserted after the viewed node with the prim
+  as its pattern. It joins the node graph selection and its panel opens, and later
+  drags reuse it.
+
+Each drag is one undoable edit, including the node it inserts.
+
 Tolerance: none recorded.

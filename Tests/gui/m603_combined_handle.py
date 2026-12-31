@@ -6,7 +6,8 @@ and Parent Space about Edited Pivot writes one translate value per arrow drag.
 Graph: USDLight Key (Prim Path /Key, translate 3 1 0) and USDRead(scene-reference.usda) into USDMerge
 Merge, into USDEditTransform Edit (pattern /World/Box, Replace mode), into Viewer1, with the Maya
 navigation preset (plain Middle drag is free). The light /Key is placed by Key's own transform
-knobs; the box /World/Box by Edit's, which has a pivot knob.
+knobs; the box /World/Box by Edit's, which has a pivot knob. Prims get handles by being targeted
+with a double click, which selects and opens the node that places them.
 
 Handles are read from natronSceneTransformHandles (handle, x, y; handle = kind * 3 + axis, kind 0
 translate, 1 rotate, 2 scale, 3 plane, and 12 the centre box) and the frame from
@@ -27,8 +28,6 @@ GRID_ROWS = 14
 MAYA_PRESET = 1
 LIGHT = "/Key"
 BOX = "/World/Box"
-BALL = "/World/Ball"
-ALWAYS_EDIT = 2
 MODE_REPLACE = 1
 TRANSLATE_X = 0
 ROTATE_X = 3
@@ -44,7 +43,8 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
 
-    from guitest import FIXTURES, check, class_name, finish, menu_of, plugin_problem, report, require, run, section, shot, widgets_of
+    from guitest import (FIXTURES, check, class_name, double_click, edit_target, finish, menu_of, plugin_problem, report,
+                         require, run, section, shot, widgets_of)
 
     scene_path = os.path.join(FIXTURES, "scene-reference.usda")
     require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
@@ -92,9 +92,6 @@ try:
     light_uniform = key_light.getParam("uniformScale")
     edit_knobs = [edit.getParam(n) for n in ("translate", "rotate", "scale", "uniformScale")]
     edit_translate = edit.getParam("translate")
-    transform_target = settings.getParam("viewer3DTransformTarget")
-    require(transform_target is not None, "Preferences have a viewer3DTransformTarget parameter")
-    original_target = transform_target.getValue()
     edit_pivot = edit.getParam("pivot")
     edit_rotate = edit.getParam("rotate")
 
@@ -252,9 +249,21 @@ try:
     def keyed_at(param, time):
         return all(param.getIsAnimated(d) and param.getKeyIndex(time, d) >= 0 for d in range(param.getNumDimensions()))
 
+    def target(v, point, paths):
+        """Double-clicks point; True when that targets paths. The target is cleared first, so a
+        target left from an earlier step cannot pass for this one."""
+        QMetaObject.invokeMethod(v, "clearEditTarget")
+        QApplication.processEvents()
+        double_click(v, point)
+        ok = yield ("until", lambda: edit_target(view()) == sorted(paths), POLL_TIMEOUT_S)
+        return ok
+
     def select_light(v):
         point = guides().get(LIGHT)
-        return point is not None and click(v, point) == [LIGHT]
+        if point is None:
+            return False
+        ok = yield from target(v, point, [LIGHT])
+        return ok
 
     def handle_extent():
         pixels = handles()
@@ -300,7 +309,14 @@ try:
         box_point = min(on_box, key=lambda p: abs(p.x() - cx) + abs(p.y() - cy))
 
         section("The transform tool")
-        require(select_light(v), "a click on the light's guide selects it (got %r)" % (selection(),))
+        app.clearSelection()
+        light_point = guides().get(LIGHT)
+        require(light_point is not None and click(v, light_point) == [LIGHT], "a click on the light's guide selects it (got %r)"
+                % (selection(),))
+        ok = yield from select_light(v)
+        require(ok, "a double click on the light's guide targets it (got %r)" % (edit_target(view()),))
+        check(sorted(n.getScriptName() for n in app.getSelectedNodes()) == ["Key"],
+              "and selects Key, which places it (%r)" % ([n.getScriptName() for n in app.getSelectedNodes()],))
         button = control("sceneToolBar", "sceneToolTransform")
         require(button is not None, "the left bar has a Transform button")
         button.click()
@@ -385,7 +401,8 @@ try:
         check(prop("natronSceneTransformSpace") == "world", "back to World Space")
 
         section("Handle size")
-        require(select_light(v), "the light is selected again")
+        ok = yield from select_light(v)
+        require(ok, "the light is targeted again")
         button.click()
         yield settle()
         extent = handle_extent()
@@ -418,24 +435,27 @@ try:
         yield settle()
         check(bool(prop("natronSceneTransformPersistent")), "Persistent is on")
         kept = origin()
-        click(v, QPoint(2, 2))
+        double_click(v, QPoint(2, 2))
+        app.clearSelection()
         yield settle()
-        check(selection() == [], "a click on nothing clears the selection (%r)" % (selection(),))
+        check(selection() == [] and edit_target(v) == [], "a double click on nothing clears the selection and the target (%r, %r)"
+              % (selection(), edit_target(v)))
         check(handles() != {} and close(origin(), kept), "the persistent handle stays on the light (%r, %r, %d handles drawn)" % (origin(), kept, len(handles())))
         persistent.trigger()
         yield settle()
         check(not prop("natronSceneTransformPersistent") and handles() == {}, "Persistent off: no selection, no handle")
 
-        require(select_light(v), "the light is selected again")
+        ok = yield from select_light(v)
+        require(ok, "the light is targeted again")
         yield settle()
         yield ("until", lambda: len(origin()) == 3, POLL_TIMEOUT_S)
         at_light = origin()
         key(v, Qt.Key_Apostrophe)
         yield settle()
         check(bool(prop("natronSceneTransformDetached")), "' detaches the handle")
-        click(v, box_point)
+        ok = yield from target(v, box_point, [BOX])
         yield settle()
-        check(selection() == [BOX], "the box is selected (%r)" % (selection(),))
+        check(ok and selection() == [BOX], "a double click targets the box (%r, %r)" % (selection(), edit_target(v)))
         check(close(origin(), at_light), "the detached handle stays where it was (%r, %r)" % (origin(), at_light))
         key(v, Qt.Key_Apostrophe)
         yield settle()
@@ -443,24 +463,13 @@ try:
         check(not prop("natronSceneTransformDetached") and not close(origin(), at_light), "' again puts the handle back on the box")
 
         section("K keys what a drag would write")
-        transform_target.setValue(ALWAYS_EDIT)
-        edit.getParam("primPattern").setValue(BOX + " " + BALL)
-        yield from wait_scene("Edit's pattern naming the ball too")
-        check(selection() == [BOX], "the box alone is selected (%r)" % (selection(),))
+        check(edit_target(v) == [BOX], "the box alone is targeted (%r)" % (edit_target(v),))
         key(v, Qt.Key_K)
         yield settle()
-        check(not any(p.getIsAnimated(0) for p in edit_knobs),
-              "with Always Edit Node, K keys none of Edit's knobs while Edit matches more than the selection, as a drag would insert a new node")
-        check("Nothing to key" in str(prop("natronSceneTransformMessage") or ""), "K says there was nothing to key (%r)" % (prop("natronSceneTransformMessage"),))
-        edit.getParam("primPattern").setValue(BOX)
-        yield from wait_scene("Edit's pattern naming the box alone")
-        key(v, Qt.Key_K)
-        yield settle()
-        check(all(keyed_at(p, time) for p in edit_knobs), "with Edit matching just the selection, K keys Edit's knobs")
+        check(all(keyed_at(p, time) for p in edit_knobs), "K keys the knobs of Edit, which places the box")
         check(edit_undo(), "Edit > Undo is available after K on Edit")
         yield settle()
         check(not any(p.getIsAnimated(0) for p in edit_knobs), "one Undo removes Edit's keys")
-        transform_target.setValue(original_target)
 
         section("Local space on several prims")
         local = view_action("local")
@@ -472,6 +481,9 @@ try:
         click(v, light_point, Qt.ShiftModifier)
         yield settle()
         check(selection() == sorted([LIGHT, BOX]), "Shift and a click on the light adds it to the selection (%r)" % (selection(),))
+        ok = yield from target(v, light_point, [LIGHT, BOX])
+        check(ok, "a double click on the light, which is in the selection, targets both prims (%r)" % (edit_target(view()),))
+        check(selection() == sorted([LIGHT, BOX]), "and keeps both selected (%r)" % (selection(),))
         light_before = values(light_translate)
         light_rotate_before = values(light_rotate)
         edit_before = values(edit_translate)
@@ -501,6 +513,8 @@ try:
         click(v, box_point)
         yield settle()
         check(selection() == [BOX], "the box alone is selected again (%r)" % (selection(),))
+        ok = yield from target(v, box_point, [BOX])
+        check(ok, "a double click on the box, now selected alone, targets it alone (%r)" % (edit_target(view()),))
 
         section("Pivot-move mode")
         current = view_action("currentPrim")
@@ -652,7 +666,6 @@ try:
 
         navigation.setValue(original_navigation)
         handle_size.setValue(original_handle_size)
-        transform_target.setValue(original_target)
 
     run(steps())
 except Exception:

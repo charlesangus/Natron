@@ -1,9 +1,9 @@
 """A drag of the scene view's transform widget that ends where it started inserts nothing.
 
 Graph: USDRead(scene-reference.usda) into Viewer1; the box /World/Box comes from the file and has no
-owner node, so with the Owner policy a real drag of it inserts a USDEditTransform.
+owner node, so once a double click targets it a real drag of it inserts a USDEditTransform.
 
-Checks, with the Owner policy and the translate tool:
+Checks, with the box targeted and the translate tool:
   - the X arrow dragged 100 px away and back to its start inside one press, then released, adds no
     node, leaves the Viewer on the Read and leaves the Edit > Undo entry as it was;
   - the X arrow dragged 100 px and released inserts one USDEditTransform with pattern /World/Box.
@@ -25,7 +25,6 @@ GRID_COLUMNS = 24
 GRID_ROWS = 14
 NUKE_PRESET = 0
 BOX = "/World/Box"
-POLICY_OWNER = 0
 TRANSLATE_X = 0
 
 try:
@@ -35,20 +34,16 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMainWindow
 
-    from guitest import FIXTURES, check, class_name, finish, menu_of, plugin_problem, require, run, widgets_of
+    from guitest import FIXTURES, check, class_name, double_click, edit_target, finish, menu_of, plugin_problem, require, run, widgets_of
 
     scene_path = os.path.join(FIXTURES, "scene-reference.usda")
     require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
 
     settings = NatronEngine.natron.getSettings()
     navigation = settings.getParam("viewer3DNavigation")
-    policy = settings.getParam("viewer3DTransformTarget")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
-    require(policy is not None, "Preferences have a viewer3DTransformTarget parameter")
     original_navigation = navigation.getValue()
-    original_policy = policy.getValue()
     navigation.setValue(NUKE_PRESET)
-    policy.setValue(POLICY_OWNER)
 
     usd = app.createNode("USDRead")
     require(usd is not None, "create USDRead", plugin_problem("USDRead"))
@@ -170,8 +165,10 @@ try:
         cx = sum(p.x() for p in on_box) / float(len(on_box))
         cy = sum(p.y() for p in on_box) / float(len(on_box))
         box = min(on_box, key=lambda p: abs(p.x() - cx) + abs(p.y() - cy))
+        double_click(v, box)
+        ok = yield ("until", lambda: edit_target(v) == [BOX], POLL_TIMEOUT_S)
+        require(ok and selection() == [BOX], "a double click selects and targets the box (got %r, %r)" % (selection(), edit_target(v)))
         key(v, Qt.Key_T)
-        require(click(v, box) == [BOX], "a click selects the box (got %r)" % (selection(),))
         yield settle()
 
         nodes_before = len(app.getChildren())
@@ -196,7 +193,6 @@ try:
             check(undo_text() != undo_before, "and adds an Undo entry")
         yield ("sleep", SETTLE_MS)
 
-        policy.setValue(original_policy)
         navigation.setValue(original_navigation)
 
     run(steps())

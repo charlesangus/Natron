@@ -17,6 +17,7 @@ preview outlives the synced scene, the settled bounds are not the start bounds m
 preview delta (for the rotation: not inside them), a cleared frame is presented, or the coverage of
 the last frame with the preview and the first one without differ by more than SAME_FRAME_TOL.
 A GeoTransform with a group, and a GeoTransform whose output is not viewed, must not preview.
+Xform is selected in the graph, so its handles are drawn without a double click in the view.
 """
 import os
 import sys
@@ -31,7 +32,6 @@ SETTLE_MS = 700
 STEP_MS = 60
 STEPS = 12
 MAYA_PRESET = 1
-OWNER = 0
 CUBE = 2
 SCATTER_COUNT = 200000
 TRANSLATE_X = 0
@@ -54,13 +54,9 @@ try:
 
     settings = NatronEngine.natron.getSettings()
     navigation = settings.getParam("viewer3DNavigation")
-    transform_target = settings.getParam("viewer3DTransformTarget")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
-    require(transform_target is not None, "Preferences have a viewer3DTransformTarget parameter")
     original_navigation = navigation.getValue()
-    original_target = transform_target.getValue()
     navigation.setValue(MAYA_PRESET)
-    transform_target.setValue(OWNER)
     _held = []
 
     def make(plugin_id, name, x, y):
@@ -350,6 +346,8 @@ try:
         require(ok, "the scene view shows the geometry (%r)" % (prop("natronSceneError"),))
         report("NOTE renderer %r, view %dx%d" % (prop("natronSceneActiveRenderer"), view().width(), view().height()))
         gt.close_all_panels()
+        app.clearSelection()
+        app.selectNode(xform, False)
 
         pick_tool("sceneToolTranslate", "Translate")
         start = yield from eligible_drag("translate", TRANSLATE_X, QPointF(80.0, 0.0), translate, True, True)
@@ -388,7 +386,6 @@ try:
         view_input(xform)
         yield from settle()
         navigation.setValue(original_navigation)
-        transform_target.setValue(original_target)
 
     run(steps())
 except Exception:

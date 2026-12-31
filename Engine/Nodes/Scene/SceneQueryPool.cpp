@@ -611,9 +611,12 @@ isOpenLayer(const std::string& path)
 {
     // Find() takes its reference under the layer registry's lock, so a layer whose last reference
     // goes away meanwhile is not found. A listing of the open layers cannot do that: a layer it
-    // holds may be freed while it is read. Layers opened with file format arguments are not found
-    // by their path alone; those are not the paths that get stamped.
-    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::Find(path);
+    // holds may be freed while it is read. Find() drops that reference before returning a weak
+    // handle, so the handle must stay weak: promoting it to a TfRefPtr here adds a reference
+    // without the lock, which revives a layer another thread is destroying and frees it twice.
+    // Testing the handle reads only its remnant, never the layer. Layers opened with file format
+    // arguments are not found by their path alone; those are not the paths that get stamped.
+    const PXR_NS::SdfLayerHandle layer = PXR_NS::SdfLayer::Find(path);
 
     return bool(layer);
 }

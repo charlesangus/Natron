@@ -36,6 +36,7 @@
 #include "Engine/Nodes/Color/CameraColour.h"
 #include "Tests/NativeParity.h"
 
+#include "CameraColourParity.h"
 #include "OdtUtilitiesReference.h"
 
 NATRON_NAMESPACE_USING
@@ -44,12 +45,6 @@ namespace {
 using namespace CameraColour;
 
 constexpr int kDctlGamutCount = 17;
-
-// The DCTL builds its matrices in float, so its entries are off the double library's by up to
-// 1.7e-6 and the output error grows with the input. Both sides are divided by the largest input
-// magnitude before comparing; the worst scaled difference measured is 2.1e-6 (ap0 to rec709).
-const ParityTolerance kGamutTolerance = ParityTolerance::make(1e-6, 2e-6);
-const ParityTolerance kCurveTolerance = ParityTolerance::arithmetic();
 
 struct GamutCase {
     bool full;
@@ -161,14 +156,6 @@ curveCases()
     return cases;
 }
 
-bool
-inAcesccFixDomain(bool decoding,
-                  float x)
-{
-    static const float cap = (std::log2(65504.0f) + 9.72f) / 17.52f;
-    return decoding ? x >= cap : x <= 0.0f;
-}
-
 class CameraColourCurveParity
     : public ::testing::TestWithParam<CurveCase> {
 };
@@ -176,7 +163,7 @@ class CameraColourCurveParity
 TEST_P(CameraColourCurveParity, MatchesTheDctl)
 {
     const CurveCase c = GetParam();
-    const Curve curve = static_cast<Curve>(c.curve);
+    const CameraColour::Curve curve = static_cast<CameraColour::Curve>(c.curve);
     const dctl::DctlProgram& program = dctl::logConvertProgram();
     program.reset();
     const std::vector<std::string>& entries = program.declaredComboEntries("curve");
@@ -190,7 +177,7 @@ TEST_P(CameraColourCurveParity, MatchesTheDctl)
         const float in[3] = { sample.x, sample.y, sample.z };
         const float expected[3] = { ref.x, ref.y, ref.z };
         for (int k = 0; k < 3; ++k) {
-            if (curve == Curve::ACEScc && inAcesccFixDomain(c.decoding, in[k])) {
+            if (curve == CameraColour::Curve::ACEScc && inAcesccFixDomain(c.decoding, in[k])) {
                 continue;
             }
             const float got = f(in[k]);

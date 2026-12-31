@@ -105,7 +105,7 @@ namespace {
         { Curve::SonySLog3, "sony_slog3", "Sony SLog3", "Sony, Technical Summary for S-Gamut3.Cine/S-Log3 and S-Gamut3/S-Log3" },
         { Curve::DaVinciIntermediate, "davinci_intermediate", "DaVinci Intermediate", "Blackmagic Design, DaVinci Resolve 17 Wide Gamut Intermediate" },
         { Curve::FilmlightTLog, "filmlight_tlog", "Filmlight TLog", "FilmLight, FilmLight_TLog_EGamut.flspace (Baselight)" },
-        { Curve::KodakCineon, "kodak_cineon", "Kodak Cineon", "Kodak Cineon, as in the imageworks OpenColorIO nuke-default config (make.py)" },
+        { Curve::KodakCineon, "kodak_cineon", "Kodak Cineon", "Kodak Cineon, as in the Cineon LUT of the imageworks OpenColorIO-Configs" },
     };
 
     Mat3
@@ -822,8 +822,8 @@ multiply(const Mat3& a,
 }
 
 std::array<double, 3>
-apply(const Mat3& m,
-      const std::array<double, 3>& v)
+matVec(const Mat3& m,
+       const std::array<double, 3>& v)
 {
     return { m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
              m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
@@ -862,7 +862,7 @@ npm(const Chromaticities& p)
                        { p.r.y, p.g.y, p.b.y },
                        { 1. - p.r.x - p.r.y, 1. - p.g.x - p.g.y, 1. - p.b.x - p.b.y } } };
 
-    return multiply(P, diag(apply(inverse(P), xyToXyz(p.w))));
+    return multiply(P, diag(matVec(inverse(P), xyToXyz(p.w))));
 }
 
 Mat3
@@ -875,8 +875,8 @@ cat(const Xy& ws,
     }
 
     const Mat3& mcat = coneResponse(adaptation);
-    const std::array<double, 3> sm = apply(mcat, xyToXyz(ws));
-    const std::array<double, 3> dm = apply(mcat, xyToXyz(wd));
+    const std::array<double, 3> sm = matVec(mcat, xyToXyz(ws));
+    const std::array<double, 3> dm = matVec(mcat, xyToXyz(wd));
     const Mat3 smat = diag({ dm[0] / sm[0], dm[1] / sm[1], dm[2] / sm[2] });
 
     return multiply(multiply(inverse(mcat), smat), mcat);

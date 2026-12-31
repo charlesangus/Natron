@@ -47,6 +47,7 @@
 #define PLUGINID_NATRON_USDRENDERSETTINGS "USDRenderSettings"
 
 #define kUSDRenderSettingsParamCamera "camera"
+#define kUSDRenderSettingsParamCameraAutoPicked "cameraAutoPicked"
 #define kUSDRenderSettingsParamConformPolicy "conformPolicy"
 #define kUSDRenderSettingsParamDataWindow "dataWindow"
 #define kUSDRenderSettingsParamDisableMotionBlur "disableMotionBlur"
@@ -183,6 +184,9 @@ private:
     std::list<Serialization::KnobSerialization> _unmatchedKnobs;
     KnobStringWPtr _primPath;
     KnobChoiceWPtr _camera;
+    // Whether the Camera knob holds the menu's own pick rather than the user's: only that pick
+    // moves to the scene's first camera when the camera it names leaves the scene.
+    KnobBoolWPtr _cameraAutoPicked;
     KnobIntWPtr _formatSize;
     KnobDoubleWPtr _formatPar;
     KnobChoiceWPtr _conformPolicy;

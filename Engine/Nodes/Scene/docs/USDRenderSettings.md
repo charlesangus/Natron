@@ -13,15 +13,19 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   `/Render/rendersettings` by default. RenderSettings prims belong under
   `/Render`, and the menus that list them only look there.
 - Camera (`camera`): one of the input scene's cameras, authored as the prim's
-  `camera` relationship. If the scene loses a chosen camera, the camera stays
-  chosen and a USDRender using the prim reports an error that names its path.
-  With no camera chosen, the prim names no camera, and a USDRender using it
-  fails with an error saying the prim names no camera to render through until
-  one is chosen. The menu picks the scene's first camera once it lists the
+  `camera` relationship. The menu picks the scene's first camera once it lists the
   scene's cameras. Until then, and while the scene has no camera or its
   cameras sit inside payloads that are not loaded (the menu then shows only
-  the note about unsearched payloads), no camera is chosen and the error
-  stays. Loading those payloads or choosing a camera clears it.
+  the note about unsearched payloads), no camera is chosen, and a USDRender
+  using the prim fails with an error saying the prim names no camera to
+  render through. Loading those payloads or choosing a camera clears it.
+  A camera the menu picked follows the scene: when the scene loses it, the
+  menu picks the scene's new first camera and the render goes through that
+  one. A camera you chose, from the menu or from Python, stays chosen when the
+  scene loses it, and a USDRender using the prim reports an error that names
+  its path until you choose another. Resetting Camera to its default hands
+  the pick back to the menu. The hidden `cameraAutoPicked` switch records
+  which of the two the current camera is, and is saved with the project.
 - Format (`NatronParamFormatChoice`, `NatronParamFormatSize`,
   `NatronParamFormatPar`): the resolution and pixel aspect ratio, authored as
   `resolution` and `pixelAspectRatio`. The project's format is the default.

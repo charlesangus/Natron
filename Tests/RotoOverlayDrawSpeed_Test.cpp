@@ -48,6 +48,7 @@
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RotoContext.h"
+#include "Engine/RotoCurveContext.h"
 #include "Engine/RotoItem.h"
 #include "Engine/RotoPaint.h"
 #include "Engine/RotoPaintInteract.h"
@@ -121,6 +122,7 @@ protected:
 
     void SetUp() OVERRIDE
     {
+        const std::chrono::steady_clock::time_point setupStart = std::chrono::steady_clock::now();
         BaseTest::SetUp();
         getApp()->getProject()->reset(false, true);
 
@@ -134,19 +136,9 @@ protected:
         _context = _node->getRotoContext();
         ASSERT_NE(_context, nullptr);
         _time = _context->getTimelineCurrentTime();
-        const double size = 30.;
-        const double feather = 3.;
-        for (int i = 0; i < kShapes; ++i) {
-            const double x = 5. + 40. * (i % kColumns);
-            const double y = 995. - 40. * (i / kColumns);
-            BezierPtr shape = _context->makeSquare(x, y, size, _time);
-            ASSERT_NE(shape, nullptr);
-            // Corners in makeSquare's order: top left, top right, bottom right, bottom left.
-            shape->moveFeatherByIndex(0, _time, -feather, feather);
-            shape->moveFeatherByIndex(1, _time, feather, feather);
-            shape->moveFeatherByIndex(2, _time, feather, -feather);
-            shape->moveFeatherByIndex(3, _time, -feather, -feather);
-            _shapes.push_back(shape);
+        buildShapes();
+        if (HasFatalFailure()) {
+            return;
         }
 
         // As the interact's select-all does: every shape, then every point of the selected shapes.
@@ -170,6 +162,29 @@ protected:
         ASSERT_EQ((std::size_t)kShapes, _ui->selectedItems.size());
         ASSERT_EQ((std::size_t)kShapes * 4, _ui->selectedCps.size());
         _effect->setCurrentViewportForOverlays_public(&_viewport);
+        std::cout << "RotoOverlayDrawSpeedTest setup: " << kShapes << " shapes in "
+                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - setupStart).count()
+                  << " ms" << std::endl;
+    }
+
+    // One render tree refresh for the whole grid instead of one per shape.
+    void buildShapes()
+    {
+        RotoTreeRefreshScope batch(_context);
+        const double size = 30.;
+        const double feather = 3.;
+        for (int i = 0; i < kShapes; ++i) {
+            const double x = 5. + 40. * (i % kColumns);
+            const double y = 995. - 40. * (i / kColumns);
+            BezierPtr shape = _context->makeSquare(x, y, size, _time);
+            ASSERT_NE(shape, nullptr);
+            // Corners in makeSquare's order: top left, top right, bottom right, bottom left.
+            shape->moveFeatherByIndex(0, _time, -feather, feather);
+            shape->moveFeatherByIndex(1, _time, feather, feather);
+            shape->moveFeatherByIndex(2, _time, feather, -feather);
+            shape->moveFeatherByIndex(3, _time, -feather, -feather);
+            _shapes.push_back(shape);
+        }
     }
 
     void TearDown() OVERRIDE

@@ -79,7 +79,7 @@ The `heavy` list is explicit and measured. It is seeded with every suite over 45
 
 After the merge, file an `info` inbox entry asking `/cat-plan` to add a Context line: "nightly-failure issue open = main CI failing for §9a merges".
 
-- [ ] M1180.P2.T4 — Read the clang-format pin from its new home
+- [x] M1180.P2.T4 — Read the clang-format pin from its new home
   - files: tools/ci/local/clang-format-check.sh (and any other reader of the clang-format pin)
   - size: M
   - approach: M1184 - Pinned Clang-Format In Dev Image moved the clang-format entry from tools/ci/local/deps/pins-assets.json to pins-image.json. M1182 - Dev Loop Remote Tier's clang-format-check.sh still reads pins-assets.json and raises StopIteration, which breaks the Format job in checks.yml and remote-build.yml, plus `build.sh --quick`, for every branch based on current main. Point the lookup at the pin's new location, and keep `install` working where the image already ships the binary.

@@ -72,12 +72,12 @@ Added 2026-12-26 from a finding in M781 - Light Group Authoring. With no camera 
 
 ## Phase 975.4: GUI checks
 
-- [ ] M975.P4.T1 — GUI script for the topology repro
+- [x] M975.P4.T1 — GUI script for the topology repro
   - files: `Tests/gui/m975_camera_topology.py` (new; follow `Tests/gui/m628_textured_viewer.py` for the harness)
   - approach: Under Xvfb, build USDSphere → USDMerge → USDRenderSettings → USDRender → Viewer. Wait for the viewer to show the no-camera error. Connect a USDCamera to the merge and, with no other edit, wait until the viewer shows a rendered image and USDRender has no persistent error. Delete the camera, connect a new USDCamera, and wait for a clean render again. Use the regular viewer-state polling helpers. No timing assertions.
   - verify: The script passes locally against the gate AppImage through `.local/tmp/tools/gui-local.sh`, and fails against a main AppImage.
   - size: M → sonnet
-- [ ] M975.P4.T2 — Drop the camera-translate nudge from the M628 GUI script
+- [x] M975.P4.T2 — Drop the camera-translate nudge from the M628 GUI script
   - files: `Tests/gui/m628_textured_viewer.py` (~122-125)
   - approach: Delete the comment "The error from the render that ran before a camera existed stays…" and the `param(camera, "translate").set(0.0, 0.0, 10.5)` line. Leave the rest of the script unchanged.
   - verify: The script passes locally against the gate AppImage through `gui-local.sh`.
@@ -95,3 +95,4 @@ Added 2026-12-26 from a finding in M781 - Light Group Authoring. With no camera 
 - 2026-12-31 (natron-executor-7) — P1.T2 1394b1d336: SceneNodeAuthoring::applyMenuChoices(effect, choices, apply) compares active ids around the apply and calls incrHashAndEvaluate(true, true) on a change. Re-setting the Camera by name renders: KnobChoice::setValueFromID forces the set through for knobs with setNotifiesOnReselect (Camera now sets it; the USDVariant, MtlxShaderNode type and SceneCameraPathKnobs menus already had it). Edge-case correction: before any successful render the active entry does NOT follow index 0 (getActiveEntry stores _currentEntry), so ACameraReplacedUpstreamRendersAgainThroughTheNewCamera needs P2.T1. Uncompiled.
 - 2026-12-31 (natron-executor-7) — P1.T3 79339bbee6: both variant applies wrapped; tests MenuPickedVariantReevaluatesTheNode and MenuPickedDefaultVariantReevaluatesTheNode assert the hash moves on apply. Uncompiled.
 - 2026-12-31 (natron-executor-7) — P2.T1 bb8ab1b3a4: hidden bool cameraAutoPicked (default true, saved only when false, out of the hash). The automatic pick blocks value-change notifications so knobChanged only sees user/Python edits, which clear the flag (the change reason can't tell them apart). Resetting Camera to default sets the flag and re-picks. Uncompiled.
+- 2026-12-31 (natron-executor-7) — P4.T1+T2 52ce52d03e: m975_camera_topology.py (Storm, automatic pick) and the M628 nudge removed. Gate next, batched with M1014 - Blackbody Colour In The Working Space.

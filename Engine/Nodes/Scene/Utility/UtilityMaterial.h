@@ -147,6 +147,10 @@ struct UtilityMaterialDesc {
     // Into textureRefs, -1 for the constant.
     int textures[eSlotCount] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     std::vector<UtilityTextureRef> textureRefs;
+    // From the shader at the material's displacement terminal, along the normal in object units. The
+    // texture, an index into textureRefs or -1, replaces the constant, which is 0 without a terminal.
+    float displacement = 0.f;
+    int displacementTexture = -1;
     UtilityProjection projection;
     // Why the material is unsupported: the shader ids not understood.
     std::string unsupportedReason;

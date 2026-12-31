@@ -218,7 +218,7 @@ const InputSpec kPreviewInputs[] = {
 };
 
 // The inputs read as constants only, and those the renderer has no use for.
-const char* const kPreviewOtherInputs[] = { "useSpecularWorkflow", "opacityThreshold", "opacityMode", "occlusion", "displacement" };
+const char* const kPreviewOtherInputs[] = { "useSpecularWorkflow", "opacityThreshold", "opacityMode", "occlusion" };
 
 class NetworkParser {
 public:
@@ -240,6 +240,7 @@ public:
         }
         if (surface->nodeTypeId == TfToken("UsdPreviewSurface")) {
             parsePreviewSurface(*surface);
+            parseDisplacementTerminal();
         } else if (utilityIsProject3DShader(surface->nodeTypeId)) {
             parseProject3D(*surface);
         } else {
@@ -252,6 +253,9 @@ public:
                 if (t >= 0) {
                     primvars.insert(_desc.textureRefs[t].primvar);
                 }
+            }
+            if (_desc.displacementTexture >= 0) {
+                primvars.insert(_desc.textureRefs[_desc.displacementTexture].primvar);
             }
             // Meshes carry one texture coordinate set.
             if (primvars.size() > 1) {
@@ -409,7 +413,8 @@ private:
         }
         for (const auto& entry : surface.inputConnections) {
             const std::string& name = entry.first.GetString();
-            const bool known = std::any_of(std::begin(kPreviewInputs), std::end(kPreviewInputs), [&name](const InputSpec& s) { return name == s.name; })
+            // Displacement is read from its terminal, not from the surface shader.
+            const bool known = name == "displacement" || std::any_of(std::begin(kPreviewInputs), std::end(kPreviewInputs), [&name](const InputSpec& s) { return name == s.name; })
                 || std::any_of(std::begin(kPreviewOtherInputs), std::end(kPreviewOtherInputs), [&name](const char* s) { return name == s; });
 
             if (!known && !entry.second.empty()) {
@@ -417,6 +422,36 @@ private:
 
                 unsupported(upstream ? upstream->nodeTypeId : TfToken());
             }
+        }
+    }
+
+    // Displacement comes from the shader at the displacement terminal only. A surface shader's own
+    // displacement input is not read, as in the spec.
+    void parseDisplacementTerminal()
+    {
+        const auto terminal = _network.terminals.find(HdMaterialTerminalTokens->displacement);
+        const HdMaterialNode2* shader = terminal == _network.terminals.end() ? nullptr : node(terminal->second.upstreamNode);
+
+        if (!shader) {
+            return;
+        }
+        if (shader->nodeTypeId != TfToken("UsdPreviewSurface")) {
+            unsupported(shader->nodeTypeId);
+
+            return;
+        }
+        const HdMaterialConnection2* source = connection(*shader, "displacement");
+
+        if (source) {
+            const HdMaterialNode2* upstream = node(source->upstreamNode);
+
+            if (upstream && upstream->nodeTypeId == TfToken("UsdUVTexture")) {
+                _desc.displacementTexture = parseTexture(*upstream, source->upstreamOutputName);
+            } else if (upstream) {
+                unsupported(upstream->nodeTypeId);
+            }
+        } else if (const VtValue* v = parameter(*shader, "displacement")) {
+            readFloat(*v, &_desc.displacement);
         }
     }
 
@@ -583,6 +618,9 @@ UtilityMaterialDesc::stPrimvar() const
             return textureRefs[textures[slot]].primvar;
         }
     }
+    if (displacementTexture >= 0) {
+        return textureRefs[displacementTexture].primvar;
+    }
 
     return "st";
 }
@@ -594,7 +632,7 @@ UtilityMaterialDesc::readsTextureCoordinates() const
         return false;
     }
 
-    return std::any_of(std::begin(textures), std::end(textures), [](int t) { return t >= 0; });
+    return std::any_of(std::begin(textures), std::end(textures), [](int t) { return t >= 0; }) || displacementTexture >= 0;
 }
 
 UtilityMaterialDesc

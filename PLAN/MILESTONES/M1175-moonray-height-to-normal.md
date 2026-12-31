@@ -36,13 +36,13 @@ Translate MaterialX's `ND_heighttonormal_vector3` for MoonRay, so height-driven 
   - verify: the Decisions entry gives the formula, signs and step, and a worked number for a sine height at `scale` 0.01.
   - size: M
 
-- [ ] M1175.P1.T2 — Write the shifted copies
+- [x] M1175.P1.T2 — Write the shifted copies
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRayExpansions.cpp`, `Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.cpp` (`kRejectedCategories` ~64), `Tests/Scene/MtlxMoonRayBackend_Test.cpp`
   - approach: stop rejecting the category and expand the node instead. Walk the native nodes that feed the height and copy only those that depend on UVs, sharing the rest. In a copy, every UV source gets an `add` of the step, and an image with no `texcoord` gets the default UVs plus the step. Then build the slope, scale, normalize and encode with the installed math shaders, per the 2026-12-30 formula entry. Fold the `normalmap`'s own scale into k rather than `bindNormalMap`'s [0, 1] dial, so negative and >1 scales work. Read the step from the image header with OIIO (header only, cached per resolved path). Fail with the Scope's reason on a position-dependent source. Name copies so repeated translation gives the same names.
   - verify: gtest on translated networks — an image through an extract gives the expected copies and shares its unshifted nodes; constant height adds none; noise on position fails with the reason; two `heighttonormal` nodes don't collide.
   - size: L
 
-- [ ] M1175.P1.T3 — Coverage list and docs
+- [x] M1175.P1.T3 — Coverage list and docs
   - files: `Tests/fixtures/mtlx/coverage-moonray.json`, `Tests/Scene/MtlxCoverage_Test.cpp`, `Engine/Nodes/Scene/docs/MaterialX.md` (MoonRay section)
   - approach: remove the nodedef from the unsupported list. Use the conditional entry M1082.P1.T3 of M1082 - Cycles Height To Normal adds if it has merged; otherwise add one saying the height must come from UVs. Describe the limit and the cost in the docs.
   - verify: `MtlxCoverage_Test` passes, and fails if the entry is dropped.
@@ -56,7 +56,7 @@ Translate MaterialX's `ND_heighttonormal_vector3` for MoonRay, so height-driven 
 
 ## Phase 1175.2: Proof
 
-- [ ] M1175.P2.T1 — Compare the bump with a reference
+- [x] M1175.P2.T1 — Compare the bump with a reference
   - files: `Tests/Scene/USDRenderMoonRayMtlx_Test.cpp`, the height image and `.usda` fixture under `Tests/fixtures/mtlx/` (shared with M1082.P2.T1 of M1082 - Cycles Height To Normal if it has merged)
   - approach: render a plane with a sine height on a `standard_surface` under a directional light, where the expected shading follows from MaterialX's formula. Repeat at UV scales 1 and 4 and with a negative `scale`. Time a 2K image height against the same material without the bump.
   - verify: gtest — mean and peak shading are within a stated tolerance of the analytic value at both UV scales; the negative case is mirrored; the bump leans the same way as in Cycles; the timing is recorded under Decisions.

@@ -34,19 +34,19 @@ Translate MaterialX's `ND_heighttonormal_vector3` in Cycles, so materials that m
   - verify: the Decisions entry gives the formula and a worked number for a unit plane with UVs 0 to 1, at `scale` 0.01.
   - size: L
 
-- [ ] M1082.P1.T2 — Translate the pair to a Bump node
+- [x] M1082.P1.T2 — Translate the pair to a Bump node
   - files: `Engine/Nodes/Scene/Mtlx/MtlxCyclesGeometry.cpp`, `Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.cpp`, `Engine/Nodes/Scene/Mtlx/MtlxBackend.{h,cpp}`, `Tests/Scene/MtlxCyclesBackend_Test.cpp`
   - approach: in `expandNormalMap`, look for a `heighttonormal` source after nodegraph inlining, and emit one Bump node from its height, with distance = scale·s_n·L/16 where L is measured by the UV-unit probe in the 2026-12-30 Decisions entry; share the probe across every normalmap in the material with the same texcoord and normal. Don't encode a tangent-space normal and decode it again: Cycles' tangent and MaterialX's can differ. The backend may need a way to accept a node only when its reader consumes it; any other reader keeps today's error, with the new reason.
   - verify: gtest — the Blender pattern gives one main Bump plus the shared UV-unit probe (P1.T1 decision) and no normal map node; two readers give two; a `heighttonormal` read by a `mix` is untranslatable with the new reason; each constant case in Scope gives the surface's normal.
   - size: L
 
-- [ ] M1082.P1.T4 — Give ND_bump MaterialX's strength
+- [x] M1082.P1.T4 — Give ND_bump MaterialX's strength
   - files: `Engine/Nodes/Scene/Mtlx/MtlxCyclesGeometry.cpp` (`expandBump` ~536), `Tests/Scene/MtlxCyclesBackend_Test.cpp`
   - approach: `ND_bump` is `heighttonormal` plus `normalmap(scale)` (`stdlib_ng.mtlx` ~3041), but `expandBump` sets distance = scale, 16× too strong and blind to UV scale. Use the same distance = scale·L/16 and the shared UV-unit probe from M1082.P1.T2.
   - verify: gtest — an `ND_bump` at scale 0.01 on a UV-unit plane gives distance 6.25e-4 through the probe; it shares the probe with a `heighttonormal` pairing on the same texcoord.
   - size: M
 
-- [ ] M1082.P1.T3 — Coverage list and docs
+- [x] M1082.P1.T3 — Coverage list and docs
   - files: `Tests/fixtures/mtlx/coverage-cycles.json`, `Tests/Scene/MtlxCoverage_Test.cpp`, `Engine/Nodes/Scene/docs/MaterialX.md` (~158)
   - approach: the coverage test asks about nodedefs one at a time, so let the list say that a nodedef translates only in a pairing, and what the pairing is. Regenerate or edit the docs' list the way it is produced today.
   - verify: `MtlxCoverage_Test` passes, and fails if the pairing entry is dropped or a supported node is listed.
@@ -54,7 +54,7 @@ Translate MaterialX's `ND_heighttonormal_vector3` in Cycles, so materials that m
 
 ## Phase 1082.2: Proof
 
-- [ ] M1082.P2.T1 — Compare the bump with a reference
+- [x] M1082.P2.T1 — Compare the bump with a reference
   - files: `Tests/Scene/USDRenderCyclesMtlx_Test.cpp`, a small committed `.usda` fixture and height image under `Tests/fixtures/mtlx/`
   - approach: render a plane with a smooth analytic height, a sine, under a directional light. The expected normal, and so the shading, follows from MaterialX's formula, so no reference image is needed. Repeat at UV scales 1 and 4, and with a negative `scale`. Also render the Blender-shaped BSDF network with an image height.
   - verify: gtest — mean and peak shading are within a stated tolerance of the analytic value at both UV scales; the negative case is mirrored; the Blender-shaped material renders with no fallback warning.

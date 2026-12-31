@@ -40,3 +40,11 @@ The suite grew from 1708 to 1877 tests between 2026-12-25 and 2026-12-30. The ne
   - size: M
 
 **Verification gate:** PR CI on the milestone's PR is green, and the budget step reports 0 violations and lists the 10 slowest. The local edited-log run fails with the named test. No remote gate is needed, since only PR CI changes.
+
+## Decisions
+
+- 2026-12-31: Review round 1 on PR #916 (Claude opus, because Codex review fails) found 0 major, 4 minor and 3 nits. All 7 are fixed in d25f21dfda.
+  - Every suite is now judged by its first parallel result, whether Passed, Failed or Timeout. A non-heavy suite that timed out and then passed only on the re-run is therefore flagged; before the fix it slipped through.
+  - The step runs on `pull_request` events only.
+  - Tests missing from the ctest listing are named and judged as not heavy.
+  - A check against a derived log flagged the timed-out-then-retried case and exited 1.

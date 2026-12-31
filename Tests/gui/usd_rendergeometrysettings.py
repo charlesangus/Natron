@@ -14,15 +14,21 @@ skipped after the knob checks (exit 0). In a 1920x1080 window the script:
     comes back below the target (the progressive render restarted), waits for it to converge and
     shoots the viewer with the ball hidden;
   - checks the ball's area of the image changed and, on the fixture, that it went from red to the
-    grey of the ground behind it.
+    grey of the ground behind it;
+  - turns Shadow off on the hidden prim too, waits for it to converge, shoots the viewer and checks
+    the area its shadow fell on changed, since a prim hidden from the camera still casts shadows.
 
 With NATRON_SHADER_BALL naming a local shader ball .usda the script reads that file instead, hides
 /standard_shader_ball_scene/shader_ball/material_surface and renders through
 /standard_shader_ball_scene/camera; the check is then only that the centre of the image changed.
+There it also hides .../neutral_objects/sss_bars from the camera (shadow back on) through a second
+USDRenderGeometrySettings, shoots it and checks the centre changed again: the bar is the near-black
+prim that renders black in the shell's shadow. Samples drop to 32 so the renders converge in time.
 The file is never part of the repository.
 
 Screenshots, one file each: usd_rendergeometrysettings_visible.png and
-usd_rendergeometrysettings_hidden.png, with the format's area of the viewer cropped to
+usd_rendergeometrysettings_hidden.png, usd_rendergeometrysettings_hidden_noshadow.png and, with a
+shader ball, usd_rendergeometrysettings_hidden_nobars.png, with the format's area of the viewer cropped to
 *_render.png next to each.
 
 Run through Tests/gui/run-gui-test.sh, at 1920x1080. Screenshots and results.txt go to
@@ -41,8 +47,9 @@ RENDER_TIMEOUT_S = 300.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 STEADY_S = 1.0
-# Enough passes that a restart is still counting when the next poll sees it.
-SAMPLES = 128
+# Enough passes that a restart is still counting when the next poll sees it. The shader ball renders
+# slowly enough that 128 passes do not finish inside RENDER_TIMEOUT_S on a modest host.
+SAMPLES = 32 if os.environ.get("NATRON_SHADER_BALL") else 128
 CHANGED_MEAN = 0.02
 CYCLES_ID = "HdCyclesPlugin"
 COUNTER = re.compile(r"^(\d+) / (\d+) samples( \(paused\))?$")
@@ -53,9 +60,12 @@ FIXTURE_CAMERA = "/World/Cam"
 # The ball's pixels as fractions of the 320x180 frame from its top-left corner, inside its outline
 # with a margin.
 FIXTURE_BALL_AREA = (148 / 320.0, 70 / 180.0, 171 / 320.0, 97 / 180.0)
+# The ground the ball's shadow falls on, to the right of the ball, as fractions of the frame.
+FIXTURE_SHADOW_AREA = (176 / 320.0, 101 / 180.0, 230 / 320.0, 119 / 180.0)
 BALL_ROOT = "/standard_shader_ball_scene"
 BALL_SURFACE = BALL_ROOT + "/shader_ball/material_surface"
 BALL_CAMERA = BALL_ROOT + "/camera"
+BALL_BARS = BALL_ROOT + "/shader_ball/neutral_objects/sss_bars"
 CENTRE_AREA = (0.4, 0.4, 0.6, 0.6)
 
 BALL = os.environ.get("NATRON_SHADER_BALL", "")
@@ -106,6 +116,7 @@ try:
     read = make("USDRead", 0, 0)
     param(read, "filename").setValue(BALL if BALL else os.path.join(FIXTURES, "scene-geometry-settings.usda"))
     geometry = make("USDRenderGeometrySettings", 0, 100)
+    bars = make("USDRenderGeometrySettings", 0, 150) if BALL else None
     settings = make("USDRenderSettings", 0, 200)
     render = make("USDRender", 0, 300)
     viewer = app.getNode("Viewer1")
@@ -160,8 +171,8 @@ try:
     def signature(image):
         return tuple(image.pixel(x, y) for y in range(0, image.height(), 4) for x in range(0, image.width(), 4))
 
-    def area_pixels(image):
-        x0, y0, x1, y1 = AREA
+    def area_pixels(image, area=None):
+        x0, y0, x1, y1 = area or AREA
         w, h = image.width(), image.height()
         for y in range(int(y0 * h), max(int(y1 * h), int(y0 * h) + 1)):
             for x in range(int(x0 * w), max(int(x1 * w), int(x0 * w) + 1)):
@@ -178,11 +189,11 @@ try:
             count += 1
         return tuple(t / (255.0 * count) for t in total) if count else None
 
-    def area_difference(a, b):
+    def area_difference(a, b, area=None):
         if a is None or b is None or a.size() != b.size():
             return None
         total = count = 0
-        for ca, cb in zip(area_pixels(a), area_pixels(b)):
+        for ca, cb in zip(area_pixels(a, area), area_pixels(b, area)):
             total += abs(ca.red() - cb.red()) + abs(ca.green() - cb.green()) + abs(ca.blue() - cb.blue())
             count += 3
         return total / (255.0 * count) if count else None
@@ -238,7 +249,11 @@ try:
 
         section("Cycles render")
         require(geometry.connectInput(0, read), "connect USDRenderGeometrySettings to USDRead")
-        require(settings.connectInput(0, geometry), "connect USDRenderSettings to USDRenderGeometrySettings")
+        if bars is not None:
+            param(bars, "primPattern").setValue(BALL_BARS)
+            require(bars.connectInput(0, geometry), "connect the second USDRenderGeometrySettings")
+        require(settings.connectInput(0, bars if bars is not None else geometry),
+                "connect USDRenderSettings to the geometry settings")
         ok = yield ("until", lambda: CAMERA in options(param(settings, "camera")), POLL_TIMEOUT_S)
         require(ok, "the Camera menu lists %s (%r)" % (CAMERA, options(param(settings, "camera"))))
         require(choose(param(settings, "camera"), CAMERA), "pick the camera")
@@ -285,6 +300,37 @@ try:
         if not BALL:
             check(before is not None and before[0] > 2.0 * before[1], "the visible ball is red")
             check(after is not None and after[1] > 0.7 * after[0], "the hidden ball shows the grey ground behind it")
+
+        section("Shadow off too")
+        param(geometry, "shadowAuthored").set(True)
+        param(geometry, "shadow").set(False)
+        check(authored("shadow") and not bool(param(geometry, "shadow").get()), "Shadow off is authored")
+        ok = yield ("until", lambda: counter() is not None and counter()[0] < counter()[1], POLL_TIMEOUT_S)
+        check(ok, "turning Shadow off restarts the progressive render (%r)" % (overlay(),))
+        ok = yield ("until", converged_viewer(), RENDER_TIMEOUT_S)
+        require(ok, "the render with the prim hidden and not shadowing converges (%r)" % (overlay(),))
+        yield ("sleep", SETTLE_MS)
+        noshadow = save_viewer("usd_rendergeometrysettings_hidden_noshadow")
+        require(noshadow is not None, "the viewer's format area can be read after Shadow is off")
+        changed = area_difference(hidden, noshadow, None if BALL else FIXTURE_SHADOW_AREA)
+        report("NOTE area mean difference %r between hidden and hidden without shadow" % (changed,))
+        check(changed is not None and changed > CHANGED_MEAN, "the area changes when the hidden prim stops shadowing")
+
+        if bars is not None:
+            section("Bars hidden")
+            param(geometry, "shadow").set(True)
+            param(bars, "cameraAuthored").set(True)
+            param(bars, "camera").set(False)
+            ok = yield ("until", lambda: counter() is not None and counter()[0] < counter()[1], POLL_TIMEOUT_S)
+            check(ok, "hiding the bars restarts the progressive render (%r)" % (overlay(),))
+            ok = yield ("until", converged_viewer(), RENDER_TIMEOUT_S)
+            require(ok, "the render with the bars hidden converges (%r)" % (overlay(),))
+            yield ("sleep", SETTLE_MS)
+            nobars = save_viewer("usd_rendergeometrysettings_hidden_nobars")
+            require(nobars is not None, "the viewer's format area can be read with the bars hidden")
+            changed = area_difference(hidden, nobars)
+            report("NOTE area mean difference %r between hidden and bars hidden" % (changed,))
+            check(changed is not None and changed > CHANGED_MEAN, "the area changes when the bars are hidden")
 
     run(steps())
 except Exception:

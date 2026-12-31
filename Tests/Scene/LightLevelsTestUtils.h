@@ -109,7 +109,7 @@ moonRayOrSkip()
     return false;
 }
 
-// A constant white latlong for the dome, as Storm lights nothing with a dome that has no texture.
+// A constant white latlong for the textured dome cases.
 class WhiteEnvironment {
 public:
     WhiteEnvironment()
@@ -369,6 +369,13 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
             + "    }\n";
     };
 
+    auto untexturedDome = [](const char* intensity) {
+        return "    def DomeLight \"Dome\" {\n"
+               "        float inputs:intensity = "
+            + std::string(intensity) + "\n"
+            + "    }\n";
+    };
+
     auto shaped = [s](const char* type, const char* name, const std::string& shape, double intensity, bool normalize) {
         return "    def " + std::string(type) + " \"" + name + "\" {\n" + shape + "        float inputs:intensity = " + std::to_string(intensity) + "\n"
             + "        bool inputs:normalize = " + (normalize ? "1" : "0") + "\n"
@@ -435,6 +442,8 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
     // Cycles shades a background light's direct light by the light's strength on top of its
     // shader's, so a dome strength other than 1 that reached both would be squared in it.
     cases.push_back({ "dome of intensity 2", dome("2"), 2. * kAlbedo, M_PI, true, false, metersPerUnit });
+    cases.push_back({ "untextured dome", untexturedDome("1"), kAlbedo, M_PI, true, false, metersPerUnit });
+    cases.push_back({ "untextured dome of intensity 2", untexturedDome("2"), 2. * kAlbedo, M_PI, true, false, metersPerUnit });
     cases.push_back({ "sphere", sphere, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "rect", rect, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "disk", disk, kAlbedo / M_PI, 1., true, false, metersPerUnit });

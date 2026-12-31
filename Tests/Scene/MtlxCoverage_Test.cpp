@@ -57,6 +57,7 @@
 #define NATRON_MTLXCOVERAGE_TEST_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/material.h>
@@ -538,6 +539,15 @@ closureTranslatesUnder(const MaterialX::NodeDefPtr& closure,
     HdMaterialNode2 node;
     node.nodeTypeId = TfToken(name);
     network.nodes[SdfPath("/Mat/Closure")] = node;
+    // A weight or mix left at a default of 0 or 1 folds the probed combiner away before the backend
+    // sees it, so every weight is authored at a value that keeps it in the graph.
+    for (const MaterialX::InputPtr& input : closure->getActiveInputs()) {
+        if (input->getType() == "float") {
+            network.nodes[SdfPath("/Mat/Closure")].parameters[TfToken(input->getName())] = VtValue(0.5f);
+        } else if (input->getType() == "color3") {
+            network.nodes[SdfPath("/Mat/Closure")].parameters[TfToken(input->getName())] = VtValue(GfVec3f(0.5f, 0.5f, 0.5f));
+        }
+    }
     int index = 0;
     for (const MaterialX::InputPtr& input : closure->getActiveInputs()) {
         if (input->getType() != closureType) {

@@ -905,7 +905,7 @@ TEST(MtlxTranslatorDeadClosures, BlenderShapedStackReducesToOneDielectricOverOne
 
     ASSERT_TRUE(translation.translated()) << describe(translation);
     expectWellFormed(translation.network);
-    EXPECT_EQ((std::set<std::string> { "Diffuse", "Specular", "SpecularLayer", "Surface" }), nodeNamesOf(translation));
+    EXPECT_EQ((std::set<std::string> { "Diffuse", "Specular", "SpecularLayer", "Surface", "geomprop_Nworld", "geomprop_Tworld" }), nodeNamesOf(translation));
     EXPECT_EQ("SpecularLayer", upstreamOf(translation, "Surface", "bsdf"));
     EXPECT_EQ("", upstreamOf(translation, "Surface", "edf"));
     EXPECT_EQ("Specular", upstreamOf(translation, "SpecularLayer", "top"));
@@ -950,7 +950,7 @@ TEST(MtlxTranslatorDeadClosures, DeadSideOfATexturedMixIsDisconnected)
 
     ASSERT_TRUE(translation.translated()) << describe(translation);
     expectWellFormed(translation.network);
-    EXPECT_EQ((std::set<std::string> { "Diffuse", "Mask", "Mix", "Surface" }), nodeNamesOf(translation));
+    EXPECT_EQ((std::set<std::string> { "Diffuse", "Mask", "Mix", "Surface", "geomprop_Nworld" }), nodeNamesOf(translation));
     EXPECT_EQ("", upstreamOf(translation, "Mix", "fg"));
     EXPECT_EQ("Diffuse", upstreamOf(translation, "Mix", "bg"));
 }
@@ -982,7 +982,7 @@ TEST(MtlxTranslatorDeadClosures, UnsupportedNodesBehindAZeroWeightNoLongerBlockT
     const MtlxTranslation translation = translate(dead, backend);
     ASSERT_TRUE(translation.translated()) << describe(translation);
     expectWellFormed(translation.network);
-    EXPECT_EQ((std::set<std::string> { "Diffuse", "Surface" }), nodeNamesOf(translation));
+    EXPECT_EQ((std::set<std::string> { "Diffuse", "Surface", "geomprop_Nworld" }), nodeNamesOf(translation));
     EXPECT_EQ("Diffuse", upstreamOf(translation, "Surface", "bsdf"));
 
     HdMaterialNetwork2 live = network(0.5f);
@@ -1015,7 +1015,7 @@ TEST(MtlxTranslatorDeadClosures, CombinerTheBackendLacksStillFolds)
 
     ASSERT_TRUE(translation.translated()) << describe(translation);
     expectWellFormed(translation.network);
-    EXPECT_EQ((std::set<std::string> { "Specular", "Surface" }), nodeNamesOf(translation));
+    EXPECT_EQ((std::set<std::string> { "Specular", "Surface", "geomprop_Nworld", "geomprop_Tworld" }), nodeNamesOf(translation));
     EXPECT_EQ("Specular", upstreamOf(translation, "Surface", "bsdf"));
 }
 

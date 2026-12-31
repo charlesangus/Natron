@@ -1252,6 +1252,7 @@ future core work has solid ground to build on.
 | M1186 | Follow Layer Rename And Refresh | todo |  |  |  |  |  | [M1186-follow-layer-rename-and-refresh.md](PLAN/MILESTONES/M1186-follow-layer-rename-and-refresh.md) |
 | M1187 | Viewer Process Picker Without Re-Render | todo |  |  |  |  |  | [M1187-viewer-process-picker-without-re-render.md](PLAN/MILESTONES/M1187-viewer-process-picker-without-re-render.md) |
 | M1188 | Open Layer Scan Reset Crash | doing | - | natron-executor-4 |  |  |  | [M1188-open-layer-scan-reset-crash.md](PLAN/MILESTONES/M1188-open-layer-scan-reset-crash.md) |
+| M1189 | Anamorphic LensFlare Starburst | todo |  |  |  |  |  | [M1189-anamorphic-lensflare-starburst.md](PLAN/MILESTONES/M1189-anamorphic-lensflare-starburst.md) |
 
 # Epics
 

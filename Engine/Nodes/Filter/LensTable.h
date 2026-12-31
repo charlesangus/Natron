@@ -632,7 +632,9 @@ namespace LensTrace {
         constexpr uint32_t kEntMesh = 9;
         constexpr uint32_t kEntFootprint = 10;
         constexpr uint32_t kEntSlope = 11;
-        constexpr uint32_t kEntDensity = 12;
+        constexpr uint32_t kEntShiftY = 12;
+        constexpr uint32_t kEntCentroidY = 13;
+        constexpr uint32_t kEntDensity = 14;
         constexpr uint32_t kEntRimR = kEntDensity + TracedKernel::kMaxRings;
         constexpr uint32_t kEntRimRLow = kEntRimR + RimOutline::kSamples;
         constexpr uint32_t kEntryWords = kEntRimRLow + RimOutline::kSamples;

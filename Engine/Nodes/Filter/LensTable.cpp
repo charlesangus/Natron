@@ -2403,7 +2403,7 @@ namespace LensTrace {
         // Centre of the drawn outline: a centre that moves with depth and field leaves uneven
         // coverage wherever its rate of change steps, so callers keep each kernel centred on it.
         {
-            double sw = 0., swx = 0.;
+            double sw = 0., swx = 0., swy = 0.;
             const int g = 64;
             const StopCut cut(&k->rim);
             for (int gy = 0; gy < g; ++gy) {
@@ -2416,9 +2416,11 @@ namespace LensTrace {
                     const double d = k->density[std::min(nb - 1, (int)(rr * nb))];
                     sw += d;
                     swx += d * x;
+                    swy += d * y;
                 }
             }
             k->centroidX = sw > 0. ? swx / sw : 0.;
+            k->centroidY = !pr.symmetric && sw > 0. ? swy / sw : 0.;
         }
 
         // 4. Relative to the thin-lens radius; the outline grows by qm so the profile fits inside.
@@ -2426,6 +2428,8 @@ namespace LensTrace {
             k->a[i] = A[i] * qm / rThinMm;
         }
         k->shiftX = bx / rThinMm;
+        // Off a non-symmetric lens's axes the spot also leans sagittally, across its own field direction.
+        k->shiftY = pr.symmetric ? 0. : fit.offset[1] / rThinMm;
     }
 
     LensGridJob::Surface
@@ -5056,7 +5060,9 @@ namespace LensTrace {
                 (*words)[w + G::kEntA + i] = floatWord(k.a[i]);
             }
             (*words)[w + G::kEntShift] = floatWord(k.shiftX);
+            (*words)[w + G::kEntShiftY] = floatWord(k.shiftY);
             (*words)[w + G::kEntCentroid] = floatWord(k.centroidX);
+            (*words)[w + G::kEntCentroidY] = floatWord(k.centroidY);
             (*words)[w + G::kEntEnergy] = floatWord(k.energy);
             (*words)[w + G::kEntRimCx] = floatWord(k.rim.cx);
             (*words)[w + G::kEntRimCuts] = k.rim.cuts ? 1u : 0u;

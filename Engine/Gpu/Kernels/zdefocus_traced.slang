@@ -56,7 +56,9 @@ static const uint kEntEnergy = 6;
 static const uint kEntRimCx = 7;
 static const uint kEntRimCuts = 8;
 static const uint kEntMesh = 9;
-static const uint kEntDensity = 12;
+static const uint kEntShiftY = 12;
+static const uint kEntCentroidY = 13;
+static const uint kEntDensity = 14;
 static const uint kEntRimR = kEntDensity + kMaxRings;
 static const uint kEntRimRLow = kEntRimR + kRimSamples;
 static const uint kEntryWords = kEntRimRLow + kRimSamples;
@@ -358,11 +360,21 @@ float entryScalar(LensEntry e, uint slot)
     return r;
 }
 
-// toFrame() for the entry's (v, 0) at slot: the shift, the centroid and the rim centre turn with
-// the frame, as the map does.
-float2 entryTurned(LensEntry e, float v)
+// toFrame() for the entry's v: the shift, the centroid and the rim centre turn with the frame, as
+// the map does.
+float2 entryTurned(LensEntry e, float2 v)
 {
-    return e.turn ? float2(e.cs.x * v, e.cs.y * v) : float2(v, 0.0);
+    return e.turn ? float2(e.cs.x * v.x - e.cs.y * v.y, e.cs.y * v.x + e.cs.x * v.y) : v;
+}
+
+float2 entryShift(LensEntry e)
+{
+    return entryTurned(e, float2(entryScalar(e, kEntShift), entryScalar(e, kEntShiftY)));
+}
+
+float2 entryCentroid(LensEntry e)
+{
+    return entryTurned(e, float2(entryScalar(e, kEntCentroid), entryScalar(e, kEntCentroidY)));
 }
 
 // toFrame(): the map turns with the frame.
@@ -549,13 +561,9 @@ float2 cellVertex(LensCell c, GridLobes lobes, uint f, uint v)
                 else if (f == kFieldMesh)
                 {
                     float4 a = entryMap(e);
-                    float2 shift = entryTurned(e, entryScalar(e, kEntShift));
+                    float2 shift = entryShift(e);
                     float r = c.blk.rInf * e.uu;
-                    h = float2(r * (a.x * x + a.y * y + shift.x), r * (a.z * x + a.w * y));
-                    if (e.turn)
-                    {
-                        h.y = r * (a.z * x + a.w * y + shift.y);
-                    }
+                    h = float2(r * (a.x * x + a.y * y + shift.x), r * (a.z * x + a.w * y + shift.y));
                 }
             }
             if (!isnan(h.x))
@@ -598,13 +606,13 @@ LensScalars cellScalars(LensCell c, GridLobes lobes)
         {
             LensEntry e = entryOf(c, lobes, b);
             a += e.w * entryMap(e) * e.uu;
-            shift += e.w * entryTurned(e, entryScalar(e, kEntShift)) * e.uu;
+            shift += e.w * entryShift(e) * e.uu;
             r.energy += e.w * entryScalar(e, kEntEnergy);
-            r.centroid += e.w * entryTurned(e, entryScalar(e, kEntCentroid));
+            r.centroid += e.w * entryCentroid(e);
             if (e.w > 0.0)
             {
                 r.cuts = r.cuts || (word(e.at + kEntRimCuts) != 0);
-                r.rim += e.w * entryTurned(e, wordF(e.at + kEntRimCx));
+                r.rim += e.w * entryTurned(e, float2(wordF(e.at + kEntRimCx), 0.0));
             }
         }
     }

@@ -400,59 +400,55 @@ TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
 }
 
 // Between grid nodes a lookup blends entries traced along other field directions, turned into the
-// lookup's own. The spot centre is the map applied to the stop centroid plus the shift, at the
-// thin-lens radius; the traced spot's is the mean of its hits. The tolerance is a fraction of the
-// spot's radius (the root of the map's determinant): the affine centre of an aberrated, cut spot
-// is that far off even at a grid node, while a shift left in a neighbour's frame misses by about
-// the shift times the sine of the angle between the directions.
-TEST(LensTableFieldGrid, OffAxisBlendMatchesTheDirectlyTracedSpot)
+// lookup's own. A second table on a film back 1.1 times as wide puts a grid node where the first
+// has none, so its entry is the spot traced at that point with nothing blended. The centre is the
+// map applied to the stop centroid plus the shift, a fraction of the spot's radius (the root of the
+// map's determinant): blending neighbours bends it by under 1%, while an off-axis spot of this lens
+// leans sagittally by up to an eighth of its radius, which a blend left in the neighbours' frames
+// or a bake that drops the lean misses. The film back stays inside the fixture's image circle.
+TEST(LensTableFieldGrid, OffAxisBlendMatchesACoincidentGridNode)
 {
     LensTableParams p = draft();
     p.focalLengthMm = 50.;
     p.fNumber = 2.;
     p.focusDistanceMm = 10000.;
-    p.fieldRadiusMm = 20.;
-    std::shared_ptr<const LensTable> table = build(load(kAnamorphic), p);
-    ASSERT_TRUE(table != nullptr);
-    ASSERT_TRUE(table->fieldGrid());
+    p.fieldRadiusMm = 4.;
+    const Prescription lens = load(kAnamorphic);
+    std::shared_ptr<const LensTable> blended = build(lens, p);
+    const double wider = 1.1;
+    p.fieldRadiusMm *= wider;
+    std::shared_ptr<const LensTable> node = build(lens, p);
+    ASSERT_TRUE(blended != nullptr);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(blended->fieldGrid());
+    ASSERT_TRUE(node->fieldGrid());
 
-    const double points[][2] = { { 0.55, 0.4 }, { 0.4, 0.55 } };
-    int rims = 0;
-    for (double u : { -4., -1.5, 2. }) {
-        const double rThin = table->thinLensRadiusAtInfinityMm() * u;
-        for (const auto& pt : points) {
-            KernelLookup k = {};
-            table->lookup(u, pt[0], pt[1], 1, &k);
-            std::vector<double> hx, hy;
-            ASSERT_TRUE(table->tracePoint(u, pt[0], pt[1], 1, 200, &hx, &hy)) << u;
-            ASSERT_FALSE(hx.empty());
-            double tx = 0., ty = 0.;
-            for (size_t i = 0; i < hx.size(); ++i) {
-                tx += hx[i];
-                ty += hy[i];
-            }
-            tx /= hx.size();
-            ty /= hy.size();
-
-            const double cx = rThin * (k.a[0] * k.centroidX + k.a[1] * k.centroidY + k.shiftX);
-            const double cy = rThin * (k.a[2] * k.centroidX + k.a[3] * k.centroidY + k.shiftY);
-            const double det = k.a[0] * k.a[3] - k.a[1] * k.a[2];
-            const double size = std::fabs(rThin) * std::sqrt(std::fabs(det));
+    const auto centre = [](const KernelLookup& k, double rThin, double* x, double* y) {
+        *x = rThin * (k.a[0] * k.centroidX + k.a[1] * k.centroidY + k.shiftX);
+        *y = rThin * (k.a[2] * k.centroidX + k.a[3] * k.centroidY + k.shiftY);
+    };
+    const double nodes[][2] = { { 0.5, 0.375 }, { 0.375, 0.5 }, { 0.5, 0.25 }, { 0.25, 0.5 } };
+    double lean = 0.;
+    for (double u : { -4., -1.5, -0.5, 0.5 }) {
+        const double rThin = blended->thinLensRadiusAtInfinityMm() * u;
+        for (const auto& n : nodes) {
+            KernelLookup b = {}, k = {};
+            blended->lookup(u, n[0] * wider, n[1] * wider, 1, &b);
+            node->lookup(u, n[0], n[1], 1, &k);
+            ASSERT_FALSE(b.dark);
+            ASSERT_FALSE(k.dark);
+            double bx, by, kx, ky;
+            centre(b, rThin, &bx, &by);
+            centre(k, rThin, &kx, &ky);
+            const double size = std::fabs(rThin) * std::sqrt(std::fabs(k.a[0] * k.a[3] - k.a[1] * k.a[2]));
             ASSERT_GT(size, 0.);
-            EXPECT_LT(std::hypot(cx - tx, cy - ty), 0.05 * size) << "u " << u << " at (" << pt[0] << ", " << pt[1] << ")";
-
-            // A cut moves the light towards the rim's centre: the traced centre less the shift, back
-            // through the map into the stop, lies along (cx, cy).
-            const double ox = tx / rThin - k.shiftX, oy = ty / rThin - k.shiftY;
-            const double sx = (k.a[3] * ox - k.a[1] * oy) / det, sy = (k.a[0] * oy - k.a[2] * ox) / det;
-            const double rimR = std::hypot(k.rim.cx, k.rim.cy), stopR = std::hypot(sx, sy);
-            if (k.rim.cuts && (rimR > 0.05) && (stopR > 0.03)) {
-                ++rims;
-                EXPECT_GT((sx * k.rim.cx + sy * k.rim.cy) / (stopR * rimR), 0.9) << "u " << u << " at (" << pt[0] << ", " << pt[1] << ")";
-            }
+            EXPECT_LT(std::hypot(bx - kx, by - ky), 0.02 * size) << "u " << u << " at (" << n[0] << ", " << n[1] << ")";
+            EXPECT_LT(std::hypot(b.rim.cx - k.rim.cx, b.rim.cy - k.rim.cy), 0.02) << "u " << u << " at (" << n[0] << ", " << n[1] << ")";
+            const double sx = k.shiftX + k.a[0] * k.centroidX, sy = k.a[2] * k.centroidX;
+            lean = std::max(lean, std::hypot(kx - rThin * sx, ky - rThin * sy) / size);
         }
     }
-    EXPECT_GT(rims, 0);
+    EXPECT_GT(lean, 0.05);
 }
 
 TEST(LensTable, NeutralPupilTermsBakeTheSameTable)

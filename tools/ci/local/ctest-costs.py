@@ -9,9 +9,16 @@
       stall-log directories would double-count or skew the samples.
 
   ctest-costs.py assign --shard i/n --jobs J [--costs TSV] [--build-dir DIR]
+                        [--regex RE] [--label L] [--label-exclude LE]
       Prints the comma-separated ctest numbers of shard i, for `ctest -I
       0,0,0,<numbers>`. The partition is greedy longest-processing-time over
-      all registered tests, so every shard job derives the same one.
+      the tests the run selects, so every shard job derives the same one.
+      Pass the run's -R/-L/-LE filters: -I counts positions in the filtered
+      list, so the numbers printed are positions in it.
+
+  ctest-costs.py costdata --build-dir DIR [--table Tests/ctest-costs.tsv]
+      Writes DIR/Testing/Temporary/CTestCostData.txt from the table so ctest
+      starts the longest tests first. Lists every registered test, unfiltered.
 """
 
 import argparse
@@ -121,21 +128,27 @@ def cmd_assign(args):
     if args.list_file:
         listing = open(args.list_file).read()
     else:
-        listing = run_ctest(args.build_dir, "-N")
+        filters = []
+        if args.regex:
+            filters += ["-R", args.regex]
+        if args.label:
+            filters += ["-L", args.label]
+        if args.label_exclude:
+            filters += ["-LE", args.label_exclude]
+        listing = run_ctest(args.build_dir, "-N", *filters)
     tests = []
     total = None
     for line in listing.splitlines():
         found = LISTED_RE.match(line)
         if found:
-            tests.append((int(found.group(1)), found.group(2)))
+            tests.append((len(tests) + 1, found.group(2)))
         elif TOTAL_RE.match(line):
             total = int(TOTAL_RE.match(line).group(1))
     if not tests:
         print("ctest-costs.py: ctest -N listed no tests", file=sys.stderr)
         return 1
-    numbers = sorted(number for number, _name in tests)
-    if total is None or numbers != list(range(1, total + 1)):
-        print("ctest-costs.py: parsed %d tests from ctest -N but it reports %s; "
+    if total is None or len(tests) != total:
+        print("ctest-costs.py: listed %d tests in the ctest -N output but its total is %s; "
               "refusing a partition that could drop tests"
               % (len(tests), total if total is not None else "no total"), file=sys.stderr)
         return 1
@@ -145,7 +158,7 @@ def cmd_assign(args):
         json_text = run_ctest(args.build_dir, "--show-only=json-v1")
     bins, loads = partition(tests, costs, serial_names(json_text), args.jobs, shards)
     assigned = sorted(number for members in bins for number in members)
-    if assigned != numbers:
+    if assigned != list(range(1, len(tests) + 1)):
         print("ctest-costs.py: partition does not cover every test exactly once",
               file=sys.stderr)
         return 1
@@ -157,6 +170,43 @@ def cmd_assign(args):
         print("ctest-costs.py: %d tests not in %s, costed at the median"
               % (unknown, args.costs), file=sys.stderr)
     print(",".join(str(number) for number in sorted(bins[index - 1])))
+    return 0
+
+
+def cmd_costdata(args):
+    try:
+        costs = load_costs(args.table)
+    except OSError as error:
+        print("ctest-costs.py: cannot read %s: %s" % (args.table, error.strerror),
+              file=sys.stderr)
+        return 1
+    if not costs:
+        print("ctest-costs.py: no costs in %s" % args.table, file=sys.stderr)
+        return 1
+    default = statistics.median(costs.values())
+    try:
+        listing = json.loads(run_ctest(args.build_dir, "--show-only=json-v1"))
+        names = [test["name"] for test in listing.get("tests", [])]
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError,
+            AttributeError) as error:
+        print("ctest-costs.py: cannot list tests: %s" % error, file=sys.stderr)
+        return 1
+    if not names:
+        print("ctest-costs.py: ctest listed no tests", file=sys.stderr)
+        return 1
+    # ctest splits each cost line on spaces, so a name containing whitespace
+    # would be misparsed.
+    usable = [name for name in names if not re.search(r"\s", name)]
+    directory = os.path.join(args.build_dir, "Testing", "Temporary")
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "CTestCostData.txt"), "w") as out:
+        for name in usable:
+            out.write("%s 1 %.2f\n" % (name, costs.get(name, default)))
+        out.write("---\n")
+    print("ctest-costs.py: wrote %d of %d tests (%d at the median, %d skipped for "
+          "whitespace in the name)"
+          % (len(usable), len(names), sum(1 for n in usable if n not in costs),
+             len(names) - len(usable)), file=sys.stderr)
     return 0
 
 
@@ -172,9 +222,16 @@ def main():
     assign.add_argument("--jobs", type=int, default=1)
     assign.add_argument("--costs", required=True)
     assign.add_argument("--build-dir", default=".")
+    assign.add_argument("--regex", help="ctest -R of the run being sharded")
+    assign.add_argument("--label", help="ctest -L of the run being sharded")
+    assign.add_argument("--label-exclude", help="ctest -LE of the run being sharded")
     assign.add_argument("--list-file")
     assign.add_argument("--json-file")
     assign.set_defaults(func=cmd_assign)
+    costdata = sub.add_parser("costdata")
+    costdata.add_argument("--build-dir", required=True)
+    costdata.add_argument("--table", default="Tests/ctest-costs.tsv")
+    costdata.set_defaults(func=cmd_costdata)
     args = parser.parse_args()
     return args.func(args)
 

@@ -667,6 +667,27 @@ ProjectColorManagement::resolveRoleOrName(const std::string& roleOrName) const
 }
 
 ProjectColorManagement::DisplayProcessorPtr
+ProjectColorManagement::getNoOpDisplayProcessor()
+{
+    static const DisplayProcessorPtr noOp = []() {
+        std::shared_ptr<DisplayProcessor> result = std::make_shared<DisplayProcessor>();
+        const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
+        const OCIO::ConstConfigRcPtr config = OCIO::Config::CreateRaw();
+        result->processor = config->getProcessor(OCIO::GroupTransform::Create());
+        result->cpu = result->processor->getOptimizedCPUProcessor(OCIO::BIT_DEPTH_F32, OCIO::BIT_DEPTH_F32, OCIO::OPTIMIZATION_DEFAULT);
+        result->cacheID = result->processor->getCacheID();
+        Hash64 hash;
+        Hash64_appendQString(&hash, QString::fromStdString(result->cacheID));
+        hash.computeHash();
+        result->cacheHash = hash.value();
+
+        return DisplayProcessorPtr(result);
+    }();
+
+    return noOp;
+}
+
+ProjectColorManagement::DisplayProcessorPtr
 ProjectColorManagement::getDisplayProcessor(const std::string& src,
                                             const std::string& display,
                                             const std::string& view,

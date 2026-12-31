@@ -46,6 +46,7 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
+#include "Engine/ViewerProcess.h"
 
 #include "Serialization/NodeSerialization.h"
 
@@ -636,6 +637,10 @@ Node::setNameInternal(const std::string& name,
             qDebug() << e.what();
         }
         LoopEnd::onLoopBeginRenamed(shared_from_this(), oldName);
+    }
+
+    if (!oldName.empty() && collection && _imp->nodeCreated) {
+        ViewerProcess::onNodeRenamed(getApp(), fullOldName, fullySpecifiedName);
     }
 
     QString qnewName = QString::fromUtf8( newName.c_str() );

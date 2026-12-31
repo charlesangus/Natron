@@ -218,12 +218,14 @@ PhotoThumbnailRenderer::PhotoThumbnailRenderer(QObject* parent)
     _idleTimer.setSingleShot(true);
     _watchdogTimer.setSingleShot(true);
     _preemptTimer.setSingleShot(true);
+    _cancelTimer.setSingleShot(true);
     _viewerTimer.setInterval(kViewerRetryMs);
     connect(&_pumpTimer, &QTimer::timeout, this, [this]() { pump(); });
     connect(&_idleTimer, &QTimer::timeout, this, [this]() { onIdle(); });
     connect(&_watchdogTimer, &QTimer::timeout, this, [this]() { onWatchdog(); });
     connect(&_viewerTimer, &QTimer::timeout, this, [this]() { onViewerCheck(); });
     connect(&_preemptTimer, &QTimer::timeout, this, [this]() { onPreempt(); });
+    connect(&_cancelTimer, &QTimer::timeout, this, [this]() { onCancelTimeout(); });
     // An owner may never be destroyed on the way out, and its child would outlive the session.
     if (QCoreApplication* application = QCoreApplication::instance()) {
         connect(application, &QCoreApplication::aboutToQuit, this, [this]() { cancelAll(); });
@@ -426,7 +428,7 @@ void
 PhotoThumbnailRenderer::cancelActiveBackground()
 {
     _activeRequestedAgain = false;
-    if (_stage == eWaitingForWorker || _stage == eRendering) {
+    if (_stage == eWaitingForWorker || _stage == eRendering || _stage == eCancelling) {
         continueWorker();
         retireWorker(true);
     }
@@ -447,19 +449,32 @@ PhotoThumbnailRenderer::preemptBackground()
 void
 PhotoThumbnailRenderer::onPreempt()
 {
-    if (_stage != eRendering || !_activeRequest.background || _queue.empty()) {
+    if (_stage != eRendering || !_activeRequest.background || _queue.empty() || !_worker || !_worker->socket) {
         return;
     }
-    // A child stopped for a viewer frees nothing, and the visible request would wait for the viewer too.
-    if (_workerStopped) {
+    // The visible request waits for the viewer anyway, so cancelling now would only wake the child
+    // to compete with the viewer and throw its progress away.
+    if (_workerStopped || (_busyCheck && _busyCheck())) {
         _preemptTimer.start(kViewerRetryMs);
 
         return;
     }
-    Request interrupted = _activeRequest;
-    ++interrupted.preemptions;
+    ++_activeRequest.preemptions;
+    // A stopped child cannot read the cancel, let alone answer it.
+    continueWorker();
+    _worker->socket->write("CANCEL\t" + QByteArray::number(static_cast<qulonglong>(_jobId)) + "\n");
+    setStage(eCancelling);
+    _cancelTimer.start(kCancelTimeoutMs);
+}
+
+void
+PhotoThumbnailRenderer::onCancelTimeout()
+{
+    if (_stage != eCancelling) {
+        return;
+    }
     retireWorker(true);
-    retry(interrupted, 0, true);
+    retry(_activeRequest, 0, true);
 }
 
 bool
@@ -1136,10 +1151,13 @@ PhotoThumbnailRenderer::onWorkerData(std::uint64_t serial)
         const QByteArray line = _worker->input.left(newline);
         _worker->input.remove(0, newline + 1);
         const QList<QByteArray> fields = line.split('\t');
-        if (fields.size() < 2 || fields.at(1).toULongLong() != _jobId || _stage != eRendering) {
+        if (fields.size() < 2 || fields.at(1).toULongLong() != _jobId || (_stage != eRendering && _stage != eCancelling)) {
             continue;
         }
-        if (fields.at(0) == "OK") {
+        if (_stage == eCancelling && fields.at(0) == "CANCELLED") {
+            _cancelTimer.stop();
+            retry(_activeRequest, 0, true);
+        } else if (fields.at(0) == "OK") {
             _lastWorkerThreads = fields.value(2).toInt();
             onJobResult(true, std::string());
         } else {
@@ -1202,6 +1220,7 @@ PhotoThumbnailRenderer::onWorkerGone(std::uint64_t serial, const QString& reason
         return;
     }
     const bool hadJob = _stage == eWaitingForWorker || _stage == eRendering;
+    const bool cancelling = _stage == eCancelling;
     const bool connected = _worker->socket != nullptr;
     const QString childError = _worker->errorText();
     retireWorker(true);
@@ -1215,6 +1234,11 @@ PhotoThumbnailRenderer::onWorkerGone(std::uint64_t serial, const QString& reason
         if (appPTR) {
             appPTR->writeToErrorLog_mt_safe(QStringLiteral("Photo thumbnails"), QDateTime::currentDateTime(), message);
         }
+    }
+    if (cancelling) {
+        retry(_activeRequest, 0, true);
+
+        return;
     }
     if (!hadJob) {
         return;
@@ -1277,12 +1301,17 @@ PhotoThumbnailRenderer::unwatchJob()
     _watchdogTimer.stop();
     _viewerTimer.stop();
     _preemptTimer.stop();
+    _cancelTimer.stop();
     continueWorker();
 }
 
 void
 PhotoThumbnailRenderer::onViewerCheck()
 {
+    // A cancelling child must run to answer.
+    if (_stage == eCancelling) {
+        return;
+    }
     if (!_worker || (_stage != eWaitingForWorker && _stage != eRendering)) {
         unwatchJob();
 

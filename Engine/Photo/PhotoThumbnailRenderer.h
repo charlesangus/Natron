@@ -91,11 +91,14 @@ NATRON_NAMESPACE_ENTER
  * oldest first, and one is served only when no visible request waits. The child renders a
  * background job on one thread and a visible one on workerRenderThreads(). A
  * visible request that arrives during a background render lets it run for the preempt grace
- * period, so the short jobs that make up most of a fill are not thrown away, then kills the child
- * and puts the background request at the back of its queue, without counting it as a death, so
- * the rest of the fill goes on while the user browses. A background request preempted
- * kMaxPreemptions times is left to finish, and visible requests wait for it, so a long take is
- * not thrown away over and over.
+ * period, so the short jobs that make up most of a fill are not thrown away, then, once no viewer
+ * is rendering, asks the child to cancel it and puts the background request at the back of its
+ * queue, so the rest of the fill goes on while the user browses. The same child then takes the
+ * visible request, without a new start. A background job the child finished or failed before the
+ * cancel reached it is delivered or reported as it would have been without the cancel. A child that does not answer the cancel
+ * within kCancelTimeoutMs is killed, which does not count as a death. A background request
+ * preempted kMaxPreemptions times is left to finish, and visible requests wait for it, so a long
+ * take is not thrown away over and over.
  * Turning background work off or clearing it drops the background queue and kills the child when
  * it is rendering a background request, without reporting a failure.
  **/
@@ -110,6 +113,7 @@ public:
     static constexpr int kStartRetryMs = 60000;
     static constexpr int kDefaultPreemptGraceMs = 1000;
     static constexpr int kMaxPreemptions = 2;
+    static constexpr int kCancelTimeoutMs = 3000;
 
     explicit PhotoThumbnailRenderer(QObject* parent = nullptr);
     ~PhotoThumbnailRenderer() override;
@@ -229,8 +233,8 @@ public:
     /// The process id of the current child, 0 when there is none.
     qint64 workerPid() const;
 
-    /// Whether the child has the active request's job, or is starting to take it.
-    bool jobRendering() const { return _stage == eWaitingForWorker || _stage == eRendering; }
+    /// Whether the child has the active request's job, is starting to take it, or is cancelling it.
+    bool jobRendering() const { return _stage == eWaitingForWorker || _stage == eRendering || _stage == eCancelling; }
 
     /// Whether the child is stopped while a viewer renders.
     bool workerStopped() const { return _workerStopped; }
@@ -257,7 +261,8 @@ private:
         eIdle,
         eHashing,
         eWaitingForWorker,
-        eRendering
+        eRendering,
+        eCancelling
     };
 
     struct Request {
@@ -303,6 +308,7 @@ private:
     void cancelActiveBackground();
     void preemptBackground();
     void onPreempt();
+    void onCancelTimeout();
     bool proceed();
     std::string locate(const Request& request, Resolved* out);
     void onKeyComputed(std::uint64_t generation, const std::string& file, std::int64_t mtime, std::int64_t size, const std::string& key, const std::string& error);
@@ -356,6 +362,7 @@ private:
     QTimer _watchdogTimer;
     QTimer _viewerTimer;
     QTimer _preemptTimer;
+    QTimer _cancelTimer;
     int _preemptGraceMs = kDefaultPreemptGraceMs;
     bool _workerStopped = false;
     int _watchdogRemainingMs = 0;

@@ -5,6 +5,7 @@
 # build/remote/<preset>/. The remote twin of tools/ci/local/build.sh.
 #
 # Usage:
+#   tools/ci/remote/build.sh fast --quick [--tests <regex>]
 #   tools/ci/remote/build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens]
 #                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-no-load] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
 #                            [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]
@@ -26,6 +27,27 @@
 #                        each shard's main run; the last line of ctest.log is the
 #                        combined result in ctest's format. To refresh the cost
 #                        table from a gate's logs, see tools/ci/remote/README.md.
+#   --quick           -> the cheap dev-loop tier, fast preset only: local preflight, then one
+#                        remote job that builds only the test targets and runs only the
+#                        suites tools/ci/local/related-tests.py selects from the branch's
+#                        changed test files. Preflight runs syntax-check.py on the C/C++
+#                        files committed since the merge base with origin/main (skipped
+#                        with a warning when the compile DB is missing) and `git
+#                        clang-format --diff` from that merge base to HEAD, the way the
+#                        Format check does; either failing aborts before any dispatch. It
+#                        needs git-clang-format and clang-format (set NATRON_CLANG_FORMAT to
+#                        a binary; 21.1.8 is the pinned version). It refuses to dispatch
+#                        while a quick run of this branch is queued or in progress, and
+#                        never cancels it. Nothing selected builds the Tests target and runs
+#                        no suite.
+#                        Takes none of --gui, --appimage, --repeat-test, --record-goldens,
+#                        --ctest-regex, --from-run, --attach, --debug-symbols,
+#                        --shuffle-seeds, --measure-link-memory or --deps-mirror-only, and no
+#                        release or debug preset. The run title
+#                        carries "[quick]"; the run id is printed and watched as usual.
+#   --tests <regex>   -> with --quick only: also select the suites matching <regex> (passed
+#                        to related-tests.py --tests). Without --quick, --tests takes no
+#                        argument. For a regex without --quick, use --ctest-regex.
 #   --ctest-regex <re> -> implies --tests; the ctest job runs only the ctest
 #                        entries matching <re> (`ctest -R`; one entry per gtest
 #                        suite, e.g. '^NativeBlurTest$'), and a regex matching
@@ -161,6 +183,11 @@
 
 set -euo pipefail
 
+# Bash reads a script as it runs, so a checkout or edit of this file during a
+# long quick preflight shifts the read offset and runs the tail of an
+# already-executed line. The group is parsed whole before anything runs.
+{
+
 WORKFLOW="remote-build.yml"
 # The run can appear many minutes after the dispatch when the Actions queue is backed up.
 FIND_TIMEOUT_SECS="${FIND_TIMEOUT_SECS:-900}"
@@ -178,7 +205,8 @@ for interval_var in FIND_INTERVAL_SECS WATCH_INTERVAL_SECS; do
 done
 
 usage() {
-    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-no-load] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
+    echo "usage: build.sh fast --quick [--tests <regex>]" >&2
+    echo "       build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-no-load] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
     echo "       build.sh <fast|release|debug> --attach <run-id>" >&2
     echo "       build.sh <fast|release> --from-run <run-id> [--gui-ref <ref>] --gui \"<script> ...\"" >&2
     echo "       build.sh --mode" >&2
@@ -227,6 +255,10 @@ REPEAT_TIMEOUT=""
 REPEAT_ENV=""
 REPEAT_NO_LOAD=false
 CTEST_REGEX=""
+QUICK=false
+QUICK_TESTS=""
+QUICK_REGEX=""
+BUILD_TARGETS=""
 # The remote Test job's matrix; a ctest_regex run uses shard 1 alone.
 CTEST_SHARDS=2
 CMAKE_ARGS=""
@@ -261,9 +293,18 @@ while [[ $# -gt 0 ]]; do
             fi
             PRESET="${arg}"
             ;;
+        --quick)
+            QUICK=true
+            RUN_TESTS=true
+            BUILD_OPTION=true
+            ;;
         --tests)
             RUN_TESTS=true
             BUILD_OPTION=true
+            if [[ ( "${QUICK}" == "true" || " $* " == *" --quick "* ) && $# -gt 0 && "$1" != -* && "$1" != fast && "$1" != release && "$1" != debug ]]; then
+                QUICK_TESTS="$1"
+                shift
+            fi
             ;;
         --record-goldens)
             RECORD_GOLDENS=true
@@ -437,6 +478,22 @@ if [[ -z "${PRESET}" ]]; then
     exit 1
 fi
 
+if [[ "${QUICK}" == "true" ]]; then
+    if [[ "${PRESET}" != "fast" ]]; then
+        echo "build.sh: --quick runs the fast preset only, got '${PRESET}'" >&2
+        usage
+        exit 1
+    fi
+    CTEST_SHARDS=1
+    if [[ -n "${GUI_SCRIPTS}" || "${WANT_APPIMAGE}" == "true" || -n "${REPEAT_TEST}" || "${RECORD_GOLDENS}" == "true" \
+        || "${DEBUG_SYMBOLS}" == "true" || -n "${CTEST_REGEX}" || -n "${SHUFFLE_SEEDS}" || -n "${FROM_RUN}" || -n "${ATTACH}" \
+        || "${MEASURE_LINK_MEMORY}" == "true" || "${DEPS_MIRROR_ONLY}" == "true" ]]; then
+        echo "build.sh: --quick takes none of --gui, --appimage, --repeat-test, --record-goldens, --ctest-regex, --shuffle-seeds, --debug-symbols, --from-run, --attach, --measure-link-memory or --deps-mirror-only (--tests <regex> selects extra suites)" >&2
+        usage
+        exit 1
+    fi
+fi
+
 if [[ ( -n "${REPEAT_PARALLEL}" || -n "${REPEAT_TIMEOUT}" || -n "${REPEAT_ENV}" || "${REPEAT_NO_LOAD}" == "true" ) && -z "${REPEAT_TEST}" ]]; then
     echo "build.sh: --repeat-parallel, --repeat-timeout, --repeat-no-load and --repeat-env need --repeat-test" >&2
     usage
@@ -510,6 +567,96 @@ fi
 if [[ -n "${REPEAT_TEST}" ]]; then
     REPEAT_COLLECT=true
 fi
+
+QUICK_LABEL="[quick]"
+
+quick_preflight() {
+    local main_root compdb base_rev cf_bin cf_version cf_pinned
+    local committed=() dirty=() file
+
+    if ! base_rev="$(git merge-base origin/main HEAD 2>/dev/null)"; then
+        echo "build.sh: no merge base with origin/main; fetch it first" >&2
+        exit 1
+    fi
+
+    main_root="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
+    compdb="${main_root}/build/fast/compile_commands.json"
+    if [[ -f "${compdb}" ]]; then
+        # syntax-check.py otherwise adds working-tree and untracked files, which the run never builds.
+        while IFS= read -r file; do
+            [[ -f "${REPO_ROOT}/${file}" ]] && committed+=("${file}")
+        done < <(git -C "${REPO_ROOT}" diff --name-only --diff-filter=d "${base_rev}" HEAD -- \
+            '*.c' '*.cc' '*.cxx' '*.cpp' '*.h' '*.hh' '*.hpp')
+        if (( ${#committed[@]} == 0 )); then
+            echo "== build.sh: quick preflight: no committed C/C++ changes; skipping the syntax check =="
+        else
+            mapfile -t dirty < <(git -C "${REPO_ROOT}" diff --name-only HEAD -- "${committed[@]}")
+            if (( ${#dirty[@]} > 0 )); then
+                echo "build.sh: warning: syntax-check compiles the working-tree copies of these files, which differ from the pushed HEAD: ${dirty[*]}" >&2
+            fi
+            echo "== build.sh: quick preflight: syntax-check =="
+            if ! python3 -I "${REPO_ROOT}/tools/ci/local/syntax-check.py" --root "${REPO_ROOT}" "${committed[@]}"; then
+                echo "build.sh: syntax-check failed; nothing was dispatched" >&2
+                exit 1
+            fi
+        fi
+    else
+        echo "build.sh: warning: no compile DB at ${compdb}; skipping the syntax check" >&2
+    fi
+
+    cf_bin="${NATRON_CLANG_FORMAT:-$(command -v clang-format || true)}"
+    if [[ -z "${cf_bin}" ]] || ! command -v git-clang-format >/dev/null 2>&1; then
+        echo "build.sh: --quick needs clang-format and git-clang-format on PATH (or NATRON_CLANG_FORMAT) to check the changed lines; nothing was dispatched" >&2
+        exit 1
+    fi
+    cf_version="$("${cf_bin}" --version 2>&1 || true)"
+    cf_pinned="$("${REPO_ROOT}/tools/ci/local/clang-format-check.sh" version)"
+    if [[ "${cf_version}" != *"${cf_pinned}"* ]]; then
+        echo "build.sh: warning: ${cf_bin} is '${cf_version}', not the pinned ${cf_pinned}; its verdict may differ from CI" >&2
+    fi
+
+    echo "== build.sh: quick preflight: clang-format from ${base_rev:0:10} to HEAD =="
+    if ! "${REPO_ROOT}/tools/ci/local/clang-format-check.sh" diff "${base_rev}" "${cf_bin}" HEAD; then
+        echo "build.sh: clang-format wants changes on the lines above; nothing was dispatched" >&2
+        exit 1
+    fi
+}
+
+# A second quick run would compete for the one runner slot the first holds.
+quick_cap_check() {
+    local active
+    active="$(gh run list --workflow "${WORKFLOW}" --branch "${BRANCH}" \
+        --json databaseId,displayTitle,status --limit 30 \
+        --jq ".[] | select(.status != \"completed\") | select(.displayTitle | contains(\"${QUICK_LABEL}\")) | \"\\(.databaseId) \\(.displayTitle)\"" \
+        | head -n1)" || {
+        echo "build.sh: could not list the runs of ${WORKFLOW} on ${BRANCH}; nothing was dispatched" >&2
+        exit 1
+    }
+    if [[ -n "${active}" ]]; then
+        echo "build.sh: a quick run of ${BRANCH} is still active: run ${active}" >&2
+        echo "Wait for it (build.sh fast --attach ${active%% *}); this script never cancels it. Nothing was dispatched." >&2
+        exit 1
+    fi
+}
+
+quick_select() {
+    local args=() json
+    if [[ -n "${QUICK_TESTS}" ]]; then
+        args=(--tests "${QUICK_TESTS}")
+    fi
+    json="$(python3 -I "${REPO_ROOT}/tools/ci/local/related-tests.py" --root "${REPO_ROOT}" --committed-only ${args[@]+"${args[@]}"})" || {
+        echo "build.sh: related-tests.py failed; nothing was dispatched" >&2
+        exit 1
+    }
+    QUICK_REGEX="$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["regex"])' <<<"${json}")"
+    BUILD_TARGETS="$(python3 -I -c 'import json,sys; print(" ".join(json.load(sys.stdin)["targets"]))' <<<"${json}")"
+    if [[ -z "${QUICK_REGEX}" ]]; then
+        RUN_TESTS=false
+        echo "== build.sh: no tests selected: build only (targets '${BUILD_TARGETS}') =="
+        return
+    fi
+    echo "== build.sh: quick selection: targets '${BUILD_TARGETS}', ctest -R '${QUICK_REGEX}' =="
+}
 
 if [[ -n "${NATRON_REMOTE_RUN_STATE_DIR:-}" && "${NATRON_REMOTE_RUN_STATE_DIR}" != /* ]]; then
     NATRON_REMOTE_RUN_STATE_DIR="${PWD}/${NATRON_REMOTE_RUN_STATE_DIR}"
@@ -609,6 +756,12 @@ else
         exit 1
     fi
 
+    if [[ "${QUICK}" == "true" ]]; then
+        quick_preflight
+        quick_cap_check
+        quick_select
+    fi
+
     if [[ -z "${FROM_RUN}" ]]; then
         for script in ${GUI_SCRIPTS}; do
             if ! git cat-file -e "HEAD:${script}" 2>/dev/null; then
@@ -626,6 +779,9 @@ else
 
     LABEL="$(gh pr list --head "${BRANCH}" --state open --json title --jq '.[0].title // empty' 2>/dev/null || true)"
     LABEL="${LABEL:-${BRANCH}}"
+    if [[ "${QUICK}" == "true" ]]; then
+        LABEL="${QUICK_LABEL} ${LABEL}"
+    fi
 
     # A ref whose workflow predates the repeat_test input rejects it, so send it only when used.
     REPEAT_ARGS=()
@@ -649,6 +805,12 @@ else
     fi
     if [[ -n "${CTEST_REGEX}" ]]; then
         REPEAT_ARGS+=(-f "ctest_regex=${CTEST_REGEX}")
+    fi
+    if [[ "${QUICK}" == "true" ]]; then
+        REPEAT_ARGS+=(-f "quick=true" -f "build_targets=${BUILD_TARGETS}")
+        if [[ -n "${QUICK_REGEX}" ]]; then
+            REPEAT_ARGS+=(-f "ctest_regex=${QUICK_REGEX}")
+        fi
     fi
     if [[ "${MEASURE_LINK_MEMORY}" == "true" ]]; then
         REPEAT_ARGS+=(-f "measure_link_memory=true")
@@ -1136,3 +1298,4 @@ elif [[ "${MEASURE_LINK_MEMORY}" == "true" ]]; then
 fi
 
 exit "${RUN_STATUS}"
+}

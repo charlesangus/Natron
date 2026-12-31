@@ -59,6 +59,7 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/TrackerContext.h"
 #include "Engine/ViewerInstance.h"
+#include "Engine/ViewerProcess.h"
 
 #include "Serialization/NodeSerialization.h"
 
@@ -222,6 +223,7 @@ Node::load(const CreateNodeArgs& args)
     // Messages posted while a silently created node is incomplete are dropped, so the node counts as
     // created before the effect reports on its loaded state.
     _imp->nodeCreated = true;
+    ViewerProcess::onGraphChanged(getApp());
 
     {
         NodeCreationStageLog::Scope stage("onEffectCreated");

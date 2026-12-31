@@ -1087,7 +1087,7 @@ future core work has solid ground to build on.
 | M1011 | SDF Viewer Display Fixes | done | - | natron-executor-2 | E9 |  |  | [M1011-sdf-viewer-display-fixes.md](PLAN/MILESTONES/M1011-sdf-viewer-display-fixes.md) |
 | M1012 | USD Light Link Script Row Waits | done | - | natron-executor-6 | E27 | F38 |  | [M1012-usd-light-link-script-row-waits.md](PLAN/MILESTONES/M1012-usd-light-link-script-row-waits.md) |
 | M1013 | MoonRay Emission From A Second VDB File | todo | M893 |  |  | F55 |  | [M1013-moonray-emission-from-a-second-vdb-file.md](PLAN/MILESTONES/M1013-moonray-emission-from-a-second-vdb-file.md) |
-| M1014 | Blackbody Colour In The Working Space | doing | M893 | natron-executor-7 |  | F56 |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
+| M1014 | Blackbody Colour In The Working Space | done | M893 | natron-executor-7 |  | F56 |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
 | M1015 | Gate Flakes Round 3 | done | - | natron-executor-4 | E14 |  |  | [M1015-gate-flakes-round-3.md](PLAN/MILESTONES/M1015-gate-flakes-round-3.md) |
 | M1016 | Viewer Snapping Coverage And Instance Vertices | todo | M785 |  | E30 | F50 |  | [M1016-viewer-snapping-coverage-and-instance-vertices.md](PLAN/MILESTONES/M1016-viewer-snapping-coverage-and-instance-vertices.md) |
 | M1017 | Viewer Process Node | done | - | natron-executor-1 | E33 |  |  | [M1017-viewer-process-node.md](PLAN/MILESTONES/M1017-viewer-process-node.md) |

@@ -132,6 +132,45 @@ public float3 surfaceNormal(Float4Table normals, IntTable triangles, GeometryRec
     return ((1.0 - u - v) * normals[corners.x] + u * normals[corners.y] + v * normals[corners.z]).xyz;
 }
 
+// The world tangent and bitangent at a hit, from the geometry's per-corner tangents blended over the barycentrics and
+// the shutter and turned by the instance's object-to-world rows. The bitangent is the sign of the corner nearest the hit
+// times cross(normal, tangent), flipped when the instance mirrors; neither is normalized, as the frame a tangent-space map
+// was baked against is not. False for a geometry without tangents or a corner with no frame.
+public bool tangentFrame(Float4Table tangents, GeometryRecord geometry, uint primitive, float u, float v, float time,
+                         float4 o0, float4 o1, float4 o2, float4 o3, float3 normal, out float3 tangent, out float3 bitangent)
+{
+    tangent = float3(0.0, 0.0, 0.0);
+    bitangent = float3(0.0, 0.0, 0.0);
+
+    const uint steps = geometry.tangentSteps;
+    if (steps == 0)
+        return false;
+
+    const uint offset = geometry.tangentOffset;
+    const uint stride = geometry.tangentStride;
+    const uint first = 3 * primitive;
+    const float w0 = tangents[offset + first].w;
+    const float w1 = tangents[offset + first + 1].w;
+    const float w2 = tangents[offset + first + 2].w;
+
+    if (w0 == 0.0 || w1 == 0.0 || w2 == 0.0)
+        return false;
+
+    const float3 local = (1.0 - u - v) * stepValue(tangents, offset, steps, stride, first, time)
+        + u * stepValue(tangents, offset, steps, stride, first + 1, time) + v * stepValue(tangents, offset, steps, stride, first + 2, time);
+    const float3 world = transformRow(float4(local, 0.0), o0, o1, o2, o3).xyz;
+
+    if (!(dot(world, world) > 1e-24))
+        return false;
+
+    const float nearest = (1.0 - u - v >= u && 1.0 - u - v >= v) ? w0 : (u >= v ? w1 : w2);
+    const float mirror = dot(cross(o0.xyz, o1.xyz), o2.xyz) < 0.0 ? -1.0 : 1.0;
+
+    tangent = world;
+    bitangent = nearest * mirror * cross(normal, world);
+    return true;
+}
+
 // The value at a hit of the primvar a primvars:<name> AOV shows, interpolated as surfaceColor() is; zero
 // on a geometry without it.
 public float3 surfacePrimvar(Float4Table primvars, IntTable triangles, GeometryRecord geometry, uint primitive, float u, float v)

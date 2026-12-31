@@ -244,6 +244,15 @@ public float dielectricFresnel(float cosI, float eta, out float cosT)
     return 0.5 * (rs * rs + rp * rp);
 }
 
+// Tangent-space normal n through a tangent frame as the MikkTSpace reference decoder reads it: the tangent and bitangent
+// are not normalized, so an interpolated frame scales the tilt the way it did when the map was baked.
+public float3 applyNormalMapFrame(float3 geometric, float3 n, float3 tangent, float3 bitangent)
+{
+    const float3 mapped = n.x * tangent + n.y * bitangent + n.z * geometric;
+    const float lengthM = length(mapped);
+    return lengthM > 1e-12 ? mapped / lengthM : geometric;
+}
+
 // Tangent-space normal n (z out of the surface) through the frame of the triangle's positions and
 // texture coordinates.
 public float3 applyNormalMap(float3 geometric, float3 n, float3 dp1, float3 dp2, float2 duv1, float2 duv2)

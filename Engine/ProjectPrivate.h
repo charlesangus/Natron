@@ -115,6 +115,7 @@ public:
     KnobChoicePtr colorSpaceFloat;
     KnobChoicePtr viewerDisplay;
     KnobChoicePtr viewerView;
+    KnobChoicePtr viewerProcess;
     ProjectColorManagementPtr colorManagement;
     bool suppressColorManagementRefresh; // main thread only
     int autoSaveSuppressions = 0; //< see Project::AutoSaveSuppressor; main thread only

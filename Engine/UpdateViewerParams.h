@@ -162,6 +162,9 @@ public:
     // The image which was used to make the texture
     ImagePtr colorImage;
 
+    // Under a Viewer Process, the image of the input it read, at the same level and RoI as colorImage.
+    ImagePtr preProcessImage;
+
 #ifdef NATRON_HAVE_GPU
     // The colour plane in device memory, for the viewer process to run on the GPU; the tiles then hold no RAM buffer
     // and colorImage is null.

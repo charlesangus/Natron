@@ -48,7 +48,7 @@ Correct the viewers for the user's own monitor. Today the user picks the OCIO di
 
 ## Phase 1029.1: Finding the profile
 
-- [ ] M1029.P1.T1 — Read the X11 profile property per screen
+- [x] M1029.P1.T1 — Read the X11 profile property per screen
   - files: new Gui/MonitorProfileX11.{h,cpp}, Gui/CMakeLists.txt; new Tests/MonitorProfileX11_Test.cpp
   - approach:
     - Read the whole property through xcb in chunks until `bytes_after` is 0. Never cut it.
@@ -58,13 +58,13 @@ Correct the viewers for the user's own monitor. Today the user picks the OCIO di
   - verify: ctest: the mapping function handles one, two and rearranged screens; under Xvfb, a property of 200 KB set on the root window is read back whole, and changing it notifies.
   - size: L
 
-- [ ] M1029.P1.T2 — Ask colord for a screen's profile
+- [x] M1029.P1.T2 — Ask colord for a screen's profile
   - files: CMakeLists.txt (`DBus` in `QT_COMPONENTS`), Gui/CMakeLists.txt, new Gui/MonitorProfileColord.{h,cpp}, new Tests/MonitorProfileColord_Test.cpp
   - approach: Asynchronous QtDBus calls to the system bus only; no blocking call on the UI thread and a short timeout. Match a device by its XRandR name, then by EDID. Follow `Changed`. Without a bus, a service or a match, report "none" once and do not log repeatedly. Keep the matching a pure function over the returned properties.
   - verify: ctest: matching picks the right device from recorded property maps; with no system bus the query finishes with "none" and does not block; the packaged bundle contains `libQt6DBus` and passes `check-relocatable.sh`.
   - size: M
 
-- [ ] M1029.P1.T3 — Preferences and the resolved monitor profile
+- [x] M1029.P1.T3 — Preferences and the resolved monitor profile
   - files: Engine/Settings.{h,cpp} (`initializeKnobsColorManagement` ~832), new Gui/MonitorProfileManager.{h,cpp}, Tests (a settings case in the suite that covers Settings knobs)
   - approach:
     - Knobs on the Color Management page: `monitorProfile` ("Monitor Profile": Automatic, Choose File, None; default Automatic) and `monitorProfileFile` ("Monitor Profile File", enabled by Choose File).
@@ -113,3 +113,4 @@ Correct the viewers for the user's own monitor. Today the user picks the OCIO di
 - 2026-12-23 — X11 only for now; Automatic, Choose File or None (user; `DECISIONS/2026-12-23-photo-print-colour-management-report.md`).
 - 2026-12-23 — The no-profile message names the current display instead of saying sRGB: with no profile, Natron assumes the screen matches the chosen OCIO display, whichever it is (planner).
 - 2026-12-24 — **The user's own monitor doesn't matter (user):** design for the general case; don't ask for their profile or calibration target.
+- 2026-12-31 — Phase 1029.1 done (3137c6bfa7, milestone/m1029-monitor-profiles): Gui sources are globbed, so no source-list entry; the settings case sits in MonitorProfileManager_Test (GuiTests); the X11 test opens its own connection to the ctest Xvfb display because GuiTests runs offscreen. libQt6DBus is already bundled through libQt6Gui.

@@ -1268,6 +1268,7 @@ future core work has solid ground to build on.
 | M1197 | Thumbnail Cancel Under Load | todo |  |  |  |  |  | [M1197-thumbnail-cancel-under-load.md](PLAN/MILESTONES/M1197-thumbnail-cancel-under-load.md) |
 | M1201 | Parallel EXR Write For Renders | todo |  |  |  |  |  | [M1201-parallel-exr-write-for-renders.md](PLAN/MILESTONES/M1201-parallel-exr-write-for-renders.md) |
 | M1202 | Stack Analyzer Skips Blocked Threads | todo |  |  |  |  |  | [M1202-stack-analyzer-skips-blocked-threads.md](PLAN/MILESTONES/M1202-stack-analyzer-skips-blocked-threads.md) |
+| M1203 | Shader Ball Geometry Settings UI Hang | todo |  |  |  |  |  | [M1203-shader-ball-geometry-settings-ui-hang.md](PLAN/MILESTONES/M1203-shader-ball-geometry-settings-ui-hang.md) |
 | M1194 | Fog Box In Cycles And MoonRay | todo | M760 |  | E9 |  |  | [M1194-fog-box-in-cycles-and-moonray.md](PLAN/MILESTONES/M1194-fog-box-in-cycles-and-moonray.md) |
 | M1198 | GeoMaskByGeometry Fast Winding Number | todo |  |  |  |  |  | [M1198-geomaskbygeometry-fast-winding-number.md](PLAN/MILESTONES/M1198-geomaskbygeometry-fast-winding-number.md) |
 | M1199 | GeoPrototypes Per-Row Group Pickers | todo |  |  |  |  |  | [M1199-geoprototypes-per-row-group-pickers.md](PLAN/MILESTONES/M1199-geoprototypes-per-row-group-pickers.md) |

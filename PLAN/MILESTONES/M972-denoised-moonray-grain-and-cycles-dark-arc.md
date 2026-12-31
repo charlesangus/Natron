@@ -107,3 +107,7 @@ Acceptance sketch:
   - Stock `Tests/gui/usd_rendergeometrysettings.py` in shader-ball mode times out on this host (300 s limit; the visible render reached only 88 of 128 samples), so P3.T2's shader-ball shots will need fewer samples or a longer timeout.
   - Crops: `.local/tmp/m972-arc/crops/m972_{cycles,moonray}_{visible,camoff,camoff_noshadow,camoff_barshidden}_render.png`.
 - P3.T2 note (2026-12-31): the stock `usd_rendergeometrysettings.py` shader-ball mode reached only 88 of 128 samples in 300 s on natron-executor-8's host before the camera-off shot, so the shader-ball shots need fewer samples (32 cleared it) or a longer wait.
+- 2026-12-31 (M972.P3.T2): The script passes in fixture mode under gui-local.sh (Shadow-off area difference 0.217 against a 0.02 threshold).
+  - Shader-ball mode drops to 32 samples. It produced the visible, hidden and hidden_noshadow shots, which with P1.T2's crops show the arc's cause.
+  - Both ball runs hung the UI thread after a geometry-settings change, so the bars-hidden shot never rendered. That is a product bug, filed as follow-up row M1203 - Shader Ball Geometry Settings UI Hang.
+  - The gate's GUI runs use the default fixture mode.

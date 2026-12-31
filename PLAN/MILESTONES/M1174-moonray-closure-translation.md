@@ -63,7 +63,7 @@ Translate MaterialX closure networks for MoonRay onto the shaders of M1173 - Moo
   - verify: gtest — no fallback warning; each material matches its reference crop; mean brightness is within a stated tolerance of Cycles.
   - size: L
 
-- [ ] M1174.P2.T2 — Coverage, parity and docs
+- [x] M1174.P2.T2 — Coverage, parity and docs
   - files: `Tests/fixtures/mtlx/coverage-moonray.json`, `Tests/fixtures/mtlx/parity-exceptions-moonray.json`, `Tests/Scene/MtlxCoverage_Test.cpp`, `Engine/Nodes/Scene/docs/MaterialX.md` (MoonRay section)
   - approach: take the closures off the unsupported list and correct the reasons of those that stay. The list missed `glow` because it asks about nodes one at a time, so add a check that each EDF works under `ND_surface`, and each VDF under `ND_volume`. Rewrite the doc's "no closure-level shaders" passages, list the approximated inputs per closure and describe the lobe limit.
   - verify: `MtlxCoverage_Test` passes, and fails if a surface can no longer take a uniform EDF; the doc's list matches the JSON.

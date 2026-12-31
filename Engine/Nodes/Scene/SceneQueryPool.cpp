@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include <pxr/usd/sdf/fileFormat.h>
 #include <pxr/usd/sdf/layer.h>
 
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -604,6 +605,26 @@ SceneQueryPool::setBuildSyncHookForTests(const std::function<void()>& hook)
     _buildSyncHook = hook;
 }
 
+namespace {
+bool
+isOpenLayer(const std::string& path)
+{
+    // Find() takes its reference under the layer registry's lock, so a layer whose last reference
+    // goes away meanwhile is not found. A listing of the open layers cannot do that: a layer it
+    // holds may be freed while it is read. Layers opened with file format arguments are not found
+    // by their path alone; those are not the paths that get stamped.
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::Find(path);
+
+    return bool(layer);
+}
+
+bool
+hasLayerFormat(const std::string& path)
+{
+    return bool(PXR_NS::SdfFileFormat::FindByExtension(path));
+}
+} // namespace
+
 namespace SceneCaches {
 void
 releaseIdleQueryStages()
@@ -618,16 +639,24 @@ stopQueryBuilds(int waitMs)
 }
 
 void
-appendOpenFileLayerPaths(std::vector<std::string>* paths)
+appendOpenFileLayerPaths(const std::vector<std::string>& files,
+                         const std::vector<std::pair<std::string, std::vector<std::string>>>& sequences,
+                         std::vector<std::string>* paths)
 {
-    const PXR_NS::SdfLayerHandleSet layers = PXR_NS::SdfLayer::GetLoadedLayers();
-    for (const PXR_NS::SdfLayerHandle& layer : layers) {
-        if (!layer || layer->IsAnonymous()) {
+    for (const std::string& file : files) {
+        if (!file.empty() && hasLayerFormat(file) && isOpenLayer(file)) {
+            paths->push_back(file);
+        }
+    }
+    for (const std::pair<std::string, std::vector<std::string>>& sequence : sequences) {
+        if (sequence.first.empty() || !hasLayerFormat(sequence.first)) {
             continue;
         }
-        const std::string path = layer->GetRealPath();
-        if (!path.empty()) {
-            paths->push_back(path);
+        for (const std::string& member : sequence.second) {
+            if (!member.empty() && isOpenLayer(member)) {
+                paths->push_back(sequence.first);
+                break;
+            }
         }
     }
 }

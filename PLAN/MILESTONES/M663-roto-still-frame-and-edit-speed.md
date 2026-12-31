@@ -31,7 +31,7 @@ Code base: M299's direct composite in `Engine/RotoPaint.cpp` (the direct path st
 
 ## Phase 663.1: Benches within budget
 
-- [ ] M663.P1.T1 — Make the roto GUI stroke bench finish within budget and write records as it goes
+- [x] M663.P1.T1 — Make the roto GUI stroke bench finish within budget and write records as it goes
   - files: `tools/bench/gui/roto_bench.py`, `tools/bench/gui/run.sh` (roto driver only), `tools/bench/gui/README.md`
   - approach: Run the stroke ops locally under Xvfb (`Tests/gui/run-gui-test.sh tools/bench/gui/roto_bench.py`) with `ROTO_BENCH_FORMATS=2k ROTO_BENCH_UPSTREAM=300 GUI_BENCH_REPS=1`. Timestamp setup, comp build (`comp_tail`, gen_graph), first render and each op, to find where the 40+ minutes go. Then fix the cause:
     - build the upstream comp once per format and reuse it across brushes and `pen_up`, rather than once per configuration;
@@ -84,3 +84,8 @@ Code base: M299's direct composite in `Engine/RotoPaint.cpp` (the direct path st
   - size: M
 
 **Verification gate:** ctest RotoPaintDirectComposite_Test, RotoPaintReference_Test, BezierEdit and RotoFeatherBanding goldens and any new Roto tests pass; the P4.T1 cloud-VM before/after run (one command, one sitting) meets the targets recorded in `## Decisions` or the user accepts the miss; the roto GUI stroke bench writes records for every stroke op on both builds within budget.
+
+## Decisions
+
+- 2026-12-31 — P1.T1 landed in c895f85641 (milestone/m663-roto-still-frame-and-edit-speed). The 40+ minute runs were not slow work: after the stroke ops, `app.resetProject()` opened the modal "Save changes?" box and the run waited on it until killed. The bench now answers Discard, closes and logs any modal dialog left open 10 s (`ROTO_BENCH_MODAL_GRACE_S`), applies the op timeout per rep (it covered all 5 reps), retries the viewer connect (Python `getInput()` reads the committed input while `connectInput()` checks the GUI one), and records errors per configuration. It also exposed an app crash: `ViewerTab::onInputChanged` ran on a null viewer node when a project reset disconnected a connected Viewer; guarded in `Gui/ViewerTab40.cpp`.
+- 2026-12-31 — Full default stroke matrix (2K and UHD, upstream 0 and 300, 4 ops) on the dev host under Xvfb with the 2026-12-30 main nightly: 16/16 op records ok in 634 s. Split: first renders 17 s, calibration 69 s, ops 540 s, comp build 2 s, reset 2 s. The 300-node comp build is not the cost; the ops themselves are.

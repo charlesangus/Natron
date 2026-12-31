@@ -1264,6 +1264,7 @@ future core work has solid ground to build on.
 | M1192 | Clang-Format Pin Single Source | done | - | natron-executor-1 | E2 |  |  | [M1192-clang-format-pin-single-source.md](PLAN/MILESTONES/M1192-clang-format-pin-single-source.md) |
 | M1193 | Baker Unnormalized Tangent Frame | todo |  |  |  |  |  | [M1193-baker-unnormalized-tangent-frame.md](PLAN/MILESTONES/M1193-baker-unnormalized-tangent-frame.md) |
 | M1195 | Reset Scan Waits On Loading Layer | todo |  |  |  |  |  | [M1195-reset-scan-waits-on-loading-layer.md](PLAN/MILESTONES/M1195-reset-scan-waits-on-loading-layer.md) |
+| M1196 | Python Input Reads Match Connect Checks | todo |  |  |  |  |  | [M1196-python-input-reads-match-connect-checks.md](PLAN/MILESTONES/M1196-python-input-reads-match-connect-checks.md) |
 | M1194 | Fog Box In Cycles And MoonRay | todo | M760 |  | E9 |  |  | [M1194-fog-box-in-cycles-and-moonray.md](PLAN/MILESTONES/M1194-fog-box-in-cycles-and-moonray.md) |
 
 # Epics

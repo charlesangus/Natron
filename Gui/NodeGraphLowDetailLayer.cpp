@@ -125,7 +125,7 @@ struct ShapeBatch {
 };
 
 struct PixmapDraw {
-    const QGraphicsPixmapItem* item = nullptr;
+    const NodeGraphPixmapItem* item = nullptr;
     QTransform toRoot;
     qreal opacity = 1.;
 };
@@ -277,7 +277,10 @@ collectNodeChild(QGraphicsItem* item,
             return;
         }
         PixmapDraw draw;
-        draw.item = static_cast<const QGraphicsPixmapItem*>(item);
+        if (!nodePixmap) {
+            return;
+        }
+        draw.item = nodePixmap;
         draw.toRoot = toRoot;
         draw.opacity = opacity;
         bucket->pixmaps.push_back(draw);
@@ -388,8 +391,11 @@ drawBucket(QPainter* painter,
             continue;
         }
         painter->setOpacity(it->opacity);
-        painter->setRenderHint(QPainter::SmoothPixmapTransform, it->item->transformationMode() == Qt::SmoothTransformation);
-        painter->drawPixmap(it->item->offset(), it->item->pixmap());
+        if (it->item) {
+            painter->save();
+            it->item->paintIcon(painter);
+            painter->restore();
+        }
     }
     painter->setWorldTransform(base);
     drawItems(painter, bucket, viewHints, widget);

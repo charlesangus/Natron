@@ -25,17 +25,23 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
+
 #include <QByteArray>
 #include <QColor>
 #include <QFile>
 #include <QIcon>
 #include <QImage>
+#include <QPainter>
 #include <QPixmap>
+#include <QPixmapCache>
 #include <QString>
+#include <QStyleOptionGraphicsItem>
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
 
+#include "Gui/NodeGraphTextItem.h"
 #include "Gui/ThemedIcon.h"
 
 NATRON_NAMESPACE_USING
@@ -160,4 +166,134 @@ TEST_F(ThemedIconTest, TwoGlyphIconDrawsOnStateFromItsOwnFile)
     // The corner of the square is drawn only by the On glyph.
     EXPECT_EQ(0, off.pixelColor(1, 1).alpha());
     EXPECT_GT(on.pixelColor(1, 1).alpha(), 0);
+}
+
+namespace {
+const int kNodeIconLogicalSize = 20;
+
+// Paints item as the node graph does at a zoom of scale, into a device with the given pixel ratio.
+void
+paintNodeIcon(NodeGraphPixmapItem& item,
+              double scale,
+              double dpr = 1.)
+{
+    QImage image(256, 256, QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(dpr);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.translate(3.3, 7.7);
+    painter.scale(scale, scale);
+    QStyleOptionGraphicsItem option;
+    item.paint(&painter, &option, 0);
+}
+} // anon namespace
+
+TEST_F(ThemedIconTest, NodeIconDrawsAtItsOnScreenDeviceSize)
+{
+    const double scales[] = { 0.5, 1., 2., 5., 10. };
+
+    for (double scale : scales) {
+        QPixmapCache::clear();
+        NodeGraphPixmapItem first(0, 0);
+        NodeGraphPixmapItem second(0, 0);
+        ASSERT_TRUE(first.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+        ASSERT_TRUE(second.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+        EXPECT_EQ(QRectF(0, 0, kNodeIconLogicalSize, kNodeIconLogicalSize), first.boundingRect());
+
+        const int expected = (int)std::lround(kNodeIconLogicalSize * scale);
+        paintNodeIcon(first, scale);
+        EXPECT_EQ(expected, first.lastDrawnSvgDeviceSize()) << "scale " << scale;
+
+        const int rendersBefore = ThemedIcon::svgRenderCount();
+        paintNodeIcon(second, scale);
+        EXPECT_EQ(expected, second.lastDrawnSvgDeviceSize()) << "scale " << scale;
+        EXPECT_EQ(rendersBefore, ThemedIcon::svgRenderCount()) << "scale " << scale;
+    }
+}
+
+TEST_F(ThemedIconTest, NodeIconRenderIsCappedAtHighZoom)
+{
+    NodeGraphPixmapItem item(0, 0);
+    ASSERT_TRUE(item.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+
+    paintNodeIcon(item, 40.);
+    EXPECT_EQ(NodeGraphPixmapItem::maximumSvgRenderPx(), item.lastDrawnSvgDeviceSize());
+}
+
+TEST_F(ThemedIconTest, NodeIconFollowsTheDevicePixelRatio)
+{
+    NodeGraphPixmapItem item(0, 0);
+    ASSERT_TRUE(item.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+
+    paintNodeIcon(item, 1., 1.5);
+    EXPECT_EQ(30, item.lastDrawnSvgDeviceSize());
+}
+
+TEST_F(ThemedIconTest, NodeIconKeepsItsLastRenderUntilTheZoomSettles)
+{
+    QPixmapCache::clear();
+    NodeGraphPixmapItem item(0, 0);
+    ASSERT_TRUE(item.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+
+    paintNodeIcon(item, 1.);
+    ASSERT_EQ(20, item.lastDrawnSvgDeviceSize());
+
+    const int rendersBefore = ThemedIcon::svgRenderCount();
+    paintNodeIcon(item, 3.);
+    paintNodeIcon(item, 4.);
+    EXPECT_EQ(20, item.lastDrawnSvgDeviceSize());
+    EXPECT_EQ(rendersBefore, ThemedIcon::svgRenderCount());
+
+    NodeGraphPixmapItem::settlePendingIcons();
+    paintNodeIcon(item, 4.);
+    EXPECT_EQ(80, item.lastDrawnSvgDeviceSize());
+}
+
+TEST_F(ThemedIconTest, NodeIconPaintIconMatchesPaintUnderAComposedTransform)
+{
+    const double scales[] = { 0.7, 1., 2.5 };
+
+    for (double scale : scales) {
+        QPixmapCache::clear();
+        NodeGraphPixmapItem scene(0, 0);
+        NodeGraphPixmapItem layer(0, 0);
+        ASSERT_TRUE(scene.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+        ASSERT_TRUE(layer.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+
+        QTransform toRoot;
+        toRoot.translate(13.3, 5.7);
+        QTransform view;
+        view.translate(3.3, 7.7);
+        view.scale(scale, scale);
+
+        QImage sceneImage(256, 256, QImage::Format_ARGB32_Premultiplied);
+        sceneImage.fill(Qt::transparent);
+        {
+            QPainter painter(&sceneImage);
+            painter.setWorldTransform(toRoot * view);
+            QStyleOptionGraphicsItem option;
+            scene.paint(&painter, &option, 0);
+        }
+        QImage layerImage(256, 256, QImage::Format_ARGB32_Premultiplied);
+        layerImage.fill(Qt::transparent);
+        {
+            QPainter painter(&layerImage);
+            painter.setWorldTransform(view);
+            const QTransform base = painter.worldTransform();
+            painter.setWorldTransform(toRoot * base);
+            painter.save();
+            layer.paintIcon(&painter);
+            painter.restore();
+            painter.setWorldTransform(base);
+        }
+        EXPECT_EQ(sceneImage, layerImage) << "scale " << scale;
+    }
+}
+
+TEST_F(ThemedIconTest, NodeIconRejectsAMissingSvg)
+{
+    NodeGraphPixmapItem item(0, 0);
+
+    EXPECT_FALSE(item.setSvgIcon(glyphPath + QString::fromUtf8(".missing.svg"), kNodeIconLogicalSize));
+    EXPECT_FALSE(item.hasSvgIcon());
 }

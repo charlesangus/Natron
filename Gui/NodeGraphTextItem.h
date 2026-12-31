@@ -123,6 +123,14 @@ class NodeGraphPixmapItem
 {
     NodeGraph* _graph;
     bool _hiddenAtLowDetail;
+    QString _svgPath;
+    int _svgLogicalSize;
+
+    // The pixmap last drawn for the SVG, kept to stand in while the zoom is still changing.
+    mutable QPixmap _drawnSvg;
+    mutable QColor _drawnSvgColor;
+    mutable int _requestedDeviceSize;
+    mutable bool _settling;
 
 public:
     NodeGraphPixmapItem(NodeGraph* graph,
@@ -144,7 +152,45 @@ public:
     // Below this height in device pixels the pixmap is not drawn at all.
     static int minimumPaintedHeightPx();
 
+    // The largest SVG render, in device pixels; past it the largest render is magnified.
+    static int maximumSvgRenderPx();
+
+    /**
+     * @brief Draws the SVG at path, in the theme's text colour, rasterized at the size it has on
+     * screen instead of a pixmap. The item lays out logicalSize x logicalSize. Returns false, and
+     * draws nothing, when the file cannot be read or is not a valid SVG.
+     **/
+    bool setSvgIcon(const QString& path, int logicalSize);
+
+    // Goes back to drawing the item's pixmap.
+    void clearSvgIcon();
+
+    bool hasSvgIcon() const
+    {
+        return !_svgPath.isEmpty();
+    }
+
+    /**
+     * @brief Draws the item's content with the painter's current world transform, exactly as
+     * paint() does, without paint()'s visibility checks.
+     **/
+    void paintIcon(QPainter* painter) const;
+
+    // The device size of the SVG pixmap last drawn, 0 before any.
+    int lastDrawnSvgDeviceSize() const
+    {
+        return _drawnSvg.isNull() ? 0 : _drawnSvg.width();
+    }
+
+    // Redraws every SVG icon that stood in with another size during a zoom at its own size.
+    static void settlePendingIcons();
+
+    virtual QRectF boundingRect() const OVERRIDE FINAL;
+    virtual QPainterPath shape() const OVERRIDE FINAL;
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) OVERRIDE FINAL;
+
+private:
+    QPixmap svgPixmapFor(int deviceSize, const QColor& color) const;
 };
 
 NATRON_NAMESPACE_EXIT

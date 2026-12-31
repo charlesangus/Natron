@@ -48,3 +48,12 @@ The suite grew from 1708 to 1877 tests between 2026-12-25 and 2026-12-30. The ne
   - The step runs on `pull_request` events only.
   - Tests missing from the ctest listing are named and judged as not heavy.
   - A check against a derived log flagged the timed-out-then-retried case and exited 1.
+- 2026-12-31: The first real run of the budget step was PR CI 52937706925 on d25f21dfda. The debug ctest leg was green, and the budget step failed on six non-heavy suites over 60 s. Their times were stable across M1180's PR CI and this run, so these are real slow suites, not runner noise:
+  - CardProject25DGpuLensTest: 186-199 s
+  - NatronUtilityPointsRaster: 117-124 s
+  - NatronUtilityGoldenTest: 116-123 s
+  - NatronUtilityPointsGpu: 111-118 s
+  - CardProject25DGpuTest: 96-105 s
+  - NativeWarpGpuChainTest: 69-84 s
+  - Per the tiering decision, 3be92cb53f moves them to heavy (the main list and its GPU append list). Re-run against that run's log, the budget exits 0.
+  - The next slowest non-heavy suite is ColorEqualizerGpuRegionTest at 56 s, 4 s under the budget. If it flaps over, it belongs in heavy too.

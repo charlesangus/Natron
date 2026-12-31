@@ -190,6 +190,7 @@ public:
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) OVERRIDE FINAL;
 
 private:
+    int unzoomedDeviceSize() const;
     QPixmap svgPixmapFor(int deviceSize, const QColor& color) const;
 };
 

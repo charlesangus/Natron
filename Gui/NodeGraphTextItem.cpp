@@ -44,7 +44,6 @@
 
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/NodeGraph.h"
-#include "Gui/NodeGraphLowDetailLayer.h"
 #include "Gui/NodeGui.h"
 #include "Gui/ThemedIcon.h"
 
@@ -330,9 +329,7 @@ NodeGraphPixmapItem::setSvgIcon(const QString& path,
     update();
 
     // The size it is drawn at with the graph unzoomed, which the first paint needs anyway.
-    const double dpr = qGuiApp ? qGuiApp->devicePixelRatio() : 1.;
-    const int deviceSize = std::clamp((int)std::lround(_svgLogicalSize * dpr), 1, maximumSvgRenderPx());
-    if (ThemedIcon::cachedDevicePixmap(path, _svgLogicalSize, deviceSize, ThemedIcon::themeTextColor()).isNull()) {
+    if (ThemedIcon::cachedDevicePixmap(path, _svgLogicalSize, unzoomedDeviceSize(), ThemedIcon::themeTextColor()).isNull()) {
         clearSvgIcon();
 
         return false;
@@ -362,19 +359,14 @@ NodeGraphPixmapItem::settlePendingIcons()
 {
     std::set<NodeGraphPixmapItem*> pending;
 
+    // Stopped so an icon first painted after an explicit settle is not taken to be mid-zoom.
+    if (QTimer* timer = svgSettleTimer()) {
+        timer->stop();
+    }
     pending.swap(pendingSvgIcons());
     for (std::set<NodeGraphPixmapItem*>::const_iterator it = pending.begin(); it != pending.end(); ++it) {
         (*it)->_settling = false;
         (*it)->update();
-        if ((*it)->_graph) {
-            // The low-detail layer draws a faded node's icon, so the item's own update() does not reach it.
-            for (QGraphicsItem* ancestor = *it; ancestor; ancestor = ancestor->parentItem()) {
-                if (NodeGraphLowDetailLayer::isFaded(ancestor)) {
-                    (*it)->_graph->repaintLowDetailItem(ancestor);
-                    break;
-                }
-            }
-        }
     }
 }
 
@@ -400,12 +392,21 @@ NodeGraphPixmapItem::shape() const
     return path;
 }
 
+int
+NodeGraphPixmapItem::unzoomedDeviceSize() const
+{
+    const double dpr = qGuiApp ? qGuiApp->devicePixelRatio() : 1.;
+
+    return std::clamp((int)std::lround(_svgLogicalSize * dpr), 1, maximumSvgRenderPx());
+}
+
 QPixmap
 NodeGraphPixmapItem::svgPixmapFor(int deviceSize,
                                   const QColor& color) const
 {
     QPixmap pix;
-    const bool sizeChanged = (_requestedDeviceSize != 0) && (deviceSize != _requestedDeviceSize);
+    const bool firstPaint = (_requestedDeviceSize == 0);
+    bool defer = !firstPaint && (deviceSize != _requestedDeviceSize);
 
     // Recorded on a cache hit too, so the first zoom away from a cached size is seen as a change.
     _requestedDeviceSize = deviceSize;
@@ -415,13 +416,21 @@ NodeGraphPixmapItem::svgPixmapFor(int deviceSize,
 
         return pix;
     }
+    QTimer* timer = svgSettleTimer();
+    // A running settle timer means a zoom is under way. An icon first painted then, such as one
+    // scrolling into view, stands in with its unzoomed render, which setSvgIcon() cached.
+    if (firstPaint && timer && timer->isActive() && ThemedIcon::findCachedDevicePixmap(_svgPath, _svgLogicalSize, unzoomedDeviceSize(), color, &pix)) {
+        _drawnSvg = pix;
+        _drawnSvgColor = color;
+        defer = true;
+    }
     // Rasterizing at every wheel step would stall the zoom, so the last render is magnified
     // until the size stops changing.
-    if (sizeChanged) {
+    if (defer) {
         _settling = true;
         NodeGraphPixmapItem* self = const_cast<NodeGraphPixmapItem*>(this);
         pendingSvgIcons().insert(self);
-        if (QTimer* timer = svgSettleTimer()) {
+        if (timer) {
             timer->start();
         }
     }

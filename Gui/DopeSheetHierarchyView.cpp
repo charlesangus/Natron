@@ -568,7 +568,6 @@ HierarchyViewPrivate::drawPluginIconArea(QPainter *p,
             const qreal dpr = p->device()->devicePixelRatioF();
             const int deviceSize = qRound(NATRON_MEDIUM_BUTTON_ICON_SIZE * dpr);
             pix = ThemedIcon::cachedDevicePixmap(qIconPath, NATRON_MEDIUM_BUTTON_ICON_SIZE, deviceSize, ThemedIcon::themeTextColor());
-            pix.setDevicePixelRatio(dpr);
         }
 
         if (isSvg ? !pix.isNull() : pix.load(qIconPath)) {
@@ -592,7 +591,7 @@ HierarchyViewPrivate::drawPluginIconArea(QPainter *p,
                                                rowRect.center().y() ) );
 
             if (drawPluginIcon) {
-                p->drawPixmap(pluginAreaRect, pix);
+                p->drawPixmap(QRectF(pluginAreaRect), pix, QRectF(pix.rect()));
             }
         }
     }

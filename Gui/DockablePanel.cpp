@@ -811,10 +811,11 @@ DockablePanel::setPluginIDAndVersion(const std::string& pluginLabel,
 }
 
 void
-DockablePanel::setPluginIcon(const QPixmap& pix)
+DockablePanel::setPluginIcon(const QIcon& icon,
+                             int logicalSize)
 {
     if (_imp->_iconLabel) {
-        _imp->_iconLabel->setPixmap(pix);
+        ThemedIcon::setLabelIcon(_imp->_iconLabel, icon, logicalSize);
         if ( !_imp->_iconLabel->isVisible() ) {
             _imp->_iconLabel->show();
         }

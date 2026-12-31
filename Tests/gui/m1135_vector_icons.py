@@ -13,7 +13,9 @@ value on a NOTE line, so the tolerance can be tightened from real runs.
 Sweep: 1000 AddLayers nodes are laid out in a grid and the graph is zoomed from far out to close in and
 back, repainting after every step, SWEEP_REPS times. The line
     NOTE RECORD zoom sweep, 1000 nodes, icons=<svg|png>: median <seconds> s (runs ...)
-is the figure to compare between builds. On a build whose AddLayers icon is a PNG the sharpness checks
+is the figure to compare between builds. With M1135_SWEEP_BASELINE_S set to the median of a reference build
+(for example a main-branch AppImage run on the same host), the median must stay within SWEEP_TOLERANCE of it;
+without it the comparison is left to whoever reads the NOTE lines. On a build whose AddLayers icon is a PNG the sharpness checks
 are skipped (a NOTE says so) and only the sweep is timed.
 
 Pass: exit status 0 and "SUMMARY 0 failure(s)" in $NATRON_GUI_TEST_OUT/results.txt.
@@ -35,8 +37,12 @@ ZOOMS = [0.5, 1.0, 3.0, 8.0]
 SETTLE_MS = 700
 MEAN_COVERAGE_TOLERANCE = 0.06
 MIN_INK_DISTANCE = 20.0
-# The stroke width ThemedIcon applies to an icon drawn 18 logical px or taller.
-STROKE_WIDTH = "1.5"
+# ThemedIcon::strokeWidthFor(): the stroke holds this width down to STROKE_HOLD_SIZE logical px,
+# then thickens so it keeps its weight on screen, up to STROKE_MAX.
+STROKE_WIDTH = 1.5
+STROKE_HOLD_SIZE = 18
+STROKE_MAX = 2.5
+SWEEP_TOLERANCE = 0.10
 SWEEP_NODES = 1000
 SWEEP_COLUMNS = 40
 SWEEP_STEP_X = 120.0
@@ -72,12 +78,18 @@ try:
             return None
         return QRectF(float(got[6]), float(got[7]), float(got[8]), float(got[9]))
 
-    def reference_coverage(size):
+    def stroke_width_for(logical_size):
+        if logical_size <= 0 or logical_size >= STROKE_HOLD_SIZE:
+            return STROKE_WIDTH
+        return min(STROKE_MAX, STROKE_WIDTH * STROKE_HOLD_SIZE / logical_size)
+
+    def reference_coverage(size, logical_size):
         """The icon's SVG rendered at size x size device pixels as a list of coverage values (0 to 1)."""
         data = QFile(SVG_RESOURCE)
         if not data.open(QIODevice.ReadOnly):
             return None
-        svg = bytes(data.readAll()).replace(b"currentColor", b"#ffffff").replace(b'stroke-width="2"', b'stroke-width="%s"' % STROKE_WIDTH.encode())
+        stroke = ("%g" % stroke_width_for(logical_size)).encode()
+        svg = bytes(data.readAll()).replace(b"currentColor", b"#ffffff").replace(b'stroke-width="2"', b'stroke-width="%s"' % stroke)
         image = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
         image.fill(Qt.transparent)
         try:
@@ -201,7 +213,8 @@ try:
                 coverage, peak = grabbed_coverage(image.copy(x, y, size, size))
                 if not check(peak >= MIN_INK_DISTANCE, label + ": the icon is drawn (peak colour distance %.0f)" % peak):
                     continue
-                reference = reference_coverage(size)
+                logical_size = int(round(rect.height()))
+                reference = reference_coverage(size, logical_size)
                 if not check(reference is not None, label + ": the SVG renders as a reference"):
                     continue
                 difference = mean_difference(coverage, reference)
@@ -210,7 +223,7 @@ try:
                       % (difference, MEAN_COVERAGE_TOLERANCE))
                 if size > 40:
                     base = max(1, int(round(size / zoom)))
-                    blurry = mean_difference(coverage, stretched(reference_coverage(base), base, size))
+                    blurry = mean_difference(coverage, stretched(reference_coverage(base, logical_size), base, size))
                     report("NOTE %s: the same icon magnified from %d px differs by %.4f" % (label, base, blurry))
         else:
             report("NOTE sharpness checks skipped: no SVG icon in this build")
@@ -240,6 +253,13 @@ try:
         report("NOTE RECORD zoom sweep, %d nodes, icons=%s: median %.3f s (runs %s)"
                % (SWEEP_NODES, "svg" if svg_icons else "png", median, ", ".join("%.3f" % t for t in timings)))
         check(median > 0, "the zoom sweep ran")
+        baseline = os.environ.get("M1135_SWEEP_BASELINE_S")
+        if baseline:
+            limit = float(baseline) * (1.0 + SWEEP_TOLERANCE)
+            check(median <= limit, "the zoom sweep is no slower than the baseline (median %.3f s, baseline %s s, limit %.3f s)"
+                  % (median, baseline, limit))
+        else:
+            report("NOTE no M1135_SWEEP_BASELINE_S given: compare the median with a reference build by hand")
 
         faulthandler.cancel_dump_traceback_later()
 

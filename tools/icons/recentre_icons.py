@@ -171,10 +171,10 @@ def svg_alpha_plane(path):
 
     renderer = QSvgRenderer(str(path))
     if not renderer.isValid():
-        raise ValueError(f"{path}: not a valid SVG")
+        raise ValueError("not a valid SVG")
     box = renderer.viewBoxF()
     if abs(box.width() - SVG_BOX_UNITS) > 1e-6 or abs(box.height() - SVG_BOX_UNITS) > 1e-6:
-        raise ValueError(f"{path}: viewBox is {box.width():g}x{box.height():g}, expected {SVG_BOX_UNITS}x{SVG_BOX_UNITS}")
+        raise ValueError(f"viewBox is {box.width():g}x{box.height():g}, expected {SVG_BOX_UNITS}x{SVG_BOX_UNITS}")
     size = SVG_BOX_UNITS * SVG_PX_PER_UNIT
     img = QImage(size, size, QImage.Format_ARGB32)
     img.fill(Qt.transparent)
@@ -282,8 +282,20 @@ def rows_subject_off_centre(w, h, rows):
 
 def run_check(directory):
     bad = 0
-    for p in pngs(directory) + svgs(directory):
-        w, h, rows = svg_alpha_plane(p) if p.suffix == ".svg" else png_alpha_plane(p)
+    files = pngs(directory) + svgs(directory)
+    if any(p.suffix == ".svg" for p in files):
+        try:
+            import PySide6.QtSvg  # noqa: F401
+        except ImportError as e:
+            print(f"checking SVG icons needs PySide6 with QtSvg in {sys.executable}: {e}")
+            return 1
+    for p in files:
+        try:
+            w, h, rows = svg_alpha_plane(p) if p.suffix == ".svg" else png_alpha_plane(p)
+        except (ValueError, struct.error, zlib.error, OSError) as e:
+            print(f"{p.name}: {e}")
+            bad += 1
+            continue
         unit, unit_name = (SVG_PX_PER_UNIT, "unit") if p.suffix == ".svg" else (1, "px")
         dx, dy = (v / unit for v in rows_off_centre(w, h, rows))
         if dx > 1 or dy > 1:

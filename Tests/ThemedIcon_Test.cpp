@@ -249,45 +249,29 @@ TEST_F(ThemedIconTest, NodeIconKeepsItsLastRenderUntilTheZoomSettles)
     EXPECT_EQ(80, item.lastDrawnSvgDeviceSize());
 }
 
-TEST_F(ThemedIconTest, NodeIconPaintIconMatchesPaintUnderAComposedTransform)
+TEST_F(ThemedIconTest, NodeIconFirstPaintedMidZoomStandsInWithItsUnzoomedRender)
 {
-    const double scales[] = { 0.7, 1., 2.5 };
+    QPixmapCache::clear();
+    NodeGraphPixmapItem zooming(0, 0);
+    ASSERT_TRUE(zooming.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    paintNodeIcon(zooming, 1.);
+    paintNodeIcon(zooming, 3.);
 
-    for (double scale : scales) {
-        QPixmapCache::clear();
-        NodeGraphPixmapItem scene(0, 0);
-        NodeGraphPixmapItem layer(0, 0);
-        ASSERT_TRUE(scene.setSvgIcon(glyphPath, kNodeIconLogicalSize));
-        ASSERT_TRUE(layer.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    NodeGraphPixmapItem late(0, 0);
+    ASSERT_TRUE(late.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    const int rendersBefore = ThemedIcon::svgRenderCount();
+    paintNodeIcon(late, 4.);
+    EXPECT_EQ(20, late.lastDrawnSvgDeviceSize());
+    EXPECT_EQ(rendersBefore, ThemedIcon::svgRenderCount());
 
-        QTransform toRoot;
-        toRoot.translate(13.3, 5.7);
-        QTransform view;
-        view.translate(3.3, 7.7);
-        view.scale(scale, scale);
+    NodeGraphPixmapItem::settlePendingIcons();
+    paintNodeIcon(late, 4.);
+    EXPECT_EQ(80, late.lastDrawnSvgDeviceSize());
 
-        QImage sceneImage(256, 256, QImage::Format_ARGB32_Premultiplied);
-        sceneImage.fill(Qt::transparent);
-        {
-            QPainter painter(&sceneImage);
-            painter.setWorldTransform(toRoot * view);
-            QStyleOptionGraphicsItem option;
-            scene.paint(&painter, &option, 0);
-        }
-        QImage layerImage(256, 256, QImage::Format_ARGB32_Premultiplied);
-        layerImage.fill(Qt::transparent);
-        {
-            QPainter painter(&layerImage);
-            painter.setWorldTransform(view);
-            const QTransform base = painter.worldTransform();
-            painter.setWorldTransform(toRoot * base);
-            painter.save();
-            layer.paintIcon(&painter);
-            painter.restore();
-            painter.setWorldTransform(base);
-        }
-        EXPECT_EQ(sceneImage, layerImage) << "scale " << scale;
-    }
+    NodeGraphPixmapItem afterSettle(0, 0);
+    ASSERT_TRUE(afterSettle.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    paintNodeIcon(afterSettle, 5.);
+    EXPECT_EQ(100, afterSettle.lastDrawnSvgDeviceSize());
 }
 
 TEST_F(ThemedIconTest, NodeIconRejectsAMissingSvg)

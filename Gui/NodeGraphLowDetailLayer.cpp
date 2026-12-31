@@ -273,13 +273,10 @@ collectNodeChild(QGraphicsItem* item,
     }
     case QGraphicsPixmapItem::Type: {
         const NodeGraphPixmapItem* nodePixmap = dynamic_cast<const NodeGraphPixmapItem*>(item);
-        if (navigatorRender || (nodePixmap && nodePixmap->isHiddenAtLowDetail())) {
+        if (navigatorRender || !nodePixmap || nodePixmap->isHiddenAtLowDetail()) {
             return;
         }
         PixmapDraw draw;
-        if (!nodePixmap) {
-            return;
-        }
         draw.item = nodePixmap;
         draw.toRoot = toRoot;
         draw.opacity = opacity;
@@ -391,11 +388,9 @@ drawBucket(QPainter* painter,
             continue;
         }
         painter->setOpacity(it->opacity);
-        if (it->item) {
-            painter->save();
-            it->item->paintIcon(painter);
-            painter->restore();
-        }
+        painter->save();
+        it->item->paintIcon(painter);
+        painter->restore();
     }
     painter->setWorldTransform(base);
     drawItems(painter, bucket, viewHints, widget);

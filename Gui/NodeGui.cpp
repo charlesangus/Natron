@@ -6972,19 +6972,24 @@ NodeGui::setPluginIDAndVersion(const std::list<std::string>& /*grouping*/,
         getSettingPanel()->setPluginIDAndVersion(pluginLabel, pluginID, pluginDesc, version);
     }
 
-    SettingsPtr currentSettings = appPTR->getCurrentSettings();
-    QPixmap p( QString::fromUtf8( pluginIconFilePath.c_str() ) );
-
-    if ( p.isNull() || !currentSettings->isPluginIconActivatedOnNodeGraph() ) {
+    if (!appPTR->getCurrentSettings()->isPluginIconActivatedOnNodeGraph()) {
         return;
     }
-    int size = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
-    if (std::max( p.width(), p.height() ) != size) {
-        p = p.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QString iconPath = QString::fromUtf8(pluginIconFilePath.c_str());
+    const bool isSvg = ThemedIcon::isSvgPath(iconPath);
+    const int size = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
+    QPixmap p;
+    if (!isSvg) {
+        if (!p.load(iconPath)) {
+            return;
+        }
+        if (std::max(p.width(), p.height()) != size) {
+            p = p.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
     }
 
     if ( getSettingPanel() ) {
-        getSettingPanel()->setPluginIcon(p);
+        getSettingPanel()->setPluginIcon(isSvg ? ThemedIcon::icon(iconPath, size) : QIcon(p), size);
     }
 
     const NodeShape& tileShape = nodeShape();
@@ -6994,8 +6999,16 @@ NodeGui::setPluginIDAndVersion(const std::list<std::string>& /*grouping*/,
     createPluginIconItems(tileShape);
 
     if (_pluginIcon) {
-        const QString iconPath = QString::fromUtf8(pluginIconFilePath.c_str());
-        if (!ThemedIcon::isSvgPath(iconPath) || !_pluginIcon->setSvgIcon(iconPath, size)) {
+        if (isSvg) {
+            if (!_pluginIcon->setSvgIcon(iconPath, size)) {
+                _pluginIcon->hide();
+                if (_pluginIconFrame) {
+                    _pluginIconFrame->hide();
+                }
+
+                return;
+            }
+        } else {
             _pluginIcon->clearSvgIcon();
             _pluginIcon->setPixmap(p);
         }

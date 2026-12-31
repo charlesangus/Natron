@@ -14,7 +14,6 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 
 **Out:**
 - Cycles: it keeps converting into the scene_linear of the OCIO config Natron exports (user, 2026-12-31: with the OCIO env var set, the project should be using that config too).
-- Cycles textures, sky and other colour paths that use Cycles' own `scene_linear` (LiveTextureSceneIndex.cpp ~509-510): a new stub, "Cycles Colour Config Follows The Project", if Q1 = A.
 - Other Planck/temperature colours (lights, white balance).
 
 **Edge cases:**

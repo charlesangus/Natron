@@ -37,28 +37,29 @@ References and code (origin/main cd500e4239, 2026-12-26):
 
 - 2026-12-26 — Two nodes, one per data kind, as the source has (user: one node per tool).
 - 2026-12-26 — Camera frame aspect follows GeoUVProject's camera projection, so both agree on what is in frame (planner).
+- 2026-12-31 — All tasks implemented in a83b588b9b on milestone/m1115-frustum-culling (unbuilt; verified in the combined F48 gate). Deviations: neither node has a Format/Fit control, both fit the camera to the project default format with Fill (as USDProjectUV); Points mode also deletes primitives using a culled point (as GeoDelete); a packed primitive is judged by its first point; USDFrustumCull follows USDSetAttribute/USDProjectUV for authoring since no node writes invisibleIds yet; USDFrustumCull fails with no camera in the scene. Risk: the GUI script's through-the-camera equality assumes the viewer frames the camera like the nodes (Padding 0.3 margin).
 
 ## Phase 1115.1: Nodes
 
-- [ ] M1115.P1.T1 — Shared frustum test
+- [x] M1115.P1.T1 — Shared frustum test
   - files: `Engine/Geo/FrustumCullTest.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/FrustumCullTest_Test.cpp` (new)
   - approach: a USD-free struct built from camera-to-world and camera-to-frame matrices plus Padding, Back Offset, limit mode and distances, with `bool culled(position)`. Falloff randomness hashes the position's bits through `geoRandomBits`.
   - verify: gtests: points inside, outside each edge, and behind the camera; Padding 0.1 keeps a point 5% outside; Back Offset 1 keeps a point just beside the lens; Falloff at the midpoint culls 50% ± 2% of 10k points and gives the same answer every run; an orthographic camera works.
   - size: M
 
-- [ ] M1115.P1.T2 — GeoFrustumCull node
+- [x] M1115.P1.T2 — GeoFrustumCull node
   - files: `Engine/Nodes/Geometry/GeoFrustumCull.{h,cpp,reg.inc}` (new), `Engine/Nodes/Geometry/docs/GeoFrustumCull.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoFrustumCull_Test.cpp` (new)
   - approach: the camera input and path menu as GeoUVProject has them. Points mode deletes the culled points of the group. Primitives mode sets `viewportlod` to Hidden on packed primitives whose anchor point is culled and leaves the others' value alone.
   - verify: gtests: a 100×100 point grid and a known camera keep exactly the points an independent projection finds in frame; Primitives keeps the primitive count and hides the expected ones; moving the camera to another frame changes the result; a missing camera errors.
   - size: M
 
-- [ ] M1115.P1.T3 — USDFrustumCull node
+- [x] M1115.P1.T3 — USDFrustumCull node
   - files: `Engine/Nodes/Scene/USDFrustumCull.{h,cpp,reg.inc}` (new), `Engine/Nodes/Scene/docs/USDFrustumCull.md` (new), `Engine/CMakeLists.txt`, `Tests/USDFrustumCull_Test.cpp` (new)
   - approach: for each matched instancer, transform `positions` by its local-to-world and test them. Author `invisibleIds` as the union of the input's and the culled ids: one default value when neither camera nor instancer varies, else a sample per sample frame.
   - verify: gtests: culled ids match T1 on the same points; authored `ids` are honoured; ids already invisible stay so; an animated camera gives different samples on two frames; a static setup authors no time samples.
   - size: M
 
-- [ ] M1115.P1.T4 — Viewer check and parameter audit
+- [x] M1115.P1.T4 — Viewer check and parameter audit
   - files: `Tests/gui/m1115_frustum_cull.py` (new); audit report in the PR body
   - approach: Xvfb script: scatter boxes on a large grid, cull with a camera through each node, view from outside the camera so the frustum shape is visible, and confirm that looking through the camera gives the same image with the node on and off. Tabulate every parameter in Scope In against the knob, default and behaviour.
   - verify: the script passes with one captioned screenshot per node; the table has no unexplained gap.

@@ -40,6 +40,7 @@
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Project.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoLayer.h"
@@ -196,6 +197,9 @@ Node::swapIdentity(const NodePtr& a,
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
     if (project) {
         project->onNodeIdsSwapped(a, b);
+    }
+    if (CurveNetExports* const exports = app ? app->getCurveNetExports() : nullptr) {
+        exports->onIdentitySwapped(a, b);
     }
     b->setOrigin(aOriginTemplate, aOriginNode);
     a->setOrigin(bOriginTemplate, bOriginNode);

@@ -134,6 +134,9 @@ NodePtr findNodeByPath(const NodePtr& reader, const std::string& text);
  **/
 bool reachNode(const NodePtr& reader, const NodePtr& node, std::string* nodePath, bool* projectOnly);
 
+/// Whether node, or a group around it, is deleted or being destroyed.
+bool isDeleted(NodePtr node);
+
 /// text, a node path as findNodeByPath() reads it, rewritten to name node again, or text when it cannot.
 std::string followNodeRename(const NodePtr& reader, const std::string& text, const NodePtr& node);
 
@@ -192,6 +195,17 @@ bool isStale(const std::vector<CurveNetKnobPath>& paths);
 std::string followRenames(const NodePtr& reader,
                           const std::string& text,
                           const std::vector<CurveNetKnobPath>& paths);
+
+/**
+ * @brief text, which paths were resolved from, with each path found on a deleted node rewritten
+ * to name the same parameter of the node standIns pairs it with, when that one is not deleted:
+ * the copy Group From Selection or ungrouping puts in place of the node, or the original that
+ * undoing it puts back.
+ **/
+std::string followStandIns(const NodePtr& reader,
+                           const std::string& text,
+                           const std::vector<CurveNetKnobPath>& paths,
+                           const std::vector<std::pair<NodePtr, NodePtr>>& standIns);
 } // namespace CurveNetKnobPaths
 
 NATRON_NAMESPACE_EXIT

@@ -207,6 +207,33 @@ public:
      **/
     Subscription subscribe(const Callback& callback) WARN_UNUSED_RETURN;
 
+    /// Pairs of a node and the node that now stands in for it, each pair both ways.
+    typedef std::vector<std::pair<NodePtr, NodePtr>> StandIns;
+
+    /// May call back into the registry, subscribe and drop subscriptions.
+    typedef std::function<void(const StandIns& standIns)> NodesCallback;
+
+    /// Keeps a nodes callback registered. It may outlive the registry.
+    typedef std::shared_ptr<const NodesCallback> NodesSubscription;
+
+    /**
+     * @brief Calls callback, on the next turn of the event loop, after any node was made, put
+     * back or renamed, or swapped identities, for as long as the returned object is kept. An
+     * export naming nodes by text then finds them again: a deleted target's name may have been
+     * given to a new node. standIns holds the pairs onIdentitySwapped() was told of since the
+     * last call.
+     **/
+    NodesSubscription subscribeNodes(const NodesCallback& callback) WARN_UNUSED_RETURN;
+
+    /// A node was made, put back or renamed.
+    void onNodesChanged();
+
+    /**
+     * @brief a and b swapped identities (Node::swapIdentity()): a copy that Group From Selection
+     * or ungrouping makes stands in for its original, and the original for it on undo.
+     **/
+    void onIdentitySwapped(const NodePtr& a, const NodePtr& b);
+
 private:
     typedef CurveNetExportTarget::Identity Dimension;
 
@@ -240,6 +267,7 @@ private:
     void showMessage(Exporter* exporter, MessageTypeEnum type, const std::string& message);
     void clearOverride(const Installed& installed);
     void notify();
+    void notifyNodes();
 
     AppInstance* const _app;
     std::map<const Node*, std::unique_ptr<Exporter>> _exporters;
@@ -248,6 +276,9 @@ private:
     bool _due = false;
     bool _drivenChanged = false;
     std::vector<std::weak_ptr<const Callback>> _callbacks;
+    std::vector<std::weak_ptr<const NodesCallback>> _nodesCallbacks;
+    std::vector<std::pair<NodeWPtr, NodeWPtr>> _swapped;
+    bool _nodesScheduled = false;
 
     // Receives what is connected and queued, so that nothing arrives once this is destroyed.
     QObject _context;

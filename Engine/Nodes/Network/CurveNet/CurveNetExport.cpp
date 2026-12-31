@@ -192,6 +192,25 @@ CurveNetExport::initializeKnobs()
     if (KnobHelper* const targets = dynamic_cast<KnobHelper*>(getAttributeKnob(kCurveNetExportParamTargets).get())) {
         targets->setReadDependencies(0, std::vector<std::pair<KnobIPtr, int>>());
     }
+    const AppInstancePtr app = getApp();
+    if (CurveNetExports* const exports = app ? app->getCurveNetExports() : nullptr) {
+        _nodesSubscription = exports->subscribeNodes([this](const CurveNetExports::StandIns& standIns) {
+            onNodesChanged(standIns);
+        });
+    }
+}
+
+void
+CurveNetExport::onNodesChanged(const CurveNetExports::StandIns& standIns)
+{
+    if (!isMainThread() || !isProjectOpen() || CurveNetKnobPaths::isDeleted(getNode())) {
+        return;
+    }
+    if (!standIns.empty()) {
+        followRenames(standIns);
+    }
+    // A path naming a deleted node, or nothing yet, finds a node made or put back under its name.
+    refresh();
 }
 
 bool
@@ -392,7 +411,7 @@ CurveNetExport::refresh()
 }
 
 void
-CurveNetExport::followRenames()
+CurveNetExport::followRenames(const CurveNetExports::StandIns& standIns)
 {
     const KnobIPtr knob = getAttributeKnob(kCurveNetExportParamTargets);
     KnobStringBase* const targets = dynamic_cast<KnobStringBase*>(knob.get());
@@ -401,7 +420,7 @@ CurveNetExport::followRenames()
     if (!targets || knob->getMaster(0).second || CurveNetKnobPaths::hasExpressionInChain(knob) || !readText(kCurveNetExportParamTargets, &text, &error) || (text != _text)) {
         return;
     }
-    text = CurveNetKnobPaths::followRenames(getNode(), text, _paths);
+    text = standIns.empty() ? CurveNetKnobPaths::followRenames(getNode(), text, _paths) : CurveNetKnobPaths::followStandIns(getNode(), text, _paths, standIns);
     if (text != _text) {
         targets->setValue(text);
     }

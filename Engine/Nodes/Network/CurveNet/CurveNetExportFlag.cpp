@@ -180,6 +180,12 @@ Follower::Follower(const NodePtr& node)
     if (KnobHelper* const helper = dynamic_cast<KnobHelper*>(prefix.get())) {
         helper->setReadDependencies(0, std::vector<std::pair<KnobIPtr, int>>());
     }
+    const AppInstancePtr app = prefix ? node->getApp() : AppInstancePtr();
+    if (CurveNetExports* const exports = app ? app->getCurveNetExports() : nullptr) {
+        _nodesSubscription = exports->subscribeNodes([this](const CurveNetExports::StandIns& standIns) {
+            onNodesChanged(standIns);
+        });
+    }
 }
 
 Follower::~Follower()
@@ -296,12 +302,34 @@ Follower::follow(const NodePtr& target)
 }
 
 void
-Follower::followRename()
+Follower::onNodesChanged(const CurveNetExports::StandIns& standIns)
+{
+    const NodePtr node = _node.lock();
+    if (!node || !onMainThread() || !isProjectOpen(node) || CurveNetKnobPaths::isDeleted(node)) {
+        return;
+    }
+    const NodePtr found = _found.lock();
+    if (found && CurveNetKnobPaths::isDeleted(found)) {
+        for (const std::pair<NodePtr, NodePtr>& standIn : standIns) {
+            if ((standIn.first == found) && !CurveNetKnobPaths::isDeleted(standIn.second)) {
+                followRename(standIn.second);
+                break;
+            }
+        }
+    }
+    // A node given the name the text holds, made or put back, is what the text names now.
+    resolve();
+    if (_found.lock() != found) {
+        refresh();
+    }
+}
+
+void
+Follower::followRename(const NodePtr& found)
 {
     const KnobIPtr knob = _prefix.lock();
     KnobString* const prefix = dynamic_cast<KnobString*>(knob.get());
     const NodePtr node = _node.lock();
-    const NodePtr found = _found.lock();
     if (!prefix || !node || !found || knob->getMaster(0).second || CurveNetKnobPaths::hasExpressionInChain(knob)) {
         return;
     }
@@ -322,7 +350,7 @@ Follower::onTargetChanged(bool renamed)
         return;
     }
     if (renamed) {
-        followRename();
+        followRename(_found.lock());
     }
     refresh();
 }

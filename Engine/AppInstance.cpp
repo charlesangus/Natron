@@ -3725,6 +3725,10 @@ AppInstance::recheckInvalidExpressionsInternal(const std::set<std::string>* name
     if (getProject()->isProjectClosing()) {
         return;
     }
+    // Every node made, put back or renamed comes through here.
+    if (CurveNetExports* const exports = getCurveNetExports()) {
+        exports->onNodesChanged();
+    }
     std::vector<std::pair<const KnobI*, KnobIPtr>> knobs;
     {
         QMutexLocker k(&_imp->invalidExprKnobsMutex);

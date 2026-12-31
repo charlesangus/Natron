@@ -63,8 +63,10 @@ NATRON_NAMESPACE_ENTER
  *
  * Export Prefix follows renames of the node it names and of the groups around that node, whether
  * Export is on or off, unless it is linked or has an expression. It is not rewritten while it
- * names nothing, and a deleted node is followed again when its deletion is undone. A paste or a
- * duplicate of the node with the node it names makes the copy name the pasted copy.
+ * names nothing, and a deleted node is followed again when its deletion is undone. A node later
+ * made, pasted or renamed under the name it holds is bound with no edit. Group From Selection or
+ * ungrouping of the node it names rewrites it to name the copy that stands in for that node. A
+ * paste or a duplicate of the node with the node it names makes the copy name the pasted copy.
  **/
 namespace CurveNetExportFlag {
 /// The three attributes, for a layout's Curve page.
@@ -105,14 +107,16 @@ public:
 private:
     void resolve();
     void follow(const NodePtr& target);
-    void followRename();
+    void followRename(const NodePtr& found);
     void onTargetChanged(bool renamed);
+    void onNodesChanged(const CurveNetExports::StandIns& standIns);
 
     NodeWPtr _node;
     KnobIWPtr _prefix;
     std::unique_ptr<QObject> _context;
     std::vector<QMetaObject::Connection> _knobConnections;
     std::vector<QMetaObject::Connection> _targetConnections;
+    CurveNetExports::NodesSubscription _nodesSubscription;
 
     // The node found, kept while the text it was found from finds nothing.
     NodeWPtr _found;

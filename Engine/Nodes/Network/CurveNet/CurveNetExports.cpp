@@ -508,6 +508,7 @@ CurveNetExports::clear()
     }
     _installed.clear();
     _due = false;
+    _swapped.clear();
     notify();
 }
 
@@ -889,6 +890,68 @@ CurveNetExports::subscribe(const Callback& callback)
     _callbacks.push_back(subscription);
 
     return subscription;
+}
+
+CurveNetExports::NodesSubscription
+CurveNetExports::subscribeNodes(const NodesCallback& callback)
+{
+    if (!callback || !onMainThread()) {
+        return NodesSubscription();
+    }
+    _nodesCallbacks.erase(std::remove_if(_nodesCallbacks.begin(), _nodesCallbacks.end(), [](const std::weak_ptr<const NodesCallback>& weak) { return weak.expired(); }), _nodesCallbacks.end());
+    const NodesSubscription subscription = std::make_shared<const NodesCallback>(callback);
+    _nodesCallbacks.push_back(subscription);
+
+    return subscription;
+}
+
+void
+CurveNetExports::onNodesChanged()
+{
+    if (_nodesScheduled || !onMainThread()) {
+        return;
+    }
+    _nodesScheduled = true;
+    QMetaObject::invokeMethod(&_context, [this]() { notifyNodes(); }, Qt::QueuedConnection);
+}
+
+void
+CurveNetExports::onIdentitySwapped(const NodePtr& a,
+                                   const NodePtr& b)
+{
+    if (!a || !b || !onMainThread()) {
+        return;
+    }
+    _swapped.push_back(std::make_pair(NodeWPtr(a), NodeWPtr(b)));
+    onNodesChanged();
+}
+
+void
+CurveNetExports::notifyNodes()
+{
+    _nodesScheduled = false;
+    std::vector<std::pair<NodeWPtr, NodeWPtr>> swapped;
+    swapped.swap(_swapped);
+    const ProjectPtr project = _app ? _app->getProject() : ProjectPtr();
+    if (!project || project->isProjectClosing()) {
+        return;
+    }
+    StandIns standIns;
+    for (const std::pair<NodeWPtr, NodeWPtr>& pair : swapped) {
+        const NodePtr a = pair.first.lock();
+        const NodePtr b = pair.second.lock();
+        if (a && b) {
+            standIns.push_back(std::make_pair(a, b));
+            standIns.push_back(std::make_pair(b, a));
+        }
+    }
+    // A callback may subscribe or drop subscriptions.
+    const std::vector<std::weak_ptr<const NodesCallback>> callbacks = _nodesCallbacks;
+    for (const std::weak_ptr<const NodesCallback>& weak : callbacks) {
+        if (const NodesSubscription callback = weak.lock()) {
+            (*callback)(standIns);
+        }
+    }
 }
 
 NATRON_NAMESPACE_EXIT

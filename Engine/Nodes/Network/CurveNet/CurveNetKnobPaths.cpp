@@ -304,17 +304,33 @@ reachNode(const NodePtr& reader,
         return true;
     }
 
-    // A node does not move between groups, so the same number of names still reaches it, unless a
-    // nearer node has them now.
+    // After a rename the same number of names still reaches the node, unless a nearer node has
+    // them now. A node that stands in for another may be deeper in groups and need more.
     const std::vector<std::string> names = splitPath(node->getFullyQualifiedName());
-    const std::size_t depth = std::min(splitPath(*nodePath).size(), names.size());
-    *nodePath = joinPath(names, names.size() - depth, names.size());
-    if (findNode(reader, *nodePath, *projectOnly) != node) {
-        *nodePath = joinPath(names, 0, names.size());
-        *projectOnly = true;
+    for (std::size_t depth = std::min(splitPath(*nodePath).size(), names.size()); depth <= names.size(); ++depth) {
+        const std::string candidate = joinPath(names, names.size() - depth, names.size());
+        if (findNode(reader, candidate, *projectOnly) == node) {
+            *nodePath = candidate;
+
+            return true;
+        }
     }
+    *nodePath = joinPath(names, 0, names.size());
+    *projectOnly = true;
 
     return findNode(reader, *nodePath, *projectOnly) == node;
+}
+
+bool
+isDeleted(NodePtr node)
+{
+    for (; node; node = enclosingGroup(*node)) {
+        if (!node->isActivated() || node->isBeingDestroyed()) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 std::string
@@ -684,6 +700,49 @@ followRenames(const NodePtr& reader,
     }
 
     return ret;
+}
+
+std::string
+followStandIns(const NodePtr& reader,
+               const std::string& text,
+               const std::vector<CurveNetKnobPath>& paths,
+               const std::vector<std::pair<NodePtr, NodePtr>>& standIns)
+{
+    // Each path found on a deleted node is taken as found on its stand-in, by the same names.
+    std::vector<CurveNetKnobPath> moved = paths;
+    bool any = false;
+    for (CurveNetKnobPath& path : moved) {
+        const NodePtr node = path.foundNode.lock();
+        NodePtr standIn;
+        if (node && isDeleted(node)) {
+            for (const std::pair<NodePtr, NodePtr>& pair : standIns) {
+                if ((pair.first == node) && pair.second && !isDeleted(pair.second)) {
+                    standIn = pair.second;
+                    break;
+                }
+            }
+        }
+        std::shared_ptr<KnobItemOwner> item;
+        if (standIn && !path.item.empty()) {
+            item = findItem(*standIn, splitPath(path.item));
+        }
+        const KnobIPtr knob = path.found.empty() ? KnobIPtr() : path.found.front().first.lock();
+        const KnobIPtr standInKnob = (standIn && knob) ? knobByName(*standIn, item, knob->getName()) : KnobIPtr();
+        if (!standIn || (!path.item.empty() && !item) || (knob && !standInKnob)) {
+            path.foundNode.reset();
+            continue;
+        }
+        path.foundNode = standIn;
+        path.foundItem = item;
+        path.found.clear();
+        if (standInKnob) {
+            path.found.push_back(std::make_pair(KnobIWPtr(standInKnob), 0));
+        }
+        path.error.clear();
+        any = true;
+    }
+
+    return any ? followRenames(reader, text, moved) : text;
 }
 } // namespace CurveNetKnobPaths
 

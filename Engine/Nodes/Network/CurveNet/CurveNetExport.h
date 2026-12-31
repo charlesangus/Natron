@@ -104,7 +104,8 @@ protected:
 private:
     void resolve(const std::set<const KnobI*>& ignored = std::set<const KnobI*>());
     void refresh();
-    void followRenames();
+    void followRenames(const CurveNetExports::StandIns& standIns = CurveNetExports::StandIns());
+    void onNodesChanged(const CurveNetExports::StandIns& standIns);
     void registerBinding();
     void watchShapes();
     bool isProjectOpen() const;
@@ -114,6 +115,7 @@ private:
     std::string _textError;
     std::vector<CurveNetKnobPath> _paths;
     std::vector<QMetaObject::Connection> _shapeConnections;
+    CurveNetExports::NodesSubscription _nodesSubscription;
 };
 
 void registerCurveNetExportPlugin();

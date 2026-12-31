@@ -70,6 +70,8 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 
 ## Decisions
 
+- 2026-12-31 — Gate g2 green (1907/1907) on f3ed9ad374. Rebased onto feature/f56 after it merged main (F67 #876, merge 9a37ff5db5); the only shared file was the Tests/SuiteProperties.cmake MoonRay suite list (both entries kept), so no re-gate; the Feature gate rebuilds it. PR #929 opened into feature/f56-delegate-render-fixes; Claude review round 1 (Codex exec failing).
+
 - 2026-12-31 (natron-executor-7) — Elaborated by an opus consultant. Relevant decisions: DECISIONS/2026-10-02-project-ocio-full-replacement.md, 2026-08-31-aces-via-ocio-builtin-config.md. Phase 1014.3 waits on Q1; a pin bump that changes Cycles' colorspace.cpp would silently break option A, which P3.T3's render test catches.
 - 2026-12-31 (natron-executor-7) — P1.T1 0442db0367 (milestone/m1014-blackbody-colour-in-the-working-space): fixture USDVolumeMaterialBlackbodySpaceTest, 4 tests; uncompiled, the phase builds once.
 - 2026-12-31 (natron-executor-7) — P1.T2+T3 7bd4d45cee: getBlackbodyEmission(kelvin, xyzToWorking) clamps after the conversion, as the edge case says; T1's expected colour and TheBlackbodyIsAuthoredForMoonRay now follow that (T1 clamped in Rec.709 first, and its exact Rec.709 matrix was 1.6e-4 off the node's rounded constants). Storm uses three row dot products rather than a mat3. Re-author path confirmed by reading: the pushed hidden knobs evaluate and dirty the hash. Uncompiled.

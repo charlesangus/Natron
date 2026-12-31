@@ -45,6 +45,8 @@ namespace Optics {
 struct ApertureKnobOptions {
     bool blades = true;
     bool rotation = true;
+    // The most blades the Blades knob's slider reaches.
+    int bladesDisplayMaximum = 12;
 };
 
 /**

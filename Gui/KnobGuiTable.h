@@ -223,6 +223,26 @@ private:
     KnobRenderVarsWPtr _knob;
 };
 
+class KnobGuiCoatings
+    : public KnobGuiTable {
+public:
+    static KnobGui* BuildKnobGui(KnobIPtr knob,
+                                 KnobGuiContainerI* container)
+    {
+        return new KnobGuiCoatings(knob, container);
+    }
+
+    KnobGuiCoatings(KnobIPtr knob,
+                    KnobGuiContainerI* container);
+
+    virtual ~KnobGuiCoatings() OVERRIDE;
+
+    virtual KnobIPtr getKnob() const OVERRIDE FINAL;
+
+private:
+    KnobCoatingsWPtr _knob;
+};
+
 class KnobGuiAttributeRules
     : public KnobGuiTable {
 public:

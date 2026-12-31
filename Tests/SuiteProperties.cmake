@@ -30,6 +30,9 @@ set(_natron_serial_suites
     StagedImageEffectTiming
     BezierEditScalingTiming
     AiAbortTiming
+    # Aborts once the first of its lights is traced, which takes about 20 s alone in debug and over
+    # a minute beside other suites.
+    NativeLensFlareTiming
     # Its abort test bounds how long a cancelled OpenVINO run takes to stop.
     OpenVinoBackendTest
     # Its abort tests bound how long a cancelled ncnn run takes to stop.
@@ -207,6 +210,15 @@ set(_natron_long_suite_timeouts
     # The default 300 s for the other cases, plus the MoonRay stall case's own watchdog limit of
     # about 1100 s, the sum of its staged waits, so that a slow wait fails that case, not the suite.
     ProgressiveRenderTest 1500
+    # Debug: about 180 to 240 s on a quiet runner and over 300 s beside the heavier lens suites.
+    NativeLensCorrectNoiseTilesTest 900
+    NativeLensCorrectNoiseAspectTilesTest 900
+    NativeLensCorrectNoiseProjectionTilesTest 900
+    # Debug: about 298 s for its 32 cases on a CI runner, the anamorphic and per-plane renders taking 18 to 74 s each.
+    NativeLensFlareTest 900
+    # Debug: 74 s and 141 s alone on a CI runner, past 300 s when the shard is loaded.
+    LensFlareGpu 900
+    LensFlareGpuRegionTest 900
     # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
     Backends/NatronUtilityReflect 900
     # Debug in the loaded four-way run: about 165 s, from the llvmpipe pipelines each case compiles.

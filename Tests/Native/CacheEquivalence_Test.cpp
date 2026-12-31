@@ -1764,6 +1764,7 @@ protected:
 
             return;
         }
+        applyBaseState(node);
         for (int i = 0; i < node->getNInputs(); ++i) {
             ignore_result(node->connectInput(source, i));
         }

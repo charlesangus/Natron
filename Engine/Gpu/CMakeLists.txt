@@ -50,6 +50,8 @@ add_library(NatronGpu STATIC
     GpuBlur.cpp
     GpuAperture.cpp
     GpuDownscale.cpp
+    GpuFft.cpp
+    GpuLensFlare.cpp
     GpuMorphology.cpp
     GpuResample.cpp
     GpuWrap.cpp

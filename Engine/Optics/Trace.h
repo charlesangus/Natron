@@ -4,7 +4,7 @@
  *
  * Natron is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * Natron is distributed in the hope that it will be useful,
@@ -13,7 +13,7 @@
  * GNU General Public License for more details.
  *
  * You should have received a copy of the GNU General Public License
- * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-3.0.html>
  * ***** END LICENSE BLOCK ***** */
 
 #ifndef NATRON_ENGINE_OPTICS_TRACE_H
@@ -130,6 +130,9 @@ namespace Optics {
 
         TraceResult traceSequential(const Ray& ray, int wavelengthIndex) const;
         TraceResult traceGhost(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2) const;
+        // traceGhost, also appending to path the ray's start, every surface it hit in order and, when
+        // it reached it, its point on the image plane.
+        TraceResult traceGhostPath(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2, std::vector<Vec3>* path) const;
 
     private:
         Prescription _lens;
@@ -142,7 +145,7 @@ namespace Optics {
         double _imagePlaneZ = 0.;
         bool _useAspheric = true;
 
-        TraceResult trace(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2) const;
+        TraceResult trace(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2, std::vector<Vec3>* path = nullptr) const;
     };
 
 } // namespace Optics

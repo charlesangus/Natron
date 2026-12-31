@@ -4094,6 +4094,12 @@ EffectInstance::Implementation::tiledRenderingFunctor(const RectToRender& rectTo
     }
 } // EffectInstance::tiledRenderingFunctor
 
+static bool
+hostPlansPlanes(const EffectInstance& effect)
+{
+    return !effect.isMultiPlanar() || effect.hostPlansMultiPlanarLayers();
+}
+
 std::bitset<4>
 EffectInstance::processChannelsForPlane(const ProcessChannelsPerPlaneMap& perPlane,
                                         const ImageLayerDesc& plane,
@@ -4238,6 +4244,9 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
     RenderActionArgs actionArgs;
     actionArgs.byPassCache = byPassCache;
     actionArgs.processChannels = processChannels;
+    if (_publicInterface->isMultiPlanar() && _publicInterface->hostPlansMultiPlanarLayers()) {
+        actionArgs.processChannelsPerPlane = layers.processChannelsPerPlane;
+    }
     actionArgs.mappedScale = RenderScale::fromMipmapLevel(firstLayer.renderMappedImage->getMipmapLevel());
     assert(isSupportedRenderScale(_publicInterface->supportsRenderScaleMaybe(), actionArgs.mappedScale));
     actionArgs.originalScale = RenderScale::fromMipmapLevel(mipmapLevel);
@@ -4246,6 +4255,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
 
     std::list<std::pair<ImageLayerDesc, ImagePtr>> tmpLayers;
     bool multiPlanar = _publicInterface->isMultiPlanar();
+    const bool planesInClipLayout = hostPlansPlanes(*_publicInterface);
 
     actionArgs.roi = renderMappedRectToRender;
 
@@ -4420,7 +4430,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
          * This is also needed if the plug-in does not support the number of components of the renderMappedImage
          */
         ImageLayerDesc prefComp;
-        if (multiPlanar) {
+        if (!planesInClipLayout) {
             prefComp = _publicInterface->getNode()->findClosestSupportedComponents( -1, it->second.renderMappedImage->getComponents() );
         } else {
             prefComp = outputClipPrefsComps;
@@ -7365,11 +7375,10 @@ EffectInstance::computeComponentsNeededAndProduced(double time,
         return;
     }
 
-    if ( !isMultiPlanar() ) {
+    if (hostPlansPlanes(*this)) {
         getComponentsNeededDefault(time, view, comps, passThroughLayers, passThroughTime, passThroughView, processChannels, processChannelsPerPlane, passThroughInputNb);
         return;
     }
-
 
     // call the getClipComponents action
 

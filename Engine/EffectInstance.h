@@ -1958,8 +1958,16 @@ public:
 
     bool getThreadLocalRotoPaintTreeNodes(NodesList* nodes) const;
 
-
     virtual bool isMultiPlanar() const
+    {
+        return false;
+    }
+
+    // A multi-planar effect that overrides this to true still has its planes and the channels of
+    // each planned from its host layer knob, like a non-multi-planar effect, and gets those
+    // per-plane channels in RenderActionArgs::processChannelsPerPlane. Every other multi-planar
+    // effect plans its own planes.
+    virtual bool hostPlansMultiPlanarLayers() const
     {
         return false;
     }
@@ -2080,6 +2088,9 @@ public:
         bool useOpenGL;
         EffectInstance::OpenGLContextEffectDataPtr glContextData;
         std::bitset<4> processChannels;
+        // The channels processed on each output plane, filled only for an effect whose
+        // hostPlansMultiPlanarLayers() is true; a plane missing from it takes processChannels.
+        ProcessChannelsPerPlaneMap processChannelsPerPlane;
     };
 
     // A deep input is fetched once per time getFramesNeeded() asked for, so an input's deep
@@ -4183,6 +4194,13 @@ public:
     }
 
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& /*serialization*/) { }
+
+    /**
+     * @brief Called before a preset or pasted node settings are applied to this existing effect,
+     * before its knobs are reset, to create or delete the knobs it makes at run time so that the
+     * serialization's values have knobs to be restored into.
+     **/
+    virtual void onPresetAboutToBeApplied(const Serialization::NodeSerialization& /*serialization*/) { }
 
     virtual void onKnobsLoaded() {}
 

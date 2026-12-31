@@ -67,6 +67,7 @@ case "${1:-}" in
             ':(exclude)libs/VulkanMemoryAllocator/' \
             ':(exclude)libs/SPIRV-Reflect/' \
             ':(exclude)libs/xxhash/' \
+            ':(exclude)libs/pocketfft/' \
             ':(exclude)libs/nanovdb/' \
             ':(exclude)libs/CDT/' \
             ':(exclude)libs/mikktspace/' \

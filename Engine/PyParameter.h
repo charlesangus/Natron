@@ -1254,6 +1254,30 @@ public:
     void removeRow(int index);
 };
 
+/////////////////CoatingsParam
+
+class CoatingsParam
+    : public StringParamBase {
+    KnobCoatingsWPtr _tKnob;
+
+public:
+    CoatingsParam(const KnobCoatingsPtr& knob);
+
+    virtual ~CoatingsParam();
+
+    /**
+     * @brief One [surface, wavelength, ior] row per coatable surface of the lens.
+     **/
+    void getTable(std::list<std::vector<std::string>>* table) const;
+
+    /**
+     * @brief Replaces the wavelengths and refractive indices. The lens sets the rows, so table
+     * must hold the same surfaces in the same order; raises ValueError otherwise, or when a
+     * wavelength or refractive index is not a number.
+     **/
+    void setTable(const std::list<std::vector<std::string>>& table);
+};
+
 /////////////////ChannelSetParam
 
 class ChannelSetParam

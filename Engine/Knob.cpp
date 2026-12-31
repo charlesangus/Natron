@@ -7374,6 +7374,7 @@ KnobHelper::createDuplicateOnHolder(KnobHolder* otherHolder,
     KnobPath* isPath = dynamic_cast<KnobPath*>(this);
     KnobLayers* isLayers = dynamic_cast<KnobLayers*>(this);
     KnobRenderVars* isRenderVars = dynamic_cast<KnobRenderVars*>(this);
+    KnobCoatings* isCoatings = dynamic_cast<KnobCoatings*>(this);
     KnobChannelSet* isChannelSet = dynamic_cast<KnobChannelSet*>(this);
     KnobLayerSelect* isLayerSelect = dynamic_cast<KnobLayerSelect*>(this);
     KnobChannelSelect* isChannelSelect = dynamic_cast<KnobChannelSelect*>(this);
@@ -7479,6 +7480,10 @@ KnobHelper::createDuplicateOnHolder(KnobHolder* otherHolder,
         output = newKnob;
     } else if (isRenderVars) {
         KnobRenderVarsPtr newKnob = AppManager::createKnob<KnobRenderVars>(otherHolder, newLabel, getDimension(), false);
+        newKnob->setAsUserKnob(isUserKnob);
+        output = newKnob;
+    } else if (isCoatings) {
+        KnobCoatingsPtr newKnob = AppManager::createKnob<KnobCoatings>(otherHolder, newLabel, getDimension(), false);
         newKnob->setAsUserKnob(isUserKnob);
         output = newKnob;
     } else if (isChannelSet) {

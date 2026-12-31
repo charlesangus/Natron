@@ -177,6 +177,18 @@ LensDistortion tde4_focal_length_cm reason: the name is the 3DEqualizer lens mod
 LensDistortion tde4_lens_center_offset_x_cm reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
 LensDistortion tde4_lens_center_offset_y_cm reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
 LensDistortion tde4_pixel_aspect reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensFlare NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+LensFlare NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+LensFlare NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+LensFlare light1 reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
+LensFlare light1Enabled reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
+LensFlare light1Illuminant reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
+LensFlare light1Intensity reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
+LensFlare light1Position reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
+LensFlare light1Tint reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
+LensFlare removeLight1 reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
+LensFlare usdIntensityScale reason: a script name starts lower-case, so its leading acronym is written usd, while the label spells the acronym upper-case: USD
+LensFlare usdLights reason: a script name starts lower-case, so its leading acronym is written usd, while the label spells the acronym upper-case: USD
 Median enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 Merge enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 Multiply enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label

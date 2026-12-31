@@ -51,6 +51,11 @@ file(GLOB NatronEngineAi_HEADERS Ai/*.h)
 file(GLOB NatronEngineAi_SOURCES Ai/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineAi_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineAi_SOURCES})
+# Engine/Fft/ is the 2-D FFT on the CPU and the GPU.
+file(GLOB NatronEngineFft_HEADERS Fft/*.h)
+file(GLOB NatronEngineFft_SOURCES Fft/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineFft_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineFft_SOURCES})
 # Engine/LiveSession/ is the live multi-user session transport.
 file(GLOB NatronEngineLiveSession_HEADERS LiveSession/*.h)
 file(GLOB NatronEngineLiveSession_SOURCES LiveSession/*.cpp)
@@ -98,6 +103,8 @@ file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometr
 set_source_files_properties(${NatronEngineGeometry_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # Releases the Python lock only if its caller holds it, which the limited API cannot ask.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# LensFlare reads its lights and camera off a USD stage here, keeping LensFlare.cpp free of USD.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Generator/LensFlareUsdLights.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # The segmentation prompt encodings must match their float32 reference bit for bit, and a fused
 # multiply-add moves click-disk edges. GCC ignores #pragma STDC FP_CONTRACT and, in the gnu++
 # dialect CMake picks, contracts across statements, so only the flag holds.
@@ -503,6 +510,8 @@ target_include_directories(NatronEngine
         # ncnn's exported target only adds include/ncnn, and the sources include <ncnn/...>.
         ${NATRON_NCNN_ROOT}/include
 )
+# Vendored upstream code, kept byte-identical, so its warnings are not ours to fix.
+target_include_directories(NatronEngine SYSTEM PRIVATE ../libs/pocketfft)
 if(NATRON_GPU)
     target_compile_definitions(NatronEngine PUBLIC NATRON_HAVE_GPU=1)
 endif()

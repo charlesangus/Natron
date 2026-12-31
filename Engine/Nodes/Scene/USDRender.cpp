@@ -2592,39 +2592,6 @@ struct USDRender::RenderSetup {
 };
 
 namespace {
-// The fit that does what an aspectRatioConformPolicy asks, false with the policy's fallback if
-// none does.
-bool
-fitModeForPolicy(const PXR_NS::TfToken& policy,
-                 HydraRender::FitModeEnum* fit)
-{
-    *fit = HydraRender::eFitModeExpand;
-    if (policy.IsEmpty() || (policy == PXR_NS::UsdRenderTokens->expandAperture)) {
-        return true;
-    }
-    if (policy == PXR_NS::UsdRenderTokens->cropAperture) {
-        *fit = HydraRender::eFitModeFill;
-
-        return true;
-    }
-    // The aperture's width moves to the image's aspect, its height kept.
-    if (policy == PXR_NS::UsdRenderTokens->adjustApertureWidth) {
-        *fit = HydraRender::eFitModeVertical;
-
-        return true;
-    }
-    if (policy == PXR_NS::UsdRenderTokens->adjustApertureHeight) {
-        *fit = HydraRender::eFitModeHorizontal;
-
-        return true;
-    }
-
-    // adjustPixelAspectRatio, or an unknown token.
-    return false;
-}
-} // anon namespace
-
-namespace {
 std::atomic<std::uint64_t> gRenderSetupReads { 0 };
 std::atomic<std::uint64_t> gRenderSetupReuses { 0 };
 std::atomic<std::uint64_t> gRenderSetupCameraReads { 0 };
@@ -3192,7 +3159,7 @@ USDRender::readRenderSetup(double time,
         return failWith(tr("The input scene has no camera to render through.").toStdString());
     }
     HydraRender::FitModeEnum fit = HydraRender::eFitModeExpand;
-    if (active.prim && !fitModeForPolicy(active.standard.aspectRatioConformPolicy, &fit)) {
+    if (active.prim && !HydraRender::fitModeForPolicy(active.standard.aspectRatioConformPolicy, &fit)) {
         addWarning(tr("The render settings prim at %1 asks for the %2 aspect ratio conform policy, which "
                       "the render does not do: the aperture is expanded instead (expandAperture).")
                        .arg(primPath)

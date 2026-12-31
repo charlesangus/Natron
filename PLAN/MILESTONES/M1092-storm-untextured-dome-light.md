@@ -28,7 +28,7 @@ Storm lights nothing with a dome light that has no texture file, so a scene lit 
   - verify: gtests on Storm: a white card under an untextured dome of intensity 1, 2 and exposure 1 matches the same dome with the test helper's white image within 1%; a UsdPreviewSurface under a coloured untextured dome is not black and takes the dome's hue; setting and clearing the texture live switches the level. All fail without the filter.
   - size: L
 
-- [ ] M1092.P1.T2 — Add the untextured dome to the renderer level tests and the docs
+- [x] M1092.P1.T2 — Add the untextured dome to the renderer level tests and the docs
   - files: `Tests/Scene/LightLevelsTestUtils.h` (`lightCases` ~302), `Tests/Scene/DelegateLightLevels_Test.cpp`, `Engine/Nodes/Scene/docs/USDLight.md`
   - approach: add an untextured dome case next to the textured ones, expected at the same analytic level for Storm, Cycles and MoonRay, and correct the helper's comment. Say in the docs that a dome with no file lights evenly in every renderer.
   - verify: `DelegateLightLevels` passes with the new case on every renderer in the image. A deviation in Cycles or MoonRay is pinned as a known factor and filed to the inbox.
@@ -39,3 +39,4 @@ Storm lights nothing with a dome light that has no texture file, so a scene lit 
 ## Decisions
 
 - 2026-12-30 (natron-executor-7) — T1 e429c69e3c: StormDomeLightFilter replaces every dome's texture file with a per-sample value (own file if it resolves, else a configure-generated 8x4 Radiance white at <exe>/../Resources/storm/whiteDome.hdr), so set/clear works live and a missing file counts as untextured. With camera visibility on, Storm draws the skydome texture without the light colour, so an untextured dome's background is white, exactly as a textured dome's shows its texture uncoloured; accepted as matching Storm's textured behaviour.
+- 2026-12-30 (natron-executor-7) — T2 269944d4f1: untextured dome cases (intensity 1 and 2) expect the textured level on Storm, Cycles and MoonRay, no factor pinned. MoonRay lights an empty filename white but a named missing file in the fatal colour, so the missing-file case is left out and filed as M1190 - MoonRay Missing Dome Texture.

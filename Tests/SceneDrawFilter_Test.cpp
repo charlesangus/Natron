@@ -4091,6 +4091,7 @@ TEST(SceneDisplayOverrideChecker, TheCheckerCopyReadsThreeComponentAndDoubleCoor
 TEST_F(SceneDrawFilterTest, AnInstancersMaskIsComposedOncePerChangeAndTheBudgetCountFollowsEachApply)
 {
     addPointInstancer(scene, { true, true, false, true });
+    scene->AddPrims({ { SdfPath("/World/other"), HdPrimTypeTokens->instancer, HdRetainedContainerDataSource::New(HdInstancerTopologySchema::GetSchemaToken(), HdInstancerTopologySchema::Builder().Build()) } });
     filter->setBudgetBound(true);
     SceneDrawFilter::Budget budget;
     budget.instances[SdfPath("/World/pi")] = { false, true, false, true };

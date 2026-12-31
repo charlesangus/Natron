@@ -25,25 +25,52 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <sstream>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/rect2i.h>
 #include <pxr/base/gf/vec2f.h>
+#include <pxr/base/gf/vec2i.h>
+#include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/base/vt/types.h>
+#include <pxr/imaging/cameraUtil/framing.h>
+#include <pxr/imaging/hd/aov.h>
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hdx/tokens.h>
 #include <pxr/imaging/hio/types.h>
+#include <pxr/imaging/pxOsd/meshTopology.h>
+#include <pxr/imaging/pxOsd/tokens.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/path.h>
+#include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usdImaging/usdImagingGL/engine.h>
+#include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/UtilityDisplacement.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
+#include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/Nodes/Scene/Utility/UtilityTextures.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -484,4 +511,390 @@ TEST(NatronUtilityDisplacement, EachMotionStepMovesAlongItsOwnNormals)
         expectVec(turnedPoints[p] + GfVec3f(0.f, -0.5f, 0.f), displaced.motion->points[1][p], 1e-6f, p);
         expectVec(GfVec3f(0.f, -1.f, 0.f), displaced.motion->normals[1][p], 1e-6f, p);
     }
+}
+
+namespace {
+const char* const kGridPath = "/Grid";
+const char* const kSurfacePath = "/Mat/Surface";
+const int kRenderSize = 16;
+
+// A Catmull-Clark grid of n by n quads, 20 units wide in z = 0 and wound to face the camera on +z, bound to a
+// UsdPreviewSurface displacing it by displacement through the material's displacement terminal.
+std::string
+displacedGrid(int n,
+              float displacement)
+{
+    std::ostringstream usda;
+
+    usda << "#usda 1.0\n"
+            "def Material \"Mat\" {\n"
+            "    token outputs:surface.connect = </Mat/Surface.outputs:surface>\n"
+            "    token outputs:displacement.connect = </Mat/Surface.outputs:displacement>\n"
+            "    def Shader \"Surface\" {\n"
+            "        uniform token info:id = \"UsdPreviewSurface\"\n"
+            "        color3f inputs:diffuseColor = (0.5, 0.5, 0.5)\n"
+            "        float inputs:displacement = "
+         << displacement << "\n"
+                            "        token outputs:surface\n"
+                            "        token outputs:displacement\n"
+                            "    }\n"
+                            "}\n"
+                            "def Mesh \"Grid\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                            "    int[] faceVertexCounts = [";
+    for (int f = 0; f < n * n; ++f) {
+        usda << (f ? ", " : "") << 4;
+    }
+    usda << "]\n    int[] faceVertexIndices = [";
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const int corner = y * (n + 1) + x;
+
+            usda << ((x || y) ? ", " : "") << corner << ", " << corner + 1 << ", " << corner + n + 2 << ", " << corner + n + 1;
+        }
+    }
+    usda << "]\n    point3f[] points = [";
+    for (int y = 0; y <= n; ++y) {
+        for (int x = 0; x <= n; ++x) {
+            usda << ((x || y) ? ", " : "") << "(" << -10. + 20. * x / n << ", " << -10. + 20. * y / n << ", 0)";
+        }
+    }
+    usda << "]\n"
+            "    uniform token subdivisionScheme = \"catmullClark\"\n"
+            "    rel material:binding = </Mat>\n"
+            "}\n";
+
+    return usda.str();
+}
+
+// The stage through the engine the node drives the delegate with, on the CPU device.
+class DisplacementRender {
+public:
+    explicit DisplacementRender(const std::string& usda)
+    {
+        RenderDelegates::list();
+        _layer = SdfLayer::CreateAnonymous(".usda");
+        EXPECT_TRUE(_layer->ImportFromString(usda));
+        stage = UsdStage::Open(_layer);
+
+        UsdImagingGLEngine::Parameters parameters;
+
+        parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
+        parameters.gpuEnabled = false;
+        {
+            const EngineLifecycle::Section section;
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+        }
+        _delegate = UtilityRenderDelegate::lastLive();
+        EXPECT_TRUE(_delegate != nullptr);
+        _engine->SetEnablePresentation(false);
+        EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(kUtilityDeviceCpu)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
+    }
+
+    // Every cage edge diced into 2^level segments, measured in the mesh's own units.
+    void setLevel(int level)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(true));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingAdaptiveSpace), VtValue(TfToken(kUtilityAdaptiveSpaceObject)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDicingRate), VtValue(1e-4f));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingMaxSubdivisionLevel), VtValue(level));
+    }
+
+    void setSubdivisionSurfaces(bool on)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(on));
+    }
+
+    void setDisplacement(float displacement)
+    {
+        ASSERT_TRUE(stage->GetPrimAtPath(SdfPath(kSurfacePath)).GetAttribute(TfToken("inputs:displacement")).Set(displacement));
+    }
+
+    void setDiffuseColor(const GfVec3f& color)
+    {
+        ASSERT_TRUE(stage->GetPrimAtPath(SdfPath(kSurfacePath)).GetAttribute(TfToken("inputs:diffuseColor")).Set(color));
+    }
+
+    void render()
+    {
+        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(180);
+
+        renderOnce();
+        while (!_engine->IsConverged() && std::chrono::steady_clock::now() < end) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            renderOnce();
+        }
+        EXPECT_TRUE(_engine->IsConverged());
+    }
+
+    void renderOnce()
+    {
+        GfFrustum camera;
+
+        camera.SetPerspective(45., 1., 0.1, 1000.);
+        camera.SetPosition(GfVec3d(0., 0., 30.));
+        _engine->SetRenderBufferSize(GfVec2i(kRenderSize, kRenderSize));
+        _engine->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), kRenderSize, kRenderSize)));
+        _engine->SetCameraState(camera.ComputeViewMatrix(), camera.ComputeProjectionMatrix());
+
+        UsdImagingGLRenderParams params;
+
+        params.drawMode = UsdImagingGLDrawMode::DRAW_SHADED_SMOOTH;
+        params.clearColor = GfVec4f(0.f);
+        params.colorCorrectionMode = HdxColorCorrectionTokens->disabled;
+        params.highlight = false;
+        _engine->Render(stage->GetPseudoRoot(), params);
+    }
+
+    bool stop()
+    {
+        return _engine->StopRenderer();
+    }
+
+    void restart()
+    {
+        EXPECT_TRUE(_engine->RestartRenderer());
+    }
+
+    std::size_t stat(const char* key) const
+    {
+        return VtDictionaryGet<std::size_t>(_engine->GetRenderStats(), key, VtDefault = std::size_t(0));
+    }
+
+    // The grid as the scene holds it; empty when the scene has no geometry at its path.
+    UtilityScene::Geometry grid() const
+    {
+        UtilityScene* const scene = _delegate ? static_cast<UtilityRenderParam*>(_delegate->GetRenderParam())->scene() : nullptr;
+
+        EXPECT_TRUE(scene != nullptr);
+        if (scene) {
+            for (const auto& entry : scene->snapshot().geometries) {
+                if (entry.second.path == SdfPath(kGridPath)) {
+                    return entry.second;
+                }
+            }
+        }
+        ADD_FAILURE() << "no geometry at " << kGridPath;
+
+        return UtilityScene::Geometry();
+    }
+
+    UsdStageRefPtr stage;
+
+private:
+    SdfLayerRefPtr _layer;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
+    UtilityRenderDelegate* _delegate = nullptr;
+};
+
+// Every point of the grid at height z, a cage z = 0 displaced by z along its +z normals.
+void
+expectGridAt(const UtilityScene::Geometry& grid,
+             float z,
+             bool checkNormals)
+{
+    ASSERT_FALSE(grid.points.empty());
+    for (std::size_t p = 0; p < grid.points.size(); ++p) {
+        ASSERT_NEAR(z, grid.points[p][2], 1e-4f) << "point " << p;
+    }
+    if (checkNormals) {
+        ASSERT_EQ(grid.points.size(), grid.normals.size());
+        for (std::size_t p = 0; p < grid.normals.size(); ++p) {
+            expectVec(GfVec3f(0.f, 0.f, 1.f), grid.normals[p], 1e-4f, p);
+        }
+    }
+}
+} // anon namespace
+
+TEST(NatronUtilityDisplacementRender, AConstantMovesADicedPlaneAlongItsNormal)
+{
+    DisplacementRender render(displacedGrid(4, 0.25f));
+
+    render.setLevel(2);
+    render.render();
+
+    const UtilityScene::Geometry grid = render.grid();
+
+    EXPECT_GT(grid.points.size(), std::size_t(5 * 5));
+    expectGridAt(grid, 0.25f, true);
+}
+
+TEST(NatronUtilityDisplacementRender, AMeshNotDicedIsNotDisplaced)
+{
+    DisplacementRender render(displacedGrid(4, 0.25f));
+
+    render.setSubdivisionSurfaces(false);
+    render.render();
+
+    const UtilityScene::Geometry grid = render.grid();
+
+    EXPECT_EQ(std::size_t(5 * 5), grid.points.size());
+    expectGridAt(grid, 0.f, false);
+}
+
+TEST(NatronUtilityDisplacementRender, ADisplacementEditDisplacesAgainWithoutDicingAgain)
+{
+    DisplacementRender render(displacedGrid(4, 0.25f));
+
+    render.setLevel(2);
+    render.render();
+    expectGridAt(render.grid(), 0.25f, false);
+
+    const UtilitySubdivSurfaces::Stats before = UtilitySubdivSurfaces::stats();
+    const std::size_t topologyBuilds = render.stat(kUtilityStatTopologyBuilds);
+
+    render.setDisplacement(-0.5f);
+    render.render();
+
+    const UtilitySubdivSurfaces::Stats after = UtilitySubdivSurfaces::stats();
+
+    EXPECT_EQ(before.tessellations, after.tessellations);
+    EXPECT_EQ(before.tessellationsStarted, after.tessellationsStarted);
+    EXPECT_GT(after.evaluations, before.evaluations);
+    EXPECT_EQ(topologyBuilds, render.stat(kUtilityStatTopologyBuilds));
+    expectGridAt(render.grid(), -0.5f, true);
+
+    render.setDisplacement(0.f);
+    render.render();
+    expectGridAt(render.grid(), 0.f, true);
+    EXPECT_EQ(after.tessellations, UtilitySubdivSurfaces::stats().tessellations);
+}
+
+TEST(NatronUtilityDisplacementRender, ADiffuseOnlyEditDoesNotDisplaceAgain)
+{
+    DisplacementRender render(displacedGrid(4, 0.25f));
+
+    render.setLevel(2);
+    render.render();
+
+    const UtilitySubdivSurfaces::Stats before = UtilitySubdivSurfaces::stats();
+    const std::size_t pointUpdates = render.stat(kUtilityStatPointUpdates);
+    const std::size_t topologyBuilds = render.stat(kUtilityStatTopologyBuilds);
+
+    render.setDiffuseColor(GfVec3f(0.9f, 0.1f, 0.1f));
+    render.render();
+
+    const UtilitySubdivSurfaces::Stats after = UtilitySubdivSurfaces::stats();
+
+    EXPECT_EQ(before.evaluations, after.evaluations);
+    EXPECT_EQ(before.tessellationsStarted, after.tessellationsStarted);
+    EXPECT_EQ(pointUpdates, render.stat(kUtilityStatPointUpdates));
+    EXPECT_EQ(topologyBuilds, render.stat(kUtilityStatTopologyBuilds));
+    expectGridAt(render.grid(), 0.25f, true);
+}
+
+namespace {
+const int kStopGrid = 96;
+const int kStopLevel = 4;
+
+// How long evaluating the stop grid's limit surface takes here, which the render's own evaluation of it then
+// takes too: one evaluation of the diced grid, timed.
+std::chrono::microseconds
+stopGridEvaluationTime()
+{
+    const int n = kStopGrid;
+    VtIntArray counts(n * n, 4);
+    VtIntArray indices;
+    VtVec3fArray points;
+
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const int corner = y * (n + 1) + x;
+
+            indices.push_back(corner);
+            indices.push_back(corner + 1);
+            indices.push_back(corner + n + 2);
+            indices.push_back(corner + n + 1);
+        }
+    }
+    for (int y = 0; y <= n; ++y) {
+        for (int x = 0; x <= n; ++x) {
+            points.push_back(GfVec3f(-10.f + 20.f * x / n, -10.f + 20.f * y / n, 0.f));
+        }
+    }
+
+    std::string error;
+    const PxOsdMeshTopology topology(PxOsdOpenSubdivTokens->catmullClark, PxOsdOpenSubdivTokens->rightHanded, counts, indices);
+    const UtilitySubdivSurfacesPtr surfaces = UtilitySubdivSurfaces::get(topology, std::vector<VtIntArray>(), &error);
+
+    EXPECT_TRUE(surfaces != nullptr) << error;
+    if (!surfaces) {
+        return std::chrono::microseconds(0);
+    }
+
+    UtilitySubdivSurfaces::Outcome outcome = UtilitySubdivSurfaces::Outcome::Failed;
+    const UtilitySubdivTessellationPtr tessellation = UtilitySubdivTessellation::make(surfaces, std::vector<int>(surfaces->edgeCount(), 1 << kStopLevel), std::vector<int>(), UtilitySubdivSurfaces::StopCheck(), &outcome, &error);
+
+    EXPECT_TRUE(tessellation != nullptr) << error;
+    if (!tessellation) {
+        return std::chrono::microseconds(0);
+    }
+
+    VtVec3fArray refined;
+    VtVec3fArray normals;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+
+    EXPECT_TRUE(tessellation->evaluate(points, &refined, &normals, UtilitySubdivSurfaces::StopCheck()));
+
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
+}
+} // anon namespace
+
+// A displacement edit evaluates the huge grid again and displaces it; the stop lands once that evaluation has had
+// half again its own time to finish, so in the displacement that follows it. The scene must keep the previous
+// displaced points whole, and the edit must land in full once the delegate restarts.
+TEST(NatronUtilityDisplacementRender, AStopWhileDisplacingKeepsThePreviousPoints)
+{
+    typedef std::chrono::steady_clock Clock;
+    const std::chrono::microseconds evaluation = stopGridEvaluationTime();
+    DisplacementRender render(displacedGrid(kStopGrid, 0.25f));
+
+    render.setLevel(kStopLevel);
+    render.render();
+
+    const UtilityScene::Geometry previous = render.grid();
+
+    expectGridAt(previous, 0.25f, false);
+
+    const UtilitySubdivSurfaces::Stats before = UtilitySubdivSurfaces::stats();
+    const std::size_t pointUpdates = render.stat(kUtilityStatPointUpdates);
+
+    render.setDisplacement(0.75f);
+
+    std::atomic<bool> returned { false };
+    std::thread thread([&]() {
+        render.renderOnce();
+        returned.store(true);
+    });
+    const Clock::time_point giveUp = Clock::now() + std::chrono::seconds(60);
+
+    while (UtilitySubdivSurfaces::stats().evaluations == before.evaluations && !returned.load() && Clock::now() < giveUp) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+
+    const bool evaluating = UtilitySubdivSurfaces::stats().evaluations > before.evaluations && !returned.load();
+
+    std::this_thread::sleep_for(evaluation + evaluation / 2);
+
+    const bool stopped = render.stop();
+
+    thread.join();
+    ASSERT_TRUE(evaluating) << "the render ended without evaluating the surfaces again";
+    EXPECT_TRUE(stopped);
+    ASSERT_EQ(pointUpdates, render.stat(kUtilityStatPointUpdates)) << "the displacement finished before the stop landed";
+
+    const UtilityScene::Geometry kept = render.grid();
+
+    ASSERT_EQ(previous.points.size(), kept.points.size());
+    EXPECT_TRUE(previous.points == kept.points);
+    EXPECT_TRUE(previous.normals == kept.normals);
+    EXPECT_EQ(before.tessellations, UtilitySubdivSurfaces::stats().tessellations);
+
+    render.restart();
+    render.render();
+    expectGridAt(render.grid(), 0.75f, false);
+    EXPECT_EQ(before.tessellations, UtilitySubdivSurfaces::stats().tessellations);
 }

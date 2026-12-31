@@ -944,6 +944,7 @@ UtilityRenderPass::DicingKey::operator==(const DicingKey& other) const
     return settings.enabled == other.settings.enabled && settings.dicingCamera == other.settings.dicingCamera
         && settings.maxTriangles == other.settings.maxTriangles && a.rate == b.rate && a.maxLevel == b.maxLevel
         && a.space == b.space && a.offscreenScale == b.offscreenScale && a.multiplier == b.multiplier
+        && a.displacementBound == b.displacementBound
         && camera.viewProjections == other.camera.viewProjections && camera.width == other.camera.width
         && camera.height == other.camera.height && camera.orthographic == other.camera.orthographic;
 }
@@ -1013,6 +1014,18 @@ UtilityRenderPass::diceMeshes(const HdRenderPassState& state,
             }
             camera.orthographic = frame.projection[2][3] == 0.;
         }
+    }
+
+    // A material edit need not dirty the meshes bound to it, so each mesh looks its displacement up here.
+    std::atomic<bool> displacementStopped { false };
+
+    tbb::parallel_for(std::size_t(0), meshes.size(), [&](std::size_t i) {
+        if (!meshes[i].second->syncDisplacement(_renderParam)) {
+            displacementStopped = true;
+        }
+    });
+    if (displacementStopped) {
+        return false;
     }
 
     bool pending = false;

@@ -100,7 +100,7 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
   - approach: The terminal requirement; needs Subdivision Surfaces; object-space along the normal; the automatic bound; no bump; seams average.
   - verify: a text review.
   - size: M
-- [ ] M287.P3.T5 — Add a viewer GUI check
+- [x] M287.P3.T5 — Add a viewer GUI check (6216e1396c; runs in the gate)
   - files: `Tests/gui/m287_utility_displacement.py`
   - approach: Under Xvfb at 1920x1080: turn the subdivision toggle on, change USDPreviewSurface Displacement and its texture, check the viewer re-displaces with no stall, and take screenshots for F57's UAT.
   - verify: a local `gui-local.sh` pass, then the gate's `--gui` run.

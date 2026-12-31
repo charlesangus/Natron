@@ -986,7 +986,7 @@ future core work has solid ground to build on.
 | M909 | Lavapipe Progressive Utility GPU Free | todo | - |  | E14 |  |  | [M909-lavapipe-progressive-utility-gpu-free.md](PLAN/MILESTONES/M909-lavapipe-progressive-utility-gpu-free.md) |
 | M910 | Input RoI Pixel Aspect | done | M366 | natron-executor-3 | E14 | F58 |  | [M910-input-roi-pixel-aspect.md](PLAN/MILESTONES/M910-input-roi-pixel-aspect.md) |
 | M911 | No-Render-Scale Cache Reuse | done | M366 | natron-executor-3 | E14 | F58 |  | [M911-no-render-scale-cache-reuse.md](PLAN/MILESTONES/M911-no-render-scale-cache-reuse.md) |
-| M912 | Natron Utility Black Frame | todo | - |  | E19 | F57 |  | [M912-natron-utility-black-frame.md](PLAN/MILESTONES/M912-natron-utility-black-frame.md) |
+| M912 | Natron Utility Black Frame | doing | - | natron-executor-4 | E19 | F57 |  | [M912-natron-utility-black-frame.md](PLAN/MILESTONES/M912-natron-utility-black-frame.md) |
 | M913 | Override Shutter With Active Render Settings | done | M750 |  natron-executor-7 | E9 | F56 |  | [M913-override-shutter-with-active-render-settings.md](PLAN/MILESTONES/M913-override-shutter-with-active-render-settings.md) |
 | M914 | Cycles Coloured Points Heap Corruption | done | M852 |  natron-executor-7 | E9 | F56 |  | [M914-cycles-coloured-points-heap-corruption.md](PLAN/MILESTONES/M914-cycles-coloured-points-heap-corruption.md) |
 | M915 | Unpublished On-The-Fly Planes | done | M201 | natron-executor-3 | E14 | F58 |  | [M915-unpublished-on-the-fly-planes.md](PLAN/MILESTONES/M915-unpublished-on-the-fly-planes.md) |

@@ -1274,7 +1274,7 @@ future core work has solid ground to build on.
 | M1199 | GeoPrototypes Per-Row Group Pickers | todo | M1114 |  |  |  |  | [M1199-geoprototypes-per-row-group-pickers.md](PLAN/MILESTONES/M1199-geoprototypes-per-row-group-pickers.md) |
 | M1200 | GeoAttribFromMap Camera Path Gtest | todo | M794 |  |  |  |  | [M1200-geoattribfrommap-camera-path-gtest.md](PLAN/MILESTONES/M1200-geoattribfrommap-camera-path-gtest.md) |
 | M1204 | Cycles Holds Geometry Edits | doing | - | natron-executor-1 |  |  |  | [M1204-cycles-holds-geometry-edits.md](PLAN/MILESTONES/M1204-cycles-holds-geometry-edits.md) |
-| M1205 | Anamorphic Front-Group Focus | todo |  |  |  |  |  | [M1205-anamorphic-front-group-focus.md](PLAN/MILESTONES/M1205-anamorphic-front-group-focus.md) |
+| M1205 | Anamorphic Front-Group Focus | todo | M476 |  | E24 | F13 |  | [M1205-anamorphic-front-group-focus.md](PLAN/MILESTONES/M1205-anamorphic-front-group-focus.md) |
 | M1206 | MoonRay Instance Memory | todo |  |  |  |  |  | [M1206-moonray-instance-memory.md](PLAN/MILESTONES/M1206-moonray-instance-memory.md) |
 
 # Epics

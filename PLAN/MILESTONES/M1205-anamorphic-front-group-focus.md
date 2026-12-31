@@ -6,4 +6,8 @@ Context: the lens table focuses by moving the sensor (`focusBuild`, `Engine/Node
 
 Likely shape: model the focus group per lens (front cylinder group distance, or a focusing element given in the prescription/overlay metadata), build the table with that focus mechanism, and add a unit test at render settings (36 mm film back, f/2.8, focus away from the design distance) asserting the desqueezed disc stays taller than wide.
 
-Candidate Feature: F13 - ZDefocus Rework (the parity claim covers true anamorphic bokeh).
+Feature: F13 - ZDefocus Rework. Work happens on `feature/f13-zdefocus-rework`.
+
+## Decisions
+
+- 2026-12-31 — **Part of F13 - ZDefocus Rework (user):** "yes, include m1205 in f13". The Feature ships only with anamorphic bokeh correct at every focus distance.

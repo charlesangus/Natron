@@ -39,7 +39,7 @@ Translate MaterialX closure networks for MoonRay onto the shaders of M1173 - Moo
 
 - [ ] M1174.P1.T2 — Map closures and surfaces
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.cpp` (`bindNormalMap` ~585, `expandSurfaceConstructor` ~1328), `Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.cpp`, `Tests/Scene/MtlxMoonRayBackend_Test.cpp`
-  - approach: closures pass through as the atomic `ND_*` classes do. Each leaf's `normal` goes through the existing normal map binding, made reusable outside the surface builder. `ND_surface` maps to the new root when installed. It keeps today's `DwaBaseMaterial` route for a single lama lobe, so those goldens don't move. Record inputs that only approximate, from the table in M1173 - MoonRay Closure Shaders' Decisions, as approximation notes. Count the most lobes a hit can produce and add the note above 16.
+  - approach: closures pass through as the atomic `ND_*` classes do. Each leaf's `normal` goes through the existing normal map binding, made reusable outside the surface builder. `ND_surface` maps to the new root when installed. It keeps today's `DwaBaseMaterial` route for a single lama lobe, so those goldens don't move. Record inputs that only approximate, from the table in M1173 - MoonRay Closure Shaders' Decisions, as approximation notes. Count the most lobes a hit can produce and add the note above 16. Remove the `needsOwnTranslation` filter in `MtlxMoonRayBackend.cpp`, which keeps the closure classes out until this translation exists.
   - verify: gtest on translated networks — a mix of two layered stacks keeps its shape with children bound by material; a bump on one side reaches only that side's leaves; opacity reaches the root; without the closure classes the old warning is given.
   - size: L
 
@@ -51,7 +51,7 @@ Translate MaterialX closure networks for MoonRay onto the shaders of M1173 - Moo
 
 - [ ] M1174.P1.T4 — Artistic IOR, surface mix and lama combiners
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRayExpansions.cpp`, `Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.cpp` (`mtlxMoonRayUnsupportedSurfaces` ~1430), `Tests/Scene/MtlxMoonRayBackend_Test.cpp`
-  - approach: `artistic_ior` becomes one map for each connected output, as `separate3` becomes extracts. `ND_mix_surfaceshader` passes through. Remove the lama combiners and `lama_generalized_schlick` from the unsupported table and let them inline, if everything inside is supported. Keep any that isn't, with its real reason.
+  - approach: `artistic_ior` becomes one map for each connected output, as `separate3` becomes extracts. Bind each output by name: `ior` and `extinction` must not be swapped, as the M1173 test once read ior where extinction was meant. `ND_mix_surfaceshader` passes through. Remove the lama combiners and `lama_generalized_schlick` from the unsupported table and let them inline, if everything inside is supported. Keep any that isn't, with its real reason.
   - verify: gtest — a conductor fed by both outputs gets two maps; a mix of OpenPBR and a closure surface translates; each lama combiner translates or is listed with a reason that names the missing node.
   - size: M
 

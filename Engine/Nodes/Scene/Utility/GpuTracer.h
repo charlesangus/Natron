@@ -287,6 +287,9 @@ public:
     // The top-level structures the last update split the scene's instances over.
     std::size_t instanceStructureCount() const;
 
+    // The structures, points and build scratch the last update compared with the memory budget; 0 when it compared none.
+    std::uint64_t budgetedBytes() const;
+
     // The structures of boxes the last update swept the moving and deforming instances into, one per shutter
     // segment: none when nothing moves.
     std::size_t moverStructureCount() const;

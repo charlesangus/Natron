@@ -860,6 +860,9 @@ struct GpuTracer::Implementation {
     std::function<std::chrono::steady_clock::time_point()> now = &std::chrono::steady_clock::now;
     // Lowers the device's memory budget, for tests; 0 leaves it.
     std::uint64_t memoryBudgetLimit = 0;
+
+    // What the last update compared with the budget; 0 when it compared none.
+    std::uint64_t budgetedBytes = 0;
     // The structure table of a trace without structures: only the zero entry the kernel reads past the last.
     gpu::GpuBuffer noStructures;
 
@@ -1333,6 +1336,16 @@ namespace {
 // How many points are staged between looks at the stop flag.
 const std::size_t kPointsPerPoll = std::size_t(1) << 16;
 
+// The rows are the points' centres and radii per step, then the drawn points' indices four to a row.
+std::uint64_t
+pointsBufferBytes(std::size_t drawn,
+                  std::size_t steps)
+{
+    const std::uint64_t rows = std::uint64_t(steps) * drawn + (std::uint64_t(drawn) + 3) / 4;
+
+    return rows * 4 * sizeof(float);
+}
+
 // A segment of a points geometry.
 struct PointsSegment {
     PointsEntryPtr entry;
@@ -1394,9 +1407,8 @@ GpuTracer::Implementation::stagePoints(const UtilityScene::Geometry& source,
     }
 
     const std::size_t count = drawn.size();
-    const std::size_t rows = entry.steps * count + (count + 3) / 4;
 
-    if (gpu::GpuStatus s = gpu::GpuBuffer::createStaging(device, rows * 4 * sizeof(float), kAddressedUsage, entry.points); !s) {
+    if (gpu::GpuStatus s = gpu::GpuBuffer::createStaging(device, pointsBufferBytes(count, entry.steps), kAddressedUsage, entry.points); !s) {
         return s;
     }
     if (gpu::GpuStatus s = gpu::GpuBuffer::createStaging(device, segments * count * 6 * sizeof(float), kAddressedUsage | gpu::kGpuAccelInputUsage, entry.boxes); !s) {
@@ -2005,6 +2017,12 @@ GpuTracer::instanceStructureCount() const
     return state ? state->structures.size() : 0;
 }
 
+std::uint64_t
+GpuTracer::budgetedBytes() const
+{
+    return _imp->budgetedBytes;
+}
+
 std::size_t
 GpuTracer::moverStructureCount() const
 {
@@ -2215,6 +2233,7 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
 
     // The structures are compared with the whole budget, not what is left of it, as the pool can evict what
     // else it holds; a scene whose structures alone exceed it fails here rather than in the driver.
+    imp.budgetedBytes = 0;
     if (const std::uint64_t budget = structures ? imp.memoryBudget() : 0; budget != 0) {
         std::set<UtilityScene::GeometryId> rebuilt;
         std::uint64_t structureBytes = 0;
@@ -2273,8 +2292,17 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
                 const auto kept = imp.points.find(instance.geometry);
 
                 if (kept != imp.points.end() && kept->second->matches(source, snapshot)) {
-                    structureBytes += kept->second->structureBytes();
+                    structureBytes += kept->second->structureBytes() + pointsBufferBytes(kept->second->drawn, kept->second->steps);
                     continue;
+                }
+
+                std::size_t drawn = 0;
+
+                for (std::size_t point = 0; point < source.points.size(); ++point) {
+                    drawn += UtilityScene::pointDrawn(source, point) ? 1 : 0;
+                }
+                if (drawn > 0) {
+                    structureBytes += pointsBufferBytes(drawn, deformSteps(source, snapshot));
                 }
                 if (gpu::GpuStatus s = countBoxes(source.points.size(), std::max<std::size_t>(deformSteps(source, snapshot), 2) - 1); !s) {
                     return imp.abandonUpdate(imp.failure("GpuTracer could not size the structure of " + source.path.GetString(), s));
@@ -2305,8 +2333,9 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
             structureBytes += structures * sizes.structureBytes;
             scratchBytes = std::max<std::uint64_t>(scratchBytes, sizes.buildScratchBytes);
         }
+        imp.budgetedBytes = structureBytes + scratchBytes;
         if (structureBytes + scratchBytes > budget) {
-            return imp.abandonUpdate(Failure { Status::OutOfMemory, "GpuTracer: the scene's acceleration structures need " + std::to_string(structureBytes + scratchBytes) + " bytes, more than the GPU's " + std::to_string(budget) + "-byte memory budget" });
+            return imp.abandonUpdate(Failure { Status::OutOfMemory, "GpuTracer: the scene's acceleration structures and points need " + std::to_string(structureBytes + scratchBytes) + " bytes, more than the GPU's " + std::to_string(budget) + "-byte memory budget" });
         }
     }
 

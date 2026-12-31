@@ -43,7 +43,7 @@
   - verify: a unit test of `ProgressStall` with a fake clock shows a stats-less session stalls at the startup bound and a changing one never does; a stuck-startup test (a fake delegate that never frames) remakes once and then errors within the bound.
   - size: M
 
-- [ ] M810.P2.T2 — Set the bound for the MoonRay tests
+- [x] M810.P2.T2 — Set the bound for the MoonRay tests
   - files: `Tests/CMakeLists.txt` or the MoonRay test fixture in `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: set `NATRON_DELEGATE_STARTUP_STALL_S` to about 60 for the MoonRay test processes, well below the 300 s ctest timeout, so a stuck session fails with the stall error, not a ctest kill.
   - verify: `ctest -R USDRenderMoonRay` passes and `ctest -N -V -R USDRenderMoonRay` shows the environment set.

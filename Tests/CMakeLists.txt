@@ -93,6 +93,7 @@ set(Tests_SOURCES
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
     GeoAttribDelete_Test.cpp
+    GeoAttribFromMap_Test.cpp
     GeoAttribPromote_Test.cpp
     GeoAttribRamp_Test.cpp
     GeoAttribOps_Test.cpp

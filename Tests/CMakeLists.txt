@@ -89,6 +89,7 @@ set(Tests_SOURCES
     FrameGraphBuild_Test.cpp
     FrameRenderContext_Test.cpp
     FrameStoreHandoff_Test.cpp
+    FrustumCullTest_Test.cpp
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
     GeoAttribDelete_Test.cpp
@@ -118,6 +119,7 @@ set(Tests_SOURCES
     GeoFileCache_Test.cpp
     GeoFile_Test.cpp
     GeoEdit_Test.cpp
+    GeoFrustumCull_Test.cpp
     GeoFuse_Test.cpp
     GeoGroup_Test.cpp
     GeoGroupOps_Test.cpp

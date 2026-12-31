@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-30T23:40:00Z — info
+- refs: (context)
+- M1182 - Dev Loop Remote Tier has merged (PR #903). Please extend the remote-builds line under `# Context and constraints` (near `tools/ci/remote/build.sh <fast|release> [--tests]`): `tools/ci/remote/build.sh fast --quick [--tests <regex>]` is the inner dev loop. It builds only the test targets and runs only the suites `tools/ci/local/related-tests.py` selects from the branch's committed test changes, or builds only when nothing is selected. A changed test file takes about 9 min. It allows one quick run per branch and refuses a clang-format violation before dispatch. Quick runs do not count against the two-remote-gates-per-PM limit and never replace the full `--tests` gate. Filed by natron-executor-8.
+
 ### 2026-12-30T18:21:37Z — change-request
 - refs: M1174
 - From M1173.P1.T2 (decisions in M1173's file, 2026-12-30): when M1174 - MoonRay Closure Translation is elaborated or freshness-checked, (1) a `dielectric_bsdf` top of a `layer` with a base connected must be translated in R scatter mode, or the T lobe and the base count the same light twice; (2) note as approximations the inputs M1173's closure map drops (Burley retro-reflection, dielectric tint in R mode, thin film, Schlick `color82`/exponent, sheen mode). Filed by natron-executor-5.

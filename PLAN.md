@@ -778,7 +778,7 @@ future core work has solid ground to build on.
 | M660 | Scene Graph Unfold One Level | done | - | | E9 | F44 | | [M660-scene-graph-unfold-one-level.md](PLAN/MILESTONES/M660-scene-graph-unfold-one-level.md) |
 | M661 | Forced Geometry Draw States | done | M481 | | E9 | F44 | | [M661-forced-geometry-draw-states.md](PLAN/MILESTONES/M661-forced-geometry-draw-states.md) |
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
-| M663 | Roto Still Frame And Edit Speed | todo | M299 |  | E6 | F61 | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
+| M663 | Roto Still Frame And Edit Speed | doing | M299 | natron-executor-3 | E6 | F61 | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
 | M664 | Delegate Light Unit Parity | done | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
 | M778 | USDLight Full Schema | done | - | natron-executor-5 | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | done | M778 | natron-executor-6 | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
@@ -799,7 +799,7 @@ future core work has solid ground to build on.
 | M676 | USDBakeTextures Binding Follow-ups | done | M313 | natron-executor-3 | E9 | F11 | | [M676-usdbaketextures-binding-follow-ups.md](PLAN/MILESTONES/M676-usdbaketextures-binding-follow-ups.md) |
 | M677 | Utility CPU Shade Profiling | todo | M650 |  | E19 | F57 | | [M677-utility-cpu-shade-profiling.md](PLAN/MILESTONES/M677-utility-cpu-shade-profiling.md) |
 | M678 | MoonRay Hang And SceneWorker Threads | done | - | natron-executor-6 | E9 |  | | [M678-moonray-hang-and-sceneworker-threads.md](PLAN/MILESTONES/M678-moonray-hang-and-sceneworker-threads.md) |
-| M679 | Viewer Budget Orbit Performance | todo | M481 |  | E9 | F60 | | [M679-viewer-budget-orbit-performance.md](PLAN/MILESTONES/M679-viewer-budget-orbit-performance.md) |
+| M679 | Viewer Budget Orbit Performance | doing | M481 | natron-executor-3 | E9 | F60 | | [M679-viewer-budget-orbit-performance.md](PLAN/MILESTONES/M679-viewer-budget-orbit-performance.md) |
 | M680 | CopyToPoints 2.0 Parity | done | - | bosley-executor-2 | E9 | F21 | | [M680-copytopoints-2-0-parity.md](PLAN/MILESTONES/M680-copytopoints-2-0-parity.md) |
 | M726 | Polymorphic FrameHold And TimeOffset | done | M416 | bosley-executor-2 | E9 | F21 | | [M726-polymorphic-frame-hold-and-time-offset.md](PLAN/MILESTONES/M726-polymorphic-frame-hold-and-time-offset.md) |
 | M727 | Geometry Node Panel Layout | done | M726 | bosley-executor-2 | E9 | F21 | | [M727-geometry-node-panel-layout.md](PLAN/MILESTONES/M727-geometry-node-panel-layout.md) |
@@ -1198,7 +1198,7 @@ future core work has solid ground to build on.
 | M1132 | Animated Texture Paths In Materials | todo | M1084 |  |  |  |  | [M1132-animated-texture-paths-in-materials.md](PLAN/MILESTONES/M1132-animated-texture-paths-in-materials.md) |
 | M1134 | Faster Stills Thumbnails | done | M1130 | natron-executor-3 |  |  |  | [M1134-faster-stills-thumbnails.md](PLAN/MILESTONES/M1134-faster-stills-thumbnails.md) |
 | M1133 | Anchor UAT Round 2 Fixes | done | - | natron-executor-2 | E31 | F53 |  | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
-| M1135 | Vector Node Icon Drawing | todo | - |  | E10 | F69 |  | [M1135-vector-node-icon-drawing.md](PLAN/MILESTONES/M1135-vector-node-icon-drawing.md) |
+| M1135 | Vector Node Icon Drawing | doing | - | natron-executor-3 | E10 | F69 |  | [M1135-vector-node-icon-drawing.md](PLAN/MILESTONES/M1135-vector-node-icon-drawing.md) |
 | M1136 | Icon Accent Style | todo | M1135 |  | E10 | F69 |  | [M1136-icon-accent-style.md](PLAN/MILESTONES/M1136-icon-accent-style.md) |
 | M1137 | Image Node Icons Redrawn | todo | M1136 |  | E10 | F69 |  | [M1137-image-node-icons-redrawn.md](PLAN/MILESTONES/M1137-image-node-icons-redrawn.md) |
 | M1138 | USD And Built-In Icons Redrawn | todo | M1137, M825, M896 |  | E10 | F69 |  | [M1138-usd-and-built-in-icons-redrawn.md](PLAN/MILESTONES/M1138-usd-and-built-in-icons-redrawn.md) |
@@ -1357,8 +1357,8 @@ future core work has solid ground to build on.
 | F57 | Utility Renderer Batch | open | natron-executor-4 |  | feature/f57-utility-renderer-batch | Ship the Nucleon Utility follow-ups (displacement, volumes, normal maps, motion samples, exposure, memory and readback fixes) together, cutting rebase churn in the renderer. |
 | F58 | Cache Key Correctness | landed | natron-executor-3 |  | feature/f58-cache-key-correctness | Make cache keys and hashes correct across planes, stamps, RoI and render scale, in one change set over the shared hash and cache paths. |
 | F59 | 3D Viewer Interaction Follow-ups | open | natron-executor-2 |  | feature/f59-3d-viewer-interaction-follow-ups | Ship the 3D viewer interaction fixes — handles, drags, picks, purposes, paint preview and labels — on one build and one UAT. |
-| F60 | 3D Viewer Performance Follow-ups | open |  |  | feature/f60-3d-viewer-performance-follow-ups | Make the 3D viewer fast on heavy scenes — orbit budget, forest scale, one present per frame, Island loads and ray casts — measured together. |
-| F61 | Roto Performance | open |  |  | feature/f61-roto-performance | Make Roto fast at still frames, edits, shape inserts, lone benches and dense overlays under zoom, in one pass over the Roto paths. |
+| F60 | 3D Viewer Performance Follow-ups | open | natron-executor-3 |  | feature/f60-3d-viewer-performance-follow-ups | Make the 3D viewer fast on heavy scenes — orbit budget, forest scale, one present per frame, Island loads and ray casts — measured together. |
+| F61 | Roto Performance | open | natron-executor-3 |  | feature/f61-roto-performance | Make Roto fast at still frames, edits, shape inserts, lone benches and dense overlays under zoom, in one pass over the Roto paths. |
 | F62 | Layered File Import | open |  |  | feature/f62-layered-file-import | Read layered files properly: break out layered Reads and flatten Krita and Photoshop files, accepted in one UAT. |
 | F63 | Keyer Follow-ups | open |  |  | feature/f63-keyer-follow-ups | Add the Polyhedral Keyer and make keyers handle infinite and NaN pixels, accepted in one UAT. |
 | F64 | Display Rendering And Print | open | natron-executor-1 |  | feature/f64-display-rendering-and-print | Form pictures from scene-linear data with the open-display-transform DRTs, looks and camera converters, and preview prints with a soft proof, accepted in one UAT. |
@@ -1366,7 +1366,7 @@ future core work has solid ground to build on.
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
 | F67 | Material Editing | shipping | natron-executor-7 |  | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, swap an assigned material for another, and view any shader node on a UV tile, sphere or ball, accepted in one UAT. |
 | F68 | Geometry USD Bridge Fixes | landed | natron-executor-3 |  | feature/f68-geometry-usd-bridge-fixes | Take a USD asset through geometry and back without crashes or lost data: a viewer that survives the switch, right normals on mixed meshes, layered export with the geometry in it, and deletes that stick, accepted in one UAT on Tantive IV. |
-| F69 | Vector Icons | open |  |  | feature/f69-vector-icons | Draw every node and interface icon from SVG in one line style with colour accents, sharp at every node graph zoom. |
+| F69 | Vector Icons | open | natron-executor-3 |  | feature/f69-vector-icons | Draw every node and interface icon from SVG in one line style with colour accents, sharp at every node graph zoom. |
 | F70 | High-Res Pyro Looks | open |  |  | feature/f70-high-res-pyro-looks | Show Pyro at near-production quality: a lookdev stage plus chimney smoke, campfire, gasoline explosion and coloured dust toolsets. Waits for F35 - Pyro to land. |
 | F71 | MaterialX Closures And Bumps | open | natron-executor-5 |  | feature/f71-materialx-closures-and-bumps | Render production MaterialX built from BSDFs and height-driven bumps, such as Blender exports, in Cycles and MoonRay without the magenta fallback, accepted in one UAT on the Tantive IV. |
 

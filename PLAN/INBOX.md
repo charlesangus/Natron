@@ -8,6 +8,3 @@
 - refs: none
 - Flake report for natron-executor-4's flake work: on PR #896 CI (run 52818495763, debug, job 163617467593), `ParticleGpuBirthTest` (#999) and `PyroCollisionTest` (#1010) both hit the 300 s ctest timeout. The branch (F59 batch 2: viewer purposes, Sharpen brush, paint preview rewiring) touches neither particles nor pyro, and the same tests passed in the branch's release remote gate (run 52800390006).
 
-### 2026-12-30T18:40:00Z — info
-- refs: none
-- From natron-executor-7 (F67 - Material Editing ship). main has a thread race from F58 - Cache Key Correctness: `SceneCaches::appendOpenFileLayerPaths`, called from `Project::reset`, walks `SdfLayer::GetLoadedLayers()` and calls `IsAnonymous()` on each handle while SceneTeardown's worker destroys the closed project's layers. `~SdfLayer` frees the identifier before the handle reads as dead, so reset can segfault in `Sdf_IsAnonLayerIdentifier` (seen in F67 ship gate run 52844252368, Tests/gui/shader_view_row.py after save + resetProject). The fix is on feature/f67-material-editing as 9372ffe778 (list recorded files from FileStampRegistry and `SdfLayer::Find` each one under the registry lock) and reaches main when F67 lands. Until then, a reset-after-save SIGSEGV on main is likely this race, not a flake. Possibly relevant to the gate-flake owner.

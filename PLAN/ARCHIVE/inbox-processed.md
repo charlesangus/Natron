@@ -5023,3 +5023,7 @@ Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in
 ### 2026-12-30T18:21:37Z — change-request
 - refs: M1174
 - From M1173.P1.T2 (decisions in M1173's file, 2026-12-30): when M1174 - MoonRay Closure Translation is elaborated or freshness-checked, (1) a `dielectric_bsdf` top of a `layer` with a base connected must be translated in R scatter mode, or the T lobe and the base count the same light twice; (2) note as approximations the inputs M1173's closure map drops (Burley retro-reflection, dielectric tint in R mode, thin film, Schlick `color82`/exponent, sheen mode). Filed by natron-executor-5.
+
+### 2026-12-30T18:40:00Z — info
+- refs: none
+- From natron-executor-7 (F67 - Material Editing ship). main has a thread race from F58 - Cache Key Correctness: `SceneCaches::appendOpenFileLayerPaths`, called from `Project::reset`, walks `SdfLayer::GetLoadedLayers()` and calls `IsAnonymous()` on each handle while SceneTeardown's worker destroys the closed project's layers. `~SdfLayer` frees the identifier before the handle reads as dead, so reset can segfault in `Sdf_IsAnonLayerIdentifier` (seen in F67 ship gate run 52844252368, Tests/gui/shader_view_row.py after save + resetProject). The fix is on feature/f67-material-editing as 9372ffe778 (list recorded files from FileStampRegistry and `SdfLayer::Find` each one under the registry lock) and reaches main when F67 lands. Until then, a reset-after-save SIGSEGV on main is likely this race, not a flake. Possibly relevant to the gate-flake owner.

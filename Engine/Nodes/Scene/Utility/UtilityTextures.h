@@ -97,6 +97,10 @@ struct UtilityTextureImage {
     UtilityTextureRef::Wrap metadataWrap[2] = { UtilityTextureRef::eWrapBlack, UtilityTextureRef::eWrapBlack };
     // Some texel of the full-size level has an alpha below 1.
     bool translucent = false;
+    // The least and greatest value of each channel over the full-size level as stored, NaN left out; zero for an
+    // image whose texels nothing has scanned.
+    float channelMin[4] = { 0.f, 0.f, 0.f, 0.f };
+    float channelMax[4] = { 0.f, 0.f, 0.f, 0.f };
     // Never the same for two images UtilityTexturePool::loadImage() returned, so that a copy of the texels can
     // tell whether it holds this image's; 0 for an image made any other way, which no copy is taken to hold.
     std::uint64_t serial = 0;
@@ -136,6 +140,9 @@ int utilityMipLevels(int width,
 
 typedef std::shared_ptr<const UtilityTextureImage> UtilityTextureImageConstPtr;
 
+// The footprint that reads the full-size level; Kernels/UtilityTypes.slang's kFinestLevel.
+extern const float kUtilityFinestLevel;
+
 /**
  * @brief A texture asset as loaded: one image, or for a <UDIM> path one per tile from 1001 to 1100,
  * null where the tile has no file.
@@ -150,6 +157,56 @@ struct UtilityTextureAsset {
 };
 
 typedef std::shared_ptr<const UtilityTextureAsset> UtilityTextureAssetConstPtr;
+
+/**
+ * @brief Texture coordinates through ref's UsdTransform2d, as Kernels/Texture.slang's transformSt does.
+ **/
+PXR_NS::GfVec2f utilityTransformSt(const UtilityTextureRef& ref,
+                                   const PXR_NS::GfVec2f& st);
+
+// How much ref's UsdTransform2d widens a lookup, as a base 2 log like a footprint.
+float utilityTransformFootprint(const UtilityTextureRef& ref);
+
+/**
+ * @brief One image's value at uv in [0, 1] across it, as Kernels/Texture.slang's sampleImage reads it: bilinear
+ * within a level, linear between the two levels around the level of detail. footprint is the base 2 log of the
+ * lookup's width in texture coordinates, kUtilityFinestLevel for the full-size level. A wrap of useMetadata takes the
+ * image's own. Builds the image's mips on first use when the footprint reaches past the full-size level.
+ **/
+PXR_NS::GfVec4f utilitySampleImage(const UtilityTextureImage& image,
+                                   const PXR_NS::GfVec2f& uv,
+                                   float footprint,
+                                   UtilityTextureRef::Wrap wrapS,
+                                   UtilityTextureRef::Wrap wrapT);
+
+// One level of an image, 0 the full-size one, bilinear; a level past the last reads the last. Black for an image
+// without levels.
+PXR_NS::GfVec4f utilitySampleImageLevel(const UtilityTextureImage& image,
+                                        int level,
+                                        const PXR_NS::GfVec2f& uv,
+                                        UtilityTextureRef::Wrap wrapS,
+                                        UtilityTextureRef::Wrap wrapT);
+
+struct UtilityTextureAsset;
+
+/**
+ * @brief A UsdUVTexture's output as Kernels/Texture.slang's sampleBinding gives it, at uv already through its
+ * UsdTransform2d (see utilityTransformSt): ref's scale, bias and channel selection over the texel, or over its
+ * fallback where there is none. asset is the one acquire() returned for ref, null for none. A UDIM asset finds its
+ * tile from the integer part of uv, each tile covering one unit square.
+ **/
+PXR_NS::GfVec4f utilitySampleTexture(const UtilityTextureRef& ref,
+                                     const UtilityTextureAsset* asset,
+                                     const PXR_NS::GfVec2f& uv,
+                                     float footprint);
+
+/**
+ * @brief A bound on each channel of the output utilitySampleTexture() gives for ref over any uv and footprint: the
+ * largest |scale * v + bias| of the values v a lookup can return, which are those of every tile of asset, black where
+ * a wrap is black, and the fallback where a tile can be missing.
+ **/
+PXR_NS::GfVec4f utilityTextureOutputBound(const UtilityTextureRef& ref,
+                                          const UtilityTextureAsset* asset);
 
 /**
  * @brief Every texture the scene's materials read, each loaded once through HioImage, so files,
@@ -207,8 +264,8 @@ typedef std::shared_ptr<UtilityTexturePool> UtilityTexturePoolPtr;
  * texels of image's full-size level as UtilityTexturePool::loadImage() does, on up to threads threads of the global
  * pool, 0 taking the calling task's budget. decode takes colour channels through the sRGB transfer, never alpha. The
  * texels are stored half unless a value is past half's range, which stores them float. Sets image's storesFloat,
- * texels, halfTexels and translucent, whether a texel's alpha is below 1, and returns false, leaving them partly
- * written, when stop ended it.
+ * texels, halfTexels, channelMin, channelMax and translucent, whether a texel's alpha is below 1, and returns false,
+ * leaving them partly written, when stop ended it.
  **/
 bool utilityConvertTexels(const unsigned char* pixels,
                           std::size_t pixelCount,

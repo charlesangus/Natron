@@ -32,6 +32,8 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
+#include <mutex>
 #include <optional>
 
 #include <QThreadPool>
@@ -362,6 +364,56 @@ forEachChunk(std::size_t count,
     return true;
 }
 
+// Sets image's channelMin and channelMax from its full-size level, which is stored. Returns false when stop ended it.
+bool
+scanChannelRange(UtilityTextureImage* image,
+                 const std::atomic<bool>* stop,
+                 int threads)
+{
+    const float inf = std::numeric_limits<float>::infinity();
+    float lo[4] = { inf, inf, inf, inf };
+    float hi[4] = { -inf, -inf, -inf, -inf };
+    std::mutex merge;
+    unsigned found = 0;
+    const UtilityTextureImage& source = *image;
+
+    if (!forEachChunk(source.texelCount(), threads, stop, [&](std::size_t begin, std::size_t end) {
+            float chunkLo[4] = { inf, inf, inf, inf };
+            float chunkHi[4] = { -inf, -inf, -inf, -inf };
+
+            for (std::size_t p = begin; p < end; ++p) {
+                const GfVec4f t = source.texel(p);
+
+                for (int k = 0; k < 4; ++k) {
+                    // A NaN fails both comparisons and so is left out.
+                    if (t[k] < chunkLo[k]) {
+                        chunkLo[k] = t[k];
+                    }
+                    if (t[k] > chunkHi[k]) {
+                        chunkHi[k] = t[k];
+                    }
+                }
+            }
+
+            std::lock_guard<std::mutex> l(merge);
+
+            for (int k = 0; k < 4; ++k) {
+                lo[k] = std::min(lo[k], chunkLo[k]);
+                hi[k] = std::max(hi[k], chunkHi[k]);
+            }
+
+            return 0u; }, &found)) {
+        return false;
+    }
+    for (int k = 0; k < 4; ++k) {
+        // A channel of nothing but NaNs, or an image of none, has no range to hold.
+        image->channelMin[k] = lo[k] <= hi[k] ? lo[k] : 0.f;
+        image->channelMax[k] = lo[k] <= hi[k] ? hi[k] : 0.f;
+    }
+
+    return true;
+}
+
 // Narrows image's float texels to half when every value fits, dropping the float ones, and otherwise keeps them;
 // sets storesFloat and translucent. Returns false when stop ended it.
 bool
@@ -388,7 +440,7 @@ narrowFloatTexels(UtilityTextureImage* image,
         image->translucent = (found & kTranslucent) != 0;
     }
 
-    return true;
+    return scanChannelRange(image, stop, threads);
 }
 
 GfVec4f
@@ -506,6 +558,299 @@ bool
 UtilityTextureAsset::loaded() const
 {
     return std::any_of(tiles.begin(), tiles.end(), [](const UtilityTextureImageConstPtr& tile) { return bool(tile); });
+}
+
+const float kUtilityFinestLevel = -1.0e30f;
+
+namespace {
+int
+wrapTexel(int i,
+          int size,
+          UtilityTextureRef::Wrap mode)
+{
+    switch (mode) {
+    case UtilityTextureRef::eWrapClamp:
+        return std::max(0, std::min(i, size - 1));
+    case UtilityTextureRef::eWrapRepeat: {
+        const int r = i % size;
+
+        return r < 0 ? r + size : r;
+    }
+    case UtilityTextureRef::eWrapMirror: {
+        const int period = 2 * size;
+        int r = i % period;
+
+        if (r < 0) {
+            r += period;
+        }
+
+        return r < size ? r : period - 1 - r;
+    }
+    default:
+        return (i < 0 || i >= size) ? -1 : i;
+    }
+}
+
+UtilityTextureRef::Wrap
+resolvedWrap(UtilityTextureRef::Wrap wrap,
+             const UtilityTextureImage* metadata,
+             int dimension)
+{
+    if (wrap != UtilityTextureRef::eWrapUseMetadata) {
+        return wrap;
+    }
+
+    return metadata ? metadata->metadataWrap[dimension] : UtilityTextureRef::eWrapBlack;
+}
+
+// The first tile an asset holds, whose metadata the whole asset's wraps resolve through.
+const UtilityTextureImage*
+firstTile(const UtilityTextureAsset* asset)
+{
+    if (asset) {
+        for (const UtilityTextureImageConstPtr& tile : asset->tiles) {
+            if (tile) {
+                return tile.get();
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+GfVec4f
+lerp(const GfVec4f& a,
+     const GfVec4f& b,
+     float t)
+{
+    return a + (b - a) * t;
+}
+
+GfVec4f
+selectChannels(const GfVec4f& v,
+               int first)
+{
+    switch (first) {
+    case 1:
+        return GfVec4f(v[1], v[2], v[3], 0.f);
+    case 2:
+        return GfVec4f(v[2], v[3], 0.f, 0.f);
+    case 3:
+        return GfVec4f(v[3], 0.f, 0.f, 0.f);
+    default:
+        return v;
+    }
+}
+
+int
+clampedFirstChannel(const UtilityTextureRef& ref)
+{
+    return std::max(0, std::min(3, ref.firstChannel));
+}
+
+GfVec4f
+bindingOutput(const UtilityTextureRef& ref,
+              const GfVec4f& value)
+{
+    const GfVec4f scaled(value[0] * ref.scale[0] + ref.bias[0],
+                         value[1] * ref.scale[1] + ref.bias[1],
+                         value[2] * ref.scale[2] + ref.bias[2],
+                         value[3] * ref.scale[3] + ref.bias[3]);
+
+    return selectChannels(scaled, clampedFirstChannel(ref));
+}
+} // anon namespace
+
+GfVec2f
+utilityTransformSt(const UtilityTextureRef& ref,
+                   const GfVec2f& st)
+{
+    const double radians = ref.uvRotationDegrees * M_PI / 180.;
+    const float c = static_cast<float>(std::cos(radians));
+    const float s = static_cast<float>(std::sin(radians));
+    const float sx = st[0] * ref.uvScale[0];
+    const float sy = st[1] * ref.uvScale[1];
+
+    return GfVec2f(c * sx - s * sy + ref.uvTranslation[0], s * sx + c * sy + ref.uvTranslation[1]);
+}
+
+float
+utilityTransformFootprint(const UtilityTextureRef& ref)
+{
+    return 0.5f * std::log2(std::abs(ref.uvScale[0] * ref.uvScale[1]));
+}
+
+GfVec4f
+utilitySampleImageLevel(const UtilityTextureImage& image,
+                        int level,
+                        const GfVec2f& uv,
+                        UtilityTextureRef::Wrap wrapS,
+                        UtilityTextureRef::Wrap wrapT)
+{
+    if (image.levels <= 0) {
+        return GfVec4f(0.f);
+    }
+    level = std::max(0, std::min(level, image.levels - 1));
+    wrapS = resolvedWrap(wrapS, &image, 0);
+    wrapT = resolvedWrap(wrapT, &image, 1);
+
+    int width = image.width;
+    int height = image.height;
+    std::size_t offset = 0;
+
+    for (int l = 1; l <= level; ++l) {
+        if (l > 1) {
+            offset += static_cast<std::size_t>(width) * height;
+        }
+        width = std::max(1, width / 2);
+        height = std::max(1, height / 2);
+    }
+
+    const unsigned char* texels = level == 0 ? image.fullLevel() : image.mips();
+
+    if (!texels) {
+        return GfVec4f(0.f);
+    }
+
+    const float x = uv[0] * static_cast<float>(width) - 0.5f;
+    const float y = uv[1] * static_cast<float>(height) - 0.5f;
+    const float fx = std::floor(x);
+    const float fy = std::floor(y);
+    const int x0 = static_cast<int>(fx);
+    const int y0 = static_cast<int>(fy);
+    const float ax = x - fx;
+    const float ay = y - fy;
+    const auto fetch = [&](int tx, int ty) {
+        const int wx = wrapTexel(tx, width, wrapS);
+        const int wy = wrapTexel(ty, height, wrapT);
+
+        if (wx < 0 || wy < 0) {
+            return GfVec4f(0.f);
+        }
+
+        return utilityTexelAt(texels, image.storesFloat, offset + static_cast<std::size_t>(wy) * width + wx);
+    };
+    const GfVec4f t00 = fetch(x0, y0);
+    const GfVec4f t10 = fetch(x0 + 1, y0);
+    const GfVec4f t01 = fetch(x0, y0 + 1);
+    const GfVec4f t11 = fetch(x0 + 1, y0 + 1);
+
+    return lerp(lerp(t00, t10, ax), lerp(t01, t11, ax), ay);
+}
+
+GfVec4f
+utilitySampleImage(const UtilityTextureImage& image,
+                   const GfVec2f& uv,
+                   float footprint,
+                   UtilityTextureRef::Wrap wrapS,
+                   UtilityTextureRef::Wrap wrapT)
+{
+    if (image.levels <= 0) {
+        return GfVec4f(0.f);
+    }
+
+    const float lod = footprint + 0.5f * std::log2(static_cast<float>(image.width) * static_cast<float>(image.height));
+    const float clamped = std::isnan(lod) ? 0.f : std::max(0.f, std::min(lod, static_cast<float>(image.levels - 1)));
+    const int lower = static_cast<int>(std::floor(clamped));
+    const int upper = std::min(lower + 1, image.levels - 1);
+    const float blend = clamped - static_cast<float>(lower);
+    const GfVec4f a = utilitySampleImageLevel(image, lower, uv, wrapS, wrapT);
+
+    if (blend <= 0.f || upper == lower) {
+        return a;
+    }
+
+    return lerp(a, utilitySampleImageLevel(image, upper, uv, wrapS, wrapT), blend);
+}
+
+GfVec4f
+utilitySampleTexture(const UtilityTextureRef& ref,
+                     const UtilityTextureAsset* asset,
+                     const GfVec2f& uv,
+                     float footprint)
+{
+    const UtilityTextureImage* metadata = firstTile(asset);
+    const UtilityTextureImage* image = nullptr;
+    GfVec2f coordinates = uv;
+
+    if (asset && asset->udim) {
+        const float tileX = std::floor(uv[0]);
+        const float tileY = std::floor(uv[1]);
+
+        if (!(tileX >= 0.f && tileX <= 9.f && tileY >= 0.f && tileY <= 9.f)) {
+            return bindingOutput(ref, ref.fallback);
+        }
+
+        const std::size_t index = static_cast<std::size_t>(tileY) * 10 + static_cast<std::size_t>(tileX);
+
+        coordinates = GfVec2f(uv[0] - tileX, uv[1] - tileY);
+        if (index < asset->tiles.size()) {
+            image = asset->tiles[index].get();
+        }
+    } else if (asset && !asset->tiles.empty()) {
+        image = asset->tiles[0].get();
+    }
+    if (!image || image->levels <= 0) {
+        return bindingOutput(ref, ref.fallback);
+    }
+
+    return bindingOutput(ref, utilitySampleImage(*image, coordinates, footprint, resolvedWrap(ref.wrapS, metadata, 0), resolvedWrap(ref.wrapT, metadata, 1)));
+}
+
+GfVec4f
+utilityTextureOutputBound(const UtilityTextureRef& ref,
+                          const UtilityTextureAsset* asset)
+{
+    const float inf = std::numeric_limits<float>::infinity();
+    float lo[4] = { inf, inf, inf, inf };
+    float hi[4] = { -inf, -inf, -inf, -inf };
+    const auto include = [&](const float* min, const float* max) {
+        for (int k = 0; k < 4; ++k) {
+            lo[k] = std::min(lo[k], min[k]);
+            hi[k] = std::max(hi[k], max[k]);
+        }
+    };
+    const UtilityTextureImage* metadata = firstTile(asset);
+    const float zero[4] = { 0.f, 0.f, 0.f, 0.f };
+    bool missing = !asset || asset->udim || !metadata;
+    bool black = false;
+
+    if (asset) {
+        for (const UtilityTextureImageConstPtr& tile : asset->tiles) {
+            if (tile && tile->levels > 0) {
+                include(tile->channelMin, tile->channelMax);
+            } else if (!asset->udim) {
+                missing = true;
+            }
+        }
+    }
+    black = resolvedWrap(ref.wrapS, metadata, 0) == UtilityTextureRef::eWrapBlack || resolvedWrap(ref.wrapT, metadata, 1) == UtilityTextureRef::eWrapBlack;
+    if (black) {
+        include(zero, zero);
+    }
+    if (missing) {
+        const float fallback[4] = { ref.fallback[0], ref.fallback[1], ref.fallback[2], ref.fallback[3] };
+
+        include(fallback, fallback);
+    }
+
+    float channelBound[4] = { 0.f, 0.f, 0.f, 0.f };
+
+    for (int k = 0; k < 4; ++k) {
+        const float a = lo[k] * ref.scale[k] + ref.bias[k];
+        const float b = hi[k] * ref.scale[k] + ref.bias[k];
+
+        channelBound[k] = std::max(std::abs(a), std::abs(b));
+    }
+
+    const int first = clampedFirstChannel(ref);
+    GfVec4f bound(0.f);
+
+    for (int c = 0; first + c < 4; ++c) {
+        bound[c] = channelBound[first + c];
+    }
+
+    return bound;
 }
 
 UtilityTexturePool::UtilityTexturePool()
@@ -734,7 +1079,7 @@ utilityConvertTexels(const unsigned char* pixels,
     if (!(found & kPastHalf)) {
         image->translucent = (found & kTranslucent) != 0;
 
-        return true;
+        return scanChannelRange(image, stop, threads);
     }
 
     // Only float pixels can be past half's range; they are converted again, kept float.
@@ -758,7 +1103,7 @@ utilityConvertTexels(const unsigned char* pixels,
     }
     image->translucent = (found & kTranslucent) != 0;
 
-    return true;
+    return scanChannelRange(image, stop, threads);
 }
 
 UtilityTextureImageConstPtr

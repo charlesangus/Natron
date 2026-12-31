@@ -48,7 +48,7 @@ Translate MaterialX's `ND_heighttonormal_vector3` for MoonRay, so height-driven 
   - verify: `MtlxCoverage_Test` passes, and fails if the entry is dropped.
   - size: M
 
-- [ ] M1175.P1.T4 — Conditional coverage entry after M1082's format lands
+- [x] M1175.P1.T4 — Conditional coverage entry after M1082's format lands
   - files: `Tests/fixtures/mtlx/coverage-moonray.json`, `Tests/Scene/MtlxCoverage_Test.cpp` if needed
   - approach: M1082.P1.T3 of M1082 - Cycles Height To Normal adds a `conditional` map (`{ "condition": text, "readBy": [...] }`, `readBy` optional) to the coverage lists, built on a `readers` field of `MtlxNodeMapping`. Once this branch is rebased onto the Feature branch with M1082 in it, add `ND_heighttonormal_vector3` to MoonRay's `conditional` with the condition "height must come from UVs" and no `readBy`.
   - verify: `MtlxCoverage_Test` passes, and fails if the entry is dropped.

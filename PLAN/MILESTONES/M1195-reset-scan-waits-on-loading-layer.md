@@ -1,4 +1,4 @@
-# M1194 - Reset Scan Waits On Loading Layer
+# M1195 - Reset Scan Waits On Loading Layer
 
 > Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
 

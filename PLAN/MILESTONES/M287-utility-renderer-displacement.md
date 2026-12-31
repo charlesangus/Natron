@@ -109,3 +109,7 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
 **Verification gate:** a remote `build.sh release --tests --record-goldens --gui "Tests/gui/m287_utility_displacement.py"` (or F57's combined gate). Every NatronUtility*_Test and USDPreviewSurface_Test passes, including the displacement golden on CPU and GPU, and PR CI (debug asserts) is green. Screenshots go to F57's UAT.
 
 ## Decisions
+- Only diced meshes are displaced (user, 2026-12-31). Scheme-`none` meshes and runs with Subdivision Surfaces off show no displacement.
+- Vector displacement is dropped (user, 2026-12-31). Scalar along the normal only, per the UsdPreviewSurface spec.
+- Branch M287 from feature/f57-utility-renderer-batch after M671 - MikkTSpace Normal Map Decoding merges there; both edit `UtilityMesh.{h,cpp}`.
+- Risk to check in P3.T5: authoring `outputs:displacement` may change Storm's viewer. Hydra Cycles drops UsdPreviewSurface displacement (`build/forks/cycles/src/hydra/material.cpp` ~:226-230).

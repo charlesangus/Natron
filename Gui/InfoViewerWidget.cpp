@@ -160,10 +160,7 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
     _monitorLabel = new Label(this);
     _monitorLabel->setObjectName(QString::fromUtf8("monitorStatus"));
     _monitorLabel->setTextFormat(Qt::PlainText);
-    {
-        QFontMetrics fm = _monitorLabel->fontMetrics();
-        _monitorLabel->setFixedWidth(fm.horizontalAdvance(QString::fromUtf8("Monitor: 000000000000 ")));
-    }
+    _monitorLabel->setFixedWidth(0);
 
     coordMouse = new Label(this);
     {
@@ -250,7 +247,16 @@ InfoViewerWidget::setMonitorStatus(const QString& text,
                                    const QString& toolTip)
 {
     const QFontMetrics fm = _monitorLabel->fontMetrics();
-    _monitorLabel->setText(fm.elidedText(text, Qt::ElideRight, _monitorLabel->width() - fm.horizontalAdvance(QLatin1Char(' '))));
+    // Wide enough for the longest fixed status, so that every state reads whole and only a
+    // profile's name is cut; any wider and the row with pixel readouts no longer fits a viewer
+    // beside the properties panel at 1920 pixels.
+    int cap = 0;
+    for (const char* fixed : { "Monitor: not applied", "Monitor: preparing", "Monitor: searching", "Monitor: desktop" }) {
+        cap = std::max(cap, fm.horizontalAdvance(QString::fromUtf8(fixed)));
+    }
+    const QString shown = fm.elidedText(text, Qt::ElideRight, cap);
+    _monitorLabel->setText(shown);
+    _monitorLabel->setFixedWidth(shown.isEmpty() ? 0 : fm.horizontalAdvance(shown) + fm.horizontalAdvance(QLatin1Char(' ')));
     _monitorLabel->setToolTip(toolTip);
 }
 

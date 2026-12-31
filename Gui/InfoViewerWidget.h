@@ -87,8 +87,8 @@ public:
     void setShowingKeptSimulationFrame(bool kept);
 
     /**
-     * @brief Shows text, a short monitor profile status cut to a fixed width, with toolTip, which
-     * says it in full.
+     * @brief Shows text, a short monitor profile status cut to at most the width of the longest
+     * fixed status, with toolTip, which says it in full.
      **/
     void setMonitorStatus(const QString& text, const QString& toolTip);
 

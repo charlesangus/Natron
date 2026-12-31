@@ -715,8 +715,13 @@ TEST_F(ViewerDisplayTransformOCIO, AnHDRViewKeepsThePlainProcessorAndSaysWhy)
     std::string hdrDisplay, hdrView;
     for (const std::string& display : _cm.getDisplays()) {
         for (const std::string& view : _cm.getViews(display)) {
-            const char* name = config->getDisplayViewColorSpaceName(display.c_str(), view.c_str());
-            OCIO_NAMESPACE::ConstColorSpaceRcPtr space = name ? config->getColorSpace(name) : OCIO_NAMESPACE::ConstColorSpaceRcPtr();
+            const char* viewSpace = config->getDisplayViewColorSpaceName(display.c_str(), view.c_str());
+            std::string name = viewSpace ? viewSpace : "";
+            // The studio config's shared views name their display's colour space this way.
+            if (name == OCIO_NAMESPACE::OCIO_VIEW_USE_DISPLAY_NAME) {
+                name = display;
+            }
+            OCIO_NAMESPACE::ConstColorSpaceRcPtr space = name.empty() ? OCIO_NAMESPACE::ConstColorSpaceRcPtr() : config->getColorSpace(name.c_str());
             if (space && (std::string(space->getEncoding()) == "hdr-video") && hdrView.empty()) {
                 hdrDisplay = display;
                 hdrView = view;

@@ -277,9 +277,9 @@ try:
         node.setPosition(x, y)
         return node
 
-    constant = make("net.sf.openfx.ConstantPlugin", 0, 0)
+    constant = make("Constant", 0, 0)
     constant.getParam("color").set(0.6, 0.15, 0.05, 1.0)
-    second = make("net.sf.openfx.ConstantPlugin", 150, 0)
+    second = make("Constant", 150, 0)
     second.getParam("color").set(0.1, 0.3, 0.6, 1.0)
     usd = make("USDRead", 300, 0)
     usd.getParam("initialDraw").setValue(3)
@@ -336,10 +336,15 @@ try:
         yield ("sleep", SETTLE_MS)
         return ok
 
+    def constant_shown():
+        # The Constant is never black, while the viewer is black until its first render lands.
+        return viewer_up() and (viewer_centre_colour() or (0, 0, 0)) != (0, 0, 0)
+
     def show_2d():
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, constant), "connect the Constant into the Viewer")
-        ok = yield ("until", lambda: viewer_up() and viewer_centre_colour() is not None, STARTUP_TIMEOUT_S)
-        require(ok, "the 2D viewer is up")
+        ok = yield ("until", constant_shown, STARTUP_TIMEOUT_S)
+        require(ok, "the 2D viewer is up and shows the Constant (centre %r)" % (viewer_centre_colour(),))
         yield ("sleep", SETTLE_MS)
 
     def key(v, k, modifiers=Qt.NoModifier):
@@ -357,11 +362,12 @@ try:
         check(len(rows) >= 2, "%s: two info rows are shown (%d)" % (tag, len(rows)))
         for bar in rows:
             labels = [hold(w) for w in bar.findChildren(QWidget) if class_name(w) == "Label" and w.isVisible()]
-            row = None
-            for w in bar.findChildren(QWidget):
-                if class_name(w) == "ClippingRow":
-                    row = hold(w)
-            require(row is not None, "%s: the info row clips its labels in a ClippingRow" % tag)
+            # ClippingRow has no Q_OBJECT, so its class name reads QWidget: it is found as the
+            # parent of the content widget the labels are laid out in.
+            content = labels[0].parentWidget() if labels else None
+            row = hold(content.parentWidget()) if content is not None else None
+            require(row is not None and content.width() >= row.width(),
+                    "%s: the info row clips its labels in a ClippingRow" % tag)
             right = 0
             names = []
             for w in labels:
@@ -386,6 +392,7 @@ try:
         shot("monitor-profile-none.png")
 
         section("3D viewport")
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, usd), "connect the USDRead into the Viewer")
         ok = yield ("until", scene_drawn, STARTUP_TIMEOUT_S)
         require(ok, "the 3D viewport shows the stage")
@@ -404,11 +411,15 @@ try:
         yield from show_2d()
         yield from wait_status(lambda s: s.startswith("Monitor: Test"), "the status names the profile")
         check(MATRIX_NAME in status_tip(), "the tooltip names the profile (%r)" % status_tip())
+        ok = yield ("until", lambda: difference(viewer_centre_colour(), plain_2d) > 6, POLL_TIMEOUT_S)
         corrected_2d = viewer_centre_colour()
-        check(difference(corrected_2d, plain_2d) > 6, "the matrix profile changes the 2D pixel (%r to %r)" % (plain_2d, corrected_2d))
+        check(ok, "the matrix profile changes the 2D pixel (%r to %r)" % (plain_2d, corrected_2d))
         shot("monitor-profile-2d.png")
 
         section("colour-table profile")
+        # Sampling the tables in Python takes over half a second on the UI thread this script runs
+        # on, so the profile is made before the timer starts.
+        table_bytes = table_profile(LUT_NAME, 1.8)
         ticks = {"last": time.monotonic(), "worst": 0.0}
 
         def tick():
@@ -422,16 +433,18 @@ try:
         _held.append(timer)
         ticks["last"] = time.monotonic()
         timer.start()
-        prop.set(table_profile(LUT_NAME, 1.8))
+        prop.set(table_bytes)
         ok = yield ("until", lambda: LUT_NAME in status_tip() and "preparing" not in (status() or ""), POLL_TIMEOUT_S)
         timer.stop()
         check(ok, "the colour-table profile is ready (status %r, tooltip %r)" % (status(), status_tip()))
         late = ticks["worst"] - TICK_MS / 1000.0
         report("NOTE worst UI tick gap while the profile baked: %.1f ms" % (ticks["worst"] * 1000.0))
         check(late < STALL_LIMIT_S, "the UI thread never stalls over 100 ms while the profile bakes (%.1f ms late)" % (late * 1000.0))
-        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: difference(viewer_centre_colour(), plain_2d) > 6
+                    and difference(viewer_centre_colour(), corrected_2d) > 6, POLL_TIMEOUT_S)
         table_2d = viewer_centre_colour()
-        check(difference(table_2d, plain_2d) > 6, "the colour-table profile changes the 2D pixel (%r to %r)" % (plain_2d, table_2d))
+        check(ok, "the colour-table profile changes the 2D pixel from both the plain and the matrix one (%r to %r, matrix %r)"
+              % (plain_2d, table_2d, corrected_2d))
         shot("monitor-profile-lut.png")
 
         section("None")

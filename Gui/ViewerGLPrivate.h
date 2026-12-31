@@ -30,6 +30,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <set>
@@ -237,6 +238,9 @@ struct ViewerGL::Implementation
     QPointer<QWindow> monitorWindow;
     QMetaObject::Connection monitorScreenConnection;
     QString monitorScreenName;
+    // Bumped for every tail handed to applyMonitorProfile(); a tail whose processors finish
+    // building after a newer one arrived is dropped.
+    std::uint64_t monitorTailGeneration = 0;
     InfoViewerWidget* infoViewer[2]; /*!< Pointer to the info bar below the viewer holding pixel/mouse/format related info*/
     ViewerTab* const viewerTab; /*!< Pointer to the viewer tab GUI*/
     bool zoomOrPannedSinceLastFit; //< true if the user zoomed or panned the image since the last call to fitToRoD

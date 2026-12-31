@@ -43,6 +43,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QWindow>
+#include <QtConcurrentRun>
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
@@ -4168,12 +4169,52 @@ ViewerGL::applyMonitorProfile()
     QScreen* screen = _imp->monitorWindow ? _imp->monitorWindow->screen() : this->screen();
     const QString name = screen ? screen->name() : QString();
     _imp->monitorScreenName = name;
+    const std::uint64_t generation = ++_imp->monitorTailGeneration;
     ViewerInstance* node = getInternalNode();
-    if (node) {
-        const MonitorProfileManager::Resolved& resolved = MonitorProfileManager::instance()->resolved(name);
-        node->setMonitorTail(resolved.tail);
+    const MonitorProfileManager::Resolved& resolved = MonitorProfileManager::instance()->resolved(name);
+    const ProjectColorManagement::DisplayTail::Ptr tail = resolved.tail;
+    const ProjectColorManagement::DisplayTail::Ptr current = node ? node->getMonitorTail() : ProjectColorManagement::DisplayTail::Ptr();
+    AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    if (!node || !tail || !colorManagement || (current && (current->key() == tail->key()))) {
+        if (node) {
+            node->setMonitorTail(tail);
+        }
+        Q_EMIT monitorProfileChanged();
+
+        return;
     }
-    Q_EMIT monitorProfileChanged();
+
+    // Building a processor around a monitor cube or an ICC FileTransform takes hundreds of
+    // milliseconds, and the first viewer, scene viewport or status refresh to ask for it would do so
+    // on this thread. The previous tail stays on screen until the cache holds the new processors.
+    std::string display, view, look;
+    node->getResolvedDisplayTransform(&display, &view, &look);
+    const std::string working = project->getWorkingColorSpace();
+    QPointer<ViewerGL> self(this);
+    (void)QtConcurrent::run([self, generation, colorManagement, tail, working, display, view, look]() {
+        try {
+            const ProjectColorManagement::DisplayProcessorPtr linear = colorManagement->getDisplayProcessor(working, display, view, look, tail, nullptr);
+            const ProjectColorManagement::DisplayProcessorPtr encoded = colorManagement->getDisplayEncodedProcessor(display, view, tail, nullptr);
+            for (const ProjectColorManagement::DisplayProcessorPtr& processor : { linear, encoded }) {
+                if (processor && processor->processor) {
+                    processor->processor->getDefaultGPUProcessor();
+                }
+            }
+        } catch (const std::exception&) {
+            // The viewer builds the processor again when it draws and reports the failure there.
+        }
+        QMetaObject::invokeMethod(qApp, [self, generation, tail]() {
+            if (!self || (self->_imp->monitorTailGeneration != generation)) {
+                return;
+            }
+            ViewerInstance* target = self->getInternalNode();
+            if (target) {
+                target->setMonitorTail(tail);
+            }
+            Q_EMIT self->monitorProfileChanged(); }, Qt::QueuedConnection);
+    });
 }
 
 QString

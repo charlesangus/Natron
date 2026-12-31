@@ -47,7 +47,7 @@ try:
         return hold(guis[0]) if guis else None
 
     def first_row():
-        """The visible ViewerTab and its first settings row, the parent of the A: label."""
+        """The visible ViewerTab and its first settings row, the bar that holds the A: label."""
         for tab in widgets_of("ViewerTab"):
             if not tab.isVisible():
                 continue
@@ -55,10 +55,32 @@ try:
             for label in tab.findChildren(QWidget):
                 try:
                     if class_name(label) == "Label" and label.isVisible() and label.text() == "A:":
-                        return tab, hold(label.parentWidget())
+                        row = label.parentWidget()
+                        while row is not None and row.objectName() != "viewerFirstRow":
+                            row = row.parentWidget()
+                        return tab, hold(row)
                 except RuntimeError:
                     continue
         return None, None
+
+    def visible_children(widget):
+        parts = []
+        for w in widget.children():
+            try:
+                if isinstance(w, QWidget) and w.isVisible():
+                    parts.append(hold(w))
+            except RuntimeError:
+                continue
+        return parts
+
+    def controls_of(row, parts):
+        """The row's controls left to right, a label and the box it names counted one by one."""
+        controls = []
+        for w in parts:
+            inner = visible_children(w) if class_name(w) == "QWidget" else []
+            controls.extend(inner if inner else [w])
+        controls.sort(key=lambda w: w.mapTo(row, QPoint(0, 0)).x())
+        return controls
 
     def describe(w):
         tip = re.sub(r"<[^>]+>", " ", w.toolTip() or "")
@@ -73,7 +95,7 @@ try:
 
     def measure_row(tag):
         tab, row = first_row()
-        require(row is not None, "found the first viewer row (the parent of the A: label)")
+        require(row is not None, "found the first viewer row (the bar that holds the A: label)")
 
         section(tag)
         row_w = row.width()
@@ -83,14 +105,7 @@ try:
         report("NOTE ViewerTab width %d, row width %d, row sizeHint %d, row minimumSizeHint %d"
                % (tab_w, row_w, hint, min_hint))
 
-        parts = []
-        for w in row.children():
-            try:
-                if not isinstance(w, QWidget) or not w.isVisible():
-                    continue
-            except RuntimeError:
-                continue
-            parts.append(hold(w))
+        parts = visible_children(row)
         parts.sort(key=lambda w: w.x())
         require(len(parts) > 0, "the first row has visible controls")
         for w in parts:
@@ -110,7 +125,7 @@ try:
                   "no overlap: %s (right %d) and %s (left %d)" % (describe(left), left.x() + left.width(),
                                                                    describe(right), right.x()))
 
-        b_combo = next((w for w in reversed(parts) if class_name(w) == "ComboBox"), None)
+        b_combo = next((w for w in reversed(controls_of(row, parts)) if class_name(w) == "ComboBox"), None)
         check(b_combo is not None, "the B combo is the row's last combo box")
         if b_combo is not None:
             top_left = b_combo.mapTo(tab, QPoint(0, 0))
@@ -129,13 +144,7 @@ try:
         button = hold(tab.findChild(QWidget, "viewer3DButton"))
         require(button is not None, "the ViewerTab has the 3D button (viewer3DButton)")
         section(tag)
-        parts = []
-        for w in row.children():
-            try:
-                if isinstance(w, QWidget) and w.isVisible():
-                    parts.append(hold(w))
-            except RuntimeError:
-                continue
+        parts = visible_children(row)
         parts.sort(key=lambda w: w.x())
         check(button.isVisible(), "the 3D button is visible")
         check(button.parentWidget() is row, "the 3D button is in the first row")
@@ -200,8 +209,9 @@ try:
         yield ("sleep", SETTLE_MS)
 
         tab, row, parts = measure_row("first row, long names")
-        combos = [w for w in parts if class_name(w) == "ComboBox"]
-        a_combo, b_combo = combo_of(parts, "A:"), combo_of(parts, "B:")
+        controls = controls_of(row, parts)
+        combos = [w for w in controls if class_name(w) == "ComboBox"]
+        a_combo, b_combo = combo_of(controls, "A:"), combo_of(controls, "B:")
         report("NOTE A combo text %r, B combo text %r" % (a_combo.property("natronCurrentText") if a_combo else None,
                                                           b_combo.property("natronCurrentText") if b_combo else None))
         layer_combo = next((c for c in combos if c.property("natronCurrentText") == long_layer), None)

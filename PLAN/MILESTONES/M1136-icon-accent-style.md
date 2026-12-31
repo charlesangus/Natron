@@ -17,12 +17,12 @@ Settles the look the redrawn icons share: the single-colour line style of the Ge
 - Accents must read on every node category colour and on light and dark themes, not only on the default grey.
 
 ## Phase 1136.1: Style
-- [ ] M1136.P1.T1 — Accent colours in ThemedIcon
+- [x] M1136.P1.T1 — Accent colours in ThemedIcon
   - files: `Gui/ThemedIcon.{h,cpp}`, the ThemedIcon gtest under `Tests/`
   - approach: SVGs keep `currentColor` for lines and use a small fixed set of accent hex values, listed once in `ThemedIcon`. `recolor()` leaves accents alone when enabled and blends them towards the base colour when disabled, by the same 40% rule as `themeDisabledColor()`. The On state keeps the selection colour for lines only. An SVG using a colour outside the palette fails a gtest that walks every shipped node icon.
   - verify: gtests cover enabled, disabled and On, and the palette walk.
   - size: M
-- [ ] M1136.P1.T2 — Style guide
+- [x] M1136.P1.T2 — Style guide
   - files: `tools/icons/STYLE.md` (new), `Engine/Nodes/README.md` (link to it)
   - approach: 24 x 24 viewBox, 2-unit round strokes, `currentColor`, content centred, at most two accents, accents only where colour is the meaning (keyers green, hue and saturation tools, channel tools red/green/blue, raw nodes a Bayer accent), shared glyphs for families (blur drop, time dial, I-node ramp strip, keyer dropper), and legibility at 20 px. Name no other application.
   - verify: each rule can be checked against the samples in T3.
@@ -37,3 +37,4 @@ Settles the look the redrawn icons share: the single-colour line style of the Ge
 
 ## Decisions
 - 2026-12-27 — line style with colour accents (user): chosen over tracing the coloured icons faithfully and over one plain line style.
+- 2026-12-31 — P1.T1/P1.T2 in fe694bdbff: accents red #ff2a3d, green #14a02a, blue #2b86ff, exact lowercase hex; disabled dims accents 40% toward the theme base. P1.T3 sheet sent to the user (build/m1136-sheet/); awaiting approval.

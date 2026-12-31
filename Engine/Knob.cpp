@@ -3810,6 +3810,9 @@ KnobHelper::addCurveNetRead(int dimension,
     }
     clearExpressionsResults(dimension);
     invalidateContentHash();
+    if (const NodePtr holderNode = _imp->pinHolderNode()) {
+        holderNode->onKnobCurveNetReadsChanged();
+    }
     // The read may close a loop through other knobs back to an exporter, which only the exports'
     // own walk finds.
     if (CurveNetExports* const exports = app->getCurveNetExports()) {
@@ -5622,6 +5625,11 @@ KnobHelper::removeExpressionDependencies(int dimension,
         if (!curveReads.empty() && app && (QThread::currentThread() != app->thread())) {
             // The pin handles must die on the main thread.
             QMetaObject::invokeMethod(app, [curveReads]() mutable { curveReads.clear(); }, Qt::QueuedConnection);
+        }
+        if (!curveReads.empty()) {
+            if (const NodePtr holderNode = _imp->pinHolderNode()) {
+                holderNode->onKnobCurveNetReadsChanged();
+            }
         }
     }
 }

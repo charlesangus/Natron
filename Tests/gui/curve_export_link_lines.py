@@ -2,11 +2,11 @@
 
 Builds CurveNetwork1 -> Noise -> Export1 targeting Group1.Transform1.translate.x, the Transform
 inside Group1, and Export2 targeting Transform2.translate.x at the root, Transform2.translate.y
-reading CurveNetwork1 through an expression. The main graph draws one export line from the
+reading the Noise through a curveNet() expression. The main graph draws one export line from the
 network to Group1, which names Group1.Transform1.translate in its tool tip; Group1's own graph
 draws none, as no node there stands for the network. Between the network and Transform2 the export
-line and the expression line are drawn side by side: parallel, LINE_SPACING apart and centred on
-the run between the two nodes.
+line and the curveNet() expression line are drawn side by side: parallel, LINE_SPACING apart and
+centred on the run between the two nodes. Clearing the expression drops its line.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/curve_export_link_lines.py <Natron binary>
 
@@ -57,6 +57,7 @@ try:
         group = None
         inner = None
         network = None
+        noise = None
         pair = None
 
     S = Session()
@@ -108,7 +109,7 @@ try:
 
     def pair_lines():
         driven = [l for l in root_lines("(driven)") if "Transform2.translate" in l[0]]
-        expression = [l for l in root_lines("(master)") if "Transform2.translate" in l[0]]
+        expression = [l for l in root_lines("(curveNet)") if "Transform2.translate" in l[0]]
         return driven, expression
 
     def pair_shown():
@@ -151,7 +152,7 @@ try:
         require(S.pair.getScriptName() == "Transform2", "the root Transform is Transform2 (%s)" % S.pair.getScriptName())
 
         S.network = sgu.create(app, "CurveNetwork", 450, -150)
-        noise = sgu.create(app, "curve_Noise", 0, -200, S.network)
+        noise = S.noise = sgu.create(app, "curve_Noise", 0, -200, S.network)
         noise.getParam("curveName").setValue(CURVE)
         noise.getParam("amplitude").setValue(100.0)
         to_group = sgu.create(app, "curve_Export", -150, -100, S.network)
@@ -162,8 +163,9 @@ try:
         to_pair.getParam("targets").setValue("Transform2.translate.x")
         ok = yield ("until", lambda: bool(driver_of(S.inner)) and bool(driver_of(S.pair)), cp.WAIT_S)
         require(ok, "the exports drive both Transforms (%r, %r)" % (driver_of(S.inner), driver_of(S.pair)))
-        require(S.pair.getParam("translate").setExpression("%s.disableNode.getValue()" % S.network.getScriptName(), False, 1),
-                "set an expression on Transform2.translate.y reading the network")
+        read = 'curveNet("%s/%s/%s")' % (S.network.getScriptName(), S.noise.getScriptName(), CURVE)
+        require(S.pair.getParam("translate").setExpression(read, False, 1),
+                "set %s on Transform2.translate.y" % read)
 
     def state_group():
         gt.section("group")
@@ -193,10 +195,10 @@ try:
         require(graph is not None, "the main graph is showing")
         ok = yield ("until", pair_shown, cp.WAIT_S)
         driven, expression = pair_lines()
-        require(ok, "the main graph draws an export and an expression line to Transform2 (%d, %d)"
+        require(ok, "the main graph draws an export and a curveNet() expression line to Transform2 (%d, %d)"
                 % (len(driven), len(expression)))
         offset, parallel = offset_between(driven[0], expression[0])
-        check(parallel, "the export and expression lines are parallel")
+        check(parallel, "the export and curveNet() expression lines are parallel")
         check(offset is not None and abs(abs(offset) - LINE_SPACING) <= TOLERANCE,
               "the two lines are %.1f apart (%r)" % (LINE_SPACING, offset))
         mid1 = (driven[0][1] + expression[0][1]) / 2.0
@@ -210,7 +212,7 @@ try:
         gt.section("pair, expression cleared")
         check(S.pair.getParam("translate").setExpression("", False, 1), "cleared the expression on Transform2.translate.y")
         ok = yield ("until", lambda: not pair_lines()[1], cp.WAIT_S)
-        check(ok, "clearing the expression drops its line")
+        check(ok, "clearing the curveNet() expression drops its line")
         driven = pair_lines()[0]
         check(len(driven) == 1 and ends_at(driven[0], S.pair, S.network),
               "the export line alone runs centred between the two nodes again")

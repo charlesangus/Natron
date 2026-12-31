@@ -1905,6 +1905,12 @@ public:
     void onKnobSlaved(const KnobIPtr& slave, const KnobIPtr& master, int dimension, bool isSlave, bool isExpression);
 
     /**
+     * @brief Tells this node and the Groups enclosing it that the curveNet() reads of one of its
+     * knobs changed, so that the lines drawn for them are rebuilt.
+     **/
+    void onKnobCurveNetReadsChanged();
+
+    /**
      * @brief Makes this node a Linked Node of other, which must be of the same plug-in: each knob declared
      * by the plug-in or by the user, except buttons, pages, groups and separators, is linked two-way to the
      * knob of the same name on other. Knobs of other that are already linked keep their groups, which
@@ -2083,7 +2089,11 @@ public:
         eKnobLinkKindSlave,
 
         // A dimension of slave shares a link group with a dimension of master.
-        eKnobLinkKindLinkGroup
+        eKnobLinkKindLinkGroup,
+
+        // A dimension of slave reads the curves of the curve node masterNode through curveNet(),
+        // as KnobHelper::getCurveNetReads() lists them. master is null.
+        eKnobLinkKindCurveNetRead
     };
 
     struct KnobLink
@@ -2103,7 +2113,8 @@ public:
 
     /**
      * @brief The expression and slaveTo() links of this node's knobs, followed by a link of kind
-     * eKnobLinkKindLinkGroup for each dimension of a knob of this node linked to a knob of an active node.
+     * eKnobLinkKindLinkGroup for each dimension of a knob of this node linked to a knob of an active node,
+     * then one of kind eKnobLinkKindCurveNetRead for each curve node a dimension's expression reads.
      **/
     void getKnobsLinks(std::list<KnobLink> & links) const;
 

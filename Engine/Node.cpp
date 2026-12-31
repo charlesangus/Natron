@@ -9073,6 +9073,36 @@ Node::getKnobsLinks(std::list<Node::KnobLink> & links) const
             links.push_back(link);
         }
     }
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        const KnobHelper* const helper = dynamic_cast<const KnobHelper*>(it->get());
+        if (!helper) {
+            continue;
+        }
+        for (int d = 0; d < helper->getDimension(); ++d) {
+            std::list<NodePtr> sources;
+            helper->getCurveNetReads(d, &sources);
+            for (std::list<NodePtr>::const_iterator source = sources.begin(); source != sources.end(); ++source) {
+                KnobLink link;
+                link.slave = *it;
+                link.masterNode = *source;
+                link.dimension = d;
+                link.kind = eKnobLinkKindCurveNetRead;
+                links.push_back(link);
+            }
+        }
+    }
+}
+
+void
+Node::onKnobCurveNetReadsChanged()
+{
+    for (NodePtr node = weak_from_this().lock(); node;) {
+        if (!deferLinksChangedToInputEditBatch(node.get(), false)) {
+            Q_EMIT node->knobsLinksChanged();
+        }
+        const NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(node->getGroup());
+        node = enclosing ? enclosing->getNode() : NodePtr();
+    }
 }
 
 static bool

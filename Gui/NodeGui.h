@@ -839,6 +839,21 @@ public:
      **/
     static std::vector<CurveExportLink> getCurveExportLinks(const NodePtr& node);
 
+    struct CurveNetReadLink {
+        KnobIPtr knob;
+        int dimension;
+        NodePtr curveNode; //< the curve node the expression reads through curveNet()
+        NodePtr source; //< curveExportLineEnds() source of curveNode: its network, or a group enclosing that
+        NodePtr owner; //< the node whose knob reads: the drawing node or, for a Group, one inside it
+    };
+
+    /**
+     * @brief The dimensions whose expression reads a curve node through curveNet() and whose line
+     * curveExportLineEnds() ends at @p node: those of its own knobs, then, for a Group, those of
+     * the nodes inside it reading from outside it, in knob order.
+     **/
+    static std::vector<CurveNetReadLink> getCurveNetReadLinks(const NodePtr& node);
+
     struct ParallelLinkLine {
         int kind; //< LinkLineKindEnum
         bool ownedByLower; //< whether the node of the pair with the lower address draws it
@@ -1537,13 +1552,14 @@ private:
         // The dimensions of the slave linked to the master
         std::set<int> dimensions;
 
-        // The export driving the dimensions of a Curve Network line, which has no master knob.
+        // The export driving the dimensions of a Curve Network line, or the curve node a curveNet()
+        // read of an expression line reads; neither has a master knob.
         NodeWPtr driver;
 
         // CurveExportLink::itemPath of a Curve Network line.
         std::string itemPath;
 
-        // CurveExportLink::owner of a Curve Network line.
+        // CurveExportLink::owner of a Curve Network line, CurveNetReadLink::owner of a curveNet() read.
         NodeWPtr owner;
 
         LinkedKnob()

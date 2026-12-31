@@ -45,6 +45,8 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
 
@@ -117,6 +119,39 @@ protected:
         args.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
 
         return _app->createNode(args);
+    }
+
+    // A Curve Network named name in parent holding a Noise curve node named Noise.
+    NodePtr createNetworkWithNoise(const char* name,
+                                   const NodeCollectionPtr& parent,
+                                   NodePtr* noise)
+    {
+        NodePtr network = create(PLUGINID_NATRON_CURVENETWORK, parent);
+        if (!network) {
+            return NodePtr();
+        }
+        network->setScriptName(name);
+        *noise = create(PLUGINID_CURVE_NOISE, interior(network));
+        if (*noise) {
+            (*noise)->setScriptName("Noise");
+        }
+
+        return network;
+    }
+
+    static std::list<Node::KnobLink> curveNetReadsOf(const NodePtr& node)
+    {
+        std::list<Node::KnobLink> links;
+        node->getKnobsLinks(links);
+        for (std::list<Node::KnobLink>::iterator it = links.begin(); it != links.end();) {
+            if (it->kind == Node::eKnobLinkKindCurveNetRead) {
+                ++it;
+            } else {
+                it = links.erase(it);
+            }
+        }
+
+        return links;
     }
 
     CurveNetKnobDrivers* drivers() const
@@ -346,6 +381,106 @@ TEST_F(NodeGuiCurveExportLinkTest, ExportInsideTheSameGroupDrawsNoLineFromTheGro
     EXPECT_EQ(transform, links[0].owner);
 
     undrive(exporter, translate, 1);
+}
+
+TEST_F(NodeGuiCurveExportLinkTest, CurveNetReadIsALinkToTheCurveNodeUntilTheExpressionGoes)
+{
+    NodePtr transform = create(PLUGINID_NATRON_TRANSFORM, root());
+    ASSERT_TRUE(bool(transform));
+    KnobIPtr translate = transform->getKnobByName(kTransformNodeParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    NodePtr noise;
+    NodePtr network = createNetworkWithNoise("Net", root(), &noise);
+    ASSERT_TRUE(network && noise);
+
+    EXPECT_TRUE(curveNetReadsOf(transform).empty());
+    EXPECT_TRUE(NodeGui::getCurveNetReadLinks(transform).empty());
+
+    translate->setExpression(1, "curveNet(\"Net/Noise/out\")", false, false);
+    pumpPosted();
+    const std::list<Node::KnobLink> reads = curveNetReadsOf(transform);
+    ASSERT_EQ(1u, reads.size());
+    EXPECT_EQ(translate, reads.front().slave.lock());
+    EXPECT_EQ(noise, reads.front().masterNode.lock());
+    EXPECT_FALSE(bool(reads.front().master.lock()));
+    EXPECT_EQ(1, reads.front().dimension);
+
+    std::vector<NodeGui::CurveNetReadLink> links = NodeGui::getCurveNetReadLinks(transform);
+    ASSERT_EQ(1u, links.size());
+    EXPECT_EQ(translate, links[0].knob);
+    EXPECT_EQ(1, links[0].dimension);
+    EXPECT_EQ(noise, links[0].curveNode);
+    EXPECT_EQ(network, links[0].source);
+    EXPECT_EQ(transform, links[0].owner);
+    EXPECT_TRUE(NodeGui::getCurveNetReadLinks(network).empty());
+
+    translate->clearExpression(1, true);
+    pumpPosted();
+    EXPECT_TRUE(curveNetReadsOf(transform).empty());
+    EXPECT_TRUE(NodeGui::getCurveNetReadLinks(transform).empty());
+}
+
+TEST_F(NodeGuiCurveExportLinkTest, CurveNetReadAndExportOfOnePairAreTwoLinks)
+{
+    NodePtr transform = create(PLUGINID_NATRON_TRANSFORM, root());
+    ASSERT_TRUE(bool(transform));
+    KnobIPtr translate = transform->getKnobByName(kTransformNodeParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    NodePtr noise;
+    NodePtr network = createNetworkWithNoise("Net", root(), &noise);
+    ASSERT_TRUE(network && noise);
+
+    drive(noise, translate, 0);
+    translate->setExpression(1, "curveNet(\"Net/Noise/out\")", false, false);
+    pumpPosted();
+    const std::vector<NodeGui::CurveExportLink> exportLinks = NodeGui::getCurveExportLinks(transform);
+    const std::vector<NodeGui::CurveNetReadLink> readLinks = NodeGui::getCurveNetReadLinks(transform);
+    ASSERT_EQ(1u, exportLinks.size());
+    ASSERT_EQ(1u, readLinks.size());
+    EXPECT_EQ(network, exportLinks[0].source);
+    EXPECT_EQ(network, readLinks[0].source);
+
+    translate->clearExpression(1, true);
+    undrive(noise, translate, 0);
+}
+
+TEST_F(NodeGuiCurveExportLinkTest, GroupDrawsTheCurveNetReadOfANodeInsideItReadingFromOutside)
+{
+    NodePtr group = create(PLUGINID_NATRON_GROUP, root());
+    ASSERT_TRUE(bool(group));
+    NodePtr transform = create(PLUGINID_NATRON_TRANSFORM, interior(group));
+    ASSERT_TRUE(bool(transform));
+    KnobIPtr translate = transform->getKnobByName(kTransformNodeParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    NodePtr noise;
+    NodePtr network = createNetworkWithNoise("Net", root(), &noise);
+    ASSERT_TRUE(network && noise);
+    NodePtr innerNoise;
+    NodePtr innerNetwork = createNetworkWithNoise("InnerNet", interior(group), &innerNoise);
+    ASSERT_TRUE(innerNetwork && innerNoise);
+
+    translate->setExpression(0, "curveNet(\"app.Net/Noise/out\")", false, false);
+    translate->setExpression(1, "curveNet(\"InnerNet/Noise/out\")", false, false);
+    pumpPosted();
+    ASSERT_EQ(2u, curveNetReadsOf(transform).size());
+
+    std::vector<NodeGui::CurveNetReadLink> links = NodeGui::getCurveNetReadLinks(group);
+    ASSERT_EQ(1u, links.size());
+    EXPECT_EQ(translate, links[0].knob);
+    EXPECT_EQ(0, links[0].dimension);
+    EXPECT_EQ(noise, links[0].curveNode);
+    EXPECT_EQ(network, links[0].source);
+    EXPECT_EQ(transform, links[0].owner);
+
+    links = NodeGui::getCurveNetReadLinks(transform);
+    ASSERT_EQ(1u, links.size());
+    EXPECT_EQ(1, links[0].dimension);
+    EXPECT_EQ(innerNetwork, links[0].source);
+
+    translate->clearExpression(0, true);
+    pumpPosted();
+    EXPECT_TRUE(NodeGui::getCurveNetReadLinks(group).empty());
+    translate->clearExpression(1, true);
 }
 
 NodeGui::ParallelLinkLine

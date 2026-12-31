@@ -4573,6 +4573,24 @@ makeKnobLinkString(Node* node,
     return tt;
 }
 
+static QString
+makeCurveNetReadString(Node* curveNode,
+                       Node* slaveNode,
+                       bool insideGroup,
+                       KnobI* slave)
+{
+    QString tt = QString::fromUtf8("<p>");
+
+    tt.append(QString::fromUtf8(curveNode->getFullyQualifiedName().c_str()));
+    tt.append(QString::fromUtf8(" (curveNet) ------->"));
+    tt.append(QString::fromUtf8((insideGroup ? slaveNode->getFullyQualifiedName() : slaveNode->getLabel()).c_str()));
+    tt.append(QLatin1Char('.'));
+    tt.append(QString::fromUtf8(slave->getName().c_str()));
+    tt.append(QString::fromUtf8(" (slave)</p>"));
+
+    return tt;
+}
+
 // Names the driven dimensions only when the export drives some of a knob's, not all.
 static QString
 makeCurveExportString(const NodePtr& driver,
@@ -4748,6 +4766,44 @@ NodeGui::getCurveExportLinks(const NodePtr& node)
         return std::tie(aOwner, a.itemPath, aKnob, a.dimension) < std::tie(bOwner, b.itemPath, bKnob, b.dimension);
     });
     links.insert(links.end(), itemLinks.begin(), itemLinks.end());
+
+    return links;
+}
+
+std::vector<NodeGui::CurveNetReadLink>
+NodeGui::getCurveNetReadLinks(const NodePtr& node)
+{
+    std::vector<CurveNetReadLink> links;
+    if (!node) {
+        return links;
+    }
+    NodesList owners(1, node);
+    if (const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(node->getEffectInstance())) {
+        group->getNodes_recursive(owners, true);
+    }
+    for (NodesList::const_iterator owner = owners.begin(); owner != owners.end(); ++owner) {
+        std::list<Node::KnobLink> knobLinks;
+        (*owner)->getKnobsLinks(knobLinks);
+        for (std::list<Node::KnobLink>::const_iterator it = knobLinks.begin(); it != knobLinks.end(); ++it) {
+            if (it->kind != Node::eKnobLinkKindCurveNetRead) {
+                continue;
+            }
+            const KnobIPtr knob = it->slave.lock();
+            const NodePtr curveNode = it->masterNode.lock();
+            NodePtr source;
+            NodePtr target;
+            if (!knob || !curveNode || !curveExportLineEnds(*owner, curveNode, &source, &target) || (target != node) || (source == node) || !source->isActivated()) {
+                continue;
+            }
+            CurveNetReadLink link;
+            link.knob = knob;
+            link.dimension = it->dimension;
+            link.curveNode = curveNode;
+            link.source = source;
+            link.owner = *owner;
+            links.push_back(link);
+        }
+    }
 
     return links;
 }
@@ -5018,8 +5074,9 @@ NodeGui::onKnobsLinksChanged()
         // The nodes this node draws a knob-link line to, per link group.
         std::map<KnobLinkGroup*, std::set<const Node*>> knobLinkLines;
         for (InternalLinks::iterator it = links.begin(); it != links.end(); ++it) {
-            // Knobs slaved by a node's own internals (Roto, Tracker...) draw no line.
-            if (it->kind == Node::eKnobLinkKindSlave) {
+            // Knobs slaved by a node's own internals (Roto, Tracker...) draw no line; curveNet()
+            // reads are drawn below, by the rule that crosses groups.
+            if ((it->kind == Node::eKnobLinkKindSlave) || (it->kind == Node::eKnobLinkKindCurveNetRead)) {
                 continue;
             }
             NodePtr partner = it->masterNode.lock();
@@ -5096,6 +5153,55 @@ NodeGui::onKnobsLinksChanged()
             foundKnob->dimensions.insert(it->dimension);
         }
 
+        // A curveNet() read joins the expression line to its partner, as a read of a knob there would.
+        typedef std::tuple<const LinkLine*, const Node*, const KnobI*, const Node*> CurveReadKnobKey;
+        std::map<CurveReadKnobKey, std::list<LinkedKnob>::iterator> curveReadKnobIndex;
+        const std::vector<CurveNetReadLink> curveReadLinks = getCurveNetReadLinks(node);
+        for (std::vector<CurveNetReadLink>::const_iterator it = curveReadLinks.begin(); it != curveReadLinks.end(); ++it) {
+            const NodePtr& partner = it->source;
+            LinkLines::iterator found = _linkLines.end();
+            std::map<LineKey, LinkLines::iterator>::const_iterator indexed = lineIndex.find(LineKey(eLinkLineKindExpression, partner.get()));
+            if (indexed != lineIndex.end()) {
+                found = indexed->second;
+            }
+            if (found == _linkLines.end()) {
+                NodeGuiPtr partnerGui = std::dynamic_pointer_cast<NodeGui>(partner->getNodeGui());
+                if (!partnerGui) {
+                    continue;
+                }
+                LinkLine line;
+                line.partner = partner;
+                line.kind = eLinkLineKindExpression;
+                line.invalid = false;
+                line.arrow = takeArrow(eLinkLineKindExpression, partner, partnerGui);
+                line.arrow->setWidth(2);
+                line.arrow->setUndirected(false);
+                line.arrow->setDashed(false);
+                _linkLines.push_back(line);
+                found = _linkLines.end();
+                --found;
+                lineIndex.insert(std::make_pair(LineKey(eLinkLineKindExpression, partner.get()), found));
+            }
+
+            const CurveReadKnobKey knobKey(&*found, it->owner.get(), it->knob.get(), it->curveNode.get());
+            std::list<LinkedKnob>::iterator foundKnob;
+            std::map<CurveReadKnobKey, std::list<LinkedKnob>::iterator>::const_iterator indexedKnob = curveReadKnobIndex.find(knobKey);
+            if (indexedKnob != curveReadKnobIndex.end()) {
+                foundKnob = indexedKnob->second;
+            } else {
+                LinkedKnob k;
+                k.slave = it->knob;
+                k.driver = it->curveNode;
+                k.owner = it->owner;
+                k.linkInValid = 0;
+                found->knobs.push_back(k);
+                foundKnob = found->knobs.end();
+                --foundKnob;
+                curveReadKnobIndex.insert(std::make_pair(knobKey, foundKnob));
+            }
+            foundKnob->dimensions.insert(it->dimension);
+        }
+
         typedef std::tuple<const LinkLine*, const Node*, const KnobI*, const Node*, std::string> ExportKnobKey;
         std::map<ExportKnobKey, std::list<LinkedKnob>::iterator> exportKnobIndex;
         const std::vector<CurveExportLink> exportLinks = getCurveExportLinks(node);
@@ -5161,6 +5267,12 @@ NodeGui::onKnobsLinksChanged()
                     continue;
                 }
                 KnobIPtr master = it2->master.lock();
+                NodePtr curveNode = it2->driver.lock();
+                NodePtr owner = it2->owner.lock();
+                if ((it->kind == eLinkLineKindExpression) && !master && slave && curveNode && owner) {
+                    toolTip.append(makeCurveNetReadString(curveNode.get(), owner.get(), owner != node, slave.get()));
+                    continue;
+                }
                 if (!partner || !slave || !master) {
                     continue;
                 }

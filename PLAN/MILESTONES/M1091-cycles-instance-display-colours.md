@@ -22,10 +22,14 @@ Cycles colours only the first instance of a point instancer from a constant `dis
 
 ## Phase 1091.1: Fix
 
-- [ ] M1091.P1.T1 — Apply the constant colour to every instance in the fork
+- [x] M1091.P1.T1 — Apply the constant colour to every instance in the fork
   - files: the Cycles fork: `src/hydra/geometry.{h,inl}`, `mesh.cpp`, `curves.cpp`, `pointcloud.cpp`; here `tools/ci/local/deps/pins-image.json` and the pin's other places per `tools/ci/local/README.md`
   - approach: keep the constant colour as a member of the geometry base, defaulting to 0.8 grey. The three primvar paths set the member and mark it changed; `geometry.inl` applies it to all `_instances` when it changed or the list was resized, and tags the objects for update. Commit to a new `natron/` branch of the fork, then bump the pin.
   - verify: the fork builds in the image. Behaviour is proven by this task's gtest in `Tests/Scene/USDRenderCyclesInstancer_Test.cpp`: six instanced cubes with a yellow `displayColor` all render yellow; adding two instances live gives eight yellow; removing the colour turns all grey; the same first check for curves and points. It fails on the old pin.
   - size: L
 
 **Verification gate:** the image with the new pin builds; `tools/ci/remote/build.sh fast --tests` green, with `USDRenderCyclesInstancer`, `USDRenderCycles` and `CyclesDelegate` passing and no Cycles golden moved except where instances gain their colour; PR CI green.
+
+## Decisions
+
+- 2026-12-30 (natron-executor-7) — Fork branch natron/m1091-instance-display-colours at dd55c4b41d (from the 9d7eccb94ea5 pin; M914's points fix kept); tarball mirrored. The geometry base holds the constant colour and Sync applies it to every instance on a colour or count change. Natron ee0ba121fe bumps pins-image.json and the Cycles shader manifest commit. tools/ci/local/README.md still describes Dockerfile ARG pins that no longer exist; left alone.

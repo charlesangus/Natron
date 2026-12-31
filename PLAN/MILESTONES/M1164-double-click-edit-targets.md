@@ -68,13 +68,13 @@ In the 3D viewer a single click selects a prim and nothing more (for example for
 
 ## Phase 1164.3: Scripts and docs
 
-- [ ] M1164.P3.T1 — Move the existing GUI scripts to double-click targeting
+- [x] M1164.P3.T1 — Move the existing GUI scripts to double-click targeting
   - files: `Tests/gui/scene_transform_policies.py` (rename to `scene_transform_targets.py`), `scene_transform_widgets.py`, `m603_combined_handle.py`, `m604_geo_handles.py`, `m606_viewer_snapping.py`, `m625_geo_handle_guard.py`, `m626_geo_viewer_features.py`, `m879_paint_node_handle.py`, all in `Tests/gui/`; `Tests/gui/guitest.py`
   - approach: add one double-click helper to `guitest.py` that sends press, release, double-click and release, and use it wherever a script clicks a prim or component and then expects handles. Remove every use of the `viewer3DTransformTarget` parameter. Drop the Open Edit and Always Edit sections, whose behaviour is gone, and keep the owner, Replace-mode, unowned and undo checks. Leave `m602_viewer_toolbars.py` to M864 - USDEditTransform Handles After Rename and `m605_geoedit_transforms.py` alone, unless they fail for this reason.
   - verify: `git grep -n viewer3DTransformTarget -- Tests/gui` finds nothing, and the listed scripts print no FAIL line in this milestone's gate run.
   - size: M
 
-- [ ] M1164.P3.T2 — GUI script and docs for double-click targeting
+- [x] M1164.P3.T2 — GUI script and docs for double-click targeting
   - files: creates `Tests/gui/m1164_double_click_target.py`; the 3D viewer's user documentation if the repo has such a page, else the `Engine/Nodes/Scene/docs/USDEditTransform.md` page
   - approach: with a USDCard and a USDRead merged into the viewer and the Transform tool active, check that: a single click on the card selects its prim and draws no handles; a double click selects and opens the card's node and draws handles; dragging writes the card and adds no node. Check that a double click on the USDRead prim and a drag insert one selected, open USDEditTransform, and that a second drag reuses it. Check a marquee over both, a double click on one, and one drag that moves both, undone in one step. Check that the Select tool stays Select, that empty space clears the target, and that selecting another node drops it. Take one screenshot of the handles after a double click.
   - verify: `tools/ci/remote/build.sh release --gui Tests/gui/m1164_double_click_target.py` prints no FAIL line.
@@ -92,3 +92,4 @@ In the 3D viewer a single click selects a prim and nothing more (for example for
 - 2026-12-29 (user) — Picked geometry components follow the same single and double click rule as prims.
 - 2026-12-31 — Phase 1164.1 is committed as c7ec345194 on milestone/m1164-double-click-edit-targets. Its gtests live in `Tests/SceneGizmo_Test.cpp` (fixtures `SceneEditTargetTest` and `SceneEditGeoTargetTest`), not in the files the tasks name, because that file already has the view fixture with a stubbed node selection. A double click on a prim with no owner leaves the graph selection as it is. In the geometry context a double click sets only the geometry target. A test-only pick override, `setPickOverrideForTests`, feeds picks to a view that is never shown.
 - 2026-12-31 — Phase 1164.2 is committed as f44fb1b367. `SceneTransformPolicyTarget` is now `SceneTransformOwnerTarget`. A node that `createEditNode()` or `createGeoTransformAfter()` inserts joins the graph selection rather than replacing it, so the owners a mixed double click selected keep their handles. The "Nothing to move" geometry message is gone, because only Open Edit produced it. P3.T1 also covers `m1163_node_transforms.py`, `m860_geo_drag_preview.py` and `m919_zero_net_drag.py`, which set the preference too.
+- 2026-12-31 — Phase 1164.3 is committed as 69da503c4c. `m860_geo_drag_preview.py` selects Xform in the graph rather than double-clicking a point cloud, and `m879_paint_node_handle.py` targets through the `setEditTarget` slot because it never clicks. There is no 3D viewer user page, so the docs went to `USDEditTransform.md`. The gate also runs `m864_edit_transform_rename.py`, which reads the handles.

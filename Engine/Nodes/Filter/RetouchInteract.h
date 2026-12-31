@@ -81,7 +81,7 @@ public:
 
     virtual bool getRoleForGroup(const KnobGroupPtr& group, RotoRoleEnum* role) const OVERRIDE;
     virtual bool getToolForAction(const KnobButtonPtr& action, RotoToolEnum* tool) const OVERRIDE;
-    virtual void removeCurve(const RotoDrawableItemPtr& curve) OVERRIDE;
+    virtual void removeCurves(const std::list<RotoDrawableItemPtr>& curves) OVERRIDE;
 
 protected:
     virtual void buildPaintToolOverlay(OverlayDrawListPen& pen, const std::pair<double, double>& pixelScale) OVERRIDE;

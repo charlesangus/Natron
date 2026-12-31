@@ -40,3 +40,4 @@ Every GPU readback in Natron Utility reads mapped staging memory after the devic
 ## Decisions
 
 - T2 sites: GpuTracer batch readback (ids, values), UtilityRenderBuffer downloadFilm / UtilityPickSnapshot::readPlane / prim-id table, WavefrontGpu readFlags / bounce flags / deep bins / every tile plane / texel table, GpuTransfer drainLoop checked. Test `NatronUtilityRasterPart4.UtilityReadbackInvalidates` (Tests/Scene/NatronUtilityRaster_Test.cpp). Gate 1: fast --tests on afb2ca4fbc.
+- PR #923 round 1 (Claude, opus; Codex exec failing): 1 medium + 5 low, all test/clarity fixes in 16732c7620. resolveIds and deep-bin readbacks stay without a count test (heavy fixtures).

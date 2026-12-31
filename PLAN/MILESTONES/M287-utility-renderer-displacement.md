@@ -6,9 +6,7 @@ Texture-driven displacement in Natron Utility: UsdPreviewSurface's `displacement
 a scalar or vector displacement texture) applied to refined subdivision meshes along the limit
 normal, with displaced bounds, recomputed normals and motion-blur support.
 
-Blocked on: M289 - Utility Adaptive Subdivision's outcome — whether displacement dices through
-screen-space adaptive refinement or the uniform level from M284 - Utility Renderer
-Subdivision — and the user's go-ahead (displacement was "possibly", 2026-11-01).
+Blocked on: elaboration at claim time. M289 - Utility Adaptive Subdivision is done, so elaboration picks the dicing path from its outcome. Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Batch.
 
 Acceptance sketch:
 - A displacement-mapped subdivided plane renders the displaced silhouette on both backends.

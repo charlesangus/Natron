@@ -3,8 +3,10 @@
 # (tools/ci/local/deps/pins-image.json) differs from another copy of the pin,
 # so the local image and CI never build against different toolchains:
 #   - Slang: cmake/FetchSlang.cmake
-#   - clang-format: .git-hooks/pre-commit, tools/install-git-hooks.sh, the
-#     wheel name in .github/workflows/checks.yml and the pins entry's asset.
+#   - clang-format: .git-hooks/pre-commit, tools/install-git-hooks.sh, the pip
+#     versions in README.md and tools/ci/local/README.md, and the pins entry's
+#     url and asset. CI reads the pin through clang-format-check.sh, so the
+#     workflows carry no copy.
 # Reads files only; no network access.
 #
 # Usage: check-image-pins.sh [repo-root]
@@ -55,15 +57,14 @@ wheel_version() {
     sed -n 's/.*clang_format-\([0-9][^-]*\)-.*\.whl.*/\1/p' | head -n1
 }
 
-workflow_wheel_version() {
-    sed -n '/name: Install clang-format/,/^      - name:/p' "${root}/.github/workflows/checks.yml" |
-        wheel_version
+readme_pin() {
+    sed -n 's/.*clang-format==\([0-9][0-9.]*\).*/\1/p' "${root}/$1" | sort -u
 }
 
 compare .git-hooks/pre-commit "$(script_pin .git-hooks/pre-commit)" clang-format version
 compare tools/install-git-hooks.sh "$(script_pin tools/install-git-hooks.sh)" clang-format version
-compare .github/workflows/checks.yml "$(workflow_wheel_version)" clang-format version
-compare tools/ci/local/README.md "$(sed -n 's/.*clang-format==\([0-9][0-9.]*\).*/\1/p' "${root}/tools/ci/local/README.md" | sort -u)" clang-format version
+compare README.md "$(readme_pin README.md)" clang-format version
+compare tools/ci/local/README.md "$(readme_pin tools/ci/local/README.md)" clang-format version
 compare "pins-image.json url" "$(pin_value clang-format url | wheel_version)" clang-format version
 compare "pins-image.json asset" "$(pin_value clang-format asset | wheel_version)" clang-format version
 

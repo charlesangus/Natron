@@ -31,6 +31,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QByteArray>
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
@@ -450,6 +451,78 @@ TEST_F(GeoMaskBuilderTest, SaveReloadDeleteRoundTrip)
     knob<KnobButton>(_builder, kGeoMaskBuilderParamReloadPresets)->trigger();
     EXPECT_FALSE(hasEntry(preset, "user/my_preset"));
     EXPECT_EQ(std::string(kGeoMaskBuilderPresetCustom), preset->getActiveEntry().id);
+}
+
+TEST_F(GeoMaskBuilderTest, SavedPresetKeepsDisabledLayersInPlace)
+{
+    makeSetup(1., 4);
+    knob<KnobInt>(_builder, kGeoMaskBuilderParamNoiseCount)->setValue(3);
+    knob<KnobBool>(_builder, "noise1Enable")->setValue(false);
+    knob<KnobChoice>(_builder, "noise2NoiseType")->setValue((int)eGeoMaskNoiseWorley);
+    knob<KnobChoice>(_builder, "noise3NoiseType")->setValue((int)eGeoMaskNoiseAlligator);
+    knob<KnobChoice>(_builder, "noise3Operation")->setValue((int)eGeoMaskOperationMultiply);
+    const std::vector<double> before = maskOf(cook(_builder));
+    knob<KnobString>(_builder, kGeoMaskBuilderParamPresetName)->setValue("with_gap");
+    knob<KnobButton>(_builder, kGeoMaskBuilderParamSavePreset)->trigger();
+
+    std::vector<GeoMaskPreset> stored;
+    std::string error;
+    ASSERT_TRUE(geoMaskReadUserPresets(geoMaskUserPresetPath(), &stored, &error)) << error;
+    ASSERT_EQ((std::size_t)1, stored.size());
+    ASSERT_EQ((std::size_t)3, stored[0].layers.size());
+    EXPECT_FALSE(stored[0].layers[0].enable);
+    EXPECT_TRUE(stored[0].layers[1].enable);
+
+    NodePtr grid = _grid;
+    NodePtr other = make(PLUGINID_NATRON_GEOMASKBUILDER);
+    ASSERT_TRUE(bool(other));
+    connectNodes(grid, other, 0, true);
+    knob<KnobButton>(other, kGeoMaskBuilderParamReloadPresets)->trigger();
+    select(presetKnob(other), "user/with_gap");
+    EXPECT_EQ(3, knob<KnobInt>(other, kGeoMaskBuilderParamNoiseCount)->getValue());
+    EXPECT_FALSE(knob<KnobBool>(other, "noise1Enable")->getValue());
+    const std::vector<double> after = maskOf(cook(other));
+    ASSERT_EQ(before.size(), after.size());
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        EXPECT_FLOAT_EQ(before[i], after[i]);
+    }
+}
+
+TEST(GeoMaskPresetFile, LayersWithoutEnableAreEnabled)
+{
+    std::vector<GeoMaskPreset> parsed;
+    std::string error;
+    const QByteArray json("{ \"p\": [ { \"noise_type\": 0, \"op\": 0, \"scale\": [1, 1, 1], \"roughness\": 0.5, \"keys\": [0, 1], \"values\": [0, 1] } ] }");
+    ASSERT_TRUE(geoMaskParsePresets(json, &parsed, &error)) << error;
+    ASSERT_EQ((std::size_t)1, parsed.size());
+    ASSERT_EQ((std::size_t)1, parsed[0].layers.size());
+    EXPECT_TRUE(parsed[0].layers[0].enable);
+
+    parsed[0].layers[0].enable = false;
+    std::vector<GeoMaskPreset> again;
+    ASSERT_TRUE(geoMaskParsePresets(geoMaskSerializePresets(parsed), &again, &error)) << error;
+    ASSERT_EQ((std::size_t)1, again.size());
+    ASSERT_EQ((std::size_t)1, again[0].layers.size());
+    EXPECT_FALSE(again[0].layers[0].enable);
+}
+
+TEST_F(GeoMaskBuilderTest, SaveWarningClearsOnNameEditOrSuccess)
+{
+    makeSetup(1., 1);
+    KnobStringPtr name = knob<KnobString>(_builder, kGeoMaskBuilderParamPresetName);
+    KnobButtonPtr save = knob<KnobButton>(_builder, kGeoMaskBuilderParamSavePreset);
+    ASSERT_TRUE(name && save);
+    save->trigger();
+    EXPECT_FALSE(warningOf(_builder).empty());
+    name->setValue("fresh");
+    EXPECT_TRUE(warningOf(_builder).empty());
+
+    name->setValue("islands_0");
+    save->trigger();
+    EXPECT_FALSE(warningOf(_builder).empty());
+    name->setValue("fresh");
+    save->trigger();
+    EXPECT_TRUE(warningOf(_builder).empty());
 }
 
 TEST_F(GeoMaskBuilderTest, BuiltInsCannotBeOverwrittenOrDeleted)

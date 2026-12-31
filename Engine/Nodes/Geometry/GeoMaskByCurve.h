@@ -25,6 +25,8 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -90,6 +92,56 @@ GeoMaskCurveSet geoMaskCurveSet(const GeoDetail& curves,
 double geoMaskCurveValue(const GeoMaskCurveSet& set,
                          const GeoMaskCurveParams& params,
                          const std::array<double, 3>& position);
+
+/**
+ * @brief A GeoMaskCurveSet's segments in uniform grids, so each point visits only the segments
+ * near it. value() gives exactly geoMaskCurveValue()'s result. Read-only once built, so one index
+ * serves many threads.
+ **/
+class GeoMaskCurveIndex {
+public:
+    typedef GeoMaskCurveSet::Point2 Point2;
+    typedef std::array<Point2, 2> Segment;
+
+    explicit GeoMaskCurveIndex(const GeoMaskCurveSet& set);
+
+    double value(const GeoMaskCurveParams& params,
+                 const std::array<double, 3>& position) const;
+
+private:
+    // Each segment is listed in every square cell its bounding box overlaps.
+    struct Grid {
+        Point2 lo = { 0., 0. };
+        double cell = 1.;
+        int nx = 0;
+        int ny = 0;
+        std::vector<Segment> segments;
+        std::vector<std::size_t> start;
+        std::vector<std::uint32_t> items;
+
+        void build(std::vector<Segment> from);
+        // Infinite when there are no segments.
+        double distance(const Point2& p) const;
+    };
+
+    // Each segment is listed in every horizontal band its y range overlaps.
+    struct Bands {
+        double lo = 0.;
+        double height = 1.;
+        int count = 0;
+        std::vector<Segment> segments;
+        std::vector<std::size_t> start;
+        std::vector<std::uint32_t> items;
+
+        void build(std::vector<Segment> from);
+        bool insideEvenOdd(const Point2& p) const;
+    };
+
+    GeoMaskCurveSet _plane;
+    Grid _closed;
+    Grid _open;
+    Bands _bands;
+};
 
 class GeoMaskByCurve
     : public NativeEffectBase,

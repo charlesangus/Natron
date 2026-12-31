@@ -78,13 +78,8 @@ try:
     scatter = make("GeoScatter")
     link(scatter, 0, frommap)
     scatter.getParam("count").setValue(SCATTER_COUNT)
-    density_knob = None
-    for param in scatter.getParams():
-        name = param.getScriptName()
-        if "density" in name.lower() and "attrib" in name.lower():
-            density_knob = name
-    if density_knob is not None:
-        scatter.getParam(density_knob).setValue("density")
+    scatter.getParam("useDensityAttribute").setValue(True)
+    scatter.getParam("densityAttribute").setValue("density")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -214,9 +209,8 @@ try:
             check(right and all(abs(d) < 1e-3 for d in right), "density is 0 on the card's right edge (%r)" % right)
             check(all(-1e-6 <= d <= 1.0 + 1e-6 for d in density), "density stays within 0 to 1")
 
-        if density_knob is None:
-            report("NOTE GeoScatter has no density attribute knob: the scatter step is skipped")
-        elif xs:
+        check(bool(xs), "the card has points to scatter over")
+        if xs:
             section("scatter by density")
             middle = 0.5 * (min(xs) + max(xs))
             yield from cook(scatter, "m794-scatter-density.png")

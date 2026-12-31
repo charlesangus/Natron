@@ -68,6 +68,7 @@
 #include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
+#include "Engine/Nodes/Geometry/GeoFile.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
 #include "Engine/Nodes/InputConnectSwitch.h"
@@ -498,6 +499,19 @@ public:
         });
         if (_grid) {
             _bounds = geoVDBGridBounds(*_grid);
+            int depth = 0;
+            for (int a = 1; a < 3; ++a) {
+                if (_bounds.max[a] - _bounds.min[a] < _bounds.max[depth] - _bounds.min[depth]) {
+                    depth = a;
+                }
+            }
+            int next = 0;
+            for (int a = 0; a < 3; ++a) {
+                if (a != depth) {
+                    _axes[next++] = a;
+                }
+            }
+            _axes[2] = depth;
         }
 
         return (bool)_grid;
@@ -506,9 +520,12 @@ public:
     std::array<double, 4> sample(double u,
                                  double v) const
     {
-        const openvdb::Vec3d world(_bounds.min[0] + u * (_bounds.max[0] - _bounds.min[0]),
-                                   _bounds.min[1] + v * (_bounds.max[1] - _bounds.min[1]),
-                                   0.5 * (_bounds.min[2] + _bounds.max[2]));
+        openvdb::Vec3d world(0.);
+        const double t[3] = { u, v, 0.5 };
+        for (int k = 0; k < 3; ++k) {
+            const int a = _axes[k];
+            world[a] = _bounds.min[a] + t[k] * (_bounds.max[a] - _bounds.min[a]);
+        }
         const openvdb::Vec3d index = _grid->transform().worldToIndex(world);
         if (_grid->isType<openvdb::Vec3SGrid>()) {
             const openvdb::Vec3SGrid& grid = static_cast<const openvdb::Vec3SGrid&>(*_grid);
@@ -534,6 +551,8 @@ public:
 private:
     GeoVDBGridBaseConstPtr _grid;
     GeoBounds _bounds;
+    // The world axes u, v and the depth run along: the flattest axis is the depth.
+    int _axes[3] = { 0, 1, 2 };
 };
 
 int
@@ -718,7 +737,6 @@ geoAttribFromMapReadFile(const std::string& path,
     }
     input->close();
 
-    // Only the channels the texture reads are kept.
     std::vector<int> kept;
     std::array<int, 4> channelOf = { -1, -1, -1, -1 };
     for (std::size_t c = 0; c < 4; ++c) {
@@ -832,8 +850,15 @@ geoAttribFromMap(GeoDetailBuilder& builder,
             });
         }
         const std::array<double, 16>& m = params.cameraWorldToFrame;
+        bool stopped = false;
+        std::size_t visited = 0;
         map.forEachLive([&](GeoIndex /*index*/, GeoOffset element) {
-            if (!mask[(std::size_t)element]) {
+            if (stopped || !mask[(std::size_t)element]) {
+                return;
+            }
+            if (params.aborted && ((visited++ & 15u) == 0) && params.aborted()) {
+                stopped = true;
+
                 return;
             }
             double u = 0.;
@@ -883,6 +908,11 @@ geoAttribFromMap(GeoDetailBuilder& builder,
             }
             values[(std::size_t)element] = geoAttribFromMapValue(rgba, params);
         });
+        if (stopped) {
+            errorMessage->clear();
+
+            return false;
+        }
     }
 
     const bool isFloat = params.exportType == eGeoAttribFromMapExportFloat;
@@ -951,7 +981,7 @@ GeoAttribFromMap::initializeKnobs()
     sources.push_back(ChoiceOption("imageInput", tr("Image Input").toStdString(),
                                    tr("The image on the Image input, at its own format.").toStdString()));
     sources.push_back(ChoiceOption("volume", tr("Volume").toStdString(),
-                                   tr("A float or vector volume of the geometry, read across its X and Y bounds at its middle depth.").toStdString()));
+                                   tr("A float or vector volume of the geometry, read across the two longest sides of its bounds at the middle of the thinnest.").toStdString()));
     _mapSource = geoOpsAddChoiceKnob(this, page, tr("Map Source"), kGeoAttribFromMapParamMapSource,
                                      tr("Where the map comes from. Connecting the Image input picks Image Input."), sources, (int)eGeoAttribFromMapSourceFile);
 
@@ -978,7 +1008,7 @@ GeoAttribFromMap::initializeKnobs()
                                              "Empty reads R, G, B and A, else the file's first channels."),
                                           std::string());
     _volumeName = geoOpsAddStringKnob(this, page, tr("Volume Name"), kGeoAttribFromMapParamVolumeName,
-                                      tr("For Volume: the name of a volume on the Geometry input, sampled across its X and Y bounds at middle depth. "
+                                      tr("For Volume: the name of a volume on the Geometry input, sampled across the two longest sides of its bounds at the middle of the thinnest. "
                                          "Empty samples the first float or vector volume."),
                                       std::string());
     _uvAttribute = geoOpsAddStringKnob(this, page, tr("UV Attribute"), kGeoAttribFromMapParamUVAttribute,
@@ -1242,7 +1272,13 @@ GeoAttribFromMap::getPreferredMetadataAt(double /*time*/,
     const KnobChoicePtr lookup = _lookup.lock();
     const bool image = source && (source->getValue() == (int)eGeoAttribFromMapSourceImageInput) && getInput(kGeoAttribFromMapInputImage);
     const bool camera = lookup && (lookup->getValue() == (int)eGeoAttribFromMapLookupCamera) && getInput(kGeoAttribFromMapInputCamera);
-    if (image || camera) {
+    bool sequence = false;
+    if (source && source->getValue() == (int)eGeoAttribFromMapSourceFile) {
+        if (const KnobFilePtr file = _textureMap.lock()) {
+            sequence = GeoFile::isFrameSequencePattern(file->getValue());
+        }
+    }
+    if (image || camera || sequence) {
         metadata.setIsFrameVarying(true);
     }
 
@@ -1327,7 +1363,6 @@ GeoAttribFromMap::fetchImage(double time,
 
         return false;
     }
-    // Only the channels the value is made of are kept for the whole image.
     std::vector<int> layerChannels;
     std::array<int, 4> channelOf = { -1, -1, -1, -1 };
     if (params.exportType == eGeoAttribFromMapExportFloat) {
@@ -1429,6 +1464,7 @@ GeoAttribFromMap::renderGeometry(const GeoRenderActionArgs& args,
                                  std::string* errorMessage)
 {
     GeoAttribFromMapParams params = readParams(args.time, args.view);
+    params.aborted = [this]() { return aborted(); };
     auto fail = [errorMessage](const std::string& message) {
         if (errorMessage) {
             *errorMessage = message;
@@ -1523,7 +1559,13 @@ GeoAttribFromMap::renderGeometry(const GeoRenderActionArgs& args,
     std::string warning;
     const StatusEnum status = renderGeometryFromInput(args, kGeoAttribFromMapInputGeometry, [&](GeoDetailBuilder& detail, std::string* error) {
         std::string message;
-        if (!geoAttribFromMap(detail, params, textures, &warning, &message) || !loadError.empty()) {
+        bool ok = false;
+        try {
+            ok = geoAttribFromMap(detail, params, textures, &warning, &message);
+        } catch (const std::exception& e) {
+            message = std::string("GeoAttribFromMap: ") + e.what();
+        }
+        if (!ok || !loadError.empty()) {
             if (error) {
                 *error = loadError.empty() ? message : loadError;
             }
@@ -1539,10 +1581,12 @@ GeoAttribFromMap::renderGeometry(const GeoRenderActionArgs& args,
             it = usedKeys.count(it->first) ? std::next(it) : _files.erase(it);
         }
     }
-    if (warning.empty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warning);
+    if (status == eStatusOK) {
+        if (warning.empty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeWarning, warning);
+        }
     }
 
     return status;

@@ -8,8 +8,12 @@ natronScenePresents, a list of [serial, branch, backgroundFraction, epochMs] wit
 and natronScenePresentCount.
 
 Graph: GeoPrimitive (cube) -> GeoTransform -> GeoScatter, the Viewer on the GeoTransform for the
-translate drag and on the GeoScatter for the count and pscale drags. Each drag is a burst of value
+translate drag and on the GeoScatter for the count and radius drags. Each drag is a burst of value
 changes with a short wait after each, as a slider drag is (see m559_geo_drag_keeps_frame.py).
+
+The radius drag moves Max Relax Radius with Scale Radii By so large that the cap always binds, so
+every point's pscale output is the knob's value while relax is off and the points stay put. Each
+step is a full rescatter, not a one-attribute update.
 
 A drag fails when:
   - a frame presented during it, or while it settles, is a clear or blank paint;
@@ -19,8 +23,8 @@ A drag fails when:
     that band: one between the endpoints, as a count drag's partly drawn frame can be, passes;
   - fewer than MIN_FRESH of its frames were fresh, so a drag that only reused the old frame passes nothing;
   - the view does not end on the final value: the published natronGeoBounds are not those of the final
-    translate, natronGeoShownPoints is not the final count (or the fixed count during the pscale drag),
-    the settled pscale frame covers no more than the one before the drag, or the frame it settles on
+    translate, natronGeoShownPoints is not the final count (or the fixed count during the radius drag),
+    the settled radius frame covers no more than the one before the drag, or the frame it settles on
     differs in coverage from the one the final value renders when set again from outside the drag.
 Every frame recorded for the drag is written to results.txt, pass or fail.
 """
@@ -47,9 +51,9 @@ TRANSLATE_START = (0.0, 0.0, 0.0)
 TRANSLATE_END = (0.6, 0.3, 0.0)
 COUNT_START = 100
 COUNT_END = 800
-PSCALE_FIXED = 0.05
-PSCALE_START = 0.04
-PSCALE_END = 0.09
+RADIUS_FIXED = 0.05
+RADIUS_START = 0.04
+RADIUS_END = 0.09
 SCATTER_COUNT = 200
 
 try:
@@ -80,9 +84,9 @@ try:
     scatter.getParam("useOutputRadiusAttribute").setValue(True)
     scatter.getParam("scaleRadiiBy").setValue(1000.0)
     scatter.getParam("useMaxRelaxRadius").setValue(True)
-    scatter.getParam("maxRelaxRadius").setValue(PSCALE_FIXED)
+    scatter.getParam("maxRelaxRadius").setValue(RADIUS_FIXED)
     count_knob = scatter.getParam("totalCount")
-    pscale_knob = scatter.getParam("maxRelaxRadius")
+    radius_knob = scatter.getParam("maxRelaxRadius")
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
@@ -244,13 +248,13 @@ try:
               "count: the frame the drag ends on (%.4f) is the one the final value renders (%.4f)" % (after[2], again))
 
         count_knob.setValue(SCATTER_COUNT)
-        pscale_knob.setValue(PSCALE_START)
+        radius_knob.setValue(RADIUS_START)
         yield from settle()
-        scales = [PSCALE_START + (PSCALE_END - PSCALE_START) * k / STEPS for k in range(1, STEPS + 1)]
+        scales = [RADIUS_START + (RADIUS_END - RADIUS_START) * k / STEPS for k in range(1, STEPS + 1)]
 
         start = last_record()
 
-        def pscale_reason():
+        def radius_reason():
             reason = shown_points_reason(SCATTER_COUNT)
             if reason:
                 return reason
@@ -261,10 +265,10 @@ try:
                 return "coverage %.4f did not grow from %.4f as the points widened" % (g_end, g_start)
             return ""
 
-        after = yield from drag("pscale", scales, lambda s: pscale_knob.setValue(s), pscale_reason)
-        again = yield from settled_fraction_again(PSCALE_END, lambda s: pscale_knob.setValue(s), PSCALE_START)
+        after = yield from drag("radius", scales, lambda s: radius_knob.setValue(s), radius_reason)
+        again = yield from settled_fraction_again(RADIUS_END, lambda s: radius_knob.setValue(s), RADIUS_START)
         check(abs(after[2] - again) <= SAME_FRAME_TOL,
-              "pscale: the frame the drag ends on (%.4f) is the one the final value renders (%.4f)" % (after[2], again))
+              "radius: the frame the drag ends on (%.4f) is the one the final value renders (%.4f)" % (after[2], again))
 
     run(steps())
 except Exception:

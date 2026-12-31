@@ -39,6 +39,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
+#include "Engine/PoolParallelFor.h"
+#include "Engine/TLSHolder.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -137,42 +139,41 @@ segmentDistance(const Point2& p,
     return std::sqrt(ex * ex + ey * ey);
 }
 
-double
-polylineDistance(const Point2& p,
-                 const std::vector<std::vector<Point2>>& lines)
+// The cell of coordinate v along an axis of n cells from lo, clamped to the grid.
+int
+cellOf(double v,
+       double lo,
+       double size,
+       int n)
 {
-    double best = std::numeric_limits<double>::infinity();
-    for (const std::vector<Point2>& line : lines) {
-        if (line.size() == 1) {
-            best = std::min(best, segmentDistance(p, line[0], line[0]));
-        }
-        for (std::size_t i = 1; i < line.size(); ++i) {
-            best = std::min(best, segmentDistance(p, line[i - 1], line[i]));
-        }
+    const double f = std::floor((v - lo) / size);
+    if (!(f >= 0.)) {
+        return 0;
     }
 
-    return best;
+    return (f >= (double)n) ? (n - 1) : (int)f;
 }
 
 bool
-insideEvenOdd(const Point2& p,
-              const std::vector<std::vector<Point2>>& loops)
+finite2(const Point2& p)
 {
-    bool inside = false;
-    for (const std::vector<Point2>& loop : loops) {
-        for (std::size_t i = 1; i < loop.size(); ++i) {
-            const Point2& a = loop[i - 1];
-            const Point2& b = loop[i];
-            if ((a[1] > p[1]) != (b[1] > p[1])) {
-                const double x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-                if (p[0] < x) {
-                    inside = !inside;
-                }
-            }
+    return std::isfinite(p[0]) && std::isfinite(p[1]);
+}
+
+std::vector<GeoMaskCurveIndex::Segment>
+segmentsOf(const std::vector<std::vector<Point2>>& lines)
+{
+    std::vector<GeoMaskCurveIndex::Segment> out;
+    for (const std::vector<Point2>& line : lines) {
+        if (line.size() == 1) {
+            out.push_back({ line[0], line[0] });
+        }
+        for (std::size_t i = 1; i < line.size(); ++i) {
+            out.push_back({ line[i - 1], line[i] });
         }
     }
 
-    return inside;
+    return out;
 }
 } // anonymous namespace
 
@@ -326,10 +327,210 @@ geoMaskCurveValue(const GeoMaskCurveSet& set,
                   const GeoMaskCurveParams& params,
                   const std::array<double, 3>& position)
 {
-    const Point2 p = set.project(position);
-    const double dc = polylineDistance(p, set.closed);
-    const double dOpen = polylineDistance(p, set.open);
-    const bool inside = insideEvenOdd(p, set.closed);
+    return GeoMaskCurveIndex(set).value(params, position);
+}
+
+void
+GeoMaskCurveIndex::Grid::build(std::vector<Segment> from)
+{
+    segments = std::move(from);
+    start.clear();
+    items.clear();
+    nx = 0;
+    ny = 0;
+    if (segments.empty()) {
+        return;
+    }
+    Point2 hi = { -std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity() };
+    lo = { std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity() };
+    for (const Segment& s : segments) {
+        for (const Point2& p : s) {
+            if (finite2(p)) {
+                for (std::size_t c = 0; c < 2; ++c) {
+                    lo[c] = std::min(lo[c], p[c]);
+                    hi[c] = std::max(hi[c], p[c]);
+                }
+            }
+        }
+    }
+    if (!(lo[0] <= hi[0])) {
+        lo = { 0., 0. };
+        hi = { 0., 0. };
+    }
+    const int side = std::clamp((int)std::ceil(std::sqrt((double)segments.size())), 1, 1024);
+    cell = std::max(hi[0] - lo[0], hi[1] - lo[1]) / side;
+    if (!(cell > 0.) || !std::isfinite(cell)) {
+        cell = 1.;
+    }
+    nx = std::clamp((int)std::ceil((hi[0] - lo[0]) / cell), 1, side);
+    ny = std::clamp((int)std::ceil((hi[1] - lo[1]) / cell), 1, side);
+
+    const auto range = [this](const Segment& s, int* x0, int* x1, int* y0, int* y1) {
+        *x0 = cellOf(std::min(s[0][0], s[1][0]), lo[0], cell, nx);
+        *x1 = cellOf(std::max(s[0][0], s[1][0]), lo[0], cell, nx);
+        *y0 = cellOf(std::min(s[0][1], s[1][1]), lo[1], cell, ny);
+        *y1 = cellOf(std::max(s[0][1], s[1][1]), lo[1], cell, ny);
+    };
+    std::vector<std::size_t> counts((std::size_t)nx * (std::size_t)ny + 1, 0);
+    for (const Segment& s : segments) {
+        int x0, x1, y0, y1;
+        range(s, &x0, &x1, &y0, &y1);
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                ++counts[(std::size_t)y * (std::size_t)nx + (std::size_t)x + 1];
+            }
+        }
+    }
+    for (std::size_t c = 1; c < counts.size(); ++c) {
+        counts[c] += counts[c - 1];
+    }
+    start = counts;
+    items.resize(start.back());
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        int x0, x1, y0, y1;
+        range(segments[i], &x0, &x1, &y0, &y1);
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                items[counts[(std::size_t)y * (std::size_t)nx + (std::size_t)x]++] = (std::uint32_t)i;
+            }
+        }
+    }
+} // GeoMaskCurveIndex::Grid::build
+
+double
+GeoMaskCurveIndex::Grid::distance(const Point2& p) const
+{
+    double best = std::numeric_limits<double>::infinity();
+    if (segments.empty() || !finite2(p)) {
+        return best;
+    }
+    const int cx = cellOf(p[0], lo[0], cell, nx);
+    const int cy = cellOf(p[1], lo[1], cell, ny);
+    const int rings = std::max(nx, ny);
+    for (int r = 0; r <= rings; ++r) {
+        // Every cell of ring r is at least (r - 1) cells from p; one more ring of slack absorbs
+        // the rounding of the cell lookup.
+        if ((r >= 2) && ((double)(r - 2) * cell > best)) {
+            break;
+        }
+        for (int y = std::max(cy - r, 0); y <= std::min(cy + r, ny - 1); ++y) {
+            const bool edgeRow = (y == cy - r) || (y == cy + r);
+            const int step = edgeRow ? 1 : 2 * r;
+            for (int x = cx - r; x <= cx + r; x += step) {
+                if ((x < 0) || (x >= nx)) {
+                    continue;
+                }
+                const std::size_t c = (std::size_t)y * (std::size_t)nx + (std::size_t)x;
+                for (std::size_t k = start[c]; k < start[c + 1]; ++k) {
+                    const Segment& s = segments[items[k]];
+                    best = std::min(best, segmentDistance(p, s[0], s[1]));
+                }
+            }
+        }
+    }
+
+    return best;
+} // GeoMaskCurveIndex::Grid::distance
+
+void
+GeoMaskCurveIndex::Bands::build(std::vector<Segment> from)
+{
+    segments.clear();
+    for (const Segment& s : from) {
+        if (s[0][1] != s[1][1]) {
+            segments.push_back(s);
+        }
+    }
+    start.clear();
+    items.clear();
+    count = 0;
+    if (segments.empty()) {
+        return;
+    }
+    lo = std::numeric_limits<double>::infinity();
+    double hi = -lo;
+    for (const Segment& s : segments) {
+        for (const Point2& p : s) {
+            if (std::isfinite(p[1])) {
+                lo = std::min(lo, p[1]);
+                hi = std::max(hi, p[1]);
+            }
+        }
+    }
+    if (!(lo <= hi)) {
+        lo = 0.;
+        hi = 0.;
+    }
+    count = std::clamp((int)(segments.size() / 4), 1, 8192);
+    height = (hi - lo) / count;
+    if (!(height > 0.) || !std::isfinite(height)) {
+        height = 1.;
+        count = 1;
+    }
+    std::vector<std::size_t> counts((std::size_t)count + 1, 0);
+    for (const Segment& s : segments) {
+        const int b0 = cellOf(std::min(s[0][1], s[1][1]), lo, height, count);
+        const int b1 = cellOf(std::max(s[0][1], s[1][1]), lo, height, count);
+        for (int b = b0; b <= b1; ++b) {
+            ++counts[(std::size_t)b + 1];
+        }
+    }
+    for (std::size_t c = 1; c < counts.size(); ++c) {
+        counts[c] += counts[c - 1];
+    }
+    start = counts;
+    items.resize(start.back());
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const Segment& s = segments[i];
+        const int b0 = cellOf(std::min(s[0][1], s[1][1]), lo, height, count);
+        const int b1 = cellOf(std::max(s[0][1], s[1][1]), lo, height, count);
+        for (int b = b0; b <= b1; ++b) {
+            items[counts[(std::size_t)b]++] = (std::uint32_t)i;
+        }
+    }
+} // GeoMaskCurveIndex::Bands::build
+
+bool
+GeoMaskCurveIndex::Bands::insideEvenOdd(const Point2& p) const
+{
+    if (segments.empty() || !std::isfinite(p[1])) {
+        return false;
+    }
+    const std::size_t b = (std::size_t)cellOf(p[1], lo, height, count);
+    bool inside = false;
+    for (std::size_t k = start[b]; k < start[b + 1]; ++k) {
+        const Point2& a = segments[items[k]][0];
+        const Point2& c = segments[items[k]][1];
+        if ((a[1] > p[1]) != (c[1] > p[1])) {
+            const double x = a[0] + (p[1] - a[1]) * (c[0] - a[0]) / (c[1] - a[1]);
+            if (p[0] < x) {
+                inside = !inside;
+            }
+        }
+    }
+
+    return inside;
+}
+
+GeoMaskCurveIndex::GeoMaskCurveIndex(const GeoMaskCurveSet& set)
+{
+    _plane.origin = set.origin;
+    _plane.u = set.u;
+    _plane.v = set.v;
+    std::vector<Segment> closed = segmentsOf(set.closed);
+    _bands.build(closed);
+    _closed.build(std::move(closed));
+    _open.build(segmentsOf(set.open));
+}
+
+double
+GeoMaskCurveIndex::value(const GeoMaskCurveParams& params,
+                         const std::array<double, 3>& position) const
+{
+    const Point2 p = _plane.project(position);
+    const double dc = _closed.distance(p);
+    const double dOpen = _open.distance(p);
+    const bool inside = _bands.insideEvenOdd(p);
     const double sd = std::max(inside ? dc : -dc, params.thickness - dOpen);
     if (!(params.radius > 0.)) {
         return (sd >= 0.) ? 1. : 0.;
@@ -450,8 +651,13 @@ GeoMaskByCurve::renderGeometry(const GeoRenderActionArgs& args,
     } else if (set.empty()) {
         warning = tr("The Curves input holds no polylines, polygons or Bezier curves; the mask is unchanged.").toStdString();
     }
+    if (warning.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, warning);
+    }
 
-    const StatusEnum status = renderGeometryFromInput(args, 0, [&](GeoDetailBuilder& builder, std::string* error) {
+    return renderGeometryFromInput(args, 0, [&](GeoDetailBuilder& builder, std::string* error) {
         if (!geoMaskWritableAttribute(builder, output.attribute, error)) {
             return eStatusFailed;
         }
@@ -463,24 +669,25 @@ GeoMaskByCurve::renderGeometry(const GeoRenderActionArgs& args,
         if (!geoMaskSelectPoints(_group, detail, time, view, &points, error)) {
             return eStatusFailed;
         }
-        std::vector<double> values(detail.elementOffsetSize(eGeoAttribClassPoint), 0.);
+        std::vector<GeoOffset> offsets;
         detail.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
             const std::size_t o = (std::size_t)offset;
-            if ((o < values.size()) && ((o >= points.size()) || points[o])) {
-                values[o] = geoMaskCurveValue(set, params, detail.pointPosition(offset));
+            if ((o >= points.size()) || points[o]) {
+                offsets.push_back(offset);
+            }
+        });
+        const GeoMaskCurveIndex index(set);
+        std::vector<double> values(detail.elementOffsetSize(eGeoAttribClassPoint), 0.);
+        const int chunk = 256;
+        const int chunks = int((offsets.size() + chunk - 1) / chunk);
+        parallelForOnGlobalPool(chunks, AppTLS::currentThreadBudget(), [&](int c) {
+            const std::size_t end = std::min(offsets.size(), std::size_t(c + 1) * chunk);
+            for (std::size_t i = std::size_t(c) * chunk; i < end; ++i) {
+                values[std::size_t(offsets[i])] = index.value(params, detail.pointPosition(offsets[i]));
             }
         });
 
         return geoMaskApply(builder, points, values, output, error) ? eStatusOK : eStatusFailed; }, outputDetail, errorMessage);
-    if (status == eStatusOK) {
-        if (warning.empty()) {
-            clearPersistentMessage(false);
-        } else {
-            setPersistentMessage(eMessageTypeWarning, warning);
-        }
-    }
-
-    return status;
 } // GeoMaskByCurve::renderGeometry
 
 void

@@ -15,7 +15,7 @@ GeoAttribFromMap writes an attribute on points or primitives from an image. Each
 - **File**: the image file **Texture Map**. **Reload** reads the file again, every UDIM tile included, after it changed on disk. **Texture Channel** names a layer of the file, as in `diffuse` for `diffuse.R`, `diffuse.G`, `diffuse.B` and `diffuse.A`; empty reads `R`, `G`, `B` and `A`, else the first channels of the file, one or two channels being grey and alpha. An empty **Texture Map** reads **Border Color** everywhere; a file that cannot be read, or that has no such layer, is an error.
 - **Image Input**: the image on the Image input, at its own format. An image with an infinite region of definition is an error: crop it first. Connecting the Image input picks this source.
 - **Color Attribute**: the `Cd` attribute the geometry already has. The lookup, filter and image transform do not apply; geometry without `Cd` is an error.
-- **Volume**: a float or vector VDB volume of the geometry. **Volume Name** names a volume on the Geometry input, sampled across its X and Y bounds at middle depth; empty takes the first one.
+- **Volume**: a float or vector VDB volume of the geometry. **Volume Name** names a volume on the Geometry input, sampled across the two longest sides of its bounds (the lower world axis is U) at the middle of the thinnest; empty takes the first one.
 
 **UDIM Filename Expansion** reads one file per UDIM tile. Write the tile number in **Texture Map** as `<UDIM>` or `%(UDIM)d`. Tile 1001 covers uv 0 to 1, each unit of u adds 1 (up to ten tiles across) and each unit of v adds 10. A tile with no file reads **Border Color**. A name without a tile token reads the single file.
 

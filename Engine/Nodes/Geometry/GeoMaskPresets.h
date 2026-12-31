@@ -39,6 +39,8 @@ NATRON_NAMESPACE_ENTER
 
 /** @brief One noise layer of a GeoMaskBuilder preset. */
 struct GeoMaskPresetLayer {
+    // A disabled layer is kept so the layers after it keep their index, and so their noise.
+    bool enable = true;
     // GeoMaskNoiseTypeEnum.
     int noiseType = 0;
     // GeoMaskOperationEnum.
@@ -57,7 +59,8 @@ struct GeoMaskPreset {
 
 /**
  * @brief Parses a preset file: a JSON object mapping each preset's name to its layers, each an
- * object with noise_type, op, scale (three numbers), roughness, keys and values. The presets come
+ * object with noise_type, op, scale (three numbers), roughness, keys, values and an optional
+ * enable (true when absent). The presets come
  * out sorted by name. Fails, with *error set, on anything else.
  **/
 bool geoMaskParsePresets(const QByteArray& json,

@@ -21,10 +21,12 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -98,6 +100,106 @@ squareSet(double half,
     const GeoDetail detail = builder.finish();
 
     return geoMaskCurveSet(detail, forceOpen);
+}
+
+typedef GeoMaskCurveSet::Point2 Point2;
+
+double
+bruteSegmentDistance(const Point2& p,
+                     const Point2& a,
+                     const Point2& b)
+{
+    const double dx = b[0] - a[0];
+    const double dy = b[1] - a[1];
+    const double len2 = dx * dx + dy * dy;
+    const double t = (len2 > 0.) ? std::clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2, 0., 1.) : 0.;
+    const double ex = p[0] - (a[0] + t * dx);
+    const double ey = p[1] - (a[1] + t * dy);
+
+    return std::sqrt(ex * ex + ey * ey);
+}
+
+// Every segment for every point, as the mask is defined.
+double
+bruteCurveValue(const GeoMaskCurveSet& set,
+                const GeoMaskCurveParams& params,
+                const Vec3& position)
+{
+    const Point2 p = set.project(position);
+    const auto distance = [&p](const std::vector<std::vector<Point2>>& lines) {
+        double best = std::numeric_limits<double>::infinity();
+        for (const std::vector<Point2>& line : lines) {
+            for (std::size_t i = 1; i < line.size(); ++i) {
+                best = std::min(best, bruteSegmentDistance(p, line[i - 1], line[i]));
+            }
+        }
+
+        return best;
+    };
+    bool inside = false;
+    for (const std::vector<Point2>& loop : set.closed) {
+        for (std::size_t i = 1; i < loop.size(); ++i) {
+            const Point2& a = loop[i - 1];
+            const Point2& b = loop[i];
+            if (((a[1] > p[1]) != (b[1] > p[1])) && (p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]))) {
+                inside = !inside;
+            }
+        }
+    }
+    const double dc = distance(set.closed);
+    const double sd = std::max(inside ? dc : -dc, params.thickness - distance(set.open));
+    if (!(params.radius > 0.)) {
+        return (sd >= 0.) ? 1. : 0.;
+    }
+
+    return std::clamp((sd + params.offset * params.radius) / params.radius, 0., 1.);
+}
+
+TEST(GeoMaskByCurve, IndexMatchesEverySegmentTest)
+{
+    GeoMaskCurveSet set;
+    std::uint64_t state = 0x9E3779B97F4A7C15ull;
+    const auto next = [&state]() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+
+        return (double)(state >> 11) * (1. / 9007199254740992.);
+    };
+    for (int loop = 0; loop < 3; ++loop) {
+        std::vector<Point2> line;
+        const double cx = 4. * loop - 4.;
+        for (int i = 0; i < 400; ++i) {
+            const double a = 2. * M_PI * i / 400.;
+            const double r = 1.5 + 0.4 * std::sin(7. * a + loop) + 0.05 * next();
+            line.push_back({ cx + r * std::cos(a), r * std::sin(a) });
+        }
+        line.push_back(line.front());
+        set.closed.push_back(line);
+    }
+    for (int k = 0; k < 2; ++k) {
+        std::vector<Point2> line;
+        for (int i = 0; i < 300; ++i) {
+            line.push_back({ -6. + 0.04 * i, 3. * k - 1.5 + 0.3 * std::sin(0.2 * i) });
+        }
+        set.open.push_back(line);
+    }
+    set.open.push_back({ Point2 { 9., 9. }, Point2 { 9., 9. } });
+
+    GeoMaskCurveParams params;
+    params.thickness = 0.2;
+    params.radius = 0.5;
+    params.offset = 0.5;
+    const GeoMaskCurveIndex index(set);
+    for (int i = 0; i < 4000; ++i) {
+        const Vec3 p = { -12. + 24. * next(), 0., -12. + 24. * next() };
+        EXPECT_NEAR(bruteCurveValue(set, params, p), index.value(params, p), 1e-12) << p[0] << ", " << p[2];
+    }
+    params.radius = 0.;
+    for (int i = 0; i < 2000; ++i) {
+        const Vec3 p = { -8. + 16. * next(), 0., -5. + 10. * next() };
+        EXPECT_EQ(bruteCurveValue(set, params, p), index.value(params, p)) << p[0] << ", " << p[2];
+    }
 }
 
 TEST(GeoMaskByCurve, ClosedSquareHardEdge)

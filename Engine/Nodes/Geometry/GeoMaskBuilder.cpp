@@ -169,6 +169,7 @@ geoMaskBuilderValue(const GeoMaskBuilderParams& params,
 GeoMaskBuilder::GeoMaskBuilder(NodePtr node)
     : NativeEffectBase(node)
     , _noises(noiseSpec())
+    , _presetMessage(ePresetMessageNone)
     , _editingPreset(false)
     , _loading(false)
 {
@@ -313,7 +314,7 @@ GeoMaskBuilder::initializeKnobs()
         return b;
     };
     _savePreset = button(tr("Save Preset"), kGeoMaskBuilderParamSavePreset,
-                         tr("Stores the enabled layers as a user preset named Preset Name, replacing a user preset of that name."), false);
+                         tr("Stores the layers, disabled ones included, as a user preset named Preset Name, replacing a user preset of that name. Animated values are stored as they are at the current frame."), false);
     _deletePreset = button(tr("Delete Preset"), kGeoMaskBuilderParamDeletePreset,
                            tr("Removes the selected user preset. Built-in presets cannot be deleted."), false);
     _reloadPresets = button(tr("Reload Presets"), kGeoMaskBuilderParamReloadPresets,
@@ -380,10 +381,14 @@ GeoMaskBuilder::reloadPresets()
     std::vector<GeoMaskPreset> user;
     std::string error;
     if (geoMaskReadUserPresets(geoMaskUserPresetPath(), &user, &error)) {
-        clearPersistentMessage(false);
+        if (_presetMessage == ePresetMessageRead) {
+            clearPersistentMessage(false);
+            _presetMessage = ePresetMessageNone;
+        }
     } else {
         user.clear();
         setPersistentMessage(eMessageTypeWarning, tr("The user presets could not be read: %1").arg(QString::fromStdString(error)).toStdString());
+        _presetMessage = ePresetMessageRead;
     }
     user.erase(std::remove_if(user.begin(), user.end(), [](const GeoMaskPreset& p) { return geoMaskIsBuiltinPreset(p.name); }), user.end());
     _userPresets = user;
@@ -418,7 +423,7 @@ GeoMaskBuilder::applyLayers(const std::vector<GeoMaskPresetLayer>& layers)
         const int block = (int)i + 1;
         const GeoMaskPresetLayer& layer = layers[i];
         if (const KnobBoolPtr k = _noises.getKnob<KnobBool>(block, kGeoMaskBuilderNoiseEnable)) {
-            k->setValue(true);
+            k->setValue(layer.enable);
         }
         if (const KnobChoicePtr k = _noises.getKnob<KnobChoice>(block, kGeoMaskBuilderNoiseType)) {
             k->setValue(layer.noiseType);
@@ -509,12 +514,12 @@ GeoMaskBuilder::savePreset()
     const KnobStringPtr nameKnob = _presetName.lock();
     const std::string name = nameKnob ? QString::fromStdString(nameKnob->getValue()).trimmed().toStdString() : std::string();
     if (name.empty()) {
-        setPersistentMessage(eMessageTypeWarning, tr("Enter a Preset Name to save the layers under.").toStdString());
+        presetWarning(tr("Enter a Preset Name to save the layers under.").toStdString());
 
         return;
     }
     if (geoMaskIsBuiltinPreset(name)) {
-        setPersistentMessage(eMessageTypeWarning, tr("%1 is a built-in preset and cannot be overwritten; choose another Preset Name.").arg(QString::fromStdString(name)).toStdString());
+        presetWarning(tr("%1 is a built-in preset and cannot be overwritten; choose another Preset Name.").arg(QString::fromStdString(name)).toStdString());
 
         return;
     }
@@ -522,26 +527,24 @@ GeoMaskBuilder::savePreset()
     std::vector<GeoMaskPreset> user;
     std::string error;
     if (!geoMaskReadUserPresets(path, &user, &error)) {
-        setPersistentMessage(eMessageTypeWarning, tr("The preset was not saved, so as not to overwrite a file that could not be read: %1").arg(QString::fromStdString(error)).toStdString());
+        presetWarning(tr("The preset was not saved, so as not to overwrite a file that could not be read: %1").arg(QString::fromStdString(error)).toStdString());
 
         return;
     }
     GeoMaskPreset preset;
     preset.name = name;
+    const double time = getCurrentTime();
+    const ViewIdx view(0);
     const int count = _noises.getBlockCount();
     for (int block = 1; block <= count; ++block) {
-        if (!layerValue<KnobBool, bool>(_noises, block, kGeoMaskBuilderNoiseEnable, true, 0., ViewIdx(0))) {
-            continue;
-        }
         GeoMaskPresetLayer layer;
-        layer.noiseType = std::clamp(layerValue<KnobChoice, int>(_noises, block, kGeoMaskBuilderNoiseType, 0, 0., ViewIdx(0)), 0, (int)eGeoMaskNoiseWorley);
-        layer.operation = (int)geoMaskOperationFromIndex(layerValue<KnobChoice, int>(_noises, block, kGeoMaskBuilderNoiseOperation, 0, 0., ViewIdx(0)));
-        if (const KnobDoublePtr k = _noises.getKnob<KnobDouble>(block, kGeoMaskBuilderNoiseScale)) {
-            for (int c = 0; c < 3; ++c) {
-                layer.scale[(std::size_t)c] = k->getValue(c);
-            }
+        layer.enable = layerValue<KnobBool, bool>(_noises, block, kGeoMaskBuilderNoiseEnable, true, time, view);
+        layer.noiseType = std::clamp(layerValue<KnobChoice, int>(_noises, block, kGeoMaskBuilderNoiseType, 0, time, view), 0, (int)eGeoMaskNoiseWorley);
+        layer.operation = (int)geoMaskOperationFromIndex(layerValue<KnobChoice, int>(_noises, block, kGeoMaskBuilderNoiseOperation, 0, time, view));
+        for (int c = 0; c < 3; ++c) {
+            layer.scale[(std::size_t)c] = layerValue<KnobDouble, double>(_noises, block, kGeoMaskBuilderNoiseScale, 1., time, view, c);
         }
-        layer.roughness = layerValue<KnobDouble, double>(_noises, block, kGeoMaskBuilderNoiseRoughness, 0.5, 0., ViewIdx(0));
+        layer.roughness = layerValue<KnobDouble, double>(_noises, block, kGeoMaskBuilderNoiseRoughness, 0.5, time, view);
         if (const KnobParametricPtr k = _noises.getKnob<KnobParametric>(block, kGeoMaskBuilderNoiseRemap)) {
             int n = 0;
             if (k->getNControlPoints(0, &n) == eStatusOK) {
@@ -570,10 +573,11 @@ GeoMaskBuilder::savePreset()
         user.push_back(preset);
     }
     if (!geoMaskWriteUserPresets(path, user, &error)) {
-        setPersistentMessage(eMessageTypeWarning, tr("The preset could not be saved: %1").arg(QString::fromStdString(error)).toStdString());
+        presetWarning(tr("The preset could not be saved: %1").arg(QString::fromStdString(error)).toStdString());
 
         return;
     }
+    clearPresetWarning();
     reloadPresets();
     selectPresetId(kUserPrefix + name);
     _lastPresetId = selectedPresetId();
@@ -584,7 +588,7 @@ GeoMaskBuilder::deletePreset()
 {
     const std::string id = selectedPresetId();
     if (!startsWith(id, kUserPrefix)) {
-        setPersistentMessage(eMessageTypeWarning, startsWith(id, kBuiltinPrefix) ? tr("Built-in presets cannot be deleted.").toStdString() : tr("Select a user preset to delete.").toStdString());
+        presetWarning(startsWith(id, kBuiltinPrefix) ? tr("Built-in presets cannot be deleted.").toStdString() : tr("Select a user preset to delete.").toStdString());
 
         return;
     }
@@ -593,19 +597,36 @@ GeoMaskBuilder::deletePreset()
     std::vector<GeoMaskPreset> user;
     std::string error;
     if (!geoMaskReadUserPresets(path, &user, &error)) {
-        setPersistentMessage(eMessageTypeWarning, tr("The preset was not deleted, so as not to overwrite a file that could not be read: %1").arg(QString::fromStdString(error)).toStdString());
+        presetWarning(tr("The preset was not deleted, so as not to overwrite a file that could not be read: %1").arg(QString::fromStdString(error)).toStdString());
 
         return;
     }
     user.erase(std::remove_if(user.begin(), user.end(), [&name](const GeoMaskPreset& p) { return p.name == name; }), user.end());
     if (!geoMaskWriteUserPresets(path, user, &error)) {
-        setPersistentMessage(eMessageTypeWarning, tr("The preset could not be deleted: %1").arg(QString::fromStdString(error)).toStdString());
+        presetWarning(tr("The preset could not be deleted: %1").arg(QString::fromStdString(error)).toStdString());
 
         return;
     }
+    clearPresetWarning();
     selectPresetId(kGeoMaskBuilderPresetCustom);
     _lastPresetId = kGeoMaskBuilderPresetCustom;
     reloadPresets();
+}
+
+void
+GeoMaskBuilder::presetWarning(const std::string& text)
+{
+    setPersistentMessage(eMessageTypeWarning, text);
+    _presetMessage = ePresetMessageAction;
+}
+
+void
+GeoMaskBuilder::clearPresetWarning()
+{
+    if (_presetMessage == ePresetMessageAction) {
+        clearPersistentMessage(false);
+        _presetMessage = ePresetMessageNone;
+    }
 }
 
 void
@@ -643,8 +664,15 @@ GeoMaskBuilder::knobChanged(KnobI* k,
 
         return true;
     }
+    const KnobStringPtr presetName = _presetName.lock();
+    if (presetName && (k == presetName.get())) {
+        clearPresetWarning();
+
+        return true;
+    }
     const KnobChoicePtr preset = _preset.lock();
     if (preset && (k == preset.get())) {
+        clearPresetWarning();
         const AppInstancePtr app = getApp();
         if (!_editingPreset && !_loading && (reason != eValueChangedReasonTimeChanged) && !(app && app->isReplayingUndo())) {
             applySelectedPreset();

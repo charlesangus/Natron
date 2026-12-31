@@ -294,8 +294,17 @@ GeoMaskByGeometry::renderGeometry(const GeoRenderActionArgs& args,
     } else if (target->empty()) {
         warnings.push_back(tr("The Geometry to Mask By input holds no polygons; the mask is unchanged.").toStdString());
     }
+    if (warnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        std::string text;
+        for (const std::string& w : warnings) {
+            text += (text.empty() ? "" : "\n") + w;
+        }
+        setPersistentMessage(eMessageTypeWarning, text);
+    }
 
-    const StatusEnum status = renderGeometryFromInput(args, 0, [&](GeoDetailBuilder& builder, std::string* error) {
+    return renderGeometryFromInput(args, 0, [&](GeoDetailBuilder& builder, std::string* error) {
         if (!geoMaskWritableAttribute(builder, output.attribute, error)) {
             return eStatusFailed;
         }
@@ -325,19 +334,6 @@ GeoMaskByGeometry::renderGeometry(const GeoRenderActionArgs& args,
         });
 
         return geoMaskApply(builder, points, values, output, error) ? eStatusOK : eStatusFailed; }, outputDetail, errorMessage);
-    if (status == eStatusOK) {
-        if (warnings.empty()) {
-            clearPersistentMessage(false);
-        } else {
-            std::string text;
-            for (const std::string& w : warnings) {
-                text += (text.empty() ? "" : "\n") + w;
-            }
-            setPersistentMessage(eMessageTypeWarning, text);
-        }
-    }
-
-    return status;
 } // GeoMaskByGeometry::renderGeometry
 
 void

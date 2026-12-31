@@ -1930,6 +1930,7 @@ ViewerTab::createSceneViewport()
             QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
             QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshGeoPinTarget, Qt::UniqueConnection);
             QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, this, [this]() { geoMaskDisplayFollowPanels(getGui()); });
+            geoMaskDisplayFollowPanels(gui);
             // The viewer shows a GeoTexturePaint's binding on the geometry feeding it while its
             // panel is open. While that applies, edits of that node re-render the viewer through
             // the downstream walks, as the viewer registers itself with the node.

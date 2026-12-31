@@ -131,3 +131,33 @@ TEST(GeoMaskNoise, PerlinMatchesItsSeparateEntryPoint)
     EXPECT_EQ(geoMaskAlligatorNoise(p, 0.5), geoMaskNoise(eGeoMaskNoiseAlligator, p, 0.5));
     EXPECT_EQ(geoMaskWorleyNoise(p), geoMaskNoise(eGeoMaskNoiseWorley, p, 0.5));
 }
+
+TEST(GeoMaskNoise, FarCoordinatesKeepTheirFraction)
+{
+    // About where layer 31 of GeoMaskBuilder samples: a float would round these together.
+    const double far = 31. * 1234.;
+    for (const GeoMaskNoiseTypeEnum type : { eGeoMaskNoisePerlin, eGeoMaskNoiseWorley }) {
+        int differ = 0;
+        for (int i = 0; i < 16; ++i) {
+            const std::array<double, 3> p = { far + 0.37 + 0.11 * i, 0.21, -0.43 };
+            const std::array<double, 3> q = { p[0] + 1e-4, p[1], p[2] };
+            const double a = geoMaskNoise(type, p, 0.5);
+            const double b = geoMaskNoise(type, q, 0.5);
+            EXPECT_LT(std::abs(a - b), 0.05) << "noise type " << (int)type;
+            differ += (a != b) ? 1 : 0;
+        }
+        EXPECT_GT(differ, 12) << "noise type " << (int)type;
+    }
+}
+
+TEST(GeoMaskNoise, HugeCoordinatesStayInRange)
+{
+    const double huge[] = { 1e12, -3e15, 1e18, -1e19, 1e300, -1e300 };
+    for (const GeoMaskNoiseTypeEnum type : kTypes) {
+        for (const double h : huge) {
+            const std::array<double, 3> p = { h, 0.5 * h, -h };
+            const double v = geoMaskNoise(type, p, 0.5);
+            EXPECT_TRUE((v >= 0.) && (v <= 1.)) << "noise type " << (int)type << " at " << h;
+        }
+    }
+}

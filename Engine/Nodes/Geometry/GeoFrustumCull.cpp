@@ -189,8 +189,8 @@ GeoFrustumCull::initializeKnobs()
     };
 
     _group.declare(this, page, kGeoFrustumCullParamGroup, kGeoFrustumCullParamGroupType, kGroupRules,
-                   tr("The points or packed primitives that are culled when the camera does not see them. Anything "
-                      "outside the group is kept as it is."));
+                   tr("The points or packed primitives that are culled when the camera does not see them. In Points "
+                      "mode, any primitive that uses a culled point is removed with it, even if it is outside the group."));
 
     _method = createChoice(tr("Method"), kGeoFrustumCullParamMethod,
                            tr("What happens to what the camera does not see."),

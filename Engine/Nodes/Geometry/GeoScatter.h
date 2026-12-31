@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -170,15 +171,18 @@ GeoMatrix4 geoScatterPlaneMatrix(const GeoScatterParams& params);
  * parameter from 0 to 1, each segment or Bezier span taking an equal share. In the On Projection
  * Plane mode the id output is 64-bit, packing the tile and the point's number within it, so a
  * point keeps its id when the surface changes. Fails, with *errorMessage set, for a group that
- * names nothing, a missing attribute a parameter names, or a Plane Scale component of 0. Sets
- * *warning, when given, when Max Point Limit cut the count, and clears it otherwise.
+ * names nothing, a missing attribute a parameter names, a Plane Scale component of 0, a tile
+ * asking for more points or a surface reaching more tiles than the 64-bit id holds, or when
+ * @p aborted, polled during the work, turns true. Sets *warning, when given, when Max Point
+ * Limit cut the count, and clears it otherwise.
  **/
 bool scatterGeometry(const GeoDetail& input,
                      const GeoScatterParams& params,
                      const GeoImageSampler* densityTexture,
                      GeoDetailBuilder& output,
                      std::string* errorMessage,
-                     std::string* warning = nullptr);
+                     std::string* warning = nullptr,
+                     const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief Scatters points over the polygons and curves of its input.

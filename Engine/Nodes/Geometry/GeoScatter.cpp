@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -81,6 +82,12 @@ constexpr std::uint64_t kStreamTotalCount = 0x546f74616c436e74ull;
 constexpr std::uint64_t kStreamOrder = 0x4f72646572536864ull;
 constexpr std::uint64_t kStreamTextureSpace = 0x5465787453706163ull;
 constexpr std::uint64_t kStreamPlane = 0x506c616e6554696cull;
+// packTileKey's field widths.
+constexpr long long kTileRange = 1ll << 19;
+constexpr long long kPointsPerTile = 1ll << 22;
+constexpr long long kAbortStride = 4096;
+
+const char* const kAbortedMessage = "GeoScatter: aborted.";
 
 Vec3
 sub(const Vec3& a,
@@ -380,8 +387,8 @@ packTileKey(long long ix,
             long long iz,
             long long point)
 {
-    const std::uint64_t x = (std::uint64_t)(ix + (1ll << 19)) & 0xFFFFFull;
-    const std::uint64_t z = (std::uint64_t)(iz + (1ll << 19)) & 0xFFFFFull;
+    const std::uint64_t x = (std::uint64_t)(ix + kTileRange) & 0xFFFFFull;
+    const std::uint64_t z = (std::uint64_t)(iz + kTileRange) & 0xFFFFFull;
     const std::uint64_t k = (std::uint64_t)point & 0x3FFFFFull;
 
     return (std::int64_t)((x << 42) | (z << 22) | k);
@@ -404,7 +411,8 @@ relax2D(std::vector<Vec2>& points,
         int iterations,
         const Vec2& period,
         const Vec2& lo,
-        const Vec2& hi)
+        const Vec2& hi,
+        const std::function<bool()>& aborted)
 {
     const std::size_t n = points.size();
     double maxRadius = 0.;
@@ -443,6 +451,9 @@ relax2D(std::vector<Vec2>& points,
     };
     std::vector<Vec2> moves(n);
     for (int it = 0; it < iterations; ++it) {
+        if (aborted && aborted()) {
+            return;
+        }
         std::fill(moves.begin(), moves.end(), Vec2 { 0., 0. });
         auto interact = [&](std::size_t i,
                             std::size_t j) {
@@ -560,10 +571,12 @@ class Scatter {
 public:
     Scatter(const GeoDetail& input,
             const GeoScatterParams& params,
-            const GeoImageSampler* texture)
+            const GeoImageSampler* texture,
+            const std::function<bool()>& aborted)
         : _input(input)
         , _params(params)
         , _texture((texture && texture->valid()) ? texture : nullptr)
+        , _aborted(aborted)
     {
     }
 
@@ -580,6 +593,7 @@ private:
                          std::string* error,
                          std::string* warning);
     bool generateTextureSpace(std::vector<Sample>& samples,
+                              std::string* error,
                               std::string* warning);
     bool generateProjection(std::vector<Sample>& samples,
                             std::string* error,
@@ -610,6 +624,14 @@ private:
                      bool curve,
                      double cap) const;
     double relaxCap(bool textureSpace) const;
+    bool aborted() const
+    {
+        return _aborted && _aborted();
+    }
+    bool usesPrimitiveSeeds() const
+    {
+        return _params.usePrimitiveSeedAttribute && ((_params.generate == eGeoScatterGenerateByDensity) || (_params.generate == eGeoScatterGenerateCountPerPrimitive));
+    }
     bool usesTexture() const
     {
         return _texture && (_params.generate == eGeoScatterGenerateByDensity);
@@ -618,6 +640,7 @@ private:
     const GeoDetail& _input;
     const GeoScatterParams& _params;
     const GeoImageSampler* _texture = nullptr;
+    std::function<bool()> _aborted;
     double _textureMax = 0.;
     double _textureMean = 0.;
     GeoElementMask _selected;
@@ -822,7 +845,8 @@ Scatter::prepare(std::string* error)
     const bool projection = mode == eGeoScatterGenerateOnProjectionPlane;
     const bool textureSpace = mode == eGeoScatterGenerateInTextureSpace;
 
-    if (_params.useDensityAttribute && !projection) {
+    const bool perPrimitive = mode == eGeoScatterGenerateCountPerPrimitive;
+    if (_params.useDensityAttribute && !projection && !perPrimitive) {
         _density = findNumeric(_input, _params.densityAttribute,
                                { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive, eGeoAttribClassDetail }, 1, &_densityClass);
         if (!_density) {
@@ -854,7 +878,7 @@ Scatter::prepare(std::string* error)
     }
 
     PrimValue seeds;
-    const bool primSeeds = _params.usePrimitiveSeedAttribute && !projection && !textureSpace;
+    const bool primSeeds = usesPrimitiveSeeds();
     if (primSeeds) {
         GeoAttribClassEnum cls = eGeoAttribClassPrimitive;
         seeds.attribute = findNumeric(_input, _params.primitiveSeedAttribute, { eGeoAttribClassPrimitive }, 1, &cls);
@@ -1000,7 +1024,7 @@ Scatter::generate(std::vector<Sample>& samples,
 {
     switch (_params.generate) {
     case eGeoScatterGenerateInTextureSpace:
-        return generateTextureSpace(samples, warning);
+        return generateTextureSpace(samples, error, warning);
     case eGeoScatterGenerateOnProjectionPlane:
         return generateProjection(samples, error, warning);
     case eGeoScatterGenerateByDensity:
@@ -1015,6 +1039,15 @@ limitWarning(long long limit,
              long long wanted)
 {
     return "Max Point Limit stopped the scatter at " + std::to_string(limit) + " points; it would have made " + std::to_string(wanted) + ".";
+}
+
+void
+addWarning(std::string* warning,
+           const std::string& text)
+{
+    if (warning) {
+        *warning += (warning->empty() ? "" : " ") + text;
+    }
 }
 
 bool
@@ -1119,6 +1152,11 @@ Scatter::generateSurface(std::vector<Sample>& samples,
         if (count <= 0) {
             continue;
         }
+        if (aborted()) {
+            *error = kAbortedMessage;
+
+            return false;
+        }
         const PrimEntry& prim = _prims[i];
         std::mt19937_64 rng = primStream(i);
         if (!force && !perPrimitive) {
@@ -1191,17 +1229,36 @@ Scatter::generateSurface(std::vector<Sample>& samples,
     }
 
     const double cap = relaxCap(false);
+    auto primOf = [this](const Sample& s) -> const PrimEntry& {
+        return s.curve ? _prims[_curves[s.element].prim] : _prims[_trianglePrim[s.element]];
+    };
+    // A point at a spot of zero density, which an exact count or the fallback of the rejection
+    // tries can give, takes its primitive's mean density so it does not get the largest radius.
+    auto radiusOf = [&](const Sample& s) {
+        double density = s.density;
+        if (!(density > 0.)) {
+            const PrimEntry& prim = primOf(s);
+            density = (prim.measure > 0.) ? prim.expected / prim.measure : std::numeric_limits<double>::infinity();
+        }
+
+        return radiusFor(density, s.curve, cap);
+    };
     for (Sample& s : samples) {
-        s.radius = radiusFor(s.density, s.curve, cap);
+        s.radius = radiusOf(s);
     }
     if (_params.relaxPoints && (_params.relaxIterations > 0)) {
-        relaxSurface(samples, perPrimitive);
+        relaxSurface(samples, perPrimitive || usesPrimitiveSeeds());
         relaxCurves(samples);
+        if (aborted()) {
+            *error = kAbortedMessage;
+
+            return false;
+        }
         for (Sample& s : samples) {
-            const PrimEntry& prim = s.curve ? _prims[_curves[s.element].prim] : _prims[_trianglePrim[s.element]];
+            const PrimEntry& prim = primOf(s);
             const double perUnit = (prim.weight > 0.) ? prim.expected / prim.weight : 0.;
             s.density = perUnit * (s.curve ? curveValue(_curves[s.element], s.w[0]) : triangleValue(_triangles[s.element], s.w));
-            s.radius = radiusFor(s.density, s.curve, cap);
+            s.radius = radiusOf(s);
         }
     }
     order(samples);
@@ -1266,6 +1323,9 @@ Scatter::relaxSurface(std::vector<Sample>& samples,
     std::vector<Vec3> positions(moving.size());
     std::vector<Vec3> moves(moving.size());
     for (int it = 0; it < _params.relaxIterations; ++it) {
+        if (aborted()) {
+            return;
+        }
         std::unordered_map<std::uint64_t, std::vector<std::size_t>> grid;
         grid.reserve(moving.size());
         for (std::size_t m = 0; m < moving.size(); ++m) {
@@ -1422,6 +1482,7 @@ Scatter::order(std::vector<Sample>& samples) const
 
 bool
 Scatter::generateTextureSpace(std::vector<Sample>& samples,
+                              std::string* error,
                               std::string* warning)
 {
     const double peak = _texture ? _textureMax : 1.;
@@ -1457,16 +1518,15 @@ Scatter::generateTextureSpace(std::vector<Sample>& samples,
     const double drawUnit = perUnit * attributePeak;
     const long long candidates = stochasticRound(drawUnit * peak, rng);
     for (long long k = 0; k < candidates; ++k) {
+        if (((k % kAbortStride) == 0) && aborted()) {
+            *error = kAbortedMessage;
+
+            return false;
+        }
         const Vec2 uv { unitRandom(rng), unitRandom(rng) };
         if (unitRandom(rng) * peak < value(uv)) {
             points.push_back(uv);
         }
-    }
-    if (_params.useMaxPointLimit && ((long long)points.size() > limit)) {
-        if (warning) {
-            *warning = limitWarning(limit, (long long)points.size());
-        }
-        points.resize((std::size_t)limit);
     }
     std::mt19937_64 thinning = makeStream(_params.globalSeed, kStreamTextureSpace ^ kStreamOrder);
     std::vector<double> keep(points.size());
@@ -1480,7 +1540,7 @@ Scatter::generateTextureSpace(std::vector<Sample>& samples,
         radii[i] = radiusFor(drawUnit * value(points[i]), false, cap);
     }
     if (_params.relaxPoints) {
-        relax2D(points, radii, _params.relaxIterations, { 0., 0. }, { 0., 0. }, { 1., 1. });
+        relax2D(points, radii, _params.relaxIterations, { 0., 0. }, { 0., 0. }, { 1., 1. }, _aborted);
     }
 
     // Every triangle's uv footprint, shifted by whole tiles into the unit square, in a grid over it.
@@ -1523,8 +1583,17 @@ Scatter::generateTextureSpace(std::vector<Sample>& samples,
             }
         }
     }
+    // A uv point can land on several triangles, so the limit counts the samples, in the random
+    // order the uv points were drawn in.
+    const std::size_t keepAtMost = _params.useMaxPointLimit ? (std::size_t)limit : std::numeric_limits<std::size_t>::max();
+    long long wanted = 0;
     const double tolerance = 1e-12;
     for (std::size_t i = 0; i < points.size(); ++i) {
+        if (((i % kAbortStride) == 0) && aborted()) {
+            *error = kAbortedMessage;
+
+            return false;
+        }
         const Vec2& q = points[i];
         const long long x = std::clamp<long long>((long long)std::floor(q[0] * (double)side), 0, side - 1);
         const long long y = std::clamp<long long>((long long)std::floor(q[1] * (double)side), 0, side - 1);
@@ -1568,8 +1637,14 @@ Scatter::generateTextureSpace(std::vector<Sample>& samples,
             s.radiusUV = radiusUV;
             s.density = (world > 0.) ? densityUV * uvShare / world : 0.;
             s.radius = (uvShare > 0.) ? radiusUV * std::sqrt(world / uvShare) : 0.;
-            samples.push_back(s);
+            ++wanted;
+            if (samples.size() < keepAtMost) {
+                samples.push_back(s);
+            }
         }
+    }
+    if ((long long)samples.size() < wanted) {
+        addWarning(warning, limitWarning(limit, wanted));
     }
     order(samples);
 
@@ -1605,16 +1680,29 @@ Scatter::generateProjection(std::vector<Sample>& samples,
 
     // One tile of points, relaxed with wrap-around so the pattern repeats without a seam.
     std::mt19937_64 rng = makeStream(_params.globalSeed, kStreamPlane);
-    const long long perTile = std::min<long long>(stochasticRound(density * tileArea, rng), 0x400000ll);
+    const double perTileWanted = density * tileArea;
+    if (perTileWanted >= (double)kPointsPerTile) {
+        *error = "GeoScatter: Density Scale times the tile area asks for " + std::to_string((long long)std::min(perTileWanted, 1e18)) + " points in one tile of the projection plane; a tile holds at most " + std::to_string(kPointsPerTile) + ". Lower Density Scale or Plane Scale.";
+
+        return false;
+    }
+    const long long perTile = stochasticRound(perTileWanted, rng);
     std::vector<Vec2> pattern((std::size_t)std::max(0ll, perTile));
     for (Vec2& p : pattern) {
         p[0] = (unitRandom(rng) - 0.5) * lx;
         p[1] = (unitRandom(rng) - 0.5) * lz;
     }
-    const double cap = relaxCap(false);
+    // Capped by the tile, never the surface, so that the pattern does not change with the surface.
+    const double cap = _params.useMaxRelaxRadius ? std::max(0., _params.maxRelaxRadius) : 0.5 * std::sqrt(lx * lx + lz * lz);
     const double radius = radiusFor(density, false, cap);
     if (_params.relaxPoints) {
-        relax2D(pattern, std::vector<double>(pattern.size(), radius), _params.relaxIterations, { lx, lz }, { -0.5 * lx, -0.5 * lz }, { 0.5 * lx, 0.5 * lz });
+        relax2D(pattern, std::vector<double>(pattern.size(), radius), _params.relaxIterations, { lx, lz }, { -0.5 * lx, -0.5 * lz }, { 0.5 * lx, 0.5 * lz },
+                _aborted);
+    }
+    if (aborted()) {
+        *error = kAbortedMessage;
+
+        return false;
     }
     if (pattern.empty() || _triangles.empty()) {
         return true;
@@ -1635,6 +1723,14 @@ Scatter::generateProjection(std::vector<Sample>& samples,
             }
         }
     }
+    for (double edge : { lo[0], hi[0], lo[2], hi[2] }) {
+        const double tile = std::floor(edge + 0.5);
+        if (!(tile >= (double)-kTileRange) || !(tile < (double)kTileRange)) {
+            *error = "GeoScatter: the surface reaches past tile " + std::to_string(kTileRange) + " of the projection plane from its origin, beyond which point ids would repeat. Raise Plane Scale or move the plane.";
+
+            return false;
+        }
+    }
     const long long ix0 = (long long)std::floor(lo[0] + 0.5);
     const long long ix1 = (long long)std::floor(hi[0] + 0.5);
     const long long iz0 = (long long)std::floor(lo[2] + 0.5);
@@ -1645,9 +1741,33 @@ Scatter::generateProjection(std::vector<Sample>& samples,
     if (!bvh) {
         return true;
     }
+    const long long limit = std::max(0, _params.maxPointLimit);
+    const std::size_t keepAtMost = _params.useMaxPointLimit ? (std::size_t)limit : std::numeric_limits<std::size_t>::max();
+    const std::uint64_t salt = mix64((std::uint64_t)(std::int64_t)_params.globalSeed ^ kStreamOrder);
+    auto before = [salt](std::int64_t a,
+                         std::int64_t b) {
+        const std::uint64_t ha = mix64((std::uint64_t)a ^ salt);
+        const std::uint64_t hb = mix64((std::uint64_t)b ^ salt);
+
+        return (ha != hb) ? (ha < hb) : (a < b);
+    };
+    auto sampleBefore = [&before](const Sample& a,
+                                  const Sample& b) {
+        return before(a.key, b.key);
+    };
+    // Only the points the limit keeps are held, so memory stays bounded however many the plane
+    // makes: the first made, or the first in randomized order, with samples a max-heap on that
+    // order until the end.
+    long long wanted = 0;
+    long long cast = 0;
     for (long long ix = ix0; ix <= ix1; ++ix) {
         for (long long iz = iz0; iz <= iz1; ++iz) {
             for (std::size_t k = 0; k < pattern.size(); ++k) {
+                if (((++cast % kAbortStride) == 0) && aborted()) {
+                    *error = kAbortedMessage;
+
+                    return false;
+                }
                 const double x = (double)ix + pattern[k][0] / lx;
                 const double z = (double)iz + pattern[k][1] / lz;
                 if ((x < lo[0]) || (x > hi[0]) || (z < lo[2]) || (z > hi[2])) {
@@ -1660,6 +1780,12 @@ Scatter::generateProjection(std::vector<Sample>& samples,
                 }
                 const auto found = _primOf.find(_input.primitiveMap().offsetFromIndex(hit.primitive));
                 if (found == _primOf.end()) {
+                    continue;
+                }
+                const std::int64_t key = packTileKey(ix, iz, (long long)k);
+                ++wanted;
+                const bool full = samples.size() >= keepAtMost;
+                if (full && (!_params.randomizePointOrder || samples.empty() || !before(key, samples.front().key))) {
                     continue;
                 }
                 const PrimEntry& prim = _prims[found->second];
@@ -1680,26 +1806,25 @@ Scatter::generateProjection(std::vector<Sample>& samples,
                 }
                 s.density = density;
                 s.radius = radius;
-                s.key = packTileKey(ix, iz, (long long)k);
-                samples.push_back(s);
+                s.key = key;
+                if (!_params.randomizePointOrder) {
+                    samples.push_back(s);
+                } else if (!full) {
+                    samples.push_back(s);
+                    std::push_heap(samples.begin(), samples.end(), sampleBefore);
+                } else {
+                    std::pop_heap(samples.begin(), samples.end(), sampleBefore);
+                    samples.back() = s;
+                    std::push_heap(samples.begin(), samples.end(), sampleBefore);
+                }
             }
         }
     }
     if (_params.randomizePointOrder) {
-        const std::uint64_t salt = mix64((std::uint64_t)(std::int64_t)_params.globalSeed ^ kStreamOrder);
-        std::sort(samples.begin(), samples.end(), [salt](const Sample& a, const Sample& b) {
-            const std::uint64_t ha = mix64((std::uint64_t)a.key ^ salt);
-            const std::uint64_t hb = mix64((std::uint64_t)b.key ^ salt);
-
-            return (ha != hb) ? (ha < hb) : (a.key < b.key);
-        });
+        std::sort_heap(samples.begin(), samples.end(), sampleBefore);
     }
-    const long long limit = std::max(0, _params.maxPointLimit);
-    if (_params.useMaxPointLimit && ((long long)samples.size() > limit)) {
-        if (warning) {
-            *warning = limitWarning(limit, (long long)samples.size());
-        }
-        samples.resize((std::size_t)limit);
+    if ((long long)samples.size() < wanted) {
+        addWarning(warning, limitWarning(limit, wanted));
     }
 
     return true;
@@ -1809,21 +1934,24 @@ Scatter::write(std::vector<Sample>& samples,
         }
     }
     std::vector<GroupTransfer> groups;
+    std::set<std::string> takenGroups;
     for (const auto& [cls, pattern] : patterns) {
         if (pattern->empty() || (cls == eGeoAttribClassDetail)) {
             continue;
         }
         for (const std::string& name : _input.groupNames(cls)) {
-            if (!geoNameMatchesPattern(*pattern, name)) {
+            if (takenGroups.count(name) || !geoNameMatchesPattern(*pattern, name)) {
                 continue;
             }
             GroupTransfer group;
             group.source = _input.findGroup(cls, name);
+            if (!group.source) {
+                continue;
+            }
+            takenGroups.insert(name);
             group.from = cls;
             group.destination = &output.addGroup(eGeoAttribClassPoint, name);
-            if (group.source) {
-                groups.push_back(group);
-            }
+            groups.push_back(group);
         }
     }
 
@@ -1959,13 +2087,14 @@ scatterGeometry(const GeoDetail& input,
                 const GeoImageSampler* densityTexture,
                 GeoDetailBuilder& output,
                 std::string* errorMessage,
-                std::string* warning)
+                std::string* warning,
+                const std::function<bool()>& aborted)
 {
     if (warning) {
         warning->clear();
     }
     output.setPointPrecision64(input.pointPrecision64());
-    Scatter scatter(input, params, densityTexture);
+    Scatter scatter(input, params, densityTexture, aborted);
     std::vector<Sample> samples;
     std::string error;
     std::string note;
@@ -2124,7 +2253,7 @@ GeoScatter::initializeKnobs()
                                  "the Density Texture scale it."),
                               10., 1000.);
     _useDensityAttribute = addBool(generation, tr("Use Density Attribute"), kGeoScatterParamUseDensityAttribute,
-                                   tr("Scales the density by an attribute of the input."), false, false);
+                                   tr("Scales the density by an attribute of the input, By Density and In Texture Space."), false, false);
     _densityAttribute = addString(generation, tr("Density Attribute"), kGeoScatterParamDensityAttribute,
                                   tr("A numeric vertex, point, primitive or detail attribute, looked up in that order. Point and vertex "
                                      "values blend across each primitive; negative values count as 0."),
@@ -2172,7 +2301,7 @@ GeoScatter::initializeKnobs()
     _globalSeed = globalSeed;
     _usePrimitiveSeedAttribute = addBool(generation, tr("Use Primitive Seed Attribute"), kGeoScatterParamUsePrimitiveSeedAttribute,
                                          tr("Seeds each primitive from an attribute instead of its number, so a primitive keeps its "
-                                            "points when others are added or removed."),
+                                            "points when others are added or removed. Relaxing then keeps each primitive's points on it."),
                                          false, false);
     _primitiveSeedAttribute = addString(generation, tr("Primitive Seed Attribute"), kGeoScatterParamPrimitiveSeedAttribute,
                                         tr("A numeric primitive attribute, mixed with Global Seed for each primitive."), "primseed");
@@ -2208,10 +2337,10 @@ GeoScatter::initializeKnobs()
                               1., 4.);
     _useMaxRelaxRadius = addBool(relaxPage, tr("Use Max Relax Radius"), kGeoScatterParamUseMaxRelaxRadius,
                                  tr("Caps the radius at Max Relax Radius. Off, the cap is half the diagonal of the input's bounding "
-                                    "box, or 1 In Texture Space."),
+                                    "box, 1 In Texture Space, or half the diagonal of a tile On Projection Plane."),
                                  false, false);
     _maxRelaxRadius = addDouble(relaxPage, tr("Max Relax Radius"), kGeoScatterParamMaxRelaxRadius,
-                                tr("The largest radius a point can have, where the density is low. In By Density mode relaxing can push points into regions of near-zero density, where they take this maximum radius, so set the cap with that in mind."), 10., 100.);
+                                tr("The largest radius a point can have, where the density is low. In By Density mode relaxing can push points into regions of near-zero density, where their radius grows towards this maximum, so set the cap with that in mind."), 10., 100.);
 
     KnobPagePtr outputPage = createKnob<KnobPage>(tr("Output").toStdString());
     auto addOutput = [&](const QString& useLabel,
@@ -2301,7 +2430,7 @@ GeoScatter::updateEnabled()
     enable(_forceTotalCount.lock(), forceAvailable);
     enable(_totalCount.lock(), force);
     enable(_densityScale.lock(), !force && !perPrimitive);
-    const bool densityAttributeAvailable = byDensity || perPrimitive || textureSpace;
+    const bool densityAttributeAvailable = byDensity || textureSpace;
     enable(_useDensityAttribute.lock(), densityAttributeAvailable);
     enable(_densityAttribute.lock(), densityAttributeAvailable && on(_useDensityAttribute));
     enable(_overridePrimArea.lock(), byDensity);
@@ -2605,10 +2734,18 @@ GeoScatter::renderGeometry(const GeoRenderActionArgs& args,
         }
     }
 
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    const AbortableRenderInfoPtr render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    std::function<bool()> aborted;
+    if (render) {
+        aborted = [render]() {
+            return render->isAborted();
+        };
+    }
     GeoDetailBuilder builder;
     std::string error;
     std::string warning;
-    if (!scatterGeometry(*input, params, haveTexture ? &texture : nullptr, builder, &error, &warning)) {
+    if (!scatterGeometry(*input, params, haveTexture ? &texture : nullptr, builder, &error, &warning, aborted)) {
         clearPersistentMessage(false);
         if (errorMessage) {
             *errorMessage = error;

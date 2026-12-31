@@ -53,6 +53,10 @@ const GeoGroupSelectionRules kGroupRules { { eGeoSelectionClassPoints }, eGeoSel
 constexpr double kTwoPi = 6.283185307179586476925286766559;
 constexpr std::uint64_t kBlurSeed = 0xB10Bull;
 constexpr int kNoiseOctaves = 4;
+// Keeps the rows' noise apart from the fields other seed-driven geometry nodes read.
+constexpr int kNoiseFieldBase = 0x30000000;
+// Sizes at or below this, 0 included, give the finest clumps rather than an arbitrary coarse size.
+constexpr double kMinimumSize = 1e-4;
 
 double
 unitFromBits(std::uint64_t bits)
@@ -112,7 +116,7 @@ geoCluster(GeoDetailBuilder& builder,
         }
 
         const GeoUniformNoise noise(params.roughness, kNoiseOctaves);
-        const double size = params.size > 0. ? params.size : 1.;
+        const double size = params.size > kMinimumSize ? params.size : kMinimumSize;
         const bool blur = params.blurRadius > 0. && params.blurAmount > 0.;
         std::vector<int> chosen(selected.size(), -1);
         detail.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
@@ -137,7 +141,7 @@ geoCluster(GeoDetailBuilder& builder,
             int row = (int)live.back();
             for (std::size_t k = 0; k + 1 < live.size(); ++k) {
                 const double share = params.rows[live[k]].probability / total;
-                if (remaining > 0. && noise.sample(p, (int)live[k]) < share / remaining) {
+                if (remaining > 0. && noise.sample(p, kNoiseFieldBase + (int)live[k]) < share / remaining) {
                     row = (int)live[k];
                     break;
                 }

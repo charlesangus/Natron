@@ -1,6 +1,7 @@
 """GeoScatter's projection plane in the 3D view: with Generate on On Projection Plane and Show
 Projection Plane on, the open panel enables the node handle tool, the plane draws a transform
-handle and a drag of its X arrow moves Plane Translate along X. Turning Show Projection Plane off,
+handle and a drag of its X arrow moves Plane Translate along X, as one undo step: a single Edit >
+Undo puts the whole drag back. Turning Show Projection Plane off,
 or going back to By Density, takes the handle away.
 
 Graph: GeoPrimitive Grid (grid) into GeoScatter Scatter, with Viewer1 on Scatter. Handles are read
@@ -23,10 +24,10 @@ TRANSLATE_X = 0
 try:
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
-    from PySide6.QtWidgets import QApplication, QWidget
+    from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
 
     import guitest as gt
-    from guitest import check, finish, plugin_problem, report, require, run, section, shot, widgets_of
+    from guitest import check, class_name, finish, menu_of, plugin_problem, report, require, run, section, shot, widgets_of
 
     _held = []
 
@@ -131,6 +132,21 @@ try:
     def only_x_changed(after, before):
         return changed(after[0:1], before[0:1]) and not changed(after[1:], before[1:])
 
+    def edit_undo():
+        for win in QApplication.topLevelWidgets():
+            if not isinstance(win, QMainWindow) or class_name(win) != "Gui" or win.menuBar() is None:
+                continue
+            for act in win.menuBar().actions():
+                menu = menu_of(act)
+                if menu is not None and act.text().replace("&", "").lower().startswith("edit"):
+                    for a in menu.actions():
+                        if a.text().replace("&", "").lower().startswith("undo") and a.isEnabled():
+                            report("NOTE undoing %r" % (a.text(),))
+                            a.trigger()
+                            QApplication.processEvents()
+                            return True
+        return False
+
     def open_panel(node):
         gt.close_all_panels()
         app.clearSelection()
@@ -174,8 +190,14 @@ try:
         before = values(plane_translate)
         check(drag_handle(v, TRANSLATE_X, QPointF(60.0, 0.0)), "the plane's X arrow is drawn")
         yield from wait_scene("the plane drag")
-        check(only_x_changed(values(plane_translate), before),
-              "a drag moves Plane Translate along X (%r -> %r)" % (before, values(plane_translate)))
+        dragged = values(plane_translate)
+        check(only_x_changed(dragged, before),
+              "a drag moves Plane Translate along X (%r -> %r)" % (before, dragged))
+        # The drag sends ten moves; were each its own step, one undo would leave X short of before.
+        check(edit_undo(), "Edit > Undo is available after the drag")
+        ok = yield ("until", lambda: not changed(values(plane_translate), before), POLL_TIMEOUT_S)
+        check(ok, "one undo puts Plane Translate back (%r -> %r -> %r)" % (before, dragged, values(plane_translate)))
+        yield from wait_scene("undoing the drag")
 
         section("Show Projection Plane off, then By Density")
         show.setValue(False)

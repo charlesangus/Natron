@@ -8,7 +8,7 @@ The frame is the camera's aperture conformed to the project's default format, fi
 
 ## What gets culled
 
-**Group** (`group`) and **Group Type** (`groupType`) limit the test to some points or primitives; anything outside the group is kept untouched. A blank group tests everything.
+**Group** (`group`) and **Group Type** (`groupType`) limit the test to some points or primitives; in Points mode, any primitive that uses a culled point is removed with it, even when it is outside the group. A blank group tests everything.
 
 **Method** (`method`) says what happens to what is outside the view:
 

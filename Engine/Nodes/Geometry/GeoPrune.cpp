@@ -29,6 +29,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <span>
 #include <string>
@@ -50,6 +51,13 @@ const GeoGroupSelectionRules kGroupRules { { eGeoSelectionClassPoints }, eGeoSel
 
 // The largest value below 1, so a noise maximum still keeps a mask of 1.
 const double kBelowOne = std::nextafter(1., 0.);
+
+// Every geometry node that reads a seed attribute gets its own salt and noise field, so chaining
+// them on the same Seed Attribute does not make one node's result follow from the other's.
+constexpr std::uint64_t kRandomSalt = 0x5052554E45ull;
+constexpr int kNoiseField = 0x10000000;
+// Sizes at or below this, 0 included, give the finest noise rather than an arbitrary coarse one.
+constexpr double kMinimumNoiseSize = 1e-4;
 
 bool
 readPointAttribute(const GeoDetail& detail,
@@ -100,7 +108,7 @@ geoPrune(GeoDetailBuilder& builder,
         }
 
         const GeoUniformNoise noise(0., 1);
-        const double size = params.noiseSize > 0. ? params.noiseSize : 1.;
+        const double size = params.noiseSize > kMinimumNoiseSize ? params.noiseSize : kMinimumNoiseSize;
         std::vector<GeoOffset> doomed;
         detail.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
             const std::size_t o = std::size_t(offset);
@@ -111,13 +119,13 @@ geoPrune(GeoDetailBuilder& builder,
             if (params.method != eGeoPruneMethodThreshold) {
                 const std::span<const double> seed(&seeds[o * std::size_t(seedSize)], std::size_t(seedSize));
                 if (params.method == eGeoPruneMethodRandom) {
-                    threshold = geoUniformRandom3(seed)[0];
+                    threshold = geoUniformRandom3(seed, kRandomSalt)[0];
                 } else {
                     std::array<double, 3> p = { 0., 0., 0. };
                     for (int c = 0; c < std::min(seedSize, 3); ++c) {
                         p[std::size_t(c)] = seed[std::size_t(c)] / size;
                     }
-                    threshold = std::min(noise.sample(p), kBelowOne);
+                    threshold = std::min(noise.sample(p, kNoiseField), kBelowOne);
                 }
             }
             if (mask[o * std::size_t(maskSize)] <= threshold) {

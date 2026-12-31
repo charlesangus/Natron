@@ -12,7 +12,7 @@ GeoPrune removes points by a mask. Each point in **Group** whose **Attribute** v
 - Noise: a noise value at the Seed Attribute value divided by **Noise Size**, spread evenly from 0 to 1, so points are removed in patches about Noise Size across. The share of points kept still follows the mask.
 - Threshold: the **Threshold** value for every point, so exactly the points whose mask is above it are kept.
 
-Because the Random and Noise thresholds depend only on each point's own seed value, removing other points upstream does not change which of the remaining points are kept.
+Because the Random and Noise thresholds depend only on each point's own seed value, removing other points upstream does not change which of the remaining points are kept. The numbers are not the ones GeoPointTransform or GeoCluster draw from the same attribute, so the points kept carry no bias into them.
 
 ## Primitives
 

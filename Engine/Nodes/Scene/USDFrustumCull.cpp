@@ -64,18 +64,6 @@ attributeMightVary(const PXR_NS::UsdAttribute& attribute)
 }
 
 bool
-cameraMightVary(const PXR_NS::UsdGeomCamera& camera)
-{
-    return SceneProjectionCameras::transformMightVary(camera.GetPrim())
-        || attributeMightVary(camera.GetProjectionAttr())
-        || attributeMightVary(camera.GetFocalLengthAttr())
-        || attributeMightVary(camera.GetHorizontalApertureAttr())
-        || attributeMightVary(camera.GetVerticalApertureAttr())
-        || attributeMightVary(camera.GetHorizontalApertureOffsetAttr())
-        || attributeMightVary(camera.GetVerticalApertureOffsetAttr());
-}
-
-bool
 instancerMightVary(const PXR_NS::UsdGeomPointInstancer& instancer)
 {
     return SceneProjectionCameras::transformMightVary(instancer.GetPrim())
@@ -363,7 +351,7 @@ USDFrustumCull::renderScene(const SceneRenderActionArgs& args,
             return eStatusFailed;
         }
         const PXR_NS::UsdGeomCamera camera(stage->GetPrimAtPath(PXR_NS::SdfPath(usedPath)));
-        cameraVaries = camera && cameraMightVary(camera);
+        cameraVaries = camera && SceneProjectionCameras::cameraMightVary(camera);
     }
 
     // The camera is read with the scene given back: cameraMatrices() borrows a stage of its own.

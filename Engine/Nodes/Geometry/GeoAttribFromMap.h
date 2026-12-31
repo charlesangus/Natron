@@ -183,6 +183,8 @@ struct GeoAttribFromMapParams {
     double contrastRolloff = 1.;
     // The Remap Influence curve over 0 to 1; empty for the identity.
     std::function<double(double)> remapInfluence;
+    // Polled during the per-element loop; a true return stops the cook with an empty error.
+    std::function<bool()> aborted;
     GeoAttribFromMapFilterEnum filterType = eGeoAttribFromMapFilterBox;
     // The filter's width in UV space, as a fraction of the map.
     double filterWidth = 0.001;

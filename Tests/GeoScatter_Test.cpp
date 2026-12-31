@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -470,9 +471,12 @@ TEST(GeoScatter, APrimitiveSeedChangesOnlyThatPrimitive)
 
         return b.finish();
     };
-    for (bool force : { true, false }) {
-        SCOPED_TRACE(force ? "force total count" : "density scale");
+    for (int run = 0; run < 4; ++run) {
+        const bool force = (run & 1) != 0;
+        const bool relax = (run & 2) != 0;
+        SCOPED_TRACE(std::string(force ? "force total count" : "density scale") + (relax ? ", relaxed" : ""));
         GeoScatterParams params = unrelaxed();
+        params.relaxPoints = relax;
         params.forceTotalCount = force;
         params.totalCount = 1600;
         params.densityScale = 1600.;
@@ -672,9 +676,11 @@ TEST(GeoScatter, TextureSpaceIgnoresForceTotalCount)
     EXPECT_NEAR(100., (double)scatter(xyGrid(4), params).pointCount(), 1.);
 }
 
-TEST(GeoScatter, TextureSpaceRepeatsOnTiledUVs)
+namespace {
+// One 2 x 1 quad whose uv runs from 0 to 2 in u covers the unit square twice.
+GeoDetail
+twiceTiledQuad()
 {
-    // One 2 x 1 quad whose uv runs from 0 to 2 in u covers the unit square twice.
     GeoDetailBuilder b;
     const GeoOffset first = b.appendPoints(4);
     b.setPointPosition(first, 0., 0., 0.);
@@ -691,10 +697,17 @@ TEST(GeoScatter, TextureSpaceRepeatsOnTiledUVs)
         const float st[2] = { (float)position[0], (float)position[1] };
         uv.setTuple<float>((std::size_t)(first + p), std::span<const float>(st, 2));
     }
+
+    return b.finish();
+}
+} // anonymous namespace
+
+TEST(GeoScatter, TextureSpaceRepeatsOnTiledUVs)
+{
     GeoScatterParams params;
     params.generate = eGeoScatterGenerateInTextureSpace;
     params.densityScale = 300.;
-    const std::vector<Vec3> points = positions(scatter(b.finish(), params));
+    const std::vector<Vec3> points = positions(scatter(twiceTiledQuad(), params));
 
     ASSERT_EQ(600u, points.size());
     std::vector<Vec3> left;
@@ -708,6 +721,91 @@ TEST(GeoScatter, TextureSpaceRepeatsOnTiledUVs)
     for (std::size_t i = 0; i < left.size(); ++i) {
         EXPECT_NEAR(left[i][0], right[i][0], 1e-6);
         EXPECT_NEAR(left[i][1], right[i][1], 1e-6);
+    }
+}
+
+TEST(GeoScatter, TextureSpaceLimitCountsThePointsOnTheSurface)
+{
+    GeoScatterParams params;
+    params.generate = eGeoScatterGenerateInTextureSpace;
+    params.densityScale = 300.;
+    params.maxPointLimit = 100;
+    std::string warning;
+    const GeoDetail points = scatter(twiceTiledQuad(), params, nullptr, &warning);
+
+    EXPECT_EQ(100, points.pointCount());
+    EXPECT_NE(std::string::npos, warning.find("600")) << warning;
+}
+
+TEST(GeoScatter, CountPerPrimitiveIgnoresTheDensityAttribute)
+{
+    const GeoDetail grid = withPrimitiveAttribute(xyGrid(3), "density", eGeoStorageFloat32, [](GeoIndex i) {
+        return i < 4 ? 0. : 1. + (double)i;
+    });
+    GeoScatterParams params;
+    params.generate = eGeoScatterGenerateCountPerPrimitive;
+    params.countPerPrimAttribute = "7";
+    params.useDensityAttribute = true;
+    params.usePrimNumAttribute = true;
+    params.useOutputRadiusAttribute = true;
+    const GeoDetail points = scatter(grid, params);
+    const std::vector<std::int32_t> prims = sourcePrims(points);
+    for (std::int32_t prim = 0; prim < 9; ++prim) {
+        EXPECT_EQ(7, std::count(prims.begin(), prims.end(), prim)) << "primitive " << prim;
+    }
+    const GeoAttribute* radius = points.findAttribute(eGeoAttribClassPoint, "pscale");
+    ASSERT_NE(nullptr, radius);
+    // Seven points on a ninth of the unit square.
+    const double expected = 0.537 / std::sqrt(63.);
+    points.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        EXPECT_NEAR(expected, radius->get<float>((std::size_t)offset), 1e-5);
+    });
+}
+
+TEST(GeoScatter, SameNamedGroupsTakeTheFirstClass)
+{
+    GeoDetailBuilder b { xyGrid(2) };
+    GeoElementGroup& byPoint = b.addGroup(eGeoAttribClassPoint, "g");
+    b.detail().pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        const Vec3 position = b.detail().pointPosition(p);
+        if ((position[0] == 1.) && (position[1] == 1.)) {
+            byPoint.add(p);
+        }
+    });
+    GeoElementGroup& byPrimitive = b.addGroup(eGeoAttribClassPrimitive, "g");
+    b.detail().primitiveMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        byPrimitive.add(p);
+    });
+    GeoScatterParams params;
+    params.totalCount = 400;
+    params.pointAttributes = "g";
+    params.primitiveAttributes = "g";
+    const GeoDetail points = scatter(b.finish(), params);
+    const GeoElementGroup* g = points.findGroup(eGeoAttribClassPoint, "g");
+    ASSERT_NE(nullptr, g);
+    int members = 0;
+    points.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        members += g->contains(offset) ? 1 : 0;
+    });
+    EXPECT_GT(members, 0);
+    EXPECT_LT(members, 100);
+}
+
+TEST(GeoScatter, AnAbortedScatterFails)
+{
+    const std::function<bool()> aborted = []() {
+        return true;
+    };
+    for (GeoScatterGenerateEnum mode : { eGeoScatterGenerateByDensity, eGeoScatterGenerateCountPerPrimitive, eGeoScatterGenerateInTextureSpace,
+                                         eGeoScatterGenerateOnProjectionPlane }) {
+        SCOPED_TRACE((int)mode);
+        GeoScatterParams params;
+        params.generate = mode;
+        params.planeScale = { 1., 1., 1. };
+        GeoDetailBuilder out;
+        std::string error;
+        EXPECT_FALSE(scatterGeometry(xyGrid(2), params, nullptr, out, &error, nullptr, aborted));
+        EXPECT_NE(std::string::npos, error.find("aborted")) << error;
     }
 }
 
@@ -1036,6 +1134,74 @@ TEST(GeoScatterProjection, AZeroPlaneScaleIsAnError)
     std::string error;
     EXPECT_FALSE(scatterGeometry(xzGrid(2, 2, 0., 0.), params, nullptr, out, &error));
     EXPECT_FALSE(error.empty());
+}
+
+TEST(GeoScatterProjection, TheLimitKeepsTheFirstPointsInOrder)
+{
+    auto ids = [](const GeoDetail& d) {
+        std::vector<std::int64_t> out;
+        const GeoAttribute* id = d.findAttribute(eGeoAttribClassPoint, "id");
+        EXPECT_NE(nullptr, id);
+        if (id) {
+            d.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+                out.push_back(id->get<std::int64_t>((std::size_t)offset));
+            });
+        }
+
+        return out;
+    };
+    for (bool randomize : { true, false }) {
+        SCOPED_TRACE(randomize ? "randomized" : "in order");
+        GeoScatterParams params = onPlane();
+        params.randomizePointOrder = randomize;
+        params.useMaxPointLimit = false;
+        const std::vector<std::int64_t> all = ids(scatter(xzGrid(4, 4, -2., -2.), params));
+        ASSERT_GT(all.size(), 100u);
+        params.useMaxPointLimit = true;
+        params.maxPointLimit = 100;
+        std::string warning;
+        const std::vector<std::int64_t> kept = ids(scatter(xzGrid(4, 4, -2., -2.), params, nullptr, &warning));
+        EXPECT_EQ(std::vector<std::int64_t>(all.begin(), all.begin() + 100), kept);
+        EXPECT_NE(std::string::npos, warning.find(std::to_string(all.size()))) << warning;
+    }
+}
+
+TEST(GeoScatterProjection, TheRelaxRadiusCapIgnoresTheSurface)
+{
+    // At this radius half the small grid's bounding box diagonal would cap it, the large one's not.
+    GeoScatterParams params = onPlane();
+    params.planeScale = { 2., 1., 2. };
+    params.scaleRadiiBy = 12.;
+    params.useOutputRadiusAttribute = true;
+    const GeoDetail smallPoints = scatter(xzGrid(1, 1, -0.5, -0.5), params);
+    const std::map<std::int64_t, Vec3> small = byID(smallPoints);
+    const std::map<std::int64_t, Vec3> large = byID(scatter(xzGrid(4, 4, -2., -2.), params));
+
+    ASSERT_FALSE(small.empty());
+    const GeoAttribute* radius = smallPoints.findAttribute(eGeoAttribClassPoint, "pscale");
+    ASSERT_NE(nullptr, radius);
+    EXPECT_GT(radius->get<float>(0), 0.75f);
+    for (const auto& [id, p] : small) {
+        const auto found = large.find(id);
+        ASSERT_TRUE(found != large.end()) << id;
+        EXPECT_EQ(p[0], found->second[0]);
+        EXPECT_EQ(p[2], found->second[2]);
+    }
+}
+
+TEST(GeoScatterProjection, TooManyPointsOrTilesForTheIDIsAnError)
+{
+    GeoScatterParams dense = onPlane();
+    dense.densityScale = 1e7;
+    GeoScatterParams tiny = onPlane();
+    tiny.planeScale = { 1e-6, 1., 1e-6 };
+    tiny.densityScale = 2e12;
+    for (const GeoScatterParams& params : { dense, tiny }) {
+        GeoDetailBuilder out;
+        std::string error;
+        EXPECT_FALSE(scatterGeometry(xzGrid(2, 2, 0., 0.), params, nullptr, out, &error));
+        EXPECT_NE(std::string::npos, error.find("projection plane")) << error;
+    }
 }
 
 class GeoScatterNodeTest

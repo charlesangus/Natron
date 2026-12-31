@@ -14,7 +14,7 @@ A point without `N` uses up as its surface normal, and the node warns with the n
 
 ## Randomness
 
-Each point gets three random numbers from 0 to 1, used by every section below, one per axis. **Method** Random makes them from the bits of the point's **Seed Attribute** value (default `P`), so equal values give equal numbers. Noise reads them from an evenly spread noise at the Seed Attribute value divided by **Noise Size**, so nearby points get similar numbers. **Visualize Noise** writes them to `Cd`.
+Each point gets three random numbers from 0 to 1, used by every section below, one per axis. **Method** Random makes them from the bits of the point's **Seed Attribute** value (default `P`), so equal values give equal numbers. Noise reads them from an evenly spread noise at the Seed Attribute value divided by **Noise Size**, so nearby points get similar numbers. **Visualize Noise** writes them to `Cd`. These numbers are not the ones GeoPrune or GeoCluster draw from the same attribute, so a chain of them on `P` keeps the transforms of the surviving points as varied as the rest.
 
 In each section, the use-ramp switch (**Translate Use Ramp** in Translation) maps the random numbers through its probability curve (**Translate Probability** in Translation), from the horizontal axis to the vertical one. The default straight line leaves them as they are; a curve that is 0 everywhere gives every point the section's minimum.
 
@@ -40,4 +40,4 @@ A `pscale` or `scale` the input lacks starts at 1.
 
 ## Errors
 
-A missing or non-numeric Seed Attribute is an error that names it.
+A missing or non-numeric Seed Attribute is an error that names it, and so is an Up Attribute that is missing or has fewer than three numeric components while Use Up Attribute is on.

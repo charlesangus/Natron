@@ -38,6 +38,8 @@
 #include <QString>
 #include <QTemporaryDir>
 
+#include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoAttribFromMap.h"
 
@@ -593,4 +595,48 @@ TEST(GeoAttribFromMap, AFileReadsBottomUpWithItsLayer)
 
     EXPECT_FALSE(geoAttribFromMapReadFile(path, "missing", &texture, &error));
     EXPECT_FALSE(geoAttribFromMapReadFile(dir.filePath(QString::fromUtf8("none.exr")).toStdString(), std::string(), &texture, &error));
+}
+
+TEST(GeoAttribFromMap, AVolumeLyingFlatInXZIsReadAcrossXAndZ)
+{
+    geoInitializeOpenVDB();
+    const openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    openvdb::FloatGrid::Accessor accessor = grid->getAccessor();
+    for (int x = 0; x < 20; ++x) {
+        for (int z = 0; z < 20; ++z) {
+            accessor.setValue(openvdb::Coord(x, 0, z), z < 10 ? 0.f : 1.f);
+        }
+    }
+    GeoDetailBuilder b;
+    geoAppendVDB(b, grid, "mask");
+    const GeoOffset first = b.appendPoints(4);
+    const double ys[4] = { 0., 0.1, 0.9, 1. };
+    for (int i = 0; i < 4; ++i) {
+        b.setPointPosition(first + i, 0.5, ys[i], 0.);
+    }
+    const GeoDetail source = b.finish();
+    GeoAttribFromMapParams params = floatParams("sampled");
+    params.mapSource = eGeoAttribFromMapSourceVolume;
+    params.lookup = eGeoAttribFromMapLookupOrthographic;
+    params.orthographicAxis = eGeoAttribFromMapAxisZ;
+    const GeoDetail out = run(source, params, GeoAttribFromMapTextureSource());
+
+    EXPECT_NEAR(0., pointValue(out, "sampled", first + 1), 1e-6);
+    EXPECT_NEAR(1., pointValue(out, "sampled", first + 2), 1e-6);
+}
+
+TEST(GeoAttribFromMap, AnAbortedCookFailsWithoutAnError)
+{
+    GeoDetailBuilder b;
+    b.appendPoints(40);
+    const GeoDetail points = b.finish();
+    const GeoAttribFromMapTexture image = constantImage(1.f, 1.f, 1.f);
+    GeoAttribFromMapParams params = floatParams();
+    params.aborted = []() { return true; };
+    GeoDetailBuilder target { GeoDetail(points) };
+    std::string warning;
+    std::string error = "unset";
+
+    EXPECT_FALSE(geoAttribFromMap(target, params, single(image), &warning, &error));
+    EXPECT_TRUE(error.empty());
 }

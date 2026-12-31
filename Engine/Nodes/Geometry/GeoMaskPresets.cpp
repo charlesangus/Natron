@@ -124,6 +124,13 @@ parseLayer(const QJsonValue& value,
         return false;
     }
     layer->roughness = roughness.toDouble();
+    const QJsonValue enable = o.value(QString::fromUtf8("enable"));
+    if (!enable.isUndefined() && !enable.isBool()) {
+        *error = "a layer's enable is not true or false";
+
+        return false;
+    }
+    layer->enable = enable.toBool(true);
     std::vector<double> scale;
     if (!numberArray(o.value(QString::fromUtf8("scale")), &scale) || (scale.size() != 3)) {
         *error = "a layer's scale is not three numbers";
@@ -228,6 +235,7 @@ geoMaskSerializePresets(const std::vector<GeoMaskPreset>& presets)
         QJsonArray layers;
         for (const GeoMaskPresetLayer& layer : preset.layers) {
             QJsonObject o;
+            o.insert(QString::fromUtf8("enable"), layer.enable);
             o.insert(QString::fromUtf8("noise_type"), layer.noiseType);
             o.insert(QString::fromUtf8("op"), layer.operation);
             o.insert(QString::fromUtf8("scale"), numbers(layer.scale.data(), layer.scale.data() + layer.scale.size()));

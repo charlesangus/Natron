@@ -56,6 +56,13 @@ const GeoGroupSelectionRules kGroupRules { { eGeoSelectionClassPoints }, eGeoSel
 
 constexpr double kDegrees = 0.017453292519943295769236907684886;
 
+// Every geometry node that reads a seed attribute gets its own salt and noise fields, so chaining
+// them on the same Seed Attribute does not make one node's result follow from the other's.
+constexpr std::uint64_t kRandomSalt = 0x5054524E53ull;
+constexpr int kNoiseFieldBase = 0x20000000;
+// Sizes at or below this, 0 included, give the finest noise rather than an arbitrary coarse one.
+constexpr double kMinimumNoiseSize = 1e-4;
+
 double
 ptDot(const PtVec& a,
       const PtVec& b)
@@ -276,12 +283,15 @@ geoPointTransform(GeoDetailBuilder& builder,
         const std::vector<double> normals = readVectors(detail, "N", 3, &normalTuple);
         const std::vector<double> ups = readVectors(detail, "up", 3, &upTuple);
         const std::vector<double> refs = params.useUpAttribute ? readVectors(detail, params.upAttribute, 3, &refTuple) : std::vector<double>();
+        if (params.useUpAttribute && refs.empty()) {
+            return fail(errorMessage, "GeoPointTransform: there is no numeric point attribute \"" + params.upAttribute + "\" with 3 components to use as up.");
+        }
         const std::vector<double> orients = readVectors(detail, "orient", 4, &orientTuple);
 
         PtVec worldUp = { 0., 1., 0. };
         ptNormalize(params.up, &worldUp);
         const double direction = std::clamp(std::isfinite(params.direction) ? params.direction : 0., -1., 1.);
-        const bool normalNeeded = !params.initializeDirection || std::abs(direction) < 1.;
+        const bool normalNeeded = params.initializeDirection && std::abs(direction) < 1.;
 
         std::shared_ptr<const GeoPointTree> tree;
         if (params.snapToSurface) {
@@ -289,7 +299,7 @@ geoPointTransform(GeoDetailBuilder& builder,
         }
         const GeoIndexMap& pointMap = detail.pointMap();
         const GeoUniformNoise noise(0., 1);
-        const double noiseSize = params.noiseSize > 0. ? params.noiseSize : 1.;
+        const double noiseSize = params.noiseSize > kMinimumNoiseSize ? params.noiseSize : kMinimumNoiseSize;
 
         std::vector<PointResult> results(selected.size());
         std::vector<GeoIndex> neighbours;
@@ -304,10 +314,10 @@ geoPointTransform(GeoDetailBuilder& builder,
                 const PtVec at = { seed.size() > 0 ? seed[0] / noiseSize : 0., seed.size() > 1 ? seed[1] / noiseSize : 0.,
                                    seed.size() > 2 ? seed[2] / noiseSize : 0. };
                 for (int c = 0; c < 3; ++c) {
-                    result.random[std::size_t(c)] = noise.sample(at, c);
+                    result.random[std::size_t(c)] = noise.sample(at, kNoiseFieldBase + c);
                 }
             } else {
-                result.random = geoUniformRandom3(seed);
+                result.random = geoUniformRandom3(seed, kRandomSalt);
             }
 
             PtVec reference = worldUp;

@@ -167,6 +167,9 @@ private:
     void selectCustom();
     void savePreset();
     void deletePreset();
+    // A Save or Delete Preset failure, shown until the next success or a Preset or Preset Name edit.
+    void presetWarning(const std::string& text);
+    void clearPresetWarning();
     std::string selectedPresetId() const;
     void selectPresetId(const std::string& id);
     // The preset with menu id @p id, or null for Custom or an unknown id.
@@ -184,6 +187,13 @@ private:
     GeoMaskOutputKnobs _output;
     GeoMaskDisplayState _display;
     std::vector<GeoMaskPreset> _userPresets;
+    // Which preset problem the node's warning shows, so clearing one leaves the other.
+    enum PresetMessageEnum {
+        ePresetMessageNone = 0,
+        ePresetMessageRead,
+        ePresetMessageAction,
+    };
+    PresetMessageEnum _presetMessage;
     // The preset the layers came from, for the undo record of the next preset load.
     std::string _lastPresetId;
     // Set while the node itself edits the layers or the menu, which must not select Custom.

@@ -44,6 +44,34 @@ clamp01(double v)
     return v > 1. ? 1. : v;
 }
 
+constexpr double kTwoPow32 = 4294967296.;
+
+// The integer cell c modulo 2^32, as the noise lattice wraps, so far cells hash without overflow.
+std::int64_t
+wrapCell(double c)
+{
+    return std::isfinite(c) ? (std::int64_t)std::fmod(c, kTwoPow32) : 0;
+}
+
+// t split into its wrapped cell and its fraction, so a coordinate far from the origin keeps the
+// fraction's precision instead of a float's.
+noise4d::NoiseAxis
+axisOf(double t)
+{
+    if (!std::isfinite(t)) {
+        t = 0.;
+    }
+    const double k = std::floor(t);
+
+    return noise4d::axisNormalize((noise4d::uint)(std::uint64_t)wrapCell(k), (float)(t - k));
+}
+
+noise4d::NoiseCoord
+coordOf(const std::array<double, 3>& p)
+{
+    return noise4d::coordFromAxes(axisOf(p[0]), axisOf(p[1]), axisOf(p[2]), axisOf(0.));
+}
+
 std::uint32_t
 hashCell(std::int64_t x,
          std::int64_t y,
@@ -88,7 +116,7 @@ alligatorOctave(const std::array<double, 3>& p,
                 const double cx = fx + dx;
                 const double cy = fy + dy;
                 const double cz = fz + dz;
-                std::uint32_t state = hashCell((std::int64_t)cx, (std::int64_t)cy, (std::int64_t)cz, salt) | 1u;
+                std::uint32_t state = hashCell(wrapCell(cx), wrapCell(cy), wrapCell(cz), salt) | 1u;
                 const double px = cx + unitFromHash(state);
                 const double py = cy + unitFromHash(state);
                 const double pz = cz + unitFromHash(state);
@@ -126,7 +154,7 @@ geoMaskPerlinNoise(const std::array<double, 3>& p,
     params.octaves = kGeoMaskNoiseOctaves;
     params.lacunarity = 2.f;
     params.gain = (float)roughness;
-    const float v = NoiseCore::noise4(params, noise4d::coordFromFloats((float)p[0], (float)p[1], (float)p[2], 0.f));
+    const float v = NoiseCore::noise4(params, coordOf(p));
     // NoiseCore divides the octave sum by its bound; the [-0.75, 0.75] range is the plain sum's.
     double bound = 0.;
     double amplitude = 1.;
@@ -163,7 +191,7 @@ geoMaskWorleyNoise(const std::array<double, 3>& p)
     params.fractal = NoiseCore::kNoiseFractalNone;
     params.cellularMetric = NoiseCore::kNoiseMetricEuclidean;
     params.cellularOutput = NoiseCore::kNoiseCellularF1;
-    const float v = NoiseCore::noise4(params, noise4d::coordFromFloats((float)p[0], (float)p[1], (float)p[2], 0.f));
+    const float v = NoiseCore::noise4(params, coordOf(p));
 
     return clamp01(((double)v + 1.) * 0.5);
 }

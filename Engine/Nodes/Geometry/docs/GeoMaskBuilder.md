@@ -32,7 +32,7 @@ Each layer samples the noise at a different offset, so two layers of the same ty
 
 **Preset** replaces the layers with a saved set, as one undo step. Custom is any other set; editing a layer, or the number of layers, selects it. The ten built-in presets are `streaks_0`, `streaks_1`, `scales_0`, `scales_1`, `patches_0`, `patches_1`, `islands_0`, `islands_1`, `spread_0` and `spread_1`.
 
-**Save Preset** stores the enabled layers as a user preset named **Preset Name**, replacing a user preset of that name. A built-in name cannot be used. **Delete Preset** removes the selected user preset; built-in presets cannot be deleted. **Reload Presets** reads the user preset file again, for presets saved from another node or session.
+**Save Preset** stores every layer, disabled ones included so the others keep their noise, as a user preset named **Preset Name**, replacing a user preset of that name. Animated values are stored as they are at the current frame. A built-in name cannot be used. **Delete Preset** removes the selected user preset; built-in presets cannot be deleted. **Reload Presets** reads the user preset file again, for presets saved from another node or session.
 
 User presets live in one file, `GeoMaskBuilderPresets.json` in the user settings folder. It holds an object of named presets, each a list of layers with `noise_type` (0 Perlin, 1 Alligator, 2 Worley), `op` (0 Set to 6 Minimum, in menu order), `scale`, `roughness`, and the ramp's `keys` and `values`. A file that cannot be read leaves only the built-in presets and shows a warning naming it.
 

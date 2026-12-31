@@ -33,12 +33,15 @@
 #include <limits>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoAttribRandomize.h"
 #include "Engine/Nodes/Geometry/GeoPointTransform.h"
+#include "Engine/Nodes/Geometry/GeoPrune.h"
 
 NATRON_NAMESPACE_USING
 
@@ -135,6 +138,25 @@ expectNear(const V3& a,
     EXPECT_NEAR(a[0], b[0], tolerance);
     EXPECT_NEAR(a[1], b[1], tolerance);
     EXPECT_NEAR(a[2], b[2], tolerance);
+}
+
+// count points scattered over a 100-unit square in the XZ plane, each with a mask of maskValue.
+GeoDetail
+scatteredWithMask(int count,
+                  float maskValue)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(count);
+    GeoAttribute& mask = builder.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "mask", eGeoStorageFloat32, 1, eGeoTypeInfoNone, false });
+    for (int i = 0; i < count; ++i) {
+        const GeoOffset o = first + i;
+        const double x = (double)(geoRandomBits(11, i, 0) >> 11) * (100. / 9007199254740992.);
+        const double z = (double)(geoRandomBits(11, i, 1) >> 11) * (100. / 9007199254740992.);
+        builder.setPointPosition(o, x, 0., z);
+        mask.set<float>(std::size_t(o), maskValue);
+    }
+
+    return builder.finish();
 }
 
 void
@@ -422,4 +444,60 @@ TEST(GeoPointTransformTest, MissingSeedAttributeFails)
     std::string error;
     EXPECT_FALSE(geoPointTransform(builder, p, &error));
     EXPECT_NE(error.find("rest"), std::string::npos);
+}
+
+TEST(GeoPointTransformTest, PrunedPointsKeepTheFullScaleRange)
+{
+    const std::pair<GeoPruneMethodEnum, GeoPointTransformMethodEnum> methods[] = {
+        { eGeoPruneMethodRandom, eGeoPointTransformMethodRandom },
+        { eGeoPruneMethodNoise, eGeoPointTransformMethodNoise },
+    };
+    for (const auto& [pruneMethod, transformMethod] : methods) {
+        GeoDetailBuilder builder(scatteredWithMask(40000, 0.3f));
+        GeoPruneParams prune;
+        prune.method = pruneMethod;
+        std::string error;
+        ASSERT_TRUE(geoPrune(builder, prune, &error)) << error;
+        GeoPointTransformParams p;
+        p.method = transformMethod;
+        p.scaleVariance = 1.;
+        const GeoDetail out = transformed(builder.finish(), p);
+        const GeoAttribute* pscale = out.findAttribute(eGeoAttribClassPoint, "pscale");
+        ASSERT_NE(pscale, nullptr);
+        ASSERT_GT(out.pointCount(), 10000);
+        double sum = 0.;
+        int belowMask = 0;
+        out.pointMap().forEachLive([&](GeoIndex, GeoOffset o) {
+            const double r = (double)pscale->get<float>(std::size_t(o)) - 1.;
+            sum += r;
+            belowMask += r < 0.3 ? 1 : 0;
+        });
+        const double count = (double)out.pointCount();
+        EXPECT_NEAR(sum / count, 0.5, 0.02) << (int)pruneMethod;
+        EXPECT_NEAR(belowMask / count, 0.3, 0.02) << (int)pruneMethod;
+    }
+}
+
+TEST(GeoPointTransformTest, MissingUpAttributeFails)
+{
+    for (const char* name : { "missing", "N1" }) {
+        GeoDetailBuilder builder(tiltedGrid());
+        GeoAttribute& narrow = builder.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "N1", eGeoStorageFloat32, 1, eGeoTypeInfoNone, false });
+        narrow.set<float>(0, 1.f);
+        GeoPointTransformParams p;
+        p.useUpAttribute = true;
+        p.upAttribute = name;
+        std::string error;
+        EXPECT_FALSE(geoPointTransform(builder, p, &error));
+        EXPECT_NE(error.find(name), std::string::npos) << error;
+    }
+}
+
+TEST(GeoPointTransformTest, InitializeOffDoesNotWarnAboutNormals)
+{
+    std::vector<std::string> warnings;
+    GeoPointTransformParams p;
+    p.initializeDirection = false;
+    expectFramesValid(transformed(tiltedGrid(false), p, &warnings));
+    EXPECT_TRUE(warnings.empty());
 }

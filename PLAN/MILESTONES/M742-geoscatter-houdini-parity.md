@@ -68,6 +68,7 @@ Code (origin/main, 2026-12-03):
   with wrap-around at the tile edges. That is what makes a point independent of the surface's extent. A
   larger Plane Scale repeats less often. Density Scale stays points per square world unit (planner).
 - 2026-12-31 — All tasks implemented in b2e2378465 on milestone/m742-geoscatter-houdini-parity (unbuilt; verified in the combined F48 gate). Knob renames: generateBy→generate, count→totalCount, seed→globalSeed; transferN/transferUV replaced by attribute patterns; fixed pscale knob and GeoScatterSampleCache removed; new defaults By Density, Total Count 5000, relax on. Density Texture is an image input, not a path. Defaults set from memory (Max Point Limit on, global seed 0, geometric normals on) and the pscale replacement are being checked against .local/docs.
+- 2026-12-31 — Checked against .local/docs scatter.md: it states no defaults, so the remembered defaults stand; no plain pscale control (keep removed; randomised pscale belongs to M745 - GeoScatterAlign). Fixed in 440936f8a5: Density Attribute applies in In Texture Space (scatter.md:95), drawn at peak density then thinned per triangle; Force Total Count is By Density only (scatter.md:85).
 
 ## Phase 742.1: Generation
 

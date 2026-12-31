@@ -897,7 +897,7 @@ future core work has solid ground to build on.
 | M807 | Cycles Cancel Without Blocking Teardown | done | M748 | natron-executor-6 | E14 |  |  | [M807-cycles-cancel-without-blocking-teardown.md](PLAN/MILESTONES/M807-cycles-cancel-without-blocking-teardown.md) |
 | M808 | Deleted Driver Invalidates Expressions | done | M507 | | E14 |  |  | [M808-deleted-driver-invalidates-expressions.md](PLAN/MILESTONES/M808-deleted-driver-invalidates-expressions.md) |
 | M809 | Produced Planes Keep Channels | done | M469 | natron-executor-3 | E14 | F58 |  | [M809-produced-planes-keep-channels.md](PLAN/MILESTONES/M809-produced-planes-keep-channels.md) |
-| M810 | MoonRay Startup Stall Bound | todo | - |  | E14 | F55 |  | [M810-moonray-startup-stall-bound.md](PLAN/MILESTONES/M810-moonray-startup-stall-bound.md) |
+| M810 | MoonRay Startup Stall Bound | doing | - | natron-executor-8 | E14 | F55 |  | [M810-moonray-startup-stall-bound.md](PLAN/MILESTONES/M810-moonray-startup-stall-bound.md) |
 | M811 | Cycles Volume Shutter Test Race | done | - | natron-executor-4 | E14 |  |  | [M811-cycles-volume-shutter-test-race.md](PLAN/MILESTONES/M811-cycles-volume-shutter-test-race.md) |
 | M812 | Roto Shape Insert Engine Cost | todo | M508, M766 |  | E6 | F61 |  | [M812-roto-shape-insert-engine-cost.md](PLAN/MILESTONES/M812-roto-shape-insert-engine-cost.md) |
 | M813 | LensFlare Multi-Planar Render | done | M469 | natron-executor-6 | E24 | F31 |  | [M813-lensflare-multi-planar-render.md](PLAN/MILESTONES/M813-lensflare-multi-planar-render.md) |
@@ -1033,7 +1033,7 @@ future core work has solid ground to build on.
 | M969 | LensDistortion Scene Mode Overlay And Chain Tests | done | - | natron-executor-4 | E9 | F34 |  | [M969-lensdistortion-scene-mode-overlay-and-chain-tests.md](PLAN/MILESTONES/M969-lensdistortion-scene-mode-overlay-and-chain-tests.md) |
 | M970 | Pyro Side-Input GPU Buffer Eviction | todo | M882 |  | E22 |  |  | [M970-pyro-side-input-gpu-buffer-eviction.md](PLAN/MILESTONES/M970-pyro-side-input-gpu-buffer-eviction.md) |
 | M971 | Renderer Switch Mid-Render Leaves Viewer Stuck | done | - | natron-executor-7 | E9 | F56 |  | [M971-renderer-switch-mid-render-leaves-viewer-stuck.md](PLAN/MILESTONES/M971-renderer-switch-mid-render-leaves-viewer-stuck.md) |
-| M972 | Denoised MoonRay Grain And Cycles Dark Arc | todo | M513 |  | E9 | F55 |  | [M972-denoised-moonray-grain-and-cycles-dark-arc.md](PLAN/MILESTONES/M972-denoised-moonray-grain-and-cycles-dark-arc.md) |
+| M972 | Denoised MoonRay Grain And Cycles Dark Arc | doing | M513 | natron-executor-8 | E9 | F55 |  | [M972-denoised-moonray-grain-and-cycles-dark-arc.md](PLAN/MILESTONES/M972-denoised-moonray-grain-and-cycles-dark-arc.md) |
 | M973 | Vertical Node Style GUI Bench | todo | M524 |  | E10 |  |  | [M973-vertical-node-style-gui-bench.md](PLAN/MILESTONES/M973-vertical-node-style-gui-bench.md) |
 | M952 | Kernel Function Catalogue | done | - | natron-executor-2 | E32 |  |  | [M952-kernel-function-catalogue.md](PLAN/MILESTONES/M952-kernel-function-catalogue.md) |
 | M953 | Kernel Language Reference | todo | M952 |  | E32 |  |  | [M953-kernel-language-reference.md](PLAN/MILESTONES/M953-kernel-language-reference.md) |
@@ -1352,7 +1352,7 @@ future core work has solid ground to build on.
 | F52 | Geometry Groups And Cleanup | landed | natron-executor-6 | | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
 | F53 | Anchors And Links | landed | natron-executor-2 |  | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |
 | F54 | Kernel Code Editor | landed | natron-executor-2 |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
-| F55 | MoonRay Fixes | open |  |  | feature/f55-moonray-fixes | Fix MoonRay subdivision holes, shading-error warnings, the startup stall, denoised grain, deep-behind-fog mismatch and second-VDB emission on one build and one UAT. |
+| F55 | MoonRay Fixes | open | natron-executor-8 |  | feature/f55-moonray-fixes | Fix MoonRay subdivision holes, shading-error warnings, the startup stall, denoised grain, deep-behind-fog mismatch and second-VDB emission on one build and one UAT. |
 | F56 | Delegate Render Fixes | open | natron-executor-7 |  | feature/f56-delegate-render-fixes | Ship the Cycles and Storm delegate render fixes (UDIM, connected IOR, volumes, non-finite pixels, shutter, fallbacks, re-render and renderer-switch bugs) on one build and one UAT. |
 | F57 | Utility Renderer Batch | open |  |  | feature/f57-utility-renderer-batch | Ship the Nucleon Utility follow-ups (displacement, volumes, normal maps, motion samples, exposure, memory and readback fixes) together, cutting rebase churn in the renderer. |
 | F58 | Cache Key Correctness | landed | natron-executor-3 |  | feature/f58-cache-key-correctness | Make cache keys and hashes correct across planes, stamps, RoI and render scale, in one change set over the shared hash and cache paths. |

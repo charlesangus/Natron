@@ -304,6 +304,7 @@ set(Tests_SOURCES
     PhotoTakes_Test.cpp
     PhotoTemplates_Test.cpp
     PhotoThumbnailRenderer_Test.cpp
+    PhotoThumbnailMeasure_Test.cpp
     Ai/InferenceSession_Test.cpp
     Ai/NcnnBackend_Test.cpp
     Ai/OpenVinoBackend_Test.cpp

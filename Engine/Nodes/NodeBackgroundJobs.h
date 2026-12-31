@@ -91,7 +91,26 @@ public:
                        const std::string& missing,
                        const MessagePost& post);
 
+    /** @brief As above, setting the range's low end on @p minKnob and its high end on @p maxKnob, both in one undo entry. */
+    void startRangeJob(const KnobButtonPtr& button,
+                       const KnobDoubleWPtr& minKnob,
+                       const KnobDoubleWPtr& maxKnob,
+                       const ExplainedRangeCompute& compute,
+                       const std::string& computing,
+                       const std::string& missing,
+                       const MessagePost& post);
+
 private:
+    void startJob(const KnobButtonPtr& button,
+                  const KnobDoubleWPtr& lowKnob,
+                  int lowDimension,
+                  const KnobDoubleWPtr& highKnob,
+                  int highDimension,
+                  const ExplainedRangeCompute& compute,
+                  const std::string& computing,
+                  const std::string& missing,
+                  const MessagePost& post);
+
     struct State {
         std::map<const KnobI*, Job> jobs;
     };
@@ -101,7 +120,10 @@ private:
                                const KnobI* button,
                                const std::string& label,
                                const Job& job,
-                               const KnobDoubleWPtr& rangeKnob,
+                               const KnobDoubleWPtr& lowKnob,
+                               int lowDimension,
+                               const KnobDoubleWPtr& highKnob,
+                               int highDimension,
                                bool found,
                                const std::array<double, 2>& range,
                                const std::string& computing,

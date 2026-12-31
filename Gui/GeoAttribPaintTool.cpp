@@ -39,8 +39,12 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintInteract.h"
+#include "Engine/Nodes/Geometry/GeoMaskCommon.h"
 #include "Engine/Nodes/Geometry/GeoPaintMesh.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Gui/Gui.h"
+#include "Gui/NodeGui.h"
+#include "Gui/NodeSettingsPanel.h"
 #include "Gui/SceneTransformTarget.h"
 #include "Gui/UndoHistory.h"
 
@@ -827,6 +831,40 @@ GeoAttribPaintTool::drawOverlay(QPainter& painter,
         _view->setProperty("natronGeoAttribPaintPath", pathPoints);
         _view->setProperty("natronGeoAttribPaintHud", hud);
         _view->setProperty("natronGeoAttribPaintMessage", _message);
+    }
+}
+
+void
+geoMaskDisplayFollowPanels(Gui* gui)
+{
+    static std::vector<NodeWPtr> shown;
+
+    std::vector<NodePtr> wanted;
+    if (gui) {
+        const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
+        for (DockablePanel* dockable : panels) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            const NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            const NodePtr node = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (node && node->isActivated() && dynamic_cast<GeoMaskDisplayNode*>(node->getEffectInstance().get())) {
+                wanted.push_back(node);
+            }
+        }
+    }
+    for (const NodeWPtr& weak : shown) {
+        const NodePtr node = weak.lock();
+        if (node && (std::find(wanted.begin(), wanted.end(), node) == wanted.end())) {
+            if (GeoMaskDisplayNode* display = dynamic_cast<GeoMaskDisplayNode*>(node->getEffectInstance().get())) {
+                display->setMaskDisplayActive(false);
+            }
+        }
+    }
+    shown.clear();
+    for (const NodePtr& node : wanted) {
+        if (GeoMaskDisplayNode* display = dynamic_cast<GeoMaskDisplayNode*>(node->getEffectInstance().get())) {
+            display->setMaskDisplayActive(true);
+        }
+        shown.push_back(node);
     }
 }
 

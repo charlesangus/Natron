@@ -178,6 +178,12 @@ private:
     QString _message;
 };
 
+/**
+ * @brief Turns the mask display on for every mask node whose settings panel is open, and off for
+ * those whose panel has closed since the last call. Main thread.
+ **/
+void geoMaskDisplayFollowPanels(Gui* gui);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // NATRON_GUI_GEOATTRIBPAINTTOOL_H

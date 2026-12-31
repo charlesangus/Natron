@@ -15,3 +15,4 @@ Follow-up to M1184 - Pinned Clang-Format In Dev Image and M1182 - Dev Loop Remot
 ## Decisions
 - 2026-12-31 — P1.T1 done in 288b8fbc34 on milestone/m1192-clang-format-pin-single-source. check-image-pins.sh also compares the root README.md pin now; install-git-hooks.sh and the pre-commit hook still hard-code PIN_VERSION, so their comparisons stay.
 - 2026-12-31 — Review round 1 (Claude sonnet): no findings. Lint, Format and Code rules green on PR #910; merging as soon as the required Build and test run passes (branch protection), since main's Format check is broken for every PR until this lands.
+- 2026-12-31 — Merged as 65a3b5b837 with --admin (user approved the force merge) before the required Build and test run finished; Lint and Format were green.

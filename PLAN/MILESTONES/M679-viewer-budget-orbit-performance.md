@@ -40,15 +40,30 @@ Code (on M481's branch until it merges): `SceneViewBudget::solve` (`Engine/Nodes
 
 ## Phase 679.3: Orbit
 
-- [ ] M679.P2.T3 — Second profile: Storm draw items and the remaining stop spans
+- [x] M679.P2.T3 — Second profile: Storm draw items and the remaining stop spans
   - files: Gui/SceneDrawTiming.{h,cpp}, Gui/SceneViewport.cpp, tools/bench/heavy_scene_bench.py, build/vast-logs/m679-profile.sh, this file's `## Decisions`
   - approach: P1.T1 found the orbit frame is a near-fixed Storm cost (Island at 0.7M drawn still ~60 ms; city 5.6M 24 ms), not triangle throughput. Record draw item and batch counts (HdPerfLog) and resident/masked instance counts per frame, a span over the first stop after a limit change, and a sampler over the worker and render threads (a `--debug-symbols` AppImage so frames have names). Run on the cloud RTX 3090 after P2.T1/P2.T2 land, so it also measures them.
   - verify: the counts, the new spans and named stacks are in `## Decisions`, with what P3.T1 must target.
   - size: M
-- [ ] M679.P3.T1 — Cut the orbit draw cost and set the default budget
-  - files: Gui/SceneDrawBoxes.cpp, the Storm draw path P1.T1 points at, the budget default in Engine/Nodes/Scene/SceneViewBudget.cpp
-  - approach: Fix what P1.T1 found dominant (e.g. draw budget boxes as one instanced draw, avoid re-uploading instance data during orbit) and set the default budget to P1.T1's recommendation (10M for this GPU class). The budget-box draw (6-7 ms on Island) is secondary; the target is the fixed Storm cost P2.T3 pins down (batching, resident masked instances, instance culling).
-  - verify: budget_orbit on the cloud GPU: the numbers in the gate.
+- [ ] M679.P3.T1 — Put textured items back on multi-draw-indirect
+  - files: Gui/SceneViewport.cpp (Storm/Hgi setup), the scene viewport's render-delegate settings, tests under Tests/
+  - approach: P2.T3 found Island's only orbit CPU cost is `HdSt_IndirectDrawBatch::_ExecuteDrawImmediate` rebinding textures per item (`HdSt_TextureBinder::BindResources`), because `HGIGL_ENABLE_BINDLESS_TEXTURE` defaults off (hgiGL/capabilities.cpp), which turns multi-draw-indirect off for batches that mix textures (indirectDrawBatch.cpp ~603, 1162). Enable bindless textures where the GL driver supports them, with the current path as the fallback on GPUs without it (design for the hardware range), or batch by texture if bindless can't be enabled safely.
+  - verify: budget_orbit Island 5M/10M frame time drops toward 33 ms on the cloud RTX 3090; a gtest or GL test covers the capability fallback.
+  - size: M
+- [ ] M679.P3.T2 — Stop the first budgeted stop blocking on a pick
+  - files: Gui/SceneViewport.cpp (`pickPrimAt`, `runWithEngineContext`, `pickHover`, `serviceDeferredInput`, `pickMustWait`), tests under Tests/
+  - approach: At the first budgeted stop the main thread waits in a QTimer slot while the render thread runs `UsdImagingGLEngine::TestIntersection` → `HdxPickTask` → `HdStCommandBuffer::_RebuildDrawBatches`; this likely explains the 0.8-6.9 s first-stop stall. Make hover/deferred picks non-blocking while a budget applies, and pre-build the pick pass's batches so the first pick after a budget change doesn't rebuild them on the UI path.
+  - verify: the first-stop span (budget_first_stop) on Island/city is within the 100 ms stall gate; a test covers a pick requested while a budget applies.
+  - size: M
+- [ ] M679.P3.T3 — Draw budget boxes in one instanced draw and set the default budget
+  - files: Gui/SceneDrawBoxes.{h,cpp}, Gui/SceneViewport.cpp, the budget preference default, tests under Tests/
+  - approach: The boxes cost 6.8-8.8 ms of GPU time per Island frame. Draw them as one instanced draw. Set the default budget to 10M (Island at 20M drawn cannot reach 30 fps on this GPU class).
+  - verify: SceneDrawBoxes gtests pass; budget-box GPU time ≤1 ms on Island.
+  - size: M
+- [ ] M679.P3.T4 — Apply the budget within 1 s of a stop
+  - files: Engine/Nodes/Scene/SceneViewBudget.*, Gui/SceneDrawBoxes.cpp, Gui/SceneViewport.cpp
+  - approach: Island's solve + boxes are 1.6-1.8 s per stop and ~0.7 s of `solveToApply` is unexplained by boxes + apply. Sample the worker/TBB threads (P2.T3 did not), find the 0.7 s, and roughly halve solve and boxes again. If removing demoted/masked items from Storm's collection (P2.T3's ranked item 2, M-L) is what it takes, put it to the user as scope first.
+  - verify: budget_orbit Island applies within 1 s of a stop.
   - size: L
 
 **Verification gate:** budget_orbit on a cloud RTX 3090 (one sitting, before and after): city and Island orbit at ≥30 fps, Island stalls ≤100 ms per stop and the budget applies within 1 s of a stop; scene budget gtests pass; PR CI green.
@@ -82,3 +97,7 @@ Code (on M481's branch until it merges): `SceneViewBudget::solve` (`Engine/Nodes
   - Default budget: 10M for this GPU class (city whole at 33 fps, Island 9.4 → 14.7 fps; 5M gains nothing and costs ~0.9 s applies on city). Modest GPUs ~2-3M is an unmeasured estimate.
   - Re-plan from this profile: P2.T1 retargeted to solve latency and the first-stop stall (the solve was already off the main thread); P2.T2 retargeted to `buildBudgetBoxes` and `applyBudget`; P2.T3 added (draw-item counts, first-stop span, named worker/render stacks) before P3.T1. Island ≥30 fps cannot come from budget changes alone; P3.T1 has to remove the fixed Storm cost.
 - 2026-12-31 — P2.T1/P2.T2 landed in 98111c4d16 (parallel cached solve, adaptive idle timer, incremental budget boxes, parallel applyBudget diff, withMask cache), test fixes 597e31ca2b and d42be41392. Remote fast ctest Scene: 102/102. The first-stop stall after a limit change is not fixed; P2.T3's span measures it.
+- 2026-12-31 — P2.T3 second profile (cloud RTX 3090, --debug-symbols build of 332547e052, run cloud-gpu-20261231T155129Z): city 31.8-32.5 fps at 5/10/20M (passes, 936k draw items in one batch); Island 12.7/12.7/8.0 fps (78.9/78.9/125.3 ms; slower than P1, likely the profile's process-wide HdPerfLog). Island keeps ~119k draw items in ~40 batches; masked instancers keep 5 instances resident; no draw-item regather during orbit. Storm resets drawCalls/itemsDrawn/drawBatches/totalItemCount per command buffer, so those records are last-pass only.
+- 2026-12-31 — First-stop stall belongs to the first budgeted stop in a process, not each limit change: Island 5M 6.9 s (7.0 s before the request is even made), city 5M 2.0 s (after boxes, in solveToApply). Later stops: Island applies in 2.3-2.7 s (was 9.6-11.1 s), city 0.68-0.78 s; stop stalls 68-117 ms Island, 23-104 ms city.
+- 2026-12-31 — Stacks: render thread in orbit is mostly idle; busy samples are HdSt_IndirectDrawBatch::_ExecuteDrawImmediate → texture rebinding (bindless off by default disables MDI for mixed-texture batches). At the first stop the main thread waits on a hover/deferred pick (TestIntersection → HdxPickTask → _RebuildDrawBatches). Natron.bin frames were unnamed despite GDB_DEBUG_DIR; worker/TBB threads were not sampled.
+- 2026-12-31 — Re-plan (PM, from P2.T3): P3.T1 retargeted to multi-draw-indirect for textured items; P3.T2 (non-blocking pick at the first stop), P3.T3 (instanced budget boxes + 10M default) and P3.T4 (1 s apply) added. Island at 20M can't reach 30 fps on this GPU class, so the default stays 10M.

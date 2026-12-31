@@ -119,6 +119,23 @@ const char* gpuCullingValue(Request request,
                             bool hdVariableSet) WARN_UNUSED_RETURN;
 } // namespace StormBindless
 
+/**
+ * @brief Wraps garch's glEnable and glDisable to report when Storm's cull pass begins and ends.
+ *
+ * HgiGL binds the cull's pipeline, which draws with the rasterizer off, by enabling
+ * GL_RASTERIZER_DISCARD, and the next drawing pipeline by disabling it. The callbacks run on the
+ * thread that made the GL call, the begin one before the real glEnable and the end one after the
+ * real glDisable, and must be cheap.
+ **/
+namespace StormCullHook {
+using Callback = void (*)();
+
+// Once garch has loaded GL, which building an engine does first. Later calls do nothing.
+void install(Callback onCullBegin, Callback onCullEnd);
+
+bool installed() WARN_UNUSED_RETURN;
+} // namespace StormCullHook
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Scene_StormBindless_h

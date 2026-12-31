@@ -1358,8 +1358,8 @@ private:
  * With NATRON_BUDGET_PROFILE=1: the GPU time of Storm's frustum cull inside a render, as
  * gpuStormCull spans. Storm has no hook between its cull and its draws, but HgiGL binds the cull's
  * pipeline, which draws with the rasterizer off, by enabling GL_RASTERIZER_DISCARD, and the next
- * drawing pipeline by disabling it; so garch's glEnable and glDisable are wrapped, and pass
- * straight through on a thread outside a Scope.
+ * drawing pipeline by disabling it; StormCullHook reports both, and a thread outside a Scope
+ * ignores them.
  **/
 class StormCullTimer {
 public:
@@ -1367,7 +1367,7 @@ public:
     public:
         explicit Scope(GpuSpanTimer* timer)
         {
-            if (timer && s_installed.load(std::memory_order_acquire)) {
+            if (timer && StormCullHook::installed()) {
                 _timer = timer;
                 _previous = t_scope;
                 t_scope = this;
@@ -1393,52 +1393,32 @@ public:
         std::optional<GpuSpanTimer::Scope> _cull;
     };
 
-    // Once garch has loaded GL, which building an engine does first.
     static void install()
     {
-        static std::once_flag once;
-        std::call_once(once, []() {
-            namespace gl = PXR_NS::internal::GLApi;
-            if (!gl::glEnable || !gl::glDisable) {
-                return;
-            }
-            s_enable = gl::glEnable;
-            s_disable = gl::glDisable;
-            gl::glEnable = &enable;
-            gl::glDisable = &disable;
-            s_installed.store(true, std::memory_order_release);
-        });
+        StormCullHook::install(&begin, &end);
     }
 
 private:
-    static void APIENTRY enable(GLenum cap)
+    static void begin()
     {
         Scope* scope = t_scope;
-        if ((cap == GL_RASTERIZER_DISCARD) && scope && !scope->_cull) {
+        if (scope && !scope->_cull) {
             scope->_cull.emplace(scope->_timer, "gpuStormCull");
         }
-        s_enable(cap);
     }
 
-    static void APIENTRY disable(GLenum cap)
+    static void end()
     {
-        s_disable(cap);
         Scope* scope = t_scope;
-        if ((cap == GL_RASTERIZER_DISCARD) && scope && scope->_cull) {
+        if (scope && scope->_cull) {
             scope->_cull.reset();
         }
     }
 
     static thread_local Scope* t_scope;
-    static PFNGLENABLEPROC s_enable;
-    static PFNGLDISABLEPROC s_disable;
-    static std::atomic<bool> s_installed;
 };
 
 thread_local StormCullTimer::Scope* StormCullTimer::t_scope = nullptr;
-PFNGLENABLEPROC StormCullTimer::s_enable = nullptr;
-PFNGLDISABLEPROC StormCullTimer::s_disable = nullptr;
-std::atomic<bool> StormCullTimer::s_installed { false };
 }
 
 struct SceneViewportRenderer::Implementation {

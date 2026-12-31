@@ -26,6 +26,7 @@
 #include "StormBindless.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -233,5 +234,59 @@ getDecision(Decision* decision)
     return gDecided;
 }
 } // namespace StormBindless
+
+namespace StormCullHook {
+namespace {
+    Callback gOnBegin = nullptr;
+    Callback gOnEnd = nullptr;
+    PFNGLENABLEPROC gEnable = nullptr;
+    PFNGLDISABLEPROC gDisable = nullptr;
+    std::atomic<bool> gInstalled { false };
+
+    void
+    hookedEnable(GLenum cap)
+    {
+        if (cap == GL_RASTERIZER_DISCARD) {
+            gOnBegin();
+        }
+        gEnable(cap);
+    }
+
+    void
+    hookedDisable(GLenum cap)
+    {
+        gDisable(cap);
+        if (cap == GL_RASTERIZER_DISCARD) {
+            gOnEnd();
+        }
+    }
+} // anonymous namespace
+
+void
+install(Callback onCullBegin,
+        Callback onCullEnd)
+{
+    static std::once_flag once;
+    std::call_once(once, [onCullBegin, onCullEnd]() {
+        namespace gl = PXR_NS::internal::GLApi;
+        if (!gl::glEnable || !gl::glDisable || !onCullBegin || !onCullEnd) {
+            return;
+        }
+        gOnBegin = onCullBegin;
+        gOnEnd = onCullEnd;
+        gEnable = gl::glEnable;
+        gDisable = gl::glDisable;
+        gl::glEnable = &hookedEnable;
+        gl::glDisable = &hookedDisable;
+        gInstalled.store(true, std::memory_order_release);
+    });
+}
+
+bool
+installed()
+{
+    return gInstalled.load(std::memory_order_acquire);
+}
+} // namespace StormCullHook
 
 NATRON_NAMESPACE_EXIT

@@ -1,42 +1,63 @@
 # M760 - Utility Renderer Volumes
 
-Natron Utility, the fork's own CPU and GPU renderer, draws meshes only: `UtilityRenderDelegate::GetSupportedRprimTypes()` (`Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp` ~662) lists `mesh` and nothing else, so a `UsdVolVolume` prim is dropped. This milestone makes it render volumes: `UsdVolVolume` prims whose fields are OpenVDB assets, with density from the density field and emission (or temperature) from an emission field, shaded by the volume material the prim is bound to, on both the CPU path (`WavefrontCpu`, Embree) and the GPU path (`WavefrontGpu`, Slang kernels). USDVolumeMaterial's density, colour, absorption, anisotropy, emission strength and colour, emission ramp and emission range controls are honoured, and a volume with no material gets Storm's default volume material (the 0.8 grey, density 1, and emission glow of `StormVolumeDefaultMaterial`). Origin: inbox new-milestone 2026-12-03T05:00, a user request during F22 - Native VDB UAT, to be elaborated once F22 ships.
+Natron Utility, the fork's own CPU and GPU renderer, draws meshes and points only: `UtilityRenderDelegate::GetSupportedRprimTypes()` (`Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp` ~895) drops every `UsdVolVolume`. This milestone adds volumes **for speed, not completeness**: Cycles and MoonRay already render volumes fully, and Utility's volumes are for quick comp work such as light shafts through haze and simple dust or smoke. Two sources render: a new **USDFogBox** node (a bounded, uniform haze, optionally broken up by cheap procedural noise) and `UsdVolVolume` prims with OpenVDB fields, read into NanoVDB on both the CPU path (`WavefrontCpu`, Embree) and the GPU path (`WavefrontGpu`, Slang). The integrator is a jittered fixed-step march with single scattering from the scene's non-dome lights, mesh shadow rays (which make the shafts), a cached per-light transmittance grid for self-shadowing, and an optional unshadowed dome ambient term. A shading control beyond density, colour and emission lands only if the volume bench shows it is free at its default and cheap when on. Origin: inbox new-milestone 2026-12-03T05:00, a user request during F22 - Native VDB UAT; refocused on performance by the user on 2026-12-30. Code references are to origin/main on 2026-12-30; re-check them at claim.
+
+Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 760.3, 760.7, 760.4, 760.8, 760.5.
 
 ## Scope
 
 **In:**
-- A `volume` rprim in the Utility render delegate: field assets (`openvdbAsset`) read into voxel data, one per field the volume binds, with sync, edits and motion (time-sampled file paths, `field:<name>` bindings) as for meshes.
-- A volume description in `UtilityScene` (`Snapshot` ~192): a world transform per instance, the density and emission grids, their index-to-world transform and bounds, and the bound material.
-- CPU ray-marching on `WavefrontCpu`: ray against the grid bounds, delta/ratio tracking or fixed-step integration of extinction, in-scattering from the scene lights and the headlight, emission, and compositing over surfaces hit by the same ray; the Embree surface hit gives the ray's far limit.
-- The same on the GPU path: grid upload into device buffers, a Slang volume kernel, device memory limits handled as `UtilityGpuLimits.h` handles tables (a clear message, never a silent truncation).
-- A volume material path: `UtilityMaterial` reads a volume terminal (`UtilityMaterial.cpp` ~232 reads the surface terminal only) of the bound material network. The renderer picks the network under the render context `glslfx` (USDVolumeMaterial's Storm network, `outputs:glslfx:volume`, the `natronVolume.glslfx` inputs `density`, `color`, `absorptionColor`, `anisotropy`, `emissionStrength`, `emissionColor`, `useEmissionRamp`, `emissionRangeMin/Max`, `emissionRamp0..15`), so the Utility renderer needs no new authored output (see Decisions).
-- Storm's default volume material for an unbound volume: density 1, colour 0.8 grey, no absorption, anisotropy 0, emission strength 1 through the default fire ramp from the chosen emission field (`StormVolumeDefaultMaterial::chooseField`, `chooseEmissionField`, `Engine/Nodes/Scene/StormVolumeDefaultMaterial.cpp`).
-- AOVs: a volume writes colour and alpha (premultiplied, with the surface behind it), and depth as the first extinction-weighted sample or nothing, decided in P2; primId / instanceId / Cryptomatte carry the volume's ids where the first hit of the volume counts as the pixel's front.
-- Warnings in the Utility scene warning list (`UtilityScene::warnings()`, `UtilityScene.h` ~270) for what it cannot do as authored: a field that is not an OpenVDB asset, a grid of a type it cannot read (level set, vec3 as density), a missing file or grid name, a volume over the memory budget. `volumeWarningText` (`DelegateSupport.cpp` ~548) already computes most of these for the other renderers: reuse it.
-- Tests: CPU and GPU parity and goldens, small and committed, in `Tests/Scene/`.
+- A `volume` rprim in the Utility render delegate, with field bprims (`openvdbAsset` only), sync, edits, instancing, time-sampled file paths and `field:<name>` bindings as for meshes.
+- A new USDFogBox Scene node: a box-bounded `UsdVolVolume` with no field bindings, an extent, uniform density, and optional noise (amplitude, frequency, octaves up to 4, offset), bound to a built-in volume material (USDVolumeMaterial's `natronVolume.glslfx` network) the user can override downstream.
+- OpenVDB fields converted to NanoVDB grids (`libs/nanovdb`, `Engine/Geo/NanoVdbUpload.{h,cpp}`), one format on CPU and GPU, cached by file, grid, mtime and size, within the GPU memory budget.
+- A jittered fixed-step march: step = voxel size (or the Fog Box's step size) x a **Volume Step Rate** render setting, jitter changing per progressive pass so passes converge; empty-space skipping through the NanoVDB tree (HDDA over active nodes); early termination once transmittance falls below a small threshold; the surface hit as the far limit.
+- Uniform Fog Box haze: exact segment transmittance; noise is a separate branch that costs a uniform box nothing.
+- Single scattering from distant, sphere, rect, disk and spot (ShapingAPI cone and focus) lights: every light per step, with a mesh shadow ray per light (the existing Embree/GPU occlusion paths, shadow links and `shadowEnable` honoured), and the volume's self-shadowing read from a cached per-light transmittance grid built once per light, volume or material edit and reused across passes and frames. The headlight lights volumes by the same rule as meshes, without shadow rays.
+- Dome lights: an unshadowed ambient in-scatter term (the dome's average colour x the volume's albedo, dimmed by the self-shadow grid where it already exists), behind a Utility render setting **Volume Dome Ambient**, default on.
+- Raster mode: an unlit march (density darkening and emission, no scattering) on the GPU raster path.
+- Material: density, colour and emission (strength and colour) from the bound `natronVolume.glslfx` network, Storm's default volume material for an unbound VDB volume (`StormVolumeDefaultMaterial`).
+- Anisotropy, absorption colour and the emission ramp/range, each admitted only by the rule in Decisions (free at default, at most 5% frame cost when on); a control that fails is left out and documented.
+- All AOVs: beauty and alpha composited over surfaces; primId / instanceId / Cryptomatte from the march's first sample whose accumulated alpha passes 0.5; depth from that sample; a separate `volume` AOV holding the volumes' own light and alpha; deep output as volumetric segments, coalesced in the march to fit the deep Working Samples and compacted by the existing `DeepCompaction` pass (`UtilityDeepBuffer.cpp` ~510) with its existing settings.
+- Warnings in the Utility scene warning list for what it cannot draw (reusing `volumeWarningText`, `DelegateSupport.cpp`), shown in node status, not toasts.
+- A volume bench (`tools/bench/`, following `utility_raster_bench.{sh,py}` and `NATRON_UTILITY_PROFILE`) that records frame cost against the same shot without volumes; it informs decisions and UAT, never a ctest gate.
+- Tests: CPU/GPU parity, goldens and a GUI check, small and committed, in `Tests/Scene/` and `Tests/gui/`.
 
 **Out:**
-- Level-set rendering as a surface, velocity-driven volume motion blur, volume light sources as lights for other geometry, volumetric shadows cast by volumes onto surfaces beyond a single transmittance estimate for shadow rays (decided in P2), multiple scattering beyond what P2 chooses, and Natron Utility's denoising. Volume motion blur from velocity grids is already handled for Cycles and MoonRay in M648 and is not part of this milestone.
+- Fog Box in Cycles and MoonRay: M1194 - Fog Box In Cycles And MoonRay.
+- Multiple scattering and cloud-style shading (powder effects, multi-lobe phase functions): Cycles and MoonRay cover it; none.
+- Shadowed or sampled dome light in volumes, and volumes as light sources for other geometry: none.
+- Volumes casting shadows on surfaces: none (a shadow ray from a surface ignores volumes).
+- Unbiased tracking integrators (delta/ratio tracking): none.
+- A fixed frame-time target: none; the bench reports and the user judges at UAT.
+- Velocity-grid motion blur for volumes: M648 covers Cycles and MoonRay; none for Utility.
+- Level-set rendering as a surface; vec3 or level-set grids as density: none (warned).
 - A new authored volume output on USDVolumeMaterial (`outputs:natron:volume`): not needed, see Decisions.
-- The viewer's Storm preview of volumes: unchanged.
-- Procedural volumes and `UsdVolParticleField3DGaussianSplat`: other prim types.
+- Storm drawing the haze in the viewer: unchanged; Storm draws nothing for a field-less volume.
+- `UsdVolParticleField3DGaussianSplat` and general procedural volume prims: other prim types; none.
+- An in-memory field path for native VDB or Pyro nodes: fields reach the delegate as files, as for Cycles and MoonRay (`GeoSceneIndex.cpp` ~268); none.
 
 **Edge cases:**
-- Volume with no density field but an emission field: renders as pure emission (density 0 from the material times a missing grid is zero extinction).
-- Density field authored as `double` or `half`: read as float. Vector density (vec3s) or level set: not a density, warn and skip that field.
-- Volume under an instancer, or with several instances: each instance marches its own transform; overlapping volumes composite in order of their ray entry.
-- A volume intersecting a mesh: the ray's march ends at the mesh hit; geometry inside the volume is shaded with the transmittance to it.
-- Volume bounds, camera inside the volume: start the march at the ray origin (tMin).
-- Anisotropy at the limits, +/-1: clamped for the phase function.
-- Render scale (proxy) and region of interest: unchanged tiling; a volume does not read a bigger region than it draws.
-- A render cancelled mid-march ends within the usual bound: the march loop polls the stop flag per tile row on the CPU and per dispatch on the GPU.
-- Grid memory exceeds the GPU or the texture budget: the volume is skipped with a warning on the node (a budget that skips loading past a real VRAM limit is acceptable; no silent shrinking or clamping of the user's grid).
-- Time-sampled field file paths: the file for the frame is read; a frame without a file draws nothing and warns.
+- Volume with no density field but an emission field: pure emission.
+- Density authored as `double` or `half`: converted to float NanoVDB. Vector or level-set density: warn and skip that field.
+- Several instances or overlapping volumes: each instance marches its own transform; samples from overlapping volumes are taken in ray order.
+- Mesh inside a volume: the march ends at the mesh hit, and the mesh is shaded with the transmittance to it.
+- Camera inside a volume or Fog Box: the march starts at tMin.
+- Fog Box with noise amplitude 0: takes the uniform fast path.
+- Anisotropy at +/-1 (if admitted): clamped to +/-0.99.
+- Render scale and region of interest: unchanged tiling.
+- Cancel mid-march: the stop flag is polled per tile row on the CPU and per dispatch on the GPU, and the transmittance-grid build polls it too.
+- A volume over the GPU memory budget: skipped with a node-status warning; the user's grid is never shrunk.
+- Time-sampled field file paths: the frame's file is read; a frame without one draws nothing and warns.
+- Raster mode without a GPU: falls back to Ray mode with the existing warning, and volumes are then lit.
+- Deep output on with many steps: segments are coalesced in the march so a volume never overflows the pixel's Working Samples.
+- Light, volume or material edit during a progressive render: the transmittance grid for that light/volume is rebuilt; the others are reused.
 
 **Assumptions:**
-- `UtilityRenderDelegate::GetMaterialRenderContexts()` can name `glslfx` so UsdImaging gives the delegate USDVolumeMaterial's Storm network. P1.T1 verifies this; if UsdImaging hands over only the contexts the delegate lists, add `glslfx` to its list.
-- OpenVDB is available in the build for the Engine (`Engine/Geo/GeoOpenVDB.h`, `VolumeFields::readGrids` read only metadata without loading voxels; loading voxels is new here). The Cycles delegate has to initialise OpenVDB itself in the test process, as the note at `Tests/Scene/VolumeRender_Test.cpp` ~62 says: the Utility volume tests read the committed fixtures and must not initialise it in conflict (check the init order in P1).
-- The committed fixtures `Tests/fixtures/volume-sphere.0001.vdb`, `volume-sphere.0002.vdb` and `scene-volume.usda` (made by `Tests/fixtures/make-volume-fixtures.py`, 64 px) are reused; no new large fixtures, no camera raws.
+- `UtilityRenderDelegate::GetMaterialRenderContexts()` can name `glslfx` so UsdImaging hands over USDVolumeMaterial's Storm network; P1.T1 verifies it.
+- UsdImaging serves a `UsdVolVolume` with no field bindings to the delegate as a volume rprim with its extent; P6.T1 verifies it, and falls back to a schema-tagged volume prim if not.
+- OpenVDB initialisation for field reading does not conflict with the Cycles delegate's in the test process (see the note at `Tests/Scene/VolumeRender_Test.cpp` ~62).
+- The committed fixtures `Tests/fixtures/volume-sphere.0001.vdb`, `volume-sphere.0002.vdb` and `scene-volume.usda` (64 px) are reused; new fixtures are a few KB of `.usda`, no new VDBs over ~100 KB, no camera raws.
+- Unconfirmed: the Fog Box shows its bounds in the viewer as a guide-purpose wire box it authors beside the volume prim.
 
 ## Decisions
 - 2026-12-04 (user) — No interim warning: until this lands, a Scene Default (Natron Utility) render of a volume-only scene stays a silent black frame; USDRender gets no "volumes skipped" warning.
@@ -44,63 +65,159 @@ Natron Utility, the fork's own CPU and GPU renderer, draws meshes only: `Utility
 - 2026-12-04 — The Utility renderer reads USDVolumeMaterial's existing Storm network (`outputs:glslfx:volume`, `natronVolume.glslfx` parameter names) rather than a new authored output: the look the viewer's Storm preview shows is the look Utility should match, the knob-to-parameter mapping already exists and is documented (`Engine/Nodes/Scene/docs/USDVolumeMaterial.md`), and it adds no authored property to every scene. The planner should double-check this; the alternative is a fourth network (`outputs:natron:volume`) written by USDVolumeMaterial, which costs a node change and a documented mapping, and buys nothing the shared parameters do not already carry.
 - 2026-12-04 — Storm's default volume material for an unbound volume means the material `StormVolumeDefaultMaterial` binds (0.8 grey colour, density 1, no emission, or emission strength 1 through the fire ramp when an emission field is chosen), not Storm's near-black fallback shader: the milestone request says "the same defaults as Storm's default volume material", and the fork's own default is what a user sees in the viewer.
 - 2026-12-04 — Plan for size: L overall, five phases; the CPU path comes before the GPU path so that the GPU kernel is written against a working reference, and goldens are recorded from the CPU path.
+- 2026-12-30 (user) — **Refocused on performance:** Utility volumes are for fast, simple comp effects (light shafts, simple dust and smoke); completeness is Cycles' and MoonRay's job. This supersedes the 2026-12-04 plan to honour every USDVolumeMaterial control.
+- 2026-12-30 (user) — **Haze and VDB:** a uniform haze source is the common case for light shafts and the cheapest to render, and the codebase had none; VDB fields stay for dust and smoke.
+- 2026-12-30 (user) — **USDFogBox node:** haze is scene data (a bounded volume prim) rather than a Utility render setting, so other renderers can follow (M1194 - Fog Box In Cycles And MoonRay) and it stays in the USD.
+- 2026-12-30 (user) — **Uniform plus optional noise:** uniform is the fast path with exact transmittance; noise is off by default, at most 4 octaves, and must cost uniform boxes nothing.
+- 2026-12-30 (user) — **Jittered fixed-step march:** predictable cost and smooth results; the slight bias is acceptable for a utility renderer. No tracking integrator.
+- 2026-12-30 (user) — **Self-shadowing from a cached per-light transmittance grid**, not a nested march: fast at render with a small build cost, reused across passes and frames.
+- 2026-12-30 (user) — **Dome lights give an unshadowed ambient term behind the Volume Dome Ambient setting (default on)**, so a dome-only rig doesn't leave haze black and users can turn it off for speed. No sampled dome light.
+- 2026-12-30 (user) — **Admission rule for shading controls:** a control beyond density, colour and emission lands only if the volume bench shows 0% frame cost when left at its default (a fast path skips it) and at most 5% when on. A failing control is left out, and the docs say so. Measured before and after in one sitting on the GPU host and in the container for the CPU path; the numbers go in this section and are not a ctest gate (no GPU-host timing gates).
+- 2026-12-30 (user) — **NanoVDB on CPU and GPU:** sparse, compact, one format for both paths, and the upload code already exists; per-sample lookups are a little slower than dense bricks, which the tree's empty-space skipping more than recovers on sparse smoke.
+- 2026-12-30 (user) — **Raster mode runs an unlit march** (density darkening and emission, no scattering): a cheap preview; shafts need Ray mode.
+- 2026-12-30 (user) — **Full AOV and deep support**, including a separate `volume` AOV for grading shafts in comp.
+- 2026-12-30 — **Deep reuses the existing compaction** (user asked; code finding): `UtilityDeepBuffer` already runs `DeepCompaction::compactSamples` with a `maxSamples` budget that keeps contiguous volumetric segments as a depth profile, so volume steps are written as volumetric segments and no new deep setting is added. The march coalesces contiguous steps so a volume fits the Working Samples bins.
+- 2026-12-30 (user) — **No fixed frame-time target:** the bench reports cost against the volume-free shot and the user judges at UAT.
+- 2026-12-30 — **Settings names match Houdini's:** Volume Step Rate (default 0.25, as Karma), Volume Dome Ambient. Knob labels match script names (`volumeStepRate` → "Volume Step Rate").
+- 2026-12-30 — **Phases re-planned for the refocus:** the 2026-12-04 five-phase plan is replaced; existing task IDs are kept where their subject survives and the new work gets new trailing IDs. The CPU path still comes first as the reference for the GPU kernel and the goldens.
 
-## Phase 760.1: Volume prims and field loading
+
+## Phase 760.1: Volume prims and NanoVDB fields
 
 - [ ] M760.P1.T1 — A volume rprim in the Utility render delegate
-  - files: `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp` (`GetSupportedRprimTypes` ~662, `CreateRprim` ~714, `GetMaterialRenderContexts`), new `Engine/Nodes/Scene/Utility/UtilityVolume.cpp/.h` (follow `UtilityMesh.cpp/.h` for sync, dirty bits, instancers and render tags), `Engine/Nodes/Scene/Utility/CMakeLists.txt`, `Engine/Nodes/Scene/Utility/UtilityScene.h/.cpp` (a `Volume` record and `addVolume` / `setVolumeFields` / `setVolumeInstances` / `setVolumeMaterialId` / `removeVolume`, in `Snapshot` beside `geometries`, with versions as geometries have)
-  - approach: `HdVolume` rprim, supported type `volume`, and the field bprim types (`openvdbAsset`, `field3dAsset`: only the first is read) in `GetSupportedBprimTypes` (~684) and `CreateBprim` (~765). Sync pulls the volume's field bindings (`HdVolume` field descriptors from the scene delegate: field name to bprim path), transform, material id and visibility into `UtilityScene` with the same render-tag, categories and instancer handling as meshes. No voxel loading yet: the record holds the field descriptors. Verify that `GetMaterialRenderContexts()` includes `glslfx` (add it if not, keeping `HdMaterialTerminalTokens->surface` handling as is, `UtilityMaterial.cpp` ~232). Never name an identifier `slots`, `signals` or `emit`.
-  - verify: a gtest in a new `Tests/Scene/NatronUtilityVolume_Test.cpp` (register in `Tests/CMakeLists.txt` next to the other `NatronUtility*` tests) that opens `scene-volume.usda` through the Utility delegate (copy the harness of `Tests/Scene/NatronUtilityMaterial_Test.cpp`) and checks the scene stats and snapshot hold one volume with two named fields and the material id, and one with an edit of its transform shows a new version.
+  - files: `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp` (`GetSupportedRprimTypes` ~895, `CreateRprim`, `GetSupportedBprimTypes`, `CreateBprim`, `GetMaterialRenderContexts`), new `Engine/Nodes/Scene/Utility/UtilityVolume.cpp/.h` (follow `UtilityMesh.cpp/.h` for sync, dirty bits, instancers and render tags), `Engine/Nodes/Scene/Utility/CMakeLists.txt`, `Engine/Nodes/Scene/Utility/UtilityScene.h/.cpp` (a `Volume` record with `addVolume` / `setVolumeFields` / `setVolumeInstances` / `setVolumeMaterialId` / `removeVolume`, in `Snapshot` beside `geometries`, versioned as geometries are)
+  - approach: `HdVolume` rprim, supported type `volume`, field bprim `openvdbAsset` (`field3dAsset` is accepted and warned). Sync pulls field bindings (field name → bprim path), the prim's extent, transform, material id and visibility into `UtilityScene`, with the render-tag, categories and instancer handling meshes have. A volume with no field bindings is kept (the Fog Box case, P6) with its extent. No voxel loading yet. Make sure `GetMaterialRenderContexts()` includes `glslfx`, keeping the surface terminal handling (`UtilityMaterial.cpp`) as it is. Never name an identifier `slots`, `signals` or `emit`.
+  - verify: a gtest in a new `Tests/Scene/NatronUtilityVolume_Test.cpp` (registered in `Tests/CMakeLists.txt` beside the other `NatronUtility*` tests; harness copied from `Tests/Scene/NatronUtilityMaterial_Test.cpp`) opens `scene-volume.usda` through the Utility delegate and checks the snapshot holds one volume with two named fields and its material id, and that a transform edit gives a new version. The bundled gtest is old: no `GTEST_SKIP`.
   - size: L
 
-- [ ] M760.P1.T2 — Read OpenVDB fields into voxel grids
-  - files: new `Engine/Nodes/Scene/Utility/UtilityVolumeGrid.cpp/.h`, `Engine/Nodes/Scene/Utility/UtilityVolume.cpp`, `Engine/Nodes/Scene/VolumeFields.cpp/.h` (reuse `readGridsCached`, `boundGrids` ~69-90 for names, class and bounds)
-  - approach: for each bound field read the grid from the asset's `filePath` (resolved at the scene time, time-sampled paths included) by `fieldName` / `fieldIndex`: float, double and half scalar grids become a dense float brick (active-voxel bounding box only, trilinear-readable, with the index-to-world matrix and the background value); vec3 and level-set grids are not read and a warning is recorded. Load lazily on the first render, cache by (file, grid name, mtime, size) the way `readGridsCached` does, and drop on file or path change. A memory budget: sum of brick bytes against the Utility texture/volume budget (the same limit the GPU uses, `UtilityGpuLimits.h`); over it, skip with a warning. Load off the Hydra sync thread and honour the stop flag between bricks (renders cancel fast). OpenVDB init order as noted in Assumptions.
-  - verify: `NatronUtilityVolumeTest.*` cases: the density brick of `volume-sphere.0001.vdb` has the recorded bounds and voxel size (`Tests/Scene/VolumeFields_Test.cpp` ~39 states them: radius 0.5, centre x = -0.625, 1/24 voxels), its centre value is 1 and a corner value is 0; a vec3 grid, a missing file and a wrong grid name each produce a warning and no brick; a changed file reloads.
+- [ ] M760.P1.T2 — Read OpenVDB fields into cached NanoVDB grids
+  - files: new `Engine/Nodes/Scene/Utility/UtilityVolumeGrid.cpp/.h`, `Engine/Nodes/Scene/Utility/UtilityVolume.cpp`, `Engine/Nodes/Scene/VolumeFields.cpp/.h` (`readGridsCached`, `boundGrids` for names, class and bounds), `Engine/Geo/NanoVdbUpload.{h,cpp}` (reuse its conversion), `Engine/Nodes/Scene/Utility/UtilityGpuLimits.h`
+  - approach: for each bound field, read the grid from the asset's `filePath` (resolved at the scene time, time-sampled paths included) by `fieldName` / `fieldIndex`, and convert float, double and half scalar grids to a float NanoVDB grid; vec3 and level-set grids are not read and a warning is recorded. Load lazily on the first render, cache by (file, grid name, mtime, size) as `readGridsCached` does, drop on a path or file change. Sum the grids' bytes against the budget in `UtilityGpuLimits.h`; over it, skip with a warning (never shrink). Load off the Hydra sync thread and poll the stop flag between grids. Check the OpenVDB init order in Assumptions.
+  - verify: `NatronUtilityVolumeTest.*`: the density grid of `volume-sphere.0001.vdb` has the bounds and voxel size `Tests/Scene/VolumeFields_Test.cpp` ~39 states (radius 0.5, centre x = -0.625, 1/24 voxels), the value at its centre is 1 and outside 0; a vec3 grid, a missing file and a wrong grid name each give a warning and no grid; a changed file reloads.
   - size: L
 
-**Verification gate:** build; `NatronUtilityVolumeTest.*`, `NatronUtility*` unchanged.
+**Verification gate:** build; `NatronUtilityVolumeTest.*`; `NatronUtility*` unchanged.
 
-## Phase 760.2: CPU ray-marching
+## Phase 760.6: The USDFogBox node
 
-- [ ] M760.P2.T1 — Volume integration in the wavefront CPU executor
-  - files: `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp/.h`, `Engine/Nodes/Scene/Utility/Wavefront.cpp` (~745 image/texture tables, frame setup), `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp/.h` (new: the integrator, free of Hydra, testable alone)
-  - approach: for each camera ray, the surface hit's `t` (from `Tracer::intersect`, `Tracer.h` ~147) is the far limit; for each volume instance in range, transform the ray into grid space, clip it against the brick bounds, and integrate: extinction sigma_t = density-field value x material density x (colour term from colour and absorption colour as the Storm shader does: luminance for scattering, per-channel absorption), transmittance by ratio tracking with a fixed step bounded by the voxel size, in-scattering from each light and the headlight with a Henyey-Greenstein phase (anisotropy clamped to +/-0.99) and a single shadow transmittance estimate per light through the same volume, emission added per unit length unscaled by extinction (the `natronVolume.glslfx` header comment states the convention), the emission ramp sampled from the 16 stops over `emissionRangeMin/Max` when `useEmissionRamp` is on. Result: premultiplied colour and alpha = 1 - transmittance composited over the surface colour behind it (back to front across volumes and the surface). The pixel sampler (`PixelSampling.slang` mirror, `WavefrontSampling`) supplies the sample jitter; the march uses a per-sample stratified start offset to avoid banding. Check the stop flag per tile row. P2 also records the decisions on the depth AOV and shadow rays in Decisions.
-  - verify: `NatronUtilityVolumeTest.*`: a unit test of the integrator alone on an analytic volume (a constant-density box): the alpha along a central ray equals 1 - exp(-sigma_t * length) within 2%, a ray missing the box has alpha 0, a surface in front of the volume is untouched, a surface behind is darkened by the transmittance; and a render of `scene-volume.usda` through the Utility CPU path shows the volume darkening its side of the card (as `VolumeRenderCycles.TheVolumeDarkensItsSide` ~756 checks: pixel under the sphere darker than outside by a margin).
+- [ ] M760.P6.T1 — USDFogBox authors a bounded haze volume
+  - files: new `Engine/Nodes/Scene/USDFogBox.cpp/.h` and its `.reg.inc` (follow `Engine/Nodes/Scene/USDVolume.cpp/.h` for authoring a `UsdVolVolume`, and `USDVolumeMaterial` for the material it binds), the Scene node registration list beside `USDVolume`, new `Engine/Nodes/Scene/docs/USDFogBox.md`, `Engine/Nodes/Scene/Utility/UtilityVolume.cpp` (read the Fog Box's attributes into the volume record)
+  - approach: the node authors a `UsdVolVolume` with no field bindings, an extent from its Size and Center knobs and a transform, plus `natron:fog:*` attributes for Density, Noise Amplitude (default 0), Noise Frequency, Noise Octaves (1–4) and Noise Offset (animatable, for drift), and Step Size in world units (default: box diagonal / 64). It binds a built-in `natronVolume.glslfx` material for Colour and Emission, which a downstream material assignment can replace. It also authors a guide-purpose wire box so the bounds show in the viewer (Unconfirmed in Assumptions; ask the user at the first screenshot). Verify first that UsdImaging serves a field-less volume as a volume rprim with its extent; if it does not, record why in Decisions and tag the prim with an applied schema the delegate recognises. Knob labels match script names. Docs and tooltips never name other applications.
+  - verify: a gtest in `Tests/Scene/USDFogBox_Test.cpp` (registered in `Tests/CMakeLists.txt`): the node's stage holds the volume with the knob values on its attributes and the extent from Size; through the Utility delegate the snapshot holds one field-less volume with those values; a Density change gives a new version.
   - size: L
 
-- [ ] M760.P2.T2 — Material knobs on the CPU path
-  - files: `Engine/Nodes/Scene/Utility/UtilityMaterial.cpp/.h` (`UtilityMaterialDesc` ~103, `utilityMaterialFromNetwork` ~167: add a volume part: density, colour, absorption colour, anisotropy, emission strength and colour, ramp on/off, range, 16 ramp stops, density and emission field alias names), `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp`, `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`
-  - approach: read the `volume` terminal's `natronVolume.glslfx` node parameters, with the glslfx file's own defaults (density 1, colour 0.5, absorption 0, anisotropy 0, emission 0, ramp off, range 0 to 1) when a parameter is not authored; the material's volume part reaches the integrator through the snapshot's materials map. An unbound volume gets `StormVolumeDefaultMaterial`'s values (0.8 grey, density 1; strength 1 with the fire ramp from `USDVolumeMaterial::getFireRampColor` when `chooseEmissionField` finds a field). The field aliases map `densityField` / `emissionField` to the volume's bound fields as the Storm field readers do (`StormVolumeDefaultMaterial::getFieldAlias`, `getEmissionFieldAlias`; for a USDVolumeMaterial the `densityGrid` / `emissionGrid` knobs, `USDVolumeMaterial.h` ~34-44, give the field names).
-  - verify: `NatronUtilityVolumeTest.*`: for each knob a render pair differing only in that knob changes the output the documented way (density doubles optical depth: alpha 1 - T^2; colour changes scattered colour only; absorption colour tints the transmitted colour; anisotropy changes the forward and back lit ratio under a single light; emission strength 0 versus 1 lights a lightless scene; the ramp on maps the grid's centre value to the last stop's colour and the surface value to the first); an unbound volume matches a volume bound to a USDVolumeMaterial left at the Storm default values.
+**Verification gate:** build; `USDFogBox*`, `NatronUtilityVolumeTest.*`; `USDVolume*` unchanged.
+
+## Phase 760.2: CPU march
+
+- [ ] M760.P2.T1 — Fixed-step march with single scattering on the CPU
+  - files: new `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp/.h` (the integrator, free of Hydra, testable alone), `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp/.h`, `Engine/Nodes/Scene/Utility/Wavefront.cpp` (frame setup, light table ~340-411), `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h/.cpp` (the `volumeStepRate` setting, default 0.25)
+  - approach: per camera ray, the surface hit's `t` is the far limit. For each volume instance in range, transform the ray into grid space, clip it to the active bounds, and walk the NanoVDB tree with HDDA so inactive regions cost nothing. Inside active regions, step at voxel size × Volume Step Rate with one jitter offset per pixel per progressive pass. Extinction is the density field × the material's density. At each step, add emission and the in-scatter from every non-dome light (isotropic phase): the light's radiance × a mesh shadow ray through the existing occlusion path (shadow links and `shadowEnable` honoured) × the volume's transmittance to the light, which is 1 in this task (P2.T3 replaces it). Stop once transmittance falls below 1e-3. Composite premultiplied colour and alpha = 1 − T over the surface behind. The headlight scatters by the same rule as for meshes, without a shadow ray. Poll the stop flag per tile row. Record the profile stage under `NATRON_UTILITY_PROFILE`.
+  - verify: `NatronUtilityVolumeTest.*`: the integrator alone on a constant-density box gives alpha 1 − exp(−σ·L) within 2% on a central ray, 0 on a missing ray; a surface in front is untouched and one behind is darkened by T; a spot light behind a card with a hole lights a shaft that is brighter inside the cone than outside it and dark in the card's shadow; a render of `scene-volume.usda` darkens its side of the card as `VolumeRenderCycles.TheVolumeDarkensItsSide` checks.
   - size: L
 
-**Verification gate:** build; `NatronUtilityVolumeTest.*` CPU cases; `NatronUtility*`, `USDVolumeMaterial*` unchanged.
+- [ ] M760.P2.T2 — Density, colour and emission from the volume material on the CPU
+  - files: `Engine/Nodes/Scene/Utility/UtilityMaterial.cpp/.h` (`UtilityMaterialDesc`, `utilityMaterialFromNetwork`: add a volume part), `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp`
+  - approach: read the `volume` terminal's `natronVolume.glslfx` parameters `density`, `color`, `emissionStrength` and `emissionColor`, using the glslfx file's own defaults when unauthored; ignore the other parameters in this task (P8 admits or rejects them). An unbound VDB volume gets `StormVolumeDefaultMaterial`'s values (0.8 grey, density 1; strength 1 with the fire ramp's last colour as a constant when `chooseEmissionField` finds a field). Field aliases map `densityField` / `emissionField` to the bound fields as `StormVolumeDefaultMaterial::getFieldAlias` / `getEmissionFieldAlias` do, and USDVolumeMaterial's `densityGrid` / `emissionGrid` knobs give the names.
+  - verify: `NatronUtilityVolumeTest.*`: render pairs differing in one control change the output as documented (doubling density gives alpha 1 − T²; colour changes the scattered colour only; emission strength 0 versus 1 lights an unlit scene); an unbound volume matches one bound to a USDVolumeMaterial left at the Storm default values.
+  - size: M
+
+- [ ] M760.P2.T3 — Self-shadowing from a cached per-light transmittance grid
+  - files: new `Engine/Nodes/Scene/Utility/UtilityVolumeShadow.cpp/.h`, `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/UtilityScene.h/.cpp` (cache keyed by light, volume and material versions)
+  - approach: for each (light, volume) pair, build a coarse dense transmittance grid over the volume's active bounds (a quarter of the density resolution per axis, capped at 128³) by marching from each cell toward the light (along the direction for distant lights, toward the position for local ones). The march reads it trilinearly in place of P2.T1's transmittance of 1. Build lazily, polling the stop flag, and reuse it across progressive passes and frames until the light, volume or material version changes. A uniform Fog Box with noise amplitude 0 skips the grid and uses the exact exp(−σ·d) to the box exit toward the light.
+  - verify: `NatronUtilityVolumeTest.*`: a sphere VDB lit from one side is darker on its far side than its near side by a margin; a uniform box's in-scatter matches the analytic single-scatter value for a distant light within 3%; a second pass with no edits rebuilds no grid (a build counter); a light move rebuilds only that light's grids.
+  - size: L
+
+- [ ] M760.P2.T4 — Dome ambient term and its setting
+  - files: `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/Wavefront.cpp` (dome light average colour), `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h/.cpp` (`volumeDomeAmbient` setting, default on)
+  - approach: when the setting is on, each step adds the dome lights' average radiance (computed once per frame from the dome texture or colour) × the volume's albedo, dimmed by the self-shadow grid's value at the sample when a grid already exists for some light (no grid is built for it). No rays.
+  - verify: `NatronUtilityVolumeTest.*`: under a dome-only rig a volume is lit with the setting on and unlit (emission only) with it off; turning it off leaves a spot-lit render unchanged.
+  - size: M
+
+- [ ] M760.P2.T5 — Fog Box haze and noise in the CPU march
+  - files: `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp/.h`, `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp`
+  - approach: a field-less volume marches its box at its Step Size × Volume Step Rate. With noise amplitude 0 the segment transmittance is exact (exp(−σ·Δt)) and no noise is evaluated: a separate branch. With noise on, density = σ × max(0, 1 + amplitude × fBm(frequency × p + offset)) with up to 4 octaves of a cheap gradient noise, shared with the GPU kernel through a header both sides include or mirror bit-for-bit.
+  - verify: `NatronUtilityVolumeTest.*`: a uniform box (hand-authored `.usda` fixture, a few KB) matches the analytic alpha within 1% with no jitter noise between two passes; noise amplitude 0 and 1 differ, and amplitude 0 takes the uniform branch (a counter); the noise function matches recorded values at a few fixed points.
+  - size: M
+
+**Verification gate:** build; `NatronUtilityVolumeTest.*` CPU cases; `NatronUtility*`, `USDVolumeMaterial*`, `USDFogBox*` unchanged.
 
 ## Phase 760.3: GPU path
 
-- [ ] M760.P3.T1 — Grid upload and the Slang volume kernel
-  - files: new `Engine/Nodes/Scene/Utility/Kernels/Volume.slang`, `Engine/Nodes/Scene/Utility/Kernels/UtilityTypes.slang`, `Engine/Nodes/Scene/Utility/UtilityKernels.cpp/.h` (buffer and table binding, `imageCount` pattern ~270-317), `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp/.h`, `Engine/Nodes/Scene/Utility/GpuTracer.cpp` only if the surface hit distance needs a new output, `Engine/Nodes/Scene/Utility/UtilityGpuLimits.h`
-  - approach: port `UtilityVolumeMarch` to a Slang kernel that runs after `ResolveHits` and before `ShadeSurface` composites, over the pixel's ray with the hit distance as the far limit; bricks go to device storage buffers (or 3D textures if the existing kernels bind textures that way: follow `Texture.slang`), the per-volume and material tables as structured buffers; over `UtilityGpuLimits` a clear message (`Tracer::Status::OverStorageRange` style), never a silent truncation. Keep the same integration scheme and fixed step as the CPU so the images agree within the tolerance of the existing CPU and GPU parity tests. Stop polling per dispatch. A GPU is not required by the runner: tests use `GPUTEST_DEVICE_OR_SKIP` as `NatronUtilityGolden_Test.cpp` ~390 does.
-  - verify: `NatronUtilityVolumeTest.GpuMatchesCpu` (GPU test macros as in `NatronUtilityGolden_Test.cpp`): `scene-volume.usda` rendered on both executors differs by less than the existing GPU parity tolerance (find it in `NatronUtilityKernels_Test.cpp` / `NatronUtilityGolden_Test.cpp` and use the same); the knob pairs of P2.T2 repeated on the GPU give the same directions. Slang kernels compile in the local `natron-dev` image only if it has Slang (since M141 the published image `ghcr.io/charlesangus/natron-dev:<hash>` does): otherwise the kernel compile is verified by the remote gate, say so in the task notes.
+- [ ] M760.P3.T1 — NanoVDB upload and the Slang volume march
+  - files: new `Engine/Nodes/Scene/Utility/Kernels/Volume.slang`, `Engine/Nodes/Scene/Utility/Kernels/UtilityTypes.slang`, `Engine/Nodes/Scene/Utility/UtilityKernels.cpp/.h` (buffer and table binding), `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp/.h`, `Engine/Nodes/Scene/Utility/GpuTracer.cpp` (shadow rays from volume samples through `recordOccluded`), `Engine/Nodes/Scene/Utility/UtilityGpuLimits.h`, `Engine/Geo/NanoVdbUpload.{h,cpp}`
+  - approach: port P2.T1, P2.T2, P2.T4 and P2.T5 to a Slang kernel run after `ResolveHits` and before the surface composite, with the hit distance as the far limit. NanoVDB grids go to storage buffers through the existing upload code, read with NanoVDB's GPU accessor and HDDA. Shadow rays per light per step go through the GPU occlusion path in batches. Over the `UtilityGpuLimits` budget, a clear message in the `Tracer::Status::OverStorageRange` style. Same step positions and jitter as the CPU, so the images agree within the existing GPU parity tolerance. Poll stop per dispatch. Tests use `GPUTEST_DEVICE_OR_SKIP` as `NatronUtilityGolden_Test.cpp` does.
+  - verify: `NatronUtilityVolumeTest.GpuMatchesCpu*`: `scene-volume.usda`, the uniform Fog Box and the spot-shaft scene differ from the CPU by less than the existing GPU parity tolerance (use the value from `NatronUtilityGolden_Test.cpp`); the P2.T2 control pairs give the same directions on the GPU. Slang compiles locally in the published image; otherwise the remote gate checks it.
   - size: L
 
-**Verification gate:** build with GPU enabled; `NatronUtilityVolumeTest.*` GPU cases (run on the remote GPU gate or a GPU host); no CPU regressions.
+- [ ] M760.P3.T2 — Transmittance grids on the GPU
+  - files: `Engine/Nodes/Scene/Utility/Kernels/VolumeShadow.slang` (new), `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp`, `Engine/Nodes/Scene/Utility/UtilityVolumeShadow.cpp/.h`
+  - approach: build the P2.T3 grids in a compute pass (one thread per cell) into device buffers, cached under the same version keys as the CPU and rebuilt only on change; the march reads them trilinearly in software (no 3D textures exist). The uniform Fog Box keeps its exact path.
+  - verify: `NatronUtilityVolumeTest.GpuMatchesCpu*` with self-shadowing on; the build counter shows no rebuild on a second pass.
+  - size: L
 
-## Phase 760.4: Warnings, AOVs and the node
+**Verification gate:** build with GPU enabled; `NatronUtilityVolumeTest.*` GPU cases on the remote GPU gate or a GPU host; no CPU regressions.
 
-- [ ] M760.P4.T1 — Utility's volume warnings and AOV ids
-  - files: `Engine/Nodes/Scene/Utility/UtilityScene.cpp` (`warnings()`), `Engine/Nodes/Scene/DelegateSupport.cpp` (`volumeWarningText` ~548, reuse for Utility), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (where a delegate's warnings reach the node: `entry.warning`, ~2860), `Engine/Nodes/Scene/Utility/UtilityAovs.cpp`, `Engine/Nodes/Scene/Utility/UtilityCryptomatte.cpp`, `Engine/Nodes/Scene/Utility/Kernels/FilmIds.slang` only if the volume's primId needs a path
-  - approach: the Utility scene warns of a field that is not an OpenVDB asset, an unreadable file, a missing grid, an unsupported grid type, and a skipped over-budget volume, in the wording `volumeWarningText` uses for the other renderers (extend it with the Utility name as it takes `rendererName`). The volume's `primId` / `instanceId` and Cryptomatte object, material and asset hashes are written where the ray's first alpha above 0.5 along the march occurs (decide and record in Decisions); depth AOV likewise or 0, documented in `Engine/Nodes/Scene/docs/NatronUtility.md` (find the node doc for the renderer settings with `git grep -l "Natron Utility" Engine/Nodes/Scene/docs`; the doc never names other applications).
-  - verify: `NatronUtilityVolumeTest.*`: the five warnings each appear for their fixture (wrong grid name from `Tests/Scene/VolumeRender_Test.cpp` ~100's `kWrongGridName` pattern), and a volume shows its primId at the sphere's centre pixels and not outside; the existing `NatronUtilityAovs*` tests stay green.
+## Phase 760.7: Raster mode
+
+- [ ] M760.P7.T1 — Unlit volume march in Raster mode
+  - files: `Engine/Nodes/Scene/Utility/Kernels/Volume.slang` (an unlit entry point), the raster pass in `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp` / `UtilityRenderPass.cpp`, `Engine/Nodes/Scene/Utility/Kernels/RasterShadeAccumulate.slang`
+  - approach: after the raster depth is resolved, march each pixel's view ray up to the raster depth with density darkening and emission only (no lights, no shadow rays, no transmittance grids), composited over the raster colour, accumulated across raster samples as the surface is. The Fog Box's uniform path is exact here too.
+  - verify: `NatronUtilityVolumeTest.Raster*` (GPU macros): a volume darkens the card behind it and an emissive volume glows in Raster mode; a spot light changes nothing in Raster.
   - size: M
 
-## Phase 760.5: Goldens and the viewer
+**Verification gate:** build with GPU; `NatronUtilityVolumeTest.Raster*`; existing `NatronUtilityRaster*` tests unchanged.
 
-- [ ] M760.P5.T1 — Goldens, a GUI check and the docs
-  - files: `Tests/Scene/NatronUtilityGolden_Test.cpp` (add `VolumeCpu` and `VolumeGpu` cases following `TexturedSubdivisionCpu` ~380 and `TexturedSubdivisionGpu` ~386), `Tests/fixtures/native-golden/NatronUtility/` (new half-float compressed references, at most 64 px, the reference images are crops of the committed 64 px fixture render, a few KB each), `Tests/gui/` (a new `Tests/gui/utility_volume.py` run under Xvfb), `Engine/Nodes/Scene/docs/USDVolumeMaterial.md` (add a Natron Utility column to the controls table: every control honoured; Anisotropy, ramp and range behaviour as P2.T2)
-  - approach: the goldens are recorded in the published image, never in `natron-dev` (it lacks EGL for the GL goldens; `docker run --rm` the ghcr image with the CI tree mounted at `/__w`), with the strict GL runner `build/m63-gui/run-gl-tests.sh` for GPU ones under Xvfb. Check `du -sh Tests/fixtures` before and after: the new files stay within a few hundred KB total (the LFS quota is limited; no new camera raws). The GUI script builds a Smoke volume (USDVolume or the scene fixture) with a USDVolumeMaterial, a USDRender set to Natron Utility, views it and checks the viewer's pixel under the volume differs from outside and changes when the material's Density knob changes (the GUI harness minimum screen is 1920x1080 at scale 1; 2D knobs use `.set(x, y)`). Take screenshots under Xvfb for the user to approve before the UI task is checked off.
-  - verify: `NatronUtilityGoldenTest.Volume*` pass against the recorded references (re-recording with `--record-goldens` dirties the worktree: `git checkout Tests/fixtures` before staging anything else and never `git add -A Tests`); the GUI script `Tests/gui/utility_volume.py` passes under the Xvfb recipe in `build/deeprepro/run-gui.sh` (with the first-launch update dialog pre-seeded off); the docs table lists the Utility column.
+## Phase 760.4: Warnings, AOVs and deep
+
+- [ ] M760.P4.T1 — Volume warnings, ids and depth AOVs
+  - files: `Engine/Nodes/Scene/Utility/UtilityScene.cpp` (`warnings()`), `Engine/Nodes/Scene/DelegateSupport.cpp` (`volumeWarningText`, reused with the Utility name), `Engine/Nodes/Scene/Utility/UtilityAovs.cpp`, `Engine/Nodes/Scene/Utility/UtilityCryptomatte.cpp`, `Engine/Nodes/Scene/Utility/Kernels/FilmIds.slang` if the volume's primId needs a path, `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/Kernels/Volume.slang`
+  - approach: warnings for a non-OpenVDB field, an unreadable file, a missing grid, an unsupported grid type, an over-budget volume, and a `field3dAsset`, in `volumeWarningText`'s wording, shown in node status. The march records the first sample where accumulated alpha passes 0.5: its primId, instanceId and Cryptomatte hashes go to the id AOVs and its depth to the depth AOV; a pixel whose volumes never pass 0.5 keeps the surface's ids and depth. Recording only happens when those AOVs are bound.
+  - verify: `NatronUtilityVolumeTest.*`: each warning appears for its fixture (the `kWrongGridName` pattern of `Tests/Scene/VolumeRender_Test.cpp` ~100); a dense volume shows its primId and depth at its centre and the card's outside it; existing `NatronUtilityAovs*` tests unchanged.
+  - size: M
+
+- [ ] M760.P4.T2 — The volume AOV and deep segments
+  - files: `Engine/Nodes/Scene/Utility/UtilityAovs.cpp/.h` (a `volume` AOV: the volumes' own premultiplied light and alpha), `Engine/Nodes/Scene/Utility/UtilityDeepBuffer.cpp/.h`, `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/Kernels/Volume.slang`, `Engine/Nodes/Scene/docs/NatronUtility.md` (find the renderer doc with `git grep -l "Natron Utility" Engine/Nodes/Scene/docs`)
+  - approach: the `volume` AOV accumulates only the volume samples' light and alpha. With deep output on, the march writes volumetric segments (z, zback, premultiplied colour, alpha, ids), coalescing contiguous steps so each volume uses at most a fixed share of the pixel's Working Samples bins, then the existing `DeepCompaction` pass (`UtilityDeepBuffer.cpp` ~510) compacts them with its existing settings. No new deep setting. Document the AOV and the deep behaviour.
+  - verify: `NatronUtilityVolumeTest.*`: beauty = surface-only beauty × T + `volume` AOV within float tolerance; a deep render of the volume scene flattens to the flat beauty within the existing deep parity tolerance (`NatronUtilityDeep*` tests show it) and never exceeds the Working Samples; a DeepHoldout of a card placed inside the volume cuts its part of the volume.
   - size: L
 
-**Verification gate:** full build including GPU; `NatronUtilityVolumeTest.*`, `NatronUtilityGoldenTest.*`, `NatronUtility*`, `USDVolumeMaterial*`, `VolumeRender*` (CPU and GPU cases); the GUI script under Xvfb with screenshots shared for user approval; PR CI green on both the release and debug-assert legs.
+**Verification gate:** build; `NatronUtilityVolumeTest.*`; `NatronUtilityAovs*`, `NatronUtilityDeep*` unchanged.
+
+## Phase 760.8: Bench and the shading controls admitted by it
+
+- [ ] M760.P8.T1 — A Utility volume bench
+  - files: new `tools/bench/utility_volume_bench.{sh,py}` (follow `tools/bench/utility_raster_bench.{sh,py}`), new small scene fixtures under `tools/bench/` (a spot-lit Fog Box shot, the same shot without it, and a smoke VDB shot reusing `volume-sphere.0001.vdb` or a VDB of a few hundred KB at most), `tools/bench/README.md`
+  - approach: run each shot from an AppImage with `NATRON_UTILITY_PROFILE` set and report median and p95 frame times for the CPU and GPU paths, and each volume shot's cost relative to its volume-free twin. A `--compare` mode runs two AppImages (before/after) in one sitting with one command. Keep a full run under the bench runtime budget (about 30 min on the N100 host); trim reps first.
+  - verify: the bench runs end to end in the container on the CPU path and prints the table; `--compare` of the same AppImage against itself reports no difference beyond noise.
+  - size: M
+
+- [ ] M760.P8.T2 — Admit or reject anisotropy
+  - files: `Engine/Nodes/Scene/Utility/UtilityMaterial.cpp`, `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/Kernels/Volume.slang`, `Engine/Nodes/Scene/docs/USDVolumeMaterial.md`
+  - approach: read `anisotropy`; a Henyey-Greenstein phase (clamped to +/-0.99) replaces the isotropic one only when it is non-zero, a branch taken once per volume, not per step. Bench before and after with P8.T1's `--compare` on the GPU host and on the CPU path. Admit if 0 costs nothing and a non-zero value costs at most 5%; otherwise revert the code and document it as not honoured by Natron Utility. Record the numbers in `## Decisions`.
+  - verify: if admitted, `NatronUtilityVolumeTest.*`: forward versus back scattering under a single light changes with the sign of anisotropy, on CPU and GPU; either way the numbers are in Decisions and the docs table says whether Utility honours it.
+  - size: M
+
+- [ ] M760.P8.T3 — Admit or reject absorption colour
+  - files: as P8.T2
+  - approach: read `absorptionColor`; when non-zero, extinction and transmittance become RGB (a per-volume branch), otherwise the grey path is unchanged. Same bench, rule and record as P8.T2.
+  - verify: if admitted, `NatronUtilityVolumeTest.*`: a non-zero absorption colour tints the transmitted surface on CPU and GPU; either way the numbers are in Decisions and the docs say whether it is honoured.
+  - size: M
+
+- [ ] M760.P8.T4 — Admit or reject the emission ramp and range
+  - files: as P8.T2, plus `Engine/Nodes/Scene/StormVolumeDefaultMaterial.cpp` for the unbound default's fire ramp
+  - approach: read `useEmissionRamp`, `emissionRangeMin/Max` and `emissionRamp0..15`; when the ramp is on, the emission field is mapped through the 16 stops (a small table per volume). Off keeps P2.T2's constant colour. Same bench, rule and record as P8.T2. If admitted, the unbound volume's default uses the fire ramp as `StormVolumeDefaultMaterial` does.
+  - verify: if admitted, `NatronUtilityVolumeTest.*`: with the ramp on, the grid's centre maps to the last stop's colour and its edge to the first, on CPU and GPU; either way the numbers are in Decisions and the docs say whether it is honoured.
+  - size: M
+
+**Verification gate:** build; `NatronUtilityVolumeTest.*`; bench numbers for each control recorded in Decisions.
+
+## Phase 760.5: Goldens, the viewer and the docs
+
+- [ ] M760.P5.T1 — Goldens, a GUI check and the docs
+  - files: `Tests/Scene/NatronUtilityGolden_Test.cpp` (add `VolumeCpu`, `VolumeGpu`, `FogBoxShaftCpu`, `FogBoxShaftGpu` following `TexturedSubdivisionCpu` / `TexturedSubdivisionGpu`), `Tests/fixtures/native-golden/NatronUtility/` (half-float compressed references, at most 64 px, a few KB each), new `Tests/gui/utility_volume.py`, `Engine/Nodes/Scene/docs/USDVolumeMaterial.md` (a Natron Utility column: which controls are honoured, per P8), `Engine/Nodes/Scene/docs/USDFogBox.md`, `Engine/Nodes/Scene/docs/NatronUtility.md` (Volume Step Rate, Volume Dome Ambient, the Raster behaviour)
+  - approach: record goldens in the published image, not `natron-dev` (no EGL there), with `Tests/gui/run-gl-tests.sh` for the GPU ones under Xvfb. Check `du -sh Tests/fixtures` before and after; the new files total at most a few hundred KB. The GUI script builds a USDFogBox with a spot light shining through a card with a hole, plus a USDRender set to Natron Utility, and checks the viewer pixel in the shaft is brighter than outside and changes with the Fog Box's Density knob. It runs at 1920x1080, scale 1. Take screenshots under Xvfb (the shaft, the Fog Box's panel, the render settings) and share them, one file each, for the user's approval before the task is checked off.
+  - verify: `NatronUtilityGoldenTest.Volume*` and `FogBoxShaft*` pass against the references (`--record-goldens` dirties the worktree: `git checkout Tests/fixtures` before staging anything else, never `git add -A Tests`); `Tests/gui/utility_volume.py` passes under Xvfb (first-launch update dialog pre-seeded off); the docs list the Utility column and the new settings.
+  - size: L
+
+**Verification gate:** full build with GPU; `NatronUtilityVolumeTest.*`, `NatronUtilityGoldenTest.*`, `NatronUtility*`, `USDFogBox*`, `USDVolumeMaterial*`, `VolumeRender*` (CPU and GPU); the GUI script under Xvfb with screenshots approved by the user; the bench table and P8's admission numbers recorded in Decisions; PR CI green on the release and debug-assert legs.

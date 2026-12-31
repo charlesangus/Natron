@@ -1,4 +1,4 @@
-# M1199 - Stack Analyzer Skips Blocked Threads
+# M1202 - Stack Analyzer Skips Blocked Threads
 
 > Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
 Blocked on: elaboration at claim time (the claiming PM elaborates it before its first task).

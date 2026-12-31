@@ -1,4 +1,4 @@
-# M1198 - Parallel EXR Write For Renders
+# M1201 - Parallel EXR Write For Renders
 
 > Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
 Blocked on: elaboration at claim time (the claiming PM elaborates it before its first task).

@@ -88,6 +88,20 @@ public:
 
         _params->setInternalImage(image);
     }
+
+    ImagePtr getPreProcessImage() const
+    {
+        QReadLocker k(&_entryLock);
+
+        return _params->getPreProcessImage();
+    }
+
+    void setPreProcessImage(const ImagePtr& image)
+    {
+        QWriteLocker k(&_entryLock);
+
+        _params->setPreProcessImage(image);
+    }
 };
 
 NATRON_NAMESPACE_EXIT

@@ -48,6 +48,7 @@ FrameKey::FrameKey()
     , _alphaChannelFullName()
     , _useShaders(false)
     , _draftMode(false)
+    , _processKey(0)
 {
 }
 
@@ -66,7 +67,8 @@ FrameKey::FrameKey(const CacheEntryHolder* holder,
                    const ImageLayerDesc& layer,
                    const std::string& alphaChannelFullName,
                    bool useShaders,
-                   bool draftMode)
+                   bool draftMode,
+                   U64 processKey)
     : KeyHelper<U64>(holder)
     , _time(time)
     , _treeVersion(treeVersion)
@@ -83,6 +85,7 @@ FrameKey::FrameKey(const CacheEntryHolder* holder,
     , _alphaChannelFullName(alphaChannelFullName)
     , _useShaders(useShaders)
     , _draftMode(draftMode)
+    , _processKey(processKey)
 {
 }
 
@@ -116,12 +119,13 @@ FrameKey::fillHash(Hash64* hash) const
 
     Hash64_appendQString( hash, QString::fromUtf8( _inputName.c_str() ) );
     hash->append(_draftMode);
+    hash->append(_processKey);
 }
 
 bool
 FrameKey::operator==(const FrameKey & other) const
 {
-    return _time == other._time && _treeVersion == other._treeVersion && ((_gain == other._gain && _gamma == other._gamma && _displayTransformHash == other._displayTransformHash) || (_useShaders && other._useShaders)) && _bitDepth == other._bitDepth && _channels == other._channels && _view == other._view && _textureRect == other._textureRect && _mipmapLevel == other._mipmapLevel && _inputName == other._inputName && _layer == other._layer && _alphaChannelFullName == other._alphaChannelFullName && _draftMode == other._draftMode;
+    return _time == other._time && _treeVersion == other._treeVersion && ((_gain == other._gain && _gamma == other._gamma && _displayTransformHash == other._displayTransformHash) || (_useShaders && other._useShaders)) && _bitDepth == other._bitDepth && _channels == other._channels && _view == other._view && _textureRect == other._textureRect && _mipmapLevel == other._mipmapLevel && _inputName == other._inputName && _layer == other._layer && _alphaChannelFullName == other._alphaChannelFullName && _draftMode == other._draftMode && _processKey == other._processKey;
 }
 
 NATRON_NAMESPACE_EXIT

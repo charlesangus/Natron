@@ -165,6 +165,46 @@ The workflow also runs once a day on `main` as a `fast` build with no tests
 and no AppImage. It only keeps main's objects warm in the remote ccache below,
 which branch runs read from.
 
+## Test tiers
+
+Suites carry a ctest label, `heavy`, for the slow or reference-sweep ones. Each
+workflow picks its tier:
+
+| Workflow | Build | ctest |
+| --- | --- | --- |
+| PR CI (`.github/workflows/ci.yml`) | debug | everything except `heavy` (`-LE heavy`); the job summary reports how many suites it skipped |
+| Remote gates (`remote-build.yml`, `--tests`) | `fast` or `release` | the full set, heavy included |
+| Nightly (`nightly.yml`), `nightly_gpu_off` | release, `-DNATRON_GPU=OFF` | the full set |
+| Nightly, `nightly_heavy_gpu` | fast, GPU on | only `heavy` (`NATRON_CTEST_LABEL=heavy`) |
+
+The nightly only runs when `main` has moved since the last published release.
+Quick runs (`--quick`, under Dev loop below) apply no label filter: they run
+the suites they select, `heavy` ones included.
+
+A suite joins or leaves `heavy` by being added to or removed from
+`_natron_heavy_suites` in `Tests/SuiteProperties.cmake` (`_natron_gpu_heavy_suites`
+in `Tests/Gpu/SuiteProperties.cmake` for the GpuTests suites), nothing else. Add one
+that takes more than 45 s in the debug PR CI run, or that is a numerical
+reference or parity sweep.
+
+`tools/ci/local/test.sh ctest` filters by label through two environment
+variables, both regexes passed to ctest as `-L` and `-LE`:
+
+- `NATRON_CTEST_LABEL`: run only the suites with a matching label.
+- `NATRON_CTEST_LABEL_EXCLUDE`: skip the suites with a matching label.
+
+`NATRON_CTEST_SHARD=<i>/<n>` numbers the filtered list, so shards split the
+suites that survive `NATRON_CTEST_REGEX`, the label variables and the
+exclusion together, and n shards still cover each of them once.
+
+When the nightly fails, `tools/ci/nightly-issue.sh` opens, or comments on, the
+single `nightly-failure` issue with the failed jobs, the failing tests and the
+commits since the last nightly whose test legs ran and passed; a green nightly
+comments and closes it. A cancelled run is not reported. It makes no changes
+when the run is not on `main` (the workflow passes `--dry-run`).
+
+An open `nightly-failure` issue means main's CI is failing. Do not merge on a
+stale base until the nightly is green or the issue is closed as a flake.
 ## Dev loop
 
 ```
@@ -184,7 +224,9 @@ calls for) before opening a PR.
   selects all three. Only those targets are built, less any the configured
   tree does not define (`GpuTests` under `-DNATRON_GPU=OFF`). A `--tests` regex
   builds all three, since the regex cannot say which binary holds its suites.
-  With no selection at all, only `Tests` is built and no suite runs.
+  With no selection at all, only `Tests` is built and no suite runs. The
+  selected suites run whatever their labels, so the `heavy` exclusion of PR CI
+  does not apply.
 - Local preflight, after the check that HEAD is pushed and before anything is
   dispatched: `syntax-check.py` on the C/C++ files changed in commits since
   the merge base with `origin/main` (skipped with a warning when the compile DB

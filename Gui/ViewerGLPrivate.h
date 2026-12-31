@@ -125,6 +125,15 @@ struct OCIOLutTexture {
     std::string samplerName;
 };
 
+// The display shader one texture is drawn with. An A/B wipe can draw its sides through different processors (one
+// Display Encoded), so each side keeps its own rather than recompiling one shader for each side on every paint.
+struct ViewerRGBShader {
+    std::unique_ptr<QOpenGLShaderProgram> program;
+    std::string cacheID; // cache ID of the processor program was built from
+    std::vector<OCIOLutTexture> ocioTextures; // bound to texture units 1..N
+    OCIO_NAMESPACE::GpuShaderDescRcPtr ocioShaderDesc;
+};
+
 struct TextureInfo
 {
     TextureInfo()
@@ -208,12 +217,10 @@ struct ViewerGL::Implementation
     GLuint iboTriangleStripId; /*!< IBOs holding vertices indexes for triangle strip sets*/
     TextureInfo displayTextures[2]; /*!< A pointer to the textures that would be used if A and B are displayed*/
     std::vector<TextureInfo> partialUpdateTextures; /*!< Pointer to the partial rectangle textures overlayed onto the displayed texture when tracking*/
-    std::unique_ptr<QOpenGLShaderProgram> shaderRGB; /*!< The shader program used to render RGB data*/
+    ViewerRGBShader shadersRGB[2]; /*!< The shader programs used to render RGB data, by texture index*/
+    int boundShaderRGB; // the entry of shadersRGB activateShaderRGB() last bound
     std::unique_ptr<QOpenGLShaderProgram> shaderBlack; /*!< The shader program used when the viewer is disconnected.*/
     bool shaderLoaded; /*!< Flag to check whether the shaders have already been loaded.*/
-    std::string shaderCacheID; // cache ID of the processor shaderRGB was built from
-    std::vector<OCIOLutTexture> ocioTextures; // bound to texture units 1..N
-    OCIO_NAMESPACE::GpuShaderDescRcPtr ocioShaderDesc;
     // Set when the driver rejects the generated shader: the viewer then renders 8-bit textures on the CPU.
     // Read from render threads through getBitDepth().
     std::atomic<bool> shaderFailed;
@@ -437,17 +444,22 @@ public:
     bool activateShaderRGB(int texIndex);
 
     /**
-     * @brief The processor for the current display, view and look, from the project's working space.
+     * @brief The processor for the current display, view and look, from the project's working space;
+     * with textureIndex 0 or 1, the one that texture is drawn with (see ViewerInstance::getDisplayProcessor()).
      **/
-    ProjectColorManagement::DisplayProcessorPtr getDisplayProcessor() const;
+    ProjectColorManagement::DisplayProcessorPtr getDisplayProcessor(int textureIndex = -1) const;
 
     /**
-     * @brief Rebuilds shaderRGB and its LUT textures from \p processor. On failure logs the
+     * @brief Rebuilds \p shader and its LUT textures from \p processor. On failure logs the
      * compile log, sets shaderFailed and returns false.
      **/
-    bool buildShaderRGB(const ProjectColorManagement::DisplayProcessorPtr& processor);
+    bool buildShaderRGB(ViewerRGBShader& shader,
+                        const ProjectColorManagement::DisplayProcessorPtr& processor);
 
-    void deleteOCIOTextures();
+    static void deleteOCIOTextures(ViewerRGBShader& shader);
+
+    // Deletes both shaders and their LUT textures; the context must be current.
+    void releaseShadersRGB();
 
     enum WipePolygonEnum
     {

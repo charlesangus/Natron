@@ -59,7 +59,8 @@ public:
              const ImageLayerDesc& layer,
              const std::string& alphaChannelFullName,
              bool useShaders,
-             bool draftMode);
+             bool draftMode,
+             U64 processKey = 0);
 
     void fillHash(Hash64* hash) const;
 
@@ -125,6 +126,11 @@ public:
         return _draftMode;
     }
 
+    U64 getProcessKey() const WARN_UNUSED_RETURN
+    {
+        return _processKey;
+    }
+
     /**
      * @brief True if a lookup with `other` could be served by this key's texture at another frame
      * and tile: the hash and operator== agree on everything but the time, the tree version, the
@@ -136,7 +142,7 @@ public:
         // in a lookup even when operator== would accept them.
         const bool sameDisplay = (_useShaders == other._useShaders) && (_useShaders || ((_gain == other._gain) && (_gamma == other._gamma) && (_displayTransformHash == other._displayTransformHash)));
 
-        return sameDisplay && (_bitDepth == other._bitDepth) && (_channels == other._channels) && (_view == other._view) && (_inputName == other._inputName) && (_layer == other._layer) && (_alphaChannelFullName == other._alphaChannelFullName) && (_draftMode == other._draftMode);
+        return sameDisplay && (_bitDepth == other._bitDepth) && (_channels == other._channels) && (_view == other._view) && (_inputName == other._inputName) && (_layer == other._layer) && (_alphaChannelFullName == other._alphaChannelFullName) && (_draftMode == other._draftMode) && (_processKey == other._processKey);
     }
 
     template<class Archive>
@@ -159,6 +165,10 @@ private:
     std::string _alphaChannelFullName; /// e.g: color.a , only used if _channels if A
     bool _useShaders; // Whether GLSL shaders are active or not
     bool _draftMode; // Whether draft mode is enabled or not
+    // The context key of the Viewer Process root under the context the viewer renders it with, 0
+    // without a process. Hashed with shaders too: a gain applied before the process is in the
+    // pixels, not in the shader.
+    U64 _processKey;
 };
 
 /**

@@ -90,6 +90,12 @@ struct RenderContextName {
      * the viewer is asked for again only while the same readers show the same thing.
      **/
     static RenderContextName viewerDisplay();
+    /**
+     * @brief Set by a viewer on the context it renders its Viewer Process under: "input", the full
+     * name of the node the process stands in for, "inputHash", that node's hash under its own
+     * context, and "gain", the viewer gain when it applies before the process. See ViewerProcess.
+     **/
+    static RenderContextName viewerProcess(const std::string& name);
 
     /** @brief Whether oneUse() made this name. */
     bool isOneUse() const;

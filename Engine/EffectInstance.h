@@ -589,6 +589,15 @@ public:
     }
 
     /**
+     * @brief Appends the nodes, neither inputs nor getInternalIdentitySource(), that this effect
+     * renders under a context of its own through getInputContexts() or getContextNodeRequests():
+     * the render walks them as it walks inputs, so they get frame args. Nothing by default.
+     **/
+    virtual void appendExtraRenderTreeNodes(std::vector<NodePtr>* /*nodes*/) const
+    {
+    }
+
+    /**
      * @brief Forwarded to the node holding the effect
      **/
     bool hasOutputConnected() const WARN_UNUSED_RETURN;

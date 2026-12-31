@@ -1925,6 +1925,15 @@ struct SceneViewportRenderer::Implementation {
     // What the stats last recorded, on the render thread.
     bool recordedBudget = false;
     U64 budgetApplies = 0;
+    ScenePickPassState pickPass;
+    // Written by preparePickWarm() on the main thread before the job that reads it is posted.
+    struct PickWarm {
+        bool valid = false;
+        GfMatrix4d viewMatrix;
+        GfMatrix4d projection;
+        UsdImagingGLRenderParams params;
+    };
+    PickWarm pickWarm;
     // Of the budget the render thread last refused, so each is counted once.
     U64 refusedBudgetSerial = 0;
     // From the end of the last apply until a frame renders with it, on the render thread.
@@ -3705,6 +3714,7 @@ struct SceneViewportRenderer::Implementation {
                 applySelection();
                 ++engineCount;
                 ++engineConstructionCount;
+                pickPass.changed();
                 if (engine->GetCurrentRendererId() != parameters.rendererPluginId) {
                     std::string reasons;
                     for (TfErrorMark::Iterator it = mark.GetBegin(); it != mark.GetEnd(); ++it) {
@@ -6757,6 +6767,9 @@ struct SceneViewportRenderer::Implementation {
             }
             const Span span(this, "budgetHolds");
             changed = serviceBudgetHolds(filter) || changed;
+        }
+        if (changed) {
+            pickPass.changed();
         }
         const bool record = recordBudget;
         // The filter forgets the holds of prims Hydra lost after a render, which none of the above sees.
@@ -11917,9 +11930,11 @@ SceneViewportRenderer::pick(int x,
     UsdImagingGLEngine::PickParams pickParams;
     pickParams.resolveMode = HdxPickTokens->resolveNearestToCenter;
     UsdImagingGLEngine::IntersectionResultVector results;
+    const unsigned long long pickEpoch = _imp->pickPass.epoch();
     const bool hitPrim = _imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
                                                         stage->GetPseudoRoot(), _imp->renderParams(), &results)
         && !results.empty();
+    _imp->pickPass.built(pickEpoch);
 
     // The nearer wins: depth is -z in the camera's space, for either projection. A guide wins a
     // tie, then a box.
@@ -11972,6 +11987,63 @@ SceneViewportRenderer::pick(int x,
     }
 
     return path;
+}
+
+bool
+SceneViewportRenderer::isPickPassCold() const
+{
+    return (getActiveRendererId() == kRenderDelegateStormId) && _imp->pickPass.isCold();
+}
+
+bool
+SceneViewportRenderer::preparePickWarm(int width,
+                                       int height)
+{
+    _imp->pickWarm.valid = false;
+    if ((width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded() || (getActiveRendererId() != kRenderDelegateStormId)) {
+        return false;
+    }
+    std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !_imp->currentStage()) {
+        return false;
+    }
+    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(GfVec2d(0., 0.), GfVec2d(1. / width, 1. / height));
+    _imp->pickWarm.viewMatrix = pickFrustum.ComputeViewMatrix();
+    _imp->pickWarm.projection = pickFrustum.ComputeProjectionMatrix();
+    _imp->pickWarm.params = _imp->renderParams();
+    _imp->pickWarm.valid = true;
+
+    return true;
+}
+
+bool
+SceneViewportRenderer::warmPickPass(const StageLockWait& wait)
+{
+    if (!_imp->pickWarm.valid) {
+        return false;
+    }
+    // Before the viewer lock, the order every reader takes them in.
+    SceneWriteBarrier::ReadScope read;
+    std::shared_lock<std::shared_mutex> lock = _imp->lockSharedWaiting(wait);
+    if ((_imp->rendererId != kRenderDelegateStormId) || !_imp->currentStage()) {
+        return false;
+    }
+    StormGLStateGuard guard;
+    StormGLSection section;
+    if (!_imp->ensureEngine()) {
+        return false;
+    }
+    section.collectWith(_imp->engine->GetHgi());
+    UsdImagingGLEngine::PickParams pickParams;
+    pickParams.resolveMode = HdxPickTokens->resolveNearestToCenter;
+    UsdImagingGLEngine::IntersectionResultVector results;
+    const unsigned long long pickEpoch = _imp->pickPass.epoch();
+    (void)_imp->engine->TestIntersection(pickParams, _imp->pickWarm.viewMatrix, _imp->pickWarm.projection, _imp->currentStage()->GetPseudoRoot(),
+                                         _imp->pickWarm.params, &results);
+    _imp->pickPass.built(pickEpoch);
+
+    return true;
 }
 
 std::vector<std::string>
@@ -12028,10 +12100,12 @@ SceneViewportRenderer::pickRect(int x0,
     UsdImagingGLEngine::PickParams pickParams;
     pickParams.resolveMode = HdxPickTokens->resolveUnique;
     UsdImagingGLEngine::IntersectionResultVector results;
+    const unsigned long long pickEpoch = _imp->pickPass.epoch();
     if (!_imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
                                         stage->GetPseudoRoot(), _imp->renderParams(), &results)) {
         results.clear();
     }
+    _imp->pickPass.built(pickEpoch);
     for (const UsdImagingGLEngine::IntersectionResult& result : results) {
         const std::string path = result.hitPrimPath.GetString();
         if (!path.empty() && (std::find(paths.begin(), paths.end(), path) == paths.end())) {
@@ -17901,6 +17975,8 @@ struct SceneViewport::Implementation {
     std::atomic<U64> rendererSwitchLatest { 0 };
     // A followSceneRenderer() posted to the render thread has not come back.
     bool followSceneRunning = false;
+    // A warmPickPass() posted to the render thread has not come back.
+    bool pickWarmRunning = false;
 
     // Whether the render thread is on work the main thread does not wait for, and must not queue
     // behind.
@@ -17919,7 +17995,7 @@ struct SceneViewport::Implementation {
 
     bool renderThreadBusyBesideFrames() const
     {
-        return rendererSwitchRunning || followSceneRunning || (drawJobsQueued > 0) || (renderContextRebuilds > 0) || engineReleaseRunning;
+        return rendererSwitchRunning || followSceneRunning || pickWarmRunning || (drawJobsQueued > 0) || (renderContextRebuilds > 0) || engineReleaseRunning;
     }
 
     bool engineReleasePending() const
@@ -21951,7 +22027,7 @@ SceneViewport::publishFrameHolds()
     if (_imp->drawJobsQueued > 0) {
         holds.push_back(QString::fromUtf8("drawJobsQueued:%1").arg(_imp->drawJobsQueued));
     }
-    if (_imp->rendererSwitchRunning || _imp->followSceneRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning) {
+    if (_imp->rendererSwitchRunning || _imp->followSceneRunning || _imp->pickWarmRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning) {
         holds.push_back(QString::fromUtf8("renderThreadBusy"));
     }
     if (_imp->presentPacer.pending()) {
@@ -22537,7 +22613,54 @@ SceneViewport::pickMustWait()
     const bool busy = tintRunning ? _imp->renderThreadBusyBesideFrames() : _imp->renderThreadBusy();
     const bool onGpu = _imp->presentPacer.inFlight() && !_imp->submittedTintOnly;
 
-    return busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways));
+    if (busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways))) {
+        return true;
+    }
+    // Storm builds a cold pick pass inside the pick, for seconds on a large scene: a pick nobody
+    // waits for builds it, and the pick asked for is tried again once it has.
+    switch (scenePickPassAction(_imp->usesRenderThread, _imp->renderer.isPickPassCold(), _imp->pickWarmRunning)) {
+    case eScenePickPassPick:
+        return false;
+    case eScenePickPassWait:
+        return true;
+    case eScenePickPassWarm:
+        break;
+    }
+    const qreal dpr = devicePixelRatio();
+    if (!_imp->renderer.preparePickWarm(int(width() * dpr), int(height() * dpr))) {
+        _imp->renderer.wakeWhenStageFree();
+
+        return true;
+    }
+    _imp->pickWarmRunning = true;
+    Implementation* imp = _imp.get();
+    Implementation::RenderLoop* loop = _imp->renderLoop.get();
+    _imp->postToRenderThread([this, imp, loop]() {
+        bool built = false;
+        runLogged("building the pick pass", [imp, loop, &built]() { built = imp->renderer.warmPickPass(Implementation::stageLockWait(loop)); });
+        // Dropped by Qt if the widget is gone by then.
+        imp->postToView([this, built]() { onPickPassWarmed(built); });
+    });
+    publishState();
+
+    return true;
+}
+
+void
+SceneViewport::onPickPassWarmed(bool built)
+{
+    _imp->pickWarmRunning = false;
+    if (built) {
+        onFrameHoldCleared();
+
+        return;
+    }
+    // The deferred clicks wait for the engine's retry, which would otherwise warm again at once.
+    _imp->retryIfEngineHeldUp();
+    startBackgroundFrame();
+    publishState();
+    refreshPaintHold();
+    update();
 }
 
 namespace {

@@ -84,20 +84,18 @@ TEST(StormBindless, ParsesTheRequest)
     EXPECT_EQ(Request::off, StormBindless::parseRequest("No"));
 }
 
-TEST(StormBindless, EnablesOnTestedDrivers)
+TEST(StormBindless, EnablesOnNvidiasOwnDriver)
 {
-    for (const Driver& driver : { kNvidia, kRadeonsi, kOldRadeonsi, kAmdPro }) {
-        const Decision decision = automatic(driver);
-        EXPECT_TRUE(decision.enable) << driver.vendor << " / " << driver.renderer;
-        EXPECT_EQ(Outcome::enabled, decision.outcome) << driver.renderer;
-    }
+    const Decision decision = automatic(kNvidia);
+    EXPECT_TRUE(decision.enable);
+    EXPECT_EQ(Outcome::enabled, decision.outcome);
 }
 
 TEST(StormBindless, KeepsTodaysPathElsewhere)
 {
     EXPECT_FALSE(automatic(kLlvmpipe).enable);
     EXPECT_EQ(Outcome::softwareRenderer, automatic(kLlvmpipe).outcome);
-    for (const Driver& driver : { kIntel, kNouveau, kZink }) {
+    for (const Driver& driver : { kRadeonsi, kOldRadeonsi, kAmdPro, kIntel, kNouveau, kZink }) {
         const Decision decision = automatic(driver);
         EXPECT_FALSE(decision.enable) << driver.renderer;
         EXPECT_EQ(Outcome::untestedDriver, decision.outcome) << driver.renderer;
@@ -112,7 +110,7 @@ TEST(StormBindless, NeedsTheExtensionAndMultiDrawIndirect)
     EXPECT_FALSE(StormBindless::decide(noExtension, Request::on, false).enable);
     EXPECT_EQ(Outcome::noExtension, StormBindless::decide(noExtension, Request::on, false).outcome);
 
-    const Driver noMdi = driverOf("AMD", "AMD Radeon HD 7700 (radeonsi, verde)", true, false);
+    const Driver noMdi = driverOf("NVIDIA Corporation", "NVIDIA GeForce GT 220/PCIe/SSE2", true, false);
     EXPECT_FALSE(automatic(noMdi).enable);
     EXPECT_EQ(Outcome::noMultiDrawIndirect, automatic(noMdi).outcome);
 }
@@ -122,6 +120,10 @@ TEST(StormBindless, OverridesWinOverTheDriverCheck)
     EXPECT_TRUE(StormBindless::decide(kIntel, Request::on, false).enable);
     EXPECT_EQ(Outcome::forcedOn, StormBindless::decide(kIntel, Request::on, false).outcome);
     EXPECT_TRUE(StormBindless::decide(kLlvmpipe, Request::on, false).enable);
+    for (const Driver& driver : { kRadeonsi, kAmdPro }) {
+        EXPECT_TRUE(StormBindless::decide(driver, Request::on, false).enable) << driver.renderer;
+        EXPECT_EQ(Outcome::forcedOn, StormBindless::decide(driver, Request::on, false).outcome) << driver.renderer;
+    }
 
     EXPECT_FALSE(StormBindless::decide(kNvidia, Request::off, false).enable);
     EXPECT_EQ(Outcome::turnedOff, StormBindless::decide(kNvidia, Request::off, false).outcome);

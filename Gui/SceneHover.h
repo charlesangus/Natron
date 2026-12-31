@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
 #include <vector>
 
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
@@ -149,6 +150,56 @@ private:
     int _pickedY = 0;
     long long _lastPick = 0;
 };
+
+/**
+ * @brief Whether Storm's pick pass is built for what draws now. Storm builds the pass's draw
+ * batches and pick shaders at an engine's first pick, and again once a budget changes what draws:
+ * seconds on a large scene, which a pick the main thread waits for would spend with the UI frozen.
+ * changed() is called where that happens and built() where a pick ran, both on the thread holding
+ * the engine; isCold() may be asked from any thread.
+ **/
+class ScenePickPassState {
+public:
+    // What draws changed in a way the pass's batches follow.
+    void changed()
+    {
+        _changed.fetch_add(1);
+    }
+
+    // Read before a pick runs, and passed to built() once it has.
+    unsigned long long epoch() const
+    {
+        return _changed.load();
+    }
+
+    void built(unsigned long long epoch);
+
+    bool isCold() const
+    {
+        return _built.load() != _changed.load();
+    }
+
+private:
+    std::atomic<unsigned long long> _changed { 0 };
+    std::atomic<unsigned long long> _built { 0 };
+};
+
+enum ScenePickPassActionEnum {
+    // Pick now, waiting for it.
+    eScenePickPassPick,
+    // Come back busy: a pick nobody waits for is building the pass.
+    eScenePickPassWait,
+    // Start that pick, then come back busy.
+    eScenePickPassWarm
+};
+
+/**
+ * @brief What a pick the main thread would wait for does. Without a render thread the engine is
+ * the widget's, and nothing can build the pass off the main thread, so it picks.
+ **/
+ScenePickPassActionEnum scenePickPassAction(bool renderThread,
+                                            bool cold,
+                                            bool warming);
 
 NATRON_NAMESPACE_EXIT
 

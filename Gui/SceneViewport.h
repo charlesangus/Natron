@@ -1473,6 +1473,18 @@ public:
     std::string pick(int x, int y, int width, int height, bool* busy = nullptr);
 
     /**
+     * @brief Whether a Storm pick would first have to build the pick pass, as after the engine is
+     * made or a budget changes what draws. Any thread.
+     **/
+    bool isPickPassCold() const;
+    // Main thread: the one-pixel view at the centre of a width x height view that warmPickPass()
+    // picks. False if there is nothing to pick or the viewer lock is taken.
+    bool preparePickWarm(int width, int height);
+    // Render thread: picks the view preparePickWarm() gave and drops what it hit, which builds the
+    // pick pass for the pick the main thread waits for next. False if no pick ran.
+    bool warmPickPass(const StageLockWait& wait = StageLockWait());
+
+    /**
      * @brief The paths of the prims and guides drawn in the rectangle with corners (x0, y0) and
      * (x1, y1), pixels of a width x height view counted from the top left, sorted. Needs the context of
      * render() current.
@@ -3392,6 +3404,8 @@ private:
     void onStageLoadsServiced(const SceneViewportRenderer::FrameBounds& bounds, U64 loadEditCount, U64 loadRound);
     // Whether a pick has to wait for a background frame, which this starts if it is due.
     bool pickMustWait();
+    // A warmPickPass() came back, built false if it picked nothing.
+    void onPickPassWarmed(bool built);
 
     // Main thread: something that held the stage has let go; carries out the input that found it held.
     void serviceDeferredInput();

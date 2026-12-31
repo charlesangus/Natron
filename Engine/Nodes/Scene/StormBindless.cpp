@@ -93,15 +93,8 @@ isTestedDriver(const Driver& driver)
     if (contains(renderer, "zink") || contains(renderer, "virgl") || contains(renderer, "svga3d") || contains(renderer, "d3d12")) {
         return false;
     }
-    if (vendor == "nvidia corporation") {
-        return true;
-    }
-    if ((vendor == "amd") || (vendor == "ati technologies inc.") || (vendor == "advanced micro devices, inc.")) {
-        return true;
-    }
 
-    // Mesa before 20.2 reported radeonsi's vendor as X.Org.
-    return contains(renderer, "radeonsi");
+    return vendor == "nvidia corporation";
 }
 
 Decision

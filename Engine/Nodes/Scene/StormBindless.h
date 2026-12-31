@@ -84,7 +84,7 @@ struct Decision {
     Outcome outcome = Outcome::noExtension;
 };
 
-// Drivers bindless textures are used on automatically: NVIDIA's own and AMD's (Mesa radeonsi or AMD's own).
+// Drivers bindless textures are used on automatically: NVIDIA's own alone, the only one Storm's bindless path has been seen to work on.
 bool isTestedDriver(const Driver& driver) WARN_UNUSED_RETURN;
 
 /**

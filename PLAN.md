@@ -1155,7 +1155,7 @@ future core work has solid ground to build on.
 | M1079 | Shader Groups | done | - | natron-executor-7 | E9 | F67 |  | [M1079-shader-groups.md](PLAN/MILESTONES/M1079-shader-groups.md) |
 | M1080 | USDEditMaterial Node | done | M1079 | natron-executor-7 | E9 | F67 |  | [M1080-usdeditmaterial-node.md](PLAN/MILESTONES/M1080-usdeditmaterial-node.md) |
 | M1081 | Edit Native Shader Materials | todo | M1080 |  | E9 |  |  | [M1081-edit-native-shader-materials.md](PLAN/MILESTONES/M1081-edit-native-shader-materials.md) |
-| M1082 | Cycles Height To Normal | doing | - | natron-executor-5 | E9 | F71 |  | [M1082-cycles-height-to-normal.md](PLAN/MILESTONES/M1082-cycles-height-to-normal.md) |
+| M1082 | Cycles Height To Normal | done | - | natron-executor-5 | E9 | F71 |  | [M1082-cycles-height-to-normal.md](PLAN/MILESTONES/M1082-cycles-height-to-normal.md) |
 | M1083 | Replace An Assigned Material | done | - | natron-executor-7 | E9 | F67 |  | [M1083-replace-an-assigned-material.md](PLAN/MILESTONES/M1083-replace-an-assigned-material.md) |
 | M1084 | Material Node Viewing | done | M1079 | natron-executor-7 | E9 | F67 |  | [M1084-material-node-viewing.md](PLAN/MILESTONES/M1084-material-node-viewing.md) |
 | M1085 | Bake Shader Outputs | todo | M1084 |  | E9 |  |  | [M1085-bake-shader-outputs.md](PLAN/MILESTONES/M1085-bake-shader-outputs.md) |

@@ -41,6 +41,7 @@ the table build at a virtual focus. Work happens on the Feature branch `feature/
 
 - 2026-12-04 — Two phases, rotation first (planner): the rotation work changes the lookup structs that the virtual-focus phase's kernel caps also read, so landing it first avoids a second pass over `BokehKernel::fromTraced`.
 - 2026-12-04 — Accurate character (project rule, user 2026-12-04): caps scale size only; neither phase may flatten the traced shape to fit a cap.
+- 2026-12-31 — GPU parity added as P1.T3 (PM, freshness check): `zdefocus_traced.slang` re-implements `toFrame`/`blendLookup`/`fromTraced`, so a CPU-only change breaks `LensLookupGpu.FieldGrid*MatchTheCpu`; the phase lands CPU and GPU together.
 
 ## Phase 751.1: Turn shift and rim with the kernel
 
@@ -55,6 +56,12 @@ the table build at a virtual focus. Work happens on the Feature branch `feature/
   - approach: the kernel offset becomes the field-direction rotation (c, s) applied to (shiftX, shiftY), scaled by (rx, ry) and signed by `beyondFocus` and the character blend exactly as today's X term. `setRim` places the outline at (cx, cy) turned by (c, s). `TracedLens` scales both shift components and the centroid by `stopScale`. Update existing tests that set `lens.shift` (`BokehKernel_Test.cpp` ~1005) and `rim.cx` (~971).
   - verify: existing `BokehKernel.Traced*` tests pass; new `BokehKernel.TracedSagittalShiftMovesTheKernelOffTheFieldAxis` (a lookup with shiftY ≠ 0 puts the kernel's light centroid off the field direction by the expected amount, mirrored for a mirrored field position); `NativeDefocus*` and `NativeZDefocus*` traced tests pass (radial lenses: bit-identical output).
   - size: M
+
+- [ ] M751.P1.T3 — GPU parity for the 2D shift and rim centre
+  - files: `Engine/Gpu/Kernels/zdefocus_traced.slang` (`entryMap`, `cellScalars`, `cellRim`, the lookup output layout `kOutShift`/`kOutCentroid`/`kOutRimCx`, `buildTraced` offset `K.off` and the rim edge test), the C++ host code that sizes/reads the lookup output, `Tests/Native/LensLookupGpu_Test.cpp` (output-layout constants and readers)
+  - approach: mirror P1.T1/P1.T2 on the GPU. Per entry, turn (shift, 0), (centroid, 0) and (cx, 0) by delta into the lookup frame before blending, and resample the rim at t − delta in `cellRim`; add sagittal output slots; `buildTraced` uses the 2D offset rotated by (c, s) and a 2D rim centre. The packed per-entry table block (`appendGpuBlock`) stays X-only.
+  - verify: `LensLookupGpu.FieldGridLobesMatchTheCpu` and `LensLookupGpu.FieldGridTracedKernelsMatchTheCpu` pass (off-axis, off-diagonal points); `NativeZDefocusGpu*` traced tests match the CPU; slangc compiles every traced entry point.
+  - size: L
 
 ## Phase 751.2: Virtual focus for traced lenses
 

@@ -1545,7 +1545,7 @@ struct Drawn
     float4 landing;
 };
 
-Drawn drawSample(uint entry, uint sample, float4 map, float shift, float squaredInner, bool cuts)
+Drawn drawSample(uint entry, uint sample, float4 map, float2 shift, float squaredInner, bool cuts)
 {
     const float2 stop = -1.0 + 2.0 * (float2(sample % kAgreementSamples, sample / kAgreementSamples) + 0.5) / float(kAgreementSamples);
     Drawn drawn;
@@ -1566,7 +1566,7 @@ Drawn drawSample(uint entry, uint sample, float4 map, float shift, float squared
         const uint v = entry * n * n + cell.y * n + cell.x;
         drawn.found = states[v] == kSolved && states[v + 1] == kSolved && states[v + n] == kSolved && states[v + n + 1] == kSolved;
         const float2 below = lerp(vertices[v].zw, vertices[v + 1].zw, w.x), above = lerp(vertices[v + n].zw, vertices[v + n + 1].zw, w.x);
-        drawn.landing = float4(dot(map.xy, stop) + shift, dot(map.zw, stop), lerp(below, above, w.y));
+        drawn.landing = float4(float2(dot(map.xy, stop), dot(map.zw, stop)) + shift, lerp(below, above, w.y));
     }
     return drawn;
 }
@@ -1580,7 +1580,7 @@ void lensdelta_agreement(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
     const uint base = group.x * kResultWords;
     const bool made = results[base + kWordMade] != 0, symmetric = (e.flags & kSymmetric) != 0, cuts = results[base + kWordCuts] != 0;
     const float4 map = loadFloat(base + kWordTail) * float4(loadFloat2(base + kWordMap), loadFloat2(base + kWordMap + 2));
-    const float shift = loadFloat(base + kWordOffset);
+    const float2 shift = loadFloat2(base + kWordOffset);
     if (local == 0) {
         gInner = asuint(kReach);
         gInside = 0;

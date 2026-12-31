@@ -1276,6 +1276,7 @@ future core work has solid ground to build on.
 | M1204 | Cycles Holds Geometry Edits | doing | - | natron-executor-1 |  |  |  | [M1204-cycles-holds-geometry-edits.md](PLAN/MILESTONES/M1204-cycles-holds-geometry-edits.md) |
 | M1205 | Anamorphic Front-Group Focus | todo | M476 |  | E24 | F13 |  | [M1205-anamorphic-front-group-focus.md](PLAN/MILESTONES/M1205-anamorphic-front-group-focus.md) |
 | M1206 | MoonRay Instance Memory | todo |  |  |  |  |  | [M1206-moonray-instance-memory.md](PLAN/MILESTONES/M1206-moonray-instance-memory.md) |
+| M1207 | Lazy Texture Channel Range Scan | todo |  |  |  |  |  | [M1207-lazy-texture-channel-range-scan.md](PLAN/MILESTONES/M1207-lazy-texture-channel-range-scan.md) |
 
 # Epics
 

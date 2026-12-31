@@ -119,3 +119,12 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
 - P2.T1: the view planes are pushed out in clip space by bound × sqrt(stretch) rather than growing boxes. Padded-only geometry is rated at its plain eye distance. `UtilityDicingBound` / `pixelsPerUnitBound` take a trailing `displacementBound`; the callers (`UtilityMesh.cpp` ~:807, `UtilityRenderPass.cpp` ~:941 comparison) are left for P2.T2.
 - P2.T2: each mesh resolves its material's displacement every frame (`syncDisplacement`, parallel in `diceMeshes`). A changed constant, texture ref, asset or bound sets kDiceRates|kDiceEvaluation, so it re-displaces with no new tessellation. `_displaced` updates only after a completed dice, and a stop ends in `halt()`. Adds `UtilityRenderDelegate::stopFlag()` and `UtilityScene::material(path)`. Watch: `AStopWhileDisplacingKeepsThePreviousPoints` stops by timing (1.5× a measured evaluation), which could flake; make it deterministic if it does. Cage-fallback meshes are padded but not displaced.
 - P3.T1: reused the existing `displacement` knob; new `displacementTexture` knob plus image input "Displacement" (index 5, input count 6); `outputs:displacement` is authored only when the value is non-zero or animated, or textured. MaterialX/Cycles networks get no displacement wiring.
+- 2026-12-31 — PR #927 round 1 (Claude, opus; Codex exec failing): 1 high, 5 medium, 5 low. Fixed in d0784688cc:
+  - The stop test is now deterministic, using a poll hook.
+  - The dead DicingKey bound comparison is removed; edits re-dice through syncDisplacement.
+  - Only UsdPreviewSurface materials are displaced.
+  - The displacement texture is no longer uploaded to the GPU.
+  - Mips are built with the stop flag.
+  - GUI waits now require a stale→current transition.
+  - Doc wording fixed.
+  Declined: finding 10. Coverage is checked by box-filtered alpha, not the primId mask; with opaque materials and alpha-0 background that equals hit coverage, and the primId AOV is unfiltered. Deferred: finding 6 → M1207 - Lazy Texture Channel Range Scan.

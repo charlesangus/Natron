@@ -170,18 +170,20 @@ kernel(GeoAttribFromMapFilterEnum filter,
 // and a weight per pixel from it on.
 void
 axisWeights(double x,
+            int pixels,
             const GeoAttribFromMapParams& params,
             int* first,
             std::vector<double>* weights)
 {
     weights->clear();
-    const double width = params.filterWidth;
-    if ((params.filterType == eGeoAttribFromMapFilterPoint) || !(width > 0.) || !std::isfinite(width)) {
+    if ((params.filterType == eGeoAttribFromMapFilterPoint) || !std::isfinite(params.filterWidth)) {
         *first = (int)std::floor(x + 0.5);
         weights->push_back(1.);
 
         return;
     }
+    // The width is a fraction of the map; a footprint under one pixel would fall between pixels and read nothing.
+    const double width = std::max(params.filterWidth * pixels, 1.);
     if (params.filterType == eGeoAttribFromMapFilterBox) {
         // Each pixel weighs the length of the box it covers, so a one-pixel box is bilinear.
         const double lo = x - 0.5 * width;
@@ -196,8 +198,7 @@ axisWeights(double x,
 
         return;
     }
-    // A width below a pixel would fall between pixels and read nothing.
-    const double scale = std::max(width, 1.);
+    const double scale = width;
     const double radius = kernelSupport(params.filterType) * scale;
     const int i0 = (int)std::ceil(x - radius);
     const int i1 = (int)std::floor(x + radius);
@@ -584,8 +585,8 @@ geoAttribFromMapSample(const GeoAttribFromMapTexture& texture,
     int firstY = 0;
     std::vector<double> wx;
     std::vector<double> wy;
-    axisWeights(u * width - 0.5, params, &firstX, &wx);
-    axisWeights(v * height - 0.5, params, &firstY, &wy);
+    axisWeights(u * width - 0.5, width, params, &firstX, &wx);
+    axisWeights(v * height - 0.5, height, params, &firstY, &wy);
     std::array<double, 4> sum = { 0., 0., 0., 0. };
     double total = 0.;
     for (std::size_t j = 0; j < wy.size(); ++j) {
@@ -977,7 +978,8 @@ GeoAttribFromMap::initializeKnobs()
                                              "Empty reads R, G, B and A, else the file's first channels."),
                                           std::string());
     _volumeName = geoOpsAddStringKnob(this, page, tr("Volume Name"), kGeoAttribFromMapParamVolumeName,
-                                      tr("For Volume: the name of the volume to sample. Empty samples the first float or vector volume."),
+                                      tr("For Volume: the name of a volume on the Geometry input, sampled across its X and Y bounds at middle depth. "
+                                         "Empty samples the first float or vector volume."),
                                       std::string());
     _uvAttribute = geoOpsAddStringKnob(this, page, tr("UV Attribute"), kGeoAttribFromMapParamUVAttribute,
                                        tr("For the UV lookup: the texture coordinates, read from the element, else from its vertices "
@@ -1042,9 +1044,9 @@ GeoAttribFromMap::initializeKnobs()
                                         tr("For Float: what of the colour the value is."), channels, (int)eGeoAttribFromMapChannelGreyscale);
     KnobDoublePtr influence = geoOpsAddDoubleKnob(this, colorGroup, tr("Color Influence"), kGeoAttribFromMapParamColorInfluence,
                                                   tr("For Greyscale: the weights of red, green and blue in the grey value."), 3, 0., 0., 1.);
-    influence->setDefaultValue(0.3, 0);
-    influence->setDefaultValue(0.59, 1);
-    influence->setDefaultValue(0.11, 2);
+    influence->setDefaultValue(0.299, 0);
+    influence->setDefaultValue(0.587, 1);
+    influence->setDefaultValue(0.114, 2);
     _colorInfluence = influence;
     _visualize = geoOpsAddBoolKnob(this, colorGroup, tr("Visualize"), kGeoAttribFromMapParamVisualize,
                                    tr("Also writes the sampled value to Cd, grey for Float, to see it in the viewer."), false);
@@ -1085,8 +1087,8 @@ GeoAttribFromMap::initializeKnobs()
     _filterType = geoOpsAddChoiceKnob(this, filterGroup, tr("Filter Type"), kGeoAttribFromMapParamFilterType,
                                       tr("How the pixels about the lookup are weighted."), filters, (int)eGeoAttribFromMapFilterBox);
     _filterWidth = geoOpsAddDoubleKnob(this, filterGroup, tr("Filter Width"), kGeoAttribFromMapParamFilterWidth,
-                                       tr("The width of the filter in pixels of the map. Widths below one pixel read as one, except for Box."),
-                                       1, 1., 0., 16.);
+                                       tr("The width of the filter in UV space, a fraction of the map (of each UDIM tile). It covers at least one pixel."),
+                                       1, 0.001, 0., 1.);
     std::vector<ChoiceOption> wraps;
     wraps.push_back(ChoiceOption("repeat", tr("Repeat").toStdString(), tr("The map tiles beyond 0 to 1.").toStdString()));
     wraps.push_back(ChoiceOption("streak", tr("Streak").toStdString(), tr("The map's edge pixels extend beyond 0 to 1.").toStdString()));

@@ -175,7 +175,7 @@ struct GeoAttribFromMapParams {
     std::array<double, 16> cameraWorldToFrame = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
     std::array<double, 4> outsideValue = { 0., 0., 0., 0. };
     GeoAttribFromMapColorChannelEnum colorChannel = eGeoAttribFromMapChannelGreyscale;
-    std::array<double, 3> colorInfluence = { 0.3, 0.59, 0.11 };
+    std::array<double, 3> colorInfluence = { 0.299, 0.587, 0.114 };
     bool visualize = false;
     bool doRemap = false;
     double colorScale = 1.;
@@ -184,8 +184,8 @@ struct GeoAttribFromMapParams {
     // The Remap Influence curve over 0 to 1; empty for the identity.
     std::function<double(double)> remapInfluence;
     GeoAttribFromMapFilterEnum filterType = eGeoAttribFromMapFilterBox;
-    // The filter's width in pixels.
-    double filterWidth = 1.;
+    // The filter's width in UV space, as a fraction of the map.
+    double filterWidth = 0.001;
     GeoAttribFromMapWrapEnum wrap = eGeoAttribFromMapWrapStreak;
     std::array<double, 4> borderColor = { 0., 0., 0., 0. };
     GeoAttribFromMapPromotionEnum vertexUVPromotion = eGeoAttribFromMapPromotionAverage;
@@ -198,7 +198,7 @@ struct GeoAttribFromMapParams {
 };
 
 /**
- * @brief The colour of texture at (u, v), filtered by filterType over filterWidth pixels and
+ * @brief The colour of texture at (u, v), filtered by filterType over filterWidth of the map (at least one pixel) and
  * wrapped per wrap; a pixel Decal reads outside the image is borderColor.
  **/
 std::array<double, 4> geoAttribFromMapSample(const GeoAttribFromMapTexture& texture,

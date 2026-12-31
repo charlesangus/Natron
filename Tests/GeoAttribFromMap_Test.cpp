@@ -239,7 +239,7 @@ TEST(GeoAttribFromMap, EveryFilterKeepsAConstantImageConstant)
     for (int f = (int)eGeoAttribFromMapFilterPoint; f <= (int)eGeoAttribFromMapFilterBlackman; ++f) {
         GeoAttribFromMapParams params;
         params.filterType = (GeoAttribFromMapFilterEnum)f;
-        params.filterWidth = 2.5;
+        params.filterWidth = 0.4;
         const std::array<double, 4> rgba = geoAttribFromMapSample(image, 0.37, 0.81, params);
         EXPECT_NEAR(0.2, rgba[0], 1e-6) << "filter " << f;
         EXPECT_NEAR(0.4, rgba[1], 1e-6) << "filter " << f;
@@ -270,7 +270,7 @@ TEST(GeoAttribFromMap, FloatReadsTheColorChannelOrTheInfluenceWeightedGrey)
 {
     GeoAttribFromMapParams params = floatParams();
     const std::array<double, 4> rgba = { 0.2, 0.4, 0.6, 0.8 };
-    EXPECT_NEAR(0.2 * 0.3 + 0.4 * 0.59 + 0.6 * 0.11, geoAttribFromMapValue(rgba, params)[0], 1e-12);
+    EXPECT_NEAR(0.2 * 0.299 + 0.4 * 0.587 + 0.6 * 0.114, geoAttribFromMapValue(rgba, params)[0], 1e-12);
     params.colorInfluence = { 0., 0., 1. };
     EXPECT_NEAR(0.6, geoAttribFromMapValue(rgba, params)[0], 1e-12);
     params.colorChannel = eGeoAttribFromMapChannelGreen;

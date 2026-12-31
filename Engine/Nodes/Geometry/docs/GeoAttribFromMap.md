@@ -15,7 +15,7 @@ GeoAttribFromMap writes an attribute on points or primitives from an image. Each
 - **File**: the image file **Texture Map**. **Reload** reads the file again, every UDIM tile included, after it changed on disk. **Texture Channel** names a layer of the file, as in `diffuse` for `diffuse.R`, `diffuse.G`, `diffuse.B` and `diffuse.A`; empty reads `R`, `G`, `B` and `A`, else the first channels of the file, one or two channels being grey and alpha. An empty **Texture Map** reads **Border Color** everywhere; a file that cannot be read, or that has no such layer, is an error.
 - **Image Input**: the image on the Image input, at its own format. An image with an infinite region of definition is an error: crop it first. Connecting the Image input picks this source.
 - **Color Attribute**: the `Cd` attribute the geometry already has. The lookup, filter and image transform do not apply; geometry without `Cd` is an error.
-- **Volume**: a float or vector VDB volume of the geometry, read across its X and Y bounds at its middle depth. **Volume Name** picks the volume; empty takes the first one.
+- **Volume**: a float or vector VDB volume of the geometry. **Volume Name** names a volume on the Geometry input, sampled across its X and Y bounds at middle depth; empty takes the first one.
 
 **UDIM Filename Expansion** reads one file per UDIM tile. Write the tile number in **Texture Map** as `<UDIM>` or `%(UDIM)d`. Tile 1001 covers uv 0 to 1, each unit of u adds 1 (up to ten tiles across) and each unit of v adds 10. A tile with no file reads **Border Color**. A name without a tile token reads the single file.
 
@@ -33,13 +33,13 @@ GeoAttribFromMap writes an attribute on points or primitives from an image. Each
 
 ## Filter Settings
 
-**Filter Type** is the filter that blends the pixels around each lookup: Point reads the nearest pixel, Box the pixels the footprint covers (a bilinear blend at the default width), and Bartlett, Gaussian, Catmull-Rom, Mitchell, Sinc, Hanning and Blackman weigh the pixels by their kernel. **Filter Width** is the footprint in pixels. Every filter is normalised, so a constant image reads its own value.
+**Filter Type** is the filter that blends the pixels around each lookup: Point reads the nearest pixel, Box the pixels the footprint covers (a bilinear blend at the default width), and Bartlett, Gaussian, Catmull-Rom, Mitchell, Sinc, Hanning and Blackman weigh the pixels by their kernel. **Filter Width** is the footprint in UV space, a fraction of the map (of each UDIM tile) that covers at least one pixel; the default is 0.001. Every filter is normalised, so a constant image reads its own value.
 
 **Wrap** decides what lookups outside 0 to 1 read: Repeat tiles the map, Streak extends its edge pixels, and Decal reads **Border Color**.
 
 ## Color Settings
 
-For Float, **Color Channel** picks the value: Red, Green, Blue or Alpha, or Greyscale, the sum of red, green and blue weighted by **Color Influence** (0.3, 0.59 and 0.11 by default).
+For Float, **Color Channel** picks the value: Red, Green, Blue or Alpha, or Greyscale, the sum of red, green and blue weighted by **Color Influence** (0.299, 0.587 and 0.114 by default).
 
 **Do Remap** turns on the remap of the value (for Vector, of each of red, green and blue). The value is clamped to 0 to 1, then **Contrast** pushes it away from mid grey (above 1) or towards it (below 1). **Contrast Rolloff** is where contrast reaches: 1 is everywhere, lower values keep it to a narrower band about mid grey that fades out towards black and white. For Float, the **Remap Influence** curve then maps the value to a new one. Last, **Color Scale** multiplies the result.
 

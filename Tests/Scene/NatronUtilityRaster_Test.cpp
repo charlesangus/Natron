@@ -2000,6 +2000,72 @@ GPU_TEST_F(NatronUtilityRasterPart4, DepthAndIdsKeptOnTheDeviceMatchThoseTakenIn
     }
 }
 
+// Every host read of a staging buffer the device wrote goes through an invalidate, so a non-coherent heap shows
+// the device's data: the tracer's results, the film, a pick plane and a wavefront tile each raise the count.
+GPU_TEST_F(NatronUtilityRasterPart4, UtilityReadbackInvalidates)
+{
+    UtilityScene scene;
+
+    cardAndCube(scene);
+    ASSERT_TRUE(_tracer->update(scene.snapshot(), 2));
+
+    const std::size_t count = 4;
+    const std::vector<float> originX = { -0.5f, 0.f, 0.5f, 1.f };
+    const std::vector<float> originY(count, 0.f), originZ(count, 12.f);
+    const std::vector<float> directionX(count, 0.f), directionY(count, 0.f), directionZ(count, -1.f);
+    const std::vector<float> tMin(count, 0.f), tMax(count, 100.f), times(count, 0.5f);
+    std::vector<float> t(count), u(count), v(count);
+    std::vector<std::uint32_t> geometry(count), instance(count), primitive(count);
+    Tracer::RayBatch rays;
+    Tracer::HitBatch hits;
+
+    rays.originX = originX.data();
+    rays.originY = originY.data();
+    rays.originZ = originZ.data();
+    rays.directionX = directionX.data();
+    rays.directionY = directionY.data();
+    rays.directionZ = directionZ.data();
+    rays.tMin = tMin.data();
+    rays.tMax = tMax.data();
+    rays.time = times.data();
+    rays.count = count;
+    hits.t = t.data();
+    hits.u = u.data();
+    hits.v = v.data();
+    hits.geometry = geometry.data();
+    hits.instance = instance.data();
+    hits.primitive = primitive.data();
+
+    std::uint64_t before = gpu::GpuBuffer::invalidateCountForTests();
+
+    _tracer->intersect(rays, hits);
+    EXPECT_GT(gpu::GpuBuffer::invalidateCountForTests(), before) << "the tracer's results";
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    const std::atomic<bool> stop(false);
+    WavefrontFrame frame = perspectiveFrame();
+
+    frame.raster = true;
+    frame.rasterSamples = 4;
+
+    AovFilm tiles;
+
+    before = gpu::GpuBuffer::invalidateCountForTests();
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), tiles, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    EXPECT_GT(gpu::GpuBuffer::invalidateCountForTests(), before) << "a wavefront tile";
+
+    DeviceFilm device;
+
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), device, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    ASSERT_TRUE(device.resolved);
+    before = gpu::GpuBuffer::invalidateCountForTests();
+    (void)device.read<float>(device.color);
+    EXPECT_GT(gpu::GpuBuffer::invalidateCountForTests(), before) << "the film";
+    before = gpu::GpuBuffer::invalidateCountForTests();
+    (void)device.read<float>(device.depth);
+    EXPECT_GT(gpu::GpuBuffer::invalidateCountForTests(), before) << "a pick plane";
+}
+
 // Frames whose depth and ids nobody maps read none of them back, and a later frame's mapped after them are its own.
 GPU_TEST_F(NatronUtilityRasterPart4, DepthAndIdsReadBackOnlyWhenMapped)
 {

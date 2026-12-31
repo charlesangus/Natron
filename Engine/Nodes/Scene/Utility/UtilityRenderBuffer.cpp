@@ -641,8 +641,13 @@ downloadFilm(const std::shared_ptr<UtilityDeviceFilm>& film,
     if (status) {
         status = context->submitAndWait();
     }
+    const void* mapped = nullptr;
+
     if (status) {
-        std::memcpy(out, staging.mapped(), bytes);
+        status = staging.mappedForRead(0, bytes, &mapped);
+    }
+    if (status) {
+        std::memcpy(out, mapped, bytes);
     }
 
     return status;
@@ -847,8 +852,13 @@ public:
         if (status) {
             status = context->submitAndWait();
         }
+        const void* mapped = nullptr;
+
         if (status) {
-            std::memcpy(out, staging.mapped(), bytes);
+            status = staging.mappedForRead(0, bytes, &mapped);
+        }
+        if (status) {
+            std::memcpy(out, mapped, bytes);
             ++gPickReadbacks;
         }
 
@@ -991,7 +1001,14 @@ UtilityDevicePicks::resolveIds(const std::function<std::uint32_t(std::int32_t pr
         return fail(status.message);
     }
 
-    const std::uint32_t* words = static_cast<const std::uint32_t*>(staging.mapped());
+    const void* mapped = nullptr;
+
+    status = staging.mappedForRead(0, countersBytes + entriesBytes, &mapped);
+    if (!status) {
+        return fail(status.message);
+    }
+
+    const std::uint32_t* words = static_cast<const std::uint32_t*>(mapped);
 
     if (words[1] != 0) {
         return fail("the frame shows more distinct prims than the GPU keeps");

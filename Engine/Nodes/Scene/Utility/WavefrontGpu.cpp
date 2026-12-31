@@ -2172,7 +2172,13 @@ WavefrontGpu::Implementation::readFlags(Recorder& rec,
     if (!rec.sync()) {
         return false;
     }
-    out = static_cast<const std::uint32_t*>(flagReadback.mapped());
+
+    const void* mapped = nullptr;
+
+    if (gpu::GpuStatus s = flagReadback.mappedForRead(0, words * sizeof(std::uint32_t), &mapped); !s) {
+        return fail("WavefrontGpu could not read back which rays go on", s);
+    }
+    out = static_cast<const std::uint32_t*>(mapped);
 
     return true;
 }
@@ -4348,10 +4354,17 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         return false;
     }
     deepest = 0;
-    for (std::uint32_t bounce = ran; bounce > 0; --bounce) {
-        if (static_cast<const std::uint32_t*>(flagReadback.mapped())[bounce - 1] != 0) {
-            deepest = bounce;
-            break;
+    if (ran > 0) {
+        const void* flagWords = nullptr;
+
+        if (gpu::GpuStatus s = flagReadback.mappedForRead(0, ran * sizeof(std::uint32_t), &flagWords); !s) {
+            return fail("WavefrontGpu could not read back the bounce flags", s);
+        }
+        for (std::uint32_t bounce = ran; bounce > 0; --bounce) {
+            if (static_cast<const std::uint32_t*>(flagWords)[bounce - 1] != 0) {
+                deepest = bounce;
+                break;
+            }
         }
     }
     if (deepBins) {
@@ -4359,7 +4372,13 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         const std::int64_t height = deepBins->height;
         const std::int64_t first = std::max<std::int64_t>(rect.x, 0);
         const std::int64_t last = std::min<std::int64_t>(std::int64_t(rect.x) + rect.width, width);
-        const auto* staging = static_cast<const unsigned char*>(deepDownload.mapped());
+        const void* deepWords = nullptr;
+
+        if (gpu::GpuStatus s = deepDownload.mappedForRead(0, deepBytes, &deepWords); !s) {
+            return fail("WavefrontGpu could not read the deep bins back", s);
+        }
+
+        const auto* staging = static_cast<const unsigned char*>(deepWords);
 
         for (int row = 0; row < rect.height; ++row) {
             const std::int64_t y = std::int64_t(rect.y) + row;
@@ -4379,21 +4398,49 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     WavefrontTile tile;
 
     tile.rect = rect;
-    tile.hitGeometry = static_cast<const std::uint32_t*>(readback.hitGeometry.mapped());
-    tile.weight = static_cast<const float*>(readback.weight.mapped());
+
+    // Every buffer the tile exposes is invalidated before the tile is built, so film.writeTile reads settled data.
+    const auto readable = [this](const gpu::GpuBuffer& buffer, VkDeviceSize bytes, const void*& out) {
+        if (gpu::GpuStatus s = buffer.mappedForRead(0, bytes, &out); !s) {
+            return fail("WavefrontGpu could not read a batch back", s);
+        }
+
+        return true;
+    };
+    const void* hitGeometry = nullptr;
+    const void* weight = nullptr;
+    const void* lightGroupPlane = nullptr;
+    const void* additive = nullptr;
+    std::array<const void*, kUtilityAovCount> planes {};
+
+    if (!readable(readback.hitGeometry, count * sizeof(std::uint32_t), hitGeometry) || !readable(readback.weight, count * sizeof(float), weight)) {
+        return false;
+    }
+    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
+        const UtilityAov aov = static_cast<UtilityAov>(index);
+
+        if (aovs.has(aov) && aov != UtilityAov::LightGroup && !readable(readback.planes[index], count * wavefrontTilePlaneBytes(aov), planes[index])) {
+            return false;
+        }
+    }
+    if (lightGroups > 0 && !readable(readback.lightGroups, count * lightGroups * utilityAovPixelBytes(UtilityAov::LightGroup), lightGroupPlane)) {
+        return false;
+    }
+    if (additivePlane && aovs.has(UtilityAov::Color) && !readable(readback.additive, count * 4 * sizeof(float), additive)) {
+        return false;
+    }
+
+    tile.hitGeometry = static_cast<const std::uint32_t*>(hitGeometry);
+    tile.weight = static_cast<const float*>(weight);
     for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
         const UtilityAov aov = static_cast<UtilityAov>(index);
 
         if (aovs.has(aov) && aov != UtilityAov::LightGroup) {
-            tile.setPlane(aov, readback.planes[index].mapped());
+            tile.setPlane(aov, planes[index]);
         }
     }
-    if (lightGroups > 0) {
-        tile.lightGroups = static_cast<const float*>(readback.lightGroups.mapped());
-    }
-    if (additivePlane && aovs.has(UtilityAov::Color)) {
-        tile.additiveColor = static_cast<const float*>(readback.additive.mapped());
-    }
+    tile.lightGroups = static_cast<const float*>(lightGroupPlane);
+    tile.additiveColor = static_cast<const float*>(additive);
     tile.background = wavefrontShowsBackground(frame, shadeTables);
 
     const utilityProfile::Scope timed(utilityProfile::Stage::WriteTile);
@@ -5043,8 +5090,14 @@ WavefrontGpu::texelsForTesting(std::vector<unsigned char>* texels) const
         || !ctx->submitAndWait(kSubmitTimeoutNs)) {
         return false;
     }
+
+    const void* mapped = nullptr;
+
+    if (!readback.mappedForRead(0, bytes, &mapped)) {
+        return false;
+    }
     texels->resize(bytes);
-    std::memcpy(texels->data(), readback.mapped(), bytes);
+    std::memcpy(texels->data(), mapped, bytes);
 
     return true;
 }

@@ -1819,10 +1819,25 @@ GpuTracer::Implementation::trace(Entry entry,
             return;
         }
 
-        const std::uint32_t* ids = static_cast<const std::uint32_t*>(idBuffer.mapped());
+        const std::size_t idWords = hits ? 3 * n : n;
+        const void* idsRaw = nullptr;
+        const void* valuesRaw = nullptr;
+
+        s = idBuffer.mappedForRead(0, idWords * sizeof(std::uint32_t), &idsRaw);
+        if (s && hits) {
+            s = valueBuffer.mappedForRead(0, 3 * n * sizeof(float), &valuesRaw);
+        }
+        if (!s) {
+            record(failure("GpuTracer could not read back its results", s));
+            missFrom(start);
+
+            return;
+        }
+
+        const std::uint32_t* ids = static_cast<const std::uint32_t*>(idsRaw);
 
         if (hits) {
-            const float* values = static_cast<const float*>(valueBuffer.mapped());
+            const float* values = static_cast<const float*>(valuesRaw);
 
             // The arrays follow the order of Kernels/UtilityTypes.slang.
             std::memcpy(hits->t + start, values, n * sizeof(float));

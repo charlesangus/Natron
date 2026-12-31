@@ -1277,8 +1277,10 @@ struct GpuTransfer::Impl {
             }
             GpuStatus s = dev.waitSemaphore(downTL, item.value, kWaitTimeoutNs);
             if (s) {
+                s = dev.check(vmaInvalidateAllocation(dev.allocator(), downSlots[item.slot].allocation, 0, item.bytes), "vmaInvalidateAllocation");
+            }
+            if (s) {
                 const VmaBuffer& slot = downSlots[item.slot];
-                vmaInvalidateAllocation(dev.allocator(), slot.allocation, 0, item.bytes);
                 const Clock::time_point cs = Clock::now();
                 const double work = copies.copy(item.dst, slot.mapped, item.bytes);
                 if (item.span) {

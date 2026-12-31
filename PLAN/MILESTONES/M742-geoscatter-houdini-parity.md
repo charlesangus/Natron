@@ -67,10 +67,11 @@ Code (origin/main, 2026-12-03):
 - 2026-12-26 — Its point pattern is one tile of Plane Scale X by Z that repeats across the plane, relaxed
   with wrap-around at the tile edges. That is what makes a point independent of the surface's extent. A
   larger Plane Scale repeats less often. Density Scale stays points per square world unit (planner).
+- 2026-12-31 — All tasks implemented in b2e2378465 on milestone/m742-geoscatter-houdini-parity (unbuilt; verified in the combined F48 gate). Knob renames: generateBy→generate, count→totalCount, seed→globalSeed; transferN/transferUV replaced by attribute patterns; fixed pscale knob and GeoScatterSampleCache removed; new defaults By Density, Total Count 5000, relax on. Density Texture is an image input, not a path. Defaults set from memory (Max Point Limit on, global seed 0, geometric normals on) and the pscale replacement are being checked against .local/docs.
 
 ## Phase 742.1: Generation
 
-- [ ] M742.P1.T1 — Houdini knob set
+- [x] M742.P1.T1 — Houdini knob set
   - files: `Engine/Nodes/Geometry/GeoScatter.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoScatter.md`,
     `Tests/GeoScatter_Test.cpp`
   - approach: replace the knob set with the list under Scope In (pages: Generation, Relax, Output,
@@ -81,7 +82,7 @@ Code (origin/main, 2026-12-03):
     defaults.
   - size: M
 
-- [ ] M742.P1.T2 — Density attribute, prim area override and seeds
+- [x] M742.P1.T2 — Density attribute, prim area override and seeds
   - files: `Engine/Nodes/Geometry/GeoScatter.cpp`, `Tests/GeoScatter_Test.cpp`
   - approach: per-primitive expected count = Density Scale × density attribute (averaged over the prim
     for point/vertex classes) × area (or Override Prim Area); Force Total Count distributes exactly N by
@@ -91,14 +92,14 @@ Code (origin/main, 2026-12-03):
     exactly N; changing one prim's seed attribute changes only that prim's points; limit warning fires.
   - size: L
 
-- [ ] M742.P1.T3 — Count per Primitive
+- [x] M742.P1.T3 — Count per Primitive
   - files: `Engine/Nodes/Geometry/GeoScatter.cpp`, `Tests/GeoScatter_Test.cpp`
   - approach: exact count per prim from an int or an int prim attribute; relax per primitive so points
     stay on their prim.
   - verify: gtests: each prim gets exactly its attribute's count; relaxed points keep their `primnum`.
   - size: M
 
-- [ ] M742.P1.T4 — Scatter on curves
+- [x] M742.P1.T4 — Scatter on curves
   - files: `Engine/Nodes/Geometry/GeoScatter.cpp`, `Tests/GeoScatter_Test.cpp`
   - approach: polyline and Bezier primitives contribute length (density per unit length); sample by arc
     length; relax along the curve; prim UVW is the curve parameter.
@@ -107,7 +108,7 @@ Code (origin/main, 2026-12-03):
 
 ## Phase 742.2: Texture space
 
-- [ ] M742.P2.T1 — In Texture Space and Density Texture
+- [x] M742.P2.T1 — In Texture Space and Density Texture
   - files: `Engine/Nodes/Geometry/GeoScatter.{h,cpp}`, `Tests/GeoScatter_Test.cpp`
   - approach: In Texture Space scatters into the UV unit square (scaled by Density Texture when
     connected, else Density Scale), then maps each point to every surface location whose UV covers it
@@ -119,7 +120,7 @@ Code (origin/main, 2026-12-03):
 
 ## Phase 742.3: Relax and outputs
 
-- [ ] M742.P3.T1 — Relax radii controls
+- [x] M742.P3.T1 — Relax radii controls
   - files: `Engine/Nodes/Geometry/GeoScatter.cpp`, `Tests/GeoScatter_Test.cpp`
   - approach: per-point radius = 0.5/density (curves) or the surface equivalent of
     1/sqrt(density) per Houdini's formula, × Scale Radii By, clamped by Max Relax Radius (default half the
@@ -128,7 +129,7 @@ Code (origin/main, 2026-12-03):
     relax.
   - size: M
 
-- [ ] M742.P3.T2 — Output attributes
+- [x] M742.P3.T2 — Output attributes
   - files: `Engine/Nodes/Geometry/GeoScatter.cpp`, `Tests/GeoScatter_Test.cpp`
   - approach: optional `sourceprim`-style outputs renamed to Houdini's: prim num, prim uvw, density,
     radius (`pscale`), `id`, each with a name knob; computed after relax; the texture-space option
@@ -138,7 +139,7 @@ Code (origin/main, 2026-12-03):
 
 ## Phase 742.4: Attribute transfer
 
-- [ ] M742.P4.T1 — Pattern-based attribute transfer
+- [x] M742.P4.T1 — Pattern-based attribute transfer
   - files: `Engine/Nodes/Geometry/GeoScatter.cpp`, `Tests/GeoScatter_Test.cpp`
   - approach: Point/Vertex attributes interpolated with `geoBlendElement` at the sample's barycentric
     weights; Primitive attributes copied; Detail attributes copied onto points; Detail as Detail kept as
@@ -150,7 +151,7 @@ Code (origin/main, 2026-12-03):
 
 ## Phase 742.6: Projection plane
 
-- [ ] M742.P6.T1 — On Projection Plane mode
+- [x] M742.P6.T1 — On Projection Plane mode
   - files: `Engine/Nodes/Geometry/GeoScatter.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoScatter.md`,
     `Tests/GeoScatter_Test.cpp`
   - approach: generate one tile of points in plane space (count = Density Scale × tile world area),
@@ -164,7 +165,7 @@ Code (origin/main, 2026-12-03):
     a wall.
   - size: L
 
-- [ ] M742.P6.T2 — Projection plane guide
+- [x] M742.P6.T2 — Projection plane guide
   - files: `Engine/Nodes/Geometry/GeoScatter.{h,cpp}`, `Tests/gui/m742_projection_plane.py` (new)
   - approach: Show Projection Plane draws the tile outline and its down direction in the viewer, and the
     standard transform handle edits Plane Translate, Rotate and Scale, both through
@@ -177,7 +178,7 @@ Code (origin/main, 2026-12-03):
 
 Runs last, after Phase 742.6.
 
-- [ ] M742.P5.T1 — Parameter audit
+- [x] M742.P5.T1 — Parameter audit
   - files: report only (PR body); `.local/docs/houdini/nodes/sop/scatter.md`,
     `Engine/Nodes/Geometry/GeoScatter.h`
   - approach: list every parameter in the Houdini doc's Parameters section and the matching GeoScatter

@@ -77,3 +77,7 @@
     - The fake-clock test must cover a heartbeat-only stats stream. Time a cold start of the heaviest MoonRay test scene before the 60 s default ships; this was read from code, not traced.
   - P2.T2: set `NATRON_DELEGATE_STARTUP_STALL_S=60` and `NATRON_DELEGATE_ENGINE_STALL_S=30` for the MoonRay ctest processes.
   - Added P2.T3: Lint fails if a re-pin drops the Watcher fix.
+- 2026-12-31 (M810.P2.T1): The stall logic moved to a new header, `Engine/Nodes/Scene/MoonRayStall.h`, so it can be unit-tested. The startup default is now 60 s, still overridable by `NATRON_DELEGATE_STARTUP_STALL_S`. "Loading scene" stays unbounded. The startup error now says the session "sent no frame within N s".
+  - The five `MoonRayStallTest` cases cover: a stats-less session stalls at 60 s; a heartbeat-only stats stream never stalls; the environment override works; "Loading scene" is unbounded; and the error wording.
+  - The end-to-end stuck-startup case was not added, because there is no fake delegate harness that never frames. It is covered by the unit tests plus M729's existing kill-the-render-process tests.
+  - The remote fast run passed `MoonRayStallTest` (5), `USDRenderMoonRayTest` (29) and `ProgressiveRenderTest` (44).

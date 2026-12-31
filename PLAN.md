@@ -1252,27 +1252,27 @@ future core work has solid ground to build on.
 | M1180 | Heavy Ctest Tier | done | - | natron-executor-8 | E2 |  |  | [M1180-heavy-ctest-tier.md](PLAN/MILESTONES/M1180-heavy-ctest-tier.md) |
 | M1181 | Debug Test Time Budget | doing | M1180 | natron-executor-8 | E2 |  |  | [M1181-debug-test-time-budget.md](PLAN/MILESTONES/M1181-debug-test-time-budget.md) |
 | M1182 | Dev Loop Remote Tier | done | - | natron-executor-8 | E2 |  |  | [M1182-dev-loop-remote-tier.md](PLAN/MILESTONES/M1182-dev-loop-remote-tier.md) |
-| M1183 | Release Ctest Summary Arguments | todo |  |  |  |  |  | [M1183-release-ctest-summary-arguments.md](PLAN/MILESTONES/M1183-release-ctest-summary-arguments.md) |
+| M1183 | Release Ctest Summary Arguments | todo | M1180 |  |  |  |  | [M1183-release-ctest-summary-arguments.md](PLAN/MILESTONES/M1183-release-ctest-summary-arguments.md) |
 | M1184 | Pinned Clang-Format In Dev Image | done | - | natron-executor-1 | E2 |  |  | [M1184-pinned-clang-format-in-dev-image.md](PLAN/MILESTONES/M1184-pinned-clang-format-in-dev-image.md) |
-| M1185 | Restore Dropped Cache Stress Tests | todo |  |  |  |  |  | [M1185-restore-dropped-cache-stress-tests.md](PLAN/MILESTONES/M1185-restore-dropped-cache-stress-tests.md) |
-| M1186 | Follow Layer Rename And Refresh | todo |  |  |  |  |  | [M1186-follow-layer-rename-and-refresh.md](PLAN/MILESTONES/M1186-follow-layer-rename-and-refresh.md) |
-| M1187 | Viewer Process Picker Without Re-Render | todo |  |  |  |  |  | [M1187-viewer-process-picker-without-re-render.md](PLAN/MILESTONES/M1187-viewer-process-picker-without-re-render.md) |
+| M1185 | Restore Dropped Cache Stress Tests | todo | M1151 |  |  |  |  | [M1185-restore-dropped-cache-stress-tests.md](PLAN/MILESTONES/M1185-restore-dropped-cache-stress-tests.md) |
+| M1186 | Follow Layer Rename And Refresh | todo | M453 |  |  |  |  | [M1186-follow-layer-rename-and-refresh.md](PLAN/MILESTONES/M1186-follow-layer-rename-and-refresh.md) |
+| M1187 | Viewer Process Picker Without Re-Render | todo | M1017 |  |  |  |  | [M1187-viewer-process-picker-without-re-render.md](PLAN/MILESTONES/M1187-viewer-process-picker-without-re-render.md) |
 | M1188 | Open Layer Scan Reset Crash | done | - | natron-executor-4 |  |  |  | [M1188-open-layer-scan-reset-crash.md](PLAN/MILESTONES/M1188-open-layer-scan-reset-crash.md) |
-| M1189 | Anamorphic LensFlare Starburst | todo |  |  |  |  |  | [M1189-anamorphic-lensflare-starburst.md](PLAN/MILESTONES/M1189-anamorphic-lensflare-starburst.md) |
-| M1190 | MoonRay Missing Dome Texture | todo |  |  |  |  |  | [M1190-moonray-missing-dome-texture.md](PLAN/MILESTONES/M1190-moonray-missing-dome-texture.md) |
+| M1189 | Anamorphic LensFlare Starburst | todo | M1151 |  |  |  |  | [M1189-anamorphic-lensflare-starburst.md](PLAN/MILESTONES/M1189-anamorphic-lensflare-starburst.md) |
+| M1190 | MoonRay Missing Dome Texture | todo | M1092 |  |  |  |  | [M1190-moonray-missing-dome-texture.md](PLAN/MILESTONES/M1190-moonray-missing-dome-texture.md) |
 | M1191 | Gate Flakes Round 6 | todo | - |  | E14 |  |  | [M1191-gate-flakes-round-6.md](PLAN/MILESTONES/M1191-gate-flakes-round-6.md) |
 | M1192 | Clang-Format Pin Single Source | done | - | natron-executor-1 | E2 |  |  | [M1192-clang-format-pin-single-source.md](PLAN/MILESTONES/M1192-clang-format-pin-single-source.md) |
-| M1193 | Baker Unnormalized Tangent Frame | todo |  |  |  |  |  | [M1193-baker-unnormalized-tangent-frame.md](PLAN/MILESTONES/M1193-baker-unnormalized-tangent-frame.md) |
-| M1195 | Reset Scan Waits On Loading Layer | todo |  |  |  |  |  | [M1195-reset-scan-waits-on-loading-layer.md](PLAN/MILESTONES/M1195-reset-scan-waits-on-loading-layer.md) |
-| M1196 | Python Input Reads Match Connect Checks | todo |  |  |  |  |  | [M1196-python-input-reads-match-connect-checks.md](PLAN/MILESTONES/M1196-python-input-reads-match-connect-checks.md) |
-| M1197 | Thumbnail Cancel Under Load | todo |  |  |  |  |  | [M1197-thumbnail-cancel-under-load.md](PLAN/MILESTONES/M1197-thumbnail-cancel-under-load.md) |
-| M1201 | Parallel EXR Write For Renders | todo |  |  |  |  |  | [M1201-parallel-exr-write-for-renders.md](PLAN/MILESTONES/M1201-parallel-exr-write-for-renders.md) |
-| M1202 | Stack Analyzer Skips Blocked Threads | todo |  |  |  |  |  | [M1202-stack-analyzer-skips-blocked-threads.md](PLAN/MILESTONES/M1202-stack-analyzer-skips-blocked-threads.md) |
-| M1203 | Shader Ball Geometry Settings UI Hang | todo |  |  |  |  |  | [M1203-shader-ball-geometry-settings-ui-hang.md](PLAN/MILESTONES/M1203-shader-ball-geometry-settings-ui-hang.md) |
+| M1193 | Baker Unnormalized Tangent Frame | todo | M671 |  |  |  |  | [M1193-baker-unnormalized-tangent-frame.md](PLAN/MILESTONES/M1193-baker-unnormalized-tangent-frame.md) |
+| M1195 | Reset Scan Waits On Loading Layer | todo | M1188 |  |  |  |  | [M1195-reset-scan-waits-on-loading-layer.md](PLAN/MILESTONES/M1195-reset-scan-waits-on-loading-layer.md) |
+| M1196 | Python Input Reads Match Connect Checks | todo | M663 |  |  |  |  | [M1196-python-input-reads-match-connect-checks.md](PLAN/MILESTONES/M1196-python-input-reads-match-connect-checks.md) |
+| M1197 | Thumbnail Cancel Under Load | todo | M1134 |  |  |  |  | [M1197-thumbnail-cancel-under-load.md](PLAN/MILESTONES/M1197-thumbnail-cancel-under-load.md) |
+| M1201 | Parallel EXR Write For Renders | todo | M663 |  |  |  |  | [M1201-parallel-exr-write-for-renders.md](PLAN/MILESTONES/M1201-parallel-exr-write-for-renders.md) |
+| M1202 | Stack Analyzer Skips Blocked Threads | todo | - |  |  |  |  | [M1202-stack-analyzer-skips-blocked-threads.md](PLAN/MILESTONES/M1202-stack-analyzer-skips-blocked-threads.md) |
+| M1203 | Shader Ball Geometry Settings UI Hang | todo | M972 |  |  |  |  | [M1203-shader-ball-geometry-settings-ui-hang.md](PLAN/MILESTONES/M1203-shader-ball-geometry-settings-ui-hang.md) |
 | M1194 | Fog Box In Cycles And MoonRay | todo | M760 |  | E9 |  |  | [M1194-fog-box-in-cycles-and-moonray.md](PLAN/MILESTONES/M1194-fog-box-in-cycles-and-moonray.md) |
-| M1198 | GeoMaskByGeometry Fast Winding Number | todo |  |  |  |  |  | [M1198-geomaskbygeometry-fast-winding-number.md](PLAN/MILESTONES/M1198-geomaskbygeometry-fast-winding-number.md) |
-| M1199 | GeoPrototypes Per-Row Group Pickers | todo |  |  |  |  |  | [M1199-geoprototypes-per-row-group-pickers.md](PLAN/MILESTONES/M1199-geoprototypes-per-row-group-pickers.md) |
-| M1200 | GeoAttribFromMap Camera Path Gtest | todo |  |  |  |  |  | [M1200-geoattribfrommap-camera-path-gtest.md](PLAN/MILESTONES/M1200-geoattribfrommap-camera-path-gtest.md) |
+| M1198 | GeoMaskByGeometry Fast Winding Number | todo | M1113 |  |  |  |  | [M1198-geomaskbygeometry-fast-winding-number.md](PLAN/MILESTONES/M1198-geomaskbygeometry-fast-winding-number.md) |
+| M1199 | GeoPrototypes Per-Row Group Pickers | todo | M1114 |  |  |  |  | [M1199-geoprototypes-per-row-group-pickers.md](PLAN/MILESTONES/M1199-geoprototypes-per-row-group-pickers.md) |
+| M1200 | GeoAttribFromMap Camera Path Gtest | todo | M794 |  |  |  |  | [M1200-geoattribfrommap-camera-path-gtest.md](PLAN/MILESTONES/M1200-geoattribfrommap-camera-path-gtest.md) |
 | M1204 | Cycles Holds Geometry Edits | doing | - | natron-executor-1 |  |  |  | [M1204-cycles-holds-geometry-edits.md](PLAN/MILESTONES/M1204-cycles-holds-geometry-edits.md) |
 
 # Epics

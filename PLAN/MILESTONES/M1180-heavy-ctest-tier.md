@@ -85,7 +85,7 @@ After the merge, file an `info` inbox entry asking `/cat-plan` to add a Context 
   - approach: M1184 - Pinned Clang-Format In Dev Image moved the clang-format entry from tools/ci/local/deps/pins-assets.json to pins-image.json. M1182 - Dev Loop Remote Tier's clang-format-check.sh still reads pins-assets.json and raises StopIteration, which breaks the Format job in checks.yml and remote-build.yml, plus `build.sh --quick`, for every branch based on current main. Point the lookup at the pin's new location, and keep `install` working where the image already ships the binary.
   - verify: `clang-format-check.sh version` prints 21.1.8; `install` and `diff <base> '' HEAD` run on the host with the wheel; the Lint run on the PR is green; a Tests-only quick run gets past its preflight.
 
-- [ ] M1180.P2.T5 — Let check-image-pins read the clang-format version the Format job now uses
+- [x] M1180.P2.T5 — Let check-image-pins read the clang-format version the Format job now uses
   - files: tools/ci/local/check-image-pins.sh
   - size: M
   - approach: M1184's check-image-pins.sh greps the clang-format version out of .github/workflows/checks.yml, but M1182 made checks.yml install through clang-format-check.sh, so the grep finds nothing and Lint fails on every branch with both. Compare pins-image.json against what the Format job really installs (clang-format-check.sh version, or drop the checks.yml leg if the job no longer carries its own version), keeping the drift check between the image and the pre-commit hook.

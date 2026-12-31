@@ -81,7 +81,7 @@ Added 2026-12-26 from a finding in M781 - Light Group Authoring. With no camera 
   - files: `Tests/gui/m628_textured_viewer.py` (~122-125)
   - approach: Delete the comment "The error from the render that ran before a camera existed stays…" and the `param(camera, "translate").set(0.0, 0.0, 10.5)` line. Leave the rest of the script unchanged.
   - verify: The script passes locally against the gate AppImage through `gui-local.sh`.
-  - size: S → haiku
+  - size: M → sonnet
 
 **Verification gate:** `USDRenderSettings_Test`, `USDRender_Test`, `USDComponentGeometryVariants_Test`, `USDComponentOutput_Test` and the save/load tests pass in ctest. `Tests/gui/m975_camera_topology.py` and `Tests/gui/m628_textured_viewer.py` pass in the remote gate with `--gui` (ctest alone doesn't prove a knob-driven refresh). The Feature's UAT for F56 - Delegate Render Fixes adds: build USDSphere → USDRenderSettings → USDRender, add a camera, and see the error clear with no other edit; then replace the camera and see it clear again.
 
@@ -90,3 +90,4 @@ Added 2026-12-26 from a finding in M781 - Light Group Authoring. With no camera 
 - 2026-12-30 — An automatic camera pick follows the stage (user): when the automatically picked camera vanishes, USDRenderSettings picks the new first camera. A camera the user picked stays picked, and the error names it.
 - 2026-12-30 — Keep this work in M975 rather than a standalone milestone (user): it ships with F56 - Delegate Render Fixes.
 - 2026-12-30 — Fix at the shared `SceneMenuRefresh` apply path rather than per node: the same async index-0 pick without an evaluate exists in USDRenderSettings and in both USDComponent variant menus.
+- 2026-12-31 (natron-executor-7) — Started off feature/f56 2b9abf2ab1. Phase 975.3 waits for F38 - Scene Authoring And Lighting to land (product authoring is still on its branch); P1, P2 and P4 go first. P4.T2 resized to M (test file).

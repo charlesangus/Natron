@@ -50,7 +50,7 @@ The audit must have a row for each, re-checked against the live guide at audit t
 
 ## Phase 479.2: Close the MISSING rows
 
-- [ ] M479.P2.T1 — "Deakinizer"-style creative look
+- [x] M479.P2.T1 — "Deakinizer"-style creative look
   - files: `Engine/Nodes/Filter/LensCreativeKnobs.cpp`, its tests (the existing creative-look tests), `Documentation/` page listing the looks
   - approach: Add one entry to the `creativeLook` table beside `soapBubble`, `creamy` and the others, with a neutral id and label (no person or product name): a clean, modern, low-character cinematic bokeh (soft even discs, minimal fringing and rim, gentle cat-eye). Find the reference look's description first (WebSearch; the reference site is unreachable from this host) and match its intent from that description. Add a test that selecting it sets the expected creative knob values, as the existing looks' tests do.
   - verify: the creative-look tests pass on the remote gate; the look appears in the showcase (`Tests/gui/m479_showcase.py` looks section).
@@ -76,3 +76,4 @@ The audit must have a row for each, re-checked against the live guide at audit t
 - 2026-11-16 — **The audit is a report, never in the repo (user):** the same rule as Nuke.
 - 2026-11-16 — **Layers, glitter and the rain-on-glass layer are out (user).**
 - 2026-12-31 — **Audit rulings (user):** Not applicable: Input Encoding, Blend Back, Soften Internal Cutoff, Sample Softness, Dither, Dither Amount, Highlight Detail, Highlight Quality (scene-linear pipeline, exactly rasterised kernels). Ruled out: Highlight View, Opening, Depth Cut. Build the "Deakinizer" look (M479.P2.T1). Kino-Plasmat 100/2 and Goerz Primoplan: accept the NS-R9 and NS-R10 reconstructions instead of the patent scans (M479.P2.T2, P2.T3).
+- 2026-12-31 — P1.T2 showcase script de45454586, P2.T1 look 383e51e2ea (milestone/m479-lens-bokeh-parity-audit): the reference look is described only secondhand (clear centre, smeared periphery), so it shipped as "Smeared Edges" (astigmatism 0.5, field curvature 0.4), distinct from Swirl Edges' coma.

@@ -237,10 +237,12 @@ try:
     def target(v, point, wanted):
         """Double-clicks point under the Select tool; True when the target becomes wanted. The target
         is cleared first, so one left from an earlier step cannot pass for this one, and the Select
-        tool keeps the press off any handle already drawn."""
+        tool keeps the press off any handle already drawn. A single click first leaves the prim at
+        point selected alone, as a double click inside a multi-selection targets all of it."""
         key(v, Qt.Key_Q)
         QMetaObject.invokeMethod(v, "clearEditTarget")
         QApplication.processEvents()
+        click(v, point)
         double_click(v, point)
         ok = yield ("until", lambda: edit_target(view()) == sorted(wanted), POLL_TIMEOUT_S)
         yield settle()
@@ -257,6 +259,8 @@ try:
         yield settle()
 
         # Where the card, the box and empty space are drawn, with single clicks of the Select tool.
+        # The Viewer the graph starts with may be selected, which no click made.
+        app.clearSelection()
         sx = max(1, v.width() // GRID_COLUMNS)
         sy = max(1, v.height() // GRID_ROWS)
         hits = {CARD: [], BOX: [], "": []}

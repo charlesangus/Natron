@@ -17,9 +17,10 @@ Checks:
     drag edits that node rather than adding another; Undo twice removes it and reconnects the
     Viewer to Merge.
   - Replace mode, behind a USDEditTransform Shadow (pattern /Rig/Key, between Merge and the
-    Viewer): it discards Key's transform, so a double click on the light selects and opens Shadow,
-    and the drag writes Shadow's translate, leaves Key alone and adds no node; one Undo restores
-    Shadow. In Append mode a new double click selects Key again and the drag writes Key.
+    Viewer, its translate the light's world position): it discards Key's transform, so a double
+    click on the light selects and opens Shadow, and the drag writes Shadow's translate, leaves Key
+    alone and adds no node; one Undo restores Shadow. With Shadow's translate zeroed, in Append
+    mode a new double click selects Key again and the drag writes Key.
 
 Screenshots: scene-target-owner.png, scene-target-edit-node.png, scene-target-replace.png (full
 window), each with a _viewer.png crop of the scene view.
@@ -339,6 +340,13 @@ try:
         app.clearSelection()
         shadow.getParam("primPattern").setValue(LIGHT)
         shadow.getParam("mode").setValue(MODE_REPLACE)
+        # Replace mode drops Rig's turn and Key's translate, so with no translate of its own Shadow
+        # would put the light at the origin, inside the box, whose faces hide its guide from a
+        # click. Shadow places it where Key and Rig did.
+        key_at = values(light_translate)
+        turn = math.radians(RIG_ANGLE)
+        shadow.getParam("translate").set(key_at[0] * math.cos(turn) + key_at[2] * math.sin(turn), key_at[1],
+                                         key_at[2] * math.cos(turn) - key_at[0] * math.sin(turn))
         require(shadow.connectInput(0, merge), "connect Merge into Shadow")
         if viewer.getInput(0) is not None:
             viewer.disconnectInput(0)
@@ -362,6 +370,8 @@ try:
         check(edit_undo(), "Edit > Undo is enabled after the drag")
         check(values(shadow_translate) == shadow_before, "one Undo restores Shadow's translate exactly")
         ok = yield from wait_scene()
+        shadow.getParam("translate").set(0.0, 0.0, 0.0)
+        shadow_before = values(shadow_translate)
         shadow.getParam("mode").setValue(MODE_APPEND)
         app.clearSelection()
         ok = yield from wait_scene()

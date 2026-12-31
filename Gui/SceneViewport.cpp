@@ -23889,7 +23889,6 @@ SceneViewport::refreshSelectedNodeTargets()
     if (_imp->editTargetActive) {
         std::vector<std::string> targetPaths;
         std::vector<NodeWPtr> targetNodes;
-        bool allEditTransform = bool(editTransform);
         for (std::size_t i = 0; i < _imp->editTargetPaths.size(); ++i) {
             const NodePtr owner = _imp->editTargetOwners[i].lock();
             bool locked = _imp->editTargetLocked[i];
@@ -23898,7 +23897,6 @@ SceneViewport::refreshSelectedNodeTargets()
                     locked = cached.targets[j].status == eSceneNodeTargetLocked;
                 }
             }
-            allEditTransform = allEditTransform && (owner == editTransform);
             if (locked) {
                 continue;
             }
@@ -23909,9 +23907,9 @@ SceneViewport::refreshSelectedNodeTargets()
             targetNodes.push_back(ownerWrites ? owner : NodePtr());
         }
         _imp->renderer.setEditTarget(targetPaths, targetNodes);
-        if (!allEditTransform) {
-            editTransform.reset();
-        }
+        // The target's own handles keep the detached, pivot-move and Edited pivot state an op's
+        // handles have no part in, even when the selected USDEditTransform places every prim.
+        editTransform.reset();
     } else {
         _imp->renderer.clearEditTarget();
     }

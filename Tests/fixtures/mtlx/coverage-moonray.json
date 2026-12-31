@@ -54,7 +54,6 @@
     "ND_geompropvalueuniform_filename": "MoonRay shader attributes take a string or a filename as a value, never from a connection",
     "ND_geompropvalueuniform_string": "MoonRay shader attributes take a string or a filename as a value, never from a connection",
     "ND_gooch_shade": "its nodegraph needs viewdirection, which MoonRay has no shader for",
-    "ND_heighttonormal_vector3": "convolution: MoonRay maps cannot sample their neighbours",
     "ND_ifequal_boolean": "MoonRay has no integer or boolean map shader for it",
     "ND_ifequal_booleanB": "MoonRay has no integer or boolean map shader for it",
     "ND_ifequal_booleanI": "MoonRay has no integer or boolean map shader for it",

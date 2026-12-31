@@ -29,6 +29,8 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -373,10 +375,22 @@ TEST(MtlxMoonRayBackend, NormalMapFeedsTheMaterialsNormalMap)
     const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
     ASSERT_NE(nullptr, converter);
     EXPECT_EQ("RgbToNormalMap", converter->nodeDef);
-    const MtlxNode* colour = upstreamOf(translation, *converter, "input");
+    // MoonRay reads an RgbToNormalMap's colour as a render-space normal, so the tangent-space
+    // colour reaches it decoded by MoonRay's normalmap, whose default bitangent is dPds x N: the
+    // negative green scale turns it into MaterialX's N x dPds.
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_vector2", decoder->nodeDef);
+    ASSERT_EQ(1u, decoder->parameters.count("scale"));
+    EXPECT_EQ(GfVec2f(1.f, -1.f), decoder->parameters.at("scale").value.Get<GfVec2f>());
+    EXPECT_EQ(0u, decoder->connections.count("normal"));
+    EXPECT_EQ(0u, decoder->connections.count("tangent"));
+    EXPECT_EQ(0u, decoder->connections.count("bitangent"));
+    const MtlxNode* colour = upstreamOf(translation, *decoder, "in");
     ASSERT_NE(nullptr, colour);
     EXPECT_EQ("ND_noise3d_vector3", colour->nodeDef);
     EXPECT_EQ(0, countNodes(translation, "ND_normalmap_float"));
+    EXPECT_EQ(1, countNodes(translation, "ND_normalmap_vector2"));
     for (const MtlxApproximation& approximation : translation.approximations) {
         EXPECT_NE("normal", approximation.input);
     }
@@ -398,10 +412,14 @@ TEST(MtlxMoonRayBackend, OpenPbrGeometryNormalMapFeedsTheMaterialsNormalMap)
     const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
     ASSERT_NE(nullptr, converter);
     EXPECT_EQ("RgbToNormalMap", converter->nodeDef);
-    const MtlxNode* colour = upstreamOf(translation, *converter, "input");
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_vector2", decoder->nodeDef);
+    const MtlxNode* colour = upstreamOf(translation, *decoder, "in");
     ASSERT_NE(nullptr, colour);
     EXPECT_EQ("ND_noise3d_vector3", colour->nodeDef);
     EXPECT_EQ(0, countNodes(translation, "ND_normalmap_float"));
+    EXPECT_EQ(1, countNodes(translation, "ND_normalmap_vector2"));
     EXPECT_EQ(nullptr, upstreamOf(translation, *material, "independent_clearcoat_normal"));
     for (const MtlxApproximation& approximation : translation.approximations) {
         EXPECT_NE("geometry_normal", approximation.input);
@@ -450,6 +468,12 @@ TEST(MtlxMoonRayBackend, ScaledNormalMapIsNotedAsApproximate)
     ASSERT_NE(nullptr, material);
     ASSERT_EQ(1u, material->parameters.count("input_normal_dial"));
     EXPECT_EQ(0.5f, material->parameters.at("input_normal_dial").value.Get<float>());
+    const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
+    ASSERT_NE(nullptr, converter);
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    ASSERT_EQ(1u, decoder->parameters.count("scale"));
+    EXPECT_EQ(GfVec2f(1.f, -1.f), decoder->parameters.at("scale").value.Get<GfVec2f>()) << "the scale is applied twice";
 }
 
 TEST(MtlxMoonRayBackend, UnevenVector2NormalMapScaleIsNotedAndAveraged)
@@ -1022,4 +1046,477 @@ TEST(MtlxMoonRayBackend, TransformMatrixVector2M3KeepsTheTranslationRow)
     const MtlxTranslation missing = translateWith(missingNetwork, without);
     EXPECT_FALSE(missing.translated());
     EXPECT_TRUE(hasDetail(missing, "MoonRay computes this node with ND_transformmatrix_vector3, which is not installed")) << describe(missing);
+}
+
+namespace {
+std::set<std::string>
+heightClasses()
+{
+    return withClasses({ "ND_add_vector2", "ND_subtract_float", "ND_combine3_vector3", "ND_multiply_vector3", "ND_normalize_vector3",
+                         "ND_multiply_vector3FA", "ND_add_vector3FA", "ND_constant_vector3" });
+}
+
+const float kUnreadStep = 1.f / 2048.f;
+
+// An image no file stands behind, so the step is the default one.
+void
+addHeightImage(HdMaterialNetwork2& network)
+{
+    addNode(network, "Tex", "ND_image_color3").parameters[TfToken("file")] = VtValue(SdfAssetPath("tex/height.exr", "/missing/tex/height.exr"));
+    addNode(network, "Pick", "ND_extract_color3").parameters[TfToken("index")] = VtValue(0);
+    connect(network, "Tex", "out", "Pick", "in");
+}
+
+std::vector<GfVec3f>
+slopeFactors(const MtlxTranslation& translation)
+{
+    std::vector<GfVec3f> factors;
+    for (const auto& node : translation.network.nodes) {
+        const auto in2 = node.second.parameters.find("in2");
+        if (node.second.nodeDef == "ND_multiply_vector3" && in2 != node.second.parameters.end() && in2->second.value.IsHolding<GfVec3f>()) {
+            factors.push_back(in2->second.value.UncheckedGet<GfVec3f>());
+        }
+    }
+    return factors;
+}
+
+bool
+notedAsApproximate(const MtlxTranslation& translation,
+                   const std::string& input)
+{
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        if (approximation.input == input) {
+            return true;
+        }
+    }
+    return false;
+}
+} // anon namespace
+
+TEST(MtlxMoonRayBackend, HeightFromAnImageCopiesOnlyItsUvDrivenNodes)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addHeightImage(network);
+    addNode(network, "Gain", "ND_constant_float").parameters[TfToken("value")] = VtValue(2.f);
+    addNode(network, "Boost", "ND_multiply_float");
+    addNode(network, "Height", "ND_heighttonormal_vector3").parameters[TfToken("scale")] = VtValue(0.5f);
+    addNode(network, "Bumps", "ND_normalmap_float");
+    connect(network, "Pick", "out", "Boost", "in1");
+    connect(network, "Gain", "out", "Boost", "in2");
+    connect(network, "Boost", "out", "Height", "in");
+    connect(network, "Height", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Surface", "normal");
+
+    const MtlxTranslation translation = translateWith(network, heightClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(3, countNodes(translation, "ND_image_color3"));
+    EXPECT_EQ(3, countNodes(translation, "ND_extract_color3"));
+    EXPECT_EQ(3, countNodes(translation, "ND_multiply_float"));
+    EXPECT_EQ(1, countNodes(translation, "ND_constant_float"));
+    EXPECT_EQ(1, countNodes(translation, "ND_texcoord_vector2"));
+    EXPECT_EQ(2, countNodes(translation, "ND_add_vector2"));
+    EXPECT_EQ(2, countNodes(translation, "ND_subtract_float"));
+
+    std::string gain;
+    std::set<std::string> steps;
+    std::set<std::pair<float, float>> offsets;
+    for (const auto& node : translation.network.nodes) {
+        if (node.second.nodeDef == "ND_constant_float") {
+            gain = node.first;
+        }
+        if (node.second.nodeDef != "ND_add_vector2") {
+            continue;
+        }
+        steps.insert(node.first);
+        const MtlxNode* flip = upstreamOf(translation, node.second, "in1");
+        ASSERT_NE(nullptr, flip);
+        EXPECT_EQ("ND_multiply_vector2", flip->nodeDef) << "the step is not added after the (1, -1) multiply";
+        ASSERT_EQ(1u, node.second.parameters.count("in2"));
+        const GfVec2f offset = node.second.parameters.at("in2").value.Get<GfVec2f>();
+        offsets.insert(std::make_pair(offset[0], offset[1]));
+    }
+    EXPECT_EQ((std::set<std::pair<float, float>> { { kUnreadStep, 0.f }, { 0.f, kUnreadStep } }), offsets);
+
+    int shiftedImages = 0;
+    for (const auto& node : translation.network.nodes) {
+        if (node.second.nodeDef == "ND_image_color3") {
+            const auto texcoord = node.second.connections.find("texcoord");
+            ASSERT_NE(node.second.connections.end(), texcoord) << node.first;
+            shiftedImages += steps.count(texcoord->second.node) ? 1 : 0;
+        }
+        if (node.second.nodeDef == "ND_multiply_float") {
+            const auto in2 = node.second.connections.find("in2");
+            ASSERT_NE(node.second.connections.end(), in2) << node.first;
+            EXPECT_EQ(gain, in2->second.node) << "the unshifted constant is not shared";
+        }
+    }
+    EXPECT_EQ(2, shiftedImages);
+
+    const float k = -0.5f / (16.f * kUnreadStep);
+    EXPECT_EQ((std::vector<GfVec3f> { GfVec3f(k, k, 1.f) }), slopeFactors(translation));
+    const MtlxNode* material = materialOf(translation);
+    ASSERT_NE(nullptr, material);
+    const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
+    ASSERT_NE(nullptr, converter);
+    EXPECT_EQ("RgbToNormalMap", converter->nodeDef);
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_vector2", decoder->nodeDef);
+    const MtlxNode* encoded = upstreamOf(translation, *decoder, "in");
+    ASSERT_NE(nullptr, encoded);
+    EXPECT_EQ("ND_add_vector3FA", encoded->nodeDef);
+    EXPECT_EQ(0u, material->parameters.count("input_normal_dial"));
+}
+
+TEST(MtlxMoonRayBackend, ConstantHeightAddsNoNodes)
+{
+    HdMaterialNetwork2 flat = surfaceNetwork();
+    addNode(flat, "Bumps", "ND_normalmap_float");
+    connect(flat, "Bumps", "out", "Surface", "normal");
+    const MtlxTranslation baseline = translateWith(flat, heightClasses());
+    ASSERT_TRUE(baseline.translated()) << describe(baseline);
+
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Level", "ND_constant_float").parameters[TfToken("value")] = VtValue(0.3f);
+    addNode(network, "Height", "ND_heighttonormal_vector3");
+    addNode(network, "Bumps", "ND_normalmap_float").parameters[TfToken("scale")] = VtValue(2.f);
+    connect(network, "Level", "out", "Height", "in");
+    connect(network, "Height", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Surface", "normal");
+
+    const MtlxTranslation translation = translateWith(network, heightClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(baseline.network.nodes.size(), translation.network.nodes.size());
+    EXPECT_EQ(0, countNodes(translation, "ND_constant_vector3"));
+    EXPECT_EQ(0, countNodes(translation, "ND_add_vector2"));
+    EXPECT_FALSE(notedAsApproximate(translation, "normal"));
+    const MtlxNode* material = materialOf(translation);
+    ASSERT_NE(nullptr, material);
+    EXPECT_EQ(0u, material->parameters.count("input_normal_dial"));
+    const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
+    ASSERT_NE(nullptr, converter);
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    ASSERT_EQ(1u, decoder->parameters.count("in"));
+    EXPECT_EQ(GfVec3f(0.5f, 0.5f, 1.f), decoder->parameters.at("in").value.Get<GfVec3f>());
+}
+
+TEST(MtlxMoonRayBackend, HeightFromNoiseOnPositionIsUnsupported)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Noise", "ND_noise3d_float");
+    addNode(network, "Height", "ND_heighttonormal_vector3");
+    addNode(network, "Bumps", "ND_normalmap_float");
+    connect(network, "Noise", "out", "Height", "in");
+    connect(network, "Height", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Surface", "normal");
+
+    const MtlxTranslation translation = translateWith(network, heightClasses());
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(hasDetail(translation, kMtlxMoonRayHeightFromUVs)) << describe(translation);
+}
+
+TEST(MtlxMoonRayBackend, HeightReadingOtherUvsThanItsTexcoordIsUnsupported)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addHeightImage(network);
+    addNode(network, "Second", "ND_texcoord_vector2").parameters[TfToken("index")] = VtValue(1);
+    addNode(network, "Height", "ND_heighttonormal_vector3");
+    addNode(network, "Bumps", "ND_normalmap_float");
+    connect(network, "Pick", "out", "Height", "in");
+    connect(network, "Second", "out", "Height", "texcoord");
+    connect(network, "Height", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Surface", "normal");
+
+    const MtlxTranslation translation = translateWith(network, heightClasses());
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(hasDetail(translation, "MoonRay computes heighttonormal only from a height that reads the UVs of its texcoord input"))
+        << describe(translation);
+}
+
+std::set<std::string>
+geompropHeightClasses()
+{
+    std::set<std::string> classes = heightClasses();
+    classes.insert("ND_geompropvalue_vector2");
+    return classes;
+}
+
+HdMaterialNetwork2
+heightOverGeomprop(const std::string& primvar)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addHeightImage(network);
+    addNode(network, "Uv", "ND_geompropvalue_vector2").parameters[TfToken("geomprop")] = VtValue(primvar);
+    addNode(network, "Height", "ND_heighttonormal_vector3");
+    addNode(network, "Bumps", "ND_normalmap_float");
+    connect(network, "Uv", "out", "Tex", "texcoord");
+    connect(network, "Uv", "out", "Height", "texcoord");
+    connect(network, "Pick", "out", "Height", "in");
+    connect(network, "Height", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Surface", "normal");
+    return network;
+}
+
+TEST(MtlxMoonRayBackend, HeightOverTheStPrimvarIsTheTexcoordUvSet)
+{
+    HdMaterialNetwork2 network = heightOverGeomprop("st");
+    const MtlxTranslation translation = translateWith(network, geompropHeightClasses());
+
+    EXPECT_TRUE(translation.translated()) << describe(translation);
+}
+
+TEST(MtlxMoonRayBackend, HeightOverAnotherVector2PrimvarIsUnsupported)
+{
+    HdMaterialNetwork2 network = heightOverGeomprop("bumpiness");
+    const MtlxTranslation translation = translateWith(network, geompropHeightClasses());
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(hasDetail(translation, kMtlxMoonRayHeightFromUVs)) << describe(translation);
+}
+
+TEST(MtlxMoonRayBackend, NormalMapScaleFoldsIntoTheHeightSlope)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addHeightImage(network);
+    addNode(network, "Height", "ND_heighttonormal_vector3").parameters[TfToken("scale")] = VtValue(0.5f);
+    addNode(network, "Bumps", "ND_normalmap_float").parameters[TfToken("scale")] = VtValue(-3.f);
+    connect(network, "Pick", "out", "Height", "in");
+    connect(network, "Height", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Surface", "normal");
+
+    const MtlxTranslation translation = translateWith(network, heightClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_FALSE(notedAsApproximate(translation, "normal"));
+    const MtlxNode* material = materialOf(translation);
+    ASSERT_NE(nullptr, material);
+    EXPECT_EQ(0u, material->parameters.count("input_normal_dial"));
+    const float k = 3.f * 0.5f / (16.f * kUnreadStep);
+    EXPECT_EQ((std::vector<GfVec3f> { GfVec3f(k, k, 1.f) }), slopeFactors(translation));
+    EXPECT_EQ(1, countNodes(translation, "ND_normalize_vector3"));
+}
+
+TEST(MtlxMoonRayBackend, TwoHeightToNormalsKeepTheirOwnCopies)
+{
+    const auto build = []() {
+        HdMaterialNetwork2 network = surfaceNetwork();
+        addHeightImage(network);
+        addNode(network, "Fine", "ND_heighttonormal_vector3");
+        addNode(network, "Coarse", "ND_heighttonormal_vector3").parameters[TfToken("scale")] = VtValue(2.f);
+        addNode(network, "Bumps", "ND_normalmap_float");
+        addNode(network, "Lean", "ND_extract_vector3").parameters[TfToken("index")] = VtValue(0);
+        connect(network, "Pick", "out", "Fine", "in");
+        connect(network, "Pick", "out", "Coarse", "in");
+        connect(network, "Fine", "out", "Bumps", "in");
+        connect(network, "Bumps", "out", "Surface", "normal");
+        connect(network, "Coarse", "out", "Lean", "in");
+        connect(network, "Lean", "out", "Surface", "specular_roughness");
+        return network;
+    };
+    HdMaterialNetwork2 network = build();
+
+    const MtlxTranslation translation = translateWith(network, heightClasses());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(5, countNodes(translation, "ND_image_color3"));
+    EXPECT_EQ(4, countNodes(translation, "ND_add_vector2"));
+    EXPECT_EQ(2, countNodes(translation, "ND_normalize_vector3"));
+    const float k = -1.f / (16.f * kUnreadStep);
+    std::vector<GfVec3f> factors = slopeFactors(translation);
+    ASSERT_EQ(2u, factors.size());
+    EXPECT_TRUE((factors[0] == GfVec3f(k, k, 1.f) && factors[1] == GfVec3f(2.f * k, 2.f * k, 1.f))
+                || (factors[1] == GfVec3f(k, k, 1.f) && factors[0] == GfVec3f(2.f * k, 2.f * k, 1.f)));
+
+    HdMaterialNetwork2 again = build();
+    const MtlxTranslation repeated = translateWith(again, heightClasses());
+    ASSERT_TRUE(repeated.translated()) << describe(repeated);
+    std::vector<std::string> names;
+    std::vector<std::string> repeatedNames;
+    for (const auto& node : translation.network.nodes) {
+        names.push_back(node.first);
+    }
+    for (const auto& node : repeated.network.nodes) {
+        repeatedNames.push_back(node.first);
+    }
+    EXPECT_EQ(names, repeatedNames);
+}
+
+namespace {
+// A normalmap read by an extract on specular_roughness, so no surface normal input takes it.
+HdMaterialNode2&
+addExtractedNormalMap(HdMaterialNetwork2& network,
+                      const std::string& nodeDef)
+{
+    addNode(network, "Noise", "ND_noise3d_vector3");
+    HdMaterialNode2& map = addNode(network, "Bumps", nodeDef);
+    addNode(network, "Pick", "ND_extract_vector3");
+    connect(network, "Noise", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Pick", "in");
+    connect(network, "Pick", "out", "Surface", "specular_roughness");
+    return map;
+}
+
+const MtlxNode*
+extractedDecoder(const MtlxTranslation& translation)
+{
+    const MtlxNode* material = materialOf(translation);
+    if (!material) {
+        return nullptr;
+    }
+    const MtlxNode* pick = upstreamOf(translation, *material, "roughness");
+    return pick ? upstreamOf(translation, *pick, "in") : nullptr;
+}
+} // anon namespace
+
+TEST(MtlxMoonRayBackend, NormalMapReadByAnotherNodeNegatesItsGreenScale)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addExtractedNormalMap(network, "ND_normalmap_float");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* decoder = extractedDecoder(translation);
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_vector2", decoder->nodeDef);
+    ASSERT_EQ(1u, decoder->parameters.count("scale"));
+    EXPECT_EQ(GfVec2f(1.f, -1.f), decoder->parameters.at("scale").value.Get<GfVec2f>());
+    EXPECT_EQ(0u, decoder->connections.count("bitangent"));
+    const MtlxNode* colour = upstreamOf(translation, *decoder, "in");
+    ASSERT_NE(nullptr, colour);
+    EXPECT_EQ("ND_noise3d_vector3", colour->nodeDef);
+    EXPECT_EQ(0, countNodes(translation, "ND_normalmap_float"));
+    EXPECT_EQ(0, countNodes(translation, "RgbToNormalMap"));
+}
+
+TEST(MtlxMoonRayBackend, NormalMapFloatScaleBecomesAVector2WithYNegated)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addExtractedNormalMap(network, "ND_normalmap_float").parameters[TfToken("scale")] = VtValue(0.5f);
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* decoder = extractedDecoder(translation);
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_vector2", decoder->nodeDef);
+    ASSERT_EQ(1u, decoder->parameters.count("scale"));
+    EXPECT_EQ(GfVec2f(0.5f, -0.5f), decoder->parameters.at("scale").value.Get<GfVec2f>());
+}
+
+TEST(MtlxMoonRayBackend, NormalMapVector2ScaleHasItsYNegated)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addExtractedNormalMap(network, "ND_normalmap_vector2").parameters[TfToken("scale")] = VtValue(GfVec2f(2.f, 0.5f));
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* decoder = extractedDecoder(translation);
+    ASSERT_NE(nullptr, decoder);
+    ASSERT_EQ(1u, decoder->parameters.count("scale"));
+    EXPECT_EQ(GfVec2f(2.f, -0.5f), decoder->parameters.at("scale").value.Get<GfVec2f>());
+}
+
+TEST(MtlxMoonRayBackend, ConnectedNormalMapFloatScaleIsMultipliedByOneMinusOne)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addExtractedNormalMap(network, "ND_normalmap_float");
+    addNode(network, "Amount", "ND_geompropvalue_float").parameters[TfToken("geomprop")] = VtValue(std::string("bumpiness"));
+    connect(network, "Amount", "out", "Bumps", "scale");
+
+    const MtlxTranslation translation = translateWith(network, withClasses({ "ND_multiply_vector2FA" }));
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* decoder = extractedDecoder(translation);
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_vector2", decoder->nodeDef);
+    EXPECT_EQ(0u, decoder->parameters.count("scale"));
+    const MtlxNode* flip = upstreamOf(translation, *decoder, "scale");
+    ASSERT_NE(nullptr, flip);
+    EXPECT_EQ("ND_multiply_vector2FA", flip->nodeDef);
+    ASSERT_EQ(1u, flip->parameters.count("in1"));
+    EXPECT_EQ(GfVec2f(1.f, -1.f), flip->parameters.at("in1").value.Get<GfVec2f>());
+    const MtlxNode* amount = upstreamOf(translation, *flip, "in2");
+    ASSERT_NE(nullptr, amount);
+    EXPECT_EQ("ND_geompropvalue_float", amount->nodeDef);
+}
+
+TEST(MtlxMoonRayBackend, ConnectedNormalMapVector2ScaleIsMultipliedByOneMinusOne)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addExtractedNormalMap(network, "ND_normalmap_vector2");
+    addNode(network, "Amount", "ND_geompropvalue_vector2").parameters[TfToken("geomprop")] = VtValue(std::string("bumpiness"));
+    connect(network, "Amount", "out", "Bumps", "scale");
+
+    const MtlxTranslation translation = translateWith(network, withClasses({ "ND_geompropvalue_vector2" }));
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* decoder = extractedDecoder(translation);
+    ASSERT_NE(nullptr, decoder);
+    const MtlxNode* flip = upstreamOf(translation, *decoder, "scale");
+    ASSERT_NE(nullptr, flip);
+    EXPECT_EQ("ND_multiply_vector2", flip->nodeDef);
+    ASSERT_EQ(1u, flip->parameters.count("in2"));
+    EXPECT_EQ(GfVec2f(1.f, -1.f), flip->parameters.at("in2").value.Get<GfVec2f>());
+    const MtlxNode* amount = upstreamOf(translation, *flip, "in1");
+    ASSERT_NE(nullptr, amount);
+    EXPECT_EQ("ND_geompropvalue_vector2", amount->nodeDef);
+}
+
+TEST(MtlxMoonRayBackend, ConnectedNormalMapScaleWithoutAVector2MultiplyIsLeftUnflippedAndApproximate)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addExtractedNormalMap(network, "ND_normalmap_float");
+    addNode(network, "Amount", "ND_geompropvalue_float").parameters[TfToken("geomprop")] = VtValue(std::string("bumpiness"));
+    connect(network, "Amount", "out", "Bumps", "scale");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(0, countNodes(translation, "ND_multiply_vector2FA"));
+    const MtlxNode* decoder = extractedDecoder(translation);
+    ASSERT_NE(nullptr, decoder);
+    const MtlxNode* amount = upstreamOf(translation, *decoder, "scale");
+    ASSERT_NE(nullptr, amount);
+    EXPECT_EQ("ND_geompropvalue_float", amount->nodeDef);
+    bool noted = false;
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        noted = noted || (approximation.nodeDef == "ND_normalmap_float" && approximation.input == "scale");
+    }
+    EXPECT_TRUE(noted);
+}
+
+TEST(MtlxMoonRayBackend, ConnectedNormalMapScaleOnTheSurfaceNormalLeavesTheDecoderAtOneMinusOne)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Noise", "ND_noise3d_vector3");
+    addNode(network, "Bumps", "ND_normalmap_float");
+    addNode(network, "Amount", "ND_geompropvalue_float").parameters[TfToken("geomprop")] = VtValue(std::string("bumpiness"));
+    connect(network, "Noise", "out", "Bumps", "in");
+    connect(network, "Amount", "out", "Bumps", "scale");
+    connect(network, "Bumps", "out", "Surface", "normal");
+
+    const MtlxTranslation translation = translateWith(network, withClasses({ "ND_multiply_vector2FA" }));
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_TRUE(notedAsApproximate(translation, "normal"));
+    const MtlxNode* material = materialOf(translation);
+    ASSERT_NE(nullptr, material);
+    EXPECT_EQ(0u, material->parameters.count("input_normal_dial"));
+    const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
+    ASSERT_NE(nullptr, converter);
+    const MtlxNode* decoder = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, decoder);
+    EXPECT_EQ("ND_normalmap_vector2", decoder->nodeDef);
+    EXPECT_EQ(0u, decoder->connections.count("scale"));
+    ASSERT_EQ(1u, decoder->parameters.count("scale"));
+    EXPECT_EQ(GfVec2f(1.f, -1.f), decoder->parameters.at("scale").value.Get<GfVec2f>());
+    EXPECT_EQ(1, countNodes(translation, "ND_normalmap_vector2"));
+    EXPECT_EQ(0, countNodes(translation, "ND_multiply_vector2FA"));
 }

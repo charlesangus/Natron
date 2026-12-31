@@ -38,7 +38,6 @@
     "ND_flake3d": "flake procedurals have no Cycles node",
     "ND_geompropvalueuniform_filename": "string and filename values have no Cycles socket",
     "ND_geompropvalueuniform_string": "string and filename values have no Cycles socket",
-    "ND_heighttonormal_vector3": "Cycles has no convolution in shaders",
     "ND_ifequal_matrix33": "matrices have no Cycles socket",
     "ND_ifequal_matrix33B": "matrices have no Cycles socket",
     "ND_ifequal_matrix33I": "matrices have no Cycles socket",
@@ -78,5 +77,11 @@
     "ND_transpose_matrix33": "matrices have no Cycles socket",
     "ND_transpose_matrix44": "matrices have no Cycles socket",
     "ND_volumematerial": "shader-typed values have no mapping; terminals are routed by the core"
+  },
+  "conditional": {
+    "ND_heighttonormal_vector3": {
+      "condition": "translates only when read by a normalmap, which builds one Bump node from its height",
+      "readBy": ["ND_normalmap_float", "ND_normalmap_vector2"]
+    }
   }
 }

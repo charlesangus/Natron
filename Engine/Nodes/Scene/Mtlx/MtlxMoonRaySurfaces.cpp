@@ -583,8 +583,8 @@ public:
 
     // MoonRay's shading normals are NormalMap scene objects bound to input_normal and
     // independent_clearcoat_normal, which a Map cannot stand in for, so a normalmap node feeding
-    // the surface's normal input hands its colour to an RgbToNormalMap instead. Returns whether
-    // the input was taken that way.
+    // the surface's normal input hands its decoded normal to an RgbToNormalMap instead. Returns
+    // whether the input was taken that way.
     bool bindNormalMap(const char* input,
                        const char* attribute = "input_normal",
                        const char* dial = "input_normal_dial")
@@ -598,35 +598,53 @@ public:
         if (!map || map->nodeDef.compare(0, 13, "ND_normalmap_") != 0) {
             return false;
         }
+        static const char* const kDecoder = "ND_normalmap_vector2";
+        if (!_classes.count(kDecoder)) {
+            if (_missing.empty()) {
+                _missing = kDecoder;
+            }
+            _normalMapped.insert(input);
+            return true;
+        }
+        // MoonRay takes what a NormalMap returns as a render-space normal, so the tangent-space
+        // colour goes through MoonRay's own normalmap first, which decodes it against the shading
+        // normal and dPds. With no bitangent bound, that decoder's bitangent is dPds x N, where
+        // MaterialX's is N x dPds, so its scale of (1, -1) mirrors the green axis back. Its scale
+        // is otherwise 1 because the dial below carries the scale.
+        MtlxNode decoder;
+        decoder.nodeDef = kDecoder;
+        decoder.category = "normalmap";
+        decoder.type = "vector3";
+        const auto colour = map->connections.find("in");
+        const auto value = map->parameters.find("in");
+        if (colour != map->connections.end()) {
+            decoder.connections["in"] = colour->second;
+        } else if (value != map->parameters.end()) {
+            decoder.parameters["in"] = MtlxParameter { value->second.value, "vector3", value->second.colorSpace };
+        }
+        for (const char* dropped : { "normal", "tangent", "bitangent" }) {
+            if (map->connections.count(dropped) && !map->defaulted.count(dropped)) {
+                e.approximate(input);
+            }
+        }
+        decoder.parameters["scale"] = MtlxParameter { VtValue(GfVec2f(1.f, -1.f)), "vector2", std::string() };
         MtlxNode converter;
         converter.nodeDef = "RgbToNormalMap";
         converter.category = "RgbToNormalMap";
         converter.type = "vector3";
-        const auto colour = map->connections.find("in");
-        if (colour != map->connections.end()) {
-            converter.connections["input"] = colour->second;
-        } else {
-            const auto value = map->parameters.find("in");
-            if (value != map->parameters.end()) {
-                converter.parameters["input"] = MtlxParameter { value->second.value, "color3", value->second.colorSpace };
-            }
-        }
+        converter.connections["input"] = MtlxConnection { e.addNode(std::string(input) + "_decode", std::move(decoder)), "out" };
         // The dial is one strength for both tangent axes, so a vector2 scale with unequal
-        // components takes their mean.
+        // components takes their mean. The normalmap expansion has already negated the y of the
+        // scale, so it is negated back here.
         float scale = 1.f;
         bool uneven = false;
         const auto amount = map->parameters.find("scale");
         if (map->connections.count("scale")) {
             e.approximate(input);
-        } else if (amount != map->parameters.end()) {
-            const VtValue& v = amount->second.value;
-            if (v.IsHolding<float>()) {
-                scale = v.UncheckedGet<float>();
-            } else if (v.IsHolding<GfVec2f>()) {
-                const GfVec2f& axes = v.UncheckedGet<GfVec2f>();
-                scale = 0.5f * (axes[0] + axes[1]);
-                uneven = axes[0] != axes[1];
-            }
+        } else if (amount != map->parameters.end() && amount->second.value.IsHolding<GfVec2f>()) {
+            const GfVec2f& axes = amount->second.value.UncheckedGet<GfVec2f>();
+            scale = 0.5f * (axes[0] - axes[1]);
+            uneven = axes[0] != -axes[1];
         }
         if (uneven) {
             e.approximate(input);

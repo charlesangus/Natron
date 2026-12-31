@@ -99,11 +99,13 @@ MtlxFrameScope::current()
     return activeFrameScope->_frame;
 }
 
-MtlxExpansion::MtlxExpansion(std::string name, MtlxNode source, MtlxNetwork& network, std::set<std::string>& usedNames)
+MtlxExpansion::MtlxExpansion(std::string name, MtlxNode source, MtlxNetwork& network, std::set<std::string>& usedNames,
+                             std::map<std::string, MtlxConnection>* shared)
     : _name(std::move(name))
     , _source(std::move(source))
     , _network(network)
     , _usedNames(usedNames)
+    , _shared(shared)
 {
 }
 
@@ -128,6 +130,24 @@ MtlxExpansion::nativeNode(const std::string& name) const
 {
     const auto it = _network.nodes.find(name);
     return it == _network.nodes.end() ? nullptr : &it->second;
+}
+
+const MtlxConnection*
+MtlxExpansion::shared(const std::string& key) const
+{
+    if (!_shared) {
+        return nullptr;
+    }
+    const auto it = _shared->find(key);
+    return it == _shared->end() ? nullptr : &it->second;
+}
+
+void
+MtlxExpansion::share(const std::string& key, const MtlxConnection& connection)
+{
+    if (_shared) {
+        (*_shared)[key] = connection;
+    }
 }
 
 void

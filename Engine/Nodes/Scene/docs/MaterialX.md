@@ -155,7 +155,7 @@ Cycles has nothing to move, and the displacement only tilts the shading as a bum
 to magenta (see Magenta fallback). The list is the one in
 `Tests/fixtures/mtlx/coverage-cycles.json`.
 
-- Cycles has no convolution in shaders: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`, `ND_heighttonormal_vector3`.
+- Cycles has no convolution in shaders: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`.
 - OSL-only closure; Cycles takes no OSL shader nodes from MaterialX: `ND_osl_set_ci`.
 - Builds a material node; shader-typed values have no mapping and terminals are routed by the core: `ND_lama_surface`.
 - Built on ND_layer_vdf: no Cycles node layers volume closures: `ND_lama_dielectric`, `ND_lama_generalized_schlick`.
@@ -167,6 +167,22 @@ to magenta (see Magenta fallback). The list is the one in
 - Shader-typed values have no mapping; terminals are routed by the core: `ND_dot_lightshader`, `ND_surfacematerial`, `ND_volumematerial`.
 - String and filename values have no Cycles socket: `ND_UsdPrimvarReader_filename`, `ND_UsdPrimvarReader_string`, `ND_constant_filename`, `ND_constant_string`, `ND_dot_filename`, `ND_dot_string`, `ND_geompropvalueuniform_filename`, `ND_geompropvalueuniform_string`.
 - Flake procedurals have no Cycles node: `ND_flake2d`, `ND_flake3d`.
+
+**Translated only in a pairing.** The `conditional` object of the same file lists a node that
+translates only under a condition. `ND_heighttonormal_vector3` translates only when a
+`normalmap` reads it (`ND_normalmap_float` or `ND_normalmap_vector2`); read by anything else, or
+by a terminal, the material falls back. Cycles cannot sample a height's neighbours, so the pair
+becomes one Bump node, and `ND_bump_vector3`, which is that pair, takes the same form:
+
+- The Bump's distance is the product of `scale`, the normalmap's scale, 1/16 (the fixed factor
+  of MaterialX's height to normal) and the world length of one UV unit. That length is measured
+  at render time with two probe Bump nodes, one per UV axis, and shared by every Bump of the
+  material with the same texcoord and normal. Stretched or skewed UVs get the geometric mean.
+- Without UVs, or with constant ones, one world unit stands in for the UV unit.
+- A connected `tangent` or `bitangent` is ignored: the Bump builds its frame from the surface.
+  The Bump's own filtering stands in for MaterialX's Sobel filter.
+- A vector2 normalmap reading it must have equal constant scales, while a float normalmap's scale may be connected; a height of constant value, or a scale
+  of 0, gives the surface's normal.
 
 **Differences that stay.** These differ from MaterialX in a translated material, and are known:
 
@@ -246,7 +262,13 @@ from closures.
   transforms.
 - **Expansions:** MoonRay maps have one output, so `separate2`, `separate3` and `separate4` become
   one `extract` per connected output. `dot` nodes are removed and their links joined, and an
-  unconnected `dot` becomes a constant of its type. `normalmap` feeds the material's normal input;
+  unconnected `dot` becomes a constant of its type. Every `normalmap` runs as MoonRay's vector2
+  `normalmap` with the y of its scale negated, since that shader's default bitangent is dPds × N,
+  the mirror of MaterialX's N × dPds: a float scale s becomes (s, −s), a vector2 scale (x, y)
+  becomes (x, −y), and a connected scale goes through a multiply by (1, −1). One feeding a
+  surface's normal input reaches the material through an `RgbToNormalMap`, after that decoder,
+  run at a scale of (1, −1), has turned the tangent-space colour into a render-space normal,
+  which is what MoonRay's normal maps hand the material;
   on `open_pbr_surface`, one on `geometry_coat_normal` feeds the clearcoat's own normal.
   MoonRay's `switch` stops at `in5`, so a constant `which` that selects `in6` to `in10` has that
   input moved to `in1`. The worley `style` input is dropped at its default, the distance style,
@@ -277,6 +299,12 @@ from closures.
   without scattering or attenuating, so the volume shows the fallback colour too.
 - **Textures:** an `image` or `tiledimage` node reads a `natron://` live texture as it reads a
   file, and pointing it at another source re-renders the material.
+- **Height to normal:** `heighttonormal` is computed by forward differences over shifted copies of
+  the UV-driven part of the height, one texel apart. The step is read from the image header, and is
+  1/2048 for a live, UDIM or unreadable image. The height must come from UVs, so a height built
+  from position, from noise with no UV input or from a primvar that is not UV cannot be translated.
+  It costs up to three times the height's texture reads. On indirect diffuse and glossy bounces
+  the bump is noisier, since those use closest-texel lookups.
 
 **Not translated.** These nodes have no MoonRay mapping, so a material using one falls back to
 magenta (see Magenta fallback). The list is the one in
@@ -284,7 +312,7 @@ magenta (see Magenta fallback). The list is the one in
 
 - Build a material node; shader-typed values have no mapping and terminals are routed by the core: `ND_lama_surface`, `ND_surfacematerial`, `ND_volumematerial`.
 - MoonRay has no closure shaders; only the lama lobes a DwaBaseMaterial stands for translate: `ND_add_bsdf`, `ND_add_edf`, `ND_add_vdf`, `ND_burley_diffuse_bsdf`, `ND_chiang_hair_absorption_from_color`, `ND_chiang_hair_bsdf`, `ND_chiang_hair_roughness`, `ND_conductor_bsdf`, `ND_conical_edf`, `ND_deon_hair_absorption_from_melanin`, `ND_dielectric_bsdf`, `ND_generalized_schlick_bsdf`, `ND_generalized_schlick_edf`, `ND_layer_bsdf`, `ND_layer_vdf`, `ND_measured_edf`, `ND_mix_bsdf`, `ND_mix_edf`, `ND_mix_vdf`, `ND_multiply_bsdfC`, `ND_multiply_bsdfF`, `ND_multiply_edfC`, `ND_multiply_vdfC`, `ND_oren_nayar_diffuse_bsdf`, `ND_sheen_bsdf`, `ND_subsurface_bsdf`, `ND_translucent_bsdf`.
-- Convolution; MoonRay maps cannot sample their neighbours: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`, `ND_heighttonormal_vector3`.
+- Convolution; MoonRay maps cannot sample their neighbours: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`.
 - DwaBaseMaterial's iridescence is an artistic hue ramp, not a thin film: `ND_lama_iridescence`.
 - DwaBaseMaterial's specular has no generalized Schlick reflectance curve: `ND_lama_generalized_schlick`.
 - Flake procedurals have no MoonRay shader: `ND_flake2d`, `ND_flake3d`.

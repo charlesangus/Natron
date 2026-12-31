@@ -1298,6 +1298,293 @@ TEST(MtlxCyclesFidelity, NormalMapOfAnAllZeroInputIsTheBaseNormal)
     }
 }
 
+namespace {
+HdMaterialConnection2
+wire(const char* node)
+{
+    return HdMaterialConnection2 { SdfPath(std::string("/Mat/") + node), TfToken("out") };
+}
+
+// The pattern Blender's MaterialX export writes for a bump: an image's height through
+// heighttonormal (/Mat/Height) into a normalmap per surface input, each named after its input.
+HdMaterialNetwork2
+heightNetwork(const std::vector<std::string>& surfaceInputs,
+              const std::map<std::string, VtValue>& heightValues = { { "scale", VtValue(0.01f) } },
+              bool imageHeight = true)
+{
+    HdMaterialNetwork2 network;
+    if (imageHeight) {
+        HdMaterialNode2 image;
+        image.nodeTypeId = TfToken("ND_image_float");
+        image.parameters[TfToken("file")] = VtValue(SdfAssetPath(kTexture));
+        network.nodes[SdfPath("/Mat/Image")] = image;
+    }
+    HdMaterialNode2 height;
+    height.nodeTypeId = TfToken("ND_heighttonormal_vector3");
+    for (const auto& value : heightValues) {
+        height.parameters[TfToken(value.first)] = value.second;
+    }
+    if (imageHeight) {
+        height.inputConnections[TfToken("in")] = { wire("Image") };
+    }
+    network.nodes[SdfPath("/Mat/Height")] = height;
+    HdMaterialNode2 surface;
+    surface.nodeTypeId = TfToken("ND_standard_surface_surfaceshader");
+    for (const std::string& input : surfaceInputs) {
+        HdMaterialNode2 map;
+        map.nodeTypeId = TfToken("ND_normalmap_float");
+        map.inputConnections[TfToken("in")] = { wire("Height") };
+        network.nodes[SdfPath("/Mat/Map_" + input)] = map;
+        surface.inputConnections[TfToken(input)] = { HdMaterialConnection2 { SdfPath("/Mat/Map_" + input), TfToken("out") } };
+    }
+    network.nodes[SdfPath("/Mat/Surface")] = surface;
+    network.terminals[TfToken("surface")] = wire("Surface");
+    return network;
+}
+
+MtlxTranslation
+translateNetwork(HdMaterialNetwork2& network)
+{
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+    return MtlxTranslator(*mtlxCyclesBackend(), MtlxLibrary::standard()).translate(&networkInterface);
+}
+
+float
+floatParameterOf(const MtlxNode& node,
+                 const char* name,
+                 float fallback)
+{
+    const auto it = node.parameters.find(name);
+    return it != node.parameters.end() && it->second.value.IsHolding<float>() ? it->second.value.UncheckedGet<float>() : fallback;
+}
+
+// The Bump nodes that bend the surface, as against the UV-unit probes, whose distance is a constant 1.
+std::vector<const MtlxNode*>
+mainBumpsOf(const MtlxTranslation& translation)
+{
+    std::vector<const MtlxNode*> found;
+    for (const MtlxNode* node : nodesOf(translation, "cycles_bump")) {
+        if (node->connections.count("distance")) {
+            found.push_back(node);
+        }
+    }
+    return found;
+}
+
+int
+probeBumpsOf(const MtlxTranslation& translation)
+{
+    int count = 0;
+    for (const MtlxNode* node : nodesOf(translation, "cycles_bump")) {
+        count += !node->connections.count("distance") && floatParameterOf(*node, "distance", 0.f) == 1.f && node->connections.count("height") ? 1 : 0;
+    }
+    return count;
+}
+
+const MtlxNode*
+sourceOf(const MtlxTranslation& translation,
+         const MtlxNode& node,
+         const char* input)
+{
+    const auto connection = node.connections.find(input);
+    if (connection == node.connections.end()) {
+        return nullptr;
+    }
+    const auto found = translation.network.nodes.find(connection->second.node);
+    return found == translation.network.nodes.end() ? nullptr : &found->second;
+}
+} // anon namespace
+
+TEST(MtlxCyclesFidelity, HeightToNormalIntoANormalMapIsOneBumpScaledByTheMeasuredUvUnit)
+{
+    HdMaterialNetwork2 network = heightNetwork({ "normal" });
+    const MtlxTranslation translation = translateNetwork(network);
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(0, countNodes(translation, "cycles_normal_map"));
+    EXPECT_EQ(0, countNodes(translation, "cycles_natron_height_to_normal"));
+    EXPECT_EQ(3, countNodes(translation, "cycles_bump"));
+    EXPECT_EQ(2, probeBumpsOf(translation));
+    EXPECT_EQ(1, countMath(translation, "inversesqrt"));
+
+    const std::vector<const MtlxNode*> bumps = mainBumpsOf(translation);
+    ASSERT_EQ(1u, bumps.size());
+    const MtlxNode& bump = *bumps.front();
+    EXPECT_EQ(1.f, floatParameterOf(bump, "strength", 0.f));
+    const MtlxNode* height = sourceOf(translation, bump, "height");
+    ASSERT_TRUE(height != nullptr);
+    EXPECT_EQ("cycles_separate_xyz", height->nodeDef);
+    const MtlxNode* texture = sourceOf(translation, *height, "vector");
+    ASSERT_TRUE(texture != nullptr);
+    EXPECT_EQ("cycles_image_texture", texture->nodeDef);
+    const MtlxNode* distance = sourceOf(translation, bump, "distance");
+    ASSERT_TRUE(distance != nullptr);
+    EXPECT_EQ("cycles_math", distance->nodeDef);
+    EXPECT_EQ("multiply", stringParameterOf(*distance, "math_type"));
+    // scale 0.01, normalmap scale 1, over MaterialX's factor of 16, times the measured UV unit.
+    EXPECT_NEAR(6.25e-4f, floatParameterOf(*distance, "value1", 0.f), 1e-9f);
+    const MtlxNode* unit = sourceOf(translation, *distance, "value2");
+    ASSERT_TRUE(unit != nullptr);
+    EXPECT_EQ("multiply_add", stringParameterOf(*unit, "math_type"));
+
+    const MtlxNode* principled = principledOf(translation);
+    ASSERT_TRUE(principled != nullptr);
+    EXPECT_EQ(&bump, sourceOf(translation, *principled, "normal"));
+
+    bool noted = false;
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        noted = noted || (approximation.nodeDef == "ND_normalmap_float" && approximation.input == "in");
+    }
+    EXPECT_TRUE(noted);
+}
+
+TEST(MtlxCyclesFidelity, HeightToNormalOnANormalMapsBasisInputIsRefused)
+{
+    HdMaterialNetwork2 network = heightNetwork({ "normal" });
+    network.nodes[SdfPath("/Mat/Map_normal")].inputConnections[TfToken("tangent")] = { wire("Height") };
+    const MtlxTranslation translation = translateNetwork(network);
+    EXPECT_FALSE(translation.translated());
+    bool reported = false;
+    for (const MtlxUntranslatable& u : translation.untranslatable) {
+        reported = reported || (u.nodeDef == "ND_heighttonormal_vector3" && u.detail.find("normalmap") != std::string::npos);
+    }
+    EXPECT_TRUE(reported) << describe(translation);
+}
+
+TEST(MtlxCyclesFidelity, NegativeHeightToNormalScaleBendsTheOtherWay)
+{
+    HdMaterialNetwork2 network = heightNetwork({ "normal" }, { { "scale", VtValue(-0.02f) } });
+    const MtlxTranslation translation = translateNetwork(network);
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const std::vector<const MtlxNode*> bumps = mainBumpsOf(translation);
+    ASSERT_EQ(1u, bumps.size());
+    const MtlxNode* distance = sourceOf(translation, *bumps.front(), "distance");
+    ASSERT_TRUE(distance != nullptr);
+    EXPECT_NEAR(-1.25e-3f, floatParameterOf(*distance, "value1", 0.f), 1e-9f);
+}
+
+TEST(MtlxCyclesFidelity, EachNormalMapReadingOneHeightToNormalGetsItsOwnBumpAndSharesTheProbe)
+{
+    HdMaterialNetwork2 network = heightNetwork({ "normal", "coat_normal" });
+    const MtlxTranslation translation = translateNetwork(network);
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(0, countNodes(translation, "cycles_normal_map"));
+    EXPECT_EQ(2u, mainBumpsOf(translation).size());
+    EXPECT_EQ(2, probeBumpsOf(translation));
+    EXPECT_EQ(1, countMath(translation, "inversesqrt"));
+    const MtlxNode* principled = principledOf(translation);
+    ASSERT_TRUE(principled != nullptr);
+    const MtlxNode* base = sourceOf(translation, *principled, "normal");
+    const MtlxNode* coat = sourceOf(translation, *principled, "coat_normal");
+    ASSERT_TRUE(base != nullptr && coat != nullptr);
+    EXPECT_EQ("cycles_bump", base->nodeDef);
+    EXPECT_EQ("cycles_bump", coat->nodeDef);
+    EXPECT_NE(base, coat);
+}
+
+namespace {
+// An image height through an ND_bump into the surface's normal input, besides any heighttonormal
+// pairing heightNetwork() adds for the inputs named.
+HdMaterialNetwork2
+bumpNetwork(float scale,
+            const std::vector<std::string>& pairedInputs = {})
+{
+    HdMaterialNetwork2 network = heightNetwork(pairedInputs);
+    HdMaterialNode2 bump;
+    bump.nodeTypeId = TfToken("ND_bump_vector3");
+    bump.parameters[TfToken("scale")] = VtValue(scale);
+    bump.inputConnections[TfToken("height")] = { wire("Image") };
+    network.nodes[SdfPath("/Mat/Bump")] = bump;
+    network.nodes[SdfPath("/Mat/Surface")].inputConnections[TfToken("normal")] = { wire("Bump") };
+    return network;
+}
+} // anon namespace
+
+TEST(MtlxCyclesFidelity, BumpIsScaledByTheMeasuredUvUnitLikeMaterialX)
+{
+    HdMaterialNetwork2 network = bumpNetwork(0.01f);
+    const MtlxTranslation translation = translateNetwork(network);
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(3, countNodes(translation, "cycles_bump"));
+    EXPECT_EQ(2, probeBumpsOf(translation));
+    const std::vector<const MtlxNode*> bumps = mainBumpsOf(translation);
+    ASSERT_EQ(1u, bumps.size());
+    EXPECT_EQ(1.f, floatParameterOf(*bumps.front(), "strength", 0.f));
+    const MtlxNode* distance = sourceOf(translation, *bumps.front(), "distance");
+    ASSERT_TRUE(distance != nullptr);
+    EXPECT_EQ("multiply", stringParameterOf(*distance, "math_type"));
+    EXPECT_NEAR(6.25e-4f, floatParameterOf(*distance, "value1", 0.f), 1e-9f);
+    const MtlxNode* unit = sourceOf(translation, *distance, "value2");
+    ASSERT_TRUE(unit != nullptr);
+    EXPECT_EQ("multiply_add", stringParameterOf(*unit, "math_type"));
+}
+
+TEST(MtlxCyclesFidelity, BumpSharesTheUvUnitProbeWithAHeightToNormalPairing)
+{
+    HdMaterialNetwork2 network = bumpNetwork(0.01f, { "coat_normal" });
+    const MtlxTranslation translation = translateNetwork(network);
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(2u, mainBumpsOf(translation).size());
+    EXPECT_EQ(2, probeBumpsOf(translation));
+    EXPECT_EQ(1, countMath(translation, "inversesqrt"));
+}
+
+TEST(MtlxCyclesFidelity, HeightToNormalReadByAnythingButANormalMapIsUntranslatable)
+{
+    HdMaterialNetwork2 network = heightNetwork({});
+    HdMaterialNode2 mix;
+    mix.nodeTypeId = TfToken("ND_mix_vector3");
+    mix.parameters[TfToken("bg")] = VtValue(GfVec3f(0.f, 0.f, 1.f));
+    mix.parameters[TfToken("mix")] = VtValue(0.5f);
+    mix.inputConnections[TfToken("fg")] = { wire("Height") };
+    network.nodes[SdfPath("/Mat/Mix")] = mix;
+    network.nodes[SdfPath("/Mat/Surface")].inputConnections[TfToken("normal")] = { wire("Mix") };
+    const MtlxTranslation translation = translateNetwork(network);
+    ASSERT_FALSE(translation.translated());
+    bool reported = false;
+    for (const MtlxUntranslatable& u : translation.untranslatable) {
+        reported = reported || (u.nodeDef == "ND_heighttonormal_vector3" && u.detail.find("normalmap") != std::string::npos);
+    }
+    EXPECT_TRUE(reported) << describe(translation);
+}
+
+TEST(MtlxCyclesFidelity, ConstantHeightToNormalLeavesTheSurfaceNormal)
+{
+    struct Case {
+        const char* name;
+        std::map<std::string, VtValue> height;
+        bool image;
+        float mapScale;
+        bool constantNode;
+    };
+    const std::vector<Case> cases = {
+        { "unconnected height", { { "in", VtValue(0.5f) }, { "scale", VtValue(0.01f) } }, false, 1.f, false },
+        { "height from a constant node", { { "scale", VtValue(0.01f) } }, false, 1.f, true },
+        { "heighttonormal scale 0", { { "scale", VtValue(0.f) } }, true, 1.f, false },
+        { "normalmap scale 0", { { "scale", VtValue(0.01f) } }, true, 0.f, false },
+    };
+    for (const Case& c : cases) {
+        HdMaterialNetwork2 network = heightNetwork({ "normal" }, c.height, c.image);
+        if (c.constantNode) {
+            HdMaterialNode2 value;
+            value.nodeTypeId = TfToken("ND_constant_float");
+            value.parameters[TfToken("value")] = VtValue(0.25f);
+            network.nodes[SdfPath("/Mat/Value")] = value;
+            network.nodes[SdfPath("/Mat/Height")].inputConnections[TfToken("in")] = { wire("Value") };
+        }
+        network.nodes[SdfPath("/Mat/Map_normal")].parameters[TfToken("scale")] = VtValue(c.mapScale);
+        const MtlxTranslation translation = translateNetwork(network);
+        ASSERT_TRUE(translation.translated()) << c.name << "\n"
+                                              << describe(translation);
+        EXPECT_EQ(0, countNodes(translation, "cycles_bump")) << c.name;
+        EXPECT_EQ(0, countNodes(translation, "cycles_normal_map")) << c.name;
+        const MtlxNode* principled = principledOf(translation);
+        ASSERT_TRUE(principled != nullptr) << c.name;
+        const MtlxNode* normal = sourceOf(translation, *principled, "normal");
+        ASSERT_TRUE(normal != nullptr) << c.name;
+        EXPECT_EQ("cycles_geometry", normal->nodeDef) << c.name;
+    }
+}
+
 TEST(MtlxCyclesFidelity, ColouredVdfWeightKeepsEveryChannel)
 {
     HdMaterialNetwork2 network;

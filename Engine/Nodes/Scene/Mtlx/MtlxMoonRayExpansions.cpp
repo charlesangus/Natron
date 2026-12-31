@@ -25,12 +25,17 @@
 
 #include "MtlxMoonRayExpansions.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
+
+#include <OpenImageIO/imageio.h>
 
 #include <pxr/base/gf/matrix3d.h>
 #include <pxr/base/gf/matrix3f.h>
@@ -39,12 +44,15 @@
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/usd/ar/resolver.h>
+#include <pxr/usd/sdf/assetPath.h>
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 
 NATRON_NAMESPACE_ENTER
 
 const char kMtlxMoonRayNoStringBinding[] = "MoonRay shader attributes take a string or a filename as a value, never from a connection";
+const char kMtlxMoonRayHeightFromUVs[] = "MoonRay computes heighttonormal only from a height that comes from UVs, not from position or another primvar";
 
 namespace {
 using Classes = std::shared_ptr<const std::set<std::string>>;
@@ -591,6 +599,622 @@ hasMatrix44Input(const MaterialX::NodeDefPtr& nodeDef)
     }
     return false;
 }
+
+const char kLiveTexturePrefix[] = "natron://";
+const float kDefaultHeightStep = 1.f / 2048.f;
+// MaterialX's SOBEL_SCALE_FACTOR, which its heighttonormal divides the slope by.
+const double kHeightSlopeDivisor = 16.;
+
+bool
+sameConnection(const MtlxConnection& a, const MtlxConnection& b)
+{
+    return a.node == b.node && a.output == b.output;
+}
+
+PXR_NS::GfVec2f
+vector2Of(const PXR_NS::VtValue& value, bool* ok)
+{
+    *ok = true;
+    if (value.IsHolding<PXR_NS::GfVec2f>()) {
+        return value.UncheckedGet<PXR_NS::GfVec2f>();
+    }
+    double scalar = 0.;
+    if (number(value, &scalar)) {
+        return PXR_NS::GfVec2f(static_cast<float>(scalar));
+    }
+    *ok = false;
+    return PXR_NS::GfVec2f(1.f);
+}
+
+// Header only, so a large texture costs one small read, and once per resolved path because every
+// translation of the material asks again.
+bool
+imageResolution(const std::string& path, int* width, int* height)
+{
+    static std::mutex mutex;
+    static std::map<std::string, std::pair<int, int>> resolutions;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = resolutions.find(path);
+        if (found != resolutions.end()) {
+            *width = found->second.first;
+            *height = found->second.second;
+            return true;
+        }
+    }
+    std::unique_ptr<OIIO::ImageInput> in = OIIO::ImageInput::open(path);
+    if (!in) {
+        OIIO::geterror();
+        return false;
+    }
+    const OIIO::ImageSpec spec = in->spec();
+    in->close();
+    if (spec.width <= 0 || spec.height <= 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    resolutions[path] = std::make_pair(spec.width, spec.height);
+    *width = spec.width;
+    *height = spec.height;
+    return true;
+}
+
+// One texel of the file along each axis, or the default step where the file has no single size
+// that can be read now: a live texture, a UDIM set, or a missing or unreadable file. False when the
+// value names no file.
+bool
+fileStep(const PXR_NS::VtValue& value, float* du, float* dv)
+{
+    std::string path;
+    if (value.IsHolding<std::string>()) {
+        path = value.UncheckedGet<std::string>();
+    } else if (value.IsHolding<PXR_NS::SdfAssetPath>()) {
+        const PXR_NS::SdfAssetPath& asset = value.UncheckedGet<PXR_NS::SdfAssetPath>();
+        path = asset.GetResolvedPath();
+        const bool live = asset.GetAssetPath().compare(0, sizeof(kLiveTexturePrefix) - 1, kLiveTexturePrefix) == 0;
+        if (path.empty() && !live && !asset.GetAssetPath().empty()) {
+            path = PXR_NS::ArGetResolver().Resolve(asset.GetAssetPath()).GetPathString();
+        }
+        if (path.empty()) {
+            path = asset.GetAssetPath();
+        }
+    } else {
+        return false;
+    }
+    if (path.empty()) {
+        return false;
+    }
+    int width = 0;
+    int height = 0;
+    const bool tiled = path.find("<UDIM>") != std::string::npos || path.find("<UVTILE>") != std::string::npos;
+    const bool live = path.compare(0, sizeof(kLiveTexturePrefix) - 1, kLiveTexturePrefix) == 0;
+    if (tiled || live || !imageResolution(path, &width, &height)) {
+        *du = std::min(*du, kDefaultHeightStep);
+        *dv = std::min(*dv, kDefaultHeightStep);
+        return true;
+    }
+    *du = std::min(*du, 1.f / static_cast<float>(width));
+    *dv = std::min(*dv, 1.f / static_cast<float>(height));
+    return true;
+}
+
+// The height is written out twice more with its UVs moved one step along u and along v, and the
+// slope is taken from the differences, since a MoonRay map cannot sample its input elsewhere. Only
+// the nodes that depend on UVs are copied; the rest are shared.
+class HeightSlope {
+public:
+    HeightSlope(MtlxExpansion& e, const Classes& classes)
+        : _e(e)
+        , _classes(classes)
+    {
+        const MtlxNode& source = e.source();
+        const auto texcoord = source.connections.find("texcoord");
+        if (texcoord != source.connections.end() && !source.defaulted.count("texcoord")) {
+            _ownTexcoord = true;
+            _texcoord = texcoord->second;
+            uvSource(_texcoord, &_texcoordKey, &_texcoordRaw);
+        }
+    }
+
+    bool expand()
+    {
+        const MtlxNode& source = _e.source();
+        const auto height = source.connections.find("in");
+        int kind = 0;
+        if (height != source.connections.end()) {
+            kind = classify(height->second);
+        }
+        if (kind & kForeignUv) {
+            return _e.fail("MoonRay computes heighttonormal only from a height that reads the UVs of its texcoord input");
+        }
+        if (kind & kMissing) {
+            return _e.fail("the height's upstream node has no native translation, so its UV dependence cannot be read");
+        }
+        // The steps move the texcoord itself, so one that is a geometric property rather than
+        // a UV set moves the wrong data.
+        if ((kind & kPosition) || (_ownTexcoord && (classifyUpstream(_texcoord) & kPosition))) {
+            return _e.fail(kMtlxMoonRayHeightFromUVs);
+        }
+        if (!(kind & kUv)) {
+            return flat();
+        }
+        std::vector<std::string> needed = { "ND_add_vector2", "ND_subtract_float", "ND_combine3_vector3", "ND_multiply_vector3",
+                                            "ND_normalize_vector3", "ND_multiply_vector3FA", "ND_add_vector3FA" };
+        if (source.connections.count("scale")) {
+            needed.push_back("ND_multiply_float");
+        }
+        if (!requireClasses(_e, _classes, needed)) {
+            return false;
+        }
+        if (_needsDefaultUv && !requireClasses(_e, _classes, { "ND_texcoord_vector2", "ND_multiply_vector2" })) {
+            return false;
+        }
+        bool sized = false;
+        for (const PXR_NS::VtValue& file : _files) {
+            sized = fileStep(file, &_du, &_dv) || sized;
+        }
+        if (!sized) {
+            _du = kDefaultHeightStep;
+            _dv = kDefaultHeightStep;
+        }
+
+        const MtlxConnection centre = height->second;
+        const MtlxConnection alongU = copy(centre, 0);
+        const MtlxConnection alongV = copy(centre, 1);
+        MtlxNode slope = helperNode("ND_combine3_vector3", "combine3", "vector3");
+        slope.connections["in1"] = difference(alongU, centre, "du");
+        slope.connections["in2"] = difference(alongV, centre, "dv");
+        slope.parameters["in3"] = MtlxParameter { PXR_NS::VtValue(1.f), "float", std::string() };
+
+        MtlxNode tilt = helperNode("ND_multiply_vector3", "multiply", "vector3");
+        tilt.connections["in1"] = MtlxConnection { _e.addNode("slope", std::move(slope)), "out" };
+        const double perU = -1. / (kHeightSlopeDivisor * _du);
+        const double perV = -1. / (kHeightSlopeDivisor * _dv);
+        const auto scaleConnection = source.connections.find("scale");
+        if (scaleConnection != source.connections.end()) {
+            MtlxNode factor = helperNode("ND_combine3_vector3", "combine3", "vector3");
+            factor.connections["in1"] = scaled(scaleConnection->second, perU, "kx");
+            factor.connections["in2"] = scaled(scaleConnection->second, perV, "ky");
+            factor.parameters["in3"] = MtlxParameter { PXR_NS::VtValue(1.f), "float", std::string() };
+            tilt.connections["in2"] = MtlxConnection { _e.addNode("k", std::move(factor)), "out" };
+        } else {
+            double scale = 1.;
+            const auto value = source.parameters.find("scale");
+            if (value != source.parameters.end() && !number(value->second.value, &scale)) {
+                return _e.fail("input 'scale' holds no number");
+            }
+            const PXR_NS::GfVec3f factor(static_cast<float>(scale * perU), static_cast<float>(scale * perV), 1.f);
+            tilt.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(factor), "vector3", std::string() };
+        }
+        const std::string tilted = _e.addNode("tilt", std::move(tilt));
+        _e.setOutput("out", encode(_e, MtlxConnection { tilted, "out" }, std::string()));
+        return true;
+    }
+
+    // 0.5 * normalize(in) + 0.5, the encoding of MaterialX's tangent-space normal.
+    static MtlxConnection encode(MtlxExpansion& e, const MtlxConnection& in, const std::string& prefix)
+    {
+        MtlxNode unit = helperNode("ND_normalize_vector3", "normalize", "vector3");
+        unit.connections["in"] = in;
+        MtlxNode half = helperNode("ND_multiply_vector3FA", "multiply", "vector3");
+        half.connections["in1"] = MtlxConnection { e.addNode(prefix + "normalize", std::move(unit)), "out" };
+        half.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(0.5f), "float", std::string() };
+        MtlxNode offset = helperNode("ND_add_vector3FA", "add", "vector3");
+        offset.connections["in1"] = MtlxConnection { e.addNode(prefix + "half", std::move(half)), "out" };
+        offset.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(0.5f), "float", std::string() };
+        return MtlxConnection { e.addNode(prefix.empty() ? std::string() : prefix + "encode", std::move(offset)), "out" };
+    }
+
+private:
+    enum Kind {
+        kUv = 1,
+        kPosition = 2,
+        kForeignUv = 4,
+        kMissing = 8
+    };
+
+    bool flat()
+    {
+        if (!requireClasses(_e, _classes, { "ND_constant_vector3" })) {
+            return false;
+        }
+        MtlxNode constant = helperNode("ND_constant_vector3", "constant", "vector3");
+        constant.parameters["value"] = MtlxParameter { PXR_NS::VtValue(PXR_NS::GfVec3f(0.5f, 0.5f, 1.f)), "vector3", std::string() };
+        _e.setOutput("out", MtlxConnection { _e.addNode(std::string(), std::move(constant)), "out" });
+        return true;
+    }
+
+    // Whether connection reads UVs as such, keyed by the UV set so two reads of one set match. raw
+    // is MoonRay's own (u, -v) texcoord, before the multiply that gives MaterialX's (u, v).
+    bool uvSource(const MtlxConnection& connection, std::string* key, bool* raw) const
+    {
+        const MtlxNode* node = _e.nativeNode(connection.node);
+        if (!node) {
+            return false;
+        }
+        const MtlxNode* texcoord = node;
+        *raw = true;
+        if (node->nodeDef == "ND_multiply_vector2") {
+            const auto in1 = node->connections.find("in1");
+            const auto in2 = node->parameters.find("in2");
+            if (in1 == node->connections.end() || in2 == node->parameters.end() || node->connections.count("in2")
+                || in2->second.value != PXR_NS::VtValue(PXR_NS::GfVec2f(1.f, -1.f))) {
+                return false;
+            }
+            texcoord = _e.nativeNode(in1->second.node);
+            *raw = false;
+            if (!texcoord || texcoord->nodeDef != "ND_texcoord_vector2") {
+                return false;
+            }
+        }
+        if (texcoord->nodeDef == "ND_texcoord_vector2") {
+            int index = 0;
+            const auto value = texcoord->parameters.find("index");
+            if (value != texcoord->parameters.end() && value->second.value.IsHolding<int>()) {
+                index = value->second.value.UncheckedGet<int>();
+            }
+            *key = "texcoord" + std::to_string(index);
+            return true;
+        }
+        if (node->nodeDef == "ND_geompropvalue_vector2" && !node->connections.count("geomprop")) {
+            const auto name = node->parameters.find("geomprop");
+            // "st" is the primvar MoonRay's texcoord 0 reads, so it is that same UV set; any other
+            // primvar is arbitrary data.
+            if (name != node->parameters.end() && name->second.value.IsHolding<std::string>() && name->second.value.UncheckedGet<std::string>() == "st") {
+                *key = "texcoord0";
+                *raw = false;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int uvKind(const std::string& key) const
+    {
+        return (_ownTexcoord && key != _texcoordKey) ? kForeignUv : kUv;
+    }
+
+    int classify(const MtlxConnection& connection)
+    {
+        if (_ownTexcoord && sameConnection(connection, _texcoord)) {
+            return kUv;
+        }
+        return classifyUpstream(connection);
+    }
+
+    int classifyUpstream(const MtlxConnection& connection)
+    {
+        std::string key;
+        bool raw = false;
+        if (uvSource(connection, &key, &raw)) {
+            return uvKind(key);
+        }
+        const auto memo = _kinds.find(connection.node);
+        if (memo != _kinds.end()) {
+            return memo->second;
+        }
+        const MtlxNode* node = _e.nativeNode(connection.node);
+        if (!node) {
+            return _kinds[connection.node] = kMissing;
+        }
+        int kind = 0;
+        const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(node->nodeDef);
+        if (nodeDef && nodeDef->getNodeGroup() == "geometric" && node->category != "geompropvalueuniform") {
+            kind = kPosition;
+        } else {
+            for (const auto& input : node->connections) {
+                kind |= classify(input.second);
+            }
+            if (nodeDef) {
+                for (const MaterialX::InputPtr& input : nodeDef->getActiveInputs()) {
+                    if (!input->hasDefaultGeomPropString() || node->connections.count(input->getName()) || node->parameters.count(input->getName())) {
+                        continue;
+                    }
+                    if (input->getDefaultGeomPropString() == "UV0") {
+                        kind |= uvKind("texcoord0");
+                        _needsDefaultUv = true;
+                    } else {
+                        kind |= kPosition;
+                    }
+                }
+            }
+        }
+        if (kind & kUv) {
+            for (const auto& parameter : node->parameters) {
+                if (parameter.second.type == "filename") {
+                    _files.push_back(parameter.second.value);
+                }
+            }
+        }
+        return _kinds[connection.node] = kind;
+    }
+
+    MtlxConnection shifted(const MtlxConnection& uv, bool raw, int axis)
+    {
+        const std::string key = uv.node + '.' + uv.output + (axis == 0 ? ".u" : ".v");
+        const auto memo = _shifted.find(key);
+        if (memo != _shifted.end()) {
+            return memo->second;
+        }
+        // Before the multiply by (1, -1), a step up in MaterialX's v is a step down in MoonRay's.
+        const PXR_NS::GfVec2f step = axis == 0 ? PXR_NS::GfVec2f(_du, 0.f) : PXR_NS::GfVec2f(0.f, raw ? -_dv : _dv);
+        MtlxNode add = helperNode("ND_add_vector2", "add", "vector2");
+        add.connections["in1"] = uv;
+        add.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(step), "vector2", std::string() };
+        const MtlxConnection result { _e.addNode(std::string(axis == 0 ? "u_" : "v_") + "step_" + uv.node, std::move(add)), "out" };
+        _shifted[key] = result;
+        return result;
+    }
+
+    MtlxConnection defaultUv()
+    {
+        if (_defaultUv.node.empty()) {
+            MtlxNode read = helperNode("ND_texcoord_vector2", "texcoord", "vector2");
+            read.parameters["index"] = MtlxParameter { PXR_NS::VtValue(0), "integer", std::string() };
+            MtlxNode flip = helperNode("ND_multiply_vector2", "multiply", "vector2");
+            flip.connections["in1"] = MtlxConnection { _e.addNode("uv_read", std::move(read)), "out" };
+            flip.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(PXR_NS::GfVec2f(1.f, -1.f)), "vector2", std::string() };
+            _defaultUv = MtlxConnection { _e.addNode("uv", std::move(flip)), "out" };
+        }
+        return _defaultUv;
+    }
+
+    MtlxConnection copy(const MtlxConnection& connection, int axis)
+    {
+        if (_ownTexcoord && sameConnection(connection, _texcoord)) {
+            return shifted(connection, _texcoordRaw, axis);
+        }
+        std::string key;
+        bool raw = false;
+        if (uvSource(connection, &key, &raw)) {
+            return shifted(connection, raw, axis);
+        }
+        const auto kind = _kinds.find(connection.node);
+        if (kind == _kinds.end() || !(kind->second & kUv)) {
+            return connection;
+        }
+        std::map<std::string, std::string>& copies = _copies[axis];
+        const auto memo = copies.find(connection.node);
+        if (memo != copies.end()) {
+            return MtlxConnection { memo->second, connection.output };
+        }
+        MtlxNode node = *_e.nativeNode(connection.node);
+        for (auto& input : node.connections) {
+            input.second = copy(input.second, axis);
+        }
+        const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(node.nodeDef);
+        if (nodeDef) {
+            for (const MaterialX::InputPtr& input : nodeDef->getActiveInputs()) {
+                if (input->getDefaultGeomPropString() == "UV0" && !node.connections.count(input->getName()) && !node.parameters.count(input->getName())) {
+                    node.connections[input->getName()] = shifted(defaultUv(), false, axis);
+                }
+            }
+        }
+        const std::string name = _e.addNode(std::string(axis == 0 ? "u_" : "v_") + connection.node, std::move(node));
+        copies[connection.node] = name;
+        return MtlxConnection { name, connection.output };
+    }
+
+    MtlxConnection difference(const MtlxConnection& moved, const MtlxConnection& centre, const char* suffix)
+    {
+        MtlxNode subtract = helperNode("ND_subtract_float", "subtract", "float");
+        subtract.connections["in1"] = moved;
+        subtract.connections["in2"] = centre;
+        return MtlxConnection { _e.addNode(suffix, std::move(subtract)), "out" };
+    }
+
+    MtlxConnection scaled(const MtlxConnection& in, double factor, const char* suffix)
+    {
+        MtlxNode multiply = helperNode("ND_multiply_float", "multiply", "float");
+        multiply.connections["in1"] = in;
+        multiply.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(static_cast<float>(factor)), "float", std::string() };
+        return MtlxConnection { _e.addNode(suffix, std::move(multiply)), "out" };
+    }
+
+    MtlxExpansion& _e;
+    const Classes& _classes;
+    bool _ownTexcoord = false;
+    MtlxConnection _texcoord;
+    std::string _texcoordKey;
+    bool _texcoordRaw = false;
+    bool _needsDefaultUv = false;
+    std::map<std::string, int> _kinds;
+    std::vector<PXR_NS::VtValue> _files;
+    float _du = 1.f;
+    float _dv = 1.f;
+    std::map<std::string, MtlxConnection> _shifted;
+    std::array<std::map<std::string, std::string>, 2> _copies;
+    MtlxConnection _defaultUv;
+};
+
+bool
+expandHeightToNormal(MtlxExpansion& e, const Classes& classes)
+{
+    if (!e.source().trailing.empty()) {
+        return e.fail("input '" + e.source().trailing.begin()->first + "' is connected to a value of several native connections");
+    }
+    return HeightSlope(e, classes).expand();
+}
+
+// The normal an encode of normalize(x) stands for, when connection is one: x, false otherwise.
+bool
+encodedDirection(const MtlxExpansion& e, const MtlxConnection& connection, MtlxConnection* direction)
+{
+    const auto half = [](const MtlxNode& node) {
+        const auto in2 = node.parameters.find("in2");
+        return in2 != node.parameters.end() && in2->second.value == PXR_NS::VtValue(0.5f) && !node.connections.count("in2");
+    };
+    const MtlxNode* offset = e.nativeNode(connection.node);
+    if (!offset || offset->nodeDef != "ND_add_vector3FA" || !half(*offset) || !offset->connections.count("in1")) {
+        return false;
+    }
+    const MtlxNode* scale = e.nativeNode(offset->connections.at("in1").node);
+    if (!scale || scale->nodeDef != "ND_multiply_vector3FA" || !half(*scale) || !scale->connections.count("in1")) {
+        return false;
+    }
+    const MtlxNode* unit = e.nativeNode(scale->connections.at("in1").node);
+    if (!unit || unit->nodeDef != "ND_normalize_vector3" || !unit->connections.count("in")) {
+        return false;
+    }
+    *direction = unit->connections.at("in");
+    return true;
+}
+
+void
+unitNormalMapScale(MtlxNode& node, bool perAxis)
+{
+    node.connections.erase("scale");
+    node.parameters["scale"] = perAxis ? MtlxParameter { PXR_NS::VtValue(PXR_NS::GfVec2f(1.f)), "vector2", std::string() }
+                                       : MtlxParameter { PXR_NS::VtValue(1.f), "float", std::string() };
+}
+
+// MoonRay's normal map takes one dial clamped to [0, 1] for both tangent axes. Where the normal is
+// an encoded normalize, as heighttonormal's is, the scale is exact applied to the direction's
+// tangent components before the normalize, so any scale, negative or past 1, works.
+bool
+foldNormalMapScale(MtlxExpansion& e, MtlxNode& node, const Classes& classes)
+{
+    const bool perAxis = node.nodeDef == "ND_normalmap_vector2";
+    const auto in = node.connections.find("in");
+    if (in == node.connections.end()) {
+        return true;
+    }
+    const MtlxNode* upstream = e.nativeNode(in->second.node);
+    if (upstream && upstream->nodeDef == "ND_constant_vector3" && upstream->connections.empty() && upstream->parameters.count("value")) {
+        const PXR_NS::VtValue value = upstream->parameters.at("value").value;
+        node.connections.erase("in");
+        node.parameters["in"] = MtlxParameter { value, "vector3", std::string() };
+        if (value == PXR_NS::VtValue(PXR_NS::GfVec3f(0.5f, 0.5f, 1.f))) {
+            unitNormalMapScale(node, perAxis);
+        }
+        return true;
+    }
+    MtlxConnection direction;
+    if (!encodedDirection(e, in->second, &direction)) {
+        return true;
+    }
+    const auto scaleConnection = node.connections.find("scale");
+    MtlxNode tilt = helperNode("ND_multiply_vector3", "multiply", "vector3");
+    if (scaleConnection != node.connections.end()) {
+        std::vector<std::string> needed = { "ND_multiply_vector3", "ND_combine3_vector3" };
+        if (perAxis) {
+            needed.push_back("ND_extract_vector2");
+        }
+        if (!requireClasses(e, classes, needed)) {
+            return false;
+        }
+        MtlxNode axes = helperNode("ND_combine3_vector3", "combine3", "vector3");
+        for (int axis = 0; axis < 2; ++axis) {
+            MtlxConnection component = scaleConnection->second;
+            if (perAxis) {
+                MtlxNode extract = helperNode("ND_extract_vector2", "extract", "float");
+                extract.connections["in"] = scaleConnection->second;
+                extract.parameters["index"] = MtlxParameter { PXR_NS::VtValue(axis), "integer", std::string() };
+                component = MtlxConnection { e.addNode(axis == 0 ? "scale_x" : "scale_y", std::move(extract)), "out" };
+            }
+            axes.connections[axis == 0 ? "in1" : "in2"] = component;
+        }
+        axes.parameters["in3"] = MtlxParameter { PXR_NS::VtValue(1.f), "float", std::string() };
+        tilt.connections["in1"] = direction;
+        tilt.connections["in2"] = MtlxConnection { e.addNode("scale", std::move(axes)), "out" };
+    } else {
+        PXR_NS::GfVec2f scale(1.f);
+        const auto value = node.parameters.find("scale");
+        if (value != node.parameters.end()) {
+            bool ok = false;
+            scale = vector2Of(value->second.value, &ok);
+            if (!ok) {
+                return e.fail("input 'scale' holds no number");
+            }
+        }
+        if (scale == PXR_NS::GfVec2f(1.f)) {
+            return true;
+        }
+        if (!requireClasses(e, classes, { "ND_multiply_vector3" })) {
+            return false;
+        }
+        const PXR_NS::GfVec3f axes(scale[0], scale[1], 1.f);
+        const MtlxNode* previous = e.nativeNode(direction.node);
+        const auto factor = previous ? previous->parameters.find("in2") : std::map<std::string, MtlxParameter>::const_iterator();
+        if (previous && previous->nodeDef == "ND_multiply_vector3" && direction.output == "out" && !previous->connections.count("in2")
+            && factor != previous->parameters.end() && factor->second.value.IsHolding<PXR_NS::GfVec3f>()) {
+            tilt = *previous;
+            tilt.parameters["in2"].value = PXR_NS::VtValue(PXR_NS::GfCompMult(factor->second.value.UncheckedGet<PXR_NS::GfVec3f>(), axes));
+        } else {
+            tilt.connections["in1"] = direction;
+            tilt.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(axes), "vector3", std::string() };
+        }
+    }
+    const MtlxConnection tilted { e.addNode("tilt", std::move(tilt)), "out" };
+    node.connections["in"] = HeightSlope::encode(e, tilted, "in_");
+    unitNormalMapScale(node, perAxis);
+    return true;
+}
+
+// With no bitangent bound, MoonRay's normalmap takes dPds x N as its bitangent, where MaterialX
+// takes N x dPds, so every normalmap becomes MoonRay's vector2 one with the y of its scale negated.
+// The surfaces' bindNormalMap reads that scale back for the normal dial.
+bool
+flipNormalMapBitangent(MtlxExpansion& e, MtlxNode& node, const Classes& classes)
+{
+    const bool perAxis = node.nodeDef == "ND_normalmap_vector2";
+    node.nodeDef = "ND_normalmap_vector2";
+    // A bound bitangent replaces the shader's own, and the translator binds the default world
+    // bitangent of the MaterialX node definition, which would undo the flip below.
+    const auto bitangent = node.connections.find("bitangent");
+    if (bitangent != node.connections.end()) {
+        const MtlxNode* source = e.nativeNode(bitangent->second.node);
+        if (source && source->nodeDef == "ND_bitangent_vector3") {
+            node.connections.erase(bitangent);
+        }
+    }
+    const PXR_NS::GfVec2f flip(1.f, -1.f);
+    const auto connection = node.connections.find("scale");
+    if (connection != node.connections.end()) {
+        const std::string multiplyClass = perAxis ? "ND_multiply_vector2" : "ND_multiply_vector2FA";
+        if (!classes->count(multiplyClass)) {
+            // A surface-bound normalmap rebuilds its own decoder and only needs the note.
+            e.approximate("scale");
+            return true;
+        }
+        MtlxNode multiply = helperNode(multiplyClass, "multiply", "vector2");
+        if (perAxis) {
+            multiply.connections["in1"] = connection->second;
+            multiply.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(flip), "vector2", std::string() };
+        } else {
+            multiply.parameters["in1"] = MtlxParameter { PXR_NS::VtValue(flip), "vector2", std::string() };
+            multiply.connections["in2"] = connection->second;
+        }
+        node.parameters.erase("scale");
+        node.connections["scale"] = MtlxConnection { e.addNode("scale_flip", std::move(multiply)), "out" };
+        return true;
+    }
+    PXR_NS::GfVec2f scale(1.f);
+    const auto value = node.parameters.find("scale");
+    if (value != node.parameters.end()) {
+        bool ok = false;
+        scale = vector2Of(value->second.value, &ok);
+        if (!ok) {
+            return e.fail("input 'scale' holds no number");
+        }
+    }
+    node.parameters["scale"] = MtlxParameter { PXR_NS::VtValue(PXR_NS::GfCompMult(scale, flip)), "vector2", std::string() };
+    return true;
+}
+
+bool
+expandNormalMap(MtlxExpansion& e, const Classes& classes)
+{
+    if (!requireClasses(e, classes, { "ND_normalmap_vector2" })) {
+        return false;
+    }
+    return addAdjusted(e, [&e, &classes](MtlxNode& node) {
+        // The surfaces' bindNormalMap drops the normal, tangent and bitangent inputs and notes
+        // only authored ones, so it must still tell them from the nodedef's geometric defaults.
+        node.defaulted = e.source().defaulted;
+        return foldNormalMapScale(e, node, classes) && flipNormalMapBitangent(e, node, classes);
+    });
+}
 } // anon namespace
 
 void
@@ -630,6 +1254,11 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
         } else if (name == "ND_transformmatrix_vector2M3") {
             mapping.target = name;
             mapping.expand = [classes](MtlxExpansion& e) { return expandTransformMatrixVector2M3(e, classes); };
+        } else if (name == "ND_heighttonormal_vector3") {
+            mapping.expand = [classes](MtlxExpansion& e) { return expandHeightToNormal(e, classes); };
+        } else if (category == "normalmap") {
+            mapping.target = "ND_normalmap_vector2";
+            mapping.expand = [classes](MtlxExpansion& e) { return expandNormalMap(e, classes); };
         } else if (!installed) {
             continue;
         } else if (category == "atan2") {

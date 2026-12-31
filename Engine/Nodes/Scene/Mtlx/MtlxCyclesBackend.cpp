@@ -257,7 +257,12 @@ mtlxCyclesConnected(MtlxCyclesKind kind, const MtlxConnection& connection)
 MtlxCyclesValue
 mtlxCyclesInput(const MtlxExpansion& expansion, const std::string& input, MtlxCyclesKind kind)
 {
-    const MtlxNode& source = expansion.source();
+    return mtlxCyclesInput(expansion.source(), input, kind);
+}
+
+MtlxCyclesValue
+mtlxCyclesInput(const MtlxNode& source, const std::string& input, MtlxCyclesKind kind)
+{
     const auto connection = source.connections.find(input);
     if (connection != source.connections.end()) {
         const auto trailing = source.trailing.find(input);

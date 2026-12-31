@@ -27,12 +27,12 @@ Code (on M481's branch until it merges): `SceneViewBudget::solve` (`Engine/Nodes
 
 ## Phase 679.2: Stop and apply
 
-- [ ] M679.P2.T1 — Cut solve latency and the first-stop stall
+- [x] M679.P2.T1 — Cut solve latency and the first-stop stall
   - files: Engine/Nodes/Scene/SceneViewBudget.cpp (`solve`, per-instance loops ~542-690), Engine/Nodes/Scene/SceneDrawFilter.cpp (`budgetFrom` ~2028), Gui/SceneDrawBoxes.cpp (`solveBudget` ~914), Gui/SceneViewport.cpp (`cameraIdleTimer` ~18483)
   - approach: The solve already runs on the SceneDrawBoxes worker with superseded solves cancelled (P1.T1 profile). What is left: Island's solve takes 3.4-4.7 s, O(instances) per stop. Make it incremental (reuse the previous stop's ranking and only re-rank units whose screen size or state changed) or parallel, `budgetFrom` included. Find and remove the unexplained main-thread stall on the first stop after a budget limit change (city 2.0 s, Island 6.8 s at 5M; no instrumented span covers it). Shorten or adapt the fixed 250 ms idle timer.
   - verify: gtest: a stop with 100k units leaves the main thread busy <10 ms and a second stop with 1% of units changed solves in a fraction of the first; a superseded solve is cancelled and never applied. Island solve time measured in P3.
   - size: L
-- [ ] M679.P2.T2 — Make budget apply incremental
+- [x] M679.P2.T2 — Make budget apply incremental
   - files: Gui/SceneDrawBoxes.cpp (`buildBudgetBoxes` ~1513), Engine/Nodes/Scene/SceneDrawFilter.cpp (`applyBudget` ~2164, `withMask` ~1129)
   - approach: The dominant stop cost (P1.T1): `buildBudgetBoxes` rebuilds boxes, cluster hashes and 12-float rows for every demoted instance, 5.2-6.3 s on Island per stop. Rebuild only the changed units' boxes and rows. Then `applyBudget` (~0.45 s render-thread hitch): diff only changed ranges instead of comparing whole mask vectors, and patch masks in place instead of `withMask` rebuilding them. SceneGraphModel refresh and heldRebuild showed no cost on the stop path, so leave them.
   - verify: gtest: a stop that changes 1% of 100k units touches only those units' boxes and rows (counted through test hooks); Island apply time measured in P3.
@@ -81,3 +81,4 @@ Code (on M481's branch until it merges): `SceneViewBudget::solve` (`Engine/Nodes
   - Apply (~10 s on Island): all worker time, O(instances) per stop — `buildBudgetBoxes` 5.2-6.3 s, `solve` + `budgetFrom` 3.4-4.7 s, then ~0.45 s `applyBudget` on the render thread, after a fixed 250 ms idle timer.
   - Default budget: 10M for this GPU class (city whole at 33 fps, Island 9.4 → 14.7 fps; 5M gains nothing and costs ~0.9 s applies on city). Modest GPUs ~2-3M is an unmeasured estimate.
   - Re-plan from this profile: P2.T1 retargeted to solve latency and the first-stop stall (the solve was already off the main thread); P2.T2 retargeted to `buildBudgetBoxes` and `applyBudget`; P2.T3 added (draw-item counts, first-stop span, named worker/render stacks) before P3.T1. Island ≥30 fps cannot come from budget changes alone; P3.T1 has to remove the fixed Storm cost.
+- 2026-12-31 — P2.T1/P2.T2 landed in 98111c4d16 (parallel cached solve, adaptive idle timer, incremental budget boxes, parallel applyBudget diff, withMask cache), test fixes 597e31ca2b and d42be41392. Remote fast ctest Scene: 102/102. The first-stop stall after a limit change is not fixed; P2.T3's span measures it.

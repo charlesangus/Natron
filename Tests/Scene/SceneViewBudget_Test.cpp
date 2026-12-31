@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -561,4 +562,133 @@ TEST(SceneViewBudget, AGprimSharingAnExemptNativeInstanceIsExemptToo)
     EXPECT_FALSE(result.isDemoted(SdfPath("/Instance/Body")));
     EXPECT_FALSE(result.isDemoted(SdfPath("/Instance/Wheel")));
     EXPECT_EQ(result.exemptCount, 2u);
+}
+
+namespace {
+// count instancers of perInstancer instances each, in rows down -Z in front of kEye, with a few
+// gprims among them.
+std::vector<Budget::Unit>
+crowd(int count,
+      int perInstancer)
+{
+    std::vector<Budget::Unit> units;
+    for (int at = 0; at < count; ++at) {
+        std::vector<GfVec3f> positions;
+        for (int index = 0; index < perInstancer; ++index) {
+            positions.push_back(GfVec3f(float(index % 50) * 0.5f - 12.f, float(at % 10) - 5.f, -float(at) - 0.02f * float(index)));
+        }
+        units.push_back(instancer("/I" + std::to_string(at), positions, 100));
+        if (at % 10 == 0) {
+            units.push_back(gprim("/G" + std::to_string(at), GfVec3f(0, 0, -float(at)), 5000));
+        }
+    }
+
+    return units;
+}
+
+void
+expectSameResult(const Budget::Result& a,
+                 const Budget::Result& b,
+                 const std::string& stop)
+{
+    EXPECT_EQ(a.valid, b.valid) << stop;
+    EXPECT_EQ(a.demoted, b.demoted) << stop;
+    EXPECT_EQ(a.culled, b.culled) << stop;
+    EXPECT_EQ(a.keptFaceFraction, b.keptFaceFraction) << stop;
+    EXPECT_EQ(a.counted, b.counted) << stop;
+    EXPECT_EQ(a.drawn, b.drawn) << stop;
+    EXPECT_EQ(a.demotedCount, b.demotedCount) << stop;
+    EXPECT_EQ(a.culledCount, b.culledCount) << stop;
+    EXPECT_EQ(a.demoteDistance, b.demoteDistance) << stop;
+    EXPECT_EQ(a.aloneOverLimit, b.aloneOverLimit) << stop;
+    EXPECT_EQ(a.aloneOverLimitInstance, b.aloneOverLimitInstance) << stop;
+    EXPECT_EQ(a.aloneOverLimitIsInstance, b.aloneOverLimitIsInstance) << stop;
+    ASSERT_EQ(a.instancers.size(), b.instancers.size()) << stop;
+    for (const auto& entry : a.instancers) {
+        const auto other = b.instancers.find(entry.first);
+        ASSERT_NE(other, b.instancers.end()) << stop << " " << entry.first;
+        EXPECT_EQ(entry.second.demoted, other->second.demoted) << stop << " " << entry.first;
+        EXPECT_EQ(entry.second.culled, other->second.culled) << stop << " " << entry.first;
+        EXPECT_EQ(entry.second.kept, other->second.kept) << stop << " " << entry.first;
+        EXPECT_EQ(entry.second.demotedCount, other->second.demotedCount) << stop << " " << entry.first;
+        EXPECT_EQ(entry.second.culledCount, other->second.culledCount) << stop << " " << entry.first;
+        EXPECT_EQ(entry.second.fractionedCount, other->second.fractionedCount) << stop << " " << entry.first;
+    }
+}
+} // anon namespace
+
+TEST(SceneViewBudget, ASolveFromItsCacheDecidesAsAFullSolveOverASequenceOfStops)
+{
+    std::vector<Budget::Unit> units = crowd(40, 500);
+    Budget::Settings settings = limitOf(400000);
+    settings.cullDistance = 35.;
+    settings.fractionDistance = 20.;
+    settings.fractionPercent = 50.;
+    const std::vector<GfVec3d> eyes { kEye, kEye, GfVec3d(0.5, 0, 9), GfVec3d(0.5, 0, 9), kEye, GfVec3d(0, 1, 12), kEye };
+    Budget::Cache cache;
+    Budget::Result full;
+    Budget::Result cached;
+    for (std::size_t stop = 0; stop < eyes.size(); ++stop) {
+        if (stop == 3) {
+            // One instancer's instances change while the camera holds.
+            std::vector<GfVec3f> moved;
+            for (int index = 0; index < 500; ++index) {
+                moved.push_back(GfVec3f(float(index % 50) * 0.5f - 12.f, 2.f, -3.f - 0.01f * float(index)));
+            }
+            units[5] = instancer(units[5].path.GetString(), moved, 100);
+        }
+        if (stop == 6) {
+            settings.limit = 250000;
+        }
+        const Budget::Result fullNext = Budget::solve(units, cameraAt(eyes[stop]), settings, full);
+        const Budget::Result cachedNext = Budget::solve(units, cameraAt(eyes[stop]), settings, cached, &cache);
+        expectSameResult(fullNext, cachedNext, "stop " + std::to_string(stop));
+        EXPECT_GT(fullNext.demotedCount + fullNext.culledCount, 0u) << stop;
+        full = fullNext;
+        cached = cachedNext;
+    }
+}
+
+TEST(SceneViewBudget, ASecondStopWithOnePercentOfTheInstancesChangedEvaluatesOnlyThose)
+{
+    std::vector<Budget::Unit> units = crowd(100, 1000);
+    const Budget::Settings settings = limitOf(3000000);
+    Budget::Cache cache;
+    const Budget::Result first = Budget::solve(units, cameraAt(kEye), settings, Budget::Result(), &cache);
+    ASSERT_TRUE(first.valid);
+    EXPECT_EQ(cache.evaluated(), 100000u);
+    EXPECT_EQ(cache.reused(), 0u);
+
+    // The same stop again reuses every instancer.
+    const Budget::Result again = Budget::solve(units, cameraAt(kEye), settings, first, &cache);
+    EXPECT_EQ(cache.evaluated(), 0u);
+    EXPECT_EQ(cache.reused(), 100000u);
+    expectSameResult(again, Budget::solve(units, cameraAt(kEye), settings, first), "again");
+
+    std::vector<GfVec3f> moved;
+    for (int index = 0; index < 1000; ++index) {
+        moved.push_back(GfVec3f(float(index % 50) * 0.5f - 12.f, 0.f, -1.f - 0.01f * float(index)));
+    }
+    units[50] = instancer(units[50].path.GetString(), moved, 100);
+    const Budget::Result second = Budget::solve(units, cameraAt(kEye), settings, again, &cache);
+    EXPECT_EQ(cache.evaluated(), 1000u);
+    EXPECT_EQ(cache.reused(), 99000u);
+    expectSameResult(second, Budget::solve(units, cameraAt(kEye), settings, again), "second");
+}
+
+TEST(SceneViewBudget, ACancelledSolveIsInvalidAndLeavesTheCacheToTheNextSolve)
+{
+    const std::vector<Budget::Unit> units = crowd(20, 1000);
+    const Budget::Settings settings = limitOf(300000);
+    Budget::Cache cache;
+    std::atomic<int> asked { 0 };
+    const Budget::Result cancelled = Budget::solve(units, cameraAt(kEye), settings, Budget::Result(), &cache, [&asked]() {
+        return ++asked > 3;
+    });
+    EXPECT_FALSE(cancelled.valid);
+    EXPECT_GT(asked.load(), 3);
+
+    const Budget::Result next = Budget::solve(units, cameraAt(kEye), settings, Budget::Result(), &cache);
+    expectSameResult(next, Budget::solve(units, cameraAt(kEye), settings, Budget::Result()), "after a cancel");
+    EXPECT_EQ(cache.evaluated() + cache.reused(), 20000u);
 }

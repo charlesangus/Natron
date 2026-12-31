@@ -219,8 +219,31 @@ public:
         std::vector<BudgetBoxRange> ranges;
         // The demoted and fractioned instances the groups and clusters stand for.
         std::size_t instanceCount = 0;
+        // Which build made the set, none for 0, so that a cache can tell it from any other.
+        U64 build = 0;
 
         bool empty() const { return ranges.empty(); }
+    };
+
+    /**
+     * @brief What a budget box build keeps of each instancer for the next one. With the same camera
+     * and the same instances demoted and fractioned, an instancer's clusters and groups are those of
+     * the last build, its rows copied from that build's set. One build at a time may use it.
+     */
+    class BudgetBoxCache {
+    public:
+        BudgetBoxCache();
+        ~BudgetBoxCache();
+        BudgetBoxCache(const BudgetBoxCache&) = delete;
+        BudgetBoxCache& operator=(const BudgetBoxCache&) = delete;
+
+        void clear();
+        // Instances the last build placed, and those whose place it took from here.
+        std::size_t evaluated() const;
+        std::size_t reused() const;
+
+        struct Data;
+        std::unique_ptr<Data> data;
     };
 
     struct Budget {
@@ -394,14 +417,17 @@ public:
      * gprim of a native instance the budget hides some of, and each demoted or fractioned-out
      * instance. Culled ones get none. An instance whose bounding sphere spans under
      * kBudgetClusterNdc of the camera's view, as clip space measures it, joins a cluster instead.
-     * False, with budgetBoxSet partial, as soon as stale() is true.
+     * False, with budgetBoxSet partial, as soon as stale() is true. With a cache, the instancers
+     * unchanged since the build that made previous are copied from previous.
      */
     static const double kBudgetClusterNdc;
     static bool buildBudgetBoxes(const SceneViewBudget::Result& result,
                                  const std::vector<Unit>& units,
                                  const Camera& camera,
                                  const std::function<bool()>& stale,
-                                 BudgetBoxSet* budgetBoxSet);
+                                 BudgetBoxSet* budgetBoxSet,
+                                 BudgetBoxCache* cache = nullptr,
+                                 const BudgetBoxSet* previous = nullptr);
 
     // The budget boxes standing for boxes, each as a demoted gprim's.
     static BudgetBoxSet gprimBudgetBoxes(std::vector<Box>&& boxes);
@@ -557,6 +583,9 @@ private:
     std::atomic<U64> _editGeneration { 0 };
     std::atomic<U64> _countsDiscarded { 0 };
     std::atomic<U64> _solvesDiscarded { 0 };
+    // The worker's alone.
+    SceneViewBudget::Cache _solveCache;
+    BudgetBoxCache _boxCache;
     std::atomic<U64> _unitsComputed { 0 };
     std::atomic<bool> _quit { false };
     ListPtr _list;

@@ -4087,3 +4087,36 @@ TEST(SceneDisplayOverrideChecker, TheCheckerCopyReadsThreeComponentAndDoubleCoor
     ASSERT_TRUE(indexed.GetIndices() != nullptr);
     EXPECT_EQ(indices, indexed.GetIndices()->GetTypedValue(0.f));
 }
+
+TEST_F(SceneDrawFilterTest, AnInstancersMaskIsComposedOncePerChangeAndTheBudgetCountFollowsEachApply)
+{
+    addPointInstancer(scene, { true, true, false, true });
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget budget;
+    budget.instances[SdfPath("/World/pi")] = { false, true, false, true };
+    filter->applyBudget(budget);
+    EXPECT_EQ(2u, filter->getBudgetMaskedInstanceCount());
+
+    EXPECT_EQ((std::vector<bool> { true, false, false, false }), maskOf(*filter, "/World/pi"));
+    const unsigned long long composed = filter->getMasksComposed();
+    EXPECT_EQ((std::vector<bool> { true, false, false, false }), maskOf(*filter, "/World/pi"));
+    EXPECT_EQ(composed, filter->getMasksComposed());
+
+    budget.instances[SdfPath("/World/pi")] = { true, false, false, false };
+    filter->applyBudget(budget);
+    EXPECT_EQ(1u, filter->getBudgetMaskedInstanceCount());
+    EXPECT_EQ((std::vector<bool> { false, true, false, true }), maskOf(*filter, "/World/pi"));
+    EXPECT_GT(filter->getMasksComposed(), composed);
+
+    budget.instances[SdfPath("/World/other")] = { true, true, true };
+    filter->applyBudget(budget);
+    EXPECT_EQ(4u, filter->getBudgetMaskedInstanceCount());
+
+    budget.instances.erase(SdfPath("/World/pi"));
+    filter->applyBudget(budget);
+    EXPECT_EQ(3u, filter->getBudgetMaskedInstanceCount());
+    EXPECT_EQ((std::vector<bool> { true, true, false, true }), maskOf(*filter, "/World/pi"));
+
+    filter->clearBudget();
+    EXPECT_EQ(0u, filter->getBudgetMaskedInstanceCount());
+}

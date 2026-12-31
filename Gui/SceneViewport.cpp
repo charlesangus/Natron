@@ -16539,6 +16539,9 @@ struct SceneViewport::Implementation {
     // Restarted by each frame from a new camera; the budget is solved when it runs out.
     QTimer* cameraIdleTimer = nullptr;
     unsigned long long seenFrameCamera = 0;
+    // Between frames from new cameras while the camera moves, smoothed; 0 until there are two.
+    QElapsedTimer cameraFrameClock;
+    double cameraFrameGapMs = 0.;
     SceneViewport::SelectionActions selectionActions;
     std::function<NodePtr(const std::string&)> cameraNodeProvider;
     QPointer<UndoHistory> undoHistory;
@@ -24143,6 +24146,21 @@ SceneViewport::publishBudget()
 
     if (cameraSerial != _imp->seenFrameCamera) {
         _imp->seenFrameCamera = cameraSerial;
+        // The camera rests once it has missed a few of the frames it moved at, so a fast drag
+        // solves soon after it stops and wheel steps far apart still read as one move.
+        const int kIdleMinMs = 60;
+        const int kIdleMaxMs = 250;
+        if (_imp->cameraFrameClock.isValid()) {
+            const double gap = double(_imp->cameraFrameClock.restart());
+            if (gap < kIdleMaxMs) {
+                _imp->cameraFrameGapMs = (_imp->cameraFrameGapMs > 0.) ? (0.75 * _imp->cameraFrameGapMs + 0.25 * gap) : gap;
+            }
+        } else {
+            _imp->cameraFrameClock.start();
+        }
+        if (_imp->cameraFrameGapMs > 0.) {
+            _imp->cameraIdleTimer->setInterval(std::clamp(int(std::ceil(3. * _imp->cameraFrameGapMs)), kIdleMinMs, kIdleMaxMs));
+        }
         if (on) {
             _imp->cameraIdleTimer->start();
         }

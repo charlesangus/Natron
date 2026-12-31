@@ -384,6 +384,8 @@ public:
     std::size_t getBudgetHiddenCount() const;
     // Instances the budget turns off, whether or not a rule does too.
     std::size_t getBudgetMaskedInstanceCount() const { return _budgetMaskedCount; }
+    // How many times withMask() has composed a mask rather than reusing one.
+    unsigned long long getMasksComposed() const { return _masksComposed.load(); }
     std::size_t getBudgetFacedMeshCount() const { return _budgetFaces.size(); }
     // Empty for a mesh the budget leaves whole.
     PXR_NS::VtIntArray getBudgetInvisibleFaces(const PXR_NS::SdfPath& mesh) const;
@@ -488,6 +490,7 @@ private:
     void readInstancer(const PXR_NS::SdfPath& path, const PXR_NS::HdSceneIndexPrim& prim);
     void forgetInstancer(const PXR_NS::SdfPath& path);
     PXR_NS::HdSceneIndexPrim withMask(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
+    void forgetComposedMask(const PXR_NS::SdfPath& instancer);
     PXR_NS::HdSceneIndexPrim withBudget(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
     PXR_NS::HdSceneIndexPrim withDisplayOverride(const SceneDisplayOverrides& overrides, const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
     // The node of a gprim an override can reach in Hydra, or null.
@@ -614,6 +617,16 @@ private:
     std::unordered_map<PXR_NS::SdfPath, std::vector<bool>, PXR_NS::SdfPath::Hash> _budgetMasks;
     std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtIntArray, PXR_NS::SdfPath::Hash> _budgetFaces;
     std::size_t _budgetMaskedCount = 0;
+    // By instancer, the mask withMask() last composed and the authored one it composed it over.
+    // Storm asks for an instancer's prim many times a sync, and composing a mask of tens of
+    // millions each time would cost seconds. Hydra's sync threads fill it at once.
+    struct ComposedMask {
+        PXR_NS::VtArray<bool> authored;
+        PXR_NS::VtArray<bool> mask;
+    };
+    mutable std::mutex _composedMasksMutex;
+    mutable std::unordered_map<PXR_NS::SdfPath, ComposedMask, PXR_NS::SdfPath::Hash> _composedMasks;
+    mutable std::atomic<unsigned long long> _masksComposed { 0 };
     bool _budgetHolding = false;
     // By gprim, the epoch it was stamped with, or none yet.
     std::unordered_map<PXR_NS::SdfPath, unsigned long long, PXR_NS::SdfPath::Hash> _budgetHeld;

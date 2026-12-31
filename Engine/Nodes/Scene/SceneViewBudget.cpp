@@ -26,6 +26,7 @@
 #include "Engine/Nodes/Scene/SceneViewBudget.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -38,6 +39,10 @@
 #endif
 #include <pxr/base/gf/quatd.h>
 #include <pxr/base/gf/vec4d.h>
+#include <tbb/blocked_range.h>
+#include <tbb/enumerable_thread_specific.h>
+#include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 #ifdef NATRON_SCENEVIEWBUDGET_RESTORE_EMIT
 #undef NATRON_SCENEVIEWBUDGET_RESTORE_EMIT
 #define emit
@@ -169,22 +174,6 @@ bitAt(const std::vector<bool>& bits,
     return (index < bits.size()) ? bits[index] : otherwise;
 }
 
-void
-setBit(std::vector<bool>& bits,
-       std::size_t size,
-       std::size_t index,
-       bool value,
-       bool otherwise)
-{
-    if (bits.empty()) {
-        if (value == otherwise) {
-            return;
-        }
-        bits.assign(size, otherwise);
-    }
-    bits[index] = value;
-}
-
 // What a gprim comes to before demotion.
 struct Entry {
     float distance = 0.f;
@@ -200,12 +189,98 @@ struct InstancerWork {
     std::vector<std::uint8_t> flags;
 };
 
+// What an instancer's instances add to the count, in index order.
+struct Tally {
+    U64 counted = 0;
+    double farthest = 0.;
+    // The counted faces nearer than underDistance.
+    U64 underPrevious = 0;
+    double underDistance = std::numeric_limits<double>::infinity();
+    U64 outside = 0;
+    double outsideFarthest = 0.;
+    // The nearest counted instance over the limit alone, the first of equals.
+    double alone = std::numeric_limits<double>::infinity();
+    std::size_t aloneIndex = 0;
+
+    void add(const Tally& later)
+    {
+        counted += later.counted;
+        farthest = (std::max)(farthest, later.farthest);
+        underPrevious += later.underPrevious;
+        outside += later.outside;
+        outsideFarthest = (std::max)(outsideFarthest, later.outsideFarthest);
+        if (later.alone < alone) {
+            alone = later.alone;
+            aloneIndex = later.aloneIndex;
+        }
+    }
+};
+
+struct Slot {
+    std::size_t unit = 0;
+    InstancerWork at;
+    // The previous result's decisions for the instancer, whether or not they may hold.
+    const SceneViewBudget::InstancerResult* previous = nullptr;
+};
+
 struct Work {
     // One per unit; an instancer unit's stays undrawn.
     std::vector<Entry> gprims;
-    // Units by index, for the instancers.
-    std::vector<std::pair<std::size_t, InstancerWork>> instancers;
+    std::vector<Slot> instancers;
 };
+
+// A multiple of 64, so that the chunks of a std::vector<bool> written at once share no word.
+const std::size_t kChunk = std::size_t(1) << 16;
+
+std::size_t
+chunksOf(std::size_t size)
+{
+    return (size + kChunk - 1) / kChunk;
+}
+
+template <typename Body>
+void
+forEachChunk(std::size_t count,
+             Body&& body)
+{
+    if (count == 0) {
+        return;
+    }
+    if (count == 1) {
+        body(std::size_t(0));
+
+        return;
+    }
+    tbb::this_task_arena::isolate([&]() {
+        tbb::parallel_for(tbb::blocked_range<std::size_t>(0, count, 1), [&](const tbb::blocked_range<std::size_t>& range) {
+            for (std::size_t at = range.begin(); at != range.end(); ++at) {
+                body(at);
+            }
+        });
+    });
+}
+
+// A run of at most kChunk instances of one instancer.
+struct Slice {
+    std::size_t slot = 0;
+    std::size_t begin = 0;
+    std::size_t end = 0;
+};
+
+std::vector<Slice>
+slicesOf(const Work& work)
+{
+    std::vector<Slice> slices;
+
+    for (std::size_t slot = 0; slot < work.instancers.size(); ++slot) {
+        const std::size_t size = work.instancers[slot].at.flags.size();
+        for (std::size_t begin = 0; begin < size; begin += kChunk) {
+            slices.push_back(Slice { slot, begin, (std::min)(size, begin + kChunk) });
+        }
+    }
+
+    return slices;
+}
 
 std::uint8_t
 withFlag(std::uint8_t flags,
@@ -215,32 +290,33 @@ withFlag(std::uint8_t flags,
     return on ? std::uint8_t(flags | flag) : std::uint8_t(flags & ~std::uint8_t(flag));
 }
 
-// The distance and faces of every gprim and instance with the flag.
-template <typename Visit>
+// The distance and faces of every instance with the flag, the slices visited at once, each with
+// the state local() gives its thread.
+template <typename Local, typename Visit>
 void
-forFlagged(const Work& work,
-           FlagEnum flag,
-           Visit&& visit)
+forFlaggedInstances(const Work& work,
+                    const std::vector<Slice>& slices,
+                    FlagEnum flag,
+                    Local& local,
+                    Visit&& visit)
 {
-    for (const Entry& entry : work.gprims) {
-        if (entry.flags & flag) {
-            visit(entry.distance, entry.faces);
-        }
-    }
-    for (const std::pair<std::size_t, InstancerWork>& instancer : work.instancers) {
-        const InstancerWork& at = instancer.second;
-        for (std::size_t index = 0; index < at.flags.size(); ++index) {
-            if (at.flags[index] & flag) {
-                visit(at.distance[index], at.instances->prototypes[at.instances->protoIndices[index]].faces);
+    forEachChunk(slices.size(), [&](std::size_t at) {
+        const Slice& slice = slices[at];
+        const InstancerWork& run = work.instancers[slice.slot].at;
+        auto& state = local.local();
+        for (std::size_t index = slice.begin; index < slice.end; ++index) {
+            if (run.flags[index] & flag) {
+                visit(state, run.distance[index], run.instances->prototypes[run.instances->protoIndices[index]].faces);
             }
         }
-    }
+    });
 }
 
 // The distance from which the units with the flag must go, farthest first, for the faces of the
 // nearer ones to fit limit; infinite when all fit.
 double
 demoteDistance(const Work& work,
+               const std::vector<Slice>& slices,
                FlagEnum flag,
                U64 counted,
                U64 limit,
@@ -250,12 +326,25 @@ demoteDistance(const Work& work,
         return std::numeric_limits<double>::infinity();
     }
     // Faces by distance in buckets, then the bucket where the nearer faces pass the limit sorted.
-    std::vector<U64> buckets(kBuckets, 0);
     const double scale = (farthest > 0.) ? (double(kBuckets - 1) / farthest) : 0.;
     const auto bucketOf = [&](float distance) {
         return (std::min)(std::size_t(double(distance) * scale), kBuckets - 1);
     };
-    forFlagged(work, flag, [&](float distance, U64 faces) { buckets[bucketOf(distance)] += faces; });
+    std::vector<U64> buckets(kBuckets, 0);
+    for (const Entry& entry : work.gprims) {
+        if (entry.flags & flag) {
+            buckets[bucketOf(entry.distance)] += entry.faces;
+        }
+    }
+    {
+        tbb::enumerable_thread_specific<std::vector<U64>> local([]() { return std::vector<U64>(kBuckets, 0); });
+        forFlaggedInstances(work, slices, flag, local, [&](std::vector<U64>& counts, float distance, U64 faces) { counts[bucketOf(distance)] += faces; });
+        for (const std::vector<U64>& counts : local) {
+            for (std::size_t bucket = 0; bucket < kBuckets; ++bucket) {
+                buckets[bucket] += counts[bucket];
+            }
+        }
+    }
     U64 nearer = 0;
     std::size_t crossing = 0;
     for (; crossing < kBuckets; ++crossing) {
@@ -264,12 +353,24 @@ demoteDistance(const Work& work,
         }
         nearer += buckets[crossing];
     }
+    // Sorted, the crossing bucket's entries come out the same whatever order they were found in.
     std::vector<std::pair<float, U64>> inside;
-    forFlagged(work, flag, [&](float distance, U64 faces) {
-        if (bucketOf(distance) == crossing) {
-            inside.emplace_back(distance, faces);
+    for (const Entry& entry : work.gprims) {
+        if ((entry.flags & flag) && (bucketOf(entry.distance) == crossing)) {
+            inside.emplace_back(entry.distance, entry.faces);
         }
-    });
+    }
+    {
+        tbb::enumerable_thread_specific<std::vector<std::pair<float, U64>>> local;
+        forFlaggedInstances(work, slices, flag, local, [&](std::vector<std::pair<float, U64>>& found, float distance, U64 faces) {
+            if (bucketOf(distance) == crossing) {
+                found.emplace_back(distance, faces);
+            }
+        });
+        for (const std::vector<std::pair<float, U64>>& found : local) {
+            inside.insert(inside.end(), found.begin(), found.end());
+        }
+    }
     std::sort(inside.begin(), inside.end());
     for (const std::pair<float, U64>& item : inside) {
         if (nearer + item.second > limit) {
@@ -283,19 +384,20 @@ demoteDistance(const Work& work,
 
 // Marks the gprims and instances with the flag that the distance demotes, a previous decision
 // holding within the band of it when banded, and returns the faces left.
-template <typename Previous>
+template <typename PreviousGprim>
 U64
 demote(Work& work,
+       const std::vector<Slice>& slices,
        FlagEnum flag,
        double distance,
        bool banded,
-       Previous&& previous)
+       PreviousGprim&& previousGprim)
 {
     U64 drawn = 0;
     const bool finite = std::isfinite(distance);
-    const auto decide = [&](float at, std::size_t unit, std::size_t index) {
+    const auto decide = [&](float at, const auto& previous) {
         if (banded && finite && (std::abs(double(at) - distance) <= kBand * distance)) {
-            return bool(previous(unit, index));
+            return bool(previous());
         }
 
         return finite && (double(at) >= distance);
@@ -306,23 +408,191 @@ demote(Work& work,
         if (!(entry.flags & flag)) {
             continue;
         }
-        const bool demoted = decide(entry.distance, unit, std::size_t(-1));
+        const bool demoted = decide(entry.distance, [&]() { return previousGprim(unit); });
         entry.flags = withFlag(entry.flags, eFlagDemoted, demoted);
         drawn += demoted ? 0 : entry.faces;
     }
-    for (std::pair<std::size_t, InstancerWork>& instancer : work.instancers) {
-        InstancerWork& at = instancer.second;
-        for (std::size_t index = 0; index < at.flags.size(); ++index) {
-            if (!(at.flags[index] & flag)) {
+    std::vector<U64> drawnOf(slices.size(), 0);
+    forEachChunk(slices.size(), [&](std::size_t at) {
+        const Slice& slice = slices[at];
+        Slot& slot = work.instancers[slice.slot];
+        InstancerWork& run = slot.at;
+        U64 left = 0;
+        for (std::size_t index = slice.begin; index < slice.end; ++index) {
+            if (!(run.flags[index] & flag)) {
                 continue;
             }
-            const bool demoted = decide(at.distance[index], instancer.first, index);
-            at.flags[index] = withFlag(at.flags[index], eFlagDemoted, demoted);
-            drawn += demoted ? 0 : at.instances->prototypes[at.instances->protoIndices[index]].faces;
+            const bool demoted = decide(run.distance[index], [&]() { return slot.previous && bitAt(slot.previous->demoted, index, false); });
+            run.flags[index] = withFlag(run.flags[index], eFlagDemoted, demoted);
+            left += demoted ? 0 : run.instances->prototypes[run.instances->protoIndices[index]].faces;
         }
+        drawnOf[at] = left;
+    });
+    for (const U64 left : drawnOf) {
+        drawn += left;
     }
 
     return drawn;
+}
+
+bool
+sameSettings(const SceneViewBudget::Settings& a,
+             const SceneViewBudget::Settings& b)
+{
+    return (a.limit == b.limit) && (a.countWholeScene == b.countWholeScene) && (a.cullDistance == b.cullDistance)
+        && (a.fractionDistance == b.fractionDistance) && (a.fractionPercent == b.fractionPercent);
+}
+
+// A missing record decides as one with no bits.
+bool
+sameBits(const std::vector<bool>* a,
+         const std::vector<bool>& b)
+{
+    return a ? (*a == b) : b.empty();
+}
+
+// An instancer's distances and decisions before demotion, as a solve works them out.
+struct Evaluated {
+    SceneViewBudget::InstancesPtr instances;
+    bool hadPrevious = false;
+    InstancerWork at;
+    // Its culled and kept bits and counts; demoted ones are the solve's.
+    SceneViewBudget::InstancerResult record;
+    Tally tally;
+};
+
+// Works out the instancer's instances' distances and decisions; false once halted.
+template <typename Halted>
+bool
+evaluate(const SceneViewBudget::Unit& unit,
+         const Frustum& frustum,
+         const SceneViewBudget::Camera& camera,
+         const SceneViewBudget::Settings& settings,
+         double fraction,
+         bool hadPrevious,
+         const SceneViewBudget::InstancerResult* was,
+         double underDistance,
+         Halted&& halted,
+         Evaluated* evaluated)
+{
+    const SceneViewBudget::Instances& instances = *unit.instances;
+    const std::size_t size = instances.size();
+    InstancerWork& at = evaluated->at;
+
+    evaluated->instances = unit.instances;
+    evaluated->hadPrevious = hadPrevious;
+    at.instances = &instances;
+    at.distance.assign(size, 0.f);
+    at.flags.assign(size, 0);
+    const U64 seed = SceneViewBudget::pathSeed(unit.path);
+    const SceneViewBudget::Instances::Spheres spheres = instances.prototypeSpheres();
+    const std::size_t chunks = chunksOf(size);
+    std::vector<Tally> tallies(chunks);
+    std::vector<std::size_t> culledOf(chunks, 0);
+    std::vector<std::size_t> fractionedOf(chunks, 0);
+    forEachChunk(chunks, [&](std::size_t chunk) {
+        if (halted()) {
+            return;
+        }
+        Tally& tally = tallies[chunk];
+        tally.underDistance = underDistance;
+        const std::size_t end = (std::min)(size, (chunk + 1) * kChunk);
+        for (std::size_t index = chunk * kChunk; index < end; ++index) {
+            if (!instances.draws(index)) {
+                continue;
+            }
+            Sphere sphere;
+            instances.instanceSphere(spheres, index, &sphere.centre, &sphere.radius);
+            const double distance = distanceTo(camera.eye, sphere);
+            at.distance[index] = float(distance);
+            at.flags[index] = eFlagDrawn;
+            if (beyond(distance, settings.cullDistance, hadPrevious, was && bitAt(was->culled, index, false))) {
+                at.flags[index] = withFlag(at.flags[index], eFlagCulled, true);
+                ++culledOf[chunk];
+                continue;
+            }
+            if (!SceneViewBudget::keeps(seed, index, fraction) && beyond(distance, settings.fractionDistance, hadPrevious, was && !bitAt(was->kept, index, true))) {
+                at.flags[index] = withFlag(at.flags[index], eFlagFractioned, true);
+                ++fractionedOf[chunk];
+                continue;
+            }
+            const U64 faces = instances.prototypes[instances.protoIndices[index]].faces;
+            const double counted = double(at.distance[index]);
+            if (!frustum.meets(sphere) && !settings.countWholeScene) {
+                tally.outside += faces;
+                tally.outsideFarthest = (std::max)(tally.outsideFarthest, counted);
+                at.flags[index] = withFlag(at.flags[index], eFlagOutside, true);
+                continue;
+            }
+            tally.counted += faces;
+            tally.farthest = (std::max)(tally.farthest, counted);
+            if (!(at.distance[index] >= underDistance)) {
+                tally.underPrevious += faces;
+            }
+            at.flags[index] = withFlag(at.flags[index], eFlagCounted, true);
+            if ((faces > settings.limit) && (distance < tally.alone)) {
+                tally.alone = distance;
+                tally.aloneIndex = index;
+            }
+        }
+    });
+    if (halted()) {
+        return false;
+    }
+    Tally& tally = evaluated->tally;
+    tally = Tally();
+    tally.underDistance = underDistance;
+    SceneViewBudget::InstancerResult& record = evaluated->record;
+    record = SceneViewBudget::InstancerResult();
+    for (std::size_t chunk = 0; chunk < chunks; ++chunk) {
+        tally.add(tallies[chunk]);
+        record.culledCount += culledOf[chunk];
+        record.fractionedCount += fractionedOf[chunk];
+    }
+    if (record.culledCount != 0) {
+        record.culled.assign(size, false);
+    }
+    if (record.fractionedCount != 0) {
+        record.kept.assign(size, true);
+    }
+    if ((record.culledCount != 0) || (record.fractionedCount != 0)) {
+        forEachChunk(chunks, [&](std::size_t chunk) {
+            const std::size_t end = (std::min)(size, (chunk + 1) * kChunk);
+            for (std::size_t index = chunk * kChunk; index < end; ++index) {
+                if (at.flags[index] & eFlagCulled) {
+                    record.culled[index] = true;
+                } else if (at.flags[index] & eFlagFractioned) {
+                    record.kept[index] = false;
+                }
+            }
+        });
+    }
+
+    return true;
+} // evaluate
+
+// The counted faces nearer than distance, for an instancer evaluated against another.
+U64
+underOf(const InstancerWork& at,
+        double distance)
+{
+    const std::size_t chunks = chunksOf(at.flags.size());
+    std::vector<U64> under(chunks, 0);
+
+    forEachChunk(chunks, [&](std::size_t chunk) {
+        const std::size_t end = (std::min)(at.flags.size(), (chunk + 1) * kChunk);
+        for (std::size_t index = chunk * kChunk; index < end; ++index) {
+            if ((at.flags[index] & eFlagCounted) && !(at.distance[index] >= distance)) {
+                under[chunk] += at.instances->prototypes[at.instances->protoIndices[index]].faces;
+            }
+        }
+    });
+    U64 total = 0;
+    for (const U64 faces : under) {
+        total += faces;
+    }
+
+    return total;
 }
 } // anon namespace
 
@@ -491,43 +761,117 @@ SceneViewBudget::keepsFace(const SdfPath& mesh,
     return keeps(pathSeed(mesh), face, fraction);
 }
 
+struct SceneViewBudget::Cache::Data {
+    Camera camera;
+    Settings settings;
+    std::unordered_map<SdfPath, Evaluated, SdfPath::Hash> instancers;
+    std::size_t evaluated = 0;
+    std::size_t reused = 0;
+};
+
+SceneViewBudget::Cache::Cache()
+    : data(new Data())
+{
+}
+
+SceneViewBudget::Cache::~Cache() = default;
+
+void
+SceneViewBudget::Cache::clear()
+{
+    data.reset(new Data());
+}
+
+std::size_t
+SceneViewBudget::Cache::evaluated() const
+{
+    return data->evaluated;
+}
+
+std::size_t
+SceneViewBudget::Cache::reused() const
+{
+    return data->reused;
+}
+
 SceneViewBudget::Result
 SceneViewBudget::solve(const std::vector<Unit>& units,
                        const Camera& camera,
                        const Settings& settings,
-                       const Result& previous)
+                       const Result& previous,
+                       Cache* cache,
+                       const std::function<bool()>& cancelled)
 {
     Result result;
 
     if (!camera.valid) {
         return result;
     }
+    std::atomic<bool> stopped(false);
+    // Called from the threads working the chunks at once.
+    const auto halted = [&]() {
+        if (stopped.load(std::memory_order_relaxed)) {
+            return true;
+        }
+        if (cancelled && cancelled()) {
+            stopped.store(true, std::memory_order_relaxed);
+
+            return true;
+        }
+
+        return false;
+    };
+    Cache::Data* cached = cache ? cache->data.get() : nullptr;
+    std::unordered_map<SdfPath, Evaluated, SdfPath::Hash> before;
+    if (cached) {
+        if ((cached->camera == camera) && sameSettings(cached->settings, settings)) {
+            before.swap(cached->instancers);
+        }
+        cached->instancers.clear();
+        cached->camera = camera;
+        cached->settings = settings;
+        cached->evaluated = 0;
+        cached->reused = 0;
+    }
+    std::vector<Evaluated> evaluations;
+    Work work;
+    // Whatever stops the solve, what was evaluated stays for the next one.
+    const auto keep = [&]() {
+        if (!cached) {
+            return;
+        }
+        for (std::size_t slot = 0; slot < work.instancers.size(); ++slot) {
+            Evaluated& evaluated = evaluations[slot];
+            evaluated.at = std::move(work.instancers[slot].at);
+            cached->instancers[units[work.instancers[slot].unit].path] = std::move(evaluated);
+        }
+        if (stopped.load()) {
+            for (std::pair<const SdfPath, Evaluated>& left : before) {
+                cached->instancers.insert(std::move(left));
+            }
+        }
+    };
+
     result.valid = true;
     result.limit = settings.limit;
     const bool hadPrevious = previous.valid;
     const Frustum frustum(camera.viewProjection);
     const double fraction = (std::min)((std::max)(settings.fractionPercent, 0.), 100.) / 100.;
-    Work work;
     work.gprims.resize(units.size());
-    U64 counted = 0;
-    double farthest = 0.;
-    // The faces the previous demotion distance would leave drawn.
-    U64 underPrevious = 0;
-    double aloneDistance = std::numeric_limits<double>::infinity();
-    U64 outside = 0;
-    double outsideFarthest = 0.;
+    Tally total;
+    total.underDistance = previous.demoteDistance;
     // Whether the unit counts; it then joins the count, and otherwise those out of view.
     const auto count = [&](double distance, U64 faces, bool inFrustum) {
         if (!inFrustum && !settings.countWholeScene) {
-            outside += faces;
-            outsideFarthest = (std::max)(outsideFarthest, distance);
+            total.outside += faces;
+            total.outsideFarthest = (std::max)(total.outsideFarthest, distance);
 
             return false;
         }
-        counted += faces;
-        farthest = (std::max)(farthest, distance);
+        total.counted += faces;
+        total.farthest = (std::max)(total.farthest, distance);
         if (!(float(distance) >= previous.demoteDistance)) {
-            underPrevious += faces;
+            total.underPrevious += faces;
         }
 
         return true;
@@ -540,6 +884,9 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
         }
     }
     for (std::size_t unitIndex = 0; unitIndex < units.size(); ++unitIndex) {
+        if (((unitIndex % kChunk) == 0) && halted()) {
+            break;
+        }
         const Unit& unit = units[unitIndex];
         if (unit.state != eStateDrawn) {
             continue;
@@ -578,8 +925,8 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
             }
             if (count(entry.distance, entry.faces, frustum.meets(sphere))) {
                 entry.flags = withFlag(entry.flags, eFlagCounted, true);
-                if ((entry.faces > settings.limit) && (distance < aloneDistance)) {
-                    aloneDistance = distance;
+                if ((entry.faces > settings.limit) && (distance < total.alone)) {
+                    total.alone = distance;
                     result.aloneOverLimit = unit.path;
                     result.aloneOverLimitIsInstance = false;
                 }
@@ -588,92 +935,94 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
             }
             continue;
         }
-        const Instances& instances = *unit.instances;
-        const std::size_t size = instances.size();
-        work.instancers.emplace_back(unitIndex, InstancerWork());
-        InstancerWork& at = work.instancers.back().second;
-        at.instances = &instances;
-        at.distance.assign(size, 0.f);
-        at.flags.assign(size, 0);
-        InstancerResult record;
-        const U64 seed = pathSeed(unit.path);
-        const Instances::Spheres spheres = instances.prototypeSpheres();
         // Looked up once: a hash per instance costs seconds over tens of millions.
-        const auto before = hadPrevious ? previous.instancers.find(unit.path) : previous.instancers.end();
-        const InstancerResult* was = (before != previous.instancers.end()) ? &before->second : nullptr;
-        for (std::size_t index = 0; index < size; ++index) {
-            if (!instances.draws(index)) {
-                continue;
-            }
-            const int prototype = instances.protoIndices[index];
-            Sphere sphere;
-            instances.instanceSphere(spheres, index, &sphere.centre, &sphere.radius);
-            const double distance = distanceTo(camera.eye, sphere);
-            at.distance[index] = float(distance);
-            at.flags[index] = eFlagDrawn;
-            if (beyond(distance, settings.cullDistance, hadPrevious, was && bitAt(was->culled, index, false))) {
-                at.flags[index] = withFlag(at.flags[index], eFlagCulled, true);
-                setBit(record.culled, size, index, true, false);
-                ++record.culledCount;
-                continue;
-            }
-            if (!keeps(seed, index, fraction) && beyond(distance, settings.fractionDistance, hadPrevious, was && !bitAt(was->kept, index, true))) {
-                at.flags[index] = withFlag(at.flags[index], eFlagFractioned, true);
-                setBit(record.kept, size, index, false, true);
-                ++record.fractionedCount;
-                continue;
-            }
-            const U64 faces = instances.prototypes[prototype].faces;
-            if (count(at.distance[index], faces, frustum.meets(sphere))) {
-                at.flags[index] = withFlag(at.flags[index], eFlagCounted, true);
-                if ((faces > settings.limit) && (distance < aloneDistance)) {
-                    aloneDistance = distance;
-                    result.aloneOverLimit = unit.path;
-                    result.aloneOverLimitInstance = index;
-                    result.aloneOverLimitIsInstance = true;
+        const auto found = previous.instancers.find(unit.path);
+        const InstancerResult* any = (found != previous.instancers.end()) ? &found->second : nullptr;
+        const InstancerResult* was = hadPrevious ? any : nullptr;
+        Evaluated evaluated;
+        bool reuse = false;
+        const auto last = before.find(unit.path);
+        if (last != before.end()) {
+            Evaluated& candidate = last->second;
+            // A decision a previous one held within the band is the one it holds again, so the
+            // last solve's decisions stand when they are what the previous result has.
+            reuse = (candidate.instances == unit.instances)
+                && (hadPrevious ? (sameBits(was ? &was->culled : nullptr, candidate.record.culled) && sameBits(was ? &was->kept : nullptr, candidate.record.kept))
+                                : !candidate.hadPrevious);
+            if (reuse) {
+                evaluated = std::move(candidate);
+                evaluated.at.instances = unit.instances.get();
+                evaluated.hadPrevious = hadPrevious;
+                if (!(evaluated.tally.underDistance == previous.demoteDistance)) {
+                    evaluated.tally.underPrevious = underOf(evaluated.at, previous.demoteDistance);
+                    evaluated.tally.underDistance = previous.demoteDistance;
                 }
-            } else {
-                at.flags[index] = withFlag(at.flags[index], eFlagOutside, true);
             }
+            before.erase(last);
         }
+        if (!reuse && !evaluate(unit, frustum, camera, settings, fraction, hadPrevious, was, previous.demoteDistance, halted, &evaluated)) {
+            break;
+        }
+        if (cached) {
+            (reuse ? cached->reused : cached->evaluated) += unit.instances->size();
+        }
+        const Tally& tally = evaluated.tally;
+        total.counted += tally.counted;
+        total.farthest = (std::max)(total.farthest, tally.farthest);
+        total.underPrevious += tally.underPrevious;
+        total.outside += tally.outside;
+        total.outsideFarthest = (std::max)(total.outsideFarthest, tally.outsideFarthest);
+        if (tally.alone < total.alone) {
+            total.alone = tally.alone;
+            result.aloneOverLimit = unit.path;
+            result.aloneOverLimitInstance = tally.aloneIndex;
+            result.aloneOverLimitIsInstance = true;
+        }
+        const InstancerResult& record = evaluated.record;
         result.culledCount += record.culledCount;
         if (record.culledCount || record.fractionedCount) {
-            result.instancers[unit.path] = std::move(record);
+            result.instancers[unit.path] = record;
         }
+        Slot slot;
+        slot.unit = unitIndex;
+        slot.at = std::move(evaluated.at);
+        slot.previous = any;
+        work.instancers.push_back(std::move(slot));
+        evaluations.push_back(std::move(evaluated));
     }
-    result.counted = counted;
+    if (halted()) {
+        keep();
+
+        return Result();
+    }
+    result.counted = total.counted;
+    const std::vector<Slice> slices = slicesOf(work);
 
     // The previous demotion distance holds while what it leaves is within the band of the limit.
     const double band = kBand * double(settings.limit);
-    double distance = demoteDistance(work, eFlagCounted, counted, settings.limit, farthest);
+    double distance = demoteDistance(work, slices, eFlagCounted, total.counted, settings.limit, total.farthest);
     // A unit over the limit alone always goes, however near the boundary, and nothing does when
     // everything fits.
-    bool banded = hadPrevious && result.aloneOverLimit.IsEmpty() && (counted > settings.limit);
+    bool banded = hadPrevious && result.aloneOverLimit.IsEmpty() && (total.counted > settings.limit);
     if (banded) {
         const bool finite = std::isfinite(previous.demoteDistance);
-        if ((double(underPrevious) <= double(settings.limit) + band) && (!finite || (double(underPrevious) >= double(settings.limit) - band))) {
+        if ((double(total.underPrevious) <= double(settings.limit) + band) && (!finite || (double(total.underPrevious) >= double(settings.limit) - band))) {
             distance = previous.demoteDistance;
         }
     }
-    const auto wasDemoted = [&](std::size_t unit, std::size_t index) {
-        if (index == std::size_t(-1)) {
-            return previous.isDemoted(units[unit].path);
-        }
-
-        return previous.isInstanceDemoted(units[unit].path, index);
-    };
-    U64 drawn = demote(work, eFlagCounted, distance, banded, wasDemoted);
+    const auto wasDemoted = [&](std::size_t unit) { return previous.isDemoted(units[unit].path); };
+    U64 drawn = demote(work, slices, eFlagCounted, distance, banded, wasDemoted);
     if (double(drawn) > double(settings.limit) + band) {
-        distance = demoteDistance(work, eFlagCounted, counted, settings.limit, farthest);
+        distance = demoteDistance(work, slices, eFlagCounted, total.counted, settings.limit, total.farthest);
         banded = false;
-        drawn = demote(work, eFlagCounted, distance, banded, wasDemoted);
+        drawn = demote(work, slices, eFlagCounted, distance, banded, wasDemoted);
     }
     // What is out of view draws as budget boxes, so a pan onto it never shows more than the limit
     // before the next budget, except the nearest of it that fits in the faces the view leaves.
-    if (outside != 0) {
+    if (total.outside != 0) {
         const U64 left = (drawn < settings.limit) ? (settings.limit - drawn) : 0;
-        const double outsideDistance = demoteDistance(work, eFlagOutside, outside, left, outsideFarthest);
-        drawn += demote(work, eFlagOutside, outsideDistance, false, wasDemoted);
+        const double outsideDistance = demoteDistance(work, slices, eFlagOutside, total.outside, left, total.outsideFarthest);
+        drawn += demote(work, slices, eFlagOutside, outsideDistance, false, wasDemoted);
     }
     result.drawn = drawn;
     result.demoteDistance = distance;
@@ -684,24 +1033,51 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
             ++result.demotedCount;
         }
     }
-    for (const std::pair<std::size_t, InstancerWork>& instancer : work.instancers) {
-        const InstancerWork& at = instancer.second;
-        InstancerResult* record = nullptr;
-        for (std::size_t index = 0; index < at.flags.size(); ++index) {
-            if (!(at.flags[index] & eFlagDemoted)) {
-                continue;
-            }
-            if (!record) {
-                record = &result.instancers[units[instancer.first].path];
-            }
-            setBit(record->demoted, at.flags.size(), index, true, false);
-            ++record->demotedCount;
-            ++result.demotedCount;
+    std::vector<std::size_t> demotedOf(slices.size(), 0);
+    forEachChunk(slices.size(), [&](std::size_t at) {
+        const Slice& slice = slices[at];
+        const std::vector<std::uint8_t>& flags = work.instancers[slice.slot].at.flags;
+        for (std::size_t index = slice.begin; index < slice.end; ++index) {
+            demotedOf[at] += (flags[index] & eFlagDemoted) ? 1 : 0;
         }
+    });
+    std::vector<InstancerResult*> records(work.instancers.size(), nullptr);
+    for (std::size_t at = 0; at < slices.size(); ++at) {
+        if (demotedOf[at] == 0) {
+            continue;
+        }
+        const std::size_t slot = slices[at].slot;
+        if (!records[slot]) {
+            records[slot] = &result.instancers[units[work.instancers[slot].unit].path];
+            records[slot]->demoted.assign(work.instancers[slot].at.flags.size(), false);
+        }
+        records[slot]->demotedCount += demotedOf[at];
+        result.demotedCount += demotedOf[at];
     }
+    forEachChunk(slices.size(), [&](std::size_t at) {
+        const Slice& slice = slices[at];
+        if (demotedOf[at] == 0) {
+            return;
+        }
+        const std::vector<std::uint8_t>& flags = work.instancers[slice.slot].at.flags;
+        std::vector<bool>& demoted = records[slice.slot]->demoted;
+        for (std::size_t index = slice.begin; index < slice.end; ++index) {
+            if (flags[index] & eFlagDemoted) {
+                demoted[index] = true;
+            }
+        }
+    });
+    keep();
 
     return result;
 } // SceneViewBudget::solve
+
+void
+SceneViewBudget::forEachAtOnce(std::size_t count,
+                               const std::function<void(std::size_t)>& body)
+{
+    forEachChunk(count, body);
+}
 
 bool
 SceneViewBudget::loadChunkWaits(U64 followUp)

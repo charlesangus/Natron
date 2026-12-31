@@ -50,6 +50,10 @@
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
+#include <tbb/parallel_reduce.h>
+#include <tbb/task_arena.h>
 #ifdef NATRON_SCENEDRAWFILTER_RESTORE_EMIT
 #undef NATRON_SCENEDRAWFILTER_RESTORE_EMIT
 #define emit
@@ -294,10 +298,71 @@ facesSubset(const VtIntArray& faces)
     return prim;
 }
 
+// A multiple of 64, so that the chunks of a std::vector<bool> written at once share no word.
+const std::size_t kBitChunk = std::size_t(1) << 16;
+
+template <typename Body>
+void
+forBitChunks(std::size_t size,
+             Body&& body)
+{
+    const std::size_t chunks = (size + kBitChunk - 1) / kBitChunk;
+    if (chunks <= 1) {
+        if (size != 0) {
+            body(std::size_t(0), size);
+        }
+
+        return;
+    }
+    tbb::this_task_arena::isolate([&]() {
+        tbb::parallel_for(tbb::blocked_range<std::size_t>(0, chunks, 1), [&](const tbb::blocked_range<std::size_t>& range) {
+            for (std::size_t chunk = range.begin(); chunk != range.end(); ++chunk) {
+                body(chunk * kBitChunk, (std::min)(size, (chunk + 1) * kBitChunk));
+            }
+        });
+    });
+}
+
 std::size_t
 countSet(const std::vector<bool>& bits)
 {
-    return std::size_t(std::count(bits.begin(), bits.end(), true));
+    if (bits.size() <= kBitChunk) {
+        return std::size_t(std::count(bits.begin(), bits.end(), true));
+    }
+    const std::size_t chunks = (bits.size() + kBitChunk - 1) / kBitChunk;
+
+    return tbb::this_task_arena::isolate([&]() {
+        return tbb::parallel_reduce(
+            tbb::blocked_range<std::size_t>(0, chunks, 1), std::size_t(0),
+            [&](const tbb::blocked_range<std::size_t>& range, std::size_t count) {
+                for (std::size_t chunk = range.begin(); chunk != range.end(); ++chunk) {
+                    const std::size_t begin = chunk * kBitChunk;
+                    const std::size_t end = (std::min)(bits.size(), begin + kBitChunk);
+                    count += std::size_t(std::count(bits.begin() + std::ptrdiff_t(begin), bits.begin() + std::ptrdiff_t(end), true));
+                }
+
+                return count;
+            },
+            [](std::size_t a, std::size_t b) { return a + b; });
+    });
+}
+
+bool
+sameBits(const std::vector<bool>& a,
+         const std::vector<bool>& b)
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    std::atomic<bool> differ(false);
+    forBitChunks(a.size(), [&](std::size_t begin, std::size_t end) {
+        if (!differ.load(std::memory_order_relaxed)
+            && !std::equal(a.begin() + std::ptrdiff_t(begin), a.begin() + std::ptrdiff_t(end), b.begin() + std::ptrdiff_t(begin))) {
+            differ.store(true, std::memory_order_relaxed);
+        }
+    });
+
+    return !differ.load();
 }
 
 const HdDataSourceLocatorSet&
@@ -735,6 +800,7 @@ SceneDrawFilter::readInstancer(const SdfPath& path,
         if ((now == _instancers.end()) || (now->second.locations != budgetMasked)) {
             _budgetMaskedCount -= countSet(masked->second);
             _budgetMasks.erase(masked);
+            forgetComposedMask(path);
         }
     };
     forgetInstancer(path);
@@ -810,6 +876,15 @@ SceneDrawFilter::forgetInstancer(const SdfPath& path)
     _maskedCount -= found->second.hiddenCount;
     _waitingCount -= found->second.waitingCount;
     _instancers.erase(found);
+    forgetComposedMask(path);
+}
+
+void
+SceneDrawFilter::forgetComposedMask(const SdfPath& instancer)
+{
+    std::lock_guard<std::mutex> lock(_composedMasksMutex);
+
+    _composedMasks.erase(instancer);
 }
 
 bool
@@ -831,6 +906,7 @@ SceneDrawFilter::setInstanceHidden(const SdfPath& instancer,
         --record.hiddenCount;
         --_maskedCount;
     }
+    forgetComposedMask(instancer);
     queueMaskChange(instancer, record);
 
     return true;
@@ -858,6 +934,7 @@ SceneDrawFilter::setInstanceWaiting(const SdfPath& instancer,
         --record.waitingCount;
         --_waitingCount;
     }
+    forgetComposedMask(instancer);
     queueMaskChange(instancer, record);
 }
 
@@ -1146,23 +1223,45 @@ SceneDrawFilter::withMask(const SdfPath& primPath,
     if (!hidden && !waiting && !budget) {
         return prim;
     }
+    VtArray<bool> authored;
+    if (const HdBoolArrayDataSourceHandle source = HdInstancerTopologySchema::GetFromParent(prim.dataSource).GetMask()) {
+        authored = source->GetTypedValue(0.f);
+    }
     VtArray<bool> mask;
-    if (const HdBoolArrayDataSourceHandle authored = HdInstancerTopologySchema::GetFromParent(prim.dataSource).GetMask()) {
-        mask = authored->GetTypedValue(0.f);
-    }
-    const std::size_t size = (std::max)({ hidden ? hidden->size() : 0, waiting ? waiting->size() : 0, budget ? budget->size() : 0 });
-    if (mask.size() < size) {
-        mask.resize(size, true);
-    }
-    for (const std::vector<bool>* off : { hidden, waiting, budget }) {
-        if (!off) {
-            continue;
+    {
+        std::lock_guard<std::mutex> lock(_composedMasksMutex);
+        const auto composed = _composedMasks.find(primPath);
+        // The entry holds the authored array, so the same data means the same mask.
+        if ((composed != _composedMasks.end()) && (composed->second.authored.cdata() == authored.cdata()) && (composed->second.authored.size() == authored.size())) {
+            mask = composed->second.mask;
         }
-        for (std::size_t i = 0; i < off->size(); ++i) {
-            if ((*off)[i]) {
-                mask[i] = false;
+    }
+    if (mask.empty()) {
+        mask = authored;
+        const std::size_t size = (std::max)({ hidden ? hidden->size() : 0, waiting ? waiting->size() : 0, budget ? budget->size() : 0 });
+        if (mask.size() < size) {
+            mask.resize(size, true);
+        }
+        // Taken once: each non-const access to a VtArray checks whether it must copy first.
+        bool* const bits = mask.data();
+        forBitChunks(size, [&](std::size_t begin, std::size_t end) {
+            for (const std::vector<bool>* off : { hidden, waiting, budget }) {
+                if (!off) {
+                    continue;
+                }
+                const std::size_t last = (std::min)(end, off->size());
+                for (std::size_t i = begin; i < last; ++i) {
+                    if ((*off)[i]) {
+                        bits[i] = false;
+                    }
+                }
             }
-        }
+        });
+        ++_masksComposed;
+        std::lock_guard<std::mutex> lock(_composedMasksMutex);
+        ComposedMask& composed = _composedMasks[primPath];
+        composed.authored = authored;
+        composed.mask = mask;
     }
     const HdContainerDataSourceHandle overlay = HdRetainedContainerDataSource::New(
         HdInstancerTopologySchema::GetSchemaToken(),
@@ -1759,6 +1858,7 @@ SceneDrawFilter::endRender()
         if (mask != _budgetMasks.end()) {
             _budgetMaskedCount -= countSet(mask->second);
             _budgetMasks.erase(mask);
+            forgetComposedMask(path);
         }
     }
     _budgetForgotten.clear();
@@ -2042,12 +2142,21 @@ SceneDrawFilter::budgetFrom(const SceneViewBudget::Result& result,
         const SceneViewBudget::InstancerResult& record = entry.second;
         const std::size_t size = (std::max)({ record.demoted.size(), record.culled.size(), record.kept.size() });
         std::vector<bool> off(size, false);
-        bool any = false;
-        for (std::size_t index = 0; index < size; ++index) {
-            off[index] = bitAt(record.demoted, index, false) || bitAt(record.culled, index, false) || !bitAt(record.kept, index, true);
-            any = any || off[index];
-        }
-        if (any) {
+        std::atomic<bool> any(false);
+        forBitChunks(size, [&](std::size_t begin, std::size_t end) {
+            bool some = false;
+            for (std::size_t index = begin; index < end; ++index) {
+                const bool bit = bitAt(record.demoted, index, false) || bitAt(record.culled, index, false) || !bitAt(record.kept, index, true);
+                if (bit) {
+                    off[index] = true;
+                    some = true;
+                }
+            }
+            if (some) {
+                any.store(true, std::memory_order_relaxed);
+            }
+        });
+        if (any.load()) {
             budget.instances.emplace(entry.first, std::move(off));
         }
     }
@@ -2244,19 +2353,28 @@ SceneDrawFilter::applyBudget(const Budget& budget)
             dirtied.emplace_back(path, visibilityLocators());
         }
     }
+    // Only what changes is counted again: the masks of an instancer of tens of millions are mostly
+    // the same from one budget to the next.
     std::vector<SdfPath> maskChanged;
+    std::size_t maskedCount = _budgetMaskedCount;
     for (const auto& entry : masks) {
         const auto old = _budgetMasks.find(entry.first);
-        if ((old == _budgetMasks.end()) || (old->second != entry.second)) {
+        if ((old == _budgetMasks.end()) || !sameBits(old->second, entry.second)) {
             maskChanged.push_back(entry.first);
+            maskedCount += countSet(entry.second);
+            if (old != _budgetMasks.end()) {
+                maskedCount -= countSet(old->second);
+            }
         }
     }
     for (const auto& entry : _budgetMasks) {
         if (masks.count(entry.first) == 0) {
             maskChanged.push_back(entry.first);
+            maskedCount -= countSet(entry.second);
         }
     }
     for (const SdfPath& path : maskChanged) {
+        forgetComposedMask(path);
         const auto node = _nodes.find(path);
         if ((node != _nodes.end()) && (node->second.output != eOutputAbsent)) {
             dirtied.emplace_back(path, maskLocators());
@@ -2292,10 +2410,7 @@ SceneDrawFilter::applyBudget(const Budget& budget)
     _budgetHidden.swap(hidden);
     _budgetMasks.swap(masks);
     _budgetFaces.swap(faces);
-    _budgetMaskedCount = 0;
-    for (const auto& entry : _budgetMasks) {
-        _budgetMaskedCount += countSet(entry.second);
-    }
+    _budgetMaskedCount = maskedCount;
 
     if (!removed.empty()) {
         _SendPrimsRemoved(removed);

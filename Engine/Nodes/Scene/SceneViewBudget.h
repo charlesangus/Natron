@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <unordered_map>
@@ -230,13 +231,40 @@ public:
         bool isInstanceKept(const PXR_NS::SdfPath& instancer, std::size_t index) const;
     };
 
-    // An invalid camera gives an invalid result, which changes nothing.
+    /**
+     * @brief What a solve keeps of each instancer for the next one. An instancer whose instances,
+     * camera, settings and previous decisions are those of the last solve takes its distances and
+     * decisions from here instead of working them out again. One solve at a time may use it.
+     */
+    class Cache {
+    public:
+        Cache();
+        ~Cache();
+        Cache(const Cache&) = delete;
+        Cache& operator=(const Cache&) = delete;
+
+        void clear();
+        // Instances whose distance the last solve worked out, and those it took from here.
+        std::size_t evaluated() const;
+        std::size_t reused() const;
+
+        struct Data;
+        std::unique_ptr<Data> data;
+    };
+
+    // An invalid camera gives an invalid result, which changes nothing. When cancelled turns true
+    // part way the result is invalid too; the cache then keeps only what was done before.
     static Result solve(const std::vector<Unit>& units,
                         const Camera& camera,
                         const Settings& settings,
-                        const Result& previous);
+                        const Result& previous,
+                        Cache* cache = nullptr,
+                        const std::function<bool()>& cancelled = std::function<bool()>());
 
     // Whether a fraction keeps the instance, or the mesh's face. The same for any camera.
+    // Runs body for each of 0 to count - 1, as many at once as there are threads for.
+    static void forEachAtOnce(std::size_t count, const std::function<void(std::size_t)>& body);
+
     static bool keepsInstance(const PXR_NS::SdfPath& instancer, std::size_t index, double percent);
     static bool keepsFace(const PXR_NS::SdfPath& mesh, std::size_t face, double fraction);
     // What those two compute, with the path's seed taken once for a loop over its indices.

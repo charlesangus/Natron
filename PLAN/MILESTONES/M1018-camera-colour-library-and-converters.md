@@ -46,7 +46,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
 
 ## Phase 1018.1: Upstream pin and DCTL reference harness
 
-- [ ] M1018.P1.T1 — Vendor the pinned upstream utilities
+- [x] M1018.P1.T1 — Vendor the pinned upstream utilities
   - files: new `Tests/Dctl/upstream/open-display-transform/{LICENSE,SOURCE.md}` and `.../utilities/{GamutConvert,GamutConvertFull,LogConvert}.dctl`
   - approach:
     - Copy each file verbatim with `git show d6e81ea69be2bea68ad93fc08bf4b711d1460395:<path>`, from a clone outside the tree. No edits.
@@ -55,7 +55,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
   - verify: each file diffs empty against `git show <sha>:<path>`, and the sha in `SOURCE.md` is the 40-character one above.
   - size: M
 
-- [ ] M1018.P1.T2 — DCTL shim header and reference runner
+- [x] M1018.P1.T2 — DCTL shim header and reference runner
   - files: new `Tests/Dctl/DctlShim.h`, `Tests/Dctl/DctlReference.{h,cpp}`, `Tests/Dctl/fixtures/ShimProbe.dctl`, `Tests/Dctl/DctlShim_Test.cpp`; `Tests/CMakeLists.txt` (glob `Dctl/*_Test.cpp` and `Dctl/*.cpp` like `Native/` at :253, add the include dir, and give these files `-ffp-contract=off`, no fast-math, `-Wno-extra-semi`)
   - approach:
     - **Types and macros.** `float2` and `float3` with float3-and-scalar operators and unary minus, `make_float2`/`make_float3`, `__DEVICE__` (inline), `__CONSTANT__`, and `__RESOLVE_VER_MAJOR__`/`__RESOLVE_VER_MINOR__`.
@@ -70,7 +70,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
   - verify: `ctest -R DctlShim` passes. The probe DCTL exercises every macro kind and operator, and builtins match known values.
   - size: L
 
-- [ ] M1018.P1.T3 — Wrap the three utility DCTLs as reference programs
+- [x] M1018.P1.T3 — Wrap the three utility DCTLs as reference programs
   - files: new `Tests/Dctl/Ref_GamutConvert.cpp`, `Ref_GamutConvertFull.cpp`, `Ref_LogConvert.cpp`, `OdtUtilitiesReference.h`, `OdtUtilitiesReference_Test.cpp`
   - approach:
     - One TU per DCTL, since each defines `transform`, `float3x3` and helpers. Each TU opens its own namespace, declares the combo enumerators in DCTL order, includes the shim and then the vendored file, and exports a `DctlProgram`.
@@ -194,3 +194,4 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
 - 2026-12-31 — Route re-evaluated: native nodes, with an OCIO bake generated from them for the 3D viewport and other apps. This milestone starts now, before the other ODT stubs (user; `DECISIONS/2026-12-31-opendrt-route-native-nodes.md`).
 - 2026-12-31 — Pinned upstream at d6e81ea69be2bea68ad93fc08bf4b711d1460395: unchanged since 2026-12-23, and the commit carries OpenDRT v1.1.0 (planner).
 - 2026-12-31 — Node prefix "ODT" (ODT GamutConvert, ODT LogConvert); one gamut node with a Chromatic Adaptation knob plus the gamuts upstream defines but leaves out of its menu; the ACEScc typos fixed to S-2014-003 (user). References are computed live rather than stored: no LFS, and repins are re-checked automatically (planner).
+- 2026-12-31 — Phase 1018.1 done (f65b6a42fc, milestone/m1018-camera-colour-library-and-converters): the shim sits at global scope in namespace dctl and each wrapper includes its DCTL inside its own namespace with `using namespace dctl`; helpers upstream defines itself are `template <int = 0>` fallbacks in the shim; Tests/Dctl/upstream is excluded from clang-format in the pre-commit hook and clang-format-check.sh. Checked with host g++ 12 only; the gate's build covers GCC 14.

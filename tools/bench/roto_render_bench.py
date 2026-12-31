@@ -11,10 +11,17 @@
 # that tools/bench/gui/make_roto_strokes.py painted; their feather is 0 and they are still.
 #
 # Frames 1..BENCH_FRAMES render one at a time, each timed around app.render; the written EXR is
-# deleted outside the timing. Then frame BENCH_FRAMES renders three more times: unchanged, after
-# one item's colour changes, and after the Grade's multiply changes. One JSON line per run goes to
-# stdout and BENCH_OUT. Its topo, n, res, named and settings fields are the keys tools/bench/compare.py
-# pairs on, and frame_wall_med_s (the median of frames 2..BENCH_FRAMES) is its frame_s metric.
+# deleted outside the timing. Then frame BENCH_FRAMES renders unchanged BENCH_ROTO_WRITE_REPS times,
+# then after one item's colour changes, and after the Grade's multiply changes. One JSON line per
+# run goes to stdout and BENCH_OUT. Its topo, n, res, named and settings fields are the keys
+# tools/bench/compare.py pairs on, and frame_wall_med_s (the median of frames 2..BENCH_FRAMES) is its
+# frame_s metric.
+#
+# Every timed render includes the Write's EXR encode and file write, which Roto does not own. An
+# unchanged re-render finds Read, Grade and Roto cached and still writes the file, so the median of
+# those re-renders, write_s, is the Write's share; the Python API has no render that skips the
+# Write. The *_compute_* fields are the matching totals less write_s, and are what a roto gate reads.
+# The file has a fixed size (no compression), so one write_s holds for every frame of a run.
 #
 # Environment:
 #   BENCH_ROTO_NODE         roto | rotopaint (default roto); stroke scenarios are always rotopaint
@@ -24,6 +31,7 @@
 #   BENCH_ROTO_FEATHER      feather distance of every shape in pixels (default 0)
 #   BENCH_ROTO_MOTION       still | keyed (default still)
 #   BENCH_FRAMES            frames rendered, at least 2 (default 12)
+#   BENCH_ROTO_WRITE_REPS   unchanged re-renders of the last frame that write_s is the median of (default 3)
 #   BENCH_PLATE_FRAMES      frames in the plate the Read loops over (default 8)
 #   BENCH_PLATES_DIR        where roto_plate_<res>.####.exr lives (default build/bench/fixtures)
 #   BENCH_ROTO_STROKES_DIR  where roto_strokes_<n>_<res>.ntp lives (default build/bench/fixtures)
@@ -59,6 +67,7 @@ RES = os.environ.get("BENCH_RES", "uhd")
 FEATHER = float(os.environ.get("BENCH_ROTO_FEATHER", "0"))
 MOTION = os.environ.get("BENCH_ROTO_MOTION", "still")
 FRAMES = int(os.environ.get("BENCH_FRAMES", "12"))
+WRITE_REPS = max(1, int(os.environ.get("BENCH_ROTO_WRITE_REPS", "3")))
 PLATE_FRAMES = int(os.environ.get("BENCH_PLATE_FRAMES", "8"))
 PLATES = os.environ.get("BENCH_PLATES_DIR") or os.path.join(ROOT, "build", "bench", "fixtures")
 STROKES_DIR = os.environ.get("BENCH_ROTO_STROKES_DIR") or os.path.join(ROOT, "build", "bench", "fixtures")
@@ -295,7 +304,9 @@ def main():
     render = Renderer(target, writer)
     frames = [render.frame(t) for t in range(1, FRAMES + 1)]
     later = frames[1:]
-    rerender = render.frame(FRAMES)
+    unchanged = [render.frame(FRAMES) for _ in range(WRITE_REPS)]
+    rerender = unchanged[0]
+    write_s = statistics.median(unchanged)
     set_color(items[0], 0.25)
     edit_color = render.frame(FRAMES)
     param(grade, "multiply").set(1.25, 1.0, 1.0, 1.0)
@@ -338,6 +349,13 @@ def main():
         "edit_color_s": round(edit_color, 5),
         "edit_grade_s": round(edit_grade, 5),
         "frames_s": [round(v, 5) for v in frames],
+        "write_s": round(write_s, 5),
+        "write_reps_s": [round(v, 5) for v in unchanged],
+        "frame_compute_cold_s": round(frames[0] - write_s, 5),
+        "frame_compute_med_s": round(statistics.median(later) - write_s, 5),
+        "frame_compute_p95_s": round(p95(later) - write_s, 5),
+        "edit_color_compute_s": round(edit_color - write_s, 5),
+        "edit_grade_compute_s": round(edit_grade - write_s, 5),
         "rss_before_mb": rss_before, "rss_peak_mb": vm("VmHWM"), "cpus": os.cpu_count(),
         "loop": loop or None, "loop_frames_s": [round(v, 5) for v in loop_times] if loop else None,
         "profiled": bool(os.environ.get("NATRON_ROTO_RENDER_PROFILE")),

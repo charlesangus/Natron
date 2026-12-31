@@ -1007,6 +1007,34 @@ TEST_F(RotoPaintRegionFoldTest, AnItemOfAnotherOperatorMidStackKeepsTheNodePath)
     }
 }
 
+// Under operators that read B's alpha, rows crossing several items whose spans are disjoint,
+// extend the stepped part of the row on either side or bridge the gap between earlier spans.
+TEST_F(RotoPaintRegionFoldTest, DisjointSpansOnOneRowMatchTheFullWidthFold)
+{
+    for (MergingFunctionEnum op : { eMergeXOR, eMergeUnder, eMergeATop }) {
+        SCOPED_TRACE((int)op);
+        getApp()->getProject()->reset(false, true);
+        appPTR->clearAllCaches();
+        buildScene(0, op);
+        if (HasFatalFailure()) {
+            return;
+        }
+        const double squares[][3] = { { 180., 60., 40. }, { 20., 70., 35. }, { 100., 50., 30. }, { 10., 40., 220. }, { 60., 80., 90. }, { 200., 30., 50. } };
+        int i = 0;
+        for (const auto& square : squares) {
+            const BezierPtr shape = _context->makeSquare(square[0], square[1], square[2], 1.);
+            ASSERT_NE(shape, nullptr);
+            shape->setFeatherDistance((i % 3) * 4., 1.);
+            shape->setColor(1., 0.1 + 0.15 * i, 0.9 - 0.12 * i, 0.5);
+            shape->setOpacity(0.45 + 0.1 * i, 1.);
+            shape->setCompositingOperator((int)op);
+            ++i;
+        }
+        _context->refreshRotoPaintTree();
+        expectFoldsMatchOverWindows();
+    }
+}
+
 // With the Merges' alphas read from no channel, every alpha folded is zero.
 TEST_F(RotoPaintRegionFoldTest, ZeroAlphasMatchTheFullWidthFold)
 {

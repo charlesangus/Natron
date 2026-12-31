@@ -585,11 +585,13 @@ struct DirectFoldInput {
     {
         PassExec::readSourceRow(image.get(), access.get(), bounds, nComps, x0, y, width, 4, EdgeMode::Black, row);
         // The effect's over of its empty source, kept so that -0 and NaN come out as it writes them.
+        // The under term is only ever +0, -0 or NaN, so float arithmetic gives the same bits as
+        // double would.
         for (int x = 0; x < width; ++x) {
             float* pix = row + (std::size_t)x * 4;
-            const double under = 0.0 * (1.0 - double(pix[3]));
+            const float under = 0.f * (1.f - pix[3]);
             for (int c = 0; c < 4; ++c) {
-                pix[c] = float(double(pix[c]) + under);
+                pix[c] = pix[c] + under;
             }
         }
     }
@@ -1071,6 +1073,7 @@ renderConcatenatedTree(RotoPaint& self,
                 std::vector<float> inputRow(rowSize);
                 std::vector<float> alphaRow(direct.foldAlpha ? rowSize : 0);
                 const std::vector<float> zeroAlpha(direct.foldAlpha ? width : 0, 0.f);
+                const int bAlphaChannel = direct.inputs[0].alphaChannel;
                 RowIO io;
                 io.nComps = 4;
                 io.channels.set();
@@ -1082,14 +1085,29 @@ renderConcatenatedTree(RotoPaint& self,
                     }
                     float* dstPix = (float*)resultAccess.pixelAt(window.x1, y);
                     direct.inputs[0].readRow(window.x1, y, width, dstPix);
-                    if (direct.foldAlpha) {
-                        const RowIO::Alpha bAlpha = direct.inputs[0].alphaOf(dstPix, zeroAlpha.data());
-                        for (int x = 0; x < width; ++x) {
-                            for (int c = 0; c < 4; ++c) {
-                                alphaRow[(std::size_t)x * 4 + c] = bAlpha.at(x, c);
-                            }
+                    // alphaRow holds the fold's alpha over [alphaX1, alphaX2) only, the hull of the
+                    // spans stepped so far; outside it no item has stepped, so B's alpha is still
+                    // that of the output row.
+                    int alphaX1 = 0;
+                    int alphaX2 = 0;
+                    const auto loadBAlpha = [&](int from,
+                                                int to) {
+                        float* out = alphaRow.data() + (std::size_t)from * 4;
+                        const std::size_t count = (std::size_t)(to - from);
+                        if (bAlphaChannel < 0) {
+                            std::fill(out, out + count * 4, 0.f);
+
+                            return;
                         }
-                    }
+                        const float* in = dstPix + (std::size_t)from * 4 + bAlphaChannel;
+                        for (std::size_t i = 0; i < count; ++i) {
+                            const float a = in[i * 4];
+                            out[i * 4] = a;
+                            out[i * 4 + 1] = a;
+                            out[i * 4 + 2] = a;
+                            out[i * 4 + 3] = a;
+                        }
+                    };
                     io.y = y;
                     for (std::size_t s = 1; s < nFolded; ++s) {
                         const DirectFoldInput& input = direct.inputs[s];
@@ -1114,6 +1132,22 @@ renderConcatenatedTree(RotoPaint& self,
                         io.src[0] = dstPix + offset;
                         io.dst = dstPix + offset;
                         if (direct.foldAlpha) {
+                            const int r1 = x1 - window.x1;
+                            const int r2 = x2 - window.x1;
+                            if (alphaX1 == alphaX2) {
+                                loadBAlpha(r1, r2);
+                                alphaX1 = r1;
+                                alphaX2 = r2;
+                            } else {
+                                if (r1 < alphaX1) {
+                                    loadBAlpha(r1, alphaX1);
+                                    alphaX1 = r1;
+                                }
+                                if (r2 > alphaX2) {
+                                    loadBAlpha(alphaX2, r2);
+                                    alphaX2 = r2;
+                                }
+                            }
                             io.alpha[0].data = alphaRow.data() + offset;
                             io.alpha[0].pixelStride = 4;
                             io.alpha[0].channelStride = 1;

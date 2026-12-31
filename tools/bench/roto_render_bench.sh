@@ -15,6 +15,7 @@
 #   BENCH_ROTO_STROKES   stroke counts of the stroke scenarios (default "50 300", empty for none); the
 #                        projects come from tools/bench/gui/make_roto_strokes.py and a missing one is skipped
 #   BENCH_FRAMES         frames per scenario (default 12)
+#   BENCH_ROTO_WRITE_REPS  unchanged re-renders that time the Write (default 3; see roto_render_bench.py)
 #   BENCH_THREADS        passed as --setting renderThreads=N when set
 #   BENCH_LABEL          free text stored with every record
 #   BENCH_ROTO_PROFILE   1 to write a per-stage profile per scenario to <out-dir>/profile/<scenario>.jsonl
@@ -110,8 +111,8 @@ import sys
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 if not rows:
     sys.exit("no results")
-cols = ("frame_cold_s", "frame_wall_med_s", "frame_p95_s", "edit_color_s", "edit_grade_s")
-print("%-36s %5s %4s %s" % ("topo", "n", "res", " ".join("%16s" % c for c in cols)))
+cols = ("frame_compute_med_s", "edit_color_compute_s", "edit_grade_compute_s", "write_s", "frame_wall_med_s")
+print("%-36s %5s %4s %s" % ("topo", "n", "res", " ".join("%20s" % c for c in cols)))
 for r in rows:
-    print("%-36s %5s %4s %s" % (r["topo"], r["n"], r["res"], " ".join("%16.4f" % r[c] for c in cols)))
+    print("%-36s %5s %4s %s" % (r["topo"], r["n"], r["res"], " ".join("%20.4f" % r[c] for c in cols)))
 PY

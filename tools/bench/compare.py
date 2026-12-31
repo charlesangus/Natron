@@ -33,19 +33,25 @@ RANGE_METRICS = [
     ("range_par", "range_parallelism", False),
 ]
 
-# roto_render_bench.py records; printed only when both files have the field.
+# roto_render_bench.py records; printed only when both files have the field. The compute fields
+# leave out the Write's EXR encode and file write, which the totals include.
 ROTO_METRICS = [
+    ("compute_s", "frame_compute_med_s", True),
+    ("compute_p95_s", "frame_compute_p95_s", True),
+    ("edit_color_compute_s", "edit_color_compute_s", True),
+    ("edit_grade_compute_s", "edit_grade_compute_s", True),
     ("cold_s", "frame_cold_s", True),
     ("p95_s", "frame_p95_s", True),
     ("edit_color_s", "edit_color_s", True),
     ("edit_grade_s", "edit_grade_s", True),
 ]
 
-# Block IO of the timed frames in MB; printed when both files have it and never flagged, since a
-# change in IO volume is a property of the workload rather than a regression.
+# Block IO of the timed frames in MB, and the roto bench's Write share; printed when both files have
+# it and never flagged, since neither is the code under test.
 IO_METRICS = [
     ("io_r", "io_read_mb"),
     ("io_w", "io_write_mb"),
+    ("write_s", "write_s"),
 ]
 
 
@@ -270,7 +276,8 @@ def main():
             a = median_of(after[key], field)
             if b is None or a is None:
                 continue
-            cells.append("%s %sMB->%sMB x%s" % (label, fmt(b), fmt(a), "-" if not b else "%.2f" % (a / b)))
+            unit = "" if field == "write_s" else "MB"
+            cells.append("%s %s%s->%s%s x%s" % (label, fmt(b), unit, fmt(a), unit, "-" if not b else "%.2f" % (a / b)))
         flagged_any = flagged_any or flagged
         head = "%s n=%s res=%s named=%s%s" % (topo, n, res, named, " settings=" + settings if settings else "")
         for label, field in PRESSURE_FIELDS:

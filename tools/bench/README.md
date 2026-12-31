@@ -544,11 +544,22 @@ scaling linearly with the keyframe count.
 plate) -> Grade -> Roto or RotoPaint -> Write. Shape scenarios build N closed 24-point Beziers
 through the Python roto API, still or keyed on every frame, with a feather of 0 or more pixels.
 Stroke scenarios load a RotoPaint project of solid brush strokes. Frames 1..`BENCH_FRAMES` render one
-at a time, then the last frame renders again unchanged, after one item's colour changes and after
-the Grade's multiply changes. Each run appends one JSON line: `frame_cold_s` (frame 1),
-`frame_wall_med_s` and `frame_p95_s` (frames 2 on), `rerender_s`, `edit_color_s`, `edit_grade_s`,
-`build_s` and `rss_before_mb`, keyed by `topo` (`roto_<node>_<shapes|strokes>_<still|keyed>_f<feather>`),
-`n`, `res` and `settings`, so `compare.py` diffs two result files and prints the roto fields too.
+at a time, then the last frame renders again unchanged `BENCH_ROTO_WRITE_REPS` times (default 3),
+after one item's colour changes and after the Grade's multiply changes. Each run appends one JSON
+line: `frame_cold_s` (frame 1), `frame_wall_med_s` and `frame_p95_s` (frames 2 on), `rerender_s`,
+`edit_color_s`, `edit_grade_s`, `build_s` and `rss_before_mb`, keyed by `topo`
+(`roto_<node>_<shapes|strokes>_<still|keyed>_f<feather>`), `n`, `res` and `settings`, so `compare.py`
+diffs two result files and prints the roto fields too.
+
+Those times are totals: each includes the Write's EXR encode and file write (about a third of a UHD
+frame), which Roto does not own. The Python API renders only through a Write, so the bench measures
+the Write apart instead. An unchanged re-render finds Read, Grade and Roto cached and still writes the
+file, so `write_s`, the median of the unchanged re-renders (all of them in `write_reps_s`), is the
+Write's share; the uncompressed file has a fixed size, so it holds for every frame of the run. The
+compute fields are the totals less `write_s`: `frame_compute_cold_s`, `frame_compute_med_s`,
+`frame_compute_p95_s`, `edit_color_compute_s` and `edit_grade_compute_s`. Roto gates and before/after
+comparisons read these; `compare.py` prints them first among the roto fields and prints `write_s`
+without flagging it.
 
 `roto_render_bench.sh` runs the matrix against an AppImage (`--appimage-extract-and-run`, no
 `LD_LIBRARY_PATH`, `xvfb-run` when there is no display). It writes the plates first, then runs
@@ -566,6 +577,7 @@ outputs of an identical scene run before it.
 | `BENCH_ROTO_RES` | `2k uhd` | 2K_DCP (2048x1080) and UHD_4K (3840x2160) |
 | `BENCH_ROTO_STROKES` | `50 300` | stroke projects to render; empty for none |
 | `BENCH_FRAMES` | `12` | frames per scenario |
+| `BENCH_ROTO_WRITE_REPS` | `3` | unchanged re-renders `write_s` is the median of |
 | `BENCH_THREADS` | unset | `--setting renderThreads=N`, recorded as `settings` |
 | `BENCH_LABEL` | empty | free text in every record |
 | `BENCH_ROTO_PROFILE` | `0` | `1` writes `NATRON_ROTO_RENDER_PROFILE` per scenario to `<out>/profile/` |

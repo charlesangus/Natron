@@ -356,3 +356,25 @@ if(NATRON_CYCLES_BUNDLED)
         endif()
     endforeach()
 endif()
+
+# A MoonRay session that never frames must fail with its stall error, not be killed by ctest: one
+# engine remake plus the failure then fits well inside the 300 s timeout. Cases that need a longer
+# or shorter bound pin their own with ScopedEnv. This comes after every other ENVIRONMENT_MODIFICATION
+# set above, since each of those replaces the property, and the suites below are matched by name
+# because some of them run MoonRay cases without it being in the suite's name.
+set(_natron_moonray_suites ProgressiveRenderTest DelegateLightLevels CyclesLightLevels MtlxCoverage)
+foreach(_suite IN LISTS NATRON_GTEST_SUITE_TESTS)
+    if(_suite MATCHES "MoonRay")
+        list(APPEND _natron_moonray_suites ${_suite})
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES _natron_moonray_suites)
+foreach(_suite IN LISTS _natron_moonray_suites)
+    if(_suite IN_LIST NATRON_GTEST_SUITE_TESTS)
+        get_property(_natron_env_mods TEST ${_suite} PROPERTY ENVIRONMENT_MODIFICATION)
+        list(APPEND _natron_env_mods
+            "NATRON_DELEGATE_STARTUP_STALL_S=set:60"
+            "NATRON_DELEGATE_ENGINE_STALL_S=set:30")
+        set_tests_properties(${_suite} PROPERTIES ENVIRONMENT_MODIFICATION "${_natron_env_mods}")
+    endif()
+endforeach()

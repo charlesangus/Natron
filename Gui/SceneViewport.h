@@ -1247,7 +1247,8 @@ public:
     /**
      * @brief The prims targeted for editing, the current one last, which the selection's handles
      * sit on in place of the selected nodes' prims, and the node whose knobs a drag of each
-     * writes, null for one the transform target (setTransformTarget()) resolves.
+     * writes, null for one the viewport's SceneTransformTarget writes, through the edit node it
+     * finds or makes.
      **/
     void setEditTarget(const std::vector<std::string>& paths, const std::vector<NodeWPtr>& nodes);
 

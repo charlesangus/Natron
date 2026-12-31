@@ -4870,8 +4870,8 @@ struct SceneViewportRenderer::Implementation {
         return SceneTransformWidget::getTransformablePrims(currentStage(), handlePaths());
     }
 
-    // The node whose knobs a drag of the prim at path writes; null for one the transform target
-    // resolves.
+    // The node whose knobs a drag of the prim at path writes; null for one the viewport's
+    // SceneTransformTarget writes, through the edit node it finds or makes.
     NodeWPtr transformNodeAt(const std::string& path) const
     {
         const std::vector<std::string>& paths = handlePaths();
@@ -15595,6 +15595,10 @@ struct SceneViewport::Implementation {
     // made: an engine not made yet, or still filling, picks through prims a drawn frame showed.
     bool pickAwaitsFill() const
     {
+        // A test's pick override reads no Hydra buffer, and a view never shown never makes an engine.
+        if (pickPrimOverride || pickComponentsOverride) {
+            return false;
+        }
         if ((renderer.getActiveRendererId() != kRenderDelegateStormId) || !renderer.hasScene() || !renderer.getRendererError().empty()) {
             return false;
         }

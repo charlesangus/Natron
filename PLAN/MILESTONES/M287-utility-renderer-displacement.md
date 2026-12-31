@@ -80,7 +80,7 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
 
 ## Phase 287.3: Authoring, renders, docs, GUI
 
-- [ ] M287.P3.T1 — Add a displacement texture to USDPreviewSurface and author outputs:displacement
+- [x] M287.P3.T1 — Add a displacement texture to USDPreviewSurface and author outputs:displacement (3e81b3d780; built with the phase 3 gate)
   - files: `Engine/Nodes/Scene/USDPreviewSurface.{h,cpp}`, `Engine/Nodes/Scene/docs/USDPreviewSurface.md`, `Tests/Scene/USDPreviewSurface_Test.cpp`
   - approach: Add a Displacement Texture (knob `displacementTexture`, image input), mirroring Roughness Texture (scalar `r`, raw colour space). Connect `material.CreateDisplacementOutput()` to the shader's displacement output only when Displacement is non-zero or textured.
   - verify: gtests check the authored layer for the knob (default off), the connection, the texture network, and that zero/untextured authors no output.
@@ -118,3 +118,4 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
 - P1.T3: `utilityDisplace(points, normals, motion, triangles, st, source, stopped, UtilityDisplaced*)` is P2.T2's one call. On a stop every entry returns false with its outputs untouched (polled every 2^14 items). An infinite texel gives an infinite bound, passed through (that mesh always dices as on screen). Seam points weight their reads by corner count. Normal sign follows the undisplaced faces' agreement with the input normals. Single-threaded.
 - P2.T1: the view planes are pushed out in clip space by bound × sqrt(stretch) rather than growing boxes. Padded-only geometry is rated at its plain eye distance. `UtilityDicingBound` / `pixelsPerUnitBound` take a trailing `displacementBound`; the callers (`UtilityMesh.cpp` ~:807, `UtilityRenderPass.cpp` ~:941 comparison) are left for P2.T2.
 - P2.T2: each mesh resolves its material's displacement every frame (`syncDisplacement`, parallel in `diceMeshes`). A changed constant, texture ref, asset or bound sets kDiceRates|kDiceEvaluation, so it re-displaces with no new tessellation. `_displaced` updates only after a completed dice, and a stop ends in `halt()`. Adds `UtilityRenderDelegate::stopFlag()` and `UtilityScene::material(path)`. Watch: `AStopWhileDisplacingKeepsThePreviousPoints` stops by timing (1.5× a measured evaluation), which could flake; make it deterministic if it does. Cage-fallback meshes are padded but not displaced.
+- P3.T1: reused the existing `displacement` knob; new `displacementTexture` knob plus image input "Displacement" (index 5, input count 6); `outputs:displacement` is authored only when the value is non-zero or animated, or textured. MaterialX/Cycles networks get no displacement wiring.

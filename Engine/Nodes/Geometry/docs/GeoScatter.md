@@ -18,9 +18,9 @@ GeoScatter makes points on the polygons and curves of its Source input, with no 
 
 ## Density
 
-**Use Density Attribute** scales the density by **Density Attribute**, a numeric vertex, point, primitive or detail attribute, looked up in that order. Point and vertex values blend across each primitive, and negative values count as 0.
+**Use Density Attribute** scales the density by **Density Attribute**, a numeric vertex, point, primitive or detail attribute, looked up in that order. Point and vertex values blend across each primitive, and negative values count as 0. It applies By Density and In Texture Space.
 
-**Override Prim Area** counts each primitive as having **Prim Area** (a number or a numeric primitive attribute) instead of its own area or length, so primitives of different sizes can get the same number of points.
+**Override Prim Area** counts each primitive as having **Prim Area** (a number or a numeric primitive attribute) instead of its own area or length, so primitives of different sizes can get the same number of points (By Density only).
 
 An image on the **Density Texture** input scales the density by its **Density Texture Channel** (luminance, red, green, blue or alpha), read through the UV Attribute and repeating outside the unit square. It applies By Density and In Texture Space.
 

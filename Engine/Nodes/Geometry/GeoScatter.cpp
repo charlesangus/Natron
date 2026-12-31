@@ -822,7 +822,7 @@ Scatter::prepare(std::string* error)
     const bool projection = mode == eGeoScatterGenerateOnProjectionPlane;
     const bool textureSpace = mode == eGeoScatterGenerateInTextureSpace;
 
-    if (_params.useDensityAttribute && !projection && !textureSpace) {
+    if (_params.useDensityAttribute && !projection) {
         _density = findNumeric(_input, _params.densityAttribute,
                                { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive, eGeoAttribClassDetail }, 1, &_densityClass);
         if (!_density) {
@@ -1425,7 +1425,6 @@ Scatter::generateTextureSpace(std::vector<Sample>& samples,
                               std::string* warning)
 {
     const double peak = _texture ? _textureMax : 1.;
-    const double mean = _texture ? _textureMean : 1.;
     if (!(peak > 0.) || _triangles.empty()) {
         return true;
     }
@@ -1440,43 +1439,45 @@ Scatter::generateTextureSpace(std::vector<Sample>& samples,
     std::mt19937_64 rng = makeStream(_params.globalSeed, kStreamTextureSpace);
     std::vector<Vec2> points;
     const long long limit = std::max(0, _params.maxPointLimit);
-    double perUnit = std::max(0., _params.densityScale);
-    if (_params.forceTotalCount) {
-        long long wanted = std::max(0, _params.totalCount);
-        if (_params.useMaxPointLimit && (wanted > limit)) {
-            if (warning) {
-                *warning = limitWarning(limit, wanted);
-            }
-            wanted = limit;
-        }
-        perUnit = (mean > 0.) ? (double)wanted / mean : 0.;
-        const long long tries = 64 * wanted + 1024;
-        for (long long attempt = 0; (attempt < tries) && ((long long)points.size() < wanted); ++attempt) {
-            const Vec2 uv { unitRandom(rng), unitRandom(rng) };
-            if (unitRandom(rng) * peak < value(uv)) {
-                points.push_back(uv);
+    const double perUnit = std::max(0., _params.densityScale);
+    // The density attribute varies per triangle, so points are drawn at its largest value and thinned
+    // once they land on a triangle.
+    double attributePeak = 1.;
+    if (_density) {
+        attributePeak = 0.;
+        for (const Triangle& t : _triangles) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                attributePeak = std::max(attributePeak, cornerDensity(t.vertices[c], t.points[c], t.primitive));
             }
         }
-    } else {
-        const long long candidates = stochasticRound(perUnit * peak, rng);
-        for (long long k = 0; k < candidates; ++k) {
-            const Vec2 uv { unitRandom(rng), unitRandom(rng) };
-            if (unitRandom(rng) * peak < value(uv)) {
-                points.push_back(uv);
-            }
+        if (!(attributePeak > 0.)) {
+            return true;
         }
-        if (_params.useMaxPointLimit && ((long long)points.size() > limit)) {
-            if (warning) {
-                *warning = limitWarning(limit, (long long)points.size());
-            }
-            points.resize((std::size_t)limit);
+    }
+    const double drawUnit = perUnit * attributePeak;
+    const long long candidates = stochasticRound(drawUnit * peak, rng);
+    for (long long k = 0; k < candidates; ++k) {
+        const Vec2 uv { unitRandom(rng), unitRandom(rng) };
+        if (unitRandom(rng) * peak < value(uv)) {
+            points.push_back(uv);
         }
+    }
+    if (_params.useMaxPointLimit && ((long long)points.size() > limit)) {
+        if (warning) {
+            *warning = limitWarning(limit, (long long)points.size());
+        }
+        points.resize((std::size_t)limit);
+    }
+    std::mt19937_64 thinning = makeStream(_params.globalSeed, kStreamTextureSpace ^ kStreamOrder);
+    std::vector<double> keep(points.size());
+    for (double& k : keep) {
+        k = unitRandom(thinning);
     }
 
     const double cap = relaxCap(true);
     std::vector<double> radii(points.size());
     for (std::size_t i = 0; i < points.size(); ++i) {
-        radii[i] = radiusFor(perUnit * value(points[i]), false, cap);
+        radii[i] = radiusFor(drawUnit * value(points[i]), false, cap);
     }
     if (_params.relaxPoints) {
         relax2D(points, radii, _params.relaxIterations, { 0., 0. }, { 0., 0. }, { 1., 1. });
@@ -1527,8 +1528,7 @@ Scatter::generateTextureSpace(std::vector<Sample>& samples,
         const Vec2& q = points[i];
         const long long x = std::clamp<long long>((long long)std::floor(q[0] * (double)side), 0, side - 1);
         const long long y = std::clamp<long long>((long long)std::floor(q[1] * (double)side), 0, side - 1);
-        const double densityUV = perUnit * value(q);
-        const double radiusUV = radiusFor(densityUV, false, cap);
+        const double textureDensity = perUnit * value(q);
         for (const Footprint& f : grid[(std::size_t)(y * side + x)]) {
             const std::array<Vec2, 3>& uv = uvs[f.triangle];
             const Vec2 p { q[0] + f.offset[0], q[1] + f.offset[1] };
@@ -1549,6 +1549,19 @@ Scatter::generateTextureSpace(std::vector<Sample>& samples,
             for (double& w : s.w) {
                 w /= sum;
             }
+            double attribute = 1.;
+            if (_density) {
+                const Triangle& t = _triangles[f.triangle];
+                attribute = 0.;
+                for (std::size_t c = 0; c < 3; ++c) {
+                    attribute += s.w[c] * cornerDensity(t.vertices[c], t.points[c], t.primitive);
+                }
+                if (!(keep[i] * attributePeak < attribute)) {
+                    continue;
+                }
+            }
+            const double densityUV = textureDensity * attribute;
+            const double radiusUV = radiusFor(densityUV, false, cap);
             const double uvShare = std::abs(det) * 0.5;
             const double world = _triangleArea[f.triangle];
             s.densityUV = densityUV;
@@ -2198,7 +2211,7 @@ GeoScatter::initializeKnobs()
                                     "box, or 1 In Texture Space."),
                                  false, false);
     _maxRelaxRadius = addDouble(relaxPage, tr("Max Relax Radius"), kGeoScatterParamMaxRelaxRadius,
-                                tr("The largest radius a point can have, where the density is low."), 10., 100.);
+                                tr("The largest radius a point can have, where the density is low. In By Density mode relaxing can push points into regions of near-zero density, where they take this maximum radius, so set the cap with that in mind."), 10., 100.);
 
     KnobPagePtr outputPage = createKnob<KnobPage>(tr("Output").toStdString());
     auto addOutput = [&](const QString& useLabel,
@@ -2283,13 +2296,14 @@ GeoScatter::updateEnabled()
             knob->setAllDimensionsEnabled(enabled);
         }
     };
-    const bool forceAvailable = byDensity || textureSpace;
+    const bool forceAvailable = byDensity;
     const bool force = forceAvailable && on(_forceTotalCount);
     enable(_forceTotalCount.lock(), forceAvailable);
     enable(_totalCount.lock(), force);
     enable(_densityScale.lock(), !force && !perPrimitive);
-    enable(_useDensityAttribute.lock(), byDensity || perPrimitive);
-    enable(_densityAttribute.lock(), (byDensity || perPrimitive) && on(_useDensityAttribute));
+    const bool densityAttributeAvailable = byDensity || perPrimitive || textureSpace;
+    enable(_useDensityAttribute.lock(), densityAttributeAvailable);
+    enable(_densityAttribute.lock(), densityAttributeAvailable && on(_useDensityAttribute));
     enable(_overridePrimArea.lock(), byDensity);
     enable(_primArea.lock(), byDensity && on(_overridePrimArea));
     enable(_densityTextureChannel.lock(), byDensity || textureSpace);

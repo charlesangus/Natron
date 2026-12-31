@@ -625,12 +625,51 @@ TEST(GeoScatter, ADensityTextureEmptiesItsBlackHalf)
         GeoScatterParams params = unrelaxed();
         params.generate = mode;
         params.totalCount = 1000;
+        if (mode == eGeoScatterGenerateInTextureSpace) {
+            params.densityScale = 2000.;
+        }
         const GeoDetail points = scatter(xyGrid(4), params, &texture);
-        EXPECT_EQ(1000, points.pointCount());
+        if (mode == eGeoScatterGenerateInTextureSpace) {
+            EXPECT_GT(points.pointCount(), 500);
+        } else {
+            EXPECT_EQ(1000, points.pointCount());
+        }
         for (const Vec3& p : positions(points)) {
             EXPECT_GT(p[0], 0.5 - 1. / 64.);
         }
     }
+}
+
+TEST(GeoScatter, TextureSpaceHonoursTheDensityAttribute)
+{
+    const GeoDetail grid = withPrimitiveAttribute(xyGrid(4), "density", eGeoStorageFloat32, [](GeoIndex i) {
+        return i < 8 ? 0. : 1.;
+    });
+    GeoScatterParams params = unrelaxed();
+    params.generate = eGeoScatterGenerateInTextureSpace;
+    params.densityScale = 1000.;
+    params.usePrimNumAttribute = true;
+    const GeoDetail plain = scatter(grid, params);
+    params.useDensityAttribute = true;
+    const GeoDetail scaled = scatter(grid, params);
+
+    EXPECT_GT(plain.pointCount(), 0);
+    EXPECT_GT(scaled.pointCount(), 0);
+    EXPECT_NEAR(0.5 * (double)plain.pointCount(), (double)scaled.pointCount(), 0.1 * (double)plain.pointCount());
+    for (std::int32_t prim : sourcePrims(scaled)) {
+        EXPECT_GE(prim, 8);
+    }
+}
+
+TEST(GeoScatter, TextureSpaceIgnoresForceTotalCount)
+{
+    GeoScatterParams params = unrelaxed();
+    params.generate = eGeoScatterGenerateInTextureSpace;
+    params.densityScale = 100.;
+    params.forceTotalCount = true;
+    params.totalCount = 7;
+
+    EXPECT_NEAR(100., (double)scatter(xyGrid(4), params).pointCount(), 1.);
 }
 
 TEST(GeoScatter, TextureSpaceRepeatsOnTiledUVs)
@@ -654,7 +693,7 @@ TEST(GeoScatter, TextureSpaceRepeatsOnTiledUVs)
     }
     GeoScatterParams params;
     params.generate = eGeoScatterGenerateInTextureSpace;
-    params.totalCount = 300;
+    params.densityScale = 300.;
     const std::vector<Vec3> points = positions(scatter(b.finish(), params));
 
     ASSERT_EQ(600u, points.size());

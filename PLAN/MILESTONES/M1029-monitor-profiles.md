@@ -76,7 +76,7 @@ Correct the viewers for the user's own monitor. Today the user picks the OCIO di
 
 ## Phase 1029.2: Applying it
 
-- [ ] M1029.P2.T1 — Correct the 2D viewer in all three paths
+- [x] M1029.P2.T1 — Correct the 2D viewer in all three paths
   - files: Engine/ViewerInstance.{h,cpp} (`getDisplayProcessor` ~8199, `setupMinimalUpdateViewerParams` ~4029), Gui/ViewerGLPrivate.cpp (`getDisplayProcessor` ~973), Gui/ViewerGL.cpp (the shader precompile key ~2095), Gui/ViewerTab.cpp; Tests/ViewerDisplayTransform_Test.cpp, Tests/Native/ViewerGpuProcess_Test.cpp
   - approach:
     - `ViewerInstance` holds the current `DisplayTail`, set from the GUI and read under `viewerParamsMutex`. All three paths take the processor from that one function. `ViewerGL`'s copy of the code goes away.
@@ -86,13 +86,13 @@ Correct the viewers for the user's own monitor. Today the user picks the OCIO di
   - verify: ctest: with a synthetic monitor profile the CPU and Vulkan 8-bit results agree within one code value and match a direct lcms2 calculation within the cube tolerance; the frame key changes with the profile's content; with no profile the pixels are bit-identical to before.
   - size: L
 
-- [ ] M1029.P2.T2 — Correct the 3D viewport
+- [x] M1029.P2.T2 — Correct the 3D viewport
   - files: Gui/SceneViewport.{h,cpp} (`displayProcessor` ~475, `setDisplayTransform` ~8763), Gui/ViewerTab.cpp (where it fills the transform), Tests/SceneViewport_Test.cpp
   - approach: `DisplayTransform` carries the ready `DisplayProcessorPtr` from `ProjectColorManagement`. Delete the viewport's own pipeline builder. The viewport background goes through the same processor. Keep gain and gamma as uniforms.
   - verify: ctest SceneViewport_Test: the existing display cases are unchanged with no profile; with a synthetic profile the drawn colour equals the 2D viewer's for the same scene value within the existing tolerance.
   - size: M
 
-- [ ] M1029.P2.T3 — Say what the monitor correction is doing
+- [x] M1029.P2.T3 — Say what the monitor correction is doing
   - files: Gui/ViewerTab*.cpp (the display menu's tooltip and the info row), Gui/InfoViewerWidget.{h,cpp}; new Tests/gui/monitor_profile.py
   - approach:
     - Show a short monitor status in the info row, with the profile's name, its source and any warning in the tooltip. The row must still fit 1920x1080 at scale 1 with two inputs shown.
@@ -100,7 +100,7 @@ Correct the viewers for the user's own monitor. Today the user picks the OCIO di
   - verify: Tests/gui/monitor_profile.py: with no property the status says no profile; setting it changes the drawn pixel and the status in the 2D viewer and the 3D viewport without a restart; choosing None restores the first pixel exactly; the UI thread never stalls over 100 ms while a LUT profile bakes.
   - size: M
 
-- [ ] M1029.P2.T4 — User documentation
+- [x] M1029.P2.T4 — User documentation
   - files: new docs/user/content/colour-management.md; docs/cache-invalidation/viewer-and-timeline.md
   - approach: Explain picture against monitor, the three modes, how to check for a profile with `xprop -root _ICC_PROFILE | head -c 200`, what to do on a monitor calibrated in its own hardware (None, and pick that display), and the Wayland limit. Name no other application.
   - verify: the page matches the knob labels; the doc checkers pass.
@@ -114,3 +114,4 @@ Correct the viewers for the user's own monitor. Today the user picks the OCIO di
 - 2026-12-23 — The no-profile message names the current display instead of saying sRGB: with no profile, Natron assumes the screen matches the chosen OCIO display, whichever it is (planner).
 - 2026-12-24 — **The user's own monitor doesn't matter (user):** design for the general case; don't ask for their profile or calibration target.
 - 2026-12-31 — Phase 1029.1 done (3137c6bfa7, milestone/m1029-monitor-profiles): Gui sources are globbed, so no source-list entry; the settings case sits in MonitorProfileManager_Test (GuiTests); the X11 test opens its own connection to the ctest Xvfb display because GuiTests runs offscreen. libQt6DBus is already bundled through libQt6Gui.
+- 2026-12-31 — Phase 1029.2 done (1e60efffe3): a Display Encoded viewer process output counts as encoded for the viewer's own Display and View and gets only the monitor tail (`ProjectColorManagement::getDisplayEncodedProcessor`); when the tail can't apply (data, unknown, HDR view) the status reads "Monitor: not applied". The HDR refusal sits in the shared `appendViewToXyzD65`, so print-proof tails refuse HDR views too. docs/user/content/ was created.

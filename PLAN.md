@@ -1165,8 +1165,8 @@ future core work has solid ground to build on.
 | M1087 | Raw Grade | todo | - |  | E29 |  |  | [M1087-raw-grade.md](PLAN/MILESTONES/M1087-raw-grade.md) |
 | M1089 | Per-Layer Geometry Edit Counts | todo | - |  | E9 | F60 |  | [M1089-per-layer-geometry-edit-counts.md](PLAN/MILESTONES/M1089-per-layer-geometry-edit-counts.md) |
 | M1090 | Solver Draft Render Check | todo | - |  | E22 |  |  | [M1090-solver-draft-render-check.md](PLAN/MILESTONES/M1090-solver-draft-render-check.md) |
-| M1091 | Cycles Instance Display Colours | doing | - | natron-executor-7 | E9 | F56 |  | [M1091-cycles-instance-display-colours.md](PLAN/MILESTONES/M1091-cycles-instance-display-colours.md) |
-| M1092 | Storm Untextured Dome Light | doing | - | natron-executor-7 | E9 | F56 |  | [M1092-storm-untextured-dome-light.md](PLAN/MILESTONES/M1092-storm-untextured-dome-light.md) |
+| M1091 | Cycles Instance Display Colours | done | - | natron-executor-7 | E9 | F56 |  | [M1091-cycles-instance-display-colours.md](PLAN/MILESTONES/M1091-cycles-instance-display-colours.md) |
+| M1092 | Storm Untextured Dome Light | done | - | natron-executor-7 | E9 | F56 |  | [M1092-storm-untextured-dome-light.md](PLAN/MILESTONES/M1092-storm-untextured-dome-light.md) |
 | M1093 | Flush Queued Knobs Before Python Renders | todo | - |  | E14 |  |  | [M1093-flush-queued-knobs-before-python-renders.md](PLAN/MILESTONES/M1093-flush-queued-knobs-before-python-renders.md) |
 | M1094 | Export Prefix Follows Renames | done | M487 | natron-executor-5 | E26 | F32 | | [M1094-export-prefix-follows-renames.md](PLAN/MILESTONES/M1094-export-prefix-follows-renames.md) |
 | M1095 | Defocus Traced FFT Gather | todo | M294 |  | E24 |  |  | [M1095-defocus-traced-fft-gather.md](PLAN/MILESTONES/M1095-defocus-traced-fft-gather.md) |

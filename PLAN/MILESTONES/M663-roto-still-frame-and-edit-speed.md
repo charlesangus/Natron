@@ -70,7 +70,7 @@ Code base: M299's direct composite in `Engine/RotoPaint.cpp` (the direct path st
   - verify: New gtests compare the region-bounded fold with the forced full-width fold, equal as floats (−0 == +0; NaN where NaN), for 1, 30 and 100 still shapes, keyed shapes, shapes partly outside the window, an inverted shape, a non-over item mid-stack, foldAlpha on and off, and more items than one Merge's A inputs. RotoPaintDirectComposite_Test, the RotoPaintReference goldens and the BezierEdit and RotoFeatherBanding goldens stay unchanged.
   - size: M
 
-- [ ] M663.P3.T4 — Trim the in-place band so heavy-upstream strokes are not slower
+- [x] M663.P3.T4 — Trim the in-place band so heavy-upstream strokes are not slower
   - size: M
   - files: Engine/RotoPaint.cpp, Engine/Nodes/Merge/Merge.cpp, Tests/RotoPaintDirectComposite_Test.cpp
   - approach: In the region-bounded fold (c674eefeaf), copy B's alpha only where an item will step instead of the full row; vectorise or drop the per-pixel `alphaOf().at()` loop; drop the double-precision `0.0*(1-a)` loop in `readItemSpan` where the bit-exact goldens allow. Keep the output bit-identical to the full-width fold.
@@ -78,13 +78,13 @@ Code base: M299's direct composite in `Engine/RotoPaint.cpp` (the direct path st
 
 ## Phase 663.4: Re-bench
 
-- [ ] M663.P4.T2 — Time the render without the EXR write
+- [x] M663.P4.T2 — Time the render without the EXR write
   - size: M
   - files: tools/bench/roto_render_bench.py, tools/bench/compare.py (or whatever compares render records), tools/bench/README.md
   - approach: The bench renders Read -> Grade -> Roto -> Write, so every frame and edit time includes EXR encode and file write, which roto does not own. Make the timed figures exclude the write (render the roto output without encoding, or time the Write separately and report a compute figure), keeping the old figure only if it is still useful as a total. The gate reads the compute figure.
   - verify: a local dry run prints the compute figure for both builds; P4.T1's tables use it.
 
-- [ ] M663.P4.T1 — Before/after bench on a cloud VM in one sitting
+- [x] M663.P4.T1 — Before/after bench on a cloud VM in one sitting
   - files: `tools/bench/BASELINE.md`, `tools/bench/baselines/roto-render.jsonl`, `tools/bench/gui/baselines/` (a roto stroke baseline, new), this file's `## Decisions`
   - approach: Build release AppImages of the merge base and of the milestone head. Run P1.T2's `roto_before_after.sh` once on one cloud VM (cloud-gpu skill, queued through `build/vast-logs/vm-queue.sh`). Record both comparison tables in `## Decisions`. Commit the after-run render records as the new roto-render baseline, and the stroke records as the first roto stroke baseline.
   - verify: The tables show the targets P2.T1 confirmed, met or missed, and stroke records exist for every stroke op on both builds. A miss is put to the user before the gate.
@@ -104,3 +104,4 @@ Code base: M299's direct composite in `Engine/RotoPaint.cpp` (the direct path st
 - 2026-12-31 — The Write (~20%, mostly single-threaded EXR) and Read decode (~19%) are outside Roto/RotoPaint: follow-up M1201 - Parallel EXR Write For Renders. `analyze_stacks.py` counts threads blocked in `pthread_cond_wait`/TBB semaphores as busy: follow-up M1202 - Stack Analyzer Skips Blocked Threads.
 - 2026-12-31 — P3.T3 landed in c674eefeaf (+ 626adca940, which drops a test for roto inversion, compiled out by `NATRON_ROTO_INVERTIBLE`). Remote fast ctest Roto|Bezier|Merge: 68/68. P4.T1 before = main nightly 52893010351 (46cdb51b66, the merge base); after = a remote release AppImage of the milestone head.
 - 2026-12-31 — First before/after (76-vCPU VM, frames include EXR write): still UHD 100-shape later frame x1.23 (target 1.5x), edits x1.22-1.29 (1.4x); upstream-300 strokes render 4-14 ms slower. Write+read are about half the after frame. User (2026-12-31): trim the band (P3.T4), then decide; and asked why a roto bench measures EXR write, so P4.T2 makes the timed figure exclude it. P4.T1 re-runs after both.
+- 2026-12-31 — P3.T4 and P4.T2 landed in 391944572d (remote release ctest Roto|Bezier|Merge 68/68). Before/after run 3 (38-vCPU VM, compute figures exclude the EXR write): still UHD 100-shape later frame x1.43-1.60 (2 of 4 variants meet 1.5x), edits x1.31-1.84 (6 of 8 meet 1.4x; one outlier x1.09); stroke p50 x0.91-1.14, p95 noisy both ways (pen_up up300 1.1->15.7 ms, others up to 3.6x faster). User accepted and asked to ship (2026-12-31).

@@ -2000,8 +2000,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, DepthAndIdsKeptOnTheDeviceMatchThoseTakenIn
     }
 }
 
-// Every host read of a staging buffer the device wrote goes through an invalidate, so a non-coherent heap shows
-// the device's data: the tracer's results, the film, a pick plane and a wavefront tile each raise the count.
+// llvmpipe's staging memory is coherent, so only the invalidate calls can be counted, not stale data.
 GPU_TEST_F(NatronUtilityRasterPart4, UtilityReadbackInvalidates)
 {
     UtilityScene scene;
@@ -2039,7 +2038,13 @@ GPU_TEST_F(NatronUtilityRasterPart4, UtilityReadbackInvalidates)
     std::uint64_t before = gpu::GpuBuffer::invalidateCountForTests();
 
     _tracer->intersect(rays, hits);
-    EXPECT_GT(gpu::GpuBuffer::invalidateCountForTests(), before) << "the tracer's results";
+    EXPECT_GE(gpu::GpuBuffer::invalidateCountForTests(), before + 2) << "the tracer's ids and values";
+
+    std::vector<std::uint8_t> blocked(count);
+
+    before = gpu::GpuBuffer::invalidateCountForTests();
+    _tracer->occluded(rays, blocked.data());
+    EXPECT_GT(gpu::GpuBuffer::invalidateCountForTests(), before) << "the tracer's occlusion";
 
     WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
@@ -2049,14 +2054,17 @@ GPU_TEST_F(NatronUtilityRasterPart4, UtilityReadbackInvalidates)
     frame.rasterSamples = 4;
 
     AovFilm tiles;
+    DeviceFilm device;
+
+    before = gpu::GpuBuffer::invalidateCountForTests();
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), device, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+
+    const std::uint64_t withoutTile = gpu::GpuBuffer::invalidateCountForTests() - before;
 
     before = gpu::GpuBuffer::invalidateCountForTests();
     ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), tiles, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
-    EXPECT_GT(gpu::GpuBuffer::invalidateCountForTests(), before) << "a wavefront tile";
-
-    DeviceFilm device;
-
-    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), device, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    // The hit-geometry and weight planes come on top of the bounce-flag reads both films share.
+    EXPECT_GE(gpu::GpuBuffer::invalidateCountForTests() - before, withoutTile + 2) << "a wavefront tile";
     ASSERT_TRUE(device.resolved);
     before = gpu::GpuBuffer::invalidateCountForTests();
     (void)device.read<float>(device.color);

@@ -4399,7 +4399,6 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
 
     tile.rect = rect;
 
-    // Every buffer the tile exposes is invalidated before the tile is built, so film.writeTile reads settled data.
     const auto readable = [this](const gpu::GpuBuffer& buffer, VkDeviceSize bytes, const void*& out) {
         if (gpu::GpuStatus s = buffer.mappedForRead(0, bytes, &out); !s) {
             return fail("WavefrontGpu could not read a batch back", s);
@@ -4411,16 +4410,21 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     const void* weight = nullptr;
     const void* lightGroupPlane = nullptr;
     const void* additive = nullptr;
-    std::array<const void*, kUtilityAovCount> planes {};
 
     if (!readable(readback.hitGeometry, count * sizeof(std::uint32_t), hitGeometry) || !readable(readback.weight, count * sizeof(float), weight)) {
         return false;
     }
+    tile.hitGeometry = static_cast<const std::uint32_t*>(hitGeometry);
+    tile.weight = static_cast<const float*>(weight);
     for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
         const UtilityAov aov = static_cast<UtilityAov>(index);
+        const void* plane = nullptr;
 
-        if (aovs.has(aov) && aov != UtilityAov::LightGroup && !readable(readback.planes[index], count * wavefrontTilePlaneBytes(aov), planes[index])) {
-            return false;
+        if (aovs.has(aov) && aov != UtilityAov::LightGroup) {
+            if (!readable(readback.planes[index], count * wavefrontTilePlaneBytes(aov), plane)) {
+                return false;
+            }
+            tile.setPlane(aov, plane);
         }
     }
     if (lightGroups > 0 && !readable(readback.lightGroups, count * lightGroups * utilityAovPixelBytes(UtilityAov::LightGroup), lightGroupPlane)) {
@@ -4428,16 +4432,6 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     }
     if (additivePlane && aovs.has(UtilityAov::Color) && !readable(readback.additive, count * 4 * sizeof(float), additive)) {
         return false;
-    }
-
-    tile.hitGeometry = static_cast<const std::uint32_t*>(hitGeometry);
-    tile.weight = static_cast<const float*>(weight);
-    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
-        const UtilityAov aov = static_cast<UtilityAov>(index);
-
-        if (aovs.has(aov) && aov != UtilityAov::LightGroup) {
-            tile.setPlane(aov, planes[index]);
-        }
     }
     tile.lightGroups = static_cast<const float*>(lightGroupPlane);
     tile.additiveColor = static_cast<const float*>(additive);

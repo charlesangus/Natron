@@ -157,12 +157,12 @@ GpuStatus
 GpuBuffer::mappedForRead(VkDeviceSize offset, VkDeviceSize bytes, const void** out) const
 {
     *out = nullptr;
+    if (!mapped_) {
+        return reject(VK_ERROR_MEMORY_MAP_FAILED, "GpuBuffer::mappedForRead: the buffer is not mapped");
+    }
     GpuStatus s = invalidate(offset, bytes);
     if (!s.ok()) {
         return s;
-    }
-    if (!mapped_) {
-        return reject(VK_ERROR_MEMORY_MAP_FAILED, "GpuBuffer::mappedForRead: the buffer is not mapped");
     }
     *out = static_cast<const uint8_t*>(mapped_) + offset;
     return s;

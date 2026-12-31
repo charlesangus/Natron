@@ -551,7 +551,7 @@ future core work has solid ground to build on.
 | M375 | No CPU Vulkan Auto-Select | done | - | bosley-native-nodes | E5 |  | | [M375-no-cpu-vulkan-auto-select.md](PLAN/MILESTONES/M375-no-cpu-vulkan-auto-select.md) |
 | M400 | Pointer Direction Badges | done | - | | E10 |  | | [M400-pointer-direction-badges.md](PLAN/MILESTONES/M400-pointer-direction-badges.md) |
 | M425 | No ONNX Runtime Telemetry | done | - | bosley-native-nodes | E16 |  | | [M425-no-onnx-runtime-telemetry.md](PLAN/MILESTONES/M425-no-onnx-runtime-telemetry.md) |
-| M426 | UDIM Textures In Delegates | doing | M311, M343 |  natron-executor-7 | E9 | F56 | | [M426-udim-textures-in-delegates.md](PLAN/MILESTONES/M426-udim-textures-in-delegates.md) |
+| M426 | UDIM Textures In Delegates | done | M311, M343 |  natron-executor-7 | E9 | F56 | | [M426-udim-textures-in-delegates.md](PLAN/MILESTONES/M426-udim-textures-in-delegates.md) |
 | M432 | Overlays Off The Render Path | done | - | | E23 |  | | [M432-overlays-off-the-render-path.md](PLAN/MILESTONES/M432-overlays-off-the-render-path.md) |
 | M433 | Overlay Point Maps | done | - | | E23 | F25 | | [M433-overlay-point-maps.md](PLAN/MILESTONES/M433-overlay-point-maps.md) |
 | M434 | Interacts On The Overlay Draw List | done | - | bosley-executor | E23 | F25 | | [M434-interacts-on-the-overlay-draw-list.md](PLAN/MILESTONES/M434-interacts-on-the-overlay-draw-list.md) |
@@ -1013,7 +1013,7 @@ future core work has solid ground to build on.
 | M942 | Knob YAML Rejects Unknown Keys | todo | - |  | E14 |  |  | [M942-knob-yaml-rejects-unknown-keys.md](PLAN/MILESTONES/M942-knob-yaml-rejects-unknown-keys.md) |
 | M943 | Reserved Project Knob Names | todo | - |  | E14 |  |  | [M943-reserved-project-knob-names.md](PLAN/MILESTONES/M943-reserved-project-knob-names.md) |
 | M944 | Polyhedral Keyer | todo | M317 |  | E3 | F63 |  | [M944-polyhedral-keyer.md](PLAN/MILESTONES/M944-polyhedral-keyer.md) |
-| M945 | Consistent No-Material Fallback | doing | - | natron-executor-7 | E9 | F56 |  | [M945-consistent-no-material-fallback.md](PLAN/MILESTONES/M945-consistent-no-material-fallback.md) |
+| M945 | Consistent No-Material Fallback | done | - | natron-executor-7 | E9 | F56 |  | [M945-consistent-no-material-fallback.md](PLAN/MILESTONES/M945-consistent-no-material-fallback.md) |
 | M946 | Docs Toolchain Successor | todo | - |  | E21 |  |  | [M946-docs-toolchain-successor.md](PLAN/MILESTONES/M946-docs-toolchain-successor.md) |
 | M947 | Optional Libgcc Glibc Floor | todo | - |  | E21 |  |  | [M947-optional-libgcc-glibc-floor.md](PLAN/MILESTONES/M947-optional-libgcc-glibc-floor.md) |
 | M948 | Renderer Material Settings Node | done | - | natron-executor-7 | E9 | F26 |  | [M948-renderer-material-settings-node.md](PLAN/MILESTONES/M948-renderer-material-settings-node.md) |
@@ -1032,7 +1032,7 @@ future core work has solid ground to build on.
 | M968 | hdMoonray Releases Dropped Volume Maps | todo | M897 |  | E22 |  |  | [M968-hdmoonray-releases-dropped-volume-maps.md](PLAN/MILESTONES/M968-hdmoonray-releases-dropped-volume-maps.md) |
 | M969 | LensDistortion Scene Mode Overlay And Chain Tests | done | - | natron-executor-4 | E9 | F34 |  | [M969-lensdistortion-scene-mode-overlay-and-chain-tests.md](PLAN/MILESTONES/M969-lensdistortion-scene-mode-overlay-and-chain-tests.md) |
 | M970 | Pyro Side-Input GPU Buffer Eviction | todo | M882 |  | E22 |  |  | [M970-pyro-side-input-gpu-buffer-eviction.md](PLAN/MILESTONES/M970-pyro-side-input-gpu-buffer-eviction.md) |
-| M971 | Renderer Switch Mid-Render Leaves Viewer Stuck | doing | - | natron-executor-7 | E9 | F56 |  | [M971-renderer-switch-mid-render-leaves-viewer-stuck.md](PLAN/MILESTONES/M971-renderer-switch-mid-render-leaves-viewer-stuck.md) |
+| M971 | Renderer Switch Mid-Render Leaves Viewer Stuck | done | - | natron-executor-7 | E9 | F56 |  | [M971-renderer-switch-mid-render-leaves-viewer-stuck.md](PLAN/MILESTONES/M971-renderer-switch-mid-render-leaves-viewer-stuck.md) |
 | M972 | Denoised MoonRay Grain And Cycles Dark Arc | todo | M513 |  | E9 | F55 |  | [M972-denoised-moonray-grain-and-cycles-dark-arc.md](PLAN/MILESTONES/M972-denoised-moonray-grain-and-cycles-dark-arc.md) |
 | M973 | Vertical Node Style GUI Bench | todo | M524 |  | E10 |  |  | [M973-vertical-node-style-gui-bench.md](PLAN/MILESTONES/M973-vertical-node-style-gui-bench.md) |
 | M952 | Kernel Function Catalogue | done | - | natron-executor-2 | E32 |  |  | [M952-kernel-function-catalogue.md](PLAN/MILESTONES/M952-kernel-function-catalogue.md) |
@@ -1062,8 +1062,8 @@ future core work has solid ground to build on.
 | M992 | USDAssignMaterial Collection Mode | todo | M567 |  | E27 |  |  | [M992-usdassignmaterial-collection-mode.md](PLAN/MILESTONES/M992-usdassignmaterial-collection-mode.md) |
 | M993 | USDPrune Keeps Reference Sources | todo | M576 |  | E27 |  |  | [M993-usdprune-keeps-reference-sources.md](PLAN/MILESTONES/M993-usdprune-keeps-reference-sources.md) |
 | M994 | MoonRay Deep Matches Beauty Behind Fog | todo | M958 |  | E8 | F55 |  | [M994-moonray-deep-matches-beauty-behind-fog.md](PLAN/MILESTONES/M994-moonray-deep-matches-beauty-behind-fog.md) |
-| M995 | Indirect Clamp Off By Default | doing | - | natron-executor-7 | E9 | F56 |  | [M995-indirect-clamp-off-by-default.md](PLAN/MILESTONES/M995-indirect-clamp-off-by-default.md) |
-| M996 | Storm Non-Finite Pixels | doing | - | natron-executor-7 | E9 | F56 |  | [M996-storm-non-finite-pixels.md](PLAN/MILESTONES/M996-storm-non-finite-pixels.md) |
+| M995 | Indirect Clamp Off By Default | done | - | natron-executor-7 | E9 | F56 |  | [M995-indirect-clamp-off-by-default.md](PLAN/MILESTONES/M995-indirect-clamp-off-by-default.md) |
+| M996 | Storm Non-Finite Pixels | done | - | natron-executor-7 | E9 | F56 |  | [M996-storm-non-finite-pixels.md](PLAN/MILESTONES/M996-storm-non-finite-pixels.md) |
 | M997 | Persistent Message And Layer Plan Fixes | todo | - |  | E14 |  |  | [M997-persistent-message-and-layer-plan-fixes.md](PLAN/MILESTONES/M997-persistent-message-and-layer-plan-fixes.md) |
 | M998 | Warp Coordinates Stay On The GPU | todo | M492 |  | E5 |  |  | [M998-warp-coordinates-stay-on-the-gpu.md](PLAN/MILESTONES/M998-warp-coordinates-stay-on-the-gpu.md) |
 | M999 | USDRender First Render Format | done | - | natron-executor-7 | E9 | F56 |  | [M999-usdrender-first-render-format.md](PLAN/MILESTONES/M999-usdrender-first-render-format.md) |

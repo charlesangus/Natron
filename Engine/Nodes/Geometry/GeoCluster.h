@@ -43,6 +43,7 @@
 #define kGeoClusterParamAttribute "attribute"
 #define kGeoClusterParamAttributeType "attributeType"
 #define kGeoClusterParamProbabilities "probabilities"
+#define kGeoClusterParamRowGroup "row"
 #define kGeoClusterEntryProbability "probability"
 #define kGeoClusterEntryValue "value"
 #define kGeoClusterParamSize "size"

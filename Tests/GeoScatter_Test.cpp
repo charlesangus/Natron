@@ -570,12 +570,15 @@ TEST(GeoScatter, CountPerPrimitiveIsExactOnEveryPrimitive)
         for (std::int32_t prim = 0; prim < 9; ++prim) {
             EXPECT_EQ(3 * prim + 1, std::count(prims.begin(), prims.end(), prim)) << "primitive " << prim;
         }
+        // The grid's corners are float, so a point relaxed onto a primitive's edge can sit a float
+        // rounding outside the exact thirds.
+        const double edge = 1e-6;
         for (std::size_t i = 0; i < p.size(); ++i) {
             const std::int32_t prim = prims[i];
-            EXPECT_GE(p[i][0], (prim % 3) / 3. - 1e-9);
-            EXPECT_LE(p[i][0], (prim % 3 + 1) / 3. + 1e-9);
-            EXPECT_GE(p[i][1], (prim / 3) / 3. - 1e-9);
-            EXPECT_LE(p[i][1], (prim / 3 + 1) / 3. + 1e-9);
+            EXPECT_GE(p[i][0], (prim % 3) / 3. - edge);
+            EXPECT_LE(p[i][0], (prim % 3 + 1) / 3. + edge);
+            EXPECT_GE(p[i][1], (prim / 3) / 3. - edge);
+            EXPECT_LE(p[i][1], (prim / 3 + 1) / 3. + edge);
         }
     }
 

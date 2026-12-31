@@ -245,11 +245,17 @@ geoMaskCurveSet(const GeoDetail& curves,
     });
 
     GeoMaskCurveSet set;
+    // A line whose last point repeats its first, as every closed one does, counts that point once,
+    // so the plane fit does not lean towards it.
+    const auto fitCount = [](const std::vector<Vec3>& line) {
+        return ((line.size() > 1) && (line.front() == line.back())) ? line.size() - 1 : line.size();
+    };
     std::size_t n = 0;
     Vec3 centre = { 0., 0., 0. };
     for (const auto* group : { &closed3, &open3 }) {
         for (const std::vector<Vec3>& line : *group) {
-            for (const Vec3& p : line) {
+            for (std::size_t i = 0, count = fitCount(line); i < count; ++i) {
+                const Vec3& p = line[i];
                 for (int c = 0; c < 3; ++c) {
                     centre[(std::size_t)c] += p[(std::size_t)c];
                 }
@@ -266,7 +272,8 @@ geoMaskCurveSet(const GeoDetail& curves,
     double cov[3][3] = { { 0., 0., 0. }, { 0., 0., 0. }, { 0., 0., 0. } };
     for (const auto* group : { &closed3, &open3 }) {
         for (const std::vector<Vec3>& line : *group) {
-            for (const Vec3& p : line) {
+            for (std::size_t i = 0, count = fitCount(line); i < count; ++i) {
+                const Vec3& p = line[i];
                 const Vec3 d = { p[0] - centre[0], p[1] - centre[1], p[2] - centre[2] };
                 for (int i = 0; i < 3; ++i) {
                     for (int j = 0; j < 3; ++j) {

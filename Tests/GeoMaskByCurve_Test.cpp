@@ -96,6 +96,8 @@ squareSet(double half,
           bool forceOpen = false)
 {
     GeoDetailBuilder builder;
+    // Float positions would round the tilted corners by about 1e-7, more than the tilt tests allow.
+    builder.setPointPrecision64(true);
     addLoop(builder, square(half), tilt);
     const GeoDetail detail = builder.finish();
 

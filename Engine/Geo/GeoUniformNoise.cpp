@@ -83,6 +83,22 @@ unitFromBits(std::uint64_t bits)
     return (double)(bits >> 11) * (1. / 9007199254740992.);
 }
 
+// The lattice hash lets only a seed's low bits pick the gradients, and each octave adds 1 to the
+// seed, so a field number is mixed until every bit of it reaches the low bits; fields that differ
+// only in high bits, or by one, would otherwise give the same or overlapping noise.
+NoiseCore::uint
+fieldSeed(int field)
+{
+    std::uint32_t h = (std::uint32_t)field;
+    h ^= h >> 16;
+    h *= 0x85EBCA6Bu;
+    h ^= h >> 13;
+    h *= 0xC2B2AE35u;
+    h ^= h >> 16;
+
+    return (NoiseCore::uint)h;
+}
+
 NoiseCore::NoiseParams
 noiseParams(double gain,
             int octaves,
@@ -90,7 +106,7 @@ noiseParams(double gain,
 {
     NoiseCore::NoiseParams p = NoiseCore::defaultNoiseParams();
     p.type = NoiseCore::kNoiseTypePerlin;
-    p.seed = (NoiseCore::uint)field;
+    p.seed = fieldSeed(field);
     if (octaves > 1 && gain > 0.) {
         p.fractal = NoiseCore::kNoiseFractalFBm;
         p.octaves = octaves;

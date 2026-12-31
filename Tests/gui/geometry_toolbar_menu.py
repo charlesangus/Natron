@@ -34,11 +34,11 @@ GEOMETRY_IDS = [
     "GeoDivide", "GeoEdit", "GeoFile", "GeoFileCache", "GeoFrustumCull", "GeoFuse", "GeoGroup", "GeoImportOBJ",
     "GeoKernelGraph", "GeoLattice", "GeoMaskBuilder", "GeoMaskByCurve", "GeoMaskByFeature",
     "GeoMaskByGeometry", "GeoMeasure", "GeoMerge", "GeoMountain", "GeoNormals", "GeoPeak",
-    "GeoPointDeform", "GeoPointTransform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoPrimitive",
+    "GeoPin", "GeoPointDeform", "GeoPointTransform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoPrimitive",
     "GeoPrototypes", "GeoPrune",
     "GeoPython", "GeoRay", "GeoRemesh", "GeoResample", "GeoRevolve", "GeoScatter", "GeoSmooth",
     "GeoSort", "GeoSubdivide", "GeoSweep", "GeoTexturePaint", "GeoToUSD", "GeoTrail",
-    "GeoTransform", "GeoTriangulate", "GeoUVFlatten", "GeoUVLayout", "GeoUVProject", "GeoKernel",
+    "GeoTransform", "GeoTriangulate", "GeoUVFlatten", "GeoUVEdit", "GeoUVLayout", "GeoUVProject", "GeoKernel",
     "USDToGeo",
 ]
 

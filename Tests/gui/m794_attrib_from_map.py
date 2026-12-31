@@ -77,7 +77,10 @@ try:
 
     scatter = make("GeoScatter")
     link(scatter, 0, frommap)
-    scatter.getParam("count").setValue(SCATTER_COUNT)
+    scatter.getParam("forceTotalCount").setValue(True)
+    scatter.getParam("totalCount").setValue(SCATTER_COUNT)
+    # Relaxing can push a point across the mask's edge, which says nothing about the density.
+    scatter.getParam("relaxPoints").setValue(False)
     scatter.getParam("useDensityAttribute").setValue(True)
     scatter.getParam("densityAttribute").setValue("density")
 

@@ -129,6 +129,7 @@
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoScatter.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
@@ -3324,11 +3325,13 @@ struct SceneViewportRenderer::Implementation {
     /**
      * Needs stageMutex. Whether the stage was edited since the Storm engine was last sent its edits.
      * A notice of the geometry scene index then has the filters read, at the paths it names, the
-     * prims the stage's scene index still holds, which those edits may have expired.
+     * prims the stage's scene index still holds, which those edits may have expired. Never while
+     * another delegate renders: the editor has no scene index then, and the idle Storm engine
+     * would hold the stage edits until a switch back to Storm.
      **/
     bool hydraLagsStage() const
     {
-        return hydraStageKnown && sceneStage && ((sceneStage->getEditCount() != hydraEditCount) || (sceneStage->getLoadEditCount() != hydraLoadEditCount));
+        return hydraStageKnown && RenderDelegates::isStorm(rendererId) && sceneStage && ((sceneStage->getEditCount() != hydraEditCount) || (sceneStage->getLoadEditCount() != hydraLoadEditCount));
     }
 
     void forgetEngineInstance()
@@ -23327,7 +23330,7 @@ SceneViewport::drawsHandleOf(const NodePtr& node) const
     if (id == PLUGINID_NATRON_GEOATTRIBPAINT) {
         return _imp->geometryContext;
     }
-    if (!_imp->geometryContext || ((id != PLUGINID_NATRON_GEOTRANSFORM) && (id != PLUGINID_NATRON_GEOUVPROJECT) && (id != PLUGINID_NATRON_GEOPRIMITIVE))) {
+    if (!_imp->geometryContext || ((id != PLUGINID_NATRON_GEOTRANSFORM) && (id != PLUGINID_NATRON_GEOUVPROJECT) && (id != PLUGINID_NATRON_GEOPRIMITIVE) && (id != PLUGINID_NATRON_GEOSCATTER))) {
         return false;
     }
     const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(node->getEffectInstance().get());

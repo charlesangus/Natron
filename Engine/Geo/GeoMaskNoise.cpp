@@ -193,7 +193,8 @@ geoMaskWorleyNoise(const std::array<double, 3>& p)
     params.cellularOutput = NoiseCore::kNoiseCellularF1;
     const float v = NoiseCore::noise4(params, coordOf(p));
 
-    return clamp01(((double)v + 1.) * 0.5);
+    // NoiseCore divides F1 by its bound; undo that so the value is the distance itself.
+    return clamp01(((double)v + 1.) * 0.5 * (double)noise4d::kCellularEuclideanRange);
 }
 
 double

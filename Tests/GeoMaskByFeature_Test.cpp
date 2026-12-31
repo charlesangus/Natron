@@ -79,7 +79,8 @@ applied(const GeoDetail& input,
     std::vector<MaskedPoint> out;
     GeoDetailBuilder builder(input);
     std::string error;
-    EXPECT_TRUE(geoMaskByFeatureApply(builder, GeoElementMask(), params, &error)) << error;
+    const GeoElementMask everyPoint(builder.detail().elementOffsetSize(eGeoAttribClassPoint), 1);
+    EXPECT_TRUE(geoMaskByFeatureApply(builder, everyPoint, params, &error)) << error;
     const GeoDetail result = builder.finish();
     if (hadNormals) {
         *hadNormals = input.findAttribute(eGeoAttribClassPoint, "N") != nullptr;

@@ -611,8 +611,10 @@ TEST(GeoAttribFromMap, AVolumeLyingFlatInXZIsReadAcrossXAndZ)
     geoAppendVDB(b, grid, "mask");
     const GeoOffset first = b.appendPoints(4);
     const double ys[4] = { 0., 0.1, 0.9, 1. };
+    // With the volume's point at the origin, x 0.25 maps to the middle of the grid's width; the
+    // largest x would read its outer edge, where half the background blends in.
     for (int i = 0; i < 4; ++i) {
-        b.setPointPosition(first + i, 0.5, ys[i], 0.);
+        b.setPointPosition(first + i, 0.25, ys[i], 0.);
     }
     const GeoDetail source = b.finish();
     GeoAttribFromMapParams params = floatParams("sampled");

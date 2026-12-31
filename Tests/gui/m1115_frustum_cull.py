@@ -13,7 +13,9 @@ For each node the view draws unshaded, with no grid. Framed from outside the cam
 on and off must differ over more than FREE_FLOOR percent of the sampled pixels, so the culled
 boxes are gone and the frustum's shape shows; that view, with CullCam's guide, is the node's
 captioned screenshot. Looking through CullCam from the context menu, the node on and off must give
-the same image: the mean grey-level difference stays under THROUGH_LIMIT.
+the same image inside CullCam's frame: the mean grey-level difference there stays under
+THROUGH_LIMIT. The project format is set to CullCam's aperture aspect, so the frame the nodes cull
+to is the whole aperture.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -37,6 +39,11 @@ THROUGH_LIMIT = 1.5
 
 GRID_SHAPE = 1
 CUBE_SHAPE = 2
+
+APERTURE = (36.0, 24.0)
+FORMAT_NAME = "m1115cull"
+FORMAT_SPEC = FORMAT_NAME + " 1500x1000"
+FRAME_ASPECT = APERTURE[0] / APERTURE[1]
 
 try:
     from PySide6.QtCore import QTimer, Qt
@@ -73,9 +80,21 @@ try:
         connect(copy, 0, cube, "connect the cube into GeoCopyToPoints")
         return grid, copy
 
+    # The nodes fit the camera to the project format with Fill; a format of the aperture's aspect
+    # makes that fit crop nothing.
+    app.addFormat(FORMAT_SPEC)
+    project_format = app.getProjectParam("outputFormat")
+    require(project_format is not None, "the project has an outputFormat parameter")
+    format_index = next((i for i, o in enumerate(project_format.getOptions()) if FORMAT_NAME in str(o)), None)
+    require(format_index is not None, "the %s format is listed" % FORMAT_SPEC)
+    project_format.setValue(format_index)
+    QApplication.processEvents()
+
     camera = make("USDCamera", 600, 0, "CullCam")
     camera.getParam("translate").set(0.0, 3.0, 6.0)
     camera.getParam("rotate").set(-15.0, 0.0, 0.0)
+    camera.getParam("horizontalAperture").setValue(APERTURE[0])
+    camera.getParam("verticalAperture").setValue(APERTURE[1])
     camera_path = camera.getParam("primPath").getValue()
 
     # GeoFrustumCull culls the points the boxes are copied onto.
@@ -156,13 +175,24 @@ try:
         report(("SHOT " if image is not None and image.save(path) else "NOTE could not save ") + path)
         return image
 
-    def grey_samples(image):
+    def grey_samples(image, left=0, right=None):
         grey = image.convertToFormat(QImage.Format_Grayscale8)
         data = bytes(grey.constBits())
         stride = grey.bytesPerLine()
+        right = grey.width() if right is None else right
         return [data[y * stride + x]
                 for y in range(HUD_MARGIN, grey.height() - HUD_MARGIN, SAMPLE_STEP)
-                for x in range(0, grey.width(), SAMPLE_STEP)]
+                for x in range(left, right, SAMPLE_STEP)]
+
+    def frame_columns(image):
+        """The columns of CullCam's frame in a view through it.
+
+        The view keeps the camera's vertical aperture across its height and widens or narrows the
+        horizontal one to its own aspect, so a view wider than the frame shows what lies beside it.
+        """
+        width = min(image.width(), int(round(image.height() * FRAME_ASPECT)))
+        left = (image.width() - width) // 2
+        return left, left + width
 
     def changed_percent(a, b):
         """The percentage of samples whose grey level moves by more than CHANGED_LEVELS."""
@@ -172,10 +202,11 @@ try:
         changed = sum(1 for p, q in zip(sa, sb) if abs(p - q) > CHANGED_LEVELS)
         return 100.0 * changed / float(max(len(sa), 1))
 
-    def mean_difference(a, b):
+    def mean_difference_in_frame(a, b):
         if a is None or b is None or a.size() != b.size():
             return None
-        sa, sb = grey_samples(a), grey_samples(b)
+        left, right = frame_columns(a)
+        sa, sb = grey_samples(a, left, right), grey_samples(b, left, right)
         return sum(abs(p - q) for p, q in zip(sa, sb)) / float(max(len(sa), 1))
 
     # ---- the context menu ----------------------------------------------------------------------
@@ -225,6 +256,8 @@ try:
 
     def check_node(label, cull, output):
         section(label)
+        # connectInput refuses an input that is already connected.
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, output), "connect the Viewer to the %s branch" % label)
         ok = yield ("until", scene_drawn, STARTUP_TIMEOUT_S)
         v = view()
@@ -263,8 +296,8 @@ try:
         through_off = crop()
         cull.getParam("disableNode").setValue(False)
         yield from redrawn()
-        through_difference = mean_difference(through_on, through_off)
-        report("NOTE %s through CullCam: mean grey difference on and off %r" % (label, through_difference))
+        through_difference = mean_difference_in_frame(through_on, through_off)
+        report("NOTE %s through CullCam: mean grey difference on and off in its frame %r" % (label, through_difference))
         check(through_difference is not None and through_difference < THROUGH_LIMIT,
               "%s leaves the view through CullCam unchanged (%r)" % (label, through_difference))
 

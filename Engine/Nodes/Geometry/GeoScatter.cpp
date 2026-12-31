@@ -1539,8 +1539,10 @@ Scatter::generateTextureSpace(std::vector<Sample>& samples,
     for (std::size_t i = 0; i < points.size(); ++i) {
         radii[i] = radiusFor(drawUnit * value(points[i]), false, cap);
     }
+    // The unit square repeats on tiled uvs, so the relax wraps; clamping would pile points onto its
+    // edges, where every tile seam would take each of them twice.
     if (_params.relaxPoints) {
-        relax2D(points, radii, _params.relaxIterations, { 0., 0. }, { 0., 0. }, { 1., 1. }, _aborted);
+        relax2D(points, radii, _params.relaxIterations, { 1., 1. }, { 0., 0. }, { 1., 1. }, _aborted);
     }
 
     // Every triangle's uv footprint, shifted by whole tiles into the unit square, in a grid over it.

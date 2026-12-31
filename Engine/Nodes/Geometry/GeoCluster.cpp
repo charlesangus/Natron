@@ -221,12 +221,15 @@ GeoCluster::rowSpec()
     spec.countDefault = 2;
     spec.countMinimum = 0;
     spec.countMaximum = 64;
+    spec.groupStem = kGeoClusterParamRowGroup;
+    spec.groupLabel = tr("Row").toStdString();
+    spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec probability;
     probability.type = RepeatedKnobSpec::Type::Double;
     probability.stem = kGeoClusterEntryProbability;
     probability.label = tr("Probability").toStdString();
-    probability.labelShowsIndex = true;
     probability.hint = tr("How likely this row is, relative to the others. Rows are numbered from 0 in the attribute.").toStdString();
     probability.defaults = { 1. };
     probability.minimum = 0.;
@@ -238,7 +241,6 @@ GeoCluster::rowSpec()
     value.type = RepeatedKnobSpec::Type::String;
     value.stem = kGeoClusterEntryValue;
     value.label = tr("Value").toStdString();
-    value.labelShowsIndex = true;
     value.hint = tr("The string this row writes, with Attribute Type String.").toStdString();
     value.animates = false;
     spec.knobs.push_back(value);

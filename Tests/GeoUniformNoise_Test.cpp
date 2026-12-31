@@ -120,6 +120,16 @@ TEST(GeoUniformNoiseTest, FieldsDiffer)
         }
     }
     EXPECT_LT(same, 10);
+
+    // Nodes keep their fields apart with high bits.
+    same = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const std::array<double, 3> p = randomPosition(i, 50.);
+        if (std::fabs(noise.sample(p, 0x10000000) - noise.sample(p, 0x20000000)) < 1e-9) {
+            ++same;
+        }
+    }
+    EXPECT_LT(same, 10);
 }
 
 TEST(GeoUniformNoiseTest, RandomFromEqualValuesIsEqual)

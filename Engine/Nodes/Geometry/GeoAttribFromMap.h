@@ -48,10 +48,10 @@
 #define kGeoAttribFromMapParamMapSource "mapSource"
 #define kGeoAttribFromMapParamTextureMap "textureMap"
 #define kGeoAttribFromMapParamReload "reload"
-#define kGeoAttribFromMapParamUdimFilenameExpansion "udimFilenameExpansion"
+#define kGeoAttribFromMapParamUdimFilenameExpansion "UDIMFilenameExpansion"
 #define kGeoAttribFromMapParamTextureChannel "textureChannel"
 #define kGeoAttribFromMapParamVolumeName "volumeName"
-#define kGeoAttribFromMapParamUVAttribute "uvAttribute"
+#define kGeoAttribFromMapParamUVAttribute "UVAttribute"
 #define kGeoAttribFromMapParamExportAttribute "exportAttribute"
 #define kGeoAttribFromMapParamExportType "exportType"
 #define kGeoAttribFromMapParamLookup "lookup"
@@ -74,9 +74,9 @@
 #define kGeoAttribFromMapParamVertexUVPromotion "vertexUVPromotion"
 #define kGeoAttribFromMapParamInvertU "invertU"
 #define kGeoAttribFromMapParamInvertV "invertV"
-#define kGeoAttribFromMapParamUVScale "uvScale"
-#define kGeoAttribFromMapParamUVRotate "uvRotate"
-#define kGeoAttribFromMapParamUVTranslate "uvTranslate"
+#define kGeoAttribFromMapParamUVScale "UVScale"
+#define kGeoAttribFromMapParamUVRotate "UVRotate"
+#define kGeoAttribFromMapParamUVTranslate "UVTranslate"
 
 #define kGeoAttribFromMapInputGeometry 0
 #define kGeoAttribFromMapInputImage 1

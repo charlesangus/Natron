@@ -88,3 +88,4 @@
     - The repo is public, so the Lint step's `GH_TOKEN: github.token` can read it.
     - A skip prints `::warning::` under Actions.
     - It passes on the current pin. It fails on ce2bd3d5, the fix's parent, with status `behind`.
+- 2026-12-31 (review round 1, PR #919, 644804f647): 13 findings (0 high, 4 medium, 9 low). The stall, remake once, then fail decision moved into `HydraStall::RemakeOnceStall` with fake-clock tests. A boot blocked in `ProgMcrtComputation::configure` sends no stats, because the heartbeat timer is armed on the blocked main thread, so the engine bound fires. The pin check fails only on a missing commit, or in CI on a missing `gh` or token. Cold-start timing: the logs carry no per-line timestamps. The longest single-scene MoonRay case under parallel debug load is 49.5 s, including render to convergence, and no stall fired under STARTUP=60/ENGINE=30.

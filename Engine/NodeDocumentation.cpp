@@ -195,7 +195,7 @@ Node::makeDocumentation(bool genHTML) const
                 pluginIconUrl.replace( QString::fromUtf8("\\"), QString::fromUtf8("/") );
             } else {
                 pluginIconUrl.append(pluginID);
-                pluginIconUrl.append(QString::fromUtf8(".png"));
+                pluginIconUrl.append(pluginIcon.endsWith(QString::fromUtf8(".svg"), Qt::CaseInsensitive) ? QString::fromUtf8(".svg") : QString::fromUtf8(".png"));
             }
         }
     }
@@ -204,6 +204,7 @@ Node::makeDocumentation(bool genHTML) const
     QString extraMarkdown;
     QString pluginMD = pluginIcon;
     pluginMD.replace( QString::fromUtf8(".png"), QString::fromUtf8(".md") );
+    pluginMD.replace(QString::fromUtf8(".svg"), QString::fromUtf8(".md"));
     QFile pluginMarkdownFile(pluginMD);
     if ( pluginMarkdownFile.exists() ) {
         if ( pluginMarkdownFile.open(QIODevice::ReadOnly | QIODevice::Text) ) {

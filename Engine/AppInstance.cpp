@@ -2125,7 +2125,7 @@ AppInstance::exportDocs(const QString path)
 
                         QFile imgFile( plugin->getIconFilePath() );
                         if ( imgFile.exists() ) {
-                            QString dstPath = mdDir.absolutePath() + QString::fromUtf8("/") + pluginID + QString::fromUtf8(".png");
+                            QString dstPath = mdDir.absolutePath() + QString::fromUtf8("/") + pluginID + (imgFile.fileName().endsWith(QString::fromUtf8(".svg"), Qt::CaseInsensitive) ? QString::fromUtf8(".svg") : QString::fromUtf8(".png"));
                             if (QFile::exists(dstPath)) {
                                 QFile::remove(dstPath);
                             }

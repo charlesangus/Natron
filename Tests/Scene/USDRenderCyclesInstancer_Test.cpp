@@ -409,7 +409,6 @@ definePrototype(const PXR_NS::UsdStageRefPtr& stage,
     return true;
 }
 
-// An instancer with one copy of a prototype of kind on each point.
 PXR_NS::SdfLayerRefPtr
 colourInstancerLayer(PrototypeKind kind,
                      const std::vector<PXR_NS::GfVec3f>& points)
@@ -496,7 +495,6 @@ expectCopiesColoured(const HydraRender::Request& request,
     }
 }
 
-// Six copies of a prototype of kind with a constant yellow displayColor all render yellow.
 void
 expectSixYellowCopies(PrototypeKind kind)
 {

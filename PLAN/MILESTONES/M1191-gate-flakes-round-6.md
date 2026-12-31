@@ -1,0 +1,24 @@
+# M1191 - Gate Flakes Round 6
+
+Fix the tests that still pass only on retry, or time out, after M1168 - Gate Flakes Round 5. Start with a scan of gate and PR CI logs since M1168 merged and work only on what still fails.
+
+Follow-up of M1168 - Gate Flakes Round 5.
+
+## Sightings
+- (inbox, 2026-12-31) PR #896 CI, run 52818495763, debug leg, job 163617467593: `ParticleGpuBirthTest` (#999) and `PyroCollisionTest` (#1010) both hit the 300 s ctest timeout. The branch (F59 batch 2: viewer purposes, Sharpen brush, paint preview rewiring) touches neither particles nor pyro, and both passed in the branch's release remote gate (run 52800390006). M1168.P1.T1 gave PyroCollisionTest a long-suite timeout; check whether the debug leg picks that property up.
+
+## Phase 1191.1: Scan and fix
+
+- [ ] M1191.P1.T1 — Scan CI since M1168 merged and list what still flakes
+  - files: none committed; the result goes into this file's `## Sightings`
+  - approach: list `ctest case passed only on retry` warnings and `***Timeout` lines across gate runs and PR CI (debug and release) since M1168 - Gate Flakes Round 5 merged (`gh api .../actions/jobs/<id>/logs`, since `gh run view --log` can come back empty). Group by test case, count failing iterations (grep FAILED, not PASSED), and mark branch-only failures and infra failures (runner disk, Docker pulls) as not taken. Add one task per flake still failing on main, each with its cause if the logs show one.
+  - verify: `## Sightings` lists every test with its runs and counts, and each taken flake has a task.
+  - size: M
+
+- [ ] M1191.P1.T2 — Keep ParticleGpuBirthTest and PyroCollisionTest inside the debug-leg timeout
+  - files: `Tests/SuiteProperties.cmake`, `Tests/Native/PyroCollision_Test.cpp`, the ParticleGpuBirth test sources, `.github/workflows/ci.yml` only if the debug leg sets its own timeout
+  - approach: find why both reached 300 s on the debug leg when M1168.P1.T1 gave PyroCollisionTest a ~900 s long-suite timeout (property not applied on that leg, or the debug leg overrides it). Fix the property path first; if a suite is simply too slow under debug, cut its work (fewer frames or a smaller grid with the same assertions) rather than loosening a tolerance.
+  - verify: debug PR CI runs both suites under their intended timeout, first try; the release gate is unchanged.
+  - size: M
+
+**Verification gate:** `tools/ci/remote/build.sh fast --tests` green with no retry of the taken flakes; then PR CI (debug + release GPU-off) green first try.

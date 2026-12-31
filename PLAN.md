@@ -1260,6 +1260,7 @@ future core work has solid ground to build on.
 | M1188 | Open Layer Scan Reset Crash | doing | - | natron-executor-4 |  |  |  | [M1188-open-layer-scan-reset-crash.md](PLAN/MILESTONES/M1188-open-layer-scan-reset-crash.md) |
 | M1189 | Anamorphic LensFlare Starburst | todo |  |  |  |  |  | [M1189-anamorphic-lensflare-starburst.md](PLAN/MILESTONES/M1189-anamorphic-lensflare-starburst.md) |
 | M1190 | MoonRay Missing Dome Texture | todo |  |  |  |  |  | [M1190-moonray-missing-dome-texture.md](PLAN/MILESTONES/M1190-moonray-missing-dome-texture.md) |
+| M1191 | Gate Flakes Round 6 | todo | - |  | E14 |  |  | [M1191-gate-flakes-round-6.md](PLAN/MILESTONES/M1191-gate-flakes-round-6.md) |
 
 # Epics
 

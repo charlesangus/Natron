@@ -773,6 +773,8 @@ private:
     void refreshShaderViewRow();
     // Opens a file dialog for the Environment knob.
     void browseShaderViewEnvironment();
+    // The Viewer Process toggle's state, enabled state and tooltip from the viewer's Viewer Process knobs.
+    void refreshViewerProcessButton();
 
     // The fps playback runs at: the input's or the project's while the fps is locked.
     double getLockedFps() const;

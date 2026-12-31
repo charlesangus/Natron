@@ -29,6 +29,7 @@
 #include <chrono>
 #include <exception>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -605,6 +606,26 @@ SceneQueryPool::setBuildSyncHookForTests(const std::function<void()>& hook)
     _buildSyncHook = hook;
 }
 
+namespace {
+bool
+isOpenLayer(const std::string& path)
+{
+    // Find() promotes under the layer registry's lock and returns a weak handle. Promoting that
+    // handle here would add a reference without the lock and revive a layer being destroyed, so
+    // the handle is only tested, which reads its remnant. Layers opened with file format
+    // arguments are not found by path alone.
+    const PXR_NS::SdfLayerHandle layer = PXR_NS::SdfLayer::Find(path);
+
+    return bool(layer);
+}
+
+bool
+hasLayerFormat(const std::string& path)
+{
+    return bool(PXR_NS::SdfFileFormat::FindByExtension(path));
+}
+} // namespace
+
 namespace SceneCaches {
 void
 releaseIdleQueryStages()
@@ -620,17 +641,30 @@ stopQueryBuilds(int waitMs)
 
 void
 appendOpenFileLayerPaths(const std::vector<std::string>& files,
+                         const std::vector<std::pair<std::string, std::vector<std::string>>>& sequences,
                          std::vector<std::string>* paths)
 {
-    // Not SdfLayer::GetLoadedLayers(): its handles are unguarded once it returns, and a layer
-    // another thread is destroying still reads as alive while its identifier is already freed.
-    // Find() looks the layer up and takes a reference under the layer registry's lock.
+    std::set<std::string> checked;
+    std::set<std::string> open;
     for (const std::string& file : files) {
-        if (file.empty() || !PXR_NS::SdfFileFormat::FindByExtension(file)) {
+        checked.insert(file);
+        if (!file.empty() && hasLayerFormat(file) && isOpenLayer(file)) {
+            paths->push_back(file);
+            open.insert(file);
+        }
+    }
+    for (const std::pair<std::string, std::vector<std::string>>& sequence : sequences) {
+        if (sequence.first.empty() || !hasLayerFormat(sequence.first)) {
             continue;
         }
-        if (PXR_NS::SdfLayer::Find(file)) {
-            paths->push_back(file);
+        for (const std::string& member : sequence.second) {
+            // Members are normally stamped files of their own, already looked up above.
+            const bool isOpen = (checked.count(member) != 0) ? (open.count(member) != 0)
+                                                             : (!member.empty() && isOpenLayer(member));
+            if (isOpen) {
+                paths->push_back(sequence.first);
+                break;
+            }
         }
     }
 }

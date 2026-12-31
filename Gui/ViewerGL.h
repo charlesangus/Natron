@@ -567,9 +567,10 @@ public:
     virtual ViewerInstance* getInternalViewerNode() const OVERRIDE FINAL;
 
     /**
-     * @brief can only be called on the main-thread
+     * @brief Takes the gain each texture is drawn with from the viewer node (see ViewerInstance::getDisplayGain()).
+     * Can only be called on the main thread.
      **/
-    void setGain(double d);
+    void refreshGain();
 
     void setGamma(double g);
 
@@ -612,6 +613,9 @@ public:
     ImagePtr getLastRenderedImage(int textureIndex) const;
 
     ImagePtr getLastRenderedImageByMipmapLevel(int textureIndex, unsigned int mipmapLevel) const;
+
+    // The image the picker reads: the Viewer Process's input while one applies, else the one drawn.
+    ImagePtr getPickedImage(int textureIndex, unsigned int mipmapLevel) const;
 
     /**
      * @brief Get the color of the currently displayed image at position x,y.

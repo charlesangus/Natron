@@ -216,6 +216,7 @@ struct ViewerTabPrivate
     ComboBox* viewerDisplay;
     ComboBox* viewerView;
     ComboBox* viewerLook; // item 0 is "None"
+    Button* viewerProcessButton;
     bool populatingDisplayTransform; // set while the three menus above are refilled, so their signals are ignored
     ProjectColorManagementPtr colorManagement;
     int configChangedCallbackId;

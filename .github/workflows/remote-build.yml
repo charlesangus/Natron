@@ -126,6 +126,16 @@ on:
         required: false
         type: boolean
         default: false
+      quick:
+        description: 'Dev-loop tier, fast preset: lint the changed lines, build only build_targets and run only ctest_regex (none: build only), in one job that replaces the build, test, package and GUI jobs'
+        required: false
+        type: boolean
+        default: false
+      build_targets:
+        description: 'With quick: space-separated ninja targets to build (empty: the whole tree)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -241,7 +251,7 @@ jobs:
     name: Build · ${{ inputs.preset || 'fast' }}
     needs: [dev-image, assets-lookup, assets]
     if: >-
-      !cancelled() && !inputs.from_run
+      !cancelled() && !inputs.from_run && !inputs.quick
       && needs.dev-image.result == 'success'
       && (needs.assets-lookup.outputs.hit == 'true' || needs.assets.result == 'success')
     runs-on: ubuntu-latest
@@ -512,7 +522,7 @@ jobs:
     name: Package · ${{ inputs.preset || 'fast' }} AppImage
     needs: [dev-image, assets-lookup, remote-build]
     if: >-
-      !cancelled() && inputs.appimage && inputs.preset != 'debug'
+      !cancelled() && inputs.appimage && inputs.preset != 'debug' && !inputs.quick
       && needs.remote-build.outputs.tree == 'success'
     runs-on: ubuntu-latest
     container:
@@ -642,7 +652,7 @@ jobs:
     name: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
     needs: [dev-image, assets-lookup, remote-build]
     if: >-
-      !cancelled() && inputs.tests && !inputs.from_run
+      !cancelled() && inputs.tests && !inputs.from_run && !inputs.quick
       && needs.remote-build.outputs.tree == 'success'
     runs-on: ubuntu-latest
     strategy:
@@ -907,6 +917,260 @@ jobs:
           SUMMARY_TITLE: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
         run: tools/ci/summary.sh ctest "build/$PRESET" "ctest-log-$PRESET-$GITHUB_SHA-shard$SHARD"
 
+  # The same format and shellcheck commands as checks.yml, on the bare runner because the dev
+  # image has neither the pinned clang-format wheel nor shellcheck. The quick job waits for it,
+  # so a lint failure ends the run before anything is built.
+  quick-lint:
+    name: Quick · lint
+    if: inputs.quick
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5.0.1
+        with:
+          fetch-depth: 0
+          submodules: false
+          lfs: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Install clang-format
+        shell: bash
+        run: tools/ci/local/clang-format-check.sh install
+
+      - name: Install shellcheck
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tmp="$(mktemp -d)"
+          python3 -I tools/ci/local/deps/fetch.py shellcheck "${tmp}/shellcheck" --extract
+          sudo install -m 0755 "${tmp}/shellcheck/shellcheck" /usr/local/bin/shellcheck
+          rm -rf "${tmp}"
+
+          shellcheck --version
+
+      - name: Find the merge base with main
+        id: base
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --quiet origin main
+          echo "rev=$(git merge-base origin/main HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check clang-format on changed lines
+        shell: bash
+        env:
+          BASE_REV: ${{ steps.base.outputs.rev }}
+        run: |
+          echo "Checking changed C/C++ lines against ${BASE_REV}"
+          tools/ci/local/clang-format-check.sh diff "$BASE_REV"
+
+      # Only the scripts checks.yml lints, so a changed script that CI leaves alone cannot fail here.
+      - name: Run shellcheck on changed shell scripts
+        shell: bash
+        env:
+          BASE_REV: ${{ steps.base.outputs.rev }}
+        run: |
+          set -euo pipefail
+          mapfile -t scripts < <(git diff --name-only --diff-filter=d "$BASE_REV" HEAD -- \
+            ':(glob)tools/ci/local/*.sh' ':(glob)tools/ci/remote/*.sh' ':(glob)tools/ci/ccache-*.sh' \
+            tools/ci/summary.sh ':(glob)tools/bench/*.sh' \
+            tools/ci/check_serialization_layering.sh tools/ci/check_kernel_fma.sh)
+          if (( ${#scripts[@]} == 0 )); then
+            echo "No changed shell scripts to check."
+            exit 0
+          fi
+          shellcheck "${scripts[@]}"
+
+  # The dev-loop tier: one job builds only the named targets in a fresh tree and runs only the
+  # selected suites, with no tree upload, packaging or second shard.
+  quick:
+    name: Quick · ${{ inputs.preset || 'fast' }}
+    needs: [dev-image, assets-lookup, assets, quick-lint]
+    if: >-
+      !cancelled() && inputs.quick
+      && needs.dev-image.result == 'success' && needs.quick-lint.result == 'success'
+      && (needs.assets-lookup.outputs.hit == 'true' || needs.assets.result == 'success')
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.dev-image.outputs.image }}
+      # The live texture tests export through /dev/shm, which Docker sizes at 64m.
+      # SYS_PTRACE lets the watchdog dump the stacks of a hung suite's child processes, such as execComp.
+      options: --shm-size=2g --cap-add=SYS_PTRACE
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash -l {0}
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 8G
+      CCACHE_REMOTE_STORAGE: ${{ inputs.remote_ccache && secrets.CCACHE_REMOTE_STORAGE || '' }}
+      CCACHE_COMPILERCHECK: content
+      NATRON_BUILD_JOBS: 4
+
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5.0.1
+        with:
+          submodules: recursive
+          lfs: false
+
+      - name: List LFS objects
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git lfs ls-files -l | cut -d' ' -f1 | sort > .lfs-assets-id
+
+      - name: Restore LFS objects
+        uses: actions/cache@v6.1.0
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
+
+      - name: Pull LFS objects
+        run: |
+          git lfs install --local
+          git lfs pull
+
+      - name: Normalise remote ccache layout
+        run: tools/ci/ccache-remote-setup.sh
+
+      - name: Restore test assets
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            build/assets/*
+            !build/assets/plugin-src
+            !build/assets/*.partial
+          key: ${{ needs.assets-lookup.outputs.key }}
+          restore-keys: |
+            assets-linux-
+
+      - name: Fetch test assets
+        run: tools/ci/local/fetch-assets.sh
+
+      - name: Build ${{ env.PRESET }} preset
+        id: build
+        env:
+          BUILD_TARGETS: ${{ inputs.build_targets }}
+          CMAKE_ARGS: ${{ inputs.cmake_args }}
+        run: |
+          extra=()
+          for word in $CMAKE_ARGS; do
+            extra+=(--cmake-arg "$word")
+          done
+          for target in $BUILD_TARGETS; do
+            extra+=(--target-if-defined "$target")
+          done
+          tools/ci/local/build.sh "$PRESET" --tests "${extra[@]}" --no-ccache-stats
+
+      # See the remote-build job's step of the same name.
+      - name: Link build tree
+        if: steps.build.outcome == 'success'
+        env:
+          BUILD_DIR: ${{ steps.build.outputs.build_dir }}
+        run: |
+          if [[ "$(basename "$BUILD_DIR")" != "$PRESET" ]]; then
+            ln -sfn "$(basename "$BUILD_DIR")" "build/$PRESET"
+          fi
+
+      # See the ctest job's step of the same name.
+      - name: Detect GPU build
+        if: inputs.ctest_regex != '' && steps.build.outcome == 'success'
+        run: |
+          value=$(sed -n 's/^NATRON_GPU:[A-Z]*=//p' "build/$PRESET/CMakeCache.txt")
+          case "${value^^}" in
+            OFF|FALSE|NO|N|0|IGNORE|NOTFOUND|*-NOTFOUND) ;;
+            *) echo "NATRON_TEST_REQUIRE_GPU=1" >> "$GITHUB_ENV" ;;
+          esac
+
+      # The log and stall directory are named as shard 1, so build.sh's shard merge reads the
+      # result line as it does for a ctest_regex run of the ctest job.
+      - name: Run ctest suite
+        id: ctest
+        if: inputs.ctest_regex != '' && steps.build.outcome == 'success'
+        timeout-minutes: 60
+        env:
+          STEP_TIMEOUT_MINUTES: 60
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          NATRON_CTEST_REGEX: ${{ inputs.ctest_regex }}
+          NATRON_CTEST_JOBS: 4
+        run: |
+          set -o pipefail
+          export NATRON_TEST_STEP_DEADLINE=$(( $(date +%s) + STEP_TIMEOUT_MINUTES * 60 ))
+          export NATRON_TEST_STALL_LOG_DIR="$PWD/ctest-logs/stall-shard1"
+          mkdir -p ctest-logs "$NATRON_TEST_STALL_LOG_DIR"
+          tools/ci/local/test.sh ctest "$PRESET" 2>&1 | tee ctest-logs/ctest-shard1.log
+
+      # The selected GL suites skip and pass in the step above, which has no display; see the
+      # ctest job's step of the same name.
+      - name: Run GL suites
+        if: (success() || failure()) && inputs.ctest_regex != '' && steps.build.outcome == 'success'
+        timeout-minutes: 5
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          OFX_PLUGIN_PATH: ${{ github.workspace }}/build/assets/Plugins
+          NATRON_TEST_REQUIRE_GL: 1
+          NATRON_CTEST_REGEX: ${{ inputs.ctest_regex }}
+        working-directory: build/${{ env.PRESET }}
+        run: |
+          set -o pipefail
+          mapfile -t gl < <(ctest -N -R "$NATRON_CTEST_REGEX" \
+            | sed -nE 's/^ *Test +#[0-9]+: (GLScheduler|OSGLContext|KnobChangeGLContext|GlHostWrap)$/\1/p')
+          if (( ${#gl[@]} == 0 )); then
+            echo "No GL suite selected."
+            exit 0
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/ctest-logs"
+          names=$(IFS='|'; echo "${gl[*]}")
+          xvfb-run --auto-servernum ctest -R "^($names)\$" --no-tests=error \
+            --timeout 240 --output-on-failure 2>&1 | tee "$GITHUB_WORKSPACE/ctest-logs/ctest-gl.log"
+
+      - name: Note a build-only run
+        if: inputs.ctest_regex == ''
+        run: |
+          echo "no tests selected: build only" >> "$GITHUB_STEP_SUMMARY"
+
+      # The name build.sh downloads the ctest logs under.
+      - name: Upload ctest logs
+        if: always() && inputs.ctest_regex != ''
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: ctest-logs-${{ env.PRESET }}-${{ github.sha }}
+          path: ctest-logs/*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Show ccache stats
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/ci/ccache-stats-summary.sh
+
+      - name: Job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          BUILD_TARGETS: ${{ inputs.build_targets }}
+          CTEST_REGEX: ${{ inputs.ctest_regex }}
+        run: |
+          tools/ci/summary.sh build "$PRESET" ""
+          tools/ci/summary.sh note "Quick · selection" \
+            "Targets: ${BUILD_TARGETS:-all}" \
+            "ctest -R: ${CTEST_REGEX:-none}"
+          if [[ -n "$CTEST_REGEX" ]]; then
+            SUMMARY_TITLE="Quick · ctest" tools/ci/summary.sh ctest "build/$PRESET" "ctest-logs-$PRESET-$GITHUB_SHA"
+          fi
+
   # Runs after main's assets save; see ci.yml's cache-prune job.
   cache-prune:
     name: Prune superseded caches
@@ -938,7 +1202,7 @@ jobs:
   results:
     name: Collect logs
     needs: [remote-build, ctest]
-    if: always() && inputs.tests && !inputs.from_run
+    if: always() && inputs.tests && !inputs.from_run && !inputs.quick
     runs-on: ubuntu-latest
     steps:
       - name: Download ctest logs
@@ -994,7 +1258,7 @@ jobs:
   gui-matrix:
     name: Setup · pick GUI scripts
     needs: dev-image
-    if: inputs.gui_scripts != '' || inputs.from_run != ''
+    if: (inputs.gui_scripts != '' || inputs.from_run != '') && !inputs.quick
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
@@ -1107,7 +1371,7 @@ jobs:
     name: GUI · ${{ matrix.name }}
     needs: [gui-matrix, package]
     if: >-
-      !cancelled() && needs.gui-matrix.result == 'success'
+      !cancelled() && !inputs.quick && needs.gui-matrix.result == 'success'
       && (inputs.from_run != '' || needs.package.outputs.appimage == 'success')
     runs-on: ubuntu-latest
     # The scripts step is capped at 300 minutes so the always() upload steps keep the rest of

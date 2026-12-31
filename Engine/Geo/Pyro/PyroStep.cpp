@@ -544,12 +544,16 @@ PyroStepper::substep(const PyroStepSettings& settings,
                 if (!step) {
                     continue;
                 }
+                // One fenced wait per pass keeps a slow device on a large grid inside the wait's limit.
+                s = recorder.flush();
+                if (!s) {
+                    break;
+                }
                 step->prepareGpu(_field, sub);
                 s = step->recordGpu(recorder, _field, _device, sub);
                 if (!s) {
                     break;
                 }
-                ctx->computeBarrier();
             }
         }
         if (s) {

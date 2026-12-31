@@ -23,6 +23,7 @@
 // Include after Python.h and UsdIncludes.h, as the tests that use it do.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <list>
@@ -344,18 +345,39 @@ protected:
         std::string error;
         bool rendered = false;
         appPTR->clearAllCaches();
+        const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
         std::thread worker([&]() {
             rendered = renderNodePlanesDirect(_render, frame, ViewIdx(0), 0, RectI(0, 0, _size, _size), layers, &planes, &error, false /*byPassCache*/);
         });
         worker.join();
+        const long long elapsedMs = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
         if (afterRender) {
             afterRender();
         }
         appPTR->clearAllCaches();
         out->delegateWarnings = warnings.messages();
         if (!rendered || (planes.size() != 1) || (planes[0].pixels.size() != (std::size_t)_size * (std::size_t)_size * 4)) {
+            // The wait has no timeout, so a false return is the render finishing, never a stall.
             std::ostringstream why;
-            why << (rendered ? std::string() : "renderRoI failed: " + error + "; ") << "the render gave no " << _size << " x " << _size << " RGBA plane";
+            why << (rendered ? std::string("the render returned") : std::string("renderRoI failed")) << " after " << elapsedMs << " ms (the helper waits with no timeout); ";
+            if (!rendered) {
+                why << "error string: " << (error.empty() ? std::string("(none; the render was aborted or failed without a message)") : error) << "; ";
+            } else if (!error.empty()) {
+                why << "error string: " << error << "; ";
+            }
+            why << planes.size() << " plane(s)";
+            if (planes.size() == 1) {
+                why << " of " << planes[0].pixels.size() << " values, expected " << (std::size_t)_size * (std::size_t)_size * 4;
+            }
+            why << ", wanted one " << _size << " x " << _size << " RGBA plane; ";
+            why << out->delegateWarnings.size() << " delegate warning(s)";
+            for (std::size_t i = 0; i < out->delegateWarnings.size(); ++i) {
+                why << "\n  delegate: " << out->delegateWarnings[i];
+            }
+            QString nodeMessage;
+            int nodeType = (int)eMessageTypeInfo;
+            _render->getPersistentMessage(&nodeMessage, &nodeType, false);
+            why << "\n  node status: " << (nodeMessage.isEmpty() ? std::string("(none)") : "type " + std::to_string(nodeType) + ": " + nodeMessage.toStdString());
             if (failure) {
                 *failure = why.str();
             } else {

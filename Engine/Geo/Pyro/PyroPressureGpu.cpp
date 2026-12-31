@@ -351,6 +351,7 @@ public:
                                          std::as_bytes(std::span(&p, 1)), threads);
         if (s) {
             _ctx.computeBarrier();
+            s = _ctx.chargeWork(groups * threadsPerGroup);
         }
 
         return s;
@@ -740,7 +741,7 @@ PyroPressureSolverGpu::readControl(gpu::GpuRuntime& runtime)
 
 // PyroMultigrid::solve() on the right-hand side in _levels[0].b. The outer passes and their exits
 // run on the host from the words read back between command buffers; the inner CG loop runs on the
-// device in runs of kIterationsPerSubmit. `prelude` records into the first command buffer, before
+// device in runs of kIterationsPerRead. `prelude` records into the first command buffer, before
 // the solve, and `epilogue` into the last, after it.
 gpu::GpuStatus
 PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
@@ -759,7 +760,7 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
     const gpu::GpuBuffer& x = _levels[0].x.buffer();
     const gpu::GpuBuffer& b = _levels[0].b.buffer();
 
-    const auto submit = [&](const std::function<gpu::GpuStatus(Recorder&)>& record) -> gpu::GpuStatus {
+    const auto submit = [&](const std::function<gpu::GpuStatus(Recorder&)>& record, bool read) -> gpu::GpuStatus {
         // A short wait may never reach submitAndWait()'s own polling, so each batch asks first.
         if (settings.aborted && settings.aborted()) {
             gpu::GpuStatus stopped;
@@ -779,11 +780,34 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
         if (s) {
             s = ctx->submitAndWait(30'000'000'000ull, settings.aborted);
         }
-        if (s) {
+        if (s && read) {
             s = readControl(runtime);
         }
 
         return s;
+    };
+    // kIterationsPerRead iterations after `start`, split over fenced waits; the host reads the
+    // control words once, after the last.
+    const auto iterate = [&](const std::function<gpu::GpuStatus(Recorder&)>& start) -> gpu::GpuStatus {
+        gpu::GpuStatus r;
+        for (int first = 0; r && first < kIterationsPerRead; first += kIterationsPerWait) {
+            const int end = std::min(first + kIterationsPerWait, kIterationsPerRead);
+            const bool last = end == kIterationsPerRead;
+            r = submit([&](Recorder& rec) -> gpu::GpuStatus {
+                gpu::GpuStatus q = (first == 0 && start) ? start(rec) : gpu::GpuStatus();
+                for (int i = first; q && i < end; ++i) {
+                    q = rec.iteration(maxIterationsU, toleranceF);
+                }
+                if (q && last) {
+                    q = rec.trueResidual();
+                }
+
+                return q;
+            },
+                       last);
+        }
+
+        return r;
     };
     const auto copyIfAny = [&](Recorder& rec, const gpu::GpuBuffer& src, const gpu::GpuBuffer& dst) -> gpu::GpuStatus {
         return cellBytes > 0 ? rec.context().copyBuffer(src, 0, dst, 0, cellBytes) : gpu::GpuStatus();
@@ -816,7 +840,8 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
         }
 
         return r;
-    });
+    },
+                              true);
     if (!s) {
         return s;
     }
@@ -852,7 +877,8 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
                 }
 
                 return r;
-            });
+            },
+                       true);
             if (!s) {
                 return s;
             }
@@ -862,7 +888,7 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
 
         const int before = stats.iterations;
         // The true residual the host just read is the restart's r, as on the CPU.
-        s = submit([&](Recorder& rec) -> gpu::GpuStatus {
+        s = iterate([&](Recorder& rec) -> gpu::GpuStatus {
             gpu::GpuStatus r = rec.scalar(kScalarStart, 0, 0, static_cast<std::uint32_t>(stats.iterations), maxIterationsU, toleranceF);
             if (r) {
                 r = copyIfAny(rec, _trueResidual.buffer(), _r.buffer());
@@ -880,27 +906,11 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
             if (r) {
                 r = rec.scalar(kScalarStore, at, kControlRz, 0, 0, 0.f);
             }
-            for (int i = 0; r && i < kIterationsPerSubmit; ++i) {
-                r = rec.iteration(maxIterationsU, toleranceF);
-            }
-            if (r) {
-                r = rec.trueResidual();
-            }
 
             return r;
         });
         while (s && _control[kControlActive] != 0u && static_cast<int>(_control[kControlIterations]) < maxIterations) {
-            s = submit([&](Recorder& rec) -> gpu::GpuStatus {
-                gpu::GpuStatus r;
-                for (int i = 0; r && i < kIterationsPerSubmit; ++i) {
-                    r = rec.iteration(maxIterationsU, toleranceF);
-                }
-                if (r) {
-                    r = rec.trueResidual();
-                }
-
-                return r;
-            });
+            s = iterate(nullptr);
         }
         if (!s) {
             return s;
@@ -924,7 +934,8 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
         }
 
         return r;
-    });
+    },
+               true);
     if (s && _regions > 0) {
         stats.residual = residualNow();
         stats.converged = stats.residual <= tolerance;

@@ -418,26 +418,27 @@ FileStampRegistry::clearExcept(const std::vector<std::string>& keep)
     }
 }
 
-std::vector<std::string>
-FileStampRegistry::recordedFiles()
+void
+FileStampRegistry::recordedPaths(std::vector<std::string>* files,
+                                 std::vector<std::pair<std::string, std::vector<std::string>>>* sequences) const
 {
     std::lock_guard<std::mutex> k(_mutex);
 
-    std::vector<std::string> files;
-    files.reserve(_entries.size());
-    for (std::map<std::string, Entry>::const_iterator it = _entries.begin(); it != _entries.end(); ++it) {
-        files.push_back(it->first);
+    files->reserve(files->size() + _entries.size());
+    for (const std::pair<const std::string, Entry>& entry : _entries) {
+        files->push_back(entry.first);
     }
-    for (std::map<std::string, SequenceEntry>::const_iterator it = _sequences.begin(); it != _sequences.end(); ++it) {
-        if (!it->second.files) {
-            continue;
+    sequences->reserve(sequences->size() + _sequences.size());
+    for (const std::pair<const std::string, SequenceEntry>& entry : _sequences) {
+        std::vector<std::string> members;
+        if (entry.second.files) {
+            members.reserve(entry.second.files->size());
+            for (const SequenceFile& file : *entry.second.files) {
+                members.push_back(file.path);
+            }
         }
-        for (const SequenceFile& file : *it->second.files) {
-            files.push_back(file.path);
-        }
+        sequences->emplace_back(entry.first, std::move(members));
     }
-
-    return files;
 }
 
 bool

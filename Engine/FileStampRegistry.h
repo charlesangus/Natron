@@ -34,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
@@ -164,11 +165,13 @@ public:
      * other file looks at the disk again.
      **/
     void clearExcept(const std::vector<std::string>& keep);
+
     /**
-     * @brief Every file a stamp is recorded for: each file stamped on its own and each member of
-     * a recorded sequence.
+     * @brief Copies the paths that have a stamp recorded: every single file into @p files, and every
+     * sequence pattern, with the paths of the files its stamp covers, into @p sequences.
      **/
-    std::vector<std::string> recordedFiles();
+    void recordedPaths(std::vector<std::string>* files,
+                       std::vector<std::pair<std::string, std::vector<std::string>>>* sequences) const;
 
     /**
      * @brief True if a stamp is recorded for the file or sequence pattern at path and the disk no
@@ -229,7 +232,7 @@ private:
     Entry entry(const std::string& path);
     SequenceEntry sequenceEntry(const std::string& pattern);
 
-    std::mutex _mutex;
+    mutable std::mutex _mutex;
     std::map<std::string, Entry> _entries;
     std::map<std::string, SequenceEntry> _sequences;
     // Bumped by every invalidation, so a stat or scan that raced one is not kept.

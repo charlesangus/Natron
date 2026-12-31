@@ -708,6 +708,12 @@ public:
     virtual void undo();
     virtual void redo();
 
+    // The group the last redo() made, null once undone.
+    NodeGuiPtr getGroup() const
+    {
+        return _isRedone ? _group.lock() : NodeGuiPtr();
+    }
+
 private:
 
     NodeGraph* _graph;

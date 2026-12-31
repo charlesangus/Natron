@@ -582,6 +582,9 @@ public Q_SLOTS:
 
     void createGroupFromSelection();
 
+    // Groups the selection, then turns the group into a Viewer Process (see ViewerProcess::convertGroup()).
+    void wrapSelectionAsViewerProcess();
+
     void expandSelectedGroups();
 
     /**

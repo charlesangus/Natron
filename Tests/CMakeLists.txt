@@ -298,6 +298,7 @@ set(Tests_SOURCES
     PhotoTakes_Test.cpp
     PhotoTemplates_Test.cpp
     PhotoThumbnailRenderer_Test.cpp
+    PhotoThumbnailMeasure_Test.cpp
     Ai/InferenceSession_Test.cpp
     Ai/NcnnBackend_Test.cpp
     Ai/OpenVinoBackend_Test.cpp
@@ -327,6 +328,7 @@ set(Tests_SOURCES
     ProjectResetListeners_Test.cpp
     QueuedInputEdit_Test.cpp
     ViewerDisplayTransform_Test.cpp
+    ViewerProcess_Test.cpp
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
     ViewerVisualisers_Test.cpp

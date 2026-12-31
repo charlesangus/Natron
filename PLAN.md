@@ -790,7 +790,7 @@ future core work has solid ground to build on.
 | M667 | Stable Cycles Thread Count | done | - | bosley-executor-2 | E6 |  | | [M667-stable-cycles-thread-count.md](PLAN/MILESTONES/M667-stable-cycles-thread-count.md) |
 | M668 | Cycles Empty Volume Race | done | M652 | natron-executor-7 | E9 |  | | [M668-cycles-empty-volume-race.md](PLAN/MILESTONES/M668-cycles-empty-volume-race.md) |
 | M669 | Layered Read Breakout | todo | M79 |  | E3 | F62 | | [M669-layered-read-breakout.md](PLAN/MILESTONES/M669-layered-read-breakout.md) |
-| M671 | MikkTSpace Normal Map Decoding | todo | M313 |  | E19 | F57 | | [M671-mikktspace-normal-map-decoding.md](PLAN/MILESTONES/M671-mikktspace-normal-map-decoding.md) |
+| M671 | MikkTSpace Normal Map Decoding | doing | M313 | natron-executor-4 | E19 | F57 | | [M671-mikktspace-normal-map-decoding.md](PLAN/MILESTONES/M671-mikktspace-normal-map-decoding.md) |
 | M672 | Null-Safe Knob Keyframe Setter | done | - | bosley-executor-2 | E14 |  | | [M672-null-safe-knob-keyframe-setter.md](PLAN/MILESTONES/M672-null-safe-knob-keyframe-setter.md) |
 | M670 | Content-Fit Render Bounds | todo | M572 |  | E9 |  | | [M670-content-fit-render-bounds.md](PLAN/MILESTONES/M670-content-fit-render-bounds.md) |
 | M673 | Connected IOR In Delegates | done | M650 | natron-executor-7 | E9 | F56 | | [M673-connected-ior-in-delegates.md](PLAN/MILESTONES/M673-connected-ior-in-delegates.md) |
@@ -1354,7 +1354,7 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | landed | natron-executor-2 |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 | F55 | MoonRay Fixes | open | natron-executor-8 |  | feature/f55-moonray-fixes | Fix MoonRay subdivision holes, shading-error warnings, the startup stall, denoised grain, deep-behind-fog mismatch and second-VDB emission on one build and one UAT. |
 | F56 | Delegate Render Fixes | open | natron-executor-7 |  | feature/f56-delegate-render-fixes | Ship the Cycles and Storm delegate render fixes (UDIM, connected IOR, volumes, non-finite pixels, shutter, fallbacks, re-render and renderer-switch bugs) on one build and one UAT. |
-| F57 | Utility Renderer Batch | open |  |  | feature/f57-utility-renderer-batch | Ship the Nucleon Utility follow-ups (displacement, volumes, normal maps, motion samples, exposure, memory and readback fixes) together, cutting rebase churn in the renderer. |
+| F57 | Utility Renderer Batch | open | natron-executor-4 |  | feature/f57-utility-renderer-batch | Ship the Nucleon Utility follow-ups (displacement, volumes, normal maps, motion samples, exposure, memory and readback fixes) together, cutting rebase churn in the renderer. |
 | F58 | Cache Key Correctness | landed | natron-executor-3 |  | feature/f58-cache-key-correctness | Make cache keys and hashes correct across planes, stamps, RoI and render scale, in one change set over the shared hash and cache paths. |
 | F59 | 3D Viewer Interaction Follow-ups | open | natron-executor-2 |  | feature/f59-3d-viewer-interaction-follow-ups | Ship the 3D viewer interaction fixes — handles, drags, picks, purposes, paint preview and labels — on one build and one UAT. |
 | F60 | 3D Viewer Performance Follow-ups | open |  |  | feature/f60-3d-viewer-performance-follow-ups | Make the 3D viewer fast on heavy scenes — orbit budget, forest scale, one present per frame, Island loads and ray casts — measured together. |

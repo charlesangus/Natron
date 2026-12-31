@@ -53,7 +53,7 @@ Deps: M1017 - Viewer Process Node (done). See `DECISIONS/2026-12-23-open-display
     - `SOURCE.md` records the repo URL, the full sha, the commit date, GPL-3.0, the author and the file list.
     - It also states the rule for later milestones: they add files from the same pin, and a repin replaces every file and re-runs every `Dctl*` suite.
   - verify: each file diffs empty against `git show <sha>:<path>`, and the sha in `SOURCE.md` is the 40-character one above.
-  - size: S
+  - size: M
 
 - [ ] M1018.P1.T2 — DCTL shim header and reference runner
   - files: new `Tests/Dctl/DctlShim.h`, `Tests/Dctl/DctlReference.{h,cpp}`, `Tests/Dctl/fixtures/ShimProbe.dctl`, `Tests/Dctl/DctlShim_Test.cpp`; `Tests/CMakeLists.txt` (glob `Dctl/*_Test.cpp` and `Dctl/*.cpp` like `Native/` at :253, add the include dir, and give these files `-ffp-contract=off`, no fast-math, `-Wno-extra-semi`)

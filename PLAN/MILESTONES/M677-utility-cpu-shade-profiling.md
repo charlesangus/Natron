@@ -41,3 +41,4 @@ Code:
 ## Decisions
 
 - 2026-11-30 — Filed from the inbox (seen in M650 PR CI).
+- 2026-12-31 — Profiling approach (natron-executor-4): no local stack sampling, since the 4-core host is shared and natron-dev is single-tenant. Baseline and after timings come from remote debug ctest (`build.sh debug --tests --ctest-regex USDRenderUtilityPreview`, baseline run 53011994189). Attribution is from a code read by an opus consultant.

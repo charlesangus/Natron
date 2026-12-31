@@ -74,7 +74,6 @@ const char kAnisotropyCurve[] = "DwaBaseMaterial stretches the roughness by a di
 const char kIsotropicCoat[] = "DwaBaseMaterial's clearcoat is isotropic";
 const char kIsotropicScattering[] = "DwaBaseMaterial's diffusion profile is isotropic";
 const char kNoEnergyCompensation[] = "DwaBaseMaterial has no energy compensation control";
-const char kCombinesClosures[] = "combines closures, and MoonRay has no closure shaders to compose while a DwaBaseMaterial's lobes are fixed";
 
 // From DwaBaseMaterial's class JSON: the attributes the tables write that are not bindable.
 const char* const kUnbindable[] = { "refractive_index", "clearcoat_refractive_index", "thin_geometry", "dispersion_abbe_number", "use_dispersion", "independent_transmission_refractive_index", "use_independent_transmission_refractive_index", "use_independent_transmission_roughness", "use_independent_clearcoat_normal", "bssrdf", "show_diffuse", "show_specular", "show_transmission", "show_clearcoat", "show_fuzz", "show_emission" };
@@ -1744,12 +1743,7 @@ const std::vector<MtlxMoonRayUnsupportedSurface>&
 mtlxMoonRayUnsupportedSurfaces()
 {
     static const std::vector<MtlxMoonRayUnsupportedSurface> unsupported = {
-        { "ND_lama_layer_bsdf", "layers one closure over another, and MoonRay has no closure shaders to compose while a DwaBaseMaterial's lobes are fixed" },
-        { "ND_lama_mix_bsdf", kCombinesClosures },
-        { "ND_lama_mix_edf", kCombinesClosures },
-        { "ND_lama_add_bsdf", kCombinesClosures },
-        { "ND_lama_add_edf", kCombinesClosures },
-        { "ND_lama_generalized_schlick", "a reflectance curve from reflectivity to reflectivity90 with its own profile, over a transmission; DwaBaseMaterial's dielectric reflectance comes from the refractive index alone" },
+        { "ND_lama_generalized_schlick", "its transmission layers a BSDF over an anisotropic_vdf interior, and MoonRay has no ND_layer_vdf shader" },
         { "ND_lama_iridescence", "a thin-film interference lobe on its own; DwaBaseMaterial's iridescence is an artistic hue ramp over its specular" },
     };
     return unsupported;

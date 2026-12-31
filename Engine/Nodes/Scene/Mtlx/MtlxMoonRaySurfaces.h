@@ -86,8 +86,9 @@ struct MtlxMoonRayUnsupportedSurface {
 };
 
 /**
- * @brief The lama nodedefs DwaBaseMaterial cannot express, each mapped directly so that a material
- * using one falls back with the reason in its warning.
+ * @brief The lama nodedefs MoonRay can neither express on a DwaBaseMaterial nor build from its
+ * closure shaders, each mapped directly so that a material using one falls back with the reason in
+ * its warning.
  **/
 const std::vector<MtlxMoonRayUnsupportedSurface>& mtlxMoonRayUnsupportedSurfaces();
 

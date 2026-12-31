@@ -126,14 +126,6 @@ rejectedClass(const std::string& name)
     return false;
 }
 
-// MoonRay's artistic_ior map returns its ior unless the map's output attribute asks for the
-// extinction, which an atomic mapping never sets.
-bool
-needsOwnTranslation(const std::string& name)
-{
-    return name == "ND_artistic_ior";
-}
-
 // hdMoonray sets a shader's String attribute only from a string, and an asset path left on a file
 // input renders as no file at all.
 void
@@ -193,7 +185,7 @@ mtlxMoonRayShaderClasses(const std::string& searchPath)
         const QStringList files = QDir(directory).entryList(QStringList(QString::fromUtf8("ND_*.so")), QDir::Files | QDir::Readable);
         for (const QString& file : files) {
             const std::string name = file.left(file.size() - suffix.size()).toStdString();
-            if (!rejectedClass(name) && !needsOwnTranslation(name)) {
+            if (!rejectedClass(name)) {
                 classes.insert(name);
             }
         }

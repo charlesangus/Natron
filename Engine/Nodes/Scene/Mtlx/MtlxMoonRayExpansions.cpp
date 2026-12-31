@@ -1215,6 +1215,27 @@ expandNormalMap(MtlxExpansion& e, const Classes& classes)
         return foldNormalMapScale(e, node, classes) && flipNormalMapBitangent(e, node, classes);
     });
 }
+// MoonRay's artistic_ior map returns one of the node's two outputs, the one its output attribute
+// names, so each output is a map of its own. The backend prunes the map of an output nothing reads.
+bool
+expandArtisticIor(MtlxExpansion& e)
+{
+    if (!e.source().trailing.empty()) {
+        return e.fail("an input is connected to a value of several native connections");
+    }
+    const struct {
+        const char* output;
+        int index;
+    } outputs[] = { { "ior", 0 }, { "extinction", 1 } };
+    for (const auto& output : outputs) {
+        MtlxNode map = helperNode("ND_artistic_ior", "artistic_ior", "color3");
+        copyInput(e.source(), "reflectivity", &map, "reflectivity");
+        copyInput(e.source(), "edge_color", &map, "edge_color");
+        map.parameters["output"] = MtlxParameter { PXR_NS::VtValue(output.index), "integer", std::string() };
+        e.setOutput(output.output, MtlxConnection { e.addNode(output.output, std::move(map)), "out" });
+    }
+    return true;
+}
 } // anon namespace
 
 void
@@ -1261,6 +1282,9 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
             mapping.expand = [classes](MtlxExpansion& e) { return expandNormalMap(e, classes); };
         } else if (!installed) {
             continue;
+        } else if (name == "ND_artistic_ior") {
+            mapping.target = name;
+            mapping.expand = expandArtisticIor;
         } else if (category == "atan2") {
             mapping.target = name;
             mapping.expand = expandAtan2;

@@ -85,15 +85,15 @@ MAX_SIZE = 100.0
 
 # The circle of confusion is f^2 / N / (1 - f / s) * (1 / s - 1 / d) * W / film back in pixels. At 50 mm,
 # f/1.4, s = 0.4 m and d = 8 m it is about 86 pixels on a 640 pixel wide frame and a 36 mm film back; the
-# Petzval at 100 mm and f/2.8 needs s = 0.8 m for about the same, the anamorphic at 40 mm and f/2 gives
-# about 38 pixels across before its squeeze. The card at 0.2 m is past Max Size in all of them.
+# Petzval at 100 mm and f/2.8 needs s = 0.8 m for about the same. The card at 0.2 m is past Max Size in all of them.
 PROCEDURAL = {"model": "procedural", "focalLength": 50.0, "fStop": 1.4, "focalPlane": 0.4}
 VINTAGE = {"model": "database", "lens": "Classic Designs/petzval100", "focalLength": 100.0, "fStop": 2.8,
            "focalPlane": 0.8}
 TRACED = {"model": "database", "lens": "Classic Designs/dgauss50", "focalLength": 50.0, "fStop": 1.4,
           "focalPlane": 0.4}
-ANAMORPHIC = {"model": "database", "lens": "Atlas/orion-40mm-t2", "focalLength": 40.0, "fStop": 2.0,
-              "focalPlane": 0.4, "plate": "desqueezed"}
+ANAMORPHIC_LENS_FILE = os.path.join(ROOT, "Tests", "fixtures", "optics", "anamorphic_2x.zmx")
+ANAMORPHIC = {"model": "fromFile", "lensFile": ANAMORPHIC_LENS_FILE, "fStop": 1.4, "focalPlane": 2.0,
+              "plate": "desqueezed"}
 
 CAT_EYE = 1.0
 CAT_EYE_COVERAGE = 2.0
@@ -544,7 +544,10 @@ try:
         choose(node, "lensModel", cfg["model"])
         if "lens" in cfg:
             param(node, "lens").set(cfg["lens"])
-        param(node, "focalLength").set(cfg["focalLength"])
+        if "lensFile" in cfg:
+            param(node, "lensFile").set(cfg["lensFile"])
+        if "focalLength" in cfg:
+            param(node, "focalLength").set(cfg["focalLength"])
         param(node, "fStop").set(cfg["fStop"])
         param(node, "focalPlane").set(cfg["focalPlane"])
         choose(node, "anamorphicPlate", cfg.get("plate", "auto"))
@@ -712,7 +715,7 @@ try:
         plain = yield from baseline(node, "plain")
         img = yield from shoot("the anamorphic lens desqueezed", "m479-anamorphic-desqueezed.png",
                                lambda: configure(node, ANAMORPHIC))
-        check(param(node, "lens").get() == ANAMORPHIC["lens"], "the lens is " + ANAMORPHIC["lens"])
+        check(param(node, "lensFile").get() == ANAMORPHIC_LENS_FILE, "the lens file is the 2x anamorphic fixture")
         check(param(node, "anamorphicPlate").get() == find_option(param(node, "anamorphicPlate"), "desqueezed"),
               "Anamorphic Plate is Desqueezed")
         differs(img, plain, "the anamorphic lens", "the plain disc")

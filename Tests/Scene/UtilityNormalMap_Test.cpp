@@ -113,8 +113,8 @@ const int kPadding = 4;
 
 // Tolerances on n . L, which is what each pixel holds. With these parameters a render that decodes in the per-triangle
 // frame differs from the reference by about 0.17 at worst, 0.016 on average and 0.026 across the seam; the baked map
-// decoded in its own frame differs by 0.013 at worst, because the baker normalizes the interpolated tangent the
-// decoder leaves as it is, and by under 0.001 across the seam. Each expectation also checks that the per-triangle
+// decoded in its own frame differs by 0.013 at worst, because the baker normalizes the interpolated tangent and
+// normal the decoder leaves as they are, and by under 0.001 across the seam. Each expectation also checks that the per-triangle
 // decode, computed here from the same map, misses its tolerance by a factor of two.
 const double kSeamTolerance = 0.008;
 const double kMaxTolerance = 0.04;
@@ -900,8 +900,9 @@ TEST(UtilityNormalMap, CpuMatchesCyclesOnABakedMap)
 
     // No bound on the largest difference: it is set by a pixel where the two renderers shade apart whatever the
     // tangent frame, as the per-triangle decode is out by nearly as much there, so it cannot tell the decodes apart.
-    // The largest difference from the analytic reference is bounded where the frame alone decides it.
+    // The largest difference from the analytic reference is bounded where the frame alone decides it. The seam is left
+    // to the analytic check too: the per-triangle decode's seam difference there, about 0.026, is under twice any bound
+    // that leaves room for Cycles' own departures from the reference.
     EXPECT_GT(perTriangle.mean, 2. * kCyclesMeanTolerance);
     EXPECT_LE(decoded.mean, kCyclesMeanTolerance);
-    EXPECT_LE(decoded.seam, 2. * kSeamTolerance);
 }

@@ -71,34 +71,59 @@ namespace {
 const int kRenderSize = 16;
 const double kCameraZ = 30.;
 
-// A quad facing +Z wider than the frame whose u runs along +X, or along -X when mirrored, under a pure diffuse
-// UsdPreviewSurface whose constant tangent-space normal is (nx, ny, nz); without st the quad has no tangents.
+enum QuadNormals {
+    eQuadNormalsNone,
+    eQuadNormalsFlat,
+    // Tilted 60 degrees towards -Y along the quad's bottom edge and towards +Y along its top, so the interpolated normal
+    // at the middle of the frame is (0, 0, 0.5) before it is normalized.
+    eQuadNormalsTilted,
+};
+
+struct Quad {
+    bool withSt = true;
+    bool mirroredSt = false;
+    QuadNormals normals = eQuadNormalsNone;
+    // Extra xformOps and their xformOpOrder, empty for none.
+    std::string xform;
+    int half = 20;
+};
+
+// A quad in object z = 0 facing +Z, wider than the frame, whose u runs along +X, or along -X when its st is mirrored,
+// under a pure diffuse UsdPreviewSurface whose constant tangent-space normal is (nx, ny, nz); without st the quad has no
+// tangents.
 std::string
-stage(bool withSt,
-      bool mirrored,
+stage(const Quad& quad,
       const std::string& normal)
 {
     std::string st;
+    std::string normals;
+    const std::string h = std::to_string(quad.half);
 
-    if (withSt) {
-        st = mirrored ? "    texCoord2f[] primvars:st = [(1, 0), (0, 0), (0, 1), (1, 1)] (interpolation = \"vertex\")\n"
-                      : "    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = \"vertex\")\n";
+    if (quad.withSt) {
+        st = quad.mirroredSt ? "    texCoord2f[] primvars:st = [(1, 0), (0, 0), (0, 1), (1, 1)] (interpolation = \"vertex\")\n"
+                             : "    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = \"vertex\")\n";
+    }
+    if (quad.normals == eQuadNormalsFlat) {
+        normals = "    normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = \"vertex\")\n";
+    } else if (quad.normals == eQuadNormalsTilted) {
+        normals = "    normal3f[] normals = [(0, -0.8660254, 0.5), (0, -0.8660254, 0.5), (0, 0.8660254, 0.5), (0, 0.8660254, 0.5)] (interpolation = \"vertex\")\n";
     }
 
     return std::string("#usda 1.0\n"
                        "def Mesh \"Ground\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
                        "    int[] faceVertexCounts = [4]\n"
                        "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
-                       "    point3f[] points = [(-20, -20, 0), (20, -20, 0), (20, 20, 0), (-20, 20, 0)]\n"
-                       "    rel material:binding = </Surface>\n")
-        + st + "}\n"
-               "def Material \"Surface\" {\n"
-               "    token outputs:surface.connect = </Surface/Shader.outputs:surface>\n"
-               "    def Shader \"Shader\" {\n"
-               "        uniform token info:id = \"UsdPreviewSurface\"\n"
-               "        color3f inputs:diffuseColor = (1, 1, 1)\n"
-               "        int inputs:useSpecularWorkflow = 1\n"
-               "        color3f inputs:specularColor = (0, 0, 0)\n"
+                       "    point3f[] points = [(-")
+        + h + ", -" + h + ", 0), (" + h + ", -" + h + ", 0), (" + h + ", " + h + ", 0), (-" + h + ", " + h + ", 0)]\n"
+        + "    rel material:binding = </Surface>\n" + st + normals + quad.xform
+        + "}\n"
+          "def Material \"Surface\" {\n"
+          "    token outputs:surface.connect = </Surface/Shader.outputs:surface>\n"
+          "    def Shader \"Shader\" {\n"
+          "        uniform token info:id = \"UsdPreviewSurface\"\n"
+          "        color3f inputs:diffuseColor = (1, 1, 1)\n"
+          "        int inputs:useSpecularWorkflow = 1\n"
+          "        color3f inputs:specularColor = (0, 0, 0)\n"
         + (normal.empty() ? std::string() : "        normal3f inputs:normal = " + normal + "\n")
         + "        token outputs:surface\n"
           "    }\n"
@@ -110,6 +135,18 @@ stage(bool withSt,
         + "    float xformOp:rotateY = 45\n"
           "    uniform token[] xformOpOrder = [\"xformOp:rotateY\"]\n"
           "}\n";
+}
+
+Quad
+plainQuad(bool withSt,
+          bool mirroredSt)
+{
+    Quad quad;
+
+    quad.withSt = withSt;
+    quad.mirroredSt = mirroredSt;
+
+    return quad;
 }
 
 // The red channel at the middle of the frame of the stage drawn on a device: the cosine of the shading normal to the
@@ -196,22 +233,75 @@ cosineToLight(float nx,
     return static_cast<float>((nx + nz) * std::sqrt(0.5));
 }
 
+// n . L for the normal along (x, y, z).
+float
+cosineOfDirection(double x,
+                  double y,
+                  double z)
+{
+    return static_cast<float>((x + z) * std::sqrt(0.5) / std::sqrt(x * x + y * y + z * z));
+}
+
+const char* const kFlippedX = "    float xformOp:rotateX = 180\n"
+                              "    uniform token[] xformOpOrder = [\"xformOp:rotateX\"]\n";
+const char* const kMirroredX = "    float3 xformOp:scale = (-1, 1, 1)\n"
+                               "    uniform token[] xformOpOrder = [\"xformOp:scale\"]\n";
+
 void
 expectNormalMapShading(const char* device)
 {
     const float flat = cosineToLight(0.f, 1.f);
 
-    EXPECT_NEAR(flat, shadedCosine(stage(true, false, ""), device), kTolerance) << "no map";
-    EXPECT_NEAR(flat, shadedCosine(stage(true, false, "(0, 0, 1)"), device), kTolerance) << "flat map";
-    EXPECT_NEAR(flat, shadedCosine(stage(true, true, "(0, 0, 1)"), device), kTolerance) << "flat map, mirrored";
+    EXPECT_NEAR(flat, shadedCosine(stage(plainQuad(true, false), ""), device), kTolerance) << "no map";
+    EXPECT_NEAR(flat, shadedCosine(stage(plainQuad(true, false), "(0, 0, 1)"), device), kTolerance) << "flat map";
+    EXPECT_NEAR(flat, shadedCosine(stage(plainQuad(true, true), "(0, 0, 1)"), device), kTolerance) << "flat map, mirrored";
 
     // The tilt follows the tangent, which runs along the quad's u.
-    EXPECT_NEAR(cosineToLight(0.6f, 0.8f), shadedCosine(stage(true, false, "(0.6, 0, 0.8)"), device), kTolerance) << "u along +X";
-    EXPECT_NEAR(cosineToLight(-0.6f, 0.8f), shadedCosine(stage(true, true, "(0.6, 0, 0.8)"), device), kTolerance) << "u along -X";
-    EXPECT_NEAR(cosineToLight(0.f, 0.8f), shadedCosine(stage(true, false, "(0, 0.6, 0.8)"), device), kTolerance) << "bitangent along +Y";
+    EXPECT_NEAR(cosineToLight(0.6f, 0.8f), shadedCosine(stage(plainQuad(true, false), "(0.6, 0, 0.8)"), device), kTolerance) << "u along +X";
+    EXPECT_NEAR(cosineToLight(-0.6f, 0.8f), shadedCosine(stage(plainQuad(true, true), "(0.6, 0, 0.8)"), device), kTolerance) << "u along -X";
+    EXPECT_NEAR(cosineToLight(0.f, 0.8f), shadedCosine(stage(plainQuad(true, false), "(0, 0.6, 0.8)"), device), kTolerance) << "bitangent along +Y";
 
     // Without texture coordinates the frame falls back to the triangle's first edge.
-    EXPECT_NEAR(cosineToLight(0.6f, 0.8f), shadedCosine(stage(false, false, "(0.6, 0, 0.8)"), device), kTolerance) << "no st";
+    EXPECT_NEAR(cosineToLight(0.6f, 0.8f), shadedCosine(stage(plainQuad(false, false), "(0.6, 0, 0.8)"), device), kTolerance) << "no st";
+
+    // The frame's normal is the interpolated one before it is normalized, (0, 0, 0.5) here, while the tangent stays (1, 0, 0):
+    // the map's z counts for half its x. The per-triangle frame normalizes both, as a broken tangent table would.
+    {
+        Quad tilted;
+
+        tilted.normals = eQuadNormalsTilted;
+        tilted.half = 200;
+
+        const double nz = std::sqrt(1. - 0.3 * 0.3);
+        const float shaded = shadedCosine(stage(tilted, "(0.3, 0, " + std::to_string(nz) + ")"), device);
+        const float perTriangle = cosineToLight(0.3f, static_cast<float>(nz));
+
+        EXPECT_NEAR(cosineOfDirection(0.3, 0., 0.5 * nz), shaded, kTolerance) << "unnormalized frame";
+        EXPECT_GT(std::fabs(perTriangle - shaded), 10.f * kTolerance) << "unnormalized frame against the per-triangle frame";
+    }
+
+    // Seen from behind, the quad's object +Z faces away from the camera, and the decode negates the front's normal: a tilt
+    // towards u, which is still world +X, shows towards -X.
+    for (int normals = eQuadNormalsNone; normals <= eQuadNormalsFlat; ++normals) {
+        Quad back;
+
+        back.normals = static_cast<QuadNormals>(normals);
+        back.xform = kFlippedX;
+
+        const float shaded = shadedCosine(stage(back, "(0.6, 0, 0.8)"), device);
+
+        EXPECT_NEAR(cosineToLight(-0.6f, 0.8f), shaded, kTolerance) << "back face, normals " << normals;
+        EXPECT_GT(std::fabs(cosineToLight(0.6f, 0.8f) - shaded), 10.f * kTolerance) << "back face against the per-triangle frame, normals " << normals;
+    }
+
+    // A mirroring instance mirrors the tilt with the quad, whether or not the mesh has normals.
+    for (int normals = eQuadNormalsNone; normals <= eQuadNormalsFlat; ++normals) {
+        Quad mirrored;
+
+        mirrored.normals = static_cast<QuadNormals>(normals);
+        mirrored.xform = kMirroredX;
+        EXPECT_NEAR(cosineToLight(-0.6f, 0.8f), shadedCosine(stage(mirrored, "(0.6, 0, 0.8)"), device), kTolerance) << "mirrored instance, normals " << normals;
+    }
 }
 } // anon namespace
 

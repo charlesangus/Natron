@@ -244,13 +244,20 @@ public float dielectricFresnel(float cosI, float eta, out float cosT)
     return 0.5 * (rs * rs + rp * rp);
 }
 
-// Tangent-space normal n through a tangent frame as the MikkTSpace reference decoder reads it: the tangent and bitangent
-// are not normalized, so an interpolated frame scales the tilt the way it did when the map was baked.
-public float3 applyNormalMapFrame(float3 geometric, float3 n, float3 tangent, float3 bitangent)
+// Tangent-space normal n through an object-space tangent frame as the MikkTSpace reference decoder reads it, taken to
+// world space by the world-to-object rows w0..w2 and turned to facing's side. The frame stays the front's on a back-facing
+// hit and the result is negated, so the back of a two-sided surface shows the front's relief reversed rather than
+// reflected through its plane.
+public float3 applyNormalMapFrame(float3 n, float3 tangent, float3 bitangent, float3 normal, float4 w0, float4 w1, float4 w2, float3 facing)
 {
-    const float3 mapped = n.x * tangent + n.y * bitangent + n.z * geometric;
-    const float lengthM = length(mapped);
-    return lengthM > 1e-12 ? mapped / lengthM : geometric;
+    const float3 mapped = n.x * tangent + n.y * bitangent + n.z * normal;
+    const float3 world = float3(dot(w0.xyz, mapped), dot(w1.xyz, mapped), dot(w2.xyz, mapped));
+    const float3 front = float3(dot(w0.xyz, normal), dot(w1.xyz, normal), dot(w2.xyz, normal));
+    const float lengthW = length(world);
+
+    if (!(lengthW > 1e-12) || isinf(lengthW))
+        return facing;
+    return (dot(front, facing) < 0.0 ? -world : world) / lengthW;
 }
 
 // Tangent-space normal n (z out of the surface) through the frame of the triangle's positions and

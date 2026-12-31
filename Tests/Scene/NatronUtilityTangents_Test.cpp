@@ -231,6 +231,23 @@ TEST(NatronUtilityTangents, FacetedTrianglesUseTheirFaceNormal)
     }
 }
 
+TEST(NatronUtilityTangents, UnreferencedTrailingPointsKeepTheirTangents)
+{
+    UtilityTangentSource source = quad(false);
+
+    source.points.push_back(GfVec3f(5.f, 5.f, 0.f));
+    source.normals = VtVec3fArray(4, GfVec3f(0.f, 0.f, 1.f));
+    source.normalBinding = UtilityScene::eColorBindingVertex;
+
+    const VtVec4fArray tangents = utilityMikkTangents(source);
+
+    ASSERT_EQ(6u, tangents.size());
+    for (std::size_t c = 0; c < tangents.size(); ++c) {
+        EXPECT_GT(tangents[c][0], 0.999f) << "corner " << c;
+        EXPECT_EQ(1.f, tangents[c][3]) << "corner " << c;
+    }
+}
+
 TEST(NatronUtilityTangents, NoCoordinatesNoTangents)
 {
     UtilityTangentSource source = quad(false);

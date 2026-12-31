@@ -132,12 +132,12 @@ public float3 surfaceNormal(Float4Table normals, IntTable triangles, GeometryRec
     return ((1.0 - u - v) * normals[corners.x] + u * normals[corners.y] + v * normals[corners.z]).xyz;
 }
 
-// The world tangent and bitangent at a hit, from the geometry's per-corner tangents blended over the barycentrics and
-// the shutter and turned by the instance's object-to-world rows. The bitangent is the sign of the corner nearest the hit
-// times cross(normal, tangent), flipped when the instance mirrors; neither is normalized, as the frame a tangent-space map
-// was baked against is not. False for a geometry without tangents or a corner with no frame.
-public bool tangentFrame(Float4Table tangents, GeometryRecord geometry, uint primitive, float u, float v, float time,
-                         float4 o0, float4 o1, float4 o2, float4 o3, float3 normal, out float3 tangent, out float3 bitangent)
+// The object-space tangent and bitangent at a hit, for a frame whose normal is the object-space normal given. Nothing is
+// normalized, as the MikkTSpace decoder reads the frame, and the bitangent's sign is the nearest corner's, as a sign
+// blended across a UV mirror seam would shrink the bitangent to nothing. False for a geometry without tangents or a
+// corner with no frame.
+public bool tangentFrame(Float4Table tangents, GeometryRecord geometry, uint primitive, float u, float v, float time, float3 normal,
+                         out float3 tangent, out float3 bitangent)
 {
     tangent = float3(0.0, 0.0, 0.0);
     bitangent = float3(0.0, 0.0, 0.0);
@@ -158,17 +158,24 @@ public bool tangentFrame(Float4Table tangents, GeometryRecord geometry, uint pri
 
     const float3 local = (1.0 - u - v) * stepValue(tangents, offset, steps, stride, first, time)
         + u * stepValue(tangents, offset, steps, stride, first + 1, time) + v * stepValue(tangents, offset, steps, stride, first + 2, time);
-    const float3 world = transformRow(float4(local, 0.0), o0, o1, o2, o3).xyz;
 
-    if (!(dot(world, world) > 1e-24))
+    if (!(dot(local, local) > 1e-24))
         return false;
 
     const float nearest = (1.0 - u - v >= u && 1.0 - u - v >= v) ? w0 : (u >= v ? w1 : w2);
-    const float mirror = dot(cross(o0.xyz, o1.xyz), o2.xyz) < 0.0 ? -1.0 : 1.0;
 
-    tangent = world;
-    bitangent = nearest * mirror * cross(normal, world);
+    tangent = local;
+    bitangent = nearest * cross(normal, local);
     return true;
+}
+
+// The object-space normal of a face whose world normal by its winding is outward, through the instance's object-to-world
+// rows. A mirroring instance reverses the winding, so the face's normal is reversed with it to keep the side the mesh's
+// own normals would give.
+public float3 objectFaceNormal(float3 outward, float4 o0, float4 o1, float4 o2)
+{
+    const float3 local = float3(dot(o0.xyz, outward), dot(o1.xyz, outward), dot(o2.xyz, outward));
+    return dot(cross(o0.xyz, o1.xyz), o2.xyz) < 0.0 ? -local : local;
 }
 
 // The value at a hit of the primvar a primvars:<name> AOV shows, interpolated as surfaceColor() is; zero

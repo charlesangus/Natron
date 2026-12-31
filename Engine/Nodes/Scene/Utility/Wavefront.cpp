@@ -181,6 +181,21 @@ geometryTangents(const UtilityScene::Geometry& geometry)
         }
         tangents.push_back(std::move(made));
     }
+    // The kernels read a corner's sign at the first step only, so a corner whose frame is missing or mirrored at any
+    // step is marked frameless there, rather than blended towards zero or towards the wrong handedness.
+    if (tangents.size() > 1) {
+        GfVec4f* first = tangents[0].data();
+
+        for (std::size_t step = 1; step < tangents.size(); ++step) {
+            const GfVec4f* later = tangents[step].cdata();
+
+            for (std::size_t c = 0; c < tangents[step].size(); ++c) {
+                if (later[c][3] != first[c][3]) {
+                    first[c][3] = 0.f;
+                }
+            }
+        }
+    }
 
     return tangents;
 }

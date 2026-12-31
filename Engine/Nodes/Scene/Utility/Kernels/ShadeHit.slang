@@ -190,13 +190,17 @@ public ShadedHit shadeHit<let lit : bool>(ShadingTables tables,
             hit.color = float4(hit.surface.emissiveColor * opacity, opacity);
         }
         if (lit && hit.shows) {
-            const float3 smooth = shadingNormal(surfaceNormal(tables.normals, tables.triangles, geometry, primitive, u, v, time), hit.frame.w0, hit.frame.w1, hit.frame.w2, hit.geometric);
+            const InstanceFrame f = hit.frame;
+            const float3 objectNormal = surfaceNormal(tables.normals, tables.triangles, geometry, primitive, u, v, time);
+            const float3 smooth = shadingNormal(objectNormal, f.w0, f.w1, f.w2, hit.geometric);
             const float3 normalConstant = float3(material.diffuseColor.w, material.emissiveColor.w, material.coverage.w);
             const float3 tangentNormal = colorInput(textureBindings, images, texels, material, kSlotNormal, normalConstant, hasSt, st, stWidth);
+            const float3 frameNormal = geometry.normalBinding != kNormalBindingNone ? objectNormal : objectFaceNormal(hit.outward, f.o0, f.o1, f.o2);
             float3 tangent;
             float3 bitangent;
-            const bool framed = hasSt && tangentFrame(tables.tangents, geometry, primitive, u, v, time, hit.frame.o0, hit.frame.o1, hit.frame.o2, hit.frame.o3, smooth, tangent, bitangent);
-            const float3 normal = framed ? applyNormalMapFrame(smooth, tangentNormal, tangent, bitangent) : applyNormalMap(smooth, tangentNormal, edge1, edge2, st1 - st0, st2 - st0);
+            const bool framed = hasSt && tangentFrame(tables.tangents, geometry, primitive, u, v, time, frameNormal, tangent, bitangent);
+            const float3 normal = framed ? applyNormalMapFrame(tangentNormal, tangent, bitangent, frameNormal, f.w0, f.w1, f.w2, smooth)
+                                         : applyNormalMap(smooth, tangentNormal, edge1, edge2, st1 - st0, st2 - st0);
 
             hit.surface.diffuseColor = colorInput(textureBindings, images, texels, material, kSlotDiffuseColor, diffuseConstant, hasSt, st, stWidth);
             hit.surface.specularColor = colorInput(textureBindings, images, texels, material, kSlotSpecularColor, material.specularColor.xyz, hasSt, st, stWidth);

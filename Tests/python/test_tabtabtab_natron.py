@@ -71,7 +71,7 @@ class _FakeQKeySequence(object):
     NativeText = "NativeText"
 
 
-_GRADE_RESOURCE_ICON = ":/Resources/Images/NativeNodes/Grade.png"
+_GRADE_RESOURCE_ICON = ":/Resources/Images/NativeNodes/Grade.svg"
 _FAKE_QT_RESOURCES = {_GRADE_RESOURCE_ICON}
 
 

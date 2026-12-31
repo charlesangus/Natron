@@ -130,7 +130,7 @@ struct HueCorrectOp {
         .grouping = PLUGIN_GROUP_COLOR,
         .majorVersion = PLUGIN_MAJOR_NATRON_HUECORRECT,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/HueCorrect.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/HueCorrect.svg",
         .inputs = kHueCorrectInputs,
     };
     static constexpr ImagePipelineSpec kPipeline = {

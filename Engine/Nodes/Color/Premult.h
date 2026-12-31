@@ -58,7 +58,7 @@ premultNodeSpec(bool divide)
     } else {
         spec.id = PLUGINID_NATRON_PREMULT;
         spec.label = "Premult";
-        spec.icon = NATRON_IMAGES_PATH "NativeNodes/Premult.png";
+        spec.icon = NATRON_IMAGES_PATH "NativeNodes/Premult.svg";
         spec.description = "Multiply the selected channels by alpha, or by any channel of any layer of the source picked in "
                            "\"Premult by\".\n"
                            "With \"Premult by\" set to None the image is left untouched.";

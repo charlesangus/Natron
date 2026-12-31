@@ -127,7 +127,7 @@ struct NativeMergeOp {
         .grouping = PLUGIN_GROUP_MERGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_NATIVE_MERGE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Merge.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Merge.svg",
         .inputs = kNativeMergeInputs,
     };
 

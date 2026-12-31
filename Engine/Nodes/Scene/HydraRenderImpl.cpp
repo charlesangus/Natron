@@ -123,6 +123,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
+#include "Engine/Nodes/Scene/MoonRayStall.h"
 #include "Engine/Nodes/Scene/MoonRayVolumeFields.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxColour.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxDiagnostics.h"
@@ -213,50 +214,6 @@ const std::chrono::milliseconds kConvergencePoll(10);
 // again: until it shows one its buffers may hold the render of before, which is not read.
 const std::chrono::milliseconds kRestartUnseen(2000);
 
-// How long a MoonRay session may hold its progress still, mid-render, before it is taken to have
-// stopped answering: its engine is made once again, and a second such silence fails the render.
-// Any change in what it reports, its progress, clock or status, starts the wait over, so a slow
-// render that moves on never meets it. It applies once the session has sent a frame;
-// NATRON_DELEGATE_STALL_S overrides it, in seconds.
-const std::chrono::seconds kDelegateStall(30);
-
-// The same, for a session that has sent no frame yet and is neither waiting for its engine nor
-// loading its scene: one whose session is being made, or that holds still in its render prep.
-// NATRON_DELEGATE_STARTUP_STALL_S overrides it, in seconds.
-const std::chrono::seconds kDelegateStartupStall(300);
-
-// The same, for a session hdMoonray still reports as waiting for its engine. Arras holds the scene
-// back until every computation of the session is configured, which sets options and reads no
-// scene, so the wait does not grow with the scene: a session waiting longer has a render process
-// stuck before it could start. NATRON_DELEGATE_ENGINE_STALL_S overrides it, in seconds.
-const std::chrono::seconds kDelegateEngineStall(60);
-
-// hdMoonray's renderProgressAnnotation while its Arras session is connected but not ready.
-const char* const kMoonRayWaitingForEngine = "Waiting for engine";
-
-// hdMoonray's renderProgressAnnotation once it has sent the scene, until its render prep reports.
-// The render process sends nothing while it decodes the scene, which takes as long as the scene is
-// heavy, so no silence then is long enough to call it stuck: the wait is unbounded, and a render
-// that must end sooner is cancelled. A render process that dies is still caught, as Arras reports
-// the session stopped, which changes the annotation.
-const char* const kMoonRayLoadingScene = "Loading scene";
-
-std::chrono::milliseconds
-stallBoundOf(const char* variable,
-             std::chrono::milliseconds fallback)
-{
-    const char* env = std::getenv(variable);
-    if (env && *env) {
-        char* end = nullptr;
-        const double seconds = std::strtod(env, &end);
-        if ((end != env) && (seconds > 0.)) {
-            return std::chrono::milliseconds((long long)std::ceil(seconds * 1000.));
-        }
-    }
-
-    return fallback;
-}
-
 // The error notices MoonRay logged, those of a stalled session then those of log, distinct ones in
 // order, one per line; empty if none.
 std::string
@@ -278,130 +235,6 @@ loggedErrorsOf(const std::vector<MoonRayAovs::Notice>& stalledNotices,
 
     return errors;
 }
-
-std::string
-delegateStallError(std::chrono::milliseconds bound,
-                   bool waitingForEngine,
-                   const std::string& loggedErrors)
-{
-    char seconds[32];
-    std::snprintf(seconds, sizeof(seconds), "%g", std::chrono::duration<double>(bound).count());
-    const std::string what = waitingForEngine ? std::string("MoonRay's render engine never came ready: its render process sent nothing, and once its session was made again sent nothing for ") + seconds + " s." : std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
-
-    return loggedErrors.empty() ? what : what + "\nMoonRay logged:\n" + loggedErrors;
-}
-
-double
-realStatOf(const VtDictionary& stats,
-           const char* key)
-{
-    const VtDictionary::const_iterator value = stats.find(key);
-    if (value == stats.end()) {
-        return -1.;
-    }
-    if (value->second.IsHolding<float>()) {
-        return value->second.UncheckedGet<float>();
-    }
-    if (value->second.IsHolding<double>()) {
-        return value->second.UncheckedGet<double>();
-    }
-
-    return -1.;
-}
-
-// MoonRay's progress in percent, -1 when its stats carry none. hdMoonray moves it only when an image
-// arrives from the render process, so a new value means a new image; but not every new image moves
-// it. MoonRay counts camera samples as done once they are queued for shading, and its vectorized
-// engine queues up to a thousand per thread ahead of the shading: on a small image the count can
-// reach the whole frame's while most of it is still being shaded and sent.
-double
-moonRayPercentOf(const VtDictionary& stats)
-{
-    return realStatOf(stats, "percentDone");
-}
-
-// Whether MoonRay's stats show a frame from its render process: hdMoonray's percentDone stays 0 until
-// the first one arrives.
-bool
-moonRayProgressed(const VtDictionary& stats)
-{
-    return moonRayPercentOf(stats) > 0.;
-}
-
-/**
- * Whether a MoonRay session's progress has held still for its bound: its render stats, read after
- * every pass, the same all along. The wait starts at the first read after a reset. Until a read
- * shows a frame its bound is the engine one while hdMoonray waits for its engine, none while it
- * loads the scene, and the startup one otherwise; the mid-render one from the first frame on.
- **/
-class ProgressStall {
-public:
-    void reset()
-    {
-        _known = false;
-        _framed = false;
-        _waitingForEngine = false;
-        _bounded = true;
-    }
-
-    bool stalled(const VtDictionary& stats,
-                 std::chrono::steady_clock::time_point now)
-    {
-        if (!_known || (stats != _stats)) {
-            _known = true;
-            _stats = stats;
-            _since = now;
-            _framed = _framed || moonRayProgressed(stats);
-            _waitingForEngine = !_framed && annotated(stats, kMoonRayWaitingForEngine);
-            _bounded = _framed || !annotated(stats, kMoonRayLoadingScene);
-            if (_framed) {
-                _bound = stallBoundOf("NATRON_DELEGATE_STALL_S", kDelegateStall);
-            } else if (_waitingForEngine) {
-                _bound = stallBoundOf("NATRON_DELEGATE_ENGINE_STALL_S", kDelegateEngineStall);
-            } else {
-                _bound = stallBoundOf("NATRON_DELEGATE_STARTUP_STALL_S", kDelegateStartupStall);
-            }
-
-            return false;
-        }
-
-        return _bounded && (now - _since >= _bound);
-    }
-
-    // Whether a read since the last reset showed a frame, so that the mid-render bound applies.
-    bool framed() const
-    {
-        return _framed;
-    }
-
-    std::chrono::milliseconds bound() const
-    {
-        return _bound;
-    }
-
-    // Whether the stats held still are of a session still waiting for its engine.
-    bool waitingForEngine() const
-    {
-        return _waitingForEngine;
-    }
-
-    static bool annotated(const VtDictionary& stats,
-                          const char* status)
-    {
-        const VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
-
-        return (annotation != stats.end()) && annotation->second.IsHolding<std::string>() && (annotation->second.UncheckedGet<std::string>() == status);
-    }
-
-private:
-    bool _known = false;
-    bool _framed = false;
-    bool _waitingForEngine = false;
-    bool _bounded = true;
-    VtDictionary _stats;
-    std::chrono::steady_clock::time_point _since;
-    std::chrono::milliseconds _bound = kDelegateStartupStall;
-};
 
 // How long a render waits, before restarting a converged Cycles session, for it to say it is idle:
 // it marks its buffers converged a moment before, and its progress holds still only after.
@@ -4565,7 +4398,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     if (stallRemade) {
                         // Handled as a broken session past the loop, once the engine is no longer
                         // attached to the cancel.
-                        sessionFailure = delegateStallError(stall.bound(), stall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get()));
+                        sessionFailure = delegateStallError(stall.bound(), stall.framed(), stall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get()));
                         break;
                     }
                     if (log) {
@@ -8407,7 +8240,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             if (stalled) {
                 if (sessionStallRemade) {
-                    fail(lock, workingRenderer, delegateStallError(sessionStall.bound(), sessionStall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get())), workingEdits);
+                    fail(lock, workingRenderer, delegateStallError(sessionStall.bound(), sessionStall.framed(), sessionStall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get())), workingEdits);
                     continue;
                 }
                 sessionStallRemade = true;

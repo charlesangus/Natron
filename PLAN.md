@@ -1251,7 +1251,7 @@ future core work has solid ground to build on.
 | M1185 | Restore Dropped Cache Stress Tests | todo |  |  |  |  |  | [M1185-restore-dropped-cache-stress-tests.md](PLAN/MILESTONES/M1185-restore-dropped-cache-stress-tests.md) |
 | M1186 | Follow Layer Rename And Refresh | todo |  |  |  |  |  | [M1186-follow-layer-rename-and-refresh.md](PLAN/MILESTONES/M1186-follow-layer-rename-and-refresh.md) |
 | M1187 | Viewer Process Picker Without Re-Render | todo |  |  |  |  |  | [M1187-viewer-process-picker-without-re-render.md](PLAN/MILESTONES/M1187-viewer-process-picker-without-re-render.md) |
-| M1188 | Open Layer Scan Reset Crash | todo | - |  |  |  |  | [M1188-open-layer-scan-reset-crash.md](PLAN/MILESTONES/M1188-open-layer-scan-reset-crash.md) |
+| M1188 | Open Layer Scan Reset Crash | doing | - | natron-executor-4 |  |  |  | [M1188-open-layer-scan-reset-crash.md](PLAN/MILESTONES/M1188-open-layer-scan-reset-crash.md) |
 
 # Epics
 

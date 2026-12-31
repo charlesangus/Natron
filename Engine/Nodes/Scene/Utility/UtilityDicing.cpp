@@ -444,7 +444,7 @@ UtilityDicingBound::operator()(const GfRange3d& bounds,
 
         bool inView = std::none_of(std::begin(outside), std::end(outside), [](int n) { return n == 8; });
         const bool paddedInView = std::none_of(std::begin(paddedOutside), std::end(paddedOutside), [](int n) { return n == 8; });
-        // An edge displacement can lift into view takes the visible rate, or it would show faceted once lifted.
+        // An edge that displacement can lift into view is diced at the visible rate, or it would show faceted once lifted.
         const bool displacedIn = !inView && paddedInView;
 
         if (_orthographic) {

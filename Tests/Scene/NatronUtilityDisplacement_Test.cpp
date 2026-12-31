@@ -412,7 +412,6 @@ TEST(NatronUtilityDisplacement, TheSourceAndBoundComeFromTheMaterial)
     ref.scale = GfVec4f(2.f);
     ref.bias = GfVec4f(-1.f);
     material.displacement = 0.5f;
-    material.textureRefs.push_back(ref);
 
     const UtilityDisplacementSource constant = UtilityDisplacementSource::fromMaterial(material, &asset);
 
@@ -1495,6 +1494,7 @@ TEST(NatronUtilityDisplacementRender, AnUnsupportedMaterialDoesNotDisplace)
 
     render.setLevel(2);
     render.render();
+    EXPECT_GT(render.grid().points.size(), std::size_t(5 * 5));
     expectGridAt(render.grid(), 0.f, false);
 }
 
@@ -1534,3 +1534,33 @@ TEST(NatronUtilityDisplacementRender, RasterModeDrawsTheSilhouetteRayModeDoes)
     expectSameMask(ray.alpha, raster.alpha, 0.25f);
 }
 #endif
+
+// The displacement texture stays pooled across frames, so a second frame over an unchanged scene finds the same
+// texture and leaves the diced mesh alone.
+TEST(NatronUtilityDisplacementRender, ATexturedDisplacementDoesNotReDiceWhenNothingChanged)
+{
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string path = dir.filePath(QString::fromUtf8("ramp.png")).toStdString();
+
+    ASSERT_TRUE(writeRampTexture(path));
+
+    DisplacementRender render(twoTextureGrid(path, "st"));
+
+    render.setLevel(2);
+    render.render();
+    expectGridAt(render.grid(), 0.25f, false);
+
+    const UtilitySubdivSurfaces::Stats before = UtilitySubdivSurfaces::stats();
+    const std::size_t pointUpdates = render.stat(kUtilityStatPointUpdates);
+    const std::size_t topologyBuilds = render.stat(kUtilityStatTopologyBuilds);
+
+    render.render();
+
+    EXPECT_EQ(pointUpdates, render.stat(kUtilityStatPointUpdates));
+    EXPECT_EQ(topologyBuilds, render.stat(kUtilityStatTopologyBuilds));
+    EXPECT_EQ(before.evaluations, UtilitySubdivSurfaces::stats().evaluations);
+    EXPECT_EQ(before.tessellationsStarted, UtilitySubdivSurfaces::stats().tessellationsStarted);
+}

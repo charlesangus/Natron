@@ -1475,7 +1475,7 @@ struct RenderCataloguePanel::Implementation {
         target->tab = tab;
         target->frame = app->getTimeLine()->currentFrame();
         target->view = tab->getCurrentView();
-        target->display = viewer ? viewer->getDisplayProcessor() : ProjectColorManagement::DisplayProcessorPtr();
+        target->display = viewer ? viewer->getResolvedDisplayProcessor() : ProjectColorManagement::DisplayProcessorPtr();
         if (tab->isShowingScene() && tab->getSceneViewport()) {
             target->scene = true;
             target->node = tab->getSceneViewedNode();

@@ -49,6 +49,7 @@ public:
     FrameParams(const FrameParams& other)
         : NonKeyParams(other)
         , _image(other._image)
+        , _preProcessImage(other._preProcessImage)
         , _rod(other._rod)
     {
     }
@@ -97,10 +98,23 @@ public:
         _image = image;
     }
 
+    ImagePtr getPreProcessImage() const
+    {
+        return _preProcessImage.lock();
+    }
+
+    void setPreProcessImage(const ImagePtr& image)
+    {
+        _preProcessImage = image;
+    }
+
 private:
 
     // The image used to make this frame entry
     ImageWPtr  _image;
+
+    // Under a Viewer Process, the image of the input the process read, which the picker shows.
+    ImageWPtr _preProcessImage;
 
     // The RoD of the image used to make this frame entry
     RectI _rod;

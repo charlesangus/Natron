@@ -129,6 +129,7 @@
 #include "Engine/StandardPaths.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
+#include "Engine/ViewerProcess.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -499,6 +500,7 @@ Project::loadProject(const QString & path,
         return false;
     }
 
+    ViewerProcess::refreshAll(getApp());
     Q_EMIT loaded();
     {
         TakeName take;
@@ -885,6 +887,7 @@ Project::loadProjectFromBundleBytes(std::span<const std::byte> bytes,
         return false;
     }
 
+    ViewerProcess::refreshAll(getApp());
     Q_EMIT loaded();
     refreshViewersAndPreviews();
 
@@ -2926,6 +2929,19 @@ Project::initializeKnobs()
     _imp->viewerView->setAnimationEnabled(false);
     colorPage->addKnob(_imp->viewerView);
 
+    _imp->viewerProcess = AppManager::createKnob<KnobChoice>(this, tr("Viewer Process"));
+    _imp->viewerProcess->setName("viewerProcess");
+    _imp->viewerProcess->setHintToolTip(tr("The Viewer Process of viewers whose Viewer Process is Project Default: a group holding a "
+                                           "ViewerProcessInput the viewers show their inputs through. A group that is gone or holds no "
+                                           "ViewerProcessInput is kept, and those viewers show their inputs as they are.")
+                                            .toStdString());
+    _imp->viewerProcess->setAnimationEnabled(false);
+    _imp->viewerProcess->setMatchesExactID(true);
+    // Viewers render through the group itself: its hash reaches them as an upstream node's would.
+    _imp->viewerProcess->setHashExempt(true);
+    colorPage->addKnob(_imp->viewerProcess);
+    refreshViewerProcessChoices();
+
     refreshColorManagement(false);
     applyColorManagementDefaults(true);
 
@@ -3335,6 +3351,26 @@ Project::getDefaultDisplayView(std::string* display,
     }
     if (view) {
         *view = _imp->viewerView ? _imp->viewerView->getActiveEntry().id : std::string();
+    }
+}
+
+std::string
+Project::getViewerProcessChoice() const
+{
+    return _imp->viewerProcess ? _imp->viewerProcess->getActiveEntry().id : std::string();
+}
+
+void
+Project::setViewerProcessChoice(const std::string& choice)
+{
+    ViewerInstance::selectDisplayTransformEntry(_imp->viewerProcess, choice);
+}
+
+void
+Project::refreshViewerProcessChoices()
+{
+    if (_imp->viewerProcess) {
+        _imp->viewerProcess->populateChoices(ViewerProcess::choiceOptions(getApp(), false));
     }
 }
 
@@ -4274,6 +4310,13 @@ Project::onKnobValueChanged(KnobI* knob,
             getApp()->renderAllViewers(true);
         }
         shouldAutoSave = true;
+    } else if (knob == _imp->viewerProcess.get()) {
+        std::list<ViewerInstance*> viewers;
+        getViewers(&viewers);
+        for (ViewerInstance* viewer : viewers) {
+            viewer->onProjectViewerProcessChanged();
+        }
+        shouldAutoSave = true;
     } else if (knob == _imp->viewerDisplay.get()) {
         if (!_imp->suppressColorManagementRefresh) {
             repopulateViewerViews(_imp.get(), 0);
@@ -4656,7 +4699,10 @@ Project::doResetEnd(bool aboutToQuit)
     {
         std::vector<std::string> keep;
         KnobFile::appendPathsReadByOtherProjects(this, &keep);
-        SceneCaches::appendOpenFileLayerPaths(&keep);
+        std::vector<std::string> stampedFiles;
+        std::vector<std::pair<std::string, std::vector<std::string>>> stampedSequences;
+        FileStampRegistry::instance().recordedPaths(&stampedFiles, &stampedSequences);
+        SceneCaches::appendOpenFileLayerPaths(stampedFiles, stampedSequences, &keep);
         FileStampRegistry::instance().clearExcept(keep);
     }
 

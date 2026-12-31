@@ -773,6 +773,9 @@ private:
     // The top bar's plate controls from the Plate Enabled, Plate Input and Plate Opacity knobs.
     void refreshPlateControls();
 
+    // The Viewer Process toggle's state, enabled state and tooltip from the viewer's Viewer Process knobs.
+    void refreshViewerProcessButton();
+
     // The fps playback runs at: the input's or the project's while the fps is locked.
     double getLockedFps() const;
 

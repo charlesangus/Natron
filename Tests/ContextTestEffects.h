@@ -41,6 +41,7 @@
 
 #include "CountingTestEffect.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
@@ -51,6 +52,7 @@
 #include "Engine/RectD.h"
 #include "Engine/RenderContext.h"
 #include "Engine/ViewIdx.h"
+#include "Engine/ViewerProcess.h"
 
 #define kTestPluginIDContextReader "test.natron.built-in.ContextReader"
 #define kTestPluginIDContextFanOut "test.natron.built-in.ContextFanOut"
@@ -60,6 +62,7 @@
 #define kTestPluginIDContextUnion "test.natron.built-in.ContextUnion"
 #define kTestPluginIDContextSet "test.natron.built-in.ContextSet"
 #define kTestPluginIDContextLoopFrameShift "test.natron.built-in.ContextLoopFrameShift"
+#define kTestPluginIDViewerProcessHost "test.natron.built-in.ViewerProcessHost"
 
 NATRON_NAMESPACE_ENTER
 
@@ -986,6 +989,112 @@ private:
     }
 
     KnobDoubleWPtr _value;
+};
+
+/**
+ * @brief Pulls input 0, a Viewer Process root, under the context a viewer would: its "source" knob
+ * names the viewer input by full name, its "gain" knob the gain applied before the process. Its
+ * output is its input. An empty "source" pulls the input under the render's own context.
+ **/
+class ViewerProcessHostTestEffect
+    : public ContextTestEffectBase {
+public:
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new ViewerProcessHostTestEffect(n);
+    }
+
+    explicit ViewerProcessHostTestEffect(NodePtr n)
+        : ContextTestEffectBase(n)
+    {
+    }
+
+    virtual bool getInputContexts(int inputNb,
+                                  double /*time*/,
+                                  ViewIdx /*view*/,
+                                  const RenderContextPtr& context,
+                                  std::vector<RenderContextPtr>* contexts) const OVERRIDE FINAL
+    {
+        if (inputNb != 0) {
+            return false;
+        }
+        *contexts = inputContexts(context);
+
+        return !contexts->empty();
+    }
+
+    virtual RenderContextReadSet getOverriddenContextVariables(int inputNb) const OVERRIDE FINAL
+    {
+        return (inputNb == 0) ? ViewerProcess::contextNames() : RenderContextReadSet();
+    }
+
+    // The context input 0 is pulled under, null without a source.
+    RenderContextPtr processContext(const RenderContextPtr& context) const
+    {
+        KnobStringPtr sourceKnob = _source.lock();
+        KnobDoublePtr gainKnob = _gain.lock();
+        const std::string name = sourceKnob ? sourceKnob->getValue() : std::string();
+        const NodePtr source = name.empty() ? NodePtr() : getApp()->getNodeByFullySpecifiedName(name);
+        if (!source || !source->getEffectInstance()) {
+            return RenderContextPtr();
+        }
+        const double gain = gainKnob ? gainKnob->getValue() : 1.;
+
+        return ViewerProcess::buildRenderContext(context, source, source->getEffectInstance()->getHash(), gain != 1., gain);
+    }
+
+protected:
+    virtual std::vector<RenderContextPtr> inputContexts(const RenderContextPtr& context) const OVERRIDE FINAL
+    {
+        std::vector<RenderContextPtr> contexts;
+        const RenderContextPtr process = processContext(context);
+        if (process) {
+            contexts.push_back(process);
+        }
+
+        return contexts;
+    }
+
+private:
+    virtual void initializeKnobs() OVERRIDE FINAL
+    {
+        KnobPagePtr page = createKnob<KnobPage>(std::string("Controls"));
+        KnobStringPtr source = createKnob<KnobString>(std::string("Source"));
+        source->setName("source");
+        source->setAnimationEnabled(false);
+        page->addKnob(source);
+        _source = source;
+
+        KnobDoublePtr gain = createKnob<KnobDouble>(std::string("Gain"));
+        gain->setName("gain");
+        gain->setAnimationEnabled(false);
+        gain->setDefaultValue(1.);
+        page->addKnob(gain);
+        _gain = gain;
+    }
+
+    virtual double value(const RenderContextPtr& /*context*/) const OVERRIDE FINAL
+    {
+        return 0.;
+    }
+
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Process", .kind = eDataKindImage, .optional = true },
+    };
+    static constexpr NodeSpec kNodeSpec = {
+        .id = kTestPluginIDViewerProcessHost,
+        .label = "Test Viewer Process Host",
+        .outputKind = eDataKindImage,
+        .inputs = kInputs,
+    };
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kNodeSpec>();
+    }
+
+    KnobStringWPtr _source;
+    KnobDoubleWPtr _gain;
 };
 
 /**

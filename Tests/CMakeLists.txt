@@ -334,6 +334,7 @@ set(Tests_SOURCES
     ProjectResetListeners_Test.cpp
     QueuedInputEdit_Test.cpp
     ViewerDisplayTransform_Test.cpp
+    ViewerProcess_Test.cpp
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
     ViewerVisualisers_Test.cpp

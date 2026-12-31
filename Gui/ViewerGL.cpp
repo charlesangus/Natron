@@ -2119,7 +2119,13 @@ ViewerGL::prepareHandoffAhead()
     AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
     ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
-    if ((processFormat == ViewerHandoffFormat::Bgra8) && colorManagement) {
+    if ((processFormat == ViewerHandoffFormat::Bgra8) && node && node->isViewerProcessDisplayEncoded() && node->isViewerProcessApplied(0)) {
+        const ProjectColorManagement::DisplayProcessorPtr noOp = ProjectColorManagement::getNoOpDisplayProcessor();
+        key = "noop\n" + noOp->cacheID;
+        processor = [noOp]() {
+            return noOp;
+        };
+    } else if ((processFormat == ViewerHandoffFormat::Bgra8) && colorManagement) {
         std::string display, view, look;
         node->getResolvedDisplayTransform(&display, &view, &look);
         const std::string working = project->getWorkingColorSpace();
@@ -2359,12 +2365,18 @@ ViewerGL::disconnectInputTexture(int textureIndex, bool clearRoD)
 }
 
 void
-ViewerGL::setGain(double d)
+ViewerGL::refreshGain()
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
-    _imp->displayTextures[0].gain = d;
-    _imp->displayTextures[1].gain = d;
+    // Under a Viewer Process with Gain Order Before Process the gain is already in a texture's pixels.
+    ViewerInstance* node = getInternalNode();
+    if (!node) {
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        _imp->displayTextures[i].gain = node->getDisplayGain(i);
+    }
 }
 
 void
@@ -3508,7 +3520,7 @@ ViewerGL::updateColorPicker(int textureIndex,
         if ( !_imp->infoViewer[textureIndex]->colorVisible() ) {
             _imp->infoViewer[textureIndex]->showColorInfo();
         }
-        _imp->infoViewer[textureIndex]->setColorSource(fromInput);
+        _imp->infoViewer[textureIndex]->setColorSource(fromInput, !fromInput && bool(getInternalNode()->getPreProcessImage(textureIndex)));
         _imp->infoViewer[textureIndex]->setColor(r, g, b, a);
 
         if (textureIndex == 0) {
@@ -4378,6 +4390,11 @@ ViewerGL::updatePersistentMessageToWidth(int w)
     QStringList allMessages;
     int warningCount = 0;
     int errorCount = 0;
+    const std::string processWarning = viewerNode ? viewerNode->getViewerProcessWarning() : std::string();
+    if (!processWarning.empty()) {
+        allMessages.append(QString::fromStdString(processWarning));
+        ++warningCount;
+    }
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         QString mess;
         int nType = 0;
@@ -5612,7 +5629,7 @@ ViewerGL::pickColorInternal(double x,
             if ( !_imp->infoViewer[i]->colorVisible() ) {
                 _imp->infoViewer[i]->showColorInfo();
             }
-            _imp->infoViewer[i]->setColorSource(fromInput);
+            _imp->infoViewer[i]->setColorSource(fromInput, !fromInput && bool(getInternalNode()->getPreProcessImage(i)));
             _imp->infoViewer[i]->setColor(r, g, b, a);
             ret = true;
             {
@@ -5784,7 +5801,7 @@ ViewerGL::updateRectangleColorPickerInternal(bool pickOutput)
                 _imp->infoViewer[i]->showColorInfo();
             }
             _imp->infoViewer[i]->setColorApproximated(mm > 0);
-            _imp->infoViewer[i]->setColorSource(fromInput);
+            _imp->infoViewer[i]->setColorSource(fromInput, !fromInput && bool(getInternalNode()->getPreProcessImage(i)));
             _imp->infoViewer[i]->setColor(r, g, b, a);
 
             OfxRGBAColourD c = {r,g,b,a};
@@ -6085,6 +6102,19 @@ ViewerGL::getLastRenderedImage(int textureIndex) const
 }
 
 ImagePtr
+ViewerGL::getPickedImage(int textureIndex,
+                         unsigned int mipmapLevel) const
+{
+    ViewerInstance* node = getInternalNode();
+    const ImagePtr preProcess = node ? node->getPreProcessImage(textureIndex) : ImagePtr();
+    if (preProcess) {
+        return preProcess;
+    }
+
+    return getLastRenderedImageByMipmapLevel(textureIndex, mipmapLevel);
+}
+
+ImagePtr
 ViewerGL::getLastRenderedImageByMipmapLevel(int textureIndex,
                                             unsigned int mipmapLevel) const
 {
@@ -6262,8 +6292,7 @@ ViewerGL::getColorAt(double x,
 
 
     unsigned int mipmapLevel = (unsigned int)getMipmapLevelCombinedToZoomFactor();
-    ImagePtr image = getLastRenderedImageByMipmapLevel(textureIndex, mipmapLevel);
-
+    ImagePtr image = getPickedImage(textureIndex, mipmapLevel);
 
     if (!image) {
         return false;
@@ -6317,7 +6346,7 @@ ViewerGL::getColorAtRect(const RectD& rect, // rectangle in canonical coordinate
     assert(textureIndex == 0 || textureIndex == 1);
 
     unsigned int mipmapLevel = (unsigned int)getMipmapLevelCombinedToZoomFactor();
-    ImagePtr image = getLastRenderedImageByMipmapLevel(textureIndex, mipmapLevel);
+    ImagePtr image = getPickedImage(textureIndex, mipmapLevel);
 
     if (!image) {
         return false;

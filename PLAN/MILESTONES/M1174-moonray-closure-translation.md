@@ -43,7 +43,7 @@ Translate MaterialX closure networks for MoonRay onto the shaders of M1173 - Moo
   - verify: gtest on translated networks — a mix of two layered stacks keeps its shape with children bound by material; a bump on one side reaches only that side's leaves; opacity reaches the root; without the closure classes the old warning is given.
   - size: L
 
-- [ ] M1174.P1.T3 — Carry emission as colour
+- [x] M1174.P1.T3 — Carry emission as colour
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRayTerminals.cpp` (`expandUniformEdf`, `expandWeight`, `expandVolume`), `Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.cpp`, `Tests/Scene/MtlxMoonRayBackend_Test.cpp`
   - approach: today `uniform_edf` always becomes a `BaseVolume`, so a surface can't read it. Follow the Cycles backend (`MtlxCyclesClosures.cpp` ~785): an EDF translates to the colour it emits, with mix, add and multiply as colour nodes. `ND_volume` and `ND_surface` each put that colour on their own emission input.
   - verify: gtest — a surface with only a uniform EDF translates; a mix of two EDFs drives emission; the existing volume emission tests and goldens pass unchanged.

@@ -1437,6 +1437,19 @@ TEST(MtlxCyclesFidelity, HeightToNormalIntoANormalMapIsOneBumpScaledByTheMeasure
     EXPECT_TRUE(noted);
 }
 
+TEST(MtlxCyclesFidelity, HeightToNormalOnANormalMapsBasisInputIsRefused)
+{
+    HdMaterialNetwork2 network = heightNetwork({ "normal" });
+    network.nodes[SdfPath("/Mat/Map_normal")].inputConnections[TfToken("tangent")] = { wire("Height") };
+    const MtlxTranslation translation = translateNetwork(network);
+    EXPECT_FALSE(translation.translated());
+    bool reported = false;
+    for (const MtlxUntranslatable& u : translation.untranslatable) {
+        reported = reported || (u.nodeDef == "ND_heighttonormal_vector3" && u.detail.find("normalmap") != std::string::npos);
+    }
+    EXPECT_TRUE(reported) << describe(translation);
+}
+
 TEST(MtlxCyclesFidelity, NegativeHeightToNormalScaleBendsTheOtherWay)
 {
     HdMaterialNetwork2 network = heightNetwork({ "normal" }, { { "scale", VtValue(-0.02f) } });

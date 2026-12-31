@@ -929,7 +929,7 @@ private:
             return;
         }
         NativeSource native;
-        if (nativeConnection(connection, std::string(), &native)) {
+        if (nativeConnection(connection, std::string(), std::string(), &native)) {
             if (!native.trailing.empty()) {
                 reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node,
                          "the " + name + " terminal reads a value of several native connections");
@@ -949,8 +949,9 @@ private:
         std::vector<MtlxConnection> trailing;
     };
 
-    // reader is the nodedef of the node reading the connection, empty for a terminal.
-    bool nativeConnection(const MtlxConnection& connection, const std::string& reader, NativeSource* native)
+    // reader is the nodedef of the node reading the connection and readerInput the input it reads
+    // it through, both empty for a terminal.
+    bool nativeConnection(const MtlxConnection& connection, const std::string& reader, const std::string& readerInput, NativeSource* native)
     {
         *native = NativeSource();
         const Mapped& upstream = mapNode(connection.node);
@@ -958,7 +959,8 @@ private:
             return false;
         }
         const std::set<std::string>& readers = upstream.mapping->readers;
-        if (!readers.empty() && readers.count(reader) == 0) {
+        const std::string& onlyInput = upstream.mapping->readerInput;
+        if (!readers.empty() && (readers.count(reader) == 0 || (!onlyInput.empty() && readerInput != onlyInput))) {
             reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node,
                      upstream.mapping->readerError.empty() ? std::string("nothing that reads it translates") : upstream.mapping->readerError);
             return false;
@@ -1022,7 +1024,7 @@ private:
         std::map<std::string, std::vector<MtlxConnection>> upstreamTrailing;
         for (const auto& connection : node.connections) {
             NativeSource native;
-            if (nativeConnection(connection.second, node.nodeDef, &native)) {
+            if (nativeConnection(connection.second, node.nodeDef, connection.first, &native)) {
                 upstream[connection.first] = native.connection;
                 if (!native.trailing.empty()) {
                     upstreamTrailing[connection.first] = std::move(native.trailing);

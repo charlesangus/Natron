@@ -64,11 +64,6 @@ typedef std::map<std::string, std::string> Unsupported;
 struct Conditional {
     std::string condition;
     std::set<std::string> readBy;
-
-    bool operator==(const Conditional& other) const
-    {
-        return condition == other.condition && readBy == other.readBy;
-    }
 };
 
 typedef std::map<std::string, Conditional> ConditionalList;

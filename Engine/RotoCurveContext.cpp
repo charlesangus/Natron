@@ -52,6 +52,7 @@
 #include "Engine/RotoDrawableItem.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/RotoWorkCounters.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/TrackMarker.h"
@@ -1655,6 +1656,7 @@ senderKnob(QObject* sender)
 void
 RotoCurveContext::refreshTransformKnobTies()
 {
+    RotoWorkCounters::add(RotoWorkCounters::eCounterTransformKnobTieRefreshes);
     assert(QThread::currentThread() == qApp->thread());
     if (_imp->transformKnobs.empty()) {
         return;
@@ -1721,6 +1723,7 @@ RotoCurveContext::refreshTransformKnobTies()
 void
 RotoCurveContext::refreshProxyKnobStates()
 {
+    RotoWorkCounters::add(RotoWorkCounters::eCounterProxyKnobStateRefreshes);
     int nbUnlockedBeziers = 0;
     int nbUnlockedStrokes = 0;
     int nbWithoutStrength = 0;
@@ -2801,12 +2804,14 @@ findItemRecursively(const std::string& n,
                     const RotoLayerPtr& layer,
                     RotoItemPtr* ret)
 {
+    RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCompared);
     if (layer->getScriptName() == n) {
         *ret = std::dynamic_pointer_cast<RotoItem>(layer);
     } else {
         const RotoItems& items = layer->getItems();
         for (RotoItems::const_iterator it2 = items.begin(); it2 != items.end(); ++it2) {
             RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(*it2);
+            RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCompared);
             if ((*it2)->getScriptName() == n) {
                 *ret = *it2;
 
@@ -2824,6 +2829,7 @@ RotoCurveContext::getItemByName(const std::string& n) const
     RotoItemPtr ret;
     QMutexLocker l(&_imp->rotoContextMutex);
 
+    RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCalls);
     for (std::list<RotoLayerPtr>::const_iterator it = _imp->layers.begin(); it != _imp->layers.end(); ++it) {
         findItemRecursively(n, *it, &ret);
     }

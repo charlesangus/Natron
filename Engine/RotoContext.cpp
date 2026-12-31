@@ -75,6 +75,7 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoStrokeDabs.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/RotoWorkCounters.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
@@ -3353,6 +3354,7 @@ RotoContext::refreshRotoPaintTree()
     if (_imp->isCurrentlyLoading) {
         return;
     }
+    RotoWorkCounters::add(RotoWorkCounters::eCounterTreeRefreshes);
 
     // Do not use only activated items when defining the shape of the RotoPaint tree otherwise we would have to adjust the tree at each frame.
     std::list<RotoDrawableItemPtr> items = getCurvesByRenderOrder(false /*onlyActivatedItems*/);

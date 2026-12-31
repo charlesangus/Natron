@@ -49,6 +49,7 @@
 #include "Engine/RenderStats.h"
 #include "Engine/RotoContextPrivate.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/RotoWorkCounters.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
@@ -355,6 +356,9 @@ RotoItems
 RotoLayer::getItems_mt_safe() const
 {
     QMutexLocker l(&itemMutex);
+
+    RotoWorkCounters::add(RotoWorkCounters::eCounterLayerItemListCopies);
+    RotoWorkCounters::add(RotoWorkCounters::eCounterLayerItemsCopied, _imp->items.size());
 
     return _imp->items;
 }

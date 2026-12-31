@@ -33,7 +33,7 @@ The suite grew from 1708 to 1877 tests between 2026-12-25 and 2026-12-30. The ne
     - The failure text names the two fixes: speed up or split the suite, or add it to `_natron_heavy_suites` in `Tests/SuiteProperties.cmake`.
   - verify: Against the 2026-12-30 debug log (`gh api repos/{owner}/{repo}/actions/jobs/163264014081/logs`) on a tree with M1180 - Heavy Ctest Tier's list, it exits 0. With one line edited to 61 s for a non-heavy test, it exits 1 and names that test.
   - size: M
-- [ ] M1181.P1.T2 — Enforce the budget in PR CI
+- [x] M1181.P1.T2 — Enforce the budget in PR CI
   - files: .github/workflows/ci.yml (ctest job, a step after `Run ctest suite (debug)`), tools/ci/summary.sh (a "Test time budget" section)
   - approach: Add a step "Check the test time budget" that runs `ctest-costs.py budget --build-dir build/debug --log build/debug/Testing/Temporary/ctest-stdout.log` when the ctest step succeeded. Failing it fails the Test job and so the aggregate check. Put its output in the job summary through summary.sh, with over-budget tests and the 10 slowest, and emit one `::error::` per violation. PR CI only.
   - verify: actionlint passes. summary.sh run locally on the edited log from M1181.P1.T1 renders the section with the violation.

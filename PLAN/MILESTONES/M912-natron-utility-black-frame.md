@@ -41,7 +41,7 @@ This milestone bisects the differences between the black scene and the working o
 
 ## Phase 912.1: Bisect
 
-- [ ] M912.P1.T1 — Gtest of the black scene and its single-factor variants
+- [x] M912.P1.T1 — Gtest of the black scene and its single-factor variants (bc04ccc75c; see Decisions)
   - files: new `Tests/Scene/NatronUtilityBlackFrame_Test.cpp`, `Tests/CMakeLists.txt` (register it as the other `NatronUtility*` suites are)
   - approach:
     - Model the render on `shownThroughTheHost` in `Tests/Scene/NatronUtilityPurpose_Test.cpp` (~143-167): `ScenePayload` via `SceneOps::appendLayer`, then `HydraRender::cameraFrustum`, then `HydraRender::render`. Also set `request.camera` to the camera path, as USDRender does.
@@ -78,3 +78,4 @@ This milestone bisects the differences between the black scene and the working o
 ## Decisions
 
 - 2026-12-16 — Reported pre-existing: a pre-M749 control run (49918733291) renders the scene black. M749 switched its fixture to a mesh card modelled on m822 and filed this (natron-executor-6).
+- 2026-12-31 — P1.T1 bisect result (bc04ccc75c, run 53035698197): only PlusDome renders lit. Every other case, on CPU and GPU, Raster and Ray, stage and free camera, and Cube and Mesh alike, hits /Cube at depth 9 with 0 lit pixels. The centre comes out at 5.96e-5 instead of about 0.76 (3 × 0.8 / π). So the shared factor is the root DistantLight. Geometry, camera and render mode are not involved. The ratio, about 7.8e-5, is close to the solid angle of the default 0.53° DistantLight cone (about 6.7e-5 sr). Suspect: the delegate treats the DistantLight's intensity as radiance over its cone without UsdLux's distant-light normalisation.

@@ -29,7 +29,7 @@
   - verify: at least one hang captured with stacks, or 50 clean iterations reported so P1.T2 works from the CI evidence in runs 47539258279 and 47615702338 instead. Include `VolumeRenderMoonRay.AnRgbEmissionFieldGlows` in the repeat set (`Tests/Scene/VolumeRender_Test.cpp` ~1075) and compare its `Watcher::boot` stack with the subdivision hangs.
   - size: M
 
-- [ ] M810.P1.T2 — Find why execComp stops answering
+- [x] M810.P1.T2 — Find why execComp stops answering
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (~2787 poll loop, session start), the MoonRay Arras client/execComp code in the openmoonray fork, `libs/` pin
   - approach: from the stacks and logs, determine whether execComp is waiting on a resource (memory, GPU, a port or socket), lost a `dispatcherExit` race, or was never sent its scene; write the cause and the fix direction as a Decisions entry in this file. Hard debugging: an opus consultant may take it.
   - verify: the Decisions entry names the cause with evidence (stack frames or log lines), or states that load starves it with no product bug and the bound is the fix.
@@ -49,6 +49,12 @@
   - verify: `ctest -R USDRenderMoonRay` passes and `ctest -N -V -R USDRenderMoonRay` shows the environment set.
   - size: M
 
+- [ ] M810.P2.T3 — Keep the Watcher fix from being dropped by a re-pin
+  - files: `tools/ci/local/check-image-pins.sh` (or a sibling script it calls), `deps/pins-image.json` (read only)
+  - approach: fail Lint if the pinned openmoonray super-repo's `mcrt_computation` submodule commit does not contain the Watcher fix 2a06ad43 ("change state and notify under the mutex"). Read the pin from pins-image.json, resolve the submodule commit through the GitHub API (`gh api repos/<owner>/<repo>/contents/<path>?ref=<pin>` gives the submodule sha), and check ancestry with `gh api repos/charlesangus/mcrt_computation/compare/2a06ad43...<sha>` (status `ahead` or `identical`). Skip with a notice when there is no network or no token, so local runs don't break. Don't edit anything that feeds the asset or image cache keys.
+  - verify: passes on main's pin; a pin edited to a pre-fix mcrt_computation commit fails with a message naming the Watcher fix.
+  - size: M
+
 **Verification gate:** `--repeat-test USDRenderMoonRay:50` and `--repeat-test VolumeRenderMoonRay.AnRgbEmissionFieldGlows:50` on the debug preset, run under parallel load, ends with zero FAILED lines and no hung copies (count FAILED lines in `ctest-<scheduler>-repeat.log`, not PASSED); the full MoonRay ctest legs stay green.
 
 ## Decisions
@@ -59,3 +65,29 @@
   - Run 52922093969: `VolumeRenderMoonRay` passed 50 of 50, including `AnRgbEmissionFieldGlows`.
   - No copy hung, so no stacks were captured.
   - The unrelated failures in those runs were `ThumbnailRendererFixture`, which is inboxed, plus retry-only flakes. Shard 2 of the second run hit the 75 min step limit in its serial tail, `RotoHoverSpeed24PointsEmptySpace`, which is not a MoonRay hang.
+import sys
+p=sys.argv[1]; s=open(p).read()
+s=s.replace("- [ ] M810.P1.T2 ","- [x] M810.P1.T2 ",1)
+task='''
+- [ ] M810.P2.T3 — Keep the Watcher fix from being dropped by a re-pin
+  - files: `tools/ci/local/check-image-pins.sh` (or a sibling script it calls), `deps/pins-image.json` (read only)
+  - approach: fail Lint if the pinned openmoonray super-repo's `mcrt_computation` submodule commit does not contain the Watcher fix 2a06ad43 ("change state and notify under the mutex"). Read the pin from pins-image.json, resolve the submodule commit through the GitHub API (`gh api repos/<owner>/<repo>/contents/<path>?ref=<pin>` gives the submodule sha), and check ancestry with `gh api repos/charlesangus/mcrt_computation/compare/2a06ad43...<sha>` (status `ahead` or `identical`). Skip with a notice when there is no network or no token, so local runs don't break. Don't edit anything that feeds the asset or image cache keys.
+  - verify: passes on main's pin; a pin edited to a pre-fix mcrt_computation commit fails with a message naming the Watcher fix.
+  - size: M
+'''
+anchor='**Verification gate:**'
+s=s.replace(anchor, task.lstrip('\n')+'\n'+anchor,1)
+s=s.rstrip('\n')+'\n'+open('/dev/stdin').read()
+open(p,'w').write(s)
+- 2026-12-31 (M810.P1.T2): The cause was a lost wakeup in upstream `mcrt_computation` `Watcher::boot`. It was not load starvation, a `dispatcherExit` race, or a scene that was never sent. M729 fixed it (2a06ad43, in pin c87e479), and the fix reached main on 2026-12-06. Both CI hangs predate that merge, which is why P1.T1 never reproduced it.
+  - Evidence: in run 47615702338's watchdog dump, execComp's main thread is in `std::condition_variable::wait` ← `Watcher::boot` ← `RenderContextDriver` ctor ← `ProgMcrtComputation::onStart` ← `ExecComp::run`, while its Watcher threads are already past their boot notify.
+  - The race: unpatched `Watcher.cc` stores the state and notifies without holding `mMutexBoot`, so a notify between `boot()`'s predicate check and its sleep is lost.
+  - The `dispatcherExit ... socket was disconnected` lines are normal teardown. They appear in passing runs too.
+  - Run 47539258279's saved log is a passing attempt. It is attributed to the same race by timing and pin, not by its own stack.
+  - P2.T1 direction:
+    - A stuck `configure` now reports "Waiting for engine" and is bounded by `kDelegateEngineStall(60)`, added in M729.
+    - `kDelegateStartupStall(300)` covers "Connected" and "Render Prep N%" before the first frame. In those states, the render process's heartbeat Watcher sends info-only frames at fps/2 that change `totalClockTime` and the prep annotation, so a healthy slow start keeps resetting `ProgressStall`.
+    - Drop the default to 60 s for real scenes too, keep "Loading scene" unbounded, and make the error say no frame arrived within the bound.
+    - The fake-clock test must cover a heartbeat-only stats stream. Time a cold start of the heaviest MoonRay test scene before the 60 s default ships; this was read from code, not traced.
+  - P2.T2: set `NATRON_DELEGATE_STARTUP_STALL_S=60` and `NATRON_DELEGATE_ENGINE_STALL_S=30` for the MoonRay ctest processes.
+  - Added P2.T3: Lint fails if a re-pin drops the Watcher fix.

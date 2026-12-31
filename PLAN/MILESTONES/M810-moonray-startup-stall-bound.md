@@ -49,7 +49,7 @@
   - verify: `ctest -R USDRenderMoonRay` passes and `ctest -N -V -R USDRenderMoonRay` shows the environment set.
   - size: M
 
-- [ ] M810.P2.T3 — Keep the Watcher fix from being dropped by a re-pin
+- [x] M810.P2.T3 — Keep the Watcher fix from being dropped by a re-pin
   - files: `tools/ci/local/check-image-pins.sh` (or a sibling script it calls), `deps/pins-image.json` (read only)
   - approach: fail Lint if the pinned openmoonray super-repo's `mcrt_computation` submodule commit does not contain the Watcher fix 2a06ad43 ("change state and notify under the mutex"). Read the pin from pins-image.json, resolve the submodule commit through the GitHub API (`gh api repos/<owner>/<repo>/contents/<path>?ref=<pin>` gives the submodule sha), and check ancestry with `gh api repos/charlesangus/mcrt_computation/compare/2a06ad43...<sha>` (status `ahead` or `identical`). Skip with a notice when there is no network or no token, so local runs don't break. Don't edit anything that feeds the asset or image cache keys.
   - verify: passes on main's pin; a pin edited to a pre-fix mcrt_computation commit fails with a message naming the Watcher fix.
@@ -81,3 +81,10 @@
   - The five `MoonRayStallTest` cases cover: a stats-less session stalls at 60 s; a heartbeat-only stats stream never stalls; the environment override works; "Loading scene" is unbounded; and the error wording.
   - The end-to-end stuck-startup case was not added, because there is no fake delegate harness that never frames. It is covered by the unit tests plus M729's existing kill-the-render-process tests.
   - The remote fast run passed `MoonRayStallTest` (5), `USDRenderMoonRayTest` (29) and `ProgressiveRenderTest` (44).
+- 2026-12-31 (M810.P2.T2, P2.T3): P2.T2 (a6f95f9e0e) and P2.T3 (merge ac9a22cfe1, which brought in F55 = main 2642bfb1a7).
+  - P2.T2: a block at the end of `Tests/SuiteProperties.cmake` appends `NATRON_DELEGATE_STARTUP_STALL_S=60` and `NATRON_DELEGATE_ENGINE_STALL_S=30` to every MoonRay suite. That means each suite with "MoonRay" in its name, plus `ProgressiveRenderTest`, `DelegateLightLevels`, `CyclesLightLevels` and `MtlxCoverage`.
+    - The per-test pins stay. Each one sets its bound on purpose: a 360 s first frame in ProgressiveRender, the bound-exercising cases, and abort timing.
+  - P2.T3: `check-image-pins.sh` compares the pinned `mcrt_computation` submodule against the Watcher fix 2a06ad43 through `gh api .../compare`.
+    - The repo is public, so the Lint step's `GH_TOKEN: github.token` can read it.
+    - A skip prints `::warning::` under Actions.
+    - It passes on the current pin. It fails on ce2bd3d5, the fix's parent, with status `behind`.

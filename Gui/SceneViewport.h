@@ -3238,17 +3238,16 @@ private:
     bool writeComponentDrag(const SceneTransform::Change& change, bool commit);
 
     /**
-     * @brief The geometry node handle the tool and the Preferences' transform target pick: the
-     * open panel's node for the node handle tool; otherwise the Owner policy's GeoTransform, the
-     * open GeoTransform, or for Always Edit the viewed GeoTransform whose group is exactly the
-     * selection, else a handle at the selection's centre with @p creates set, for a GeoTransform
-     * made on release. False with @p problem set when the policy finds nothing to move.
+     * @brief The geometry node handle the tool picks: the open panel's node for the node handle
+     * tool; otherwise a selected node with handles for the tool, else for the targeted components
+     * the nearest GeoTransform whose group is exactly them, else a handle at their centre with
+     * @p creates set, for a GeoTransform made on release.
      **/
-    bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates, QString* problem) const;
+    bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates) const;
 
-    // Draws the handle resolveGeoHandle() finds, and none otherwise; a status message says why none.
-    // Picked GeoEdit components' own handles take precedence, with no message. The resolution is
-    // kept until the view, the selection, the tool, the policy, the frame or the nodes it read change.
+    // Draws the handle resolveGeoHandle() finds, and none otherwise. Picked GeoEdit components'
+    // own handles take precedence. The resolution is kept until the view, the selection, the
+    // tool, the frame or the nodes it read change.
     void refreshGeoHandles();
 
     // Remembers the handle and the knobs it binds as they are when its drag starts.

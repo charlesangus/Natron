@@ -95,8 +95,8 @@ struct SceneTransformOp {
 
 /**
  * @brief A prim a drag moves, as it was when the drag began. node is the node selected in the
- * node graph whose knobs the drag writes for the prim, whatever the Preferences say; null for a
- * prim picked in the view, which the Preferences' policy places. Never a USDEditTransform: its
+ * node graph whose knobs the drag writes for the prim; null for a targeted prim, which
+ * SceneTransformOwnerTarget places. Never a USDEditTransform: its
  * one transform applies in each matched prim's own frame, so its drags go through its op handles.
  **/
 struct SceneTransformPrim {
@@ -277,14 +277,13 @@ void applySceneStringEdit(const NodePtr& node,
                           const QString& text);
 
 /**
- * @brief The policy the Preferences choose: the knobs of each prim's owner node (or the
- * matrix of its owning Replace-mode USDEditTransform), else an
- * USDEditTransform; the USDEditTransform whose panel is open; or one at the end of the viewed
- * branch (unless the open or viewed one already matches exactly the dragged prims). A
- * USDEditTransform it creates goes after the viewed node, its pattern naming the prims, in the
- * same undo step as the edit, and its settings panel opens so that the next drag edits it.
+ * @brief Writes a drag to the knobs of each prim's owner node (or the matrix of its owning
+ * Replace-mode USDEditTransform), else to the open USDEditTransform that already moves the prim,
+ * else to a new USDEditTransform shared by the remaining prims. A USDEditTransform it creates goes
+ * after the viewed node, its pattern naming the prims, in the same undo step as the edit, and is
+ * selected with its settings panel open so that the next drag edits it.
  **/
-class SceneTransformPolicyTarget
+class SceneTransformOwnerTarget
     : public SceneTransformTarget {
 public:
     struct Context {
@@ -300,7 +299,7 @@ public:
         std::function<UndoHistory*()> undoHistory;
     };
 
-    explicit SceneTransformPolicyTarget(const Context& context);
+    explicit SceneTransformOwnerTarget(const Context& context);
 
     virtual bool commit(const SceneTransformDrag& drag) OVERRIDE FINAL;
     virtual bool commitPivot(const SceneTransformDrag& drag) OVERRIDE FINAL;
@@ -383,7 +382,7 @@ bool geoTransformGroupMatches(const NodePtr& node, const GeoDetail* detail, cons
 
 /**
  * @brief The nearest enabled GeoTransform at or upstream of viewed whose group matches
- * @p selection (see geoTransformGroupMatches()), the node the Owner policy moves geometry with.
+ * @p selection (see geoTransformGroupMatches()), the node targeted geometry moves with.
  * Only the single chain of geometry inputs above viewed is searched: a node fed by two or more
  * geometry inputs, such as a merge, ends the search, since the selection could have come from
  * any of them. Null when there is none.
@@ -393,8 +392,8 @@ NodePtr findGeoHandleOwner(const NodePtr& viewed, const GeoDetail* detail, const
 /**
  * @brief The last of @p selected that offers geometry handles at @p time with a part @p tool
  * shows, is enabled, and is viewed or upstream of it through any input: the node the moving tools
- * edit when it is selected in the node graph, whatever the Viewer 3D Transform Target preference
- * says. Null when none is, so the preference places a drag of a tool the node has no part for.
+ * edit when it is selected in the node graph, ahead of any targeted components. Null when none
+ * is, so a drag of a tool the node has no part for goes to the targeted components' GeoTransform.
  **/
 NodePtr findSelectedGeoHandleNode(const NodePtr& viewed, const std::vector<NodePtr>& selected, double time,
                                   SceneTransform::ToolEnum tool = SceneTransform::eToolTransform);
@@ -404,7 +403,7 @@ NodePtr findSelectedGeoHandleNode(const NodePtr& viewed, const std::vector<NodeP
  * viewed's place in every input it fed, the viewer's included. Its group and group type select
  * @p selection, picked on @p detail; an empty selection leaves the group empty, transforming
  * everything. The connections are undoable; the caller wraps creation and edits in one step.
- * Its settings panel opens, making it the node the next drag edits.
+ * It is selected with its settings panel open, making it the node the next drag edits.
  **/
 NodePtr createGeoTransformAfter(const NodePtr& viewed,
                                 const GeoDetail* detail,

@@ -40,7 +40,9 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QMouseEvent>
+#include <QTemporaryDir>
 #include <QThreadPool>
 
 #include "Engine/AppInstance.h"
@@ -65,13 +67,13 @@
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
+#include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDVolume.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
-#include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 
 #include "Gui/SceneTransformTarget.h"
@@ -1299,13 +1301,13 @@ makeOwnerDrag(const SceneTransformPrim& prim)
     return drag;
 }
 
-// Commits drag through the policy target to the scene viewed is the end of, showing shown.
+// Commits drag through the owner target to the scene viewed is the end of, showing shown.
 bool
 commitOwnerDrag(const NodePtr& viewed,
                 const ScenePayload& shown,
                 const SceneTransformDrag& drag)
 {
-    SceneTransformPolicyTarget::Context context;
+    SceneTransformOwnerTarget::Context context;
 
     context.viewedNode = [viewed]() {
         return viewed;
@@ -1313,7 +1315,7 @@ commitOwnerDrag(const NodePtr& viewed,
     context.shownScene = [shown]() {
         return shown;
     };
-    SceneTransformPolicyTarget target(context);
+    SceneTransformOwnerTarget target(context);
 
     return target.commit(drag);
 }
@@ -2097,33 +2099,6 @@ TEST_F(SceneTransformOwnerTest, AFileCameraIsLockedUntilEditTransformIsOn)
 
 namespace {
 
-// Sets the Viewer 3D Transform Target preference for the life of the guard.
-class TransformTargetPreference {
-public:
-    explicit TransformTargetPreference(Settings::Viewer3DTransformTargetEnum value)
-        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("viewer3DTransformTarget"))
-    {
-        if (!_knob) {
-            ADD_FAILURE() << "no viewer3DTransformTarget preference";
-
-            return;
-        }
-        _old = _knob->getValue();
-        _knob->setValue((int)value);
-    }
-
-    ~TransformTargetPreference()
-    {
-        if (_knob) {
-            _knob->setValue(_old);
-        }
-    }
-
-private:
-    KnobChoicePtr _knob;
-    int _old = 0;
-};
-
 /**
  * Describes the prim at primPath of viewed's scene, evaluated into *payload, as the 3D view does
  * at the start of a drag, naming node as the node the drag writes.
@@ -2161,12 +2136,12 @@ describeNamedPrim(const NodePtr& viewed,
     return !described->ops.empty();
 }
 
-SceneTransformPolicyTarget::Context
+SceneTransformOwnerTarget::Context
 makeHistoryContext(const NodePtr& viewed,
                    const ScenePayload& shown,
                    UndoHistory* history)
 {
-    SceneTransformPolicyTarget::Context context;
+    SceneTransformOwnerTarget::Context context;
 
     context.viewedNode = [viewed]() {
         return viewed;
@@ -2194,40 +2169,33 @@ expectTranslate(const PXR_NS::GfVec3d& expected,
 
 } // namespace
 
-// Under every preference, a drag naming the card writes the card and nothing else, in one undo step.
-TEST_F(SceneTransformOwnerTest, ADragNamingACardWritesItUnderEveryPreference)
+// A drag naming the card writes the card and nothing else, in one undo step.
+TEST_F(SceneTransformOwnerTest, ADragNamingACardWritesItAlone)
 {
     NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
     ASSERT_TRUE(bool(card));
-    const Settings::Viewer3DTransformTargetEnum policies[] = {
-        Settings::eViewer3DTransformTargetOwner, Settings::eViewer3DTransformTargetOpenEdit, Settings::eViewer3DTransformTargetAlwaysEdit
+    ScenePayload payload;
+    SceneTransformPrim prim;
+    ASSERT_TRUE(describeNamedPrim(card, "/Card", card, &payload, &prim));
+    UndoHistory history;
+    SceneTransformOwnerTarget::Context context = makeHistoryContext(card, payload, &history);
+    // An open edit node gets no prims here, which must not hide the card's write.
+    const NodePtr open = _transform;
+    context.openEditNode = [open]() {
+        return open;
     };
-    for (Settings::Viewer3DTransformTargetEnum policy : policies) {
-        SCOPED_TRACE(testing::Message() << "policy " << (int)policy);
-        TransformTargetPreference preference(policy);
-        ScenePayload payload;
-        SceneTransformPrim prim;
-        ASSERT_TRUE(describeNamedPrim(card, "/Card", card, &payload, &prim));
-        UndoHistory history;
-        SceneTransformPolicyTarget::Context context = makeHistoryContext(card, payload, &history);
-        // An open edit node gets no prims here, which must not hide the card's write.
-        const NodePtr open = _transform;
-        context.openEditNode = [open]() {
-            return open;
-        };
-        SceneTransformPolicyTarget target(context);
+    SceneTransformOwnerTarget target(context);
 
-        const PXR_NS::GfVec3d before = getTranslate(card);
-        const std::size_t nodeCount = _app->getProject()->getNodes().size();
-        EXPECT_TRUE(target.commit(makeOwnerDrag(prim)));
-        expectTranslate(before + kOwnerDragMove, card);
-        EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
-        EXPECT_EQ(1, history.count());
+    const PXR_NS::GfVec3d before = getTranslate(card);
+    const std::size_t nodeCount = _app->getProject()->getNodes().size();
+    EXPECT_TRUE(target.commit(makeOwnerDrag(prim)));
+    expectTranslate(before + kOwnerDragMove, card);
+    EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
+    EXPECT_EQ(1, history.count());
 
-        history.undo();
-        expectTranslate(before, card);
-        EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
-    }
+    history.undo();
+    expectTranslate(before, card);
+    EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
 }
 
 TEST_F(SceneTransformOwnerTest, ADragNamingTwoNodesWritesBothInOneUndoStep)
@@ -2237,7 +2205,6 @@ TEST_F(SceneTransformOwnerTest, ADragNamingTwoNodesWritesBothInOneUndoStep)
     ASSERT_TRUE(card && merge);
     ASSERT_TRUE(merge->connectInput(_cube, 0));
     ASSERT_TRUE(merge->connectInput(card, 1));
-    TransformTargetPreference preference(Settings::eViewer3DTransformTargetAlwaysEdit);
     ScenePayload payload;
     SceneTransformPrim cubePrim, cardPrim;
     ASSERT_TRUE(describeNamedPrim(merge, "/Box", _cube, &payload, &cubePrim));
@@ -2245,7 +2212,7 @@ TEST_F(SceneTransformOwnerTest, ADragNamingTwoNodesWritesBothInOneUndoStep)
     SceneTransformDrag drag = makeOwnerDrag(cubePrim);
     drag.prims.push_back(cardPrim);
     UndoHistory history;
-    SceneTransformPolicyTarget target(makeHistoryContext(merge, payload, &history));
+    SceneTransformOwnerTarget target(makeHistoryContext(merge, payload, &history));
 
     const PXR_NS::GfVec3d cubeBefore = getTranslate(_cube);
     const PXR_NS::GfVec3d cardBefore = getTranslate(card);
@@ -2265,12 +2232,11 @@ TEST_F(SceneTransformOwnerTest, KeyingADragNamingACardKeysTheCard)
 {
     NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
     ASSERT_TRUE(bool(card));
-    TransformTargetPreference preference(Settings::eViewer3DTransformTargetAlwaysEdit);
     ScenePayload payload;
     SceneTransformPrim prim;
     ASSERT_TRUE(describeNamedPrim(card, "/Card", card, &payload, &prim));
     UndoHistory history;
-    SceneTransformPolicyTarget target(makeHistoryContext(card, payload, &history));
+    SceneTransformOwnerTarget target(makeHistoryContext(card, payload, &history));
     KnobDouble* translate = dynamic_cast<KnobDouble*>(card->getKnobByName(kSceneParamTranslate).get());
     ASSERT_TRUE(translate != NULL);
     EXPECT_FALSE(translate->isAnimated(0));
@@ -2278,6 +2244,74 @@ TEST_F(SceneTransformOwnerTest, KeyingADragNamingACardKeysTheCard)
     EXPECT_TRUE(target.keyTransforms(makeOwnerDrag(prim)));
     EXPECT_TRUE(translate->isAnimated(0));
     EXPECT_EQ(0, translate->getKeyFrameIndex(ViewSpec::current(), 0, 1.));
+}
+
+// The first drag of a prim read from a file inserts a USDEditTransform; the next drag, with that
+// node open and viewed as the drag leaves it, writes the same node instead of adding another.
+TEST_F(SceneTransformOwnerTest, ASecondDragOfAnUnownedPrimReusesTheInsertedEditNode)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.filePath(QString::fromUtf8("thing.usda"));
+    {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write("#usda 1.0\n"
+                   "def Xform \"Thing\"\n"
+                   "{\n"
+                   "    double3 xformOp:translate = (0, 0, 0)\n"
+                   "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                   "}\n");
+    }
+    CreateNodeArgs readArgs(PLUGINID_NATRON_USDREAD, _app->getProject());
+    NodePtr reader = _app->createNode(readArgs);
+    ASSERT_TRUE(bool(reader));
+    KnobFile* fileKnob = dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get());
+    ASSERT_TRUE(fileKnob != NULL);
+    fileKnob->setValue(path.toStdString());
+
+    NodePtr viewed = reader;
+    NodePtr open;
+    ScenePayload shown;
+    SceneTransformOwnerTarget::Context context;
+    context.viewedNode = [&viewed]() {
+        return viewed;
+    };
+    context.openEditNode = [&open]() {
+        return open;
+    };
+    context.shownScene = [&shown]() {
+        return shown;
+    };
+    SceneTransformOwnerTarget target(context);
+
+    SceneTransformPrim prim;
+    ASSERT_TRUE(describeNamedPrim(reader, "/Thing", NodePtr(), &shown, &prim));
+    const NodesList nodesBefore = _app->getProject()->getNodes();
+    EXPECT_TRUE(target.commit(makeOwnerDrag(prim)));
+    const NodesList nodesAfter = _app->getProject()->getNodes();
+    ASSERT_EQ(nodesBefore.size() + 1, nodesAfter.size());
+    NodePtr inserted;
+    for (const NodePtr& node : nodesAfter) {
+        if (std::find(nodesBefore.begin(), nodesBefore.end(), node) == nodesBefore.end()) {
+            inserted = node;
+        }
+    }
+    ASSERT_TRUE(bool(inserted));
+    ASSERT_EQ(std::string(PLUGINID_NATRON_USDEDITTRANSFORM), inserted->getPluginID());
+    EXPECT_EQ(reader, inserted->getInput(0));
+    expectTranslate(kOwnerDragMove, inserted);
+
+    viewed = inserted;
+    open = inserted;
+    shown = ScenePayload();
+    ASSERT_TRUE(describeNamedPrim(inserted, "/Thing", NodePtr(), &shown, &prim));
+    EXPECT_TRUE(target.commit(makeOwnerDrag(prim)));
+    EXPECT_EQ(nodesAfter.size(), _app->getProject()->getNodes().size());
+    expectTranslate(kOwnerDragMove * 2., inserted);
+    KnobString* pattern = dynamic_cast<KnobString*>(inserted->getKnobByName(kUSDEditTransformParamPrimPattern).get());
+    ASSERT_TRUE(pattern != NULL);
+    EXPECT_EQ(std::string("/Thing"), pattern->getValue());
 }
 
 namespace {

@@ -487,7 +487,7 @@ TEST_F(GeoTransformHandlesTest, ASelectedPrimitiveUpstreamOffersItsScaleBoxesAnd
 
     ASSERT_EQ(primitive, findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0.));
     EXPECT_EQ(primitive, findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0., SceneTransform::eToolScale));
-    // With no part for the tool, the preference places the drag, as for an unselected node.
+    // With no part for the tool, the drag goes to the targeted components, as for an unselected node.
     EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0., SceneTransform::eToolTranslate)));
     EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0., SceneTransform::eToolRotate)));
     GeoNodeHandle handle;

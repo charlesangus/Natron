@@ -2069,7 +2069,7 @@ ViewerTab::createSceneViewport()
         _imp->sceneViewport->setSelectionActions(actions);
     }
     {
-        SceneTransformPolicyTarget::Context context;
+        SceneTransformOwnerTarget::Context context;
         context.viewedNode = [this]() -> NodePtr {
             return getSceneViewedNode();
         };
@@ -2085,7 +2085,7 @@ ViewerTab::createSceneViewport()
 
             return gui ? gui->getUndoHistory() : nullptr;
         };
-        _imp->sceneViewport->setTransformTarget(std::make_shared<SceneTransformPolicyTarget>(context));
+        _imp->sceneViewport->setTransformTarget(std::make_shared<SceneTransformOwnerTarget>(context));
     }
     _imp->sceneViewport->setCameraNodeProvider([this](const std::string& primPath) -> NodePtr {
         std::set<Node*> visited;

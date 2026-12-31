@@ -13968,7 +13968,6 @@ struct GeoHandleResolution {
     bool valid = false;
     bool geometryContext = false;
     int tool = 0;
-    int policy = 0;
     double frame = 0.;
     NodeWPtr viewed;
     U64 viewedMarks = 0;
@@ -13987,7 +13986,6 @@ struct GeoHandleResolution {
     GeoNodeHandle handle;
     std::vector<GeoHandleKnobValue> recentre;
     bool creates = false;
-    QString problem;
 };
 
 // How the nodes selected in the node graph last resolved against the viewed scene, and what that
@@ -16598,13 +16596,12 @@ struct SceneViewport::Implementation {
     NodeWPtr optionsNode;
     std::vector<QMetaObject::Connection> optionConnections;
     // The geometry node handle shown: its node (the viewed node while dragging creates a
-    // GeoTransform), the handle, and the last reason none is shown, told once.
+    // GeoTransform) and the handle.
     NodeWPtr geoHandleNode;
     GeoNodeHandle geoHandle;
     // The pivot move that puts geoHandle on the picked components, written with a drag of it.
     std::vector<GeoHandleKnobValue> geoHandleRecentre;
     bool geoHandleCreates = false;
-    QString geoHandleProblem;
     GeoHandleResolution geoHandleResolution;
     NodeTargetResolution nodeTargetResolution;
     // The message last shown for a selected node the handles cannot move.
@@ -25349,8 +25346,7 @@ SceneViewport::refreshComponentHandles()
 bool
 SceneViewport::resolveGeoHandle(NodePtr* node,
                                 GeoNodeHandle* handle,
-                                bool* creates,
-                                QString* problem) const
+                                bool* creates) const
 {
     const int tool = _imp->renderer.getTransformTool();
     *creates = false;
@@ -25391,46 +25387,12 @@ SceneViewport::resolveGeoHandle(NodePtr* node,
     }
     const GeoDetailConstPtr detail = shownDetail();
     const GeoComponentSelection& selection = _imp->geoTarget;
-    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    const Settings::Viewer3DTransformTargetEnum policy = settings ? settings->getViewer3DTransformTarget() : Settings::eViewer3DTransformTargetOwner;
-
-    bool reuse = true;
-    switch (policy) {
-    case Settings::eViewer3DTransformTargetOwner:
-        *node = findGeoHandleOwner(viewed, detail.get(), selection);
-        if (*node) {
-            return handleOf(*node, handle);
-        }
-        // Nothing transforms exactly the target yet, so the release inserts a GeoTransform.
-        reuse = false;
-        break;
-    case Settings::eViewer3DTransformTargetOpenEdit:
-        *node = getHandleNode();
-        if (!handleOf(*node, handle)) {
-            *problem = tr("Nothing to move: open the panel of a geometry node with handles");
-
-            return false;
-        }
-
-        return true;
-    case Settings::eViewer3DTransformTargetAlwaysEdit:
-        break;
+    *node = findGeoHandleOwner(viewed, detail.get(), selection);
+    if (*node) {
+        return handleOf(*node, handle);
     }
-    // The GeoTransform whose panel is open (as the drag that made one leaves it), else the viewed
-    // one, is edited when it is enabled and its group is exactly the selection; otherwise a new
-    // one is made on release, its pivot at the centre of what it moves.
-    for (const NodePtr& candidate : { getHandleNode(), viewed }) {
-        if (!reuse || !candidate || (candidate->getPluginID() != PLUGINID_NATRON_GEOTRANSFORM) || candidate->isNodeDisabled()) {
-            continue;
-        }
-        KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kGeoTransformParamGroup));
-        const bool emptyGroup = !group || QString::fromStdString(group->getValue()).trimmed().isEmpty();
-        if ((emptyGroup ? selection.empty() : geoTransformGroupMatches(candidate, detail.get(), selection)) && handleOf(candidate, handle)) {
-            *node = candidate;
-
-            return true;
-        }
-    }
+    // Nothing transforms exactly the target yet, so the release inserts a GeoTransform, its pivot
+    // at the centre of what it moves.
     std::array<double, 3> centre = { 0., 0., 0. };
     if (detail) {
         GeoComponentSelection whole = selection;
@@ -25471,7 +25433,6 @@ SceneViewport::refreshGeoHandles()
         // Picked components of a viewed GeoEdit drag with their own handles, which win.
         _imp->renderer.clearGeoHandles();
         _imp->geoHandleNode.reset();
-        _imp->geoHandleProblem.clear();
         syncTransformChoices();
 
         return;
@@ -25482,8 +25443,6 @@ SceneViewport::refreshGeoHandles()
     const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     const NodePtr open = getHandleNode();
     const GeoDetailConstPtr detail = shownDetail();
-    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    const int policy = settings ? (int)settings->getViewer3DTransformTarget() : (int)Settings::eViewer3DTransformTargetOwner;
     const int tool = _imp->renderer.getTransformTool();
     const int pivot = _imp->renderer.getTransformPivot();
     const int space = _imp->renderer.getTransformSpace();
@@ -25497,7 +25456,7 @@ SceneViewport::refreshGeoHandles()
         selectedMarks.push_back(selectedNodes[i] ? selectedNodes[i]->getHashMarkCount() : 0);
         sameSelected = sameSelected && (cached.selected[i].lock() == selectedNodes[i]);
     }
-    const bool upToDate = cached.valid && sameSelected && (cached.selectedMarks == selectedMarks) && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool) && (cached.policy == policy)
+    const bool upToDate = cached.valid && sameSelected && (cached.selectedMarks == selectedMarks) && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool)
         && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
         && (cached.open.lock() == open) && (cached.openMarks == openMarks) && (cached.detail == detail)
         && (cached.pickMode == _imp->geoPickMode) && (cached.targeted == _imp->geoTargetActive) && (cached.selection == _imp->geoTarget) && (cached.pivot == pivot)
@@ -25507,8 +25466,7 @@ SceneViewport::refreshGeoHandles()
         cached.handle = GeoNodeHandle();
         cached.recentre.clear();
         cached.creates = false;
-        cached.problem.clear();
-        cached.found = resolveGeoHandle(&resolvedNode, &cached.handle, &cached.creates, &cached.problem);
+        cached.found = resolveGeoHandle(&resolvedNode, &cached.handle, &cached.creates);
         const GeoComponentSelection& target = _imp->geoTarget;
         const bool picked = _imp->geoTargetActive && !target.empty();
         std::array<double, 3> centre;
@@ -25536,7 +25494,6 @@ SceneViewport::refreshGeoHandles()
         cached.node = resolvedNode;
         cached.geometryContext = _imp->geometryContext;
         cached.tool = tool;
-        cached.policy = policy;
         cached.frame = _imp->frame;
         cached.viewed = viewed;
         cached.viewedMarks = viewedMarks;
@@ -25555,22 +25512,13 @@ SceneViewport::refreshGeoHandles()
     const NodePtr node = cached.node.lock();
     const GeoNodeHandle& handle = cached.handle;
     const bool creates = cached.creates;
-    const QString problem = cached.problem;
     if (!cached.found) {
         _imp->renderer.clearGeoHandles();
         _imp->geoHandleNode.reset();
         syncTransformChoices();
-        if (problem != _imp->geoHandleProblem) {
-            _imp->geoHandleProblem = problem;
-            if (!problem.isEmpty()) {
-                // This runs from paints; the message's own repaint comes after.
-                QMetaObject::invokeMethod(this, [this, problem]() { showTransformMessage(problem); }, Qt::QueuedConnection);
-            }
-        }
 
         return;
     }
-    _imp->geoHandleProblem.clear();
     std::array<bool, 13> readOnly {};
     const bool pivotMode = _imp->renderer.isTransformPivotMode();
     for (int part = 0; part < GeoNodeHandle::kNumParts; ++part) {

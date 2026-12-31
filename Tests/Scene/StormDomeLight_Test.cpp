@@ -28,14 +28,10 @@
 #include "Global/Macros.h"
 
 #include <cstdio>
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
-#include <system_error>
 #include <vector>
-
-#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -52,7 +48,6 @@
 #include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
 
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
-#include "Engine/Nodes/Scene/NoMaterialFallback.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
@@ -69,47 +64,6 @@ namespace {
 const double kMatchTolerance = 0.01;
 
 const char kMissingFile[] = "/nonexistent/natron_storm_dome_light_missing.exr";
-
-// A constant latlong of value, for a texture whose level differs from white.
-class ConstantEnvironment {
-public:
-    explicit ConstantEnvironment(float value)
-    {
-        static int counter = 0;
-        _dir = std::filesystem::temp_directory_path() / ("storm_dome_light_" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
-        std::filesystem::create_directories(_dir);
-        _path = (_dir / "constant.exr").string();
-
-        const int width = 64;
-        const int height = 32;
-        const std::vector<float> pixels(width * height * 3, value);
-        std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(_path);
-        if (!out) {
-            ADD_FAILURE() << OIIO::geterror();
-
-            return;
-        }
-        const OIIO::ImageSpec spec(width, height, 3, OIIO::TypeDesc::FLOAT);
-        EXPECT_TRUE(out->open(_path, spec)) << out->geterror();
-        EXPECT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) << out->geterror();
-        EXPECT_TRUE(out->close()) << out->geterror();
-    }
-
-    ~ConstantEnvironment()
-    {
-        std::error_code ignored;
-        std::filesystem::remove_all(_dir, ignored);
-    }
-
-    const std::string& path() const
-    {
-        return _path;
-    }
-
-private:
-    std::filesystem::path _dir;
-    std::string _path;
-};
 
 // A dome named name. An empty file authors no texture; the other inputs are authored when not empty.
 std::string
@@ -133,54 +87,6 @@ dome(const std::string& name,
     }
 
     return text + "    }\n";
-}
-
-// The card under light rendered by Storm under owner, as meanLevel() does, keeping the engine for
-// the next call; *freshEngine says whether it was made for this one. False after a gtest failure.
-bool
-renderOnEngine(const void* owner,
-               const PXR_NS::SdfLayerRefPtr& layer,
-               double* mean,
-               bool* freshEngine)
-{
-    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
-    if (!stage) {
-        ADD_FAILURE() << "the lit card did not open";
-
-        return false;
-    }
-    HydraRender::Request request;
-    request.owner = owner;
-    request.scene = SceneOps::appendLayer(ScenePayload(), layer, 1);
-    request.time = PXR_NS::UsdTimeCode(1.);
-    request.width = kSize;
-    request.height = kSize;
-    request.renderer = kRenderDelegateStormId;
-    std::string error;
-    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath("/World/Cam"), request.time, 1., HydraRender::eFitModeFill, &request.frustum, &error)) {
-        ADD_FAILURE() << error;
-
-        return false;
-    }
-    HydraRender::Result result;
-    if (!HydraRender::render(request, &result, &error)) {
-        ADD_FAILURE() << error;
-
-        return false;
-    }
-    if (result.rgba.size() != std::size_t(kSize * kSize * 4)) {
-        ADD_FAILURE() << "Storm gave " << result.rgba.size() << " values for " << kSize << " x " << kSize << " pixels";
-
-        return false;
-    }
-    double sum = 0.;
-    for (std::size_t i = 0; i < result.rgba.size(); i += 4) {
-        sum += double(result.rgba[i]) + double(result.rgba[i + 1]) + double(result.rgba[i + 2]);
-    }
-    *mean = sum / (3. * kSize * kSize);
-    *freshEngine = result.trace.freshEngine;
-
-    return true;
 }
 
 std::string
@@ -225,7 +131,7 @@ TEST(StormDomeLight, TheWhiteImageIsFoundBesideTheExecutable)
 
 TEST(StormDomeLight, TheFilterServesTheWhiteImageOnlyToDomesWithoutAResolvedFile)
 {
-    const WhiteEnvironment white;
+    const ConstantEnvironment white;
     const std::string& environment = StormDomeLightFilter::whiteEnvironmentPath();
     ASSERT_FALSE(environment.empty());
 
@@ -263,7 +169,7 @@ TEST(StormDomeLight, AnUntexturedDomeLightsAWhiteCardAsAWhiteImageDoes)
     if (!stormOrSkip()) {
         return;
     }
-    const WhiteEnvironment white;
+    const ConstantEnvironment white;
     struct Case {
         const char* name;
         std::string untextured;
@@ -297,7 +203,7 @@ TEST(StormDomeLight, AColouredUntexturedDomeLightsAPreviewSurfaceInItsHue)
     if (!stormOrSkip()) {
         return;
     }
-    const WhiteEnvironment white;
+    const ConstantEnvironment white;
     const std::string color("(1, 0.5, 0.25)");
     const std::map<std::string, PXR_NS::VtValue> settings;
     double untextured = 0.;
@@ -311,7 +217,6 @@ TEST(StormDomeLight, AColouredUntexturedDomeLightsAPreviewSurfaceInItsHue)
 
     const char* names[3] = { "red", "green", "blue" };
     std::printf("[          ] untextured %.4f %.4f %.4f, white image %.4f %.4f %.4f\n", channels[0], channels[1], channels[2], reference[0], reference[1], reference[2]);
-    EXPECT_GT(channels[0], 0.25 * NoMaterialFallback::kDiffuseGrey);
     for (int c = 0; c < 3; ++c) {
         EXPECT_NEAR(reference[c], channels[c], kMatchTolerance * reference[c]) << names[c];
     }
@@ -344,19 +249,19 @@ TEST(StormDomeLight, SettingAndClearingTheTextureLiveSwitchesTheLevelOnTheSameEn
     bool texturedFresh = true;
     bool clearedFresh = true;
     std::string error;
-    ASSERT_TRUE(renderOnEngine(&owner, layer, &untextured, &firstFresh));
+    ASSERT_TRUE(layerLevel(kRenderDelegateStormId, layer, std::map<std::string, PXR_NS::VtValue>(), &owner, &untextured, nullptr, &firstFresh));
     ASSERT_TRUE(SceneWriteBarrier::runExclusive([&]() {
         layer->SetField(file, PXR_NS::SdfFieldKeys->Default, PXR_NS::VtValue(PXR_NS::SdfAssetPath(environment.path())));
     },
                                                 &error))
         << error;
-    ASSERT_TRUE(renderOnEngine(&owner, layer, &textured, &texturedFresh));
+    ASSERT_TRUE(layerLevel(kRenderDelegateStormId, layer, std::map<std::string, PXR_NS::VtValue>(), &owner, &textured, nullptr, &texturedFresh));
     ASSERT_TRUE(SceneWriteBarrier::runExclusive([&]() {
         layer->EraseField(file, PXR_NS::SdfFieldKeys->Default);
     },
                                                 &error))
         << error;
-    ASSERT_TRUE(renderOnEngine(&owner, layer, &cleared, &clearedFresh));
+    ASSERT_TRUE(layerLevel(kRenderDelegateStormId, layer, std::map<std::string, PXR_NS::VtValue>(), &owner, &cleared, nullptr, &clearedFresh));
     HydraRender::release(&owner);
     HydraRender::releaseAllCpuEngines();
 

@@ -41,6 +41,8 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usd/sdf/assetPath.h>
 
+#include <QtCore/QtGlobal>
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
@@ -201,6 +203,9 @@ registerForStorm()
 {
     static std::once_flag once;
     std::call_once(once, []() {
+        if (whiteEnvironmentPath().empty()) {
+            qWarning("Resources/storm/whiteDome.hdr is missing beside the executable: Storm renders dome lights without a texture file black.");
+        }
         HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
             kStormDisplayName,
             [](const std::string& /*renderInstanceId*/, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& /*args*/) -> HdSceneIndexBaseRefPtr {

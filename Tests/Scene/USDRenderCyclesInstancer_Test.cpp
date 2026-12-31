@@ -37,6 +37,7 @@
 
 #include <QString>
 
+#include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/cube.h>
 
 #include "BaseTest.h"
@@ -336,6 +337,179 @@ expectCopiesAt(const HydraRender::Request& request,
     EXPECT_EQ(0, nearOrigin);
     EXPECT_EQ(0, strays);
 }
+
+const char* const kColourInstancerPath = "/World/Instancer";
+const char* const kColourPrototypePath = "/World/Instancer/Prototypes/Proto";
+const U64 kAddedPointsLayerHash = 0x4d31303931ull;
+const U64 kColourRemovedLayerHash = 0x4d31303932ull;
+
+enum PrototypeKind {
+    ePrototypeCube,
+    ePrototypeCurve,
+    ePrototypePoint
+};
+
+enum CopyColour {
+    eCopyColourYellow,
+    eCopyColourGrey
+};
+
+// Points at least 2.5 units apart, well clear of the window's edges.
+std::vector<PXR_NS::GfVec3f>
+sixPoints()
+{
+    return { PXR_NS::GfVec3f(-3.f, 2.5f, 0.f), PXR_NS::GfVec3f(0.f, 2.5f, 0.f), PXR_NS::GfVec3f(3.f, 2.5f, 0.f),
+             PXR_NS::GfVec3f(-3.f, -2.5f, 0.f), PXR_NS::GfVec3f(0.f, -2.5f, 0.f), PXR_NS::GfVec3f(3.f, -2.5f, 0.f) };
+}
+
+std::vector<PXR_NS::GfVec3f>
+eightPoints()
+{
+    std::vector<PXR_NS::GfVec3f> points = sixPoints();
+    points.push_back(PXR_NS::GfVec3f(-1.5f, 0.f, 0.f));
+    points.push_back(PXR_NS::GfVec3f(1.5f, 0.f, 0.f));
+
+    return points;
+}
+
+// A prototype about a unit across at its origin, with a constant yellow displayColor.
+bool
+definePrototype(const PXR_NS::UsdStageRefPtr& stage,
+                PrototypeKind kind)
+{
+    const PXR_NS::SdfPath path(kColourPrototypePath);
+    PXR_NS::UsdGeomGprim gprim;
+    if (kind == ePrototypeCube) {
+        PXR_NS::UsdGeomCube cube = PXR_NS::UsdGeomCube::Define(stage, path);
+        cube.CreateSizeAttr(PXR_NS::VtValue(1.));
+        gprim = cube;
+    } else if (kind == ePrototypeCurve) {
+        PXR_NS::UsdGeomBasisCurves curves = PXR_NS::UsdGeomBasisCurves::Define(stage, path);
+        curves.CreateTypeAttr(PXR_NS::VtValue(PXR_NS::UsdGeomTokens->linear));
+        curves.CreateCurveVertexCountsAttr(PXR_NS::VtValue(PXR_NS::VtIntArray(1, 4)));
+        PXR_NS::VtVec3fArray points;
+        for (float x : { -0.6f, -0.2f, 0.2f, 0.6f }) {
+            points.push_back(PXR_NS::GfVec3f(x, 0.f, 0.f));
+        }
+        curves.CreatePointsAttr(PXR_NS::VtValue(points));
+        curves.CreateWidthsAttr(PXR_NS::VtValue(PXR_NS::VtFloatArray(1, 0.6f)));
+        curves.SetWidthsInterpolation(PXR_NS::UsdGeomTokens->constant);
+        gprim = curves;
+    } else {
+        PXR_NS::UsdGeomPoints points = PXR_NS::UsdGeomPoints::Define(stage, path);
+        points.CreatePointsAttr(PXR_NS::VtValue(PXR_NS::VtVec3fArray(1, PXR_NS::GfVec3f(0.f))));
+        points.CreateWidthsAttr(PXR_NS::VtValue(PXR_NS::VtFloatArray(1, 1.f)));
+        gprim = points;
+    }
+    if (!gprim) {
+        return false;
+    }
+    gprim.CreateDisplayColorAttr(PXR_NS::VtValue(PXR_NS::VtVec3fArray(1, PXR_NS::GfVec3f(1.f, 1.f, 0.f))));
+
+    return true;
+}
+
+// An instancer with one copy of a prototype of kind on each point.
+PXR_NS::SdfLayerRefPtr
+colourInstancerLayer(PrototypeKind kind,
+                     const std::vector<PXR_NS::GfVec3f>& points)
+{
+    const PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("instancer");
+    if (!layer) {
+        return layer;
+    }
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    PXR_NS::UsdGeomPointInstancer instancer = PXR_NS::UsdGeomPointInstancer::Define(stage, PXR_NS::SdfPath(kColourInstancerPath));
+    if (!instancer || !definePrototype(stage, kind)) {
+        return PXR_NS::SdfLayerRefPtr();
+    }
+    instancer.CreatePrototypesRel().SetTargets({ PXR_NS::SdfPath(kColourPrototypePath) });
+    setPoints(instancer, points, std::vector<PXR_NS::GfVec3f>(points.size(), PXR_NS::GfVec3f(1.f)), {});
+
+    return layer;
+}
+
+// An edit over colourInstancerLayer() that puts the copies on points and, if blockColour, blocks
+// the prototype's displayColor.
+PXR_NS::SdfLayerRefPtr
+colourEditLayer(const std::vector<PXR_NS::GfVec3f>& points,
+                bool blockColour)
+{
+    const PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("edit");
+    if (!layer) {
+        return layer;
+    }
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    PXR_NS::UsdGeomPointInstancer instancer(stage->OverridePrim(PXR_NS::SdfPath(kColourInstancerPath)));
+    setPoints(instancer, points, std::vector<PXR_NS::GfVec3f>(points.size(), PXR_NS::GfVec3f(1.f)), {});
+    if (blockColour) {
+        const PXR_NS::UsdPrim prototype = stage->OverridePrim(PXR_NS::SdfPath(kColourPrototypePath));
+        prototype.CreateAttribute(PXR_NS::UsdGeomTokens->primvarsDisplayColor, PXR_NS::SdfValueTypeNames->Color3fArray).Block();
+    }
+
+    return layer;
+}
+
+// The mean colour of the 3 x 3 pixels about pixel, and whether all of them are covered.
+bool
+colourAt(const HydraRender::Result& result,
+         const PXR_NS::GfVec2d& pixel,
+         PXR_NS::GfVec3d* colour)
+{
+    *colour = PXR_NS::GfVec3d(0.);
+    bool covered = true;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            const PXR_NS::GfVec2d p(pixel[0] + dx, pixel[1] + dy);
+            const std::size_t i = pixelAt(p) * 4;
+            *colour += PXR_NS::GfVec3d(result.rgba[i], result.rgba[i + 1], result.rgba[i + 2]) / 9.;
+            covered = covered && coveredAt(result, p);
+        }
+    }
+
+    return covered;
+}
+
+/**
+ * Every copy, centred on its point, is lit and shows colour. Under Cycles' grey world a diffuse
+ * yellow keeps no blue at all and a grey stays neutral whatever the sampling noise, so the checks
+ * hold to ratios of the channels.
+ **/
+void
+expectCopiesColoured(const HydraRender::Request& request,
+                     const HydraRender::Result& result,
+                     const std::vector<PXR_NS::GfVec3f>& points,
+                     CopyColour colour)
+{
+    ASSERT_EQ((std::size_t)kSize * (std::size_t)kSize * 4, result.rgba.size());
+    for (const PXR_NS::GfVec3f& point : points) {
+        SCOPED_TRACE("copy at " + std::to_string(point[0]) + ", " + std::to_string(point[1]));
+        PXR_NS::GfVec3d c;
+        ASSERT_TRUE(colourAt(result, project(request, PXR_NS::GfVec3d(point)), &c));
+        ASSERT_GT(c[0], 0.02) << c[0] << ", " << c[1] << ", " << c[2];
+        EXPECT_NEAR(1., c[1] / c[0], 0.05) << c[0] << ", " << c[1] << ", " << c[2];
+        if (colour == eCopyColourYellow) {
+            EXPECT_LT(c[2], 0.05 * c[0]) << c[0] << ", " << c[1] << ", " << c[2];
+        } else {
+            EXPECT_NEAR(1., c[2] / c[0], 0.05) << c[0] << ", " << c[1] << ", " << c[2];
+        }
+    }
+}
+
+// Six copies of a prototype of kind with a constant yellow displayColor all render yellow.
+void
+expectSixYellowCopies(PrototypeKind kind)
+{
+    const PXR_NS::SdfLayerRefPtr layer = colourInstancerLayer(kind, sixPoints());
+    ASSERT_TRUE(layer != nullptr);
+    const ScenePayload geometry = SceneOps::appendLayer(ScenePayload(), layer, kInstancerLayerHash);
+    const int owner = 0;
+    HydraRender::Request request;
+    HydraRender::Result result;
+    ASSERT_TRUE(renderWithCamera(geometry, &owner, &request, &result));
+    HydraRender::release(&owner);
+    expectCopiesColoured(request, result, sixPoints(), eCopyColourYellow);
+}
 } // anonymous namespace
 
 class USDRenderCyclesInstancerTest
@@ -555,4 +729,60 @@ TEST_F(USDRenderCyclesInstancerTest, PackedCopiesToPointsLandOnTheirPoints)
     }
     expectCopiesAt(request, result, copies);
     HydraRender::release(&owner);
+}
+
+// A constant displayColor on the prototype reaches every copy, not only the first; copies added
+// on the live engine take it too, and blocking it there turns every copy back to the default grey.
+TEST_F(USDRenderCyclesInstancerTest, ConstantDisplayColourReachesEveryCopy)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const PXR_NS::SdfLayerRefPtr layer = colourInstancerLayer(ePrototypeCube, sixPoints());
+    const PXR_NS::SdfLayerRefPtr added = colourEditLayer(eightPoints(), false);
+    const PXR_NS::SdfLayerRefPtr removed = colourEditLayer(eightPoints(), true);
+    ASSERT_TRUE(layer != nullptr);
+    ASSERT_TRUE(added != nullptr);
+    ASSERT_TRUE(removed != nullptr);
+    const ScenePayload six = SceneOps::appendLayer(ScenePayload(), layer, kInstancerLayerHash);
+    const ScenePayload eight = SceneOps::appendLayer(six, added, kAddedPointsLayerHash);
+    const ScenePayload grey = SceneOps::appendLayer(six, removed, kColourRemovedLayerHash);
+
+    const int owner = 0;
+    HydraRender::Request sixRequest, eightRequest, greyRequest;
+    HydraRender::Result sixResult, eightResult, greyResult;
+    const bool rendered = renderWithCamera(six, &owner, &sixRequest, &sixResult) && renderWithCamera(eight, &owner, &eightRequest, &eightResult) && renderWithCamera(grey, &owner, &greyRequest, &greyResult);
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered);
+
+    {
+        SCOPED_TRACE("six copies");
+        expectCopiesColoured(sixRequest, sixResult, sixPoints(), eCopyColourYellow);
+    }
+    {
+        SCOPED_TRACE("two copies added");
+        EXPECT_FALSE(eightResult.trace.freshEngine);
+        expectCopiesColoured(eightRequest, eightResult, eightPoints(), eCopyColourYellow);
+    }
+    {
+        SCOPED_TRACE("colour blocked");
+        EXPECT_FALSE(greyResult.trace.freshEngine);
+        expectCopiesColoured(greyRequest, greyResult, eightPoints(), eCopyColourGrey);
+    }
+}
+
+TEST_F(USDRenderCyclesInstancerTest, ConstantDisplayColourReachesEveryCurveCopy)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectSixYellowCopies(ePrototypeCurve);
+}
+
+TEST_F(USDRenderCyclesInstancerTest, ConstantDisplayColourReachesEveryPointCopy)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectSixYellowCopies(ePrototypePoint);
 }

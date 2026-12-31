@@ -47,8 +47,11 @@
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/stringUtils.h>
 
+#include <tbb/parallel_for.h>
+
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityMesh.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -133,6 +136,53 @@ kernelBinding(const UtilityScene::Geometry& geometry,
     const bool perPoint = geometry.kind == UtilityScene::eGeometryPoints && binding == UtilityScene::eColorBindingVertex;
 
     return static_cast<std::uint32_t>(perPoint ? UtilityScene::eColorBindingTriangle : binding);
+}
+
+// Whether the geometry's texture coordinates are what the kernels read, which its tangents follow.
+bool
+stFitsGeometry(const UtilityScene::Geometry& geometry)
+{
+    return geometry.kind != UtilityScene::eGeometryPoints && geometry.hasSt && valuesFitBinding(geometry.stBinding, geometry.st.size(), geometry.triangles);
+}
+
+bool
+normalsFitGeometry(const UtilityScene::Geometry& geometry)
+{
+    return geometry.kind != UtilityScene::eGeometryPoints && !geometry.normals.empty() && valuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
+}
+
+// The geometry's tangents at each of its point steps, none without texture coordinates. A geometry whose normals the
+// kernels do not read shades faceted, and its tangents follow its triangles' own normals.
+std::vector<VtVec4fArray>
+geometryTangents(const UtilityScene::Geometry& geometry)
+{
+    if (!stFitsGeometry(geometry)) {
+        return std::vector<VtVec4fArray>();
+    }
+
+    const bool withNormals = normalsFitGeometry(geometry);
+    const std::size_t steps = std::max<std::size_t>(1, geometry.pointSteps.size());
+    std::vector<VtVec4fArray> tangents;
+    UtilityTangentSource source;
+
+    source.triangles = geometry.triangles;
+    source.normalBinding = geometry.normalBinding;
+    source.st = geometry.st;
+    source.stBinding = geometry.stBinding;
+    tangents.reserve(steps);
+    for (std::size_t step = 0; step < steps; ++step) {
+        source.points = geometry.pointSteps.empty() ? geometry.points : geometry.pointSteps[step];
+        source.normals = !withNormals ? VtVec3fArray() : (step < geometry.normalSteps.size() ? geometry.normalSteps[step] : geometry.normals);
+
+        VtVec4fArray made = utilityMikkTangents(source);
+
+        if (made.size() != geometry.triangles.size() * 3) {
+            return std::vector<VtVec4fArray>();
+        }
+        tangents.push_back(std::move(made));
+    }
+
+    return tangents;
 }
 
 void
@@ -951,6 +1001,60 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
 }
 
 bool
+WavefrontShadeTables::updateTangents(const UtilityScene::Snapshot& snapshot,
+                                     const std::atomic<bool>* stop)
+{
+    std::map<UtilityScene::GeometryId, TangentSteps> kept;
+    struct Pending {
+        UtilityScene::GeometryId id;
+        const UtilityScene::Geometry* geometry;
+        TangentSteps* tangents;
+    };
+    std::vector<Pending> pending;
+
+    for (const auto& entry : snapshot.geometries) {
+        const UtilityScene::Geometry& geometry = entry.second;
+
+        if (!stFitsGeometry(geometry)) {
+            continue;
+        }
+
+        const auto previous = _tangentSteps.find(entry.first);
+        TangentSteps& tangents = kept[entry.first];
+
+        if (previous != _tangentSteps.end() && previous->second.topologyVersion == geometry.topologyVersion
+            && previous->second.pointsVersion == geometry.pointsVersion && previous->second.normalsVersion == geometry.normalsVersion
+            && previous->second.stVersion == geometry.stVersion) {
+            tangents = std::move(previous->second);
+            continue;
+        }
+        tangents.topologyVersion = geometry.topologyVersion;
+        tangents.pointsVersion = geometry.pointsVersion;
+        tangents.normalsVersion = geometry.normalsVersion;
+        tangents.stVersion = geometry.stVersion;
+        pending.push_back(Pending { entry.first, &geometry, &tangents });
+    }
+    // One mesh's tangents cannot be stopped partway, so a stop is looked at between meshes; the meshes done are kept.
+    std::vector<char> done(pending.size(), 0);
+
+    tbb::parallel_for(std::size_t(0), pending.size(), [&](std::size_t i) {
+        if (stop && stop->load(std::memory_order_relaxed)) {
+            return;
+        }
+        pending[i].tangents->steps = geometryTangents(*pending[i].geometry);
+        done[i] = 1;
+    });
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+        if (!done[i]) {
+            kept.erase(pending[i].id);
+        }
+    }
+    _tangentSteps.swap(kept);
+
+    return !(stop && stop->load(std::memory_order_relaxed));
+}
+
+bool
 WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
                              const std::atomic<bool>* stop)
 {
@@ -976,6 +1080,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
     std::vector<GfVec2f> previousSts;
     std::vector<GfVec4f> previousNormals;
     std::vector<GfVec4f> previousPrimvars;
+    std::vector<GfVec4f> previousTangents;
 
     _synced = false;
     if (!updateMaterials(snapshot, stop)) {
@@ -988,7 +1093,11 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         std::size_t stTotal = 0;
         std::size_t normalTotal = 0;
         std::size_t primvarTotal = 0;
+        std::size_t tangentTotal = 0;
 
+        if (!updateTangents(snapshot, stop)) {
+            return false;
+        }
         for (const auto& entry : snapshot.geometries) {
             const UtilityScene::Geometry& geometry = entry.second;
 
@@ -998,6 +1107,9 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             stTotal += geometry.st.size();
             normalTotal += geometry.normals.size() * std::max<std::size_t>(1, geometry.normalSteps.size());
             primvarTotal += geometry.hasAovPrimvar ? geometry.aovPrimvar.size() : 0;
+            const auto tangents = _tangentSteps.find(entry.first);
+
+            tangentTotal += tangents == _tangentSteps.end() ? 0 : geometry.triangles.size() * 3 * tangents->second.steps.size();
         }
         // Bumped now so that a copy a stop cuts short is never taken for the one before it.
         keptGeometryData = _geometryDataVersion++;
@@ -1007,18 +1119,21 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         previousSts.swap(_sts);
         previousNormals.swap(_normals);
         previousPrimvars.swap(_primvars);
+        previousTangents.swap(_tangents);
         _colors.clear();
         _triangles.clear();
         _points.clear();
         _sts.clear();
         _normals.clear();
         _primvars.clear();
+        _tangents.clear();
         _colors.reserve(colorTotal);
         _triangles.reserve(triangleTotal);
         _points.reserve(pointTotal);
         _sts.reserve(stTotal);
         _normals.reserve(normalTotal);
         _primvars.reserve(primvarTotal);
+        _tangents.reserve(tangentTotal);
     }
     _geometries.clear();
     _geometries.reserve(snapshot.geometries.size());
@@ -1031,6 +1146,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
     std::uint32_t stOffset = 0;
     std::uint32_t normalOffset = 0;
     std::uint32_t primvarOffset = 0;
+    std::uint32_t tangentOffset = 0;
 
     for (const auto& entry : snapshot.geometries) {
         if (stop && stop->load(std::memory_order_relaxed)) {
@@ -1040,10 +1156,10 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         const UtilityScene::Geometry& geometry = entry.second;
         const bool isPoints = geometry.kind == UtilityScene::eGeometryPoints;
         const bool fits = valuesFitGeometry(geometry, geometry.colorBinding, geometry.colors.size());
-        const bool stFits = !isPoints && geometry.hasSt && valuesFitBinding(geometry.stBinding, geometry.st.size(), geometry.triangles);
+        const bool stFits = stFitsGeometry(geometry);
         const std::uint32_t colorCount = fits ? static_cast<std::uint32_t>(geometry.colors.size()) : 1;
         const std::uint32_t stCount = stFits ? static_cast<std::uint32_t>(geometry.st.size()) : 0;
-        const bool normalsFit = !isPoints && !geometry.normals.empty() && valuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
+        const bool normalsFit = normalsFitGeometry(geometry);
         const std::uint32_t normalCount = normalsFit ? static_cast<std::uint32_t>(geometry.normals.size()) : 0;
         const bool primvarFits = geometry.hasAovPrimvar && !geometry.aovPrimvar.empty() && valuesFitGeometry(geometry, geometry.aovPrimvarBinding, geometry.aovPrimvar.size());
         const std::uint32_t primvarCount = primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvar.size()) : 0;
@@ -1052,6 +1168,9 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         const std::uint32_t pointSteps = static_cast<std::uint32_t>(std::max<std::size_t>(1, geometry.pointSteps.size()));
         const std::uint32_t normalSteps = normalsFit ? static_cast<std::uint32_t>(std::max<std::size_t>(1, geometry.normalSteps.size())) : 1u;
         const auto material = geometry.materialId.IsEmpty() ? _materialIndices.end() : _materialIndices.find(geometry.materialId);
+        const auto tangents = _tangentSteps.find(entry.first);
+        const std::vector<VtVec4fArray>* tangentSteps = (tangents == _tangentSteps.end() || tangents->second.steps.empty()) ? nullptr : &tangents->second.steps;
+        const std::uint32_t tangentCount = tangentSteps ? triangleCount * 3 : 0;
         const KernelGeometryRecord record {
             colorOffset,
             (fits ? kernelBinding(geometry, geometry.colorBinding) : static_cast<std::uint32_t>(UtilityScene::eColorBindingConstant))
@@ -1075,6 +1194,9 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             geometry.cryptoMaterial,
             geometry.cryptoAsset,
             isPoints ? kKernelGeometryPoints : kKernelGeometryTriangles,
+            tangentOffset,
+            tangentSteps ? static_cast<std::uint32_t>(tangentSteps->size()) : 0u,
+            tangentCount,
         };
 
         _geometries.push_back(record);
@@ -1141,6 +1263,11 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
 
                 _primvars.push_back(GfVec4f(value[0], value[1], value[2], 0.f));
             }
+            if (tangentSteps) {
+                for (const VtVec4fArray& step : *tangentSteps) {
+                    _tangents.insert(_tangents.end(), step.cbegin(), step.cend());
+                }
+            }
         }
         colorOffset += colorCount;
         triangleOffset += triangleCount * 3;
@@ -1148,11 +1275,13 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         stOffset += stCount;
         normalOffset += normalCount * normalSteps;
         primvarOffset += primvarCount;
+        tangentOffset += tangentSteps ? tangentCount * static_cast<std::uint32_t>(tangentSteps->size()) : 0u;
     }
     // A stage resync hands Hydra every prim again with new versions but the same data: kept, the device keeps
     // its copy rather than upload it again. Compared by bytes, as == takes -0 for +0.
     if (recopy && sameBytes(_colors, previousColors) && sameBytes(_triangles, previousTriangles) && sameBytes(_points, previousPoints)
-        && sameBytes(_sts, previousSts) && sameBytes(_normals, previousNormals) && sameBytes(_primvars, previousPrimvars)) {
+        && sameBytes(_sts, previousSts) && sameBytes(_normals, previousNormals) && sameBytes(_primvars, previousPrimvars)
+        && sameBytes(_tangents, previousTangents)) {
         _geometryDataVersion = keptGeometryData;
     }
 
@@ -1239,6 +1368,8 @@ WavefrontShadeTables::buffers() const
     buffers.normalCount = _normals.size();
     buffers.primvars = reinterpret_cast<const float*>(_primvars.data());
     buffers.primvarCount = _primvars.size();
+    buffers.tangents = reinterpret_cast<const float*>(_tangents.data());
+    buffers.tangentCount = _tangents.size();
     buffers.lights = _lights.data();
     buffers.lightCount = _lights.size();
     buffers.lightData = _lightData.data();

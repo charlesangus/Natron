@@ -490,6 +490,9 @@ struct KernelGeometryRecord {
     std::uint32_t cryptoMaterial;
     std::uint32_t cryptoAsset;
     std::uint32_t kind;
+    std::uint32_t tangentOffset;
+    std::uint32_t tangentSteps;
+    std::uint32_t tangentStride;
 };
 
 const std::uint32_t kKernelGeometryTriangles = 0;
@@ -560,7 +563,8 @@ enum KernelTableSlot : std::uint32_t {
     eKernelTableInstanceMotion = 11,
     eKernelTableMotionRows = 12,
     eKernelTablePrimvars = 13,
-    eKernelTableCount = 14,
+    eKernelTableTangents = 14,
+    eKernelTableCount = 15,
 };
 
 // kRayArrays in Kernels/UtilityTypes.slang: the float arrays of a ray batch.
@@ -640,6 +644,8 @@ struct KernelShadeBuffers {
     std::size_t normalCount = 0;
     const float* primvars = nullptr; // four per value
     std::size_t primvarCount = 0;
+    const float* tangents = nullptr; // four per triangle corner
+    std::size_t tangentCount = 0;
     // The AOVs of the camera rays, as wavefrontDataAovOffset() and wavefrontLightGroupOffset() lay them out, and
     // the frame's camera as wavefrontCameraRows() lays it out.
     float* aovOut = nullptr;

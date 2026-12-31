@@ -165,7 +165,10 @@ public static const uint kTableInstanceMotion = 11;
 public static const uint kTableMotionRows = 12;
 // The values of the primvar a primvars:<name> AOV shows, GeometryRecord::primvarBinding bound; w is unused.
 public static const uint kTablePrimvars = 13;
-public static const uint kTableCount = 14;
+// Per triangle corner, its MikkTSpace tangent in xyz and its bitangent sign in w, 0 where it has none; see
+// GeometryRecord::tangentSteps.
+public static const uint kTableTangents = 14;
+public static const uint kTableCount = 15;
 
 // UtilityScene::ColorBinding
 public static const uint kColorBindingConstant = 0;
@@ -211,6 +214,11 @@ public struct GeometryRecord
     public uint cryptoMaterial;
     public uint cryptoAsset;
     public uint kind;
+    // A geometry with texture coordinates holds three tangents per triangle at each of tangentSteps times, the
+    // stride apart, as its points move; one without has tangentSteps 0.
+    public uint tangentOffset;
+    public uint tangentSteps;
+    public uint tangentStride;
 };
 
 // GeometryRecord::kind. A points geometry's primitive is a point, its points table entries hold the

@@ -877,7 +877,7 @@ public:
     // On, the tables lay the texels out but never fill them in: buffers() then has no texels, only their count,
     // and whatever reads them builds the table from texelSlots(), mips included. Off by default.
     void setTexelsOnDevice(bool onDevice);
-    // Changes whenever the colours, triangles, points, coordinates or normals do, so device copies of them can be
+    // Changes whenever the colours, triangles, points, coordinates, normals or tangents do, so device copies of them can be
     // kept otherwise.
     std::uint64_t geometryDataVersion() const;
     std::uint32_t lightCount() const;
@@ -903,6 +903,9 @@ public:
 private:
     // Returns false when stop ended it, leaving the texels incomplete.
     bool buildTexels(const std::atomic<bool>* stop);
+    // The tangents of the snapshot's geometries, made for those whose sources changed; false when stop ended it.
+    bool updateTangents(const UtilityScene::Snapshot& snapshot,
+                        const std::atomic<bool>* stop);
 
     struct SourceVersion {
         UtilityScene::GeometryId id;
@@ -952,6 +955,16 @@ private:
     std::vector<PXR_NS::GfVec2f> _sts;
     std::vector<PXR_NS::GfVec4f> _normals;
     std::vector<PXR_NS::GfVec4f> _primvars;
+    std::vector<PXR_NS::GfVec4f> _tangents;
+    // A geometry's tangents at each of its point steps, made again only when what they are made from changes.
+    struct TangentSteps {
+        std::uint64_t topologyVersion = 0;
+        std::uint64_t pointsVersion = 0;
+        std::uint64_t normalsVersion = 0;
+        std::uint64_t stVersion = 0;
+        std::vector<PXR_NS::VtVec4fArray> steps;
+    };
+    std::map<UtilityScene::GeometryId, TangentSteps> _tangentSteps;
     std::vector<SourceVersion> _sources;
     std::vector<KernelLightRecord> _lights;
     // The dome importance tables and IES tables the light records point into.

@@ -208,6 +208,7 @@ tableAddresses(const KernelShadeBuffers& buffers)
     addresses[eKernelTableInstanceMotion] = hostAddress(buffers.instanceMotion);
     addresses[eKernelTableMotionRows] = hostAddress(buffers.motionRows);
     addresses[eKernelTablePrimvars] = hostAddress(buffers.primvars);
+    addresses[eKernelTableTangents] = hostAddress(buffers.tangents);
 
     return addresses;
 }

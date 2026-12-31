@@ -19,6 +19,7 @@ public struct ShadingTables
     public Float4Table instanceTransforms;
     public Float2Table sts;
     public Float4Table normals;
+    public Float4Table tangents;
     public TexelTable texels;
     public UintTable instanceMotion;
     public Float4Table motionRows;
@@ -34,6 +35,7 @@ public ShadingTables shadingTables(StructuredBuffer<uint2> addresses)
     tables.instanceTransforms = Float4Table(addresses[kTableInstanceTransforms]);
     tables.sts = Float2Table(addresses[kTableSts]);
     tables.normals = Float4Table(addresses[kTableNormals]);
+    tables.tangents = Float4Table(addresses[kTableTangents]);
     tables.texels = TexelTable(addresses[kTableTexels]);
     tables.instanceMotion = UintTable(addresses[kTableInstanceMotion]);
     tables.motionRows = Float4Table(addresses[kTableMotionRows]);

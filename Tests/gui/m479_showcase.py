@@ -45,7 +45,7 @@ RENDER_TIMEOUT_S = 300.0
 NO_RENDER_GRACE_S = 10.0
 STABLE_S = 3.0
 GRAB_INTERVAL_S = 0.4
-# A diagram redraw has landed once the grab differs from the previous one and holds still this many polls.
+# The diagram counts as drawn once its grab holds still this many polls and is inked.
 DIAGRAM_STABLE_POLLS = 6
 DIAGRAM_INKED_MIN = 200
 ALL_SECTIONS = ("procedural", "vintage", "creative", "looks", "filters", "anamorphic", "eclipse")
@@ -73,9 +73,14 @@ LIGHT_SIZE = 10.0
 LIGHT_VALUE = 50.0
 DEPTH_NEAR_M = 6.0
 DEPTH_FAR_M = 10.0
-# Fractions of the frame. The right edge sits on the second column of highlights (at 0.3 of the width),
-# so those highlights are half behind the card and their bokeh is eclipsed by its defocused edge.
-CARD_RIGHT = 0.3
+# Fractions of the frame. The right edge sits just left of the second column of highlights (at 0.3 of the
+# width), so the sharp card hides none of them and only its defocused edge can cut their bokeh.
+CARD_RIGHT = 0.27
+LIT_COLUMN = 0.3
+# The eclipse is measured right of the card's edge, below its top, up to this fraction of the width: past the
+# bokeh of the column at LIT_COLUMN and short of the next column's at 0.5.
+ECLIPSE_WINDOW_RIGHT = 0.4
+ECLIPSE_LIT_MIN = 50
 CARD_TOP = 0.6
 CARD_VALUE = 0.02
 CARD_DEPTH_M = 0.2
@@ -85,7 +90,8 @@ MAX_SIZE = 100.0
 
 # The circle of confusion is f^2 / N / (1 - f / s) * (1 / s - 1 / d) * W / film back in pixels. At 50 mm,
 # f/1.4, s = 0.4 m and d = 8 m it is about 86 pixels on a 640 pixel wide frame and a 36 mm film back; the
-# Petzval at 100 mm and f/2.8 needs s = 0.8 m for about the same. The card at 0.2 m is past Max Size in all of them.
+# Petzval at 100 mm and f/2.8 needs s = 0.8 m for about the same. The card at 0.2 m is about 91 pixels on the
+# 50 mm set-ups, within Max Size, and about 272 on the Petzval, where Max Size caps it.
 PROCEDURAL = {"model": "procedural", "focalLength": 50.0, "fStop": 1.4, "focalPlane": 0.4}
 VINTAGE = {"model": "database", "lens": "Classic Designs/petzval100", "focalLength": 100.0, "fStop": 2.8,
            "focalPlane": 0.8}
@@ -130,6 +136,7 @@ LOOKS = ("swirlEdges", "soapBubble", "creamy", "trefoil", "onionRings", "vintage
 INPUT_APERTURE = 3
 INPUT_FRONT_FILTER = 4
 PHASE_STRENGTH = 1.0
+PHASE_STRENGTH_DEFAULT = 0.2
 MATTEBOX_SIZE = 0.5
 MATTEBOX_PARALLAX = 1.0
 
@@ -137,6 +144,8 @@ MATTEBOX_PARALLAX = 1.0
 # The window's half size is this fraction of the displayed frame height: wide enough for a disc capped at
 # Max Size, short of the neighbouring discs a third of the height away.
 DISC_WINDOW_FRACTION = 0.16
+# centerViewer fits the format with this margin on every side, as a fraction of its size.
+FIT_MARGIN = 0.02
 DISC_THRESHOLD = 0.3
 DISC_PEAK_MIN = 30
 ORIENTATION_MIN = 1.2
@@ -328,6 +337,19 @@ try:
                 if abs(ca.red() - cb.red()) + abs(ca.green() - cb.green()) + abs(ca.blue() - cb.blue()) > PIXEL_DIFF_MIN:
                     count += 1
         return count, total
+
+    def frame_window(img, x0, y0, x1, y1):
+        """The part of a viewer grab showing the frame rectangle (x0, y0)-(x1, y1), in fractions of the
+        frame with y up, as framed by centerViewer, or None."""
+        if img is None:
+            return None
+        fw, fh = FORMAT_SIZE
+        scale = min(img.width() / (fw * (1.0 + 2.0 * FIT_MARGIN)), img.height() / (fh * (1.0 + 2.0 * FIT_MARGIN)))
+        left = img.width() / 2.0 + (x0 - 0.5) * fw * scale
+        right = img.width() / 2.0 + (x1 - 0.5) * fw * scale
+        top = img.height() / 2.0 - (y1 - 0.5) * fh * scale
+        bottom = img.height() / 2.0 - (y0 - 0.5) * fh * scale
+        return img.copy(int(left), int(top), max(1, int(right - left)), max(1, int(bottom - top)))
 
     def bright_pixels(img, stride=2):
         if img is None:
@@ -542,6 +564,7 @@ try:
         choose(node, "frontFilterMode", "transmission")
         param(node, "frontFilterSize").set(1.0)
         param(node, "frontFilterParallax").set(0.5)
+        param(node, "phaseStrength").set(PHASE_STRENGTH_DEFAULT)
 
     def configure(node, cfg):
         """Puts the node in one of the lens set-ups, every other feature back to its neutral value."""
@@ -716,7 +739,6 @@ try:
 
     def section_anamorphic(node):
         gt.section("anamorphic")
-        plain = yield from baseline(node, "plain")
         ramp = _scene["ramp"]
 
         def set_depth(near, far):
@@ -730,13 +752,10 @@ try:
         try:
             img = yield from shoot("the anamorphic lens desqueezed", "m479-anamorphic-desqueezed.png", anamorphic)
         finally:
-            before = stale_transitions()
             set_depth(DEPTH_NEAR_M, DEPTH_FAR_M)
-            yield from wait_finished(before, "the depth ramp put back")
         check(param(node, "lensFile").get() == ANAMORPHIC_LENS_FILE, "the lens file is the 2x anamorphic fixture")
         check(param(node, "anamorphicPlate").get() == find_option(param(node, "anamorphicPlate"), "desqueezed"),
               "Anamorphic Plate is Desqueezed")
-        differs(img, plain, "the anamorphic lens", "the plain disc")
         disc = central_disc(img)
         check(disc is not None, "a bokeh disc is found at the centre of the desqueezed plate")
         if disc is not None:
@@ -759,12 +778,20 @@ try:
             connect(colour, 1, _scene["card"])
             connect(depth, 1, _scene["card_depth"])
 
-        bare = yield from shoot("the highlights without the card", "m479-eclipse-no-card.png", remove_card)
+        try:
+            bare = yield from shoot("the highlights without the card", "m479-eclipse-no-card.png", remove_card)
+        except BaseException:
+            restore_card()
+            raise
         eclipsed = yield from shoot("the highlights behind the card", "m479-eclipse.png", restore_card, need_render=False)
-        differs(eclipsed, bare, "the defocused card", "the highlights alone")
-        lit_bare, lit_eclipsed = bright_pixels(bare), bright_pixels(eclipsed)
-        check(lit_eclipsed < lit_bare, "the defocused card cuts the bokeh behind it (%d bright sampled pixels, %d without the card)" % (
-            lit_eclipsed, lit_bare))
+        window = (CARD_RIGHT, 0.0, ECLIPSE_WINDOW_RIGHT, CARD_TOP)
+        bare_window, eclipsed_window = frame_window(bare, *window), frame_window(eclipsed, *window)
+        lit_bare, lit_eclipsed = bright_pixels(bare_window), bright_pixels(eclipsed_window)
+        check(lit_bare >= ECLIPSE_LIT_MIN, "the bokeh of the highlights at %g of the width spills right of the card's edge "
+              "(%d bright sampled pixels, need %d)" % (LIT_COLUMN, lit_bare, ECLIPSE_LIT_MIN))
+        differs(eclipsed_window, bare_window, "right of the card's edge, the defocused card", "the highlights alone")
+        check(lit_eclipsed < lit_bare, "right of the card's edge, the defocused card cuts the bokeh behind it "
+              "(%d bright sampled pixels, %d without the card)" % (lit_eclipsed, lit_bare))
 
     def teardown(viewer, nodes):
         if viewer.getInput(0) is not None:

@@ -131,7 +131,7 @@ looks()
         { "trefoil", "Trefoil", "Rounded three-cornered discs.", trefoil() },
         { "onionRings", "Onion Rings", "Rings inside the bokeh that flip across the focus.", onionRings() },
         { "vintageFringe", "Vintage Fringe", "Colour fringes that change sides across the focus.", vintageFringe() },
-        { "smearedEdges", "Smeared Edges", "A sharp centre with soft, smeared highlights toward the edges: astigmatism and field curvature.", smearedEdges() },
+        { "smearedEdges", "Smeared Edges", "Clean discs in the centre with soft, smeared highlights toward the edges: astigmatism and field curvature.", smearedEdges() },
     };
 
     return table;

@@ -196,7 +196,7 @@ Internals off):
 | Trefoil | Lobes 0.8, Lobe Count 3, Lobe Power 3 | rounded three-cornered discs |
 | Onion Rings | Zonal Ripple 0.1, Ripple Rings 4 | rings inside the bokeh that flip across the focus |
 | Vintage Fringe | CA Green Magenta 0.5, CA Red Blue 0.25 | axial colour fringes that change sides across the focus |
-| Smeared Edges | Astigmatism 0.5, Field Curvature 0.4 | a sharp centre with soft, smeared highlights toward the edges |
+| Smeared Edges | Astigmatism 0.5, Field Curvature 0.4 | clean discs in the centre, with soft, smeared highlights toward the edges |
 
 Editing any knob of the group afterwards sets the menu back to Custom and keeps the values, so a
 look is a starting point. An undo, redo or project load writes the values without leaving the look.

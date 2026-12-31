@@ -1267,6 +1267,9 @@ future core work has solid ground to build on.
 | M1196 | Python Input Reads Match Connect Checks | todo |  |  |  |  |  | [M1196-python-input-reads-match-connect-checks.md](PLAN/MILESTONES/M1196-python-input-reads-match-connect-checks.md) |
 | M1197 | Thumbnail Cancel Under Load | todo |  |  |  |  |  | [M1197-thumbnail-cancel-under-load.md](PLAN/MILESTONES/M1197-thumbnail-cancel-under-load.md) |
 | M1194 | Fog Box In Cycles And MoonRay | todo | M760 |  | E9 |  |  | [M1194-fog-box-in-cycles-and-moonray.md](PLAN/MILESTONES/M1194-fog-box-in-cycles-and-moonray.md) |
+| M1198 | GeoMaskByGeometry Fast Winding Number | todo |  |  |  |  |  | [M1198-geomaskbygeometry-fast-winding-number.md](PLAN/MILESTONES/M1198-geomaskbygeometry-fast-winding-number.md) |
+| M1199 | GeoPrototypes Per-Row Group Pickers | todo |  |  |  |  |  | [M1199-geoprototypes-per-row-group-pickers.md](PLAN/MILESTONES/M1199-geoprototypes-per-row-group-pickers.md) |
+| M1200 | GeoAttribFromMap Camera Path Gtest | todo |  |  |  |  |  | [M1200-geoattribfrommap-camera-path-gtest.md](PLAN/MILESTONES/M1200-geoattribfrommap-camera-path-gtest.md) |
 
 # Epics
 

@@ -121,8 +121,6 @@ try:
         report("NOTE camera options %s" % options)
         require(ok and choose_containing(cam_param, "cam"),
                 "USDRenderSettings1's Camera menu offers /Cam (options: %s)" % (options,))
-        # The error from the render that ran before a camera existed stays on the viewer until an input changes.
-        param(camera, "translate").set(0.0, 0.0, 10.5)
         ok = yield ("until", lambda: viewer_gl() is not None, POLL_TIMEOUT_S)
         require(ok, "the viewer is up")
         ok = yield ("until", steady_viewer(), POLL_TIMEOUT_S)

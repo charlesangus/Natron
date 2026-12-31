@@ -1229,6 +1229,24 @@ public:
     void clearTransformHandles();
 
     /**
+     * @brief Under the Translate, Rotate, Scale and Transform tools, draws the op's handles set
+     * by setTransformHandles() filtered by the tool, in place of the selection's, as for the
+     * USDEditTransform selected in the node graph. Off, only the Node Handle tool shows them.
+     **/
+    void setTransformHandlesUnderTools(bool underTools);
+
+    /**
+     * @brief The prims of the nodes selected in the node graph, which the selection's handles sit
+     * on instead of the selected prims, and the node whose knobs a drag of each writes, the last
+     * selected last. Active with no prims, no selection handles are drawn: a selected node wins
+     * over the selected prims even when it cannot be moved.
+     **/
+    void setNodeTransformTargets(const std::vector<std::string>& paths, const std::vector<NodeWPtr>& nodes);
+
+    // The selected prims own the selection's handles again.
+    void clearNodeTransformTargets();
+
+    /**
      * @brief Draws the current tool's handles on the frame at @p origin with @p axes (three world
      * axes, X first), for dragging picked geometry components, until clearComponentHandles(); with
      * @p peak, also the handle that moves points along their normals. They take the place of the
@@ -1297,8 +1315,9 @@ public:
     double getTransformHandleScale() const;
 
     /**
-     * @brief Persistent: the selection's handles stay on the prims selected now, whatever is
-     * selected later, and clear when none of them is left.
+     * @brief Persistent: the selection's handles stay on the prims they sit on now, the selected
+     * nodes' or else the selected prims, whatever is selected later, and clear when none of them
+     * is left.
      **/
     void setTransformPersistent(bool persistent);
 
@@ -2246,6 +2265,21 @@ public:
 
     // The node the provider names now, null for none.
     NodePtr getHandleNode() const;
+
+    /**
+     * @brief Sets the function listing the nodes selected in the node graph, the last selected
+     * last. Under the Translate, Rotate, Scale and Transform tools those with a transform of their
+     * own own the handles, and natronSceneTransformNodes lists how each resolves against the viewed
+     * scene: (script name, status, prim path, replacing node's script name), the status one of
+     * "draggable", "notInScene", "noTransform", "locked" and "replaced".
+     **/
+    void setSelectedNodesProvider(const std::function<std::vector<NodePtr>()>& provider);
+
+    // The nodes the provider lists now.
+    std::vector<NodePtr> getSelectedNodes() const;
+
+    // The evaluation context of the viewer showing the scene, which selected nodes resolve in.
+    void setEvaluationContextProvider(const std::function<SceneEvaluationContext()>& provider);
 
     /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
@@ -3213,6 +3247,13 @@ private:
      * natronSceneTransformPivot.
      **/
     void publishTransformState();
+
+    /**
+     * @brief Resolves the selected nodes against the viewed scene into natronSceneTransformNodes,
+     * gives the renderer the prims of those the handles move, and says why a selected node that
+     * cannot be moved has none. Kept while a handle is dragged.
+     **/
+    void refreshSelectedNodeTargets();
 
     // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode, and the natronSceneUVSnap* properties.
     void publishSnapState();

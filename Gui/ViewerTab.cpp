@@ -85,6 +85,7 @@
 #include "Gui/GuiDensity.h"
 #include "Gui/InfoViewerWidget.h"
 #include "Gui/Label.h"
+#include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/NodeViewerContext.h"
@@ -1883,6 +1884,35 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });
+    _imp->sceneViewport->setSelectedNodesProvider([this]() -> std::vector<NodePtr> {
+        std::vector<NodePtr> nodes;
+        Gui* gui = getGui();
+        NodeGraph* graph = gui ? gui->getLastSelectedGraph() : nullptr;
+        if (!graph && _imp->viewerNode) {
+            const NodePtr viewerNode = _imp->viewerNode->getNode();
+            const NodeCollectionPtr group = viewerNode ? viewerNode->getGroup() : NodeCollectionPtr();
+            graph = group ? dynamic_cast<NodeGraph*>(group->getNodeGraph()) : nullptr;
+        }
+        if (!graph) {
+            return nodes;
+        }
+        for (const NodeGuiPtr& nodeGui : graph->getSelectedNodes()) {
+            const NodePtr selected = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (selected && selected->isActivated()) {
+                nodes.push_back(selected);
+            }
+        }
+
+        return nodes;
+    });
+    _imp->sceneViewport->setEvaluationContextProvider([this]() -> SceneEvaluationContext {
+        return _imp->viewerNode ? _imp->viewerNode->getSceneEvaluationContext() : SceneEvaluationContext();
+    });
+    if (Gui* gui = getGui()) {
+        // Every graph, those opened later included, forwards its selection changes to the Gui.
+        SceneViewport* viewport = _imp->sceneViewport;
+        QObject::connect(gui, &Gui::nodeSelectionChanged, viewport, [viewport]() { viewport->update(); });
+    }
     _imp->sceneViewport->setPlateViewerNode(node->getNode());
     // Texture paint, GeoAttribPaint and GeoPin each take the view's presses and set what it shows,
     // so only the one whose settings panel was opened last is live.

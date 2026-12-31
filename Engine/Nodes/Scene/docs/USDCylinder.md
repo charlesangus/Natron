@@ -23,6 +23,10 @@ The transform is translate, rotate in the chosen order (degrees) and scale (scal
 x Uniform Scale) about Pivot, authored as one `xformOp:transform` matrix op on the
 mesh, as in USDXformPrim.
 
+With the node selected in the node graph, the 3D view's Translate, Rotate, Scale and
+Transform tools draw their handles on its prim, even when another prim is picked, and a
+drag writes this node's transform knobs as one undoable edit, adding no node.
+
 The optional Material input takes a scene holding a material, such as USDPreviewSurface's.
 Its root prims are grafted under the mesh and the first material among them is
 bound to it; links leaving the grafted roots are dropped and named in a node

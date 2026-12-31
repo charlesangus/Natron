@@ -96,6 +96,15 @@ public:
      **/
     std::string mapToInputPath(const std::string& outputPath) const;
 
+    /**
+     * @brief Where the prim at inputPath in the scene of an input the node reads ends up in the
+     * node's scene, the inverse of mapToInputPath(): grafting puts the defined prim's path in
+     * front, and wrapping moves the wrapped prim and its descendants under the defined prim and
+     * leaves other paths as they are. Empty for an invalid path, for the root, and for a path in
+     * wrap mode the defined prim hides. Grafts renamed by Auto Rename are not followed.
+     **/
+    std::string mapFromInputPath(const std::string& inputPath) const;
+
 protected:
     explicit SceneReparentNode(NodePtr node);
 

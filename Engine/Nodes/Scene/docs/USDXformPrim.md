@@ -45,6 +45,11 @@ matrix op, and an `xformOpOrder` holding only it, on the prim. The transform and
 kind sit in a layer of their own that authors only `over`s, so editing them does
 not recompose the grafted prims.
 
+With the node selected in the node graph, the 3D view's Translate, Rotate, Scale and
+Transform tools draw their handles on its prim, even when another prim is picked, and a
+drag writes this node's transform knobs as one undoable edit, adding no node. The
+handles sit on the Xform prim, so the drag moves everything under it.
+
 Knobs that are not animated author default values; an animated knob authors a
 time sample at every frame of the project range, as in USDCamera.
 

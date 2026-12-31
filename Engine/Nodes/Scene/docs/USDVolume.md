@@ -64,6 +64,10 @@ The transform is translate, rotate in the chosen order (degrees) and scale (scal
 x Uniform Scale) about Pivot, authored as one `xformOp:transform` matrix op on the
 volume, as in USDXformPrim.
 
+With the node selected in the node graph, the 3D view's Translate, Rotate, Scale and
+Transform tools draw their handles on its prim, even when another prim is picked, and a
+drag writes this node's transform knobs as one undoable edit, adding no node.
+
 A Prim Path that is not an absolute prim path sets a node error and the scene
 action fails. A prim name made from the Prim Path is sanitised where it is not a
 valid identifier.

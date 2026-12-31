@@ -43,4 +43,8 @@ arrows and boxes follow the axes of the space the op applies in; the rings are
 about the same axes. Dragging a handle writes Translate, Rotate or Scale, and
 each drag is one undoable edit.
 
+With the node selected in the node graph, its panel open or not, the 3D view's
+Translate, Rotate, Scale and Transform tools draw these handles too, each tool only its
+own kind, in place of the picked prims' handles.
+
 Tolerance: none recorded.

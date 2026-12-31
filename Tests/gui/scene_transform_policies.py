@@ -344,6 +344,8 @@ try:
         # Owner, else edit node: a Replace-mode USDEditTransform matching the light shadows Key.
         policy.setValue(POLICY_OWNER)
         shadow = make("USDEditTransform", "Shadow", 150, 300)
+        # A node selected in the graph owns the handles; these drags are of the picked light.
+        app.clearSelection()
         shadow.getParam("primPattern").setValue(LIGHT)
         shadow.getParam("mode").setValue(MODE_REPLACE)
         require(shadow.connectInput(0, merge), "connect Merge into Shadow")

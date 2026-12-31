@@ -1220,6 +1220,12 @@ struct SceneViewportRenderer::BudgetBoxesStamp {
     unsigned long long heldCount = 0;
 };
 
+static bool
+isMovingTransformTool(int tool)
+{
+    return (tool == SceneTransform::eToolTranslate) || (tool == SceneTransform::eToolRotate) || (tool == SceneTransform::eToolScale) || (tool == SceneTransform::eToolTransform);
+}
+
 struct SceneViewportRenderer::Implementation {
     // The viewer lock: held while sync edits the stage, and while anything reads the stage or
     // touches the engine (whose stage scene index queues the stage's change notices without a
@@ -2326,6 +2332,14 @@ struct SceneViewportRenderer::Implementation {
     double handleScale = 1.;
     bool persistent = false;
     std::vector<std::string> persistentPaths;
+    std::vector<NodeWPtr> persistentNodes;
+    // The selected nodes' prims, which take the selected prims' place while nodeTargetsActive.
+    bool nodeTargetsActive = false;
+    std::vector<std::string> nodeTargetPaths;
+    std::vector<NodeWPtr> nodeTargetNodes;
+    // persistentOpHandles is opHandlesUnderTools when persistent was set.
+    bool opHandlesUnderTools = false;
+    bool persistentOpHandles = false;
     bool detached = false;
     mutable bool hasDetachedOrigin = false;
     mutable GfVec3d detachedOrigin = GfVec3d(0.);
@@ -4829,7 +4843,24 @@ struct SceneViewportRenderer::Implementation {
     // The selected prims the transform widget moves. Needs stageMutex.
     std::vector<UsdPrim> transformablePrims() const
     {
-        return SceneTransformWidget::getTransformablePrims(currentStage(), persistent ? persistentPaths : selected);
+        return SceneTransformWidget::getTransformablePrims(currentStage(), persistent ? persistentPaths : (nodeTargetsActive ? nodeTargetPaths : selected));
+    }
+
+    // The node whose knobs a drag of the prim at path writes; null for a selected prim.
+    NodeWPtr transformNodeAt(const std::string& path) const
+    {
+        const std::vector<std::string>& paths = persistent ? persistentPaths : nodeTargetPaths;
+        const std::vector<NodeWPtr>& nodes = persistent ? persistentNodes : nodeTargetNodes;
+        if (!persistent && !nodeTargetsActive) {
+            return NodeWPtr();
+        }
+        for (std::size_t i = 0; (i < paths.size()) && (i < nodes.size()); ++i) {
+            if (paths[i] == path) {
+                return nodes[i];
+            }
+        }
+
+        return NodeWPtr();
     }
 
     // frame moved by delta, its axes kept unit length.
@@ -4886,6 +4917,11 @@ struct SceneViewportRenderer::Implementation {
     bool computeSelectionFrame(SceneGizmo::Frame* frame) const
     {
         if (geometryContext || (transformTool == SceneTransform::eToolSelect) || (transformTool == SceneTransform::eToolNodeHandle) || !currentStage()) {
+            return false;
+        }
+        // A selected USDEditTransform moves each prim it matches in that prim's own frame, which
+        // only its op's handles preview.
+        if (opHandlesUnderToolsNow()) {
             return false;
         }
         const std::vector<UsdPrim> prims = transformablePrims();
@@ -5045,11 +5081,23 @@ struct SceneViewportRenderer::Implementation {
         }
     }
 
-    // Where an op's handles sit at the shown time, moved by a drag of them under way; only the
-    // node handle tool shows them. Needs stageMutex.
+    // Whether the tool shows the op's handles: the node handle tool does, and with
+    // opHandlesUnderTools the tools moving the selection do too.
+    bool opHandlesShownByTool() const
+    {
+        return (transformTool == SceneTransform::eToolNodeHandle) || (opHandlesUnderToolsNow() && isMovingTransformTool(transformTool));
+    }
+
+    bool opHandlesUnderToolsNow() const
+    {
+        return persistent ? persistentOpHandles : opHandlesUnderTools;
+    }
+
+    // Where an op's handles sit at the shown time, moved by a drag of them under way, while the
+    // tool shows them. Needs stageMutex.
     bool computeOpFrame(SceneGizmo::Frame* frame) const
     {
-        if (!hasHandles || (transformTool != SceneTransform::eToolNodeHandle)) {
+        if (!hasHandles || !opHandlesShownByTool()) {
             return false;
         }
         const bool dragged = (dragHandle != SceneGizmo::kNoHandle) && !dragSelection;
@@ -5287,6 +5335,10 @@ struct SceneViewportRenderer::Implementation {
             return isGeoDrawnHandle(handle, withReadOnly);
         }
         if (!selection) {
+            if (transformTool != SceneTransform::eToolNodeHandle) {
+                return SceneTransformWidget::isToolHandle(transformTool, handle);
+            }
+
             return (handle >= 0) && (handle < SceneGizmo::kNumHandles);
         }
         if (!pivotMode) {
@@ -10434,6 +10486,29 @@ SceneViewportRenderer::clearTransformHandles()
 }
 
 void
+SceneViewportRenderer::setTransformHandlesUnderTools(bool underTools)
+{
+    _imp->opHandlesUnderTools = underTools;
+}
+
+void
+SceneViewportRenderer::setNodeTransformTargets(const std::vector<std::string>& paths,
+                                               const std::vector<NodeWPtr>& nodes)
+{
+    _imp->nodeTargetsActive = true;
+    _imp->nodeTargetPaths = paths;
+    _imp->nodeTargetNodes = nodes;
+}
+
+void
+SceneViewportRenderer::clearNodeTransformTargets()
+{
+    _imp->nodeTargetsActive = false;
+    _imp->nodeTargetPaths.clear();
+    _imp->nodeTargetNodes.clear();
+}
+
+void
 SceneViewportRenderer::setComponentHandles(const double origin[3],
                                            const double axes[9],
                                            bool peak)
@@ -10602,7 +10677,15 @@ void
 SceneViewportRenderer::setTransformPersistent(bool persistent)
 {
     _imp->persistent = persistent;
-    _imp->persistentPaths = persistent ? _imp->selected : std::vector<std::string>();
+    _imp->persistentPaths.clear();
+    _imp->persistentNodes.clear();
+    _imp->persistentOpHandles = persistent && _imp->opHandlesUnderTools;
+    if (persistent && _imp->nodeTargetsActive) {
+        _imp->persistentPaths = _imp->nodeTargetPaths;
+        _imp->persistentNodes = _imp->nodeTargetNodes;
+    } else if (persistent) {
+        _imp->persistentPaths = _imp->selected;
+    }
 }
 
 bool
@@ -10849,6 +10932,7 @@ SceneViewportRenderer::beginTransformDrag(int handle,
         for (const UsdPrim& prim : prims) {
             SceneTransformPrim described;
             SceneTransformWidget::describePrim(prim, &xforms, time, &described);
+            described.node = _imp->transformNodeAt(described.path);
             _imp->dragPrims.push_back(described);
         }
         if ((_imp->transformSpace == SceneTransform::eSpaceLocal) && (prims.size() > 1)) {
@@ -11073,6 +11157,7 @@ SceneViewportRenderer::getSelectionTransformPrims(double frame,
     for (const UsdPrim& prim : _imp->transformablePrims()) {
         SceneTransformPrim described;
         SceneTransformWidget::describePrim(prim, &xforms, time, &described);
+        described.node = _imp->transformNodeAt(described.path);
         drag->prims.push_back(described);
     }
     SceneTransformWidget::storeMatrix(GfMatrix4d(1.), drag->delta);
@@ -13838,7 +13923,7 @@ private:
 
 // What SceneViewport::resolveGeoHandle() last found, and everything it read to find it. The mark
 // counts move with any edit of the viewed node or of anything upstream of it, and with any edit of
-// the open panel's node.
+// the open panel's node or of a node selected in the node graph.
 struct GeoHandleResolution {
     bool valid = false;
     bool geometryContext = false;
@@ -13849,6 +13934,8 @@ struct GeoHandleResolution {
     U64 viewedMarks = 0;
     NodeWPtr open;
     U64 openMarks = 0;
+    std::vector<NodeWPtr> selected;
+    std::vector<U64> selectedMarks;
     GeoDetailConstPtr detail;
     GeoComponentEnum pickMode = eGeoComponentObjects;
     GeoComponentSelection selection;
@@ -13860,6 +13947,22 @@ struct GeoHandleResolution {
     std::vector<GeoHandleKnobValue> recentre;
     bool creates = false;
     QString problem;
+};
+
+// How the nodes selected in the node graph last resolved against the viewed scene, and what that
+// read, as GeoHandleResolution keeps for the geometry handles.
+struct NodeTargetResolution {
+    bool valid = false;
+    int tool = 0;
+    double frame = 0.;
+    NodeWPtr viewed;
+    U64 viewedMarks = 0;
+    std::vector<NodeWPtr> nodes;
+    std::vector<U64> nodeMarks;
+    std::shared_ptr<const ScenePayloadImpl> shown;
+    std::vector<SceneNodeTarget> targets;
+    // Per selected node, whether it is a USDEditTransform matching a prim of the shown scene.
+    std::vector<bool> editMatches;
 };
 
 /*
@@ -15541,6 +15644,8 @@ struct SceneViewport::Implementation {
     bool frameMovedSinceRequest = false;
 
     std::function<NodePtr()> transformNodeProvider;
+    std::function<std::vector<NodePtr>()> selectedNodesProvider;
+    std::function<SceneEvaluationContext()> evaluationContextProvider;
     std::function<NodePtr()> paintNodeProvider;
     // The node of the stroke under way, and whether a tablet pen, rather than the mouse, draws it.
     NodeWPtr paintNode;
@@ -16439,6 +16544,11 @@ struct SceneViewport::Implementation {
     bool geoHandleCreates = false;
     QString geoHandleProblem;
     GeoHandleResolution geoHandleResolution;
+    NodeTargetResolution nodeTargetResolution;
+    // The message last shown for a selected node the handles cannot move.
+    QString nodeTargetProblem;
+    // The USDEditTransform selected last, whose op's handles the moving tools show.
+    NodeWPtr selectedEditTransform;
     // A drag of it: the handle and every knob dimension it binds as they were at the press, and
     // for a GeoTransform yet to be created, the geometry and selection its group comes from.
     GeoNodeHandle geoDragHandle;
@@ -16551,6 +16661,22 @@ struct SceneViewport::Implementation {
         }
 
         return dynamic_cast<USDEditTransform*>((*node)->getEffectInstance().get());
+    }
+
+    /**
+     * @brief The USDEditTransform whose op's handles are drawn: under the tools moving the
+     * selection the one selected last in the node graph, else the one whose panel is open.
+     **/
+    USDEditTransform* getOpHandleNode(NodePtr* node) const
+    {
+        if (isMovingTransformTool(renderer.getTransformTool())) {
+            *node = selectedEditTransform.lock();
+            if (*node) {
+                return dynamic_cast<USDEditTransform*>((*node)->getEffectInstance().get());
+            }
+        }
+
+        return getTransformNode(node);
     }
 
     // The texture paint node whose panel is open, whatever the tool: what it has painted shows.
@@ -23403,6 +23529,166 @@ SceneViewport::getHandleNode() const
     return _imp->transformNodeProvider ? _imp->transformNodeProvider() : NodePtr();
 }
 
+void
+SceneViewport::setSelectedNodesProvider(const std::function<std::vector<NodePtr>()>& provider)
+{
+    _imp->selectedNodesProvider = provider;
+    update();
+}
+
+std::vector<NodePtr>
+SceneViewport::getSelectedNodes() const
+{
+    return _imp->selectedNodesProvider ? _imp->selectedNodesProvider() : std::vector<NodePtr>();
+}
+
+void
+SceneViewport::setEvaluationContextProvider(const std::function<SceneEvaluationContext()>& provider)
+{
+    _imp->evaluationContextProvider = provider;
+    update();
+}
+
+static const char*
+sceneNodeTargetStatusName(SceneNodeTargetStatusEnum status)
+{
+    switch (status) {
+    case eSceneNodeTargetDraggable:
+        return "draggable";
+    case eSceneNodeTargetNotInScene:
+        return "notInScene";
+    case eSceneNodeTargetNoTransform:
+        return "noTransform";
+    case eSceneNodeTargetLocked:
+        return "locked";
+    case eSceneNodeTargetReplaced:
+        return "replaced";
+    }
+
+    return "";
+}
+
+void
+SceneViewport::refreshSelectedNodeTargets()
+{
+    // A selection changed mid-drag leaves the drag on the nodes it started with.
+    if (_imp->handle != SceneGizmo::kNoHandle) {
+        return;
+    }
+    const int tool = _imp->renderer.getTransformTool();
+    const NodePtr viewed = (isMovingTransformTool(tool) && _imp->viewedNodeProvider) ? _imp->viewedNodeProvider() : NodePtr();
+    std::vector<NodePtr> selected;
+    if (viewed) {
+        for (const NodePtr& node : getSelectedNodes()) {
+            if (node) {
+                selected.push_back(node);
+            }
+        }
+    }
+    // Paints come with every camera move; the walks upstream are only redone when something
+    // they read has changed.
+    NodeTargetResolution& cached = _imp->nodeTargetResolution;
+    const U64 viewedMarks = viewed ? viewed->getHashMarkCount() : 0;
+    std::vector<U64> nodeMarks;
+    for (const NodePtr& node : selected) {
+        nodeMarks.push_back(node->getHashMarkCount());
+    }
+    const ScenePayload shownPayload = _imp->renderer.getSyncedPayload();
+    const std::shared_ptr<const ScenePayloadImpl> shown = shownPayload.getImpl();
+    bool upToDate = cached.valid && (cached.tool == tool) && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
+        && (cached.nodeMarks == nodeMarks) && (cached.shown == shown) && (cached.nodes.size() == selected.size());
+    for (std::size_t i = 0; upToDate && (i < selected.size()); ++i) {
+        upToDate = cached.nodes[i].lock() == selected[i];
+    }
+    if (!upToDate) {
+        const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
+        cached.targets.clear();
+        cached.nodes.clear();
+        cached.editMatches.clear();
+        for (const NodePtr& node : selected) {
+            cached.targets.push_back(resolveSceneNodeTarget(viewed, node, context));
+            cached.nodes.push_back(node);
+            const USDEditTransform* edit = dynamic_cast<const USDEditTransform*>(node->getEffectInstance().get());
+            std::string primPath, opName;
+            cached.editMatches.push_back(edit && edit->getHandleTarget(shownPayload, &primPath, &opName));
+        }
+        cached.tool = tool;
+        cached.frame = _imp->frame;
+        cached.viewed = viewed;
+        cached.viewedMarks = viewedMarks;
+        cached.nodeMarks = nodeMarks;
+        cached.shown = shown;
+        cached.valid = true;
+        // The current prim, whose Edited pivot the handles sit on, may be another node's now.
+        _imp->editedPivotDirty = true;
+    }
+
+    QVariantList published;
+    std::vector<std::string> paths;
+    std::vector<NodeWPtr> owners;
+    bool active = false;
+    NodePtr editTransform;
+    QString problem;
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        const NodePtr& node = selected[i];
+        const SceneNodeTarget& target = cached.targets[i];
+        published.push_back(QVariantList { QString::fromStdString(node->getFullyQualifiedName()),
+                                           QString::fromUtf8(sceneNodeTargetStatusName(target.status)),
+                                           QString::fromStdString(target.primPath),
+                                           target.replacedBy ? QString::fromStdString(target.replacedBy->getFullyQualifiedName()) : QString() });
+        if (dynamic_cast<const USDEditTransform*>(node->getEffectInstance().get())) {
+            // One matching no prim has no handles to show, so the picked prims keep theirs and
+            // the Open Edit Node preference can add them to its pattern.
+            if ((i + 1 == selected.size()) && (target.status == eSceneNodeTargetDraggable) && cached.editMatches[i]) {
+                editTransform = node;
+            }
+            continue;
+        }
+        switch (target.status) {
+        case eSceneNodeTargetDraggable:
+            active = true;
+            if (std::find(paths.begin(), paths.end(), target.primPath) == paths.end()) {
+                paths.push_back(target.primPath);
+                owners.push_back(node);
+            }
+            break;
+        case eSceneNodeTargetLocked:
+            active = true;
+            if (problem.isEmpty()) {
+                problem = tr("Turn on Edit Transform to move %1").arg(QString::fromStdString(node->getLabel()));
+            }
+            break;
+        case eSceneNodeTargetReplaced:
+            active = true;
+            if (problem.isEmpty() && target.replacedBy) {
+                problem = tr("%1 replaces this node's transform").arg(QString::fromStdString(target.replacedBy->getLabel()));
+            }
+            break;
+        case eSceneNodeTargetNotInScene:
+        case eSceneNodeTargetNoTransform:
+            break;
+        }
+    }
+    setProperty("natronSceneTransformNodes", published);
+    if (active || editTransform) {
+        _imp->renderer.setNodeTransformTargets(paths, owners);
+    } else {
+        _imp->renderer.clearNodeTransformTargets();
+    }
+    // While persistent the renderer keeps the op handles it had, so their node stays too.
+    if (!_imp->renderer.isTransformPersistent()) {
+        _imp->selectedEditTransform = editTransform;
+    }
+    _imp->renderer.setTransformHandlesUnderTools(bool(editTransform));
+    if (problem != _imp->nodeTargetProblem) {
+        _imp->nodeTargetProblem = problem;
+        if (!problem.isEmpty()) {
+            // This runs from paints; the message's own repaint comes after.
+            QMetaObject::invokeMethod(this, [this, problem]() { showTransformMessage(problem); }, Qt::QueuedConnection);
+        }
+    }
+} // SceneViewport::refreshSelectedNodeTargets
+
 // Whether node paints in the view, which is its Node Handle.
 static bool
 paintsAsNodeHandle(const NodePtr& node)
@@ -23776,7 +24062,11 @@ SceneViewport::keyTransforms()
     bool busy = false;
     bool keyed = false;
 
-    if (_imp->renderer.getSelectionTransformPrims(_imp->frame, &drag, &busy) && _imp->transformTarget) {
+    // The op handles of a selected USDEditTransform replace the selection's, so it is what K keys.
+    const NodePtr edit = isMovingTransformTool(_imp->renderer.getTransformTool()) ? _imp->selectedEditTransform.lock() : NodePtr();
+    if (edit) {
+        keyed = keySceneNodeTransforms(edit, _imp->frame, _imp->undoHistory.data(), tr("Key Transform of %1").arg(QString::fromStdString(edit->getLabel())));
+    } else if (_imp->renderer.getSelectionTransformPrims(_imp->frame, &drag, &busy) && _imp->transformTarget) {
         keyed = _imp->transformTarget->keyTransforms(drag);
     }
     if (!keyed) {
@@ -24848,6 +25138,14 @@ SceneViewport::resolveGeoHandle(NodePtr* node,
     if (!viewed) {
         return false;
     }
+    if (isMovingTransformTool(tool)) {
+        const NodePtr selected = findSelectedGeoHandleNode(viewed, getSelectedNodes(), time, (SceneTransform::ToolEnum)tool);
+        if (selected) {
+            *node = selected;
+
+            return handleOf(selected, handle);
+        }
+    }
     const GeoDetailConstPtr detail = shownDetail();
     const GeoComponentSelection selection = (_imp->geoPickMode == eGeoComponentObjects) ? GeoComponentSelection() : _imp->componentSelection;
     SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
@@ -24948,7 +25246,15 @@ SceneViewport::refreshGeoHandles()
     const int space = _imp->renderer.getTransformSpace();
     const U64 viewedMarks = viewed ? viewed->getHashMarkCount() : 0;
     const U64 openMarks = open ? open->getHashMarkCount() : 0;
-    const bool upToDate = cached.valid && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool) && (cached.policy == policy)
+    const std::vector<NodePtr> selectedNodes = getSelectedNodes();
+    std::vector<U64> selectedMarks;
+    selectedMarks.reserve(selectedNodes.size());
+    bool sameSelected = (cached.selected.size() == selectedNodes.size());
+    for (std::size_t i = 0; i < selectedNodes.size(); ++i) {
+        selectedMarks.push_back(selectedNodes[i] ? selectedNodes[i]->getHashMarkCount() : 0);
+        sameSelected = sameSelected && (cached.selected[i].lock() == selectedNodes[i]);
+    }
+    const bool upToDate = cached.valid && sameSelected && (cached.selectedMarks == selectedMarks) && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool) && (cached.policy == policy)
         && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
         && (cached.open.lock() == open) && (cached.openMarks == openMarks) && (cached.detail == detail)
         && (cached.pickMode == _imp->geoPickMode) && (cached.selection == _imp->componentSelection) && (cached.pivot == pivot)
@@ -24992,6 +25298,8 @@ SceneViewport::refreshGeoHandles()
         cached.viewedMarks = viewedMarks;
         cached.open = open;
         cached.openMarks = openMarks;
+        cached.selected.assign(selectedNodes.begin(), selectedNodes.end());
+        cached.selectedMarks = selectedMarks;
         cached.detail = detail;
         cached.pickMode = _imp->geoPickMode;
         cached.selection = _imp->componentSelection;
@@ -25036,8 +25344,9 @@ SceneViewport::refreshTransformHandles()
 {
     refreshComponentHandles();
     refreshGeoHandles();
+    refreshSelectedNodeTargets();
     NodePtr node;
-    USDEditTransform* effect = _imp->getTransformNode(&node);
+    _imp->getTransformNode(&node);
     if (node.get() != _imp->shownHandleNode) {
         _imp->shownHandleNode = node.get();
         // A paint node's panel opening is a wish to paint, which only its Node Handle does. The
@@ -25067,6 +25376,8 @@ SceneViewport::refreshTransformHandles()
     // The stage the handles are placed on and drawn over: a rename back can show a scene authored
     // under the name before the latest evaluation's.
     const ScenePayload shown = _imp->renderer.getSyncedPayload();
+    NodePtr opNode;
+    USDEditTransform* effect = _imp->getOpHandleNode(&opNode);
     if (!effect || !effect->getHandleTarget(shown, &primPath, &opName)) {
         _imp->renderer.clearTransformHandles();
 
@@ -27936,7 +28247,7 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
 
             return false;
         }
-        if (!selection && !_imp->getTransformNode(&node)) {
+        if (!selection && !_imp->getOpHandleNode(&node)) {
             return false;
         }
     }

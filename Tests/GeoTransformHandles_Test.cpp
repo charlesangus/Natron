@@ -473,6 +473,100 @@ TEST_F(GeoTransformHandlesTest, OwnerIsTheNearestGeoTransformGroupingTheSelectio
     EXPECT_FALSE(bool(findGeoHandleOwner(b, &detail, primitive(0))));
 }
 
+TEST_F(GeoTransformHandlesTest, ASelectedPrimitiveUpstreamOffersItsScaleBoxesAndTheirDragSizesIt)
+{
+    NodePtr primitive = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr viewed = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(primitive && viewed);
+    ASSERT_TRUE(viewed->connectInput(primitive, 0));
+    KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(primitive->getKnobByName(kGeoPrimitiveParamType));
+    KnobDoublePtr size = doubleKnob(primitive, kGeoPrimitiveParamCubeSize);
+    ASSERT_TRUE(type && size);
+    type->setValue((int)eGeoShapeCube);
+    set3(size, 1.5, 1., 1.);
+
+    ASSERT_EQ(primitive, findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0.));
+    EXPECT_EQ(primitive, findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0., SceneTransform::eToolScale));
+    // With no part for the tool, the preference places the drag, as for an unselected node.
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0., SceneTransform::eToolTranslate)));
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0., SceneTransform::eToolRotate)));
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(primitive, 0., &handle));
+    for (int part = kScaleX; part < kScaleX + 3; ++part) {
+        EXPECT_FALSE(handle.bindings[std::size_t(part)].empty()) << "part " << part;
+    }
+    ASSERT_TRUE(drag(primitive, 0., kScaleX, 2.));
+    EXPECT_DOUBLE_EQ(3., size->getValue(0));
+    EXPECT_DOUBLE_EQ(1., doubleKnob(viewed, kGeoTransformParamScale)->getValue(0));
+}
+
+TEST_F(GeoTransformHandlesTest, ASelectedGeoTransformUpstreamMovesItselfNotTheNearerOne)
+{
+    NodePtr source = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr farther = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr nearer = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(source && farther && nearer);
+    ASSERT_TRUE(farther->connectInput(source, 0));
+    ASSERT_TRUE(nearer->connectInput(farther, 0));
+    ASSERT_EQ(nearer, findGeoHandleOwner(nearer, nullptr, GeoComponentSelection()));
+
+    const NodePtr selected = findSelectedGeoHandleNode(nearer, std::vector<NodePtr> { farther }, 0.);
+    ASSERT_EQ(farther, selected);
+    ASSERT_TRUE(drag(selected, 0., kTranslateX, 0.5));
+    EXPECT_DOUBLE_EQ(0.5, doubleKnob(farther, kGeoTransformParamTranslate)->getValue(0));
+    EXPECT_DOUBLE_EQ(0., doubleKnob(nearer, kGeoTransformParamTranslate)->getValue(0));
+
+    // Of several selected, the last one moves.
+    EXPECT_EQ(nearer, findSelectedGeoHandleNode(nearer, std::vector<NodePtr> { farther, nearer }, 0.));
+    EXPECT_EQ(farther, findSelectedGeoHandleNode(nearer, std::vector<NodePtr> { nearer, farther }, 0.));
+}
+
+TEST_F(GeoTransformHandlesTest, ASelectedNodeNotUpstreamOrDisabledMovesNothing)
+{
+    NodePtr source = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr viewed = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr elsewhere = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(source && viewed && elsewhere);
+    ASSERT_TRUE(viewed->connectInput(source, 0));
+    ASSERT_TRUE(elsewhere->connectInput(source, 0));
+
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { elsewhere }, 0.)));
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr>(), 0.)));
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(NodePtr(), std::vector<NodePtr> { viewed }, 0.)));
+    EXPECT_EQ(viewed, findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { viewed, elsewhere }, 0.));
+    viewed->setNodeDisabled(true);
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { viewed }, 0.)));
+}
+
+TEST_F(GeoTransformHandlesTest, ANodeFeedingADisabledMergesOtherInputMovesNothing)
+{
+    NodePtr left = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr right = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr passed = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr dropped = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr merge = create(PLUGINID_NATRON_GEOMERGE);
+    ASSERT_TRUE(left && right && passed && dropped && merge);
+    ASSERT_TRUE(passed->connectInput(left, 0));
+    ASSERT_TRUE(dropped->connectInput(right, 0));
+    ASSERT_TRUE(merge->connectInput(passed, 0));
+    ASSERT_TRUE(merge->connectInput(dropped, 1));
+    EXPECT_EQ(dropped, findSelectedGeoHandleNode(merge, std::vector<NodePtr> { dropped }, 0.));
+    EXPECT_EQ(passed, findSelectedGeoHandleNode(merge, std::vector<NodePtr> { passed }, 0.));
+
+    // The pass-through input of a variadic merge follows its connections, so ask it once wired.
+    merge->setNodeDisabled(true);
+    const NodePtr throughNode = merge->getDisabledInputNode();
+    EXPECT_TRUE((throughNode == passed) || (throughNode == dropped) || !throughNode);
+    for (const NodePtr& candidate : { passed, dropped }) {
+        const NodePtr found = findSelectedGeoHandleNode(merge, std::vector<NodePtr> { candidate }, 0.);
+        if (candidate == throughNode) {
+            EXPECT_EQ(candidate, found);
+        } else {
+            EXPECT_FALSE(bool(found));
+        }
+    }
+}
+
 TEST_F(GeoTransformHandlesTest, OwnerSearchStopsAtAMergeOfTwoBranches)
 {
     NodePtr left = create(PLUGINID_NATRON_GEOPRIMITIVE);

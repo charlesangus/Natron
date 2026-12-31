@@ -1277,6 +1277,7 @@ future core work has solid ground to build on.
 | M1205 | Anamorphic Front-Group Focus | todo | M476 |  | E24 | F13 |  | [M1205-anamorphic-front-group-focus.md](PLAN/MILESTONES/M1205-anamorphic-front-group-focus.md) |
 | M1206 | MoonRay Instance Memory | todo |  |  |  |  |  | [M1206-moonray-instance-memory.md](PLAN/MILESTONES/M1206-moonray-instance-memory.md) |
 | M1207 | Lazy Texture Channel Range Scan | todo |  |  |  |  |  | [M1207-lazy-texture-channel-range-scan.md](PLAN/MILESTONES/M1207-lazy-texture-channel-range-scan.md) |
+| M1208 | GPU Tracer Mesh Buffers Memory Budget | todo |  |  |  |  |  | [M1208-gpu-tracer-mesh-buffers-memory-budget.md](PLAN/MILESTONES/M1208-gpu-tracer-mesh-buffers-memory-budget.md) |
 
 # Epics
 

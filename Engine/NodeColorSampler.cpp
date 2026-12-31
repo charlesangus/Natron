@@ -330,7 +330,8 @@ getNodeImageWindow(const NodePtr& node,
                    double time,
                    ViewIdx view,
                    RectI* format,
-                   RectI* window)
+                   RectI* window,
+                   double* pixelAspectRatio)
 {
     const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
 
@@ -352,6 +353,9 @@ getNodeImageWindow(const NodePtr& node,
     }
     *format = outputFormat;
     *window = outputFormat;
+    if (pixelAspectRatio) {
+        *pixelAspectRatio = metadata->getPixelAspectRatio(-1);
+    }
 
     RectD rod;
     if (effect->getRegionOfDefinition_public(effect->getRenderHash(), time, RenderScale::identity, view, &rod, nullptr) == eStatusFailed) {

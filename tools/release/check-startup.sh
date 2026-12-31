@@ -312,6 +312,11 @@ if not Plug.Registry().GetPluginWithName("natronLiveTexture").FindPluginResource
 # USDVolumeMaterial's Storm volume shader ships beside it.
 if not Plug.Registry().GetPluginWithName("natronLiveTexture").FindPluginResource("natronVolume.glslfx", True):
     fail("Resources/usd/natronLiveTexture/natronVolume.glslfx is missing")
+# The codeless NatronLens schema ships beside its plugInfo.json.
+if not Plug.Registry().GetPluginWithName("natronLens"):
+    fail("OpenUSD has no natronLens plug-in registered; Resources/usd/natronLens is missing")
+if not Plug.Registry().GetPluginWithName("natronLens").FindPluginResource("generatedSchema.usda", True):
+    fail("Resources/usd/natronLens/generatedSchema.usda is missing")
 for extension in ("usda", "usdc", "abc"):
     if not Sdf.FileFormat.FindByExtension(extension):
         fail("OpenUSD has no file format for .%s" % extension)

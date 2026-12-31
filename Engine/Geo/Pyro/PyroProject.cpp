@@ -729,6 +729,7 @@ public:
         gpu::GpuStatus s = _ctx.dispatch(kernel, { &_device.velocityNeighbours(), &_masks, &in, &out, &aux, &_device.coords(), &_device.velocityCoords() }, p, threads);
         if (s) {
             _ctx.computeBarrier();
+            s = _ctx.chargeWork(cells > 0 ? cells : _cells);
         }
 
         return s;

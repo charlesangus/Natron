@@ -1,17 +1,17 @@
 """The Node Graph's link lines for Curve Network exports across a Group and beside an expression.
 
-Builds CurveNetwork1 -> Noise -> Export1 targeting Group1.Transform1.translate.x, the Transform
-inside Group1, and Export2 targeting Transform2.translate.x at the root, Transform2.translate.y
+Builds CurveNetwork1 -> Noise -> Export1 targeting ExportGroup.InnerTransform.translate.x, the Transform
+inside ExportGroup, and Export2 targeting RootTransform.translate.x at the root, RootTransform.translate.y
 reading the Noise through a curveNet() expression. The main graph draws one export line from the
-network to Group1, which names Group1.Transform1.translate in its tool tip; Group1's own graph
-draws none, as no node there stands for the network. Between the network and Transform2 the export
+network to ExportGroup, which names ExportGroup.InnerTransform.translate in its tool tip; ExportGroup's own graph
+draws none, as no node there stands for the network. Between the network and RootTransform the export
 line and the curveNet() expression line are drawn side by side: parallel, LINE_SPACING apart and
 centred on the run between the two nodes. Clearing the expression drops its line.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/curve_export_link_lines.py <Natron binary>
 
-Shots: curve_export_link_lines_group.png (the main graph with the line to Group1),
-curve_export_link_lines_pair.png (the doubled line between the network and Transform2).
+Shots: curve_export_link_lines_group.png (the main graph with the line to ExportGroup),
+curve_export_link_lines_pair.png (the doubled line between the network and RootTransform).
 """
 import math
 import os
@@ -25,6 +25,10 @@ SETTLE_MS = 500
 FPS = 24.0
 FIRST, LAST = 1, 25
 CURVE = "translate_x"
+GROUP = "ExportGroup"
+INNER = "InnerTransform"
+PAIR = "RootTransform"
+GROUP_TARGET = GROUP + "." + INNER + ".translate"
 # LINK_ARROW_PARALLEL_SPACING in Gui/Edge.cpp, in scene units.
 LINE_SPACING = 6.0
 TOLERANCE = 0.5
@@ -55,6 +59,7 @@ try:
 
     class Session:
         group = None
+        group_graph = None
         inner = None
         network = None
         noise = None
@@ -104,12 +109,11 @@ try:
         return forward or backward
 
     def group_line_shown():
-        lines = root_lines("(driven)")
-        return len(lines) == 1 and "Group1.Transform1.translate" in lines[0][0]
+        return len([l for l in root_lines("(driven)") if GROUP_TARGET in l[0]]) == 1
 
     def pair_lines():
-        driven = [l for l in root_lines("(driven)") if "Transform2.translate" in l[0]]
-        expression = [l for l in root_lines("(curveNet)") if "Transform2.translate" in l[0]]
+        driven = [l for l in root_lines("(driven)") if PAIR + ".translate" in l[0]]
+        expression = [l for l in root_lines("(curveNet)") if PAIR + ".translate" in l[0]]
         return driven, expression
 
     def pair_shown():
@@ -145,11 +149,15 @@ try:
     def state_build():
         gt.section("build")
         S.group = sgu.create(app, "Group", 0, 0)
-        require(S.group.getScriptName() == "Group1", "the Group is Group1 (%s)" % S.group.getScriptName())
+        # The Group's graph keeps the object name of its first label, so look it up before renaming.
+        S.group_graph = sgu.graph_of(S.group)
+        require(S.group_graph is not None, "found the Group's graph")
+        _keepalive["inner"] = S.group_graph
+        require(S.group.setScriptName(GROUP), "renamed the Group to %s" % GROUP)
         S.inner = sgu.create(app, "Transform", 0, 0, S.group)
-        require(S.inner.getScriptName() == "Transform1", "the Group holds Transform1 (%s)" % S.inner.getScriptName())
+        require(S.inner.setScriptName(INNER), "renamed the Group's Transform to %s" % INNER)
         S.pair = sgu.create(app, "Transform", 0, 400)
-        require(S.pair.getScriptName() == "Transform2", "the root Transform is Transform2 (%s)" % S.pair.getScriptName())
+        require(S.pair.setScriptName(PAIR), "renamed the root Transform to %s" % PAIR)
 
         S.network = sgu.create(app, "CurveNetwork", 450, -150)
         noise = S.noise = sgu.create(app, "curve_Noise", 0, -200, S.network)
@@ -159,35 +167,33 @@ try:
         to_pair = sgu.create(app, "curve_Export", 150, -100, S.network)
         check(cp.connect(noise, to_group, "in"), "Export1 reads Noise")
         check(cp.connect(noise, to_pair, "in"), "Export2 reads Noise")
-        to_group.getParam("targets").setValue("Group1.Transform1.translate.x")
-        to_pair.getParam("targets").setValue("Transform2.translate.x")
+        to_group.getParam("targets").setValue(GROUP_TARGET + ".x")
+        to_pair.getParam("targets").setValue(PAIR + ".translate.x")
         ok = yield ("until", lambda: bool(driver_of(S.inner)) and bool(driver_of(S.pair)), cp.WAIT_S)
         require(ok, "the exports drive both Transforms (%r, %r)" % (driver_of(S.inner), driver_of(S.pair)))
         read = 'curveNet("%s/%s/%s")' % (S.network.getScriptName(), S.noise.getScriptName(), CURVE)
         require(S.pair.getParam("translate").setExpression(read, False, 1),
-                "set %s on Transform2.translate.y" % read)
+                "set %s on %s.translate.y" % (read, PAIR))
 
     def state_group():
         gt.section("group")
         graph = sgu.show_root_graph(app)
         require(graph is not None, "the main graph is showing")
         ok = yield ("until", group_line_shown, cp.WAIT_S)
-        check(ok, "the main graph draws one export line from the network to Group1 (%r)"
+        check(ok, "the main graph draws one export line from the network to the Group (%r)"
               % [l[0] for l in root_lines("(driven)")])
-        lines = [l for l in root_lines("(driven)") if "Group1.Transform1" in l[0]]
+        lines = [l for l in root_lines("(driven)") if GROUP + "." + INNER in l[0]]
         if lines:
-            check(ends_at(lines[0], S.network, S.group), "the line runs between the network and Group1 centred")
+            check(ends_at(lines[0], S.network, S.group), "the line runs between the network and the Group centred")
         frame(graph, (S.group, S.network, S.pair))
         yield ("sleep", SETTLE_MS)
         gt.shot("curve_export_link_lines_group.png")
 
-        require(sgu.open_graph(app, S.group), "Group1's graph is showing")
+        require(sgu.open_graph(app, S.group), "%s's graph is showing" % GROUP)
         yield ("sleep", SETTLE_MS)
-        inner = sgu.graph_of(S.group)
-        require(inner is not None, "found Group1's graph")
-        _keepalive["inner"] = inner
+        inner = S.group_graph
         check(not visible_lines(inner, "(driven)"),
-              "Group1's graph draws no export line (%r)" % [l[0] for l in visible_lines(inner, "(driven)")])
+              "%s's graph draws no export line (%r)" % (GROUP, [l[0] for l in visible_lines(inner, "(driven)")]))
 
     def state_pair():
         gt.section("pair")
@@ -195,7 +201,7 @@ try:
         require(graph is not None, "the main graph is showing")
         ok = yield ("until", pair_shown, cp.WAIT_S)
         driven, expression = pair_lines()
-        require(ok, "the main graph draws an export and a curveNet() expression line to Transform2 (%d, %d)"
+        require(ok, "the main graph draws an export and a curveNet() expression line to the root Transform (%d, %d)"
                 % (len(driven), len(expression)))
         offset, parallel = offset_between(driven[0], expression[0])
         check(parallel, "the export and curveNet() expression lines are parallel")
@@ -204,13 +210,13 @@ try:
         mid1 = (driven[0][1] + expression[0][1]) / 2.0
         mid2 = (driven[0][2] + expression[0][2]) / 2.0
         check(ends_at(("centre", mid1, mid2), S.pair, S.network),
-              "the two lines are centred on the run between Transform2 and the network")
+              "the two lines are centred on the run between the root Transform and the network")
         frame(graph, (S.pair, S.network))
         yield ("sleep", SETTLE_MS)
         gt.shot("curve_export_link_lines_pair.png")
 
         gt.section("pair, expression cleared")
-        check(S.pair.getParam("translate").setExpression("", False, 1), "cleared the expression on Transform2.translate.y")
+        check(S.pair.getParam("translate").setExpression("", False, 1), "cleared the expression on %s.translate.y" % PAIR)
         ok = yield ("until", lambda: not pair_lines()[1], cp.WAIT_S)
         check(ok, "clearing the curveNet() expression drops its line")
         driven = pair_lines()[0]

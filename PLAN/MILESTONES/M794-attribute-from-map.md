@@ -52,3 +52,4 @@ References and code (2026-12-05):
 ## Decisions
 - 2026-12-05 — UV, orthographic and camera-projection lookups, plus a node-graph image input (user, grill).
 - 2026-12-31 — All tasks implemented in 325232db8d on milestone/m794-attribute-from-map (unbuilt; verified in the combined F48 gate). Reads files through OIIO (no shared texture reader exists). Volume Map Source samples a VDB on the Geometry input; Texture Channel picks an EXR layer prefix; Filter Width in pixels; Wrap defaults to Streak; extra knobs: Attribute Class, Export Type, Lookup, Orthographic Axis, Camera Prim, Fit Mode, Outside Value, Reload, Image Input source. UDIM tile edits need Reload. Volume reading, Filter Width units and the extra knobs are being checked against .local/docs.
+- 2026-12-31 — Gate 2 fix (15a9188415): UV/UDIM knobs renamed to UVAttribute, UVScale, UVRotate, UVTranslate, UDIMFilenameExpansion (labels match script names) (PM).

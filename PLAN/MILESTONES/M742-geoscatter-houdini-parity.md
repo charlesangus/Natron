@@ -192,3 +192,4 @@ Runs last, after Phase 742.6.
 running `Tests/gui/m742_projection_plane.py`; the audit
 table in the PR body has no gaps; screenshot of a texture-driven scatter shared; UAT collected at
 F48 - Scatter Toolkit.
+- 2026-12-31 — Gate 2 fix (15a9188415): GeoScatter added to both Node Handle tool lists; texture-space relax wraps at tile seams (points on unit-square edges were counted twice). m624's Cycles failure was a main regression from F68 (`hydraLagsStage` ignored the active renderer); fixed here and on its own as M1204 - Cycles Holds Geometry Edits (PM).

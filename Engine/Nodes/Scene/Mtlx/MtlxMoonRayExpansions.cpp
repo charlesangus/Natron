@@ -730,7 +730,9 @@ public:
         if (kind & kMissing) {
             return _e.fail("the height's upstream node has no native translation, so its UV dependence cannot be read");
         }
-        if (kind & kPosition) {
+        // The steps move the texcoord itself, so one that is a geometric property rather than
+        // a UV set moves the wrong data.
+        if ((kind & kPosition) || (_ownTexcoord && (classifyUpstream(_texcoord) & kPosition))) {
             return _e.fail(kMtlxMoonRayHeightFromUVs);
         }
         if (!(kind & kUv)) {
@@ -877,6 +879,11 @@ private:
         if (_ownTexcoord && sameConnection(connection, _texcoord)) {
             return kUv;
         }
+        return classifyUpstream(connection);
+    }
+
+    int classifyUpstream(const MtlxConnection& connection)
+    {
         std::string key;
         bool raw = false;
         if (uvSource(connection, &key, &raw)) {
@@ -1201,7 +1208,12 @@ expandNormalMap(MtlxExpansion& e, const Classes& classes)
     if (!requireClasses(e, classes, { "ND_normalmap_vector2" })) {
         return false;
     }
-    return addAdjusted(e, [&e, &classes](MtlxNode& node) { return foldNormalMapScale(e, node, classes) && flipNormalMapBitangent(e, node, classes); });
+    return addAdjusted(e, [&e, &classes](MtlxNode& node) {
+        // The surfaces' bindNormalMap drops the normal, tangent and bitangent inputs and notes
+        // only authored ones, so it must still tell them from the nodedef's geometric defaults.
+        node.defaulted = e.source().defaulted;
+        return foldNormalMapScale(e, node, classes) && flipNormalMapBitangent(e, node, classes);
+    });
 }
 } // anon namespace
 

@@ -1469,7 +1469,7 @@ TEST(MtlxMoonRayBackend, ConnectedNormalMapVector2ScaleIsMultipliedByOneMinusOne
     EXPECT_EQ("ND_geompropvalue_vector2", amount->nodeDef);
 }
 
-TEST(MtlxMoonRayBackend, ConnectedNormalMapScaleWithoutAVector2MultiplyIsUnsupported)
+TEST(MtlxMoonRayBackend, ConnectedNormalMapScaleWithoutAVector2MultiplyIsLeftUnflippedAndApproximate)
 {
     HdMaterialNetwork2 network = surfaceNetwork();
     addExtractedNormalMap(network, "ND_normalmap_float");
@@ -1478,8 +1478,18 @@ TEST(MtlxMoonRayBackend, ConnectedNormalMapScaleWithoutAVector2MultiplyIsUnsuppo
 
     const MtlxTranslation translation = translate(network);
 
-    EXPECT_FALSE(translation.translated());
-    EXPECT_TRUE(hasDetail(translation, "MoonRay computes this node with ND_multiply_vector2FA, which is not installed")) << describe(translation);
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(0, countNodes(translation, "ND_multiply_vector2FA"));
+    const MtlxNode* decoder = extractedDecoder(translation);
+    ASSERT_NE(nullptr, decoder);
+    const MtlxNode* amount = upstreamOf(translation, *decoder, "scale");
+    ASSERT_NE(nullptr, amount);
+    EXPECT_EQ("ND_geompropvalue_float", amount->nodeDef);
+    bool noted = false;
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        noted = noted || (approximation.nodeDef == "ND_normalmap_float" && approximation.input == "scale");
+    }
+    EXPECT_TRUE(noted);
 }
 
 TEST(MtlxMoonRayBackend, ConnectedNormalMapScaleOnTheSurfaceNormalLeavesTheDecoderAtOneMinusOne)

@@ -193,3 +193,4 @@ running `Tests/gui/m742_projection_plane.py`; the audit
 table in the PR body has no gaps; screenshot of a texture-driven scatter shared; UAT collected at
 F48 - Scatter Toolkit.
 - 2026-12-31 — Gate 2 fix (15a9188415): GeoScatter added to both Node Handle tool lists; texture-space relax wraps at tile seams (points on unit-square edges were counted twice). m624's Cycles failure was a main regression from F68 (`hydraLagsStage` ignored the active renderer); fixed here and on its own as M1204 - Cycles Holds Geometry Edits (PM).
+- 2026-12-31 — Gate 3 (3b4f8e5c89): turning Show Projection Plane off drops GeoScatter's handles, so the viewer falls back to Select, as for every handle node; turning it back on doesn't reselect the Node Handle tool. The GUI script reselects it; keeping the tool while the panel stays open would change every handle node and was left alone (PM).

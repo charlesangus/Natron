@@ -17,3 +17,8 @@ Starting points:
 - Measure execComp's peak RSS against instance count N, prototype mesh count K and points per mesh P, using small PointInstancer fixtures through the release AppImage on this host (`.local/tmp/tools/gui-local.sh`). This confirms the per-instance cost and the K multiplier.
 - In the hdMoonray fork: group a prototype's gprims under one instancer, or share one `xform_list` across them. Emit `instanceId`/`prim_id` UserData only when an AOV or a shader reads it.
 - Then re-time a cold Island start.
+
+Related findings from 2026-12-31, local probe on this host (4-core N100, 15 GB), in `.local/tmp/cat-pm-ne8/m810/asset/out-isCoral/`:
+- **One element renders fine.** isCoral on its own (3.5M instances, 13.8k meshes) renders completely through Natron's MoonRay path in 71 s: render prep 26 s, shading 45 s, peak execComp RSS 4.4 GB. So the hang or slowness is about scene scale, not a broken asset.
+- **No samples counter for this scene.** The viewer's "N / M samples" refinement overlay never appeared during that render, although `Tests/gui/usdrender_moonray_refine.py` requires it on its small scene. Check whether Natron publishes a refinement count for heavy MoonRay scenes.
+- **Default material only.** Island's materials have RenderMan and Storm outputs only, so hdMoonray renders every prim with its default material. The 13,300 "surfaceMap: SdfAssetPath not translated" warnings come from hdMoonray's `Primvars.cc`, which has no case for asset-path primvars. They are harmless.

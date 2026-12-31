@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-31T20:00:00Z — info
+- refs: M1191
+- Flake report for natron-executor-4's flake work: `OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain` (#535/#536) failed in debug PR CI on three unrelated branches today and on main's own CI (run 52896644452): PR #917 (run 52947117393), PR #922 (run 53003262129). It fails in ~5 s, so it is not a timeout. Same runs also hit the known ThumbnailRendererFixture cancel timeout (M1197) and Rows/EdgePolicyMatrixTest abort.
+
 
 
 ### 2026-12-31T18:20:00Z — change-request

@@ -95,6 +95,8 @@ struct Network {
     std::string shaders;
     // The level every channel must reach in the furnace, or a negative number for none.
     double expected;
+    // The level every channel must at least reach, or a negative number for none.
+    double minimum = -1.;
 };
 
 std::string
@@ -159,6 +161,23 @@ roughConductor(const std::string& name)
     return prim(name, "ND_conductor_bsdf", value("float2", "roughness", "(0.3, 0.3)"));
 }
 
+// The nodedef's default ior and extinction are gold's.
+std::string
+goldConductor(const std::string& name,
+              const std::string& roughness)
+{
+    return prim(name, "ND_conductor_bsdf", value("float2", "roughness", roughness));
+}
+
+// F0 is 0.9995 and Fresnel only rises towards grazing, so the conductor reflects all but a trace of
+// what multiple scattering hands back to it; at roughness 1 a missing energy compensation loses
+// about a third.
+std::string
+whiteConductor(const std::string& name)
+{
+    return prim(name, "ND_conductor_bsdf", value("color3f", "ior", "(0.05, 0.05, 0.05)") + value("color3f", "extinction", "(20, 20, 20)") + value("float2", "roughness", "(1, 1)"));
+}
+
 // A network whose only terminal shader is a surface over one leaf.
 Network
 leaf(const std::string& name,
@@ -206,6 +225,7 @@ furnaceNetworks()
     ret.push_back(leaf("dielectric RT", prim("Leaf", "ND_dielectric_bsdf", value("float", "ior", "1.5") + value("float2", "roughness", "(0.1, 0.1)") + value("string", "scatter_mode", "\"RT\""))));
     ret.push_back(leaf("dielectric T anisotropic", prim("Leaf", "ND_dielectric_bsdf", value("float", "ior", "1.33") + value("float2", "roughness", "(0.1, 0.4)") + value("string", "scatter_mode", "\"T\""))));
     ret.push_back(leaf("conductor", roughConductor("Leaf")));
+    ret.push_back(leaf("white conductor", whiteConductor("Leaf"), 1.));
     {
         const std::string artistic = value("color3f", "reflectivity", "(0.9, 0.9, 0.9)") + value("color3f", "edge_color", "(0.95, 0.95, 0.95)");
         ret.push_back(leaf("conductor of artistic_ior",
@@ -215,14 +235,26 @@ furnaceNetworks()
     }
     ret.push_back(leaf("generalized_schlick", prim("Leaf", "ND_generalized_schlick_bsdf", value("color3f", "color0", "(0.9, 0.9, 0.9)") + value("float2", "roughness", "(0.2, 0.2)"))));
     ret.push_back(leaf("subsurface", prim("Leaf", "ND_subsurface_bsdf", value("color3f", "color", "(1, 1, 1)") + value("color3f", "radius", "(0.5, 0.5, 0.5)"))));
-    ret.push_back(leaf("layer of dielectric over diffuse",
-                       prim("Leaf", "ND_layer_bsdf", closure("top", "Coat") + closure("base", "Base"))
-                           + prim("Coat", "ND_dielectric_bsdf", value("float", "ior", "1.5") + value("float2", "roughness", "(0.1, 0.1)")) + whiteDiffuse("Base")));
+    {
+        // MoonRay's layering approximates the light passed between coat and base, so the white pair
+        // gets only a floor: a tenth is well above what that loses and well below a base the coat
+        // blocks.
+        Network coated = leaf("layer of dielectric over diffuse",
+                              prim("Leaf", "ND_layer_bsdf", closure("top", "Coat") + closure("base", "Base"))
+                                  + prim("Coat", "ND_dielectric_bsdf", value("float", "ior", "1.5") + value("float2", "roughness", "(0.1, 0.1)")) + whiteDiffuse("Base"));
+        coated.minimum = 0.9;
+        ret.push_back(coated);
+    }
     ret.push_back(leaf("layer of sheen over conductor",
                        prim("Leaf", "ND_layer_bsdf", closure("top", "Fuzz") + closure("base", "Metal"))
                            + prim("Fuzz", "ND_sheen_bsdf", value("color3f", "color", "(1, 1, 1)")) + roughConductor("Metal")));
     ret.push_back(leaf("mix", prim("Leaf", "ND_mix_bsdf", closure("fg", "A") + closure("bg", "B") + value("float", "mix", "0.5")) + whiteDiffuse("A") + roughConductor("B")));
+    ret.push_back(leaf("mix of two white sides", prim("Leaf", "ND_mix_bsdf", closure("fg", "A") + closure("bg", "B") + value("float", "mix", "0.5")) + whiteDiffuse("A") + whiteConductor("B"), 1.));
     ret.push_back(leaf("add of two halves", prim("Leaf", "ND_add_bsdf", closure("in1", "A") + closure("in2", "B")) + whiteDiffuse("A", 0.5) + whiteDiffuse("B", 0.5), 1.));
+    ret.push_back(leaf("one closure under two parents",
+                       prim("Leaf", "ND_add_bsdf", closure("in1", "HalfA") + closure("in2", "HalfB")) + prim("HalfA", "ND_multiply_bsdfF", closure("in1", "A") + value("float", "in2", "0.5"))
+                           + prim("HalfB", "ND_multiply_bsdfF", closure("in1", "A") + value("float", "in2", "0.5")) + whiteDiffuse("A"),
+                       1.));
     ret.push_back(leaf("multiply by a float", prim("Leaf", "ND_multiply_bsdfF", closure("in1", "A") + value("float", "in2", "0.5")) + whiteDiffuse("A")));
     ret.push_back(leaf("multiply by a colour", prim("Leaf", "ND_multiply_bsdfC", closure("in1", "A") + value("color3f", "in2", "(1, 0.5, 0.25)")) + whiteDiffuse("A")));
     ret.push_back({ "mix_surfaceshader", "Mix",
@@ -265,6 +297,27 @@ discLevel(const MoonRayRender& render)
     }
 
     return ret;
+}
+
+// The mean alpha over the same disc as discLevel.
+double
+discAlpha(const MoonRayRender& render)
+{
+    double sum = 0.;
+    int count = 0;
+    const double centre = kSize * 0.5;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const double dx = x + 0.5 - centre;
+            const double dy = y + 0.5 - centre;
+            if (dx * dx + dy * dy <= kDiscRadius * kDiscRadius) {
+                sum += pixelAt(render, x, y)[3];
+                ++count;
+            }
+        }
+    }
+
+    return sum / count;
 }
 
 std::string
@@ -385,7 +438,7 @@ protected:
 };
 
 // Every closure class renders without a node or delegate warning, no network reflects more than the
-// furnace gives, the white Lambertians reflect all of it, and the two execution modes agree.
+// furnace gives, the lossless white networks reflect all of it, and the two execution modes agree.
 TEST_F(USDRenderMoonRayClosuresTest, EveryClassRendersCleanlyWithinTheFurnace)
 {
     if (!moonRayOrSkip()) {
@@ -424,6 +477,11 @@ TEST_F(USDRenderMoonRayClosuresTest, EveryClassRendersCleanlyWithinTheFurnace)
             if (networks[i].expected >= 0.) {
                 for (int c = 0; c < 3; ++c) {
                     EXPECT_NEAR(networks[i].expected, level.rgb[c], kFurnaceTolerance) << where << ", channel " << c << ": " << describe(level);
+                }
+            }
+            if (networks[i].minimum >= 0.) {
+                for (int c = 0; c < 3; ++c) {
+                    EXPECT_GE(level.rgb[c], networks[i].minimum) << where << ", channel " << c << " loses energy: " << describe(level);
                 }
             }
         }
@@ -502,5 +560,62 @@ TEST_F(USDRenderMoonRayClosuresTest, ALayerUnderAWeightlessTopIsItsBase)
             apart = std::max(apart, std::fabs(base.rgb[c] - weighted.rgb[c]));
         }
         EXPECT_GT(apart, 3. * kNoiseTolerance) << kModes[m] << ": a weighted coat changes nothing: base " << describe(base) << ", coated " << describe(weighted);
+    }
+}
+
+// Multiple scattering between a conductor's microfacets multiplies its Fresnel colour at every
+// bounce, so roughening gold must not make it paler. Compensating with white instead would hand the
+// blue channel about as much as the red.
+TEST_F(USDRenderMoonRayClosuresTest, ARoughColouredConductorKeepsItsColour)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::vector<Network> networks = { leaf("smooth gold", goldConductor("Leaf", "(0.05, 0.05)")), leaf("rough gold", goldConductor("Leaf", "(1, 1)")) };
+    std::vector<std::vector<MoonRayRender>> renders;
+    ASSERT_TRUE(renderAll(networks, &renders));
+    for (int m = 0; m < kModeCount; ++m) {
+        for (const MoonRayRender& r : renders[m]) {
+            EXPECT_TRUE(r.warning.empty()) << kModes[m] << ": " << r.warning;
+        }
+        const Level smooth = discLevel(renders[m][0]);
+        const Level rough = discLevel(renders[m][1]);
+        ASSERT_GT(smooth.rgb[0], 3. * kNoiseTolerance) << kModes[m] << ": " << describe(smooth);
+        ASSERT_GT(rough.rgb[0], 3. * kNoiseTolerance) << kModes[m] << ": " << describe(rough);
+        const double smoothRatio = smooth.rgb[2] / smooth.rgb[0];
+        const double roughRatio = rough.rgb[2] / rough.rgb[0];
+        EXPECT_LE(roughRatio, smoothRatio + kFurnaceTolerance) << kModes[m] << ": rough gold is paler than smooth gold: smooth " << describe(smooth) << ", rough " << describe(rough);
+    }
+}
+
+// A surface of opacity 0 is skipped, so its disc shows the background as the frame's corner does; the
+// same surface opaque does not. Alpha takes part because the dome may be invisible to the camera,
+// which leaves a black surface and the background alike in colour.
+TEST_F(USDRenderMoonRayClosuresTest, ASurfaceOfOpacityZeroShowsTheBackground)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    auto black = [](const char* name, const char* opacity) {
+        return Network { name, "Surface",
+                         surface("Surface", "Leaf", value("float", "opacity", opacity)) + prim("Leaf", "ND_oren_nayar_diffuse_bsdf", value("color3f", "color", "(0, 0, 0)")), -1. };
+    };
+    const std::vector<Network> networks = { black("opaque", "1"), black("transparent", "0") };
+    std::vector<std::vector<MoonRayRender>> renders;
+    ASSERT_TRUE(renderAll(networks, &renders));
+    for (int m = 0; m < kModeCount; ++m) {
+        for (const MoonRayRender& r : renders[m]) {
+            EXPECT_TRUE(r.warning.empty()) << kModes[m] << ": " << r.warning;
+        }
+        const float* background = pixelAt(renders[m][1], 0, 0);
+        const Level opaque = discLevel(renders[m][0]);
+        const Level transparent = discLevel(renders[m][1]);
+        double apart = std::fabs(background[3] - discAlpha(renders[m][0]));
+        EXPECT_NEAR(background[3], discAlpha(renders[m][1]), kNoiseTolerance) << kModes[m] << ": alpha";
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(background[c], transparent.rgb[c], kNoiseTolerance) << kModes[m] << ", channel " << c << ": background " << background[c] << ", disc " << describe(transparent);
+            apart = std::max(apart, std::fabs(background[c] - opaque.rgb[c]));
+        }
+        EXPECT_GT(apart, 3. * kNoiseTolerance) << kModes[m] << ": the opaque surface looks like the background: " << describe(opaque);
     }
 }

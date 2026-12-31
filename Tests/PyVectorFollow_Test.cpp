@@ -708,8 +708,13 @@ TEST_F(PyVectorFollowTest, TheFollowReadsTheVectorsInputAndShowsItsControlsOnlyW
         "blendBetweenKeys",
         "followConfidenceThreshold",
     };
-    KnobIPtr group = _roto->getKnobByName("followVectors");
-    ASSERT_TRUE(bool(group));
+    KnobIPtr section = _roto->getKnobByName("follow");
+    ASSERT_TRUE(bool(section));
+    ASSERT_TRUE(bool(std::dynamic_pointer_cast<KnobSeparator>(section)));
+    EXPECT_EQ(section->getLabel(), "Follow");
+    EXPECT_FALSE(section->getIsPersistent());
+    const KnobIPtr sectionPage = section->getParentKnob();
+    ASSERT_TRUE(bool(sectionPage));
     const auto expectViewerSecret = [&](bool secret) {
         for (const char* name : viewerKnobs) {
             KnobIPtr knob = _roto->getKnobByName(name);
@@ -717,11 +722,14 @@ TEST_F(PyVectorFollowTest, TheFollowReadsTheVectorsInputAndShowsItsControlsOnlyW
             EXPECT_TRUE(_roto->getEffectInstance()->isInViewerUIKnob(knob)) << name;
             EXPECT_EQ(knob->getInViewerContextSecret(), secret) << name;
         }
-        EXPECT_EQ(group->getIsSecret(), secret);
+        EXPECT_EQ(section->getIsSecret(), secret);
+        for (const char* name : { "followForwardLayer", "followBackwardLayer", "followConfidenceLayer", "followRange", "followIn", "followOut" }) {
+            EXPECT_EQ(_roto->getKnobByName(name)->getIsSecret(), secret) << name;
+        }
     };
     for (const char* name : { "followRangeBackward", "followBackwardToStart", "followBackwardOne", "followForwardOne", "followForwardToEnd", "followRangeForward", "blendBetweenKeys" }) {
         EXPECT_TRUE(_roto->getKnobByName(name)->getInViewerContextLabel().empty()) << name;
-        EXPECT_EQ(_roto->getKnobByName(name)->getParentKnob(), group) << name;
+        EXPECT_EQ(_roto->getKnobByName(name)->getParentKnob(), sectionPage) << name;
     }
     for (const char* name : { "followRangeBackward", "followBackwardToStart", "followBackwardOne", "followForwardOne", "followForwardToEnd", "followRangeForward" }) {
         EXPECT_FALSE(_roto->getKnobByName(name)->isNewLineActivated()) << name;
@@ -742,7 +750,7 @@ TEST_F(PyVectorFollowTest, TheFollowReadsTheVectorsInputAndShowsItsControlsOnlyW
     for (const auto& expected : layerKnobs) {
         KnobLayerSelectPtr layer = std::dynamic_pointer_cast<KnobLayerSelect>(_roto->getKnobByName(expected.name));
         ASSERT_TRUE(bool(layer)) << expected.name;
-        EXPECT_EQ(layer->getParentKnob(), group) << expected.name;
+        EXPECT_EQ(layer->getParentKnob(), sectionPage) << expected.name;
         EXPECT_EQ(layer->getLayer(), expected.layer) << expected.name;
     }
     const VectorFollowLayers chosen = follow->getLayers();
@@ -769,7 +777,6 @@ TEST_F(PyVectorFollowTest, TheFollowReadsTheVectorsInputAndShowsItsControlsOnlyW
         ASSERT_TRUE(bool(knob)) << name;
         EXPECT_EQ(knob->getLabel(), expected.label) << name;
         EXPECT_FALSE(_roto->getEffectInstance()->isInViewerUIKnob(knob)) << name;
-        EXPECT_NE(knob->getParentKnob(), group) << name;
         KnobPagePtr page = knob->getTopLevelPage();
         ASSERT_TRUE(bool(page)) << name;
         EXPECT_EQ(page->getName(), "Shape") << name;
@@ -777,12 +784,11 @@ TEST_F(PyVectorFollowTest, TheFollowReadsTheVectorsInputAndShowsItsControlsOnlyW
     EXPECT_FALSE(_roto->getKnobByName("reduceRange")->isNewLineActivated());
     EXPECT_FALSE(_roto->getKnobByName("reduceIn")->isNewLineActivated());
 
-    // A follow layer outlives the vectors that wrote it, so its tools sit outside the group.
+    // A follow layer outlives the vectors that wrote it, so its tools sit outside the Follow section.
     for (const char* name : { "followLayerEnabled", "clearFollowLayer", "bakeFollowLayer" }) {
         KnobIPtr knob = _roto->getKnobByName(name);
         ASSERT_TRUE(bool(knob)) << name;
         EXPECT_TRUE(_roto->getEffectInstance()->isInViewerUIKnob(knob)) << name;
-        EXPECT_NE(knob->getParentKnob(), group) << name;
         EXPECT_TRUE(knob->getInViewerContextSecret()) << name;
         KnobPagePtr page = knob->getTopLevelPage();
         ASSERT_TRUE(bool(page)) << name;

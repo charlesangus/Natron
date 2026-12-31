@@ -1467,6 +1467,10 @@ TimeLineGui::onKeyframesIndicatorsChanged()
 void
 TimeLineGui::onDrivenFramesChanged()
 {
+    // Panels clear their spans as they are destroyed, which on close comes after discardGuiPointer().
+    if (!_imp->gui) {
+        return;
+    }
     GuiAppInstancePtr app = _imp->gui->getApp();
     std::vector<std::pair<double, double>> spans = app ? app->getDrivenFrames() : std::vector<std::pair<double, double>>();
     if (spans == _imp->drivenFrames) {

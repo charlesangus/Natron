@@ -262,9 +262,11 @@ public:
                 knob->setInViewerContextSecret(!connected);
             }
         }
+        // Moving the default along with the state keeps it out of saved projects, as the input
+        // connection decides it, and keeps a reset to defaults from showing it without vectors.
         for (const KnobIWPtr& weak : vectorPanelKnobs) {
             if (const KnobIPtr knob = weak.lock()) {
-                knob->setSecret(!connected);
+                knob->setSecretByDefault(!connected);
             }
         }
         // A layer outlives the vectors that wrote it, so its tools stay while there is one.

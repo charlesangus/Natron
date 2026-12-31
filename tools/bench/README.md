@@ -588,6 +588,32 @@ tools/bench/compare.py build/bench/roto-render/main/results.jsonl build/bench/ro
 time to All and saves `roto_strokes_<count>_<2k|uhd>.ntp`, which holds no images; an existing project
 is kept, so every machine renders the same strokes once it has them.
 
+### Before and after on a cloud VM
+
+`roto_before_after.sh <before.AppImage> <after.AppImage> <out-dir>` runs both builds through the
+render matrix, one shape count at a time and alternating which build goes first so drift hits both,
+then the stroke ops (`stroke_5px,stroke_50px,stroke_300px,pen_up` of `gui/run.sh --driver roto
+--host`) on each build in turn, and prints `compare.py` for the render records and `gui/compare.py`
+for the stroke records (also in `<out-dir>/comparison.txt`). Its defaults are the gate cases
+(`BENCH_ROTO_COUNTS="30 100 300"`, both resolutions, still and keyed, no stroke render projects) and
+fit about 30 minutes per build on a 30-thread VM; it prints the estimated and the actual wall time.
+Every preset is an environment variable: `BENCH_ROTO_*` and `BENCH_FRAMES` as above, `ROTO_BA_OPS`
+for the stroke ops, `ROTO_BENCH_*` for the roto driver, `ROTO_BA_SKIP_RENDER=1` and
+`ROTO_BA_SKIP_GUI=1` to leave a half out. `--xvfb` (first argument) runs the stroke ops in the
+natron-dev container instead of on `$DISPLAY`; the out directory must then be inside the checkout.
+
+```
+# Cloud VM with a real Xorg, through the cloud-gpu skill (one VM at a time):
+~/.claude/skills/cloud-gpu/vast.sh run --upload before.AppImage --upload after.AppImage \
+    --upload tools/bench=tools/bench -- \
+    'bash tools/bench/roto_before_after.sh "$PWD/before.AppImage" "$PWD/after.AppImage" out'
+
+# Dry run on the dev host, one AppImage passed as both builds, tiny presets:
+BENCH_ROTO_COUNTS=1 BENCH_ROTO_RES=2k BENCH_FRAMES=2 BENCH_ROTO_NODES=roto BENCH_ROTO_FEATHERS=0 \
+BENCH_ROTO_MOTIONS=still ROTO_BA_OPS=stroke_5px,pen_up ROTO_BENCH_BRUSHES=5 ROTO_BENCH_FORMATS=2k \
+ROTO_BENCH_UPSTREAM=0 tools/bench/roto_before_after.sh --xvfb main.AppImage main.AppImage build/bench/roto-ba-dry
+```
+
 ### Per-stage profile
 
 With `NATRON_ROTO_RENDER_PROFILE=<path>` set, Natron and NatronRenderer append one JSON line per

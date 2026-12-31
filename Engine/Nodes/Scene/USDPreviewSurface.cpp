@@ -741,6 +741,9 @@ USDPreviewSurface::initializeKnobs()
     displacement->setDisplayMaximum(1.);
     page->addKnob(displacement);
     _displacement = displacement;
+    _displacementTexture = makeTextureKnob(this, page, tr("Displacement Texture"), kUSDPreviewSurfaceParamDisplacementTexture,
+                                           tr("An image file whose first channel replaces Displacement, read as raw values at the "
+                                              "prims' st texture coordinates. Authored even when it does not resolve."));
 
     auto makeMultiplyKnobs = [this, &page](const char* toggleName, const char* primvarName, const QString& colorLabel, KnobBoolWPtr* toggleOut, KnobStringWPtr* primvarOut) {
         KnobBoolPtr toggle = createKnob<KnobBool>(tr("%1 Multiply By Primvar").arg(colorLabel));
@@ -881,9 +884,13 @@ USDPreviewSurface::authorLayer(const SceneLayerEdit& edit,
         { "occlusion", occlusion },
         { "displacement", displacement },
     };
+    PXR_NS::UsdShadeInput displacementInput;
     for (const auto& scalar : scalars) {
         const PXR_NS::UsdShadeInput input = surface.CreateInput(PXR_NS::TfToken(scalar.name), PXR_NS::SdfValueTypeNames->Float);
         authored = authored && input && authorValue(input.GetAttr(), edit, isAnimated(scalar.knob), floatAt(scalar.knob));
+        if (std::string(scalar.name) == "displacement") {
+            displacementInput = input;
+        }
     }
     const PXR_NS::UsdShadeInput specularInput = surface.CreateInput(PXR_NS::TfToken("specularColor"), PXR_NS::SdfValueTypeNames->Color3f);
     const PXR_NS::UsdShadeInput workflowInput = surface.CreateInput(PXR_NS::TfToken("useSpecularWorkflow"), PXR_NS::SdfValueTypeNames->Int);
@@ -926,6 +933,7 @@ USDPreviewSurface::authorLayer(const SceneLayerEdit& edit,
         { "metallic", getTexturePath(_metallicTexture.lock()), getLiveTexture(liveTextures, kUSDPreviewSurfaceInputMetallic), false, false, &metallicInput },
         { "roughness", getTexturePath(_roughnessTexture.lock()), getLiveTexture(liveTextures, kUSDPreviewSurfaceInputRoughness), false, false, &roughnessInput },
         { "emissiveColor", getTexturePath(_emissiveTexture.lock()), getLiveTexture(liveTextures, kUSDPreviewSurfaceInputEmissiveColor), true, false, &emissiveInput },
+        { "displacement", getTexturePath(_displacementTexture.lock()), getLiveTexture(liveTextures, kUSDPreviewSurfaceInputDisplacement), false, false, &displacementInput },
         { "normal", std::string(), normalSource, false, true, &normalInput },
     };
     // The image whose alpha is the opacity: the diffuse one, the colour a lit surface shows, or
@@ -977,6 +985,19 @@ USDPreviewSurface::authorLayer(const SceneLayerEdit& edit,
         if (t.live && (t.name == opacityFrom)
             && !SceneNodeAuthoring::connectOpacityToAlpha(surface, PXR_NS::UsdShadeShader::Get(stage, path.AppendChild(PXR_NS::TfToken(t.name + "Texture"))))) {
             *errorMessage = tr("USD could not author the opacity of the material at %1.").arg(pathString).toStdString();
+
+            return false;
+        }
+    }
+
+    // Left unauthored when the displacement is zero and untextured, so a renderer that honours the
+    // material's displacement output sees none by default.
+    const bool displaced = displacement->getValue() != 0. || isAnimated(displacement)
+        || getLiveTexture(liveTextures, kUSDPreviewSurfaceInputDisplacement) || !getTexturePath(_displacementTexture.lock()).empty();
+    if (displaced) {
+        const PXR_NS::UsdShadeOutput displacementOutput = surface.CreateOutput(PXR_NS::TfToken("displacement"), PXR_NS::SdfValueTypeNames->Token);
+        if (!displacementOutput || !material.CreateDisplacementOutput().ConnectToSource(displacementOutput)) {
+            *errorMessage = tr("USD could not author the displacement of the material at %1.").arg(pathString).toStdString();
 
             return false;
         }
@@ -1044,6 +1065,7 @@ USDPreviewSurface::renderScene(const SceneRenderActionArgs& args,
         { _metallicTexture.lock(), kUSDPreviewSurfaceInputMetallic },
         { _roughnessTexture.lock(), kUSDPreviewSurfaceInputRoughness },
         { _emissiveTexture.lock(), kUSDPreviewSurfaceInputEmissiveColor },
+        { _displacementTexture.lock(), kUSDPreviewSurfaceInputDisplacement },
     };
     for (const std::pair<KnobFilePtr, int>& knob : textureKnobs) {
         if (getLiveTexture(liveTextures, knob.second)) {

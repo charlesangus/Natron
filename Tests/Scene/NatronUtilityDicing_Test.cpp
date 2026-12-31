@@ -38,6 +38,7 @@
 #include "Global/Macros.h"
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -463,4 +464,72 @@ TEST(NatronUtilityDicing, TheInstanceBoundCoversEveryPointOfTheBox)
             }
         }
     }
+}
+
+// A plane 3 units below the frame, 5 units out, whose in-view tests displacement can pad.
+TEST(NatronUtilityDicing, DisplacementPadsTheInViewTestOfEdgesAndFaces)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    UtilityDicingSettings settings;
+    UtilityDicingMeshSample plane;
+
+    plane.points = VtVec3fArray { GfVec3f(-0.5f, -8.f, -5.f), GfVec3f(0.5f, -8.f, -5.f), GfVec3f(0.5f, -8.f, -6.f), GfVec3f(-0.5f, -8.f, -6.f) };
+
+    UtilityDicingTopology topology;
+
+    topology.faceSizes = VtIntArray { 4 };
+    topology.faceEdges = VtIntArray { 0, 1, 2, 3 };
+    topology.diced = { 1 };
+
+    const VtVec2iArray edges = { GfVec2i(0, 1), GfVec2i(1, 2), GfVec2i(2, 3), GfVec2i(3, 0) };
+    const auto rates = [&](float bound, bool withTopology) {
+        settings.displacementBound = bound;
+
+        return UtilityDicing::edgeRates(edges, { plane }, &camera, settings, withTopology ? &topology : nullptr);
+    };
+
+    for (const bool withTopology : { false, true }) {
+        const std::vector<int> still = rates(0.f, withTopology);
+        const std::vector<int> reaching = rates(6.f, withTopology);
+        const std::vector<int> far = rates(2.f, withTopology);
+
+        ASSERT_EQ(4u, still.size());
+        EXPECT_EQ(still, far);
+        EXPECT_EQ(still, rates(-1.f, withTopology));
+        for (std::size_t e = 0; e < still.size(); ++e) {
+            EXPECT_GT(reaching[e], still[e]);
+        }
+        EXPECT_EQ(reaching, rates(std::numeric_limits<float>::infinity(), withTopology));
+    }
+
+    settings.offscreenScale = 1.f;
+
+    const std::vector<int> onscreen = rates(0.f, false);
+
+    settings.offscreenScale = 4.f;
+    EXPECT_EQ(onscreen[0], rates(6.f, false)[0]);
+}
+
+TEST(NatronUtilityDicing, DisplacementPadsTheInstanceBoundsInViewTest)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    const GfRange3d box(GfVec3d(-0.5), GfVec3d(0.5));
+    GfMatrix4d below;
+    GfMatrix4d scaled;
+
+    below.SetTranslate(GfVec3d(0., -8., -5.));
+    scaled.SetScale(GfVec3d(2.));
+    scaled.SetTranslateOnly(GfVec3d(0., -8., -5.));
+
+    const double still = UtilityDicingBound(camera, 4.f)(box, below);
+
+    EXPECT_EQ(still, UtilityDicingBound(camera, 4.f, 0.f)(box, below));
+    EXPECT_EQ(still, UtilityDicingBound(camera, 4.f, 1.f)(box, below));
+    EXPECT_GT(UtilityDicingBound(camera, 4.f, 6.f)(box, below), still);
+    EXPECT_EQ(UtilityDicingBound(camera, 4.f, 6.f)(box, below), UtilityDicingBound(camera, 4.f, std::numeric_limits<float>::infinity())(box, below));
+    EXPECT_EQ(UtilityDicing::pixelsPerUnitBound(box, below, camera, 4.f, 6.f), UtilityDicingBound(camera, 4.f, 6.f)(box, below));
+
+    // The bound is in the mesh's units, so a transform that doubles lengths doubles what it reaches.
+    EXPECT_GT(UtilityDicingBound(camera, 4.f, 3.f)(box, scaled), UtilityDicingBound(camera, 4.f)(box, scaled));
+    EXPECT_EQ(UtilityDicingBound(camera, 4.f, 1.f)(box, scaled), UtilityDicingBound(camera, 4.f)(box, scaled));
 }

@@ -938,6 +938,15 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
         if (entry.second) {
             _materialIndices[entry.first] = static_cast<std::uint32_t>(_materials.size());
             addMaterial(*entry.second);
+
+            const UtilityMaterialDesc& desc = *entry.second;
+
+            // Only the host reads the displacement texture, at dice time, so it binds nothing here; dropped from
+            // the pool, the next dice would load a new asset, see the displacement as changed and dice again,
+            // restarting every frame before it lands.
+            if (desc.kind == UtilityMaterialDesc::eKindPreviewSurface && desc.displacementTexture && !desc.displacementTexture->asset.empty()) {
+                keys.insert(UtilityTexturePool::Key(desc.displacementTexture->asset, static_cast<int>(desc.displacementTexture->colorSpace)));
+            }
         }
     }
 

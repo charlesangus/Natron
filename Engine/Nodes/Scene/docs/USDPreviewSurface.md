@@ -30,25 +30,28 @@ lets it through unbent. In the Presence mode the missing opacity is a hole, with
 no refraction. Above 0, Opacity Threshold cuts the surface out wherever its
 opacity is below the threshold.
 
-Each input has a texture file knob. A texture that is set replaces the input's
-value with a `UsdUVTexture` shader named after the input (`diffuseColorTexture`,
-for example), read at the bound prims' `st` primvar through one shared
+Each input has a texture file knob, such as Displacement Texture for
+Displacement. A texture that is set replaces the input's value with a
+`UsdUVTexture` shader named after the input (`diffuseColorTexture`, for
+example), read at the bound prims' `st` primvar through one shared
 `UsdPrimvarReader_float2` named `TexCoordReader`. Colour textures feed the input
-from their `rgb` output; Metallic and Roughness textures feed it from `r` and
+from their `rgb` output; Metallic, Roughness and Displacement textures feed it from `r` and
 are read as raw values. The file path is authored as written, even when it does
 not resolve; the node then sets a warning that names each such path, and the
-renderer draws the surface without that texture.
+renderer draws the surface without that texture. The Displacement Texture moves
+geometry rather than shading it, and in Natron Utility only on diced meshes:
+see the Displacement section of USDRender.
 
-The node has five optional image inputs: Diffuse Color, Roughness, Metallic,
-Normal and Emissive Color. A connected input drives the shader input of the same
+The node has six optional image inputs: Diffuse Color, Roughness, Metallic,
+Normal, Emissive Color and Displacement. A connected input drives the shader input of the same
 name live from the image of the node connected to it, with no file on disk, and
 wins over that input's texture file. Its `UsdUVTexture` reads the file
 `natron://<node>/rgba?v=<hash>`, where node is the connected node's fully
 qualified name and hash identifies its image. An image that does not change over
 time has one path, written as the default. One that does gets a path per project
 frame, written as time samples, each with its own hash. Diffuse Color and
-Emissive Color read `rgb` with the colour space left to the renderer; Roughness and
-Metallic read `r` as raw values. Normal takes a tangent-space normal map encoded
+Emissive Color read `rgb` with the colour space left to the renderer; Roughness,
+Metallic and Displacement read `r` as raw values. Normal takes a tangent-space normal map encoded
 in 0 to 1. It is read as raw `rgb` with a scale of 2 and a bias of -1, and drives
 the shader's `normal`, which the node writes only when the input is connected.
 
@@ -99,3 +102,9 @@ card or a projection, use USDEmissiveMaterial.
 MaterialX is not supported.
 
 Tolerance: none recorded.
+
+The material's `outputs:displacement` is connected to the shader's displacement
+output only when Displacement is non-zero or animated, or a Displacement Texture
+file or Displacement image input is set, even one that does not resolve. At zero
+with no texture the node authors no displacement output, so renderers that
+honour it are unaffected by default.

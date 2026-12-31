@@ -307,6 +307,8 @@ public:
     // frame starts. MT-safe.
     const std::atomic<bool>& cancelFlag() const;
     bool isStopped() const;
+    // What isStopped() reads, for work that polls a flag rather than a call.
+    const std::atomic<bool>& stopFlag() const;
     // Ends the running frame and refuses new ones until restart(); when blocking, waits for the frame
     // to return. MT-safe.
     void stop(bool blocking);

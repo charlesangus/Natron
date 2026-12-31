@@ -46,6 +46,8 @@
 NATRON_NAMESPACE_ENTER
 
 class UtilityRenderParam;
+struct UtilityMaterialDesc;
+struct UtilityTextureAsset;
 
 // A triangle mesh's shading inputs at one time, its normals and coordinates bound like UtilityScene's colours.
 struct UtilityTangentSource {
@@ -92,6 +94,12 @@ public:
     virtual void UpdateRenderTag(PXR_NS::HdSceneDelegate* delegate,
                                  PXR_NS::HdRenderParam* renderParam) OVERRIDE;
 
+    /**
+     * @brief Resolves what the bound material displaces the mesh by, loading its displacement texture, before
+     * the rates are measured. A change from what the scene's dicing was displaced by makes dice() evaluate the
+     * surfaces and displace them again without dicing them again. False when stopped.
+     **/
+    bool syncDisplacement(PXR_NS::HdRenderParam* renderParam);
     // Whether a sync changed what dice() makes or what the rates it is given depend on.
     bool dicePending() const;
     // Per cage edge, the segments the mesh is diced into, the finest over its shutter samples and
@@ -142,6 +150,27 @@ private:
     bool evaluateMotion(const UtilitySubdivTessellation& tessellation,
                         const UtilitySubdivSurfaces::StopCheck& stopped,
                         std::shared_ptr<const UtilityScene::PointMotion>* motion) const;
+    struct Displacement {
+        // Null without a material in the scene at the mesh's binding.
+        std::shared_ptr<const UtilityMaterialDesc> material;
+        // The displacement texture's asset; null without one, or when it could not be read.
+        std::shared_ptr<const UtilityTextureAsset> asset;
+        // utilityDisplacementBound() of the material's displacement.
+        float bound = 0.f;
+    };
+
+    // Whether a and b move the surface alike: both not at all, by one constant, or by one texture ref read
+    // through one asset.
+    static bool sameDisplacement(const Displacement& a,
+                                 const Displacement& b);
+    // Moves a tessellation's evaluated points, normals and motion by _displacement; false, leaving them, when
+    // stopped.
+    bool displace(PXR_NS::HdSceneDelegate* sceneDelegate,
+                  const UtilitySubdivTessellation& tessellation,
+                  const UtilitySubdivSurfaces::StopCheck& stopped,
+                  PXR_NS::VtVec3fArray* points,
+                  PXR_NS::VtVec3fArray* normals,
+                  std::shared_ptr<const UtilityScene::PointMotion>* motion) const;
     const PXR_NS::VtVec3fArray& scenePoints() const;
     // These, like syncMaterial and syncAovPrimvar, add their scene changes to edits, and return false
     // when stopped.
@@ -217,9 +246,15 @@ private:
     PXR_NS::TfTokenVector _channelNames;
     // The primvar the render's primvars:<name> AOV shows, as the render param named it when the prim last synced.
     PXR_NS::TfToken _aovPrimvar;
+    // The limit surface's points, displaced when the material displaces them.
     PXR_NS::VtVec3fArray _refinedPoints;
-    // The limit normals of _refinedPoints, empty without a smooth refinement.
+    // The normals of _refinedPoints: the limit normals, or those of the displaced surface; empty without a
+    // smooth refinement.
     PXR_NS::VtVec3fArray _normals;
+    // What the bound material displaces the mesh by, as syncDisplacement() last found it, and what the dicing
+    // the scene holds was displaced by.
+    Displacement _displacement;
+    Displacement _displaced;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -232,6 +232,143 @@ writeTexturedCubeScene(const std::string& scenePath,
     return file.write(usda.data(), (qint64)usda.size()) == (qint64)usda.size();
 }
 
+const int kHeightTextureSize = 16;
+
+// A grey height map of one smooth hill per texel pair along each axis, so the displaced plane shows
+// relief that a shifted or flipped texture would change.
+bool
+writeHeightTexture(const std::string& path)
+{
+    std::vector<unsigned char> bytes;
+
+    for (int y = 0; y < kHeightTextureSize; ++y) {
+        for (int x = 0; x < kHeightTextureSize; ++x) {
+            const double u = 2. * M_PI * (x + 0.5) / kHeightTextureSize;
+            const double v = 2. * M_PI * (y + 0.5) / kHeightTextureSize;
+            const double height = 0.5 + 0.5 * std::sin(2. * u) * std::cos(v + 0.5 * u);
+            const unsigned char grey = (unsigned char)std::lround(255. * height);
+
+            bytes.push_back(grey);
+            bytes.push_back(grey);
+            bytes.push_back(grey);
+            bytes.push_back(255);
+        }
+    }
+
+    PXR_NS::HioImage::StorageSpec spec;
+
+    spec.width = kHeightTextureSize;
+    spec.height = kHeightTextureSize;
+    spec.depth = 1;
+    spec.format = PXR_NS::HioFormatUNorm8Vec4;
+    spec.flipped = false;
+    spec.data = bytes.data();
+
+    const PXR_NS::HioImageSharedPtr image = PXR_NS::HioImage::OpenForWriting(path);
+
+    return image && image->Write(spec);
+}
+
+// A flat 8 by 8 cage in the XZ plane, seen from a low camera so the headlight grazes it. Its material
+// displaces it along the normal by the height texture's red channel, through the displacement terminal.
+bool
+writeDisplacedPlaneScene(const std::string& scenePath,
+                         const std::string& texturePath)
+{
+    constexpr int cells = 8;
+    constexpr double halfWidth = 4.;
+    constexpr double nearZ = 3.;
+    constexpr double farZ = -9.;
+    std::ostringstream points;
+    std::ostringstream st;
+    std::ostringstream indices;
+
+    for (int j = 0; j <= cells; ++j) {
+        for (int i = 0; i <= cells; ++i) {
+            const double s = (double)i / cells;
+            const double t = (double)j / cells;
+            const char* separator = (i + j > 0) ? ", " : "";
+
+            points << separator << "(" << (-halfWidth + 2. * halfWidth * s) << ", 0, " << (nearZ + (farZ - nearZ) * t) << ")";
+            st << separator << "(" << s << ", " << t << ")";
+        }
+    }
+    for (int j = 0; j < cells; ++j) {
+        for (int i = 0; i < cells; ++i) {
+            const int a = j * (cells + 1) + i;
+            const int b = (j + 1) * (cells + 1) + i;
+
+            indices << (indices.tellp() > 0 ? ", " : "") << a << ", " << b << ", " << (b + 1) << ", " << (a + 1);
+        }
+    }
+
+    std::ostringstream counts;
+
+    for (int face = 0; face < cells * cells; ++face) {
+        counts << (face > 0 ? ", " : "") << 4;
+    }
+
+    const std::string usda = std::string("#usda 1.0\n"
+                                         "(\n"
+                                         "    defaultPrim = \"World\"\n"
+                                         "    upAxis = \"Y\"\n"
+                                         ")\n"
+                                         "def Xform \"World\" {\n"
+                                         "    def Camera \"Cam\" {\n"
+                                         "        float focalLength = 35\n"
+                                         "        double3 xformOp:translate = (0, 1.6, 6)\n"
+                                         "        float3 xformOp:rotateXYZ = (-9, 0, 0)\n"
+                                         "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+                                         "    }\n"
+                                         "    def Material \"Hills\" {\n"
+                                         "        token outputs:surface.connect = </World/Hills/Surface.outputs:surface>\n"
+                                         "        token outputs:displacement.connect = </World/Hills/Surface.outputs:displacement>\n"
+                                         "        def Shader \"Surface\" {\n"
+                                         "            uniform token info:id = \"UsdPreviewSurface\"\n"
+                                         "            color3f inputs:diffuseColor = (0.8, 0.7, 0.5)\n"
+                                         "            float inputs:displacement.connect = </World/Hills/Height.outputs:r>\n"
+                                         "            token outputs:surface\n"
+                                         "            token outputs:displacement\n"
+                                         "        }\n"
+                                         "        def Shader \"Height\" {\n"
+                                         "            uniform token info:id = \"UsdUVTexture\"\n"
+                                         "            asset inputs:file = @")
+        + texturePath + "@\n"
+                        "            token inputs:sourceColorSpace = \"raw\"\n"
+                        "            token inputs:wrapS = \"clamp\"\n"
+                        "            token inputs:wrapT = \"clamp\"\n"
+                        "            float4 inputs:scale = (0.7, 0.7, 0.7, 1)\n"
+                        "            float2 inputs:st.connect = </World/Hills/St.outputs:result>\n"
+                        "            float outputs:r\n"
+                        "        }\n"
+                        "        def Shader \"St\" {\n"
+                        "            uniform token info:id = \"UsdPrimvarReader_float2\"\n"
+                        "            string inputs:varname = \"st\"\n"
+                        "            float2 outputs:result\n"
+                        "        }\n"
+                        "    }\n"
+                        "    def Mesh \"Plane\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                        "        int[] faceVertexCounts = ["
+        + counts.str() + "]\n"
+                         "        int[] faceVertexIndices = ["
+        + indices.str() + "]\n"
+                          "        point3f[] points = ["
+        + points.str() + "]\n"
+                         "        texCoord2f[] primvars:st = ["
+        + st.str() + "] (interpolation = \"vertex\")\n"
+                     "        uniform token subdivisionScheme = \"catmullClark\"\n"
+                     "        rel material:binding = </World/Hills>\n"
+                     "    }\n"
+                     "}\n";
+    QFile file(QString::fromStdString(scenePath));
+
+    if (!file.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+
+    return file.write(usda.data(), (qint64)usda.size()) == (qint64)usda.size();
+}
+
 // A Catmull-Clark sphere cage of 8 segments and 6 rings, its poles on the Y axis, centred at x, y, z.
 std::string
 sphereCage(const char* name,
@@ -452,6 +589,31 @@ protected:
         HydraRender::releaseAll();
     }
 
+    // The displaced plane, subdivided, on device.
+    void checkDisplacedPlane(const char* device,
+                             const std::string& caseName)
+    {
+        QTemporaryDir dir;
+
+        ASSERT_TRUE(dir.isValid());
+        const std::string texture = dir.filePath(QString::fromUtf8("height.png")).toStdString();
+        const std::string scene = dir.filePath(QString::fromUtf8("hills.usda")).toStdString();
+
+        ASSERT_TRUE(writeHeightTexture(texture));
+        ASSERT_TRUE(writeDisplacedPlaneScene(scene, texture));
+        setUtilitySettings(device, true);
+
+        NodePtr render = createRender(scene);
+
+        ASSERT_TRUE(render != nullptr);
+        GoldenPlaneAcceptance acceptance;
+
+        acceptance["depth"] = sameSubdividedDepth;
+        acceptance["rgba"] = sameColour;
+        EXPECT_TRUE(checkGolden(render, kGroup, caseName, 0, 1., acceptance));
+        HydraRender::releaseAll();
+    }
+
     // The near and far spheres on device, diced in Pixel space as the render camera sees them.
     void checkNearFarSpheres(const char* device,
                              const std::string& caseName)
@@ -578,5 +740,26 @@ TEST_F(NatronUtilityGoldenTest, NearAndFarSubdivisionGpu)
         GPUTEST_SKIP() << "Natron Utility cannot render on this GPU: " << missing;
     }
     checkNearFarSpheres(kUtilityDeviceGpu, "subdiv_near_far_gpu");
+}
+#endif // NATRON_HAVE_GPU
+
+TEST_F(NatronUtilityGoldenTest, DisplacedPlaneCpu)
+{
+    checkDisplacedPlane(kUtilityDeviceCpu, "displacement_cpu");
+}
+
+#ifdef NATRON_HAVE_GPU
+TEST_F(NatronUtilityGoldenTest, DisplacedPlaneGpu)
+{
+    OwnGpuContext gpu;
+
+    GPUTEST_DEVICE_OR_SKIP(gpu.unavailable.empty(), gpu.unavailable);
+
+    const std::string missing = WavefrontGpu::missingSupport(*gpu.runtime());
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << "Natron Utility cannot render on this GPU: " << missing;
+    }
+    checkDisplacedPlane(kUtilityDeviceGpu, "displacement_gpu");
 }
 #endif // NATRON_HAVE_GPU

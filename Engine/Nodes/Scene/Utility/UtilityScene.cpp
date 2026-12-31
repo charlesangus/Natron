@@ -614,6 +614,15 @@ UtilityScene::textures() const
     return _textures;
 }
 
+std::shared_ptr<const UtilityMaterialDesc>
+UtilityScene::material(const SdfPath& path) const
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _materials.find(path);
+
+    return it == _materials.end() ? std::shared_ptr<const UtilityMaterialDesc>() : it->second;
+}
+
 std::array<std::set<std::string>, kUtilityCryptomatteLevels>
 UtilityScene::cryptomatteNames() const
 {

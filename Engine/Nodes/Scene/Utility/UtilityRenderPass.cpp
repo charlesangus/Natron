@@ -1015,6 +1015,18 @@ UtilityRenderPass::diceMeshes(const HdRenderPassState& state,
         }
     }
 
+    // A material edit need not dirty the meshes bound to it, so each mesh looks its displacement up here.
+    std::atomic<bool> displacementStopped { false };
+
+    tbb::parallel_for(std::size_t(0), meshes.size(), [&](std::size_t i) {
+        if (!meshes[i].second->syncDisplacement(_renderParam)) {
+            displacementStopped = true;
+        }
+    });
+    if (displacementStopped) {
+        return false;
+    }
+
     bool pending = false;
 
     for (const std::pair<SdfPath, UtilityMesh*>& mesh : meshes) {

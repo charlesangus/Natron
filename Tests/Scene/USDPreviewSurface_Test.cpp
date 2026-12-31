@@ -79,6 +79,17 @@ setString(const NodePtr& node,
     knob->setValue(value);
 }
 
+void
+setDouble(const NodePtr& node,
+          const char* name,
+          double value)
+{
+    KnobDouble* knob = dynamic_cast<KnobDouble*>(node->getKnobByName(name).get());
+
+    ASSERT_TRUE(knob != NULL) << name;
+    knob->setValue(value);
+}
+
 std::string
 warningOf(const NodePtr& node)
 {
@@ -355,6 +366,74 @@ TEST_F(USDPreviewSurfaceTest, OneMaterialFeedingTwoGeometriesGivesEachItsOwnCopy
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1")).IsValid());
     EXPECT_EQ(PXR_NS::SdfPath("/Card1/Material1"), boundMaterial(stage, "/Card1"));
     EXPECT_EQ(PXR_NS::SdfPath("/Sphere1/Material1"), boundMaterial(stage, "/Sphere1"));
+}
+
+TEST_F(USDPreviewSurfaceTest, TheDisplacementTextureKnobIsEmptyByDefault)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(bool(material));
+    KnobFile* knob = dynamic_cast<KnobFile*>(material->getKnobByName(kUSDPreviewSurfaceParamDisplacementTexture).get());
+    ASSERT_TRUE(knob != NULL);
+    EXPECT_EQ(std::string("Displacement Texture"), knob->getLabel());
+    EXPECT_TRUE(knob->getValue().empty());
+}
+
+TEST_F(USDPreviewSurfaceTest, ZeroUntexturedDisplacementAuthorsNoDisplacementOutput)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(bool(material));
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial shadeMaterial(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1")));
+    ASSERT_TRUE(bool(shadeMaterial));
+    // The Material schema declares outputs:displacement, so the output always exists; only an authored opinion counts.
+    const PXR_NS::UsdShadeOutput output = shadeMaterial.GetDisplacementOutput();
+    EXPECT_FALSE(output && output.GetAttr().IsAuthored());
+    EXPECT_FALSE(bool(shadeMaterial.ComputeDisplacementSource()));
+}
+
+TEST_F(USDPreviewSurfaceTest, ANonZeroDisplacementConnectsTheMaterialDisplacementOutput)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(bool(material));
+    setDouble(material, kUSDPreviewSurfaceParamDisplacement, 0.25);
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial shadeMaterial(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1")));
+    ASSERT_TRUE(bool(shadeMaterial));
+    const PXR_NS::UsdShadeShader displacement = shadeMaterial.ComputeDisplacementSource();
+    ASSERT_TRUE(bool(displacement));
+    EXPECT_EQ(PXR_NS::SdfPath("/Material1/PreviewSurface"), displacement.GetPath());
+    float value = 0.f;
+    ASSERT_TRUE(displacement.GetInput(PXR_NS::TfToken("displacement")).Get(&value));
+    EXPECT_FLOAT_EQ(0.25f, value);
+}
+
+TEST_F(USDPreviewSurfaceTest, ADisplacementTextureFeedsTheDisplacementInputAndConnectsTheOutput)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(bool(material));
+    setString(material, kUSDPreviewSurfaceParamDisplacementTexture, std::string("/nonexistent/height.exr"));
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial shadeMaterial(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1")));
+    ASSERT_TRUE(bool(shadeMaterial));
+    EXPECT_TRUE(shadeMaterial.GetDisplacementOutput().HasConnectedSource());
+    EXPECT_TRUE(bool(shadeMaterial.ComputeDisplacementSource()));
+
+    const PXR_NS::UsdShadeShader surface = shadeMaterial.ComputeSurfaceSource();
+    ASSERT_TRUE(bool(surface));
+    PXR_NS::UsdShadeConnectableAPI source;
+    PXR_NS::TfToken sourceName;
+    PXR_NS::UsdShadeAttributeType sourceType;
+    ASSERT_TRUE(surface.GetInput(PXR_NS::TfToken("displacement")).GetConnectedSource(&source, &sourceName, &sourceType));
+    EXPECT_EQ(PXR_NS::TfToken("r"), sourceName);
+    const PXR_NS::UsdShadeShader texture = textureOf(stage, "/Material1", "displacement");
+    ASSERT_TRUE(bool(texture));
+    PXR_NS::SdfAssetPath file;
+    ASSERT_TRUE(texture.GetInput(PXR_NS::TfToken("file")).Get(&file));
+    EXPECT_EQ(std::string("/nonexistent/height.exr"), file.GetAssetPath());
+    EXPECT_FALSE(texture.GetInput(PXR_NS::TfToken("file")).GetAttr().HasColorSpace());
 }
 
 TEST_F(USDPreviewSurfaceTest, AMissingTextureIsAuthoredWithAWarning)

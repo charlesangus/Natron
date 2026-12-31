@@ -32,7 +32,7 @@ SUBMENUS = [
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",
                      "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer",
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),
-    ("Edit", ["USDEditPrim", "USDEditTransform", "USDSetAttribute"]),
+    ("Edit", ["USDEditPrim", "USDEditTransform", "USDFrustumCull", "USDSetAttribute"]),
     ("Render", ["USDRender", "USDRenderGeometrySettings", "USDRenderSettings"]),
     ("IO", ["USDRead", "USDWrite"]),
 ]

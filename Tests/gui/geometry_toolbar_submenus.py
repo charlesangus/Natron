@@ -25,7 +25,7 @@ SUBMENUS = [
     ("Modify", ["GeoTransform", "GeoEdit", "GeoDisplace", "GeoNormals", "GeoSubdivide", "GeoUVProject",
                 "GeoDelete", "GeoAttribBlur", "GeoAttribCreate", "GeoAttribDelete", "GeoAttribNoise", "GeoAttribPromote",
                 "GeoAttribRandomize", "GeoAttribTransfer", "GeoBend", "GeoCarve", "GeoClean", "GeoConnectivity",
-                "GeoConvert", "GeoDivide", "GeoFuse", "GeoLattice", "GeoMeasure", "GeoMountain", "GeoPeak",
+                "GeoConvert", "GeoDivide", "GeoFrustumCull", "GeoFuse", "GeoLattice", "GeoMeasure", "GeoMountain", "GeoPeak",
                 "GeoPointDeform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoRay", "GeoRemesh",
                 "GeoResample", "GeoRevolve", "GeoSmooth", "GeoSort", "GeoTrail", "GeoTriangulate",
                 "GeoAttribPaint", "GeoTexturePaint", "GeoUVFlatten", "GeoUVLayout", "GeoCluster", "GeoPointTransform",

@@ -33,3 +33,4 @@ Cycles colours only the first instance of a point instancer from a constant `dis
 ## Decisions
 
 - 2026-12-30 (natron-executor-7) — Fork branch natron/m1091-instance-display-colours at dd55c4b41d (from the 9d7eccb94ea5 pin; M914's points fix kept); tarball mirrored. The geometry base holds the constant colour and Sync applies it to every instance on a colour or count change. Natron ee0ba121fe bumps pins-image.json and the Cycles shader manifest commit. tools/ci/local/README.md still describes Dockerfile ARG pins that no longer exist; left alone.
+- 2026-12-31 (natron-executor-7) — PR #914 review round 1 (Claude; Codex exec failed): 3 low. Two restating test comments removed (0abccd1e7c); the fork's redundant force-after-resize path declined (no behaviour change, would need a new pin and dev-image rebuild).

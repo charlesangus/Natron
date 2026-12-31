@@ -5044,3 +5044,12 @@ Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in
 ### 2026-12-31T14:30:00Z — info
 - refs: M1191
 - Fresh evidence for natron-executor-4's flake work (M1191 - Gate Flakes Round 6 or later): `ThumbnailRendererFixture.TheChildCancelsTheJobItRendersAndRendersTheNextOne` (#387) now fails on ctest's retry, not only on the first pass, and on main as well as on branches. It fails as an assertion, not a timeout: `Tests/PhotoThumbnailRenderer_Test.cpp:1391`, `cancelMs` 12976 vs `kCancelTimeoutMs` 3000. Main's nightly debug CI on 46cdb51b66 (2026-12-31) failed it on retry, and so did F31 - Lens Flares' PR #870 CI (run 52932715333, Test job). Because it fails on retry too, it now blocks every PR's green CI, not just the first pass. `Rows/EdgePolicyMatrixTest` (GPU dispatch HANG at `ReadsPastTheBoxByItsMode/15`) failed first-pass on both runs too but passed on retry.
+
+### 2026-12-31T08:00:00Z — info
+- refs: M1191
+- Flake report for natron-executor-4's flake work (M1191 - Gate Flakes Round 6 or later): on PR #908 CI (run 52883174532, debug, job 163774590810), five tests failed in areas the branch doesn't touch. The branch is M1163 - Node Transforms In Viewer, viewer transform handles. All five passed in that branch's release remote gate on the same code.
+  - `Rows/EdgePolicyMatrixTest` (#1611): subprocess aborted at 300 s.
+  - `ThumbnailRendererFixture.TheChildCancelsTheJobItRendersAndRendersTheNextOne` (#387): timed out at 300 s.
+  - `CacheStressTest.Mip0AndMip1Requests` (#18): failed.
+  - `LiveSessionPersonalViewerTest.ADuplicateOwnerPicksTheFirst` (#292): failed after 126 s.
+  - `USDTexturePaintPrepareRace.RequestRacingAStopEndsPrepared` (#1566): failed.

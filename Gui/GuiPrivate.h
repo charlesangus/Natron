@@ -191,6 +191,14 @@ public:
     ViewerTab* _activeViewer;
     std::list<QPointer<ViewerTab>> _viewerFocusHistory;
 
+    // See Gui::scheduleGraphViewerTabSync(). A graph Viewer's tab is shown only when its graph
+    // opens, so one the user closed stays closed until the graph closes and opens again.
+    QObject* graphViewerTabWatcher = nullptr;
+    bool graphViewerTabSyncQueued = false;
+    std::set<ViewerTab*> graphViewerTabsWithOpenGraph;
+    // The tab current in the pane a graph Viewer's tab was shown in, made current again when it hides.
+    std::map<ViewerTab*, std::pair<QPointer<QWidget>, PanelWidget*>> graphViewerTabPreviousCurrent;
+
     ///a list of ptrs to all histograms
     mutable QMutex _histogramsMutex;
     std::list<Histogram*> _histograms;

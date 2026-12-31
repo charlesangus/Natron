@@ -29,7 +29,9 @@
 #include <map>
 #include <mutex>
 
+#include "Engine/AppInstance.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -91,6 +93,32 @@ NetworkBuilder::NetworkBuilder(const NodePtr& node,
 
 NetworkBuilder::~NetworkBuilder()
 {
+}
+
+void
+NetworkBuilder::noteNetworkEdited()
+{
+    onNetworkEdited();
+
+    const NodePtr node = getNode();
+    const NodeCollectionPtr parent = node ? node->getGroup() : NodeCollectionPtr();
+    if (NetworkBuilder* outer = dynamic_cast<NetworkBuilder*>(parent.get())) {
+        outer->noteNetworkEdited();
+    }
+}
+
+void
+NetworkBuilder::notifyNodeActivated(const NodePtr& node)
+{
+    NodeGroup::notifyNodeActivated(node);
+    noteNetworkEdited();
+}
+
+void
+NetworkBuilder::notifyNodeDeactivated(const NodePtr& node)
+{
+    NodeGroup::notifyNodeDeactivated(node);
+    noteNetworkEdited();
 }
 
 bool
@@ -162,6 +190,11 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
     if ((pluginId == PLUGINID_NATRON_DOT) || (pluginId == PLUGINID_NATRON_BACKDROP) || (pluginId == PLUGINID_NATRON_MISSING_PLUGIN)
         || (pluginId == PLUGINID_NATRON_INPUT)) {
         return true;
+    }
+    // A Viewer shows a shader node through a ShaderView; a kernel graph has nothing it could show,
+    // and a curve network shows its curves in its own Curve Viewer.
+    if (pluginId == PLUGINID_NATRON_VIEWER) {
+        return !supportsTarget(kKernelTarget) && !supportsTarget(kCurveNetTarget);
     }
     for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
         if (registered.first == pluginId) {
@@ -236,8 +269,13 @@ NetworkBuilder::getResultNode() const
 std::vector<NodePtr>
 NetworkBuilder::getResultUpstreamNodes() const
 {
-    std::vector<NodePtr> nodes = getResultNodes();
+    return getUpstreamNodes(getResultNodes(), this);
+}
 
+std::vector<NodePtr>
+NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> nodes,
+                                 const NodeCollection* group)
+{
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         const NodePtr node = nodes[i];
         const int nInputs = node->getNInputs();
@@ -248,10 +286,30 @@ NetworkBuilder::getResultUpstreamNodes() const
             if (!networkPortsOf(upstream)) {
                 upstream = node->getInput(input);
             }
-            if (!upstream || (upstream->getGroup().get() != this) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
+            if (!upstream || (upstream->getGroup().get() != group) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
                 continue;
             }
             nodes.push_back(upstream);
+        }
+    }
+
+    return nodes;
+}
+
+std::vector<NodePtr>
+NetworkBuilder::getNestedResultUpstreamNodes() const
+{
+    std::vector<NodePtr> nodes = getResultUpstreamNodes();
+
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const NetworkBuilder* nested = dynamic_cast<const NetworkBuilder*>(nodes[i]->getEffectInstance().get());
+        if (!nested || (nested == this)) {
+            continue;
+        }
+        for (const NodePtr& inner : nested->getResultUpstreamNodes()) {
+            if (std::find(nodes.begin(), nodes.end(), inner) == nodes.end()) {
+                nodes.push_back(inner);
+            }
         }
     }
 
@@ -332,10 +390,14 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         // A stock Input carries no port type, so a Group's typed inputs would lose theirs.
         if (group) {
             why = "A Group takes its inputs through Group Input nodes, not Input nodes.";
-        } else if (getGraphInputCount() > 0) {
+        } else if ((getGraphInputCount() > 0) && !takesInputsBesideGraphInputs()) {
             why = "This graph takes its inputs through its Input nodes and has no room for another.";
         } else if (supportsTarget(kCurveNetTarget)) {
             why = "A curve network takes no image input.";
+        }
+    } else if (pluginId == PLUGINID_NATRON_VIEWER) {
+        if (getGraphViewer()) {
+            why = "This graph holds one Viewer; connect it to the node to show instead.";
         }
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
         if (!hostsKernelContextOf(pluginId)) {
@@ -361,8 +423,9 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         }
     } else if (!hostTargetsOf(pluginId).empty() && !isHostedHere(pluginId)) {
         why = "That node cannot be created inside a " + getPluginLabel() + ".";
-    } else if (supportsTarget(kKernelTarget) && isUnnestedBuilder(pluginId)) {
-        // A kernel graph is compiled whole into its owner's code, so only a builder made to nest, a Group, can sit in one.
+    } else if ((group || supportsTarget(kKernelTarget)) && isUnnestedBuilder(pluginId)) {
+        // Kernel graphs compile whole into their owner and Groups author into their builder's
+        // network, so neither can hold a separate builder.
         why = "Only Groups can be created inside this graph, not other builders.";
     } else if (supportsTarget(kCurveNetTarget) && isUnnestedBuilder(pluginId) && !isHostedHere(pluginId)) {
         why = "A curve network cannot be created inside another one.";
@@ -372,6 +435,70 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
     }
     if (reason) {
         *reason = why;
+    }
+
+    return true;
+}
+
+NodePtr
+NetworkBuilder::getGraphViewer() const
+{
+    NodesList nodes;
+
+    getActiveNodes(&nodes);
+    for (const NodePtr& node : nodes) {
+        if (node->isEffectViewer()) {
+            return node;
+        }
+    }
+
+    return NodePtr();
+}
+
+NodePtr
+NetworkBuilder::createGraphViewer(const NodePtr& viewed)
+{
+    const NodeGroupPtr graph = std::dynamic_pointer_cast<NodeGroup>(shared_from_this());
+    const AppInstancePtr app = getApp();
+    if (!graph || !app || !acceptsPlugin(PLUGINID_NATRON_VIEWER)) {
+        return NodePtr();
+    }
+    if (const NodePtr existing = getGraphViewer()) {
+        return existing;
+    }
+    CreateNodeArgs args(PLUGINID_NATRON_VIEWER, graph);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    const NodePtr viewer = app->createNode(args);
+    if (!viewer || !viewed) {
+        return viewer;
+    }
+    double x = 0.;
+    double y = 0.;
+    double width = 0.;
+    double height = 0.;
+    viewed->getPosition(&x, &y);
+    viewed->getSize(&width, &height);
+    viewer->setPosition(x, y + height + 100.);
+    ignore_result(viewer->connectInput(viewed, 0));
+
+    return viewer;
+}
+
+bool
+NetworkBuilder::isUserDeletable(const NodePtr& node)
+{
+    if (!node) {
+        return true;
+    }
+    if (const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get())) {
+        return network->isUserDeletable();
+    }
+    // A builder keeps the Viewer it was made with, so that its nodes can always be looked at.
+    if (node->isEffectViewer()) {
+        return !dynamic_cast<const NetworkBuilder*>(node->getGroup().get());
     }
 
     return true;
@@ -442,6 +569,12 @@ std::vector<std::pair<std::string, std::vector<std::string>>>
 NetworkBuilder::networkMenuPlugins()
 {
     std::vector<std::pair<std::string, std::vector<std::string>>> plugins = NetworkNode::registeredPlugins();
+    plugins.erase(std::remove_if(plugins.begin(), plugins.end(), [](const std::pair<std::string, std::vector<std::string>>& registered) {
+                      const NetworkNodeLayout* layout = NetworkNode::findLayout(registered.first);
+
+                      return layout && layout->unlisted;
+                  }),
+                  plugins.end());
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
 

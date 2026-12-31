@@ -190,16 +190,26 @@ public:
     virtual void undo();
     virtual void redo();
 
+    /**
+     * @brief For a Viewer destination: the layer it shows once connected. Undo restores the
+     * layer it shows now.
+     **/
+    void setViewerLayer(const std::string& layer);
+
 protected:
 
     static void doConnect(const NodeGuiPtr &oldSrc,
                           const NodeGuiPtr & newSrc,
                           const NodeGuiPtr& dst,
                           int inputNb);
+    void applyViewerLayer(const std::string& layer) const;
+
     NodeGuiWPtr _oldSrc, _newSrc;
     NodeGuiWPtr _dst;
     NodeGraph* _graph;
     int _inputNb;
+    bool _changesLayer = false;
+    std::string _oldLayer, _newLayer;
 };
 
 /*

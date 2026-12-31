@@ -512,15 +512,16 @@ protected:
 
     virtual void initializeKnobs() OVERRIDE;
 
+    virtual bool knobChanged(KnobI* k, ValueChangedReasonEnum reason,
+                             ViewSpec /*view*/,
+                             double /*time*/,
+                             bool /*originatedFromMainThread*/) OVERRIDE;
+
 private:
     // Gives node an order key past the group's other inputs when it has none or another input
     // already holds its key.
     void assignGroupInputOrder(const NodePtr& node);
 
-    virtual bool knobChanged(KnobI * k, ValueChangedReasonEnum reason,
-                             ViewSpec /*view*/,
-                             double /*time*/,
-                             bool /*originatedFromMainThread*/) OVERRIDE;
     std::unique_ptr<NodeGroupPrivate> _imp;
 };
 

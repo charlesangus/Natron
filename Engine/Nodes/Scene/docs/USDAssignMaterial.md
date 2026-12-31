@@ -62,7 +62,12 @@ the mesh's faces and the subsets' to the one material.
 
 Knobs:
 
-- Prim Pattern: the prims to bind.
+- Mode: Assign (the default) binds the material to Prim Pattern's prims. Replace
+  points everything bound to the materials Replace Material names at the material
+  instead (see Replace mode below).
+- Prim Pattern: the prims to bind. Hidden in Replace mode.
+- Replace Material: in Replace mode, the materials to replace, as a prim pattern
+  with the prim picker. Hidden in Assign mode.
 - Material Path: the material to bind when the Material input is unconnected.
 - Purpose: which renders the binding is for. All (the default) is the binding
   every purpose falls back to; Full is for final-quality renders only; Preview is
@@ -83,5 +88,57 @@ A USDVolumeMaterial bound to Volume prims sets a node warning naming each volume
 that does not bind, as a `field:` relationship, a grid the material reads: its
 Density Grid, and its Emission Grid unless Emission Strength is 0 and not animated.
 Volumes inside native instances are not checked.
+
+## Replace mode
+
+Replace mode swaps one material for another wherever it is used, without
+naming the geometry. Replace Material names the old materials, a pattern as in
+Prim Pattern where only Material prims count (`/materials/Old`,
+`/materials/Wood*`, or several separated by spaces); the new material comes from the
+Material input or Material Path, as in Assign mode. Prim Pattern is not used.
+
+The node finds every material binding in the input scene that targets an old
+material, direct or through a collection, of every purpose, on prims of any type,
+and re-authors it in the node's layer to target the new material. Each binding keeps
+its purpose, its strength and, for a collection binding, its collection, so a
+binding that was weaker than its descendants stays weaker. A binding that already
+targets the new material is left alone. Nothing else in the scene changes: the old
+material stays in the scene, unused. A USDProject3D in Geometry space on the new
+material is placed on each prim whose material changed, as in Assign mode.
+
+Edge cases, each reported as a node warning with the scene still passed through:
+
+- Replace Material matches nothing, or matches no material: no material is
+  replaced.
+- Replace Material names only the new material: nothing is replaced.
+- An old material nothing is bound to: named as having nothing to replace, while
+  the others are replaced.
+- No new material, from neither the Material input nor Material Path: the scene
+  passes through unchanged.
+- A new material that is not in the scene, with Material Path: the bindings are
+  pointed at it anyway, so a material added further down the graph can satisfy
+  them.
+- Bindings inside native instances cannot be edited from outside the instance, so
+  the instances are not bound whole: they keep the old material and are named in
+  the warning.
+
+A binding inherited from an ancestor is retargeted once, on the ancestor, so every
+prim below it that takes that binding follows, and the node does not write a
+binding on each of them. A prim with a binding of its own, to a material not named,
+keeps it. Replace nodes chain: a later Replace node sees the bindings an earlier one
+wrote, so replacing A with B and then B with C leaves everything on C, and a
+Replace after an Assign retargets the Assign's bindings too.
+
+## Scene Graph panel
+
+The Scene Graph panel's row menu has Replace Material for one selected prim: a
+Material, or a prim with a bound material such as a mesh or a face subset, where the
+material is the one the prim resolves to, inherited bindings included. The entry
+names the material (Replace Material /Looks/Steel...). Choosing it creates a
+USDAssignMaterial in Replace mode after the viewed node, with Replace Material set
+to that material, and opens its panel; connect the new material to its Material
+input, or set Material Path. Creating the node is one undo step. The entry is greyed
+out, with the reason in its tooltip, when no material is bound to the prim, when
+more than one prim is selected, or when the viewer shows no scene.
 
 Tolerance: none recorded.

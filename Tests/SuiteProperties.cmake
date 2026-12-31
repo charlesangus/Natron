@@ -446,6 +446,12 @@ if(_natron_found)
     set_tests_properties(USDOpenPBRRenderStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
 
+# The Storm shader value suite renders through a GL context and would otherwise pass by skipping.
+_natron_registered_suites(_natron_found ShaderViewValuesStormTest)
+if(_natron_found)
+    set_tests_properties(ShaderViewValuesStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+endif()
+
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
@@ -457,7 +463,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
             USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
-            USDRenderMoonRayGeometrySettingsTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
+            USDRenderMoonRayGeometrySettingsTest ShaderViewValuesMoonRayTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
         if(_natron_found)
             set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
@@ -474,7 +480,7 @@ if(NATRON_CYCLES_BUNDLED)
             USDRenderCyclesMtlxTest USDRenderCyclesMtlxSurfacesTest USDRenderCyclesMtlxClosuresTest
             USDRenderCyclesMtlxGeometryTest USDRenderCyclesMtlxDisplacementTest USDRenderCyclesMtlxVolumeTest
             USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDOpenPBRRenderCyclesTest
-            USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest
+            USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest ShaderViewValuesCyclesTest
             DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
         if(NOT _natron_found)

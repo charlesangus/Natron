@@ -107,6 +107,9 @@ public:
     // Where a pipe of an input reading the whole node (PortDescriptor::wholeNode) starts.
     ConnectorAnchor bodyAnchor(const QGraphicsItem* space) const;
 
+    // The middle of the body's bottom, leaving downwards, where a vertical node's output sits.
+    virtual ConnectorAnchor nodeAnchor(const QGraphicsItem* space) const OVERRIDE;
+
     // Outputs are picked up from their ports.
     virtual bool hasOutputEdge() const OVERRIDE
     {

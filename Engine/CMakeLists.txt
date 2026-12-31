@@ -98,6 +98,8 @@ file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometr
 set_source_files_properties(${NatronEngineGeometry_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # Releases the Python lock only if its caller holds it, which the limited API cannot ask.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# The viewer reads the shader-view scene and authoring headers, which include OpenUSD's.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/ViewerInstance.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # The segmentation prompt encodings must match their float32 reference bit for bit, and a fused
 # multiply-add moves click-disk edges. GCC ignores #pragma STDC FP_CONTRACT and, in the gnu++
 # dialect CMake picks, contracts across statements, so only the flag holds.
@@ -368,8 +370,10 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/VolumeRasterizeAttributes.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDOpenPBR.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDLensDistortion.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDEditMaterial.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialSettings.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDRenderGeometrySettings.md
@@ -538,6 +542,12 @@ install(TARGETS NatronLiveTextureOiio LIBRARY DESTINATION lib/oiio)
 set(NatronEngine_NOISE_PROFILES_JSON ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Filter/data/noiseprofiles.json)
 configure_file(${NatronEngine_NOISE_PROFILES_JSON} ${CMAKE_BINARY_DIR}/Resources/darktable/noiseprofiles.json COPYONLY)
 install(FILES ${NatronEngine_NOISE_PROFILES_JSON} DESTINATION Resources/darktable)
+
+# The Shader View's shader ball, built by tools/shaders/make_shader_ball.py and referenced at run
+# time from <bin>/../Resources/shaderball.
+set(NatronEngine_SHADER_BALL_USDC ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/Shaders/data/standard_shader_ball.usdc)
+configure_file(${NatronEngine_SHADER_BALL_USDC} ${CMAKE_BINARY_DIR}/Resources/shaderball/standard_shader_ball.usdc COPYONLY)
+install(FILES ${NatronEngine_SHADER_BALL_USDC} DESTINATION Resources/shaderball)
 
 # Some Linux dependencies (notably Qt) can expose the distribution FreeType
 # before this static library's transitive link interface is expanded.  The

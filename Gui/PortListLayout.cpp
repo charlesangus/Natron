@@ -277,6 +277,14 @@ PortListLayout::bodyAnchor(const QGraphicsItem* space) const
     return anchorAt(bodyPosition(), QPointF(1., 0.), space);
 }
 
+ConnectorAnchor
+PortListLayout::nodeAnchor(const QGraphicsItem* space) const
+{
+    const QRectF body = _node->bodyRect();
+
+    return anchorAt(QPointF(body.center().x(), body.bottom()), QPointF(0., 1.), space);
+}
+
 static double
 sceneDist2(const QPointF& a,
            const QPointF& b)

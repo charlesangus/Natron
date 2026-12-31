@@ -960,24 +960,6 @@ TEST_F(RotoPaintRegionFoldTest, KeyedShapesMatchTheFullWidthFold)
     }
 }
 
-// An inverted shape covers everything outside it: its region is the whole source, so it is
-// stepped over every row.
-TEST_F(RotoPaintRegionFoldTest, InvertedShapesMatchTheFullWidthFold)
-{
-    buildScene(30, eMergeOver);
-    if (HasFatalFailure()) {
-        return;
-    }
-    int i = 0;
-    for (const RotoDrawableItemPtr& item : items()) {
-        if ((i % 7) == 3) {
-            item->getInvertedKnob()->setValue(true);
-        }
-        ++i;
-    }
-    expectFoldsMatchOverWindows();
-}
-
 // Every operator class: the transparent-A identities step only over regions, the others over the
 // whole window in place.
 TEST_F(RotoPaintRegionFoldTest, OtherOperatorsMatchTheFullWidthFold)

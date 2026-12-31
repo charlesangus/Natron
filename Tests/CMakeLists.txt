@@ -456,6 +456,16 @@ list(APPEND Tests_SCENE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Scene/MtlxParity.cpp
 list(APPEND Tests_SOURCES ${Tests_SCENE_SOURCES})
 # They include OpenUSD's headers, which need the full Python API (see Engine/CMakeLists.txt).
 set_source_files_properties(${Tests_SCENE_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# Same CONFIGURE_DEPENDS auto-pickup for the DCTL reference programs, helpers included.
+file(GLOB Tests_DCTL_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Dctl/*.cpp)
+list(APPEND Tests_SOURCES ${Tests_DCTL_SOURCES})
+# The references are the bit-exact oracle for the native and GPU ports, so no FMA contraction
+# or fast-math may reorder their float maths. Vendored DCTL mixes `;`-terminated and bare
+# param macros, leaves transform() arguments and spare gamut tables unused and reads
+# uninitialised locals in branches whose result it discards.
+set_source_files_properties(${Tests_DCTL_SOURCES}
+                            PROPERTIES COMPILE_OPTIONS
+                            "-ffp-contract=off;-fno-fast-math;-Wno-extra-semi;-Wno-unused-parameter;-Wno-unused-variable;-Wno-unused-but-set-variable;$<$<CXX_COMPILER_ID:GNU>:-Wno-maybe-uninitialized>")
 add_executable(Tests ${Tests_HEADERS} ${Tests_SOURCES})
 add_dependencies(Tests NatronRenderer)
 target_link_libraries(Tests

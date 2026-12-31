@@ -1,0 +1,91 @@
+#line 2
+/* Exercises every DCTL construct DctlShim.h maps: each DEFINE_UI_PARAMS kind, with and without a
+   trailing semicolon, tooltips, the version macros, __CONSTANT__, the vector operators, a
+   program-defined helper that shares a shim helper's name, and the builtins.
+*/
+
+// DEFINE_UI_PARAMS(mode, Mode, DCTLUI_COMBO_BOX, 0, {ghost_a, ghost_b}, {Ghost A, Ghost B})
+DEFINE_UI_PARAMS(gain, Gain, DCTLUI_SLIDER_FLOAT, 2.0, 0.0, 10.0, 0.1)
+DEFINE_UI_PARAMS(negate, Negate, DCTLUI_CHECK_BOX, 0);
+DEFINE_UI_PARAMS(mode, Mode, DCTLUI_COMBO_BOX, 1, {m_passthrough, m_gain, m_ops, m_builtins, m_helpers}, {Pass Through, Gain (scalar), Operators, Builtins, Rec.709 - 2.4 / P3-D65})
+
+DEFINE_UI_TOOLTIP(Gain, "Scales the input. A URL such as https://example.com/a//b stays inside this string.")
+
+#if ((__RESOLVE_VER_MAJOR__ > 19)) || ((__RESOLVE_VER_MAJOR__ == 19) && (__RESOLVE_VER_MINOR__ >= 1))
+DEFINE_UI_TOOLTIP(Mode, "Selects the probe.")
+__CONSTANT__ float probe_version_ok = 1.0f;
+#else
+__CONSTANT__ float probe_version_ok = 0.0f;
+#endif
+
+__CONSTANT__ float probe_half = 0.5;
+
+// Clamps f, unlike the shim's _mixf3, so the test can tell which definition was called.
+__DEVICE__ float3 _mixf3(float3 a, float3 b, float f) {
+  float t = _clampf(f, 0.0f, 1.0f);
+  return a * (1.0f - t) + b * t;
+}
+
+__DEVICE__ float3 probe_ops(float3 v) {
+  float3 b = make_float3(1.0f, 2.0f, 4.0f);
+  v = v + b;
+  v = v - probe_half;
+  v = v * b;
+  v = v / 2.0;
+  v += b;
+  v -= 1.0f;
+  v *= 2.0f;
+  v /= b;
+  v = 1.0f - v;
+  v = 3.0f * v;
+  v = v + 0.25f;
+  v = 8.0f / v;
+  v = -v;
+  v = v - b;
+  v *= b;
+  v += 0.125f;
+  v /= 4.0f;
+  v = 2.0f + v;
+  v = v / b;
+  v -= b;
+  float2 p = make_float2(v.x, v.y);
+  p = p * 2.0f + make_float2(1.0f, 1.0f);
+  p = -p - 0.5f;
+  p = 3.0f - p;
+  p = 2.0f * p;
+  p = p / make_float2(2.0f, 4.0f);
+  p = 1.0f / p;
+  p = p * make_float2(3.0f, 5.0f);
+  p = p - make_float2(0.25f, 0.75f);
+  p += make_float2(1.0f, 2.0f);
+  p -= 0.5f;
+  p *= make_float2(2.0f, 0.5f);
+  p /= 3.0f;
+  p += 1.0f;
+  p -= make_float2(0.5f, 0.25f);
+  p *= 4.0f;
+  p /= make_float2(8.0f, 2.0f);
+  p = p + 0.5f;
+  return make_float3(p.x, p.y, v.z);
+}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+  float3 rgb = make_float3(p_R, p_G, p_B);
+  if (mode == m_passthrough) return rgb;
+  if (mode == m_gain) {
+    rgb = rgb * gain;
+    if (negate) rgb = -rgb;
+    return rgb;
+  }
+  if (mode == m_ops) return probe_ops(rgb);
+  if (mode == m_builtins) {
+    return make_float3(_powf(p_R, p_G) + _log2f(p_B) + log(p_B), _sign(p_R - p_G) * sqrt(p_B), _smoothstepf(0.0f, 2.0f, p_R) + _mixf(p_R, p_G, 0.25f));
+  }
+  if (mode == m_helpers) {
+    float3 m = _mixf3(rgb, make_float3(1.0f, 1.0f, 1.0f), 2.0f);
+    float3 s = _smoothstepf3(0.0f, 4.0f, rgb);
+    return make_float3(m.x + s.x, m.y + s.y, m.z + s.z) * probe_version_ok;
+  }
+  return rgb;
+}

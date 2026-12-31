@@ -695,6 +695,7 @@ target_compile_definitions(GuiTests
     PRIVATE
         NATRON_TESTS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
         NATRON_TESTS_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/output"
+        NATRON_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/.."
         NATRON_TEST_OFX_PLUGIN_DIR="${NATRON_TEST_OFX_PLUGIN_DIR}"
 )
 target_include_directories(GuiTests

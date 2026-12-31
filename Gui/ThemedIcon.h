@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <vector>
 
 #include <QByteArray>
 #include <QColor>
@@ -66,6 +67,29 @@ public:
     static QByteArray recolor(const QByteArray& svgData, const QColor& color, int logicalSize);
 
     /**
+     * @brief As above, and when dimAccentsTowards is valid every accent is replaced by
+     * dimmedAccent(accent, dimAccentsTowards), so a disabled glyph fades its accents along
+     * with its lines. An invalid dimAccentsTowards leaves the accents as drawn.
+     **/
+    static QByteArray recolor(const QByteArray& svgData, const QColor& color, int logicalSize, const QColor& dimAccentsTowards);
+
+    /**
+     * @brief The only colours an icon SVG may use besides currentColor, written in the SVG
+     * exactly as QColor::name() spells them (lowercase #rrggbb). They are drawn as they are
+     * in every enabled state, whatever the theme, so they were chosen to keep both contrast
+     * against the dark plugin-icon frame and a light theme base and a visible hue difference
+     * from every default node category colour.
+     **/
+    static const std::vector<QColor>& accentPalette();
+
+    static bool isAccentColor(const QColor& color);
+
+    /**
+     * @brief accent blended 40% into base, the rule themeDisabledColor() applies to text.
+     **/
+    static QColor dimmedAccent(const QColor& accent, const QColor& base);
+
+    /**
      * @brief The stroke width, in the glyph's 24-unit grid, for a glyph drawn logicalSize px
      * tall. Below 18 px a fixed grid stroke would thin to well under a pixel on screen and the
      * glyph would look faint and smaller than its button, so the stroke keeps the on-screen
@@ -74,17 +98,18 @@ public:
     static double strokeWidthFor(int logicalSize);
 
     /**
-     * @brief Loads the SVG at resourcePath, recolours it for color, and rasterizes it
+     * @brief Loads the SVG at resourcePath, recolours it for color (dimming its accents
+     * towards dimAccentsTowards when that is valid), and rasterizes it
      * into a logicalSize x logicalSize pixmap at the given device pixel ratio. The
      * returned pixmap's devicePixelRatio() is set to dpr, so callers can hand it
      * straight to QIcon/QLabel without further scaling.
      **/
-    static QPixmap renderPixmap(const QString& resourcePath, int logicalSize, const QColor& color, double dpr);
+    static QPixmap renderPixmap(const QString& resourcePath, int logicalSize, const QColor& color, double dpr, const QColor& dimAccentsTowards = QColor());
 
     /**
      * @brief renderPixmap() through QPixmapCache.
      **/
-    static QPixmap cachedPixmap(const QString& resourcePath, int logicalSize, const QColor& color, double dpr);
+    static QPixmap cachedPixmap(const QString& resourcePath, int logicalSize, const QColor& color, double dpr, const QColor& dimAccentsTowards = QColor());
 
     /**
      * @brief Rasterizes the SVG at resourcePath into a deviceSize x deviceSize pixmap with a
@@ -126,6 +151,11 @@ public:
     static QColor themeSelectionColor();
 
     /**
+     * @brief Returns the current theme's base (background) colour, the same way.
+     **/
+    static QColor themeBaseColor();
+
+    /**
      * @brief The text colour blended 40% into the base colour: disabled icons and
      * disabled text. The blend is opaque, so it looks the same over any background.
      **/
@@ -137,14 +167,15 @@ public:
      * several sizes (e.g. 24 and 18 px) and colours (Normal vs. Disabled) at once, and a key
      * that dropped one of those would return another state's or size's pixmap.
      **/
-    static QString pixmapCacheKey(const QString& resourcePath, int logicalSize, const QColor& color, double dpr);
+    static QString pixmapCacheKey(const QString& resourcePath, int logicalSize, const QColor& color, double dpr, const QColor& dimAccentsTowards = QColor());
 
     /**
      * @brief The QIcon for resourcePath. It renders at whatever size the widget asks for
      * and reads the theme colours each time it is drawn, so it follows a theme change on
      * the next repaint: Normal/Off and Active in the text colour, On in the selection
-     * colour, Disabled in themeDisabledColor(). logicalSize is only the size reported
-     * by availableSizes().
+     * colour, Disabled in themeDisabledColor(). Accents keep their palette colour in every
+     * state but Disabled, where they are dimmed towards themeBaseColor(). logicalSize is
+     * only the size reported by availableSizes().
      **/
     static QIcon icon(const QString& resourcePath, int logicalSize);
 

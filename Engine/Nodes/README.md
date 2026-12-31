@@ -602,6 +602,7 @@ Files a port adds, per node (`<Dir>` is the node's directory under
       Gui/Resources/Images/NativeNodes` lists any icon more than one unit
       off-centre. `Tests/gui/m1135_vector_icons.py` checks the drawn icon
       against the SVG at several zooms.
+      Follow `tools/icons/STYLE.md` for the line style and the accent colours.
 - [ ] The OFX plug-in the port replaces: delete it from its fork
       (`charlesangus/openfx-misc` or `charlesangus/openfx-io`), then bump the fork's
       pin in `tools/ci/local/deps/pins-assets.json`, which

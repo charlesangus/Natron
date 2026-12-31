@@ -29,13 +29,16 @@
 
 #include <QByteArray>
 #include <QColor>
+#include <QDir>
 #include <QFile>
 #include <QIcon>
 #include <QImage>
 #include <QPainter>
 #include <QPixmap>
 #include <QPixmapCache>
+#include <QRegularExpression>
 #include <QString>
+#include <QStringList>
 #include <QStyleOptionGraphicsItem>
 #include <QTemporaryDir>
 
@@ -113,6 +116,212 @@ TEST_F(ThemedIconTest, IconNormalOnAndOffPixmapsDiffer)
     ASSERT_FALSE(off.isNull());
     ASSERT_FALSE(on.isNull());
     EXPECT_NE(off, on);
+}
+
+namespace {
+// The left third is line colour and the right half the first accent, each a solid fill, so a
+// pixel in either reads back exactly the colour it was drawn in.
+QByteArray
+accentGlyphSvg()
+{
+    return QByteArray("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\">"
+                      "<rect x=\"0\" y=\"0\" width=\"8\" height=\"24\" fill=\"currentColor\"/>"
+                      "<rect x=\"12\" y=\"0\" width=\"12\" height=\"24\" fill=\"")
+        + ThemedIcon::accentPalette().front().name().toLatin1() + QByteArray("\"/></svg>");
+}
+
+const QPoint kLinePixel(3, 12);
+const QPoint kAccentPixel(18, 12);
+
+class ThemedIconAccentTest
+    : public ::testing::Test {
+protected:
+    QString glyphPath;
+
+    void SetUp() override
+    {
+        QPixmapCache::clear();
+        glyphPath = tmpDir.filePath(QString::fromUtf8("accent.svg"));
+        QFile file(glyphPath);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        file.write(accentGlyphSvg());
+    }
+
+    QImage draw(QIcon::Mode mode,
+                QIcon::State state) const
+    {
+        return ThemedIcon::icon(glyphPath, 24).pixmap(QSize(24, 24), 1., mode, state).toImage();
+    }
+
+private:
+    QTemporaryDir tmpDir;
+};
+} // anon namespace
+
+TEST(ThemedIcon, AccentPaletteIsSmallOpaqueAndDistinct)
+{
+    const std::vector<QColor>& palette = ThemedIcon::accentPalette();
+
+    ASSERT_FALSE(palette.empty());
+    EXPECT_LE(palette.size(), (size_t)4);
+    for (size_t i = 0; i < palette.size(); ++i) {
+        EXPECT_EQ(255, palette[i].alpha());
+        EXPECT_TRUE(ThemedIcon::isAccentColor(palette[i]));
+        for (size_t j = i + 1; j < palette.size(); ++j) {
+            EXPECT_NE(palette[i], palette[j]);
+        }
+    }
+    EXPECT_FALSE(ThemedIcon::isAccentColor(QColor(0, 0, 0)));
+}
+
+TEST(ThemedIcon, RecolorLeavesAccentsAloneWhenEnabled)
+{
+    const QByteArray accent = ThemedIcon::accentPalette().front().name().toLatin1();
+    const QByteArray recolored = ThemedIcon::recolor(accentGlyphSvg(), QColor(200, 200, 200), 24);
+
+    EXPECT_TRUE(recolored.contains(accent));
+    EXPECT_TRUE(recolored.contains("#c8c8c8"));
+    EXPECT_FALSE(recolored.contains("currentColor"));
+}
+
+TEST(ThemedIcon, RecolorDimsAccentsTowardsTheBase)
+{
+    const QColor accent = ThemedIcon::accentPalette().front();
+    const QColor base(48, 48, 48);
+    const QColor expected((int)std::lround(48 * 0.6 + accent.red() * 0.4),
+                          (int)std::lround(48 * 0.6 + accent.green() * 0.4),
+                          (int)std::lround(48 * 0.6 + accent.blue() * 0.4));
+
+    EXPECT_EQ(expected, ThemedIcon::dimmedAccent(accent, base));
+
+    const QByteArray recolored = ThemedIcon::recolor(accentGlyphSvg(), QColor(200, 200, 200), 24, base);
+    EXPECT_FALSE(recolored.contains(accent.name().toLatin1()));
+    EXPECT_TRUE(recolored.contains(expected.name().toLatin1()));
+    EXPECT_TRUE(recolored.contains("#c8c8c8"));
+}
+
+TEST(ThemedIcon, DimmedAccentsGetTheirOwnCacheKey)
+{
+    const QString path = QString::fromUtf8("glyph.svg");
+    const QColor color(200, 200, 200);
+
+    EXPECT_NE(ThemedIcon::pixmapCacheKey(path, 24, color, 1.), ThemedIcon::pixmapCacheKey(path, 24, color, 1., QColor(48, 48, 48)));
+}
+
+TEST_F(ThemedIconAccentTest, EnabledIconDrawsAccentsAsTheyAre)
+{
+    const QImage image = draw(QIcon::Normal, QIcon::Off);
+
+    ASSERT_FALSE(image.isNull());
+    EXPECT_EQ(ThemedIcon::themeTextColor().name(), image.pixelColor(kLinePixel).name());
+    EXPECT_EQ(ThemedIcon::accentPalette().front().name(), image.pixelColor(kAccentPixel).name());
+}
+
+TEST_F(ThemedIconAccentTest, OnIconTakesTheSelectionColourForLinesOnly)
+{
+    const QImage image = draw(QIcon::Normal, QIcon::On);
+
+    ASSERT_FALSE(image.isNull());
+    EXPECT_EQ(ThemedIcon::themeSelectionColor().name(), image.pixelColor(kLinePixel).name());
+    EXPECT_EQ(ThemedIcon::accentPalette().front().name(), image.pixelColor(kAccentPixel).name());
+}
+
+TEST_F(ThemedIconAccentTest, DisabledIconDimsAccentsWithItsLines)
+{
+    const QImage image = draw(QIcon::Disabled, QIcon::Off);
+    const QColor dimmed = ThemedIcon::dimmedAccent(ThemedIcon::accentPalette().front(), ThemedIcon::themeBaseColor());
+
+    ASSERT_FALSE(image.isNull());
+    EXPECT_EQ(ThemedIcon::themeDisabledColor().name(), image.pixelColor(kLinePixel).name());
+    EXPECT_EQ(dimmed.name(), image.pixelColor(kAccentPixel).name());
+    EXPECT_NE(ThemedIcon::accentPalette().front().name(), dimmed.name());
+}
+
+namespace {
+// Every colour value an SVG can carry: presentation attributes and style declarations of the
+// painting properties. The values that are not colours (none, url(), inherit) are skipped below.
+const QRegularExpression kColourProperty(QString::fromUtf8(
+    "\\b(fill|stroke|stop-color|flood-color|lighting-color|color)\\s*(?:=\\s*[\"']([^\"']*)[\"']|:\\s*([^;\"'}]*))"));
+
+QStringList
+coloursOutsidePalette(const QByteArray& svgData)
+{
+    QStringList bad;
+    QRegularExpressionMatchIterator it = kColourProperty.globalMatch(QString::fromUtf8(svgData));
+
+    while (it.hasNext()) {
+        const QRegularExpressionMatch match = it.next();
+        const QString value = (match.captured(2).isNull() ? match.captured(3) : match.captured(2)).trimmed();
+        if ((value == QString::fromUtf8("currentColor")) || (value == QString::fromUtf8("none")) || (value == QString::fromUtf8("inherit")) || value.startsWith(QString::fromUtf8("url("))) {
+            continue;
+        }
+        // recolor() matches accents by their exact lowercase spelling, so any other spelling of
+        // an accent would be drawn undimmed when disabled.
+        const QColor parsed = QColor::fromString(value);
+        if (!parsed.isValid() || !ThemedIcon::isAccentColor(parsed) || (parsed.name() != value)) {
+            bad << (match.captured(1) + QLatin1Char('=') + value);
+        }
+    }
+
+    return bad;
+}
+
+// The node icons that ship: every SVG the native nodes register, and the SVGs the bundled
+// PyPlugs name as their icon. An SVG left in PyPlugs that no script uses is not drawn.
+QStringList
+shippedNodeIconSvgs()
+{
+    const QString root = QString::fromUtf8(NATRON_TESTS_SOURCE_DIR);
+    const QStringList svgFilter(QString::fromUtf8("*.svg"));
+    QStringList result;
+
+    const QDir nativeDir(root + QString::fromUtf8("/Gui/Resources/Images/NativeNodes"));
+    for (const QString& name : nativeDir.entryList(svgFilter, QDir::Files, QDir::Name)) {
+        result << nativeDir.filePath(name);
+    }
+
+    const QDir pyPlugsDir(root + QString::fromUtf8("/Gui/Resources/PyPlugs"));
+    QByteArray scripts;
+    for (const QString& name : pyPlugsDir.entryList(QStringList(QString::fromUtf8("*.py")), QDir::Files)) {
+        QFile file(pyPlugsDir.filePath(name));
+        if (file.open(QIODevice::ReadOnly)) {
+            scripts += file.readAll();
+        }
+    }
+    for (const QString& name : pyPlugsDir.entryList(svgFilter, QDir::Files, QDir::Name)) {
+        const QByteArray file = name.toUtf8();
+        if (scripts.contains('"' + file + '"') || scripts.contains('\'' + file + '\'')) {
+            result << pyPlugsDir.filePath(name);
+        }
+    }
+
+    return result;
+}
+} // anon namespace
+
+TEST(ThemedIcon, PaletteCheckFlagsColoursOutsideIt)
+{
+    const QByteArray accent = ThemedIcon::accentPalette().front().name().toLatin1();
+
+    EXPECT_TRUE(coloursOutsidePalette(accentGlyphSvg()).isEmpty());
+    EXPECT_TRUE(coloursOutsidePalette("<path style=\"fill:" + accent + ";stroke:none\" stroke-width=\"2\"/>").isEmpty());
+    EXPECT_EQ(1, coloursOutsidePalette("<path fill=\"#123456\"/>").size());
+    EXPECT_EQ(1, coloursOutsidePalette("<path style=\"fill:rgb(142,189,141);\"/>").size());
+    EXPECT_EQ(1, coloursOutsidePalette("<stop stop-color=\"white\"/>").size());
+    EXPECT_EQ(1, coloursOutsidePalette("<path fill=\"" + accent.toUpper() + "\"/>").size());
+}
+
+TEST(ThemedIcon, ShippedNodeIconsUseOnlyThePalette)
+{
+    const QStringList paths = shippedNodeIconSvgs();
+
+    ASSERT_FALSE(paths.isEmpty());
+    for (const QString& path : paths) {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly)) << path.toStdString();
+        const QStringList bad = coloursOutsidePalette(file.readAll());
+        EXPECT_TRUE(bad.isEmpty()) << path.toStdString() << ": " << bad.join(QString::fromUtf8(", ")).toStdString();
+    }
 }
 
 TEST(ThemedIcon, PixmapCacheKeyIncludesSize)

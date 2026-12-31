@@ -91,3 +91,4 @@ References and code (origin/main cd500e4239, 2026-12-26):
   - size: S
 
 **Verification gate:** release build, full ctest including the five new tests; the audit table is in the PR body with no gaps; no docs page, tooltip or comment names the source tools or Houdini; UAT collected at F48 - Scatter Toolkit.
+- 2026-12-31 — All tasks implemented in cda1b4c91c on milestone/m1114-point-prune-cluster-and-transform (unbuilt; verified in the combined F48 gate). Deviations: GeoPrune deletes in Degenerate mode; GeoUniformNoise samples on a slightly rotated axis so axis-plane points spread evenly; GeoCluster/GeoPrototypes rows use NativeKnobRepeat; GeoPrototypes Name/Path mode errors when prototypes lack name/path; GeoPointTransform drops `orient` after converting to N/up, one random draw drives Translate/Rotate/Scale, forward is world +Z orthogonalised (+X when near-parallel).

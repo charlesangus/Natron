@@ -85,34 +85,6 @@ storePosition(const GfVec3d& v,
     destination[2] = static_cast<float>(v[2]);
 }
 
-// Whether count values cover what the binding will index them with.
-bool
-valuesFitBinding(UtilityScene::ColorBinding binding,
-                 std::size_t count,
-                 const VtVec3iArray& triangles)
-{
-    switch (binding) {
-    case UtilityScene::eColorBindingConstant:
-        return count >= 1;
-    case UtilityScene::eColorBindingTriangle:
-        return count >= triangles.size();
-    case UtilityScene::eColorBindingCorner:
-        return count >= triangles.size() * 3;
-    case UtilityScene::eColorBindingVertex:
-        for (const GfVec3i& triangle : triangles) {
-            for (int corner = 0; corner < 3; ++corner) {
-                if (triangle[corner] < 0 || static_cast<std::size_t>(triangle[corner]) >= count) {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    return false;
-}
-
 // Whether count values cover what the binding will index them with on the geometry. A points geometry's
 // values are one for all its points or one per point.
 bool
@@ -121,7 +93,7 @@ valuesFitGeometry(const UtilityScene::Geometry& geometry,
                   std::size_t count)
 {
     if (geometry.kind != UtilityScene::eGeometryPoints) {
-        return valuesFitBinding(binding, count, geometry.triangles);
+        return utilityValuesFitBinding(binding, count, geometry.triangles);
     }
 
     return binding == UtilityScene::eColorBindingConstant ? count >= 1 : binding == UtilityScene::eColorBindingVertex && count >= geometry.points.size();
@@ -142,13 +114,13 @@ kernelBinding(const UtilityScene::Geometry& geometry,
 bool
 stFitsGeometry(const UtilityScene::Geometry& geometry)
 {
-    return geometry.kind != UtilityScene::eGeometryPoints && geometry.hasSt && valuesFitBinding(geometry.stBinding, geometry.st.size(), geometry.triangles);
+    return geometry.kind != UtilityScene::eGeometryPoints && geometry.hasSt && utilityValuesFitBinding(geometry.stBinding, geometry.st.size(), geometry.triangles);
 }
 
 bool
 normalsFitGeometry(const UtilityScene::Geometry& geometry)
 {
-    return geometry.kind != UtilityScene::eGeometryPoints && !geometry.normals.empty() && valuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
+    return geometry.kind != UtilityScene::eGeometryPoints && !geometry.normals.empty() && utilityValuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
 }
 
 // The geometry's tangents at each of its point steps, none without texture coordinates. A geometry whose normals the

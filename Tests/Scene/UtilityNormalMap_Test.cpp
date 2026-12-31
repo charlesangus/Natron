@@ -874,6 +874,15 @@ TEST(UtilityNormalMap, CpuMatchesCyclesOnABakedMap)
     }
     EXPECT_LE(partial, baked.compared / 50) << "Cycles leaves pixels of the sphere uncovered";
 
+    std::size_t extra = 0;
+
+    for (std::size_t i = 0; i < baked.reference.size(); ++i) {
+        if (baked.reference[i] < 0. && cyclesCoverage[i] >= 0.999f) {
+            ++extra;
+        }
+    }
+    EXPECT_LE(extra, baked.compared / 50) << "Cycles covers pixels Utility leaves empty";
+
     // Light levels have tests of their own; this compares the shading's pattern, so Cycles is scaled to fit Utility.
     double cross = 0.;
     double square = 0.;

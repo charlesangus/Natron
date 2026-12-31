@@ -59,6 +59,11 @@ struct UtilityTangentSource {
 };
 
 /**
+ * @brief Whether count values cover what binding indexes them with on triangles.
+ **/
+bool utilityValuesFitBinding(UtilityScene::ColorBinding binding, std::size_t count, const PXR_NS::VtVec3iArray& triangles);
+
+/**
  * @brief The MikkTSpace tangent at each corner of source's triangles, three per triangle in triangle order:
  * xyz the unit tangent along +u and w the bitangent sign, the bitangent being w * cross(N, T). A corner
  * MikkTSpace finds no frame for has w 0. Empty without coordinates, when the normals or coordinates do

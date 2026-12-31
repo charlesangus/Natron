@@ -247,6 +247,11 @@ const char* const kFlippedX = "    float xformOp:rotateX = 180\n"
 const char* const kMirroredX = "    float3 xformOp:scale = (-1, 1, 1)\n"
                                "    uniform token[] xformOpOrder = [\"xformOp:scale\"]\n";
 
+const char* const kScaledUp = "    float3 xformOp:scale = (10, 10, 10)\n"
+                              "    uniform token[] xformOpOrder = [\"xformOp:scale\"]\n";
+const char* const kScaledDown = "    float3 xformOp:scale = (0.1, 0.1, 0.1)\n"
+                                "    uniform token[] xformOpOrder = [\"xformOp:scale\"]\n";
+
 void
 expectNormalMapShading(const char* device)
 {
@@ -301,6 +306,22 @@ expectNormalMapShading(const char* device)
         mirrored.normals = static_cast<QuadNormals>(normals);
         mirrored.xform = kMirroredX;
         EXPECT_NEAR(cosineToLight(-0.6f, 0.8f), shadedCosine(stage(mirrored, "(0.6, 0, 0.8)"), device), kTolerance) << "mirrored instance, normals " << normals;
+    }
+
+    // A faceted quad's frame normal is unit however the instance is scaled, so the map's z keeps its weight against the
+    // unit tangent; the half sizes shrink and grow to keep the quad wider than the frame.
+    {
+        Quad grown;
+
+        grown.half = 2;
+        grown.xform = kScaledUp;
+        EXPECT_NEAR(cosineToLight(0.6f, 0.8f), shadedCosine(stage(grown, "(0.6, 0, 0.8)"), device), kTolerance) << "faceted, scaled up";
+
+        Quad shrunk;
+
+        shrunk.half = 200;
+        shrunk.xform = kScaledDown;
+        EXPECT_NEAR(cosineToLight(0.6f, 0.8f), shadedCosine(stage(shrunk, "(0.6, 0, 0.8)"), device), kTolerance) << "faceted, scaled down";
     }
 }
 } // anon namespace

@@ -1455,12 +1455,10 @@ UtilityMesh::syncNormals(HdSceneDelegate* sceneDelegate,
     return true;
 }
 
-namespace {
-// Whether count values cover what binding indexes them with on triangles.
 bool
-tangentInputFits(UtilityScene::ColorBinding binding,
-                 std::size_t count,
-                 const VtVec3iArray& triangles)
+utilityValuesFitBinding(UtilityScene::ColorBinding binding,
+                        std::size_t count,
+                        const VtVec3iArray& triangles)
 {
     switch (binding) {
     case UtilityScene::eColorBindingConstant:
@@ -1484,6 +1482,7 @@ tangentInputFits(UtilityScene::ColorBinding binding,
     return false;
 }
 
+namespace {
 template <typename T>
 const T&
 boundValue(const VtArray<T>& values,
@@ -1602,8 +1601,8 @@ utilityMikkTangents(const UtilityTangentSource& source)
 {
     const std::size_t pointCount = source.points.size();
 
-    if (source.triangles.empty() || source.st.empty() || !tangentInputFits(source.stBinding, source.st.size(), source.triangles)
-        || (!source.normals.empty() && !tangentInputFits(source.normalBinding, source.normals.size(), source.triangles))) {
+    if (source.triangles.empty() || source.st.empty() || !utilityValuesFitBinding(source.stBinding, source.st.size(), source.triangles)
+        || (!source.normals.empty() && !utilityValuesFitBinding(source.normalBinding, source.normals.size(), source.triangles))) {
         return VtVec4fArray();
     }
     for (const GfVec3i& triangle : source.triangles) {

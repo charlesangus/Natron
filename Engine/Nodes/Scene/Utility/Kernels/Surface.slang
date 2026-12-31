@@ -171,11 +171,13 @@ public bool tangentFrame(Float4Table tangents, GeometryRecord geometry, uint pri
 
 // The object-space normal of a face whose world normal by its winding is outward, through the instance's object-to-world
 // rows. A mirroring instance reverses the winding, so the face's normal is reversed with it to keep the side the mesh's
-// own normals would give.
+// own normals would give. It is a unit vector whatever the instance's scale, which would otherwise weight the map's
+// z against the unit tangent and bitangent.
 public float3 objectFaceNormal(float3 outward, float4 o0, float4 o1, float4 o2)
 {
     const float3 local = float3(dot(o0.xyz, outward), dot(o1.xyz, outward), dot(o2.xyz, outward));
-    return dot(cross(o0.xyz, o1.xyz), o2.xyz) < 0.0 ? -local : local;
+    const float3 signedLocal = dot(cross(o0.xyz, o1.xyz), o2.xyz) < 0.0 ? -local : local;
+    return dot(signedLocal, signedLocal) > 1e-24 ? normalize(signedLocal) : signedLocal;
 }
 
 // The value at a hit of the primvar a primvars:<name> AOV shows, interpolated as surfaceColor() is; zero

@@ -23,7 +23,7 @@
 
 ## Phase 810.1: Diagnose
 
-- [ ] M810.P1.T1 — Reproduce the hang under parallel load
+- [x] M810.P1.T1 — Reproduce the hang under parallel load
   - files: `tools/ci/local/test.sh` (`repeat` mode), `tools/ci/remote/build.sh` (`--repeat-test`, `--repeat-parallel`), `Tests/Scene/USDRenderMoonRay_Test.cpp`, `Tests/Scene/VolumeRender_Test.cpp`
   - approach: run `--repeat-test USDRenderMoonRay:50` on the debug preset with `--repeat-parallel` raised and heavy GPU-filter/Backends ctest legs running alongside; keep the per-copy stack dump (`--repeat-timeout` ~120). Record how many of 50 hang and what each thread of the render process, arras client and execComp is doing (eu-stack needs docker exec `-u root --privileged`).
   - verify: at least one hang captured with stacks, or 50 clean iterations reported so P1.T2 works from the CI evidence in runs 47539258279 and 47615702338 instead. Include `VolumeRenderMoonRay.AnRgbEmissionFieldGlows` in the repeat set (`Tests/Scene/VolumeRender_Test.cpp` ~1075) and compare its `Watcher::boot` stack with the subdivision hangs.
@@ -54,3 +54,8 @@
 ## Decisions
 
 - 2026-12-07 — Added the MoonRay start-up hang `VolumeRenderMoonRay.AnRgbEmissionFieldGlows` (`mcrt_computation::Watcher::boot`, phase 'start', 300 s, run 47615702338) as an extra repro and a repeat-gate case: it is the same never-delivers-a-first-frame family, and `kDelegateStartupStall` is 300 s like the ctest timeout (inbox, /cat-plan drain).
+- 2026-12-31 (M810.P1.T1): No hang reproduced under parallel load, so P1.T2 works from the CI evidence instead. Both repeats ran on the debug preset with 6 copies in parallel and the rest of the ctest suite alongside.
+  - Run 52906078543: `USDRenderMoonRaySubdivisionTest` passed 50 of 50.
+  - Run 52922093969: `VolumeRenderMoonRay` passed 50 of 50, including `AnRgbEmissionFieldGlows`.
+  - No copy hung, so no stacks were captured.
+  - The unrelated failures in those runs were `ThumbnailRendererFixture`, which is inboxed, plus retry-only flakes. Shard 2 of the second run hit the 75 min step limit in its serial tail, `RotoHoverSpeed24PointsEmptySpace`, which is not a MoonRay hang.

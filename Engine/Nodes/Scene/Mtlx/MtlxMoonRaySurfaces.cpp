@@ -48,6 +48,7 @@
 #endif
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayTerminals.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -1588,12 +1589,9 @@ lobesBelow(const MtlxExpansion& e, const MtlxConnection& connection, std::map<st
 // A surface whose closures are MoonRay's closure shaders: their network under MoonRay's surface,
 // which takes the emission as a colour.
 bool
-closureSurface(MtlxExpansion& e, const MtlxNode* light, bool edfConnected)
+closureSurface(MtlxExpansion& e, const MtlxNode* light, const std::set<std::string>& classes)
 {
     const MtlxNode& source = e.source();
-    if (edfConnected && !light) {
-        return e.fail("MoonRay's surface takes its emission only from a lama emission");
-    }
     MtlxNode root;
     root.nodeDef = kClosureRoot;
     root.category = source.category;
@@ -1614,6 +1612,8 @@ closureSurface(MtlxExpansion& e, const MtlxNode* light, bool edfConnected)
         } else if (colourValue != light->parameters.end()) {
             root.parameters["edf"] = colourValue->second;
         }
+    } else if (!mtlxMoonRayCarryEmission(e, classes, "edf", &root, "edf", nullptr)) {
+        return false;
     }
     const auto opacity = source.connections.find("opacity");
     if (opacity != source.connections.end()) {
@@ -1642,7 +1642,7 @@ expandSurfaceConstructor(MtlxExpansion& e, const std::set<std::string>& classes)
     const MtlxNode* light = upstreamMaterial(e, "edf", &edfConnected);
     if ((bsdfConnected && !lobe) || (edfConnected && !light) || (!lobe && !light)) {
         if (classes.count(kClosureRoot)) {
-            return closureSurface(e, light, edfConnected);
+            return closureSurface(e, light, classes);
         }
         return e.fail(kNoClosures);
     }

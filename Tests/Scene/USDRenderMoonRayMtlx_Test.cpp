@@ -132,7 +132,7 @@ const char* const kNoiseSurface = "<?xml version=\"1.0\"?>\n<materialx version=\
                                   "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
                                   "  </surfacematerial>\n</materialx>\n";
 
-// A pbrlib closure wired by hand into a surface constructor: MoonRay has no closure shaders.
+// A pbrlib closure wired by hand into a surface constructor.
 const char* const kClosureSurface = "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
                                     "  <dielectric_bsdf name=\"Glass\" type=\"BSDF\">\n"
                                     "    <input name=\"tint\" type=\"color3\" value=\"0.2, 0.6, 0.9\" />\n"
@@ -521,9 +521,10 @@ TEST_F(USDRenderMoonRayMtlxTest, GoldenNoiseIntoMultiplyIntoStandardSurface)
     ProjectionTestUtils::matchGoldenCrop(rgba, RectI(0, 0, kSize, kSize), kGoldenNoiseSurface);
 }
 
-// The closure network cannot be translated, so the sphere gets the flat magenta fallback and the
-// render names the closure that stopped it.
-TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersMagentaWithAWarning)
+// The closure translates onto MoonRay's closure shaders: the sphere is not the flat magenta
+// fallback and the render raises no warning. Its dielectric tint reaches transmitted light alone,
+// which is only noted.
+TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersWithoutTheMagentaFallback)
 {
     if (!moonRayOrSkip()) {
         return;
@@ -536,14 +537,12 @@ TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersMagentaWithAWarning)
     const float red = rgba.pixels[centre];
     const float green = rgba.pixels[centre + 1];
     const float blue = rgba.pixels[centre + 2];
-    EXPECT_GT(red, 0.5f);
-    EXPECT_NEAR(red, blue, 0.1f * red);
-    EXPECT_LT(green, 0.1f * red);
+    const bool magenta = red > 0.5f && std::abs(red - blue) < 0.1f * red && green < 0.1f * red;
+    EXPECT_FALSE(magenta);
 
-    ASSERT_TRUE(hasWarning(render));
+    EXPECT_FALSE(hasWarning(render)) << messageOf(render);
     const std::string message = messageOf(render);
-    EXPECT_NE(std::string::npos, message.find("cannot translate MaterialX node ND_dielectric_bsdf")) << message;
-    EXPECT_EQ(std::string::npos, message.find("ND_surface ")) << message;
+    EXPECT_EQ(std::string::npos, message.find("cannot translate")) << message;
 }
 
 namespace {

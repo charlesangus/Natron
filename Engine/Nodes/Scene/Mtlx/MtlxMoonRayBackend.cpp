@@ -226,7 +226,7 @@ mtlxMoonRayBackend(const std::set<std::string>& shaderClasses)
     }
     // After the atomic classes, so a surface keeps its direct mapping even if a DSO shares its name.
     mapMtlxMoonRaySurfaces(*backend, shaderClasses);
-    mapMtlxMoonRayTerminals(*backend);
+    mapMtlxMoonRayTerminals(*backend, shaderClasses);
     mapMtlxMoonRayExpansions(*backend, shaderClasses);
     backend->setPrunesUnusedNodes(true);
     backend->setTerminal(MtlxTerminal::Surface, "surface");

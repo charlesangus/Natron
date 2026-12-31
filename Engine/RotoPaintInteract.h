@@ -76,6 +76,10 @@ NATRON_NAMESPACE_ENTER
 #define kRotoUIParamBlurToolButtonActionLabel "Blur Tool"
 #define kRotoUIParamBlurToolButtonActionHint "Draw with the pen to apply a blur"
 
+#define kRotoUIParamSharpenToolButtonAction "SharpenTool"
+#define kRotoUIParamSharpenToolButtonActionLabel "Sharpen Tool"
+#define kRotoUIParamSharpenToolButtonActionHint "Draw with the pen to sharpen the source image"
+
 #define kRotoUIParamSmearToolButtonAction "SmearTool"
 #define kRotoUIParamSmearToolButtonActionLabel "Smear Tool"
 #define kRotoUIParamSmearToolButtonActionHint "Draw with the pen to blur and displace a portion of the source image along the direction of the pen"
@@ -248,6 +252,7 @@ struct RotoPaintBrushKnobs {
     KnobButtonWPtr revealAction;
     KnobGroupWPtr effectBrushToolGroup;
     KnobButtonWPtr blurAction;
+    KnobButtonWPtr sharpenAction;
     KnobButtonWPtr smearAction;
     KnobGroupWPtr mergeBrushToolGroup;
     KnobButtonWPtr dodgeAction;

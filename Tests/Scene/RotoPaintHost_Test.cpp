@@ -91,6 +91,7 @@ const char* const kBrushKnobNames[] = {
     "RevealTool",
     "EffectToolButton",
     "BlurTool",
+    "SharpenTool",
     "SmearTool",
     "MergeToolButton",
     "DodgeTool",
@@ -440,6 +441,37 @@ TEST_F(RotoPaintHostTest, BeginPaintStrokeScalesTheEffectWithTheSize)
     EXPECT_EQ(eRotoStrokeTypeBlur, blurred->getBrushType());
     EXPECT_DOUBLE_EQ(200., blurred->getBrushSizeKnob()->getValue());
     EXPECT_DOUBLE_EQ(120., blurred->getBrushEffectKnob()->getValue()) << "the effect keeps its size relative to the brush";
+
+    landNeatRender();
+    getApp()->getProject()->reset(false, true);
+}
+
+TEST_F(RotoPaintHostTest, PickingTheSharpenActionSelectsTheSharpenTool)
+{
+    getApp()->getProject()->reset(false, true);
+
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(bool(node));
+    USDTexturePaint* effect = dynamic_cast<USDTexturePaint*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+    ASSERT_TRUE(bool(interact));
+    const RotoLayerPtr session = effect->addSession(SceneRaster::ExplicitCamera());
+    ASSERT_TRUE(bool(session));
+
+    const KnobButtonPtr sharpen = interact->sharpenAction.lock();
+    const KnobGroupPtr effectRole = interact->effectBrushToolGroup.lock();
+    ASSERT_TRUE(sharpen && effectRole);
+    pickPaintTool(interact, sharpen, effectRole);
+    EXPECT_EQ(eRotoToolSharpen, interact->selectedTool);
+    EXPECT_EQ(eRotoRoleEffectBrush, interact->selectedRole);
+
+    const double time = node->getRotoContext()->getTimelineCurrentTime();
+    ASSERT_TRUE(interact->beginPaintStroke(session, QPointF(100., 100.), 1., time, 1.));
+    EXPECT_TRUE(interact->continuePaintStroke(QPointF(140., 100.), 1., 2.));
+    const RotoStrokeItemPtr sharpened = interact->finishPaintStroke();
+    ASSERT_TRUE(bool(sharpened)) << "no Sharpen stroke was painted";
+    EXPECT_EQ(eRotoStrokeTypeSharpen, sharpened->getBrushType());
 
     landNeatRender();
     getApp()->getProject()->reset(false, true);

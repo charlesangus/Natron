@@ -1930,8 +1930,8 @@ struct SceneViewportRenderer::Implementation {
     bool showGrid = true;
     bool showGuides = true;
     bool showProxy = true;
-    bool showRender = true;
-    bool showGuidePurpose = true;
+    bool showRender = false;
+    bool showGuidePurpose = false;
     LightingModeEnum lightingMode = eLightingModeAuto;
     // Whether the stage's lights lit the last frame rendered; written by the render thread.
     std::atomic<bool> sceneLit { false };
@@ -2060,6 +2060,13 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<U64> selectionPosted { 0 };
     std::atomic<U64> selectionApplied { 0 };
     std::atomic<U64> selectionAbsorbed { 0 };
+
+    // The view's own setting, or the editor asking for guide prims to show.
+    bool drawsGuidePurpose() const
+    {
+        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
+        return showGuidePurpose || (editor && editor->showsGuidePurpose());
+    }
 
     // Another delegate than Storm renders on the refinement's own thread.
     bool takesBackgroundFrames() const
@@ -3189,8 +3196,7 @@ struct SceneViewportRenderer::Implementation {
         params.highlight = componentHighlightApplied;
         params.showProxy = showProxy;
         params.showRender = showRender;
-        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
-        params.showGuides = showGuidePurpose || (editor && editor->showsGuidePurpose());
+        params.showGuides = drawsGuidePurpose();
         params.enableSceneLights = sceneLit;
         switch (drawMode) {
         case eDrawModeUnshaded:
@@ -9593,6 +9599,12 @@ SceneViewportRenderer::getShowGuidePurpose() const
     return _imp->showGuidePurpose;
 }
 
+bool
+SceneViewportRenderer::drawsGuidePurpose() const
+{
+    return _imp->drawsGuidePurpose();
+}
+
 void
 SceneViewportRenderer::setLightingMode(LightingModeEnum mode)
 {
@@ -11587,7 +11599,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         view.time = UsdTimeCode(_imp->timeCode());
         view.showRender = _imp->showRender;
         view.showProxy = _imp->showProxy;
-        view.showGuides = _imp->showGuidePurpose;
+        view.showGuides = _imp->drawsGuidePurpose();
         _imp->sceneLit = _imp->usesSceneLights();
         view.headlight = !_imp->sceneLit;
         progressive.setMaxSamples(_imp->maxSamples);

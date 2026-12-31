@@ -360,14 +360,26 @@ try:
 
     def bind_section():
         section("binding")
-        before = state["before"]
+        size = (view().width(), view().height())
+        open_panel(paint)
+        ok = yield ("until", lambda: panel_of(paint) is not None, POLL_TIMEOUT_S)
+        require(ok, "open GeoTexturePaint's settings panel, which previews it in the viewer")
+        # The panel brings up the paint toolbars, which shrink the view and move the grid on screen, so
+        # the unbound look is sampled again at the view's new size before anything is bound.
+        ok = yield ("until", lambda: view_colours().count("green") >= MIN_GRID_SAMPLES // 2
+                    and view_colours().count("yellow") >= MIN_GRID_SAMPLES // 2
+                    and view_colours().count("blue") == 0, POLL_TIMEOUT_S)
+        yield settle()
+        before = view_colours()
+        report("NOTE samples with the panel open, unbound %r (view %r, was %r)"
+               % (before.counts(), (view().width(), view().height()), size))
+        require(ok, "with the panel open and no Base the grid still shows its Cd (%r)" % (before.counts(),))
+        state["before"] = before
+        state["box"] = before.box("green", "yellow")
         was_green = [p for p, c in before.samples.items() if c == "green"]
         was_yellow = [p for p, c in before.samples.items() if c == "yellow"]
         was_other = [p for p, c in before.samples.items() if c not in ("green", "yellow")]
         require(paint.connectInput(1, constant), "connect a blue Constant to GeoTexturePaint's Base input")
-        open_panel(paint)
-        ok = yield ("until", lambda: panel_of(paint) is not None, POLL_TIMEOUT_S)
-        require(ok, "open GeoTexturePaint's settings panel, which previews it in the viewer")
         ok = yield ("until", lambda: share(was_green, view_colours(), "blue") >= MIN_SHARE, POLL_TIMEOUT_S)
         yield settle()
         colours = view_colours()

@@ -10,13 +10,14 @@ The script checks:
     and the box renders reddish;
   - Display > Lighting > Headlight lights with the headlight instead: SceneLit false, no reddish
     pixels; Display > Lighting > Scene Lights brings the red light back;
-  - natronScenePurposes starts at [proxy, render, guide] = [on, on, on] and the render-purpose
-    sphere is drawn; Display > Purposes > Render hides it;
+  - natronScenePurposes starts at [proxy, render, guide] = [on, off, off] and the render-purpose
+    sphere is not drawn; Display > Purposes > Render shows it, and choosing it again hides it;
   - Ctrl+4, Ctrl+5 and Ctrl+6 select the wireframe, shaded and unshaded draw modes, and Ctrl+G
     toggles the grid (natronSceneDrawMode, natronSceneShowGrid).
 
 Screenshots for sign-off: scene-display-lighting-menu-auto, scene-display-auto, scene-display-lighting-menu, scene-display-headlight,
-scene-display-purposes-menu, scene-display-render-purpose, scene-display-scene-lights,
+scene-display-purposes-menu, scene-display-render-purpose, scene-display-purposes-menu-hide,
+scene-display-scene-lights,
 scene-display-wireframe, scene-display-shaded, scene-display-unshaded, scene-display-no-grid.
 
 Mouse and key events are sent to the SceneViewport (synthesized window-system events do not reach
@@ -272,16 +273,22 @@ try:
         check(red < MIN_PIXELS, "the box renders neutral under the headlight (%d reddish pixels)" % red)
 
         section("purposes")
-        check(purposes() == [True, True, True], "purposes start with proxy, render and guide all on (%r)" % (purposes(),))
+        check(purposes() == [True, False, False], "purposes start with proxy on, render and guide off (%r)" % (purposes(),))
         blue = count(image, bluish)
-        check(blue >= MIN_PIXELS, "the render-purpose sphere is drawn (%d bluish pixels)" % blue)
+        check(blue < MIN_PIXELS, "the render-purpose sphere is not drawn at start (%d bluish pixels)" % blue)
         yield from with_menu(v, "Purposes", "render", "scene-display-purposes-menu")
-        check(purposes() == [True, False, True], "Display > Purposes > Render hides render purpose (%r)" % (purposes(),))
+        check(purposes() == [True, True, False], "Display > Purposes > Render shows render purpose (%r)" % (purposes(),))
         key(v, Qt.Key_A)
         yield settle()
         image = save_view("scene-display-render-purpose")
         blue = count(image, bluish)
-        check(blue < MIN_PIXELS, "the render-purpose sphere is not drawn (%d bluish pixels)" % blue)
+        check(blue >= MIN_PIXELS, "the render-purpose sphere is drawn (%d bluish pixels)" % blue)
+        yield from with_menu(v, "Purposes", "render", "scene-display-purposes-menu-hide")
+        check(purposes() == [True, False, False], "Display > Purposes > Render again hides render purpose (%r)" % (purposes(),))
+        key(v, Qt.Key_A)
+        yield settle()
+        blue = count(crop(), bluish)
+        check(blue < MIN_PIXELS, "the render-purpose sphere is not drawn again (%d bluish pixels)" % blue)
 
         yield from with_menu(v, "Lighting", "scene", "scene-display-lighting-menu-scene")
         check(v.property("natronSceneLighting") == "scene", "Display > Lighting > Scene Lights selects scene")

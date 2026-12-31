@@ -195,6 +195,8 @@ public:
     virtual void reportStats(int time, ViewIdx view, double wallTime, const std::map<NodePtr, NodeRenderStats>& stats, const RenderStatsPtr& renderStats);
 
 protected:
+    // May run off the main thread; overrides must check.
+    virtual void onCurrentFrameRenderRequested() { }
 
     void createWriterPath();
 

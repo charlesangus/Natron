@@ -987,7 +987,7 @@ public:
 
     double getGuideSize() const;
 
-    // Whether prims of the proxy, render and guide purposes are drawn: all of them by default.
+    // Whether prims of the proxy, render and guide purposes are drawn: only proxy by default.
     void setShowProxy(bool show);
 
     bool getShowProxy() const;
@@ -999,6 +999,9 @@ public:
     void setShowGuidePurpose(bool show);
 
     bool getShowGuidePurpose() const;
+
+    // Whether guide prims are drawn: the view's own setting, or the stage editor asking for them.
+    bool drawsGuidePurpose() const;
 
     void setLightingMode(LightingModeEnum mode);
 

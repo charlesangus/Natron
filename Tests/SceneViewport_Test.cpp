@@ -58,14 +58,17 @@
 #include "Gui/SelectionEngine.h"
 #include "Tests/TestWatchdog.h"
 
+#include <QAction>
 #include <QColor>
 #include <QImage>
+#include <QList>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 #include <QPoint>
 #include <QSettings>
 #include <QSurfaceFormat>
+#include <QVariant>
 
 #include "Engine/AppManager.h"
 #include "Engine/GeoDetail.h"
@@ -1384,7 +1387,7 @@ TEST_F(SceneViewportStorm, AutoLightsALightlessShadedSceneAndSceneLightsDoesNot)
         return;
     }
     EXPECT_EQ(SceneViewportRenderer::eLightingModeAuto, _renderer.getLightingMode()) << "a new view lights with Auto";
-    EXPECT_TRUE(_renderer.getShowProxy() && _renderer.getShowRender() && _renderer.getShowGuidePurpose()) << "a new view draws every purpose";
+    EXPECT_TRUE(_renderer.getShowProxy() && !_renderer.getShowRender() && !_renderer.getShowGuidePurpose()) << "a new view draws the proxy purpose only";
     _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
 
     const Rgb byDefault = pixel(render(), 128, 128);
@@ -1409,6 +1412,107 @@ TEST_F(SceneViewportStorm, AutoLightsALightlessShadedSceneAndSceneLightsDoesNot)
     const Rgb offAgain = pixel(render(), 128, 128);
     EXPECT_TRUE((offAgain.r < 40) && (offAgain.g < 40) && (offAgain.b < 40)) << "shaded box, scene lights again: " << offAgain;
     EXPECT_EQ(U64(1), _renderer.getEngineCount()) << "changing the lighting keeps the engine";
+}
+
+// Render and guide prims stay hidden until asked for, and a view told to draw every purpose, as a
+// saved all-on view would be, draws all three.
+TEST_F(SceneViewportStorm, NewViewDrawsProxyPurposeOnly)
+{
+    if (_skip) {
+        return;
+    }
+    EXPECT_TRUE(_renderer.getShowProxy());
+    EXPECT_FALSE(_renderer.getShowRender());
+    EXPECT_FALSE(_renderer.getShowGuidePurpose());
+    _renderer.setShowProxy(true);
+    _renderer.setShowRender(true);
+    _renderer.setShowGuidePurpose(true);
+    EXPECT_TRUE(_renderer.getShowProxy() && _renderer.getShowRender() && _renderer.getShowGuidePurpose()) << "the renderer draws every purpose once told to";
+
+    SceneViewport view;
+    const SceneViewportRenderer& renderer = view.getRenderer();
+    EXPECT_TRUE(renderer.getShowProxy() && !renderer.getShowRender() && !renderer.getShowGuidePurpose()) << "a new view draws the proxy purpose only";
+    const QVariantList published = view.property("natronScenePurposes").toList();
+    ASSERT_EQ(3, published.size());
+    EXPECT_TRUE(published[0].toBool());
+    EXPECT_FALSE(published[1].toBool());
+    EXPECT_FALSE(published[2].toBool());
+    const QList<QAction*>& actions = view.getPurposeActions();
+    ASSERT_EQ(3, actions.size());
+    EXPECT_TRUE(actions[0]->isChecked()) << "the Proxy menu item starts checked";
+    EXPECT_FALSE(actions[1]->isChecked()) << "the Render menu item starts unchecked";
+    EXPECT_FALSE(actions[2]->isChecked()) << "the Guide menu item starts unchecked";
+
+    view.setShowPurposes(true, true, true);
+    EXPECT_TRUE(renderer.getShowProxy() && renderer.getShowRender() && renderer.getShowGuidePurpose()) << "a view told to draw every purpose draws all three";
+    const QVariantList all = view.property("natronScenePurposes").toList();
+    ASSERT_EQ(3, all.size());
+    EXPECT_TRUE(all[0].toBool() && all[1].toBool() && all[2].toBool());
+    EXPECT_TRUE(actions[0]->isChecked() && actions[1]->isChecked() && actions[2]->isChecked()) << "the menu follows";
+}
+
+namespace {
+
+class GuideAskingEditor
+    : public SceneStageEditor {
+public:
+    explicit GuideAskingEditor(bool asksForGuides)
+        : _asksForGuides(asksForGuides)
+    {
+    }
+
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* /*error*/) override
+    {
+        return payload;
+    }
+
+    bool editStage(SceneStage& /*stage*/,
+                   bool* /*renderChanged*/) override
+    {
+        return false;
+    }
+
+    bool hasPendingEdits() const override
+    {
+        return false;
+    }
+
+    bool showsGuidePurpose() const override
+    {
+        return _asksForGuides;
+    }
+
+    void setGeometrySceneIndex(GeoSceneIndex* /*sceneIndex*/) override
+    {
+    }
+
+private:
+    bool _asksForGuides;
+};
+
+} // namespace
+
+// renderParams() and renderProgressive() both draw guide prims on this one answer.
+TEST_F(SceneViewportStorm, GuidePrimsDrawWhenTheViewOrTheStageEditorAsksForThem)
+{
+    if (_skip) {
+        return;
+    }
+    EXPECT_FALSE(_renderer.getShowGuidePurpose());
+    EXPECT_FALSE(_renderer.drawsGuidePurpose()) << "no toggle and no editor: guides are off";
+
+    _renderer.setStageEditor(std::make_shared<GuideAskingEditor>(false));
+    EXPECT_FALSE(_renderer.drawsGuidePurpose()) << "an editor that adds no guides leaves them off";
+
+    _renderer.setStageEditor(std::make_shared<GuideAskingEditor>(true));
+    EXPECT_FALSE(_renderer.getShowGuidePurpose());
+    EXPECT_TRUE(_renderer.drawsGuidePurpose()) << "an editor that asks for guides draws them with the toggle off";
+
+    _renderer.setStageEditor(nullptr);
+    EXPECT_FALSE(_renderer.drawsGuidePurpose());
+    _renderer.setShowGuidePurpose(true);
+    EXPECT_TRUE(_renderer.drawsGuidePurpose()) << "the toggle alone draws them";
 }
 
 TEST_F(SceneViewportStorm, HandsTheEngineBackForItsHolderToDestroy)

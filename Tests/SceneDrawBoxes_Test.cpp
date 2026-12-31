@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -284,6 +285,61 @@ TEST(SceneDrawBoxes, ABBoxRowAndAPassThroughRowsUnruledChildrenGetTheirWorldBoun
     expectBox(list, "/World/Moving", GfVec3f(-1, -1, -1), GfVec3f(1, 1, 1));
     expectBox(list, "/World/Empty", GfVec3f(3, 4, 5), GfVec3f(3, 4, 5), SceneDrawBoxes::eKindMarker);
     EXPECT_EQ(boxOf(list, "/World/B"), nullptr);
+}
+
+// /Purposes holds a 2-unit default cube at the origin, a 2-unit proxy cube at x=5, and a 100-unit
+// render cube and guide cube that would swamp both.
+const char* const kPurposeScene = R"(#usda 1.0
+def Xform "Purposes"
+{
+    def Cube "Default"
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+    }
+    def Cube "Proxy"
+    {
+        uniform token purpose = "proxy"
+        double3 xformOp:translate = (5, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+    }
+    def Cube "Render"
+    {
+        uniform token purpose = "render"
+        double size = 100
+        float3[] extent = [(-50, -50, -50), (50, 50, 50)]
+    }
+    def Cube "Guide"
+    {
+        uniform token purpose = "guide"
+        double size = 100
+        float3[] extent = [(-50, -50, -50), (50, 50, 50)]
+    }
+}
+)";
+
+TEST(SceneDrawBoxes, BoundsExcludeRenderPurpose)
+{
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(layer->ImportFromString(kPurposeScene));
+    const UsdStageRefPtr stage = UsdStage::Open(layer);
+    ASSERT_TRUE(bool(stage));
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setTime(1.);
+    boxes->setRules(rules({ { "/Purposes", SceneDrawFilter::eRuleHide } }));
+    const SceneDrawBoxes::ListPtr list = latest(*boxes);
+    ASSERT_NE(list, nullptr);
+    ASSERT_EQ(list->boxes.size(), 1u);
+    expectBox(list, "/Purposes", GfVec3f(-1, -1, -1), GfVec3f(6, 1, 1));
+
+    const std::vector<SceneDrawBoxes::Box> loaded = SceneDrawBoxes::loadedBoxes(stage->GetPrimAtPath(SdfPath("/Purposes")), SceneDrawFilter::Rules(), 1., std::function<bool()>());
+    ASSERT_EQ(loaded.size(), 2u);
+    for (const SceneDrawBoxes::Box& box : loaded) {
+        EXPECT_TRUE((box.path == SdfPath("/Purposes/Default")) || (box.path == SdfPath("/Purposes/Proxy"))) << box.path.GetString();
+        EXPECT_EQ(box.kind, SceneDrawBoxes::eKindBox) << box.path.GetString();
+        EXPECT_LE(box.max[0] - box.min[0], 2.f) << box.path.GetString();
+    }
 }
 
 TEST(SceneDrawBoxes, HiddenRowsAndRowsUnderAHidingRowHaveNoBox)

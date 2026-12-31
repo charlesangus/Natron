@@ -19,6 +19,12 @@ slang_add_kernel(utility_deep_bins ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/DeepBins.
 slang_add_kernel(utility_point_pixels ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/PointPixels.slang ENTRY utilityPointPixels CPP)
 target_link_libraries(NatronEngine PRIVATE utility_raygen utility_raygen_uv utility_shade_surface utility_shade_lights utility_resolve_hits
                       utility_cryptomatte utility_deep_bins utility_point_pixels)
+# At -O0 every generated Slang vector op is an out-of-line call, which makes Debug renders several times
+# slower. Release builds these at -O2 with no fast-math, so the output does not change.
+foreach(_kernel utility_raygen utility_raygen_uv utility_shade_surface utility_shade_lights utility_resolve_hits
+                utility_cryptomatte utility_deep_bins utility_point_pixels)
+    target_compile_options(${_kernel} PRIVATE $<$<CONFIG:Debug>:-O2>)
+endforeach()
 
 # Ray queries have no CPU target, so these kernels are SPIR-V only. Slang would add the capability on its own,
 # with a warning that the profile was upgraded.

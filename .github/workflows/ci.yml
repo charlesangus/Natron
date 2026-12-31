@@ -440,6 +440,21 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo; nproc; grep -o -w 'avx512f' /proc/cpuinfo | head -1 || true
           tools/ci/local/test.sh ctest debug
 
+      # Only after a green ctest run, so the log holds a result line for every case.
+      - name: Check the test time budget
+        if: success()
+        run: |
+          budget_out=build/debug/Testing/Temporary/test-time-budget.txt
+          rc=0
+          python3 tools/ci/local/ctest-costs.py budget --build-dir build/debug \
+            --log build/debug/Testing/Temporary/ctest-stdout.log >"${budget_out}" || rc=$?
+          cat "${budget_out}"
+          # The report's violation lines are "<seconds> s  <test>" under the over-budget heading.
+          awk '/test\(s\) over the budget/ { in_list = 1; next }
+               in_list && NF == 0 { in_list = 0 }
+               in_list { sub(/^ +[0-9.]+ s +/, ""); print "::error::Test over the time budget: " $0 }' "${budget_out}"
+          exit "${rc}"
+
       - name: Run Python bindings smoke test (debug)
         if: success() || failure()
         run: tools/ci/local/test.sh smoke debug
@@ -450,6 +465,11 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           NATRON_CTEST_LABEL_EXCLUDE: heavy
         run: tools/ci/summary.sh ctest build/debug ''
+
+      # Writes nothing when the budget step did not run.
+      - name: Test time budget summary
+        if: always()
+        run: tools/ci/summary.sh budget build/debug/Testing/Temporary/test-time-budget.txt
 
   # Runs after main's assets save. The script keeps the current assets entry
   # and touches no other ref.

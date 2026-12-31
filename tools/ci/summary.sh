@@ -6,6 +6,8 @@
 #   ctest <build-dir> <log-artifact>
 #                                              pass/fail/total counts, failed test names and
 #                                              the cases that passed only on retry
+#   budget <report>                            over-budget tests and the slowest ones, from the
+#                                              report ctest-costs.py budget wrote
 #   gui <script> <result> <artifact>           script, result, output artifact
 #   legs <title> <name>=<result>...            one line per job or matrix leg
 #   note <title> <line>...                     a heading and free-form lines
@@ -174,6 +176,32 @@ cmd_ctest() {
     } | out
 }
 
+cmd_budget() {
+    local report="${1:-}" heading over slowest seconds name
+    [[ -s "${report}" ]] || return 0
+    heading="$(head -n 1 "${report}")"
+    over="$(awk '/test\(s\) over the budget/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
+    slowest="$(awk '/slowest tests:/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
+    {
+        printf '### Test time budget\n\n'
+        printf -- '- %s\n' "${heading}"
+        if [[ -n "${over}" ]]; then
+            printf '\nOver the budget:\n\n'
+            while read -r seconds _ name; do
+                printf -- "- ${BT}%s${BT}: %s s\n" "${name}" "${seconds}"
+            done <<<"${over}"
+        else
+            printf -- '- No test is over the budget\n'
+        fi
+        if [[ -n "${slowest}" ]]; then
+            printf '\n10 slowest tests:\n\n'
+            while read -r seconds _ name; do
+                printf -- "- ${BT}%s${BT}: %s s\n" "${name}" "${seconds}"
+            done <<<"${slowest}"
+        fi
+    } | out
+}
+
 cmd_gui() {
     local script="${1:-unknown}" result="${2:-}" artifact="${3:-}"
     {
@@ -212,6 +240,7 @@ main() {
     case "${sub}" in
     build) cmd_build "$@" ;;
     ctest) cmd_ctest "$@" ;;
+    budget) cmd_budget "$@" ;;
     gui) cmd_gui "$@" ;;
     legs) cmd_legs "$@" ;;
     note) cmd_note "$@" ;;

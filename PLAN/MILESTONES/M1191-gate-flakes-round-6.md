@@ -6,6 +6,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
 
 ## Sightings
 - (inbox, 2026-12-31) PR #896 CI, run 52818495763, debug leg, job 163617467593: `ParticleGpuBirthTest` (#999) and `PyroCollisionTest` (#1010) both hit the 300 s ctest timeout. The branch (F59 batch 2: viewer purposes, Sharpen brush, paint preview rewiring) touches neither particles nor pyro, and both passed in the branch's release remote gate (run 52800390006). M1168.P1.T1 gave PyroCollisionTest a long-suite timeout; check whether the debug leg picks that property up.
+- (natron-executor-4, 2026-12-31) PR #911 CI, run 52908958820, debug, job 163828065462: `ThumbnailRendererFixture.TheChildCancelsTheJobItRendersAndRendersTheNextOne` (#387) timed out at 300 s and failed again on rerun. `LiveSessionPersonalViewerTest`, `USDTexturePaintPrepareTest` and `Backends/NatronUtilityCancelLatencyPoints` (timeout) passed only on retry. This is the same set as PR #908 (inbox 08:00Z); the branch touched none of these areas.
 
 ## Phase 1191.1: Scan and fix
 

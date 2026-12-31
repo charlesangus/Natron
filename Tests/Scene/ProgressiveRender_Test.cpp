@@ -76,6 +76,7 @@
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
@@ -2717,6 +2718,124 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderCountsItsSamplesToConvergence)
     EXPECT_EQ(kPrimSamples, status.samples);
     EXPECT_EQ(kPrimSamples, status.maxSamples);
     EXPECT_EQ(kPrimSamples, _render->getMaxSamples());
+}
+
+// Prints, for each published frame of the looks plane at a cap of 9 (pixel samples 3), with
+// denoise off, on, and on with guides, at 32 and 640 pixels square: its samples, image count,
+// convergence, the luma variance and mean of its centre, and how far it strays from the frame
+// before it; and how far the last frame strays from the undenoised one. It checks no values. The
+// larger view gives the denoiser enough work for its pacing, which skips a denoise that would come
+// sooner than its running cost, to show. The settings come from a render settings prim authored
+// as a USDRenderSettings node authors it, which only writes values off their defaults, read back
+// as the viewer reads it.
+TEST_F(ProgressiveRenderTest, ScratchM972DenoiseProbe)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const char* const looksPlane = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-looks-plane.usda";
+    const int kCap = 9;
+    const int sizes[] = { kSize, 640 };
+
+    struct Setup {
+        const char* name;
+        bool denoise;
+        bool guides;
+    };
+    const Setup setups[] = { { "denoise off", false, false }, { "denoise on", true, false }, { "denoise on with guides", true, true } };
+
+    const auto centreStats = [](const ProgressiveRender::Frame& frame,
+                                double* mean,
+                                double* variance) {
+        double sum = 0.;
+        double sumSquares = 0.;
+        int count = 0;
+        for (int y = frame.height / 2 - 4; y < frame.height / 2 + 4; ++y) {
+            for (int x = frame.width / 2 - 4; x < frame.width / 2 + 4; ++x) {
+                const PXR_NS::GfVec4f p = pixelOf(frame, x, y);
+                const double luma = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+                sum += luma;
+                sumSquares += luma * luma;
+                ++count;
+            }
+        }
+        *mean = sum / count;
+        *variance = sumSquares / count - *mean * *mean;
+    };
+    const auto largestDifference = [](const ProgressiveRender::Frame& a,
+                                      const ProgressiveRender::Frame& b) {
+        if (a.rgba.size() != b.rgba.size()) {
+            return -1.f;
+        }
+        float largest = 0.f;
+        for (std::size_t i = 0; i < a.rgba.size(); ++i) {
+            largest = std::max(largest, std::fabs((float)a.rgba[i] - (float)b.rgba[i]));
+        }
+
+        return largest;
+    };
+
+    for (const int size : sizes) {
+        std::shared_ptr<const ProgressiveRender::Frame> undenoised;
+        for (const Setup& setup : setups) {
+            PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+            PXR_NS::UsdRenderSettings prim = PXR_NS::UsdRenderSettings::Define(stage, PXR_NS::SdfPath("/Render/Settings"));
+            ASSERT_TRUE(bool(prim));
+            std::map<std::string, bool> authored;
+            if (setup.denoise) {
+                authored["enableDenoise"] = true;
+            }
+            if (setup.guides) {
+                authored["denoiseAlbedoGuiding"] = true;
+                authored["denoiseNormalGuiding"] = true;
+            }
+            for (const std::pair<const std::string, bool>& a : authored) {
+                const std::string name = RenderSettingsPrim::attributeName(kMoonRayRendererId, a.first);
+                PXR_NS::UsdAttribute attribute = prim.GetPrim().CreateAttribute(PXR_NS::TfToken(name), PXR_NS::SdfValueTypeNames->Bool, true);
+                ASSERT_TRUE(attribute && attribute.Set(a.second)) << name;
+            }
+            const RenderSettingsPrim::Values settings = RenderSettingsPrim::settings(prim.GetPrim(), kMoonRayRendererId, PXR_NS::UsdTimeCode::Default());
+            std::printf("M972PROBE progressive %d %s: settings", size, setup.name);
+            for (const std::pair<const std::string, PXR_NS::VtValue>& s : settings) {
+                std::printf(" %s=%s", s.first.c_str(), PXR_NS::TfStringify(s.second).c_str());
+            }
+            std::printf("\n");
+
+            ASSERT_TRUE(start(settings, kMoonRayRendererId, looksPlane));
+            _view.width = size;
+            _view.height = size;
+            _render->setView(_view);
+            _render->setMaxSamples(kCap);
+            sync(withKey(_base));
+            std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
+            ASSERT_TRUE(collectUntilDone(0, &frames));
+            ASSERT_FALSE(frames.empty());
+
+            for (std::size_t i = 0; i < frames.size(); ++i) {
+                const ProgressiveRender::Frame& frame = *frames[i];
+                if ((frame.rgba.size() != (std::size_t)frame.width * (std::size_t)frame.height * 4) || (frame.width < 8) || (frame.height < 8)) {
+                    std::printf("M972PROBE progressive %d %s: frame %zu has no readable colour (%dx%d, %zu values)\n", size, setup.name, i, frame.width, frame.height, frame.rgba.size());
+                    continue;
+                }
+                double mean = 0.;
+                double variance = 0.;
+                centreStats(frame, &mean, &variance);
+                const float fromPrevious = (i > 0) ? largestDifference(frame, *frames[i - 1]) : -1.f;
+                std::printf("M972PROBE progressive %d %s: frame %zu %dx%d restart %llu samples %d of %d images %d converged %d mean %g variance %g from previous %g\n",
+                            size, setup.name, i, frame.width, frame.height, (unsigned long long)frame.restart, frame.samples, frame.maxSamples, frame.imageCount, (int)frame.converged, mean, variance, fromPrevious);
+            }
+
+            const std::shared_ptr<const ProgressiveRender::Frame> last = frames.back();
+            if (!setup.denoise) {
+                undenoised = last;
+            } else if (undenoised) {
+                std::printf("M972PROBE progressive %d %s: last frame's largest difference from denoise off %g\n", size, setup.name, largestDifference(*last, *undenoised));
+            }
+            const ProgressiveRender::Status status = _render->getStatus();
+            std::printf("M972PROBE progressive %d %s: status converged %d samples %d of %d engines %llu restarts %llu error '%s'\n",
+                        size, setup.name, (int)status.converged, status.samples, status.maxSamples, (unsigned long long)status.engines, (unsigned long long)status.restarts, status.error.c_str());
+        }
+    }
 }
 
 // MoonRay's image refines between whole samples per pixel, and each image its session sends is shown.

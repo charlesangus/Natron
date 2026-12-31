@@ -1969,6 +1969,58 @@ TEST_F(USDRenderMoonRayTest, DenoisingReducesTheNoiseOfAFlatRegion)
     }
 }
 
+// Prints the luma variance and mean of the looks plane's centre in a final-frame render at pixel
+// samples 3, with denoise off and on, and how far the denoised frame strays from the undenoised
+// one, to set beside the viewer's frames at a cap of 9. It checks no values.
+TEST_F(USDRenderMoonRayTest, ScratchM972DenoiseProbe)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, std::map<std::string, PXR_NS::VtValue>());
+    NodePtr node = createGraph(kLooksPlane);
+    ASSERT_TRUE(bool(node));
+    const RenderSettingsKnobs* settings = moonRaySettingsOf(node);
+    ASSERT_TRUE(settings != nullptr);
+    KnobInt* samples = dynamic_cast<KnobInt*>(settings->knob(kMoonRayRendererId, MoonRaySettings::samplesKey()).get());
+    KnobBool* enableDenoise = dynamic_cast<KnobBool*>(settings->knob(kMoonRayRendererId, "enableDenoise").get());
+    ASSERT_TRUE(samples != nullptr);
+    ASSERT_TRUE(enableDenoise != nullptr);
+    samples->setValue(3);
+
+    std::vector<float> undenoised;
+    for (int on = 0; on < 2; ++on) {
+        const char* name = on ? "denoise on" : "denoise off";
+        enableDenoise->setValue(on != 0);
+        std::vector<RenderedPlane> planes;
+        ASSERT_TRUE(renderAll(node, &planes, true)) << name;
+        const std::vector<float>& rgba = planes[0].pixels;
+        double sum = 0.;
+        double sumSquares = 0.;
+        int count = 0;
+        for (int row = 12; row < 20; ++row) {
+            for (int column = 12; column < 20; ++column) {
+                const std::size_t p = pixel(row, column) * 4;
+                const double luma = 0.2126 * rgba[p] + 0.7152 * rgba[p + 1] + 0.0722 * rgba[p + 2];
+                sum += luma;
+                sumSquares += luma * luma;
+                ++count;
+            }
+        }
+        const double mean = sum / count;
+        std::printf("M972PROBE final %s: mean %g variance %g\n", name, mean, sumSquares / count - mean * mean);
+        if (!on) {
+            undenoised = rgba;
+        } else if (undenoised.size() == rgba.size()) {
+            float largest = 0.;
+            for (std::size_t i = 0; i < rgba.size(); ++i) {
+                largest = std::max(largest, std::fabs(rgba[i] - undenoised[i]));
+            }
+            std::printf("M972PROBE final %s: largest difference from denoise off %g\n", name, largest);
+        }
+    }
+}
+
 namespace {
 // The value of variable in the SceneVariables block of the RDLA text at path; NaN if it is not there.
 double

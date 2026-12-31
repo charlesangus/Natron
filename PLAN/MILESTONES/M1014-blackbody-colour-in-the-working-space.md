@@ -37,7 +37,7 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 
 ## Phase 1014.1: Working-space Planck colour for Storm and MoonRay
 
-- [ ] M1014.P1.T1 — Failing authoring tests: MoonRay ramp colours and Storm inputs in the working space
+- [x] M1014.P1.T1 — Failing authoring tests: MoonRay ramp colours and Storm inputs in the working space
   - files: Tests/Scene/USDVolumeMaterial_Test.cpp
   - approach: New TEST_Fs beside TheBlackbodyIsAuthoredForMoonRay (~1042), in the default ACEScg project and again after switching the project `workingSpace` knob to "Linear Rec.709 (sRGB)" (helper as Tests/ProjectOCIO_Test.cpp ~250). Expected colour = inverse(getWorkingToXYZ) · Rec709→XYZ · getBlackbodyEmission(t), built in the test from existing API only, so it compiles today. Assert the RampMap `colors` within 1e-4 relative. For Storm, assert three authored row inputs (`blackbodyXyzToWorkingR/G/B`) equal the rows of inverse(getWorkingToXYZ). Old gtest: no GTEST_SKIP.
   - verify: builds; the ACEScg cases fail and the Rec.709 MoonRay case passes.
@@ -92,3 +92,4 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 ## Decisions
 
 - 2026-12-31 (natron-executor-7) — Elaborated by an opus consultant. Relevant decisions: DECISIONS/2026-10-02-project-ocio-full-replacement.md, 2026-08-31-aces-via-ocio-builtin-config.md. Phase 1014.3 waits on Q1; a pin bump that changes Cycles' colorspace.cpp would silently break option A, which P3.T3's render test catches.
+- 2026-12-31 (natron-executor-7) — P1.T1 0442db0367 (milestone/m1014-blackbody-colour-in-the-working-space): fixture USDVolumeMaterialBlackbodySpaceTest, 4 tests; uncompiled, the phase builds once.

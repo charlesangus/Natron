@@ -76,7 +76,7 @@ Acceptance sketch:
 
 ## Phase 972.3: Cycles dark arc outcome
 
-- [ ] M972.P3.T1 — Lock in the arc's behaviour with a Cycles render test
+- [x] M972.P3.T1 — Lock in the arc's behaviour with a Cycles render test
   - files: Tests/Scene/USDRenderCyclesGeometrySettings_Test.cpp (with Tests/Scene/GeometrySettingsRenderTestUtils.h helpers), Tests/fixtures/scene-geometry-settings-shell.usda (new, a few lines of text)
   - approach: If P1.T2 says expected: build a fixture with a grey card inside an open shell under a sphere light, and set Camera off on the shell. Assert that the card's centre is darker than with the shell's Shadow also off, and close to the shell-removed render with Shadow off. This pins "hidden from camera still casts shadows". If P1.T2 says bug: write the same fixture as a failing regression test of the wrong behaviour, then fix it in this task's change (primvar path in USDRenderGeometrySettings.cpp or the Cycles fork pin). Skip without Cycles, using the existing helper.
   - verify: the test passes. For the bug branch it also fails with the fix reverted.

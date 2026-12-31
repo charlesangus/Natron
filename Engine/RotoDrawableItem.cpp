@@ -182,6 +182,7 @@ void
 RotoDrawableItem::createNodes(bool connectNodes)
 {
     observeKnobChanges();
+    _imp->hasRetargetedLayer = false;
 
     RotoCurveContextPtr context = getContext();
     NodePtr node = context->getNode();
@@ -469,6 +470,19 @@ RotoDrawableItem::findPreviousInHierarchy()
     }
 
     return findPreviousOfItemInLayer(layer.get(), this);
+}
+
+bool
+RotoDrawableItem::isRenderTreeRetargetedTo(const std::string& layerID) const
+{
+    return _imp->hasRetargetedLayer && (_imp->retargetedLayerID == layerID);
+}
+
+void
+RotoDrawableItem::setRenderTreeRetargetedTo(const std::string& layerID)
+{
+    _imp->retargetedLayerID = layerID;
+    _imp->hasRetargetedLayer = true;
 }
 
 void

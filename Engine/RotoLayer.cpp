@@ -83,6 +83,37 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+
+// Adds the drawables whose link in the render tree changes when the item at position is put
+// there or taken away: the item and the nearest drawable before it. Returns false when they may
+// not be all: the item is a layer, or a layer before it whose bottom drawables link to it.
+bool
+findRelinkedDrawables(const RotoItems& items,
+                      RotoItems::const_iterator position,
+                      std::list<RotoDrawableItemPtr>* relinked)
+{
+    RotoDrawableItemPtr isDrawable = std::dynamic_pointer_cast<RotoDrawableItem>(*position);
+
+    if (!isDrawable) {
+        return false;
+    }
+    relinked->push_back(isDrawable);
+    if (position == items.begin()) {
+        return true;
+    }
+    --position;
+    RotoDrawableItemPtr above = std::dynamic_pointer_cast<RotoDrawableItem>(*position);
+    if (!above) {
+        return false;
+    }
+    relinked->push_back(above);
+
+    return true;
+}
+
+} // namespace
+
 ////////////////////////////////////Layer////////////////////////////////////
 
 RotoLayer::RotoLayer(const RotoCurveContextPtr& context,
@@ -262,9 +293,12 @@ RotoLayer::addItem(const RotoItemPtr & item,
     }
 
     item->setParentLayer( std::dynamic_pointer_cast<RotoLayer>( shared_from_this() ) );
+    std::list<RotoDrawableItemPtr> relinked;
+    bool local;
     {
         QMutexLocker l(&itemMutex);
         _imp->appendItem(item);
+        local = findRelinkedDrawables(_imp->items, _imp->findItem(item.get()), &relinked);
     }
     getContext()->onLayerItemAdded(this, item);
     if (declareToPython) {
@@ -272,7 +306,11 @@ RotoLayer::addItem(const RotoItemPtr & item,
     }
     // The children are hashed in order.
     invalidateContentHash();
-    getContext()->onStructureChanged();
+    if (local) {
+        getContext()->onStructureChangedLocally(relinked);
+    } else {
+        getContext()->onStructureChanged();
+    }
 }
 
 void
@@ -288,7 +326,8 @@ RotoLayer::insertItem(const RotoItemPtr & item,
         parentLayer->removeItem(item);
     }
 
-
+    std::list<RotoDrawableItemPtr> relinked;
+    bool local = false;
     {
         QMutexLocker l(&itemMutex);
         if (parentLayer.get() != this) {
@@ -307,11 +346,19 @@ RotoLayer::insertItem(const RotoItemPtr & item,
         }
         ///insert before the iterator
         _imp->insertItemBefore(it, item);
+        // A move within this layer also relinks the items around its old place.
+        if (parentLayer.get() != this) {
+            local = findRelinkedDrawables(_imp->items, _imp->findItem(item.get()), &relinked);
+        }
     }
     getContext()->onLayerItemAdded(this, item);
     invalidateContentHash();
     getContext()->declareItemAsPythonField(item);
-    getContext()->onStructureChanged();
+    if (local) {
+        getContext()->onStructureChangedLocally(relinked);
+    } else {
+        getContext()->onStructureChanged();
+    }
 }
 
 void
@@ -320,6 +367,8 @@ RotoLayer::removeItem(const RotoItemPtr& item)
     ///only called on the main-thread
     assert( QThread::currentThread() == qApp->thread() );
     bool removed = false;
+    std::list<RotoDrawableItemPtr> relinked;
+    bool local = false;
     {
         QMutexLocker l(&itemMutex);
         if (_imp->findItem(item.get()) != _imp->items.end()) {
@@ -328,6 +377,7 @@ RotoLayer::removeItem(const RotoItemPtr& item)
             l.relock();
             RotoItems::iterator found = _imp->findItem(item.get());
             if (found != _imp->items.end()) {
+                local = findRelinkedDrawables(_imp->items, found, &relinked);
                 _imp->eraseItem(found);
                 removed = true;
             }
@@ -342,7 +392,11 @@ RotoLayer::removeItem(const RotoItemPtr& item)
     if (isStroke) {
         isStroke->disconnectNodes();
     }
-    getContext()->onStructureChanged();
+    if (local) {
+        getContext()->onStructureChangedLocally(relinked);
+    } else {
+        getContext()->onStructureChanged();
+    }
 }
 
 int
@@ -387,6 +441,20 @@ RotoLayer::findDrawableBelow(const RotoItem* item) const
     }
 
     return 0;
+}
+
+RotoItemPtr
+RotoLayer::getItemBelow(const RotoItem* item) const
+{
+    QMutexLocker l(&itemMutex);
+    RotoItems::iterator it = _imp->findItem(item);
+
+    if (it == _imp->items.end()) {
+        return RotoItemPtr();
+    }
+    ++it;
+
+    return (it == _imp->items.end()) ? RotoItemPtr() : *it;
 }
 
 RotoItems

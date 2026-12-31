@@ -35,6 +35,7 @@
 #include <stdexcept>
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QThread>
 
 #include "Engine/RotoContextPrivate.h"
@@ -211,6 +212,80 @@ RotoCurveContext::makeDrawableCopy(const RotoDrawableItemPtr& source,
 void
 RotoCurveContext::onStructureChanged()
 {
+}
+
+void
+RotoCurveContext::onStructureChangedLocally(const std::list<RotoDrawableItemPtr>& /*relinked*/)
+{
+    onStructureChanged();
+}
+
+void
+RotoCurveContext::beginTreeRefreshScope()
+{
+    assert(QThread::currentThread() == qApp->thread());
+    ++_imp->treeRefreshScopeDepth;
+}
+
+void
+RotoCurveContext::endTreeRefreshScope()
+{
+    assert(QThread::currentThread() == qApp->thread());
+    assert(_imp->treeRefreshScopeDepth > 0);
+    if ((--_imp->treeRefreshScopeDepth > 0) || !_imp->treeRefreshPending) {
+        return;
+    }
+    const bool full = _imp->treeRefreshPendingFull;
+    std::list<RotoDrawableItemPtr> relinked;
+    relinked.swap(_imp->treeRefreshRelinked);
+    _imp->treeRefreshPending = false;
+    _imp->treeRefreshPendingFull = false;
+    if (full) {
+        onStructureChanged();
+    } else {
+        onStructureChangedLocally(relinked);
+    }
+}
+
+bool
+RotoCurveContext::deferTreeRefresh(const std::list<RotoDrawableItemPtr>* relinked)
+{
+    // The scope belongs to the main thread; a refresh from another thread is not part of it.
+    if ((_imp->treeRefreshScopeDepth == 0) || (QThread::currentThread() != qApp->thread())) {
+        return false;
+    }
+    _imp->treeRefreshPending = true;
+    if (!relinked) {
+        _imp->treeRefreshPendingFull = true;
+        _imp->treeRefreshRelinked.clear();
+    } else if (!_imp->treeRefreshPendingFull) {
+        // Every drawable whose neighbour changed was listed by the change that moved it.
+        _imp->treeRefreshRelinked.insert(_imp->treeRefreshRelinked.end(), relinked->begin(), relinked->end());
+    }
+
+    return true;
+}
+
+RotoTreeRefreshScope::RotoTreeRefreshScope(const RotoCurveContextPtr& context)
+    : _context(context)
+{
+    if (_context) {
+        _context->beginTreeRefreshScope();
+    }
+}
+
+RotoTreeRefreshScope::~RotoTreeRefreshScope()
+{
+    if (!_context) {
+        return;
+    }
+    try {
+        _context->endTreeRefreshScope();
+    } catch (const std::exception& e) {
+        qDebug() << "Roto render tree refresh failed:" << e.what();
+    } catch (...) {
+        qDebug() << "Roto render tree refresh failed";
+    }
 }
 
 bool
@@ -666,19 +741,60 @@ RotoCurveContext::removeItemRecursively(const RotoItemPtr& item,
     Q_EMIT itemRemoved(item, (int)reason);
 }
 
+bool
+RotoCurveContext::deselectRecursively(const RotoItemPtr& item)
+{
+    bool changed = deselectInternal(item);
+    RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(item);
+
+    if (isLayer) {
+        const RotoItems& children = isLayer->getItems();
+        for (RotoItems::const_iterator it = children.begin(); it != children.end(); ++it) {
+            changed |= deselectRecursively(*it);
+        }
+    }
+
+    return changed;
+}
+
 void
 RotoCurveContext::removeItem(const RotoItemPtr& item,
                              RotoItem::SelectionReasonEnum reason)
 {
+    removeItems(std::list<RotoItemPtr>(1, item), reason);
+}
+
+void
+RotoCurveContext::removeItems(const std::list<RotoItemPtr>& items,
+                              RotoItem::SelectionReasonEnum reason)
+{
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
 
-    RotoLayerPtr layer = item->getParentLayer();
-    if (layer) {
-        layer->removeItem(item);
+    if (items.empty()) {
+        return;
+    }
+    {
+        RotoTreeRefreshScope scope(shared_from_this());
+        for (std::list<RotoItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+            RotoLayerPtr layer = (*it)->getParentLayer();
+            if (layer) {
+                layer->removeItem(*it);
+            }
+        }
     }
 
-    removeItemRecursively(item, reason);
+    // The selection knobs are refreshed before itemRemoved() is emitted, as for one item.
+    bool deselected = false;
+    for (std::list<RotoItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+        deselected |= deselectRecursively(*it);
+    }
+    if (deselected) {
+        refreshSelectionKnobs();
+    }
+    for (std::list<RotoItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+        removeItemRecursively(*it, reason);
+    }
     if (!_imp->trackLinkConnections.empty() || _imp->trackLinkWarningPosted) {
         refreshTrackLinkListeners();
     }
@@ -3708,9 +3824,12 @@ RotoCurveContext::pasteSerialization(const Serialization::RotoContextSerializati
             }
         }
         // Inserted last first at the top, so they keep the text's order.
-        for (std::list<RotoItemPtr>::reverse_iterator it = pasted.rbegin(); it != pasted.rend(); ++it) {
-            addItem(target, 0, *it, RotoItem::eSelectionReasonOther);
-            incrementAge();
+        {
+            RotoTreeRefreshScope scope(shared_from_this());
+            for (std::list<RotoItemPtr>::reverse_iterator it = pasted.rbegin(); it != pasted.rend(); ++it) {
+                addItem(target, 0, *it, RotoItem::eSelectionReasonOther);
+                incrementAge();
+            }
         }
         resolveTrackLinks();
     }
@@ -3728,10 +3847,15 @@ RotoCurveContext::pasteItems(const std::string& blob,
 {
     Serialization::RotoContextSerialization serialization = decodeItems(blob);
     std::map<std::string, std::string> names;
-    std::list<RotoItemPtr> pasted = pasteSerialization(serialization, layer, &names, droppedStrokes);
-
+    std::list<RotoItemPtr> pasted;
+    {
+        RotoTreeRefreshScope scope(shared_from_this());
+        pasted = pasteSerialization(serialization, layer, &names, droppedStrokes);
+        if (!pasted.empty()) {
+            onStructureChanged();
+        }
+    }
     if (!pasted.empty()) {
-        onStructureChanged();
         evaluateChange();
     }
 

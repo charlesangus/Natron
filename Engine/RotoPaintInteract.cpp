@@ -1036,12 +1036,15 @@ RotoPaintInteract::makeStroke(bool prepareForLater,
 } // RotoGui::RotoGuiPrivate::makeStroke
 
 void
-RotoPaintInteract::removeCurve(const RotoDrawableItemPtr& curve)
+RotoPaintInteract::removeCurves(const std::list<RotoDrawableItemPtr>& curves)
 {
-    if (curve == strokeBeingPaint) {
-        strokeBeingPaint.reset();
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = curves.begin(); it != curves.end(); ++it) {
+        if (*it == strokeBeingPaint) {
+            strokeBeingPaint.reset();
+            break;
+        }
     }
-    RotoCurveInteract::removeCurve(curve);
+    RotoCurveInteract::removeCurves(curves);
 }
 
 void

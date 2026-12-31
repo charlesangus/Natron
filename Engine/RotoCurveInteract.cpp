@@ -3253,10 +3253,20 @@ RotoCurveInteract::onCurveLockedChangedRecursive(const RotoItemPtr& item,
 void
 RotoCurveInteract::removeCurve(const RotoDrawableItemPtr& curve)
 {
-    if (curve == builtBezier) {
-        builtBezier.reset();
+    removeCurves(std::list<RotoDrawableItemPtr>(1, curve));
+}
+
+void
+RotoCurveInteract::removeCurves(const std::list<RotoDrawableItemPtr>& curves)
+{
+    std::list<RotoItemPtr> items;
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = curves.begin(); it != curves.end(); ++it) {
+        if (*it == builtBezier) {
+            builtBezier.reset();
+        }
+        items.push_back(*it);
     }
-    getCurveContext()->removeItem(curve);
+    getCurveContext()->removeItems(items, RotoItem::eSelectionReasonOther);
 }
 
 namespace {

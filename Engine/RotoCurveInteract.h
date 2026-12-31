@@ -1131,7 +1131,12 @@ public:
      * @brief Calls RotoContext::removeItem but also clears some pointers if they point to
      * this curve. For undo/redo purpose.
      **/
-    virtual void removeCurve(const RotoDrawableItemPtr& curve);
+    void removeCurve(const RotoDrawableItemPtr& curve);
+
+    /**
+     * @brief removeCurve() for each curve, through one RotoCurveContext::removeItems() call.
+     **/
+    virtual void removeCurves(const std::list<RotoDrawableItemPtr>& curves);
 
     /**
      * @brief Draws the curves and the host's buildOverlayExtras(), in the passive overlay too, from

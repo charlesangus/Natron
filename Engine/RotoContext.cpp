@@ -37,6 +37,7 @@
 #include <sstream>
 #include <sstream> // stringstream
 #include <stdexcept>
+#include <unordered_set>
 #include <vector>
 
 #include <QDebug>
@@ -163,6 +164,12 @@ void
 RotoContext::onStructureChanged()
 {
     refreshRotoPaintTree();
+}
+
+void
+RotoContext::onStructureChangedLocally(const std::list<RotoDrawableItemPtr>& relinked)
+{
+    refreshRotoPaintTreeInternal(&relinked);
 }
 
 void
@@ -3351,7 +3358,13 @@ RotoContext::createGlobalMergeNode()
 void
 RotoContext::refreshRotoPaintTree()
 {
-    if (_imp->isCurrentlyLoading) {
+    refreshRotoPaintTreeInternal(0);
+}
+
+void
+RotoContext::refreshRotoPaintTreeInternal(const std::list<RotoDrawableItemPtr>* relinked)
+{
+    if (_imp->isCurrentlyLoading || deferTreeRefresh(relinked)) {
         return;
     }
     RotoWorkCounters::add(RotoWorkCounters::eCounterTreeRefreshes);
@@ -3410,7 +3423,22 @@ RotoContext::refreshRotoPaintTree()
         }
     }
 
-    for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+    // An item's connections depend only on the drawable before it, so after an insertion or a
+    // removal only the items next to it can differ.
+    std::list<RotoDrawableItemPtr> refreshed;
+    if (relinked) {
+        std::unordered_set<const RotoDrawableItem*> wantedItems;
+        for (std::list<RotoDrawableItemPtr>::const_iterator it = relinked->begin(); it != relinked->end(); ++it) {
+            wantedItems.insert(it->get());
+        }
+        for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+            if (wantedItems.find(it->get()) != wantedItems.end()) {
+                refreshed.push_back(*it);
+            }
+        }
+    }
+    const std::list<RotoDrawableItemPtr>& toRefresh = relinked ? refreshed : items;
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = toRefresh.begin(); it != toRefresh.end(); ++it) {
         (*it)->refreshNodesConnections();
     }
 
@@ -3427,11 +3455,19 @@ RotoContext::refreshRotoPaintTree()
         }
     }
 
-    retargetRotoPaintTree();
-} // RotoContext::refreshRotoPaintTree
+    retargetRotoPaintTreeItems(items, relinked ? &refreshed : 0, false);
+} // RotoContext::refreshRotoPaintTreeInternal
 
 void
 RotoContext::retargetRotoPaintTree()
+{
+    retargetRotoPaintTreeItems(getCurvesByRenderOrder(false), 0, true);
+}
+
+void
+RotoContext::retargetRotoPaintTreeItems(const std::list<RotoDrawableItemPtr>& allItems,
+                                        const std::list<RotoDrawableItemPtr>* changed,
+                                        bool force)
 {
     KnobLayerSelect* layer = dynamic_cast<KnobLayerSelect*>(getNode()->getLayerKnob().get());
 
@@ -3439,12 +3475,40 @@ RotoContext::retargetRotoPaintTree()
         return;
     }
     const std::string layerID = layer->getLayer();
-    NodesList nodes;
-    getRotoPaintTreeNodes(&nodes);
-    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        (*it)->retargetLayerKnob(layerID);
-        NativeMerge::followContainerLayer(*it, layerID);
+    const bool sameLayer = !force && _imp->treeRetargeted && (_imp->treeLayerID == layerID);
+    const std::list<RotoDrawableItemPtr>& items = (sameLayer && changed) ? *changed : allItems;
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+        if (!force && (*it)->isRenderTreeRetargetedTo(layerID)) {
+            continue;
+        }
+        const NodePtr nodes[] = {
+            (*it)->getEffectNode(), (*it)->getMergeNode(), (*it)->getTimeOffsetNode(), (*it)->getFrameHoldNode()
+        };
+        for (const NodePtr& node : nodes) {
+            if (node) {
+                node->retargetLayerKnob(layerID);
+                NativeMerge::followContainerLayer(node, layerID);
+            }
+        }
+        (*it)->setRenderTreeRetargetedTo(layerID);
     }
+
+    NodesList mergeNodes;
+    {
+        QMutexLocker k(&_imp->rotoContextMutex);
+        mergeNodes = _imp->globalMergeNodes;
+    }
+    const std::size_t first = sameLayer ? _imp->retargetedGlobalMerges : 0;
+    std::size_t index = 0;
+    for (NodesList::const_iterator it = mergeNodes.begin(); it != mergeNodes.end(); ++it, ++index) {
+        if (index >= first) {
+            (*it)->retargetLayerKnob(layerID);
+            NativeMerge::followContainerLayer(*it, layerID);
+        }
+    }
+    _imp->treeLayerID = layerID;
+    _imp->treeRetargeted = true;
+    _imp->retargetedGlobalMerges = mergeNodes.size();
 }
 
 void

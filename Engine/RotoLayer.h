@@ -109,6 +109,12 @@ public:
     RotoDrawableItem* findDrawableBelow(const RotoItem* item) const;
 
     /**
+     * @brief The item after item in this layer's list, or null when item is the last or not in
+     * this layer. MT-safe; does not depend on the list's length.
+     **/
+    RotoItemPtr getItemBelow(const RotoItem* item) const;
+
+    /**
      * @brief Adds a knob the hosting effect owns on this layer: it is saved, copied and hashed
      * with the layer, and a change to it re-renders the host. Call from
      * EffectInstance::onCurveLayerCreated() only, before the layer is loaded or cloned into.

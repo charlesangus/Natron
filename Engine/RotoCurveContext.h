@@ -247,6 +247,13 @@ public:
     virtual void onStructureChanged();
 
     /**
+     * @brief Called instead of onStructureChanged() when an insertion or removal changed only
+     * where the given drawables link in the render tree; the default runs onStructureChanged().
+     * relinked may hold items no longer in the hierarchy.
+     **/
+    virtual void onStructureChangedLocally(const std::list<RotoDrawableItemPtr>& relinked);
+
+    /**
      * @brief Called after addControlPointAfterIndex(afterIndex, t) split a segment of curve, on the
      * main thread, outside the curve's lock.
      **/
@@ -297,6 +304,13 @@ public:
      * if it was selected. If the item has children, this will also remove all the children.
      **/
     void removeItem(const RotoItemPtr& item, RotoItem::SelectionReasonEnum reason = RotoItem::eSelectionReasonOther);
+
+    /**
+     * @brief Removes the items as removeItem() does each, in order, with one render tree refresh,
+     * one selection refresh and one selectionChanged() for all; itemRemoved() is still emitted
+     * for each item and descendant.
+     **/
+    void removeItems(const std::list<RotoItemPtr>& items, RotoItem::SelectionReasonEnum reason = RotoItem::eSelectionReasonOther);
 
     /// This is here for undo/redo purpose. Do not call this
     void addItem(const RotoLayerPtr& layer, int indexInLayer, const RotoItemPtr& item, RotoItem::SelectionReasonEnum reason);
@@ -876,6 +890,20 @@ private:
 
     void removeItemRecursively(const RotoItemPtr& item, RotoItem::SelectionReasonEnum reason);
 
+    // Deselects item and every selected descendant; returns whether anything was selected.
+    bool deselectRecursively(const RotoItemPtr& item);
+
+    friend class RotoTreeRefreshScope;
+    void beginTreeRefreshScope();
+    void endTreeRefreshScope();
+
+protected:
+    // Inside a RotoTreeRefreshScope, records that the render tree needs a refresh, of the
+    // relinked drawables alone if given, and returns true: the outermost scope then calls
+    // onStructureChangedLocally() or onStructureChanged() once.
+    bool deferTreeRefresh(const std::list<RotoDrawableItemPtr>* relinked);
+
+private:
     // The getItemByName() index, with rotoContextMutex held.
     void indexItemNamesLocked(RotoItem* item);
     void unindexItemNamesLocked(RotoItem* item);
@@ -886,6 +914,24 @@ private:
 
 protected:
     std::unique_ptr<RotoContextPrivate> _imp;
+};
+
+/**
+ * @brief While one is alive, changes to the item hierarchy of context do not refresh its render
+ * tree; when the outermost one is destroyed, by return or by exception, the tree is refreshed
+ * once if anything changed. A refresh asked for while the context loads stays skipped. Main
+ * thread only.
+ **/
+class RotoTreeRefreshScope {
+public:
+    explicit RotoTreeRefreshScope(const RotoCurveContextPtr& context);
+    ~RotoTreeRefreshScope();
+
+    RotoTreeRefreshScope(const RotoTreeRefreshScope&) = delete;
+    RotoTreeRefreshScope& operator=(const RotoTreeRefreshScope&) = delete;
+
+private:
+    RotoCurveContextPtr _context;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -30,6 +30,8 @@
 #include <cstdio>
 #include <iostream>
 #include <list>
+#include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -45,11 +47,14 @@
 #include "Engine/Node.h"
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
+#include "Engine/RotoCurveContext.h"
 #include "Engine/RotoDrawableItem.h"
 #include "Engine/RotoItem.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/RotoWorkCounters.h"
+
+#include "Serialization/RotoSerialization.h"
 
 NATRON_NAMESPACE_USING
 
@@ -167,6 +172,110 @@ referencePreviousInHierarchy(RotoDrawableItem* item)
     return layer ? referencePreviousOfItemInLayer(layer.get(), item) : 0;
 }
 
+unsigned long long
+growth(const Snapshot& before,
+       const Snapshot& after,
+       RotoWorkCounters::CounterEnum counter)
+{
+    return after.values[counter] - before.values[counter];
+}
+
+// The item names of layer and below, depth first, with a layer's items in brackets.
+std::string
+describeTree(const RotoLayerPtr& layer)
+{
+    std::string text = layer->getScriptName() + "[";
+    const std::list<RotoItemPtr>& items = layer->getItems();
+    for (std::list<RotoItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+        RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(*it);
+        text += isLayer ? describeTree(isLayer) : (*it)->getScriptName();
+        text += " ";
+    }
+
+    return text + "]";
+}
+
+std::string
+describeSelection(const RotoContextPtr& context)
+{
+    std::string text;
+    const std::list<RotoItemPtr> selected = context->getSelectedItems();
+    for (std::list<RotoItemPtr>::const_iterator it = selected.begin(); it != selected.end(); ++it) {
+        text += (*it)->getScriptName() + " ";
+    }
+
+    return text;
+}
+
+typedef std::map<const Node*, std::string> NodeNames;
+
+std::string
+describeInputs(const NodePtr& node,
+               const NodeNames& names)
+{
+    std::string text;
+    for (int i = 0; i < node->getNInputs(); ++i) {
+        NodePtr input = node->getInput(i);
+        if (!input) {
+            text += " -";
+            continue;
+        }
+        NodeNames::const_iterator found = names.find(input.get());
+        text += " " + ((found != names.end()) ? found->second : ("ext:" + input->getPluginID()));
+    }
+
+    return text;
+}
+
+// Every input of every render node of the context's items and of its global Merge chain, the
+// nodes named after their item so that two contexts built alike compare equal.
+std::vector<std::string>
+describeWiring(const RotoContextPtr& context)
+{
+    const std::list<RotoDrawableItemPtr> items = context->getCurvesByRenderOrder(false);
+    std::vector<std::pair<std::string, NodePtr>> nodes;
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+        const std::string name = (*it)->getScriptName();
+        nodes.push_back(std::make_pair(name + "/merge", (*it)->getMergeNode()));
+        nodes.push_back(std::make_pair(name + "/effect", (*it)->getEffectNode()));
+        nodes.push_back(std::make_pair(name + "/timeOffset", (*it)->getTimeOffsetNode()));
+        nodes.push_back(std::make_pair(name + "/frameHold", (*it)->getFrameHoldNode()));
+    }
+    const NodesList chain = context->getRotoPaintMergeChain(items);
+    int index = 0;
+    for (NodesList::const_iterator it = chain.begin(); it != chain.end(); ++it, ++index) {
+        nodes.push_back(std::make_pair("global" + std::to_string(index), *it));
+    }
+    NodeNames names;
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].second) {
+            names[nodes[i].second.get()] = nodes[i].first;
+        }
+    }
+    std::vector<std::string> lines;
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].second) {
+            lines.push_back(nodes[i].first + ":" + describeInputs(nodes[i].second, names));
+        }
+    }
+
+    return lines;
+}
+
+// The wiring left by the context's own refreshes, then expected unchanged by a full refresh.
+void
+expectWiringMatchesFullRefresh(const RotoContextPtr& context,
+                               const char* when)
+{
+    const std::vector<std::string> wiring = describeWiring(context);
+    context->refreshRotoPaintTree();
+    const std::vector<std::string> full = describeWiring(context);
+    ASSERT_EQ(full.size(), wiring.size()) << when;
+    for (std::size_t i = 0; i < full.size(); ++i) {
+        EXPECT_EQ(full[i], wiring[i]) << when;
+    }
+}
+
 void
 collectDrawables(const RotoLayerPtr& layer,
                  std::vector<RotoDrawableItemPtr>* drawables)
@@ -208,6 +317,7 @@ protected:
     {
         _shapes.clear();
         _items.clear();
+        _otherNodes.clear();
         _context.reset();
         _node.reset();
         getApp()->getProject()->reset(false, true);
@@ -236,10 +346,72 @@ protected:
 
     BezierPtr addSquare(int index)
     {
+        return addSquareTo(_context, index);
+    }
+
+    BezierPtr addSquareTo(const RotoContextPtr& context,
+                          int index) const
+    {
         const double x = 5. + 40. * (index % 25);
         const double y = 995. - 40. * (index / 25);
 
-        return _context->makeSquare(x, y, 30., _time);
+        return context->makeSquare(x, y, 30., _time);
+    }
+
+    RotoContextPtr addRotoNode()
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO));
+        if (!node) {
+            return RotoContextPtr();
+        }
+        _otherNodes.push_back(node);
+
+        return node->getRotoContext();
+    }
+
+    // base gets Beziers, strokes and nested layers, built by inserts at the top and the bottom
+    // of layers, moves across layers and removals, including of a layer's first item.
+    bool buildMixedTree(const RotoContextPtr& context) const
+    {
+        RotoLayerPtr base = context->getBaseLayer();
+        if (!base) {
+            return false;
+        }
+        std::vector<BezierPtr> squares;
+        std::vector<RotoStrokeItemPtr> strokes;
+        std::vector<RotoLayerPtr> layers;
+        for (int i = 0; i < 8; ++i) {
+            context->clearSelection(RotoItem::eSelectionReasonOther);
+            squares.push_back(addSquareTo(context, i));
+            context->clearSelection(RotoItem::eSelectionReasonOther);
+            strokes.push_back(context->makeStroke(eRotoStrokeTypeSolid, "stroke", false));
+            if (i % 3 == 0) {
+                context->clearSelection(RotoItem::eSelectionReasonOther);
+                layers.push_back(context->addLayer());
+            }
+            if (!squares.back() || !strokes.back() || (layers.empty() || !layers.back())) {
+                return false;
+            }
+        }
+        layers[0]->insertItem(squares[1], 0);
+        layers[0]->insertItem(strokes[1], 0);
+        layers[0]->addItem(squares[2]);
+        layers[1]->addItem(squares[3]);
+        layers[0]->insertItem(layers[1], 2);
+        layers[1]->addItem(strokes[3]);
+        layers[2]->insertItem(squares[6], 0);
+        layers[2]->insertItem(strokes[6], 0);
+        layers[1]->insertItem(layers[2], 1);
+        base->addItem(squares[7]);
+        base->addItem(strokes[7]);
+        base->insertItem(squares[4], 0);
+        layers[1]->insertItem(strokes[4], 0);
+        context->removeItem(strokes[1]);
+        context->removeItem(squares[0]);
+        context->removeItem(strokes[7]);
+        layers[2]->insertItem(squares[5], 0);
+
+        return true;
     }
 
     // Adds count Beziers, one row per block of kBlock.
@@ -303,6 +475,7 @@ protected:
 
     NodePtr _node;
     RotoContextPtr _context;
+    std::vector<NodePtr> _otherNodes;
     std::vector<BlockGrowth> _blocks;
     std::vector<BezierPtr> _shapes;
     std::list<RotoItemPtr> _items;
@@ -315,11 +488,17 @@ TEST_F(RotoShapeCreationScalingTest, CreateIsLinear)
     ASSERT_TRUE(addShapes(kShapes));
     EXPECT_EQ((std::size_t)kShapes, _shapes.size());
 
-    // Each insert still refreshes every shape's render connections; what must not grow is the
-    // work of one previous-item lookup.
+    // An insert at the top of the base layer wires the new shape when its nodes are made and
+    // once more in the one tree refresh; no other shape links to it.
     expectFlatPerUnit(RotoWorkCounters::eCounterPreviousItemsVisited, RotoWorkCounters::eCounterPreviousItemLookups);
     expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCompared);
     expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCalls);
+    expectFlatPerBlock(RotoWorkCounters::eCounterNodesConnectionRefreshes);
+    for (std::size_t i = 0; i < _blocks.size(); ++i) {
+        EXPECT_LE(_blocks[i].values[RotoWorkCounters::eCounterNodesConnectionRefreshes], 2ull * kBlock) << "block " << i;
+        EXPECT_EQ((unsigned long long)kBlock, _blocks[i].values[RotoWorkCounters::eCounterTreeRefreshes]) << "block " << i;
+    }
+    expectWiringMatchesFullRefresh(_context, "after the inserts");
 }
 
 TEST_F(RotoShapeCreationScalingTest, PreviousInHierarchyMatchesReference)
@@ -468,19 +647,32 @@ TEST_F(RotoShapeCreationScalingTest, DeleteIsLinear)
 {
     ASSERT_TRUE(addShapes(kShapes));
     _context->clearSelection(RotoItem::eSelectionReasonOther);
+    _blocks.clear();
 
-    // The remove-items command removes one item at a time, as below.
-    printHeader("DeleteIsLinear (delete the first N/4 shapes, one removeItem each)");
-    const int toDelete = kShapes / 4;
-    Snapshot before = Snapshot::take();
-    for (int i = 0; i < toDelete; ++i) {
-        _context->removeItem(_shapes[i], RotoItem::eSelectionReasonSettingsPanel);
-        if ((i + 1) % 10 == 0) {
-            const Snapshot after = Snapshot::take();
-            printRow(i + 1, before, after);
-            before = Snapshot::take();
+    printHeader("DeleteIsLinear (delete the first N/2 shapes, one removeItems call per 10)");
+    const int perCall = 10;
+    for (int done = 0; done < kShapes / 2; done += perCall) {
+        std::list<RotoItemPtr> batch;
+        for (int i = done; i < done + perCall; ++i) {
+            batch.push_back(_shapes[i]);
         }
+        const Snapshot before = Snapshot::take();
+        _context->removeItems(batch, RotoItem::eSelectionReasonSettingsPanel);
+        const Snapshot after = Snapshot::take();
+        printRow(done + perCall, before, after);
+        BlockGrowth block;
+        for (int c = 0; c < RotoWorkCounters::eCounterCount; ++c) {
+            block.values[c] = after.values[c] - before.values[c];
+        }
+        _blocks.push_back(block);
+        EXPECT_EQ(1ull, growth(before, after, RotoWorkCounters::eCounterTreeRefreshes)) << done + perCall << " deleted";
+        EXPECT_LE(growth(before, after, RotoWorkCounters::eCounterNodesConnectionRefreshes), 2ull * perCall) << done + perCall << " deleted";
     }
+    expectFlatPerBlock(RotoWorkCounters::eCounterNodesConnectionRefreshes);
+    expectFlatPerBlock(RotoWorkCounters::eCounterPreviousItemsVisited);
+    expectFlatPerBlock(RotoWorkCounters::eCounterLayerItemsCopied);
+    EXPECT_EQ((std::size_t)(kShapes - kShapes / 2), _context->getBaseLayer()->getItems().size());
+    expectWiringMatchesFullRefresh(_context, "after the deletes");
 }
 
 TEST_F(RotoShapeCreationScalingTest, MixedBezierAndStroke)
@@ -502,4 +694,184 @@ TEST_F(RotoShapeCreationScalingTest, MixedBezierAndStroke)
             before = Snapshot::take();
         }
     }
+}
+
+TEST_F(RotoShapeCreationScalingTest, SingleAndBatchedInsertsWireLikeAFullRefresh)
+{
+    ASSERT_TRUE(buildMixedTree(_context));
+    expectWiringMatchesFullRefresh(_context, "single inserts");
+
+    RotoContextPtr batched = addRotoNode();
+    ASSERT_NE(batched, nullptr);
+    const Snapshot before = Snapshot::take();
+    {
+        RotoTreeRefreshScope scope(batched);
+        ASSERT_TRUE(buildMixedTree(batched));
+    }
+    const Snapshot after = Snapshot::take();
+    EXPECT_EQ(1ull, growth(before, after, RotoWorkCounters::eCounterTreeRefreshes));
+    expectWiringMatchesFullRefresh(batched, "one batch");
+
+    EXPECT_EQ(describeTree(_context->getBaseLayer()), describeTree(batched->getBaseLayer()));
+    const std::vector<std::string> single = describeWiring(_context);
+    const std::vector<std::string> batch = describeWiring(batched);
+    ASSERT_EQ(single.size(), batch.size());
+    for (std::size_t i = 0; i < single.size(); ++i) {
+        EXPECT_EQ(single[i], batch[i]);
+    }
+}
+
+TEST_F(RotoShapeCreationScalingTest, NestedAndThrowingScopesRefreshOnce)
+{
+    Snapshot before = Snapshot::take();
+    {
+        RotoTreeRefreshScope outer(_context);
+        addSquareInBase(0);
+        {
+            RotoTreeRefreshScope inner(_context);
+            addSquareInBase(1);
+        }
+        EXPECT_EQ(0ull, growth(before, Snapshot::take(), RotoWorkCounters::eCounterTreeRefreshes));
+        addSquareInBase(2);
+    }
+    EXPECT_EQ(1ull, growth(before, Snapshot::take(), RotoWorkCounters::eCounterTreeRefreshes));
+
+    before = Snapshot::take();
+    bool caught = false;
+    try {
+        RotoTreeRefreshScope scope(_context);
+        addSquareInBase(3);
+        addSquareInBase(4);
+        throw std::runtime_error("batch failed");
+    } catch (const std::runtime_error&) {
+        caught = true;
+    }
+    EXPECT_TRUE(caught);
+    EXPECT_EQ(1ull, growth(before, Snapshot::take(), RotoWorkCounters::eCounterTreeRefreshes));
+    expectWiringMatchesFullRefresh(_context, "after the scopes");
+
+    // A scope with nothing to refresh refreshes nothing.
+    before = Snapshot::take();
+    {
+        RotoTreeRefreshScope scope(_context);
+    }
+    EXPECT_EQ(0ull, growth(before, Snapshot::take(), RotoWorkCounters::eCounterTreeRefreshes));
+}
+
+TEST_F(RotoShapeCreationScalingTest, LoadingRefreshesOnce)
+{
+    ASSERT_TRUE(buildMixedTree(_context));
+    Serialization::RotoContextSerialization saved;
+    _context->toSerialization(&saved);
+
+    RotoContextPtr loaded = addRotoNode();
+    ASSERT_NE(loaded, nullptr);
+    const Snapshot before = Snapshot::take();
+    loaded->fromSerialization(saved);
+    const Snapshot after = Snapshot::take();
+    EXPECT_EQ(1ull, growth(before, after, RotoWorkCounters::eCounterTreeRefreshes));
+    EXPECT_EQ(describeTree(_context->getBaseLayer()), describeTree(loaded->getBaseLayer()));
+    expectWiringMatchesFullRefresh(loaded, "after loading");
+}
+
+TEST_F(RotoShapeCreationScalingTest, BatchedDeleteMatchesOneByOne)
+{
+    RotoContextPtr oneByOne = addRotoNode();
+    ASSERT_NE(oneByOne, nullptr);
+    std::vector<BezierPtr> others;
+    ASSERT_TRUE(addShapes(kShapes));
+    for (int i = 0; i < kShapes; ++i) {
+        others.push_back(addSquareTo(oneByOne, i));
+        ASSERT_NE(others.back(), nullptr);
+    }
+    // Every second shape selected, every fourth deleted: half the deleted ones are selected.
+    std::list<RotoItemPtr> selected, otherSelected, deleted;
+    for (int i = 0; i < kShapes; ++i) {
+        if (i % 2 == 0) {
+            selected.push_back(_shapes[i]);
+            otherSelected.push_back(others[i]);
+        }
+        if (i % 4 == 0) {
+            deleted.push_back(_shapes[i]);
+        }
+    }
+    _context->clearSelection(RotoItem::eSelectionReasonOther);
+    _context->select(selected, RotoItem::eSelectionReasonOther);
+    oneByOne->clearSelection(RotoItem::eSelectionReasonOther);
+    oneByOne->select(otherSelected, RotoItem::eSelectionReasonOther);
+
+    printHeader("BatchedDeleteMatchesOneByOne (delete 50 of 200 in one removeItems call)");
+    const Snapshot before = Snapshot::take();
+    _context->removeItems(deleted, RotoItem::eSelectionReasonSettingsPanel);
+    const Snapshot after = Snapshot::take();
+    printRow((int)deleted.size(), before, after);
+    EXPECT_EQ(1ull, growth(before, after, RotoWorkCounters::eCounterTreeRefreshes));
+    EXPECT_LE(growth(before, after, RotoWorkCounters::eCounterNodesConnectionRefreshes), 2ull * deleted.size());
+    EXPECT_EQ(1ull, growth(before, after, RotoWorkCounters::eCounterProxyKnobStateRefreshes));
+
+    for (int i = 0; i < kShapes; i += 4) {
+        oneByOne->removeItem(others[i], RotoItem::eSelectionReasonSettingsPanel);
+    }
+    EXPECT_EQ((std::size_t)(kShapes - deleted.size()), _context->getBaseLayer()->getItems().size());
+    EXPECT_EQ(describeTree(oneByOne->getBaseLayer()), describeTree(_context->getBaseLayer()));
+    EXPECT_EQ(describeSelection(oneByOne), describeSelection(_context));
+    EXPECT_EQ(describeWiring(oneByOne), describeWiring(_context));
+    expectWiringMatchesFullRefresh(_context, "after the batched delete");
+}
+
+TEST_F(RotoShapeCreationScalingTest, ReinsertInOneScopeRestoresTheTree)
+{
+    ASSERT_TRUE(buildMixedTree(_context));
+    _context->clearSelection(RotoItem::eSelectionReasonOther);
+    std::vector<RotoDrawableItemPtr> drawables;
+    collectDrawables(_context->getBaseLayer(), &drawables);
+    ASSERT_GE(drawables.size(), 6u);
+
+    struct Removed {
+        RotoItemPtr item;
+        RotoLayerPtr layer;
+        int index;
+        std::string name;
+    };
+    std::vector<Removed> removed;
+    std::list<RotoItemPtr> toRemove;
+    for (std::size_t i = 0; i < drawables.size(); i += 2) {
+        Removed r;
+        r.item = drawables[i];
+        r.layer = drawables[i]->getParentLayer();
+        ASSERT_NE(r.layer, nullptr);
+        r.index = r.layer->getChildIndex(r.item);
+        r.name = r.item->getScriptName();
+        removed.push_back(r);
+        toRemove.push_back(r.item);
+    }
+    const std::string tree = describeTree(_context->getBaseLayer());
+    const std::vector<std::string> wiring = describeWiring(_context);
+
+    _context->removeItems(toRemove, RotoItem::eSelectionReasonSettingsPanel);
+    for (std::size_t i = 0; i < removed.size(); ++i) {
+        EXPECT_EQ(nullptr, _context->getItemByName(removed[i].name)) << removed[i].name;
+    }
+    expectWiringMatchesFullRefresh(_context, "after the removal");
+
+    // As the undo of a removal: the indices were taken before it, so ascending order restores them.
+    std::stable_sort(removed.begin(), removed.end(), [](const Removed& a, const Removed& b) {
+        return a.index < b.index;
+    });
+    const Snapshot before = Snapshot::take();
+    {
+        RotoTreeRefreshScope scope(_context);
+        for (std::size_t i = 0; i < removed.size(); ++i) {
+            _context->addItem(removed[i].layer, removed[i].index, removed[i].item, RotoItem::eSelectionReasonSettingsPanel);
+        }
+    }
+    const Snapshot after = Snapshot::take();
+    EXPECT_EQ(1ull, growth(before, after, RotoWorkCounters::eCounterTreeRefreshes));
+    EXPECT_EQ(tree, describeTree(_context->getBaseLayer()));
+    for (std::size_t i = 0; i < removed.size(); ++i) {
+        EXPECT_EQ(removed[i].name, removed[i].item->getScriptName());
+        EXPECT_EQ(removed[i].item, _context->getItemByName(removed[i].name)) << removed[i].name;
+    }
+    EXPECT_EQ(wiring, describeWiring(_context));
+    expectWiringMatchesFullRefresh(_context, "after the re-insert");
 }

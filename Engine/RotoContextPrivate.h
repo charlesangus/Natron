@@ -1138,6 +1138,9 @@ public:
     NodePtr effectNode;
     NodePtr mergeNode;
     NodePtr timeOffsetNode, frameHoldNode;
+    // The layer RotoContext last pointed these nodes at, if hasRetargetedLayer; createNodes() clears it.
+    std::string retargetedLayerID;
+    bool hasRetargetedLayer = false;
     double overlayColor[4]; //< the color the shape overlay should be drawn with, defaults to smooth red
     KnobDoublePtr opacity; //< opacity of the rendered shape between 0 and 1
     KnobDoublePtr feather; //< number of pixels to add to the feather distance (from the feather point), between -100 and 100
@@ -1891,6 +1894,20 @@ public:
      * A merge node (or more if there are more than 64 items) used when all items share the same compositing operator to make the rotopaint tree shallow
      */
     NodesList globalMergeNodes;
+
+    // Main thread only. The layer the tree was last pointed at, if treeRetargeted, and how many
+    // of globalMergeNodes were: the list only grows, so the others are new.
+    std::string treeLayerID;
+    bool treeRetargeted = false;
+    std::size_t retargetedGlobalMerges = 0;
+
+    // Main thread only. While treeRefreshScopeDepth is above zero a refresh of the paint tree
+    // is only recorded, and the outermost RotoTreeRefreshScope runs it: on the drawables in
+    // treeRefreshRelinked alone unless a deferred refresh was a full one.
+    int treeRefreshScopeDepth = 0;
+    bool treeRefreshPending = false;
+    bool treeRefreshPendingFull = false;
+    std::list<RotoDrawableItemPtr> treeRefreshRelinked;
 
     // What the context watches for its track-linked points (see refreshTrackLinkListeners()),
     // and whether it posted the missing-track warning.

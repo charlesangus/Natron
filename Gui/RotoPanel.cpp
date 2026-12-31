@@ -29,6 +29,7 @@
 #include <functional>
 #include <sstream> // stringstream
 #include <stdexcept>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -2790,13 +2791,24 @@ void
 RemoveItemsUndoCommand::undo()
 {
     _roto->getContext()->notifyItemsAboutToChange(changedItems());
+    // The indices were taken before any removal, so ascending order puts each item back in place.
+    std::vector<RemovedItem*> reinserted;
     for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
-        if (it->parentTreeItem) {
-            it->parentTreeItem->addChild(it->treeItem);
-        }
-        _roto->getContext()->addItem(it->parentLayer, it->indexInLayer, it->item, RotoItem::eSelectionReasonSettingsPanel);
+        reinserted.push_back(&*it);
+    }
+    std::stable_sort(reinserted.begin(), reinserted.end(), [](const RemovedItem* a, const RemovedItem* b) {
+        return a->indexInLayer < b->indexInLayer;
+    });
+    {
+        RotoTreeRefreshScope scope(_roto->getContext());
+        for (RemovedItem* removed : reinserted) {
+            if (removed->parentTreeItem) {
+                removed->parentTreeItem->addChild(removed->treeItem);
+            }
+            _roto->getContext()->addItem(removed->parentLayer, removed->indexInLayer, removed->item, RotoItem::eSelectionReasonSettingsPanel);
 
-        it->treeItem->setHidden(false);
+            removed->treeItem->setHidden(false);
+        }
     }
     if (_hostState) {
         _roto->getContext()->restoreHostState(_hostState);
@@ -2814,8 +2826,12 @@ RemoveItemsUndoCommand::redo()
     _roto->getContext()->notifyItemsAboutToChange(changedItems());
     _hostState = _roto->getContext()->saveHostState();
     _roto->clearAndSelectPreviousItem(_items.back().item);
+    std::list<RotoItemPtr> removed;
     for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
-        _roto->getContext()->removeItem(it->item, RotoItem::eSelectionReasonSettingsPanel);
+        removed.push_back(it->item);
+    }
+    _roto->getContext()->removeItems(removed, RotoItem::eSelectionReasonSettingsPanel);
+    for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
         it->treeItem->setHidden(true);
         if ( it->treeItem->isSelected() ) {
             it->treeItem->setSelected(false);
@@ -2951,6 +2967,7 @@ void
 DragItemsUndoCommand::undo()
 {
     _roto->getContext()->notifyItemsAboutToChange(changedItems());
+    RotoTreeRefreshScope scope(_roto->getContext());
     for (std::list<Item>::iterator it = _items.begin(); it != _items.end(); ++it) {
         assert(it->dropped->newParentItem);
         it->dropped->newParentItem->removeChild(it->dropped->dropped);
@@ -2977,6 +2994,7 @@ void
 DragItemsUndoCommand::redo()
 {
     _roto->getContext()->notifyItemsAboutToChange(changedItems());
+    RotoTreeRefreshScope scope(_roto->getContext());
     for (std::list<Item>::iterator it = _items.begin(); it != _items.end(); ++it) {
         it->oldParentItem->removeChild(it->dropped->dropped);
         if (it->oldParentLayer) {
@@ -3127,9 +3145,11 @@ PasteItemUndoCommand::undo()
     } else {
         // check that it is a RotoLayer
         assert( dynamic_cast<RotoLayer*>( _targetItem.get() ) );
+        std::list<RotoItemPtr> pasted;
         for (std::list<PastedItem>::iterator it = _pastedItems.begin(); it != _pastedItems.end(); ++it) {
-            _roto->getContext()->removeItem(it->itemCopy, RotoItem::eSelectionReasonOther);
+            pasted.push_back(it->itemCopy);
         }
+        _roto->getContext()->removeItems(pasted, RotoItem::eSelectionReasonOther);
         if (_blobPasted) {
             _roto->getContext()->restoreHostState(_hostBefore);
         }
@@ -3173,6 +3193,7 @@ PasteItemUndoCommand::redo()
         RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(_targetItem);
         assert(isLayer);
         RotoCurveContextPtr context = _roto->getContext();
+        RotoTreeRefreshScope scope(context);
         if (!_blob.empty() && !_blobPasted) {
             _hostBefore = context->saveHostState();
             std::list<RotoItemPtr> pasted;

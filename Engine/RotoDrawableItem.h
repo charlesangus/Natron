@@ -92,6 +92,13 @@ public:
      **/
     RotoDrawableItem* findPreviousInHierarchy();
 
+    /**
+     * @brief Whether the paint tree last pointed this item's internal nodes at layerID, and the
+     * record of it. Main thread only.
+     **/
+    bool isRenderTreeRetargetedTo(const std::string& layerID) const;
+    void setRenderTreeRetargetedTo(const std::string& layerID);
+
     virtual void clone(const RotoItem*  other) OVERRIDE;
 
     void toSerialization(Serialization::RotoDrawableItemSerialization* serialization) const;

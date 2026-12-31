@@ -514,53 +514,21 @@ RotoItem::getRotoNodeName() const
 }
 
 static RotoItemPtr
-getPreviousInLayer(const RotoLayerPtr& layer,
-                   const RotoItemConstPtr& item)
+getPreviousInLayer(RotoLayerPtr layer,
+                   RotoItemConstPtr item)
 {
-    RotoItems layerItems = layer->getItems_mt_safe();
-
-    if ( layerItems.empty() ) {
-        return RotoItemPtr();
-    }
-    RotoItems::iterator found = layerItems.end();
-    if (item) {
-        for (RotoItems::iterator it = layerItems.begin(); it != layerItems.end(); ++it) {
-            if (*it == item) {
-                found = it;
-                break;
-            }
+    for (;;) {
+        RotoItemPtr below = layer->getItemBelow(item.get());
+        if (below) {
+            return below;
         }
-        assert( found != layerItems.end() );
-    } else {
-        found = layerItems.end();
-    }
-
-    if ( found != layerItems.end() ) {
-        ++found;
-        if ( found != layerItems.end() ) {
-            return *found;
+        RotoLayerPtr parentLayer = layer->getParentLayer();
+        if (!parentLayer) {
+            return RotoItemPtr();
         }
+        item = layer;
+        layer = parentLayer;
     }
-
-    //Item was still not found, find in great parent layer
-    RotoLayerPtr parentLayer = layer->getParentLayer();
-    if (!parentLayer) {
-        return RotoItemPtr();
-    }
-    RotoItems greatParentItems = parentLayer->getItems_mt_safe();
-
-    found = greatParentItems.end();
-    for (RotoItems::iterator it = greatParentItems.begin(); it != greatParentItems.end(); ++it) {
-        if (*it == layer) {
-            found = it;
-            break;
-        }
-    }
-    assert( found != greatParentItems.end() );
-    RotoItemPtr ret = getPreviousInLayer(parentLayer, layer);
-    assert(ret != item);
-
-    return ret;
 }
 
 RotoItemPtr

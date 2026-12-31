@@ -405,7 +405,10 @@ NodeGraphPixmapItem::svgPixmapFor(int deviceSize,
                                   const QColor& color) const
 {
     QPixmap pix;
+    const bool sizeChanged = (_requestedDeviceSize != 0) && (deviceSize != _requestedDeviceSize);
 
+    // Recorded on a cache hit too, so the first zoom away from a cached size is seen as a change.
+    _requestedDeviceSize = deviceSize;
     if (ThemedIcon::findCachedDevicePixmap(_svgPath, _svgLogicalSize, deviceSize, color, &pix)) {
         _drawnSvg = pix;
         _drawnSvgColor = color;
@@ -414,8 +417,6 @@ NodeGraphPixmapItem::svgPixmapFor(int deviceSize,
     }
     // Rasterizing at every wheel step would stall the zoom, so the last render is magnified
     // until the size stops changing.
-    const bool sizeChanged = (_requestedDeviceSize != 0) && (deviceSize != _requestedDeviceSize);
-    _requestedDeviceSize = deviceSize;
     if (sizeChanged) {
         _settling = true;
         NodeGraphPixmapItem* self = const_cast<NodeGraphPixmapItem*>(this);

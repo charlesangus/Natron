@@ -18,6 +18,7 @@ are skipped (a NOTE says so) and only the sweep is timed.
 
 Pass: exit status 0 and "SUMMARY 0 failure(s)" in $NATRON_GUI_TEST_OUT/results.txt.
 """
+import math
 import os
 import sys
 import time
@@ -133,15 +134,19 @@ try:
         big = image.scaled(to_size, to_size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         return [big.pixelColor(x, y).redF() for y in range(to_size) for x in range(to_size)]
 
+    def cpp_round(v):
+        """std::round, which paintIcon places the icon with: halves go away from zero, where round() goes to even."""
+        return int(math.copysign(math.floor(abs(v) + 0.5), v))
+
     def icon_crop(graph, rect):
         """The grab of the graph's viewport and the icon's device rect within it as (x, y, size)."""
         QApplication.processEvents()
         image = graph.viewport().grab().toImage()
         ratio = image.devicePixelRatio()
         mapped = graph.viewportTransform().mapRect(rect)
-        size = max(1, int(round(mapped.height() * ratio)))
-        x = int(round(mapped.left() * ratio))
-        y = int(round(mapped.top() * ratio))
+        size = max(1, cpp_round(mapped.height() * ratio))
+        x = cpp_round(mapped.left() * ratio)
+        y = cpp_round(mapped.top() * ratio)
         return image, x, y, size
 
     def sweep_zooms():

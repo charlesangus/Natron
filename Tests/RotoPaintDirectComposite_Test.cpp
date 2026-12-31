@@ -27,10 +27,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <list>
 #include <map>
 #include <memory>
@@ -68,9 +70,11 @@
 #include "Engine/Image.h"
 #include "Engine/ImageKey.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -596,6 +600,21 @@ TEST_F(RotoPaintDirectCompositeTest, MixedOperatorsKeepTheNodePath)
     EXPECT_EQ(0ULL, expectPathsMatch(0, kWindow, rgba));
 }
 
+TEST_F(RotoPaintDirectCompositeTest, AnItemOfAnotherOperatorMidStackKeepsTheNodePath)
+{
+    buildScene(12, eMergeOver);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const std::list<RotoDrawableItemPtr> items = _context->getCurvesByRenderOrder(false);
+    std::list<RotoDrawableItemPtr>::const_iterator middle = items.begin();
+    std::advance(middle, items.size() / 2);
+    (*middle)->setCompositingOperator((int)eMergeMultiply);
+    _context->refreshRotoPaintTree();
+    const std::list<ImageLayerDesc> rgba(1, ImageLayerDesc::getRGBAComponents());
+    EXPECT_EQ(0ULL, expectPathsMatch(0, kWindow, rgba));
+}
+
 // Masks fetched concurrently composite exactly as masks fetched one after another, and are
 // cached under the same keys: either way of fetching is served what the other rasterised.
 TEST_F(RotoPaintDirectCompositeTest, ParallelMaskFetchMatchesSerialFetch)
@@ -766,6 +785,288 @@ TEST_F(RotoPaintDirectCompositeTest, AbortWhileFetchingMasksReturnsPromptly)
     ASSERT_EQ(cold.size(), overCachedMasks.size());
     for (std::size_t i = 0; i < cold.size(); ++i) {
         EXPECT_EQ(std::string(), compareExact(cold[i], overCachedMasks[i])) << "plane " << i;
+    }
+}
+
+// Equal as floats, sample for sample: -0 equals +0, and a NaN matches only a NaN.
+std::string
+compareAsFloats(const RenderedPlane& reference,
+                const RenderedPlane& got)
+{
+    std::ostringstream msg;
+    if ((reference.window.x1 != got.window.x1) || (reference.window.y1 != got.window.y1) || (reference.window.x2 != got.window.x2) || (reference.window.y2 != got.window.y2)) {
+        msg << "windows differ";
+
+        return msg.str();
+    }
+    if ((reference.channels != got.channels) || (reference.pixels.size() != got.pixels.size())) {
+        msg << "layouts differ";
+
+        return msg.str();
+    }
+    const std::size_t nComps = std::max<std::size_t>(1, reference.channels.size());
+    const std::size_t width = (std::size_t)std::max(1, reference.window.width());
+    for (std::size_t i = 0; i < reference.pixels.size(); ++i) {
+        const float a = reference.pixels[i];
+        const float b = got.pixels[i];
+        const bool same = (std::isnan(a) && std::isnan(b)) || (a == b);
+        if (!same) {
+            const std::size_t pixel = i / nComps;
+            msg << "pixel (" << (reference.window.x1 + (int)(pixel % width)) << ',' << (reference.window.y1 + (int)(pixel / width)) << ") channel " << (i % nComps)
+                << ": " << a << " vs " << b;
+
+            return msg.str();
+        }
+    }
+
+    return std::string();
+}
+
+// The fold of each item over only the part of its region a row crosses, against the fold of every
+// item over the whole window.
+class RotoPaintRegionFoldTest
+    : public RotoPaintDirectCompositeTest {
+protected:
+    void TearDown() override
+    {
+        RotoPaint::setFullWidthFoldForced(false);
+        RotoPaintDirectCompositeTest::TearDown();
+    }
+
+    bool renderFold(bool fullWidth,
+                    double time,
+                    unsigned mipmapLevel,
+                    const RectI& roi,
+                    std::vector<RenderedPlane>* out,
+                    std::string* error)
+    {
+        RotoPaint::setFullWidthFoldForced(fullWidth);
+        clearEverything(getApp());
+        const bool ok = renderNodePlanesDirect(_roto, time, ViewIdx(0), mipmapLevel, roi, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), out, error, true);
+        RotoPaint::setFullWidthFoldForced(false);
+
+        return ok;
+    }
+
+    // Returns how many direct composites the region-bounded pass ran; the full-width pass must
+    // run as many.
+    unsigned long long expectFoldsMatch(double time,
+                                        unsigned mipmapLevel,
+                                        const RectI& roi)
+    {
+        std::ostringstream where;
+        where << "time " << time << " mipmap " << mipmapLevel << " roi " << roi.x1 << ',' << roi.y1 << ' ' << roi.x2 << ',' << roi.y2;
+        std::string error;
+        const unsigned long long beforeFull = RotoPaint::getDirectCompositeRenderCount();
+        std::vector<RenderedPlane> fullWidth;
+        EXPECT_TRUE(renderFold(true, time, mipmapLevel, roi, &fullWidth, &error)) << where.str() << ": " << error;
+        const unsigned long long fullRan = RotoPaint::getDirectCompositeRenderCount() - beforeFull;
+        const unsigned long long before = RotoPaint::getDirectCompositeRenderCount();
+        std::vector<RenderedPlane> bounded;
+        EXPECT_TRUE(renderFold(false, time, mipmapLevel, roi, &bounded, &error)) << where.str() << ": " << error;
+        const unsigned long long ran = RotoPaint::getDirectCompositeRenderCount() - before;
+        EXPECT_EQ(fullRan, ran) << where.str();
+        EXPECT_EQ(fullWidth.size(), bounded.size()) << where.str();
+        for (std::size_t i = 0; i < fullWidth.size() && i < bounded.size(); ++i) {
+            EXPECT_EQ(std::string(), compareAsFloats(fullWidth[i], bounded[i])) << where.str() << " plane " << i;
+        }
+
+        return ran;
+    }
+
+    // Windows that hold every shape, cut shapes on two sides, start left of and below the
+    // source, and a downscale.
+    void expectFoldsMatchOverWindows(double time = 1.)
+    {
+        EXPECT_GT(expectFoldsMatch(time, 0, kWindow), 0ULL);
+        EXPECT_GT(expectFoldsMatch(time, 0, RectI(150, 170, 320, 300)), 0ULL);
+        EXPECT_GT(expectFoldsMatch(time, 0, RectI(-40, -30, 90, 70)), 0ULL);
+        EXPECT_GT(expectFoldsMatch(time, 1, RectI(0, 0, 128, 128)), 0ULL);
+    }
+
+    // Shapes that reach past each edge of the source, under op.
+    void addShapesAcrossTheEdges(MergingFunctionEnum op)
+    {
+        const double corners[][3] = { { -30., 100., 60. }, { 230., 40., 70. }, { 90., -25., 50. }, { 120., 220., 80. } };
+        int i = 0;
+        for (const auto& corner : corners) {
+            const BezierPtr shape = _context->makeSquare(corner[0], corner[1], corner[2], 1.);
+            ASSERT_NE(shape, nullptr);
+            shape->setFeatherDistance(i * 6., 1.);
+            shape->setColor(1., 0.15 + 0.2 * i, 0.8 - 0.15 * i, 0.4);
+            shape->setOpacity(0.7, 1.);
+            shape->setCompositingOperator((int)op);
+            ++i;
+        }
+        _context->refreshRotoPaintTree();
+    }
+
+    std::list<RotoDrawableItemPtr> items() const
+    {
+        return _context->getCurvesByRenderOrder(false);
+    }
+};
+
+TEST_F(RotoPaintRegionFoldTest, OneShapeMatchesTheFullWidthFold)
+{
+    buildScene(1, eMergeOver);
+    if (HasFatalFailure()) {
+        return;
+    }
+    expectFoldsMatchOverWindows();
+}
+
+TEST_F(RotoPaintRegionFoldTest, ThirtyShapesMatchTheFullWidthFold)
+{
+    buildScene(30, eMergeOver);
+    if (HasFatalFailure()) {
+        return;
+    }
+    addShapesAcrossTheEdges(eMergeOver);
+    if (HasFatalFailure()) {
+        return;
+    }
+    expectFoldsMatchOverWindows();
+}
+
+// More items than one Merge has A inputs: the fold continues through a chain of Merges.
+TEST_F(RotoPaintRegionFoldTest, HundredShapesMatchTheFullWidthFold)
+{
+    buildScene(100, eMergeOver);
+    if (HasFatalFailure()) {
+        return;
+    }
+    ASSERT_GT(_context->getRotoPaintMergeChain(items()).size(), 1u);
+    expectFoldsMatchOverWindows();
+}
+
+// Negative colours leave -0 where an item has no coverage; skipped and stepped pixels may then
+// differ only in the sign of zero.
+TEST_F(RotoPaintRegionFoldTest, NegativeColoursMatchTheFullWidthFold)
+{
+    buildScene(30, eMergeOver, true);
+    if (HasFatalFailure()) {
+        return;
+    }
+    expectFoldsMatchOverWindows();
+}
+
+TEST_F(RotoPaintRegionFoldTest, KeyedShapesMatchTheFullWidthFold)
+{
+    buildScene(30, eMergeOver);
+    if (HasFatalFailure()) {
+        return;
+    }
+    int i = 0;
+    for (const RotoDrawableItemPtr& item : items()) {
+        const BezierPtr shape = std::dynamic_pointer_cast<Bezier>(item);
+        if (shape && ((i % 2) == 0)) {
+            shape->setKeyframe(1.);
+            _context->setAutoKeyingEnabled(true);
+            shape->movePointByIndex(0, 9., 40. - i, 25. + i);
+            _context->setAutoKeyingEnabled(false);
+            ASSERT_GE(shape->getKeyframesCount(), 2);
+        }
+        ++i;
+    }
+    for (double time : { 1., 4., 9. }) {
+        SCOPED_TRACE(time);
+        expectFoldsMatchOverWindows(time);
+    }
+}
+
+// Every operator class: the transparent-A identities step only over regions, the others over the
+// whole window in place.
+TEST_F(RotoPaintRegionFoldTest, OtherOperatorsMatchTheFullWidthFold)
+{
+    const MergingFunctionEnum ops[] = { eMergePlus, eMergeScreen, eMergeStencil, eMergeMultiply, eMergeCopy, eMergeHue };
+    for (MergingFunctionEnum op : ops) {
+        SCOPED_TRACE((int)op);
+        getApp()->getProject()->reset(false, true);
+        appPTR->clearAllCaches();
+        buildScene(30, op);
+        if (HasFatalFailure()) {
+            return;
+        }
+        addShapesAcrossTheEdges(op);
+        if (HasFatalFailure()) {
+            return;
+        }
+        EXPECT_GT(expectFoldsMatch(1., 0, kWindow), 0ULL);
+        EXPECT_GT(expectFoldsMatch(1., 0, RectI(-40, -30, 90, 70)), 0ULL);
+        EXPECT_GT(expectFoldsMatch(1., 1, RectI(0, 0, 128, 128)), 0ULL);
+    }
+}
+
+// Under operators that read B's alpha, rows crossing several items whose spans are disjoint,
+// extend the stepped part of the row on either side or bridge the gap between earlier spans.
+TEST_F(RotoPaintRegionFoldTest, DisjointSpansOnOneRowMatchTheFullWidthFold)
+{
+    for (MergingFunctionEnum op : { eMergeXOR, eMergeUnder, eMergeATop }) {
+        SCOPED_TRACE((int)op);
+        getApp()->getProject()->reset(false, true);
+        appPTR->clearAllCaches();
+        buildScene(0, op);
+        if (HasFatalFailure()) {
+            return;
+        }
+        const double squares[][3] = { { 180., 60., 40. }, { 20., 70., 35. }, { 100., 50., 30. }, { 10., 40., 220. }, { 60., 80., 90. }, { 200., 30., 50. } };
+        int i = 0;
+        for (const auto& square : squares) {
+            const BezierPtr shape = _context->makeSquare(square[0], square[1], square[2], 1.);
+            ASSERT_NE(shape, nullptr);
+            shape->setFeatherDistance((i % 3) * 4., 1.);
+            shape->setColor(1., 0.1 + 0.15 * i, 0.9 - 0.12 * i, 0.5);
+            shape->setOpacity(0.45 + 0.1 * i, 1.);
+            shape->setCompositingOperator((int)op);
+            ++i;
+        }
+        _context->refreshRotoPaintTree();
+        expectFoldsMatchOverWindows();
+    }
+}
+
+// With the Merges' alphas read from no channel, every alpha folded is zero.
+TEST_F(RotoPaintRegionFoldTest, ZeroAlphasMatchTheFullWidthFold)
+{
+    for (MergingFunctionEnum op : { eMergeOver, eMergePlus }) {
+        SCOPED_TRACE((int)op);
+        getApp()->getProject()->reset(false, true);
+        appPTR->clearAllCaches();
+        buildScene(40, op);
+        if (HasFatalFailure()) {
+            return;
+        }
+        for (const NodePtr& merge : _context->getRotoPaintMergeChain(items())) {
+            for (const char* name : { kNativeMergeParamAAlpha, kNativeMergeParamBAlpha }) {
+                KnobChannelSelectPtr select = merge->getEffectInstance()->getKnobByNameAndType<KnobChannelSelect>(name);
+                ASSERT_TRUE(bool(select)) << name;
+                select->set(std::string());
+            }
+        }
+        expectFoldsMatchOverWindows();
+    }
+}
+
+// A varying B, with negatives, super-whites and exact 0 and 1 alphas, under the transparent-A
+// identities that read B's colour or alpha where A is zero.
+TEST_F(RotoPaintRegionFoldTest, VaryingSourceMatchesTheFullWidthFold)
+{
+    for (MergingFunctionEnum op : { eMergeOver, eMergeExclusion, eMergeXOR, eMergeUnder, eMergeATop }) {
+        SCOPED_TRACE((int)op);
+        getApp()->getProject()->reset(false, true);
+        appPTR->clearAllCaches();
+        buildScene(30, op, false, true);
+        if (HasFatalFailure()) {
+            return;
+        }
+        addShapesAcrossTheEdges(op);
+        if (HasFatalFailure()) {
+            return;
+        }
+        EXPECT_GT(expectFoldsMatch(1., 0, kWindow), 0ULL);
+        EXPECT_GT(expectFoldsMatch(1., 0, RectI(-40, -30, 90, 70)), 0ULL);
+        EXPECT_GT(expectFoldsMatch(1., 1, RectI(0, 0, 128, 128)), 0ULL);
     }
 }
 

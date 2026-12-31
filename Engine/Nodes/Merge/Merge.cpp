@@ -99,6 +99,21 @@ gatherAlpha(const RowIO::Alpha& alpha,
 
         return;
     }
+    if ((alpha.pixelStride == nComps) && (alpha.channelStride == 1)) {
+        const float* from = alpha.data + std::size_t(x0) * nComps;
+        if (from != out) {
+            std::memmove(out, from, std::size_t(width) * nComps * sizeof(float));
+        }
+
+        return;
+    }
+    if (alpha.channelStride == 0) {
+        for (int i = 0; i < width; ++i) {
+            std::fill(out + std::size_t(i) * nComps, out + std::size_t(i + 1) * nComps, alpha.at(x0 + i, 0));
+        }
+
+        return;
+    }
     for (int i = 0; i < width; ++i) {
         for (int c = 0; c < nComps; ++c) {
             out[i * nComps + c] = alpha.at(x0 + i, c);
@@ -572,17 +587,20 @@ NativeMergeOp::step(const Params& params,
         float* dst = io.dst + std::size_t(x) * nComps;
         float* dstAlpha = io.dstAlpha ? io.dstAlpha + std::size_t(x) * nComps : 0;
         gatherAlpha(io.alpha[1], x, width, nComps, aAlphas);
-        gatherAlpha(io.alpha[0], x, width, nComps, bAlphas);
 
         // A stretch with nothing in A, such as one outside its region of definition, keeps B
         // without an operator call when a transparent A leaves B unchanged.
+        // A caller folding in place passes dst as B and dstAlpha as B's alpha.
         if (params.identityForTransparentA && allZero(A, count) && allZero(aAlphas, count)) {
-            std::memcpy(dst, B, count * sizeof(float));
+            if (dst != B) {
+                std::memcpy(dst, B, count * sizeof(float));
+            }
             if (dstAlpha) {
-                std::memcpy(dstAlpha, bAlphas, count * sizeof(float));
+                gatherAlpha(io.alpha[0], x, width, nComps, dstAlpha);
             }
             continue;
         }
+        gatherAlpha(io.alpha[0], x, width, nComps, bAlphas);
         const MergeOps::AlphaSpan aSpan = { aAlphas, nComps, 1 };
         const MergeOps::AlphaSpan bSpan = { bAlphas, nComps, 1 };
         merge(A, aSpan, B, bSpan, width, dst);

@@ -1430,3 +1430,59 @@ Cache behaviour, from the profile records:
 - Peak RSS reaches 22-24 GB with 100 shapes at UHD and 38-40 GB with 300: every item caches an RGBA float mask and an RGBA float effect output per frame.
 
 Stack samples (`sample_stacks_gdb.sh`, 25 samples each on the 100-shape UHD still and keyed cases) carry no Natron symbols, because the AppImage is stripped, so they rank nothing. They do show occupancy: 1.6 busy threads per sample (still) and 4.1 (keyed) of 30, so the Roto tree renders almost serially. The 300-stroke sample did not run, for want of its project.
+
+### Profile 2026-12-31: 100 shapes at UHD with the direct composite
+
+M663 - Roto Still Frame And Edit Speed, on main after M299 - Roto Render Performance. Build: a `--debug-symbols` release AppImage of branch `milestone/m663-roto-still-frame-and-edit-speed` at 2d83758f93 plus the sampler's debug-file directory change (42a0da9d51), which is main plus bench changes only. VM: Vast.ai, Intel Xeon E5-2673 v4 @ 2.30 GHz, 38 vCPUs (`nproc` 38), 49 GB RAM, RTX 3060 12 GB (driver 580.95.05), Ubuntu 22.04. Run dir `.local/vast/runs/m663-20261231T074958Z`.
+
+Commands: `BENCH_ROTO_PROFILE=1 BENCH_ROTO_COUNTS=100 BENCH_ROTO_RES=uhd BENCH_ROTO_MOTIONS=still tools/bench/roto_render_bench.sh`, then `BENCH_ROTO_LOOP=later|edit_color|edit_grade` loops of the Roto feather-0 case, each sampled for 8 s with `sample_stacks_gdb.sh` (11-12 samples, gdb resolving the debug symbols). The profiled run's frames, seconds:
+
+| node | feather | median | p95 | edit colour | edit Grade | unchanged re-render | peak RSS (GB) |
+|---|---|---|---|---|---|---|---|
+| Roto | 0 | 1.216 | 1.477 | 0.968 | 0.967 | 0.243 | 5.8 |
+| Roto | 20 | 1.266 | 1.384 | 1.281 | 1.277 | 0.291 | 5.9 |
+| RotoPaint | 0 | 1.144 | 1.286 | 0.948 | 1.101 | 0.251 | 5.7 |
+| RotoPaint | 20 | 1.254 | 1.361 | 1.209 | 1.190 | 0.307 | 5.9 |
+
+All 1000 mask lookups of each case's later frames hit the cache. Peak RSS fell from 22-24 GB to 5.7-5.9 GB since 2026-11-21.
+
+Later frame (frames 2-11), Roto feather 0, median 1216 ms. The stage rows are `NATRON_ROTO_RENDER_PROFILE`; the rest comes from the unchanged re-render and the stack samples:
+
+| cost | ms | share |
+|---|---|---|
+| direct-composite fold (`renderConcatenatedTree` band loop) | ~675 | ~55% |
+| Write and the render call with everything cached (unchanged re-render) | 243 | 20% |
+| Read decode of the 16-bit half EXR plate, Grade, scheduling (remainder) | ~235 | ~19% |
+| RotoPaint other | 46 | 3.8% |
+| mask fetch other | 9 | 0.7% |
+| mask cache lookups | 4.5 | 0.4% |
+| per-render setup | 0.5 | <0.1% |
+| RGBA conversion of masks (`mask conversion`) | 0 | 0% |
+
+The "RotoPaint tree" stage (690 ms, 57%) is the fold plus the mask fetches on its thread. The feather-20 and RotoPaint cases rank the same (tree 52-57%).
+
+Where the fold's time goes, by busy thread-samples inside `renderConcatenatedTree` (later / edit colour / edit Grade; 147 / 204 / 202 samples):
+
+| frame | later | edit colour | edit Grade |
+|---|---|---|---|
+| `gatherAlpha` (per-chunk alpha gather in `NativeMergeOp::step`) | 42% | 38% | 44% |
+| `NativeMergeOp::step` itself (`allZero` tests) | 31% | 43% | 35% |
+| libc `memcpy`/`memset` under `step` (identity copy of B) | 17% | 12% | 15% |
+| `DirectFoldInput::readRow` with `readSourceRow` (item and B rows to RGBA float) | 7% | 6% | 6% |
+| `MergeOps` row functions (the actual over) | 2% | 1% | 0.5% |
+
+The operator itself is 2% or less of the fold. Every item reads, gathers, tests and copies a full window-wide row for every row of the window. A shape's region is about 600x600 px (radius 0.12 of the height), 4% of the UHD window, so about 96% of that work passes B through unchanged where A is transparent. The cost grows with items x window area, not with what the items cover.
+
+Wall share by sample (each sample is one moment; ±1 sample is ±9%):
+
+| frame | fold | Read decode | Write | other |
+|---|---|---|---|---|
+| later (10 samples) | 6 (60%) | 2 (20%) | 1 (10%) | 1 (10%, Bezier bbox for the RoD) |
+| edit colour (11) | 7 (64%) | 0 | 4 (36%) | 0 |
+| edit Grade (11) | 8 (73%) | 0 | 2 (18%) | 1 (9%, `Image::pasteFromForDepth`) |
+
+In the edit frames the plate is cached, so the fold and the Write are nearly all of it: the unchanged re-render (0.24-0.31 s, 25%) is the Write floor, and the fold takes most of the other 0.7-1.0 s.
+
+Thread occupancy, of 38: CPU seconds over wall 21.8 (later), 21.8 (edit colour), 25.9 (edit Grade); busy threads per sample 19.8, 19.9 and 19.6. Fold samples run 36-38 busy threads, Read decode samples 32-34, Write samples 1-5. M299's serial tree (1.6 of 30) is gone; the idle share is now the serial EXR Write.
+
+`analyze_stacks.py` counts threads blocked in `pthread_cond_wait` and in TBB's `binary_semaphore::P` (a `syscall` frame) as busy, so its "busy" lists and the summary's buckets (which put 96-98% in "Read/plate") are wrong for this build. The tables above drop those threads and attribute each by `renderConcatenatedTree`, `NativeRead`, `OiioWrite`/`Imf_3_4` output frames.

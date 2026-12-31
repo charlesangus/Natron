@@ -547,6 +547,7 @@ namespace {
 std::atomic<bool> gDirectCompositeEnabled(true);
 std::atomic<unsigned long long> gDirectCompositeRenders(0);
 std::atomic<int> gMaskFetchThreads(0);
+std::atomic<bool> gFullWidthFoldForced(false);
 std::function<void()> gDirectMaskFetchHook;
 
 // Rows between abort checks of a direct composite band.
@@ -584,11 +585,13 @@ struct DirectFoldInput {
     {
         PassExec::readSourceRow(image.get(), access.get(), bounds, nComps, x0, y, width, 4, EdgeMode::Black, row);
         // The effect's over of its empty source, kept so that -0 and NaN come out as it writes them.
+        // The under term is only ever +0, -0 or NaN, so float arithmetic gives the same bits as
+        // double would.
         for (int x = 0; x < width; ++x) {
             float* pix = row + (std::size_t)x * 4;
-            const double under = 0.0 * (1.0 - double(pix[3]));
+            const float under = 0.f * (1.f - pix[3]);
             for (int c = 0; c < 4; ++c) {
-                pix[c] = float(double(pix[c]) + under);
+                pix[c] = pix[c] + under;
             }
         }
     }
@@ -993,6 +996,7 @@ renderConcatenatedTree(RotoPaint& self,
     }
 
     const int nThreads = appPTR->getNCPUsAvailableForEffect();
+    const bool fullWidthFold = gFullWidthFoldForced;
     RenderCancellation cancel(&self);
     ImagePtr previous;
     for (DirectMerge& direct : merges) {
@@ -1011,7 +1015,7 @@ renderConcatenatedTree(RotoPaint& self,
             const int width = window.width();
             const std::size_t rowSize = (std::size_t)width * 4;
             const std::size_t nFolded = direct.inputs.size();
-            const std::function<void(int)> renderBand = [&](int bandIndex) {
+            const std::function<void(int)> renderBandFullWidth = [&](int bandIndex) {
                 const RectI& band = bands[bandIndex];
                 std::vector<float> foldRows[2] = { std::vector<float>(rowSize), std::vector<float>(rowSize) };
                 std::vector<float> inputRow(rowSize);
@@ -1060,6 +1064,101 @@ renderConcatenatedTree(RotoPaint& self,
                     }
                 }
             };
+            // Folds every row in place in the output row. Where an operator leaves B unchanged under
+            // a transparent A, an item whose edge is black is stepped only over the span of its
+            // region the row crosses: the rest of the row reads it as zero.
+            const bool skipsOutsideRegions = direct.params.identityForTransparentA;
+            const std::function<void(int)> renderBandInPlace = [&](int bandIndex) {
+                const RectI& band = bands[bandIndex];
+                std::vector<float> inputRow(rowSize);
+                std::vector<float> alphaRow(direct.foldAlpha ? rowSize : 0);
+                const std::vector<float> zeroAlpha(direct.foldAlpha ? width : 0, 0.f);
+                const int bAlphaChannel = direct.inputs[0].alphaChannel;
+                RowIO io;
+                io.nComps = 4;
+                io.channels.set();
+                io.nSrc = 2;
+                io.src[1] = inputRow.data();
+                for (int y = band.y1; y < band.y2; ++y) {
+                    if ((((y - band.y1) % kDirectAbortCheckRows) == 0) && cancel.check()) {
+                        return;
+                    }
+                    float* dstPix = (float*)resultAccess.pixelAt(window.x1, y);
+                    direct.inputs[0].readRow(window.x1, y, width, dstPix);
+                    // alphaRow holds the fold's alpha over [alphaX1, alphaX2) only, the hull of the
+                    // spans stepped so far; outside it no item has stepped, so B's alpha is still
+                    // that of the output row.
+                    int alphaX1 = 0;
+                    int alphaX2 = 0;
+                    const auto loadBAlpha = [&](int from,
+                                                int to) {
+                        float* out = alphaRow.data() + (std::size_t)from * 4;
+                        const std::size_t count = (std::size_t)(to - from);
+                        if (bAlphaChannel < 0) {
+                            std::fill(out, out + count * 4, 0.f);
+
+                            return;
+                        }
+                        const float* in = dstPix + (std::size_t)from * 4 + bAlphaChannel;
+                        for (std::size_t i = 0; i < count; ++i) {
+                            const float a = in[i * 4];
+                            out[i * 4] = a;
+                            out[i * 4 + 1] = a;
+                            out[i * 4 + 2] = a;
+                            out[i * 4 + 3] = a;
+                        }
+                    };
+                    io.y = y;
+                    for (std::size_t s = 1; s < nFolded; ++s) {
+                        const DirectFoldInput& input = direct.inputs[s];
+                        int x1 = window.x1;
+                        int x2 = window.x2;
+                        if (skipsOutsideRegions && (input.edgeMode == EdgeMode::Black)) {
+                            int sy = 0;
+                            if (!input.image || !EdgeSample::coord(y, input.region.y1, input.region.y2, EdgeMode::Black, &sy)) {
+                                continue;
+                            }
+                            x1 = std::max(x1, input.region.x1);
+                            x2 = std::min(x2, input.region.x2);
+                            if (x1 >= x2) {
+                                continue;
+                            }
+                        }
+                        const int spanWidth = x2 - x1;
+                        const std::size_t offset = (std::size_t)(x1 - window.x1) * 4;
+                        input.readRow(x1, y, spanWidth, inputRow.data());
+                        io.x0 = x1;
+                        io.width = spanWidth;
+                        io.src[0] = dstPix + offset;
+                        io.dst = dstPix + offset;
+                        if (direct.foldAlpha) {
+                            const int r1 = x1 - window.x1;
+                            const int r2 = x2 - window.x1;
+                            if (alphaX1 == alphaX2) {
+                                loadBAlpha(r1, r2);
+                                alphaX1 = r1;
+                                alphaX2 = r2;
+                            } else {
+                                if (r1 < alphaX1) {
+                                    loadBAlpha(r1, alphaX1);
+                                    alphaX1 = r1;
+                                }
+                                if (r2 > alphaX2) {
+                                    loadBAlpha(alphaX2, r2);
+                                    alphaX2 = r2;
+                                }
+                            }
+                            io.alpha[0].data = alphaRow.data() + offset;
+                            io.alpha[0].pixelStride = 4;
+                            io.alpha[0].channelStride = 1;
+                            io.alpha[1] = input.alphaOf(inputRow.data(), zeroAlpha.data());
+                            io.dstAlpha = alphaRow.data() + offset;
+                        }
+                        direct.merge->step(direct.params, io);
+                    }
+                }
+            };
+            const std::function<void(int)>& renderBand = fullWidthFold ? renderBandFullWidth : renderBandInPlace;
             parallelForCancellable((int)bands.size(), nThreads, cancel, renderBand);
         }
         if (cancel.check()) {
@@ -1099,6 +1198,12 @@ void
 RotoPaint::setMaskFetchThreadCount(int threads)
 {
     gMaskFetchThreads = std::max(0, threads);
+}
+
+void
+RotoPaint::setFullWidthFoldForced(bool forced)
+{
+    gFullWidthFoldForced = forced;
 }
 
 void

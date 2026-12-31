@@ -33,19 +33,31 @@ RANGE_METRICS = [
     ("range_par", "range_parallelism", False),
 ]
 
-# roto_render_bench.py records; printed only when both files have the field.
-ROTO_METRICS = [
+# roto_render_bench.py records; printed only when both files have the field. The compute fields
+# leave out the Write's EXR encode and file write, which the totals include.
+ROTO_COMPUTE_METRICS = [
+    ("compute_s", "frame_compute_med_s", True),
+    ("compute_p95_s", "frame_compute_p95_s", True),
+    ("edit_color_compute_s", "edit_color_compute_s", True),
+    ("edit_grade_compute_s", "edit_grade_compute_s", True),
+]
+ROTO_METRICS = ROTO_COMPUTE_METRICS + [
     ("cold_s", "frame_cold_s", True),
     ("p95_s", "frame_p95_s", True),
     ("edit_color_s", "edit_color_s", True),
     ("edit_grade_s", "edit_grade_s", True),
 ]
+COMPUTE_FIELDS = set(field for _, field, _ in ROTO_COMPUTE_METRICS)
+# Where a record pair has the compute figures, these totals hold the Write too, so a roto gate
+# reads the compute figures alone.
+ROTO_TOTAL_FIELDS = set(["frame_wall_med_s", "frame_cold_s", "frame_p95_s", "edit_color_s", "edit_grade_s"])
 
-# Block IO of the timed frames in MB; printed when both files have it and never flagged, since a
-# change in IO volume is a property of the workload rather than a regression.
+# Block IO of the timed frames in MB, and the roto bench's Write share; printed when both files have
+# it and never flagged, since neither is the code under test.
 IO_METRICS = [
     ("io_r", "io_read_mb"),
     ("io_w", "io_write_mb"),
+    ("write_s", "write_s"),
 ]
 
 
@@ -256,13 +268,19 @@ def main():
         topo, n, res, named, settings = key
         cells = []
         flagged = False
+        has_compute = all(median_of(before[key], f) is not None and median_of(after[key], f) is not None for f in COMPUTE_FIELDS)
         for label, field, higher_is_worse in METRICS + RANGE_METRICS + ROTO_METRICS:
             b = median_of(before[key], field)
             a = median_of(after[key], field)
             if (b is None or a is None) and (label, field, higher_is_worse) not in METRICS:
                 continue
+            if field in COMPUTE_FIELDS and (b <= 0 or a <= 0):
+                flagged = True
+                cells.append("%s %s->%s x- (<=0)" % (label, fmt(b), fmt(a)))
+                continue
             ratio, bad = compare_metric(b, a, higher_is_worse, args.threshold)
-            flagged = flagged or bad
+            if not (has_compute and field in ROTO_TOTAL_FIELDS):
+                flagged = flagged or bad
             r = "-" if ratio is None else "%.2f" % ratio
             cells.append("%s %s->%s x%s" % (label, fmt(b), fmt(a), r))
         for label, field in IO_METRICS:
@@ -270,7 +288,8 @@ def main():
             a = median_of(after[key], field)
             if b is None or a is None:
                 continue
-            cells.append("%s %sMB->%sMB x%s" % (label, fmt(b), fmt(a), "-" if not b else "%.2f" % (a / b)))
+            unit = "" if field == "write_s" else "MB"
+            cells.append("%s %s%s->%s%s x%s" % (label, fmt(b), unit, fmt(a), unit, "-" if not b else "%.2f" % (a / b)))
         flagged_any = flagged_any or flagged
         head = "%s n=%s res=%s named=%s%s" % (topo, n, res, named, " settings=" + settings if settings else "")
         for label, field in PRESSURE_FIELDS:

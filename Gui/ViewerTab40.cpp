@@ -71,6 +71,11 @@ NATRON_NAMESPACE_ENTER
 void
 ViewerTab::onInputChanged(int inputNb)
 {
+    // A project reset drops the node before it disconnects the node's inputs, and each of those
+    // disconnections still reaches this slot.
+    if (!_imp->viewerNode) {
+        return;
+    }
     ///rebuild the name maps
     NodePtr inp;
     const std::vector<NodeWPtr> &inputs  = _imp->viewerNode->getNode()->getGuiInputs();

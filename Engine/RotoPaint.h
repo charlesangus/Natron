@@ -87,6 +87,13 @@ public:
      **/
     static void setDirectMaskFetchHook(const std::function<void()>& hook);
 
+    /**
+     * @brief Whether a direct composite steps every item over the whole window, as the Merges
+     * would, rather than only over the part of its region each row crosses; off by default.
+     * Process-wide, for tests comparing the two folds: set it only while no render runs.
+     **/
+    static void setFullWidthFoldForced(bool forced);
+
     virtual bool isRotoPaintNode() const OVERRIDE FINAL WARN_UNUSED_RETURN  { return true; }
 
     virtual CurveContextKindEnum getCurveContextKind() const OVERRIDE FINAL WARN_UNUSED_RETURN { return eCurveContextKindPaint; }

@@ -11,10 +11,20 @@
 # that tools/bench/gui/make_roto_strokes.py painted; their feather is 0 and they are still.
 #
 # Frames 1..BENCH_FRAMES render one at a time, each timed around app.render; the written EXR is
-# deleted outside the timing. Then frame BENCH_FRAMES renders three more times: unchanged, after
-# one item's colour changes, and after the Grade's multiply changes. One JSON line per run goes to
-# stdout and BENCH_OUT. Its topo, n, res, named and settings fields are the keys tools/bench/compare.py
-# pairs on, and frame_wall_med_s (the median of frames 2..BENCH_FRAMES) is its frame_s metric.
+# deleted outside the timing. Then frame BENCH_FRAMES renders unchanged BENCH_ROTO_WRITE_REPS times,
+# then after one item's colour changes, and after the Grade's multiply changes. One JSON line per
+# run goes to stdout and BENCH_OUT. Its topo, n, res, named and settings fields are the keys
+# tools/bench/compare.py pairs on, and frame_wall_med_s (the median of frames 2..BENCH_FRAMES) is its
+# frame_s metric.
+#
+# Every timed render includes the Write's EXR encode and file write, which Roto does not own, and
+# the Python API has no render that skips the Write. So a second Write of the same format, fed by a
+# Constant whose output is cached after one render, times the encode and file write alone: write_s
+# is the median of BENCH_ROTO_WRITE_REPS of its renders. The *_compute_* fields are the matching
+# totals less write_s, and are what a roto gate reads. The file has a fixed size (no compression),
+# so one write_s holds for every frame of a run. cached_rerender_s, the median of as many unchanged
+# re-renders of the roto graph, is the floor of a render that finds Read, Grade and Roto cached; it
+# includes RotoPaint's cached-path work, so it is not subtracted.
 #
 # Environment:
 #   BENCH_ROTO_NODE         roto | rotopaint (default roto); stroke scenarios are always rotopaint
@@ -24,6 +34,7 @@
 #   BENCH_ROTO_FEATHER      feather distance of every shape in pixels (default 0)
 #   BENCH_ROTO_MOTION       still | keyed (default still)
 #   BENCH_FRAMES            frames rendered, at least 2 (default 12)
+#   BENCH_ROTO_WRITE_REPS   renders that write_s and cached_rerender_s are each the median of (default 3)
 #   BENCH_PLATE_FRAMES      frames in the plate the Read loops over (default 8)
 #   BENCH_PLATES_DIR        where roto_plate_<res>.####.exr lives (default build/bench/fixtures)
 #   BENCH_ROTO_STROKES_DIR  where roto_strokes_<n>_<res>.ntp lives (default build/bench/fixtures)
@@ -32,6 +43,11 @@
 #   BENCH_SETTINGS          free text recorded as "settings", the --setting flags the run was given
 #   BENCH_LABEL             free text recorded as "label"
 #   BENCH_OUT               JSON-lines file the record is appended to
+#   BENCH_ROTO_LOOP         later | edit_color | edit_grade: after the normal run, keep repeating that case for
+#                           BENCH_ROTO_LOOP_S seconds (default 60) so a sampler has time to attach. later renders
+#                           ever newer frames (BENCH_FRAMES+1, +2, ...), edit_color changes item 0's colour to a new
+#                           value, edit_grade the Grade's multiply, each before re-rendering frame BENCH_FRAMES.
+#   BENCH_ROTO_LOOP_READY   file that gets this process's pid when the loop starts (a sampler waits for it)
 #   NATRON_ROTO_RENDER_PROFILE  path of the per-stage profile; a profiled run is slower, so do not
 #                           compare its times with an unprofiled one
 #
@@ -54,6 +70,7 @@ RES = os.environ.get("BENCH_RES", "uhd")
 FEATHER = float(os.environ.get("BENCH_ROTO_FEATHER", "0"))
 MOTION = os.environ.get("BENCH_ROTO_MOTION", "still")
 FRAMES = int(os.environ.get("BENCH_FRAMES", "12"))
+WRITE_REPS = max(1, int(os.environ.get("BENCH_ROTO_WRITE_REPS", "3")))
 PLATE_FRAMES = int(os.environ.get("BENCH_PLATE_FRAMES", "8"))
 PLATES = os.environ.get("BENCH_PLATES_DIR") or os.path.join(ROOT, "build", "bench", "fixtures")
 STROKES_DIR = os.environ.get("BENCH_ROTO_STROKES_DIR") or os.path.join(ROOT, "build", "bench", "fixtures")
@@ -222,10 +239,10 @@ def p95(values):
 
 
 class Renderer(object):
-    def __init__(self, target, writer):
+    def __init__(self, target, writer, stem="roto_render"):
         self.target = target
         self.writer = writer
-        self.written = os.path.join(RENDER_DIR, "roto_render.[0-9][0-9][0-9][0-9].exr")
+        self.written = os.path.join(RENDER_DIR, stem + ".[0-9][0-9][0-9][0-9].exr")
 
     def frame(self, t):
         t0 = time.perf_counter()
@@ -237,6 +254,23 @@ class Renderer(object):
         for p in produced:
             os.remove(p)
         return elapsed
+
+
+def make_writer(target, source, stem):
+    writer = target.createWriter(os.path.join(RENDER_DIR, stem + ".####.exr"))
+    writer.connectInput(0, source)
+    pin_output_space(writer)
+    compression = writer.getParam("compression")
+    if compression is not None:
+        compression.set("none")
+    return writer
+
+
+def time_write_alone(target, t):
+    constant = make(target, "Constant")
+    render = Renderer(target, make_writer(target, constant, "write_only"), "write_only")
+    render.frame(t)
+    return [render.frame(t) for _ in range(WRITE_REPS)]
 
 
 def set_color(item, value):
@@ -258,8 +292,9 @@ def main():
     if SOURCE not in ("shapes", "strokes") or MOTION not in ("still", "keyed") or NODE not in ("roto", "rotopaint"):
         raise RuntimeError("unknown scenario: node=%s source=%s motion=%s" % (NODE, SOURCE, MOTION))
     os.makedirs(RENDER_DIR, exist_ok=True)
-    for p in glob.glob(os.path.join(RENDER_DIR, "roto_render.[0-9][0-9][0-9][0-9].exr")):
-        os.remove(p)
+    for stem in ("roto_render", "write_only"):
+        for p in glob.glob(os.path.join(RENDER_DIR, stem + ".[0-9][0-9][0-9][0-9].exr")):
+            os.remove(p)
 
     t0 = time.perf_counter()
     if SOURCE == "strokes":
@@ -276,12 +311,7 @@ def main():
     grade.connectInput(0, read_plate(target))
     if not roto.connectInput(0, grade):
         raise RuntimeError("could not connect the Grade to %s" % roto.getScriptName())
-    writer = target.createWriter(os.path.join(RENDER_DIR, "roto_render.####.exr"))
-    writer.connectInput(0, roto)
-    pin_output_space(writer)
-    compression = writer.getParam("compression")
-    if compression is not None:
-        compression.set("none")
+    writer = make_writer(target, roto, "roto_render")
     build_s = time.perf_counter() - t0
 
     topo = "roto_%s_%s_%s_f%g" % (node, SOURCE, motion, feather)
@@ -290,11 +320,39 @@ def main():
     render = Renderer(target, writer)
     frames = [render.frame(t) for t in range(1, FRAMES + 1)]
     later = frames[1:]
-    rerender = render.frame(FRAMES)
+    unchanged = [render.frame(FRAMES) for _ in range(WRITE_REPS)]
+    rerender = unchanged[0]
+    write_reps = time_write_alone(target, FRAMES)
+    write_s = statistics.median(write_reps)
     set_color(items[0], 0.25)
     edit_color = render.frame(FRAMES)
     param(grade, "multiply").set(1.25, 1.0, 1.0, 1.0)
     edit_grade = render.frame(FRAMES)
+
+    loop = os.environ.get("BENCH_ROTO_LOOP", "")
+    loop_times = []
+    if loop:
+        if loop not in ("later", "edit_color", "edit_grade"):
+            raise RuntimeError("BENCH_ROTO_LOOP must be later, edit_color or edit_grade, not %s" % loop)
+        ready = os.environ.get("BENCH_ROTO_LOOP_READY", "")
+        if ready:
+            with open(ready, "w") as f:
+                f.write("%d\n" % os.getpid())
+        end = time.perf_counter() + float(os.environ.get("BENCH_ROTO_LOOP_S", "60"))
+        i = 0
+        while time.perf_counter() < end:
+            i += 1
+            phase = (i * 0.6180339887) % 1.0
+            if loop == "later":
+                t = FRAMES + i
+            else:
+                t = FRAMES
+                if loop == "edit_color":
+                    set_color(items[0], 0.1 + 0.8 * phase)
+                else:
+                    param(grade, "multiply").set(1.0 + 0.5 * phase, 1.0, 1.0, 1.0)
+            loop_times.append(render.frame(t))
+        log("loop %s: %d renders, median %.4fs" % (loop, len(loop_times), statistics.median(loop_times) if loop_times else -1))
 
     result = {
         "bench": "roto_render", "topo": topo, "n": N, "res": RES, "named": None, "settings": SETTINGS,
@@ -308,7 +366,17 @@ def main():
         "edit_color_s": round(edit_color, 5),
         "edit_grade_s": round(edit_grade, 5),
         "frames_s": [round(v, 5) for v in frames],
+        "write_s": round(write_s, 5),
+        "write_reps_s": [round(v, 5) for v in write_reps],
+        "cached_rerender_s": round(statistics.median(unchanged), 5),
+        "cached_rerender_reps_s": [round(v, 5) for v in unchanged],
+        "frame_compute_cold_s": round(frames[0] - write_s, 5),
+        "frame_compute_med_s": round(statistics.median(later) - write_s, 5),
+        "frame_compute_p95_s": round(p95(later) - write_s, 5),
+        "edit_color_compute_s": round(edit_color - write_s, 5),
+        "edit_grade_compute_s": round(edit_grade - write_s, 5),
         "rss_before_mb": rss_before, "rss_peak_mb": vm("VmHWM"), "cpus": os.cpu_count(),
+        "loop": loop or None, "loop_frames_s": [round(v, 5) for v in loop_times] if loop else None,
         "profiled": bool(os.environ.get("NATRON_ROTO_RENDER_PROFILE")),
     }
     line = json.dumps(result)

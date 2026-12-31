@@ -1262,6 +1262,7 @@ future core work has solid ground to build on.
 | M1190 | MoonRay Missing Dome Texture | todo |  |  |  |  |  | [M1190-moonray-missing-dome-texture.md](PLAN/MILESTONES/M1190-moonray-missing-dome-texture.md) |
 | M1191 | Gate Flakes Round 6 | todo | - |  | E14 |  |  | [M1191-gate-flakes-round-6.md](PLAN/MILESTONES/M1191-gate-flakes-round-6.md) |
 | M1192 | Clang-Format Pin Single Source | doing | - | natron-executor-1 | E2 |  |  | [M1192-clang-format-pin-single-source.md](PLAN/MILESTONES/M1192-clang-format-pin-single-source.md) |
+| M1193 | Baker Unnormalized Tangent Frame | todo |  |  |  |  |  | [M1193-baker-unnormalized-tangent-frame.md](PLAN/MILESTONES/M1193-baker-unnormalized-tangent-frame.md) |
 
 # Epics
 

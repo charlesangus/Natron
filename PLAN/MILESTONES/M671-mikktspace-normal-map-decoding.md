@@ -39,7 +39,7 @@ The utility renderer decodes tangent-space normal maps in a per-triangle frame b
   - verify: gtest. A flat quad with a constant (0.5, 0.5, 1) map shades exactly as no map. A known tilted texel on an axis-aligned quad gives the hand-computed normal on CPU and GPU (llvmpipe).
   - size: M
 
-- [ ] M671.P1.T3 — Seam-free baked map test
+- [x] M671.P1.T3 — Seam-free baked map test (f40a13469f; built with the phase gate)
   - files: `Tests/Scene/UtilityNormalMap_Test.cpp`, `Tests/CMakeLists.txt`, a ≤256 px half-float reference crop under `Tests/fixtures/`
   - approach: bake a tangent-space map from a high-detail smooth sphere onto a low-poly sphere with skewed UVs, using M313's USDBakeTextures path. Render it with the utility renderer: compare pixels either side of the UV seam (within a tolerance), and compare the whole crop with a Cycles render of the same scene (after confirming Cycles decodes with MikkTSpace). Use the bundled gtest only (no `GTEST_SKIP`; return early when Cycles is absent).
   - verify: release gate runs the test green. The seam difference is within the tolerance, and the Cycles comparison passes.
@@ -51,3 +51,4 @@ The utility renderer decodes tangent-space normal maps in a per-triangle frame b
 
 - T1 computes tangents at shade-table build (`WavefrontShadeTables`), not in `UtilityMesh::Sync`: per-step points and normals exist only after `atShutter`. Cached per geometry by topology/points/normals/st versions. New table `kTableTangents` = 14; `GeometryRecord` gains `tangentOffset/Steps/Stride` (80 → 92 bytes). w = 0 marks corners with no MikkTSpace frame (fallback hook for T2). Test suite `NatronUtilityTangents`. The phase is built and tested once, after T2 and T3.
 - T2: frame built in Surface.slang `tangentFrame()` (shutter + barycentric blend, sign from the nearest corner, flipped for mirrored instances); falls back to the per-triangle frame when any corner sign is 0. CPU path shares the Slang kernels. Test suite `NatronUtilityNormalMap` uses constant normals (no texel scale/bias case) — T3's baked map covers a textured decode.
+- T3: the baker can't project high-detail onto low-poly, so the test bakes through `SceneRaster::bakeUV` (shadingFrame) with an analytic high-detail normal, renders a jittered skewed-UV 12x8 sphere, and checks seam jump/max/mean error against an analytic n·L reference (each tolerance also asserts the old decode misses it by 2x), plus a gain-fitted Cycles comparison. Cycles uses MikkTSpace (fork `src/scene/mesh.cpp` ~:186, `src/kernel/svm/tex_coord.h`). Baker's normalized tangent is follow-up M1193 - Baker Unnormalized Tangent Frame. Phase gate: fast --tests --repeat-test UtilityNormalMap:5 on f40a13469f.

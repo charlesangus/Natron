@@ -8,8 +8,9 @@
 #     url and asset. CI reads the pin through clang-format-check.sh, so the
 #     workflows carry no copy.
 # The openmoonray pin must also carry the mcrt_computation Watcher fix, which
-# is checked through the GitHub API and skipped with a notice when gh, a token
-# or the network is unavailable. Everything else reads files only.
+# is checked through the GitHub API. It is skipped with a notice when GitHub
+# is unreachable or, outside CI, when gh or its token is missing; in CI a
+# missing gh or GH_TOKEN fails. Everything else reads files only.
 #
 # Usage: check-image-pins.sh [repo-root]
 
@@ -79,6 +80,14 @@ compare "pins-image.json asset" "$(pin_value clang-format asset | wheel_version)
 readonly watcher_fix_sha=2a06ad43
 readonly mcrt_computation_repo=charlesangus/mcrt_computation
 
+skip_watcher_fix() {
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        echo "::warning::check-image-pins: $1"
+    else
+        echo "check-image-pins: notice: $1" >&2
+    fi
+}
+
 check_watcher_fix() {
     local sha="${CHECK_IMAGE_PINS_MCRT_SHA:-}" compare_status
     if [ -z "$sha" ]; then
@@ -95,20 +104,35 @@ with open(sys.argv[1]) as f:
         status=1
         return
     fi
-    if ! command -v gh >/dev/null 2>&1 || ! gh api rate_limit >/dev/null 2>&1; then
-        local skipped="skipping the mcrt_computation Watcher fix check (gh, a token or the network is unavailable)"
-        if [ -n "${GITHUB_ACTIONS:-}" ]; then
-            echo "::warning::check-image-pins: ${skipped}"
-        else
-            echo "check-image-pins: notice: ${skipped}" >&2
+    local skipped="skipping the mcrt_computation Watcher fix check"
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        if ! command -v gh >/dev/null 2>&1 || [ -z "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then
+            echo "check-image-pins: gh or GH_TOKEN is missing in CI, so the mcrt_computation Watcher fix cannot be checked; give the step GH_TOKEN: \${{ github.token }}" >&2
+            status=1
+            return
         fi
+    elif ! command -v gh >/dev/null 2>&1; then
+        echo "check-image-pins: notice: ${skipped} (gh is not installed)" >&2
         return
     fi
-    if ! compare_status="$(gh api "repos/${mcrt_computation_repo}/compare/${watcher_fix_sha}...${sha}" --jq .status 2>/dev/null)"; then
-        echo "check-image-pins: could not compare mcrt_computation ${sha} with the Watcher fix ${watcher_fix_sha}; is the commit pushed to ${mcrt_computation_repo}?" >&2
-        status=1
+    local reply
+    if ! gh api rate_limit >/dev/null 2>&1; then
+        skip_watcher_fix "${skipped} (GitHub's API is unreachable, or gh has no token)"
         return
     fi
+    if ! reply="$(gh api "repos/${mcrt_computation_repo}/compare/${watcher_fix_sha}...${sha}" --jq .status 2>&1)"; then
+        case "$reply" in
+        *"HTTP 404"* | *"HTTP 422"*)
+            echo "check-image-pins: GitHub knows no mcrt_computation commit ${sha} to compare with the Watcher fix ${watcher_fix_sha}; is it pushed to ${mcrt_computation_repo}? (${reply})" >&2
+            status=1
+            ;;
+        *)
+            skip_watcher_fix "${skipped} (the compare call failed: ${reply})"
+            ;;
+        esac
+        return
+    fi
+    compare_status="${reply##*$'\n'}"
     case "$compare_status" in
     ahead | identical) ;;
     *)

@@ -31,9 +31,9 @@
 
 #include "Global/Macros.h"
 
-PXR_NAMESPACE_USING_DIRECTIVE
-
 NATRON_NAMESPACE_ENTER
+
+namespace HydraStall {
 
 // How long a MoonRay session may hold its progress still, mid-render, before it is taken to have
 // stopped answering: its engine is made once again, and a second such silence fails the render.
@@ -89,21 +89,21 @@ delegateStallError(std::chrono::milliseconds bound,
     std::snprintf(seconds, sizeof(seconds), "%g", std::chrono::duration<double>(bound).count());
     std::string what;
     if (waitingForEngine) {
-        what = std::string("MoonRay's render engine never came ready: its render process sent nothing, and once its session was made again sent nothing for ") + seconds + " s.";
+        what = std::string("MoonRay's render engine never came ready: its session was made again after it went silent, and the new render process sent nothing for ") + seconds + " s.";
     } else if (!framed) {
-        what = std::string("MoonRay's render session sent no frame within ") + seconds + " s, and once its session was made again sent none within " + seconds + " s.";
+        what = std::string("MoonRay's render session was made again after it went silent, and the new session sent no frame within ") + seconds + " s.";
     } else {
-        what = std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
+        what = std::string("MoonRay's render session stopped answering: it was made again after it went silent, and the new session's progress held still for ") + seconds + " s.";
     }
 
     return loggedErrors.empty() ? what : what + "\nMoonRay logged:\n" + loggedErrors;
 }
 
 inline double
-realStatOf(const VtDictionary& stats,
+realStatOf(const PXR_NS::VtDictionary& stats,
            const char* key)
 {
-    const VtDictionary::const_iterator value = stats.find(key);
+    const PXR_NS::VtDictionary::const_iterator value = stats.find(key);
     if (value == stats.end()) {
         return -1.;
     }
@@ -123,7 +123,7 @@ realStatOf(const VtDictionary& stats,
 // engine queues up to a thousand per thread ahead of the shading: on a small image the count can
 // reach the whole frame's while most of it is still being shaded and sent.
 inline double
-moonRayPercentOf(const VtDictionary& stats)
+moonRayPercentOf(const PXR_NS::VtDictionary& stats)
 {
     return realStatOf(stats, "percentDone");
 }
@@ -131,7 +131,7 @@ moonRayPercentOf(const VtDictionary& stats)
 // Whether MoonRay's stats show a frame from its render process: hdMoonray's percentDone stays 0 until
 // the first one arrives.
 inline bool
-moonRayProgressed(const VtDictionary& stats)
+moonRayProgressed(const PXR_NS::VtDictionary& stats)
 {
     return moonRayPercentOf(stats) > 0.;
 }
@@ -152,7 +152,7 @@ public:
         _bounded = true;
     }
 
-    bool stalled(const VtDictionary& stats,
+    bool stalled(const PXR_NS::VtDictionary& stats,
                  std::chrono::steady_clock::time_point now)
     {
         if (!_known || (stats != _stats)) {
@@ -193,10 +193,10 @@ public:
         return _waitingForEngine;
     }
 
-    static bool annotated(const VtDictionary& stats,
+    static bool annotated(const PXR_NS::VtDictionary& stats,
                           const char* status)
     {
-        const VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
+        const PXR_NS::VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
 
         return (annotation != stats.end()) && annotation->second.IsHolding<std::string>() && (annotation->second.UncheckedGet<std::string>() == status);
     }
@@ -206,10 +206,75 @@ private:
     bool _framed = false;
     bool _waitingForEngine = false;
     bool _bounded = true;
-    VtDictionary _stats;
+    PXR_NS::VtDictionary _stats;
     std::chrono::steady_clock::time_point _since;
     std::chrono::milliseconds _bound = kDelegateStartupStall;
 };
+
+enum class StallVerdict {
+    Waiting,
+    Remake,
+    Fail,
+};
+
+/**
+ * A ProgressStall that allows one remake: the first stall asks for the engine to be made again,
+ * the next one before clearRemake() fails the render. One remake tells a session that went silent
+ * once from a render process that cannot start at all, and a second gains nothing but time.
+ * The caller resets the wait when its new engine is made; a render that ends, or one for new
+ * edits, clears the remake.
+ **/
+class RemakeOnceStall {
+public:
+    StallVerdict read(const PXR_NS::VtDictionary& stats,
+                      std::chrono::steady_clock::time_point now)
+    {
+        if (!_stall.stalled(stats, now)) {
+            return StallVerdict::Waiting;
+        }
+        if (_remade) {
+            return StallVerdict::Fail;
+        }
+        _remade = true;
+
+        return StallVerdict::Remake;
+    }
+
+    void reset()
+    {
+        _stall.reset();
+    }
+
+    void clearRemake()
+    {
+        _remade = false;
+    }
+
+    bool remade() const
+    {
+        return _remade;
+    }
+
+    bool framed() const
+    {
+        return _stall.framed();
+    }
+
+    std::chrono::milliseconds bound() const
+    {
+        return _stall.bound();
+    }
+
+    std::string failure(const std::string& loggedErrors) const
+    {
+        return delegateStallError(_stall.bound(), _stall.framed(), _stall.waitingForEngine(), loggedErrors);
+    }
+
+private:
+    ProgressStall _stall;
+    bool _remade = false;
+};
+} // namespace HydraStall
 
 NATRON_NAMESPACE_EXIT
 

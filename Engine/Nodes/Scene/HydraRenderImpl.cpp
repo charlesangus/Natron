@@ -160,6 +160,8 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
 
+using namespace HydraStall;
+
 namespace {
 // Storm renders a frame in passes until it converges; a rasterizer needs one.
 const int kMaxRenderPasses = 8;
@@ -4200,8 +4202,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         }
         UtilityShownPasses shown;
         bool partial = false;
-        ProgressStall stall;
-        bool stallRemade = false;
+        RemakeOnceStall stall;
         // What the stalled session logged, which its remaking drops with its log.
         std::vector<MoonRayAovs::Notice> stalledNotices;
         bool passRan = false;
@@ -4390,24 +4391,23 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     }
                 }
                 const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-                const bool stalled = watchStall && stall.stalled(stats, now);
+                const StallVerdict verdict = watchStall ? stall.read(stats, now) : StallVerdict::Waiting;
                 if (watchStall && stall.framed()) {
                     ++gMoonRayProgressReads;
                 }
-                if (stalled) {
-                    if (stallRemade) {
-                        // Handled as a broken session past the loop, once the engine is no longer
-                        // attached to the cancel.
-                        sessionFailure = delegateStallError(stall.bound(), stall.framed(), stall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get()));
-                        break;
-                    }
+                if (verdict == StallVerdict::Fail) {
+                    // Handled as a broken session past the loop, once the engine is no longer
+                    // attached to the cancel.
+                    sessionFailure = stall.failure(loggedErrorsOf(stalledNotices, log.get()));
+                    break;
+                }
+                if (verdict == StallVerdict::Remake) {
                     if (log) {
                         stalledNotices = log->notices();
                     }
                     if (!remakeEngine()) {
                         return nullptr;
                     }
-                    stallRemade = true;
                     stall.reset();
                     restartWatch.restartFresh();
                     restarted = now;
@@ -7681,8 +7681,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
     Clock::time_point stallSince = restartTime;
     // A MoonRay session whose progress holds still is made again once; until an edit, or the
     // render's end, a second silence fails it.
-    ProgressStall sessionStall;
-    bool sessionStallRemade = false;
+    RemakeOnceStall sessionStall;
     // A Cycles engine whose converged frame left out what was asked is made again once; until an
     // edit, or a frame that passes, a second such frame fails the render.
     bool mismatchRemade = false;
@@ -7731,7 +7730,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     }
                 }
                 failedRenderer.clear();
-                sessionStallRemade = false;
+                sessionStall.clearRemake();
                 mismatchRemade = false;
                 stalledNotices.clear();
             }
@@ -7946,7 +7945,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             pending = false;
             needRestart = true;
-            sessionStallRemade = false;
+            sessionStall.clearRemake();
             mismatchRemade = false;
             stalledNotices.clear();
         }
@@ -8234,16 +8233,15 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
         }
         if (!converged && MoonRayAovs::isMoonRay(engineRenderer)) {
-            const bool stalled = sessionStall.stalled(stats, now);
+            const StallVerdict verdict = sessionStall.read(stats, now);
             if (sessionStall.framed()) {
                 ++gMoonRayProgressReads;
             }
-            if (stalled) {
-                if (sessionStallRemade) {
-                    fail(lock, workingRenderer, delegateStallError(sessionStall.bound(), sessionStall.framed(), sessionStall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get())), workingEdits);
-                    continue;
-                }
-                sessionStallRemade = true;
+            if (verdict == StallVerdict::Fail) {
+                fail(lock, workingRenderer, sessionStall.failure(loggedErrorsOf(stalledNotices, log.get())), workingEdits);
+                continue;
+            }
+            if (verdict == StallVerdict::Remake) {
                 stalledNotices = log ? log->notices() : std::vector<MoonRayAovs::Notice>();
                 const bool lit = headlit;
                 lock.unlock();
@@ -8382,7 +8380,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         done = finished && publish;
         if (done) {
-            sessionStallRemade = false;
+            sessionStall.clearRemake();
             mismatchRemade = false;
             stalledNotices.clear();
         }

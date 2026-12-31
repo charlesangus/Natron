@@ -1238,6 +1238,47 @@ TEST(MtlxMoonRayBackend, HeightReadingOtherUvsThanItsTexcoordIsUnsupported)
         << describe(translation);
 }
 
+std::set<std::string>
+geompropHeightClasses()
+{
+    std::set<std::string> classes = heightClasses();
+    classes.insert("ND_geompropvalue_vector2");
+    return classes;
+}
+
+HdMaterialNetwork2
+heightOverGeomprop(const std::string& primvar)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addHeightImage(network);
+    addNode(network, "Uv", "ND_geompropvalue_vector2").parameters[TfToken("geomprop")] = VtValue(primvar);
+    addNode(network, "Height", "ND_heighttonormal_vector3");
+    addNode(network, "Bumps", "ND_normalmap_float");
+    connect(network, "Uv", "out", "Tex", "texcoord");
+    connect(network, "Uv", "out", "Height", "texcoord");
+    connect(network, "Pick", "out", "Height", "in");
+    connect(network, "Height", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Surface", "normal");
+    return network;
+}
+
+TEST(MtlxMoonRayBackend, HeightOverTheStPrimvarIsTheTexcoordUvSet)
+{
+    HdMaterialNetwork2 network = heightOverGeomprop("st");
+    const MtlxTranslation translation = translateWith(network, geompropHeightClasses());
+
+    EXPECT_TRUE(translation.translated()) << describe(translation);
+}
+
+TEST(MtlxMoonRayBackend, HeightOverAnotherVector2PrimvarIsUnsupported)
+{
+    HdMaterialNetwork2 network = heightOverGeomprop("bumpiness");
+    const MtlxTranslation translation = translateWith(network, geompropHeightClasses());
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(hasDetail(translation, kMtlxMoonRayHeightFromUVs)) << describe(translation);
+}
+
 TEST(MtlxMoonRayBackend, NormalMapScaleFoldsIntoTheHeightSlope)
 {
     HdMaterialNetwork2 network = surfaceNetwork();

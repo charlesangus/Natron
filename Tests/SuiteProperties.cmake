@@ -341,14 +341,39 @@ function(_natron_set_timeout_and_env suite timeout)
     set_tests_properties(${suite} PROPERTIES TIMEOUT ${timeout} ENVIRONMENT_MODIFICATION "${_entries}")
 endfunction()
 
+# A MoonRay session that never frames must fail with its stall error, not be killed by ctest: one
+# engine remake plus the failure then fits well inside the 300 s timeout. Cases that need a longer
+# or shorter bound pin their own with ScopedEnv. The first four run MoonRay cases without MoonRay in
+# the suite's name. ctest's own add_test() leaves nothing get_property() can read back, so the
+# entries go in the one call that sets each suite's ENVIRONMENT_MODIFICATION, after its timeout's.
+set(_natron_moonray_stall_env "NATRON_DELEGATE_STARTUP_STALL_S=set:60" "NATRON_DELEGATE_ENGINE_STALL_S=set:30")
+_natron_registered_suites(_natron_moonray_suites ProgressiveRenderTest DelegateLightLevels CyclesLightLevels MtlxCoverage)
+foreach(_suite IN LISTS NATRON_GTEST_SUITE_TESTS)
+    if(_suite MATCHES "MoonRay")
+        list(APPEND _natron_moonray_suites ${_suite})
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES _natron_moonray_suites)
+
+set(_natron_long_set "")
 set(_natron_i 0)
 foreach(_suite IN LISTS _natron_long_suites)
     _natron_registered_suites(_natron_found ${_suite})
     if(_natron_found)
         list(GET _natron_long_timeouts ${_natron_i} _timeout)
-        _natron_set_timeout_and_env(${_suite} ${_timeout})
+        if(_suite IN_LIST _natron_moonray_suites)
+            _natron_set_timeout_and_env(${_suite} ${_timeout} ${_natron_moonray_stall_env})
+        else()
+            _natron_set_timeout_and_env(${_suite} ${_timeout})
+        endif()
+        list(APPEND _natron_long_set ${_suite})
     endif()
     math(EXPR _natron_i "${_natron_i} + 1")
+endforeach()
+foreach(_suite IN LISTS _natron_moonray_suites)
+    if(NOT _suite IN_LIST _natron_long_set)
+        _natron_set_timeout_and_env(${_suite} ${NATRON_TEST_DEFAULT_TIMEOUT_S} ${_natron_moonray_stall_env})
+    endif()
 endforeach()
 
 # Sends the renderer probe down the probe-context path NVIDIA drivers take even under Mesa. The
@@ -488,25 +513,3 @@ if(NATRON_CYCLES_BUNDLED)
         endif()
     endforeach()
 endif()
-
-# A MoonRay session that never frames must fail with its stall error, not be killed by ctest: one
-# engine remake plus the failure then fits well inside the 300 s timeout. Cases that need a longer
-# or shorter bound pin their own with ScopedEnv. This comes after every other ENVIRONMENT_MODIFICATION
-# set above, since each of those replaces the property, and the suites below are matched by name
-# because some of them run MoonRay cases without it being in the suite's name.
-set(_natron_moonray_suites ProgressiveRenderTest DelegateLightLevels CyclesLightLevels MtlxCoverage)
-foreach(_suite IN LISTS NATRON_GTEST_SUITE_TESTS)
-    if(_suite MATCHES "MoonRay")
-        list(APPEND _natron_moonray_suites ${_suite})
-    endif()
-endforeach()
-list(REMOVE_DUPLICATES _natron_moonray_suites)
-foreach(_suite IN LISTS _natron_moonray_suites)
-    if(_suite IN_LIST NATRON_GTEST_SUITE_TESTS)
-        get_property(_natron_env_mods TEST ${_suite} PROPERTY ENVIRONMENT_MODIFICATION)
-        list(APPEND _natron_env_mods
-            "NATRON_DELEGATE_STARTUP_STALL_S=set:60"
-            "NATRON_DELEGATE_ENGINE_STALL_S=set:30")
-        set_tests_properties(${_suite} PROPERTIES ENVIRONMENT_MODIFICATION "${_natron_env_mods}")
-    endif()
-endforeach()

@@ -150,6 +150,8 @@
 #include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -274,6 +276,7 @@
 #include "Gui/SelectionEngine.h"
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/WindowPresentPace.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -319,6 +322,9 @@ const int kScopedDrawBusyMs = 15;
 const std::chrono::milliseconds kFenceWatchInterval(1);
 // The longest a render thread job that has waited for the stage lock gives way to a compose.
 const std::chrono::milliseconds kComposeYieldLimit(50);
+// The longest a Storm frame on a software rasterizer waits for the window repaints queued before it.
+// About one repaint and swap of the main window there, and short next to the frame itself.
+const std::chrono::milliseconds kWindowPresentPaceLimit(30);
 // The longest a frame waits after the compose that asked for it for that compose's swap, which a
 // window not shown on screen never does.
 const int kFrameStartFallbackMs = 50;
@@ -9180,12 +9186,22 @@ void
 SceneViewportRenderer::stopBackgroundFrame()
 {
     ++_imp->backgroundStops;
+    WindowPresentPace::wake();
 }
 
 void
 SceneViewportRenderer::cancelBackgroundFrame()
 {
     ++_imp->backgroundCancels;
+    WindowPresentPace::wake();
+}
+
+bool
+SceneViewportRenderer::isBackgroundFrameCalledOff() const
+{
+    const Implementation::BackgroundFrame& frame = _imp->backgroundFrame;
+
+    return (_imp->backgroundCancels != frame.cancels) || (_imp->backgroundStops != frame.stops) || (_imp->exclusiveWaiting > 0);
 }
 
 bool
@@ -17107,6 +17123,7 @@ struct SceneViewport::Implementation {
         bool quit = false;
         // Jobs posted and not yet over, the one running included.
         std::atomic<int> outstanding { 0 };
+        std::atomic<bool> stopping { false };
         // Under mutex.
         SceneRenderPaintGate paintGate;
         // When a compose first kept the job running from starting. Render thread.
@@ -17317,11 +17334,14 @@ struct SceneViewport::Implementation {
             if (!thread.joinable()) {
                 return;
             }
+            stopping = true;
+            WindowPresentPace::wake();
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 quit = true;
             }
             changed.notify_one();
+            const WindowPresentPace::MainThreadBlocked blocked;
             thread.join();
         }
     };
@@ -17661,6 +17681,8 @@ struct SceneViewport::Implementation {
     // The frame running renders no pass, so work queued behind it waits no longer than a grade and
     // the selection pass.
     bool backgroundFrameTintOnly = false;
+    // Every frame's wait for the windows on software GL, for a test that times seeks to tell it from the frame's own cost.
+    double paceWaitMs = 0.;
     // Draw changes posted to the render thread and not yet taken in there.
     int drawJobsQueued = 0;
     // A renderer switch posted to the render thread, whose engine it drops, has not come back. The
@@ -17775,6 +17797,8 @@ struct SceneViewport::Implementation {
         std::mutex doneMutex;
         std::condition_variable doneChanged;
         bool done = false;
+
+        const WindowPresentPace::MainThreadBlocked blocked;
 
         // The main thread paints nothing while it waits, so the paints need no hold.
         renderLoop->post([&]() {
@@ -18752,6 +18776,14 @@ SceneViewport::SceneViewport(QWidget* parent)
 
             return imp->quit || imp->hasPending;
         };
+        const std::function<bool()> quitting = [imp]() {
+            std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+            return imp->quit;
+        };
+        // The lens maps of the projections the stage resolved at the last sync, which only its
+        // composition finds.
+        LiveTextureSourceList lensMaps;
         for (;;) {
             ScenePayload payload;
             U64 serial = 0;
@@ -18795,29 +18827,69 @@ SceneViewport::SceneViewport(QWidget* parent)
                 std::string error;
                 bool ok;
                 imp->renderer.setSyncEvaluatedFor(loadSet, reach);
-                if (liveTextures.empty()) {
+                const bool hasLiveTextures = !liveTextures.empty();
+                const std::function<bool()> superseded = [imp, &payload]() {
+                    std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+                    return imp->quit || (imp->hasPending && !imp->pending.isSameStack(payload));
+                };
+                // A prepare waiting for a pinned node would otherwise hold back every newer
+                // request and quit, which make this one stale.
+                bool stale = false;
+                const std::function<bool()> imagesAborted = [&newerRequest, &stale]() {
+                    stale = stale || newerRequest();
+
+                    return stale;
+                };
+                // The plates and the lens maps together, as a prepare holds only its own textures
+                // for the frame on screen. A stage that keeps its projections, as at a new frame,
+                // finds their maps before it draws them. A map that has to be loaded again is given
+                // up for a newer scene, and with the plates once they are.
+                LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, hasLiveTextures ? imagesAborted : quitting, [&stale, &superseded]() { return stale || superseded(); });
+                if (stale) {
+                    std::lock_guard<std::mutex> lock(imp->queueMutex);
+                    if ((framingId != 0) && (imp->pendingFramingId == 0)) {
+                        imp->pendingFramingId = framingId;
+                        imp->pendingFramingSelection.swap(framingSelection);
+                    }
+                    imp->pendingPivot = imp->pendingPivot || pivot;
+                    continue;
+                }
+                if (!hasLiveTextures) {
                     ok = imp->renderer.syncScene(payload, &error, serial);
                 } else {
-                    // A prepare waiting for a pinned node would otherwise hold back every newer
-                    // request and quit, which make this one stale.
-                    bool superseded = false;
-                    LiveTextureStore::instance().prepare(liveTextures, frame, [&newerRequest, &superseded]() {
-                        superseded = superseded || newerRequest();
-
-                        return superseded;
-                    });
-                    liveTextures.clear();
-                    if (superseded) {
-                        std::lock_guard<std::mutex> lock(imp->queueMutex);
-                        if ((framingId != 0) && (imp->pendingFramingId == 0)) {
-                            imp->pendingFramingId = framingId;
-                            imp->pendingFramingSelection.swap(framingSelection);
-                        }
-                        imp->pendingPivot = imp->pendingPivot || pivot;
-                        continue;
-                    }
                     ok = imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial);
                 }
+                lensMaps.clear();
+                std::vector<SceneLensMaps::Request> pendingLensMaps;
+                const std::function<void()> readLensMaps = [&]() {
+                    imp->renderer.readStage([&lensMaps, &pendingLensMaps](const SceneStage* stage) {
+                        if (stage) {
+                            lensMaps = stage->getProjectionLensMaps();
+                            pendingLensMaps = stage->getPendingLensMaps();
+                        }
+                    });
+                };
+                if (ok) {
+                    readLensMaps();
+                }
+                // Loaded here, where nothing of the stage is held and paints go on, then the same
+                // scene is synced again for its projections to find them. A newer scene cancels the
+                // load at once; the same scene at another frame only between two maps, or playback
+                // would cancel a load longer than a frame for ever.
+                if (!pendingLensMaps.empty() && SceneLensMapBake::loadMapsNearestLast(pendingLensMaps, frame, superseded, newerRequest)) {
+                    imp->renderer.setSyncEvaluatedFor(loadSet, reach);
+                    ok = hasLiveTextures ? imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial) : imp->renderer.syncScene(payload, &error, serial);
+                    if (ok) {
+                        readLensMaps();
+                    }
+                }
+                // Outside the stage's lock, before the view hears of the sync, with the plates
+                // again so they stay held beside the maps.
+                if (!lensMaps.empty()) {
+                    LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, quitting, superseded);
+                }
+                liveTextures.clear();
                 const QString qerror = QString::fromStdString(error);
                 // The first framing lands with the sync, so the first frame drawn is framed.
                 const SceneViewportRenderer::FrameBounds bounds = (!ok || imp->renderer.isFramed()) ? SceneViewportRenderer::FrameBounds() : imp->renderer.computeFrameBounds(std::vector<std::string>(), imp->renderer.getTimeCode());
@@ -19808,6 +19880,22 @@ epochMs()
 {
     return std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
+
+// Whether the viewer whose tab holds view is playing. Main thread.
+bool
+viewerIsPlaying(const QWidget* view)
+{
+    for (const QWidget* w = view->parentWidget(); w; w = w->parentWidget()) {
+        if (const ViewerTab* tab = dynamic_cast<const ViewerTab*>(w)) {
+            const ViewerInstance* viewer = tab->getInternalNode();
+            const RenderEnginePtr engine = viewer ? viewer->getRenderEngine() : RenderEnginePtr();
+
+            return engine && engine->isDoingSequentialRender();
+        }
+    }
+
+    return false;
+}
 } // anonymous namespace
 
 void
@@ -19859,8 +19947,15 @@ SceneViewport::startBackgroundFrame()
     frame.tintOnly = _imp->backgroundFrameTintOnly;
     _imp->runningFrameView = frame.view;
     _imp->runningFrameStopped = false;
+    const bool paced = WindowPresentPace::isEnabled() && WindowPresentPace::framePaces(frame.tintOnly, viewerIsPlaying(this));
     Implementation::RenderLoop* loop = _imp->renderLoop.get();
-    _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame]() {
+    _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame, paced]() {
+        double paceWaitMs = 0.;
+        if (paced) {
+            const std::chrono::steady_clock::time_point paceStart = std::chrono::steady_clock::now();
+            WindowPresentPace::awaitWindows(kWindowPresentPaceLimit, [imp, loop]() { return loop->stopping.load() || imp->renderer.isBackgroundFrameCalledOff(); });
+            paceWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - paceStart).count();
+        }
         const double startMs = epochMs();
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         const unsigned long long loadEditsBefore = imp->renderer.getDrawFilterStats().absorbedLoadEdits;
@@ -19890,10 +19985,12 @@ SceneViewport::startBackgroundFrame()
         finished.tookInLoad = (finishedStats.absorbedLoadEdits != loadEditsBefore);
         finished.live = imp->renderer.getLiveStamp();
         finished.budgetBoxes = imp->renderer.getRenderedBudgetBoxes();
-        const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart]() {
+        const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart, paceWaitMs]() {
             if (rendered) {
                 publishStormFrame(this, startMs, costMs, passes, fillCompleteAtStart);
             }
+            _imp->paceWaitMs += paceWaitMs;
+            setProperty("natronScenePaceWaitMs", _imp->paceWaitMs);
             const bool shown = fence && (generation == _imp->renderContextGeneration) && _imp->usesRenderThread;
             if (shown) {
                 Implementation::PresentFrame submitted = finished;

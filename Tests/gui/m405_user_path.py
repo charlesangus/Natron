@@ -181,7 +181,7 @@ try:
         require(stage is not None, "the probe flattens the ParticleSolverEnd to a stage at frame %d" % frame)
         for prim in stage.Traverse():
             if prim.IsA(UsdGeom.Points):
-                return len(UsdGeom.Points(prim).GetPointsAttr().Get() or [])
+                return len(UsdGeom.Points(prim).GetPointsAttr().Get(Usd.TimeCode(frame)) or [])
         return 0
 
     def steps():

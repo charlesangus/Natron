@@ -116,6 +116,24 @@ MapImageConstPtr fetch(const EffectInstancePtr& owner,
                        const std::vector<Channel>& channels,
                        OverlayPointMap::Result* result);
 
+// Loads something the owner's overlay maps through; null when it cannot, or once aborted returns
+// true.
+typedef std::function<std::shared_ptr<const void>(const std::function<bool()>& aborted)> Work;
+
+/**
+ * @brief Runs work for owner as fetch() runs a render: off the calling thread, one at a time per
+ * slot, a positive number or 0 of the owner's choosing, and only once for key, which names what it
+ * loads. ePending while work is queued or running, after which the owner's node emits
+ * overlayMapChanged; eMapped with what it gave in *loaded, kept here only for the first call that
+ * takes it, and for later ones as long as something holds it; eUnmappable when it failed or was
+ * dropped a short while ago, or on the conditions of fetch(). Past that while it is run again.
+ **/
+OverlayPointMap::Result load(const EffectInstancePtr& owner,
+                             int slot,
+                             const std::string& key,
+                             const Work& work,
+                             std::shared_ptr<const void>* loaded);
+
 /**
  * @brief Aborts the fetches owned by effect or rendering it and drops their maps. With wait, blocks
  * until the aborted renders have returned.

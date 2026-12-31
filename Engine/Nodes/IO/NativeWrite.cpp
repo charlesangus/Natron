@@ -53,6 +53,7 @@
 
 #include <QCoreApplication>
 #include <QObject>
+#include <QThread>
 #include <QThreadPool>
 
 #include <ofxImageEffect.h>
@@ -2261,6 +2262,41 @@ NativeWrite::markNodeHashDirty()
 }
 
 void
+NativeWrite::reloadWrittenFiles()
+{
+    const KnobOutputFilePtr filename = _filename.lock();
+    const std::string pattern = filename ? filename->getResolvedPattern() : std::string();
+    if (!pattern.empty()) {
+        FileStampRegistry::instance().invalidate(pattern);
+        KnobFile::reloadNodesReadingFiles(std::vector<std::string>(1, pattern), this);
+    }
+    purgeCaches();
+    markNodeHashDirty();
+    scheduleReadBackStatusRefresh();
+    clearPersistentMessage(false);
+}
+
+void
+NativeWrite::refreshStaleWrittenFiles()
+{
+    if (!qApp || (QThread::currentThread() != qApp->thread()) || isDoingSequentialRender() || !servesDownstream()) {
+        return;
+    }
+    const AppInstancePtr app = getApp();
+    if (!app || app->isReplayingUndo() || !app->getProject() || app->getProject()->isLoadingProject()) {
+        return;
+    }
+    const KnobOutputFilePtr filename = _filename.lock();
+    const std::string pattern = filename ? filename->getResolvedPattern() : std::string();
+    if (pattern.empty() || !FileStampRegistry::instance().isRecordedAndStale(pattern)) {
+        return;
+    }
+    // A reload waits for the renders reading the files, and those may need the Python lock.
+    PythonUnlockedWhileWaiting unlocked;
+    reloadWrittenFiles();
+}
+
+void
 NativeWrite::onSequenceRenderFinished()
 {
     // Also while read back is off: what was cached while it was on no longer matches the files.
@@ -2391,21 +2427,15 @@ NativeWrite::knobChanged(KnobI* k,
     if (readBack && (k == readBack.get())) {
         refreshReadBackState();
         clearPersistentMessage(false);
+        if (reason != eValueChangedReasonRestoreDefault) {
+            refreshStaleWrittenFiles();
+        }
 
         return true;
     }
     const KnobButtonPtr reload = _reload.lock();
     if (reload && (k == reload.get())) {
-        const KnobOutputFilePtr filename = _filename.lock();
-        const std::string pattern = filename ? filename->getResolvedPattern() : std::string();
-        if (!pattern.empty()) {
-            FileStampRegistry::instance().invalidate(pattern);
-            KnobFile::reloadNodesReadingFiles(std::vector<std::string>(1, pattern), this);
-        }
-        purgeCaches();
-        markNodeHashDirty();
-        scheduleReadBackStatusRefresh();
-        clearPersistentMessage(false);
+        reloadWrittenFiles();
 
         return true;
     }
@@ -2429,6 +2459,7 @@ NativeWrite::knobChanged(KnobI* k,
         if (path.empty() || !rejectUnsupportedFormat(path)) {
             clearPersistentMessage(false);
         }
+        refreshStaleWrittenFiles();
 
         return true;
     }

@@ -758,7 +758,7 @@ TEST_P(USDWriteAnimatedGeometryTest, AGeometryLayerNoNodeSamplesAnyMoreFailsTheW
     ExportSettings settings = exportSettings(file, 1, 3);
     UsdExport::ExportReport report;
     EXPECT_FALSE(UsdExport::sampleSessionLayers(scene, &settings, &report));
-    EXPECT_FALSE(report.cancelled);
+    EXPECT_FALSE(report.aborted);
     EXPECT_TRUE(report.error.contains(QString::fromStdString(geometryLayer))) << report.error.toStdString();
     EXPECT_TRUE(report.error.contains(QString::fromUtf8("no node serves it any more"))) << report.error.toStdString();
     EXPECT_TRUE(settings.sessionLayerSamples.empty());
@@ -895,7 +895,7 @@ TEST_P(USDWriteAnimatedGeometryTest, AnAbortWhileSamplingKeepsTheOldFile)
     }));
     GeoToUSD::setFrameGatheredHookForTests(std::function<void(double)>());
     EXPECT_TRUE(aborted.load());
-    EXPECT_TRUE(report.cancelled);
+    EXPECT_TRUE(report.aborted);
     EXPECT_TRUE(report.error.isEmpty()) << report.error.toStdString();
     EXPECT_TRUE(settings.sessionLayerSamples.empty());
 

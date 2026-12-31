@@ -300,6 +300,9 @@ protected:
      * its test instead of reaching the ctest timeout; zero disables the deadline. One that does not return from
      * the abort within a further deadline of its own ends the process, since the render thread still refers to this
      * frame's locals.
+     * With `actionReady`, the action instead runs at the first reported frame from kActionFrame up to, but not
+     * including, kLastFrame for which it returns true, and never runs if there is none. It is called on the scheduler
+     * thread.
      * With `peakFramesInFlight`, it receives the most frames the engine had in flight at once while the render ran.
      * Returns the render's exit code, or -1 if it never reported one.
      **/
@@ -307,7 +310,8 @@ protected:
                                 ActionThreadEnum actionThread,
                                 bool* actionRan,
                                 std::chrono::milliseconds deadline = kDefaultRenderDeadline,
-                                int* peakFramesInFlight = NULL)
+                                int* peakFramesInFlight = NULL,
+                                const std::function<bool()>& actionReady = std::function<bool()>())
     {
         *actionRan = false;
         if (peakFramesInFlight) {
@@ -345,7 +349,14 @@ protected:
         const auto runActionAtFrame = [&](int time, double /*progress*/) {
             samplePeak();
             lastReportedFrame = time;
-            if ((time != kActionFrame) || ran.exchange(true)) {
+            if (actionReady) {
+                if ((time < kActionFrame) || (time >= kLastFrame) || !actionReady()) {
+                    return;
+                }
+            } else if (time != kActionFrame) {
+                return;
+            }
+            if (ran.exchange(true)) {
                 return;
             }
             if (actionThread == eActionThreadOwn) {
@@ -998,9 +1009,11 @@ TEST_F(RenderIsolation, LoweringParallelRendersMidRenderFinishes)
         capSeenByAction = appPTR->getCurrentSettings()->getNumberOfParallelRenders();
     };
     bool actionRan = false;
-    const int finishedCode = renderWithActionAtFrame(lowerCap, eActionThreadOwn, &actionRan);
+    // Frames render fast enough that a fixed frame often has no second frame in flight yet.
+    const std::function<bool()> secondFrameInFlight = [engine]() { return engine->getNFramesInFlight() > 1; };
+    const int finishedCode = renderWithActionAtFrame(lowerCap, eActionThreadOwn, &actionRan, kDefaultRenderDeadline, NULL, secondFrameInFlight);
 
-    ASSERT_TRUE(actionRan) << "frame " << kActionFrame << " was never reported";
+    ASSERT_TRUE(actionRan) << "no frame from " << kActionFrame << " to " << (kLastFrame - 1) << " was reported with more than one frame in flight";
     EXPECT_GT(framesSeenByAction.load(), 1) << "only " << framesSeenByAction.load() << " frame(s) in flight when the cap was lowered, so the cap was never above what was running";
     EXPECT_EQ(1, capSeenByAction.load()) << "the Settings write was refused mid-render";
     EXPECT_EQ(0, finishedCode);

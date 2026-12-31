@@ -338,3 +338,12 @@ TEST_F(StormTranslucentIdsTest, AnOpaqueSceneMakesNoPrivateDepthBuffer)
     ASSERT_TRUE(renderPlanes(graph.render, true, &translucent));
     EXPECT_LT(before, StormIdTasks::getDepthBufferAddCount());
 }
+
+// Through a barrel lens the card shows the plate LensDistortion undistorts.
+TEST_F(StormTranslucentIdsTest, Project3DUndoesTheLens)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    expectALensUndoesTheDistortion(kStormMaxToleranceCycles);
+}

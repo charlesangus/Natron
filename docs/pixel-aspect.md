@@ -42,9 +42,14 @@ The user chose Option A (2026-12-16). Option B was declined. The model now in fo
   `recordResampleGpu`) reads the source at the source clip's pixel aspect ratio, for both the matrix
   form and the offset form with `kClipsSourceToRoI`.
 
-Unchanged and filed as a follow-up: `transformInputRois` (T1), which still uses the node's own ratio
-on both sides of a concatenated matrix, and the identity-split RoD intersection (RR7). Rows the fix
-changed are marked **Done** in the audit below; every other row describes code the fix left alone.
+`transformInputRois` (T1) now takes the input clip's ratio on the consumer side of a concatenated
+matrix and the chain source's ratio on the other (M910 - Input RoI Pixel Aspect). The region it leaves
+is in the source's own canonical coordinates, so the request pass, the render action's prefetch and
+getImage read a source that a concatenation reroutes to at the source's own ratio, not at the
+consumer's clip ratio (T2, P2, G1), and the consumer's own matrix starts from its clip's ratio because
+the concatenated matrix already ends there (N1). The identity-split
+RoD intersection (RR7) is correct as it stands. Rows the fix changed are marked **Done** in the audit
+below; every other row describes code the fix left alone.
 
 ## Spaces
 
@@ -108,7 +113,7 @@ digest, keys.md:20 and :113).
 
 | # | Site | Pixel aspect | Maps | Purpose | Removing it changes pixels? |
 | --- | --- | --- | --- | --- | --- |
-| G1 | :2269 | this node's clip, `par(inputNb)` (forced to output for a single-ratio node) | — | the `par` the rest of getImage uses | — |
+| G1 | :2269 | this node's clip, `par(inputNb)` (forced to output for a single-ratio node); the source's own when a concatenated transform redirects the fetch | — | the `par` the rest of getImage uses | — |
 | G2 | :2282 | clip | consumer canonical RoI → pixels | `pixelRoI`, returned as `*roiPixel`: the region the caller is told it may read | Yes. **Disagrees with G4** when clip ≠ input's own. **Done**: in a planned render `pixelRoI` is the planned pixel RoI of the input, made at this clip's ratio; outside a plan the input's RoD converts at the input's own ratio and any other region at the clip's |
 | G3 | :2292 | clip | — | roto stroke image during painting | Yes (roto) |
 | G4 | :2391-2392 | input's own `par(-1)` | consumer canonical RoI → input pixels | `inputPixelRoI`: the region the input is rendered for and the frame store is asked for (added by M300) | Yes. **Disagrees with G2**. **Done**: `inputPixelRoI` is `pixelRoI`, so G2 and G4 agree |
@@ -130,15 +135,15 @@ digest, keys.md:20 and :113).
 
 | # | Site | Pixel aspect | Maps | Purpose | Removing it changes pixels? |
 | --- | --- | --- | --- | --- | --- |
-| T1 | Engine/EffectInstance.cpp:3403-3405 `transformInputRois` | node's own, both sides | canonical ↔ pixel around a pixel-space matrix | moves an input RoI through a concatenated transform | Yes. For a node with several clip ratios the input side should be the input's; suspect, not the reported bug. Unchanged by the fix; filed as a follow-up |
-| T2 | Engine/ParallelRenderArgs.cpp:1101, :1276 | node's own | — | passes T1's `par` from the request pass | as T1 |
+| T1 | Engine/EffectInstance.cpp `transformInputRois` | input clip's to pixels, chain source's back | canonical ↔ pixel around a pixel-space matrix | moves an input RoI through a concatenated transform | Yes. **Done** (M910 - Input RoI Pixel Aspect): the matrix maps the source's pixels to the input clip's, which differ when a node of the chain changes the ratio or the consumer has several clip ratios; tested by PixelAspectMultiRatioTest |
+| T2 | Engine/ParallelRenderArgs.cpp request pass | source's own for a rerouted input | T1's region → source pixels | calls T1, then plans the chain's source | Yes. **Done** (M910 - Input RoI Pixel Aspect): T1 reads the ratios from the metadata, so the request pass passes none; the source a concatenation reroutes to is planned at its own ratio, since T1 leaves its region in the source's canonical coordinates. At the consumer's clip ratio it was planned for the wrong columns whenever a node of the chain changed the ratio |
 
 ### Request pass and scheduler
 
 | # | Site | Pixel aspect | Maps | Purpose | Removing it changes pixels? |
 | --- | --- | --- | --- | --- | --- |
 | P1 | Engine/ParallelRenderArgs.cpp:1144 | node's own | render window → pixels | identity region | Yes |
-| P2 | Engine/ParallelRenderArgs.cpp:474, :500 | input's own | planned canonical RoI → input pixels | input pre-render region in the render action's prefetch | Yes; same choice as G4. **Done**: the planned pixel RoI; outside a plan the region converts at the consumer's clip ratio |
+| P2 | Engine/ParallelRenderArgs.cpp:474, :500 | input's own | planned canonical RoI → input pixels | input pre-render region in the render action's prefetch | Yes; same choice as G4. **Done**: the planned pixel RoI; outside a plan the region converts at the consumer's clip ratio, or at the source's own for a rerouted input (M910 - Input RoI Pixel Aspect) |
 | S1 | Engine/RenderScheduler.cpp:772-774 | node's own | merged canonical `finalRoi` → pixels | the pixel region a task renders: every consumer's canonical request, merged, then converted once at the producer's ratio | Yes. This is where a single-ratio consumer's request lands in the wrong columns. **Done**: the task renders the planned level-0 pixel RoI (`finalPixelRoI`), enclosed at its level; there is no canonical final RoI any more |
 | S2 | Engine/RenderScheduler.cpp:790-792 | node's own | RoD → pixels | task RoD and size estimate | Yes |
 | S3 | Engine/RenderScheduler.cpp:1548 | finer device image's | RoD → pixels | reuses a finer device image | Yes |
@@ -156,7 +161,7 @@ digest, keys.md:20 and :113).
 | RR4 | :934, :966 | own | level ↔ 0 | full-scale RoI | Round trip |
 | RR5 | :976 | own | pixel RoI → canonical | canonical RoI of the render | Yes |
 | RR6 | :1310 | own | paint stroke bbox → pixels | stroke clearing | Yes |
-| RR7 | :1483 | own | intersection of the inputs' canonical RoDs → pixels | identity-split optimisation | Yes; inputs' RoDs at this node's ratio. Unchanged by the fix; filed as a follow-up |
+| RR7 | :1483 | own | intersection of the inputs' canonical RoDs → pixels | identity-split optimisation | Yes. Correct: the intersection is canonical and the split rectangles are in this node's pixels, so this node's ratio is the right one. Runs only during a paint stroke, which no node with several clip ratios takes part in |
 | RR8 | :1581 | own | rect → canonical | render window handed to `renderInputImagesForRoI` and the RoI action | Yes |
 | RR9 | :1658 (→ EffectInstance.cpp:3311-3347) | own | — | `allocateImageLayer` label; bounds are passed in | Label |
 | RR10 | :1679-1684 | own; cached image's | RoD → pixels | downscale of a cached full-scale image | Yes |
@@ -202,7 +207,7 @@ digest, keys.md:20 and :113).
 
 | # | Site | Pixel aspect | Maps | Purpose | Removing it changes pixels? |
 | --- | --- | --- | --- | --- | --- |
-| N1 | :363, :716, :802 | clip `par(sourceInput)` and output | canonical matrix → source pixels → output pixels | matrix-form sampling, its RoI and the matrix handed for concatenation | Yes. Reads input pixels at clip-ratio positions, like G2 |
+| N1 | :363, :716, :802 | clip `par(sourceInput)` and output | canonical matrix → source pixels → output pixels | matrix-form sampling, its RoI and the matrix handed for concatenation | Yes. Reads input pixels at clip-ratio positions, like G2. With a concatenated input matrix the CPU path builds this node's own matrix from the clip's ratio, not the fetched source image's, as the input matrix maps the source's pixels to the clip's (M910 - Input RoI Pixel Aspect) |
 | N2 | :480, :535 | via G2 | — | CPU offset form: `readable = srcBounds ∩ srcRoI`, `srcRoI` = G2 | the clip that makes the bug visible |
 | N3 | :927 | input's own | source RoD → pixels | GPU: valid part of the source buffer | Yes |
 | N4 | :936 | clip | source canonical RoI → pixels | GPU offset form `clipSourceToRoI`, mirroring N2 | Yes; this is the GPU contract below |

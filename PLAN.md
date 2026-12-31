@@ -1205,7 +1205,7 @@ future core work has solid ground to build on.
 | M1134 | Faster Stills Thumbnails | done | M1130 | natron-executor-3 |  |  |  | [M1134-faster-stills-thumbnails.md](PLAN/MILESTONES/M1134-faster-stills-thumbnails.md) |
 | M1133 | Anchor UAT Round 2 Fixes | done | - | natron-executor-2 | E31 | F53 |  | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
 | M1135 | Vector Node Icon Drawing | done | - | natron-executor-3 | E10 | F69 |  | [M1135-vector-node-icon-drawing.md](PLAN/MILESTONES/M1135-vector-node-icon-drawing.md) |
-| M1136 | Icon Accent Style | doing | M1135 | natron-executor-3 | E10 | F69 | response | [M1136-icon-accent-style.md](PLAN/MILESTONES/M1136-icon-accent-style.md) |
+| M1136 | Icon Accent Style | doing | M1135 | natron-executor-3 | E10 | F69 |  | [M1136-icon-accent-style.md](PLAN/MILESTONES/M1136-icon-accent-style.md) |
 | M1137 | Image Node Icons Redrawn | todo | M1136 |  | E10 | F69 |  | [M1137-image-node-icons-redrawn.md](PLAN/MILESTONES/M1137-image-node-icons-redrawn.md) |
 | M1138 | USD And Built-In Icons Redrawn | todo | M1137, M825, M896 |  | E10 | F69 |  | [M1138-usd-and-built-in-icons-redrawn.md](PLAN/MILESTONES/M1138-usd-and-built-in-icons-redrawn.md) |
 | M1139 | Lookdev Stage Toolset | todo | - |  | E22 | F70 |  | [M1139-lookdev-stage-toolset.md](PLAN/MILESTONES/M1139-lookdev-stage-toolset.md) |
@@ -1392,7 +1392,6 @@ future core work has solid ground to build on.
 | F71 | MaterialX Closures And Bumps | open | natron-executor-5 |  | feature/f71-materialx-closures-and-bumps | Render production MaterialX built from BSDFs and height-driven bumps, such as Blender exports, in Cycles and MoonRay without the magenta fallback, accepted in one UAT on the Tantive IV. |
 
 # Open questions
-- M1136 - Icon Accent Style: approve the 14-icon sample sheet (sent in chat 2026-12-31; build/m1136-sheet/). Open calls: ColorWheel gets accents though the guide names no generators; ScreenKeyer keeps its person-on-screen design with a green frame; lines in the theme text colour almost vanish on light node colours (default grey, Draw, Views) and disabled icons nearly vanish on mid-tone colours (natron-executor-3)
 
 - **M388 - Docs Site Scaffold (natron-executor-3, 2026-12-30):** does the widened UI Tour (sent as rendered sections) meet the second-round feedback, and should the node-graph shots be cropped to the graph pane? On approval the PM merges main, marks PR #684 ready and merges.
 

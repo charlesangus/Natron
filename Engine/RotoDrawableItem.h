@@ -85,6 +85,13 @@ public:
 
     void refreshNodesConnections();
 
+    /**
+     * @brief The drawable that renders just before this one: the next drawable below it in its
+     * layer, else the one below its layer in the parent layer, and so on up to the paint tree
+     * root. Layers below the item at the same level are stepped over, not descended into.
+     **/
+    RotoDrawableItem* findPreviousInHierarchy();
+
     virtual void clone(const RotoItem*  other) OVERRIDE;
 
     void toSerialization(Serialization::RotoDrawableItemSerialization* serialization) const;
@@ -285,10 +292,6 @@ protected:
     virtual void appendLiveContentHash(ContentHasher& h) const OVERRIDE;
 
 private:
-
-
-    RotoDrawableItem* findPreviousInHierarchy();
-
     void serializeKnobs(std::list<Serialization::KnobSerialization>* knobs) const;
 
     /**

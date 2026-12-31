@@ -289,7 +289,7 @@ RotoCurveContext::addLayerInternal(bool declarePython,
 
         QMutexLocker l(&_imp->rotoContextMutex);
 
-        _imp->layers.push_back(item);
+        addToLayersLocked(item);
 
         _imp->lastInsertedItem = item;
     }
@@ -314,11 +314,18 @@ RotoCurveContext::addLayer(const RotoLayerPtr& layer)
 {
     // getBaseLayer() reads the list from render and bake threads.
     QMutexLocker l(&_imp->rotoContextMutex);
-    std::list<RotoLayerPtr>::iterator it = std::find(_imp->layers.begin(), _imp->layers.end(), layer);
 
-    if (it == _imp->layers.end()) {
-        _imp->layers.push_back(layer);
+    addToLayersLocked(layer);
+}
+
+void
+RotoCurveContext::addToLayersLocked(const RotoLayerPtr& layer)
+{
+    if (!_imp->layerSet.insert(layer.get()).second) {
+        return;
     }
+    _imp->layers.push_back(layer);
+    indexItemNamesLocked(layer.get());
 }
 
 RotoItemPtr
@@ -480,21 +487,29 @@ std::string
 RotoCurveContext::generateUniqueName(const std::string& baseName)
 {
     int no = 1;
-    bool foundItem;
+    {
+        QMutexLocker l(&_imp->rotoContextMutex);
+        std::unordered_map<std::string, int>::const_iterator hint = _imp->uniqueNameHints.find(baseName);
+        if (hint != _imp->uniqueNameHints.end()) {
+            no = hint->second;
+        }
+    }
     std::string name;
 
-    do {
+    for (;;) {
         std::stringstream ss;
         ss << baseName;
         ss << no;
         name = ss.str();
-        if (getItemByName(name)) {
-            foundItem = true;
-        } else {
-            foundItem = false;
+        if (!getItemByName(name)) {
+            break;
         }
         ++no;
-    } while (foundItem);
+    }
+
+    // The name is not taken until an item gets it, so the hint stays on it.
+    QMutexLocker l(&_imp->rotoContextMutex);
+    _imp->uniqueNameHints[baseName] = no;
 
     return name;
 }
@@ -618,16 +633,14 @@ RotoCurveContext::removeItemRecursively(const RotoItemPtr& item,
 
     {
         QMutexLocker l(&_imp->rotoContextMutex);
-        for (std::list<RotoItemPtr>::iterator it = _imp->selectedItems.begin(); it != _imp->selectedItems.end(); ++it) {
-            if (*it == item) {
-                foundSelected = *it;
-                break;
-            }
+        if (_imp->selectedPositions.find(item.get()) != _imp->selectedPositions.end()) {
+            foundSelected = item;
         }
     }
 
     if (foundSelected) {
         deselectInternal(foundSelected);
+        refreshSelectionKnobs();
     }
 
     if (isLayer) {
@@ -640,6 +653,11 @@ RotoCurveContext::removeItemRecursively(const RotoItemPtr& item,
         for (std::list<RotoLayerPtr>::iterator it = _imp->layers.begin(); it != _imp->layers.end(); ++it) {
             if (*it == isLayer) {
                 _imp->layers.erase(it);
+                _imp->layerSet.erase(isLayer.get());
+                RotoLayerPtr holder = isLayer->getParentLayer();
+                if (!holder || (_imp->indexedItemNames.find(holder.get()) == _imp->indexedItemNames.end())) {
+                    unindexItemNamesLocked(isLayer.get());
+                }
                 break;
             }
         }
@@ -687,10 +705,7 @@ RotoCurveContext::addItem(const RotoLayerPtr& layer,
         QMutexLocker l(&_imp->rotoContextMutex);
         RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(item);
         if (isLayer) {
-            std::list<RotoLayerPtr>::iterator foundLayer = std::find(_imp->layers.begin(), _imp->layers.end(), isLayer);
-            if (foundLayer == _imp->layers.end()) {
-                _imp->layers.push_back(isLayer);
-            }
+            addToLayersLocked(isLayer);
         }
         _imp->lastInsertedItem = item;
     }
@@ -1233,7 +1248,9 @@ void
 RotoCurveContext::select(const RotoItemPtr& b,
                          RotoItem::SelectionReasonEnum reason)
 {
-    selectInternal(b);
+    if (selectInternal(b)) {
+        refreshSelectionKnobs();
+    }
     Q_EMIT selectionChanged((int)reason);
 }
 
@@ -1241,7 +1258,9 @@ void
 RotoCurveContext::selectFromLayer(const RotoItemPtr& b,
                                   RotoItem::SelectionReasonEnum reason)
 {
-    selectInternal(b, false);
+    if (selectInternal(b, false)) {
+        refreshSelectionKnobs();
+    }
     Q_EMIT selectionChanged((int)reason);
 }
 
@@ -1249,8 +1268,12 @@ void
 RotoCurveContext::select(const std::list<RotoDrawableItemPtr>& beziers,
                          RotoItem::SelectionReasonEnum reason)
 {
+    bool changed = false;
     for (std::list<RotoDrawableItemPtr>::const_iterator it = beziers.begin(); it != beziers.end(); ++it) {
-        selectInternal(*it);
+        changed |= selectInternal(*it);
+    }
+    if (changed) {
+        refreshSelectionKnobs();
     }
 
     Q_EMIT selectionChanged((int)reason);
@@ -1260,8 +1283,12 @@ void
 RotoCurveContext::select(const std::list<RotoItemPtr>& items,
                          RotoItem::SelectionReasonEnum reason)
 {
+    bool changed = false;
     for (std::list<RotoItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
-        selectInternal(*it);
+        changed |= selectInternal(*it);
+    }
+    if (changed) {
+        refreshSelectionKnobs();
     }
 
     Q_EMIT selectionChanged((int)reason);
@@ -1271,7 +1298,9 @@ void
 RotoCurveContext::deselect(const RotoItemPtr& b,
                            RotoItem::SelectionReasonEnum reason)
 {
-    deselectInternal(b);
+    if (deselectInternal(b)) {
+        refreshSelectionKnobs();
+    }
 
     Q_EMIT selectionChanged((int)reason);
 }
@@ -1280,8 +1309,12 @@ void
 RotoCurveContext::deselect(const std::list<BezierPtr>& beziers,
                            RotoItem::SelectionReasonEnum reason)
 {
+    bool changed = false;
     for (std::list<BezierPtr>::const_iterator it = beziers.begin(); it != beziers.end(); ++it) {
-        deselectInternal(*it);
+        changed |= deselectInternal(*it);
+    }
+    if (changed) {
+        refreshSelectionKnobs();
     }
 
     Q_EMIT selectionChanged((int)reason);
@@ -1291,8 +1324,12 @@ void
 RotoCurveContext::deselect(const std::list<RotoItemPtr>& items,
                            RotoItem::SelectionReasonEnum reason)
 {
+    bool changed = false;
     for (std::list<RotoItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
-        deselectInternal(*it);
+        changed |= deselectInternal(*it);
+    }
+    if (changed) {
+        refreshSelectionKnobs();
     }
 
     Q_EMIT selectionChanged((int)reason);
@@ -1319,6 +1356,7 @@ RotoCurveContext::clearSelection(RotoItem::SelectionReasonEnum reason)
         empty = _imp->selectedItems.empty();
     }
 
+    const bool changed = !empty;
     while (!empty) {
         RotoItemPtr item;
         {
@@ -1330,10 +1368,20 @@ RotoCurveContext::clearSelection(RotoItem::SelectionReasonEnum reason)
         QMutexLocker l(&_imp->rotoContextMutex);
         empty = _imp->selectedItems.empty();
     }
+    if (changed) {
+        refreshSelectionKnobs();
+    }
     Q_EMIT selectionChanged((int)reason);
 }
 
 void
+RotoCurveContext::refreshSelectionKnobs()
+{
+    refreshProxyKnobStates();
+    refreshTransformKnobTies();
+}
+
+bool
 RotoCurveContext::selectInternal(const RotoItemPtr& item, bool forwardEdits)
 {
     /// only called on the main-thread
@@ -1342,8 +1390,8 @@ RotoCurveContext::selectInternal(const RotoItemPtr& item, bool forwardEdits)
     {
         QMutexLocker l(&_imp->rotoContextMutex);
         /// the item is already selected, exit
-        if (std::find(_imp->selectedItems.begin(), _imp->selectedItems.end(), item) != _imp->selectedItems.end()) {
-            return;
+        if (_imp->selectedPositions.find(item.get()) != _imp->selectedPositions.end()) {
+            return false;
         }
     }
 
@@ -1362,12 +1410,13 @@ RotoCurveContext::selectInternal(const RotoItemPtr& item, bool forwardEdits)
     {
         QMutexLocker l(&_imp->rotoContextMutex);
         _imp->selectedItems.push_back(item);
+        _imp->selectedPositions[item.get()] = std::prev(_imp->selectedItems.end());
         if (!forwardEdits) {
             _imp->selectedThroughLayer.push_back(item);
         }
     }
-    refreshProxyKnobStates();
-    refreshTransformKnobTies();
+
+    return true;
 } // selectInternal
 
 namespace {
@@ -2413,21 +2462,22 @@ RotoCurveContext::onProxyExpressionChanged(int dimension)
     }
 }
 
-void
+bool
 RotoCurveContext::deselectInternal(RotoItemPtr b)
 {
     /// only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
     {
         QMutexLocker l(&_imp->rotoContextMutex);
-        std::list<RotoItemPtr>::iterator foundSelected = std::find(_imp->selectedItems.begin(), _imp->selectedItems.end(), b);
+        std::unordered_map<const RotoItem*, std::list<RotoItemPtr>::iterator>::iterator foundSelected = _imp->selectedPositions.find(b.get());
 
         /// if the item is not selected, exit
-        if (foundSelected == _imp->selectedItems.end()) {
-            return;
+        if (foundSelected == _imp->selectedPositions.end()) {
+            return false;
         }
 
-        _imp->selectedItems.erase(foundSelected);
+        _imp->selectedItems.erase(foundSelected->second);
+        _imp->selectedPositions.erase(foundSelected);
         _imp->selectedThroughLayer.remove(b);
     }
     RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(b);
@@ -2449,8 +2499,8 @@ RotoCurveContext::deselectInternal(RotoItemPtr b)
             mirrorItem(last);
         }
     }
-    refreshProxyKnobStates();
-    refreshTransformKnobTies();
+
+    return true;
 } // deselectInternal
 
 RotoItemPtr
@@ -2681,6 +2731,14 @@ RotoCurveContext::getSelectedItems() const
     return _imp->selectedItems;
 }
 
+std::list<RotoItemPtr>
+RotoCurveContext::getItemsSelectedThroughLayer() const
+{
+    QMutexLocker l(&_imp->rotoContextMutex);
+
+    return _imp->selectedThroughLayer;
+}
+
 std::list<RotoDrawableItemPtr>
 RotoCurveContext::getSelectedCurves() const
 {
@@ -2799,42 +2857,135 @@ RotoCurveContext::getLayerByName(const std::string& n) const
     return RotoLayerPtr();
 }
 
-static void
-findItemRecursively(const std::string& n,
-                    const RotoLayerPtr& layer,
-                    RotoItemPtr* ret)
+RotoItemPtr
+RotoCurveContext::getItemByName(const std::string& n) const
 {
-    RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCompared);
-    if (layer->getScriptName() == n) {
-        *ret = std::dynamic_pointer_cast<RotoItem>(layer);
-    } else {
-        const RotoItems& items = layer->getItems();
-        for (RotoItems::const_iterator it2 = items.begin(); it2 != items.end(); ++it2) {
-            RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(*it2);
-            RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCompared);
-            if ((*it2)->getScriptName() == n) {
-                *ret = *it2;
+    QMutexLocker l(&_imp->rotoContextMutex);
 
-                return;
-            } else if (isLayer) {
-                findItemRecursively(n, isLayer, ret);
-            }
+    RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCalls);
+    RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCompared);
+    std::unordered_map<std::string, std::vector<RotoItem*>>::const_iterator found = _imp->itemsByName.find(n);
+    if ((found == _imp->itemsByName.end()) || found->second.empty()) {
+        return RotoItemPtr();
+    }
+
+    return found->second.back()->shared_from_this();
+}
+
+void
+RotoCurveContext::indexItemNamesLocked(RotoItem* item)
+{
+    if (_imp->indexedItemNames.find(item) != _imp->indexedItemNames.end()) {
+        return;
+    }
+    const std::string name = item->getScriptName();
+    _imp->itemsByName[name].push_back(item);
+    _imp->indexedItemNames[item] = name;
+
+    RotoLayer* isLayer = dynamic_cast<RotoLayer*>(item);
+    if (isLayer) {
+        const RotoItems& children = isLayer->getItems();
+        for (RotoItems::const_iterator it = children.begin(); it != children.end(); ++it) {
+            indexItemNamesLocked(it->get());
         }
     }
 }
 
-RotoItemPtr
-RotoCurveContext::getItemByName(const std::string& n) const
+void
+RotoCurveContext::unindexItemNamesLocked(RotoItem* item)
 {
-    RotoItemPtr ret;
+    // A layer of _imp->layers keeps its subtree findable wherever it is.
+    if (_imp->layerSet.find(item) != _imp->layerSet.end()) {
+        return;
+    }
+    std::unordered_map<const RotoItem*, std::string>::iterator found = _imp->indexedItemNames.find(item);
+    if (found == _imp->indexedItemNames.end()) {
+        return;
+    }
+    const std::string name = found->second;
+    _imp->indexedItemNames.erase(found);
+    releaseIndexedNameLocked(name, item);
+
+    RotoLayer* isLayer = dynamic_cast<RotoLayer*>(item);
+    if (isLayer) {
+        const RotoItems& children = isLayer->getItems();
+        for (RotoItems::const_iterator it = children.begin(); it != children.end(); ++it) {
+            unindexItemNamesLocked(it->get());
+        }
+    }
+}
+
+void
+RotoCurveContext::releaseIndexedNameLocked(const std::string& name,
+                                           RotoItem* item)
+{
+    std::unordered_map<std::string, std::vector<RotoItem*>>::iterator entry = _imp->itemsByName.find(name);
+    if (entry == _imp->itemsByName.end()) {
+        return;
+    }
+    std::vector<RotoItem*>::iterator holder = std::find(entry->second.begin(), entry->second.end(), item);
+    if (holder != entry->second.end()) {
+        entry->second.erase(holder);
+    }
+    if (!entry->second.empty()) {
+        return;
+    }
+    _imp->itemsByName.erase(entry);
+
+    for (std::unordered_map<std::string, int>::iterator hint = _imp->uniqueNameHints.begin(); hint != _imp->uniqueNameHints.end(); ++hint) {
+        const std::string& base = hint->first;
+        // Only names generateUniqueName() can give: the base, then a number without a leading zero.
+        if ((name.size() <= base.size()) || (name.size() > base.size() + 9) || (name.compare(0, base.size(), base) != 0) || (name[base.size()] == '0')) {
+            continue;
+        }
+        int number = 0;
+        bool digits = true;
+        for (std::size_t i = base.size(); i < name.size() && digits; ++i) {
+            digits = (name[i] >= '0') && (name[i] <= '9');
+            number = number * 10 + (name[i] - '0');
+        }
+        if (digits && (number < hint->second)) {
+            hint->second = number;
+        }
+    }
+}
+
+void
+RotoCurveContext::onLayerItemAdded(const RotoLayer* layer,
+                                   const RotoItemPtr& item)
+{
     QMutexLocker l(&_imp->rotoContextMutex);
 
-    RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCalls);
-    for (std::list<RotoLayerPtr>::const_iterator it = _imp->layers.begin(); it != _imp->layers.end(); ++it) {
-        findItemRecursively(n, *it, &ret);
+    if (_imp->indexedItemNames.find(layer) != _imp->indexedItemNames.end()) {
+        indexItemNamesLocked(item.get());
     }
+}
 
-    return ret;
+void
+RotoCurveContext::onLayerItemRemoved(const RotoLayer* layer,
+                                     const RotoItemPtr& item)
+{
+    QMutexLocker l(&_imp->rotoContextMutex);
+
+    if (_imp->indexedItemNames.find(layer) != _imp->indexedItemNames.end()) {
+        unindexItemNamesLocked(item.get());
+    }
+}
+
+void
+RotoCurveContext::onItemScriptNameWritten(RotoItem* item)
+{
+    const std::string name = item->getScriptName();
+    QMutexLocker l(&_imp->rotoContextMutex);
+    std::unordered_map<const RotoItem*, std::string>::iterator found = _imp->indexedItemNames.find(item);
+
+    if ((found == _imp->indexedItemNames.end()) || (found->second == name)) {
+        return;
+    }
+    const std::string oldName = found->second;
+    found->second = name;
+    _imp->itemsByName[name].push_back(item);
+    releaseIndexedNameLocked(oldName, item);
 }
 
 RotoLayerPtr

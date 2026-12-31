@@ -119,13 +119,19 @@ RotoItem::~RotoItem()
 void
 RotoItem::clone(const RotoItem*  other)
 {
-    QMutexLocker l(&itemMutex);
+    {
+        QMutexLocker l(&itemMutex);
 
-    _imp->parentLayer = other->_imp->parentLayer;
-    _imp->scriptName = other->_imp->scriptName;
-    _imp->label = other->_imp->label;
-    _imp->globallyActivated = other->_imp->globallyActivated;
-    _imp->locked = other->_imp->locked;
+        _imp->parentLayer = other->_imp->parentLayer;
+        _imp->scriptName = other->_imp->scriptName;
+        _imp->label = other->_imp->label;
+        _imp->globallyActivated = other->_imp->globallyActivated;
+        _imp->locked = other->_imp->locked;
+    }
+    RotoCurveContextPtr c = _imp->context.lock();
+    if (c) {
+        c->onItemScriptNameWritten(this);
+    }
 }
 
 void
@@ -380,6 +386,7 @@ RotoItem::setScriptName(const std::string & name)
     std::string newFullName = getFullyQualifiedName();
     RotoCurveContextPtr c = _imp->context.lock();
     if (c) {
+        c->onItemScriptNameWritten(this);
         if (!oldNameEmpty) {
             RotoStrokeItem* isStroke = dynamic_cast<RotoStrokeItem*>(this);
             ///Strokes are unsupported in Python currently
@@ -491,6 +498,7 @@ RotoItem::restoreSavedState(const std::string& name,
             _imp->scriptName = uniqueName;
         }
     }
+    getContext()->onItemScriptNameWritten(this);
     RotoLayerPtr parent = getContext()->getLayerByName(parentLayerName);
 
     {

@@ -637,6 +637,11 @@ public:
     const std::list<RotoItemPtr>& getSelectedItems() const;
 
     /**
+     * @brief The selected items that are selected because a layer holding them is. MT-safe.
+     **/
+    std::list<RotoItemPtr> getItemsSelectedThroughLayer() const;
+
+    /**
      * @brief Returns a list of all the curves in the order in which they should be rendered.
      * Non-active curves will not be inserted into the list.
      * MT-safe
@@ -668,7 +673,21 @@ public:
     NodePtr getNode() const;
 
     RotoLayerPtr getLayerByName(const std::string& n) const;
+
+    /**
+     * @brief The item of that script name in the subtree of any layer of getLayers(), or null.
+     * Does not depend on how many items there are.
+     **/
     RotoItemPtr getItemByName(const std::string& n) const;
+
+    /**
+     * @brief Keep getItemByName() in step with the item tree: RotoLayer calls the first two after
+     * an item joins or leaves its list, and RotoItem the third after writing an item's script
+     * name. Main thread, with no item mutex held.
+     **/
+    void onLayerItemAdded(const RotoLayer* layer, const RotoItemPtr& item);
+    void onLayerItemRemoved(const RotoLayer* layer, const RotoItemPtr& item);
+    void onItemScriptNameWritten(RotoItem* item);
     RotoItemPtr getLastInsertedItem() const;
 
 #ifdef NATRON_ROTO_INVERTIBLE
@@ -810,8 +829,11 @@ private:
      * @brief With forwardEdits false, as for the children of a selected layer, edits on the node's
      * item knobs do not reach the item.
      **/
-    void selectInternal(const RotoItemPtr& b, bool forwardEdits = true);
-    void deselectInternal(RotoItemPtr b);
+    // Change the selection only, and return whether they did: the caller then calls
+    // refreshSelectionKnobs() once.
+    bool selectInternal(const RotoItemPtr& b, bool forwardEdits = true);
+    bool deselectInternal(RotoItemPtr b);
+    void refreshSelectionKnobs();
 
     /**
      * @brief Makes the node's item knobs show item's own knobs, and follow them while it stays the
@@ -853,6 +875,12 @@ private:
     void restoreSavedSelection(const std::list<std::string>& selectedItemNames);
 
     void removeItemRecursively(const RotoItemPtr& item, RotoItem::SelectionReasonEnum reason);
+
+    // The getItemByName() index, with rotoContextMutex held.
+    void indexItemNamesLocked(RotoItem* item);
+    void unindexItemNamesLocked(RotoItem* item);
+    void releaseIndexedNameLocked(const std::string& name, RotoItem* item);
+    void addToLayersLocked(const RotoLayerPtr& layer);
 
     std::atomic<bool> _ignoreItemLifetimes { false };
 

@@ -37,6 +37,8 @@
 #include <sstream> // stringstream
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 CLANG_DIAG_OFF(deprecated)
@@ -917,7 +919,10 @@ struct RotoTransformFollowsMemo {
 
 struct RotoLayerPrivate
 {
+    // Written only through the item functions below, with the layer's itemMutex held, so that
+    // itemPositions always holds one entry per element of items.
     RotoItems items;
+    std::unordered_map<const RotoItem*, RotoItems::iterator> itemPositions;
     RotoTransformKnobs transform;
     std::list<KnobIPtr> knobs;
     std::list<KnobIPtr> hostKnobs;
@@ -936,6 +941,49 @@ struct RotoLayerPrivate
             if (helper) {
                 helper->setContentGenerationObserver(knobsGeneration);
             }
+        }
+    }
+
+    RotoItems::iterator findItem(const RotoItem* item)
+    {
+        std::unordered_map<const RotoItem*, RotoItems::iterator>::const_iterator found = itemPositions.find(item);
+
+        return found == itemPositions.end() ? items.end() : found->second;
+    }
+
+    // An item already in the list is moved: the index cannot hold two positions for it.
+    void insertItemBefore(RotoItems::iterator position,
+                          const RotoItemPtr& item)
+    {
+        std::unordered_map<const RotoItem*, RotoItems::iterator>::iterator found = itemPositions.find(item.get());
+        if (found != itemPositions.end()) {
+            if (found->second == position) {
+                ++position;
+            }
+            items.erase(found->second);
+            found->second = items.insert(position, item);
+        } else {
+            itemPositions[item.get()] = items.insert(position, item);
+        }
+    }
+
+    void appendItem(const RotoItemPtr& item)
+    {
+        insertItemBefore(items.end(), item);
+    }
+
+    void eraseItem(RotoItems::iterator position)
+    {
+        itemPositions.erase(position->get());
+        items.erase(position);
+    }
+
+    void swapItems(RotoItems& other)
+    {
+        items.swap(other);
+        itemPositions.clear();
+        for (RotoItems::iterator it = items.begin(); it != items.end(); ++it) {
+            itemPositions[it->get()] = it;
         }
     }
 };
@@ -1721,6 +1769,16 @@ public:
      */
     bool isPaintNode;
     std::list<RotoLayerPtr> layers;
+    // The elements of layers.
+    std::unordered_set<const RotoItem*> layerSet;
+    // Every item in the subtree of a layer of layers, by script name, newest last. Several items
+    // share a name only while a copy is being renamed.
+    std::unordered_map<std::string, std::vector<RotoItem*>> itemsByName;
+    // The name each item of itemsByName is filed under.
+    std::unordered_map<const RotoItem*, std::string> indexedItemNames;
+    // Per base name, a number below which RotoCurveContext::generateUniqueName() finds every
+    // name taken. Lowered when such a name is freed, so the name it gives stays the lowest free.
+    std::unordered_map<std::string, int> uniqueNameHints;
     bool autoKeying;
     bool rippleEdit;
     RippleEditModeEnum rippleEditMode;
@@ -1800,6 +1858,8 @@ public:
     int transformTiesSuspended = 0;
 
     std::list<RotoItemPtr> selectedItems;
+    // Each element of selectedItems' position in it.
+    std::unordered_map<const RotoItem*, std::list<RotoItemPtr>::iterator> selectedPositions;
     // Selected only because a layer holding them was: edits on the node's item knobs skip them.
     std::list<RotoItemPtr> selectedThroughLayer;
     // The selected item the node's item knobs show.

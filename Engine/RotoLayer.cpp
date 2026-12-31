@@ -231,7 +231,17 @@ RotoLayer::clone(const RotoItem* other)
 
     {
         QMutexLocker l(&itemMutex);
-        _imp->items.swap(copies);
+        _imp->swapItems(copies);
+    }
+    {
+        RotoCurveContextPtr context = getContext();
+        const RotoItems& items = _imp->items;
+        for (RotoItems::const_iterator it = copies.begin(); it != copies.end(); ++it) {
+            context->onLayerItemRemoved(this, *it);
+        }
+        for (RotoItems::const_iterator it = items.begin(); it != items.end(); ++it) {
+            context->onLayerItemAdded(this, *it);
+        }
     }
     for (std::list<RotoLayerPtr>::const_iterator it = layers.begin(); it != layers.end(); ++it) {
         getContext()->addLayer(*it);
@@ -254,8 +264,9 @@ RotoLayer::addItem(const RotoItemPtr & item,
     item->setParentLayer( std::dynamic_pointer_cast<RotoLayer>( shared_from_this() ) );
     {
         QMutexLocker l(&itemMutex);
-        _imp->items.push_back(item);
+        _imp->appendItem(item);
     }
+    getContext()->onLayerItemAdded(this, item);
     if (declareToPython) {
         getContext()->declareItemAsPythonField(item);
     }
@@ -283,9 +294,9 @@ RotoLayer::insertItem(const RotoItemPtr & item,
         if (parentLayer.get() != this) {
             item->setParentLayer( std::dynamic_pointer_cast<RotoLayer>( shared_from_this() ) );
         } else {
-            RotoItems::iterator found = std::find(_imp->items.begin(), _imp->items.end(), item);
+            RotoItems::iterator found = _imp->findItem(item.get());
             if ( found != _imp->items.end() ) {
-                _imp->items.erase(found);
+                _imp->eraseItem(found);
             }
         }
         RotoItems::iterator it = _imp->items.begin();
@@ -295,8 +306,9 @@ RotoLayer::insertItem(const RotoItemPtr & item,
             std::advance(it, index);
         }
         ///insert before the iterator
-        _imp->items.insert(it, item);
+        _imp->insertItemBefore(it, item);
     }
+    getContext()->onLayerItemAdded(this, item);
     invalidateContentHash();
     getContext()->declareItemAsPythonField(item);
     getContext()->onStructureChanged();
@@ -307,17 +319,22 @@ RotoLayer::removeItem(const RotoItemPtr& item)
 {
     ///only called on the main-thread
     assert( QThread::currentThread() == qApp->thread() );
+    bool removed = false;
     {
         QMutexLocker l(&itemMutex);
-        for (RotoItems::iterator it = _imp->items.begin(); it != _imp->items.end(); ++it) {
-            if (*it == item) {
-                l.unlock();
-                getContext()->removeItemAsPythonField(item);
-                l.relock();
-                _imp->items.erase(it);
-                break;
+        if (_imp->findItem(item.get()) != _imp->items.end()) {
+            l.unlock();
+            getContext()->removeItemAsPythonField(item);
+            l.relock();
+            RotoItems::iterator found = _imp->findItem(item.get());
+            if (found != _imp->items.end()) {
+                _imp->eraseItem(found);
+                removed = true;
             }
         }
+    }
+    if (removed) {
+        getContext()->onLayerItemRemoved(this, item);
     }
     item->setParentLayer( RotoLayerPtr() );
     invalidateContentHash();
@@ -350,6 +367,26 @@ RotoLayer::getItems() const
     assert( QThread::currentThread() == qApp->thread() );
 
     return _imp->items;
+}
+
+RotoDrawableItem*
+RotoLayer::findDrawableBelow(const RotoItem* item) const
+{
+    QMutexLocker l(&itemMutex);
+    RotoItems::iterator it = _imp->findItem(item);
+
+    if (it == _imp->items.end()) {
+        return 0;
+    }
+    for (++it; it != _imp->items.end(); ++it) {
+        RotoWorkCounters::add(RotoWorkCounters::eCounterPreviousItemsVisited);
+        RotoDrawableItem* isDrawable = dynamic_cast<RotoDrawableItem*>(it->get());
+        if (isDrawable) {
+            return isDrawable;
+        }
+    }
+
+    return 0;
 }
 
 RotoItems

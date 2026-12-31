@@ -38,6 +38,7 @@ public:
         eCounterLayerItemListCopies,
         eCounterLayerItemsCopied,
         eCounterPreviousItemLookups,
+        eCounterPreviousItemsVisited,
         eCounterItemByNameCalls,
         eCounterItemByNameCompared,
         eCounterProxyKnobStateRefreshes,
@@ -69,6 +70,9 @@ public:
 
     /// Calls of the previous-item lookup in a layer, recursive ones included.
     static unsigned long long previousItemLookups() { return get(eCounterPreviousItemLookups); }
+
+    /// List nodes the previous-item lookup steps over.
+    static unsigned long long previousItemsVisited() { return get(eCounterPreviousItemsVisited); }
 
     /// Calls of RotoCurveContext::getItemByName().
     static unsigned long long itemByNameCalls() { return get(eCounterItemByNameCalls); }

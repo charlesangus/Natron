@@ -103,6 +103,12 @@ public:
     std::list<RotoItemPtr> getItems_mt_safe() const;
 
     /**
+     * @brief The first drawable after item in this layer's list, skipping layers, or null when
+     * there is none or item is not in this layer. MT-safe; does not depend on the list's length.
+     **/
+    RotoDrawableItem* findDrawableBelow(const RotoItem* item) const;
+
+    /**
      * @brief Adds a knob the hosting effect owns on this layer: it is saved, copied and hashed
      * with the layer, and a change to it re-renders the host. Call from
      * EffectInstance::onCurveLayerCreated() only, before the layer is loaded or cloned into.

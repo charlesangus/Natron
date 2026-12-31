@@ -254,6 +254,7 @@ set(Tests_SOURCES
     RotoCurvesOverlayCache_Test.cpp
     RotoOverlayDrawSpeed_Test.cpp
     RotoShapeCreationScaling_Test.cpp
+    RotoShapeNaming_Test.cpp
     RotoHoverHitTest_Test.cpp
     RotoInsertPointDrag_Test.cpp
     RotoOverlayHomography_Test.cpp

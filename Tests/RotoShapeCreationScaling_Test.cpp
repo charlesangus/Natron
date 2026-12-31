@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <iostream>
@@ -40,10 +41,13 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/Bezier.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
+#include "Engine/RotoDrawableItem.h"
 #include "Engine/RotoItem.h"
+#include "Engine/RotoLayer.h"
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/RotoWorkCounters.h"
 
@@ -81,6 +85,8 @@ counterLabel(int counter)
         return "itemsCopied";
     case RotoWorkCounters::eCounterPreviousItemLookups:
         return "prevLookups";
+    case RotoWorkCounters::eCounterPreviousItemsVisited:
+        return "prevVisited";
     case RotoWorkCounters::eCounterItemByNameCalls:
         return "byNameCalls";
     case RotoWorkCounters::eCounterItemByNameCompared:
@@ -94,9 +100,92 @@ counterLabel(int counter)
     }
 }
 
+struct BlockGrowth {
+    unsigned long long values[RotoWorkCounters::eCounterCount];
+};
+
+// The lookup RotoDrawableItem::findPreviousInHierarchy() made by copying each layer's list, kept
+// to check the one that walks the list in place.
+RotoDrawableItem*
+referencePreviousOfItemInLayer(RotoLayer* layer,
+                               RotoItem* item)
+{
+    std::list<RotoItemPtr> layerItems = layer->getItems_mt_safe();
+
+    if (layerItems.empty()) {
+        return 0;
+    }
+    std::list<RotoItemPtr>::iterator found = layerItems.end();
+    if (item) {
+        for (std::list<RotoItemPtr>::iterator it = layerItems.begin(); it != layerItems.end(); ++it) {
+            if (it->get() == item) {
+                found = it;
+                break;
+            }
+        }
+    }
+
+    if (found != layerItems.end()) {
+        ++found;
+        for (; found != layerItems.end(); ++found) {
+            RotoDrawableItem* isDrawable = dynamic_cast<RotoDrawableItem*>(found->get());
+            if (isDrawable) {
+                return isDrawable;
+            }
+            RotoLayer* isLayer = dynamic_cast<RotoLayer*>(found->get());
+            if (isLayer) {
+                RotoDrawableItem* si = referencePreviousOfItemInLayer(isLayer, 0);
+                if (si) {
+                    return si;
+                }
+            }
+        }
+    }
+
+    {
+        RotoCurveContextPtr context = layer->getContext();
+        NodePtr host = context ? context->getNode() : NodePtr();
+        EffectInstancePtr hostEffect = host ? host->getEffectInstance() : EffectInstancePtr();
+        if (hostEffect && hostEffect->isPaintTreeRoot(*layer)) {
+            return 0;
+        }
+    }
+
+    RotoLayerPtr parentLayer = layer->getParentLayer();
+    if (!parentLayer) {
+        return 0;
+    }
+
+    return referencePreviousOfItemInLayer(parentLayer.get(), layer);
+}
+
+RotoDrawableItem*
+referencePreviousInHierarchy(RotoDrawableItem* item)
+{
+    RotoLayerPtr layer = item->getParentLayer();
+
+    return layer ? referencePreviousOfItemInLayer(layer.get(), item) : 0;
+}
+
+void
+collectDrawables(const RotoLayerPtr& layer,
+                 std::vector<RotoDrawableItemPtr>* drawables)
+{
+    const std::list<RotoItemPtr>& items = layer->getItems();
+    for (std::list<RotoItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+        RotoDrawableItemPtr isDrawable = std::dynamic_pointer_cast<RotoDrawableItem>(*it);
+        RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(*it);
+        if (isDrawable) {
+            drawables->push_back(isDrawable);
+        } else if (isLayer) {
+            collectDrawables(isLayer, drawables);
+        }
+    }
+}
+
 } // namespace
 
-// Prints, per block of shapes, the counters' growth and the wall time. Nothing is bounded yet.
+// Prints, per block of shapes, the counters' growth and the wall time.
 class RotoShapeCreationScalingTest
     : public BaseTest {
 protected:
@@ -167,6 +256,11 @@ protected:
             if (_shapes.size() % kBlock == 0) {
                 const Snapshot after = Snapshot::take();
                 printRow((int)_shapes.size(), before, after);
+                BlockGrowth growth;
+                for (int c = 0; c < RotoWorkCounters::eCounterCount; ++c) {
+                    growth.values[c] = after.values[c] - before.values[c];
+                }
+                _blocks.push_back(growth);
                 before = Snapshot::take();
             }
         }
@@ -174,8 +268,42 @@ protected:
         return true;
     }
 
+    // The last block of inserts costs at most twice the first.
+    void expectFlatPerBlock(RotoWorkCounters::CounterEnum counter) const
+    {
+        ASSERT_GE(_blocks.size(), 2u);
+        const unsigned long long first = _blocks.front().values[counter];
+        const unsigned long long last = _blocks.back().values[counter];
+        EXPECT_LE(last, 2 * std::max(first, 1ull)) << counterLabel(counter) << ": first block " << first << ", last block " << last;
+    }
+
+    // Per unit of per, the last block costs at most twice the first.
+    void expectFlatPerUnit(RotoWorkCounters::CounterEnum counter,
+                           RotoWorkCounters::CounterEnum per) const
+    {
+        ASSERT_GE(_blocks.size(), 2u);
+        const double first = (double)_blocks.front().values[counter] / (double)std::max(_blocks.front().values[per], 1ull);
+        const double last = (double)_blocks.back().values[counter] / (double)std::max(_blocks.back().values[per], 1ull);
+        EXPECT_LE(last, 2. * std::max(first, 1.)) << counterLabel(counter) << " per " << counterLabel(per) << ": first block " << first << ", last block " << last;
+    }
+
+    BezierPtr addSquareInBase(int index)
+    {
+        _context->clearSelection(RotoItem::eSelectionReasonOther);
+
+        return addSquare(index);
+    }
+
+    RotoLayerPtr addLayerInBase()
+    {
+        _context->clearSelection(RotoItem::eSelectionReasonOther);
+
+        return _context->addLayer();
+    }
+
     NodePtr _node;
     RotoContextPtr _context;
+    std::vector<BlockGrowth> _blocks;
     std::vector<BezierPtr> _shapes;
     std::list<RotoItemPtr> _items;
     double _time = 0.;
@@ -186,6 +314,70 @@ TEST_F(RotoShapeCreationScalingTest, CreateIsLinear)
     printHeader("CreateIsLinear (counter growth per block of inserts)");
     ASSERT_TRUE(addShapes(kShapes));
     EXPECT_EQ((std::size_t)kShapes, _shapes.size());
+
+    // Each insert still refreshes every shape's render connections; what must not grow is the
+    // work of one previous-item lookup.
+    expectFlatPerUnit(RotoWorkCounters::eCounterPreviousItemsVisited, RotoWorkCounters::eCounterPreviousItemLookups);
+    expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCompared);
+    expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCalls);
+}
+
+TEST_F(RotoShapeCreationScalingTest, PreviousInHierarchyMatchesReference)
+{
+    // base: B0, L1[B1, L2[B2, stroke, B3], B4], empty layer, L3[L4[B5], B6], B7
+    BezierPtr b0 = addSquareInBase(0);
+    RotoLayerPtr l1 = addLayerInBase();
+    BezierPtr b1 = addSquareInBase(1);
+    RotoLayerPtr l2 = addLayerInBase();
+    BezierPtr b2 = addSquareInBase(2);
+    _context->clearSelection(RotoItem::eSelectionReasonOther);
+    RotoStrokeItemPtr stroke = _context->makeStroke(eRotoStrokeTypeSolid, "stroke", false);
+    BezierPtr b3 = addSquareInBase(3);
+    BezierPtr b4 = addSquareInBase(4);
+    RotoLayerPtr empty = addLayerInBase();
+    RotoLayerPtr l3 = addLayerInBase();
+    RotoLayerPtr l4 = addLayerInBase();
+    BezierPtr b5 = addSquareInBase(5);
+    BezierPtr b6 = addSquareInBase(6);
+    BezierPtr b7 = addSquareInBase(7);
+    ASSERT_TRUE(b0 && l1 && b1 && l2 && b2 && stroke && b3 && b4 && empty && l3 && l4 && b5 && b6 && b7);
+    RotoLayerPtr base = _context->getBaseLayer();
+    ASSERT_NE(base, nullptr);
+
+    l2->addItem(b2);
+    l2->addItem(stroke);
+    l2->addItem(b3);
+    l1->addItem(b1);
+    l1->addItem(l2);
+    l1->addItem(b4);
+    l4->addItem(b5);
+    l3->addItem(l4);
+    l3->addItem(b6);
+    base->addItem(b0);
+    base->addItem(l1);
+    base->addItem(empty);
+    base->addItem(l3);
+    base->addItem(b7);
+    ASSERT_EQ(5u, base->getItems().size());
+
+    std::vector<RotoDrawableItemPtr> drawables;
+    collectDrawables(base, &drawables);
+    ASSERT_EQ(9u, drawables.size());
+    for (std::size_t i = 0; i < drawables.size(); ++i) {
+        EXPECT_EQ(referencePreviousInHierarchy(drawables[i].get()), drawables[i]->findPreviousInHierarchy()) << drawables[i]->getScriptName();
+    }
+
+    // Moving items within and across layers keeps the lookup in step with the lists.
+    l2->insertItem(b3, 0);
+    base->insertItem(b6, 0);
+    l1->removeItem(b4);
+    l4->addItem(b4);
+    drawables.clear();
+    collectDrawables(base, &drawables);
+    ASSERT_EQ(9u, drawables.size());
+    for (std::size_t i = 0; i < drawables.size(); ++i) {
+        EXPECT_EQ(referencePreviousInHierarchy(drawables[i].get()), drawables[i]->findPreviousInHierarchy()) << drawables[i]->getScriptName();
+    }
 }
 
 TEST_F(RotoShapeCreationScalingTest, SelectAllIsLinear)
@@ -204,8 +396,72 @@ TEST_F(RotoShapeCreationScalingTest, SelectAllIsLinear)
         _context->select(subset, RotoItem::eSelectionReasonSettingsPanel);
         const Snapshot after = Snapshot::take();
         printRow(n, before, after);
+        EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes] - before.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes]) << n << " shapes";
+        EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes] - before.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes]) << n << " shapes";
+        EXPECT_EQ((std::size_t)n, _context->getSelectedItems().size());
         _context->clearSelection(RotoItem::eSelectionReasonOther);
     }
+}
+
+TEST_F(RotoShapeCreationScalingTest, LayeredSelection)
+{
+    // base: L1[B1, B2], B3
+    RotoLayerPtr l1 = addLayerInBase();
+    BezierPtr b1 = addSquareInBase(1);
+    BezierPtr b2 = addSquareInBase(2);
+    BezierPtr b3 = addSquareInBase(3);
+    ASSERT_TRUE(l1 && b1 && b2 && b3);
+    RotoLayerPtr base = _context->getBaseLayer();
+    ASSERT_NE(base, nullptr);
+    l1->addItem(b1);
+    l1->addItem(b2);
+    base->addItem(l1);
+    base->addItem(b3);
+    KnobIPtr opacity = _node->getKnobByName("opacity");
+    ASSERT_NE(opacity, nullptr);
+    ASSERT_TRUE(_context->isItemProxyKnob(opacity));
+
+    _context->clearSelection(RotoItem::eSelectionReasonOther);
+    EXPECT_FALSE(opacity->isEnabled(0));
+
+    Snapshot before = Snapshot::take();
+    _context->select(std::list<RotoItemPtr> { l1, b3 }, RotoItem::eSelectionReasonOther);
+    Snapshot after = Snapshot::take();
+    // A layer's children are selected before it.
+    EXPECT_EQ((std::list<RotoItemPtr> { b1, b2, l1, b3 }), _context->getSelectedItems());
+    EXPECT_EQ((std::list<RotoItemPtr> { b1, b2 }), _context->getItemsSelectedThroughLayer());
+    EXPECT_TRUE(opacity->isEnabled(0));
+    EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes] - before.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes]);
+    EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes] - before.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes]);
+
+    // Selecting what is already selected changes nothing and refreshes nothing.
+    before = Snapshot::take();
+    _context->select(b1, RotoItem::eSelectionReasonOther);
+    after = Snapshot::take();
+    EXPECT_EQ((std::list<RotoItemPtr> { b1, b2, l1, b3 }), _context->getSelectedItems());
+    EXPECT_EQ(0ull, after.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes] - before.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes]);
+
+    before = Snapshot::take();
+    _context->deselect(l1, RotoItem::eSelectionReasonOther);
+    after = Snapshot::take();
+    EXPECT_EQ((std::list<RotoItemPtr> { b3 }), _context->getSelectedItems());
+    EXPECT_TRUE(_context->getItemsSelectedThroughLayer().empty());
+    EXPECT_TRUE(opacity->isEnabled(0));
+    EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes] - before.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes]);
+    EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes] - before.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes]);
+
+    _context->selectFromLayer(b1, RotoItem::eSelectionReasonOther);
+    EXPECT_EQ((std::list<RotoItemPtr> { b3, b1 }), _context->getSelectedItems());
+    EXPECT_EQ((std::list<RotoItemPtr> { b1 }), _context->getItemsSelectedThroughLayer());
+
+    before = Snapshot::take();
+    _context->clearSelection(RotoItem::eSelectionReasonOther);
+    after = Snapshot::take();
+    EXPECT_TRUE(_context->getSelectedItems().empty());
+    EXPECT_TRUE(_context->getItemsSelectedThroughLayer().empty());
+    EXPECT_FALSE(opacity->isEnabled(0));
+    EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes] - before.values[RotoWorkCounters::eCounterProxyKnobStateRefreshes]);
+    EXPECT_EQ(1ull, after.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes] - before.values[RotoWorkCounters::eCounterTransformKnobTieRefreshes]);
 }
 
 TEST_F(RotoShapeCreationScalingTest, DeleteIsLinear)

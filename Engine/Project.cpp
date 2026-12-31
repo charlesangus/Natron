@@ -4401,7 +4401,7 @@ Project::doResetEnd(bool aboutToQuit)
     {
         std::vector<std::string> keep;
         KnobFile::appendPathsReadByOtherProjects(this, &keep);
-        SceneCaches::appendOpenFileLayerPaths(&keep);
+        SceneCaches::appendOpenFileLayerPaths(FileStampRegistry::instance().recordedFiles(), &keep);
         FileStampRegistry::instance().clearExcept(keep);
     }
 

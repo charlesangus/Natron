@@ -1387,8 +1387,9 @@ NetworkNode::refusesInputNode(int inputNb,
         return false;
     }
     // An Input of a builder is the one non-network node that stands in for a network node's
-    // output; checkGroupInputConnection() judges which ports it feeds.
-    if ((upstream.getPluginID() == PLUGINID_NATRON_INPUT) || dynamic_cast<const NetworkNode*>(upstream.getEffectInstance().get())) {
+    // output; checkGroupInputConnection() judges which ports it feeds. A Group of network nodes
+    // shows its Group Outputs as ports, so it is one of them.
+    if ((upstream.getPluginID() == PLUGINID_NATRON_INPUT) || dynamic_cast<const NetworkPorts*>(upstream.getEffectInstance().get())) {
         return false;
     }
     if (upstream.getEffectiveOutputDataKind() != eDataKindNetwork) {

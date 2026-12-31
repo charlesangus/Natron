@@ -164,6 +164,11 @@ public:
      * other file looks at the disk again.
      **/
     void clearExcept(const std::vector<std::string>& keep);
+    /**
+     * @brief Every file a stamp is recorded for: each file stamped on its own and each member of
+     * a recorded sequence.
+     **/
+    std::vector<std::string> recordedFiles();
 
     /**
      * @brief True if a stamp is recorded for the file or sequence pattern at path and the disk no

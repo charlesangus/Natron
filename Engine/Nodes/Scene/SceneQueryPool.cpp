@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include <pxr/usd/sdf/fileFormat.h>
 #include <pxr/usd/sdf/layer.h>
 
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -618,16 +619,18 @@ stopQueryBuilds(int waitMs)
 }
 
 void
-appendOpenFileLayerPaths(std::vector<std::string>* paths)
+appendOpenFileLayerPaths(const std::vector<std::string>& files,
+                         std::vector<std::string>* paths)
 {
-    const PXR_NS::SdfLayerHandleSet layers = PXR_NS::SdfLayer::GetLoadedLayers();
-    for (const PXR_NS::SdfLayerHandle& layer : layers) {
-        if (!layer || layer->IsAnonymous()) {
+    // Not SdfLayer::GetLoadedLayers(): its handles are unguarded once it returns, and a layer
+    // another thread is destroying still reads as alive while its identifier is already freed.
+    // Find() looks the layer up and takes a reference under the layer registry's lock.
+    for (const std::string& file : files) {
+        if (file.empty() || !PXR_NS::SdfFileFormat::FindByExtension(file)) {
             continue;
         }
-        const std::string path = layer->GetRealPath();
-        if (!path.empty()) {
-            paths->push_back(path);
+        if (PXR_NS::SdfLayer::Find(file)) {
+            paths->push_back(file);
         }
     }
 }

@@ -911,6 +911,21 @@ TEST_F(ShaderGroupTest, AGroupInputWithAReaderKeepsItsType)
     EXPECT_EQ(input, first->getRealInput(0));
 }
 
+TEST_F(ShaderGroupTest, AShaderInputTakesAGroup)
+{
+    NodePtr node = createGroup();
+    ASSERT_TRUE(groupOf(node) != nullptr);
+    NodePtr surface = createMtlx(_graph, "open_pbr_surface");
+    ASSERT_TRUE(surface != nullptr);
+    ASSERT_TRUE(shaderEffect(surface)->showPort("base_color"));
+    const int inputNb = surface->getInputNumberFromLabel("base_color");
+    ASSERT_GE(inputNb, 0);
+
+    std::string reason;
+    EXPECT_FALSE(surface->refusesInputNode(node, inputNb, &reason)) << reason;
+    EXPECT_NE(Node::eCanConnectInput_refusedNode, surface->canConnectInput(node, inputNb));
+}
+
 TEST_F(ShaderGroupTest, AGroupOutputReadOutsideKeepsItsType)
 {
     NodePtr node = createGroup();

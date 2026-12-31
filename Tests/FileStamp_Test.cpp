@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <list>
@@ -668,6 +669,35 @@ TEST(FileStamp, ClearExceptKeepsOnlyTheStampsAKeptPathCovers)
     EXPECT_TRUE(registry.recordedStamp(keptFile, NULL));
     EXPECT_TRUE(registry.recordedStamp(keptFrame, NULL));
     EXPECT_FALSE(registry.recordedStamp(droppedFile, NULL));
+}
+
+TEST(FileStamp, RecordedFilesListsFilesAndSequenceMembers)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = dir.filePath(QString::fromUtf8("single.txt")).toStdString();
+    const std::string frame1 = dir.filePath(QString::fromUtf8("seq.0001.txt")).toStdString();
+    const std::string frame2 = dir.filePath(QString::fromUtf8("seq.0002.txt")).toStdString();
+    const std::string unstamped = dir.filePath(QString::fromUtf8("unstamped.txt")).toStdString();
+    writeFile(file, "single");
+    writeFile(frame1, "one");
+    writeFile(frame2, "two");
+    writeFile(unstamped, "unstamped");
+    const std::string pattern = dir.filePath(QString::fromUtf8("seq.####.txt")).toStdString();
+
+    FileStampRegistry& registry = FileStampRegistry::instance();
+    registry.stamp(file);
+    registry.sequenceStamp(pattern);
+    const std::vector<std::string> files = registry.recordedFiles();
+    const auto listed = [&files](const std::string& path) {
+        return std::find(files.begin(), files.end(), path) != files.end();
+    };
+
+    EXPECT_TRUE(listed(file));
+    EXPECT_TRUE(listed(frame1));
+    EXPECT_TRUE(listed(frame2));
+    EXPECT_FALSE(listed(pattern));
+    EXPECT_FALSE(listed(unstamped));
 }
 
 TEST(FileStamp, RecordedAndStaleRecordsNothing)

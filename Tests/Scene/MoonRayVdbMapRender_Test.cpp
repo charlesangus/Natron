@@ -667,25 +667,6 @@ glowIn(const RenderedPlane& plane,
 }
 } // anon namespace
 
-namespace {
-// The matrix from CIE XYZ to the project working space, from the project's colour management.
-std::array<double, 9>
-xyzToWorkingOf(const ProjectPtr& project)
-{
-    double m[9];
-    EXPECT_TRUE(project->getColorManagement()->getWorkingToXYZ(m));
-    const double c0 = m[4] * m[8] - m[5] * m[7];
-    const double c1 = m[5] * m[6] - m[3] * m[8];
-    const double c2 = m[3] * m[7] - m[4] * m[6];
-    const double det = m[0] * c0 + m[1] * c1 + m[2] * c2;
-    const std::array<double, 9> inverse = { { c0 / det, (m[2] * m[7] - m[1] * m[8]) / det, (m[1] * m[5] - m[2] * m[4]) / det,
-                                              c1 / det, (m[0] * m[8] - m[2] * m[6]) / det, (m[2] * m[3] - m[0] * m[5]) / det,
-                                              c2 / det, (m[1] * m[6] - m[0] * m[7]) / det, (m[0] * m[4] - m[1] * m[3]) / det } };
-
-    return inverse;
-}
-} // anon namespace
-
 class MoonRayVdbMapRenderBlackbodyTest
     : public MoonRayVdbMapRenderTest {
 protected:
@@ -718,8 +699,12 @@ MoonRayVdbMapRenderBlackbodyTest::expectTheBlackbodyIn(const char* workingSpace)
         ASSERT_TRUE(bool(choice));
         choice->setValueFromID(workingSpace, 0);
         ASSERT_EQ(std::string(workingSpace), project->getWorkingColorSpace());
+    } else {
+        // A Rec.709 default would compare Rec.709 against Rec.709 and hide a missing conversion.
+        ASSERT_EQ(std::string("ACEScg"), project->getWorkingColorSpace());
     }
-    const std::array<double, 9> toWorking = xyzToWorkingOf(project);
+    double toWorking[9];
+    ASSERT_TRUE(USDVolumeMaterial::getXyzToWorking(project.get(), toWorking));
     double luma[3];
     project->getColorManagement()->getWorkingLuma(luma);
     buildScene(false);
@@ -745,7 +730,7 @@ MoonRayVdbMapRenderBlackbodyTest::expectTheBlackbodyIn(const char* workingSpace)
         expectOnlyTheTemperatureSkip(rendered.warning);
         const Glow glow = glowIn(rendered.rgba, 0, kFrame - 1, luma);
         ASSERT_GT(glow.r, 0.) << t << " K";
-        const USDVolumeMaterial::RampColor planck = USDVolumeMaterial::getBlackbodyEmission(t, toWorking.data());
+        const USDVolumeMaterial::RampColor planck = USDVolumeMaterial::getBlackbodyEmission(t, toWorking);
         ASSERT_GT(planck[0], 0.f) << t << " K";
         const double glowOverRed[3] = { 1., glow.g / glow.r, glow.b / glow.r };
         const char* const ratioNames[3] = { "r/r", "g/r", "b/r" };

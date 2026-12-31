@@ -414,10 +414,10 @@ const double kXyzToRec709[9] = { 3.2404542, -1.5371385, -0.4985314,
                                  -0.9692660, 1.8760108, 0.0415560,
                                  0.0556434, -0.2040259, 1.0572252 };
 
-// A project with a config and a working space whose transform to CIE XYZ is not a matrix: no
-// project or config is the long-standing Rec.709 case, which goes unreported.
+// A project with a config and a working space that authoring cannot convert into, so falls back
+// to Rec.709: no project or config is the long-standing Rec.709 case, which goes unreported.
 bool
-workingSpaceHasNoMatrix(const KnobHolder* holder)
+workingSpaceFallsBackToRec709(const KnobHolder* holder)
 {
     const AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
@@ -425,9 +425,9 @@ workingSpaceHasNoMatrix(const KnobHolder* holder)
     if (!cm || !cm->getConfig() || project->getWorkingColorSpace().empty()) {
         return false;
     }
-    double m[9];
+    double xyzToWorking[9];
 
-    return !cm->getWorkingToXYZ(m);
+    return !USDVolumeMaterial::getXyzToWorking(holder, xyzToWorking);
 }
 
 std::array<double, 3>
@@ -460,7 +460,7 @@ USDVolumeMaterial::getBlackbodyWeights(int index)
 }
 
 USDVolumeMaterial::RampColor
-USDVolumeMaterial::getBlackbodyEmission(double kelvin)
+USDVolumeMaterial::getBlackbodyEmissionRec709(double kelvin)
 {
     return getBlackbodyEmission(kelvin, kXyzToRec709);
 }
@@ -749,8 +749,7 @@ USDVolumeMaterial::initializeKnobs()
                                               1., 0., DBL_MAX, 10.);
 
     // The Planck colour is authored in the project working space: the project pushes its config
-    // and working space into these after creation, after a load and on every change, which
-    // changes the node's hash and so re-authors the layer.
+    // and working space into these, which changes the node's hash and so re-authors the layer.
     KnobStringPtr configFile = AppManager::createKnob<KnobString>(this, tr("Ocio Config File"));
     configFile->setName("ocioConfigFile");
     configFile->setAnimationEnabled(false);
@@ -1648,7 +1647,7 @@ USDVolumeMaterial::renderScene(const SceneRenderActionArgs& /*args*/,
     if (blackbody && temperatureField && temperatureField->getValue().empty()) {
         setPersistentMessage(eMessageTypeWarning,
                              tr("Emission Mode is Blackbody but Temperature Field is empty, so the volume gives off no light.").toStdString());
-    } else if (blackbody && workingSpaceHasNoMatrix(this)) {
+    } else if (blackbody && workingSpaceFallsBackToRec709(this)) {
         setPersistentMessage(eMessageTypeWarning,
                              tr("The project working space has no linear matrix to CIE XYZ, so the blackbody colour is "
                                 "linear Rec.709.")

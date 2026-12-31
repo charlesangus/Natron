@@ -128,5 +128,10 @@
     "ND_translucent_bsdf": "closure node: MoonRay has no closure shaders; only the lama lobes a DwaBaseMaterial stands for translate",
     "ND_viewdirection_vector3": "MoonRay has no ND_viewdirection shader",
     "ND_volumematerial": "builds a material node; shader-typed values have no mapping and terminals are routed by the core"
+  },
+  "conditional": {
+    "ND_heighttonormal_vector3": {
+      "condition": "height must come from UVs"
+    }
   }
 }

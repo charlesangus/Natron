@@ -1,0 +1,87 @@
+#META product: Kino-Plasmat-style 100mm f/2
+#META confidence: reconstructed
+#META basis: Kino-Plasmat focal length and f-number (DRP 401,630, 1:2) on a Biotar design (US 1,786,916 Example 2)
+#META method: optimised
+#META source: https://en.wikipedia.org/wiki/Plasmat_lens, https://www.meyer-optik-goerlitz.com/en/history/, https://patents.google.com/patent/US1786916A/en
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 100
+#META fnum: 2
+#META imageCircle: 30
+#META frame: 24x18
+#META notes: stop: from F#; Traced: fY 100 mm, fX 100 mm, squeeze 1, F# 2 in y, BFD 67.39 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast; chosen because the Kino-Plasmat of DRP 401,630 also has six lenses on ten surfaces, as a 6/4 Gauss does.; Fitted to f 100 and 1:2 only: the DRP 401,630 prescription could not be read, so no lengths, diameters or glasses of the real lens are used. Frame: 35 mm silent full aperture, as the Kino-Plasmat predates the Academy gate. The starting design's glasses are kept.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: Kino-Plasmat focal length and f-number (DRP 401,630, 1:2) on a Biotar design (US 1,786,916 Example 2)
+UNIT MM X W X CM MR CPMM
+FNUM 2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.01021899302 0 0 0 0 ""
+  DISZ 10.188
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 25.5 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.002527614185 0 0 0 0 ""
+  DISZ 1.0101
+  DIAM 24.7 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.02378234399 0 0 0 0 ""
+  DISZ 13.855
+  GLAS ___BLANK 1 0 1.62306 56.9 0 0 0 0 0 0
+  DIAM 23.745 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV -0.00459939288 0 0 0 0 ""
+  DISZ 4.5337
+  GLAS ___BLANK 1 0 1.57566 41.2 0 0 0 0 0 0
+  DIAM 21.864 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.03417868617 0 0 0 0 ""
+  DISZ 11.353
+  DIAM 17.947 1 0 0 1 ""
+SURF 6
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 7.3819
+  DIAM 17.002 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV -0.02538264335 0 0 0 0 ""
+  DISZ 4.5655
+  GLAS ___BLANK 1 0 1.6727 32.2 0 0 0 0 0 0
+  DIAM 16.768 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.02154708037 0 0 0 0 ""
+  DISZ 19.387
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 18.07 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.01860568962 0 0 0 0 ""
+  DISZ 0.7351
+  DIAM 19.567 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.01012084286 0 0 0 0 ""
+  DISZ 14.731
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 19.306 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.006833401667 0 0 0 0 ""
+  DISZ 67.389
+  DIAM 18.98 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

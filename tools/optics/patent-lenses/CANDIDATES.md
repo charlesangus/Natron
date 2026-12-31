@@ -56,11 +56,11 @@ Column key:
 | I5 | Kodak Aero-Ektar 178mm f/2.5 (patent) | US 2,343,627 (Aklin, 1944) | confirmed | S31 SI5 | 100, f/2.5 | 11, sph; 7 elements in 4 groups | clean, p.1 | new | Scale to 178. The DB 153/3.5 is a different lens. |
 | I7 | Canon 50mm f/1.2 (1956) (patent) | US 2,836,102 (Ito, 1958) Ex 2 | likely | S15 SI6 SI7 | 100, F1.2, 2w 40° | 12, sph; 7 elements in 5 groups | clean, p.3 | new | Scale to 50. |
 | I9 | Meyer Trioplan-type 100mm f/2.8 (patent) | US 2,298,090 (Warmisham, 1942) Ex III | likely (family) | S17 S30 IF1 IF3 | 1.000, F/2.7 | 6, sph | clean, p.2 | new | No stop is given; put it in the rear air space. Alternatives: US 2,721,501 (Bertele, 1:2.8, 7 surfaces) or US 2,279,372 Ex V/VI (f/3.5). Decision 9. |
-| I12 | Meyer Kino-Plasmat 100mm f/2 (patent) | DRP 401,630 (Rudolph, 1924) Ex III | likely | S17 SI8 | 1:2 | 10, sph; 6 lenses | noisy OCR | new | Glass is given as nD/nG' only, so V is derived. Needs a manual DEPATISnet PDF. |
+| I12 | Meyer Kino-Plasmat 100mm f/2 (patent) | DRP 401,630 (Rudolph, 1924) Ex III | likely | S17 SI8 | 1:2 | 10, sph; 6 lenses | noisy OCR | new | Glass is given as nD/nG' only, so V is derived. Needs a manual DEPATISnet PDF. Not shipped: replaced by the NS-R9 reconstruction. |
 | I15 | Zeiss Sonnar 85mm f/2, Jupiter-9 ancestor (patent) | US 1,998,704 (Bertele, 1935) Ex I | likely (family) | S29 SI3 IF1 IF4 | 100, 1:2 | 9, sph; 6 lenses | clean, p.2 | new | Jupiter-9 is 7 elements in 3 groups, so this is a stand-in. The stop is not stated. Decision 9: ship it as a patent lens, or use it only as the NS-R3 seed. |
 | I16 | Voigtländer Heliar 100mm f/4.5 (patent) | US 716,035 (Harting, 1902) = DRP 124,934 | likely | S16 SI11 | 100, aperture 25 (f/4); 1:4.5 cited | 10, sph; 5 lenses | clean | new | Glass nD/nG' only. The stated f/4 passes the tolerance; f/4.5 (the cited product speed) is 12% slower, so it needs a deliberate stop-down (decision 9). |
 | I17 | Zeiss Biotar 50mm f/1.4 (patent) | US 1,786,916 (Merté) Ex 2 = DRP 485,798 | confirmed | SI2 SI3 SI4 S14 | 100, 1.4 | 10, sph | clean, p.2 | new | Scale to 50. Also the seed for Helios-44 (NS-R2). |
-| I19 | Goerz Primoplan-type 100mm f/1.9 (patent) | DRP 428,825 (Goerz, 1925) | likely | S28 SI12 | 100, 1.9 | 9, sph; 5 lenses | noisy OCR | new | Glass is given as Goerz codes plus nD/nG'. The OCR lost the sign of r3, so a manual DEPATISnet PDF is needed. |
+| I19 | Goerz Primoplan-type 100mm f/1.9 (patent) | DRP 428,825 (Goerz, 1925) | likely | S28 SI12 | 100, 1.9 | 9, sph; 5 lenses | noisy OCR | new | Glass is given as Goerz codes plus nD/nG'. The OCR lost the sign of r3, so a manual DEPATISnet PDF is needed. Not shipped: replaced by the NS-R10 reconstruction. |
 | I20 | Tair-3 300mm f/4.5 (patent) | SU 78122 (Volosov, GOI 1944) Ex 3 | likely | SI9 SI10 IF2 | 300, 1:4.5, 2w 8° | 6, sph | scan, FIPS p.2 | new | Radii are printed unsigned; take the signs from Fig. 3. F-1 glass comes from the GOST catalogue. The stop is not stated. Ex 1 is complete but covers a 22° field. Decision 9. |
 | NS-P1 | Petzval Portrait 100mm f/3.4 (published) | von Rohr 1899 | likely | S19 NSS1 | 100 (traced 99.93), f/3.4 | 6 + stop, sph | clean | new | Public-domain textbook data. Glass is n 1.517/1.575 with V 59/41 inferred. Signs inferred. Stop diameter 23.15. Replaces I3. |
 | I18 | Orestor 135mm f/2.8 | DB | confirmed | DB | | | | duplicate | Add `blades: 15` metadata only. |
@@ -190,8 +190,8 @@ Feasibility: high = a diagram plus full specs; medium = specs and element counts
 | NS-R6 | Zeiss Super Speed-style Mk I 25/35/50/85mm T1.3 (reconstruction) | optimised | DB Planar/Distagon | f, T, cross-sections | NSS7 S24 | high (50/85), medium (25/35) | |
 | NS-R7 | Tair-11-style 133mm f/2.8 (reconstruction) | optimised | I14 / I20 | f, F#, dims | Yakovlev p.124 | medium | Ships with 20 blades. |
 | NS-R8 | Helios-40-style 85mm f/1.5 (reconstruction) | optimised | I17 | f, F#, 6/4 | Yakovlev | medium-high | |
-| NS-R9 | Kino-Plasmat-style (reconstruction) | optimised | I12 | f, F# | S17 | medium | Only if I12 cannot be read. |
-| NS-R10 | Primoplan-style 58mm f/1.9 (reconstruction) | optimised | I19 | f, F# | S28 | medium | |
+| NS-R9 | Kino-Plasmat-style 100mm f/2 (reconstruction) | optimised | I17 | f, F# | S17 | medium | Replaces I12, whose DRP text could not be read (user decision). |
+| NS-R10 | Primoplan-style 58mm f/1.9 (reconstruction) | optimised | DB 5/4 (Zuiko 85mm F2) | f, F# | S28 | medium | Replaces I19, whose DRP text could not be read (user decision). |
 | NS-R11 | LOMO RO3-3M-style 50mm f/2 (reconstruction) | optimised | I17 | f, F#, GOI glass | NS-P10 | medium-high | |
 | NS-R13 | Mir-1-style 37mm f/2.8 (reconstruction) | optimised | DB retrofocus | f, F#, GOI glass | NS-P10 NS-P11 | medium-high | |
 | NS-R31 | LOMO OKS Gauss/Biotar-style 28-100mm (reconstruction) | optimised | I17 | catalogue specs | NS-P10 NS-P11 | medium-high | Covers NS-R12 (OKS umbrella). |
@@ -210,7 +210,7 @@ Shipped reconstructions, by row:
 - NA1-R1: 50mm. NA1-R2: 35mm. NA1-R5: 75mm.
 - NA1-R19: 50mm. NA1-R11: C40, C50, C75, C100. NA1-R23: 40, 50, 75, 100mm.
 - NB26: 72, 138mm. NB25: 40, 50, 65, 80mm. NB33: 45, 65, 100mm. NB37: 50, 75, 100mm. NB15: 32, 50, 100mm. NB17: 40, 50mm. NB30: 45, 60mm. NB31: 35mm.
-- NS-R2, NS-R3, NS-R8, NS-R11, NS-R13, NS-R34 (Mir-2 29mm): as listed. NS-R5: 32, 40, 75mm. NS-R6: 25, 35, 50, 85mm. NS-R31: 28, 75, 100mm.
+- NS-R2, NS-R3, NS-R8, NS-R11, NS-R13, NS-R34 (Mir-2 29mm): as listed. NS-R9: 100mm. NS-R5: 32, 40, 75mm. NS-R6: 25, 35, 50, 85mm. NS-R31: 28, 75, 100mm.
 - NS-R14: 25, 32, 50, 75mm. NS-R15: 24, 32, 50, 85mm. NS-R19: 32, 50, 75mm. NS-R18: 24, 32, 50, 85mm. NS-R16: 35, 55, 85mm.
 - Every other row in this section: not shipped.
 
@@ -237,6 +237,7 @@ Dropped reconstructions. Each was optimised and its best result still misses the
 | NB37 | Sirui-style Venus 35mm T2.9 | The image ends 2.4 mm short of the image circle's edge. |
 | NB38 | Sirui-style Saturn 35mm T2.9 | The image ends 2.8 mm short of the image circle's edge along x. |
 | NS-R7 | Tair-11-style 133mm f/2.8 | Spot 0.271 mm at the x edge; the limit is 0.06. |
+| NS-R10 | Primoplan-style 58mm f/1.9 | Spot 0.095 mm at the x edge; the limit is 0.08. |
 | NS-R16 | Canon K35-style 18mm T1.5 | Astigmatism 5.15 mm; the limit is 0.25. |
 | NS-R17 | Zeiss Super Speed-style Mk II 18mm T1.3 | Focal length 17.66 mm instead of 18, and spot 0.079 mm at the y edge; the limit is 0.06. |
 | NS-R19 | Cooke Panchro/i Classic-style 25mm T2.2 | Spot 0.222 mm at 0.7 y; the limit is 0.06. |

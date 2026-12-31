@@ -1,0 +1,81 @@
+#META product: Primoplan-style 58mm f/1.9
+#META confidence: reconstructed
+#META basis: Primoplan 58mm f/1.9 focal length and f-number on a five-lens, four-group design (US 4,063,802 Example 1)
+#META method: optimised
+#META source: https://www.meyer-optik-goerlitz.com/en/lens-archive/primoplan-58-f1.9-archive, US 4,063,802 Example 1
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 58
+#META fnum: 1.9
+#META imageCircle: 43.3
+#META frame: 36x24
+#META notes: stop: from F#; Traced: fY 58 mm, fX 58 mm, squeeze 1, F# 1.9 in y, BFD 36 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: Olympus Zuiko Auto-T 85mm F2 (US 4,063,802 Example 1), five lenses in four groups: two positive singlets and a negative singlet ahead of the stop and a cemented pair behind it; chosen for that layout, which the Primoplan shares.; Fitted to f 58 and 1:1.9 only: the DRP 428,825 prescription could not be read, so no lengths, diameters or glasses of the real lens are used. Back focus kept clear of an SLR mirror. The starting design's glasses are kept.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: Primoplan 58mm f/1.9 focal length and f-number on a five-lens, four-group design (US 4,063,802 Example 1)
+UNIT MM X W X CM MR CPMM
+FNUM 1.9 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.02491590881 0 0 0 0 ""
+  DISZ 4.9377
+  GLAS ___BLANK 1 0 1.72 50.25 0 0 0 0 0 0
+  DIAM 19.995 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.005062522149 0 0 0 0 ""
+  DISZ 0.10036
+  DIAM 19.645 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.05195344971 0 0 0 0 ""
+  DISZ 6.2616
+  GLAS ___BLANK 1 0 1.623 58.14 0 0 0 0 0 0
+  DIAM 14.88 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.02605727389 0 0 0 0 ""
+  DISZ 1.8965
+  DIAM 13.175 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.01008552525 0 0 0 0 ""
+  DISZ 1.0092
+  GLAS ___BLANK 1 0 1.7847 25.71 0 0 0 0 0 0
+  DIAM 12.472 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.06671559143 0 0 0 0 ""
+  DISZ 6.4108
+  DIAM 10.56 1 0 0 1 ""
+SURF 7
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 6.0395
+  DIAM 10.317 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.01296781389 0 0 0 0 ""
+  DISZ 7.1492
+  GLAS ___BLANK 1 0 1.7 48.08 0 0 0 0 0 0
+  DIAM 11.681 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.06589351608 0 0 0 0 ""
+  DISZ 1.0008
+  GLAS ___BLANK 1 0 1.583 59.36 0 0 0 0 0 0
+  DIAM 11.894 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV -0.01175543983 0 0 0 0 ""
+  DISZ 36
+  DIAM 12.967 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

@@ -62,7 +62,7 @@ xyz(const GfVec4f& v)
 }
 
 // A latitude-longitude sphere of radius 1, u running around it and v from pole to pole, its seam's points
-// doubled for the coordinates to wrap.
+// doubled for the coordinates to wrap and each pole's points coincident, as modellers write them.
 UtilityTangentSource
 uvSphere(int segments,
          int rings)
@@ -75,7 +75,10 @@ uvSphere(int segments,
             const float v = static_cast<float>(j) / rings;
             const float phi = 2.f * kPi * u;
             const float theta = kPi * (v - 0.5f);
-            const GfVec3f p(std::cos(theta) * std::cos(phi), std::sin(theta), -std::cos(theta) * std::sin(phi));
+            // In floats cos(-pi / 2) is about -4e-8, which would spread a pole's points into a tiny ring turned
+            // inside out; its slivers then give their off-pole corner a zero angle and so no MikkTSpace frame.
+            const float radius = (j == 0 || j == rings) ? 0.f : std::cos(theta);
+            const GfVec3f p(radius * std::cos(phi), std::sin(theta), -radius * std::sin(phi));
 
             sphere.points.push_back(p);
             sphere.normals.push_back(p);

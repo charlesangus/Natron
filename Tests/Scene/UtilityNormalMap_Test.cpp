@@ -857,14 +857,26 @@ TEST(UtilityNormalMap, CpuMatchesCyclesOnABakedMap)
 
     ASSERT_FALSE(utility.empty());
     ASSERT_FALSE(cycles.empty());
-    expectSameCoverage(baked, cyclesCoverage, "Cycles");
+
+    // Cycles' pixel filter reaches past the silhouette, so a compared pixel within its width of the edge blends in
+    // the transparent background; those few are left out, and only a misframed camera leaves out many.
+    BakedScene inside = baked;
+    std::size_t partial = 0;
+
+    for (std::size_t i = 0; i < inside.reference.size(); ++i) {
+        if (inside.reference[i] >= 0. && cyclesCoverage[i] < 0.999f) {
+            inside.reference[i] = -1.;
+            ++partial;
+        }
+    }
+    EXPECT_LE(partial, baked.compared / 50) << "Cycles leaves pixels of the sphere uncovered";
 
     // Light levels have tests of their own; this compares the shading's pattern, so Cycles is scaled to fit Utility.
     double cross = 0.;
     double square = 0.;
 
-    for (std::size_t i = 0; i < baked.reference.size(); ++i) {
-        if (baked.reference[i] >= 0.) {
+    for (std::size_t i = 0; i < inside.reference.size(); ++i) {
+        if (inside.reference[i] >= 0.) {
             cross += utility[i] * cycles[i];
             square += cycles[i] * cycles[i];
         }
@@ -872,12 +884,12 @@ TEST(UtilityNormalMap, CpuMatchesCyclesOnABakedMap)
     ASSERT_GT(square, 0.);
 
     const double gain = cross / square;
-    const Differences decoded = differences(baked, cycles, utility, gain);
-    const Differences perTriangle = differences(baked, cycles, baked.perTriangle, gain);
+    const Differences decoded = differences(inside, cycles, utility, gain);
+    const Differences perTriangle = differences(inside, cycles, inside.perTriangle, gain);
 
-    std::printf("[   NOTE   ] Cycles scaled by %.4f: Utility differs by max %.4f, mean %.4f, across the seam %.4f; the per-triangle "
-                "frame by %.4f, %.4f and %.4f\n",
-                gain, decoded.max, decoded.mean, decoded.seam, perTriangle.max, perTriangle.mean, perTriangle.seam);
+    std::printf("[   NOTE   ] Cycles scaled by %.4f, %zu edge pixels left out: Utility differs by max %.4f, mean %.4f, across the "
+                "seam %.4f; the per-triangle frame by %.4f, %.4f and %.4f\n",
+                gain, partial, decoded.max, decoded.mean, decoded.seam, perTriangle.max, perTriangle.mean, perTriangle.seam);
 
     EXPECT_GT(perTriangle.max, 2. * kCyclesMaxTolerance);
     EXPECT_GT(perTriangle.mean, 2. * kCyclesMeanTolerance);

@@ -196,6 +196,8 @@ set(_natron_long_suite_timeouts
     USDRenderMoonRayMtlxSurfacesTest 900
     # Eight 64 px renders and six timed 512 px ones; the timeout is headroom for a loaded runner.
     USDRenderMoonRayMtlxBumpTest 900
+    # About 55 sphere renders at 48 px, every network once in scalar and once in vectorized execution.
+    USDRenderMoonRayClosuresTest 600
     # Six 64 px renders per delegate at low sample counts; the timeout is headroom for a loaded runner.
     USDOpenPBRRenderMoonRayTest 600
     USDOpenPBRRenderCyclesTest 600
@@ -458,6 +460,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
             USDRenderMoonRayMtlxTerminalsTest USDRenderMoonRayMtlxBumpTest MtlxCoverage USDOpenPBRRenderMoonRayTest
+            USDRenderMoonRayClosuresTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
             USDRenderMoonRayGeometrySettingsTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})

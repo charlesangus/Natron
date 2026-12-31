@@ -408,14 +408,14 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     }
 }
 
-// Only ND_*.so files count, a missing directory is skipped, and a rejected category or an unusable
-// class stays out of the atomic set even when MoonRay ships a DSO for it.
+// Only ND_*.so files count, a missing directory is skipped, and a rejected category, an unusable
+// class, a closure or artistic_ior stays out of the atomic set even when MoonRay ships a DSO for it.
 TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
 {
     QTemporaryDir first;
     QTemporaryDir second;
     ASSERT_TRUE(first.isValid() && second.isValid());
-    for (const char* name : { "ND_add_float.so", "ND_add_float.so.proxy", "DwaBaseMaterial.so", "ND_blur_float.so", "ND_remap_color4.so", "readme.txt" }) {
+    for (const char* name : { "ND_add_float.so", "ND_add_float.so.proxy", "DwaBaseMaterial.so", "ND_blur_float.so", "ND_remap_color4.so", "ND_mix_bsdf.so", "ND_surface.so", "ND_mix_surfaceshader.so", "ND_artistic_ior.so", "readme.txt" }) {
         ASSERT_TRUE(touch(QDir(first.path()).filePath(QString::fromUtf8(name))));
     }
     ASSERT_TRUE(touch(QDir(second.path()).filePath(QString::fromUtf8("ND_noise3d_color3.so"))));
@@ -432,6 +432,8 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
     EXPECT_FALSE(backend->isAtomic("ND_multiply_color3"));
     EXPECT_FALSE(backend->isAtomic("ND_blur_float"));
     EXPECT_FALSE(backend->isAtomic("ND_remap_color4"));
+    EXPECT_FALSE(backend->isAtomic("ND_mix_bsdf"));
+    EXPECT_FALSE(backend->isAtomic("ND_artistic_ior"));
 }
 
 TEST_F(USDRenderMoonRayMtlxTest, FallbackIsAFlatMagentaDwaBaseMaterial)

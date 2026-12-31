@@ -37,7 +37,7 @@
 
 ## Phase 810.2: Bound
 
-- [ ] M810.P2.T1 — Shorten the startup-stall bound
+- [x] M810.P2.T1 — Shorten the startup-stall bound
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`kDelegateStartupStall` ~194, `ProgressStall` ~270-310, remake path ~2715-2729)
   - approach: lower the default per P1.T2's findings (target 60 s or the shortest that a healthy cold start of the heaviest MoonRay test scene clears with margin of 3x), keep `NATRON_DELEGATE_STARTUP_STALL_S` as the override, and make the failure message say the session never sent a frame within the bound. Apply any root-cause fix from P1.T2 here or in a following task added to this phase.
   - verify: a unit test of `ProgressStall` with a fake clock shows a stats-less session stalls at the startup bound and a changing one never does; a stuck-startup test (a fake delegate that never frames) remakes once and then errors within the bound.

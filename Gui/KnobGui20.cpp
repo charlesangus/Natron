@@ -35,6 +35,7 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/KnobFile.h"
 #include "Engine/ViewIdx.h"
 
 #include "Gui/ColorTrackballTarget.h"
@@ -211,8 +212,13 @@ KnobGui::pasteClipBoard(int targetDimension)
         return;
     }
 
+    KnobFile* file = dynamic_cast<KnobFile*>(knob.get());
+    const std::string previousResolvedPath = file ? file->getResolvedPath() : std::string();
     // Knobs of different dimensions paste per component: see KnobI::getPasteSourceDimension().
     pushUndoCommand( new PasteUndoCommand(shared_from_this(), type, cbDim, targetDimension, fromKnob) );
+    if (file) {
+        file->refreshStaleStampOnNewPath(previousResolvedPath);
+    }
 } // pasteClipBoard
 
 void

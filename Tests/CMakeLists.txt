@@ -307,6 +307,7 @@ set(Tests_SOURCES
     PhotoTakes_Test.cpp
     PhotoTemplates_Test.cpp
     PhotoThumbnailRenderer_Test.cpp
+    PhotoThumbnailMeasure_Test.cpp
     Ai/InferenceSession_Test.cpp
     Ai/NcnnBackend_Test.cpp
     Ai/OpenVinoBackend_Test.cpp
@@ -336,6 +337,7 @@ set(Tests_SOURCES
     ProjectResetListeners_Test.cpp
     QueuedInputEdit_Test.cpp
     ViewerDisplayTransform_Test.cpp
+    ViewerProcess_Test.cpp
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
     ViewerVisualisers_Test.cpp
@@ -400,6 +402,7 @@ set(Tests_SOURCES
     TimeVaryingLayers_Test.cpp
     TrackerLayer_Test.cpp
     Tracker_Test.cpp
+    OnTheFlyPlanes_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
     UdimTileVersion_Test.cpp
@@ -408,6 +411,7 @@ set(Tests_SOURCES
     WeightedInterpolation_Test.cpp
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
+    ImageKeyServing_Test.cpp
     ImageMetadata_Test.cpp
     NativeKnobRepeat_Test.cpp
     NativeMetadata_Test.cpp
@@ -672,6 +676,7 @@ set(GuiTests_SOURCES
     ViewerStaleCueTiming_Test.cpp
     ViewerZoomLadder_Test.cpp
     WindowPlacement_Test.cpp
+    WindowPresentPace_Test.cpp
     TestExitReport.cpp
     guimain.cpp
 )

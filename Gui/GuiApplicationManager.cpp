@@ -734,6 +734,9 @@ pixmapEnumToPath(PixmapEnum e)
     case NATRON_PIXMAP_VIEWER_GAMMA_DISABLED:
         path = NATRON_ICONS_PATH "natron/gamma.svg";
         break;
+    case NATRON_PIXMAP_VIEWER_PROCESS_ENABLED:
+        path = NATRON_ICONS_PATH "natron/viewer-process.svg";
+        break;
     case NATRON_PIXMAP_VIEWER_GAIN_ENABLED:
         path = NATRON_ICONS_PATH "lucide/aperture.svg";
         break;
@@ -2359,6 +2362,7 @@ GuiApplicationManagerPrivate::makeNodesMenuCreateNodeArgs(CreateNodeArgs& args,
 {
     args.setProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer, group);
     args.setProperty<bool>(kCreateNodeArgsPropDeferSettingsPanel, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNewFileReader, true);
     if (nodesMenuArgsDecorator) {
         nodesMenuArgsDecorator(args);
     }

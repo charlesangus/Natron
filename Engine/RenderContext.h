@@ -75,6 +75,10 @@ struct RenderContextName {
     // Set on a node's restricted context to the stamps of the files it reads at paths the context
     // changes (see restrictContextToNode()), so that a file edited there re-keys the node.
     static RenderContextName fileStamps();
+    // Set on a node's restricted context to the keys the nearest context-setting nodes upstream
+    // give their inputs (see restrictContextToNode()), so that a file a path reads under one of
+    // their settings re-keys every node below them.
+    static RenderContextName overriddenFileStamps();
     // A variable each value of which stands for a state only one render step reads, such as the
     // result a solver substep starts from; see renderContextHasOneUseVariables().
     static RenderContextName oneUse(const std::string& owner,
@@ -86,6 +90,12 @@ struct RenderContextName {
      * the viewer is asked for again only while the same readers show the same thing.
      **/
     static RenderContextName viewerDisplay();
+    /**
+     * @brief Set by a viewer on the context it renders its Viewer Process under: "input", the full
+     * name of the node the process stands in for, "inputHash", that node's hash under its own
+     * context, and "gain", the viewer gain when it applies before the process. See ViewerProcess.
+     **/
+    static RenderContextName viewerProcess(const std::string& name);
 
     /** @brief Whether oneUse() made this name. */
     bool isOneUse() const;

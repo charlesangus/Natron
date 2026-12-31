@@ -206,6 +206,7 @@ registerRenderSchedulerTestPlugins()
     registerTestBuiltInPlugin<ContextUnionTestEffect>();
     registerTestBuiltInPlugin<ContextSetTestEffect>();
     registerTestBuiltInPlugin<ContextLoopFrameShiftTestEffect>();
+    registerTestBuiltInPlugin<ViewerProcessHostTestEffect>();
     registerTestBuiltInPlugin<ContinuationSourceTestEffect>();
     registerTestBuiltInPlugin<ProbeTestEffect>();
     registerTestBuiltInPlugin<RecursiveProbeTestEffect>();

@@ -208,6 +208,12 @@ RenderContextName::fileStamps()
 }
 
 RenderContextName
+RenderContextName::overriddenFileStamps()
+{
+    return RenderContextName("overriddenFileStamps", std::string());
+}
+
+RenderContextName
 RenderContextName::oneUse(const std::string& owner,
                           const std::string& name)
 {
@@ -218,6 +224,12 @@ RenderContextName
 RenderContextName::viewerDisplay()
 {
     return RenderContextName("viewer", "display");
+}
+
+RenderContextName
+RenderContextName::viewerProcess(const std::string& name)
+{
+    return RenderContextName("viewerProcess", name);
 }
 
 bool

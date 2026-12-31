@@ -1459,7 +1459,6 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
 
         return false;
     }
-
     return true;
 } // USDCamera::authorLayer
 

@@ -1190,13 +1190,12 @@ private:
         }
         const NodeMetadataConstPtr metadata = effect->getRenderMetadata(q.time, q.view);
         const double inputPar = metadata ? metadata->getPixelAspectRatio(inputNb) : 1.;
-        const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
         const InputMatrixMapPtr single = std::make_shared<InputMatrixMap>();
         single->insert(std::make_pair(inputNb, *concatenation));
         RoIMap rois;
         rois[input] = direct.toCanonical_noClipping(q.mappedScale.toMipmapLevel(), inputPar);
         std::map<int, EffectInstancePtr> reroutes;
-        EffectInstance::transformInputRois(effect, single, q.time, q.view, par, q.mappedScale, &rois, &reroutes);
+        EffectInstance::transformInputRois(effect, single, q.time, q.view, q.mappedScale, &rois, &reroutes);
         const RoIMap::const_iterator found = rois.find(source);
         if ((found == rois.end()) || found->second.isNull()) {
             return RectI();

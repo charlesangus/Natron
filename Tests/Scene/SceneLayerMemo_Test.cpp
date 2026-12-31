@@ -27,9 +27,16 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <QCoreApplication>
 
 #include <gtest/gtest.h>
 
@@ -38,6 +45,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
@@ -527,6 +535,137 @@ TEST_F(SceneLayerChainTest, AKnobEditDuringAuthoringIsNotServedAfterUndo)
     EXPECT_EQ(authored + 1, authorCount(_source));
     ASSERT_TRUE(sceneTestReadSourceValue(payload, &value, &error)) << error;
     EXPECT_EQ(2, value);
+}
+
+// An edit's value is stored before its hash is marked. A layer authored in between reads the
+// edited value under a key that still names the state before the edit, and must not be served
+// for that state.
+TEST_F(SceneLayerChainTest, ALayerAuthoredBeforeAnEditMarksItsHashIsNotServedForTheOldState)
+{
+    std::string error;
+    int value = 0;
+
+    setValue(_source, 2);
+    (void)_source->getContentHash();
+    const KnobI* valueKnob = _source->getKnobByName("value").get();
+    ASSERT_TRUE(valueKnob != NULL);
+
+    std::mutex m;
+    std::condition_variable cv;
+    bool authored = false;
+    EffectInstance::RenderRoIRetCode windowCode = EffectInstance::eRenderRoIRetCodeFailed;
+    ScenePayload windowPayload;
+    std::string windowError;
+    std::atomic<bool> armed(true);
+    std::thread worker;
+    KnobHelper::setContentInvalidationHookForTesting([&](const KnobI* knob) {
+        if ((knob != valueKnob) || !armed.exchange(false)) {
+            return;
+        }
+        worker = std::thread([&]() {
+            ScenePayload payload;
+            std::string workerError;
+            const EffectInstance::RenderRoIRetCode code = _source->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &workerError);
+            {
+                std::lock_guard<std::mutex> l(m);
+                windowCode = code;
+                windowPayload = payload;
+                windowError = workerError;
+                authored = true;
+            }
+            cv.notify_all();
+        });
+        // Bounded, so that an evaluation needing this thread fails the test instead of hanging.
+        std::unique_lock<std::mutex> l(m);
+        cv.wait_for(l, std::chrono::seconds(10), [&]() { return authored; });
+    });
+    setValue(_source, 3);
+    KnobHelper::setContentInvalidationHookForTesting(KnobHelper::ContentInvalidationHook());
+    if (worker.joinable()) {
+        worker.join();
+    }
+    ASSERT_FALSE(armed.load());
+    ASSERT_TRUE(authored);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, windowCode) << windowError;
+    ASSERT_TRUE(sceneTestReadSourceValue(windowPayload, &value, &error)) << error;
+    EXPECT_EQ(3, value);
+
+    // The old state first: the memo keeps one layer, and rendering the new state would evict it.
+    ScenePayload payload;
+    const U64 before = authorCount(_source);
+    setValue(_source, 2);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, _source->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+    ASSERT_TRUE(sceneTestReadSourceValue(payload, &value, &error)) << error;
+    EXPECT_EQ(2, value);
+    EXPECT_EQ(before + 1, authorCount(_source));
+
+    setValue(_source, 3);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, _source->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+    ASSERT_TRUE(sceneTestReadSourceValue(payload, &value, &error)) << error;
+    EXPECT_EQ(3, value);
+}
+
+// Writes to a knob this layer does not read must not cost its reuse, even while one is in flight
+// when the layer is authored.
+TEST_F(SceneLayerChainTest, ALayerIsReusedWhileAnotherNodesKnobIsWrittenContinuously)
+{
+    KnobInt* otherKnob = dynamic_cast<KnobInt*>(_last->getKnobByName("value").get());
+    ASSERT_TRUE(otherKnob != NULL);
+
+    std::atomic<bool> stop(false);
+    std::atomic<U64> writes(0);
+    std::thread writer([&]() {
+        int next = 1;
+        while (!stop.load()) {
+            otherKnob->setValue(next);
+            next = (next == 1) ? 2 : 1;
+            ++writes;
+            std::this_thread::yield();
+        }
+    });
+    struct WriterJoiner {
+        std::atomic<bool>& stop;
+        std::thread& writer;
+        ~WriterJoiner()
+        {
+            stop.store(true);
+            if (writer.joinable()) {
+                writer.join();
+            }
+        }
+    } joiner = { stop, writer };
+
+    // How often the writer runs is up to the scheduler, so rounds go on until enough of them saw
+    // a write land between the layer's authoring and its reuse. The deadline only turns a writer
+    // that never runs into a failure instead of a hang.
+    const int kOverlappingRounds = 50;
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    int overlapping = 0;
+    std::string error;
+    for (int round = 0; overlapping < kOverlappingRounds; ++round) {
+        ASSERT_TRUE(std::chrono::steady_clock::now() < deadline) << overlapping << " of " << kOverlappingRounds << " rounds overlapped a write";
+        const U64 atRoundStart = writes.load();
+        while ((writes.load() == atRoundStart) && (std::chrono::steady_clock::now() < deadline)) {
+            std::this_thread::yield();
+        }
+        setValue(_source, 10 + round);
+        const U64 before = authorCount(_source);
+        const U64 writesBefore = writes.load();
+        for (int pass = 0; pass < 2; ++pass) {
+            ScenePayload payload;
+            int value = 0;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, _source->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+            ASSERT_TRUE(sceneTestReadSourceValue(payload, &value, &error)) << error;
+            ASSERT_EQ(10 + round, value);
+        }
+        ASSERT_EQ(before + 1, authorCount(_source)) << "round " << round;
+        if (writes.load() != writesBefore) {
+            ++overlapping;
+        }
+    }
+    stop.store(true);
+    writer.join();
+    QCoreApplication::processEvents();
 }
 
 namespace {

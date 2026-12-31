@@ -76,9 +76,6 @@ task='''
   - size: M
 '''
 anchor='**Verification gate:**'
-s=s.replace(anchor, task.lstrip('\n')+'\n'+anchor,1)
-s=s.rstrip('\n')+'\n'+open('/dev/stdin').read()
-open(p,'w').write(s)
 - 2026-12-31 (M810.P1.T2): The cause was a lost wakeup in upstream `mcrt_computation` `Watcher::boot`. It was not load starvation, a `dispatcherExit` race, or a scene that was never sent. M729 fixed it (2a06ad43, in pin c87e479), and the fix reached main on 2026-12-06. Both CI hangs predate that merge, which is why P1.T1 never reproduced it.
   - Evidence: in run 47615702338's watchdog dump, execComp's main thread is in `std::condition_variable::wait` ← `Watcher::boot` ← `RenderContextDriver` ctor ← `ProgMcrtComputation::onStart` ← `ExecComp::run`, while its Watcher threads are already past their boot notify.
   - The race: unpatched `Watcher.cc` stores the state and notifies without holding `mMutexBoot`, so a notify between `boot()`'s predicate check and its sleep is lost.

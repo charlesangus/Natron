@@ -1537,7 +1537,6 @@ const double kSlopeDivisor = 16.;
 // default Filter Width, and takes the slope from that forward difference.
 const double kBumpFilterWidth = 0.1;
 
-// The fixture's World with body added to it.
 std::string
 heightStage(const std::string& body)
 {
@@ -1613,7 +1612,6 @@ blenderMaterial(double scale)
         + "            }\n        }\n    }\n";
 }
 
-// The mean of channel c over each column, left to right.
 std::vector<double>
 columnMeans(const std::vector<float>& rgba,
             int size,
@@ -1724,6 +1722,8 @@ const double kRisingTolerance = 0.25;
 class USDRenderCyclesMtlxBumpTest
     : public USDRenderCyclesMtlxTest {
 protected:
+    std::string _heightStage;
+
     // Renders the fixture with body added to its World. False after a gtest failure.
     bool renderHeight(const std::string& body,
                       std::vector<float>* rgba,
@@ -1732,6 +1732,7 @@ protected:
         HydraRender::releaseAllCpuEngines();
         const QString stage = _dir.path() + QString::fromUtf8("/height") + QString::number(_files) + QString::fromUtf8(".usda");
         ++_files;
+        _heightStage = stage.toStdString();
         if (!_dir.isValid() || !write(stage, heightStage(body))) {
             ADD_FAILURE() << "cannot write the stage under " << _dir.path().toStdString();
 
@@ -1836,7 +1837,7 @@ TEST_F(USDRenderCyclesMtlxBumpTest, BlenderShapedBsdfNetworkWithAnImageHeightRen
     NodePtr render;
     ASSERT_TRUE(renderHeight(blenderMaterial(1.), &rgba, &render));
     EXPECT_FALSE(hasWarning(render)) << messageOf(render) << "\n"
-                                     << describeTranslation(QString::fromUtf8("%1/height%2.usda").arg(_dir.path()).arg(_files - 1).toStdString(), "/World/Looks/Blender");
+                                     << describeTranslation(_heightStage, "/World/Looks/Blender");
     const double red = meanOf(columnMeans(rgba, kBumpSize, 0));
     const double green = meanOf(columnMeans(rgba, kBumpSize, 1));
     EXPECT_GT(green, 0.02) << "the plane renders black";

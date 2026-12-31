@@ -766,6 +766,7 @@ mapMtlxCyclesGeometry(MtlxBackend& backend)
     MtlxNodeMapping heightToNormal;
     heightToNormal.expand = expandHeightToNormal;
     heightToNormal.readers = { "ND_normalmap_float", "ND_normalmap_vector2" };
+    heightToNormal.readerInput = "in";
     heightToNormal.readerError = "only a heighttonormal read by a normalmap translates, as a Bump node";
     backend.map("ND_heighttonormal_vector3", std::move(heightToNormal));
     mapExpand(backend, "ND_normalmap_float", expandNormalMap);

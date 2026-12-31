@@ -181,7 +181,7 @@ becomes one Bump node, and `ND_bump_vector3`, which is that pair, takes the same
 - Without UVs, or with constant ones, one world unit stands in for the UV unit.
 - A connected `tangent` or `bitangent` is ignored: the Bump builds its frame from the surface.
   The Bump's own filtering stands in for MaterialX's Sobel filter.
-- A normalmap reading it must have equal constant scales; a height of constant value, or a scale
+- A vector2 normalmap reading it must have equal constant scales, while a float normalmap's scale may be connected; a height of constant value, or a scale
   of 0, gives the surface's normal.
 
 **Differences that stay.** These differ from MaterialX in a translated material, and are known:

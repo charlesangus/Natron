@@ -232,13 +232,15 @@ struct MtlxInputMapping {
  *
  * readers, when not empty, lists the only nodedefs whose nodes may read this node's outputs, for a
  * node whose native form exists only as part of its reader's. Read by any other node, or by a
- * terminal, the node makes the material untranslatable with readerError as the reason.
+ * terminal, the node makes the material untranslatable with readerError as the reason. When
+ * readerInput is not empty, a reader may read it only through that input.
  **/
 struct MtlxNodeMapping {
     std::string target;
     bool direct = false;
     std::set<std::string> readers;
     std::string readerError;
+    std::string readerInput;
     std::map<std::string, MtlxInputMapping> inputs;
     std::map<std::string, std::string> outputs;
     std::map<std::string, MtlxParameter> constants;

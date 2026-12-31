@@ -1,6 +1,7 @@
 #include "GpuBuffer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <initializer_list>
 #include <string>
 #include <utility>
@@ -11,6 +12,8 @@ namespace {
 
     constexpr VkExternalMemoryHandleTypeFlagBits kExportHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
     constexpr uint64_t k4GiB = 1ull << 32;
+
+    std::atomic<uint64_t> gInvalidateCount { 0 };
 
     GpuStatus reject(VkResult r, std::string msg, bool fallback = false)
     {
@@ -142,8 +145,33 @@ GpuBuffer::invalidate(VkDeviceSize offset, VkDeviceSize bytes) const
     if (offset > size_ || bytes > size_ - offset) {
         return reject(VK_ERROR_INITIALIZATION_FAILED, "GpuBuffer::invalidate: the range is out of bounds");
     }
-    return device_->check(vmaInvalidateAllocation(device_->allocator(), allocation_, offset, bytes),
-                          "vmaInvalidateAllocation");
+    GpuStatus s = device_->check(vmaInvalidateAllocation(device_->allocator(), allocation_, offset, bytes),
+                                 "vmaInvalidateAllocation");
+    if (s.ok()) {
+        gInvalidateCount.fetch_add(1, std::memory_order_relaxed);
+    }
+    return s;
+}
+
+GpuStatus
+GpuBuffer::mappedForRead(VkDeviceSize offset, VkDeviceSize bytes, const void** out) const
+{
+    *out = nullptr;
+    GpuStatus s = invalidate(offset, bytes);
+    if (!s.ok()) {
+        return s;
+    }
+    if (!mapped_) {
+        return reject(VK_ERROR_MEMORY_MAP_FAILED, "GpuBuffer::mappedForRead: the buffer is not mapped");
+    }
+    *out = static_cast<const uint8_t*>(mapped_) + offset;
+    return s;
+}
+
+uint64_t
+GpuBuffer::invalidateCountForTests()
+{
+    return gInvalidateCount.load(std::memory_order_relaxed);
 }
 
 GpuStatus

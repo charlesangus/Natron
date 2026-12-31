@@ -32,6 +32,7 @@ set(GpuTests_SOURCES
     CurveSnapshotPrecision_Test.cpp
     GpuAccel_Test.cpp
     GpuBuffer_Test.cpp
+    GpuBufferInvalidate_Test.cpp
     GpuBufferPool_Test.cpp
     GpuDevice_Test.cpp
     GpuDeviceRayTracing_Test.cpp

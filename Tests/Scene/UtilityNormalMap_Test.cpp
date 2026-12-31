@@ -874,10 +874,14 @@ TEST(UtilityNormalMap, CpuMatchesCyclesOnABakedMap)
     }
     EXPECT_LE(partial, baked.compared / 50) << "Cycles leaves pixels of the sphere uncovered";
 
+    // The reference leaves out grazing and unlit pixels that both delegates still draw, so Utility's own alpha is the
+    // measure of what it covers; a misframed Utility camera moves its silhouette off Cycles' by many pixels.
+    ASSERT_EQ(utilityCoverage.size(), cyclesCoverage.size());
+
     std::size_t extra = 0;
 
-    for (std::size_t i = 0; i < baked.reference.size(); ++i) {
-        if (baked.reference[i] < 0. && cyclesCoverage[i] >= 0.999f) {
+    for (std::size_t i = 0; i < cyclesCoverage.size(); ++i) {
+        if (cyclesCoverage[i] >= 0.999f && utilityCoverage[i] < 0.5f) {
             ++extra;
         }
     }

@@ -44,15 +44,23 @@ const double kMinDepth = 1e-6;
 
 // Clips the segment from a to b, in clip space, to the view volume's sides and to the front of the
 // camera, which clip coordinates being linear along it allows. False when nothing is left, else the
-// part left runs from *enter to *leave along it.
+// part left runs from *enter to *leave along it. Each plane is moved outwards by its pad, if any.
 bool
 clipSegment(const GfVec4d& a,
             const GfVec4d& b,
             double* enter,
-            double* leave)
+            double* leave,
+            const double* pads = nullptr)
 {
-    const double fa[5] = { a[3] + a[0], a[3] - a[0], a[3] + a[1], a[3] - a[1], a[3] - kMinDepth };
-    const double fb[5] = { b[3] + b[0], b[3] - b[0], b[3] + b[1], b[3] - b[1], b[3] - kMinDepth };
+    double fa[5] = { a[3] + a[0], a[3] - a[0], a[3] + a[1], a[3] - a[1], a[3] - kMinDepth };
+    double fb[5] = { b[3] + b[0], b[3] - b[0], b[3] + b[1], b[3] - b[1], b[3] - kMinDepth };
+
+    if (pads) {
+        for (int plane = 0; plane < 5; ++plane) {
+            fa[plane] += pads[plane];
+            fb[plane] += pads[plane];
+        }
+    }
 
     *enter = 0.;
     *leave = 1.;
@@ -80,6 +88,43 @@ distanceToSegment(const GfVec3d& point,
     const double t = lengthSq > 0. ? std::max(0., std::min(1., GfDot(point - a, ab) / lengthSq)) : 0.;
 
     return (a + t * ab - point).GetLength();
+}
+
+// How far each of the view volume's five planes, in clip space, moves for a point moved by up to
+// radius in world space: the plane's clip-space coefficients, as columns of viewProjection, bound the
+// change. An infinite radius pads without limit.
+void
+planePads(const GfMatrix4d& viewProjection,
+          double radius,
+          double (&pads)[5])
+{
+    if (!(radius > 0.)) {
+        std::fill(std::begin(pads), std::end(pads), 0.);
+        return;
+    }
+    if (std::isinf(radius)) {
+        std::fill(std::begin(pads), std::end(pads), radius);
+        return;
+    }
+
+    const auto column = [&](int i) {
+        return GfVec3d(viewProjection[0][i], viewProjection[1][i], viewProjection[2][i]);
+    };
+    const GfVec3d x = column(0);
+    const GfVec3d y = column(1);
+    const GfVec3d w = column(3);
+
+    pads[0] = radius * (w + x).GetLength();
+    pads[1] = radius * (w - x).GetLength();
+    pads[2] = radius * (w + y).GetLength();
+    pads[3] = radius * (w - y).GetLength();
+    pads[4] = radius * w.GetLength();
+}
+
+bool
+anyPad(const double (&pads)[5])
+{
+    return std::any_of(std::begin(pads), std::end(pads), [](double pad) { return pad > 0.; });
 }
 
 GfVec4d
@@ -126,21 +171,23 @@ faceVertices(const UtilityDicingTopology& topology,
 // to the front of the camera; infinite when nothing is. Both buffers are left holding anything.
 double
 nearestInView(std::vector<GfVec4d>& polygon,
-              std::vector<GfVec4d>& clipped)
+              std::vector<GfVec4d>& clipped,
+              const double* pads = nullptr)
 {
     for (int plane = 0; plane < 5 && !polygon.empty(); ++plane) {
-        const auto distance = [plane](const GfVec4d& c) {
+        const double pad = pads ? pads[plane] : 0.;
+        const auto distance = [plane, pad](const GfVec4d& c) {
             switch (plane) {
             case 0:
-                return c[3] + c[0];
+                return c[3] + c[0] + pad;
             case 1:
-                return c[3] - c[0];
+                return c[3] - c[0] + pad;
             case 2:
-                return c[3] + c[1];
+                return c[3] + c[1] + pad;
             case 3:
-                return c[3] - c[1];
+                return c[3] - c[1] + pad;
             default:
-                return c[3] - kMinDepth;
+                return c[3] - kMinDepth + pad;
             }
         };
 
@@ -172,12 +219,14 @@ nearestInView(std::vector<GfVec4d>& polygon,
 
 // Hands each edge the nearest depth in view of the diced faces beside it, so that a face filling the
 // view with all its edges outside it is diced for how near it is, not as offscreen. An orthographic
-// camera's depth is 1.
+// camera's depth is 1. A face outside the view that pads (when given) bring into it is measured at the
+// nearest w of what the padded view holds of it.
 void
 computeFaceDepths(const UtilityDicingTopology& topology,
                   const VtVec2iArray& edgeVertices,
                   const std::vector<GfVec4d>& clip,
                   bool orthographic,
+                  const double* pads,
                   std::vector<double>* faceDepth)
 {
     const std::size_t faceCount = topology.faceSizes.size();
@@ -207,8 +256,19 @@ computeFaceDepths(const UtilityDicingTopology& topology,
             continue;
         }
 
-        const double nearest = nearestInView(polygon, clipped);
+        double nearest = 0.;
 
+        if (pads) {
+            const std::vector<GfVec4d> whole = polygon;
+
+            nearest = nearestInView(polygon, clipped);
+            if (!std::isfinite(nearest)) {
+                polygon = whole;
+                nearest = std::max(kMinDepth, nearestInView(polygon, clipped, pads));
+            }
+        } else {
+            nearest = nearestInView(polygon, clipped);
+        }
         if (!std::isfinite(nearest)) {
             continue;
         }
@@ -324,9 +384,11 @@ UtilityDicingView::make(const GfMatrix4d& viewProjection,
 }
 
 UtilityDicingBound::UtilityDicingBound(const UtilityDicingCamera& camera,
-                                       float offscreenScale)
+                                       float offscreenScale,
+                                       float displacementBound)
     : _orthographic(camera.orthographic)
     , _offscreen(std::max(1., static_cast<double>(offscreenScale)))
+    , _displacement(displacementBound > 0.f ? static_cast<double>(displacementBound) : 0.)
 {
     if (camera.width <= 0 || camera.height <= 0) {
         return;
@@ -345,6 +407,7 @@ UtilityDicingBound::operator()(const GfRange3d& bounds,
     }
 
     const double stretch = std::sqrt(stretchSqBound(transform));
+    const double radius = std::isinf(_displacement) ? _displacement : _displacement * stretch;
     GfVec3d corners[8];
     GfRange3d world;
 
@@ -359,8 +422,11 @@ UtilityDicingBound::operator()(const GfRange3d& bounds,
         const double pixelsPerUnit = view.pixelsPerUnit * stretch;
         GfVec4d clip[8];
         int outside[5] = { 0, 0, 0, 0, 0 };
+        int paddedOutside[5] = { 0, 0, 0, 0, 0 };
+        double pads[5];
         double nearestW = std::numeric_limits<double>::infinity();
 
+        planePads(view.viewProjection, radius, pads);
         for (int c = 0; c < 8; ++c) {
             clip[c] = toClip(corners[c], view.viewProjection);
             outside[0] += clip[c][0] > clip[c][3];
@@ -369,12 +435,20 @@ UtilityDicingBound::operator()(const GfRange3d& bounds,
             outside[3] += clip[c][1] < -clip[c][3];
             outside[4] += clip[c][3] <= kMinDepth;
             nearestW = std::min(nearestW, clip[c][3]);
+            paddedOutside[0] += clip[c][0] - clip[c][3] > pads[1];
+            paddedOutside[1] += -clip[c][0] - clip[c][3] > pads[0];
+            paddedOutside[2] += clip[c][1] - clip[c][3] > pads[3];
+            paddedOutside[3] += -clip[c][1] - clip[c][3] > pads[2];
+            paddedOutside[4] += clip[c][3] <= kMinDepth - pads[4];
         }
 
         bool inView = std::none_of(std::begin(outside), std::end(outside), [](int n) { return n == 8; });
+        const bool paddedInView = std::none_of(std::begin(paddedOutside), std::end(paddedOutside), [](int n) { return n == 8; });
+        // What displacement can bring into view is measured as on screen, though it is not now.
+        const bool displacedIn = !inView && paddedInView;
 
         if (_orthographic) {
-            most = std::max(most, inView ? pixelsPerUnit : pixelsPerUnit / _offscreen);
+            most = std::max(most, inView || displacedIn ? pixelsPerUnit : pixelsPerUnit / _offscreen);
             continue;
         }
         // In front of the eye, w being linear, the least over the box is at a corner, and no point in
@@ -402,7 +476,7 @@ UtilityDicingBound::operator()(const GfRange3d& bounds,
             }
             distance = gap.GetLength();
         }
-        most = std::max(most, pixelsPerUnit / std::max(kMinDepth, distance) / _offscreen);
+        most = std::max(most, pixelsPerUnit / std::max(kMinDepth, distance) / (displacedIn ? 1. : _offscreen));
     }
 
     return most;
@@ -412,9 +486,10 @@ double
 UtilityDicing::pixelsPerUnitBound(const GfRange3d& bounds,
                                   const GfMatrix4d& transform,
                                   const UtilityDicingCamera& camera,
-                                  float offscreenScale)
+                                  float offscreenScale,
+                                  float displacementBound)
 {
-    return UtilityDicingBound(camera, offscreenScale)(bounds, transform);
+    return UtilityDicingBound(camera, offscreenScale, displacementBound)(bounds, transform);
 }
 
 int
@@ -466,6 +541,7 @@ UtilityDicing::edgeRates(const VtVec2iArray& edgeVertices,
     std::vector<GfVec4d> clip;
     // Per edge, the distance to the nearest face beside it that is in view, infinite with none.
     std::vector<double> faceDepth;
+    const double displacement = settings.displacementBound > 0.f ? static_cast<double>(settings.displacementBound) : 0.;
 
     for (const UtilityDicingMeshSample& sample : samples) {
         const VtVec3fArray& points = sample.points;
@@ -490,14 +566,22 @@ UtilityDicing::edgeRates(const VtVec2iArray& edgeVertices,
         for (std::size_t i = 0; i < pointCount; ++i) {
             world[i] = sample.transform.Transform(GfVec3d(p[i]));
         }
+        const double radius = std::isinf(displacement) ? displacement : displacement * std::sqrt(stretchSqBound(sample.transform));
+
         for (const UtilityDicingView& view : cameraSamples) {
+            double pads[5];
+
+            planePads(view.viewProjection, radius, pads);
+
+            const bool padded = anyPad(pads);
+
             clip.resize(pointCount);
             for (std::size_t i = 0; i < pointCount; ++i) {
                 clip[i] = toClip(world[i], view.viewProjection);
             }
             faceDepth.assign(byFace ? edgeCount : 0, std::numeric_limits<double>::infinity());
             if (byFace) {
-                computeFaceDepths(*topology, edgeVertices, clip, camera->orthographic, &faceDepth);
+                computeFaceDepths(*topology, edgeVertices, clip, camera->orthographic, padded ? pads : nullptr, &faceDepth);
             }
             for (std::size_t e = 0; e < edgeCount; ++e) {
                 const GfVec2i& ends = edgeVertices.cdata()[e];
@@ -514,6 +598,9 @@ UtilityDicing::edgeRates(const VtVec2iArray& edgeVertices,
                 double leave = 1.;
                 const bool edgeInView = clipSegment(ca, cb, &enter, &leave);
                 const bool faceInView = byFace && std::isfinite(faceDepth[e]);
+                double paddedEnter = 0.;
+                double paddedLeave = 1.;
+                const bool edgeDisplacedIn = padded && !edgeInView && clipSegment(ca, cb, &paddedEnter, &paddedLeave, pads);
                 // The edge counts as if it faced the camera: one seen end-on still curves with the
                 // surface along it, which only its full length can follow. In view, it is as near as
                 // its nearest point in view; out of view its w can be anything down to zero beside the
@@ -536,7 +623,7 @@ UtilityDicing::edgeRates(const VtVec2iArray& edgeVertices,
 
                 double edgeSegments = (b - a).GetLength() * view.pixelsPerUnit / depth / length;
 
-                if (!edgeInView && !faceInView) {
+                if (!edgeInView && !edgeDisplacedIn && !faceInView) {
                     edgeSegments /= offscreen;
                 }
                 segments[e] = std::max(segments[e], edgeSegments);

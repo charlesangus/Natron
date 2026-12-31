@@ -80,6 +80,12 @@ public:
                                 double ms);
     static std::map<std::string, ProfileSpan> profileSpans();
 
+    // Render thread, after a frame's render calls; nothing when profiling is off. Takes Hydra's
+    // draw item and batch counters into spans named count_*, whose values are counts rather than
+    // ms: the counters Storm sets are those of the frame's last command buffer, and the ones it
+    // only increments are given as the frame's difference.
+    static void noteHydraFrame();
+
     // From construction to destruction goes to the process-wide span; costs a branch when off.
     class ProfileScope {
     public:

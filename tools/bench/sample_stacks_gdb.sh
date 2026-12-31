@@ -64,7 +64,7 @@ for ((i = 0; i < count; i++)); do
     kill -0 "$pid" 2>/dev/null || break
     echo "=== SAMPLE $i $(date +%s.%N)" >> "$out"
     before=$(grep -c '^TID ' "$out")
-    gdb -p "$pid" -batch -ex "set pagination off" -ex "set print frame-arguments none" \
+    gdb ${GDB_DEBUG_DIR:+-iex "set debug-file-directory $GDB_DEBUG_DIR"} -p "$pid" -batch -ex "set pagination off" -ex "set print frame-arguments none" \
         -ex "thread apply all bt 80" 2> "$sample_err" | convert >> "$out"
     if [ "$(grep -c '^TID ' "$out")" = "$before" ] && kill -0 "$pid" 2> /dev/null; then
         {

@@ -13,7 +13,8 @@
         BENCH_BUDGET_ORBIT_S    seconds of orbit before each stop of budget_orbit (default 2)
         BENCH_BUDGET_APPLY_S    seconds budget_orbit waits for a stop's budget to reach the screen (default 60)
         BENCH_BUDGET_LIMIT      comma separated polygon limits budget_orbit runs in turn, setting each on the Viewer (default the Viewer's)
-        NATRON_BUDGET_PROFILE   1 makes the viewer keep the spans and GPU times budget_orbit records per stop
+        NATRON_BUDGET_PROFILE   1 makes the viewer keep the spans, GPU times, Hydra draw item and batch counts, instance counts
+                         and the first-stop-after-a-limit-change split budget_orbit records
         BENCH_PASS_THROUGH_NUDGE_S  seconds pass_through_component and pass_through_load_component drag
                          the camera after each step's call (default 3)
         BENCH_ROUND7_TOGGLE_ROW  the row pass_through_load_component hides and shows again (default the
@@ -1829,6 +1830,20 @@ try:
     def budget_spans():
         return {str(name): dict(value) for name, value in dict(budget_state().get("spans") or {}).items()}
 
+    COUNT_PREFIX = "count_"
+
+    def split_counts(spans):
+        """spans without the count_* entries, and those as {name: per-frame mean, last, max}: the viewer
+        keeps per-frame counts (Hydra draw items and batches, masked and resident instances) as spans whose
+        values are counts rather than ms."""
+        times = {name: value for name, value in spans.items() if not name.startswith(COUNT_PREFIX)}
+        counts = {}
+        for name, value in spans.items():
+            if name.startswith(COUNT_PREFIX) and value["count"] > 0:
+                counts[name[len(COUNT_PREFIX):]] = {"frames": value["count"], "mean": round(value["total_ms"] / value["count"], 1),
+                                                    "last": round(value["last_ms"], 1), "max": round(value["max_ever_ms"], 1)}
+        return times, counts
+
     def span_deltas(before, after):
         """The render and load threads' spans between two budget_spans(), by name."""
         deltas = {}
@@ -2038,7 +2053,8 @@ try:
         heartbeat.start()
 
     BUDGET_ORBIT_KEYS = ("budget_stops", "budget_stop_stall_ms", "budget_stop_worst_frame_ms", "budget_stops_applied",
-                         "budget_orbit_fps", "budget_frame_split", "budget_orbit_spans", "budget_stop_spans_max_ms")
+                         "budget_orbit_fps", "budget_frame_split", "budget_orbit_spans", "budget_stop_spans_max_ms",
+                         "budget_orbit_counts", "budget_first_stop")
 
     def action_budget_orbit(m):
         """The polygon budget at its defaults under use: orbit, let go, wait for the budget the camera stop
@@ -2132,6 +2148,9 @@ try:
                     total = orbit_totals.setdefault(name, {"count": 0, "total_ms": 0.0})
                     total["count"] += value["count"]
                     total["total_ms"] += value["total_ms"]
+                    total["last_ms"] = value["last_ms"]
+                    total["max_ever_ms"] = value["max_ever_ms"]
+                _, segment_counts = split_counts(orbit_spans)
 
                 heartbeat.start()
                 last = time.perf_counter()
@@ -2171,8 +2190,13 @@ try:
                 check(applied, "budget_orbit: stop %d: the budget reached the screen" % stop)
                 state = budget_state()
                 stop_spans = span_deltas(spans_released, budget_spans())
+                orbit_times, _ = split_counts(orbit_spans)
+                first_stop = {name: value["total_ms"] for name, value in stop_spans.items() if name.startswith("firstStop")}
                 stops.append({"stop": stop, "applied": applied,
-                              "orbit_spans": orbit_spans, "stop_spans": stop_spans,
+                              "orbit_spans": orbit_times, "orbit_counts": segment_counts, "stop_spans": stop_spans,
+                              "first_stop_after_limit_change": first_stop or None,
+                              "instances_masked": int(state.get("masked", 0)),
+                              "instances_in_masked_instancers": int(state.get("maskedInstancerInstances", 0)),
                               "published_ms": {key: state.get(key) for key in ("countMs", "countReadMs", "solveMs", "boxesMs", "applyMs", "stopToSolveMs",
                                                                                 "requestToSolveMs", "solveToApplyMs", "firstFrameMs", "stopToFrameMs")}, "applied_ms": applied_ms, "stall_ms": round(stall, 1),
                               "worst_frame_ms": round(worst, 1), "frames": frames,
@@ -2206,10 +2230,21 @@ try:
             if "instanced_draws_ms" in split:
                 split["rest_ms"] = round(frame_ms - split["instanced_draws_ms"] - split.get("overlay_pass_ms", split.get("budget_box_draws_ms", 0.0)), 2)
             m.values["budget_frame_split"] = split
-        m.values["budget_orbit_spans"] = {name: {"count": v["count"], "total_ms": round(v["total_ms"], 2)} for name, v in orbit_totals.items()}
+        total_times, total_counts = split_counts(orbit_totals)
+        m.values["budget_orbit_spans"] = {name: {"count": v["count"], "total_ms": round(v["total_ms"], 2)} for name, v in total_times.items()}
+        m.values["budget_orbit_counts"] = total_counts
+        # The first camera stop after the limit changed, from the stop to the budget drawn, in ms by part;
+        # the stop it fell in is named. None when the limit did not change or the span was not kept.
+        m.values["budget_first_stop"] = None
+        for stop_record in stops:
+            if stop_record["first_stop_after_limit_change"]:
+                m.values["budget_first_stop"] = {"stop": stop_record["stop"], "parts_ms": {k: round(v, 2) for k, v in stop_record["first_stop_after_limit_change"].items()}}
+                break
         m.values["budget_stop_spans_max_ms"] = {}
         for stop_record in stops:
             for name, value in stop_record["stop_spans"].items():
+                if name.startswith(COUNT_PREFIX):
+                    continue
                 kept = m.values["budget_stop_spans_max_ms"]
                 kept[name] = max(kept.get(name, 0.0), value["total_ms"])
         heartbeat.start()

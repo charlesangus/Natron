@@ -233,6 +233,47 @@ SceneDrawTiming::profileSpans()
     return s_profileSpans;
 }
 
+void
+SceneDrawTiming::noteHydraFrame()
+{
+    if (!profileEnabled()) {
+        return;
+    }
+    // Kept enabled for the process: counters are only kept while it is, and a draw state trace's
+    // stop leaves it so when profiling.
+    static std::once_flag enabled;
+    std::call_once(enabled, []() { HdPerfLog::GetInstance().Enable(); });
+
+    static const struct {
+        const char* counter;
+        const char* span;
+        bool cumulative;
+    } kFrameCounters[] = {
+        { "totalItemCount", "count_hydraDrawItems", false },
+        { "itemsDrawn", "count_hydraItemsDrawn", false },
+        { "drawBatches", "count_hydraDrawBatches", false },
+        { "drawCalls", "count_hydraDrawCalls", false },
+        { "drawItemsFetched", "count_hydraDrawItemsFetched", true },
+        { "rebuildBatches", "count_hydraRebuildBatches", true },
+        { "gpuMemoryUsed", "count_hydraGpuMemoryBytes", false },
+    };
+    static std::mutex previousMutex;
+    static std::map<std::string, double> previous;
+
+    HdPerfLog& log = HdPerfLog::GetInstance();
+    for (const auto& entry : kFrameCounters) {
+        double value = log.GetCounter(TfToken(entry.counter));
+        if (entry.cumulative) {
+            std::lock_guard<std::mutex> lock(previousMutex);
+            double& before = previous[entry.counter];
+            const double now = value;
+            value = now - before;
+            before = now;
+        }
+        noteProfileSpan(entry.span, value);
+    }
+}
+
 struct SceneDrawTiming::TraceResult {
     bool threadFound = false;
     std::map<std::string, double> stagesMs;
@@ -248,7 +289,9 @@ SceneDrawTiming::~SceneDrawTiming()
     }
     if (_tracing) {
         TraceCollector::GetInstance().SetEnabled(false);
-        HdPerfLog::GetInstance().Disable();
+        if (!profileEnabled()) {
+            HdPerfLog::GetInstance().Disable();
+        }
         traceHeld = false;
     }
 }
@@ -358,7 +401,9 @@ SceneDrawTiming::stopTrace(Record* record)
 {
     TraceCollector::GetInstance().SetEnabled(false);
     record->counterValues = readCounters();
-    HdPerfLog::GetInstance().Disable();
+    if (!profileEnabled()) {
+        HdPerfLog::GetInstance().Disable();
+    }
     for (const auto& value : record->counterValues) {
         record->counterDeltas[value.first] = value.second - _countersAtStart[value.first];
     }

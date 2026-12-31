@@ -1726,6 +1726,8 @@ public:
         // Of the filter.
         unsigned long long hidden = 0;
         unsigned long long masked = 0;
+        // The instances of the instancers the budget masks, masked or not.
+        unsigned long long maskedInstancerInstances = 0;
         // Gprims a load brought in, held until a budget knows them.
         unsigned long long held = 0;
         unsigned long long facedMeshes = 0;

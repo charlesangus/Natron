@@ -2527,6 +2527,17 @@ SceneDrawFilter::applyDisplayOverrides(const SceneDisplayOverrides& overrides)
 } // SceneDrawFilter::applyDisplayOverrides
 
 std::size_t
+SceneDrawFilter::getBudgetMaskedInstancerInstanceCount() const
+{
+    std::size_t total = 0;
+    for (const auto& entry : _budgetMasks) {
+        total += entry.second.size();
+    }
+
+    return total;
+}
+
+std::size_t
 SceneDrawFilter::getBudgetHiddenCount() const
 {
     std::size_t count = 0;

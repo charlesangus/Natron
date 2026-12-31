@@ -384,6 +384,8 @@ public:
     std::size_t getBudgetHiddenCount() const;
     // Instances the budget turns off, whether or not a rule does too.
     std::size_t getBudgetMaskedInstanceCount() const { return _budgetMaskedCount; }
+    // The instances of the instancers that carry a budget mask, masked or not.
+    std::size_t getBudgetMaskedInstancerInstanceCount() const;
     // How many times withMask() has composed a mask rather than reusing one.
     unsigned long long getMasksComposed() const { return _masksComposed.load(); }
     std::size_t getBudgetFacedMeshCount() const { return _budgetFaces.size(); }

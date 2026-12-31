@@ -1936,6 +1936,19 @@ struct SceneViewportRenderer::Implementation {
     // When frameCamera last changed, and how many frames had rendered by then.
     std::chrono::steady_clock::time_point frameCameraAt;
     U64 frameCameraFrames = 0;
+    // The limit the last budget request carried, and when it last changed. Under budgetMutex.
+    U64 requestedLimit = 0;
+    std::chrono::steady_clock::time_point limitChangedAt;
+    // The first camera stop after a limit change not yet applied; under budgetMutex.
+    bool firstStopArmed = false;
+    // Render thread: the first stop's split, held from its apply until its first frame draws.
+    bool firstStopOwed = false;
+    double firstStopToRequestMs = 0.;
+    double firstStopRequestToSolveMs = 0.;
+    double firstStopSolveMs = 0.;
+    double firstStopBoxesMs = 0.;
+    double firstStopApplyMs = 0.;
+    std::chrono::steady_clock::time_point firstStopCameraAt;
     SceneViewportRenderer::BudgetStats budgetStats;
     std::atomic<unsigned long long> frameCameraSerial { 0 };
     GLuint budgetBoxProgram = 0;
@@ -6271,6 +6284,18 @@ struct SceneViewportRenderer::Implementation {
             budgetStats.solveToApplyMs = msBetween(budget.solveStartedAt, now);
             budgetStats.firstFrameMs = -1.;
             budgetStats.stopToFrameMs = -1.;
+            // The camera moved after the limit changed and before this budget was asked for: the
+            // stop this budget answers is the first since the change.
+            if (profiling && firstStopArmed && (frameCameraAt > limitChangedAt) && (frameCameraAt <= budget.requestedAt)) {
+                firstStopArmed = false;
+                firstStopOwed = true;
+                firstStopCameraAt = frameCameraAt;
+                firstStopToRequestMs = msBetween(frameCameraAt, budget.requestedAt);
+                firstStopRequestToSolveMs = msBetween(budget.requestedAt, budget.solveStartedAt);
+                firstStopSolveMs = budget.solveMs;
+                firstStopBoxesMs = budget.boxesMs;
+                firstStopApplyMs = budgetStats.applyMs;
+            }
         }
         if (profiling) {
             if (stopToSolveMs >= 0.) {
@@ -6291,6 +6316,18 @@ struct SceneViewportRenderer::Implementation {
     void noteBudgetFrameRendered()
     {
         ++budgetFramesRendered;
+        if (profiling) {
+            SceneDrawTiming::noteHydraFrame();
+            unsigned long long masked = 0;
+            unsigned long long maskedInstancerInstances = 0;
+            {
+                std::lock_guard<std::mutex> lock(budgetMutex);
+                masked = budgetStats.masked;
+                maskedInstancerInstances = budgetStats.maskedInstancerInstances;
+            }
+            SceneDrawTiming::noteProfileSpan("count_instancesMasked", double(masked));
+            SceneDrawTiming::noteProfileSpan("count_instancesResident", double(maskedInstancerInstances - (std::min)(masked, maskedInstancerInstances)));
+        }
         {
             std::lock_guard<std::mutex> lock(budgetMutex);
             const SceneViewportRenderer::BudgetBoxesStamp* last = renderedBudgetBoxes.get();
@@ -6321,6 +6358,16 @@ struct SceneViewportRenderer::Implementation {
             noteSpan("budgetFirstFrame", firstFrameMs);
             if (stopToFrameMs >= 0.) {
                 noteSpan("budgetStopToFrame", stopToFrameMs);
+            }
+            if (firstStopOwed) {
+                firstStopOwed = false;
+                noteSpan("firstStopToRequest", firstStopToRequestMs);
+                noteSpan("firstStopRequestToSolve", firstStopRequestToSolveMs);
+                noteSpan("firstStopSolve", firstStopSolveMs);
+                noteSpan("firstStopBoxes", firstStopBoxesMs);
+                noteSpan("firstStopApply", firstStopApplyMs);
+                noteSpan("firstStopFirstFrame", firstFrameMs);
+                noteSpan("firstStopToFrame", msBetween(firstStopCameraAt, now));
             }
         }
     }
@@ -6734,6 +6781,7 @@ struct SceneViewportRenderer::Implementation {
         stats.aloneOverLimitInstance = result.aloneOverLimitIsInstance ? (long long)result.aloneOverLimitInstance : -1;
         stats.hidden = filter ? filter->getBudgetHiddenCount() : 0;
         stats.masked = filter ? filter->getBudgetMaskedInstanceCount() : 0;
+        stats.maskedInstancerInstances = filter ? filter->getBudgetMaskedInstancerInstanceCount() : 0;
         stats.facedMeshes = filter ? filter->getBudgetFacedMeshCount() : 0;
         stats.held = held;
         stats.applies = budgetApplies;
@@ -8590,6 +8638,11 @@ SceneViewportRenderer::requestBudget(const BudgetSettings& settings)
     const U64 serial = _imp->boxes->requestBudget(camera, solved);
     std::lock_guard<std::mutex> lock(_imp->budgetMutex);
     _imp->budgetStats.requested = serial;
+    if (_imp->requestedLimit != U64(settings.limit)) {
+        _imp->requestedLimit = settings.limit;
+        _imp->limitChangedAt = std::chrono::steady_clock::now();
+        _imp->firstStopArmed = true;
+    }
 
     return true;
 }
@@ -24198,6 +24251,7 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("aloneOverLimitInstance")] = QVariant::fromValue<qlonglong>(stats.aloneOverLimitInstance);
     published[QString::fromUtf8("hidden")] = QVariant::fromValue<qulonglong>(stats.hidden);
     published[QString::fromUtf8("masked")] = QVariant::fromValue<qulonglong>(stats.masked);
+    published[QString::fromUtf8("maskedInstancerInstances")] = QVariant::fromValue<qulonglong>(stats.maskedInstancerInstances);
     published[QString::fromUtf8("facedMeshes")] = QVariant::fromValue<qulonglong>(stats.facedMeshes);
     published[QString::fromUtf8("held")] = QVariant::fromValue<qulonglong>(stats.held);
     published[QString::fromUtf8("applies")] = QVariant::fromValue<qulonglong>(stats.applies);

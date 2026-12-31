@@ -1105,7 +1105,11 @@ Defocus::readTracedLens(const KnobReader& reader,
     LensTrace::LensTableParams& table = settings->table;
     table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
     table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
-    table.focusDistanceMm = tracedFocusDistanceMm((reader.value(_focusMethod) == kFocusMethodFilmbackOffset) ? offsetFocusDistanceMm(reader, true) : reader.value(_focusDistance) * 1000.);
+    const bool byOffset = (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
+    table.focusDistanceMm = tracedFocusDistanceMm(byOffset ? offsetFocusDistanceMm(reader, true) : reader.value(_focusDistance) * 1000.);
+    if (byOffset) {
+        table.filmbackOffsetMm = reader.value(_filmbackOffset);
+    }
     table.fieldRadiusMm = tracedFieldRadiusMm(clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.), imageWidth, imageHeight);
 }
 

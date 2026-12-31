@@ -1306,6 +1306,20 @@ TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesMatchTheCpu)
     expectParity(zdefocus, "traced, draft, Max Size 2");
 }
 
+// A negative Filmback Offset puts every depth in front of a virtual focus, whose radius at infinity
+// and meshes are negative: the GPU draws the slices' kernels as the CPU does.
+TEST_F(NativeZDefocusGpuTest, TracedNegativeFilmbackOffsetMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmbackOffset, { -5. }));
+
+    expectParity(zdefocus, "traced, draft, Filmback Offset -5");
+}
+
 // A traced lens whose kernels reach past 256 px gathers on the GPU, with the fill, as on the CPU.
 TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu)
 {

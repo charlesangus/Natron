@@ -2136,10 +2136,15 @@ namespace LensTrace {
     {
         const int G = 24;
         rays.reserve(G * G);
+        const bool parallel = std::isinf(objectZ) && (objectZ < 0.);
+        // A spherical surface's sag within height h is at most h, so parallel rays start in front of
+        // the first one wherever it curves.
+        const double startZ = std::min(0., pupilZ) - 2. * halfWidth - 1.;
         for (int gy = 0; gy < G; ++gy) {
             for (int gx = 0; gx < G; ++gx) {
                 const double fx = halfWidth * (2. * (gx + 0.5) / G - 1.), fy = halfWidth * (2. * (gy + 0.5) / G - 1.);
-                const Optics::TraceResult r = system.traceSequential(Optics::Ray { Vec3 { 0., 0., objectZ }, normalised(Vec3 { fx, fy, pupilZ - objectZ }) }, wavelength);
+                const Optics::Ray ray = parallel ? Optics::Ray { Vec3 { fx, fy, startZ }, Vec3 { 0., 0., 1. } } : Optics::Ray { Vec3 { 0., 0., objectZ }, normalised(Vec3 { fx, fy, pupilZ - objectZ }) };
+                const Optics::TraceResult r = system.traceSequential(ray, wavelength);
                 if (!r.valid || r.ray.direction.z <= 1e-12 || r.vignettedBy || r.stopX * r.stopX + r.stopY * r.stopY > 1.) {
                     continue;
                 }
@@ -2458,6 +2463,20 @@ namespace LensTrace {
         return js;
     }
 
+    LensTableParams
+    focusedParams(const LensTableParams& p)
+    {
+        LensTableParams focused = p;
+        if (!std::isfinite(p.filmbackOffsetMm)) {
+            focused.filmbackOffsetMm = std::numeric_limits<double>::quiet_NaN();
+        } else if (p.filmbackOffsetMm == 0.) {
+            focused.filmbackOffsetMm = std::numeric_limits<double>::quiet_NaN();
+            focused.focusDistanceMm = kFarthestFocusMm;
+        }
+
+        return focused;
+    }
+
     namespace {
 
         // A build up to its sensor plane, which LensTable::focus() shares so that a lens diagram's
@@ -2487,7 +2506,7 @@ namespace LensTrace {
                    FocusedBuild* out,
                    std::string* error)
         {
-            LensTableParams p = params;
+            LensTableParams p = focusedParams(params);
             if (p.terms.chromatic()) {
                 p.colour = true;
             }
@@ -2586,21 +2605,33 @@ namespace LensTrace {
 
             const double zEP = facts.entrancePupilZ;
 
-            // Focus: the sensor where an axial point at the focus distance images in green.
-            const double S = std::max(p.focusDistanceMm, 1.01 * p.focalLengthMm);
+            // Focus: the sensor where an axial point at the focus distance images in green, or, by a
+            // filmback offset, that far past where infinity does. The offset's focus distance is the
+            // object its paraxial image plane is conjugate to, by Newton's equation: past infinity
+            // (negative) for a negative offset.
+            const bool byOffset = !std::isnan(p.filmbackOffsetMm);
+            const double S = byOffset ? (zEP - facts.frontFocusZ) + p.focalLengthMm * p.focalLengthMm / p.filmbackOffsetMm : p.focusDistanceMm;
+            if (!std::isfinite(S) || (S == 0.)) {
+                return fail("cannot focus at that distance");
+            }
             double zBest = 0.;
             {
                 double zc = 0.;
-                if (!Optics::focusTo(work, S, &zc, &why, greenIor)) {
-                    return fail("cannot focus at that distance: " + why);
-                }
-                if (!std::isfinite(zc) || zc <= lastZ) {
-                    return fail("cannot focus at that distance");
+                if (byOffset) {
+                    zc = facts.backFocusZ;
+                } else {
+                    if (!Optics::focusTo(work, S, &zc, &why, greenIor)) {
+                        return fail("cannot focus at that distance: " + why);
+                    }
+                    if (!std::isfinite(zc) || zc <= lastZ) {
+                        return fail("cannot focus at that distance");
+                    }
                 }
                 // Best focus, not paraxial: a camera focuses on the sharpest image, which with spherical
                 // aberration sits in front of the paraxial focus. Golden section on the RMS spot of the
                 // axial point over the open stop, around the paraxial position.
-                const AxialSpot spot(*shared, p.colour ? 1 : 0, zEP - S, zEP, 1.25 * p.focalLengthMm / (2. * fNumber));
+                const double objectZ = byOffset ? -std::numeric_limits<double>::infinity() : zEP - S;
+                const AxialSpot spot(*shared, p.colour ? 1 : 0, objectZ, zEP, 1.25 * p.focalLengthMm / (2. * fNumber));
                 double lo = zc - 0.03 * (zc - lastZ + p.focalLengthMm * 0.2), hi = zc + 0.01 * p.focalLengthMm;
                 const double gr = 0.6180339887;
                 double x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo);
@@ -2621,6 +2652,12 @@ namespace LensTrace {
                     }
                 }
                 zBest = std::isfinite(f1) ? 0.5 * (lo + hi) : zc;
+                if (byOffset) {
+                    zBest += p.filmbackOffsetMm;
+                    if (!(zBest > lastZ)) {
+                        return fail("the filmback offset puts the sensor inside the lens");
+                    }
+                }
             }
 
             out->p = p;
@@ -2724,9 +2761,16 @@ namespace LensTrace {
         tab->_bfd = focused.zBest - focused.lastZ;
         tab->_sensorZ = focused.zBest;
 
-        // u = r / rInf: far side (0, 1), near side (-inf, 0).
-        tab->_u = { -4., -3., -2., -1.5, -1., -0.7, -0.5, -0.35, -0.25, -0.15, -0.08,
-                    0.08, 0.15, 0.25, 0.35, 0.5, 0.65, 0.8, 0.9, 0.97 };
+        // u = r / rInf, the depth S / (1 - u): far side (0, 1), near side (-inf, 0). A virtual focus
+        // (S < 0) has a negative rInf and every depth on its near side, from infinity at u = 1 to the
+        // camera as u grows.
+        const bool virtualFocus = S < 0.;
+        if (virtualFocus) {
+            tab->_u = { 1.03, 1.08, 1.15, 1.25, 1.35, 1.5, 1.7, 2., 2.5, 3., 4., 5. };
+        } else {
+            tab->_u = { -4., -3., -2., -1.5, -1., -0.7, -0.5, -0.35, -0.25, -0.15, -0.08,
+                        0.08, 0.15, 0.25, 0.35, 0.5, 0.65, 0.8, 0.9, 0.97 };
+        }
         if (p.defocusStride > 1) {
             std::vector<double> some;
             for (size_t i = 0; i < tab->_u.size(); i += p.defocusStride) {
@@ -2765,7 +2809,12 @@ namespace LensTrace {
             tab->_rho = tab->_field;
         }
         const double rInfMm = 0.5 * p.focalLengthMm * p.focalLengthMm / (std::max(0.1, p.fNumber) * (S - p.focalLengthMm));
+        if (!std::isfinite(rInfMm) || (rInfMm == 0.)) {
+            return fail("cannot focus at that distance");
+        }
         tab->_rInfMm = rInfMm;
+        // The magnitude of rInf, for reaches in thin-lens radii.
+        const double rInfAbs = std::fabs(rInfMm);
         const size_t nU = tab->_u.size(), nF = tab->_field.size();
         // Entries a u row: the radii, or the field grid's positions row by row.
         const size_t nR = tab->_fieldGrid ? nF * nF : tab->_rho.size();
@@ -3181,13 +3230,15 @@ namespace LensTrace {
             double objX = 0., objD = 0., omega = 0.;
         };
         std::vector<MapSample> mapSamples((size_t)6 * nMap);
+        // The maps are the image at the focus distance, or for a virtual focus at the farthest row.
+        const double mapU = virtualFocus ? tab->_u.front() : 0.;
         const auto mapHeight = [&](int i) { return std::max(rho0, tab->_mapRhoMax * i / (nMap - 1.)) * p.fieldRadiusMm; };
         // The 2D table's second set of samples runs along the y axis, in the frame turned a quarter.
         const auto mapSample = [&](int c, int i, bool alongY) {
             PointRays pr;
             pr.plain = true;
             MapSample& m = mapSamples[(size_t)((alongY ? 3 : 0) + c) * nMap + i];
-            m.result = tab->_sampler(c, 0., alongY ? 0. : mapHeight(i), alongY ? mapHeight(i) : 0., c == 1 && !alongY ? grid : 0, kBakeReach, &pr);
+            m.result = tab->_sampler(c, mapU, alongY ? 0. : mapHeight(i), alongY ? mapHeight(i) : 0., c == 1 && !alongY ? grid : 0, kBakeReach, &pr);
             m.objX = pr.objX;
             m.objD = pr.objD;
             m.omega = pr.omega;
@@ -3506,7 +3557,7 @@ namespace LensTrace {
                         extended[e] = held ? std::move(pt.mesh) : k.mesh;
                         extendedFeet[e] = held ? std::move(pt.footprint) : k.footprint;
                         extendedSlope[e] = held ? std::move(pt.slope) : k.slope;
-                        reach = rInfMm > 0. ? std::max(reach, pt.reachMm / rInfMm) : reach;
+                        reach = std::max(reach, pt.reachMm / rInfAbs);
                         continue;
                     }
                     LensStageLog::Timer extendTimer(log, LensStageLog::Extend);
@@ -3523,9 +3574,9 @@ namespace LensTrace {
                         extendMesh(&extendedSlope[e], meshN, k.rim, lit);
                     }
                     extendTimer.stop();
-                    if (rInfMm > 0.) {
+                    {
                         const LensStageLog::Timer reachTimer(log, LensStageLog::Reach);
-                        reach = std::max(reach, energyReach(extended[e], k.rim, meshN, tailShare * kReachTail) / rInfMm);
+                        reach = std::max(reach, energyReach(extended[e], k.rim, meshN, tailShare * kReachTail) / rInfAbs);
                     }
                 }
             };
@@ -3814,7 +3865,7 @@ namespace LensTrace {
                 }
                 const std::vector<float>& mc = (*pattern[0]->_k)[e].mesh;
                 const std::vector<float>& ms = (*pattern[1]->_k)[e].mesh;
-                if (k0.mesh.empty() || mc.size() != k0.mesh.size() || ms.size() != k0.mesh.size() || !(tab->_rInfMm > 0.)) {
+                if (k0.mesh.empty() || mc.size() != k0.mesh.size() || ms.size() != k0.mesh.size() || !(tab->_rInfMm != 0.)) {
                     continue;
                 }
                 std::vector<float> bound(k0.mesh);
@@ -3830,7 +3881,7 @@ namespace LensTrace {
                     bound[v] = (float)(std::hypot(px, py) + std::hypot(c, s));
                     bound[v + 1] = 0.f;
                 }
-                entryReach[e] = energyReach(bound, k0.rim, tab->_meshN, tailShare * kReachTail) / tab->_rInfMm;
+                entryReach[e] = energyReach(bound, k0.rim, tab->_meshN, tailShare * kReachTail) / std::fabs(tab->_rInfMm);
             }
         };
         const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
@@ -3922,14 +3973,14 @@ namespace LensTrace {
         _absMax = _plainAbsMax;
         _relEnd = _plainRelEnd;
         _rowReach = _plainRowReach;
-        if (!phase.active() || !(_rInfMm > 0.) || !(_slopeMax > 0.)) {
+        if (!phase.active() || !(_rInfMm != 0.) || !(_slopeMax > 0.)) {
             return;
         }
         // A vertex moves by the image's travel at its stop point times its slope, less the chief ray's:
         // at most twice the largest travel times the largest slope component, along each axis. The
         // shift is in mm whatever u is, so past the table's ends it adds to the relative reach as its
         // share of the nearest row's thin-lens radius.
-        const double extra = 2. * phase.maxTravel() * _slopeMax * std::sqrt(2.) / _rInfMm;
+        const double extra = 2. * phase.maxTravel() * _slopeMax * std::sqrt(2.) / std::fabs(_rInfMm);
         _absMax += extra;
         for (double& r : _rowReach) {
             r += extra;
@@ -4474,7 +4525,7 @@ namespace LensTrace {
                         KernelLookup* out) const
     {
         const Optics::PupilPhase& phase = _p.terms.phase;
-        if (!phase.active() || !out->useMesh || !out->useSlope || !(_rInfMm > 0.)) {
+        if (!phase.active() || !out->useMesh || !out->useSlope || !(_rInfMm != 0.)) {
             return;
         }
         const int n = out->meshSize;
@@ -5042,7 +5093,7 @@ namespace LensTrace {
             std::vector<uint32_t> words(G::kHeaderWords, 0u);
             const Optics::PupilTerms& terms = _p.terms;
             const bool lobes = _lobeCos && _lobeSin;
-            const bool phase = terms.phase.active() && (_rInfMm > 0.);
+            const bool phase = terms.phase.active() && (_rInfMm != 0.);
             const double m = terms.lobeCount;
             bool ok = !lobes || ((m == std::floor(m)) && (m >= 0.) && (m <= G::kMaxLobeCount));
             words[G::kHdrMagic] = G::kMagic;

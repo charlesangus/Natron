@@ -49,6 +49,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -251,7 +252,8 @@ namespace LensTrace {
         };
         std::vector<Ray> rays;
 
-        // From (0, 0, objectZ) through a square of half side halfWidth in the plane at pupilZ.
+        // From (0, 0, objectZ) through a square of half side halfWidth in the plane at pupilZ; an
+        // objectZ of -infinity sends that square's rays parallel to the axis.
         AxialSpot(const Optics::TraceSystem& system,
                   int wavelength,
                   double objectZ,
@@ -306,12 +308,20 @@ namespace LensTrace {
         High,
     };
 
+    // The farthest focus distance a table is built at, in mm: a focus at infinity would make the
+    // thin-lens radius at infinity, which every kernel is relative to, 0.
+    constexpr double kFarthestFocusMm = 1e6;
+
     struct LensTableParams {
         // The prescription is scaled to this focal length.
         double focalLengthMm = 50.;
         double fNumber = 2.8;
-        // From the entrance pupil.
+        // From the entrance pupil. Not read when filmbackOffsetMm is set.
         double focusDistanceMm = 5000.;
+        // Focuses by the sensor instead: its travel in mm past the best focus for infinity. Negative
+        // racks past infinity, to a virtual focus that no depth is sharp at. 0 is the table focused
+        // at kFarthestFocusMm, as focusedParams() gives; NaN focuses at focusDistanceMm.
+        double filmbackOffsetMm = std::numeric_limits<double>::quiet_NaN();
         // Optical centre to the frame corner on the sensor.
         double fieldRadiusMm = 21.6;
         // The table bakes field radii up to max(1, fieldCoverage), 1 being the frame corner.
@@ -351,6 +361,10 @@ namespace LensTrace {
         // For tests: bakes only every so many of the defocuses, for a table too slow to compare whole.
         int defocusStride = 1;
     };
+
+    // p with its focus in the one form a build and a cache key read: a Filmback Offset of 0 is the
+    // focus distance kFarthestFocusMm, and a non-finite one is unset.
+    LensTableParams focusedParams(const LensTableParams& p);
 
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
     // gpu::makeLensEntries): one task an entry, each its coarse grid over the front element, its fine
@@ -789,12 +803,15 @@ namespace LensTrace {
         // The best-focus image plane, z from the first vertex of the scaled lens in mm.
         double sensorZ() const { return _sensorZ; }
         // The thin-lens blur radius on the sensor of a point at infinity, from params()' f-number.
+        // Signed as u: negative for a virtual focus, where infinity is on the near side of it.
         double thinLensRadiusAtInfinityMm() const { return _rInfMm; }
         bool chromatic() const { return _chromatic; }
         // Annuli in every kernel's density profile: TracedKernel::kRings, more when zonal ripple's
         // rings are finer than that many can hold.
         int profileRings() const { return _rings; }
         const LensTableParams& params() const { return _p; }
+        // u = r / thinLensRadiusAtInfinityMm(), r the signed thin-lens radius: (-inf, 1) for a real
+        // focus, past 1 for a virtual one.
         const std::vector<double>& uAxis() const { return _u; }
         const std::vector<double>& rhoAxis() const { return _rho; }
         // Entries that could not be traced; they hold the outermost traced field position, or a

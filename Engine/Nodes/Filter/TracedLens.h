@@ -336,7 +336,8 @@ double tracedRelativeDefocus(double cocAtInfinity,
 
 /**
  * @brief The thin-lens blur radii at infinity in pixels at context's scale for a bokeh aspectRatio
- * wide, 0 when the circle of confusion at infinity is unknown.
+ * wide, signed as the circle of confusion at infinity (negative for a virtual focus), 0 when it is
+ * unknown.
  **/
 void tracedRadiiAtInfinity(double cocAtInfinity,
                            double aspectRatio,

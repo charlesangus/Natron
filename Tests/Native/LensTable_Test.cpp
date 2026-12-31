@@ -41,6 +41,7 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
@@ -54,6 +55,7 @@ using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensGridJob;
 using Natron::LensTrace::LensGridPoint;
 using Natron::LensTrace::LensTable;
+using Natron::LensTrace::LensTableCache;
 using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
 using Natron::LensTrace::RimOutline;
@@ -486,6 +488,78 @@ TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
             for (int r = 0; r < TracedKernel::kMaxRings; ++r) {
                 EXPECT_EQ(x.density[r], y.density[r]);
             }
+            ASSERT_EQ(x.mesh.size(), y.mesh.size());
+            EXPECT_TRUE(x.mesh.empty() || std::memcmp(x.mesh.data(), y.mesh.data(), x.mesh.size() * sizeof(float)) == 0);
+        }
+    }
+}
+
+TEST(LensTable, NegativeFilmbackOffsetBuildsAVirtualFocus)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = -1.;
+    const std::shared_ptr<const LensTable> table = build(lens, p);
+    ASSERT_TRUE(table != nullptr);
+    EXPECT_LT(table->thinLensRadiusAtInfinityMm(), 0.);
+    ASSERT_FALSE(table->uAxis().empty());
+    for (double u : table->uAxis()) {
+        EXPECT_GT(u, 1.);
+        for (double rho : { 0., 0.6, 1. }) {
+            TracedKernel k;
+            table->kernel(u, rho, 1, &k);
+            EXPECT_TRUE(k.valid) << "u " << u << " rho " << rho;
+            EXPECT_FALSE(k.mesh.empty()) << "u " << u << " rho " << rho;
+            EXPECT_TRUE(std::isfinite(k.shiftX) && std::isfinite(k.shiftY)) << "u " << u << " rho " << rho;
+        }
+    }
+
+    // The sensor travels with the offset, measured from one fixed best focus for infinity.
+    std::string error;
+    LensTable::LensFocus nearer, farther;
+    LensTableParams q = p;
+    q.filmbackOffsetMm = -0.25;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &farther, &error)) << error;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &nearer, &error)) << error;
+    EXPECT_NEAR(farther.sensorZ - nearer.sensorZ, -0.75, 1e-6);
+    EXPECT_NEAR(table->sensorZ(), farther.sensorZ, 1e-9);
+    q.filmbackOffsetMm = 0.5;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &nearer, &error)) << error;
+    EXPECT_NEAR(nearer.sensorZ - farther.sensorZ, 1.5, 1e-6);
+}
+
+TEST(LensTable, FilmbackOffsetZeroMatchesTheInfinityTable)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams byOffset = tripletParams();
+    byOffset.filmbackOffsetMm = 0.;
+    byOffset.focusDistanceMm = 1200.;
+    LensTableParams byDistance = tripletParams();
+    byDistance.focusDistanceMm = Natron::LensTrace::kFarthestFocusMm;
+    LensTableCache cache(4);
+    std::string error;
+    const std::shared_ptr<const LensTable> cached = cache.get(lens, catalogue(), byDistance, &error);
+    ASSERT_NE(cached, nullptr) << error;
+    EXPECT_EQ(cache.peek(lens, catalogue(), byOffset), cached);
+
+    const std::shared_ptr<const LensTable> a = build(lens, byDistance);
+    const std::shared_ptr<const LensTable> b = build(lens, byOffset);
+    ASSERT_TRUE(a != nullptr && b != nullptr);
+    EXPECT_EQ(a->uAxis(), b->uAxis());
+    EXPECT_EQ(a->sensorZ(), b->sensorZ());
+    EXPECT_EQ(a->thinLensRadiusAtInfinityMm(), b->thinLensRadiusAtInfinityMm());
+    for (double u : a->uAxis()) {
+        for (double rho : { 0., 0.6, 1. }) {
+            TracedKernel x, y;
+            a->kernel(u, rho, 1, &x);
+            b->kernel(u, rho, 1, &y);
+            ASSERT_EQ(x.valid, y.valid);
+            for (int i = 0; i < 4; ++i) {
+                EXPECT_EQ(x.a[i], y.a[i]);
+            }
+            EXPECT_EQ(x.shiftX, y.shiftX);
+            EXPECT_EQ(x.shiftY, y.shiftY);
+            EXPECT_EQ(x.energy, y.energy);
             ASSERT_EQ(x.mesh.size(), y.mesh.size());
             EXPECT_TRUE(x.mesh.empty() || std::memcmp(x.mesh.data(), y.mesh.data(), x.mesh.size() * sizeof(float)) == 0);
         }

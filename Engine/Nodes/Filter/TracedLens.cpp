@@ -64,7 +64,6 @@ const int kLensQualityDraft = 1;
 const int kVignettingModeAbsolute = 1;
 const int kAnamorphicPlateSqueezed = 1;
 const int kAnamorphicPlateDesqueezed = 2;
-const double kFarthestFocusMm = 1e6;
 
 double
 clampedKnob(double value,
@@ -78,7 +77,7 @@ clampedKnob(double value,
 bool
 knownCoc(double coc)
 {
-    return std::isfinite(coc) && (coc > 0.);
+    return std::isfinite(coc) && (coc != 0.);
 }
 } // anonymous namespace
 
@@ -586,7 +585,7 @@ TracedLensError::set(const NodePtr& node,
 double
 tracedFocusDistanceMm(double focusMm)
 {
-    return (std::isfinite(focusMm) && (focusMm > 0.)) ? std::min(focusMm, kFarthestFocusMm) : kFarthestFocusMm;
+    return (std::isfinite(focusMm) && (focusMm > 0.)) ? std::min(focusMm, LensTrace::kFarthestFocusMm) : LensTrace::kFarthestFocusMm;
 }
 
 double
@@ -768,7 +767,8 @@ tracedRequest(const LensTrace::LensTable& table,
     traced.clipSoftness = settings.clipSoftness;
     traced.fieldX = px;
     traced.fieldY = py;
-    traced.beyondFocus = u > 0.;
+    // The thin-lens radius is u times the radius at infinity, which a virtual focus makes negative.
+    traced.beyondFocus = (infX < 0.) ? (u < 0.) : (u > 0.);
     traced.radiusAtInfinityX = stopScale * infX;
     traced.radiusAtInfinityY = stopScale * infY;
     traced.maxHaloX = capX;
@@ -931,7 +931,7 @@ requestMeshSamplesBound(const LensTrace::LensTable& table,
     const double ch = std::isfinite(traced.character) ? std::clamp(traced.character, 0., 1.) : 1.;
     const double ix = std::isfinite(traced.radiusAtInfinityX) ? traced.radiusAtInfinityX : 0.;
     const double iy = std::isfinite(traced.radiusAtInfinityY) ? traced.radiusAtInfinityY : 0.;
-    if (!(ch > 0.) || !(ix > 0.) || !(iy > 0.) || !std::isfinite(radiusX) || !std::isfinite(radiusY)) {
+    if (!(ch > 0.) || !(ix != 0.) || !(iy != 0.) || !std::isfinite(radiusX) || !std::isfinite(radiusY)) {
         return 0;
     }
     const std::unique_ptr<LensTrace::KernelLookup> lookup = tracedLookup(table, request);
@@ -1323,9 +1323,11 @@ tracedPreviewKernels(const Optics::Prescription& lens,
         traced.clipSoftness = preview.settings.clipSoftness;
         traced.fieldX = field * preview.cornerX / desqueeze;
         traced.fieldY = field * preview.cornerY;
-        traced.beyondFocus = true;
-        traced.radiusAtInfinityX = stopScale * radiusX;
-        traced.radiusAtInfinityY = stopScale * radiusY;
+        // Infinity is on the near side of a virtual focus, whose meshes are in its negative radius.
+        traced.beyondFocus = !(table->thinLensRadiusAtInfinityMm() < 0.);
+        const double side = traced.beyondFocus ? 1. : -1.;
+        traced.radiusAtInfinityX = side * stopScale * radiusX;
+        traced.radiusAtInfinityY = side * stopScale * radiusY;
         traced.maxHaloX = maxHalo;
         traced.maxHaloY = maxHalo;
         traced.flipInternals = preview.settings.flipInternals;

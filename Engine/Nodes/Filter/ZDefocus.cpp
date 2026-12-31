@@ -264,6 +264,8 @@ const double kMaxSize = 500.;
 const double kMaxRadius = 2048.;
 // The relative defocus in front of focus where a traced lens table ends.
 const double kTracedFrontReach = 4.;
+// Where a virtual focus's table ends: its depths run from u = 1 at infinity to this nearer the camera.
+const double kTracedVirtualReach = 5.;
 const int kMaxLayers = 64;
 const int kKernelTypeDisc = 0;
 const int kKernelTypeBlades = 1;
@@ -3553,6 +3555,9 @@ ZDefocus::getParams(double time,
             }
         }
         tracedTableGeometry(dof, diagonal, &table);
+        if (filmbackOffset) {
+            table.filmbackOffsetMm = offset;
+        }
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
         const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
@@ -3620,6 +3625,9 @@ ZDefocus::lensPreview(const KnobReader& reader) const
     _tracedLensKnobs.read(reader, &preview->settings, pixelAspect);
     _creativeKnobs.apply(reader, &preview->settings);
     tracedTableGeometry(params.dof, diagonal, &preview->settings.table);
+    if ((params.dof.mode == DepthOfFieldMode::Lens) && (reader.value(_focusMethod) == kFocusMethodFilmbackOffset)) {
+        preview->settings.table.filmbackOffsetMm = reader.value(_filmbackOffset);
+    }
 
     return preview;
 }
@@ -3818,11 +3826,12 @@ ZDefocus::slices(const ZDefocusParams& params,
 
     // The capped slices: where Max Size binds, a traced kernel is still drawn at the relative
     // defocus the depth truly has and only its size is cut to the cap. Beyond the table's range
-    // (-4 in front, 1 behind, the point at infinity) the shape no longer changes.
+    // (-4 in front, 1 behind, the point at infinity; 1 to 5, all in front, for a virtual focus) the
+    // shape no longer changes.
     const double cap = dof.maxSize();
     const double cocAtInfinity = dof.uncappedCoc(0.);
-    if (params.traced.enabled && params.gathers() && (cap > 0.) && std::isfinite(cocAtInfinity) && (cocAtInfinity > 0.)) {
-        const double uCap = cap / cocAtInfinity;
+    if (params.traced.enabled && params.gathers() && (cap > 0.) && std::isfinite(cocAtInfinity) && (cocAtInfinity != 0.)) {
+        const double uCap = cap / std::abs(cocAtInfinity);
         const auto cappedSlice = [&](double sign, double u) {
             ZDefocusSlice slice;
             slice.coc = sign * cap;
@@ -3833,14 +3842,24 @@ ZDefocus::slices(const ZDefocusParams& params,
 
             return slice;
         };
-        if ((nFront > 0) && (uCap < kTracedFrontReach)) {
+        if (cocAtInfinity < 0.) {
+            // A virtual focus's u is 1 at infinity, whose circle may already pass the cap.
+            const double uFrom = std::max(1., uCap);
+            if ((nFront > 0) && (uFrom < kTracedVirtualReach)) {
+                std::vector<ZDefocusSlice> front;
+                for (int i = kCappedSlicesFront; i >= 1; --i) {
+                    front.push_back(cappedSlice(-1., uFrom + (kTracedVirtualReach - uFrom) * i / kCappedSlicesFront));
+                }
+                result.insert(result.begin(), front.begin(), front.end());
+            }
+        } else if ((nFront > 0) && (uCap < kTracedFrontReach)) {
             std::vector<ZDefocusSlice> front;
             for (int i = kCappedSlicesFront; i >= 1; --i) {
                 front.push_back(cappedSlice(-1., -(uCap + (kTracedFrontReach - uCap) * i / kCappedSlicesFront)));
             }
             result.insert(result.begin(), front.begin(), front.end());
         }
-        if ((nBack > 0) && (uCap < 1.)) {
+        if ((cocAtInfinity > 0.) && (nBack > 0) && (uCap < 1.)) {
             for (int i = 1; i <= kCappedSlicesBehind; ++i) {
                 result.push_back(cappedSlice(1., uCap + (1. - uCap) * i / kCappedSlicesBehind));
             }

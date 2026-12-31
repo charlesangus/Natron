@@ -1648,7 +1648,7 @@ TracedKern setUpKernel(uint k)
     float ry = min(kMaxRadius, abs(radiusY));
     float infX = finiteOr(slF(kSlInfX), 0.0);
     float infY = finiteOr(slF(kSlInfY), 0.0);
-    bool mesh = (lookupBuf[K.lookup + kOutUseMesh] != 0.0) && (infX > 0.0) && (infY > 0.0);
+    bool mesh = (lookupBuf[K.lookup + kOutUseMesh] != 0.0) && (infX != 0.0) && (infY != 0.0);
     bool blocked = ((slU(kSlBlocked) >> min(K.group, 3u)) & 1u) != 0u;
 
     float4 p = float4(0.0, 0.0, 0.0, 0.0);

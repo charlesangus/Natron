@@ -109,11 +109,12 @@ namespace LensTrace {
         }
 
         // The lobes' angle and their facing the centre act at lookup only, so one bake serves every
-        // value of them.
+        // value of them; and one focus has one form, so a Filmback Offset of 0 shares the bake at
+        // kFarthestFocusMm.
         LensTableParams
         bakeParams(const LensTableParams& p)
         {
-            LensTableParams baked = p;
+            LensTableParams baked = focusedParams(p);
             baked.terms.lobeAngle = 0.;
             baked.terms.lobesFaceCenter = false;
             baked.phaseSlopes = p.spotMeshes && (p.phaseSlopes || p.terms.phase.active());
@@ -153,7 +154,10 @@ namespace LensTrace {
             append(&key, lens.fNumber);
             append(&key, p.focalLengthMm);
             append(&key, p.fNumber);
-            append(&key, p.focusDistanceMm);
+            // A filmback offset's build does not read the focus distance.
+            const bool byOffset = !std::isnan(p.filmbackOffsetMm);
+            append(&key, byOffset);
+            append(&key, byOffset ? p.filmbackOffsetMm : p.focusDistanceMm);
             append(&key, p.fieldRadiusMm);
             append(&key, std::max(1., p.fieldCoverage));
             for (double w : p.wavelengthNm) {

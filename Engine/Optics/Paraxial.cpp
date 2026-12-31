@@ -175,20 +175,20 @@ namespace Optics {
             return false;
         }
         const double objectZ = f.entrancePupilZ - distanceMm;
-        if (!(objectZ < f.frontFocusZ)) {
-            *error = "cannot focus closer than the front focal point";
-
-            return false;
-        }
         const ParaxialSystem system(lens, mediumIndex, meridian);
         const size_t n = system.size();
-        // A ray from the axial object point reaching the first vertex at unit height.
-        const YNu r = system.trace(YNu { 1., 1. / -objectZ }, n);
-        if (!(r.nu < 0.)) {
-            *error = "the lens forms no real image at that distance";
+        // A ray from the axial object point reaching the first vertex at unit height; a point on the
+        // first vertex leaves it at unit angle instead. Behind the vertex (a negative distance, past
+        // infinity) it is the point the ray converges towards.
+        const YNu r = (objectZ == 0.) ? system.trace(YNu { 0., 1. }, n) : system.trace(YNu { 1., 1. / -objectZ }, n);
+        if (r.nu == 0.) {
+            // From the front focal point the light leaves parallel: the image is at infinity.
+            *imagePlaneZ = std::numeric_limits<double>::infinity();
 
-            return false;
+            return true;
         }
+        // Inside the front focal point the light leaves diverging, and this is the virtual image in
+        // front of the last vertex.
         *imagePlaneZ = lens.layout().back().vertexZ - r.y * system.indexAfter(n - 1) / r.nu;
 
         return true;

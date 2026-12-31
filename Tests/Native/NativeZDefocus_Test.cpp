@@ -1835,6 +1835,52 @@ TEST_F(NativeZDefocusTest, TracedFilmbackOffsetFocusesAtTheParaxialDistance)
     EXPECT_NEAR(5000., params.traced.table.focusDistanceMm, 50.);
 }
 
+// Through the traced Double-Gauss a negative offset racks past infinity as the thin lens does: the
+// table is built at the virtual focus, every depth, infinity included, is in front of it, and a
+// point nearer the camera spreads wider than a far one.
+TEST_F(NativeZDefocusTest, TracedNegativeFilmbackOffsetPutsEveryDepthInFront)
+{
+    NodePtr background = makeConstant(kWindow, { 0., 0., 0., 100. });
+    NodePtr farPoint = makeBoxOver(background, RectI(16, 24, 17, 25), { 1., 1., 1., 100. });
+    NodePtr source = makeBoxOver(farPoint, RectI(46, 24, 47, 25), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 30. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmbackOffset, { -5. }));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    EXPECT_EQ(-5., params.traced.table.filmbackOffsetMm);
+    ASSERT_TRUE(params.dof.useFocusDistanceMm);
+    EXPECT_LT(params.dof.focusDistanceMm, 0.);
+    const DepthOfField dof(params.dof);
+    double previous = 0.;
+    for (const double depth : { 1000., 100., 10., 1. }) {
+        const double coc = dof.coc(depth);
+        EXPECT_LT(coc, previous) << depth;
+        previous = coc;
+    }
+    EXPECT_LT(dof.coc(0.), 0.);
+
+    RenderedPlane plane;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &plane));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    const float farPeak = pixelAt(plane, 16, 24, 1);
+    const float nearPeak = pixelAt(plane, 46, 24, 1);
+    EXPECT_LT(farPeak, 0.5f) << "infinity is blurred";
+    EXPECT_GT(farPeak, 0.f);
+    EXPECT_LT(nearPeak, farPeak) << "the nearer point is blurrier";
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            ASSERT_TRUE(std::isfinite(pixelAt(plane, x, y, 1))) << x << ", " << y;
+        }
+    }
+}
+
 // Anamorphic Plate's Auto takes a pixel aspect of 1 for a desqueezed plate and any other for a
 // squeezed one; the other choices ignore it.
 TEST_F(NativeZDefocusTest, AnamorphicPlateAutoFollowsThePixelAspect)

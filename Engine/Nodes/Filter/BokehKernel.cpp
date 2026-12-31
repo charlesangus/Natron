@@ -2043,7 +2043,7 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
     };
     const double infX = finiteOr(traced.radiusAtInfinityX, 0.);
     const double infY = finiteOr(traced.radiusAtInfinityY, 0.);
-    if (lens.useMesh && (infX > 0.) && (infY > 0.)) {
+    if (lens.useMesh && (infX != 0.) && (infY != 0.)) {
         const int n = std::clamp(lens.meshSize, 2, LensTrace::TracedKernel::kMeshMax);
         const double step = 2. / (n - 1);
         std::vector<double> vx((std::size_t)n * n), vy((std::size_t)n * n);

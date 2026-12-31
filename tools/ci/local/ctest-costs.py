@@ -19,6 +19,17 @@
   ctest-costs.py costdata --build-dir DIR [--table Tests/ctest-costs.tsv]
       Writes DIR/Testing/Temporary/CTestCostData.txt from the table so ctest
       starts the longest tests first. Lists every registered test, unfiltered.
+
+  ctest-costs.py budget (--build-dir DIR | --labels-json FILE) --log LOG
+                         [--seconds 60] [--label heavy] [--note-seconds 20]
+      Reads a ctest log and exits 1 when a Passed test without --label took
+      longer than --seconds. Failed and timed-out tests are skipped, since
+      they already fail the job. A test is judged by its first result line,
+      the parallel run, not a later serial re-run. Labels come from
+      `ctest --show-only=json-v1` in --build-dir, or from a saved copy of that
+      output given as --labels-json. Prints the violations slowest first, a
+      non-failing note for labelled tests under --note-seconds, and the 10
+      slowest tests overall.
 """
 
 import argparse
@@ -36,6 +47,9 @@ RESULT_RE = re.compile(
 LISTED_RE = re.compile(r"^\s*Test\s+#(\d+):\s+(.*?)\s*$")
 TOTAL_RE = re.compile(r"^\s*Total Tests:\s*(\d+)\s*$")
 
+
+PASSED_RE = re.compile(r"\sPassed\s+[0-9.]+\s+sec")
+SLOWEST_COUNT = 10
 
 SHARD_LOG_RE = re.compile(r"^ctest-shard\d+\.log$")
 
@@ -210,6 +224,87 @@ def cmd_costdata(args):
     return 0
 
 
+def first_results(path):
+    """name -> (seconds, passed) from the first result line of each test."""
+    first = {}
+    with open(path, errors="replace") as handle:
+        for line in handle:
+            match = RESULT_RE.search(line)
+            if match and match.group(1) not in first:
+                first[match.group(1)] = (float(match.group(2)),
+                                         bool(PASSED_RE.search(line)))
+    return first
+
+
+def test_labels(json_text):
+    labels = {}
+    for test in json.loads(json_text).get("tests", []):
+        found = set()
+        for prop in test.get("properties", []):
+            if prop.get("name") == "LABELS":
+                value = prop.get("value")
+                found.update(value if isinstance(value, list) else [value])
+        labels[test["name"]] = found
+    return labels
+
+
+def cmd_budget(args):
+    try:
+        if args.labels_json:
+            json_text = open(args.labels_json).read()
+        else:
+            json_text = run_ctest(args.build_dir, "--show-only=json-v1")
+        labels = test_labels(json_text)
+        results = first_results(args.log)
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError,
+            AttributeError) as error:
+        print("ctest-costs.py: budget: %s" % error, file=sys.stderr)
+        return 1
+    passed = {name: seconds for name, (seconds, ok) in results.items() if ok}
+    if not passed:
+        print("ctest-costs.py: budget: no Passed result lines in %s" % args.log,
+              file=sys.stderr)
+        return 1
+    if not labels:
+        print("ctest-costs.py: budget: no tests listed by ctest", file=sys.stderr)
+        return 1
+    unknown = sorted(name for name in passed if name not in labels)
+    over = sorted(((seconds, name) for name, seconds in passed.items()
+                   if name in labels and args.label not in labels[name]
+                   and seconds > args.seconds), key=lambda item: (-item[0], item[1]))
+    leave = sorted(((seconds, name) for name, seconds in passed.items()
+                    if args.label in labels.get(name, ()) and seconds < args.note_seconds),
+                   key=lambda item: (item[0], item[1]))
+    print("Test time budget: %d s per test not labelled '%s' (%d Passed tests checked)"
+          % (args.seconds, args.label, len(passed)))
+    if over:
+        print()
+        print("%d test(s) over the budget, slowest first:" % len(over))
+        for seconds, name in over:
+            print("  %8.2f s  %s" % (seconds, name))
+        print()
+        print("Fix each by speeding the suite up or splitting it, or by adding it to "
+              "_natron_heavy_suites in Tests/SuiteProperties.cmake.")
+    else:
+        print("No test is over the budget.")
+    if leave:
+        print()
+        print("Could leave '%s' (under %g s, not a failure):" % (args.label, args.note_seconds))
+        for seconds, name in leave:
+            print("  %8.2f s  %s" % (seconds, name))
+    if unknown:
+        print()
+        print("%d Passed test(s) are not in the ctest listing and were not checked."
+              % len(unknown))
+    print()
+    print("%d slowest tests:" % SLOWEST_COUNT)
+    slowest = sorted(((seconds, name) for name, seconds in passed.items()),
+                     key=lambda item: (-item[0], item[1]))[:SLOWEST_COUNT]
+    for seconds, name in slowest:
+        print("  %8.2f s  %s" % (seconds, name))
+    return 1 if over else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -232,6 +327,14 @@ def main():
     costdata.add_argument("--build-dir", required=True)
     costdata.add_argument("--table", default="Tests/ctest-costs.tsv")
     costdata.set_defaults(func=cmd_costdata)
+    budget = sub.add_parser("budget")
+    budget.add_argument("--build-dir", default=".")
+    budget.add_argument("--labels-json", help="saved `ctest --show-only=json-v1` output")
+    budget.add_argument("--log", required=True)
+    budget.add_argument("--seconds", type=float, default=60)
+    budget.add_argument("--label", default="heavy")
+    budget.add_argument("--note-seconds", type=float, default=20)
+    budget.set_defaults(func=cmd_budget)
     args = parser.parse_args()
     return args.func(args)
 

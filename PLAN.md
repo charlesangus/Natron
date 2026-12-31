@@ -77,6 +77,12 @@ future core work has solid ground to build on.
   in the container at a time. Either way, batch one build per phase. UAT/GUI checks
   use the `fast` preset; performance work uses the stripped `release` AppImage,
   measured on the target host, never on a GitHub runner.
+  The inner dev loop is `tools/ci/remote/build.sh fast --quick [--tests <regex>]`: it builds
+  only the test targets and runs only the suites `tools/ci/local/related-tests.py` selects from
+  the branch's committed test changes (build only when none are selected); about 9 min for a
+  changed test file. One quick run per branch at a time; it refuses a clang-format violation
+  before dispatch. Quick runs don't count against the two-remote-gates-per-PM limit and never
+  replace the full `--tests` gate.
 
 - **GUI bench rule.** Every milestone whose diff touches `Gui/NodeGraph*`, `Gui/NodeGui*`, `Gui/Edge*`, knob expressions (`Engine/Knob*`) or node naming (`Engine/NodeGroup*`) runs the GUI bench at its gate: `tools/bench/gui/run.sh --xvfb`, then `compare.py` against `tools/bench/gui/baselines/xvfb.jsonl`. It records the result in its `## Decisions`. A regression blocks the gate unless the user accepts it. Xvfb numbers only catch regressions. Budgets are judged on the user's real host. The bench lands with M117 - GUI Perf Harness And Baseline, and the rule applies from then on. See `DECISIONS/2026-10-13-gui-bench-gate-rule.md`.
 

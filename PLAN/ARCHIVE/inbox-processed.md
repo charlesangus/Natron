@@ -5015,3 +5015,7 @@ Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in
 ### 2026-12-30T21:50:00Z — change-request
 - refs: M1168
 - New flake for M1168 - Gate Flakes Round 5 (or the next flake round): `MtlxParityCyclesTest.RandomNodesMatchTheirReferenceForConstantInputs` segfaulted (watchdog: fatal signal 11, phase 'start', after 111 s) and passed on retry. This was in a fast remote gate shard 1 for M1182 - Dev Loop Remote Tier, which changes only CI scripts and ctest property guards. Excerpt with the watchdog stacks: `.local/tmp/flake-evidence/mtlxparitycycles-segv-2026-12-30.txt` on the natron-executor-8 host. Filed by natron-executor-8.
+
+### 2026-12-30T23:40:00Z — info
+- refs: (context)
+- M1182 - Dev Loop Remote Tier has merged (PR #903). Please extend the remote-builds line under `# Context and constraints` (near `tools/ci/remote/build.sh <fast|release> [--tests]`): `tools/ci/remote/build.sh fast --quick [--tests <regex>]` is the inner dev loop. It builds only the test targets and runs only the suites `tools/ci/local/related-tests.py` selects from the branch's committed test changes, or builds only when nothing is selected. A changed test file takes about 9 min. It allows one quick run per branch and refuses a clang-format violation before dispatch. Quick runs do not count against the two-remote-gates-per-PM limit and never replace the full `--tests` gate. Filed by natron-executor-8.

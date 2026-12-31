@@ -545,7 +545,7 @@ under "Flat image nodes", and `Grade` is the example to read.
    CMake globs the fragments into the generated `NativeRegistryAll.inc`, which
    `AppManager::loadBuiltinNodePlugins()` includes, so neither `AppManager.cpp`
    nor any other shared file changes. Set the node's icon (a resource path,
-   e.g. `NATRON_IMAGES_PATH "NativeNodes/MyNode.png"`; leave it out for none)
+   e.g. `NATRON_IMAGES_PATH "NativeNodes/MyNode.svg"`; leave it out for none)
    and its `deprecated` and `internal` flags in its `NodeSpec`; the ID, label,
    grouping and versions already come from there. Registration instantiates
    the node once (with a null `NodePtr`) purely to read that metadata back off
@@ -592,8 +592,16 @@ Files a port adds, per node (`<Dir>` is the node's directory under
 - [ ] `Engine/Gpu/Kernels/<kernel>.cmake`: for each new `.slang` kernel, one
       fragment holding its `slang_add_kernel(...)` lines, named after the
       `.slang` file (see `blur.cmake`).
-- [ ] `Gui/Resources/Images/NativeNodes/<icon>.png`: the icon, globbed by
-      `Gui/CMakeLists.txt`; the `NodeSpec` icon path names it.
+- [ ] `Gui/Resources/Images/NativeNodes/<icon>.svg`: the icon, globbed by
+      `Gui/CMakeLists.txt`; the `NodeSpec` icon path names it. Node icons are
+      SVG: the graph draws each one at its exact on-screen size, so it stays
+      sharp at any zoom. Draw it on a 24-unit `viewBox` as a monochrome glyph
+      with `stroke="currentColor"` (and `stroke-width="2"`, which is thinned
+      to the theme's stroke), so `ThemedIcon` can recolour it. Centre the
+      artwork on the `viewBox`; `tools/icons/recentre_icons.py --check
+      Gui/Resources/Images/NativeNodes` lists any icon more than one unit
+      off-centre. `Tests/gui/m1135_vector_icons.py` checks the drawn icon
+      against the SVG at several zooms.
 - [ ] The OFX plug-in the port replaces: delete it from its fork
       (`charlesangus/openfx-misc` or `charlesangus/openfx-io`), then bump the fork's
       pin in `tools/ci/local/deps/pins-assets.json`, which
@@ -1735,7 +1743,7 @@ replaces. There is no compatibility with those IDs: a project or script that
 names one gets the missing-plugin node. The ID and major live in
 `PLUGINID_NATRON_<NAME>` and `PLUGIN_MAJOR_NATRON_<NAME>` next to the class;
 each node exposes `static EffectInstance* BuildEffect(NodePtr)`, and icons are
-in `Gui/Resources/Images/NativeNodes/<pluginID>.png`.
+in `Gui/Resources/Images/NativeNodes/<pluginID>.svg`.
 
 A plain ID must not equal the ID of a bundled OFX plug-in, nor the name of a
 node-menu group under the same parent: the menu tree

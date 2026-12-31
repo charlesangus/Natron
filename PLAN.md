@@ -1247,7 +1247,7 @@ future core work has solid ground to build on.
 | M1181 | Debug Test Time Budget | todo | M1180 |  | E2 |  |  | [M1181-debug-test-time-budget.md](PLAN/MILESTONES/M1181-debug-test-time-budget.md) |
 | M1182 | Dev Loop Remote Tier | doing | - | natron-executor-8 | E2 |  |  | [M1182-dev-loop-remote-tier.md](PLAN/MILESTONES/M1182-dev-loop-remote-tier.md) |
 | M1183 | Release Ctest Summary Arguments | todo |  |  |  |  |  | [M1183-release-ctest-summary-arguments.md](PLAN/MILESTONES/M1183-release-ctest-summary-arguments.md) |
-| M1184 | Pinned Clang-Format In Dev Image | doing | - | natron-executor-1 | E2 |  |  | [M1184-pinned-clang-format-in-dev-image.md](PLAN/MILESTONES/M1184-pinned-clang-format-in-dev-image.md) |
+| M1184 | Pinned Clang-Format In Dev Image | done | - | natron-executor-1 | E2 |  |  | [M1184-pinned-clang-format-in-dev-image.md](PLAN/MILESTONES/M1184-pinned-clang-format-in-dev-image.md) |
 | M1185 | Restore Dropped Cache Stress Tests | todo |  |  |  |  |  | [M1185-restore-dropped-cache-stress-tests.md](PLAN/MILESTONES/M1185-restore-dropped-cache-stress-tests.md) |
 | M1186 | Follow Layer Rename And Refresh | todo |  |  |  |  |  | [M1186-follow-layer-rename-and-refresh.md](PLAN/MILESTONES/M1186-follow-layer-rename-and-refresh.md) |
 | M1187 | Viewer Process Picker Without Re-Render | todo |  |  |  |  |  | [M1187-viewer-process-picker-without-re-render.md](PLAN/MILESTONES/M1187-viewer-process-picker-without-re-render.md) |

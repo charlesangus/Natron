@@ -183,8 +183,10 @@ TEST(LensTableFieldGrid, FieldGridMatchesTheRadialTableAtMatchingRadii)
             for (int i = 0; i < 4; ++i) {
                 EXPECT_NEAR(a.a[i], b.a[i], 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ") a[" << i << "]";
             }
-            EXPECT_NEAR(a.shift, b.shift, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
-            EXPECT_NEAR(a.centroid, b.centroid, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
+            EXPECT_NEAR(a.shiftX, b.shiftX, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
+            EXPECT_NEAR(a.shiftY, b.shiftY, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
+            EXPECT_NEAR(a.centroidX, b.centroidX, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
+            EXPECT_NEAR(a.centroidY, b.centroidY, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
             EXPECT_NEAR(a.energy, b.energy, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
             for (int r = 0; r < TracedKernel::kRings; ++r) {
                 EXPECT_NEAR(a.density[r], b.density[r], 0.01) << "u " << u << " at (" << n.x << ", " << n.y << ") ring " << r;
@@ -241,7 +243,7 @@ TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
                 EXPECT_EQ(x.dark, y.dark) << "table " << i << " u " << u << " rho " << rho;
                 EXPECT_EQ(x.energy, y.energy) << "table " << i << " u " << u << " rho " << rho;
                 // Chief rays followed through defocus stop within 1e-6 mm of the ones walked to from the axis.
-                EXPECT_NEAR(x.shift, y.shift, 1e-6) << "table " << i << " u " << u << " rho " << rho;
+                EXPECT_NEAR(x.shiftX, y.shiftX, 1e-6) << "table " << i << " u " << u << " rho " << rho;
             }
         }
     }
@@ -366,7 +368,10 @@ TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
             EXPECT_DOUBLE_EQ(m.a[1], -k.a[1]);
             EXPECT_DOUBLE_EQ(m.a[2], -k.a[2]);
             EXPECT_DOUBLE_EQ(m.a[3], k.a[3]);
-            EXPECT_DOUBLE_EQ(m.shift, k.shift);
+            EXPECT_DOUBLE_EQ(m.shiftX, k.shiftX);
+            EXPECT_DOUBLE_EQ(m.shiftY, -k.shiftY);
+            EXPECT_DOUBLE_EQ(m.centroidY, -k.centroidY);
+            EXPECT_DOUBLE_EQ(m.rim.cy, -k.rim.cy);
             EXPECT_DOUBLE_EQ(m.energy, k.energy);
             ASSERT_EQ(m.footprint.size(), k.footprint.size());
             ASSERT_FALSE(k.footprint.empty());
@@ -386,9 +391,66 @@ TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
             for (int i = 0; i < 4; ++i) {
                 EXPECT_DOUBLE_EQ(r.a[i], k.a[i]);
             }
-            EXPECT_DOUBLE_EQ(r.shift, k.shift);
+            EXPECT_DOUBLE_EQ(r.shiftX, k.shiftX);
+            EXPECT_DOUBLE_EQ(r.shiftY, k.shiftY);
         }
     }
+}
+
+// Between grid nodes a lookup blends entries traced along other field directions, turned into the
+// lookup's own. The spot centre is the map applied to the stop centroid plus the shift, at the
+// thin-lens radius; the traced spot's is the mean of its hits. The tolerance is a fraction of the
+// spot's radius (the root of the map's determinant): the affine centre of an aberrated, cut spot
+// is that far off even at a grid node, while a shift left in a neighbour's frame misses by about
+// the shift times the sine of the angle between the directions.
+TEST(LensTableFieldGrid, OffAxisBlendMatchesTheDirectlyTracedSpot)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.;
+    p.focusDistanceMm = 10000.;
+    p.fieldRadiusMm = 20.;
+    std::shared_ptr<const LensTable> table = build(load(kAnamorphic), p);
+    ASSERT_TRUE(table != nullptr);
+    ASSERT_TRUE(table->fieldGrid());
+
+    const double points[][2] = { { 0.55, 0.4 }, { 0.4, 0.55 } };
+    int rims = 0;
+    for (double u : { -4., -1.5, 2. }) {
+        const double rThin = table->thinLensRadiusAtInfinityMm() * u;
+        for (const auto& pt : points) {
+            KernelLookup k = {};
+            table->lookup(u, pt[0], pt[1], 1, &k);
+            std::vector<double> hx, hy;
+            ASSERT_TRUE(table->tracePoint(u, pt[0], pt[1], 1, 200, &hx, &hy)) << u;
+            ASSERT_FALSE(hx.empty());
+            double tx = 0., ty = 0.;
+            for (size_t i = 0; i < hx.size(); ++i) {
+                tx += hx[i];
+                ty += hy[i];
+            }
+            tx /= hx.size();
+            ty /= hy.size();
+
+            const double cx = rThin * (k.a[0] * k.centroidX + k.a[1] * k.centroidY + k.shiftX);
+            const double cy = rThin * (k.a[2] * k.centroidX + k.a[3] * k.centroidY + k.shiftY);
+            const double det = k.a[0] * k.a[3] - k.a[1] * k.a[2];
+            const double size = std::fabs(rThin) * std::sqrt(std::fabs(det));
+            ASSERT_GT(size, 0.);
+            EXPECT_LT(std::hypot(cx - tx, cy - ty), 0.05 * size) << "u " << u << " at (" << pt[0] << ", " << pt[1] << ")";
+
+            // A cut moves the light towards the rim's centre: the traced centre less the shift, back
+            // through the map into the stop, lies along (cx, cy).
+            const double ox = tx / rThin - k.shiftX, oy = ty / rThin - k.shiftY;
+            const double sx = (k.a[3] * ox - k.a[1] * oy) / det, sy = (k.a[0] * oy - k.a[2] * ox) / det;
+            const double rimR = std::hypot(k.rim.cx, k.rim.cy), stopR = std::hypot(sx, sy);
+            if (k.rim.cuts && (rimR > 0.05) && (stopR > 0.03)) {
+                ++rims;
+                EXPECT_GT((sx * k.rim.cx + sy * k.rim.cy) / (stopR * rimR), 0.9) << "u " << u << " at (" << pt[0] << ", " << pt[1] << ")";
+            }
+        }
+    }
+    EXPECT_GT(rims, 0);
 }
 
 TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
@@ -416,9 +478,11 @@ TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
             for (int i = 0; i < 4; ++i) {
                 EXPECT_EQ(x.a[i], y.a[i]);
             }
-            EXPECT_EQ(x.shift, y.shift);
+            EXPECT_EQ(x.shiftX, y.shiftX);
+            EXPECT_EQ(x.shiftY, y.shiftY);
             EXPECT_EQ(x.energy, y.energy);
-            EXPECT_EQ(x.centroid, y.centroid);
+            EXPECT_EQ(x.centroidX, y.centroidX);
+            EXPECT_EQ(x.centroidY, y.centroidY);
             for (int r = 0; r < TracedKernel::kMaxRings; ++r) {
                 EXPECT_EQ(x.density[r], y.density[r]);
             }
@@ -1556,7 +1620,7 @@ plainAgreement(const TracedKernel& k,
         const auto blend = [&](int c) {
             return (1. - b) * ((1. - a) * v[0][c] + a * v[1][c]) + b * ((1. - a) * v[2][c] + a * v[3][c]);
         };
-        landings.push_back({ rThin * (k.a[0] * x + k.a[1] * y + k.shift), rThin * (k.a[2] * x + k.a[3] * y), blend(0), blend(1) });
+        landings.push_back({ rThin * (k.a[0] * x + k.a[1] * y + k.shiftX), rThin * (k.a[2] * x + k.a[3] * y + k.shiftY), blend(0), blend(1) });
     }
     *draws = !landings.empty();
     if (landings.empty()) {
@@ -1612,11 +1676,14 @@ expectSameKernel(const TracedKernel& a,
     EXPECT_EQ(a.valid, b.valid);
     EXPECT_EQ(a.dark, b.dark);
     EXPECT_EQ(0, std::memcmp(a.a, b.a, sizeof(a.a)));
-    EXPECT_EQ(a.shift, b.shift);
-    EXPECT_EQ(a.centroid, b.centroid);
+    EXPECT_EQ(a.shiftX, b.shiftX);
+    EXPECT_EQ(a.shiftY, b.shiftY);
+    EXPECT_EQ(a.centroidX, b.centroidX);
+    EXPECT_EQ(a.centroidY, b.centroidY);
     EXPECT_EQ(a.energy, b.energy);
     EXPECT_EQ(a.rim.cuts, b.rim.cuts);
     EXPECT_EQ(a.rim.cx, b.rim.cx);
+    EXPECT_EQ(a.rim.cy, b.rim.cy);
     EXPECT_EQ(0, std::memcmp(a.rim.r, b.rim.r, sizeof(a.rim.r)));
     EXPECT_EQ(0, std::memcmp(a.density, b.density, sizeof(a.density)));
     EXPECT_TRUE(sameBits(a.mesh, b.mesh));
@@ -1760,7 +1827,7 @@ TEST(LensTable, RaggedOutlinesAreMeasuredAsTheStraightforwardLoopsDo)
             k.rim.r[i] = (float)(least + (RimOutline::kReach - least) * random());
             k.rim.rLow[i] = t % 5 == 0 ? 0.f : (float)(least + 0.2 * random());
         }
-        k.shift = random();
+        k.shiftX = random();
         k.mesh.resize(2 * n * n);
         for (int v = 0; v < n * n; ++v) {
             const double x = -1. + (v % n) / 6., y = -1. + (v / n) / 6.;
@@ -1937,7 +2004,7 @@ compareEntries(const TracedKernel& a,
     out->worstOutline = std::max(out->worstOutline, outline);
     out->worstEnergy = std::max(out->worstEnergy, std::fabs(a.energy - b.energy) / std::max(1e-9, a.energy));
 
-    double map = std::fabs(a.shift - b.shift), largest = 1e-3;
+    double map = std::hypot(a.shiftX - b.shiftX, a.shiftY - b.shiftY), largest = 1e-3;
     for (int i = 0; i < 4; ++i) {
         map = std::max(map, std::fabs(a.a[i] - b.a[i]));
         largest = std::max(largest, std::fabs(a.a[i]));

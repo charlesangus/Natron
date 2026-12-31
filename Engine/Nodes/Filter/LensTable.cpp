@@ -1041,11 +1041,11 @@ namespace LensTrace {
                 if (!_rim.cuts) {
                     return true;
                 }
-                const double dx = x - _rim.cx, squared = dx * dx + y * y;
+                const double dx = x - _rim.cx, dy = y - _rim.cy, squared = dx * dx + dy * dy;
                 if (squared < _inner) {
                     return true;
                 }
-                const int side = y < 0. ? 1 : 0, b = bin(dx, y);
+                const int side = dy < 0. ? 1 : 0, b = bin(dx, dy);
                 if (squared < _least[side][b]) {
                     return true;
                 }
@@ -1069,6 +1069,8 @@ namespace LensTrace {
                     return Side::Inside;
                 }
                 const double left = x0 - _rim.cx, right = x1 - _rim.cx;
+                y0 -= _rim.cy;
+                y1 -= _rim.cy;
                 const double farX = std::max(std::fabs(left), std::fabs(right)), farY = std::max(std::fabs(y0), std::fabs(y1));
                 const double farthest = farX * farX + farY * farY;
                 if (farthest < _inner) {
@@ -1850,8 +1852,8 @@ namespace LensTrace {
                 }
                 double* const p = &pts[used];
                 used += 4;
-                p[0] = rThin * (k.a[0] * x + k.a[1] * y + k.shift);
-                p[1] = rThin * (k.a[2] * x + k.a[3] * y);
+                p[0] = rThin * (k.a[0] * x + k.a[1] * y + k.shiftX);
+                p[1] = rThin * (k.a[2] * x + k.a[3] * y + k.shiftY);
                 p[2] = (1. - b) * ((1. - a) * v0[0] + a * v0[2]) + b * ((1. - a) * v1[0] + a * v1[2]);
                 p[3] = (1. - b) * ((1. - a) * v0[1] + a * v0[3]) + b * ((1. - a) * v1[1] + a * v1[3]);
                 x0 = std::min(x0, std::min(p[0], p[2]));
@@ -2411,14 +2413,14 @@ namespace LensTrace {
                     swx += d * x;
                 }
             }
-            k->centroid = sw > 0. ? swx / sw : 0.;
+            k->centroidX = sw > 0. ? swx / sw : 0.;
         }
 
         // 4. Relative to the thin-lens radius; the outline grows by qm so the profile fits inside.
         for (int i = 0; i < 4; ++i) {
             k->a[i] = A[i] * qm / rThinMm;
         }
-        k->shift = bx / rThinMm;
+        k->shiftX = bx / rThinMm;
     }
 
     LensGridJob::Surface
@@ -3492,7 +3494,7 @@ namespace LensTrace {
                     }
                     const TracedKernel& k = (*tab->_k)[e];
                     double& reach = entryReach[e];
-                    reach = std::fabs(tab->_u[(e / nR) % nU]) * (largestSingularValue(k.a) + std::fabs(k.shift));
+                    reach = std::fabs(tab->_u[(e / nR) % nU]) * (largestSingularValue(k.a) + std::hypot(k.shiftX, k.shiftY));
                     entryMapReach[e] = reach;
                     if (k.mesh.empty()) {
                         continue;
@@ -3806,9 +3808,9 @@ namespace LensTrace {
                         ds[i] = ks.a[i] - k0.a[i];
                     }
                     const double au = std::fabs(tab->_u[(e / nR) % nU]);
-                    const double c = largestSingularValue(dc) + std::fabs(kc.shift - k0.shift);
-                    const double sn = largestSingularValue(ds) + std::fabs(ks.shift - k0.shift);
-                    entryMapReach[e] = au * (largestSingularValue(k0.a) + std::fabs(k0.shift) + std::hypot(c, sn));
+                    const double c = largestSingularValue(dc) + std::hypot(kc.shiftX - k0.shiftX, kc.shiftY - k0.shiftY);
+                    const double sn = largestSingularValue(ds) + std::hypot(ks.shiftX - k0.shiftX, ks.shiftY - k0.shiftY);
+                    entryMapReach[e] = au * (largestSingularValue(k0.a) + std::hypot(k0.shiftX, k0.shiftY) + std::hypot(c, sn));
                 }
                 const std::vector<float>& mc = (*pattern[0]->_k)[e].mesh;
                 const std::vector<float>& ms = (*pattern[1]->_k)[e].mesh;
@@ -4035,9 +4037,27 @@ namespace LensTrace {
             return true;
         }
 
+        // Outline e in a frame turned delta from its own: the centre turns about the stop's, and the
+        // radius at each angle is e's at that angle less delta.
+        void
+        turnOutline(const RimOutline& e,
+                    double delta,
+                    RimOutline* out)
+        {
+            const double c = std::cos(delta), s = std::sin(delta);
+            const double pi = 3.14159265358979323846;
+            out->cx = c * e.cx - s * e.cy;
+            out->cy = s * e.cx + c * e.cy;
+            out->cuts = e.cuts;
+            for (int i = 0; i < RimOutline::kSamples; ++i) {
+                const double t = pi * i / (RimOutline::kSamples - 1);
+                out->r[i] = (float)e.around(std::remainder(t - delta, 2. * pi));
+                out->rLow[i] = (float)e.around(std::remainder(-t - delta, 2. * pi));
+            }
+        }
+
         // Entry e, traced in the frame of its own field direction, in a frame turned delta from it:
-        // the map and the spot mesh turn with the frame. The shift, the centroid and the rim outline
-        // stay in the neighbour's own frame; turning them needs a vector shift and rim centre.
+        // the map, the shift, the centroid, the rim outline and the spot mesh turn with the frame.
         void
         toFrame(const TracedKernel& e,
                 double delta,
@@ -4055,6 +4075,11 @@ namespace LensTrace {
             out->a[1] = r00 * s + r01 * c;
             out->a[2] = r10 * c - r11 * s;
             out->a[3] = r10 * s + r11 * c;
+            out->shiftX = c * e.shiftX - s * e.shiftY;
+            out->shiftY = s * e.shiftX + c * e.shiftY;
+            out->centroidX = c * e.centroidX - s * e.centroidY;
+            out->centroidY = s * e.centroidX + c * e.centroidY;
+            turnOutline(e.rim, delta, &out->rim);
             if (e.mesh.empty()) {
                 return;
             }
@@ -4158,8 +4183,10 @@ namespace LensTrace {
             for (int i = 0; i < 4; ++i) {
                 out->a[i] = lobed(wc, ws, p.a[i], c.a[i], s.a[i]);
             }
-            out->shift = lobed(wc, ws, p.shift, c.shift, s.shift);
-            out->centroid = lobed(wc, ws, p.centroid, c.centroid, s.centroid);
+            out->shiftX = lobed(wc, ws, p.shiftX, c.shiftX, s.shiftX);
+            out->shiftY = lobed(wc, ws, p.shiftY, c.shiftY, s.shiftY);
+            out->centroidX = lobed(wc, ws, p.centroidX, c.centroidX, s.centroidX);
+            out->centroidY = lobed(wc, ws, p.centroidY, c.centroidY, s.centroidY);
             out->energy = lobed(wc, ws, p.energy, c.energy, s.energy);
             double wp, wcp, wsp;
             lobedProfileWeights(wc, ws, &wp, &wcp, &wsp);
@@ -4281,6 +4308,8 @@ namespace LensTrace {
         if ((x < 0.) != (y < 0.)) {
             out->a[1] = -out->a[1];
             out->a[2] = -out->a[2];
+            out->shiftY = -out->shiftY;
+            out->centroidY = -out->centroidY;
             out->rim.mirror();
             if (!out->mesh.empty()) {
                 mirrorMesh(out->mesh.data(), _meshN);
@@ -4304,16 +4333,20 @@ namespace LensTrace {
         for (int i = 0; i < 4; ++i) {
             r.a[i] = 0.;
         }
-        r.shift = 0.;
+        r.shiftX = 0.;
+        r.shiftY = 0.;
         r.energy = 0.;
-        r.centroid = 0.;
+        r.centroidX = 0.;
+        r.centroidY = 0.;
         for (int j = 0; j < n; ++j) {
             for (int i = 0; i < 4; ++i) {
                 r.a[i] += w[j] * k[j]->a[i];
             }
-            r.shift += w[j] * k[j]->shift;
+            r.shiftX += w[j] * k[j]->shiftX;
+            r.shiftY += w[j] * k[j]->shiftY;
             r.energy += w[j] * k[j]->energy;
-            r.centroid += w[j] * k[j]->centroid;
+            r.centroidX += w[j] * k[j]->centroidX;
+            r.centroidY += w[j] * k[j]->centroidY;
         }
         // The rim outline and the profile come from the nearest.
         int best = 0;
@@ -4487,8 +4520,10 @@ namespace LensTrace {
         for (int i = 0; i < 4; ++i) {
             out->a[i] = lobed(wc, ws, out->a[i], cosine.a[i], sine.a[i]);
         }
-        out->shift = lobed(wc, ws, out->shift, cosine.shift, sine.shift);
-        out->centroid = lobed(wc, ws, out->centroid, cosine.centroid, sine.centroid);
+        out->shiftX = lobed(wc, ws, out->shiftX, cosine.shiftX, sine.shiftX);
+        out->shiftY = lobed(wc, ws, out->shiftY, cosine.shiftY, sine.shiftY);
+        out->centroidX = lobed(wc, ws, out->centroidX, cosine.centroidX, sine.centroidX);
+        out->centroidY = lobed(wc, ws, out->centroidY, cosine.centroidY, sine.centroidY);
         out->energy = lobed(wc, ws, out->energy, cosine.energy, sine.energy);
         if (cosine.nRings == out->nRings && sine.nRings == out->nRings) {
             double wp, wcp, wsp;
@@ -4605,6 +4640,8 @@ namespace LensTrace {
         if (mirrored) {
             out->a[1] = -out->a[1];
             out->a[2] = -out->a[2];
+            out->shiftY = -out->shiftY;
+            out->centroidY = -out->centroidY;
             out->rim.mirror();
             if (out->useMesh) {
                 mirrorMesh(out->mesh, out->meshSize);
@@ -4669,17 +4706,21 @@ namespace LensTrace {
             out->a[i] = b / uq;
         }
         {
-            double b = 0.;
+            double bx = 0., by = 0.;
             for (int j = 0; j < n; ++j) {
-                b += w[j] * k[j]->shift * uu[j];
+                bx += w[j] * k[j]->shiftX * uu[j];
+                by += w[j] * k[j]->shiftY * uu[j];
             }
-            out->shift = b / uq;
+            out->shiftX = bx / uq;
+            out->shiftY = by / uq;
         }
         out->energy = w[0] * k[0]->energy;
-        out->centroid = w[0] * k[0]->centroid;
+        out->centroidX = w[0] * k[0]->centroidX;
+        out->centroidY = w[0] * k[0]->centroidY;
         for (int j = 1; j < n; ++j) {
             out->energy += w[j] * k[j]->energy;
-            out->centroid += w[j] * k[j]->centroid;
+            out->centroidX += w[j] * k[j]->centroidX;
+            out->centroidY += w[j] * k[j]->centroidY;
         }
         // The densities blend, staying positive, then become nested-disc weights.
         const int nb = _rings;
@@ -4701,6 +4742,7 @@ namespace LensTrace {
         // Centre and radius at each angle blend; an entry no rim cuts holds the circle at the
         // outline's reach, so a cut grows in from there.
         out->rim.cx = 0.;
+        out->rim.cy = 0.;
         out->rim.cuts = false;
         for (int i = 0; i < RimOutline::kSamples; ++i) {
             out->rim.r[i] = 0.f;
@@ -4713,6 +4755,7 @@ namespace LensTrace {
             const RimOutline& rj = k[j]->rim;
             out->rim.cuts = out->rim.cuts || rj.cuts;
             out->rim.cx += w[j] * rj.cx;
+            out->rim.cy += w[j] * rj.cy;
             for (int i = 0; i < RimOutline::kSamples; ++i) {
                 out->rim.r[i] += (float)(w[j] * rj.r[i]);
                 out->rim.rLow[i] += (float)(w[j] * rj.rLow[i]);
@@ -4750,8 +4793,8 @@ namespace LensTrace {
                     double ex, ey;
                     if (k[j]->mesh.empty()) {
                         const double r = _rInfMm * uu[j];
-                        ex = r * (k[j]->a[0] * x + k[j]->a[1] * y + k[j]->shift);
-                        ey = r * (k[j]->a[2] * x + k[j]->a[3] * y);
+                        ex = r * (k[j]->a[0] * x + k[j]->a[1] * y + k[j]->shiftX);
+                        ey = r * (k[j]->a[2] * x + k[j]->a[3] * y + k[j]->shiftY);
                     } else {
                         ex = k[j]->mesh[2 * v];
                         ey = k[j]->mesh[2 * v + 1];
@@ -4845,13 +4888,25 @@ namespace LensTrace {
                           std::vector<double>* hx,
                           std::vector<double>* hy) const
     {
+        return tracePoint(u, std::max(0., rho), 0., channel, grid, hx, hy);
+    }
+
+    bool
+    LensTable::tracePoint(double u,
+                          double x,
+                          double y,
+                          int channel,
+                          int grid,
+                          std::vector<double>* hx,
+                          std::vector<double>* hy) const
+    {
         if (!_sampler) {
             return false;
         }
         PointRays pr;
         // Only rays inside the stop are kept, so the fine grid need only cover them, with a margin for
         // the coarse grid's guess at where they enter.
-        if (_sampler(std::clamp(channel, 0, 2), u, std::max(0., rho) * _p.fieldRadiusMm, 0., grid, 1.05, &pr) != 0) {
+        if (_sampler(std::clamp(channel, 0, 2), u, x * _p.fieldRadiusMm, y * _p.fieldRadiusMm, grid, 1.05, &pr) != 0) {
             return false;
         }
         hx->clear();
@@ -4949,8 +5004,8 @@ namespace LensTrace {
             for (int i = 0; i < 4; ++i) {
                 (*words)[w + G::kEntA + i] = floatWord(k.a[i]);
             }
-            (*words)[w + G::kEntShift] = floatWord(k.shift);
-            (*words)[w + G::kEntCentroid] = floatWord(k.centroid);
+            (*words)[w + G::kEntShift] = floatWord(k.shiftX);
+            (*words)[w + G::kEntCentroid] = floatWord(k.centroidX);
             (*words)[w + G::kEntEnergy] = floatWord(k.energy);
             (*words)[w + G::kEntRimCx] = floatWord(k.rim.cx);
             (*words)[w + G::kEntRimCuts] = k.rim.cuts ? 1u : 0u;

@@ -5461,7 +5461,7 @@ const uint64_t kGpuFftSlabBytes = 256ull << 20;
 // they cover: blocks of cells spread along a row are tried mostly where they add nothing.
 const uint64_t kGpuFftBlendSpread = 8;
 // zdefocus_traced.slang's lookup of one kernel, and the threads it takes.
-const uint32_t kTracedLookupFloats = 16 + 2 * LensTrace::TracedKernel::kMaxRings + 2 * LensTrace::RimOutline::kSamples
+const uint32_t kTracedLookupFloats = 17 + 2 * LensTrace::TracedKernel::kMaxRings + 2 * LensTrace::RimOutline::kSamples
     + 6 * LensTrace::TracedKernel::kMeshMax * LensTrace::TracedKernel::kMeshMax;
 const uint32_t kTracedLookupThreads = 1 + TracedGpu::kMeshMax * TracedGpu::kMeshMax;
 // The spot mesh samples past which the device leaves a kernel to the host.

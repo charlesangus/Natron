@@ -804,7 +804,8 @@ tracedLookup(const LensTrace::LensTable& table,
     for (double& a : lookup->a) {
         a *= key.stopScale;
     }
-    lookup->shift *= key.stopScale;
+    lookup->shiftX *= key.stopScale;
+    lookup->shiftY *= key.stopScale;
 
     return lookup;
 }
@@ -1344,7 +1345,8 @@ tracedPreviewKernels(const Optics::Prescription& lens,
             for (double& a : lookup->a) {
                 a *= stopScale;
             }
-            lookup->shift *= stopScale;
+            lookup->shiftX *= stopScale;
+            lookup->shiftY *= stopScale;
             rgb[channel] = BokehKernel::fromTraced(*lookup, radiusX, radiusY, preview.iris, traced);
         }
         if (!colour) {

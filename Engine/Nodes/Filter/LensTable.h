@@ -68,9 +68,11 @@ namespace Optics {
 namespace LensTrace {
 
     // The part of the stop that the rays through every rim but the stop's own reach, as a polar
-    // outline about a centre (cx, 0): the ray through stop point (cx + r cos t, +-r sin t), 0 <= t <= pi,
-    // passes every rim for r below radius(t, lower), lower selecting the side of the x axis. The two
-    // sides are equal for a mirror symmetric bundle and differ for an off-axis anamorphic one. Traced out to
+    // outline about a centre (cx, cy): the ray through stop point (cx + r cos t, cy +- r sin t),
+    // 0 <= t <= pi, passes every rim for r below radius(t, lower), lower selecting the side of the
+    // centre's horizontal. The two sides are equal for a mirror symmetric bundle and differ for an
+    // off-axis anamorphic one. A traced outline's centre lies on the x axis; a lookup turned off its
+    // entries' frames moves it off. Traced out to
     // kReach stop radii from the stop's centre, so the cut reaches past the stop's edge for clip
     // feathering and blends smoothly where a rim comes into the stop; past it, the circle of that
     // radius. A default outline cuts nothing.
@@ -79,6 +81,7 @@ namespace LensTrace {
         static constexpr double kReach = 1.5;
 
         double cx = 0.;
+        double cy = 0.;
         // False when no rim reaches within kReach; r then holds that circle.
         bool cuts = false;
         // radius(pi i / (kSamples - 1)).
@@ -103,16 +106,24 @@ namespace LensTrace {
             return s[i] + (f - i) * (s[i + 1] - s[i]);
         }
 
-        void mirror() { std::swap_ranges(r, r + kSamples, rLow); }
+        // The outline mirrored in the x axis.
+        void mirror()
+        {
+            std::swap_ranges(r, r + kSamples, rLow);
+            cy = -cy;
+        }
+
+        // radius() over the whole turn, t in [-pi, pi]: negative t reads the lower side.
+        double around(double t) const { return t < 0. ? radius(-t, true) : radius(t); }
 
         // radius() less the distance from the centre, along the stop point's own direction: positive
         // inside, in stop radii.
         double edge(double x,
                     double y) const
         {
-            const double dx = x - cx, dy = std::fabs(y);
+            const double dx = x - cx, dy = std::fabs(y - cy);
 
-            return radius(std::atan2(dy, dx), y < 0.) - std::sqrt(dx * dx + dy * dy);
+            return radius(std::atan2(dy, dx), y < cy) - std::sqrt(dx * dx + dy * dy);
         }
 
         // The smallest radius: every point nearer the centre is inside.
@@ -147,10 +158,12 @@ namespace LensTrace {
         // The map (x', y') = a (x, y) from stop coordinates, relative to the thin-lens signed blur
         // radius, so a caller multiplies by the radius it computed from depth.
         double a[4] = { 1., 0., 0., 1. };
-        // Centre offset along the tangential axis, relative like a.
-        double shift = 0.;
-        // Centre of the clipped, profiled outline, in stop coordinates along x.
-        double centroid = 0.;
+        // Centre offset, tangential (x) and sagittal (y), relative like a.
+        double shiftX = 0.;
+        double shiftY = 0.;
+        // Centre of the clipped, profiled outline, in stop coordinates.
+        double centroidX = 0.;
+        double centroidY = 0.;
         // What the other rims cut out of the stop.
         RimOutline rim;
         // Light passed, relative to the unvignetted stop.
@@ -253,8 +266,10 @@ namespace LensTrace {
     // use. ringScale and ringWeight point into ringS and ringW.
     struct KernelLookup {
         double a[4];
-        double shift;
-        double centroid;
+        double shiftX;
+        double shiftY;
+        double centroidX;
+        double centroidY;
         double energy;
         RimOutline rim;
         int nRings;
@@ -707,6 +722,9 @@ namespace LensTrace {
         // where the rays that pass every aperture land on the sensor, relative to the chief ray (mm,
         // x tangential). False outside the image circle.
         bool tracePoint(double u, double rho, int channel, int grid, std::vector<double>* hx, std::vector<double>* hy) const;
+        // The same at field position (x, y), normalised like rho, in the frame of its own direction
+        // as kernel(u, x, y, ...) is.
+        bool tracePoint(double u, double x, double y, int channel, int grid, std::vector<double>* hx, std::vector<double>* hy) const;
 
         // Memory the spot meshes take.
         size_t meshBytes() const { return _meshBytes; }

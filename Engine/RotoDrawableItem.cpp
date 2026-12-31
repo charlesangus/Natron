@@ -982,10 +982,7 @@ RotoDrawableItem::refreshNodesConnections()
             }
         }
     } else {
-        assert(type == eRotoStrokeTypeEraser ||
-               type == eRotoStrokeTypeDodge ||
-               type == eRotoStrokeTypeBurn);
-
+        assert(type == eRotoStrokeTypeEraser || type == eRotoStrokeTypeDodge || type == eRotoStrokeTypeBurn || type == eRotoStrokeTypeSharpen);
 
         if (type == eRotoStrokeTypeEraser) {
             /*
@@ -1013,7 +1010,8 @@ RotoDrawableItem::refreshNodesConnections()
                     _imp->mergeNode->connectInputBase(upstreamNode, 0); // B
                 }
             }
-        }  else if ( (type == eRotoStrokeTypeDodge) || (type == eRotoStrokeTypeBurn) ) {
+        } else if ((type == eRotoStrokeTypeDodge) || (type == eRotoStrokeTypeBurn) || (type == eRotoStrokeTypeSharpen)) {
+            // Sharpen has no effect node of its own, so its merge passes the upstream through.
             /*
                Tree for this effect goes like this:
                             Upstream Node
@@ -1022,7 +1020,6 @@ RotoDrawableItem::refreshNodesConnections()
                             \Upstream Node
 
              */
-
 
             if (_imp->mergeNode->getInput(1) != upstreamNode) {
                 _imp->mergeNode->disconnectInput(1);

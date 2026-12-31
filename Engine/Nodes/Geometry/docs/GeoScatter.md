@@ -10,7 +10,7 @@ GeoScatter makes points on the polygons and curves of its Source input, with no 
 
 **By Density** spreads **Density Scale** points per unit of area, or of length on curves. With **Force Total Count**, on by default, it makes exactly **Total Count** points instead and the density only says where they go.
 
-**Count per Primitive** puts exactly **Count per Prim Attribute** points on each primitive. That is a whole number, or the name of a numeric primitive attribute holding each primitive's count.
+**Count per Primitive** puts exactly **Count Per Prim Attribute** points on each primitive. That is a whole number, or the name of a numeric primitive attribute holding each primitive's count.
 
 **In Texture Space** spreads the points over the unit square of the **UV Attribute** and puts each one on every part of the surface whose uv covers it, so a layout that repeats the unit square repeats the points and parts with no uv in the square get none. Density Scale is points per unit of uv area. Curves get no points in this mode.
 
@@ -46,8 +46,8 @@ Each toggle writes a point attribute under the name beside it:
 - **Output Radius Attribute** (`pscale`): the relax radius. As `pscale`, the viewer and GeoToUSD draw each point this size.
 - **Output ID Attribute** (`id`): the point's number, or its tile key On Projection Plane.
 
-**Output Radius and Density in Texture Space** writes density and radius in uv units instead of world units.
+**Output Radius And Density In Texture Space** writes density and radius in uv units instead of world units.
 
 ## Attributes
 
-**Point Attributes**, **Vertex Attributes** and **Primitive Attributes** list the input attributes carried onto the points: point and vertex values are interpolated where each point lands, primitive values copied from its primitive. **Detail Attributes** are copied onto every point, and **Detail as Detail** keeps detail attributes as detail attributes. Each is a space-separated list of names and globs, and a `^` in front removes what it matches, so `* ^Cd` takes everything but `Cd`. When two classes match the same name the first of vertex, point, primitive and detail wins. Groups of the class whose names match become point groups: a point joins a primitive group when its primitive is in it, and a point or vertex group when most of its interpolation weight is.
+**Point Attributes**, **Vertex Attributes** and **Primitive Attributes** list the input attributes carried onto the points: point and vertex values are interpolated where each point lands, primitive values copied from its primitive. **Detail Attributes** are copied onto every point, and **Detail As Detail** keeps detail attributes as detail attributes. Each is a space-separated list of names and globs, and a `^` in front removes what it matches, so `* ^Cd` takes everything but `Cd`. When two classes match the same name the first of vertex, point, primitive and detail wins. Groups of the class whose names match become point groups: a point joins a primitive group when its primitive is in it, and a point or vertex group when most of its interpolation weight is.

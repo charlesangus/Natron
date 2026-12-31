@@ -1037,7 +1037,7 @@ Scatter::generateSurface(std::vector<Sample>& samples,
         }
     }
     PrimValue perPrimCount;
-    if (perPrimitive && !resolvePrimValue(_input, _params.countPerPrimAttribute, "Count per Prim Attribute", &perPrimCount, error)) {
+    if (perPrimitive && !resolvePrimValue(_input, _params.countPerPrimAttribute, "Count Per Prim Attribute", &perPrimCount, error)) {
         return false;
     }
 
@@ -2097,7 +2097,7 @@ GeoScatter::initializeKnobs()
                                           "with Force Total Count.")
                                            .toStdString()));
         options.push_back(ChoiceOption("countPerPrimitive", tr("Count per Primitive").toStdString(),
-                                       tr("Exactly Count per Prim Attribute points on each primitive.").toStdString()));
+                                       tr("Exactly Count Per Prim Attribute points on each primitive.").toStdString()));
         options.push_back(ChoiceOption("inTextureSpace", tr("In Texture Space").toStdString(),
                                        tr("Points spread over the unit square of the UV Attribute, then placed everywhere on the "
                                           "surface whose uv covers them, so a layout that repeats the square repeats the points.")
@@ -2157,9 +2157,9 @@ GeoScatter::initializeKnobs()
 
     _uvAttribute = addString(generation, tr("UV Attribute"), kGeoScatterParamUVAttribute,
                              tr("The vertex or point attribute holding texture coordinates, for the Density Texture, In Texture "
-                                "Space and Output Radius and Density in Texture Space."),
+                                "Space and Output Radius And Density In Texture Space."),
                              "uv");
-    _countPerPrimAttribute = addString(generation, tr("Count per Prim Attribute"), kGeoScatterParamCountPerPrimAttribute,
+    _countPerPrimAttribute = addString(generation, tr("Count Per Prim Attribute"), kGeoScatterParamCountPerPrimAttribute,
                                        tr("A whole number, or the name of a numeric primitive attribute holding each primitive's count."),
                                        "10");
     _useMaxPointLimit = addBool(generation, tr("Use Max Point Limit"), kGeoScatterParamUseMaxPointLimit,
@@ -2247,7 +2247,7 @@ GeoScatter::initializeKnobs()
               tr("Records an integer id on each point: its number, or On Projection Plane a 64-bit key of its tile and its place in the "
                  "tile, which stays with the point when the surface changes."),
               "id", &_useOutputIDAttribute, &_outputIDAttribute);
-    _outputRadiusAndDensityInTextureSpace = addBool(outputPage, tr("Output Radius and Density in Texture Space"), kGeoScatterParamOutputRadiusAndDensityInTextureSpace,
+    _outputRadiusAndDensityInTextureSpace = addBool(outputPage, tr("Output Radius And Density In Texture Space"), kGeoScatterParamOutputRadiusAndDensityInTextureSpace,
                                                     tr("Records density and radius in uv units, through the UV Attribute, instead of world units. Curves keep world units."),
                                                     false, true);
 
@@ -2265,7 +2265,7 @@ GeoScatter::initializeKnobs()
                                   tr("Detail attributes copied onto every point. A space-separated list of names and globs; a ^ in "
                                      "front removes what it matches."),
                                   "");
-    _detailAsDetail = addString(attributes, tr("Detail as Detail"), kGeoScatterParamDetailAsDetail,
+    _detailAsDetail = addString(attributes, tr("Detail As Detail"), kGeoScatterParamDetailAsDetail,
                                 tr("Detail attributes kept as detail attributes of the output. A space-separated list of names and "
                                    "globs; a ^ in front removes what it matches."),
                                 "");

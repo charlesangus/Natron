@@ -51,7 +51,7 @@
 #define kGeoScatterParamOverridePrimArea "overridePrimArea"
 #define kGeoScatterParamPrimArea "primArea"
 #define kGeoScatterParamDensityTextureChannel "densityTextureChannel"
-#define kGeoScatterParamUVAttribute "uvAttribute"
+#define kGeoScatterParamUVAttribute "UVAttribute"
 #define kGeoScatterParamCountPerPrimAttribute "countPerPrimAttribute"
 #define kGeoScatterParamUseMaxPointLimit "useMaxPointLimit"
 #define kGeoScatterParamMaxPointLimit "maxPointLimit"

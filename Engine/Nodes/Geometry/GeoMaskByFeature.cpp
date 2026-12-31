@@ -337,8 +337,8 @@ GeoMaskByFeature::initializeKnobs()
 
         return remap;
     };
-    const auto addButton = [this](const KnobGroupPtr& group, const char* name, const QString& hint) {
-        KnobButtonPtr button = AppManager::createKnob<KnobButton>(this, tr("Compute Range").toStdString());
+    const auto addButton = [this](const KnobGroupPtr& group, const QString& label, const char* name, const QString& hint) {
+        KnobButtonPtr button = AppManager::createKnob<KnobButton>(this, label.toStdString());
         button->setName(name);
         button->setHintToolTip(hint.toStdString());
         button->setEvaluateOnChange(false);
@@ -347,7 +347,7 @@ GeoMaskByFeature::initializeKnobs()
         return button;
     };
 
-    const KnobGroupPtr slope = geoOpsAddGroup(this, page, tr("Slope"), "slopeGroup", true);
+    const KnobGroupPtr slope = geoOpsAddGroup(this, page, tr("Slope"), "slope", true);
     _slope.enable = geoOpsAddBoolKnob(this, slope, tr("Enable Slope"), kGeoMaskByFeatureParamEnableSlope,
                                       tr("Masks by how closely the surface faces the up direction."), true);
     _slope.operation = geoOpsAddChoiceKnob(this, slope, tr("Operation"), kGeoMaskByFeatureParamSlopeOperation,
@@ -366,7 +366,7 @@ GeoMaskByFeature::initializeKnobs()
                                             tr("Reads the up direction of each point from Up Attribute instead of Up."), false);
     _slope.attribute = geoOpsAddStringKnob(this, slope, tr("Up Attribute"), kGeoMaskByFeatureParamUpAttribute,
                                            tr("The point vector attribute holding each point's up direction."), "up");
-    _slope.computeRange = addButton(slope, kGeoMaskByFeatureParamComputeSlopeRange,
+    _slope.computeRange = addButton(slope, tr("Compute Slope Range"), kGeoMaskByFeatureParamComputeSlopeRange,
                                     tr("Sets Input Min and Input Max to the lowest and highest slope value of the selected points at the current frame."));
     _slope.inputMin = geoOpsAddDoubleKnob(this, slope, tr("Input Min"), kGeoMaskByFeatureParamSlopeInputMin,
                                           tr("The slope value that maps to 0. Values below it are 0."), 1, 0., -1., 1.);
@@ -376,7 +376,7 @@ GeoMaskByFeature::initializeKnobs()
                                        tr("Passes the fitted slope through the Remap ramp before it is combined."), false);
     _slope.remap = addRamp(slope, kGeoMaskByFeatureParamSlopeRemap, tr("The slope mask for each fitted value from 0 to 1."));
 
-    const KnobGroupPtr altitude = geoOpsAddGroup(this, page, tr("Altitude"), "altitudeGroup", true);
+    const KnobGroupPtr altitude = geoOpsAddGroup(this, page, tr("Altitude"), "altitude", true);
     _altitude.enable = geoOpsAddBoolKnob(this, altitude, tr("Enable Altitude"), kGeoMaskByFeatureParamEnableAltitude,
                                          tr("Masks by the height of each point, after the slope."), false);
     _altitude.operation = geoOpsAddChoiceKnob(this, altitude, tr("Operation"), kGeoMaskByFeatureParamAltitudeOperation,
@@ -389,7 +389,7 @@ GeoMaskByFeature::initializeKnobs()
                                                tr("Reads each point's height from Altitude Attribute instead of its Y position."), false);
     _altitude.attribute = geoOpsAddStringKnob(this, altitude, tr("Altitude Attribute"), kGeoMaskByFeatureParamAltitudeAttribute,
                                               tr("The numeric point attribute holding each point's height; a vector uses its first component."), "altitude");
-    _altitude.computeRange = addButton(altitude, kGeoMaskByFeatureParamComputeAltitudeRange,
+    _altitude.computeRange = addButton(altitude, tr("Compute Altitude Range"), kGeoMaskByFeatureParamComputeAltitudeRange,
                                        tr("Sets Input Min and Input Max to the lowest and highest altitude of the selected points at the current frame."));
     _altitude.inputMin = geoOpsAddDoubleKnob(this, altitude, tr("Input Min"), kGeoMaskByFeatureParamAltitudeInputMin,
                                              tr("The altitude that maps to 0. Lower points are 0."), 1, 0., -10., 10.);

@@ -16,11 +16,11 @@ A point without `N` uses up as its surface normal, and the node warns with the n
 
 Each point gets three random numbers from 0 to 1, used by every section below, one per axis. **Method** Random makes them from the bits of the point's **Seed Attribute** value (default `P`), so equal values give equal numbers. Noise reads them from an evenly spread noise at the Seed Attribute value divided by **Noise Size**, so nearby points get similar numbers. **Visualize Noise** writes them to `Cd`.
 
-In each section, **Use Ramp** maps the random numbers through its **Probability** curve, from the horizontal axis to the vertical one. The default straight line leaves them as they are; a curve that is 0 everywhere gives every point the section's minimum.
+In each section, the use-ramp switch (**Translate Use Ramp** in Translation) maps the random numbers through its probability curve (**Translate Probability** in Translation), from the horizontal axis to the vertical one. The default straight line leaves them as they are; a curve that is 0 everywhere gives every point the section's minimum.
 
 ## Translation
 
-Each point moves by **Translate** plus a random amount up to half of **Variance** either side, along its side, up and forward axes.
+Each point moves by **Translate** plus a random amount up to half of **Translate Variance** either side, along its side, up and forward axes.
 
 With **Snap To Surface**, the sideways part of the move is made first, then the point is put at the average of the up to **Maximum Points** nearest input points within **Maximum Distance**, so it stays on the scattered surface; the move along up is added after. A point with no input point in range keeps its position before the move along up.
 
@@ -33,7 +33,7 @@ Each point turns about its own side, up and forward axes, in that order, by **Ro
 Each point's `pscale` is multiplied by **Scale**. **Lock Ratio** says how the random factors, each 1 plus a random fraction of its Variance, are applied:
 
 - XYZ: one factor, multiplying `pscale`.
-- XZ: one factor for X and Z and another for Y (**Variance XZ Y**), multiplying `scale`.
+- XZ: one factor for X and Z and another for Y (**Variance XZY**), multiplying `scale`.
 - None: one factor per axis (**Variance XYZ**), multiplying `scale`.
 
 A `pscale` or `scale` the input lacks starts at 1.

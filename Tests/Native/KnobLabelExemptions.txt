@@ -90,6 +90,9 @@ FrameHold NatronOfxParamStringSublabelName reason: the name is the Natron OFX ex
 FrameRange NatronOfxParamStringSublabelName reason: the name is the Natron OFX extension sublabel parameter (ofxNatron.h) that OFX plug-ins also declare; the knob is hidden and its label is never shown
 Gamma enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 Gamma hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+GeoPointTransform directionGroup reason: the section group cannot be named direction, because the node already has a knob of that name, and its label is the plain section heading
+GeoPointTransform rotationGroup reason: the section group cannot be named rotation, because the node already has a knob of that name, and its label is the plain section heading
+GeoPointTransform scaleGroup reason: the section group cannot be named scale, because the node already has a knob of that name, and its label is the plain section heading
 GeoUVProject NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 GeoUVProject NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 GeoUVProject NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name

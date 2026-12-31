@@ -583,8 +583,8 @@ GeoPointTransform::initializeKnobs()
     const QString rampHint = tr("Maps each point's random number, on the horizontal axis, to the one used, on the vertical "
                                 "axis. The default line leaves them as they are; a curve bending down makes small values "
                                 "more likely.");
-    const auto addRamp = [this, &rampHint](const KnobGroupPtr& group, const char* name) {
-        KnobParametricPtr ramp = createKnob<KnobParametric>(tr("Probability").toStdString(), 1);
+    const auto addRamp = [this, &rampHint](const KnobGroupPtr& group, const QString& label, const char* name) {
+        KnobParametricPtr ramp = createKnob<KnobParametric>(label.toStdString(), 1);
         ramp->setName(name);
         ramp->setHintToolTip(rampHint.toStdString());
         ramp->setDimensionName(0, "probability");
@@ -621,16 +621,16 @@ GeoPointTransform::initializeKnobs()
     blend->setMaximum(1.);
     _direction = blend;
 
-    const KnobGroupPtr translation = geoOpsAddGroup(this, page, tr("Translation"), "translationGroup", true);
+    const KnobGroupPtr translation = geoOpsAddGroup(this, page, tr("Translation"), "translation", true);
     _translate = geoOpsAddDoubleKnob(this, translation, tr("Translate"), kGeoPointTransformParamTranslate,
                                      tr("The move along each point's side, up and forward axes."), 3, 0., -1., 1.);
-    _translateVariance = geoOpsAddDoubleKnob(this, translation, tr("Variance"), kGeoPointTransformParamTranslateVariance,
+    _translateVariance = geoOpsAddDoubleKnob(this, translation, tr("Translate Variance"), kGeoPointTransformParamTranslateVariance,
                                              tr("How far each point's move varies: a random amount up to half of it either side "
                                                 "of Translate."),
                                              3, 0., 0., 1.);
-    _translateUseRamp = geoOpsAddBoolKnob(this, translation, tr("Use Ramp"), kGeoPointTransformParamTranslateUseRamp,
-                                          tr("Maps the random numbers through Probability."), false);
-    _translateProbability = addRamp(translation, kGeoPointTransformParamTranslateProbability);
+    _translateUseRamp = geoOpsAddBoolKnob(this, translation, tr("Translate Use Ramp"), kGeoPointTransformParamTranslateUseRamp,
+                                          tr("Maps the random numbers through Translate Probability."), false);
+    _translateProbability = addRamp(translation, tr("Translate Probability"), kGeoPointTransformParamTranslateProbability);
     _snapToSurface = geoOpsAddBoolKnob(this, translation, tr("Snap To Surface"), kGeoPointTransformParamSnapToSurface,
                                        tr("After the sideways move, puts each point at the average of the nearest input points, "
                                           "so it stays on the scattered surface; the up move is added after. A point with no "
@@ -659,7 +659,7 @@ GeoPointTransform::initializeKnobs()
                                             3, 0., 0., 360.);
     _rotationUseRamp = geoOpsAddBoolKnob(this, rotation, tr("Use Ramp"), kGeoPointTransformParamRotationUseRamp,
                                          tr("Maps the random numbers through Probability."), false);
-    _rotationProbability = addRamp(rotation, kGeoPointTransformParamRotationProbability);
+    _rotationProbability = addRamp(rotation, tr("Probability"), kGeoPointTransformParamRotationProbability);
 
     const KnobGroupPtr scale = geoOpsAddGroup(this, page, tr("Scale"), "scaleGroup", true);
     _scale = geoOpsAddDoubleKnob(this, scale, tr("Scale"), kGeoPointTransformParamScale,
@@ -673,7 +673,7 @@ GeoPointTransform::initializeKnobs()
                                      tr("Which axes share a random scale factor."), ratios, 0);
     const QString varianceHint = tr("How much bigger points may grow: each factor is 1 plus a random fraction of this.");
     _scaleVariance = geoOpsAddDoubleKnob(this, scale, tr("Variance"), kGeoPointTransformParamScaleVariance, varianceHint, 1, 0., 0., 2.);
-    KnobDoublePtr varianceXZY = geoOpsAddDoubleKnob(this, scale, tr("Variance XZ Y"), kGeoPointTransformParamScaleVarianceXZY,
+    KnobDoublePtr varianceXZY = geoOpsAddDoubleKnob(this, scale, tr("Variance XZY"), kGeoPointTransformParamScaleVarianceXZY,
                                                     varianceHint, 2, 0., 0., 2.);
     varianceXZY->setDimensionName(0, "xz");
     varianceXZY->setDimensionName(1, "y");
@@ -682,9 +682,9 @@ GeoPointTransform::initializeKnobs()
                                             0., 0., 2.);
     _scaleUseRamp = geoOpsAddBoolKnob(this, scale, tr("Use Ramp"), kGeoPointTransformParamScaleUseRamp,
                                       tr("Maps the random numbers through Probability."), false);
-    _scaleProbability = addRamp(scale, kGeoPointTransformParamScaleProbability);
+    _scaleProbability = addRamp(scale, tr("Probability"), kGeoPointTransformParamScaleProbability);
 
-    const KnobGroupPtr randomness = geoOpsAddGroup(this, page, tr("Randomness"), "randomnessGroup", true);
+    const KnobGroupPtr randomness = geoOpsAddGroup(this, page, tr("Randomness"), "randomness", true);
     std::vector<ChoiceOption> methods;
     methods.push_back(ChoiceOption("random", tr("Random").toStdString(),
                                    tr("Random numbers made from the bits of each point's Seed Attribute value.").toStdString()));

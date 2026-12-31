@@ -48,6 +48,26 @@ The audit must have a row for each, re-checked against the live guide at audit t
   - verify: the script passes; the screenshots are shared with the user one file each and collected for F13 - ZDefocus Rework's UAT.
   - size: M
 
+## Phase 479.2: Close the MISSING rows
+
+- [ ] M479.P2.T1 — "Deakinizer"-style creative look
+  - files: `Engine/Nodes/Filter/LensCreativeKnobs.cpp`, its tests (the existing creative-look tests), `Documentation/` page listing the looks
+  - approach: Add one entry to the `creativeLook` table beside `soapBubble`, `creamy` and the others, with a neutral id and label (no person or product name): a clean, modern, low-character cinematic bokeh (soft even discs, minimal fringing and rim, gentle cat-eye). Find the reference look's description first (WebSearch; the reference site is unreachable from this host) and match its intent from that description. Add a test that selecting it sets the expected creative knob values, as the existing looks' tests do.
+  - verify: the creative-look tests pass on the remote gate; the look appears in the showcase (`Tests/gui/m479_showcase.py` looks section).
+  - size: M
+
+- [ ] M479.P2.T2 — NS-R9 Kino-Plasmat-style reconstruction
+  - files: `tools/optics/patent-lenses/Meyer/` (new prescription), `tools/optics/patent-lenses/CANDIDATES.md`, the bundled lens database build inputs
+  - approach: Build the reconstruction per `tools/optics/patent-lenses/README.md` and the M478 - Cinema And Vintage Lens Prescriptions reconstruction method (seeded, optimised to f and F#), and add it to the bundled database like the other NS-R reconstructions. It must meet M478's 2026-12-24 quality limits; a reconstruction that still fails after round 3 is dropped and the audit row becomes Ruled out citing that decision.
+  - verify: the lens-database tests pass and the lens traces within M478's limits.
+  - size: L
+
+- [ ] M479.P2.T3 — NS-R10 Primoplan-style 58mm f/1.9 reconstruction
+  - files: `tools/optics/patent-lenses/Meyer/` (new prescription), `tools/optics/patent-lenses/CANDIDATES.md`, the bundled lens database build inputs
+  - approach: As M479.P2.T2, for NS-R10.
+  - verify: as M479.P2.T2.
+  - size: L
+
 **Verification gate:** the audit has no MISSING rows and every Ruled out row cites a decision; the audit and showcase are shared with the user, who OKs parity before F13 - ZDefocus Rework's UAT; no committed file names Higx (`git grep -i higx` on the Feature branch is empty).
 
 ## Decisions
@@ -55,3 +75,4 @@ The audit must have a row for each, re-checked against the live guide at audit t
 - 2026-11-16 — **Match or exceed Higx Optics (user, /cat-plan grill):** "the traced defocus work needs parity with this closed-source project … ensure we're matching at least what they're delivering or that we exceed it."
 - 2026-11-16 — **The audit is a report, never in the repo (user):** the same rule as Nuke.
 - 2026-11-16 — **Layers, glitter and the rain-on-glass layer are out (user).**
+- 2026-12-31 — **Audit rulings (user):** Not applicable: Input Encoding, Blend Back, Soften Internal Cutoff, Sample Softness, Dither, Dither Amount, Highlight Detail, Highlight Quality (scene-linear pipeline, exactly rasterised kernels). Ruled out: Highlight View, Opening, Depth Cut. Build the "Deakinizer" look (M479.P2.T1). Kino-Plasmat 100/2 and Goerz Primoplan: accept the NS-R9 and NS-R10 reconstructions instead of the patent scans (M479.P2.T2, P2.T3).

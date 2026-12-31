@@ -476,7 +476,7 @@ future core work has solid ground to build on.
 | M477 | Lens Cross-Section Panel | done | M292, M473, M474, M476 | natron-executor-4 | E24 | F13 | | [M477-lens-cross-section-panel.md](PLAN/MILESTONES/M477-lens-cross-section-panel.md) |
 | M478 | Cinema And Vintage Lens Prescriptions | done | M462, M463 | natron-executor-networked-1 | E24 | F13 |  | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
 | M294 | ZDefocus Engine Revisit | done | M291, M292, M293, M473, M474, M475, M476 | natron-executor-6 | E24 | F13 | | [M294-zdefocus-engine-revisit.md](PLAN/MILESTONES/M294-zdefocus-engine-revisit.md) |
-| M479 | Lens Bokeh Parity Audit | doing | M292, M294, M473, M474, M475, M476, M477, M478 | natron-executor-6 | E24 | F13 | response | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
+| M479 | Lens Bokeh Parity Audit | doing | M292, M294, M473, M474, M475, M476, M477, M478 | natron-executor-6 | E24 | F13 | | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
 | M295 | Native DeepDefocus | todo | M294 |  | E8 | | | [M295-native-deepdefocus.md](PLAN/MILESTONES/M295-native-deepdefocus.md) |
 | M462 | Shared Optics Library | done | - | | E24 | F30 | | [M462-shared-optics-library.md](PLAN/MILESTONES/M462-shared-optics-library.md) |
 | M463 | Bundled Lens Database | done | M462 | | E24 | F30 | | [M463-bundled-lens-database.md](PLAN/MILESTONES/M463-bundled-lens-database.md) |
@@ -1537,4 +1537,3 @@ future core work has solid ground to build on.
   - follow buttons lose their text labels;
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
-- **M479 - Lens Bokeh Parity Audit (natron-executor-6, 2026-12-31):** the audit (sent as lens-bokeh-audit.md) has 14 MISSING rows that need a ruling before the gate: Not applicable (scene-linear, exact rasterised kernels) for Input Encoding, Blend Back, Soften Internal Cutoff, Sample Softness, Dither, Dither Amount, Highlight Detail, Highlight Quality?; a milestone or Ruled out for Highlight View, the "Deakinizer" look, Opening, Depth Cut (Cut/Grow/Feather)?; and for the Kino-Plasmat 100/2 and Goerz Primoplan lenses, supply the patent PDFs, accept the NS-R9/NS-R10 reconstructions, or drop them? The reference site was unreachable from this host, so the live re-check for new controls also needs a networked session.

@@ -1584,15 +1584,13 @@ traceBaseKey(const Optics::Prescription& lens,
 
 LensFlareTraceCache::Key
 directionKey(const LensFlareTraceCache::Key& base,
-             const Optics::Vec3& direction,
-             const LensFlareGhosts::PreprocessSettings& preprocess)
+             const Optics::Vec3& direction)
 {
     LensFlareTraceCache::Key key = base;
 
     appendKey(&key, direction.x);
     appendKey(&key, direction.y);
     appendKey(&key, direction.z);
-    key.push_back(preprocess.measureSourceJacobian ? 1u : 0u);
 
     return key;
 }
@@ -2431,9 +2429,7 @@ drawFlareLights(const FlareLightsJob& job,
 
     for (const LightValues& light : lights) {
         const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength, focalLengthX);
-        LensFlareGhosts::PreprocessSettings preprocess = job.preprocess;
-        preprocess.measureSourceJacobian = light.size > 0.;
-        const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction, preprocess);
+        const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction);
 
         const std::function<LensFlareTraceCache::TracePtr()> trace = [&]() -> LensFlareTraceCache::TracePtr {
             const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
@@ -2441,7 +2437,7 @@ drawFlareLights(const FlareLightsJob& job,
             single.setUseAspheric(job.useAspheric);
             single.setCoatings(job.coatings);
             std::vector<LensFlareGhosts::GhostGrid> grids;
-            if (!LensFlareGhosts::preprocessGhosts(single, 0, direction, preprocess, nThreads, aborted, &grids)) {
+            if (!LensFlareGhosts::preprocessGhosts(single, 0, direction, job.preprocess, nThreads, aborted, &grids)) {
                 return LensFlareTraceCache::TracePtr();
             }
             if (job.counted) {
@@ -3101,9 +3097,7 @@ recordGpuFlareLights(const GpuFlareLightsJob& job,
     for (const LightValues& light : lights) {
         GpuFlareLight drawn;
         const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength, focalLengthX);
-        LensFlareGhosts::PreprocessSettings preprocess = job.preprocess;
-        preprocess.measureSourceJacobian = light.size > 0.;
-        const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction, preprocess);
+        const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction);
         if (job.ghostsWanted) {
             LensFlareTraceCache::Key deviceKey = key;
             deviceKey.push_back((std::uint64_t)params.subWavelengths);
@@ -3119,7 +3113,7 @@ recordGpuFlareLights(const GpuFlareLightsJob& job,
                     single.setUseAspheric(job.useAspheric);
                     single.setCoatings(job.coatings);
                     std::shared_ptr<std::vector<LensFlareGhosts::GhostGrid>> fitted = std::make_shared<std::vector<LensFlareGhosts::GhostGrid>>();
-                    if (!LensFlareGhosts::preprocessGhosts(single, 0, direction, preprocess, job.nThreads, aborted, fitted.get())) {
+                    if (!LensFlareGhosts::preprocessGhosts(single, 0, direction, job.preprocess, job.nThreads, aborted, fitted.get())) {
                         return eStatusFailed;
                     }
                     if (job.counted) {

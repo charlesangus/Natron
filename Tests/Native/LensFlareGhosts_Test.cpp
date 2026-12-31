@@ -899,36 +899,6 @@ TEST(LensFlareGhosts, AnamorphicSourceJacobianIsStretched)
     EXPECT_GT(stretch, 4.);
 }
 
-TEST(LensFlareGhosts, UnmeasuredSourceJacobianKeepsTheGrids)
-{
-    const Prescription p = lens("dgauss50");
-    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
-    PreprocessSettings settings;
-    settings.cullPercentage = 0.;
-    const std::vector<GhostGrid> measured = preprocess(system, offAxis(50.), settings);
-    settings.measureSourceJacobian = false;
-    const std::vector<GhostGrid> unmeasured = preprocess(system, offAxis(50.), settings);
-    ASSERT_FALSE(measured.empty());
-    ASSERT_EQ(unmeasured.size(), measured.size());
-    bool anyMeasured = false;
-    for (size_t i = 0; i < measured.size(); ++i) {
-        SCOPED_TRACE("ghost " + std::to_string(measured[i].ghostIndex));
-        EXPECT_EQ(unmeasured[i].ghostIndex, measured[i].ghostIndex);
-        EXPECT_EQ(unmeasured[i].divisions, measured[i].divisions);
-        EXPECT_EQ(unmeasured[i].radius, measured[i].radius);
-        EXPECT_EQ(unmeasured[i].centre.x, measured[i].centre.x);
-        EXPECT_EQ(unmeasured[i].centre.y, measured[i].centre.y);
-        EXPECT_EQ(unmeasured[i].axis.x, measured[i].axis.x);
-        EXPECT_EQ(unmeasured[i].axis.y, measured[i].axis.y);
-        EXPECT_EQ(unmeasured[i].meanIntensity, measured[i].meanIntensity);
-        EXPECT_EQ(unmeasured[i].areaVariation, measured[i].areaVariation);
-        const std::array<double, 4> zero { 0., 0., 0., 0. };
-        EXPECT_EQ(unmeasured[i].sourceJacobian, zero);
-        anyMeasured = anyMeasured || measured[i].sourceJacobian != zero;
-    }
-    EXPECT_TRUE(anyMeasured);
-}
-
 namespace {
 
 namespace GhostImage = Natron::LensFlareGhostImage;

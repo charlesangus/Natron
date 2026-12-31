@@ -202,8 +202,6 @@ struct PreprocessSettings {
     int maxDivisions = 64;
     // Keeps only this ghost (an enumerateGhosts() index), however dim; -1 keeps by intensity.
     int isolateGhost = -1;
-    // Off leaves every GhostGrid::sourceJacobian 0, which a light of no size never reads.
-    bool measureSourceJacobian = true;
 };
 
 // A ghost's preprocessing trace of one grid at one wavelength.

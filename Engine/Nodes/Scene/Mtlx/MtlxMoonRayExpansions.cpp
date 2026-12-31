@@ -712,8 +712,7 @@ public:
         if (texcoord != source.connections.end() && !source.defaulted.count("texcoord")) {
             _ownTexcoord = true;
             _texcoord = texcoord->second;
-            bool raw = false;
-            uvSource(_texcoord, &_texcoordKey, &raw);
+            uvSource(_texcoord, &_texcoordKey, &_texcoordRaw);
         }
     }
 
@@ -728,7 +727,10 @@ public:
         if (kind & kForeignUv) {
             return _e.fail("MoonRay computes heighttonormal only from a height that reads the UVs of its texcoord input");
         }
-        if (kind & (kPosition | kMissing)) {
+        if (kind & kMissing) {
+            return _e.fail("the height's upstream node has no native translation, so its UV dependence cannot be read");
+        }
+        if (kind & kPosition) {
             return _e.fail(kMtlxMoonRayHeightFromUVs);
         }
         if (!(kind & kUv)) {
@@ -854,8 +856,10 @@ private:
         }
         if (node->nodeDef == "ND_geompropvalue_vector2" && !node->connections.count("geomprop")) {
             const auto name = node->parameters.find("geomprop");
-            if (name != node->parameters.end() && name->second.value.IsHolding<std::string>()) {
-                *key = "primvar:" + name->second.value.UncheckedGet<std::string>();
+            // "st" is the primvar MoonRay's texcoord 0 reads, so it is that same UV set; any other
+            // primvar is arbitrary data.
+            if (name != node->parameters.end() && name->second.value.IsHolding<std::string>() && name->second.value.UncheckedGet<std::string>() == "st") {
+                *key = "texcoord0";
                 *raw = false;
                 return true;
             }
@@ -951,7 +955,7 @@ private:
     MtlxConnection copy(const MtlxConnection& connection, int axis)
     {
         if (_ownTexcoord && sameConnection(connection, _texcoord)) {
-            return shifted(connection, false, axis);
+            return shifted(connection, _texcoordRaw, axis);
         }
         std::string key;
         bool raw = false;
@@ -1005,6 +1009,7 @@ private:
     bool _ownTexcoord = false;
     MtlxConnection _texcoord;
     std::string _texcoordKey;
+    bool _texcoordRaw = false;
     bool _needsDefaultUv = false;
     std::map<std::string, int> _kinds;
     std::vector<PXR_NS::VtValue> _files;
@@ -1160,8 +1165,10 @@ flipNormalMapBitangent(MtlxExpansion& e, MtlxNode& node, const Classes& classes)
     const auto connection = node.connections.find("scale");
     if (connection != node.connections.end()) {
         const std::string multiplyClass = perAxis ? "ND_multiply_vector2" : "ND_multiply_vector2FA";
-        if (!requireClasses(e, classes, { multiplyClass })) {
-            return false;
+        if (!classes->count(multiplyClass)) {
+            // A surface-bound normalmap rebuilds its own decoder and only needs the note.
+            e.approximate("scale");
+            return true;
         }
         MtlxNode multiply = helperNode(multiplyClass, "multiply", "vector2");
         if (perAxis) {

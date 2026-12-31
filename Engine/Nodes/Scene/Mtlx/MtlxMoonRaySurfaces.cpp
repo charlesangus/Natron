@@ -622,6 +622,11 @@ public:
         } else if (value != map->parameters.end()) {
             decoder.parameters["in"] = MtlxParameter { value->second.value, "vector3", value->second.colorSpace };
         }
+        for (const char* dropped : { "normal", "tangent", "bitangent" }) {
+            if (map->connections.count(dropped) && !map->defaulted.count(dropped)) {
+                e.approximate(input);
+            }
+        }
         decoder.parameters["scale"] = MtlxParameter { VtValue(GfVec2f(1.f, -1.f)), "vector2", std::string() };
         MtlxNode converter;
         converter.nodeDef = "RgbToNormalMap";

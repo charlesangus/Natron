@@ -22,7 +22,7 @@ Code:
 
 ## Phase 677.1: Profile
 
-- [ ] M677.P1.T1 — Profile the Utility refraction render on the CPU
+- [x] M677.P1.T1 — Profile the Utility refraction render on the CPU (code-read attribution + remote timings, see Decisions)
   - files: Decisions section of this file (report only); tools/bench scripts if a small driver is needed
   - approach: In natron-dev, run the Utility refraction test in the debug and release builds and sample stacks (no perf in the container: eu-stack with `-u root --privileged`, or `tools/bench/node_profile.sh`). Attribute time to shading, BVH traversal, sampling, allocation and asserts; look for per-sample heap allocations, debug asserts or bounds checks in the per-sample loops, and redundant work per bounce. Record a table (debug and release ms/sample path, top 10 frames) and a ranked list of proposed fixes with expected gain.
   - verify: the table and fix list are in `## Decisions`.
@@ -30,7 +30,7 @@ Code:
 
 ## Phase 677.2: Fix
 
-- [ ] M677.P2.T1 — Apply the profiled fixes to the CPU shade path
+- [x] M677.P2.T1 — Apply the profiled fixes to the CPU shade path (70e8a93ac7; fix 1 only)
   - files: Engine/Nodes/Scene/Utility/UtilityKernels.cpp, Engine/Nodes/Scene/Utility/WavefrontCpu.cpp, Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang (only where the CPU path is affected)
   - approach: Implement the fixes from P1.T1's list that each give at least 10% on the debug test, typically hoisting allocations out of per-sample loops and moving debug-only checks out of the hot path. Rendered output must not change.
   - verify: the Utility refraction test's debug time drops by the amount P1.T1 predicted (recorded); existing Utility goldens pass unchanged.
@@ -51,3 +51,4 @@ Code:
   Debug and release timings go in the table once remote ctest gives them.
 - 2026-12-31 — P2.T1: fix 1 applied (70e8a93ac7). Fix 2 (adaptive tiles) not applied: Embree's 16-ray packets are cut from per-tile ray lists (EmbreeTracer.cpp:1136-1156), so packet membership changes with tiling and packet vs single-ray traversal could move edge-tie bits. A thread-count-driven tile size would also make output machine-dependent. Left out, since fix 1 alone is expected to clear the 3x gate.
 - 2026-12-31 — Baseline, debug build before fix 1 (run 53011994189, 4 Utility refraction suites run in parallel): GlassRefractsTheCardBehindIt 77.9 s, AnIorOfOneIsPlainTransparency 84.3 s, PresenceFadesWithoutRefracting 82.8 s, OpacityBelowTheThresholdIsCutAway 3.2 s.
+- 2026-12-31 — After fix 1 (70e8a93ac7, debug, run 53020135834, same 4 suites in parallel): Glass 15.7 s (was 77.9), IorOne 16.1 s (was 84.3), Presence 16.4 s (was 82.8), Cutout 2.5 s (was 3.2). About 5x, clearing the 3x gate without fix 2. Release is unchanged, since the kernels were already at -O2 there.

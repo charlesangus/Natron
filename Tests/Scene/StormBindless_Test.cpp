@@ -144,3 +144,17 @@ TEST(StormBindless, DescribesEveryOutcome)
         EXPECT_STRNE("unknown", StormBindless::describe(outcome));
     }
 }
+
+TEST(StormBindless, SetsGpuCullingOnlyWhenAsked)
+{
+    EXPECT_EQ(nullptr, StormBindless::gpuCullingValue(Request::automatic, false));
+    EXPECT_STREQ("0", StormBindless::gpuCullingValue(Request::off, false));
+    EXPECT_STREQ("1", StormBindless::gpuCullingValue(Request::on, false));
+}
+
+TEST(StormBindless, LeavesAHydraCullingVariableAlone)
+{
+    for (Request request : { Request::automatic, Request::on, Request::off }) {
+        EXPECT_EQ(nullptr, StormBindless::gpuCullingValue(request, true));
+    }
+}

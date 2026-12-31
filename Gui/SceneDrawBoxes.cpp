@@ -971,7 +971,8 @@ SceneDrawBoxes::solveBudget()
 
         return;
     }
-    budget->boxesMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - boxesStart).count();
+    budget->publishedAt = std::chrono::steady_clock::now();
+    budget->boxesMs = std::chrono::duration<double, std::milli>(budget->publishedAt - boxesStart).count();
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if ((budget->serial != _budgetSerial) || _quit) {

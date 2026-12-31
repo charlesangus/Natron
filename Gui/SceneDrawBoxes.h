@@ -263,9 +263,10 @@ public:
         // Of solve() with budgetFrom(), and of building budgetBoxSet.
         double solveMs = 0.;
         double boxesMs = 0.;
-        // Of the requestBudget() it answers, and of the start of its solve.
+        // Of the requestBudget() it answers, of the start of its solve, and of its boxes done.
         std::chrono::steady_clock::time_point requestedAt;
         std::chrono::steady_clock::time_point solveStartedAt;
+        std::chrono::steady_clock::time_point publishedAt;
     };
 
     struct BudgetBoxHit {

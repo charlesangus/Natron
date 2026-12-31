@@ -2198,7 +2198,8 @@ try:
                               "instances_masked": int(state.get("masked", 0)),
                               "instances_in_masked_instancers": int(state.get("maskedInstancerInstances", 0)),
                               "published_ms": {key: state.get(key) for key in ("countMs", "countReadMs", "solveMs", "boxesMs", "applyMs", "stopToSolveMs",
-                                                                                "requestToSolveMs", "solveToApplyMs", "firstFrameMs", "stopToFrameMs")}, "applied_ms": applied_ms, "stall_ms": round(stall, 1),
+                                                                                "requestToSolveMs", "solveToApplyMs", "publishToApplyMs", "firstFrameMs",
+                                                                                "stopToFrameMs")}, "applied_ms": applied_ms, "stall_ms": round(stall, 1),
                               "worst_frame_ms": round(worst, 1), "frames": frames,
                               "counted": int(state.get("counted", 0)), "drawn": int(state.get("drawn", 0)),
                               "demoted": int(state.get("demoted", 0)), "culled": int(state.get("culled", 0)),
@@ -2218,15 +2219,22 @@ try:
         m.values["budget_orbit_fps"] = round(orbit_frames / orbit_time, 1) if orbit_time > 0 else None
         # Per presented frame of the orbits, in ms: the GPU time of Hydra's draws (the instanced
         # geometry), of the budget boxes and of the whole overlay pass, and what is left of the frame time.
+        # Of Hydra's: Storm's GPU frustum cull, none with NATRON_STORM_GPU_CULLING=off, and the rest. Of the
+        # boxes': their uploads, their draws, and an empty span ahead of them, which is GPU time of other
+        # contexts' work that the box spans take in as well.
         # Empty without NATRON_BUDGET_PROFILE=1. The GPU times are of spans read back a frame later, so
         # the last span of a segment can fall in the next one.
         if orbit_frames > 0 and orbit_time > 0:
             frame_ms = orbit_time / orbit_frames * 1000.0
             split = {"frame_ms": round(frame_ms, 2)}
-            for name, key in (("gpuHydraRender", "instanced_draws_ms"), ("gpuBudgetBoxes", "budget_box_draws_ms"),
+            for name, key in (("gpuHydraRender", "instanced_draws_ms"), ("gpuStormCull", "storm_cull_ms"),
+                              ("gpuBudgetBoxes", "budget_box_draws_ms"), ("gpuBudgetBoxUpload", "budget_box_upload_ms"),
+                              ("gpuBudgetBoxDraws", "budget_box_gl_draws_ms"), ("gpuBudgetBoxIdle", "budget_box_idle_ms"),
                               ("gpuOverlayPass", "overlay_pass_ms")):
                 if name in orbit_totals:
                     split[key] = round(orbit_totals[name]["total_ms"] / orbit_frames, 2)
+            if "instanced_draws_ms" in split and "storm_cull_ms" in split:
+                split["storm_draws_ms"] = round(split["instanced_draws_ms"] - split["storm_cull_ms"], 2)
             if "instanced_draws_ms" in split:
                 split["rest_ms"] = round(frame_ms - split["instanced_draws_ms"] - split.get("overlay_pass_ms", split.get("budget_box_draws_ms", 0.0)), 2)
             m.values["budget_frame_split"] = split

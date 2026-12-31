@@ -1791,6 +1791,9 @@ public:
         double requestToSolveMs = -1.;
         double solveToApplyMs = -1.;
         double applyMs = -1.;
+        // From its boxes done to the start of its apply, which the render thread reaches once a
+        // frame has the stage and has taken in the stage's edits.
+        double publishToApplyMs = -1.;
         double firstFrameMs = -1.;
         double stopToFrameMs = -1.;
         unsigned long long stopToFrameFrames = 0;

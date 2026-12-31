@@ -1353,6 +1353,92 @@ private:
     std::vector<Pending> _pending;
     std::map<const void*, std::vector<GLuint>> _free;
 };
+
+/**
+ * With NATRON_BUDGET_PROFILE=1: the GPU time of Storm's frustum cull inside a render, as
+ * gpuStormCull spans. Storm has no hook between its cull and its draws, but HgiGL binds the cull's
+ * pipeline, which draws with the rasterizer off, by enabling GL_RASTERIZER_DISCARD, and the next
+ * drawing pipeline by disabling it; so garch's glEnable and glDisable are wrapped, and pass
+ * straight through on a thread outside a Scope.
+ **/
+class StormCullTimer {
+public:
+    class Scope {
+    public:
+        explicit Scope(GpuSpanTimer* timer)
+        {
+            if (timer && s_installed.load(std::memory_order_acquire)) {
+                _timer = timer;
+                _previous = t_scope;
+                t_scope = this;
+            }
+        }
+
+        ~Scope()
+        {
+            if (_timer) {
+                _cull.reset();
+                t_scope = _previous;
+            }
+        }
+
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+    private:
+        friend class StormCullTimer;
+
+        GpuSpanTimer* _timer = nullptr;
+        Scope* _previous = nullptr;
+        std::optional<GpuSpanTimer::Scope> _cull;
+    };
+
+    // Once garch has loaded GL, which building an engine does first.
+    static void install()
+    {
+        static std::once_flag once;
+        std::call_once(once, []() {
+            namespace gl = PXR_NS::internal::GLApi;
+            if (!gl::glEnable || !gl::glDisable) {
+                return;
+            }
+            s_enable = gl::glEnable;
+            s_disable = gl::glDisable;
+            gl::glEnable = &enable;
+            gl::glDisable = &disable;
+            s_installed.store(true, std::memory_order_release);
+        });
+    }
+
+private:
+    static void APIENTRY enable(GLenum cap)
+    {
+        Scope* scope = t_scope;
+        if ((cap == GL_RASTERIZER_DISCARD) && scope && !scope->_cull) {
+            scope->_cull.emplace(scope->_timer, "gpuStormCull");
+        }
+        s_enable(cap);
+    }
+
+    static void APIENTRY disable(GLenum cap)
+    {
+        s_disable(cap);
+        Scope* scope = t_scope;
+        if ((cap == GL_RASTERIZER_DISCARD) && scope && scope->_cull) {
+            scope->_cull.reset();
+        }
+    }
+
+    static thread_local Scope* t_scope;
+    static PFNGLENABLEPROC s_enable;
+    static PFNGLDISABLEPROC s_disable;
+    static std::atomic<bool> s_installed;
+};
+
+thread_local StormCullTimer::Scope* StormCullTimer::t_scope = nullptr;
+PFNGLENABLEPROC StormCullTimer::s_enable = nullptr;
+PFNGLDISABLEPROC StormCullTimer::s_disable = nullptr;
+std::atomic<bool> StormCullTimer::s_installed { false };
 }
 
 struct SceneViewportRenderer::Implementation {
@@ -1948,6 +2034,8 @@ struct SceneViewportRenderer::Implementation {
     // From the end of the last apply until a frame renders with it, on the render thread.
     bool budgetFrameOwed = false;
     std::chrono::steady_clock::time_point budgetAppliedAt;
+    // From that frame's renders until its image is ready to show, after the grade and selection.
+    bool budgetFinishOwed = false;
     U64 budgetFramesRendered = 0;
     mutable std::mutex budgetMutex;
     // Under budgetMutex.
@@ -1968,6 +2056,27 @@ struct SceneViewportRenderer::Implementation {
     double firstStopBoxesMs = 0.;
     double firstStopApplyMs = 0.;
     std::chrono::steady_clock::time_point firstStopCameraAt;
+    // Of the frame the render thread is preparing, under budgetMutex: when it began, when it held
+    // the stage, and its stage edits. Unset outside one, so that an apply from the main thread is
+    // not charged to a frame.
+    struct FrameMarks {
+        std::chrono::steady_clock::time_point entered;
+        std::chrono::steady_clock::time_point locked;
+        std::chrono::steady_clock::time_point editsStarted;
+        std::chrono::steady_clock::time_point editsEnded;
+    };
+    FrameMarks frameMarks;
+    // In ms, -1 for unknown: from the budget's boxes done to its apply starting, and of that, the
+    // wait for a frame to begin, the frame's wait for the stage, its stage edits, and what it did
+    // between those and the apply.
+    struct ApplySplit {
+        double publishToApply = -1.;
+        double publishToFrame = -1.;
+        double frameLock = -1.;
+        double stageEdits = -1.;
+        double editsToApply = -1.;
+    };
+    ApplySplit firstStopSplit;
     SceneViewportRenderer::BudgetStats budgetStats;
     std::atomic<unsigned long long> frameCameraSerial { 0 };
     GLuint budgetBoxProgram = 0;
@@ -1981,6 +2090,8 @@ struct SceneViewportRenderer::Implementation {
     SceneDrawBoxes::BudgetPtr uploadingBudgetBoxes;
     std::size_t uploadingBytes = 0;
     std::atomic<bool> budgetBoxesUploading { false };
+    // Copied into either set's buffers by the frame being drawn.
+    std::size_t budgetBoxBytesThisFrame = 0;
     // What loads brought in while the budget holds it back, boxed on the load thread by the path
     // each loaded, an empty list for one unloaded since. Under arrivalsMutex.
     std::mutex arrivalsMutex;
@@ -3529,6 +3640,19 @@ struct SceneViewportRenderer::Implementation {
         return (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
     }
 
+    void markFrame(std::chrono::steady_clock::time_point FrameMarks::* mark)
+    {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        frameMarks.*mark = now;
+    }
+
+    void clearFrameMarks()
+    {
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        frameMarks = FrameMarks();
+    }
+
     // On the render thread, around a frame's renders.
     void frameStarting()
     {
@@ -3708,6 +3832,9 @@ struct SceneViewportRenderer::Implementation {
                     retiredCount = 0;
                     EngineLifecycle::registerAllSceneIndices();
                     StormBindless::configureForCurrentContext();
+                    if (SceneDrawTiming::profileEnabled()) {
+                        StormCullTimer::install();
+                    }
                     built = new SelectionEngine(parameters);
                 },
                                                              &engineWaiter);
@@ -6294,8 +6421,11 @@ struct SceneViewportRenderer::Implementation {
         budgetFrameOwed = true;
         budgetAppliedAt = now;
         double stopToSolveMs = 0.;
+        ApplySplit split;
         {
             std::lock_guard<std::mutex> lock(budgetMutex);
+            split = applySplit(budget, applyStart);
+            budgetStats.publishToApplyMs = split.publishToApply;
             // A camera that moved after the request makes it another stop's.
             const bool stopped = (frameCameraAt != std::chrono::steady_clock::time_point()) && (frameCameraAt <= budget.requestedAt);
             stopToSolveMs = stopped ? msBetween(frameCameraAt, budget.solveStartedAt) : -1.;
@@ -6316,6 +6446,7 @@ struct SceneViewportRenderer::Implementation {
                 firstStopSolveMs = budget.solveMs;
                 firstStopBoxesMs = budget.boxesMs;
                 firstStopApplyMs = budgetStats.applyMs;
+                firstStopSplit = split;
             }
         }
         if (profiling) {
@@ -6324,6 +6455,46 @@ struct SceneViewportRenderer::Implementation {
             }
             noteSpan("budgetSolve", budget.solveMs);
             noteSpan("budgetBoxes", budget.boxesMs);
+            noteApplySplit(false, split);
+        }
+    }
+
+    // Needs budgetMutex.
+    ApplySplit applySplit(const SceneDrawBoxes::Budget& budget,
+                          std::chrono::steady_clock::time_point applyStart) const
+    {
+        ApplySplit split;
+        if (budget.publishedAt == std::chrono::steady_clock::time_point()) {
+            return split;
+        }
+        split.publishToApply = msBetween(budget.publishedAt, applyStart);
+        const FrameMarks& marks = frameMarks;
+        if (marks.entered == std::chrono::steady_clock::time_point()) {
+            return split;
+        }
+        // A frame already under way when the boxes were done waited for nothing.
+        split.publishToFrame = (std::max)(0., msBetween(budget.publishedAt, marks.entered));
+        if (marks.locked != std::chrono::steady_clock::time_point()) {
+            split.frameLock = msBetween(marks.entered, marks.locked);
+        }
+        if ((marks.editsStarted != std::chrono::steady_clock::time_point()) && (marks.editsEnded != std::chrono::steady_clock::time_point())) {
+            split.stageEdits = msBetween(marks.editsStarted, marks.editsEnded);
+            split.editsToApply = msBetween(marks.editsEnded, applyStart);
+        }
+
+        return split;
+    }
+
+    void noteApplySplit(bool firstStop,
+                        const ApplySplit& split)
+    {
+        const double parts[] = { split.publishToApply, split.publishToFrame, split.frameLock, split.stageEdits, split.editsToApply };
+        static const char* const budgetNames[] = { "budgetPublishToApply", "budgetPublishToFrame", "budgetFrameLock", "budgetFrameStageEdits", "budgetFrameEditsToApply" };
+        static const char* const firstStopNames[] = { "firstStopPublishToApply", "firstStopPublishToFrame", "firstStopFrameLock", "firstStopFrameStageEdits", "firstStopFrameEditsToApply" };
+        for (std::size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+            if (parts[i] >= 0.) {
+                noteSpan(firstStop ? firstStopNames[i] : budgetNames[i], parts[i]);
+            }
         }
     }
 
@@ -6364,6 +6535,7 @@ struct SceneViewportRenderer::Implementation {
             return;
         }
         budgetFrameOwed = false;
+        budgetFinishOwed = profiling;
         const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
         double firstFrameMs = 0.;
         double stopToFrameMs = 0.;
@@ -6376,6 +6548,10 @@ struct SceneViewportRenderer::Implementation {
             budgetStats.stopToFrameFrames = budgetFramesRendered - frameCameraFrames;
         }
         if (profiling) {
+            // Hydra's sync of the applied masks, and the batches it rebuilds for them, fall in the
+            // renders of this frame.
+            const double renderMs = double(frameNow.executeNs) / 1e6;
+            noteSpan("budgetFirstFrameRender", renderMs);
             noteSpan("budgetFirstFrame", firstFrameMs);
             if (stopToFrameMs >= 0.) {
                 noteSpan("budgetStopToFrame", stopToFrameMs);
@@ -6387,10 +6563,22 @@ struct SceneViewportRenderer::Implementation {
                 noteSpan("firstStopSolve", firstStopSolveMs);
                 noteSpan("firstStopBoxes", firstStopBoxesMs);
                 noteSpan("firstStopApply", firstStopApplyMs);
+                noteApplySplit(true, firstStopSplit);
+                noteSpan("firstStopFirstFrameRender", renderMs);
                 noteSpan("firstStopFirstFrame", firstFrameMs);
                 noteSpan("firstStopToFrame", msBetween(firstStopCameraAt, now));
             }
         }
+    }
+
+    // On the render thread, once the frame noteBudgetFrameRendered() owed is ready to show.
+    void noteBudgetFrameFinished()
+    {
+        if (!budgetFinishOwed) {
+            return;
+        }
+        budgetFinishOwed = false;
+        noteSpan("budgetFirstFrameFinished", msBetween(budgetAppliedAt, std::chrono::steady_clock::now()));
     }
 
     SceneDrawBoxes::BudgetPtr currentBudget() const
@@ -7139,6 +7327,7 @@ struct SceneViewportRenderer::Implementation {
         if (slice > 0) {
             glBufferSubData(GL_ARRAY_BUFFER, GLintptr(*uploaded), GLsizeiptr(slice), reinterpret_cast<const char*>(rows.data()) + *uploaded);
             *uploaded += slice;
+            budgetBoxBytesThisFrame += slice;
         }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         if (*uploaded < bytes) {
@@ -7278,7 +7467,16 @@ struct SceneViewportRenderer::Implementation {
                          int height,
                          const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes)
     {
+        {
+            // Back to back: GPU time between them is other contexts' work the GPU switched to,
+            // which the spans below take in too.
+            const GpuSpanTimer::Scope idle(gpuSpanTimer(), "gpuBudgetBoxIdle");
+        }
         const GpuSpanTimer::Scope gpu(gpuSpanTimer(), "gpuBudgetBoxes");
+        std::optional<GpuSpanTimer::Scope> uploadGpu;
+        uploadGpu.emplace(gpuSpanTimer(), "gpuBudgetBoxUpload");
+        budgetBoxBytesThisFrame = 0;
+        unsigned long long rowsDrawn = 0;
         drawnBudgetBoxes.reset();
         unsigned long long boxesShown = 0, instancesShown = 0, markersShown = 0;
         const int mode = budgetBoxes;
@@ -7307,8 +7505,10 @@ struct SceneViewportRenderer::Implementation {
             uploadedHeldBoxes.reset();
         }
         budgetBoxesUploading = bool(uploadingBudgetBoxes) || bool(uploadingHeldBoxes);
+        uploadGpu.reset();
         unsigned long long heldShown = 0;
         if ((budget && !budget->budgetBoxSet.empty()) || (held && !held->empty())) {
+            const GpuSpanTimer::Scope drawsGpu(gpuSpanTimer(), "gpuBudgetBoxDraws");
             if (budget && !budget->budgetBoxSet.empty()) {
                 drawnBudgetBoxes = budget;
                 if (recordDrawnBoxes) {
@@ -7337,6 +7537,7 @@ struct SceneViewportRenderer::Implementation {
                 }
                 const GLenum primitive = (shape == 1) ? GL_TRIANGLES : GL_LINES;
                 glDrawArraysInstanced(primitive, 0, (shape == 2) ? 4 : ((shape == 1) ? 36 : 24), GLsizei(count));
+                rowsDrawn += count;
             };
             const auto drawRanges = [&](const SceneDrawBoxes::BudgetBoxSet& set, GLuint buffer, unsigned long long* gprimsShown) {
                 bool anyMarker = false;
@@ -7372,6 +7573,11 @@ struct SceneViewportRenderer::Implementation {
             glDepthMask(GL_TRUE);
             glDepthFunc(GL_LESS);
             glDisable(GL_DEPTH_TEST);
+        }
+        if (profiling) {
+            // Instances of the draws, a row drawn once per pass it takes part in.
+            SceneDrawTiming::noteProfileSpan("count_budgetBoxRowsDrawn", double(rowsDrawn));
+            SceneDrawTiming::noteProfileSpan("count_budgetBoxKBUploaded", double(budgetBoxBytesThisFrame) / 1024.);
         }
         std::lock_guard<std::mutex> lock(budgetMutex);
         const bool shown = (boxesShown + instancesShown + heldShown) != 0;
@@ -8968,10 +9174,13 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
         *finished = false;
     }
     Implementation::BackgroundFrame& frame = _imp->backgroundFrame;
+    _imp->clearFrameMarks();
+    _imp->markFrame(&Implementation::FrameMarks::entered);
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;
 
     std::shared_lock<std::shared_mutex> lock = _imp->lockSharedWaiting(wait);
+    _imp->markFrame(&Implementation::FrameMarks::locked);
     StormGLStateGuard guard;
     StormGLSection section;
     {
@@ -9062,10 +9271,15 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
         return true;
     }
     _imp->noteFillView(frame.camera.frustum, frame.width, frame.height);
+    _imp->markFrame(&Implementation::FrameMarks::editsStarted);
     if (!_imp->applyStageEdits(section, frame.params)) {
+        _imp->clearFrameMarks();
+
         return false;
     }
+    _imp->markFrame(&Implementation::FrameMarks::editsEnded);
     _imp->serviceDrawFilter(true);
+    _imp->clearFrameMarks();
     // A batch of the fill is shown by its first pass, so the next batch follows that image.
     const bool fillStep = _imp->drawFillStep;
     frame.params.enableSceneLights = _imp->usesSceneLights(frame.lightingMode);
@@ -9092,6 +9306,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
             const quint64 executeStart = Implementation::steadyNs();
             {
                 const GpuSpanTimer::Scope gpu(_imp->gpuSpanTimer(), "gpuHydraRender");
+                const StormCullTimer::Scope cull(_imp->gpuSpanTimer());
                 _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
             }
             _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
@@ -9152,6 +9367,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     if (finished) {
         *finished = converged;
     }
+    _imp->noteBudgetFrameFinished();
 
     return true;
 }
@@ -11398,10 +11614,17 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         return eRenderStatusDone;
     }
     section.collectWith(_imp->engine->GetHgi());
+    _imp->clearFrameMarks();
+    _imp->markFrame(&Implementation::FrameMarks::entered);
+    _imp->markFrame(&Implementation::FrameMarks::editsStarted);
     if (!_imp->stageHeld && !_imp->applyStageEdits(section, _imp->renderParams())) {
+        _imp->clearFrameMarks();
+
         return eRenderStatusDone;
     }
+    _imp->markFrame(&Implementation::FrameMarks::editsEnded);
     _imp->serviceDrawFilter(!_imp->backgroundFramesUsed);
+    _imp->clearFrameMarks();
     {
         std::string what;
         bool failed = false;
@@ -11484,6 +11707,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
                 }
                 const quint64 executeStart = Implementation::steadyNs();
                 const GpuSpanTimer::Scope gpu(_imp->gpuSpanTimer(), "gpuHydraRender");
+                const StormCullTimer::Scope cull(_imp->gpuSpanTimer());
                 _imp->engine->Render(stage->GetPseudoRoot(), params);
                 _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
             } catch (const std::exception& e) {
@@ -11513,6 +11737,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         _imp->lastFramePasses = passes;
         if (passes != 0) {
             _imp->noteBudgetFrameRendered();
+            _imp->noteBudgetFrameFinished();
         }
         _imp->paceTextures();
         _imp->texturesOwed = StormTextureBudget::texturesPending(_imp->engineInstanceId);
@@ -24421,6 +24646,7 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("stopToSolveMs")] = stats.stopToSolveMs;
     published[QString::fromUtf8("requestToSolveMs")] = stats.requestToSolveMs;
     published[QString::fromUtf8("solveToApplyMs")] = stats.solveToApplyMs;
+    published[QString::fromUtf8("publishToApplyMs")] = stats.publishToApplyMs;
     published[QString::fromUtf8("applyMs")] = stats.applyMs;
     published[QString::fromUtf8("firstFrameMs")] = stats.firstFrameMs;
     published[QString::fromUtf8("stopToFrameMs")] = stats.stopToFrameMs;

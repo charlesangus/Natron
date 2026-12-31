@@ -44,6 +44,8 @@ namespace StormBindless {
 namespace {
     const char* const kRequestVariable = "NATRON_STORM_BINDLESS_TEXTURES";
     const char* const kHgiVariable = "HGIGL_ENABLE_BINDLESS_TEXTURE";
+    const char* const kCullingRequestVariable = "NATRON_STORM_GPU_CULLING";
+    const char* const kHdCullingVariable = "HD_ENABLE_GPU_FRUSTUM_CULLING";
 
     std::string
     lowered(const std::string& text)
@@ -200,7 +202,23 @@ configureForCurrentContext()
         // offers no other switch.
         ::setenv(kHgiVariable, "1", 0);
     }
+    const char* culling = gpuCullingValue(parseRequest(std::getenv(kCullingRequestVariable)), std::getenv(kHdCullingVariable) != nullptr);
+    if (culling) {
+        ::setenv(kHdCullingVariable, culling, 0);
+        std::fprintf(stderr, "Storm GPU frustum culling %s by %s\n", (culling[0] == '1') ? "on" : "off", kCullingRequestVariable);
+    }
     std::fprintf(stderr, "Storm bindless textures %s (%s, %s)\n", describe(gDecision.outcome), driver.vendor.c_str(), driver.renderer.c_str());
+}
+
+const char*
+gpuCullingValue(Request request,
+                bool hdVariableSet)
+{
+    if (hdVariableSet || (request == Request::automatic)) {
+        return nullptr;
+    }
+
+    return (request == Request::on) ? "1" : "0";
 }
 
 bool

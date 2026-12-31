@@ -107,6 +107,16 @@ void configureForCurrentContext();
 
 // The decision configureForCurrentContext() made, and whether it has made one.
 bool getDecision(Decision* decision) WARN_UNUSED_RETURN;
+
+/**
+ * @brief What HD_ENABLE_GPU_FRUSTUM_CULLING is set to for NATRON_STORM_GPU_CULLING's request, or
+ * null to leave it. Storm reads that variable once per process, at its first draw batch: "0" makes
+ * it cull draw items on the CPU and draw every instance of an instanced one, "1" is its default of
+ * culling on the GPU, instances one by one. Automatic, or the variable set in the environment
+ * already (@p hdVariableSet), leaves it. configureForCurrentContext() applies it.
+ **/
+const char* gpuCullingValue(Request request,
+                            bool hdVariableSet) WARN_UNUSED_RETURN;
 } // namespace StormBindless
 
 NATRON_NAMESPACE_EXIT

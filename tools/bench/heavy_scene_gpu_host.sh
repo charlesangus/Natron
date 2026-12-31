@@ -90,7 +90,10 @@
 #                      (not while it picks rows, between scenarios or after the last: the sampler waits
 #                      while out/<label>/bench_progress says idle), with eu-stack every SAMPLE_INTERVAL_S
 #                      (default 0.1 s), or, without eu-stack, gdb every SAMPLE_GDB_INTERVAL_S (default 2 s),
-#                      into out/<label>.stacks (pid in .stacks.pid, sampler errors in .stacks.err). Each
+#                      into out/<label>.stacks (pid in .stacks.pid, sampler errors in .stacks.err).
+#                      SAMPLER_TOOL=gdb (or eu-stack) takes that sampler even when the other is installed;
+#                      the default, auto, prefers eu-stack. gdb walks every thread, which eu-stack's
+#                      whole-process sample cannot do on an AppImage it reads as the wrong format. Each
 #                      sample stops the process while it is taken, so the records say stack_sampled and
 #                      their timings are for diagnosis, not for judging.
 #                      Under kernel.yama.ptrace_scope 1 the run lets the sampler attach (BENCH_PTRACER_ANY=1);
@@ -350,14 +353,21 @@ if [ "${SAMPLE:-0}" = 1 ]; then
     # shellcheck source=ptrace_remedy.sh
     # shellcheck disable=SC1091
     . "$ROOT/tools/bench/ptrace_remedy.sh"
-    if command -v eu-stack > /dev/null 2>&1; then
+    case "${SAMPLER_TOOL:-auto}" in
+        auto | eu-stack | gdb) ;;
+        *)
+            echo "sample: SAMPLER_TOOL must be auto, eu-stack or gdb, not '$SAMPLER_TOOL'" >&2
+            exit 2
+            ;;
+    esac
+    if [ "${SAMPLER_TOOL:-auto}" != gdb ] && command -v eu-stack > /dev/null 2>&1; then
         SAMPLER="$ROOT/tools/bench/sample_stacks.sh"
         SAMPLE_PERIOD="${SAMPLE_INTERVAL_S:-0.1}"
-    elif command -v gdb > /dev/null 2>&1; then
+    elif [ "${SAMPLER_TOOL:-auto}" != eu-stack ] && command -v gdb > /dev/null 2>&1; then
         SAMPLER="$ROOT/tools/bench/sample_stacks_gdb.sh"
         SAMPLE_PERIOD="${SAMPLE_GDB_INTERVAL_S:-2}"
     else
-        echo "sample: neither eu-stack nor gdb is installed (sudo apt install elfutils); running without stack samples" >&2
+        echo "sample: no ${SAMPLER_TOOL:-eu-stack or gdb} installed (sudo apt install elfutils gdb); running without stack samples" >&2
     fi
     if [ -n "$SAMPLER" ]; then
         case "$(ptrace_scope)" in

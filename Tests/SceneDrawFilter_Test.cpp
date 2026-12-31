@@ -4121,3 +4121,65 @@ TEST_F(SceneDrawFilterTest, AnInstancersMaskIsComposedOncePerChangeAndTheBudgetC
     filter->clearBudget();
     EXPECT_EQ(0u, filter->getBudgetMaskedInstanceCount());
 }
+
+namespace {
+class DirtyLocatorLog
+    : public HdSceneIndexObserver {
+public:
+    void PrimsAdded(const HdSceneIndexBase& /*sender*/,
+                    const AddedPrimEntries& /*entries*/) override
+    {
+    }
+
+    void PrimsRemoved(const HdSceneIndexBase& /*sender*/,
+                      const RemovedPrimEntries& /*entries*/) override
+    {
+    }
+
+    void PrimsDirtied(const HdSceneIndexBase& /*sender*/,
+                      const DirtiedPrimEntries& entries) override
+    {
+        for (const DirtiedPrimEntry& entry : entries) {
+            locators[entry.primPath.GetString()].insert(entry.dirtyLocators);
+        }
+    }
+
+    void PrimsRenamed(const HdSceneIndexBase& /*sender*/,
+                      const RenamedPrimEntries& /*entries*/) override
+    {
+    }
+
+    std::map<std::string, HdDataSourceLocatorSet> locators;
+};
+} // anon namespace
+
+// Storm re-syncs an rprim's material only for material, binding or primvar dirties, so a budget that
+// stays within visibility and the instancer's mask leaves every material as it was.
+TEST_F(SceneDrawFilterTest, ABudgetDirtiesOnlyVisibilityAndTheInstanceMask)
+{
+    addPointInstancer(scene, { true, true, false, true });
+    filter->setBudgetBound(true);
+    DirtyLocatorLog log;
+    filter->AddObserver(HdSceneIndexObserverPtr(&log));
+    SceneDrawFilter::Budget budget;
+    budget.hidden.insert(SdfPath("/World/c"));
+    budget.instances[SdfPath("/World/pi")] = { false, true, false, true };
+
+    filter->applyBudget(budget);
+    filter->clearBudget();
+    filter->RemoveObserver(HdSceneIndexObserverPtr(&log));
+
+    const HdDataSourceLocatorSet allowed {
+        HdVisibilitySchema::GetDefaultLocator(),
+        HdInstancerTopologySchema::GetDefaultLocator().Append(HdInstancerTopologySchemaTokens->mask),
+    };
+    EXPECT_EQ(1u, log.locators.count("/World/c"));
+    EXPECT_EQ(1u, log.locators.count("/World/pi"));
+    for (const auto& prim : log.locators) {
+        for (const HdDataSourceLocator& locator : prim.second) {
+            EXPECT_TRUE(allowed.Contains(locator)) << prim.first << " " << locator.GetString();
+        }
+        EXPECT_FALSE(prim.second.Intersects(HdMaterialBindingsSchema::GetDefaultLocator())) << prim.first;
+        EXPECT_FALSE(prim.second.Intersects(HdPrimvarsSchema::GetDefaultLocator())) << prim.first;
+    }
+}

@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-31T16:00:00Z — change-request
+- refs: M1174
+- From M1173 - MoonRay Closure Shaders' review (PR #918), for M1174 - MoonRay Closure Translation's approximation notes: MoonRay's reflection lobes take no colour, so `ND_dielectric_bsdf`'s `tint` reaches only transmitted light. Reflection stays untinted in both R and RT scatter modes (not only in R mode), so a non-white `tint` should raise an approximation note whatever the scatter mode. `ND_mix_surfaceshader` with an unconnected input renders that side black and opaque, as MaterialX defines; no note needed. Filed by natron-executor-5.
+
 ### 2026-12-31T14:30:00Z — info
 - refs: M1191
 - Fresh evidence for natron-executor-4's flake work (M1191 - Gate Flakes Round 6 or later): `ThumbnailRendererFixture.TheChildCancelsTheJobItRendersAndRendersTheNextOne` (#387) now fails on ctest's retry, not only on the first pass, and on main as well as on branches. It fails as an assertion, not a timeout: `Tests/PhotoThumbnailRenderer_Test.cpp:1391`, `cancelMs` 12976 vs `kCancelTimeoutMs` 3000. Main's nightly debug CI on 46cdb51b66 (2026-12-31) failed it on retry, and so did F31 - Lens Flares' PR #870 CI (run 52932715333, Test job). Because it fails on retry too, it now blocks every PR's green CI, not just the first pass. `Rows/EdgePolicyMatrixTest` (GPU dispatch HANG at `ReadsPastTheBoxByItsMode/15`) failed first-pass on both runs too but passed on retry.

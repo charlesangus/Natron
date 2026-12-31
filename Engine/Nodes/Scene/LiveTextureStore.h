@@ -57,6 +57,10 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace SceneLensMapBake {
+struct Request;
+}
+
 // What a live texture that exists but cannot be served shows in every renderer, bright so that it is
 // seen: linear RGBA.
 constexpr float kLiveTextureMissingColour[4] = { 1.f, 0.f, 1.f, 1.f };
@@ -155,6 +159,7 @@ typedef std::shared_ptr<const LiveTextureBuffer> LiveTextureBufferConstPtr;
 struct LiveTextureWindow {
     RectI format;
     RectI window;
+    double pixelAspectRatio = 1.;
 
     bool isNull() const
     {
@@ -169,12 +174,27 @@ struct LiveTextureWindow {
                         double translation[2]) const;
 };
 
+// One undistort map of a lens-map live texture, and the frame from which it is authored.
+struct LiveTextureLensMap {
+    double frame = 0.;
+    std::shared_ptr<const SceneLensMapBake::Request> request;
+};
+
 /**
  * @brief An image input a scene layer authors as a natron:// texture: which node's image, at
  * which frames, under which URI. Recorded in the layer's payload entry, so consumers find what
  * they must render before Hydra reads the stage, without traversing it.
+ *
+ * A lens-map source is baked from a lens model (SceneLensMapBake) instead of rendered from a node:
+ * it has no node, and lensMaps holds its maps.
  **/
 struct LiveTextureSource {
+    enum KindEnum {
+        eKindImage = 0,
+        eKindLensMap
+    };
+
+    KindEnum kind = eKindImage;
     NodeWPtr node;
     // The node whose layer authors the texture, which warns when it cannot be rendered.
     NodeWPtr consumer;
@@ -198,6 +218,9 @@ struct LiveTextureSource {
     // varying, else one. A texture is rendered over the window its layer authored coordinates for.
     // Shared, as the copies of a source made for each of its frames read the same windows.
     std::shared_ptr<const std::vector<LiveTextureWindow>> windows;
+    // A lens map's maps by ascending frame. At a frame the map is the last one at or before it,
+    // the first before them all, as USD holds an asset path's samples.
+    std::vector<LiveTextureLensMap> lensMaps;
     // The UDIM tiles the source declares (kNatronMetadataKeyUdimTiles), sorted and without
     // duplicates; empty for a single texture. With frameTiles, every tile any frame declares. Each
     // tile is rendered over the format the source has under that tile, without the overscan, and
@@ -217,6 +240,9 @@ struct LiveTextureSource {
     std::shared_ptr<const std::vector<U64>> frameVersions;
     // The last tile USD and Storm look for: tiles above it are rendered but never read.
     static constexpr int kLastUsdUdimTile = 1100;
+
+    // The lens map at frame, null for an image or a lens map without maps.
+    const SceneLensMapBake::Request* getLensMap(double frame) const;
 
     // The frame whose image the texture shows at frame: USD holds the sample at or before it.
     double getSourceFrame(double frame) const;
@@ -391,6 +417,17 @@ public:
     int prepare(const LiveTextureSourceList& sources,
                 double frame,
                 const std::function<bool()>& aborted = std::function<bool()>());
+
+    /**
+     * @brief prepare() of images and lensMaps together, held as one for the frame on screen, but
+     * for the maps still to bake, which may take a map file's whole load: those stop on
+     * lensMapsAborted, and the images only on aborted.
+     **/
+    void prepareWithLensMaps(const LiveTextureSourceList& images,
+                             const LiveTextureSourceList& lensMaps,
+                             double frame,
+                             const std::function<bool()>& aborted,
+                             const std::function<bool()>& lensMapsAborted);
 
     /**
      * @brief The texture uri as a file a render delegate can read, with its mip chain, written the

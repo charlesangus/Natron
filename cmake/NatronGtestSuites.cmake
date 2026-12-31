@@ -76,6 +76,7 @@ function(natron_add_gtest_suites target)
         "  include(\"${tests_file}\")\n"
         "else()\n"
         "  add_test(${target}_NOT_BUILT ${target}_NOT_BUILT)\n"
+        "  list(APPEND NATRON_GTEST_SUITES_NOT_BUILT ${target})\n"
         "endif()\n"
     )
 

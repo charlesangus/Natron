@@ -43,6 +43,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -1056,10 +1057,16 @@ EffectInstance::Implementation::aborted(bool isRenderResponseToUserInteraction,
 }
 
 namespace {
-struct InheritedAbort {
+struct LentAbort {
     bool isRenderResponseToUserInteraction = false;
     AbortableRenderInfoPtr abortInfo;
     EffectInstancePtr treeRoot;
+};
+
+struct InheritedAbort : LentAbort {
+    // The renders of enclosing scopes that lent another one: the work in the innermost scope is
+    // done for them too, so it stops when any of them aborts.
+    std::vector<LentAbort> outer;
 };
 
 thread_local InheritedAbort tInheritedAbort;
@@ -1072,6 +1079,9 @@ EffectInstance::InheritedAbortScope::InheritedAbortScope(bool isRenderResponseTo
     , _previousAbortInfo(tInheritedAbort.abortInfo)
     , _previousTreeRoot(tInheritedAbort.treeRoot)
 {
+    if (_previousAbortInfo && (_previousAbortInfo != abortInfo)) {
+        tInheritedAbort.outer.push_back(static_cast<const LentAbort&>(tInheritedAbort));
+    }
     tInheritedAbort.isRenderResponseToUserInteraction = isRenderResponseToUserInteraction;
     tInheritedAbort.abortInfo = abortInfo;
     tInheritedAbort.treeRoot = treeRoot;
@@ -1079,6 +1089,10 @@ EffectInstance::InheritedAbortScope::InheritedAbortScope(bool isRenderResponseTo
 
 EffectInstance::InheritedAbortScope::~InheritedAbortScope()
 {
+    // Scopes nest, so the one the constructor kept is the last kept.
+    if (_previousAbortInfo && (_previousAbortInfo != tInheritedAbort.abortInfo) && !tInheritedAbort.outer.empty()) {
+        tInheritedAbort.outer.pop_back();
+    }
     tInheritedAbort.isRenderResponseToUserInteraction = _previousUserInteraction;
     tInheritedAbort.abortInfo = _previousAbortInfo;
     tInheritedAbort.treeRoot = _previousTreeRoot;
@@ -1133,14 +1147,17 @@ EffectInstance::aborted() const
     AbortableRenderInfoPtr abortInfo;
     EffectInstancePtr treeRoot;
 
-    if (!getAbortState(&isRenderUserInteraction, &abortInfo, &treeRoot)) {
-        return false;
+    // The internal function that given a AbortableRenderInfoPtr determines if a render was aborted or not
+    if (getAbortState(&isRenderUserInteraction, &abortInfo, &treeRoot) && Implementation::aborted(isRenderUserInteraction, abortInfo, treeRoot)) {
+        return true;
+    }
+    for (const LentAbort& outer : tInheritedAbort.outer) {
+        if (Implementation::aborted(outer.isRenderResponseToUserInteraction, outer.abortInfo, outer.treeRoot)) {
+            return true;
+        }
     }
 
-    // The internal function that given a AbortableRenderInfoPtr determines if a render was aborted or not
-    return Implementation::aborted(isRenderUserInteraction,
-                                   abortInfo,
-                                   treeRoot);
+    return false;
 } // EffectInstance::aborted
 
 void
@@ -3417,6 +3434,7 @@ namespace {
 struct ConcatenatedStep {
     Transform::Matrix3x3 matrix;
     EffectInstancePtr provider;
+    InverseWarpChain::MapFactory factory;
     // The node the step goes through, and the redirection before it.
     EffectInstancePtr node;
     EffectInstancePtr previousEffect;
@@ -3579,9 +3597,14 @@ EffectInstance::tryConcatenateTransforms(double time,
                         if (input->canOfferInverseWarp(time, view, draftRender, &sourceNb) && (sourceNb >= 0)) {
                             source = input->getInput(sourceNb);
                         }
+                        InverseWarpChain::MapFactory factory;
                         if (source) {
+                            factory = input->getInverseWarpMapFactory(time, view, scale, draftRender);
+                        }
+                        if (source && factory) {
                             ConcatenatedStep step;
                             step.provider = input;
+                            step.factory = factory;
                             step.node = input;
                             step.previousEffect = im.newInputEffect;
                             step.previousInputNb = im.newInputNbToFetchFrom;
@@ -3659,17 +3682,10 @@ EffectInstance::tryConcatenateTransforms(double time,
                             chain->appendMatrix(step.matrix);
                             continue;
                         }
-                        // Weak, so a chain held by a render does not keep a deleted provider alive.
-                        const EffectInstanceWPtr provider = step.provider;
                         const unsigned gpuStep = step.provider->getInverseWarpGpuStep();
                         const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(step.provider.get());
                         const std::optional<GpuWeight> gpuWeight = native ? std::optional<GpuWeight>(native->gpuWeight(time, view, scale.toMipmapLevel())) : std::nullopt;
-                        chain->appendMap(InverseWarpChain::MapFactory([provider, time, view, scale, draftRender](const RectD& window) {
-                                             const EffectInstancePtr effect = provider.lock();
-
-                                             return effect ? effect->getInverseWarpMap(time, view, scale, draftRender, window) : InverseWarpMapConstPtr();
-                                         }),
-                                         gpuStep, gpuWeight);
+                        chain->appendMap(step.factory, gpuStep, gpuWeight);
                     }
                     const EffectInstancePtr chainSource = im.newInputEffect->getInput(im.newInputNbToFetchFrom);
                     chain->setSourceInfinite(chainSource && chainSource->isRegionOfDefinitionInfinite(time, view));
@@ -3681,6 +3697,22 @@ EffectInstance::tryConcatenateTransforms(double time,
         } //  for (std::list<int>::iterator it = inputHoldingTransforms.begin(); it != inputHoldingTransforms.end(); ++it)
     } // if ((canTransform && getTransformSucceeded) || (canApplyTransform && !inputHoldingTransforms.empty()))
 } // EffectInstance::tryConcatenateTransforms
+
+InverseWarpChain::MapFactory
+EffectInstance::getInverseWarpMapFactory(double time,
+                                         ViewIdx view,
+                                         const RenderScale& scale,
+                                         bool draftRender)
+{
+    // Weak, so a chain held by a render does not keep a deleted provider alive.
+    const EffectInstanceWPtr provider = shared_from_this();
+
+    return InverseWarpChain::MapFactory([provider, time, view, scale, draftRender](const RectD& window) {
+        const EffectInstancePtr effect = provider.lock();
+
+        return effect ? effect->getInverseWarpMap(time, view, scale, draftRender, window) : InverseWarpMapConstPtr();
+    });
+}
 
 InverseWarpChainConstPtr
 EffectInstance::getConcatenatedWarpChain(int inputNb) const
@@ -5076,21 +5108,24 @@ namespace {
 bool isCheckingIdentityForMetadata(const EffectInstance* effect);
 }
 
-void
+bool
 EffectInstance::setPersistentMessage(MessageTypeEnum type,
-                                     const std::string & content)
+                                     const std::string& content)
 {
     // The identity rule asks a metadata question at every current-frame refresh, not a render's:
     // a plug-in error posted from it would overwrite the host's own report, which nothing then
     // clears. A render asking the same identity still posts it.
     if (isCheckingIdentityForMetadata(this)) {
-        return;
+        return false;
     }
     // No node once it is destroyed while a scene worker's job still evaluates this effect.
     NodePtr node = getNode();
-    if (node) {
-        node->setPersistentMessage(type, content);
+    if (!node) {
+        return false;
     }
+    node->setPersistentMessage(type, content);
+
+    return true;
 }
 
 bool
@@ -6450,7 +6485,9 @@ EffectInstance::isIdentity_public(bool useIdentityCache, // only set to true whe
         *inputView = view;
     }
 
-    if (useIdentityCache && clean.allowsStoreUnder(hash)) {
+    // An answer cut short by an abort (a scene the check composes given up on) holds for this
+    // render only, so it is not kept for the hash.
+    if (useIdentityCache && clean.allowsStoreUnder(hash) && !aborted()) {
         _imp->actionsCache->setIdentityResult(hash, time, view, scale.toMipmapLevel(), ret ? *inputNb : kIdentityCacheNotIdentity, *inputView, *inputTime);
     }
 
@@ -6683,7 +6720,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
 
             if ( rod->isNull() ) {
                 // RoD is empty, which means output is black and transparent
-                if (clean.allowsStoreUnder(hash)) {
+                if (clean.allowsStoreUnder(hash) && !aborted()) {
                     if (!provisionalScope.provisional()) {
                         _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, RectD());
                     } else if (ProvisionalAnswers* answers = provisionalAnswersToFill()) {
@@ -6705,7 +6742,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
         assert(rod->x1 <= rod->x2 && rod->y1 <= rod->y2);
 
         //if (!isDuringStrokeCreation) {
-        if (clean.allowsStoreUnder(hash)) {
+        if (clean.allowsStoreUnder(hash) && !aborted()) {
             if (!provisionalScope.provisional()) {
                 _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, *rod);
             } else if (ProvisionalAnswers* answers = provisionalAnswersToFill()) {
@@ -6763,7 +6800,7 @@ EffectInstance::getFramesNeeded_public(U64 hash,
         }
     }
 
-    if (!bypassCache && clean.allowsStoreUnder(hash)) {
+    if (!bypassCache && clean.allowsStoreUnder(hash) && !aborted()) {
         _imp->actionsCache->setFramesNeededResult(hash, time, view, mipmapLevel, framesNeeded);
     }
 
@@ -9789,8 +9826,10 @@ EffectInstance::getMetadataAttempt(double time,
         metadata = isOpenFX() ? getOpenFXMetadataAt(hash, time, view) : deriveMetadataAt(hash, time, view);
     }
     *validated = clean.allowsStoreUnder(hash) && (_imp->actionsCache->getMetadataGeneration() == generation);
-    // Still validated: deriving again could only give the same provisional answer.
-    if (*validated) {
+    // An abort during the derivation may have cut short an identity check, so the answer is
+    // derived again next time. While still validated, deriving again under a provisional scope
+    // could only give the same provisional answer.
+    if (*validated && !aborted()) {
         if (!provisionalScope.provisional()) {
             _imp->actionsCache->setMetadataResult(hash, time, view, metadata, generation);
         } else if (ProvisionalAnswers* answers = provisionalAnswersToFill()) {
@@ -9846,7 +9885,7 @@ EffectInstance::getTimeInvariantMetadata()
     } else {
         metadata = deriveTimeInvariantMetadata();
     }
-    if (clean.allowsStoreUnder(hash)) {
+    if (clean.allowsStoreUnder(hash) && !aborted()) {
         if (!provisionalScope.provisional()) {
             _imp->actionsCache->setTimeInvariantMetadataResult(hash, metadata, generation);
         } else if (ProvisionalAnswers* answers = provisionalAnswersToFill()) {

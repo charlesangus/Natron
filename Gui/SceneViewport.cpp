@@ -159,6 +159,7 @@
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/StormBindless.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
 #include "Engine/Nodes/Scene/StormLiveTextures.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
@@ -3688,6 +3689,7 @@ struct SceneViewportRenderer::Implementation {
                     retiredEngines.clear();
                     retiredCount = 0;
                     EngineLifecycle::registerAllSceneIndices();
+                    StormBindless::configureForCurrentContext();
                     built = new SelectionEngine(parameters);
                 },
                                                              &engineWaiter);

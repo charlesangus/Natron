@@ -133,6 +133,7 @@
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/StormBindless.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
 #include "Engine/Nodes/Scene/StormIdPass.h"
 #include "Engine/Nodes/Scene/StormLightUnitsFilter.h"
@@ -1743,6 +1744,7 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
     const std::function<void()> make = [&]() {
         engine.reset(EngineLifecycle::run([&]() -> UsdImagingGLEngine* {
             EngineLifecycle::registerAllSceneIndices();
+            StormBindless::configureForCurrentContext();
             if (stormIds) {
                 return new StormIdEngine(parameters);
             }

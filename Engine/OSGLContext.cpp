@@ -534,6 +534,12 @@ noteSoftwareGLRenderer(const std::string& renderer)
     return OSGLContext::noteSoftwareRenderer(renderer);
 }
 
+bool
+isSoftwareGLRendererName(const std::string& renderer)
+{
+    return OSGLContext::isSoftwareRendererName(renderer);
+}
+
 GLRendererPick
 OSGLContext::pickRenderer(const std::list<OpenGLRendererInfo>& renderers,
                           const GpuDeviceSummary* chosenOrNull,

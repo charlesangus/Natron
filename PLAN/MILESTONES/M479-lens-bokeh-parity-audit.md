@@ -56,13 +56,13 @@ The audit must have a row for each, re-checked against the live guide at audit t
   - verify: the creative-look tests pass on the remote gate; the look appears in the showcase (`Tests/gui/m479_showcase.py` looks section).
   - size: M
 
-- [ ] M479.P2.T2 — NS-R9 Kino-Plasmat-style reconstruction
+- [x] M479.P2.T2 — NS-R9 Kino-Plasmat-style reconstruction
   - files: `tools/optics/patent-lenses/Meyer/` (new prescription), `tools/optics/patent-lenses/CANDIDATES.md`, the bundled lens database build inputs
   - approach: Build the reconstruction per `tools/optics/patent-lenses/README.md` and the M478 - Cinema And Vintage Lens Prescriptions reconstruction method (seeded, optimised to f and F#), and add it to the bundled database like the other NS-R reconstructions. It must meet M478's 2026-12-24 quality limits; a reconstruction that still fails after round 3 is dropped and the audit row becomes Ruled out citing that decision.
   - verify: the lens-database tests pass and the lens traces within M478's limits.
   - size: L
 
-- [ ] M479.P2.T3 — NS-R10 Primoplan-style 58mm f/1.9 reconstruction
+- [x] M479.P2.T3 — NS-R10 Primoplan-style 58mm f/1.9 reconstruction
   - files: `tools/optics/patent-lenses/Meyer/` (new prescription), `tools/optics/patent-lenses/CANDIDATES.md`, the bundled lens database build inputs
   - approach: As M479.P2.T2, for NS-R10.
   - verify: as M479.P2.T2.
@@ -77,3 +77,4 @@ The audit must have a row for each, re-checked against the live guide at audit t
 - 2026-11-16 — **Layers, glitter and the rain-on-glass layer are out (user).**
 - 2026-12-31 — **Audit rulings (user):** Not applicable: Input Encoding, Blend Back, Soften Internal Cutoff, Sample Softness, Dither, Dither Amount, Highlight Detail, Highlight Quality (scene-linear pipeline, exactly rasterised kernels). Ruled out: Highlight View, Opening, Depth Cut. Build the "Deakinizer" look (M479.P2.T1). Kino-Plasmat 100/2 and Goerz Primoplan: accept the NS-R9 and NS-R10 reconstructions instead of the patent scans (M479.P2.T2, P2.T3).
 - 2026-12-31 — P1.T2 showcase script de45454586, P2.T1 look 383e51e2ea (milestone/m479-lens-bokeh-parity-audit): the reference look is described only secondhand (clear centre, smeared periphery), so it shipped as "Smeared Edges" (astigmatism 0.5, field curvature 0.4), distinct from Swirl Edges' coma.
+- 2026-12-31 — P2.T2/T3 34c68e0aef: NS-R9 shipped as `Meyer/kino-plasmat-100mm-f2` (Biotar seed, round 1, RMS spots 0.012–0.024 mm vs 0.06). NS-R10 Primoplan-style 58/1.9 dropped after three rounds (x-edge spot 0.095 mm vs the 0.08 fast-vintage limit) under M478's 2026-12-24 quality-limits decision, so the audit's Goerz Primoplan row becomes Ruled out citing it. Reconstruct pytest 292 passed.

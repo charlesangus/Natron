@@ -268,7 +268,7 @@ def make_writer(target, source, stem):
 
 def time_write_alone(target, t):
     constant = make(target, "Constant")
-    render = Renderer(target, make_writer(target, constant, "write_only"))
+    render = Renderer(target, make_writer(target, constant, "write_only"), "write_only")
     render.frame(t)
     return [render.frame(t) for _ in range(WRITE_REPS)]
 

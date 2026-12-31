@@ -102,6 +102,7 @@ mkdir -p "$OUT/before" "$OUT/after"
 
 # The plates are files both builds read, so only the first pass at each resolution writes them.
 plated=" "
+failed=()
 run_render() {
     local label=$1 appimage=$2 i=$3
     local name=${names[$i]} res=${resolutions[$i]} assigns plates=1
@@ -110,7 +111,12 @@ run_render() {
     read -r -a assigns <<<"${envs[$i]}"
     mkdir -p "$OUT/$label/render"
     env "${assigns[@]}" BENCH_ROTO_PLATES=$plates BENCH_LABEL="${BENCH_LABEL:-}$label" "$HERE/roto_render_bench.sh" "$appimage" "$dir" \
-        > "$dir.log" 2>&1 || { echo "render pass $label $name failed, see $dir.log" >&2; return 1; }
+        > "$dir.log" 2>&1 || {
+        echo "render pass $label $name failed, see $dir.log and $dir/logs" >&2
+        tail -n 30 "$dir.log" "$dir"/logs/*.log >&2 2> /dev/null
+        failed+=("$label $name")
+        return 1
+    }
     plated="$plated$res "
     cat "$dir/results.jsonl" >> "$OUT/$label/results.jsonl"
 }
@@ -120,9 +126,11 @@ if [ "${ROTO_BA_SKIP_RENDER:-0}" != 1 ]; then
     : > "$OUT/after/results.jsonl"
     for i in "${!names[@]}"; do
         if [ $(( i % 2 )) -eq 0 ]; then
-            run_render before "$BEFORE" "$i" && run_render after "$AFTER" "$i" || exit 1
+            run_render before "$BEFORE" "$i"
+            run_render after "$AFTER" "$i"
         else
-            run_render after "$AFTER" "$i" && run_render before "$BEFORE" "$i" || exit 1
+            run_render after "$AFTER" "$i"
+            run_render before "$BEFORE" "$i"
         fi
     done
 fi
@@ -167,3 +175,8 @@ latest() { ls -t "$OUT/$1"/gui/*-roto.jsonl 2> /dev/null | head -n 1; }
 } 2>&1 | tee "$OUT/comparison.txt"
 
 echo "wall time: estimated $(( render_est + 2 * gui_est )) s, actual $(( SECONDS - started )) s (render $render_s s, strokes $gui_s s)"
+if [ ${#failed[@]} -gt 0 ]; then
+    echo "${#failed[@]} render pass(es) failed, logs under $OUT/<build>/render:" >&2
+    printf '  %s\n' "${failed[@]}" >&2
+    exit 1
+fi

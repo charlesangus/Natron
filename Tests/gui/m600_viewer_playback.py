@@ -77,9 +77,10 @@ try:
     scatter = app.createNode("GeoScatter")
     require(scatter is not None, "create GeoScatter", plugin_problem("GeoScatter"))
     require(scatter.connectInput(0, source), "connect the GeoScatter to its source")
-    count = scatter.getParam("count")
-    seed = scatter.getParam("seed")
-    require(count is not None and seed is not None, "GeoScatter has count and seed parameters")
+    scatter.getParam("relaxPoints").setValue(False)
+    count = scatter.getParam("totalCount")
+    seed = scatter.getParam("globalSeed")
+    require(count is not None and seed is not None, "GeoScatter has totalCount and globalSeed parameters")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:

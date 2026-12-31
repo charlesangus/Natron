@@ -527,7 +527,7 @@ TEST_F(TimeRouteKindsTest, RetimeBlendFallsBackWhenTopologyChanges)
     ASSERT_TRUE(cube != NULL);
     NodePtr scatter = createOver(PLUGINID_NATRON_GEOSCATTER, cube);
     ASSERT_TRUE(scatter != NULL);
-    KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(scatter->getKnobByName(kGeoScatterParamCount));
+    KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(scatter->getKnobByName(kGeoScatterParamTotalCount));
     ASSERT_TRUE(count != NULL);
     count->setValueAtTime(1, 50, ViewSpec::all(), 0);
     count->setValueAtTime(2, 60, ViewSpec::all(), 0);

@@ -743,11 +743,10 @@ TEST(GeoUVProject, VertexClassReplacesThePointAttribute)
 TEST(GeoUVProject, PointClassWritesScatteredPointsADisplaceCanSample)
 {
     GeoScatterParams scatterParams;
-    scatterParams.count = 200;
-    scatterParams.transferN = true;
+    scatterParams.totalCount = 200;
     GeoDetailBuilder scattered;
     std::string error;
-    ASSERT_TRUE(scatterGeometry(xyGrid(2, 0., 1., 0., 1.), scatterParams, scattered, &error)) << error;
+    ASSERT_TRUE(scatterGeometry(xyGrid(2, 0., 1., 0., 1.), scatterParams, nullptr, scattered, &error)) << error;
     const GeoDetail points = scattered.finish();
     ASSERT_EQ(200, points.pointCount());
     ASSERT_EQ(0, points.primitiveCount());

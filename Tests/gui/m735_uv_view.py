@@ -143,7 +143,6 @@ try:
     param(project2, "UVAttribute").setValue("uv2")
     scatter = make("GeoScatter", 300, 120)
     require(scatter.connectInput(0, card), "connect the GeoScatter to the card")
-    param(scatter, "transferUV").setValue(False)
     red = make("Constant", 300, 240)
     param(red, "color").set(1., 0., 0., 1.)
     usd = make("USDRead", 600, 0)

@@ -47,8 +47,9 @@ try:
     scatter = app.createNode("GeoScatter")
     require(scatter is not None, "create GeoScatter", plugin_problem("GeoScatter"))
     require(scatter.connectInput(0, sphere), "connect the GeoScatter to the GeoPrimitive")
-    count = scatter.getParam("count")
-    require(count is not None, "GeoScatter has a count parameter")
+    scatter.getParam("relaxPoints").setValue(False)
+    count = scatter.getParam("totalCount")
+    require(count is not None, "GeoScatter has a totalCount parameter")
     count.setValue(SCATTER_COUNT)
     viewer = app.getNode("Viewer1")
     if viewer is None:

@@ -85,8 +85,12 @@ try:
         source.getParam("gridSize").set(0.05, 0.05)
     ground.getParam("type").setValue(1)
     ground.getParam("gridSize").set(10., 10.)
-    scatter.getParam("generateBy").setValue(0)
-    scatter.getParam("count").setValue(spec["copies"])
+    # Builds before and after the GeoScatter knob rename are benched against each other.
+    (scatter.getParam("generate") or scatter.getParam("generateBy")).setValue(0)
+    relax = scatter.getParam("relaxPoints")
+    if relax is not None:
+        relax.setValue(False)
+    (scatter.getParam("totalCount") or scatter.getParam("count")).setValue(spec["copies"])
     copy.getParam("packAndInstance").setValue(True)
 
     if not trivial:

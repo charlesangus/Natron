@@ -53,9 +53,13 @@ try:
     card.getParam("type").setValue(0)
     scatter = app.createNode("GeoScatter")
     require(scatter is not None, "create GeoScatter", plugin_problem("GeoScatter"))
-    scatter.getParam("generateBy").setValue(0)
-    scatter.getParam("count").setValue(COUNT)
-    scatter.getParam("pscale").setValue(PSCALE)
+    scatter.getParam("generate").setValue(0)
+    scatter.getParam("totalCount").setValue(COUNT)
+    scatter.getParam("relaxPoints").setValue(False)
+    scatter.getParam("useOutputRadiusAttribute").setValue(True)
+    scatter.getParam("scaleRadiiBy").setValue(1000.0)
+    scatter.getParam("useMaxRelaxRadius").setValue(True)
+    scatter.getParam("maxRelaxRadius").setValue(PSCALE)
     require(scatter.connectInput(0, card), "connect the GeoScatter to the card")
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -243,7 +247,7 @@ try:
 
         # An edit while Cycles renders: Storm must come back on it, not on the detail it last drew.
         before = refreshes()
-        scatter.getParam("count").setValue(COUNT // 2)
+        scatter.getParam("totalCount").setValue(COUNT // 2)
         ok = yield ("until", lambda: refreshes() > before, POLL_TIMEOUT_S)
         check(ok, "the edit reaches the Cycles layer in place (%r)" % (prop("natronGeoRefreshes"),))
         ok = yield ("until", lambda: shown_points() not in (-1, storm_points), POLL_TIMEOUT_S)

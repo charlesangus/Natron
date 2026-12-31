@@ -4,7 +4,7 @@ Follow-up to M1184 - Pinned Clang-Format In Dev Image and M1182 - Dev Loop Remot
 
 ## Phase 1.1 - One pin, one reader
 
-- [ ] **M1192.P1.T1** — Point clang-format-check.sh at pins-image.json and make check-image-pins.sh compare the remaining copies.
+- [x] **M1192.P1.T1** — Point clang-format-check.sh at pins-image.json and make check-image-pins.sh compare the remaining copies.
   - size: M
   - files: tools/ci/local/clang-format-check.sh, tools/ci/local/check-image-pins.sh, possibly .git-hooks/pre-commit, tools/install-git-hooks.sh, tools/ci/local/README.md
   - approach: `clang-format-check.sh` reads `deps/pins-image.json`. `check-image-pins.sh` drops the checks.yml wheel-name comparison (checks.yml no longer carries a version) and keeps the comparisons against the hook, the install script, the README and the entry's url/asset; if the hook or installer now go through `clang-format-check.sh` too, drop those comparisons as well rather than compare a file with itself.
@@ -13,3 +13,4 @@ Follow-up to M1184 - Pinned Clang-Format In Dev Image and M1182 - Dev Loop Remot
 **Verification gate:** PR CI green, including the Format and pin checks.
 
 ## Decisions
+- 2026-12-31 — P1.T1 done in 288b8fbc34 on milestone/m1192-clang-format-pin-single-source. check-image-pins.sh also compares the root README.md pin now; install-git-hooks.sh and the pre-commit hook still hard-code PIN_VERSION, so their comparisons stay.

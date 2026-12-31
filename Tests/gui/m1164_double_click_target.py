@@ -351,6 +351,8 @@ try:
         check(edit_undo(), "Edit > Undo undoes the first drag")
         ok = yield ("until", lambda: edit_nodes() == [], POLL_TIMEOUT_S)
         check(ok and viewer_input() == "Merge", "which removes the inserted node (Viewer on %r)" % (viewer_input(),))
+        ok = yield ("until", lambda: handles() == {}, POLL_TIMEOUT_S)
+        check(ok, "and no handles are drawn after the Undo (got %r)" % (sorted(handles()),))
         ok = yield from wait_scene()
 
         # A double click inside a multi-selection targets all of it.
@@ -381,6 +383,9 @@ try:
         check(len(created) == 1 and BOX in str(created[0].getParam("primPattern").getValue()),
               "and moves the box through one inserted USDEditTransform (%r)"
               % ([(n.getScriptName(), n.getParam("primPattern").getValue()) for n in created],))
+        if created:
+            moved = [created[0].getParam("translate").getValue(i) for i in range(3)]
+            check(any(abs(c) > 1e-3 for c in moved), "and the drag moves the box (translate %r)" % (moved,))
         check(edit_undo(), "Edit > Undo is enabled after the multi-prim drag")
         ok = yield ("until", lambda: edit_nodes() == [], POLL_TIMEOUT_S)
         check(ok and values(card_translate) == before,

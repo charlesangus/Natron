@@ -1957,15 +1957,10 @@ ViewerTab::createSceneViewport()
         // The last selected is the current node.
         selection.push_back(firstGui);
         graph->setSelection(selection);
-        Gui* gui = graph->getGui();
-        if (gui) {
-            gui->setLastSelectedGraph(graph);
-        }
         if (opened) {
-            firstGui->setVisibleSettingsPanel(true);
-            if (gui) {
-                gui->putSettingsPanelFirst(firstGui->getSettingPanel());
-            }
+            openNodePanel(firstGui);
+        } else if (Gui* gui = graph->getGui()) {
+            gui->setLastSelectedGraph(graph);
         }
     });
     if (Gui* gui = getGui()) {

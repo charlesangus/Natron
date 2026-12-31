@@ -3291,6 +3291,9 @@ private:
      **/
     void refreshSelectedNodeTargets();
 
+    // The node that places each path in the viewed scene, null for one that no node places.
+    std::vector<NodePtr> findEditTargetOwners(const std::vector<std::string>& paths) const;
+
     // Targets paths, whose owners are given, and keeps the target while the node graph's
     // selection is the set it is now.
     void applyEditTarget(const std::vector<std::string>& paths, const std::vector<NodePtr>& owners);

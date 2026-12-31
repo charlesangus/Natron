@@ -23661,7 +23661,6 @@ SceneViewport::setPickOverrideForTests(const std::function<QString(const QPoint&
     _imp->pickComponentsOverride = components;
 }
 
-// Whether a and b list the same nodes, in any order.
 static bool
 sameNodeSet(const std::vector<NodePtr>& a, const std::vector<NodeWPtr>& b)
 {
@@ -23702,14 +23701,21 @@ SceneViewport::setEditTarget(const QStringList& paths)
 
         return;
     }
+    applyEditTarget(targeted, findEditTargetOwners(targeted));
+    update();
+}
+
+std::vector<NodePtr>
+SceneViewport::findEditTargetOwners(const std::vector<std::string>& paths) const
+{
     const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
     std::vector<NodePtr> owners;
-    for (const std::string& path : targeted) {
+    for (const std::string& path : paths) {
         owners.push_back(viewed ? findSceneTransformOwner(viewed, path, context) : NodePtr());
     }
-    applyEditTarget(targeted, owners);
-    update();
+
+    return owners;
 }
 
 void
@@ -25375,16 +25381,19 @@ SceneViewport::resolveGeoHandle(NodePtr* node,
     if (!viewed) {
         return false;
     }
-    if (isMovingTransformTool(tool)) {
-        const NodePtr selected = findSelectedGeoHandleNode(viewed, getSelectedNodes(), time, (SceneTransform::ToolEnum)tool);
-        if (selected) {
-            *node = selected;
-
-            return handleOf(selected, handle);
-        }
-    }
-    // Picked components alone have no handles: a double click targets them.
+    // A double-click target beats the graph selection, as it does for prims: a GeoTransform left
+    // selected by an earlier target must not take a drag meant to insert one for this target.
     if (!_imp->geoTargetActive) {
+        if (isMovingTransformTool(tool)) {
+            const NodePtr selected = findSelectedGeoHandleNode(viewed, getSelectedNodes(), time, (SceneTransform::ToolEnum)tool);
+            if (selected) {
+                *node = selected;
+
+                return handleOf(selected, handle);
+            }
+        }
+
+        // Picked components alone have no handles: a double click targets them.
         return false;
     }
     const GeoDetailConstPtr detail = shownDetail();
@@ -28231,12 +28240,9 @@ SceneViewport::targetPrimClicked(const QString& hit)
     for (const QString& path : paths) {
         targeted.push_back(path.toStdString());
     }
-    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
-    const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
-    std::vector<NodePtr> owners, distinct;
-    for (const std::string& path : targeted) {
-        const NodePtr owner = viewed ? findSceneTransformOwner(viewed, path, context) : NodePtr();
-        owners.push_back(owner);
+    const std::vector<NodePtr> owners = findEditTargetOwners(targeted);
+    std::vector<NodePtr> distinct;
+    for (const NodePtr& owner : owners) {
         if (owner && (std::find(distinct.begin(), distinct.end(), owner) == distinct.end())) {
             distinct.push_back(owner);
         }

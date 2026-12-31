@@ -94,8 +94,8 @@ struct SceneTransformOp {
 };
 
 /**
- * @brief A prim a drag moves, as it was when the drag began. node is the node selected in the
- * node graph whose knobs the drag writes for the prim; null for a targeted prim, which
+ * @brief A prim a drag moves, as it was when the drag began. node is the node whose knobs the drag
+ * writes for the prim, either a selected node or a targeted prim's owner; null for a prim that
  * SceneTransformOwnerTarget places. Never a USDEditTransform: its
  * one transform applies in each matched prim's own frame, so its drags go through its op handles.
  **/
@@ -392,11 +392,16 @@ NodePtr findGeoHandleOwner(const NodePtr& viewed, const GeoDetail* detail, const
 /**
  * @brief The last of @p selected that offers geometry handles at @p time with a part @p tool
  * shows, is enabled, and is viewed or upstream of it through any input: the node the moving tools
- * edit when it is selected in the node graph, ahead of any targeted components. Null when none
- * is, so a drag of a tool the node has no part for goes to the targeted components' GeoTransform.
+ * edit when it is selected in the node graph and no components are targeted. Null when none is.
  **/
 NodePtr findSelectedGeoHandleNode(const NodePtr& viewed, const std::vector<NodePtr>& selected, double time,
                                   SceneTransform::ToolEnum tool = SceneTransform::eToolTransform);
+
+/**
+ * @brief Opens @p nodeGui's settings panel first among the panels and makes its graph the last
+ * selected one, leaving the graph's selection as it is.
+ **/
+void openNodePanel(const NodeGuiPtr& nodeGui);
 
 /**
  * @brief Creates a GeoTransform with its pivot at @p pivot and inserts it after viewed, taking

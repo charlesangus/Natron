@@ -1470,11 +1470,14 @@ protected:
             return _componentsHit;
         };
         _viewport->setPickOverrideForTests(primHit, componentsHit);
-        // As the node graph does, the owners become the selected nodes.
+        // As the node graph does, the owners become the selected nodes, and a target without one
+        // leaves the selection as it is.
         _viewport->setEditTargetHandler([this](const std::vector<NodePtr>& owners, const NodePtr& opened) {
             _told.push_back(owners);
             _opened.push_back(opened);
-            _selection = owners;
+            if (!owners.empty()) {
+                _selection = owners;
+            }
         });
     }
 
@@ -1748,6 +1751,28 @@ protected:
         ASSERT_TRUE(bool(_viewport->shownDetail()));
     }
 
+    // Drags the X translate handle and returns the GeoTransform the drag inserted, if any.
+    NodePtr dragInsertsGeoTransform()
+    {
+        const NodesList before = _app->getProject()->getNodes();
+        const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
+        bool busy = false;
+        EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), hitTestUntilNotBusy(press, &busy));
+        sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+        waitForDeferredInput();
+
+        NodePtr created;
+        for (const NodePtr& node : _app->getProject()->getNodes()) {
+            if ((node->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) && (std::find(before.begin(), before.end(), node) == before.end())) {
+                created = node;
+            }
+        }
+
+        return created;
+    }
+
     static GeoComponentSelection primitive(GeoIndex index)
     {
         GeoComponentSelection selection;
@@ -1791,26 +1816,45 @@ TEST_F(SceneEditGeoTargetTest, WithoutAGroupingGeoTransformADragInsertsOneInOneS
     EXPECT_TRUE(_told.front().empty());
     ASSERT_TRUE(_viewport->getRenderer().hasGeoHandles());
 
-    const NodesList before = _app->getProject()->getNodes();
-    const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
-    bool busy = false;
-    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), hitTestUntilNotBusy(press, &busy));
-    sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
-    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
-    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
-    waitForDeferredInput();
-
-    NodePtr created;
-    for (const NodePtr& node : _app->getProject()->getNodes()) {
-        if ((node->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) && (std::find(before.begin(), before.end(), node) == before.end())) {
-            created = node;
-        }
-    }
+    const NodePtr created = dragInsertsGeoTransform();
     ASSERT_TRUE(bool(created)) << deferredInputState();
     EXPECT_TRUE(created->getInput(0) == _grouped);
     EXPECT_TRUE(geoTransformGroupMatches(created, _detail.get(), primitive(2)));
     EXPECT_FALSE(geoTransformGroupMatches(created, _detail.get(), primitive(1)));
     EXPECT_EQ(1, _history.count());
+}
+
+// The GeoTransform an earlier double click selected stays selected in the graph, but the new
+// target, which it does not group, gets a GeoTransform of its own.
+TEST_F(SceneEditGeoTargetTest, ATargetBeatsAGeoTransformSelectedInTheGraph)
+{
+    _componentsHit = primitive(1);
+    doubleClick(QPointF(5., 5.));
+    ASSERT_EQ(1u, _selection.size());
+    ASSERT_TRUE(_selection.front() == _grouped);
+
+    _componentsHit = primitive(2);
+    doubleClick(QPointF(5., 5.));
+    ASSERT_EQ(2u, _told.size());
+    EXPECT_TRUE(_told.back().empty());
+    ASSERT_EQ(1u, _selection.size());
+    EXPECT_TRUE(_selection.front() == _grouped);
+    ASSERT_TRUE(_viewport->getRenderer().hasGeoHandles());
+
+    const NodePtr created = dragInsertsGeoTransform();
+    ASSERT_TRUE(bool(created)) << deferredInputState();
+    EXPECT_TRUE(created->getInput(0) == _grouped);
+    EXPECT_TRUE(geoTransformGroupMatches(created, _detail.get(), primitive(2)));
+    EXPECT_TRUE(geoTransformGroupMatches(_grouped, _detail.get(), primitive(1)));
+    EXPECT_EQ(1, _history.count());
+}
+
+// With no target, a GeoTransform selected in the graph shows its handles.
+TEST_F(SceneEditGeoTargetTest, WithoutATargetTheSelectedGeoTransformShowsHandles)
+{
+    _selection = { _grouped };
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getRenderer().hasGeoHandles());
 }
 
 // A viewed GeoEdit's picked components have handles of their own, which a single click shows.

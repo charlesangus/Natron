@@ -423,11 +423,7 @@ selectAndOpenNode(const NodePtr& node)
         return;
     }
     graph->selectNode(nodeGui, true);
-    nodeGui->setVisibleSettingsPanel(true);
-    if (Gui* gui = graph->getGui()) {
-        gui->setLastSelectedGraph(graph);
-        gui->putSettingsPanelFirst(nodeGui->getSettingPanel());
-    }
+    openNodePanel(nodeGui);
 }
 
 std::string
@@ -1343,5 +1339,19 @@ SceneTransformOwnerTarget::keyTransforms(const SceneTransformDrag& drag)
 
     return found;
 } // SceneTransformOwnerTarget::keyTransforms
+
+void
+openNodePanel(const NodeGuiPtr& nodeGui)
+{
+    NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : nullptr;
+    if (!graph) {
+        return;
+    }
+    nodeGui->setVisibleSettingsPanel(true);
+    if (Gui* gui = graph->getGui()) {
+        gui->setLastSelectedGraph(graph);
+        gui->putSettingsPanelFirst(nodeGui->getSettingPanel());
+    }
+}
 
 NATRON_NAMESPACE_EXIT

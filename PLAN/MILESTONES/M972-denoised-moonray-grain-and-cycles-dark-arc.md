@@ -82,7 +82,7 @@ Acceptance sketch:
   - verify: the test passes. For the bug branch it also fails with the fix reverted.
   - size: M
 
-- [ ] M972.P3.T2 — Add a "Shadow off too" shot to the geometry-settings GUI script for the UAT
+- [x] M972.P3.T2 — Add a "Shadow off too" shot to the geometry-settings GUI script for the UAT
   - files: Tests/gui/usd_rendergeometrysettings.py
   - approach: After the Camera-off shot, turn Shadow off as well, wait for convergence and shoot `usd_rendergeometrysettings_hidden_noshadow.png`. In shader-ball mode, also shoot with `neutral_objects/sss_bars` hidden if P1.T2 found it. Check that the area changes. Update the docstring.
   - verify: passes under gui-local.sh on the fixture; a NATRON_SHADER_BALL run gives the shots that show what causes the arc

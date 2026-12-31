@@ -1345,13 +1345,38 @@ float finiteOr(float v, float fallback)
     return isfinite(v) ? v : fallback;
 }
 
+// Veltkamp's split: hi carries the top 12 bits of the significand, so products of halves are exact.
+void splitFloat(float a, out float hi, out float lo)
+{
+    precise float t = a * 4097.0;
+    precise float h = t - (t - a);
+    precise float l = a - h;
+    hi = h;
+    lo = l;
+}
+
+// The rounding error of p = a * b by Dekker's exact product, as Vulkan does not require fma() to
+// round once (lavapipe does not).
+float productError(float a, float b, float p)
+{
+    float ah;
+    float al;
+    float bh;
+    float bl;
+    splitFloat(a, ah, al);
+    splitFloat(b, bh, bl);
+    precise float e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    return e;
+}
+
 // a b - c d, with the rounding of the products cancelled: a thin kernel's determinant is a small
 // difference of large products.
 float diffOfProducts(float a, float b, float c, float d)
 {
-    float cd = c * d;
-    float err = fma(-c, d, cd);
-    return fma(a, b, -cd) + err;
+    precise float ab = a * b;
+    precise float cd = c * d;
+    precise float r = (ab - cd) + (productError(a, b, ab) - productError(c, d, cd));
+    return r;
 }
 
 // atan2(y, x) for y >= 0, to a few float ulps of pi: the device's atan2 may be thousands of ulps

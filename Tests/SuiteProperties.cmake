@@ -72,6 +72,8 @@ set(_natron_long_suite_timeouts
     LensTableFieldGrid 900
     LensTableGridLobes 900
     NativeZDefocusTest 900
+    # Debug llvmpipe: 92 s alone, and past 300 s beside other suites, where 43 of its 49 cases took 229 s.
+    NativeZDefocusGpuTest 900
     LensTraceCost 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTraceSweepWideOpen 1200

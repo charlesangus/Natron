@@ -32,7 +32,9 @@
 #include <complex>
 #include <cstdint>
 #include <iterator>
+#include <list>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -416,7 +418,7 @@ shapeWeights(const ShapeTest& test,
 // where there is one. Empty when it has neither.
 struct ApertureExtras {
     Optics::ApertureFrame frame;
-    std::vector<float> transmission;
+    std::shared_ptr<const std::vector<float>> transmission;
     const BokehApertureMap* map = nullptr;
     int channel = 1;
     // The front filter, where the kernel is traced. A stop point's ray crosses the front element at
@@ -432,7 +434,7 @@ struct ApertureExtras {
 
     bool active() const
     {
-        return !transmission.empty() || map || filter;
+        return transmission || map || filter;
     }
 
     void setFilter(const BokehFrontFilter& f,
@@ -473,8 +475,8 @@ struct ApertureExtras {
         const double x = std::min(1., std::max(-1., qx));
         const double y = std::min(1., std::max(-1., qy));
         double v = 1.;
-        if (!transmission.empty()) {
-            v = Optics::sampleApertureAtStop(transmission.data(), frame, x, y);
+        if (transmission) {
+            v = Optics::sampleApertureAtStop(transmission->data(), frame, x, y);
         }
         if (map && (v > 0.)) {
             Optics::ApertureFrame mapFrame;
@@ -489,6 +491,107 @@ struct ApertureExtras {
 
 // Below this share of a sample the disc the extras are drawn in covers, the extras read as clear.
 const float kApertureCoverFloor = 1e-3f;
+
+// What the transmission of p's layers over size x size samples depends on, with p's own size,
+// shape, rotation and image already set aside.
+typedef std::array<uint64_t, 24> ApertureTransmissionKey;
+
+ApertureTransmissionKey
+apertureTransmissionKey(const Optics::ApertureParams& p,
+                        int size)
+{
+    const double values[22] = {
+        p.irisSize,
+        p.irisSoftness,
+        p.gratingStrength,
+        p.gratingDensity,
+        p.gratingLength,
+        p.gratingWidth,
+        p.gratingSoftness,
+        p.scratchesStrength,
+        p.scratchesDensity,
+        p.scratchesLength,
+        p.scratchesWidth,
+        p.scratchesRotation,
+        p.scratchesRotationVariation,
+        p.scratchesSoftness,
+        p.scratchesParallaxX,
+        p.scratchesParallaxY,
+        p.dustStrength,
+        p.dustDensity,
+        p.dustRadius,
+        p.dustSoftness,
+        p.dustParallaxX,
+        p.dustParallaxY,
+    };
+    ApertureTransmissionKey key = {};
+    for (int i = 0; i < 22; ++i) {
+        key[i] = std::bit_cast<uint64_t>(values[i]);
+    }
+    key[22] = (uint64_t)(uint32_t)p.blades;
+    key[23] = (uint64_t)(uint32_t)size;
+
+    return key;
+}
+
+// Every kernel of a frame at one size shares its layers' transmission, and a frame of traced
+// kernels builds thousands: rasterising the dust's specks for each would dominate their build.
+class ApertureTransmissionCache {
+public:
+    static ApertureTransmissionCache& global()
+    {
+        static ApertureTransmissionCache cache;
+
+        return cache;
+    }
+
+    std::shared_ptr<const std::vector<float>> find(const ApertureTransmissionKey& key)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (std::list<Entry>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
+            if (it->key == key) {
+                _entries.splice(_entries.begin(), _entries, it);
+
+                return _entries.front().value;
+            }
+        }
+
+        return std::shared_ptr<const std::vector<float>>();
+    }
+
+    void insert(const ApertureTransmissionKey& key,
+                const std::shared_ptr<const std::vector<float>>& value)
+    {
+        const std::size_t bytes = value->size() * sizeof(float);
+        if (bytes > kBudgetBytes) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (const Entry& e : _entries) {
+            if (e.key == key) {
+                return;
+            }
+        }
+        _entries.push_front(Entry { key, value });
+        _bytes += bytes;
+        while (_bytes > kBudgetBytes) {
+            _bytes -= _entries.back().value->size() * sizeof(float);
+            _entries.pop_back();
+        }
+    }
+
+private:
+    struct Entry {
+        ApertureTransmissionKey key;
+        std::shared_ptr<const std::vector<float>> value;
+    };
+
+    static constexpr std::size_t kBudgetBytes = std::size_t(64) << 20;
+
+    std::mutex _mutex;
+    std::list<Entry> _entries;
+    std::size_t _bytes = 0;
+};
 
 ApertureExtras
 makeApertureExtras(const BokehShapeParams& shape,
@@ -515,28 +618,34 @@ makeApertureExtras(const BokehShapeParams& shape,
     p.softness = 0.;
     p.rotation = 0.;
     p.imageStrength = 0.;
+    extras.frame.width = size;
+    extras.frame.height = size;
+    ApertureTransmissionCache& cache = ApertureTransmissionCache::global();
+    const ApertureTransmissionKey key = apertureTransmissionKey(p, size);
+    extras.transmission = cache.find(key);
+    if (extras.transmission) {
+        return extras;
+    }
     Optics::ApertureParams clear = p;
     clear.gratingStrength = 0.;
     clear.scratchesStrength = 0.;
     clear.dustStrength = 0.;
     clear.irisSize = 1.;
     clear.irisSoftness = 0.;
-    extras.frame.width = size;
-    extras.frame.height = size;
     const std::size_t n = (std::size_t)size * size;
     std::vector<float> masked(n, 0.f);
     std::vector<float> open(n, 0.f);
     const Optics::ApertureImage noImage;
     if (!Optics::rasteriseApertureRows(Optics::buildApertureTables(p, extras.frame, 0, 0), noImage, 0, size, masked.data(), (std::size_t)size)
         || !Optics::rasteriseApertureRows(Optics::buildApertureTables(clear, extras.frame, 0, 0), noImage, 0, size, open.data(), (std::size_t)size)) {
-        extras.transmission.clear();
-
         return extras;
     }
-    extras.transmission.resize(n);
+    std::shared_ptr<std::vector<float>> transmission = std::make_shared<std::vector<float>>(n);
     for (std::size_t i = 0; i < n; ++i) {
-        extras.transmission[i] = (open[i] > kApertureCoverFloor) ? std::min(1.f, std::max(0.f, masked[i] / open[i])) : 1.f;
+        (*transmission)[i] = (open[i] > kApertureCoverFloor) ? std::min(1.f, std::max(0.f, masked[i] / open[i])) : 1.f;
     }
+    extras.transmission = transmission;
+    cache.insert(key, extras.transmission);
 
     return extras;
 }

@@ -49,6 +49,8 @@
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
 
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -63,6 +65,8 @@
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
+#include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -1164,6 +1168,144 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForMoonRay)
     EXPECT_FALSE(bool(sourceOf(gridVolume, "emission_color")));
     EXPECT_FLOAT_EQ(2.f, inputOf<float>(gridVolume, "emission_intensity"));
     expectNear(PXR_NS::GfVec3f(0.1f, 0.2f, 0.3f), inputOf<PXR_NS::GfVec3f>(gridVolume, "emission_color"), "emission colour");
+}
+
+namespace {
+
+typedef std::array<double, 9> Matrix3;
+
+Matrix3
+invert(const Matrix3& m)
+{
+    const double c0 = m[4] * m[8] - m[5] * m[7];
+    const double c1 = m[5] * m[6] - m[3] * m[8];
+    const double c2 = m[3] * m[7] - m[4] * m[6];
+    const double det = m[0] * c0 + m[1] * c1 + m[2] * c2;
+    const Matrix3 result = { { c0 / det, (m[2] * m[7] - m[1] * m[8]) / det, (m[1] * m[5] - m[2] * m[4]) / det,
+                               c1 / det, (m[0] * m[8] - m[2] * m[6]) / det, (m[2] * m[3] - m[0] * m[5]) / det,
+                               c2 / det, (m[1] * m[6] - m[0] * m[7]) / det, (m[0] * m[4] - m[1] * m[3]) / det } };
+
+    return result;
+}
+
+// Linear Rec.709 to CIE XYZ D65.
+const Matrix3 kRec709ToXYZ = { { 0.4123907992659595, 0.3575843393838780, 0.1804807884018343,
+                                 0.2126390058715104, 0.7151686787677559, 0.0721923153607337,
+                                 0.0193308187155918, 0.1191947797946259, 0.9505321522496608 } };
+
+// The project's XYZ to working-space matrix, with the working space switched to workingSpace
+// first when it is not null.
+Matrix3
+xyzToWorking(const char* workingSpace)
+{
+    const ProjectPtr project = appPTR->getTopLevelInstance()->getProject();
+    if (workingSpace) {
+        KnobChoicePtr knobChoice = project->getKnobByNameAndType<KnobChoice>("workingSpace");
+        EXPECT_TRUE(bool(knobChoice));
+        if (knobChoice) {
+            knobChoice->setValueFromID(workingSpace, 0);
+        }
+        EXPECT_EQ(std::string(workingSpace), project->getWorkingColorSpace());
+    }
+    double m[9];
+    EXPECT_TRUE(project->getColorManagement()->getWorkingToXYZ(m));
+    const Matrix3 workingToXYZ = { { m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8] } };
+
+    return invert(workingToXYZ);
+}
+
+PXR_NS::GfVec3f
+blackbodyInWorking(const Matrix3& xyzToWorkingMatrix,
+                   double kelvin)
+{
+    const USDVolumeMaterial::RampColor rec709 = USDVolumeMaterial::getBlackbodyEmission(kelvin);
+    double xyz[3];
+    for (int r = 0; r < 3; ++r) {
+        xyz[r] = kRec709ToXYZ[3 * r] * rec709[0] + kRec709ToXYZ[3 * r + 1] * rec709[1] + kRec709ToXYZ[3 * r + 2] * rec709[2];
+    }
+    float out[3];
+    for (int r = 0; r < 3; ++r) {
+        out[r] = (float)(xyzToWorkingMatrix[3 * r] * xyz[0] + xyzToWorkingMatrix[3 * r + 1] * xyz[1] + xyzToWorkingMatrix[3 * r + 2] * xyz[2]);
+    }
+
+    return PXR_NS::GfVec3f(out[0], out[1], out[2]);
+}
+
+} // namespace
+
+class USDVolumeMaterialBlackbodySpaceTest
+    : public USDVolumeMaterialTest {
+protected:
+    NodePtr blackbodyMaterial()
+    {
+        NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+        EXPECT_NE(material, nullptr);
+        knob<KnobChoice>(material, kUSDVolumeMaterialParamEmissionMode)->setValue((int)eUSDVolumeMaterialEmissionModeBlackbody);
+        setString(material, kUSDVolumeMaterialParamTemperatureField, "heat");
+        setDouble(material, kUSDVolumeMaterialParamKelvinMin, 1000.);
+        setDouble(material, kUSDVolumeMaterialParamKelvinMax, 6500.);
+
+        return material;
+    }
+
+    void expectMoonRayRamp(const char* workingSpace)
+    {
+        const Matrix3 toWorking = xyzToWorking(workingSpace);
+        NodePtr material = blackbodyMaterial();
+        PXR_NS::UsdStageRefPtr stage;
+        PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+        ASSERT_TRUE(bool(shadeMaterial));
+        const PXR_NS::UsdShadeShader table = childShader(stage, shadeMaterial, kUSDVolumeMaterialMoonRayBlackbody);
+        const PXR_NS::VtVec3fArray colors = inputOf<PXR_NS::VtVec3fArray>(table, "colors");
+        const int stops = USDVolumeMaterial::kMoonRayBlackbodyStops;
+        ASSERT_EQ((std::size_t)stops, colors.size());
+        for (int i = 0; i < stops; ++i) {
+            const double kelvin = 1000. + (6500. - 1000.) * double(i) / (stops - 1);
+            const PXR_NS::GfVec3f expected = blackbodyInWorking(toWorking, kelvin);
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(expected[c], colors[i][c], 1e-4 * (std::max)(1.f, std::fabs(expected[c]))) << kelvin << " K channel " << c;
+            }
+        }
+    }
+
+    void expectStormRows(const char* workingSpace)
+    {
+        const Matrix3 toWorking = xyzToWorking(workingSpace);
+        NodePtr material = blackbodyMaterial();
+        PXR_NS::UsdStageRefPtr stage;
+        PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+        ASSERT_TRUE(bool(shadeMaterial));
+        const PXR_NS::UsdShadeShader storm = volumeShaderOf(shadeMaterial, kStormContext);
+        ASSERT_TRUE(bool(storm));
+        const char* const names[3] = { "blackbodyXyzToWorkingR", "blackbodyXyzToWorkingG", "blackbodyXyzToWorkingB" };
+        for (int r = 0; r < 3; ++r) {
+            ASSERT_TRUE(bool(storm.GetInput(PXR_NS::TfToken(names[r])))) << names[r];
+            const PXR_NS::GfVec3f row = inputOf<PXR_NS::GfVec3f>(storm, names[r]);
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(toWorking[3 * r + c], row[c], 1e-4 * (std::max)(1., std::fabs(toWorking[3 * r + c]))) << names[r] << " component " << c;
+            }
+        }
+    }
+};
+
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheMoonRayRampIsInTheDefaultWorkingSpace)
+{
+    expectMoonRayRamp(nullptr);
+}
+
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheMoonRayRampIsInLinearRec709WhenTheProjectIsSwitched)
+{
+    expectMoonRayRamp("Linear Rec.709 (sRGB)");
+}
+
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheStormInputsAreTheXyzToWorkingRowsInTheDefaultWorkingSpace)
+{
+    expectStormRows(nullptr);
+}
+
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheStormInputsAreTheXyzToWorkingRowsInLinearRec709WhenTheProjectIsSwitched)
+{
+    expectStormRows("Linear Rec.709 (sRGB)");
 }
 
 // A second and a scatter emission join the primary one in a sum of colours that Cycles takes as

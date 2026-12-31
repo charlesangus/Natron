@@ -45,6 +45,9 @@ GRID_HALF = 4.0
 GRID_CELLS = 8
 CAMERA_POSITION = (0.0, 3.0, 9.0)
 CONSTANT_DISPLACEMENT = 1.0
+# The headlight meets the grid at the camera's 18 degree elevation, so it lights the surface by about
+# a third of its albedo, which leaves the material's 0.18 default below LIT_MIN on the viewer.
+DIFFUSE = 0.8
 HEIGHT_TEXTURE_SIZE = 32
 LIT_MIN = 40
 # Pixels, sampled every second pixel, that must differ between two states for the image to count
@@ -268,6 +271,7 @@ try:
         section("graph")
         read = make("USDRead", 0, 0)
         material = make("USDPreviewSurface", 200, 0)
+        material.getParam("diffuseColor").set(DIFFUSE, DIFFUSE, DIFFUSE, 1.0)
         assign = make("USDAssignMaterial", 0, 100)
         settings = make("USDRenderSettings", 0, 200)
         render = make("USDRender", 0, 300)

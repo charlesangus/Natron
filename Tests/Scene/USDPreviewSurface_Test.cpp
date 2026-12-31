@@ -386,7 +386,10 @@ TEST_F(USDPreviewSurfaceTest, ZeroUntexturedDisplacementAuthorsNoDisplacementOut
     ASSERT_TRUE(bool(stage));
     const PXR_NS::UsdShadeMaterial shadeMaterial(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1")));
     ASSERT_TRUE(bool(shadeMaterial));
-    EXPECT_FALSE(bool(shadeMaterial.GetDisplacementOutput()));
+    // The Material schema declares outputs:displacement, so the output always exists; only an authored opinion counts.
+    const PXR_NS::UsdShadeOutput output = shadeMaterial.GetDisplacementOutput();
+    EXPECT_FALSE(output && output.GetAttr().IsAuthored());
+    EXPECT_FALSE(bool(shadeMaterial.ComputeDisplacementSource()));
 }
 
 TEST_F(USDPreviewSurfaceTest, ANonZeroDisplacementConnectsTheMaterialDisplacementOutput)
@@ -415,7 +418,7 @@ TEST_F(USDPreviewSurfaceTest, ADisplacementTextureFeedsTheDisplacementInputAndCo
     ASSERT_TRUE(bool(stage));
     const PXR_NS::UsdShadeMaterial shadeMaterial(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1")));
     ASSERT_TRUE(bool(shadeMaterial));
-    EXPECT_TRUE(bool(shadeMaterial.GetDisplacementOutput()));
+    EXPECT_TRUE(shadeMaterial.GetDisplacementOutput().HasConnectedSource());
     EXPECT_TRUE(bool(shadeMaterial.ComputeDisplacementSource()));
 
     const PXR_NS::UsdShadeShader surface = shadeMaterial.ComputeSurfaceSource();

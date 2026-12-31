@@ -100,6 +100,7 @@ set(_natron_heavy_suites
     NatronUtilityRasterPart2
     NatronUtilityRasterPart3
     NatronUtilityRasterPart4
+    NatronUtilityRasterPart6
     NatronUtilityRender
     NatronUtilitySubdivRender
     Operators/RotoPaintDirectCompositeTest
@@ -141,6 +142,7 @@ set(_natron_heavy_suites
     USDRenderMoonRayMaterialSettingsTest
     USDRenderMoonRayMtlxSurfacesTest
     USDRenderMoonRayTest
+    USDRenderNodeTest
     USDRenderStormTest
     USDTexturePaintPart1
     USDTexturePaintPart2

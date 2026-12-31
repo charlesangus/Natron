@@ -1219,6 +1219,132 @@ struct SceneViewportRenderer::BudgetBoxesStamp {
     unsigned long long heldCount = 0;
 };
 
+namespace {
+/**
+ * With NATRON_BUDGET_PROFILE=1: GL timestamp pairs around the viewer's draws. A pair is read back
+ * from a later span on the same context once the GPU has passed it, so nothing waits on the GPU.
+ **/
+class GpuSpanTimer {
+public:
+    using Sink = std::function<void(const char*, double)>;
+
+    explicit GpuSpanTimer(Sink sink)
+        : _sink(std::move(sink))
+    {
+    }
+
+    class Scope {
+    public:
+        Scope(GpuSpanTimer* timer,
+              const char* name)
+            : _timer(timer && available() ? timer : nullptr)
+            , _name(name)
+        {
+            if (_timer) {
+                _context = QOpenGLContext::currentContext();
+                _timer->collect(_context);
+                _first = _timer->acquire(_context);
+                _second = _timer->acquire(_context);
+                glQueryCounter(_first, GL_TIMESTAMP);
+            }
+        }
+
+        ~Scope()
+        {
+            if (_timer) {
+                glQueryCounter(_second, GL_TIMESTAMP);
+                _timer->submit(_context, _name, _first, _second);
+            }
+        }
+
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+    private:
+        static bool available()
+        {
+            return glGenQueries && glQueryCounter && glGetQueryObjectuiv && glGetQueryObjectui64v;
+        }
+
+        GpuSpanTimer* _timer;
+        const char* _name;
+        const void* _context = nullptr;
+        GLuint _first = 0;
+        GLuint _second = 0;
+    };
+
+private:
+    struct Pending {
+        const void* context;
+        const char* name;
+        GLuint first;
+        GLuint second;
+    };
+
+    GLuint acquire(const void* context)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            std::vector<GLuint>& spare = _free[context];
+            if (!spare.empty()) {
+                const GLuint id = spare.back();
+                spare.pop_back();
+
+                return id;
+            }
+        }
+        GLuint id = 0;
+        glGenQueries(1, &id);
+
+        return id;
+    }
+
+    void submit(const void* context,
+                const char* name,
+                GLuint first,
+                GLuint second)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _pending.push_back(Pending { context, name, first, second });
+    }
+
+    void collect(const void* context)
+    {
+        std::vector<std::pair<const char*, double>> done;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            for (std::size_t i = 0; i < _pending.size();) {
+                const Pending& pending = _pending[i];
+                GLuint ready = 0;
+                if (pending.context != context) {
+                    ++i;
+                    continue;
+                }
+                glGetQueryObjectuiv(pending.second, GL_QUERY_RESULT_AVAILABLE, &ready);
+                if (!ready) {
+                    break;
+                }
+                GLuint64 begin = 0, end = 0;
+                glGetQueryObjectui64v(pending.first, GL_QUERY_RESULT, &begin);
+                glGetQueryObjectui64v(pending.second, GL_QUERY_RESULT, &end);
+                done.emplace_back(pending.name, double(end - begin) * 1e-6);
+                _free[context].push_back(pending.first);
+                _free[context].push_back(pending.second);
+                _pending.erase(_pending.begin() + std::ptrdiff_t(i));
+            }
+        }
+        for (const std::pair<const char*, double>& span : done) {
+            _sink(span.first, span.second);
+        }
+    }
+
+    Sink _sink;
+    std::mutex _mutex;
+    std::vector<Pending> _pending;
+    std::map<const void*, std::vector<GLuint>> _free;
+};
+}
+
 struct SceneViewportRenderer::Implementation {
     // The viewer lock: held while sync edits the stage, and while anything reads the stage or
     // touches the engine (whose stage scene index queues the stage's change notices without a
@@ -1866,14 +1992,22 @@ struct SceneViewportRenderer::Implementation {
     bool stageNoticesRegistered = false;
     UVStageWatcher uvStageWatcher;
     const std::unique_ptr<SceneDrawTiming> drawTiming { SceneDrawTiming::enabledByEnvironment() ? new SceneDrawTiming : nullptr };
+    // NATRON_BUDGET_PROFILE=1 keeps the spans and the GPU times without the draw state records.
+    const bool profiling { SceneDrawTiming::profileEnabled() || SceneDrawTiming::enabledByEnvironment() };
+    GpuSpanTimer gpuTimer { [this](const char* name, double ms) { noteSpan(name, ms); } };
 
-    // With drawTiming alone: from construction to destruction goes to the named span, in the
+    GpuSpanTimer* gpuSpanTimer()
+    {
+        return SceneDrawTiming::profileEnabled() ? &gpuTimer : nullptr;
+    }
+
+    // With profiling alone: from construction to destruction goes to the named span, in the
     // budget stats and the open timing record.
     class Span {
     public:
         Span(Implementation* imp,
              const char* name)
-            : _imp(imp->drawTiming ? imp : nullptr)
+            : _imp(imp->profiling ? imp : nullptr)
             , _name(name)
             , _start(_imp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point())
         {
@@ -1898,7 +2032,9 @@ struct SceneViewportRenderer::Implementation {
     void noteSpan(const char* name,
                   double ms)
     {
-        drawTiming->addSpan(name, ms);
+        if (drawTiming) {
+            drawTiming->addSpan(name, ms);
+        }
         std::lock_guard<std::mutex> lock(budgetMutex);
         SceneViewportRenderer::BudgetStats::Span& span = budgetStats.spans[name];
         span.lastMs = ms;
@@ -2401,7 +2537,7 @@ struct SceneViewportRenderer::Implementation {
     {
         freeCamera.azimuth = 35.;
         freeCamera.elevation = 25.;
-        if (drawTiming) {
+        if (profiling) {
             geoSceneIndex->setTimingCallback([this](const char* phase, double ms) {
                 noteSpan(phase, ms);
             });
@@ -6136,7 +6272,7 @@ struct SceneViewportRenderer::Implementation {
             budgetStats.firstFrameMs = -1.;
             budgetStats.stopToFrameMs = -1.;
         }
-        if (drawTiming) {
+        if (profiling) {
             if (stopToSolveMs >= 0.) {
                 noteSpan("budgetStopToSolve", stopToSolveMs);
             }
@@ -6181,7 +6317,7 @@ struct SceneViewportRenderer::Implementation {
             budgetStats.stopToFrameMs = stopToFrameMs;
             budgetStats.stopToFrameFrames = budgetFramesRendered - frameCameraFrames;
         }
-        if (drawTiming) {
+        if (profiling) {
             noteSpan("budgetFirstFrame", firstFrameMs);
             if (stopToFrameMs >= 0.) {
                 noteSpan("budgetStopToFrame", stopToFrameMs);
@@ -7070,6 +7206,7 @@ struct SceneViewportRenderer::Implementation {
                          int height,
                          const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes)
     {
+        const GpuSpanTimer::Scope gpu(gpuSpanTimer(), "gpuBudgetBoxes");
         drawnBudgetBoxes.reset();
         unsigned long long boxesShown = 0, instancesShown = 0, markersShown = 0;
         const int mode = budgetBoxes;
@@ -7291,6 +7428,7 @@ struct SceneViewportRenderer::Implementation {
                          bool standIn,
                          const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes = nullptr)
     {
+        const GpuSpanTimer::Scope gpuOverlay(gpuSpanTimer(), "gpuOverlayPass");
         drawnGuides.clear();
         boxesDrawn = 0;
         markersDrawn = 0;
@@ -8512,6 +8650,15 @@ SceneViewportRenderer::getBudgetStats() const
     stats.solvesDiscarded = solvesDiscarded;
     stats.solveMs = solved ? solved->solveMs : 0.;
     stats.boxesMs = solved ? solved->boxesMs : 0.;
+    if (SceneDrawTiming::profileEnabled()) {
+        for (const std::pair<const std::string, SceneDrawTiming::ProfileSpan>& shared : SceneDrawTiming::profileSpans()) {
+            BudgetStats::Span& span = stats.spans[shared.first];
+            span.lastMs = shared.second.lastMs;
+            span.maxMs = shared.second.maxMs;
+            span.totalMs = shared.second.totalMs;
+            span.count = shared.second.count;
+        }
+    }
 
     return stats;
 }
@@ -8858,7 +9005,10 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
                 StormTextureBudget::sampleFreeVideoMemory();
             }
             const quint64 executeStart = Implementation::steadyNs();
-            _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
+            {
+                const GpuSpanTimer::Scope gpu(_imp->gpuSpanTimer(), "gpuHydraRender");
+                _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
+            }
             _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
             converged = _imp->engine->IsConverged();
             // The first render is what puts the stage's lights into Hydra, and so into the filter.
@@ -11248,6 +11398,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
                     StormTextureBudget::sampleFreeVideoMemory();
                 }
                 const quint64 executeStart = Implementation::steadyNs();
+                const GpuSpanTimer::Scope gpu(_imp->gpuSpanTimer(), "gpuHydraRender");
                 _imp->engine->Render(stage->GetPseudoRoot(), params);
                 _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
             } catch (const std::exception& e) {

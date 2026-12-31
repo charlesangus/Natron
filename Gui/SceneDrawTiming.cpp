@@ -196,6 +196,43 @@ SceneDrawTiming::enabledByEnvironment()
     return value && (std::strcmp(value, "1") == 0);
 }
 
+bool
+SceneDrawTiming::profileEnabled()
+{
+    static const bool enabled = []() {
+        const char* value = std::getenv("NATRON_BUDGET_PROFILE");
+
+        return value && (std::strcmp(value, "1") == 0);
+    }();
+
+    return enabled;
+}
+
+namespace {
+std::mutex s_profileMutex;
+std::map<std::string, SceneDrawTiming::ProfileSpan> s_profileSpans;
+}
+
+void
+SceneDrawTiming::noteProfileSpan(const char* name,
+                                 double ms)
+{
+    std::lock_guard<std::mutex> lock(s_profileMutex);
+    ProfileSpan& span = s_profileSpans[name];
+    span.lastMs = ms;
+    span.maxMs = (std::max)(span.maxMs, ms);
+    span.totalMs += ms;
+    ++span.count;
+}
+
+std::map<std::string, SceneDrawTiming::ProfileSpan>
+SceneDrawTiming::profileSpans()
+{
+    std::lock_guard<std::mutex> lock(s_profileMutex);
+
+    return s_profileSpans;
+}
+
 struct SceneDrawTiming::TraceResult {
     bool threadFound = false;
     std::map<std::string, double> stagesMs;

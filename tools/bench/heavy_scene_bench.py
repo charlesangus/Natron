@@ -12,6 +12,8 @@
         BENCH_BUDGET_STOPS      camera stops the budget_orbit action makes (default 10)
         BENCH_BUDGET_ORBIT_S    seconds of orbit before each stop of budget_orbit (default 2)
         BENCH_BUDGET_APPLY_S    seconds budget_orbit waits for a stop's budget to reach the screen (default 60)
+        BENCH_BUDGET_LIMIT      comma separated polygon limits budget_orbit runs in turn, setting each on the Viewer (default the Viewer's)
+        NATRON_BUDGET_PROFILE   1 makes the viewer keep the spans and GPU times budget_orbit records per stop
         BENCH_PASS_THROUGH_NUDGE_S  seconds pass_through_component and pass_through_load_component drag
                          the camera after each step's call (default 3)
         BENCH_ROUND7_TOGGLE_ROW  the row pass_through_load_component hides and shows again (default the
@@ -2035,6 +2037,9 @@ try:
             m.values["%s_settled_ms" % tag] = p["settled_ms"]
         heartbeat.start()
 
+    BUDGET_ORBIT_KEYS = ("budget_stops", "budget_stop_stall_ms", "budget_stop_worst_frame_ms", "budget_stops_applied",
+                         "budget_orbit_fps", "budget_frame_split", "budget_orbit_spans", "budget_stop_spans_max_ms")
+
     def action_budget_orbit(m):
         """The polygon budget at its defaults under use: orbit, let go, wait for the budget the camera stop
         asks for to reach the screen, BENCH_BUDGET_STOPS times. Per stop it records the main thread's longest
@@ -2046,7 +2051,15 @@ try:
         if mode is not None:
             mode.setValue(0)
         try:
-            yield from budget_orbit_body(m)
+            limits = [int(float(x)) for x in os.environ.get("BENCH_BUDGET_LIMIT", "").split(",") if x.strip()] or [0]
+            runs = []
+            for limit in limits:
+                yield from budget_orbit_body(m, limit)
+                if m.not_applicable:
+                    break
+                runs.append({"limit": limit or m.values.get("budget_limit"), **{key: m.values.get(key) for key in BUDGET_ORBIT_KEYS}})
+            if len(runs) > 1:
+                m.values["budget_limit_runs"] = runs
         finally:
             if mode is not None and previous is not None:
                 mode.setValue(previous)
@@ -2055,7 +2068,7 @@ try:
         value = prop("natronSceneBudget")
         return dict(value) if value else {}
 
-    def budget_orbit_body(m):
+    def budget_orbit_body(m, wanted_limit):
         navigation = NatronEngine.natron.getSettings().getParam("viewer3DNavigation")
         require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
         v = view()
@@ -2070,6 +2083,12 @@ try:
         if not first.get("on"):
             m.not_applicable = "the Viewer's polygon budget is off"
             return
+        if wanted_limit > 0:
+            limit_knob = viewer.getParam("polygonLimit")
+            require(limit_knob is not None, "the Viewer has a polygonLimit parameter")
+            limit_knob.setValue(wanted_limit)
+            ok = yield ("until", lambda: int(budget_state().get("limit", 0)) == wanted_limit and budget_settled(), TIMEOUT_S)
+            check(ok, "budget_orbit: the polygon limit %d reached the viewer and its budget settled" % wanted_limit)
         stops_wanted = max(1, int(os.environ.get("BENCH_BUDGET_STOPS", "10")))
         segment_s = float(os.environ.get("BENCH_BUDGET_ORBIT_S", "2"))
         apply_limit_s = float(os.environ.get("BENCH_BUDGET_APPLY_S", "60"))
@@ -2087,11 +2106,13 @@ try:
         stops = []
         orbit_frames = 0
         orbit_time = 0.0
+        orbit_totals = {}
         step = 0
         try:
             for stop in range(stops_wanted):
                 requested_before = int(budget_state().get("requested", 0))
                 presented = int(prop("natronScenePresentedFrames", 0) or 0)
+                spans_start = budget_spans()
                 started = time.time()
                 mouse(QEvent.MouseButtonPress, centre, Qt.LeftButton, Qt.LeftButton)
                 while time.time() < started + segment_s:
@@ -2105,6 +2126,12 @@ try:
                 now_presented = int(prop("natronScenePresentedFrames", 0) or 0)
                 orbit_frames += now_presented - presented
                 presented = now_presented
+                spans_released = budget_spans()
+                orbit_spans = span_deltas(spans_start, spans_released)
+                for name, value in orbit_spans.items():
+                    total = orbit_totals.setdefault(name, {"count": 0, "total_ms": 0.0})
+                    total["count"] += value["count"]
+                    total["total_ms"] += value["total_ms"]
 
                 heartbeat.start()
                 last = time.perf_counter()
@@ -2143,7 +2170,11 @@ try:
                 m.stall_floor_ms = max(m.stall_floor_ms, stall)
                 check(applied, "budget_orbit: stop %d: the budget reached the screen" % stop)
                 state = budget_state()
-                stops.append({"stop": stop, "applied": applied, "applied_ms": applied_ms, "stall_ms": round(stall, 1),
+                stop_spans = span_deltas(spans_released, budget_spans())
+                stops.append({"stop": stop, "applied": applied,
+                              "orbit_spans": orbit_spans, "stop_spans": stop_spans,
+                              "published_ms": {key: state.get(key) for key in ("countMs", "countReadMs", "solveMs", "boxesMs", "applyMs", "stopToSolveMs",
+                                                                                "requestToSolveMs", "solveToApplyMs", "firstFrameMs", "stopToFrameMs")}, "applied_ms": applied_ms, "stall_ms": round(stall, 1),
                               "worst_frame_ms": round(worst, 1), "frames": frames,
                               "counted": int(state.get("counted", 0)), "drawn": int(state.get("drawn", 0)),
                               "demoted": int(state.get("demoted", 0)), "culled": int(state.get("culled", 0)),
@@ -2161,6 +2192,26 @@ try:
         m.values["budget_orbit_s"] = round(orbit_time, 2)
         m.values["budget_orbit_frames"] = orbit_frames
         m.values["budget_orbit_fps"] = round(orbit_frames / orbit_time, 1) if orbit_time > 0 else None
+        # Per presented frame of the orbits, in ms: the GPU time of Hydra's draws (the instanced
+        # geometry), of the budget boxes and of the whole overlay pass, and what is left of the frame time.
+        # Empty without NATRON_BUDGET_PROFILE=1. The GPU times are of spans read back a frame later, so
+        # the last span of a segment can fall in the next one.
+        if orbit_frames > 0 and orbit_time > 0:
+            frame_ms = orbit_time / orbit_frames * 1000.0
+            split = {"frame_ms": round(frame_ms, 2)}
+            for name, key in (("gpuHydraRender", "instanced_draws_ms"), ("gpuBudgetBoxes", "budget_box_draws_ms"),
+                              ("gpuOverlayPass", "overlay_pass_ms")):
+                if name in orbit_totals:
+                    split[key] = round(orbit_totals[name]["total_ms"] / orbit_frames, 2)
+            if "instanced_draws_ms" in split:
+                split["rest_ms"] = round(frame_ms - split["instanced_draws_ms"] - split.get("overlay_pass_ms", split.get("budget_box_draws_ms", 0.0)), 2)
+            m.values["budget_frame_split"] = split
+        m.values["budget_orbit_spans"] = {name: {"count": v["count"], "total_ms": round(v["total_ms"], 2)} for name, v in orbit_totals.items()}
+        m.values["budget_stop_spans_max_ms"] = {}
+        for stop_record in stops:
+            for name, value in stop_record["stop_spans"].items():
+                kept = m.values["budget_stop_spans_max_ms"]
+                kept[name] = max(kept.get(name, 0.0), value["total_ms"])
         heartbeat.start()
 
     def viewport_image(file_name, area):

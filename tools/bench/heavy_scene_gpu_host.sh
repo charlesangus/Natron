@@ -49,6 +49,9 @@
 #             BENCH_PICK_LIMIT_S is raised for it (default 3600).
 #   polybudget  budget_orbit (the polygon budget at its defaults under an orbit, ten stops) on the loaded
 #             city and on Island under its RAM guard, with NATRON_DRAW_STATE_TIMING=1.
+#             POLYBUDGET_DRAW_TIMING=0 leaves NATRON_DRAW_STATE_TIMING off, POLYBUDGET_TAG is appended to the
+#             two labels (ONLY_LABELS then names them with it); the environment's BENCH_BUDGET_LIMIT
+#             (comma separated), BENCH_BUDGET_STOPS and NATRON_BUDGET_PROFILE reach the bench.
 #   fixtures Only makes the fixtures; needs neither a display nor an AppImage.
 #
 # A scenario that outlasts its limit gets a timed_out record and ends its process, so the run moves
@@ -693,13 +696,13 @@ budget_runs() {
 }
 
 polybudget_runs() {
-    local reason
-    launch polybudget-city city "$CITY" populate_full,load_all,budget_orbit BENCH_LOAD_ALL=1 NATRON_DRAW_STATE_TIMING=1
+    local reason tag="${POLYBUDGET_TAG:-}" timing="${POLYBUDGET_DRAW_TIMING:-1}"
+    launch "polybudget-city$tag" city "$CITY" populate_full,load_all,budget_orbit BENCH_LOAD_ALL=1 NATRON_DRAW_STATE_TIMING="$timing"
     reason="$(island_unfit)"
     if [ -z "$reason" ]; then
-        launch polybudget-island scene "$ISLAND" populate_full,load_all,budget_orbit BENCH_LOAD_ALL=1 BENCH_PICK_LIMIT_S="${BENCH_PICK_LIMIT_S:-3600}" NATRON_DRAW_STATE_TIMING=1
+        launch "polybudget-island$tag" scene "$ISLAND" populate_full,load_all,budget_orbit BENCH_LOAD_ALL=1 BENCH_PICK_LIMIT_S="${BENCH_PICK_LIMIT_S:-3600}" NATRON_DRAW_STATE_TIMING="$timing"
     else
-        record_skip polybudget-island "$reason"
+        record_skip "polybudget-island$tag" "$reason"
     fi
 }
 

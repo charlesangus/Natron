@@ -580,6 +580,12 @@ public:
      **/
     void refreshDisplayTransform();
 
+    /**
+     * @brief QScreen::name() of the screen the viewer's window is on, whose monitor profile the
+     * viewer node applies; empty before the viewer is first shown.
+     **/
+    QString getMonitorScreenName() const;
+
     bool isWipeHandleVisible() const;
 
     void setZoomOrPannedSinceLastFit(bool enabled);
@@ -678,6 +684,9 @@ Q_SIGNALS:
 
     void selectionCleared();
 
+    // The viewer moved to another screen, or that screen's monitor profile changed.
+    void monitorProfileChanged();
+
 private:
     /**
      *@brief The paint function. That's where all the drawing is done.
@@ -694,6 +703,11 @@ private:
     virtual void leaveEvent(QEvent* e) OVERRIDE FINAL;
     virtual void tabletEvent(QTabletEvent* e) OVERRIDE FINAL;
     virtual bool event(QEvent* e) OVERRIDE FINAL;
+
+    // Follows the screen of the window the viewer is in now.
+    void followMonitorWindow();
+    // Hands the viewer node the monitor tail of its screen.
+    void applyMonitorProfile();
 
     /**
      * @brief Points the colour space inset at the first ColorWarp, in overlay order, whose Show 3D

@@ -256,6 +256,17 @@ public:
                                             std::string* error) const;
 
     /**
+     * @brief For values already encoded for \p display and \p view: \p tail alone, after the
+     * conversion from the view's colour space to CIE XYZ D65. A null \p tail gives
+     * getNoOpDisplayProcessor(). When the tail cannot be applied, for the reasons the other
+     * overload gives, getNoOpDisplayProcessor() is returned and \p error says why. Never null.
+     **/
+    DisplayProcessorPtr getDisplayEncodedProcessor(const std::string& display,
+                                                   const std::string& view,
+                                                   const DisplayTail::Ptr& tail,
+                                                   std::string* error) const;
+
+    /**
      * @brief How many display processors with a tail are cached, at most kDisplayTailCacheCapacity.
      **/
     std::size_t getDisplayTailCacheSize() const;
@@ -366,6 +377,10 @@ private:
                                                    const std::string& view,
                                                    const std::string& look,
                                                    std::string* error) const;
+    // Needs _mutex held; moves a hit to the front.
+    DisplayProcessorPtr findTailed(const std::string& key) const;
+    // Caches \p processor unless the config changed since \p source; returns the one to use.
+    DisplayProcessorPtr storeTailed(const DisplaySource& source, const std::string& key, const DisplayProcessorPtr& processor) const;
     void rebuildPickingProcessors();
     void rebuildWorkingColorimetry();
 

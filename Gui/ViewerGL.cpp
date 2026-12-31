@@ -91,6 +91,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/InfoViewerWidget.h"
 #include "Gui/KnobGuiParametric.h"
 #include "Gui/Menu.h"
+#include "Gui/MonitorProfileManager.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
@@ -172,6 +173,11 @@ ViewerGL::ViewerGL(ViewerTab* parent,
     populateMenu();
 
     QObject::connect( appPTR, SIGNAL(checkerboardSettingsChanged()), this, SLOT(onCheckerboardSettingsChanged()) );
+    QObject::connect(MonitorProfileManager::instance(), &MonitorProfileManager::monitorProfileChanged, this, [this](const QString& screenName) {
+        if (screenName == _imp->monitorScreenName) {
+            applyMonitorProfile();
+        }
+    });
 
 #ifdef NATRON_HAVE_GPU
     _imp->handoff.reset(new ViewerHandoff(appPTR->getGpuContext()));
@@ -2119,7 +2125,10 @@ ViewerGL::prepareHandoffAhead()
     AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
     ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
-    if ((processFormat == ViewerHandoffFormat::Bgra8) && node && node->isViewerProcessDisplayEncoded() && node->isViewerProcessApplied(0)) {
+    const ProjectColorManagement::DisplayTail::Ptr tail = node ? node->getMonitorTail() : ProjectColorManagement::DisplayTail::Ptr();
+    const std::string tailKey = tail ? tail->key().toHex().toStdString() : std::string();
+    const bool displayEncoded = node && node->isViewerProcessDisplayEncoded() && node->isViewerProcessApplied(0);
+    if ((processFormat == ViewerHandoffFormat::Bgra8) && displayEncoded && !tail) {
         const ProjectColorManagement::DisplayProcessorPtr noOp = ProjectColorManagement::getNoOpDisplayProcessor();
         key = "noop\n" + noOp->cacheID;
         processor = [noOp]() {
@@ -2131,9 +2140,13 @@ ViewerGL::prepareHandoffAhead()
         const std::string working = project->getWorkingColorSpace();
         // Held by the request so that a later config cannot reuse the address the key names while it is the last one.
         const OCIO_NAMESPACE::ConstConfigRcPtr config = colorManagement->getConfig();
-        key = std::to_string(reinterpret_cast<std::uintptr_t>(config.get())) + '\n' + working + '\n' + display + '\n' + view + '\n' + look;
-        processor = [colorManagement, config, working, display, view, look]() {
-            return colorManagement->getDisplayProcessor(working, display, view, look);
+        key = std::to_string(reinterpret_cast<std::uintptr_t>(config.get())) + '\n' + (displayEncoded ? std::string("encoded") : working) + '\n' + display + '\n' + view + '\n' + look + '\n' + tailKey;
+        processor = [colorManagement, config, working, display, view, look, tail, displayEncoded]() {
+            if (displayEncoded) {
+                return colorManagement->getDisplayEncodedProcessor(display, view, tail, nullptr);
+            }
+
+            return colorManagement->getDisplayProcessor(working, display, view, look, tail, nullptr);
         };
     }
     handoff->precompile(key, processFormat, processor);
@@ -4120,8 +4133,50 @@ ViewerGL::event(QEvent* e)
     if (((type == QEvent::Show) || (type == QEvent::Hide)) && _imp && _imp->colorSpaceView) {
         _imp->colorSpaceView->onWidgetVisibilityChanged();
     }
+    // A pane dragged out to a floating window or docked back changes the window, without a Show
+    // when it stays visible.
+    if (((type == QEvent::Show) || (type == QEvent::ParentChange)) && _imp && isVisible()) {
+        followMonitorWindow();
+    }
 
     return handled;
+}
+
+void
+ViewerGL::followMonitorWindow()
+{
+    QWindow* handle = window() ? window()->windowHandle() : nullptr;
+    if (handle != _imp->monitorWindow.data()) {
+        QObject::disconnect(_imp->monitorScreenConnection);
+        _imp->monitorWindow = handle;
+        if (handle) {
+            _imp->monitorScreenConnection = QObject::connect(handle, &QWindow::screenChanged, this, [this](QScreen*) {
+                applyMonitorProfile();
+            });
+        }
+    }
+    applyMonitorProfile();
+}
+
+void
+ViewerGL::applyMonitorProfile()
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    QScreen* screen = _imp->monitorWindow ? _imp->monitorWindow->screen() : this->screen();
+    const QString name = screen ? screen->name() : QString();
+    _imp->monitorScreenName = name;
+    ViewerInstance* node = getInternalNode();
+    if (node) {
+        const MonitorProfileManager::Resolved& resolved = MonitorProfileManager::instance()->resolved(name);
+        node->setMonitorTail(resolved.tail);
+    }
+    Q_EMIT monitorProfileChanged();
+}
+
+QString
+ViewerGL::getMonitorScreenName() const
+{
+    return _imp->monitorScreenName;
 }
 
 void

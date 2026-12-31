@@ -27,6 +27,7 @@
 
 #ifdef NATRON_HAVE_GPU
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -329,12 +330,19 @@ ViewerGpuProcess::pipelineFor(const ProjectColorManagement::DisplayProcessorPtr&
         }
     }
 
+    const bool tailed = withOcio && !processor->tailKey.isEmpty();
     std::promise<Built> promise;
     {
         std::unique_lock<std::mutex> lock(_mutex);
         const auto found = _pipelines.find(key);
         if (found != _pipelines.end()) {
             out = found->second;
+            if (tailed) {
+                const auto used = std::find(_tailed.begin(), _tailed.end(), key);
+                if (used != _tailed.end()) {
+                    _tailed.splice(_tailed.begin(), _tailed, used);
+                }
+            }
 
             return gpu::GpuStatus();
         }
@@ -367,6 +375,17 @@ ViewerGpuProcess::pipelineFor(const ProjectColorManagement::DisplayProcessorPtr&
         _building.erase(key);
         if (built.status) {
             _pipelines.emplace(key, built.pipeline);
+            if (tailed) {
+                _tailed.push_front(key);
+                while (_tailed.size() > kTailedPipelineCapacity) {
+                    const auto oldest = _pipelines.find(_tailed.back());
+                    if (oldest != _pipelines.end()) {
+                        _retired.push_back(oldest->second);
+                        _pipelines.erase(oldest);
+                    }
+                    _tailed.pop_back();
+                }
+            }
         } else if (built.status.result == VK_ERROR_INITIALIZATION_FAILED) {
             _failures.emplace(key, built.status);
         }
@@ -521,6 +540,18 @@ ViewerGpuProcess::releaseDescriptors()
     for (const auto& entry : _pipelines) {
         entry.second->kernel->releaseDescriptors();
     }
+    for (const std::shared_ptr<const Pipeline>& pipeline : _retired) {
+        pipeline->kernel->releaseDescriptors();
+    }
+    _retired.clear();
+}
+
+std::size_t
+ViewerGpuProcess::tailedPipelineCount() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _tailed.size();
 }
 
 NATRON_NAMESPACE_EXIT

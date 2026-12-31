@@ -41,9 +41,11 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QMutex>
+#include <QPointer>
 #include <QRect>
 #include <QSize>
 #include <QString>
+#include <QWindow>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -231,6 +233,10 @@ struct ViewerGL::Implementation
     // Releases the hand-off when the widget's context goes away, as it does when the viewer moves to another window.
     QMetaObject::Connection handoffContextConnection;
 #endif
+    // The window whose screen the monitor profile follows, and the screen it was on.
+    QPointer<QWindow> monitorWindow;
+    QMetaObject::Connection monitorScreenConnection;
+    QString monitorScreenName;
     InfoViewerWidget* infoViewer[2]; /*!< Pointer to the info bar below the viewer holding pixel/mouse/format related info*/
     ViewerTab* const viewerTab; /*!< Pointer to the viewer tab GUI*/
     bool zoomOrPannedSinceLastFit; //< true if the user zoomed or panned the image since the last call to fitToRoD
@@ -444,8 +450,8 @@ public:
     bool activateShaderRGB(int texIndex);
 
     /**
-     * @brief The processor for the current display, view and look, from the project's working space;
-     * with textureIndex 0 or 1, the one that texture is drawn with (see ViewerInstance::getDisplayProcessor()).
+     * @brief ViewerInstance::getResolvedDisplayProcessor(), without the monitor tail; with
+     * textureIndex 0 or 1, the one that texture is drawn with (see ViewerInstance::getDisplayProcessor()).
      **/
     ProjectColorManagement::DisplayProcessorPtr getDisplayProcessor(int textureIndex = -1) const;
 

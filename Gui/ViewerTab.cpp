@@ -85,6 +85,7 @@
 #include "Gui/GuiDensity.h"
 #include "Gui/InfoViewerWidget.h"
 #include "Gui/Label.h"
+#include "Gui/MonitorProfileManager.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/NodeViewerContext.h"
@@ -107,6 +108,50 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+QString
+displayMenuToolTip(const QString& monitorStatus)
+{
+    QString tip = QString::fromUtf8("<p><b>") + ViewerTab::tr("Display:") + QString::fromUtf8("</b></p><p>")
+        + ViewerTab::tr("The display device the image is shown on, from the project's OpenColorIO config. "
+                        "Images are converted from the project's working space to this display "
+                        "through the selected view. The monitor profile, when there is one, then corrects "
+                        "for this screen only.")
+        + QString::fromUtf8("</p>");
+    if (!monitorStatus.isEmpty()) {
+        tip += QString::fromUtf8("<p>") + monitorStatus.toHtmlEscaped() + QString::fromUtf8("</p>");
+    }
+
+    return tip;
+}
+
+QString
+shortMonitorStatus(const MonitorProfileManager::Resolved& resolved,
+                   const QString& displayName)
+{
+    switch (resolved.state) {
+    case MonitorProfileManager::eStateReady:
+        return resolved.statusText(displayName);
+    case MonitorProfileManager::eStatePreparing:
+        return ViewerTab::tr("Monitor: preparing");
+    case MonitorProfileManager::eStateNone:
+        break;
+    }
+    switch (resolved.noneReason) {
+    case MonitorProfileManager::eNoneReasonModeNone:
+        return ViewerTab::tr("Monitor: off");
+    case MonitorProfileManager::eNoneReasonWayland:
+        return ViewerTab::tr("Monitor: desktop");
+    case MonitorProfileManager::eNoneReasonSearching:
+        return ViewerTab::tr("Monitor: searching");
+    case MonitorProfileManager::eNoneReasonFailed:
+        return ViewerTab::tr("Monitor: not applied");
+    case MonitorProfileManager::eNoneReasonNotFound:
+        break;
+    }
+
+    return ViewerTab::tr("Monitor: none");
+}
 
 const char* const kViewerToolbarKnobNames[] = {
     kViewerParamEnableGain,
@@ -1097,10 +1142,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     });
 
     _imp->viewerDisplay = new ComboBox(_imp->secondSettingsRow);
-    _imp->viewerDisplay->setToolTip(QString::fromUtf8("<p><b>") + tr("Display:") + QString::fromUtf8("</b></p><p>") + tr("The display device the image is shown on, from the project's OpenColorIO config. "
-                                                                                                                         "Images are converted from the project's working space to this display "
-                                                                                                                         "through the selected view.")
-                                    + QString::fromUtf8("</p>"));
+    _imp->viewerDisplay->setToolTip(displayMenuToolTip(QString()));
     _imp->viewerDisplay->setObjectName(QString::fromUtf8(kViewerParamDisplay));
     secondBar->addWidget(_imp->viewerDisplay, makeComboStandIn(_imp->viewerDisplay, tr("Display"), secondBar));
 
@@ -1236,6 +1278,10 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     // Viewer
     _imp->viewer = new ViewerGL(this);
+    QObject::connect(_imp->viewer, &ViewerGL::monitorProfileChanged, this, [this]() {
+        refreshSceneDisplayTransform();
+        refreshMonitorStatus();
+    });
 
     // Init viewer to project format
     {
@@ -1707,6 +1753,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     QObject::connect(_imp->viewerNode, &ViewerInstance::plateOverrideChanged, this, [this]() { refreshPlateControls(); });
     QObject::connect(_imp->viewerNode, &ViewerInstance::viewerProcessChanged, this, [this]() {
         refreshViewerProcessButton();
+        refreshMonitorStatus();
         _imp->viewer->updatePersistentMessage();
     });
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleProgressed, this, &ViewerTab::onViewerStaleProgressed);
@@ -2204,18 +2251,50 @@ ViewerTab::refreshSceneDisplayTransform()
     SceneViewportRenderer::DisplayTransform transform;
     ProjectPtr project = (getGui() && getGui()->getApp()) ? getGui()->getApp()->getProject() : ProjectPtr();
     ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
-    if (colorManagement) {
-        transform.config = colorManagement->getConfig();
-        transform.colorSpace = project->getWorkingColorSpace();
-    }
     if (_imp->viewerNode) {
-        // Resolved as the 2D viewer does: a knob on the project default takes the project's display and view, and a look the config does not list is none.
-        _imp->viewerNode->getResolvedDisplayTransform(&transform.display, &transform.view, &transform.look);
+        if (colorManagement) {
+            // Resolved as the 2D viewer does: a knob on the project default takes the project's display and view, and a look the config does not list is none.
+            std::string display, view, look, error;
+            _imp->viewerNode->getResolvedDisplayTransform(&display, &view, &look);
+            transform.processor = colorManagement->getDisplayProcessor(project->getWorkingColorSpace(), display, view, look, _imp->viewerNode->getMonitorTail(), &error);
+        }
         transform.gain = _imp->viewerNode->getGain();
         transform.gamma = _imp->viewerNode->getGamma();
     }
     transform.applyCameraExposure = _imp->viewerValue<bool>(kViewerParamApplyCameraExposure, true);
     _imp->sceneViewport->setDisplayTransform(transform);
+}
+
+void
+ViewerTab::refreshMonitorStatus()
+{
+    if (!_imp->viewer || !_imp->viewerNode) {
+        return;
+    }
+    const MonitorProfileManager::Resolved& resolved = MonitorProfileManager::instance()->resolved(_imp->viewer->getMonitorScreenName());
+    std::string display;
+    _imp->viewerNode->getResolvedDisplayTransform(&display, NULL, NULL);
+    const QString displayName = QString::fromStdString(display);
+    const QString status = resolved.statusText(displayName);
+    const QString details = resolved.toolTip();
+    QString menuStatus = status;
+    for (int i = 0; i < 2; ++i) {
+        const std::string refusal = resolved.tail ? _imp->viewerNode->getMonitorTailRefusal(i) : std::string();
+        QString text = shortMonitorStatus(resolved, displayName);
+        QString tip = status;
+        if (!refusal.empty()) {
+            text = tr("Monitor: not applied");
+            tip = tr("Monitor profile not applied: %1. The screen is assumed to match %2.").arg(QString::fromStdString(refusal), displayName);
+            if (i == 0) {
+                menuStatus = tip;
+            }
+        }
+        if (!details.isEmpty()) {
+            tip += QLatin1Char('\n') + details;
+        }
+        _imp->infoWidget[i]->setMonitorStatus(text, tip);
+    }
+    _imp->viewerDisplay->setToolTip(displayMenuToolTip(menuStatus));
 }
 
 void
@@ -2419,6 +2498,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         refreshLayerAndAlphaChannelComboBox();
     } else if ((name == kViewerParamAInput) || (name == kViewerParamBInput)) {
         refreshInputMenusFromKnobs();
+        refreshMonitorStatus();
     } else if (name == kViewerParamOperation) {
         refreshCompositingOperatorFromKnob();
     } else if ((name == kViewerParamWipeCenter) || (name == kViewerParamWipeAmount) || (name == kViewerParamWipeAngle) || (name == kViewerParamEnableUserRoI) || (name == kViewerParamUserRoIBottomLeft) || (name == kViewerParamUserRoISize)) {

@@ -69,6 +69,9 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Icc/IccCube.h"
+#include "Engine/Icc/IccProfile.h"
+#include "Engine/Icc/IccTransform.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
@@ -909,10 +912,8 @@ TEST_F(SceneViewportStorm, AppliesTheViewersOpenColorIODisplayTransform)
 
     for (const char* view : { "Un-tone-mapped", kSDRView }) {
         SceneViewportRenderer::DisplayTransform transform;
-        transform.config = cm.getConfig();
-        transform.colorSpace = kWorkingSpace;
-        transform.display = kDisplay;
-        transform.view = view;
+        transform.processor = cm.getDisplayProcessor(kWorkingSpace, kDisplay, view, std::string(), &error);
+        ASSERT_TRUE(transform.processor != nullptr) << error;
 
         OCIO_NAMESPACE::DisplayViewTransformRcPtr displayView = OCIO_NAMESPACE::DisplayViewTransform::Create();
         displayView->setSrc(kWorkingSpace);
@@ -1001,10 +1002,7 @@ TEST_F(SceneViewportStorm, AppliesTheViewersGainAndGamma)
         ASSERT_GT(std::abs(expected.r - plainPlate.r) + std::abs(expected.b - plainPlate.b), 20) << label << ": " << expected;
 
         SceneViewportRenderer::DisplayTransform transform;
-        transform.config = cm.getConfig();
-        transform.colorSpace = kWorkingSpace;
-        transform.display = kDisplay;
-        transform.view = c.view;
+        transform.processor = processor;
         transform.gain = c.gain;
         transform.gamma = c.gamma;
         _renderer.setDisplayTransform(transform);
@@ -1051,6 +1049,70 @@ TEST_F(SceneViewportStorm, AppliesTheViewersGainAndGamma)
     EXPECT_NEAR(codeValue(srgbEncode(0.5f)), plain.b, 8) << plain;
 }
 
+// Through a monitor profile the card shows as the 2D viewer shows the same value: one processor,
+// the display transform with the monitor tail after it, and the background through it too.
+TEST_F(SceneViewportStorm, AppliesTheMonitorTailAsThe2DViewerDoes)
+{
+    if (_skip) {
+        return;
+    }
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    const ScenePayload scene = projectedCardScene(&error);
+    ASSERT_TRUE(error.empty()) << error;
+    ASSERT_TRUE(_renderer.setScene(scene, 1., 24., &error)) << error;
+    _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
+
+    // A wide-gamut monitor moves a saturated colour well away from the sRGB display's code values.
+    IccCube::Description description;
+    description.content = IccCube::eContentMonitor;
+    description.input = IccTransform::wideContainer();
+    description.monitor.profile = IccProfile::builtin(IccProfile::eBuiltinAdobeRgb);
+    description.gridSize = 17;
+    QString bakeError;
+    const IccCube::Ptr cube = IccCube::bake(description, nullptr, &bakeError);
+    ASSERT_TRUE(cube != nullptr) << bakeError.toStdString();
+    ProjectColorManagement::DisplayTail::Monitor monitor;
+    monitor.cube = cube;
+    const ProjectColorManagement::DisplayTail::Ptr tail = ProjectColorManagement::DisplayTail::create(description.input, IccCube::Ptr(), monitor, &error);
+    ASSERT_TRUE(tail != nullptr) << error;
+
+    const ProjectColorManagement::DisplayProcessorPtr plain = cm.getDisplayProcessor(kWorkingSpace, kDisplay, "Un-tone-mapped", std::string(), &error);
+    ASSERT_TRUE(plain != nullptr) << error;
+    const ProjectColorManagement::DisplayProcessorPtr tailed = cm.getDisplayProcessor(kWorkingSpace, kDisplay, "Un-tone-mapped", std::string(), tail, &error);
+    ASSERT_TRUE(tailed != nullptr && !tailed->tailKey.isEmpty()) << error;
+
+    float plainPixels[8] = { 0.6f, 0.f, 0.5f, 1.f, 0.05f, 0.05f, 0.05f, 1.f };
+    applyViewerDisplayTransform(*plain, plainPixels, 2, 1., 0., 1.);
+    float tailedPixels[8] = { 0.6f, 0.f, 0.5f, 1.f, 0.05f, 0.05f, 0.05f, 1.f };
+    applyViewerDisplayTransform(*tailed, tailedPixels, 2, 1., 0., 1.);
+    const Rgb plainPlate { codeValue(plainPixels[0]), codeValue(plainPixels[1]), codeValue(plainPixels[2]) };
+    const Rgb expected { codeValue(tailedPixels[0]), codeValue(tailedPixels[1]), codeValue(tailedPixels[2]) };
+    // Otherwise the checks below could not tell the tail from its absence.
+    ASSERT_GT(std::abs(expected.r - plainPlate.r) + std::abs(expected.g - plainPlate.g) + std::abs(expected.b - plainPlate.b), 20) << expected << " plain " << plainPlate;
+
+    SceneViewportRenderer::DisplayTransform transform;
+    transform.processor = tailed;
+    _renderer.setDisplayTransform(transform);
+    ASSERT_TRUE(_renderer.isUsingOpenColorIO());
+    float reported[3];
+    _renderer.getBackgroundColor(reported);
+    EXPECT_NEAR(std::min(std::max(tailedPixels[4], 0.f), 1.f), reported[0], 1e-3f);
+
+    const QImage image = render();
+    const Rgb projected = pixel(image, 97, 128);
+    EXPECT_NEAR(expected.r, projected.r, 8) << projected << " expected " << expected;
+    EXPECT_NEAR(expected.g, projected.g, 8) << projected << " expected " << expected;
+    EXPECT_NEAR(expected.b, projected.b, 8) << projected << " expected " << expected;
+
+    transform.processor = plain;
+    _renderer.setDisplayTransform(transform);
+    const Rgb restored = pixel(render(), 97, 128);
+    EXPECT_NEAR(plainPlate.r, restored.r, 8) << restored << " expected " << plainPlate;
+    EXPECT_NEAR(plainPlate.b, restored.b, 8) << restored << " expected " << plainPlate;
+}
+
 namespace {
 
 // A config with a view that adds 0.25 to everything, and a look that halves, in a linear space
@@ -1085,14 +1147,28 @@ offsetConfig()
     return config;
 }
 
+// The offset config's view from "linear", as ProjectColorManagement builds a display processor:
+// look, when not empty, in place of the view's own looks.
 SceneViewportRenderer::DisplayTransform
-offsetTransform(const OCIO_NAMESPACE::ConstConfigRcPtr& config)
+offsetTransform(const OCIO_NAMESPACE::ConstConfigRcPtr& config,
+                const char* look = "")
 {
+    OCIO_NAMESPACE::DisplayViewTransformRcPtr displayView = OCIO_NAMESPACE::DisplayViewTransform::Create();
+    displayView->setSrc("linear");
+    displayView->setDisplay("Test");
+    displayView->setView("Offset");
+    OCIO_NAMESPACE::LegacyViewingPipelineRcPtr pipeline = OCIO_NAMESPACE::LegacyViewingPipeline::Create();
+    pipeline->setDisplayViewTransform(displayView);
+    if (*look) {
+        pipeline->setLooksOverrideEnabled(true);
+        pipeline->setLooksOverride(look);
+    }
+    std::shared_ptr<ProjectColorManagement::DisplayProcessor> processor = std::make_shared<ProjectColorManagement::DisplayProcessor>();
+    processor->processor = pipeline->getProcessor(config);
+    processor->cpu = processor->processor->getDefaultCPUProcessor();
+    processor->cacheID = processor->processor->getCacheID();
     SceneViewportRenderer::DisplayTransform transform;
-    transform.config = config;
-    transform.colorSpace = "linear";
-    transform.display = "Test";
-    transform.view = "Offset";
+    transform.processor = processor;
 
     return transform;
 }
@@ -1130,8 +1206,7 @@ TEST_F(SceneViewportStorm, KeepsTheBackgroundUngradedThroughAnOffsetViewAndALook
     EXPECT_NEAR(codeValue(0.3f), outside.r, 2) << outside;
     EXPECT_NEAR(codeValue(0.3f), outside.g, 2) << outside;
 
-    transform.gamma = 1.;
-    transform.look = "half";
+    transform = offsetTransform(config, "half");
     _renderer.setDisplayTransform(transform);
     ASSERT_TRUE(_renderer.isUsingOpenColorIO());
     _renderer.getBackgroundColor(reported);

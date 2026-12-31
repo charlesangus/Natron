@@ -1009,9 +1009,26 @@ public:
     /**
      * @brief The processor the viewer draws texture textureIndex with: getResolvedDisplayProcessor(),
      * or one that changes nothing while a Viewer Process with Process Output Display Encoded
-     * applies to that input.
+     * applies to that input, followed by the monitor tail when there is one. The picker, pixel
+     * info and exports use getResolvedDisplayProcessor() instead.
      **/
     ProjectColorManagement::DisplayProcessorPtr getDisplayProcessor(int textureIndex) const;
+
+    /**
+     * @brief The conversion to the monitor the viewer is shown on, which getDisplayProcessor() and
+     * the render threads append after the display transform; null for none. A Display Encoded
+     * process output is taken as encoded for the resolved display and view. Setting another tail
+     * redraws, or re-renders the 8-bit viewer, without changing the image the viewer gets. Call
+     * setMonitorTail() on the main thread; getMonitorTail() is MT-safe.
+     **/
+    void setMonitorTail(const ProjectColorManagement::DisplayTail::Ptr& tail);
+    ProjectColorManagement::DisplayTail::Ptr getMonitorTail() const;
+
+    /**
+     * @brief Why texture textureIndex is drawn without the monitor tail; empty when it has the tail
+     * or there is none.
+     **/
+    std::string getMonitorTailRefusal(int textureIndex) const;
 
     virtual void onInputChanged(int inputNb) OVERRIDE FINAL;
 
@@ -1551,6 +1568,9 @@ private:
 
     void requestRenderFromKnob();
     void redrawOrRenderForColorChange();
+    // getResolvedDisplayProcessor(), or the no-op one for display-encoded values, with the monitor
+    // tail when it applies; refusal, when given, says why it does not.
+    ProjectColorManagement::DisplayProcessorPtr displayProcessorWithMonitor(bool displayEncoded, std::string* refusal) const;
     // Gives RoI knobs never set the centre half of the project format.
     void fillUnsetUserRoI();
     // Makes inputNb the inspector's active input on side 0 (A) or 1 (B), without touching the knob.

@@ -1349,12 +1349,12 @@ ViewerInstance::initializeKnobs()
 
     KnobChoicePtr processOutput = createViewerKnob<KnobChoice>(this, page, tr("Process Output"), kViewerParamProcessOutput,
                                                                tr("What the Viewer Process outputs. Scene Linear: values the display and view transform. "
-                                                                  "Display Encoded: values ready for the display, shown without the display and view, "
-                                                                  "with Gamma still applied."));
+                                                                  "Display Encoded: values already encoded for the display and view, shown without them, "
+                                                                  "with any monitor profile and then Gamma still applied."));
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption(kViewerProcessOutputSceneLinear, tr("Scene Linear").toStdString(), tr("The display and view transform the process output.").toStdString()));
-        entries.push_back(ChoiceOption(kViewerProcessOutputDisplayEncoded, tr("Display Encoded").toStdString(), tr("The process output is shown as it is, before Gamma.").toStdString()));
+        entries.push_back(ChoiceOption(kViewerProcessOutputDisplayEncoded, tr("Display Encoded").toStdString(), tr("The process output is shown as it is, through any monitor profile, before Gamma.").toStdString()));
         processOutput->populateChoices(entries);
     }
     k.processOutput = processOutput;
@@ -4298,7 +4298,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
         outArgs->isDoingPartialUpdates = _imp->isDoingPartialUpdates;
     }
 
-    outArgs->params->displayProcessor = (outArgs->processContext && isViewerProcessDisplayEncoded()) ? ProjectColorManagement::getNoOpDisplayProcessor() : getResolvedDisplayProcessor();
+    outArgs->params->displayProcessor = displayProcessorWithMonitor(outArgs->processContext && isViewerProcessDisplayEncoded(), nullptr);
 
     // Flag that we are going to render
     outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>(getNode(), abortInfo);
@@ -8564,11 +8564,72 @@ ViewerInstance::fillUnsetUserRoI()
 ProjectColorManagement::DisplayProcessorPtr
 ViewerInstance::getDisplayProcessor(int textureIndex) const
 {
-    if (isViewerProcessDisplayEncoded() && isViewerProcessApplied(textureIndex)) {
-        return ProjectColorManagement::getNoOpDisplayProcessor();
+    return displayProcessorWithMonitor(isViewerProcessDisplayEncoded() && isViewerProcessApplied(textureIndex), nullptr);
+}
+
+ProjectColorManagement::DisplayProcessorPtr
+ViewerInstance::displayProcessorWithMonitor(bool displayEncoded,
+                                            std::string* refusal) const
+{
+    const ProjectColorManagement::DisplayTail::Ptr tail = getMonitorTail();
+    if (!tail) {
+        return displayEncoded ? ProjectColorManagement::getNoOpDisplayProcessor() : getResolvedDisplayProcessor();
+    }
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    if (!colorManagement) {
+        return displayEncoded ? ProjectColorManagement::getNoOpDisplayProcessor() : ProjectColorManagement::DisplayProcessorPtr();
+    }
+    std::string display, view, look;
+    getResolvedDisplayTransform(&display, &view, &look);
+    std::string error;
+    ProjectColorManagement::DisplayProcessorPtr processor = displayEncoded
+        ? colorManagement->getDisplayEncodedProcessor(display, view, tail, &error)
+        : colorManagement->getDisplayProcessor(project->getWorkingColorSpace(), display, view, look, tail, &error);
+    if (refusal) {
+        *refusal = error;
     }
 
-    return getResolvedDisplayProcessor();
+    return processor;
+}
+
+void
+ViewerInstance::setMonitorTail(const ProjectColorManagement::DisplayTail::Ptr& tail)
+{
+    {
+        QMutexLocker locker(&_imp->viewerParamsMutex);
+        const QByteArray before = _imp->monitorTail ? _imp->monitorTail->key() : QByteArray();
+        const QByteArray after = tail ? tail->key() : QByteArray();
+        if (before == after) {
+            return;
+        }
+        _imp->monitorTail = tail;
+    }
+    redrawOrRenderForColorChange();
+}
+
+ProjectColorManagement::DisplayTail::Ptr
+ViewerInstance::getMonitorTail() const
+{
+    QMutexLocker locker(&_imp->viewerParamsMutex);
+
+    return _imp->monitorTail;
+}
+
+std::string
+ViewerInstance::getMonitorTailRefusal(int textureIndex) const
+{
+    if (!getMonitorTail()) {
+        return std::string();
+    }
+    std::string refusal;
+    const ProjectColorManagement::DisplayProcessorPtr processor = displayProcessorWithMonitor(isViewerProcessDisplayEncoded() && isViewerProcessApplied(textureIndex), &refusal);
+    if (refusal.empty() && (!processor || processor->tailKey.isEmpty())) {
+        refusal = "The display transform could not be built";
+    }
+
+    return refusal;
 }
 
 ProjectColorManagement::DisplayProcessorPtr

@@ -777,8 +777,11 @@ private:
     int menuIndexForInput(int inputNb) const;
     void rebuildInputMenus();
 
-    // Gives the scene viewport the menus' display and view, as the GL viewer has them.
+    // Gives the scene viewport the processor the GL viewer draws images with, monitor tail included.
     void refreshSceneDisplayTransform();
+
+    // Shows what the monitor correction does in the info rows and the Display menu's tooltip.
+    void refreshMonitorStatus();
 
     void editFrameRange(const QString& text, int first, int last, quint64 gestureKey);
 

@@ -23,20 +23,28 @@
   ctest-costs.py budget (--build-dir DIR | --labels-json FILE) --log LOG
                          [--seconds 60] [--label heavy] [--note-seconds 20]
                          [--costs Tests/ctest-costs.tsv] [--baseline 1.3]
-                         [--no-scale]
+                         [--no-scale] [--over-file PATH] [--recheck-log LOG]
       Reads a ctest log and exits 1 when a test without --label took longer
-      than --seconds times the runner's slowdown. The slowdown is the summed
-      log time of the Passed tests that are also in --costs over their summed
-      table cost, divided by --baseline and never below 1; per-test times are
-      used rather than the ctest wall time, which depends on -j. A missing
-      table, or one covering under half of the log's Passed tests, leaves the
-      slowdown at 1 and the report says so. --no-scale skips the scaling.
-      Failed and timed-out tests are skipped, since they already fail the job. A test is judged by its first result line,
-      the parallel run, not a later serial re-run. Labels come from
+      than --seconds times the runner's slowdown, 2 when it cannot judge. The
+      slowdown is the summed log time of the Passed tests that are also in
+      --costs over their summed table cost, divided by --baseline and never
+      below 1; per-test times are used rather than the ctest wall time, which
+      depends on -j. A missing table, or one covering under half of the log's
+      Passed tests, leaves the slowdown at 1 and the report says so.
+      --no-scale skips the scaling. Failed and timed-out tests are skipped,
+      since they already fail the job. A test is judged by its first result
+      line, the parallel run, not a later serial re-run. Labels come from
       `ctest --show-only=json-v1` in --build-dir, or from a saved copy of that
       output given as --labels-json. Prints the violations slowest first, a
       non-failing note for labelled tests under --note-seconds, and the 10
       slowest tests overall.
+      --over-file writes the names of the tests over the budget to PATH, one
+      per line (empty when none), and marks the pass as a first pass: no
+      ::error:: annotations, since a re-check decides.
+      --recheck-log is the log of those tests re-run alone. A test then fails
+      the budget only if it is also over the same limit there; one missing
+      from that log, or failed in it, counts as still over. The slowdown and
+      every other list still come from --log.
 """
 
 import argparse
@@ -272,6 +280,23 @@ def runner_slowdown(results, costs_path, baseline):
     return slowdown, scaling, detail
 
 
+def recheck_verdicts(over, recheck, limit):
+    """[(main seconds, name, re-check seconds or None, still over, verdict)]."""
+    verdicts = []
+    for seconds, name in over:
+        if name not in recheck:
+            verdicts.append((seconds, name, None, True, "missing from the re-check log"))
+            continue
+        again, ok = recheck[name]
+        if not ok:
+            verdicts.append((seconds, name, again, True, "failed on re-check"))
+        elif again > limit:
+            verdicts.append((seconds, name, again, True, "still over on re-check"))
+        else:
+            verdicts.append((seconds, name, again, False, "passed on re-check"))
+    return verdicts
+
+
 def cmd_budget(args):
     try:
         if args.labels_json:
@@ -283,14 +308,23 @@ def cmd_budget(args):
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError,
             AttributeError) as error:
         print("ctest-costs.py: budget: %s" % error, file=sys.stderr)
-        return 1
+        return 2
     judged = results
     if not results:
         print("ctest-costs.py: budget: no result lines in %s" % args.log, file=sys.stderr)
-        return 1
+        return 2
     if not labels:
         print("ctest-costs.py: budget: no tests listed by ctest", file=sys.stderr)
-        return 1
+        return 2
+    recheck = None
+    recheck_problem = None
+    if args.recheck_log:
+        try:
+            recheck = first_results(args.recheck_log)
+        except OSError as error:
+            recheck = {}
+            recheck_problem = "cannot read the re-check log %s (%s)" % (
+                args.recheck_log, error.strerror)
     # The log holds only the parallel run, so a suite that failed or timed out
     # there and passed the serial re-run is judged by its parallel time. A test
     # missing from the listing is judged as not heavy.
@@ -306,20 +340,47 @@ def cmd_budget(args):
     leave = sorted(((seconds, name) for name, (seconds, ok) in judged.items()
                     if ok and args.label in labels.get(name, ()) and seconds < args.note_seconds),
                    key=lambda item: (item[0], item[1]))
+    if args.over_file:
+        try:
+            with open(args.over_file, "w") as out:
+                for _seconds, name in over:
+                    out.write(name + "\n")
+        except OSError as error:
+            print("ctest-costs.py: budget: cannot write %s: %s"
+                  % (args.over_file, error.strerror), file=sys.stderr)
+            return 2
+    verdicts = recheck_verdicts(over, recheck, limit) if recheck is not None else None
+    final = ([(seconds, name) for seconds, name, _again, still, _v in verdicts if still]
+             if verdicts is not None else over)
     print("Test time budget: %s, budget %.0f s per test not labelled '%s' (%g s base; %s"
           "%d tests checked)"
           % (scaling, limit, args.label, args.seconds, detail + "; " if detail else "",
              len(judged)))
-    if over:
+    if final:
         print()
-        print("%d test(s) over the budget, slowest first:" % len(over))
-        for seconds, name in over:
+        print("%d test(s) over the budget, slowest first:" % len(final))
+        for seconds, name in final:
             print("  %8.2f s  %s" % (seconds, name))
         print()
-        print("Fix each by speeding the suite up or splitting it, or by adding it to "
-              "_natron_heavy_suites in Tests/SuiteProperties.cmake.")
+        if args.over_file and verdicts is None:
+            print("Each is re-run alone before the budget is judged.")
+        else:
+            print("Fix each by speeding the suite up or splitting it, or by adding it to "
+                  "_natron_heavy_suites in Tests/SuiteProperties.cmake.")
+    elif verdicts:
+        print("No test is over the budget after the re-check.")
     else:
         print("No test is over the budget.")
+    if verdicts:
+        print()
+        print("Re-check of the %d first-pass offender(s), each run alone, main time first:"
+              % len(verdicts))
+        for seconds, name, again, _still, verdict in verdicts:
+            print("  %8.2f s  %s  re-check %s, %s"
+                  % (seconds, name, "none" if again is None else "%.2f s" % again, verdict))
+        if recheck_problem:
+            print()
+            print("The re-check counts every offender as still over: %s." % recheck_problem)
     if leave:
         print()
         print("Could leave '%s' (under %g s, not a failure):" % (args.label, args.note_seconds))
@@ -329,19 +390,26 @@ def cmd_budget(args):
         print()
         print("%d test(s) are not in the ctest listing and were judged as not '%s': %s"
               % (len(unlisted), args.label, ", ".join(unlisted)))
-    for seconds, name in over:
-        ok = results[name][1]
-        print("::error::Test over the time budget: %s, %.2f s against %.2f s%s"
-              % (name, seconds, limit,
-                 "" if ok else " (failed in the parallel run, passed only on the re-run)"),
-              file=sys.stderr)
+    if verdicts is not None:
+        for seconds, name, again, still, verdict in verdicts:
+            print("::%s::Test over the time budget: %s, %.2f s against %.2f s, re-check %s, %s"
+                  % ("error" if still else "warning", name, seconds, limit,
+                     "none" if again is None else "%.2f s" % again, verdict),
+                  file=sys.stderr)
+    elif not args.over_file:
+        for seconds, name in over:
+            ok = results[name][1]
+            print("::error::Test over the time budget: %s, %.2f s against %.2f s%s"
+                  % (name, seconds, limit,
+                     "" if ok else " (failed in the parallel run, passed only on the re-run)"),
+                  file=sys.stderr)
     print()
     print("%d slowest tests:" % SLOWEST_COUNT)
     slowest = sorted(((seconds, name) for name, (seconds, _ok) in judged.items()),
                      key=lambda item: (-item[0], item[1]))[:SLOWEST_COUNT]
     for seconds, name in slowest:
         print("  %8.2f s  %s" % (seconds, name))
-    return 1 if over else 0
+    return 1 if final else 0
 
 
 def main():
@@ -378,6 +446,8 @@ def main():
     # leg runs about 1.3x their per-test times.
     budget.add_argument("--baseline", type=float, default=1.3)
     budget.add_argument("--no-scale", action="store_true")
+    budget.add_argument("--over-file", help="write the over-budget test names here")
+    budget.add_argument("--recheck-log", help="ctest log of the over-budget tests re-run alone")
     budget.set_defaults(func=cmd_budget)
     args = parser.parse_args()
     return args.func(args)

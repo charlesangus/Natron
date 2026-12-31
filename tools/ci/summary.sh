@@ -177,7 +177,7 @@ cmd_ctest() {
 }
 
 cmd_budget() {
-    local report="${1:-}" heading over leave slowest seconds name
+    local report="${1:-}" heading over leave slowest recheck problem seconds name rest
     [[ -e "${report}" ]] || return 0
     if [[ ! -s "${report}" ]]; then
         printf '### Test time budget\n\n- Test time budget: unknown (the budget check wrote no report)\n' | out
@@ -186,6 +186,8 @@ cmd_budget() {
     heading="$(head -n 1 "${report}")"
     leave="$(awk '/^Could leave/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
     over="$(awk '/test\(s\) over the budget/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
+    recheck="$(awk '/^Re-check of the/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
+    problem="$(grep -m1 '^The re-check counts' "${report}" 2>/dev/null || true)"
     slowest="$(awk '/slowest tests:/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
     {
         printf '### Test time budget\n\n'
@@ -195,8 +197,19 @@ cmd_budget() {
             while read -r seconds _ name; do
                 printf -- "- ${BT}%s${BT}: %s s\n" "${name}" "${seconds}"
             done <<<"${over}"
+        elif [[ -n "${recheck}" ]]; then
+            printf -- '- No test is over the budget after the re-check\n'
         else
             printf -- '- No test is over the budget\n'
+        fi
+        if [[ -n "${recheck}" ]]; then
+            printf '\nRe-checked alone (main run, then re-check):\n\n'
+            while read -r seconds _ name rest; do
+                printf -- "- ${BT}%s${BT}: %s s, %s\n" "${name}" "${seconds}" "${rest}"
+            done <<<"${recheck}"
+            if [[ -n "${problem}" ]]; then
+                printf '\n%s\n' "${problem}"
+            fi
         fi
         if [[ -n "${leave}" ]]; then
             printf '\nCould leave the heavy label (not a failure):\n\n'

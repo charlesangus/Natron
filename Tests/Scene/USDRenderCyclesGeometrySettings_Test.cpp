@@ -78,6 +78,10 @@ const int kSamples = 4;
 const int kCausticSamples = 16;
 const char* const kShadowCatcherAov = "cycles:shadow_catcher";
 
+const char* const kShellFixture = NATRON_TESTS_FIXTURES_DIR "/scene-geometry-settings-shell.usda";
+const char* const kShell = "/World/Shell";
+const char* const kCard = "/World/Card";
+
 // A difference two renders of one scene with the same seed stay well under.
 const double kChangedMean = 0.01;
 
@@ -136,7 +140,7 @@ protected:
         }
         out.close();
         const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(*path);
-        if (!stage || !stage->GetPrimAtPath(PXR_NS::SdfPath(kGround))) {
+        if (!stage || !stage->GetPrimAtPath(PXR_NS::SdfPath(_probe))) {
             ADD_FAILURE() << *path << " does not compose over the fixture:\n"
                           << text;
 
@@ -194,7 +198,7 @@ protected:
                   const std::vector<Edit>& edits)
     {
         std::string path;
-        if (!write(layerText(world), &path)) {
+        if (!write(layerText(world, _fixture), &path)) {
             return false;
         }
         if (!_render && !makeGraph()) {
@@ -326,6 +330,9 @@ protected:
         return false;
     }
 
+    const char* _fixture = kFixture;
+    // A prim of the fixture, which a layer that composes over it has.
+    const char* _probe = kGround;
     NodePtr _read;
     NodePtr _geometry[2];
     NodePtr _render;
@@ -360,6 +367,41 @@ TEST_F(USDRenderCyclesGeometrySettingsTest, CameraVisibilityOffHidesTheBallButKe
     EXPECT_LT(regionMean(reference.rgba, shadow), 0.6 * lit) << "the ball casts no shadow to keep";
     EXPECT_LT(regionMean(hidden.rgba, shadow), 0.6 * lit);
     EXPECT_NEAR(regionMean(reference.rgba, shadow), regionMean(hidden.rgba, shadow), 0.15 * lit);
+}
+
+// The camera sees the card through the open side of the shell, with only the shell's top face
+// between it and the light.
+TEST_F(USDRenderCyclesGeometrySettingsTest, AShellHiddenFromTheCameraStillShadowsWhatItEncloses)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    _fixture = kShellFixture;
+    _probe = kCard;
+    // The card faces the camera along the optical axis, filling about 60 pixels around the centre.
+    Region card;
+    card.x0 = kWidth / 2 - 20;
+    card.x1 = kWidth / 2 + 19;
+    card.y0 = kHeight / 2 - 20;
+    card.y1 = kHeight / 2 + 19;
+
+    const std::string removeShell = "    over \"Shell\" (\n        active = false\n    )\n    {\n    }\n";
+    Frame shadowing;
+    Frame unshadowed;
+    Frame removed;
+    ASSERT_TRUE(render(std::string(), { Edit { kShell, "camera", 0. } }, &shadowing));
+    ASSERT_TRUE(render(std::string(), { Edit { kShell, "camera", 0. }, Edit { kShell, "shadow", 0. } }, &unshadowed));
+    ASSERT_TRUE(render(removeShell, {}, &removed));
+
+    const double dark = regionMean(shadowing.rgba, card);
+    const double lit = regionMean(unshadowed.rgba, card);
+    const double open = regionMean(removed.rgba, card);
+    std::cout << "[   INFO   ] card " << card << ": mean " << dark << " under the hidden shell, " << lit << " with its shadow off, " << open
+              << " with no shell" << std::endl;
+    EXPECT_GT(open, 5. * kChangedMean) << "the key light does not reach the bare card";
+    EXPECT_LT(dark, 0.5 * lit);
+    EXPECT_LT(dark, 0.5 * open);
+    EXPECT_NEAR(lit, open, 0.2 * open);
 }
 
 TEST_F(USDRenderCyclesGeometrySettingsTest, ShadowVisibilityOffRemovesTheShadow)

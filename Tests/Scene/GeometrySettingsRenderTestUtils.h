@@ -274,11 +274,12 @@ applyEdit(const NATRON_NAMESPACE::NodePtr& node,
     return true;
 }
 
-// The usda of a layer over the fixture with world added inside /World.
+// The usda of a layer over fixture with world added inside /World.
 inline std::string
-layerText(const std::string& world)
+layerText(const std::string& world,
+          const char* fixture = kFixture)
 {
-    return std::string("#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n    subLayers = [@") + kFixture + "@]\n)\n\n"
+    return std::string("#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n    subLayers = [@") + fixture + "@]\n)\n\n"
         + "over \"World\"\n{\n" + world + "}\n";
 }
 } // namespace GeometrySettingsRenderTestUtils

@@ -1,0 +1,93 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    renderSettingsPrimPath = "/Render/rendersettings"
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Card" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+        uniform bool doubleSided = true
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Materials/Card>
+    }
+
+    # A box with no face on the camera's side, so the camera looks into it past the top face that
+    # keeps the key light off the card.
+    def Mesh "Shell" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 3, 2, 1, 0, 1, 5, 4, 3, 7, 6, 2, 0, 4, 7, 3, 1, 2, 6, 5]
+        point3f[] points = [(-3, -3, -3), (3, -3, -3), (3, 3, -3), (-3, 3, -3), (-3, -3, 3), (3, -3, 3), (3, 3, 3), (-3, 3, 3)]
+        uniform bool doubleSided = true
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Materials/Shell>
+    }
+
+    def Scope "Materials"
+    {
+        def Material "Card"
+        {
+            token outputs:surface.connect = </World/Materials/Card/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.6, 0.6, 0.6)
+                float inputs:roughness = 1
+                token outputs:surface
+            }
+        }
+
+        # Dark, so the light the shell bounces onto the card stays small next to the direct light.
+        def Material "Shell"
+        {
+            token outputs:surface.connect = </World/Materials/Shell/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.05, 0.05, 0.05)
+                float inputs:roughness = 1
+                token outputs:surface
+            }
+        }
+    }
+
+    def SphereLight "Key"
+    {
+        float inputs:intensity = 600
+        float inputs:radius = 0.5
+        double3 xformOp:translate = (0, 8, 6)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 20.25
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel camera = </World/Cam>
+        uniform int2 resolution = (320, 180)
+    }
+}

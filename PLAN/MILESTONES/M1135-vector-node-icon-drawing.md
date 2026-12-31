@@ -39,12 +39,12 @@ Node icons are drawn from SVG at the size they have on screen, so they stay shar
   - size: M
 
 ## Phase 1135.2: Sources
-- [ ] M1135.P2.T1 — Ship SVG node icons and use the existing sources
+- [x] M1135.P2.T1 — Ship SVG node icons and use the existing sources
   - files: `Gui/CMakeLists.txt` (`NATIVE_NODE_ICONS` glob, about line 64), `Gui/Resources/Images/NativeNodes/`, `tools/icons/src/*.svg` (moved), every `.icon = NATRON_IMAGES_PATH "NativeNodes/<Name>.png"` line under `Engine/Nodes` whose source exists, `Engine/AppManager.cpp` (about lines 2366-2411, the ones with a source), `tools/icons/src/SOURCES.txt`, `tools/icons/render_node_icons.py`
   - approach: glob `*.svg` as well as `*.png`. Move each source to `Gui/Resources/Images/NativeNodes/<Name>.svg`, point its node at it and delete the PNG. Move toolset sources beside their PyPlugs the same way. Move `SOURCES.txt` with them and update its paths. Keep `render_node_icons.py` only if something still renders PNGs (documentation or contact sheets); otherwise delete it.
   - verify: `git grep` finds no reference to a deleted PNG; `Tests/gui/node_icons_present.py` passes.
   - size: M
-- [ ] M1135.P2.T2 — Centring check reads SVG
+- [x] M1135.P2.T2 — Centring check reads SVG
   - files: `tools/icons/recentre_icons.py`, `Tests/CMakeLists.txt` (the `NodeIconCentring` ctest, about line 744)
   - approach: `--check` measures an SVG by rasterising it with a rasteriser the CI image has (PySide6 QtSvg is always there), using the existing 1 px rule scaled to its 24-unit box. An off-centre SVG fails; the tool never rewrites SVGs. Keep the skip lists, by stem instead of file name.
   - verify: the ctest passes, and fails on an SVG shifted by 2 units.
@@ -56,3 +56,9 @@ Node icons are drawn from SVG at the size they have on screen, so they stay shar
   - size: M
 
 **Verification gate:** full ctest green, `NodeIconCentring` included; `Tests/gui/m1135_vector_icons.py` and `Tests/gui/node_icons_present.py` pass under Xvfb; screenshots of a graph at 1x and 6x zoom go to the user with the Feature's UAT.
+
+## Decisions
+
+- 2026-12-31 — P2.T1 landed in e10f50015b (milestone/m1135-vector-node-icon-drawing): 139 native node and 6 toolset icons ship as SVG; 145 PNGs and `render_node_icons.py` removed; 131 nodes with no source stay PNG.
+- 2026-12-31 — P2.T2 landed in 736b3f9cce: `--check` measures SVGs (1 unit rule in the 24-unit box). 11 sources were off-centre by 1.1-3 units (their PNG renders had been recentred, not the sources) and were centred with a translate wrapper.
+- 2026-12-31 — A local release build in the worktree fails linking `natronlive.imageio.so` (`ld.lld` built without zlib, `--compress-debug-sections`); P1 verifies run on the remote fast tier instead. The quick tier refuses to dispatch because syntax-check can't read `NodeGui.cpp` (no moc file).

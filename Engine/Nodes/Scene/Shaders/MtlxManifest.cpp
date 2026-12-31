@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -213,6 +214,18 @@ setDisplayRange(const mx::InputPtr& input,
     }
 }
 
+bool
+isLiveImageNodeDef(const std::string& name)
+{
+    for (const char* prefix : { "ND_image_", "ND_tiledimage_" }) {
+        if (name.compare(0, std::strlen(prefix), prefix) == 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 NetworkAttribute
 attributeOf(const mx::InputPtr& input)
 {
@@ -281,6 +294,14 @@ attributeOf(const mx::InputPtr& input)
     attribute.port.page = attribute.page;
     attribute.port.array = endsWith(type, "array");
     attribute.port.varying = attribute.linkable && !attribute.portOnly;
+    // The file of an image node takes an Input of the builder, which the live texture filter reads
+    // for these nodedefs only. MaterialX makes the file uniform, so no network node may feed it.
+    const mx::ElementPtr parent = input->getParent();
+    if ((type == "filename") && parent && isLiveImageNodeDef(parent->getName())) {
+        attribute.image = true;
+        attribute.linkable = true;
+        attribute.port.varying = false;
+    }
 
     attribute.hint = input->getAttribute("doc");
     if (!attribute.hint.empty()) {
@@ -425,7 +446,7 @@ variantOf(const std::string& pluginId,
     for (const mx::InputPtr& input : nodeDef->getActiveInputs()) {
         const NetworkAttribute attribute = attributeOf(input);
         knobs = knobs || (attribute.knob != NetworkKnobKind::None);
-        if (attribute.linkable) {
+        if (attribute.linkable && !attribute.image) {
             layout.defaultPorts.push_back(attribute.name);
         }
         layout.attributes.push_back(attribute);

@@ -1,0 +1,119 @@
+#usda 1.0
+
+def Scope "Looks"
+{
+    def Xform "NotMaterial"
+    {
+    }
+
+    def Material "PreviewOnly"
+    {
+        token outputs:cycles:surface.connect = </Looks/PreviewOnly/Principled.outputs:BSDF>
+        token outputs:surface.connect = </Looks/PreviewOnly/Preview.outputs:surface>
+
+        def Shader "Preview"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            token outputs:surface
+        }
+
+        def Shader "Principled"
+        {
+            uniform token info:id = "cycles_principled_bsdf"
+            token outputs:BSDF
+        }
+    }
+
+    def Material "Universal"
+    {
+        token outputs:surface.connect = </Looks/Universal/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader"
+            float inputs:base = 0.9
+            token outputs:out
+        }
+    }
+
+    def Material "Native"
+    {
+        token outputs:cycles:surface.connect = </Looks/Native/CyclesSurface.outputs:BSDF>
+        token outputs:moonray:surface.connect = </Looks/Native/MoonRaySurface.outputs:surface>
+        token outputs:mtlx:surface.connect = </Looks/Native/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader"
+            token outputs:out
+        }
+
+        def Shader "CyclesSurface"
+        {
+            uniform token info:id = "cycles_principled_bsdf"
+            token outputs:BSDF
+        }
+
+        def Shader "MoonRaySurface"
+        {
+            uniform token info:id = "DwaBaseMaterial"
+            token outputs:surface
+        }
+    }
+
+    def Material "Shaders"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Shaders/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader_100"
+            float inputs:base = 1
+            color3f inputs:base_color.connect = </Looks/Shaders/Custom.outputs:rgb>
+            float inputs:coat.connect = </Looks/Shaders/Gone.outputs:out>
+            float inputs:legacy_sheen = 0.5
+            float inputs:specular_roughness.connect = </Looks/Shaders/Blank.outputs:result>
+            token outputs:surface
+        }
+
+        def Shader "Custom"
+        {
+            uniform token info:id = "ND_studio_custom_color3"
+            float inputs:gain = 2
+            float outputs:alpha
+            color3f outputs:rgb
+        }
+
+        def Shader "Blank"
+        {
+            float outputs:result
+        }
+    }
+}
+
+def "Asset" (
+    payload = </_AssetSource>
+)
+{
+}
+
+class "_AssetSource"
+{
+    def Material "Mat"
+    {
+    }
+}
+
+def "Instanced" (
+    instanceable = true
+    references = </_Prototype>
+)
+{
+}
+
+class "_Prototype"
+{
+    def Material "Mat"
+    {
+    }
+}

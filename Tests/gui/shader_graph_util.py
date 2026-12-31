@@ -325,6 +325,13 @@ def connect(source, output, dest, port):
                % (dest.getScriptName(), port, source.getScriptName(), output))
 
 
+def view(viewer, node, index=0):
+    """Shows node on the Viewer's input index in place of what it showed. A builder's Viewer starts
+    out wired to the Output, and a scripted connectInput refuses an input that is connected."""
+    viewer.disconnectInput(index)
+    return viewer.connectInput(index, node)
+
+
 def input_source(dest, port):
     """The script name of the node the port of dest is connected to, None when it is not."""
     index = input_index(dest, port)

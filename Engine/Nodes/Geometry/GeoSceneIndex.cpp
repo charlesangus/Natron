@@ -1651,6 +1651,12 @@ GeoSceneIndex::snapshot() const
     return _snapshot;
 }
 
+std::shared_ptr<const void>
+GeoSceneIndex::servedPrims() const
+{
+    return snapshot();
+}
+
 void
 GeoSceneIndex::served(std::shared_ptr<const Snapshot>* snapshot,
                       std::shared_ptr<const Bindings>* bindings,

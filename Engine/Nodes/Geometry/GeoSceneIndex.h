@@ -273,6 +273,12 @@ public:
     std::size_t staleCommitCount() const;
 
     /**
+     * @brief The prims served now, opaque. Holding it past an update() or commit() moves freeing
+     * them off the stage lock those run under. Any thread.
+     **/
+    std::shared_ptr<const void> servedPrims() const;
+
+    /**
      * @brief Serves @p assignment's bindings and subsets instead of the current ones; null serves
      * none. Needs the stage lock held exclusively, like commit(): the two must not run at once.
      *

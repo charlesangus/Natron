@@ -57,7 +57,7 @@ Translate MaterialX closure networks for MoonRay onto the shaders of M1173 - Moo
 
 ## Phase 1174.2: Proof
 
-- [ ] M1174.P2.T1 — Blender-shaped fixture and renders
+- [x] M1174.P2.T1 — Blender-shaped fixture and renders
   - files: a small `.usda` and textures (≤64 px) under `Tests/fixtures/mtlx/`, `Tests/Scene/USDRenderMoonRayMtlx_Test.cpp`, reference crops (≤256 px, half-float, zip)
   - approach: write the fixture by hand in the shape Blender exports: two Principled stacks mixed by a texture, a metal, a bump input left flat, and an emission-only material. Never copy from the Tantive file. Compare with Cycles on the same scene as a sanity check on brightness and colour, not as a pixel match.
   - verify: gtest — no fallback warning; each material matches its reference crop; mean brightness is within a stated tolerance of Cycles.

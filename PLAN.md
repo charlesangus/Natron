@@ -784,7 +784,7 @@ future core work has solid ground to build on.
 | M660 | Scene Graph Unfold One Level | done | - | | E9 | F44 | | [M660-scene-graph-unfold-one-level.md](PLAN/MILESTONES/M660-scene-graph-unfold-one-level.md) |
 | M661 | Forced Geometry Draw States | done | M481 | | E9 | F44 | | [M661-forced-geometry-draw-states.md](PLAN/MILESTONES/M661-forced-geometry-draw-states.md) |
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
-| M663 | Roto Still Frame And Edit Speed | doing | M299 | natron-executor-3 | E6 | F61 | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
+| M663 | Roto Still Frame And Edit Speed | done | M299 | natron-executor-3 | E6 | F61 | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
 | M664 | Delegate Light Unit Parity | done | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
 | M778 | USDLight Full Schema | done | - | natron-executor-5 | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | done | M778 | natron-executor-6 | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |

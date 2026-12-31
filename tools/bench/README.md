@@ -553,13 +553,16 @@ diffs two result files and prints the roto fields too.
 
 Those times are totals: each includes the Write's EXR encode and file write (about a third of a UHD
 frame), which Roto does not own. The Python API renders only through a Write, so the bench measures
-the Write apart instead. An unchanged re-render finds Read, Grade and Roto cached and still writes the
-file, so `write_s`, the median of the unchanged re-renders (all of them in `write_reps_s`), is the
-Write's share; the uncompressed file has a fixed size, so it holds for every frame of the run. The
+the Write apart instead: a second Write of the same format, fed by a Constant cached after one
+render, is rendered `BENCH_ROTO_WRITE_REPS` times, and `write_s` is the median (all of them in
+`write_reps_s`). The uncompressed file has a fixed size, so it holds for every frame of the run. The
 compute fields are the totals less `write_s`: `frame_compute_cold_s`, `frame_compute_med_s`,
-`frame_compute_p95_s`, `edit_color_compute_s` and `edit_grade_compute_s`. Roto gates and before/after
-comparisons read these; `compare.py` prints them first among the roto fields and prints `write_s`
-without flagging it.
+`frame_compute_p95_s`, `edit_color_compute_s` and `edit_grade_compute_s`. `cached_rerender_s` (reps in
+`cached_rerender_reps_s`) is the median of as many unchanged re-renders of the roto graph, which find
+Read, Grade and Roto cached; it includes RotoPaint's cached-path work, so it is recorded, not
+subtracted. Roto gates and before/after comparisons read the compute fields: where both records have
+them, `compare.py` flags only those, prints the totals and `write_s` without flagging them, and flags
+a compute figure at or below zero, which means the Write timing does not fit the run.
 
 `roto_render_bench.sh` runs the matrix against an AppImage (`--appimage-extract-and-run`, no
 `LD_LIBRARY_PATH`, `xvfb-run` when there is no display). It writes the plates first, then runs
@@ -571,13 +574,14 @@ outputs of an identical scene run before it.
 | Variable | Default | Meaning |
 |---|---|---|
 | `BENCH_ROTO_NODES` | `roto rotopaint` | node kinds of the shape scenarios |
-| `BENCH_ROTO_COUNTS` | `1 30 100 300` | shape counts |
+| `BENCH_ROTO_COUNTS` | `1 30 100 300` | shape counts; empty for none |
 | `BENCH_ROTO_FEATHERS` | `0 20` | feather distances in pixels |
 | `BENCH_ROTO_MOTIONS` | `still keyed` | still shapes, or a keyframe on every frame |
 | `BENCH_ROTO_RES` | `2k uhd` | 2K_DCP (2048x1080) and UHD_4K (3840x2160) |
 | `BENCH_ROTO_STROKES` | `50 300` | stroke projects to render; empty for none |
 | `BENCH_FRAMES` | `12` | frames per scenario |
-| `BENCH_ROTO_WRITE_REPS` | `3` | unchanged re-renders `write_s` is the median of |
+| `BENCH_ROTO_WRITE_REPS` | `3` | renders `write_s` and `cached_rerender_s` are each the median of |
+| `BENCH_ROTO_PLATES` | `1` | `0` skips writing the plates, when an earlier run wrote them |
 | `BENCH_THREADS` | unset | `--setting renderThreads=N`, recorded as `settings` |
 | `BENCH_LABEL` | empty | free text in every record |
 | `BENCH_ROTO_PROFILE` | `0` | `1` writes `NATRON_ROTO_RENDER_PROFILE` per scenario to `<out>/profile/` |
@@ -603,7 +607,7 @@ is kept, so every machine renders the same strokes once it has them.
 ### Before and after on a cloud VM
 
 `roto_before_after.sh <before.AppImage> <after.AppImage> <out-dir>` runs both builds through the
-render matrix, one shape count at a time and alternating which build goes first so drift hits both,
+render matrix, one scenario at a time and alternating which build goes first so drift hits both,
 then the stroke ops (`stroke_5px,stroke_50px,stroke_300px,pen_up` of `gui/run.sh --driver roto
 --host`) on each build in turn, and prints `compare.py` for the render records and `gui/compare.py`
 for the stroke records (also in `<out-dir>/comparison.txt`). Its defaults are the gate cases

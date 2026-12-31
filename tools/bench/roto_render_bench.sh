@@ -8,7 +8,7 @@
 #
 # Environment:
 #   BENCH_ROTO_NODES     node kinds of the shape scenarios (default "roto rotopaint")
-#   BENCH_ROTO_COUNTS    shape counts (default "1 30 100 300")
+#   BENCH_ROTO_COUNTS    shape counts (default "1 30 100 300", empty for no shape scenarios)
 #   BENCH_ROTO_FEATHERS  feather distances in pixels (default "0 20")
 #   BENCH_ROTO_MOTIONS   still and/or keyed (default "still keyed")
 #   BENCH_ROTO_RES       2k and/or uhd (default "2k uhd")
@@ -18,6 +18,7 @@
 #   BENCH_ROTO_WRITE_REPS  unchanged re-renders that time the Write (default 3; see roto_render_bench.py)
 #   BENCH_THREADS        passed as --setting renderThreads=N when set
 #   BENCH_LABEL          free text stored with every record
+#   BENCH_ROTO_PLATES    0 to skip writing the plates, when an earlier run wrote them (default 1)
 #   BENCH_ROTO_PROFILE   1 to write a per-stage profile per scenario to <out-dir>/profile/<scenario>.jsonl
 #                        (NATRON_ROTO_RENDER_PROFILE); profiled times do not compare with unprofiled ones
 #   BENCH_PLATES_DIR, BENCH_ROTO_STROKES_DIR  as in roto_render_bench.py
@@ -39,7 +40,7 @@ APPIMAGE=$(realpath "$APPIMAGE")
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$(realpath -m "${2:-$REPO/build/bench/roto-render}")
 NODES=${BENCH_ROTO_NODES:-roto rotopaint}
-COUNTS=${BENCH_ROTO_COUNTS:-1 30 100 300}
+COUNTS=${BENCH_ROTO_COUNTS-1 30 100 300}
 FEATHERS=${BENCH_ROTO_FEATHERS:-0 20}
 MOTIONS=${BENCH_ROTO_MOTIONS:-still keyed}
 RESOLUTIONS=${BENCH_ROTO_RES:-2k uhd}
@@ -80,9 +81,11 @@ run() {
     return "$code"
 }
 
-for res in $RESOLUTIONS; do
-    run "plate-$res" BENCH_RES="$res" BENCH_ROTO_PLATES_ONLY=1 || exit 1
-done
+if [ "${BENCH_ROTO_PLATES:-1}" = 1 ]; then
+    for res in $RESOLUTIONS; do
+        run "plate-$res" BENCH_RES="$res" BENCH_ROTO_PLATES_ONLY=1 || exit 1
+    done
+fi
 
 for res in $RESOLUTIONS; do
     for node in $NODES; do

@@ -600,6 +600,21 @@ TEST_F(RotoPaintDirectCompositeTest, MixedOperatorsKeepTheNodePath)
     EXPECT_EQ(0ULL, expectPathsMatch(0, kWindow, rgba));
 }
 
+TEST_F(RotoPaintDirectCompositeTest, AnItemOfAnotherOperatorMidStackKeepsTheNodePath)
+{
+    buildScene(12, eMergeOver);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const std::list<RotoDrawableItemPtr> items = _context->getCurvesByRenderOrder(false);
+    std::list<RotoDrawableItemPtr>::const_iterator middle = items.begin();
+    std::advance(middle, items.size() / 2);
+    (*middle)->setCompositingOperator((int)eMergeMultiply);
+    _context->refreshRotoPaintTree();
+    const std::list<ImageLayerDesc> rgba(1, ImageLayerDesc::getRGBAComponents());
+    EXPECT_EQ(0ULL, expectPathsMatch(0, kWindow, rgba));
+}
+
 // Masks fetched concurrently composite exactly as masks fetched one after another, and are
 // cached under the same keys: either way of fetching is served what the other rasterised.
 TEST_F(RotoPaintDirectCompositeTest, ParallelMaskFetchMatchesSerialFetch)
@@ -983,30 +998,6 @@ TEST_F(RotoPaintRegionFoldTest, OtherOperatorsMatchTheFullWidthFold)
     }
 }
 
-// A tree mixing operators is not concatenated, so neither fold runs and the node path renders it.
-TEST_F(RotoPaintRegionFoldTest, AnItemOfAnotherOperatorMidStackKeepsTheNodePath)
-{
-    buildScene(12, eMergeOver);
-    if (HasFatalFailure()) {
-        return;
-    }
-    const std::list<RotoDrawableItemPtr> stack = items();
-    std::list<RotoDrawableItemPtr>::const_iterator middle = stack.begin();
-    std::advance(middle, stack.size() / 2);
-    (*middle)->setCompositingOperator((int)eMergeMultiply);
-    _context->refreshRotoPaintTree();
-    EXPECT_EQ(0ULL, expectFoldsMatch(1., 0, kWindow));
-    std::vector<RenderedPlane> nodePath;
-    std::vector<RenderedPlane> bounded;
-    std::string error;
-    ASSERT_TRUE(render(false, 0, kWindow, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &nodePath, &error)) << error;
-    ASSERT_TRUE(renderFold(false, 1., 0, kWindow, &bounded, &error)) << error;
-    ASSERT_EQ(nodePath.size(), bounded.size());
-    for (std::size_t i = 0; i < nodePath.size(); ++i) {
-        EXPECT_EQ(std::string(), compareExact(nodePath[i], bounded[i])) << "plane " << i;
-    }
-}
-
 // Under operators that read B's alpha, rows crossing several items whose spans are disjoint,
 // extend the stepped part of the row on either side or bridge the gap between earlier spans.
 TEST_F(RotoPaintRegionFoldTest, DisjointSpansOnOneRowMatchTheFullWidthFold)
@@ -1054,6 +1045,28 @@ TEST_F(RotoPaintRegionFoldTest, ZeroAlphasMatchTheFullWidthFold)
             }
         }
         expectFoldsMatchOverWindows();
+    }
+}
+
+// A varying B, with negatives, super-whites and exact 0 and 1 alphas, under the transparent-A
+// identities that read B's colour or alpha where A is zero.
+TEST_F(RotoPaintRegionFoldTest, VaryingSourceMatchesTheFullWidthFold)
+{
+    for (MergingFunctionEnum op : { eMergeOver, eMergeExclusion, eMergeXOR, eMergeUnder, eMergeATop }) {
+        SCOPED_TRACE((int)op);
+        getApp()->getProject()->reset(false, true);
+        appPTR->clearAllCaches();
+        buildScene(30, op, false, true);
+        if (HasFatalFailure()) {
+            return;
+        }
+        addShapesAcrossTheEdges(op);
+        if (HasFatalFailure()) {
+            return;
+        }
+        EXPECT_GT(expectFoldsMatch(1., 0, kWindow), 0ULL);
+        EXPECT_GT(expectFoldsMatch(1., 0, RectI(-40, -30, 90, 70)), 0ULL);
+        EXPECT_GT(expectFoldsMatch(1., 1, RectI(0, 0, 128, 128)), 0ULL);
     }
 }
 

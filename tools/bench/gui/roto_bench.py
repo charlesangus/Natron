@@ -218,11 +218,15 @@ try:
     def capped():
         return RUN_DEADLINE_MS is not None and mono_ms() >= RUN_DEADLINE_MS
 
+    _capped_lock = threading.Lock()
+
     def emit_capped(where):
         """One run-level record saying the cap was reached and what was running."""
-        if _run["capped"]:
-            return
-        _run["capped"] = True
+        # The cap timer's thread and the main thread both get here.
+        with _capped_lock:
+            if _run["capped"]:
+                return
+            _run["capped"] = True
         emit({"type": "capped", "where": where, "stage": _run["stage"], "cap_s": RUN_TIMEOUT_S,
               "elapsed_ms": round(mono_ms() - _run["start_ms"], 3)})
         report("NOTE run capped at %s (%s)" % (where, _run["stage"]))
@@ -2064,9 +2068,9 @@ try:
         if any(selected("stroke_%dpx" % b) for b in BRUSHES) or selected("pen_up"):
             for cmd in guarded("stroke", stroke_phase()):
                 yield cmd
-            # A reset with the viewer still connected can crash Natron: the viewer tab drops its
-            # node before the reset disconnects the node's input, and its inputChanged slot then
-            # reads the dropped node.
+            # Builds without the viewer tab's onInputChanged guard crash on a reset with the viewer
+            # still connected (the tab drops its node before the reset disconnects the node's
+            # input), so the bench still disconnects it to run against them.
             try:
                 view(None)
             except Exception:

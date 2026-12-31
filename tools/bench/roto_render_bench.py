@@ -17,11 +17,14 @@
 # tools/bench/compare.py pairs on, and frame_wall_med_s (the median of frames 2..BENCH_FRAMES) is its
 # frame_s metric.
 #
-# Every timed render includes the Write's EXR encode and file write, which Roto does not own. An
-# unchanged re-render finds Read, Grade and Roto cached and still writes the file, so the median of
-# those re-renders, write_s, is the Write's share; the Python API has no render that skips the
-# Write. The *_compute_* fields are the matching totals less write_s, and are what a roto gate reads.
-# The file has a fixed size (no compression), so one write_s holds for every frame of a run.
+# Every timed render includes the Write's EXR encode and file write, which Roto does not own, and
+# the Python API has no render that skips the Write. So a second Write of the same format, fed by a
+# Constant whose output is cached after one render, times the encode and file write alone: write_s
+# is the median of BENCH_ROTO_WRITE_REPS of its renders. The *_compute_* fields are the matching
+# totals less write_s, and are what a roto gate reads. The file has a fixed size (no compression),
+# so one write_s holds for every frame of a run. cached_rerender_s, the median of as many unchanged
+# re-renders of the roto graph, is the floor of a render that finds Read, Grade and Roto cached; it
+# includes RotoPaint's cached-path work, so it is not subtracted.
 #
 # Environment:
 #   BENCH_ROTO_NODE         roto | rotopaint (default roto); stroke scenarios are always rotopaint
@@ -31,7 +34,7 @@
 #   BENCH_ROTO_FEATHER      feather distance of every shape in pixels (default 0)
 #   BENCH_ROTO_MOTION       still | keyed (default still)
 #   BENCH_FRAMES            frames rendered, at least 2 (default 12)
-#   BENCH_ROTO_WRITE_REPS   unchanged re-renders of the last frame that write_s is the median of (default 3)
+#   BENCH_ROTO_WRITE_REPS   renders that write_s and cached_rerender_s are each the median of (default 3)
 #   BENCH_PLATE_FRAMES      frames in the plate the Read loops over (default 8)
 #   BENCH_PLATES_DIR        where roto_plate_<res>.####.exr lives (default build/bench/fixtures)
 #   BENCH_ROTO_STROKES_DIR  where roto_strokes_<n>_<res>.ntp lives (default build/bench/fixtures)
@@ -236,10 +239,10 @@ def p95(values):
 
 
 class Renderer(object):
-    def __init__(self, target, writer):
+    def __init__(self, target, writer, stem="roto_render"):
         self.target = target
         self.writer = writer
-        self.written = os.path.join(RENDER_DIR, "roto_render.[0-9][0-9][0-9][0-9].exr")
+        self.written = os.path.join(RENDER_DIR, stem + ".[0-9][0-9][0-9][0-9].exr")
 
     def frame(self, t):
         t0 = time.perf_counter()
@@ -251,6 +254,23 @@ class Renderer(object):
         for p in produced:
             os.remove(p)
         return elapsed
+
+
+def make_writer(target, source, stem):
+    writer = target.createWriter(os.path.join(RENDER_DIR, stem + ".####.exr"))
+    writer.connectInput(0, source)
+    pin_output_space(writer)
+    compression = writer.getParam("compression")
+    if compression is not None:
+        compression.set("none")
+    return writer
+
+
+def time_write_alone(target, t):
+    constant = make(target, "Constant")
+    render = Renderer(target, make_writer(target, constant, "write_only"))
+    render.frame(t)
+    return [render.frame(t) for _ in range(WRITE_REPS)]
 
 
 def set_color(item, value):
@@ -272,8 +292,9 @@ def main():
     if SOURCE not in ("shapes", "strokes") or MOTION not in ("still", "keyed") or NODE not in ("roto", "rotopaint"):
         raise RuntimeError("unknown scenario: node=%s source=%s motion=%s" % (NODE, SOURCE, MOTION))
     os.makedirs(RENDER_DIR, exist_ok=True)
-    for p in glob.glob(os.path.join(RENDER_DIR, "roto_render.[0-9][0-9][0-9][0-9].exr")):
-        os.remove(p)
+    for stem in ("roto_render", "write_only"):
+        for p in glob.glob(os.path.join(RENDER_DIR, stem + ".[0-9][0-9][0-9][0-9].exr")):
+            os.remove(p)
 
     t0 = time.perf_counter()
     if SOURCE == "strokes":
@@ -290,12 +311,7 @@ def main():
     grade.connectInput(0, read_plate(target))
     if not roto.connectInput(0, grade):
         raise RuntimeError("could not connect the Grade to %s" % roto.getScriptName())
-    writer = target.createWriter(os.path.join(RENDER_DIR, "roto_render.####.exr"))
-    writer.connectInput(0, roto)
-    pin_output_space(writer)
-    compression = writer.getParam("compression")
-    if compression is not None:
-        compression.set("none")
+    writer = make_writer(target, roto, "roto_render")
     build_s = time.perf_counter() - t0
 
     topo = "roto_%s_%s_%s_f%g" % (node, SOURCE, motion, feather)
@@ -306,7 +322,8 @@ def main():
     later = frames[1:]
     unchanged = [render.frame(FRAMES) for _ in range(WRITE_REPS)]
     rerender = unchanged[0]
-    write_s = statistics.median(unchanged)
+    write_reps = time_write_alone(target, FRAMES)
+    write_s = statistics.median(write_reps)
     set_color(items[0], 0.25)
     edit_color = render.frame(FRAMES)
     param(grade, "multiply").set(1.25, 1.0, 1.0, 1.0)
@@ -350,7 +367,9 @@ def main():
         "edit_grade_s": round(edit_grade, 5),
         "frames_s": [round(v, 5) for v in frames],
         "write_s": round(write_s, 5),
-        "write_reps_s": [round(v, 5) for v in unchanged],
+        "write_reps_s": [round(v, 5) for v in write_reps],
+        "cached_rerender_s": round(statistics.median(unchanged), 5),
+        "cached_rerender_reps_s": [round(v, 5) for v in unchanged],
         "frame_compute_cold_s": round(frames[0] - write_s, 5),
         "frame_compute_med_s": round(statistics.median(later) - write_s, 5),
         "frame_compute_p95_s": round(p95(later) - write_s, 5),

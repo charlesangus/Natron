@@ -10,10 +10,10 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 
 **In:**
 - Storm and MoonRay Blackbody colour converted XYZ → project working space; re-authored when the working space or config changes.
-- Cycles Blackbody colour brought into the project working space per Q1.
 - Render tests in ACEScg and Linear Rec.709 that compare each renderer's hue with the working-space Planck colour; tooltip updated.
 
 **Out:**
+- Cycles: it keeps converting into the scene_linear of the OCIO config Natron exports (user, 2026-12-31: with the OCIO env var set, the project should be using that config too).
 - Cycles textures, sky and other colour paths that use Cycles' own `scene_linear` (LiveTextureSceneIndex.cpp ~509-510): a new stub, "Cycles Colour Config Follows The Project", if Q1 = A.
 - Other Planck/temperature colours (lights, white balance).
 
@@ -31,9 +31,6 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 - `setValueFromID("Linear Rec.709 (sRGB)")` on the project `workingSpace` knob works as in Tests/ProjectOCIO_Test.cpp ~250-256.
 - A push to hidden `ocioConfigFile`/`ocioWorkingSpace` knobs re-authors a scene node (pattern from USDOpenPBR; its re-author path is unchecked — P1.T2 proves it).
 
-## Open questions
-
-- Q1 (user): should Cycles' `scene_linear` follow the project config and working space (B: Cycles fork change or `OCIO::SetCurrentConfig`; fixes textures too; pin bump, process-wide), or should M1014 compensate locally after `cycles_blackbody` (A: self-contained; identity in the default setup; still correct after a later B)? Consultant recommends A plus a stub for B. Phase 1014.3 depends on it.
 
 ## Phase 1014.1: Working-space Planck colour for Storm and MoonRay
 
@@ -61,23 +58,6 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
   - verify: USDVolumeMaterialStorm and MoonRayVdbMapRender pass in both spaces; reverting T2/T3 locally fails the ACEScg case.
   - size: M → sonnet
 
-## Phase 1014.3: Cycles (depends on Q1; tasks written for option A)
-
-- [ ] M1014.P3.T1 — Cycles' XYZ→scene_linear matrix, computed as Cycles does
-  - files: Engine/Nodes/Scene/USDVolumeMaterial.cpp (or a small CyclesColour helper beside CyclesSettings.cpp), Tests/Scene/USDVolumeMaterial_Test.cpp
-  - approach: Mirror get_xyz_to_scene_linear_rgb (cycles colorspace.cpp ~767-822) on OCIO::GetCurrentConfig(): the aces_interchange role with the AP0→XYZ D65 matrix, else the XYZ role, else Rec.709. Combine it with T2's XYZ→working to get a matrix from Cycles' space to the working space, reporting identity within 1e-5.
-  - verify: unit test: identity in the default setup; with the project working space set to Linear Rec.709, it equals ACEScg→Rec.709 within 1e-4.
-  - size: M → sonnet
-- [ ] M1014.P3.T2 — Author the correction after cycles_blackbody
-  - files: Engine/Nodes/Scene/USDVolumeMaterial.cpp (~962-1020), Tests/Scene/USDVolumeMaterial_Test.cpp (~903, ~1023)
-  - approach: When T1's matrix is not identity, insert three `cycles_vector_math` dot_product nodes (one row each) and a combine node between blackbody `Color` and the sink; otherwise keep today's direct connection. Update TheBlackbodyIsAuthoredForCyclesAndStorm to follow the inserted nodes.
-  - verify: authoring test: direct connection in ACEScg, matrix nodes with T1's rows in Linear Rec.709.
-  - size: M → sonnet
-- [ ] M1014.P3.T3 — Cycles render hue in both working spaces
-  - files: Tests/Scene/USDVolumeMaterial_Test.cpp (USDVolumeMaterialCycles ~1717)
-  - approach: As P2.T1. Replace the 0.25 hue tolerance (~1766) with 5% against the working-space colour, and use getWorkingLuma.
-  - verify: USDVolumeMaterialCycles passes in both spaces.
-  - size: M → sonnet
 
 ## Phase 1014.4: Documentation
 
@@ -87,7 +67,7 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
   - verify: the string compiles; clang-format clean.
   - size: S → haiku
 
-**Verification gate:** `tools/ci/remote/build.sh fast --tests` green, including USDVolumeMaterialTest, USDVolumeMaterialStorm, USDVolumeMaterialCycles, USDVolumeMaterialMoonRay and MoonRayVdbMapRender in both the ACEScg and Linear Rec.709 cases. No GUI script (no UI change). The F56 - Delegate Render Fixes UAT adds: a blackbody volume in an ACEScg project looks the same hue in Storm, Cycles and MoonRay.
+**Verification gate:** `tools/ci/remote/build.sh fast --tests` green, including USDVolumeMaterialTest, USDVolumeMaterialStorm, USDVolumeMaterialMoonRay and MoonRayVdbMapRender in both the ACEScg and Linear Rec.709 cases. No GUI script (no UI change). The F56 - Delegate Render Fixes UAT adds: a blackbody volume in an ACEScg project looks the same hue in Storm, Cycles and MoonRay.
 
 ## Decisions
 
@@ -95,3 +75,4 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 - 2026-12-31 (natron-executor-7) — P1.T1 0442db0367 (milestone/m1014-blackbody-colour-in-the-working-space): fixture USDVolumeMaterialBlackbodySpaceTest, 4 tests; uncompiled, the phase builds once.
 - 2026-12-31 (natron-executor-7) — P1.T2+T3 7bd4d45cee: getBlackbodyEmission(kelvin, xyzToWorking) clamps after the conversion, as the edge case says; T1's expected colour and TheBlackbodyIsAuthoredForMoonRay now follow that (T1 clamped in Rec.709 first, and its exact Rec.709 matrix was 1.6e-4 off the node's rounded constants). Storm uses three row dot products rather than a mat3. Re-author path confirmed by reading: the pushed hidden knobs evaluate and dirty the hash. Uncompiled.
 - 2026-12-31 (natron-executor-7) — P2.T1+P4.T1 1b8717fe8a: Storm and MoonRay render loops in both working spaces (new MoonRay fixture MoonRayVdbMapRenderBlackbodyTest), getWorkingLuma weights, g/r and b/r within 5% (unmeasured). Tooltip and docs keep a Cycles caveat until Phase 1014.3. Uncompiled.
+- 2026-12-31 (user) — Leave Cycles as is: "In theory if the ocio env var is set, the project should be using it." Phase 1014.3 dropped; Cycles is Out of scope and the tooltip's Cycles caveat stays.

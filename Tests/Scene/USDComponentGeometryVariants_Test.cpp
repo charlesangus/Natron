@@ -42,6 +42,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/USDComponentGeometry.h"
@@ -230,4 +231,39 @@ TEST_F(USDComponentGeometryVariantsTest, MaterialBetweenGeometryAndVariantsStays
     EXPECT_TRUE(bool(geo->GetPrimAtPath(PXR_NS::SdfPath("/ASSET{geo=chairA}geo/a/cushionA"))));
     EXPECT_FALSE(bool(geo->GetAttributeAtPath(PXR_NS::SdfPath("/ASSET{geo=chairB}geo.userProperties:weight"))));
     EXPECT_FALSE(bool(geo->GetAttributeAtPath(PXR_NS::SdfPath("/ASSET/geo.userProperties:weight"))));
+}
+
+// Inputs that arrive after the node exists fill the Working Variant menu, which picks its first
+// entry: that is a change of what the node outputs, so the node's hash moves with no further edit.
+TEST_F(USDComponentGeometryVariantsTest, MenuPickedVariantReevaluatesTheNode)
+{
+    NodePtr variants = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRYVARIANTS);
+    ASSERT_TRUE(bool(variants));
+    setString(variants, kUSDComponentGeometryVariantsParamPrefix, "v_");
+    NodePtr chairA = geometry("a.usda", kChairA, "chairA");
+    NodePtr chairB = geometry("b.usda", kChairB, "chairB");
+    ASSERT_TRUE(chairA && chairB);
+    ASSERT_TRUE(variants->connectInput(chairA, 0));
+    ASSERT_TRUE(variants->connectInput(chairB, 1));
+
+    USDComponentGeometryVariants* effect = dynamic_cast<USDComponentGeometryVariants*>(variants->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const U64 before = effect->getHash();
+    const std::shared_ptr<SceneMenuJob> job = effect->refreshVariantMenu();
+    job->wait();
+    ASSERT_TRUE(effect->applyVariantMenu(job));
+
+    KnobChoice* working = dynamic_cast<KnobChoice*>(variants->getKnobByName(kUSDComponentGeometryVariantsParamWorkingVariant).get());
+    ASSERT_TRUE(working != NULL);
+    EXPECT_EQ("v_chairA", working->getActiveEntry().id);
+    EXPECT_NE(before, effect->getHash());
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(variants, &payload, &error)) << error;
+    const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(payload);
+    ASSERT_EQ((std::size_t)2, layers.size());
+    const PXR_NS::SdfVariantSelectionMap selected = layers[1].layer->GetFieldAs<PXR_NS::SdfVariantSelectionMap>(PXR_NS::SdfPath("/ASSET"), PXR_NS::SdfFieldKeys->VariantSelection);
+    ASSERT_EQ((std::size_t)1, selected.size());
+    EXPECT_EQ("v_chairA", selected.begin()->second);
 }

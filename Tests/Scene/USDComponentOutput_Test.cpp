@@ -800,3 +800,31 @@ TEST_F(USDComponentOutputTest, VariantLayersSelectEachVariant)
         EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(c.hidden)).IsValid()) << c.variant;
     }
 }
+
+// A scene that arrives after the node exists fills the default variant menus, which pick their
+// first entries: the node's hash moves with no further edit.
+TEST_F(USDComponentOutputTest, MenuPickedDefaultVariantReevaluatesTheNode)
+{
+    NodePtr node = make(PLUGINID_NATRON_USDCOMPONENTOUTPUT);
+    ASSERT_TRUE(bool(node));
+    NodePtr chairA = geometry("a.usda", kChairA, "chairA");
+    NodePtr chairB = geometry("b.usda", kChairB, "chairB");
+    NodePtr variants = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRYVARIANTS);
+    ASSERT_TRUE(chairA && chairB && variants);
+    ASSERT_TRUE(variants->connectInput(chairA, 0));
+    ASSERT_TRUE(variants->connectInput(chairB, 1));
+    setString(variants, kUSDComponentGeometryVariantsParamPrefix, "v_");
+    ASSERT_TRUE(node->connectInput(variants, kUSDComponentOutputInputScene));
+
+    USDComponentOutput* effect = dynamic_cast<USDComponentOutput*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const U64 before = effect->getHash();
+    const std::shared_ptr<SceneMenuJob> job = effect->refreshVariantMenus();
+    job->wait();
+    ASSERT_TRUE(effect->applyVariantMenus(job));
+
+    KnobChoice* geometryMenu = getKnob<KnobChoice>(node, kUSDComponentOutputParamDefaultGeometryVariant);
+    ASSERT_TRUE(geometryMenu != NULL);
+    EXPECT_EQ("v_chairA", geometryMenu->getActiveEntry().id);
+    EXPECT_NE(before, effect->getHash());
+}

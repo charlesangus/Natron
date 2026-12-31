@@ -243,30 +243,32 @@ USDComponentGeometryVariants::applyVariantMenu(const std::shared_ptr<SceneMenuJo
     if (!working) {
         return false;
     }
-    const SceneMenuJob::Result result = job->getResult();
-    if (result.lists.empty() || result.lists[0].empty()) {
-        return true;
-    }
-    const std::string previous = working->getActiveEntry().id;
-    const std::vector<ChoiceOption> options = makeOptions(result.lists[0]);
-    const std::vector<ChoiceOption> current = working->getEntries_mt_safe();
-    bool same = current.size() == options.size();
-    for (std::size_t i = 0; same && (i < options.size()); ++i) {
-        same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
-    }
-    if (!same) {
-        working->populateChoices(options);
-    }
-    for (std::size_t i = 0; i < options.size(); ++i) {
-        if (options[i].id == previous) {
-            if (working->getValue() != (int)i) {
-                working->setValue((int)i);
-            }
-            break;
+    return SceneNodeAuthoring::applyMenuChoices(this, std::vector<KnobChoicePtr>(1, working), [&job, &working]() {
+        const SceneMenuJob::Result result = job->getResult();
+        if (result.lists.empty() || result.lists[0].empty()) {
+            return true;
         }
-    }
+        const std::string previous = working->getActiveEntry().id;
+        const std::vector<ChoiceOption> options = makeOptions(result.lists[0]);
+        const std::vector<ChoiceOption> current = working->getEntries_mt_safe();
+        bool same = current.size() == options.size();
+        for (std::size_t i = 0; same && (i < options.size()); ++i) {
+            same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
+        }
+        if (!same) {
+            working->populateChoices(options);
+        }
+        for (std::size_t i = 0; i < options.size(); ++i) {
+            if (options[i].id == previous) {
+                if (working->getValue() != (int)i) {
+                    working->setValue((int)i);
+                }
+                break;
+            }
+        }
 
-    return true;
+        return true;
+    });
 }
 
 StatusEnum

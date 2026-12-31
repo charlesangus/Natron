@@ -314,6 +314,10 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoScatter.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCluster.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPointTransform.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrototypes.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrune.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Particles/docs/ParticleKernelGraph.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroBuoyancy.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroDiffuse.md

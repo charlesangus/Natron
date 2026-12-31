@@ -64,15 +64,24 @@ def log_files(paths):
             yield path
 
 
-def parse_log(path):
-    """First recorded time per test; a serial re-run of a failure comes later."""
-    seen = {}
+def first_results(path):
+    """name -> (seconds, passed) from the first result line of each test.
+
+    A serial re-run of a failure is logged later, so the first line is the
+    parallel run's.
+    """
+    first = {}
     with open(path, errors="replace") as handle:
         for line in handle:
             match = RESULT_RE.search(line)
-            if match and match.group(1) not in seen:
-                seen[match.group(1)] = float(match.group(2))
-    return seen
+            if match and match.group(1) not in first:
+                first[match.group(1)] = (float(match.group(2)),
+                                         bool(PASSED_RE.search(line)))
+    return first
+
+
+def parse_log(path):
+    return {name: seconds for name, (seconds, _ok) in first_results(path).items()}
 
 
 def cmd_record(args):
@@ -106,13 +115,22 @@ def run_ctest(build_dir, *ctest_args):
                           stdout=subprocess.PIPE, universal_newlines=True).stdout
 
 
-def serial_names(json_text):
-    names = set()
+def test_properties(json_text, prop_name):
+    """name -> set of values of one ctest property, over the --show-only listing."""
+    found = {}
     for test in json.loads(json_text).get("tests", []):
+        values = set()
         for prop in test.get("properties", []):
-            if prop.get("name") == "RUN_SERIAL" and prop.get("value"):
-                names.add(test["name"])
-    return names
+            if prop.get("name") == prop_name:
+                value = prop.get("value")
+                values.update(value if isinstance(value, list) else [value])
+        found[test["name"]] = values
+    return found
+
+
+def serial_names(json_text):
+    return {name for name, values in test_properties(json_text, "RUN_SERIAL").items()
+            if any(values)}
 
 
 def partition(tests, costs, serial, jobs, shards):
@@ -224,59 +242,37 @@ def cmd_costdata(args):
     return 0
 
 
-def first_results(path):
-    """name -> (seconds, passed) from the first result line of each test."""
-    first = {}
-    with open(path, errors="replace") as handle:
-        for line in handle:
-            match = RESULT_RE.search(line)
-            if match and match.group(1) not in first:
-                first[match.group(1)] = (float(match.group(2)),
-                                         bool(PASSED_RE.search(line)))
-    return first
-
-
-def test_labels(json_text):
-    labels = {}
-    for test in json.loads(json_text).get("tests", []):
-        found = set()
-        for prop in test.get("properties", []):
-            if prop.get("name") == "LABELS":
-                value = prop.get("value")
-                found.update(value if isinstance(value, list) else [value])
-        labels[test["name"]] = found
-    return labels
-
-
 def cmd_budget(args):
     try:
         if args.labels_json:
             json_text = open(args.labels_json).read()
         else:
             json_text = run_ctest(args.build_dir, "--show-only=json-v1")
-        labels = test_labels(json_text)
+        labels = test_properties(json_text, "LABELS")
         results = first_results(args.log)
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError,
             AttributeError) as error:
         print("ctest-costs.py: budget: %s" % error, file=sys.stderr)
         return 1
-    passed = {name: seconds for name, (seconds, ok) in results.items() if ok}
-    if not passed:
-        print("ctest-costs.py: budget: no Passed result lines in %s" % args.log,
-              file=sys.stderr)
+    judged = results
+    if not results:
+        print("ctest-costs.py: budget: no result lines in %s" % args.log, file=sys.stderr)
         return 1
     if not labels:
         print("ctest-costs.py: budget: no tests listed by ctest", file=sys.stderr)
         return 1
-    unknown = sorted(name for name in passed if name not in labels)
-    over = sorted(((seconds, name) for name, seconds in passed.items()
-                   if name in labels and args.label not in labels[name]
-                   and seconds > args.seconds), key=lambda item: (-item[0], item[1]))
-    leave = sorted(((seconds, name) for name, seconds in passed.items()
-                    if args.label in labels.get(name, ()) and seconds < args.note_seconds),
+    # The log holds only the parallel run, so a suite that failed or timed out
+    # there and passed the serial re-run is judged by its parallel time. A test
+    # missing from the listing is judged as not heavy.
+    unlisted = sorted(name for name in results if name not in labels)
+    over = sorted(((seconds, name) for name, (seconds, _ok) in judged.items()
+                   if args.label not in labels.get(name, ()) and seconds > args.seconds),
+                  key=lambda item: (-item[0], item[1]))
+    leave = sorted(((seconds, name) for name, (seconds, ok) in judged.items()
+                    if ok and args.label in labels.get(name, ()) and seconds < args.note_seconds),
                    key=lambda item: (item[0], item[1]))
-    print("Test time budget: %d s per test not labelled '%s' (%d Passed tests checked)"
-          % (args.seconds, args.label, len(passed)))
+    print("Test time budget: %d s per test not labelled '%s' (%d tests checked)"
+          % (args.seconds, args.label, len(judged)))
     if over:
         print()
         print("%d test(s) over the budget, slowest first:" % len(over))
@@ -292,13 +288,18 @@ def cmd_budget(args):
         print("Could leave '%s' (under %g s, not a failure):" % (args.label, args.note_seconds))
         for seconds, name in leave:
             print("  %8.2f s  %s" % (seconds, name))
-    if unknown:
+    if unlisted:
         print()
-        print("%d Passed test(s) are not in the ctest listing and were not checked."
-              % len(unknown))
+        print("%d test(s) are not in the ctest listing and were judged as not '%s': %s"
+              % (len(unlisted), args.label, ", ".join(unlisted)))
+    for seconds, name in over:
+        ok = results[name][1]
+        print("::error::Test over the time budget: %s%s"
+              % (name, "" if ok else " (failed in the parallel run, passed only on the re-run)"),
+              file=sys.stderr)
     print()
     print("%d slowest tests:" % SLOWEST_COUNT)
-    slowest = sorted(((seconds, name) for name, seconds in passed.items()),
+    slowest = sorted(((seconds, name) for name, (seconds, _ok) in judged.items()),
                      key=lambda item: (-item[0], item[1]))[:SLOWEST_COUNT]
     for seconds, name in slowest:
         print("  %8.2f s  %s" % (seconds, name))

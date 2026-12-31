@@ -177,9 +177,14 @@ cmd_ctest() {
 }
 
 cmd_budget() {
-    local report="${1:-}" heading over slowest seconds name
-    [[ -s "${report}" ]] || return 0
+    local report="${1:-}" heading over leave slowest seconds name
+    [[ -e "${report}" ]] || return 0
+    if [[ ! -s "${report}" ]]; then
+        printf '### Test time budget\n\n- Test time budget: unknown (the budget check wrote no report)\n' | out
+        return 0
+    fi
     heading="$(head -n 1 "${report}")"
+    leave="$(awk '/^Could leave/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
     over="$(awk '/test\(s\) over the budget/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
     slowest="$(awk '/slowest tests:/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
     {
@@ -192,6 +197,12 @@ cmd_budget() {
             done <<<"${over}"
         else
             printf -- '- No test is over the budget\n'
+        fi
+        if [[ -n "${leave}" ]]; then
+            printf '\nCould leave the heavy label (not a failure):\n\n'
+            while read -r seconds _ name; do
+                printf -- "- ${BT}%s${BT}: %s s\n" "${name}" "${seconds}"
+            done <<<"${leave}"
         fi
         if [[ -n "${slowest}" ]]; then
             printf '\n10 slowest tests:\n\n'

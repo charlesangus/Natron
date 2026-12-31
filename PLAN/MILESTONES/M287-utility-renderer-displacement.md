@@ -72,7 +72,7 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
   - approach: Add a `UtilityScene::material(path)` accessor. After each evaluate in `dice()` (both the new-tessellation and kDiceEvaluation paths), pull the refined, unbound st through `pullChannel` and apply P1.T3 to `_refinedPoints`, `_normals` and `_refinedMotion`. Load textures from `param->scene()->textures()` with a stop adapter. Store the displacement fingerprint. The render pass's pending check (`UtilityRenderPass.cpp:1015-1020`) also asks each mesh whether its fingerprint changed, which sets kDiceEvaluation. `dicingRates` passes the bound.
   - verify: gtests in NatronUtilityDisplacement_Test check that the scene points of a constant-displaced plane move; a displacement edit re-displaces with the `tessellations` stat unchanged; a diffuse-only edit doesn't re-displace; a cancel mid-displace keeps the previous points.
   - size: L
-- [ ] M287.P2.T3 — Extend the motion tests to displaced meshes
+- [x] M287.P2.T3 — Extend the motion tests to displaced meshes (13bf728760; built with the phase 2 gate)
   - files: `Tests/Scene/NatronUtilityMotion_Test.cpp`
   - approach: A deforming (rotating) displaced cage has snapshot `pointSteps` equal to P_s + d·N_s at each step, with normals per step. A blurred render's silhouette spans the displaced extents at open and close.
   - verify: the suite passes.

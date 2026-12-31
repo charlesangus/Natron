@@ -19,7 +19,7 @@ Code (on M481's branch until it merges): `SceneViewBudget::solve` (`Engine/Nodes
 
 ## Phase 679.1: Profile
 
-- [ ] M679.P1.T1 — Profile the Storm draw and the stop path of budgeted scenes
+- [x] M679.P1.T1 — Profile the Storm draw and the stop path of budgeted scenes
   - files: Decisions section of this file; tools/bench/heavy_scene_bench.py if more timers are needed
   - approach: On a cloud GPU VM (cloud-gpu skill; queue with `build/vast-logs/vm-queue.sh`), run budget_orbit on city and Island with GL timer queries and a CPU sampler on the main thread. Split frame time into instanced draws, budget-box draws and the rest, and stop time into solve, applyBudget, held-box rebuild and SceneGraphModel refresh. Re-run at 5M, 10M and 20M budgets and record fps per budget, with a recommendation for the default (and what a modest GPU would need).
   - verify: the tables and the default recommendation are in `## Decisions`.
@@ -27,22 +27,27 @@ Code (on M481's branch until it merges): `SceneViewBudget::solve` (`Engine/Nodes
 
 ## Phase 679.2: Stop and apply
 
-- [ ] M679.P2.T1 — Take the budget solve off the main thread at a camera stop
-  - files: Engine/Nodes/Scene/SceneViewBudget.cpp, Engine/Nodes/Scene/SceneViewBudget.h, Engine/Nodes/Scene/SceneDrawFilter.cpp
-  - approach: Run `solve` on a worker against a snapshot of the unit list and publish the result to the main thread, cancelling a solve superseded by a newer stop. The main thread only swaps in the result.
-  - verify: gtest: a stop with 100k units leaves the main thread busy <10 ms; a superseded solve is cancelled and never applied.
+- [ ] M679.P2.T1 — Cut solve latency and the first-stop stall
+  - files: Engine/Nodes/Scene/SceneViewBudget.cpp (`solve`, per-instance loops ~542-690), Engine/Nodes/Scene/SceneDrawFilter.cpp (`budgetFrom` ~2028), Gui/SceneDrawBoxes.cpp (`solveBudget` ~914), Gui/SceneViewport.cpp (`cameraIdleTimer` ~18483)
+  - approach: The solve already runs on the SceneDrawBoxes worker with superseded solves cancelled (P1.T1 profile). What is left: Island's solve takes 3.4-4.7 s, O(instances) per stop. Make it incremental (reuse the previous stop's ranking and only re-rank units whose screen size or state changed) or parallel, `budgetFrom` included. Find and remove the unexplained main-thread stall on the first stop after a budget limit change (city 2.0 s, Island 6.8 s at 5M; no instrumented span covers it). Shorten or adapt the fixed 250 ms idle timer.
+  - verify: gtest: a stop with 100k units leaves the main thread busy <10 ms and a second stop with 1% of units changed solves in a fraction of the first; a superseded solve is cancelled and never applied. Island solve time measured in P3.
   - size: L
 - [ ] M679.P2.T2 — Make budget apply incremental
-  - files: Engine/Nodes/Scene/SceneDrawFilter.cpp, Gui/SceneDrawBoxes.cpp, Gui/SceneGraphModel.cpp
-  - approach: Apply only the units whose state changed: rebuild held boxes for changed units only, and refresh the Scene Graph model per changed row range instead of per chunk across the scene. Remove the O(scene) passes M481's Decisions list, one by one.
+  - files: Gui/SceneDrawBoxes.cpp (`buildBudgetBoxes` ~1513), Engine/Nodes/Scene/SceneDrawFilter.cpp (`applyBudget` ~2164, `withMask` ~1129)
+  - approach: The dominant stop cost (P1.T1): `buildBudgetBoxes` rebuilds boxes, cluster hashes and 12-float rows for every demoted instance, 5.2-6.3 s on Island per stop. Rebuild only the changed units' boxes and rows. Then `applyBudget` (~0.45 s render-thread hitch): diff only changed ranges instead of comparing whole mask vectors, and patch masks in place instead of `withMask` rebuilding them. SceneGraphModel refresh and heldRebuild showed no cost on the stop path, so leave them.
   - verify: gtest: a stop that changes 1% of 100k units touches only those units' boxes and rows (counted through test hooks); Island apply time measured in P3.
   - size: L
 
 ## Phase 679.3: Orbit
 
+- [ ] M679.P2.T3 — Second profile: Storm draw items and the remaining stop spans
+  - files: Gui/SceneDrawTiming.{h,cpp}, Gui/SceneViewport.cpp, tools/bench/heavy_scene_bench.py, build/vast-logs/m679-profile.sh, this file's `## Decisions`
+  - approach: P1.T1 found the orbit frame is a near-fixed Storm cost (Island at 0.7M drawn still ~60 ms; city 5.6M 24 ms), not triangle throughput. Record draw item and batch counts (HdPerfLog) and resident/masked instance counts per frame, a span over the first stop after a limit change, and a sampler over the worker and render threads (a `--debug-symbols` AppImage so frames have names). Run on the cloud RTX 3090 after P2.T1/P2.T2 land, so it also measures them.
+  - verify: the counts, the new spans and named stacks are in `## Decisions`, with what P3.T1 must target.
+  - size: M
 - [ ] M679.P3.T1 — Cut the orbit draw cost and set the default budget
   - files: Gui/SceneDrawBoxes.cpp, the Storm draw path P1.T1 points at, the budget default in Engine/Nodes/Scene/SceneViewBudget.cpp
-  - approach: Fix what P1.T1 found dominant (e.g. draw budget boxes as one instanced draw, avoid re-uploading instance data during orbit) and set the default budget to P1.T1's recommendation.
+  - approach: Fix what P1.T1 found dominant (e.g. draw budget boxes as one instanced draw, avoid re-uploading instance data during orbit) and set the default budget to P1.T1's recommendation (10M for this GPU class). The budget-box draw (6-7 ms on Island) is secondary; the target is the fixed Storm cost P2.T3 pins down (batching, resident masked instances, instance culling).
   - verify: budget_orbit on the cloud GPU: the numbers in the gate.
   - size: L
 
@@ -51,3 +56,28 @@ Code (on M481's branch until it merges): `SceneViewBudget::solve` (`Engine/Nodes
 ## Decisions
 
 - 2026-11-30 — Filed from the inbox (user: merge M481 - Viewer Polygon Budgets and follow up).
+- 2026-12-31 — P1.T1 profile, cloud RTX 3090 (`.local/vast/runs/cloud-gpu-20261231T055027Z`, commit 4ff0c903f8 on milestone/m679-viewer-budget-orbit-performance, `NATRON_BUDGET_PROFILE=1`). Five stops per scene × limit.
+
+  | Scene (counted) | Limit | Drawn | fps | Frame ms | Instanced draws | Budget boxes | Overlay (incl. boxes) | Rest |
+  |---|---|---|---|---|---|---|---|---|
+  | City (5.6M) | 5M | 5.02-5.13M | 32.8 | 30.5 | 24.8 | 1.0 | 1.1 | 4.6 |
+  | City | 10M / 20M | 5.62M | 32.9 | 30.4 | 24.5 | 0.0 | 0.1 | 5.8 |
+  | Island (13.8G) | 5M | 0.75M | 14.0 | 71.6 | 61.7 | 6.1 | 6.2 | 3.7 |
+  | Island | 10M | 0.69-0.75M | 14.7 | 68.1 | 58.8 | 5.9 | 6.0 | 3.3 |
+  | Island | 20M | 19.9M | 9.4 | 106.5 | 99.2 | 7.2 | 7.3 | 0.0 |
+
+  Stop split, ms (stops 1-4; stop 0 in brackets where it differs). Solve and boxes run on the SceneDrawBoxes worker, apply on the render thread.
+
+  | Scene / limit | Stop→solve | Solve | Boxes | applyBudget | First frame | Applied after release | Main stall (max) |
+  |---|---|---|---|---|---|---|---|
+  | City 5M | 265 | 210-267 | 141-175 | 90-104 | 3 | 860-907 (2400) | 76-98 (1973) |
+  | City 10M/20M | 265-290 | 71-78 | 20-24 | 0 | 3 | 386-437 | 33 |
+  | Island 5M | 300-325 (6829) | 3376-4425 | 5219-5949 | 427-441 | 68-74 | 9724-11158 (17027) | 71-107 (6762) |
+  | Island 10M | 283-311 | 3571-3695 | 5152-6316 | 429-463 | 68-75 | 9627-10956 | 86 |
+  | Island 20M | 332-413 | 3958-4731 | 5420-5953 | 433-518 | 66-89 | 10685-11134 | 79-196 |
+
+  - heldRebuild and SceneGraphModel refresh never fired on the stop path (heldRebuild belongs to load arrival). Island 5M and 10M resolve to the same budget (~0.7M drawn), so their fps difference is noise. The sampled Island run is invalid (main thread idle in `__poll`, garbage GPU timer readback). The first stop after a limit change stalls the main thread outside every span (city 2.0 s, Island 6.8 s at 5M); cause unknown.
+  - Orbit frame: a near-fixed Storm cost, not triangle throughput (Island 0.7M drawn ~60 ms, city 5.6M 24 ms; only the extra ~19M polys at 20M add ~37 ms). Likely draw items/batches or per-instancer work over ~31M resident masked instances; not yet measured.
+  - Apply (~10 s on Island): all worker time, O(instances) per stop — `buildBudgetBoxes` 5.2-6.3 s, `solve` + `budgetFrom` 3.4-4.7 s, then ~0.45 s `applyBudget` on the render thread, after a fixed 250 ms idle timer.
+  - Default budget: 10M for this GPU class (city whole at 33 fps, Island 9.4 → 14.7 fps; 5M gains nothing and costs ~0.9 s applies on city). Modest GPUs ~2-3M is an unmeasured estimate.
+  - Re-plan from this profile: P2.T1 retargeted to solve latency and the first-stop stall (the solve was already off the main thread); P2.T2 retargeted to `buildBudgetBoxes` and `applyBudget`; P2.T3 added (draw-item counts, first-stop span, named worker/render stacks) before P3.T1. Island ≥30 fps cannot come from budget changes alone; P3.T1 has to remove the fixed Storm cost.

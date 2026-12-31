@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <functional>
 #include <list>
@@ -49,6 +50,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/InverseWarpChain.h"
 #include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobChannelSet.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
@@ -657,6 +659,59 @@ TEST_F(NativeSplineWarpOutputsTest, NoLinkWritesPixelCentresAndZeroVectors)
             const float* v = pixelAt(vectors, x, y);
             EXPECT_NEAR(0., v[0], 1e-6) << x << ", " << y;
             EXPECT_NEAR(0., v[1], 1e-6) << x << ", " << y;
+        }
+    }
+}
+
+// The data layers are the warp's own planes, so a Channels row of alpha alone, whose bit is the
+// one a single-channel layer takes, must not narrow them to their fourth channel on the CPU or
+// the GPU: U, V and B are still written.
+TEST_F(NativeSplineWarpOutputsTest, DataLayersKeepEveryChannelUnderAnAlphaOnlyChannelSet)
+{
+    NodePtr source = makeSource();
+    NodePtr warp = makeWarp(source, "cubic");
+    ASSERT_TRUE(source && warp);
+    KnobChannelSetPtr channels = std::dynamic_pointer_cast<KnobChannelSet>(warp->getKnobByName(kNodeParamChannelSet));
+    ASSERT_TRUE(channels != nullptr);
+    const std::vector<std::string> alpha = { "A" };
+    channels->setLayer(0, kNatronColorViewRGBA, &alpha);
+
+    EffectInstancePtr effect = warp->getEffectInstance();
+    const U64 hash = effect->getRenderHash();
+    EffectInstance::ComponentsNeededMap comps;
+    std::list<ImageLayerDesc> passThroughLayers;
+    double passThroughTime = 0.;
+    int passThroughView = 0;
+    std::bitset<4> processChannels;
+    EffectInstance::ProcessChannelsPerPlaneMap processChannelsPerPlane;
+    int passThroughInput = -1;
+    effect->getComponentsNeededAndProduced_public(hash, kTime, ViewIdx(0), &comps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInput);
+    EXPECT_EQ(std::bitset<4>(8), processChannels);
+
+    std::bitset<4> all;
+    all.set();
+    const ImageLayerDesc dataLayers[2] = { uvLayer(), vectorLayer() };
+    for (const ImageLayerDesc& layer : dataLayers) {
+        bool produced = false;
+        for (const ImageLayerDesc& plane : comps[-1]) {
+            if (plane.getLayerID() == layer.getLayerID()) {
+                produced = true;
+                EXPECT_EQ(all, EffectInstance::processChannelsForPlane(processChannelsPerPlane, plane, processChannels)) << layer.getLayerID() << " on the CPU";
+                EXPECT_EQ(all, effect->getProcessChannelsForPlane(hash, kTime, ViewIdx(0), plane)) << layer.getLayerID() << " on the GPU";
+            }
+        }
+        EXPECT_TRUE(produced) << layer.getLayerID();
+    }
+
+    RenderedPlane uv;
+    ASSERT_TRUE(renderLayer(warp, kTime, 0, kFrame, uvLayer(), &uv));
+    for (int y = kFrame.y1; y < kFrame.y2; ++y) {
+        for (int x = kFrame.x1; x < kFrame.x2; ++x) {
+            const float* p = pixelAt(uv, x, y);
+            EXPECT_NEAR((x + 0.5) / kParitySourceWidth, p[0], 1e-6) << x << ", " << y;
+            EXPECT_NEAR((y + 0.5) / kParitySourceHeight, p[1], 1e-6) << x << ", " << y;
+            EXPECT_EQ(0.f, p[2]) << x << ", " << y;
+            EXPECT_EQ(1.f, p[3]) << x << ", " << y;
         }
     }
 }

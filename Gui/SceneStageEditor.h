@@ -93,6 +93,25 @@ public:
         = 0;
 
     /**
+     * @brief Edits the scene index the editor serves geometry from, the stage lock held
+     * exclusively, before the sync edits @p stage, which it must leave as it is. True if anything
+     * changed; *renderChanged as for editStage(). The editStage() that follows leaves the scene
+     * index as this left it. A sync skips both while Hydra has yet to be sent an edit of the
+     * stage: a notice of the scene index has Hydra's filters read the stage's prims at the paths
+     * it names, and those edits may have expired them.
+     **/
+    virtual bool editSceneIndex(SceneStage& stage,
+                                bool* renderChanged)
+    {
+        (void)stage;
+        if (renderChanged) {
+            *renderChanged = false;
+        }
+
+        return false;
+    }
+
+    /**
      * @brief Works out ahead what editStage() would do, so that it holds the exclusive lock for
      * less time. Runs after stagedPayload(), on the thread syncing, with no stage lock held, so
      * paints, picks and renders go on meanwhile. Whatever it keeps, editStage() may use only while

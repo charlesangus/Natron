@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <bitset>
 #include <cmath>
 #include <cstddef>
 #include <list>
@@ -45,6 +46,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobChannelSet.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -597,6 +599,69 @@ TEST_F(NativeEdgeFillKitTest, FreshNodesWriteTheEdgeMaskByDefault)
         for (const ImageLayerDesc& layer : present) {
             EXPECT_NE(std::string(kEdgeFillDefaultEdgeMaskLayer), layer.getLayerID()) << plugin.first << " produces the edge mask with None";
         }
+    }
+}
+
+// The edge mask is the node's own plane, so a Channels row without alpha, the bit a
+// single-channel layer takes, must not narrow it on the CPU or the GPU, and the mask rendered
+// under that row is the one rendered under the default row.
+TEST_F(NativeEdgeFillKitTest, EdgeMaskKeepsEveryChannelUnderANarrowedChannelSet)
+{
+    const std::vector<std::pair<std::string, int>> plugins = {
+        { PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH },
+        { PLUGINID_NATRON_EDGECLAMP, PLUGIN_MAJOR_NATRON_EDGECLAMP },
+        { PLUGINID_NATRON_EDGESMEAR, PLUGIN_MAJOR_NATRON_EDGESMEAR },
+        { PLUGINID_NATRON_EDGEPUSHVECTOR, PLUGIN_MAJOR_NATRON_EDGEPUSHVECTOR },
+        { PLUGINID_NATRON_EDGEDISTORT, PLUGIN_MAJOR_NATRON_EDGEDISTORT },
+    };
+    std::bitset<4> all;
+    all.set();
+    const RectI window(0, 0, kWidth, kHeight);
+
+    for (const std::pair<std::string, int>& plugin : plugins) {
+        resetProject();
+        NodePtr source = makeConstant({ kColour, kColour, kColour, 1. }, &kBox);
+        NodePtr node = createNode(QString::fromUtf8(plugin.first.c_str()), plugin.second);
+        ASSERT_TRUE(bool(source) && bool(node)) << plugin.first;
+        connectNodes(source, node, 0, true);
+        ImageLayerDesc maskLayer;
+        ASSERT_TRUE(getApp()->getProject()->findLayer(kEdgeFillDefaultEdgeMaskLayer, &maskLayer)) << plugin.first;
+
+        std::vector<RenderedPlane> byDefault;
+        std::string error;
+        ASSERT_TRUE(renderNodePlanesDirect(node, 1., ViewIdx(0), 0, window, std::list<ImageLayerDesc>(1, maskLayer), &byDefault, &error)) << plugin.first << ": " << error;
+
+        KnobChannelSetPtr channels = std::dynamic_pointer_cast<KnobChannelSet>(node->getKnobByName(kNodeParamChannelSet));
+        ASSERT_TRUE(channels != nullptr) << plugin.first;
+        const std::vector<std::string> rgb = { "R", "G", "B" };
+        channels->setLayer(0, kNatronColorViewRGBA, &rgb);
+
+        EffectInstancePtr effect = node->getEffectInstance();
+        const U64 hash = effect->getRenderHash();
+        EffectInstance::ComponentsNeededMap comps;
+        std::list<ImageLayerDesc> passThroughLayers;
+        double passThroughTime = 0.;
+        int passThroughView = 0;
+        std::bitset<4> processChannels;
+        EffectInstance::ProcessChannelsPerPlaneMap processChannelsPerPlane;
+        int passThroughInput = -1;
+        effect->getComponentsNeededAndProduced_public(hash, 1., ViewIdx(0), &comps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInput);
+        EXPECT_FALSE(processChannels[3]) << plugin.first;
+        bool produced = false;
+        for (const ImageLayerDesc& plane : comps[-1]) {
+            if (plane.getLayerID() == kEdgeFillDefaultEdgeMaskLayer) {
+                produced = true;
+                EXPECT_EQ(all, EffectInstance::processChannelsForPlane(processChannelsPerPlane, plane, processChannels)) << plugin.first << " on the CPU";
+                EXPECT_EQ(all, effect->getProcessChannelsForPlane(hash, 1., ViewIdx(0), plane)) << plugin.first << " on the GPU";
+            }
+        }
+        EXPECT_TRUE(produced) << plugin.first;
+
+        std::vector<RenderedPlane> narrowed;
+        ASSERT_TRUE(renderNodePlanesDirect(node, 1., ViewIdx(0), 0, window, std::list<ImageLayerDesc>(1, maskLayer), &narrowed, &error)) << plugin.first << ": " << error;
+        ASSERT_EQ(1u, byDefault.size()) << plugin.first;
+        ASSERT_EQ(1u, narrowed.size()) << plugin.first;
+        EXPECT_TRUE(byDefault[0].pixels == narrowed[0].pixels) << plugin.first;
     }
 }
 

@@ -1,12 +1,14 @@
 import pixelwrap;
 import coordmap;
 import resamplecore;
+import lensmodels;
 import edgesample;
 
 // CardProject25D::renderOp per pixel. The wrap's push block carries the Source, sampled and passed
 // through for unprocessed channels; the parameter block in wrapAux carries the settings and the
 // two lens maps' views, whose pixels are in redistortBuf and undistortBuf; sampleBuf holds one
-// projection per shutter sample. CardProjectGpuParams and the sample words in
+// projection per shutter sample, with that sample's projection and render lens models, packed by
+// LensModelsGpu.h. CardProjectGpuParams and the sample words in
 // Engine/Nodes/Transform/CardProject25D.cpp mirror these layouts.
 
 [[vk::binding(4, 0)]] StructuredBuffer<uint> sampleBuf;
@@ -21,11 +23,16 @@ static const uint kCardRedistort = 32;
 static const uint kCardUndistort = 64;
 static const uint kCardRedistortOffsets = 128;
 static const uint kCardUndistortOffsets = 256;
+static const uint kCardProjectionLens = 512;
+static const uint kCardRenderLens = 1024;
 
-static const uint kCardSampleWords = 48;
+static const uint kCardProjectionLensWord = 48;
+static const uint kCardRenderLensWord = kCardProjectionLensWord + kLensModelWords;
+static const uint kCardSampleWords = kCardRenderLensWord + kLensModelWords;
 static const uint kCardMapWords = 31;
 static const uint kCardRedistortWord = 14;
 static const uint kCardUndistortWord = kCardRedistortWord + kCardMapWords;
+static const uint kCardParWord = kCardUndistortWord + kCardMapWords;
 
 struct CardMap
 {
@@ -59,6 +66,8 @@ struct CardParams
     FF srcScaleY;
     CardMap redistort;
     CardMap undistort;
+    FF outPar;
+    FF srcPar;
 }
 
 FF cardFF(StructuredBuffer<uint> words, uint index)
@@ -101,6 +110,8 @@ CardParams cardLoad(StructuredBuffer<uint> params)
     c.srcScaleY = cardFF(params, 12);
     c.redistort = cardMapLoad(params, kCardRedistortWord);
     c.undistort = cardMapLoad(params, kCardUndistortWord);
+    c.outPar = cardFF(params, kCardParWord);
+    c.srcPar = cardFF(params, kCardParWord + 2);
     return c;
 }
 
@@ -222,19 +233,44 @@ bool cardOutputToSource(uint s, FF ox, FF oy, out FF sx, out FF sy)
     return isFiniteF(sx.hi) && isFiniteF(sy.hi);
 }
 
+// A canonical point moved by the lens model at word `at` of sampleBuf, over a format whose pixel
+// aspect ratio is par; a sample without that lens (first word 0) leaves it in place.
+bool cardLensMove(uint at, uint direction, FF par, inout FF x, inout FF y)
+{
+    bool ok = true;
+    if (sampleBuf[at] != 0u)
+    {
+        const LensSample l = lensMap(lensModelAt(sampleBuf, at), direction, ffDiv(x, par), y);
+        ok = l.ok && ffFinite(l.x) && ffFinite(l.y);
+        x = ffMul(l.x, par);
+        y = l.y;
+    }
+    return ok;
+}
+
 // The Source pixel coordinate under output pixel (x, y) for sample s, NaN where there is none.
+// One result at the end rather than early returns: lavapipe miscompiles those once lensMap is
+// inlined here.
 float2 cardCoord(CardParams c, uint s, int x, int y)
 {
     const float nan = asfloat(0x7fc00000u);
+    const uint base = s * kCardSampleWords;
     FF ox = ffMul(ffMake(float(x) + 0.5, 0.0), c.outScaleX);
     FF oy = ffMul(ffMake(float(y) + 0.5, 0.0), c.outScaleY);
-    if ((c.flags & kCardRedistort) != 0 && !cardMapApply(c.redistort, true, (c.flags & kCardRedistortOffsets) != 0, ox, oy))
-        return float2(nan, nan);
-    FF qx;
-    FF qy;
-    if (!cardOutputToSource(s, ox, oy, qx, qy))
-        return float2(nan, nan);
-    if ((c.flags & kCardUndistort) != 0 && !cardMapApply(c.undistort, false, (c.flags & kCardUndistortOffsets) != 0, qx, qy))
+    bool ok = true;
+    if ((c.flags & kCardRenderLens) != 0)
+        ok = cardLensMove(base + kCardRenderLensWord, kLensUndistort, c.outPar, ox, oy);
+    if (ok && (c.flags & kCardRedistort) != 0)
+        ok = cardMapApply(c.redistort, true, (c.flags & kCardRedistortOffsets) != 0, ox, oy);
+    FF qx = ffMake(0.0, 0.0);
+    FF qy = ffMake(0.0, 0.0);
+    if (ok)
+        ok = cardOutputToSource(s, ox, oy, qx, qy);
+    if (ok && (c.flags & kCardProjectionLens) != 0)
+        ok = cardLensMove(base + kCardProjectionLensWord, kLensDistort, c.srcPar, qx, qy);
+    if (ok && (c.flags & kCardUndistort) != 0)
+        ok = cardMapApply(c.undistort, false, (c.flags & kCardUndistortOffsets) != 0, qx, qy);
+    if (!ok)
         return float2(nan, nan);
     return float2(cardRound(ffMul(qx, c.srcScaleX)), cardRound(ffMul(qy, c.srcScaleY)));
 }

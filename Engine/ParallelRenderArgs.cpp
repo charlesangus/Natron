@@ -34,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -450,12 +451,20 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
         }
 
         // An unplanned region is the consumer's canonical one, read at the consumer's clip ratio as
-        // getImage() reads it.
-        const double clipPar = effect->getRenderMetadata(time, view)->getPixelAspectRatio(inputNb);
+        // getImage() reads it; a source a concatenated transform reroutes to is read at its own.
+        const bool rerouted = inputEffect != effect->getInput(inputNb);
+        const NodeMetadataConstPtr clipMetadata = effect->getRenderMetadata(time, view);
+        double clipPar = clipMetadata ? clipMetadata->getPixelAspectRatio(inputNb) : 1.;
 
         // The input's metadata, read below for the depth to pull it at, is the one of the context
         // it is pulled under.
         inputContext.install();
+        if (rerouted) {
+            const NodeMetadataConstPtr sourceMetadata = inputEffect->getRenderMetadata(time, view);
+            if (sourceMetadata) {
+                clipPar = sourceMetadata->getPixelAspectRatio(-1);
+            }
+        }
 
         {
             assert(inputNb != -1); //< see getInputNumber
@@ -1356,7 +1365,7 @@ visitRequestPassItem(bool useTransforms,
     {
         const utilityProfile::Span timed("request_pass_roi", nodeName);
         effect->getRegionsOfInterest_public(time, nodeRequest->mappedScale, fvRequest->globalData.rod, canonicalRenderWindow, view, &fvPerRequestData.inputsRoi,
-                                            roiTransforms, par, roiTransforms ? fvRequest->globalData.reroutesMap.get() : nullptr);
+                                            roiTransforms, roiTransforms ? fvRequest->globalData.reroutesMap.get() : nullptr);
     }
 
     EffectInstance::ComponentsNeededMap neededComps;
@@ -1401,8 +1410,11 @@ visitRequestPassItem(bool useTransforms,
             continue;
         }
         const RectD& roi = foundInputRoI->second;
-        // The rotopaint tree (input -1) is pulled by the render action, not read through a clip.
-        const double inputReadPar = (inputNb >= 0) ? renderMetadata->getPixelAspectRatio(inputNb) : 0.;
+        // The rotopaint tree (input -1) is pulled by the render action, not read through a clip. A
+        // concatenated transform reroutes the input to the chain's source, whose region
+        // transformInputRois() left in the source's own canonical coordinates, at the source's ratio.
+        const bool rerouted = (inputNb >= 0) && (inputEffect != effect->getInput(inputNb));
+        const double inputReadPar = ((inputNb >= 0) && !rerouted) ? renderMetadata->getPixelAspectRatio(inputNb) : 0.;
 
         std::shared_ptr<const std::list<ImageLayerDesc>> compsNeeded;
         EffectInstance::ComponentsNeededMap::const_iterator foundCompsNeeded = neededComps.find(inputNb);
@@ -2079,6 +2091,70 @@ withFileStamps(const RenderContextPtr& kept,
 
     return RenderContext::Builder(kept).set(stampsName, RenderContextValue((std::int64_t)h.finalize())).build();
 }
+
+// The overlays whose input key is being computed on this thread: a cycle through an expression
+// reaches the same one again, and the key it is part of is not known yet.
+thread_local std::vector<std::pair<const Node*, int>> overlaysKeying;
+
+// A hash of the keys the inputs node's getUpstreamKeyOverlays() lists have under the contexts
+// their effects give them over kept (null for the empty context), 0 when none has one. Those keys
+// carry the stamps of the files read at overridden paths, and recursively those of farther
+// overlays, which no node hash below the overlays holds.
+U64
+overriddenFileStampsKey(const RenderContextPtr& kept,
+                        const NodePtr& node)
+{
+    const Node::KeyOverlaysPtr overlays = node->getUpstreamKeyOverlays();
+    if (!overlays || overlays->empty()) {
+        return 0;
+    }
+    const RenderContextPtr base = kept ? kept : RenderContext::empty();
+    ContentHasher h;
+    bool any = false;
+    for (const Node::KeyOverlay& overlay : *overlays) {
+        const NodePtr owner = overlay.node.lock();
+        if (!owner) {
+            continue;
+        }
+        const std::pair<const Node*, int> keying(owner.get(), overlay.inputNb);
+        if (std::find(overlaysKeying.begin(), overlaysKeying.end(), keying) != overlaysKeying.end()) {
+            continue;
+        }
+        const EffectInstancePtr effect = owner->getEffectInstance();
+        const NodePtr input = owner->getInput(overlay.inputNb);
+        RenderContextPtr overlaid;
+        if (!effect || !input || !effect->getInputContextForKey(overlay.inputNb, base, &overlaid) || !overlaid) {
+            continue;
+        }
+        struct KeyingScope {
+            explicit KeyingScope(const std::pair<const Node*, int>& keying)
+            {
+                overlaysKeying.push_back(keying);
+            }
+
+            ~KeyingScope()
+            {
+                overlaysKeying.pop_back();
+            }
+        };
+        U64 inputKey = 0;
+        {
+            const KeyingScope scope(keying);
+            inputKey = restrictContextToNode(overlaid, input, nullptr);
+        }
+        if (inputKey) {
+            h.appendI64(overlay.inputNb);
+            h.appendU64(inputKey);
+            any = true;
+        }
+    }
+    if (!any) {
+        return 0;
+    }
+    const U64 key = h.finalize();
+
+    return key ? key : 1;
+}
 } // anonymous namespace
 
 U64
@@ -2089,20 +2165,34 @@ restrictContextToNode(const RenderContextPtr& context,
     if (restricted) {
         restricted->reset();
     }
-    if (!context || context->isEmpty() || !node) {
+    if (!node) {
         return 0;
     }
-    const RenderContextReadSetConstPtr reads = node->getUpstreamContextReadSet();
-    if (!reads) {
-        return 0;
+    RenderContextPtr kept;
+    if (context && !context->isEmpty()) {
+        const RenderContextReadSetConstPtr reads = node->getUpstreamContextReadSet();
+        if (reads) {
+            kept = context->restrictTo(*reads);
+        }
     }
-    RenderContextPtr kept = context->restrictTo(*reads);
+    const RenderContextName overriddenName = RenderContextName::overriddenFileStamps();
+    if (kept && kept->find(overriddenName)) {
+        kept = RenderContext::Builder(kept).erase(overriddenName).build();
+    }
+    if (kept && kept->isEmpty()) {
+        kept.reset();
+    }
+    if (kept) {
+        kept = withSpelledVariables(context, kept, node);
+    }
+    const U64 overridden = overriddenFileStampsKey(kept, node);
+    if (kept) {
+        kept = withFileStamps(kept, node);
+    }
+    if (overridden) {
+        kept = RenderContext::Builder(kept).set(overriddenName, RenderContextValue((std::int64_t)overridden)).build();
+    }
     if (!kept || kept->isEmpty()) {
-        return 0;
-    }
-    kept = withSpelledVariables(context, kept, node);
-    kept = withFileStamps(kept, node);
-    if (kept->isEmpty()) {
         return 0;
     }
     if (restricted) {
@@ -2652,6 +2742,14 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
     assert(treeRoot);
     assert(out);
 
+    // The metadata derived below runs before any of these args is installed, so on a thread that
+    // is no AbortableThread an action it calls (an identity check that composes a scene) would
+    // otherwise see no abort until it returns.
+    std::optional<EffectInstance::InheritedAbortScope> abortScope;
+    if (abortInfo) {
+        abortScope.emplace(isRenderUserInteraction, abortInfo, treeRoot->getEffectInstance());
+    }
+
     FindDependenciesMap dependenciesMap;
     if (setUpstreamArgs) {
         getAllUpstreamNodesRecursiveWithDependencies_internal(treeRoot, dependenciesMap);
@@ -2839,6 +2937,29 @@ ParallelRenderArgsSetter::updateNodesRequest(const FrameRequestMap& request)
 
         return effect ? effect->getFrameArgs() : ParallelRenderArgsPtr();
     });
+
+    // A root below a Set has a nonzero key even under the empty context, so the pass planned it
+    // there and not under key 0: rendered directly, it would otherwise key its output by its
+    // context-free hash, without the stamps of the files read at the overridden paths.
+    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+        const NodePtr& node = *it;
+        const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+        const ParallelRenderArgsPtr current = effect ? effect->getFrameArgs() : ParallelRenderArgsPtr();
+        if (!current || (current->treeRoot != node) || (request.find(NodeCtxKey(node)) != request.end())) {
+            continue;
+        }
+        const U64 rootKey = restrictContextToNode(RenderContextPtr(), node, nullptr);
+        const ParallelRenderArgsPtr planned = request.getContextArgs(NodeCtxKey(node, rootKey));
+        if (!planned) {
+            continue;
+        }
+        std::map<NodePtr, ParallelRenderArgsPtr>::iterator installed = _installedArgs.find(node);
+        if ((installed != _installedArgs.end()) && (installed->second == current)) {
+            installed->second = planned;
+        }
+        _tokens.push_back(FrameArgsToken(FrameArgsToken::Pushes(1, std::make_pair(effect.get(), planned))));
+        break;
+    }
 }
 
 ParallelRenderArgsSetter::ParallelRenderArgsSetter(const std::shared_ptr<std::map<NodePtr, ParallelRenderArgsPtr>>& args)

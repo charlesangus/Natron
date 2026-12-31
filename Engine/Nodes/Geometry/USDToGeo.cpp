@@ -71,17 +71,18 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 void
-writeReadPrims(GeoDetailBuilder& builder,
-               const std::vector<std::string>& readPrims)
+writeReadList(GeoDetailBuilder& builder,
+              const char* name,
+              const std::vector<std::string>& entries)
 {
-    if (readPrims.empty()) {
+    if (entries.empty()) {
         return;
     }
     GeoAttributeDesc desc;
-    desc.name = kGeoUsdReadPrimsAttr;
+    desc.name = name;
     desc.storage = eGeoStorageString;
     desc.isArray = true;
-    builder.addAttribute(eGeoAttribClassDetail, desc).setStringArray(0, std::span<const std::string>(readPrims.data(), readPrims.size()));
+    builder.addAttribute(eGeoAttribClassDetail, desc).setStringArray(0, std::span<const std::string>(entries.data(), entries.size()));
 }
 
 bool
@@ -1314,7 +1315,12 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         }
         // A geometry render has no viewer load set, and the detail it makes is cached and shared by
         // every consumer, so the pattern is matched against the whole scene, payloads included.
-        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, SceneLoadSet::everything(), error);
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, SceneLoadSet::everything(), error, [this]() { return aborted(); });
+        if (lease.wasAborted()) {
+            *error = "aborted";
+
+            return eStatusFailed;
+        }
         const PXR_NS::UsdStageRefPtr stage = lease.getStage();
         if (!stage) {
             if (error->empty()) {
@@ -1400,7 +1406,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             if (!dropped.empty()) {
                 builder.deletePrimitives(std::span<const GeoOffset>(dropped.data(), dropped.size()), true);
             }
-            writeReadPrims(builder, readPrims);
+            writeReadList(builder, kGeoUsdReadPrimsAttr, readPrims);
 
             return eStatusOK;
         }
@@ -1419,6 +1425,21 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             }
             sharedConstants = geoUsdSharedConstants(perPrim);
         }
+        // Prims that store one attribute at different interpolations read it into one class, or
+        // each class would hold defaults wherever another prim had the values.
+        std::vector<std::map<std::string, GeoUsdReadClass>> perPrimClasses;
+        for (const PXR_NS::UsdPrim& prim : prims) {
+            if (!isReadableUnpacked(prim)) {
+                continue;
+            }
+            if (std::optional<std::map<std::string, GeoUsdReadClass>> classes = geoUsdReadClasses(prim, time, readOptions)) {
+                perPrimClasses.push_back(std::move(*classes));
+            }
+        }
+        const std::map<std::string, GeoAttribClassEnum> attributeClasses = geoUsdCombineReadClasses(perPrimClasses, readOptions);
+        readOptions.attributeClasses = &attributeClasses;
+        std::set<std::string> written;
+        readOptions.readAttributes = &written;
         // Volume grids can be large files read whole, so a cancelled render stops between them.
         const GeoVDBAbortFunc readAborted = [this]() { return aborted(); };
         for (std::size_t i = 0; i < prims.size(); ++i) {
@@ -1461,7 +1482,19 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             }
         }
         readOptions.rootXform = nullptr;
-        writeReadPrims(builder, readPrims);
+        readOptions.attributeClasses = nullptr;
+        readOptions.readAttributes = nullptr;
+        writeReadList(builder, kGeoUsdReadPrimsAttr, readPrims);
+        // A value skipped with a warning (an unsupported type, a name another property already
+        // took with another type) is left out, or the round trip would block a property it never
+        // read, even where another property made an attribute of that name.
+        std::vector<std::string> readAttributes;
+        for (std::string& entry : geoUsdReadAttributeRecord(perPrimClasses)) {
+            if (written.count(entry)) {
+                readAttributes.push_back(std::move(entry));
+            }
+        }
+        writeReadList(builder, kGeoUsdReadAttributesAttr, readAttributes);
 
         return eStatusOK;
     },

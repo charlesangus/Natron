@@ -21,11 +21,11 @@ and lights:
   and display opacity. A material it cannot read renders magenta.
 - Lights: the UsdLux distant, sphere, rect, disk, cylinder and dome lights,
   with their light and shadow links, casting shadows that surfaces with an
-  opacity below 1 let some light through. A distant light's Intensity is a
-  brightness over its cone unless Normalize (`inputs:normalize`) is on, so at
-  the default 0.53 degree Angle an un-normalized distant light gives very
-  little light. Turn Normalize on to give the intensity in lux, independent of
-  the angle.
+  opacity below 1 let some light through. Without Normalize
+  (`inputs:normalize`), a distant light's Intensity is the brightness of its
+  disc, so the light it gives grows with its Angle and is very little at the
+  default 0.53 degrees. With Normalize on, or at an Angle of 0, Intensity is
+  the light in lux on a surface facing it, whatever the Angle.
 - Reflection and refraction: rays go on from a surface by reflection,
   refraction or straight through a transparent surface, as far as its Max Ray
   Depth, Reflection Depth and Refraction Depth settings allow.

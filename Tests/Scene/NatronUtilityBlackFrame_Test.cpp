@@ -32,6 +32,7 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
 #include <cstddef>
 #include <sstream>
 #include <string>
@@ -66,8 +67,6 @@ enum Variant {
     eNormalized
 };
 
-// The reported scene: a size-2 cube with only displayColor, a root DistantLight of intensity 3 and a
-// camera at z = 10 with no authored optics.
 std::string
 cubePrim()
 {
@@ -128,11 +127,12 @@ cameraPrim(bool authoredOptics)
 }
 
 std::string
-usdaFor(Variant variant)
+usdaFor(Variant variant,
+        bool normalized)
 {
     return std::string("#usda 1.0\n")
         + (variant == eMeshBox ? meshBoxPrim() : cubePrim())
-        + distantLightPrim(variant == eNormalized)
+        + distantLightPrim(normalized)
         + (variant == ePlusDome ? domeLightPrim() : std::string())
         + cameraPrim(variant == eAuthoredOptics);
 }
@@ -145,15 +145,23 @@ luminance(float r,
     return 0.2126f * r + 0.7152f * g + 0.0722f * b;
 }
 
+struct Shot {
+    float centreLuminance = 0.f;
+    std::size_t coveredPixels = 0;
+    std::string report;
+};
+
 class NatronUtilityBlackFrame : public ::testing::TestWithParam<Variant> {
 protected:
-    void renderAndCheck(const char* device)
+    void renderCentre(const char* device,
+                      bool normalized,
+                      Shot* shot)
     {
         RenderDelegates::list();
 
         SdfLayerRefPtr layer = SdfLayer::CreateAnonymous(".usda");
 
-        ASSERT_TRUE(layer->ImportFromString(usdaFor(GetParam())));
+        ASSERT_TRUE(layer->ImportFromString(usdaFor(GetParam(), normalized)));
 
         UsdStageRefPtr stage = UsdStage::Open(layer);
 
@@ -219,27 +227,61 @@ protected:
         }
         report << "; device = " << result.device << "; warning = [" << result.warning << "]; errors = [" << result.errors << "]";
 
-        const float centreLuminance = luminance(r, g, b);
+        shot->centreLuminance = luminance(r, g, b);
+        shot->coveredPixels = coveredPixels;
+        shot->report = report.str();
+    }
 
-        if (GetParam() == eNormalized || GetParam() == ePlusDome) {
-            EXPECT_GT(centreLuminance, 0.05f) << report.str();
-        } else {
-            EXPECT_GT(centreLuminance, 0.f) << report.str();
-            EXPECT_LT(centreLuminance, 1e-3f) << report.str();
-            EXPECT_GT(coveredPixels, std::size_t(0)) << report.str();
-            EXPECT_NE(std::string::npos, report.str().find("/Cube")) << report.str();
+    void renderAndCheck(const char* device)
+    {
+        Shot shot;
+
+        renderCentre(device, GetParam() == eNormalized, &shot);
+        if (HasFatalFailure()) {
+            return;
         }
+        if (GetParam() == ePlusDome) {
+            EXPECT_GT(shot.centreLuminance, 0.05f) << shot.report;
+            return;
+        }
+
+        // The face looks straight at the light, so its diffuse term alone is 3 lux * 0.8 / pi; the
+        // upper bound leaves room for the fallback surface's specular lobe.
+        const double lambert = 3. * 0.8 / M_PI;
+
+        if (GetParam() == eNormalized) {
+            EXPECT_GT(shot.centreLuminance, 0.9 * lambert) << shot.report;
+            EXPECT_LT(shot.centreLuminance, 1.3 * lambert) << shot.report;
+            return;
+        }
+        EXPECT_GT(shot.coveredPixels, std::size_t(0)) << shot.report;
+        EXPECT_NE(std::string::npos, shot.report.find("/Cube")) << shot.report;
+
+        Shot normalizedShot;
+
+        renderCentre(device, true, &normalizedShot);
+        if (HasFatalFailure()) {
+            return;
+        }
+        ASSERT_GT(normalizedShot.centreLuminance, 0.f) << normalizedShot.report;
+
+        // Both terms scale with the light, so the ratio is the cone factor alone.
+        const double sinHalfAngle = std::sin(0.53 * M_PI / 360.);
+        const double coneFactor = M_PI * sinHalfAngle * sinHalfAngle;
+
+        EXPECT_NEAR(coneFactor, shot.centreLuminance / normalizedShot.centreLuminance, 0.02 * coneFactor)
+            << shot.report << "; normalized: " << normalizedShot.report;
     }
 };
 } // anon namespace
 
-TEST_P(NatronUtilityBlackFrame, CentreIsLitOnCpu)
+TEST_P(NatronUtilityBlackFrame, CentreMatchesUsdLuxOnCpu)
 {
     renderAndCheck(kUtilityDeviceCpu);
 }
 
 #ifdef NATRON_HAVE_GPU
-TEST_P(NatronUtilityBlackFrame, CentreIsLitOnGpu)
+TEST_P(NatronUtilityBlackFrame, CentreMatchesUsdLuxOnGpu)
 {
     UtilityGpuRuntime runtime;
 

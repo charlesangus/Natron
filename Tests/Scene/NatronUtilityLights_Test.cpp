@@ -602,11 +602,12 @@ void
 expectNormalizedDistantLightIgnoresItsAngle(const char* device)
 {
     const double expected = 2. / M_PI;
-    const double angles[] = { 0., 0.53, 5. };
+    // The small angles are where the cosine of the half angle rounds to 1 in float.
+    const double angles[] = { 0., 0.01, 0.1, 0.53, 5. };
 
     for (const double angle : angles) {
-        // Sampling a cone at a fixed sample count is off by a few tenths of a percent; an un-normalized light would be off by orders of magnitude.
-        EXPECT_NEAR(expected, meanUnderNormalizedDistantLight(device, angle), 1e-2 * expected) << "angle " << angle;
+        // Across a 5 degree cone the cosine on the ground varies by under 1e-3, which bounds the sampling error.
+        EXPECT_NEAR(expected, meanUnderNormalizedDistantLight(device, angle), 1e-3 * expected) << "angle " << angle;
     }
 }
 } // anon namespace

@@ -55,6 +55,17 @@ float3 aroundAxis(float3 axis, float cosTheta, float phi)
     return sinTheta * (cos(phi) * t + sin(phi) * b) + cosTheta * axis;
 }
 
+// As aroundAxis, from 1 - cos(theta), which stays exact in float for angles whose cosine rounds to 1.
+float3 aroundAxisFromVersine(float3 axis, float oneMinusCos, float phi)
+{
+    const float3 helper = abs(axis.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+    const float3 t = normalize(cross(helper, axis));
+    const float3 b = cross(axis, t);
+    const float sinTheta = sqrt(max(0.0, oneMinusCos * (2.0 - oneMinusCos)));
+
+    return sinTheta * (cos(phi) * t + sin(phi) * b) + (1.0 - oneMinusCos) * axis;
+}
+
 // The first of count CDF values at offset above u, so a value in [0, count).
 uint searchCdf(FloatTable data, uint offset, uint count, float u)
 {
@@ -223,17 +234,17 @@ public LightSample sampleLight(LightRecord light, FloatTable data, StructuredBuf
     const float3 centre = light.position.xyz;
 
     if (type == kLightDistant) {
-        const float cosMax = light.axisZ.w;
+        const float oneMinusCosMax = light.axisZ.w;
         LightSample s;
 
         s.distance = kLightAtInfinity;
-        if (cosMax >= 1.0) {
+        if (!(oneMinusCosMax > 0.0)) {
             s.direction = light.axisZ.xyz;
             s.weight = light.radiance.xyz;
             return s;
         }
-        s.direction = aroundAxis(light.axisZ.xyz, 1.0 - u.x * (1.0 - cosMax), 2.0 * kPi * u.y);
-        s.weight = light.radiance.xyz * (2.0 * kPi * (1.0 - cosMax));
+        s.direction = aroundAxisFromVersine(light.axisZ.xyz, u.x * oneMinusCosMax, 2.0 * kPi * u.y);
+        s.weight = light.radiance.xyz * (2.0 * kPi * oneMinusCosMax);
         return s;
     }
 

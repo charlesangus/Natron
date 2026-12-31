@@ -1,5 +1,7 @@
 # M1203 - Shader Ball Geometry Settings UI Hang
 
+**Blocked on:** main-thread stacks of the spin. Elaborate the tasks once a capture shows what the UI thread loops on.
+
 On the ASWF shader ball, changing a `USDRenderGeometrySettings` parameter during a progressive Cycles render can leave Natron's UI thread spinning. It happened twice in a row on 2026-12-31, both times on main's release AppImage under `gui-local.sh`, with `GUI_TEST_TIMEOUT=900`, 32 samples, 640x360 and `NATRON_SHADER_BALL=.local/StandardShaderBall/standard_shader_ball_scene.usda`:
 
 - **Run 1:** after Shadow was turned off on the shell (with Camera already off), the render restarted at 1/32 and froze at "31 / 32 samples".

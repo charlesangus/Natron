@@ -62,7 +62,7 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
 
 ## Phase 287.2: Dicing and mesh integration
 
-- [ ] M287.P2.T1 — Pad the dicing in-view tests by the displacement bound
+- [x] M287.P2.T1 — Pad the dicing in-view tests by the displacement bound (44315f020c; built with the phase 2 gate)
   - files: `Engine/Nodes/Scene/Utility/UtilityDicing.{h,cpp}`, `Tests/Scene/NatronUtilityDicing_Test.cpp`
   - approach: Add `UtilityDicingSettings::displacementBound` (object units). An edge, face or instance box grown by it that touches the view counts as on screen, in `edgeRates` and `UtilityDicingBound`.
   - verify: gtests show that a plane just below the frame with bound 0 is off-screen-rated, and with a bound reaching into view gets the on-screen rate.
@@ -116,3 +116,4 @@ Go-ahead given (user, 2026-12-30): build it as part of F57 - Utility Renderer Ba
 - P1.T1: `UtilityMaterialDesc::displacement` (float) and `displacementTexture` (textureRefs index, -1 = none, overrides the constant), from the `displacement` terminal's UsdPreviewSurface. A non-UsdPreviewSurface shader at that terminal is unsupported. The surface shader's own `inputs:displacement` is skipped explicitly, so a surface-only network gives 0.
 - P1.T2: `utilitySampleTexture(ref, asset, uv, footprint)` mirrors the kernel's `sampleBinding` (`uv` already through `utilityTransformSt`); `utilityTextureOutputBound(ref, asset)` gives a per-output-channel |scale·v+bias| bound (it includes the fallback for UDIM or a missing asset, and 0 for black wrap); `UtilityTextureImage::channelMin/Max`.
 - P1.T3: `utilityDisplace(points, normals, motion, triangles, st, source, stopped, UtilityDisplaced*)` is P2.T2's one call. On a stop every entry returns false with its outputs untouched (polled every 2^14 items). An infinite texel gives an infinite bound, passed through (that mesh always dices as on screen). Seam points weight their reads by corner count. Normal sign follows the undisplaced faces' agreement with the input normals. Single-threaded.
+- P2.T1: the view planes are pushed out in clip space by bound × sqrt(stretch) rather than growing boxes. Padded-only geometry is rated at its plain eye distance. `UtilityDicingBound` / `pixelsPerUnitBound` take a trailing `displacementBound`; the callers (`UtilityMesh.cpp` ~:807, `UtilityRenderPass.cpp` ~:941 comparison) are left for P2.T2.

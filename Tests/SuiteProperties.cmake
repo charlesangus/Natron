@@ -100,6 +100,7 @@ set(_natron_heavy_suites
     NatronUtilityRasterPart2
     NatronUtilityRasterPart3
     NatronUtilityRasterPart4
+    NatronUtilityRasterPart5
     NatronUtilityRasterPart6
     NatronUtilityRender
     NatronUtilitySubdivRender

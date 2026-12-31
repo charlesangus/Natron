@@ -27,23 +27,30 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QPainter>
+#include <QPixmapCache>
 #include <QPolygonF>
 #include <QStyleOption>
+#include <QTimer>
 
 #include "Engine/Settings.h"
 
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
+#include "Gui/ThemedIcon.h"
 
 #define NODEGRAPH_TEXT_ITEM_MIN_HEIGHT_PX 4
 #define NODEGRAPH_SIMPLE_TEXT_ITEM_MIN_HEIGHT_PX 6
 #define NODEGRAPH_PIXMAP_ITEM_MIN_HEIGHT_PX 10
+#define NODEGRAPH_PIXMAP_ITEM_MAX_SVG_RENDER_PX 512
 
 NATRON_NAMESPACE_ENTER
 
@@ -236,16 +243,63 @@ NodeGraphSimpleTextItem::paint(QPainter *painter,
     QGraphicsSimpleTextItem::paint(painter, option, widget);
 }
 
+namespace {
+// Long enough to span the gap between wheel steps, short enough that the sharp redraw follows
+// the end of the zoom without a visible lag.
+const int kSvgSettleMs = 150;
+
+// Room for a 4K view covered in icon pixels, more than a full graph's icons can cover at one
+// zoom, so drawing one node's icon never evicts another's.
+const int kMinPixmapCacheKb = 64 * 1024;
+
+std::set<NodeGraphPixmapItem*>&
+pendingSvgIcons()
+{
+    static std::set<NodeGraphPixmapItem*> pending;
+
+    return pending;
+}
+
+QTimer*
+svgSettleTimer()
+{
+    static QTimer* timer = 0;
+
+    if (!timer && QCoreApplication::instance()) {
+        timer = new QTimer(QCoreApplication::instance());
+        timer->setSingleShot(true);
+        timer->setInterval(kSvgSettleMs);
+        QObject::connect(timer, &QTimer::timeout, []() {
+            NodeGraphPixmapItem::settlePendingIcons();
+        });
+    }
+
+    return timer;
+}
+
+void
+ensurePixmapCacheHoldsIcons()
+{
+    if (QPixmapCache::cacheLimit() < kMinPixmapCacheKb) {
+        QPixmapCache::setCacheLimit(kMinPixmapCacheKb);
+    }
+}
+} // anon namespace
+
 NodeGraphPixmapItem::NodeGraphPixmapItem(NodeGraph* graph,
                                          QGraphicsItem* parent)
     : QGraphicsPixmapItem(parent)
     , _graph(graph)
     , _hiddenAtLowDetail(false)
+    , _svgLogicalSize(0)
+    , _requestedDeviceSize(0)
+    , _settling(false)
 {
 }
 
 NodeGraphPixmapItem::~NodeGraphPixmapItem()
 {
+    pendingSvgIcons().erase(this);
 }
 
 int
@@ -254,19 +308,193 @@ NodeGraphPixmapItem::minimumPaintedHeightPx()
     return NODEGRAPH_PIXMAP_ITEM_MIN_HEIGHT_PX;
 }
 
+int
+NodeGraphPixmapItem::maximumSvgRenderPx()
+{
+    return NODEGRAPH_PIXMAP_ITEM_MAX_SVG_RENDER_PX;
+}
+
+bool
+NodeGraphPixmapItem::setSvgIcon(const QString& path,
+                                int logicalSize)
+{
+    ensurePixmapCacheHoldsIcons();
+    setPixmap(QPixmap());
+    prepareGeometryChange();
+    _svgPath = path;
+    _svgLogicalSize = std::max(1, logicalSize);
+    _drawnSvg = QPixmap();
+    _requestedDeviceSize = 0;
+    _settling = false;
+    update();
+
+    // The size it is drawn at with the graph unzoomed, which the first paint needs anyway.
+    if (ThemedIcon::cachedDevicePixmap(path, _svgLogicalSize, unzoomedDeviceSize(), ThemedIcon::themeTextColor()).isNull()) {
+        clearSvgIcon();
+
+        return false;
+    }
+
+    return true;
+}
+
+void
+NodeGraphPixmapItem::clearSvgIcon()
+{
+    if (_svgPath.isEmpty()) {
+        return;
+    }
+    prepareGeometryChange();
+    _svgPath.clear();
+    _svgLogicalSize = 0;
+    _drawnSvg = QPixmap();
+    _requestedDeviceSize = 0;
+    _settling = false;
+    pendingSvgIcons().erase(this);
+    update();
+}
+
+void
+NodeGraphPixmapItem::settlePendingIcons()
+{
+    std::set<NodeGraphPixmapItem*> pending;
+
+    // Stopped so an icon first painted after an explicit settle is not taken to be mid-zoom.
+    if (QTimer* timer = svgSettleTimer()) {
+        timer->stop();
+    }
+    pending.swap(pendingSvgIcons());
+    for (std::set<NodeGraphPixmapItem*>::const_iterator it = pending.begin(); it != pending.end(); ++it) {
+        (*it)->_settling = false;
+        (*it)->update();
+    }
+}
+
+QRectF
+NodeGraphPixmapItem::boundingRect() const
+{
+    if (_svgPath.isEmpty()) {
+        return QGraphicsPixmapItem::boundingRect();
+    }
+
+    return QRectF(offset(), QSizeF(_svgLogicalSize, _svgLogicalSize));
+}
+
+QPainterPath
+NodeGraphPixmapItem::shape() const
+{
+    if (_svgPath.isEmpty()) {
+        return QGraphicsPixmapItem::shape();
+    }
+    QPainterPath path;
+    path.addRect(boundingRect());
+
+    return path;
+}
+
+int
+NodeGraphPixmapItem::unzoomedDeviceSize() const
+{
+    const double dpr = qGuiApp ? qGuiApp->devicePixelRatio() : 1.;
+
+    return std::clamp((int)std::lround(_svgLogicalSize * dpr), 1, maximumSvgRenderPx());
+}
+
+QPixmap
+NodeGraphPixmapItem::svgPixmapFor(int deviceSize,
+                                  const QColor& color) const
+{
+    QPixmap pix;
+    const bool firstPaint = (_requestedDeviceSize == 0);
+    bool defer = !firstPaint && (deviceSize != _requestedDeviceSize);
+
+    // Recorded on a cache hit too, so the first zoom away from a cached size is seen as a change.
+    _requestedDeviceSize = deviceSize;
+    if (ThemedIcon::findCachedDevicePixmap(_svgPath, _svgLogicalSize, deviceSize, color, &pix)) {
+        _drawnSvg = pix;
+        _drawnSvgColor = color;
+
+        return pix;
+    }
+    QTimer* timer = svgSettleTimer();
+    // A running settle timer means a zoom is under way. An icon first painted then, such as one
+    // scrolling into view, stands in with its unzoomed render, which setSvgIcon() cached.
+    if (firstPaint && timer && timer->isActive() && ThemedIcon::findCachedDevicePixmap(_svgPath, _svgLogicalSize, unzoomedDeviceSize(), color, &pix)) {
+        _drawnSvg = pix;
+        _drawnSvgColor = color;
+        defer = true;
+    }
+    // Rasterizing at every wheel step would stall the zoom, so the last render is magnified
+    // until the size stops changing.
+    if (defer) {
+        _settling = true;
+        NodeGraphPixmapItem* self = const_cast<NodeGraphPixmapItem*>(this);
+        pendingSvgIcons().insert(self);
+        if (timer) {
+            timer->start();
+        }
+    }
+    if (_settling && !_drawnSvg.isNull() && (_drawnSvgColor == color)) {
+        return _drawnSvg;
+    }
+    pix = ThemedIcon::cachedDevicePixmap(_svgPath, _svgLogicalSize, deviceSize, color);
+    _drawnSvg = pix;
+    _drawnSvgColor = color;
+
+    return pix;
+}
+
+void
+NodeGraphPixmapItem::paintIcon(QPainter* painter) const
+{
+    if (_svgPath.isEmpty()) {
+        painter->setRenderHint(QPainter::SmoothPixmapTransform, transformationMode() == Qt::SmoothTransformation);
+        painter->drawPixmap(offset(), pixmap());
+
+        return;
+    }
+    const QTransform world = painter->worldTransform();
+    const qreal dpr = painter->device() ? painter->device()->devicePixelRatio() : 1.;
+    const QRectF logical = boundingRect();
+    const QRectF mapped = world.mapRect(logical);
+    const int targetSize = std::max(1, (int)std::lround(mapped.height() * dpr));
+    const int renderSize = std::min(targetSize, maximumSvgRenderPx());
+    const QPixmap pix = svgPixmapFor(renderSize, ThemedIcon::themeTextColor());
+
+    if (pix.isNull()) {
+        return;
+    }
+    painter->save();
+    painter->setRenderHint(QPainter::SmoothPixmapTransform, pix.width() != targetSize);
+    if (world.type() <= QTransform::TxScale) {
+        // Placed on whole device pixels so a render of exactly the on-screen size maps 1:1.
+        const QPointF deviceTopLeft(std::round(mapped.left() * dpr), std::round(mapped.top() * dpr));
+        painter->setWorldTransform(QTransform());
+        painter->drawPixmap(QRectF(deviceTopLeft / dpr, QSizeF(targetSize / dpr, targetSize / dpr)), pix, QRectF(pix.rect()));
+    } else {
+        painter->drawPixmap(logical, pix, QRectF(pix.rect()));
+    }
+    painter->restore();
+} // NodeGraphPixmapItem::paintIcon
+
 void
 NodeGraphPixmapItem::paint(QPainter *painter,
                            const QStyleOptionGraphicsItem *option,
                            QWidget *widget)
 {
-    if (_graph->isDoingNavigatorRender() || (_hiddenAtLowDetail && _graph->isLowDetail())) {
+    if (_graph && (_graph->isDoingNavigatorRender() || (_hiddenAtLowDetail && _graph->isLowDetail()))) {
         return;
     }
     int height = painter->worldTransform().map(QPolygonF(boundingRect())).toPolygon().boundingRect().height();
     if (height < NODEGRAPH_PIXMAP_ITEM_MIN_HEIGHT_PX) {
         return;
     }
-    QGraphicsPixmapItem::paint(painter, option, widget);
+    if (_svgPath.isEmpty()) {
+        QGraphicsPixmapItem::paint(painter, option, widget);
+
+        return;
+    }
+    paintIcon(painter);
 }
 
 NATRON_NAMESPACE_EXIT

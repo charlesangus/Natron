@@ -28,10 +28,11 @@
 #include <stdexcept>
 
 #include <QDebug> //REMOVEME
-#include <QSize>
 #include <QHeaderView>
+#include <QPaintDevice>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QSize>
 #include <QStyleOption>
 
 #include "Engine/Node.h"
@@ -48,6 +49,7 @@
 #include "Gui/KnobGui.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/ThemedIcon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -560,15 +562,23 @@ HierarchyViewPrivate::drawPluginIconArea(QPainter *p,
 
     if ( !iconFilePath.empty() ) {
         QPixmap pix;
+        const QString qIconPath = QString::fromUtf8(iconFilePath.c_str());
+        const bool isSvg = ThemedIcon::isSvgPath(qIconPath);
+        if (isSvg) {
+            const qreal dpr = p->device()->devicePixelRatioF();
+            const int deviceSize = qRound(NATRON_MEDIUM_BUTTON_ICON_SIZE * dpr);
+            pix = ThemedIcon::cachedDevicePixmap(qIconPath, NATRON_MEDIUM_BUTTON_ICON_SIZE, deviceSize, ThemedIcon::themeTextColor());
+        }
 
-        if ( pix.load( QString::fromUtf8( iconFilePath.c_str() ) ) ) {
-            if (std::max( pix.width(), pix.height() ) != NATRON_MEDIUM_BUTTON_ICON_SIZE) {
+        if (isSvg ? !pix.isNull() : pix.load(qIconPath)) {
+            if (!isSvg && std::max(pix.width(), pix.height()) != NATRON_MEDIUM_BUTTON_ICON_SIZE) {
                 pix = pix.scaled(NATRON_MEDIUM_BUTTON_ICON_SIZE, NATRON_MEDIUM_BUTTON_ICON_SIZE,
                                  Qt::KeepAspectRatio, Qt::SmoothTransformation);
             }
 
             QRect areaRect = rowRect;
-            areaRect.setWidth(pix.width() + 4);
+            const QSize pixSize = isSvg ? QSize(NATRON_MEDIUM_BUTTON_ICON_SIZE, NATRON_MEDIUM_BUTTON_ICON_SIZE) : pix.size();
+            areaRect.setWidth(pixSize.width() + 4);
             areaRect.moveRight( rowRect.right() );
 
             int r, g, b;
@@ -576,12 +586,12 @@ HierarchyViewPrivate::drawPluginIconArea(QPainter *p,
             p->fillRect( areaRect, QColor(r, g, b) );
 
             QRect pluginAreaRect = rowRect;
-            pluginAreaRect.setSize( pix.size() );
+            pluginAreaRect.setSize(pixSize);
             pluginAreaRect.moveCenter( QPoint( areaRect.center().x(),
                                                rowRect.center().y() ) );
 
             if (drawPluginIcon) {
-                p->drawPixmap(pluginAreaRect, pix);
+                p->drawPixmap(QRectF(pluginAreaRect), pix, QRectF(pix.rect()));
             }
         }
     }

@@ -184,7 +184,7 @@ public:
      **/
     void turnOffPages();
 
-    void setPluginIcon(const QPixmap& pix);
+    void setPluginIcon(const QIcon& icon, int logicalSize);
 
     void setPluginIDAndVersion(const std::string& pluginLabel,
                                const std::string& pluginID,

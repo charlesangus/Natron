@@ -76,7 +76,7 @@ public:
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBVectorMerge.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBVectorMerge.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kVDBVectorMergeInputs,

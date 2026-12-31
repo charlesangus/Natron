@@ -87,6 +87,32 @@ public:
     static QPixmap cachedPixmap(const QString& resourcePath, int logicalSize, const QColor& color, double dpr);
 
     /**
+     * @brief Rasterizes the SVG at resourcePath into a deviceSize x deviceSize pixmap with a
+     * device pixel ratio of 1, its stroke taken from strokeWidthFor(strokeLogicalSize) so the
+     * line weight follows the size the glyph is laid out at, not the size it is magnified to.
+     * Returns a null pixmap when the file cannot be read or is not a valid SVG.
+     **/
+    static QPixmap renderDevicePixmap(const QString& resourcePath, int strokeLogicalSize, int deviceSize, const QColor& color);
+
+    /**
+     * @brief renderDevicePixmap() through QPixmapCache.
+     **/
+    static QPixmap cachedDevicePixmap(const QString& resourcePath, int strokeLogicalSize, int deviceSize, const QColor& color);
+
+    /**
+     * @brief Looks up a cachedDevicePixmap() result without rendering one.
+     **/
+    static bool findCachedDevicePixmap(const QString& resourcePath, int strokeLogicalSize, int deviceSize, const QColor& color, QPixmap* pix);
+
+    static QString devicePixmapCacheKey(const QString& resourcePath, int strokeLogicalSize, int deviceSize, const QColor& color);
+
+    /**
+     * @brief How many SVG rasterizations renderPixmap() and renderDevicePixmap() have done,
+     * for tests that check a cache is shared.
+     **/
+    static int svgRenderCount();
+
+    /**
      * @brief Returns the current theme's text colour (Settings' "text" knob), as an
      * opaque 8-bit QColor. The stylesheet's text colour comes from here too, so icons
      * and text can never be converted differently.

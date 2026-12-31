@@ -87,7 +87,7 @@ public:
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBFromPolygons.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBFromPolygons.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kVDBFromPolygonsInputs,

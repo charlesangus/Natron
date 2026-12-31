@@ -71,7 +71,7 @@ public:
         .grouping = PLUGIN_GROUP_GEOMETRY_SCRIPT,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPython.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPython.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

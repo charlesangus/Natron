@@ -159,7 +159,7 @@ struct EdgePushVectorOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGEPUSHVECTOR,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgePushVector.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgePushVector.svg",
         .inputs = kEdgePushVectorInputs,
     };
 

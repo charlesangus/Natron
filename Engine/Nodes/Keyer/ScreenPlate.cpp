@@ -86,7 +86,7 @@ constexpr NodeSpec kScreenPlateNodeSpec = {
     .grouping = PLUGIN_GROUP_KEYER,
     .majorVersion = PLUGIN_MAJOR_NATRON_SCREENPLATE,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ScreenPlate.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ScreenPlate.svg",
     .inputs = kScreenPlateInputs,
 };
 

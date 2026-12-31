@@ -87,7 +87,7 @@ private:
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/RenderOutput.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/RenderOutput.svg",
         .inputs = kRenderOutputInputs,
     };
 

@@ -1512,26 +1512,21 @@ NodeGui::createGui()
         createPluginIconItems(tileShape);
 
         int size = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
-        QPixmap pix;
         if (ThemedIcon::isSvgPath(iconFilePath)) {
-            pix = ThemedIcon::renderPixmap(iconFilePath, size, ThemedIcon::themeTextColor(), qApp->devicePixelRatio());
+            if (!_pluginIcon->setSvgIcon(iconFilePath, size)) {
+                _pluginIcon->hide();
+            }
         } else {
+            QPixmap pix;
             pix.load(iconFilePath);
             if (!pix.isNull() && (std::max(pix.width(), pix.height()) != size)) {
                 pix = pix.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
             }
-        }
-        if (!pix.isNull()) {
-            _pluginIcon->setPixmap(pix);
-        } else {
-            _pluginIcon->hide();
-        }
-        if (ThemedIcon::isSvgPath(iconFilePath)) {
-            NodeGraphPixmapItem* pluginIcon = _pluginIcon;
-            const QString path = iconFilePath;
-            ThemedIcon::connectThemeChanged(this, [pluginIcon, path, size]() {
-                pluginIcon->setPixmap(ThemedIcon::renderPixmap(path, size, ThemedIcon::themeTextColor(), qApp->devicePixelRatio()));
-            });
+            if (!pix.isNull()) {
+                _pluginIcon->setPixmap(pix);
+            } else {
+                _pluginIcon->hide();
+            }
         }
     }
 
@@ -1698,6 +1693,10 @@ NodeGui::createPluginIconItems(const NodeShape& tileShape)
     _pluginIcon = new NodeGraphPixmapItem(getDagGui(), this);
     _pluginIcon->setHiddenAtLowDetail(true);
     _pluginIcon->setZValue(getBaseDepth() + 1);
+    NodeGraphPixmapItem* pluginIcon = _pluginIcon;
+    ThemedIcon::connectThemeChanged(this, [pluginIcon]() {
+        pluginIcon->update();
+    });
     if (tileShape.iconArea != NodeShape::eIconAreaPluginColumn) {
         return;
     }
@@ -6973,19 +6972,24 @@ NodeGui::setPluginIDAndVersion(const std::list<std::string>& /*grouping*/,
         getSettingPanel()->setPluginIDAndVersion(pluginLabel, pluginID, pluginDesc, version);
     }
 
-    SettingsPtr currentSettings = appPTR->getCurrentSettings();
-    QPixmap p( QString::fromUtf8( pluginIconFilePath.c_str() ) );
-
-    if ( p.isNull() || !currentSettings->isPluginIconActivatedOnNodeGraph() ) {
+    if (!appPTR->getCurrentSettings()->isPluginIconActivatedOnNodeGraph()) {
         return;
     }
-    int size = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
-    if (std::max( p.width(), p.height() ) != size) {
-        p = p.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QString iconPath = QString::fromUtf8(pluginIconFilePath.c_str());
+    const bool isSvg = ThemedIcon::isSvgPath(iconPath);
+    const int size = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
+    QPixmap p;
+    if (!isSvg) {
+        if (!p.load(iconPath)) {
+            return;
+        }
+        if (std::max(p.width(), p.height()) != size) {
+            p = p.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
     }
 
     if ( getSettingPanel() ) {
-        getSettingPanel()->setPluginIcon(p);
+        getSettingPanel()->setPluginIcon(isSvg ? ThemedIcon::icon(iconPath, size) : QIcon(p), size);
     }
 
     const NodeShape& tileShape = nodeShape();
@@ -6995,7 +6999,19 @@ NodeGui::setPluginIDAndVersion(const std::list<std::string>& /*grouping*/,
     createPluginIconItems(tileShape);
 
     if (_pluginIcon) {
-        _pluginIcon->setPixmap(p);
+        if (isSvg) {
+            if (!_pluginIcon->setSvgIcon(iconPath, size)) {
+                _pluginIcon->hide();
+                if (_pluginIconFrame) {
+                    _pluginIconFrame->hide();
+                }
+
+                return;
+            }
+        } else {
+            _pluginIcon->clearSvgIcon();
+            _pluginIcon->setPixmap(p);
+        }
         if ( !_pluginIcon->isVisible() ) {
             _pluginIcon->show();
             if (_pluginIconFrame) {

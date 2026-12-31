@@ -23,7 +23,7 @@ def getVersion():
 
 
 def getIconPath():
-    return "PyroCache.png"
+    return "PyroCache.svg"
 
 
 def getGrouping():

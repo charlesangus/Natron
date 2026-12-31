@@ -180,7 +180,7 @@ public:
         .grouping = PLUGIN_GROUP_GEOMETRY_CREATE,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoScatter.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoScatter.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

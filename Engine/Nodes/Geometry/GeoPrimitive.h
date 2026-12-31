@@ -125,7 +125,7 @@ public:
         .grouping = PLUGIN_GROUP_GEOMETRY_CREATE,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPrimitive.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPrimitive.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
     };

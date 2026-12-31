@@ -172,7 +172,7 @@ public:
         .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoCopyToPoints.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoCopyToPoints.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

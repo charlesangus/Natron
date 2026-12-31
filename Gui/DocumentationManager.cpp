@@ -527,15 +527,17 @@ DocumentationManager::handler(QHttpRequest *req,
     resp->setHeader( QString::fromUtf8("Content-Length"), QString::number( body.size() ) );
     if ( page.endsWith( QString::fromUtf8(".png") ) ) {
         resp->setHeader( QString::fromUtf8("Content-Type"), QString::fromUtf8("image/png") );
-    } else if ( page.endsWith( QString::fromUtf8(".jpg") ) ) {
+    } else if (page.endsWith(QString::fromUtf8(".svg"))) {
+        resp->setHeader(QString::fromUtf8("Content-Type"), QString::fromUtf8("image/svg+xml"));
+    } else if (page.endsWith(QString::fromUtf8(".jpg"))) {
         resp->setHeader( QString::fromUtf8("Content-Type"), QString::fromUtf8("image/jpeg") );
-    } else if ( page.endsWith( QString::fromUtf8(".html") ) || page.endsWith( QString::fromUtf8(".htm") ) ) {
+    } else if (page.endsWith(QString::fromUtf8(".html")) || page.endsWith(QString::fromUtf8(".htm"))) {
         resp->setHeader( QString::fromUtf8("Content-Type"), QString::fromUtf8("text/html; charset=utf-8") );
-    } else if ( page.endsWith( QString::fromUtf8(".css") ) ) {
+    } else if (page.endsWith(QString::fromUtf8(".css"))) {
         resp->setHeader( QString::fromUtf8("Content-Type"), QString::fromUtf8("text/css; charset=utf-8") );
-    } else if ( page.endsWith( QString::fromUtf8(".js") ) ) {
+    } else if (page.endsWith(QString::fromUtf8(".js"))) {
         resp->setHeader( QString::fromUtf8("Content-Type"), QString::fromUtf8("application/javascript; charset=utf-8") );
-    } else if ( page.endsWith( QString::fromUtf8(".txt") ) ) {
+    } else if (page.endsWith(QString::fromUtf8(".txt"))) {
         resp->setHeader( QString::fromUtf8("Content-Type"), QString::fromUtf8("text/plain; charset=utf-8") );
     }
 

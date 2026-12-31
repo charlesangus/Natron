@@ -115,21 +115,26 @@ ThemedIcon::recolor(const QByteArray& svgData,
     return recolorWithStroke(svgData, color, strokeWidthFor(logicalSize));
 }
 
+namespace {
+int gSvgRenderCount = 0;
+
 QPixmap
-ThemedIcon::renderPixmap(const QString& resourcePath,
-                         int logicalSize,
-                         const QColor& color,
-                         double dpr)
+rasterizeSvg(const QString& resourcePath,
+             int strokeLogicalSize,
+             int deviceSize,
+             const QColor& color)
 {
     QFile file(resourcePath);
 
-    if (!file.open(QIODevice::ReadOnly)) {
+    if ((deviceSize <= 0) || !file.open(QIODevice::ReadOnly)) {
         return QPixmap();
     }
+    ++gSvgRenderCount;
 
-    const QByteArray svgData = recolor(file.readAll(), color, logicalSize);
-    QSvgRenderer renderer(svgData);
-    const int deviceSize = (int)std::lround(logicalSize * dpr);
+    QSvgRenderer renderer(ThemedIcon::recolor(file.readAll(), color, strokeLogicalSize));
+    if (!renderer.isValid()) {
+        return QPixmap();
+    }
     QPixmap pix(deviceSize, deviceSize);
 
     pix.fill(Qt::transparent);
@@ -137,7 +142,22 @@ ThemedIcon::renderPixmap(const QString& resourcePath,
         QPainter painter(&pix);
         renderer.render(&painter, QRectF(0, 0, deviceSize, deviceSize));
     }
-    pix.setDevicePixelRatio(dpr);
+
+    return pix;
+}
+} // anon namespace
+
+QPixmap
+ThemedIcon::renderPixmap(const QString& resourcePath,
+                         int logicalSize,
+                         const QColor& color,
+                         double dpr)
+{
+    QPixmap pix = rasterizeSvg(resourcePath, logicalSize, (int)std::lround(logicalSize * dpr), color);
+
+    if (!pix.isNull()) {
+        pix.setDevicePixelRatio(dpr);
+    }
 
     return pix;
 }
@@ -157,6 +177,59 @@ ThemedIcon::cachedPixmap(const QString& resourcePath,
     }
 
     return pix;
+}
+
+QPixmap
+ThemedIcon::renderDevicePixmap(const QString& resourcePath,
+                               int strokeLogicalSize,
+                               int deviceSize,
+                               const QColor& color)
+{
+    return rasterizeSvg(resourcePath, strokeLogicalSize, deviceSize, color);
+}
+
+QString
+ThemedIcon::devicePixmapCacheKey(const QString& resourcePath,
+                                 int strokeLogicalSize,
+                                 int deviceSize,
+                                 const QColor& color)
+{
+    return QString::fromUtf8("device:") + resourcePath + QLatin1Char('@') + QString::number(strokeLogicalSize) + QLatin1Char('@') + QString::number(deviceSize) + QLatin1Char('@') + color.name();
+}
+
+bool
+ThemedIcon::findCachedDevicePixmap(const QString& resourcePath,
+                                   int strokeLogicalSize,
+                                   int deviceSize,
+                                   const QColor& color,
+                                   QPixmap* pix)
+{
+    return QPixmapCache::find(devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color), pix);
+}
+
+QPixmap
+ThemedIcon::cachedDevicePixmap(const QString& resourcePath,
+                               int strokeLogicalSize,
+                               int deviceSize,
+                               const QColor& color)
+{
+    const QString key = devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color);
+    QPixmap pix;
+
+    if (!QPixmapCache::find(key, &pix)) {
+        pix = renderDevicePixmap(resourcePath, strokeLogicalSize, deviceSize, color);
+        if (!pix.isNull()) {
+            QPixmapCache::insert(key, pix);
+        }
+    }
+
+    return pix;
+}
+
+int
+ThemedIcon::svgRenderCount()
+{
+    return gSvgRenderCount;
 }
 
 QColor

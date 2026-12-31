@@ -44,7 +44,7 @@ public:
         "PyroDisturb",
         "Pushes the smoke about by noise, breaking smooth regions into small irregular detail, weighted by a "
         "threshold field and an optional control field. Chain it on the Forces input of a PyroSolver.",
-        NATRON_IMAGES_PATH "NativeNodes/PyroDisturb.png");
+        NATRON_IMAGES_PATH "NativeNodes/PyroDisturb.svg");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

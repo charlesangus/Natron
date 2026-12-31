@@ -60,7 +60,7 @@ public:
         "PyroBuoyancy",
         "Lifts hot smoke against gravity, by how much hotter than the surrounding air its temperature field says it is, "
         "and can make dense smoke fall. Chain it on the Forces input of a PyroSolver.",
-        NATRON_IMAGES_PATH "NativeNodes/PyroBuoyancy.png");
+        NATRON_IMAGES_PATH "NativeNodes/PyroBuoyancy.svg");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

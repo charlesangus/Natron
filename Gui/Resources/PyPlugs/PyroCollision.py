@@ -23,7 +23,7 @@ def getVersion():
 
 
 def getIconPath():
-    return "PyroCollision.png"
+    return "PyroCollision.svg"
 
 
 def getGrouping():

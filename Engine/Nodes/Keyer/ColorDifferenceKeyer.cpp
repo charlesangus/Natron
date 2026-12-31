@@ -79,7 +79,7 @@ constexpr NodeSpec kColorDifferenceKeyerNodeSpec = {
     .grouping = PLUGIN_GROUP_KEYER,
     .majorVersion = PLUGIN_MAJOR_NATRON_COLORDIFFERENCEKEYER,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ColorDifferenceKeyer.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ColorDifferenceKeyer.svg",
     .inputs = kColorDifferenceKeyerInputs,
 };
 

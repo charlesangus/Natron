@@ -130,7 +130,7 @@ public:
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBCombine.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBCombine.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kVDBCombineInputs,

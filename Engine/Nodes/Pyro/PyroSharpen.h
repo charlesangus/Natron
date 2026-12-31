@@ -57,7 +57,7 @@ public:
         "PyroSharpen",
         "Sharpens the fields of the smoke as it solves, pushing each voxel away from the blur of its "
         "neighbourhood to keep the detail the solve smooths away. Chain it on the Forces input of a PyroSolver.",
-        NATRON_IMAGES_PATH "NativeNodes/PyroSharpen.png");
+        NATRON_IMAGES_PATH "NativeNodes/PyroSharpen.svg");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

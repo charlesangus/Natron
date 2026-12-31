@@ -79,7 +79,7 @@ public:
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBSmoothSDF.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBSmoothSDF.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kVDBSmoothSDFInputs,

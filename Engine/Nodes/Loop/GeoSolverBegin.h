@@ -75,7 +75,7 @@ public:
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoSolverBegin.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoSolverBegin.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

@@ -83,7 +83,7 @@ public:
         .grouping = PLUGIN_GROUP_GEOMETRY_CREATE,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoCurve.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoCurve.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

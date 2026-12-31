@@ -184,7 +184,7 @@ public:
         .grouping = PLUGIN_GROUP_CHANNEL,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Shuffle.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Shuffle.svg",
         .inputs = kShuffleInputs,
     };
 
@@ -303,7 +303,7 @@ public:
         .grouping = PLUGIN_GROUP_CHANNEL,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/ShuffleCopy.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/ShuffleCopy.svg",
         .inputs = kShuffleCopyInputs,
     };
 

@@ -97,7 +97,7 @@ public:
         .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/USDLayerTexturePaint.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDLayerTexturePaint.svg",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,

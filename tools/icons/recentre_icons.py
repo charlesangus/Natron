@@ -3,11 +3,13 @@
 
 Usage:
   recentre_icons.py DIR                  rewrite PNGs in place
-  recentre_icons.py --check DIR          list icons more than 1 px off-centre; exit 1 if any
+  recentre_icons.py --check DIR          list icons more than 1 px (PNG) or 1 viewBox unit (SVG) off-centre;
+                                         exit 1 if any. SVGs are rasterised with PySide6 and never rewritten.
   recentre_icons.py --contact OUT.png DIR [NAME ...]
                                          write a contact image of DIR's icons (or the named ones)
 """
 import argparse
+import os
 import struct
 import sys
 import zlib
@@ -23,20 +25,24 @@ ALPHA_THRESHOLD = 8
 # Icons whose artwork is off-centre on purpose (edge-anchored shapes, overshooting crop marks, a mirror axis
 # that must stay on the canvas centre); both rewrite and --check leave them as drawn.
 SKIP_ICONS = frozenset({
-    "Crop.png",
-    "EdgeDetect.png",
-    "EdgePush.png",
-    "ErodeDilate.png",
-    "IErodeDilate.png",
-    "Mirror.png",
+    "Crop",
+    "EdgeDetect",
+    "EdgePush",
+    "ErodeDilate",
+    "IErodeDilate",
+    "Mirror",
 })
 
 # Icons whose artwork is a subject above a full-width strip. The strip fills the canvas, so the whole
 # bounding box is centred while the subject sits to one side; the subject is centred on its own as well.
 SUBJECT_OVER_STRIP = frozenset({
-    "IBlur.png",
+    "IBlur",
 })
 STRIP_WIDTH_FRACTION = 0.8
+
+# SVG sources are drawn in a 24-unit box; rastering at 8 px per unit keeps the 1 px rule meaningful as 1 unit.
+SVG_BOX_UNITS = 24
+SVG_PX_PER_UNIT = 8
 
 
 def alpha_of(img):
@@ -149,7 +155,35 @@ def load(path):
 
 
 def pngs(directory):
-    return sorted(p for p in Path(directory).glob("*.png") if p.name not in SKIP_ICONS)
+    return sorted(p for p in Path(directory).glob("*.png") if p.stem not in SKIP_ICONS)
+
+
+def svgs(directory):
+    return sorted(p for p in Path(directory).glob("*.svg") if p.stem not in SKIP_ICONS)
+
+
+def svg_alpha_plane(path):
+    """Rasterise an SVG to (width, height, rows of alpha bytes) at SVG_PX_PER_UNIT pixels per viewBox unit."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+
+    renderer = QSvgRenderer(str(path))
+    if not renderer.isValid():
+        raise ValueError("not a valid SVG")
+    box = renderer.viewBoxF()
+    if abs(box.width() - SVG_BOX_UNITS) > 1e-6 or abs(box.height() - SVG_BOX_UNITS) > 1e-6:
+        raise ValueError(f"viewBox is {box.width():g}x{box.height():g}, expected {SVG_BOX_UNITS}x{SVG_BOX_UNITS}")
+    size = SVG_BOX_UNITS * SVG_PX_PER_UNIT
+    img = QImage(size, size, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    painter = QPainter(img)
+    renderer.render(painter)
+    painter.end()
+    raw = bytes(img.constBits())
+    stride = img.bytesPerLine()
+    return size, size, [raw[y * stride + 3:y * stride + stride:4] for y in range(size)]
 
 
 CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
@@ -220,8 +254,7 @@ def png_alpha_plane(path):
     return w, h, alpha_rows
 
 
-def png_off_centre(path):
-    w, h, rows = png_alpha_plane(path)
+def rows_off_centre(w, h, rows):
     cols = [x for x in range(w) if any(r[x] > ALPHA_THRESHOLD for r in rows)]
     ys = [y for y, r in enumerate(rows) if any(v > ALPHA_THRESHOLD for v in r)]
     if not cols:
@@ -229,9 +262,8 @@ def png_off_centre(path):
     return abs(cols[0] - (w - 1 - cols[-1])) / 2, abs(ys[0] - (h - 1 - ys[-1])) / 2
 
 
-def png_subject_off_centre(path):
-    """Horizontal offset of the content above a full-width bottom strip, from the stdlib decoder."""
-    w, h, rows = png_alpha_plane(path)
+def rows_subject_off_centre(w, h, rows):
+    """Horizontal offset of the content above a full-width bottom strip."""
     widths = [sum(1 for v in r if v > ALPHA_THRESHOLD) for r in rows]
     used = [y for y, n in enumerate(widths) if n]
     if not used:
@@ -250,14 +282,31 @@ def png_subject_off_centre(path):
 
 def run_check(directory):
     bad = 0
-    for p in pngs(directory):
-        dx, dy = png_off_centre(p)
+    files = pngs(directory) + svgs(directory)
+    if any(p.suffix == ".svg" for p in files):
+        try:
+            import PySide6.QtSvg  # noqa: F401
+        except ImportError as e:
+            print(f"checking SVG icons needs PySide6 with QtSvg in {sys.executable}: {e}")
+            return 1
+    for p in files:
+        try:
+            w, h, rows = svg_alpha_plane(p) if p.suffix == ".svg" else png_alpha_plane(p)
+        except (ValueError, struct.error, zlib.error, OSError) as e:
+            print(f"{p.name}: {e}")
+            bad += 1
+            continue
+        unit, unit_name = (SVG_PX_PER_UNIT, "unit") if p.suffix == ".svg" else (1, "px")
+        dx, dy = (v / unit for v in rows_off_centre(w, h, rows))
         if dx > 1 or dy > 1:
-            print(f"{p.name}: off-centre by {dx:g} px horizontally, {dy:g} px vertically")
+            print(f"{p.name}: off-centre by {dx:g} {unit_name} horizontally, {dy:g} {unit_name} vertically")
             bad += 1
-        elif p.name in SUBJECT_OVER_STRIP and png_subject_off_centre(p) > 1:
-            print(f"{p.name}: subject above the strip is off-centre by {png_subject_off_centre(p):g} px horizontally")
-            bad += 1
+            continue
+        if p.stem in SUBJECT_OVER_STRIP:
+            sub = rows_subject_off_centre(w, h, rows) / unit
+            if sub > 1:
+                print(f"{p.name}: subject above the strip is off-centre by {sub:g} {unit_name} horizontally")
+                bad += 1
     return 1 if bad else 0
 
 
@@ -266,7 +315,7 @@ def run_rewrite(directory):
     for p in pngs(directory):
         img = load(p)
         dx, dy = off_centre(img)
-        wants_subject = p.name in SUBJECT_OVER_STRIP and subject_box(img) is not None and abs(
+        wants_subject = p.stem in SUBJECT_OVER_STRIP and subject_box(img) is not None and abs(
             (subject_box(img)[0] + subject_box(img)[2]) / 2 - img.width / 2) > 1
         if dx <= 1 and dy <= 1 and not wants_subject:
             continue

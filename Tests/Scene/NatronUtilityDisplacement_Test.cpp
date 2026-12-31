@@ -25,22 +25,30 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
+#include <ostream>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/rect2i.h>
+#include <pxr/base/gf/rotation.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3d.h>
@@ -51,8 +59,10 @@
 #include <pxr/base/vt/types.h>
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/hd/aov.h>
+#include <pxr/imaging/hd/renderBuffer.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdx/tokens.h>
+#include <pxr/imaging/hio/image.h>
 #include <pxr/imaging/hio/types.h>
 #include <pxr/imaging/pxOsd/meshTopology.h>
 #include <pxr/imaging/pxOsd/tokens.h>
@@ -64,6 +74,8 @@
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
+#include "Global/Macros.h"
+
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/UtilityDisplacement.h"
@@ -72,6 +84,14 @@
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/Nodes/Scene/Utility/UtilityTextures.h"
+
+#include <QString>
+#include <QTemporaryDir>
+
+#ifdef NATRON_HAVE_GPU
+#include "Gpu/GpuTestDevice.h"
+#include "UtilityGpuRuntime.h"
+#endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -518,11 +538,13 @@ const char* const kGridPath = "/Grid";
 const char* const kSurfacePath = "/Mat/Surface";
 const int kRenderSize = 16;
 
-// A Catmull-Clark grid of n by n quads, 20 units wide in z = 0 and wound to face the camera on +z, bound to a
-// UsdPreviewSurface displacing it by displacement through the material's displacement terminal.
+// A Catmull-Clark sheet of n by n quads whose point in column x of row y is at(x, y), each quad wound x, then y, so
+// that its normal is the first axis crossed with the second, bound to a UsdPreviewSurface displacing it by
+// displacement through the material's displacement terminal.
 std::string
-displacedGrid(int n,
-              float displacement)
+displacedSheet(int n,
+               float displacement,
+               const std::function<GfVec3d(int, int)>& at)
 {
     std::ostringstream usda;
 
@@ -555,7 +577,9 @@ displacedGrid(int n,
     usda << "]\n    point3f[] points = [";
     for (int y = 0; y <= n; ++y) {
         for (int x = 0; x <= n; ++x) {
-            usda << ((x || y) ? ", " : "") << "(" << -10. + 20. * x / n << ", " << -10. + 20. * y / n << ", 0)";
+            const GfVec3d point = at(x, y);
+
+            usda << ((x || y) ? ", " : "") << "(" << point[0] << ", " << point[1] << ", " << point[2] << ")";
         }
     }
     usda << "]\n"
@@ -566,10 +590,21 @@ displacedGrid(int n,
     return usda.str();
 }
 
+// A grid of n by n quads, 20 units wide in z = 0 and wound to face the camera on +z.
+std::string
+displacedGrid(int n,
+              float displacement)
+{
+    return displacedSheet(n, displacement, [n](int x, int y) {
+        return GfVec3d(-10. + 20. * x / n, -10. + 20. * y / n, 0.);
+    });
+}
+
 // The stage through the engine the node drives the delegate with, on the CPU device.
 class DisplacementRender {
 public:
-    explicit DisplacementRender(const std::string& usda)
+    explicit DisplacementRender(const std::string& usda,
+                                const char* device = kUtilityDeviceCpu)
     {
         RenderDelegates::list();
         _layer = SdfLayer::CreateAnonymous(".usda");
@@ -589,7 +624,7 @@ public:
         EXPECT_TRUE(_delegate != nullptr);
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
-        _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(kUtilityDeviceCpu)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(device)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
         _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
     }
@@ -601,6 +636,44 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingAdaptiveSpace), VtValue(TfToken(kUtilityAdaptiveSpaceObject)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingDicingRate), VtValue(1e-4f));
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxSubdivisionLevel), VtValue(level));
+    }
+
+    // Every edge diced to the rate in pixels the camera sees, a mesh out of view diced offscreenScale times coarser.
+    void setPixelDicing(float rate,
+                        int maxLevel,
+                        float offscreenScale)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(true));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingAdaptiveSpace), VtValue(TfToken(kUtilityAdaptiveSpacePixel)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDicingRate), VtValue(rate));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingMaxSubdivisionLevel), VtValue(maxLevel));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingOffscreenDicingScale), VtValue(offscreenScale));
+    }
+
+    void setSetting(const char* key,
+                    const VtValue& value)
+    {
+        _engine->SetRendererSetting(TfToken(key), value);
+    }
+
+    // One world unit is one pixel, the frame x and y from -8 to 8.
+    void setOrthographic()
+    {
+        _orthographic = true;
+    }
+
+    // A box filter a pixel wide over side by side samples, which raster takes as that many passes.
+    void setBoxSamples(int side)
+    {
+        setSetting(kUtilitySettingPixelSamples, VtValue(side));
+        setSetting(kUtilitySettingRasterSamples, VtValue(side * side));
+        setSetting(kUtilitySettingPixelFilter, VtValue(TfToken(kUtilityFilterBox)));
+        setSetting(kUtilitySettingFilterWidth, VtValue(1.f));
+    }
+
+    void setRenderMode(const char* mode)
+    {
+        setSetting(kUtilitySettingRenderMode, VtValue(TfToken(mode)));
     }
 
     void setSubdivisionSurfaces(bool on)
@@ -634,7 +707,11 @@ public:
     {
         GfFrustum camera;
 
-        camera.SetPerspective(45., 1., 0.1, 1000.);
+        if (_orthographic) {
+            camera.SetOrthographic(-kRenderSize / 2., kRenderSize / 2., -kRenderSize / 2., kRenderSize / 2., 1., 100.);
+        } else {
+            camera.SetPerspective(45., 1., 0.1, 1000.);
+        }
         camera.SetPosition(GfVec3d(0., 0., 30.));
         _engine->SetRenderBufferSize(GfVec2i(kRenderSize, kRenderSize));
         _engine->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), kRenderSize, kRenderSize)));
@@ -664,20 +741,47 @@ public:
         return VtDictionaryGet<std::size_t>(_engine->GetRenderStats(), key, VtDefault = std::size_t(0));
     }
 
-    // The grid as the scene holds it; empty when the scene has no geometry at its path.
-    UtilityScene::Geometry grid() const
+    std::string text(const char* key) const
+    {
+        return VtDictionaryGet<std::string>(_engine->GetRenderStats(), key, VtDefault = std::string());
+    }
+
+    // The colour buffer's alpha, row by row from the bottom of the frame.
+    std::vector<float> alpha() const
+    {
+        std::vector<float> values;
+        HdRenderBuffer* const buffer = _engine->GetAovRenderBuffer(HdAovTokens->color);
+
+        if (!buffer) {
+            ADD_FAILURE() << "no colour buffer";
+
+            return values;
+        }
+
+        const GfVec4f* const pixels = static_cast<const GfVec4f*>(buffer->Map());
+
+        for (int i = 0; i < kRenderSize * kRenderSize; ++i) {
+            values.push_back(pixels[i][3]);
+        }
+        buffer->Unmap();
+
+        return values;
+    }
+
+    // The geometry at path as the scene holds it; empty when the scene has none there.
+    UtilityScene::Geometry grid(const char* path = kGridPath) const
     {
         UtilityScene* const scene = _delegate ? static_cast<UtilityRenderParam*>(_delegate->GetRenderParam())->scene() : nullptr;
 
         EXPECT_TRUE(scene != nullptr);
         if (scene) {
             for (const auto& entry : scene->snapshot().geometries) {
-                if (entry.second.path == SdfPath(kGridPath)) {
+                if (entry.second.path == SdfPath(path)) {
                     return entry.second;
                 }
             }
         }
-        ADD_FAILURE() << "no geometry at " << kGridPath;
+        ADD_FAILURE() << "no geometry at " << path;
 
         return UtilityScene::Geometry();
     }
@@ -688,6 +792,7 @@ private:
     SdfLayerRefPtr _layer;
     std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
     UtilityRenderDelegate* _delegate = nullptr;
+    bool _orthographic = false;
 };
 
 // Every point of the grid at height z, a cage z = 0 displaced by z along its +z normals.
@@ -898,3 +1003,461 @@ TEST(NatronUtilityDisplacementRender, AStopWhileDisplacingKeepsThePreviousPoints
     expectGridAt(render.grid(), 0.75f, false);
     EXPECT_EQ(before.tessellations, UtilitySubdivSurfaces::stats().tessellations);
 }
+
+namespace {
+// A sheet of 4 by 4 quads, x from -6 to 6, whose rows run from z = 4 to z = -4 along y = lift - 0.75 z, then
+// shifted along z. Seen down -z it is a band of 6 pixels, nearly edge-on; its normal is (0, 0.8, 0.6), facing the
+// camera, so that displacing it by d moves it by (0, 0.8 d, 0.6 d).
+const double kSheetSlope = 0.75;
+const double kSheetRise = 0.8;
+const double kSheetDepth = 0.6;
+
+std::string
+tiltedSheet(float displacement,
+            double lift,
+            double shift)
+{
+    const int n = 4;
+
+    return displacedSheet(n, displacement, [=](int x, int y) {
+        const double z = 4. - 8. * y / n;
+
+        return GfVec3d(-6. + 12. * x / n, lift - kSheetSlope * z, z + shift);
+    });
+}
+
+// The sheet as it renders: its colour alpha row by row from the bottom, its dicing and the device it drew on.
+struct SheetFrame {
+    std::vector<float> alpha;
+    std::size_t triangles = 0;
+    std::string device;
+    std::string sceneWarning;
+    std::string warning;
+};
+
+SheetFrame
+renderFrame(DisplacementRender& render,
+            const char* path = kGridPath)
+{
+    render.setOrthographic();
+    render.setBoxSamples(4);
+    render.render();
+
+    SheetFrame frame;
+
+    frame.alpha = render.alpha();
+    frame.triangles = render.grid(path).triangles.size();
+    frame.device = render.text(kUtilityStatDevice);
+    frame.sceneWarning = render.text(kUtilityStatSceneWarning);
+    frame.warning = render.text(kUtilityStatWarning);
+
+    return frame;
+}
+
+SheetFrame
+renderSheet(const std::string& usda,
+            const char* device,
+            const std::function<void(DisplacementRender&)>& configure)
+{
+    DisplacementRender render(usda, device);
+
+    configure(render);
+
+    return renderFrame(render);
+}
+
+struct Span {
+    int low = -1;
+    int high = -1;
+    int count = 0;
+};
+
+// The rows of column x that are more than half covered.
+Span
+columnRun(const std::vector<float>& alpha,
+          int x)
+{
+    Span run;
+
+    for (int y = 0; y < kRenderSize; ++y) {
+        if (alpha[y * kRenderSize + x] > 0.5f) {
+            run.low = run.count ? run.low : y;
+            run.high = y;
+            ++run.count;
+        }
+    }
+
+    return run;
+}
+
+float
+coverage(const std::vector<float>& alpha)
+{
+    float sum = 0.f;
+
+    for (const float a : alpha) {
+        sum += a;
+    }
+
+    return sum;
+}
+
+void
+expectSameMask(const std::vector<float>& expected,
+               const std::vector<float>& actual,
+               float tolerance)
+{
+    ASSERT_EQ(expected.size(), actual.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(expected[i], actual[i], tolerance) << "pixel " << i % kRenderSize << ", " << i / kRenderSize;
+    }
+}
+
+// How many pixels less than half covered have covered ones on both sides of them along their row or along their
+// column: holes in a mask whose rows and columns are each one run.
+int
+holesIn(const std::vector<float>& alpha)
+{
+    int holes = 0;
+
+    for (int line = 0; line < kRenderSize; ++line) {
+        for (const bool rows : { true, false }) {
+            int first = -1;
+            int last = -1;
+
+            for (int i = 0; i < kRenderSize; ++i) {
+                if (alpha[rows ? line * kRenderSize + i : i * kRenderSize + line] > 0.5f) {
+                    first = first < 0 ? i : first;
+                    last = i;
+                }
+            }
+            for (int i = first + 1; first >= 0 && i < last; ++i) {
+                holes += alpha[rows ? line * kRenderSize + i : i * kRenderSize + line] > 0.5f ? 0 : 1;
+            }
+        }
+    }
+
+    return holes;
+}
+
+enum class Device {
+    Cpu,
+    Gpu,
+};
+
+void
+PrintTo(Device device,
+        std::ostream* os)
+{
+    *os << (device == Device::Cpu ? "Cpu" : "Gpu");
+}
+
+// The delegate on the CPU, or on the GPU, whose first frame compiles its kernels.
+class NatronUtilityDisplacementDevice : public ::testing::TestWithParam<Device> {
+protected:
+    void SetUp() OVERRIDE
+    {
+        if (GetParam() == Device::Cpu) {
+            _ready = true;
+
+            return;
+        }
+#ifdef NATRON_HAVE_GPU
+        _gpu.reset(new UtilityGpuRuntime);
+        GPUTEST_DEVICE_OR_SKIP(_gpu->unavailable.empty(), _gpu->unavailable);
+
+        const std::string missing = _gpu->missingSupport();
+
+        if (!missing.empty()) {
+            GPUTEST_SKIP() << missing;
+        }
+        _ready = true;
+#else
+        std::printf("[  SKIPPED ] Natron was built without the Vulkan backend, so there is no GPU to render on\n");
+#endif
+    }
+
+    bool ready() const
+    {
+        return _ready;
+    }
+
+    const char* device() const
+    {
+        return GetParam() == Device::Cpu ? kUtilityDeviceCpu : kUtilityDeviceGpu;
+    }
+
+    void expectDevice(const SheetFrame& frame) const
+    {
+        EXPECT_EQ(0u, frame.device.find(GetParam() == Device::Cpu ? "CPU" : "GPU")) << frame.device;
+    }
+
+private:
+    bool _ready = false;
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<UtilityGpuRuntime> _gpu;
+#endif
+};
+} // anon namespace
+
+// Seen down -z the sheet is a band 6 pixels tall, its edges on pixel edges, so its coverage is whole pixels. The
+// displaced band is the undisplaced one moved by 0.8 d up the frame, which is what the same sheet placed at that
+// height without displacement draws.
+TEST_P(NatronUtilityDisplacementDevice, ADisplacedEdgeOnPlaneRisesByTheDisplacementOnScreen)
+{
+    if (!ready()) {
+        return;
+    }
+
+    const float d = 5.f;
+    const auto level = [](DisplacementRender& render) {
+        render.setLevel(2);
+    };
+    const SheetFrame still = renderSheet(tiltedSheet(0.f, 0., 0.), device(), level);
+    const SheetFrame displaced = renderSheet(tiltedSheet(d, 0., 0.), device(), level);
+    const SheetFrame placed = renderSheet(tiltedSheet(0.f, kSheetRise * d, kSheetDepth * d), device(), level);
+
+    expectDevice(displaced);
+    EXPECT_EQ(std::string(), displaced.sceneWarning);
+
+    const Span before = columnRun(still.alpha, 8);
+    const Span after = columnRun(displaced.alpha, 8);
+
+    EXPECT_EQ(5, before.low);
+    EXPECT_EQ(10, before.high);
+    EXPECT_EQ(6, before.count);
+    EXPECT_EQ(5 + 4, after.low);
+    EXPECT_EQ(10 + 4, after.high);
+    EXPECT_EQ(6, after.count);
+    for (int x = 2; x <= 13; ++x) {
+        EXPECT_EQ(after.low, columnRun(displaced.alpha, x).low) << "column " << x;
+        EXPECT_EQ(after.high, columnRun(displaced.alpha, x).high) << "column " << x;
+    }
+    EXPECT_EQ(0, columnRun(displaced.alpha, 1).count);
+    EXPECT_EQ(0, columnRun(displaced.alpha, 14).count);
+    EXPECT_NEAR(72.f, coverage(still.alpha), 0.1f);
+    EXPECT_NEAR(72.f, coverage(displaced.alpha), 0.1f);
+    expectSameMask(placed.alpha, displaced.alpha, 1e-3f);
+}
+
+// Placed just below the frame, the sheet is out of view; displaced by 15 it is brought up to y from -5 to 1. Its
+// edges are 3 pixels along x and 1.5 across, diced at 0.5 pixels to 8 by 4 segments in view and a quarter of that
+// out of it. The padded dicing must give it the in-view rate, the one the same sheet placed in view draws at.
+TEST_P(NatronUtilityDisplacementDevice, APlaneDisplacedIntoViewIsDicedAtTheOnScreenRate)
+{
+    if (!ready()) {
+        return;
+    }
+
+    const float d = 15.f;
+    const auto pixelRate = [](DisplacementRender& render) {
+        render.setPixelDicing(0.5f, 5, 4.f);
+    };
+    const SheetFrame below = renderSheet(tiltedSheet(0.f, -14., 0.), device(), pixelRate);
+    const SheetFrame displaced = renderSheet(tiltedSheet(d, -14., 0.), device(), pixelRate);
+    const SheetFrame placed = renderSheet(tiltedSheet(0.f, -14. + kSheetRise * d, kSheetDepth * d), device(), pixelRate);
+
+    expectDevice(displaced);
+    EXPECT_EQ(0.f, coverage(below.alpha));
+    EXPECT_EQ(3, columnRun(displaced.alpha, 8).low);
+    EXPECT_EQ(8, columnRun(displaced.alpha, 8).high);
+    EXPECT_GT(placed.triangles, below.triangles) << "the control must tell the in-view rate from the offscreen one";
+    EXPECT_EQ(placed.triangles, displaced.triangles);
+    expectSameMask(placed.alpha, displaced.alpha, 1e-3f);
+}
+
+INSTANTIATE_TEST_CASE_P(Devices, NatronUtilityDisplacementDevice, ::testing::Values(Device::Cpu, Device::Gpu));
+
+namespace {
+const char* const kCubePath = "/Cube";
+
+// A ramp along x, black to white, whose texels the displacement reads by the face-varying st.
+bool
+writeRampTexture(const std::string& path)
+{
+    const int size = 16;
+    std::vector<unsigned char> bytes;
+
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const unsigned char value = static_cast<unsigned char>(std::lround(255. * x / (size - 1)));
+
+            bytes.insert(bytes.end(), { value, value, value, 255 });
+        }
+    }
+
+    HioImage::StorageSpec spec;
+
+    spec.width = size;
+    spec.height = size;
+    spec.depth = 1;
+    spec.format = HioFormatUNorm8Vec4;
+    spec.flipped = false;
+    spec.data = bytes.data();
+
+    const HioImageSharedPtr image = HioImage::OpenForWriting(path);
+
+    return image && image->Write(spec);
+}
+
+// A Catmull-Clark cube of side 8, turned to show a vertical edge and the top, displaced along its normals by the
+// ramp at path times 0.5. Every face has its own st island, so each cage corner reads the ramp at 0 on some
+// faces and at 1 on others, the seam the displacement must weld.
+std::string
+seamedCube(const std::string& path)
+{
+    const GfMatrix4d turn = GfMatrix4d().SetRotate(GfRotation(GfVec3d(0., 1., 0.), 45.)) * GfMatrix4d().SetRotate(GfRotation(GfVec3d(1., 0., 0.), 30.));
+    const double h = 4.;
+    const double corners[8][3] = { { -h, -h, h }, { h, -h, h }, { -h, h, h }, { h, h, h }, { -h, h, -h }, { h, h, -h }, { -h, -h, -h }, { h, -h, -h } };
+    std::ostringstream usda;
+
+    usda << "#usda 1.0\n"
+            "def Material \"Mat\" {\n"
+            "    token outputs:surface.connect = </Mat/Surface.outputs:surface>\n"
+            "    token outputs:displacement.connect = </Mat/Surface.outputs:displacement>\n"
+            "    def Shader \"Surface\" {\n"
+            "        uniform token info:id = \"UsdPreviewSurface\"\n"
+            "        color3f inputs:diffuseColor = (0.5, 0.5, 0.5)\n"
+            "        float inputs:displacement.connect = </Mat/Height.outputs:r>\n"
+            "        token outputs:surface\n"
+            "        token outputs:displacement\n"
+            "    }\n"
+            "    def Shader \"Height\" {\n"
+            "        uniform token info:id = \"UsdUVTexture\"\n"
+            "        asset inputs:file = @"
+         << path << "@\n"
+                    "        token inputs:sourceColorSpace = \"raw\"\n"
+                    "        float4 inputs:scale = (0.5, 0.5, 0.5, 1)\n"
+                    "        float2 inputs:st.connect = </Mat/St.outputs:result>\n"
+                    "        float outputs:r\n"
+                    "    }\n"
+                    "    def Shader \"St\" {\n"
+                    "        uniform token info:id = \"UsdPrimvarReader_float2\"\n"
+                    "        string inputs:varname = \"st\"\n"
+                    "        float2 outputs:result\n"
+                    "    }\n"
+                    "}\n"
+                    "def Mesh \"Cube\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                    "    uniform token subdivisionScheme = \"catmullClark\"\n"
+                    "    int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n"
+                    "    int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]\n"
+                    "    point3f[] points = [";
+    for (int c = 0; c < 8; ++c) {
+        const GfVec3d point = turn.Transform(GfVec3d(corners[c][0], corners[c][1], corners[c][2]));
+
+        usda << (c ? ", " : "") << "(" << point[0] << ", " << point[1] << ", " << point[2] << ")";
+    }
+    usda << "]\n    texCoord2f[] primvars:st = [";
+    for (int f = 0; f < 6; ++f) {
+        usda << (f ? ", " : "") << "(0, 0), (1, 0), (1, 1), (0, 1)";
+    }
+    usda << "] (interpolation = \"faceVarying\")\n"
+            "    rel material:binding = </Mat>\n"
+            "}\n";
+
+    return usda.str();
+}
+
+// Every edge of the triangles, points within 1e-3 of each other counting as one, borders exactly two of them.
+void
+expectWatertight(const UtilityScene::Geometry& mesh)
+{
+    std::map<std::array<long, 3>, int> welded;
+    std::map<std::pair<int, int>, int> edges;
+    std::vector<int> ids;
+
+    for (const GfVec3f& point : mesh.points) {
+        const std::array<long, 3> key = { std::lround(point[0] * 1e3), std::lround(point[1] * 1e3), std::lround(point[2] * 1e3) };
+
+        ids.push_back(welded.emplace(key, static_cast<int>(welded.size())).first->second);
+    }
+    for (const GfVec3i& triangle : mesh.triangles) {
+        for (int e = 0; e < 3; ++e) {
+            const int a = ids[triangle[e]];
+            const int b = ids[triangle[(e + 1) % 3]];
+
+            if (a != b) {
+                ++edges[std::make_pair(std::min(a, b), std::max(a, b))];
+            }
+        }
+    }
+
+    int open = 0;
+
+    for (const auto& edge : edges) {
+        open += edge.second == 2 ? 0 : 1;
+    }
+    EXPECT_FALSE(edges.empty());
+    EXPECT_EQ(0, open) << "of " << edges.size() << " edges";
+}
+} // anon namespace
+
+// A crack along a seam shows only where a face's back is not drawn behind it, and the renderer draws both sides, so
+// the mask alone cannot tell a cracked closed mesh from a whole one; the watertight check on the diced triangles can.
+TEST_P(NatronUtilityDisplacementDevice, AClosedMeshWithAFaceVaryingStSeamHasNoCracks)
+{
+    if (!ready()) {
+        return;
+    }
+
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string path = dir.filePath(QString::fromUtf8("ramp.png")).toStdString();
+
+    ASSERT_TRUE(writeRampTexture(path));
+
+    DisplacementRender render(seamedCube(path), device());
+
+    render.setLevel(3);
+
+    const SheetFrame frame = renderFrame(render, kCubePath);
+
+    expectDevice(frame);
+    EXPECT_EQ(std::string(), frame.sceneWarning);
+
+    const UtilityScene::Geometry cube = render.grid(kCubePath);
+
+    EXPECT_GT(cube.points.size(), std::size_t(6 * 9 * 9 / 2));
+    expectWatertight(cube);
+    EXPECT_GT(coverage(frame.alpha), 40.f);
+    EXPECT_EQ(0, holesIn(frame.alpha));
+}
+
+#ifdef NATRON_HAVE_GPU
+// Raster mode draws the diced, displaced triangles the rays hit: the band is where the rays put it, on pixel edges.
+TEST(NatronUtilityDisplacementRender, RasterModeDrawsTheSilhouetteRayModeDoes)
+{
+    UtilityGpuRuntime runtime;
+
+    GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
+
+    std::string missing = runtime.missingSupport();
+
+    if (missing.empty()) {
+        missing = runtime.missingRasterSupport();
+    }
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << missing;
+    }
+
+    const auto render = [](const char* mode) {
+        return renderSheet(tiltedSheet(5.f, 0., 0.), kUtilityDeviceGpu, [mode](DisplacementRender& r) {
+            r.setLevel(2);
+            r.setRenderMode(mode);
+        });
+    };
+    const SheetFrame ray = render(kUtilityRenderModeRay);
+    const SheetFrame raster = render(kUtilityRenderModeRaster);
+
+    EXPECT_EQ(0u, raster.device.find("GPU")) << raster.device;
+    EXPECT_EQ(std::string::npos, raster.warning.find("Ray mode")) << raster.warning;
+    EXPECT_EQ(9, columnRun(ray.alpha, 8).low);
+    EXPECT_EQ(14, columnRun(ray.alpha, 8).high);
+    EXPECT_EQ(9, columnRun(raster.alpha, 8).low);
+    EXPECT_EQ(14, columnRun(raster.alpha, 8).high);
+    EXPECT_NEAR(coverage(ray.alpha), coverage(raster.alpha), 0.5f);
+    expectSameMask(ray.alpha, raster.alpha, 0.25f);
+}
+#endif

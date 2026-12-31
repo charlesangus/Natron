@@ -77,7 +77,7 @@ Acceptance sketch:
 ## Phase 972.3: Cycles dark arc outcome
 
 - [ ] M972.P3.T1 — Lock in the arc's behaviour with a Cycles render test
-  - files: Tests/Scene/USDRenderGeometrySettings_Test.cpp, Tests/fixtures/scene-geometry-settings-shell.usda (new, a few lines of text)
+  - files: Tests/Scene/USDRenderCyclesGeometrySettings_Test.cpp (with Tests/Scene/GeometrySettingsRenderTestUtils.h helpers), Tests/fixtures/scene-geometry-settings-shell.usda (new, a few lines of text)
   - approach: If P1.T2 says expected: build a fixture with a grey card inside an open shell under a sphere light, and set Camera off on the shell. Assert that the card's centre is darker than with the shell's Shadow also off, and close to the shell-removed render with Shadow off. This pins "hidden from camera still casts shadows". If P1.T2 says bug: write the same fixture as a failing regression test of the wrong behaviour, then fix it in this task's change (primvar path in USDRenderGeometrySettings.cpp or the Cycles fork pin). Skip without Cycles, using the existing helper.
   - verify: the test passes. For the bug branch it also fails with the fix reverted.
   - size: M
@@ -88,7 +88,7 @@ Acceptance sketch:
   - verify: passes under gui-local.sh on the fixture; a NATRON_SHADER_BALL run gives the shots that show what causes the arc
   - size: M
 
-**Verification gate:** `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/moonray_denoise_viewer.py Tests/gui/usd_rendergeometrysettings.py"` is green, including `ProgressiveRenderTest.AMoonRayDenoisedRenderConvergesToADenoisedFrame`, `USDRenderMoonRayTest.DenoisingReducesTheNoiseOfAFlatRegion` and the new USDRenderGeometrySettings test. Both GUI scripts pass locally under gui-local.sh first. The UAT inputs are collected once at F55's UAT: the shader-ball denoise off/on viewer pair and the camera-off / shadow-off arc shots, taken locally with `NATRON_SHADER_BALL`, staged with an AppImage and steps .md.
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/moonray_denoise_viewer.py Tests/gui/usd_rendergeometrysettings.py"` is green, including `ProgressiveRenderTest.AMoonRayDenoisedRenderConvergesToADenoisedFrame`, `USDRenderMoonRayTest.DenoisingReducesTheNoiseOfAFlatRegion` and the new USDRenderCyclesGeometrySettings test. Both GUI scripts pass locally under gui-local.sh first. The UAT inputs are collected once at F55's UAT: the shader-ball denoise off/on viewer pair and the camera-off / shadow-off arc shots, taken locally with `NATRON_SHADER_BALL`, staged with an AppImage and steps .md.
 
 ## Decisions
 

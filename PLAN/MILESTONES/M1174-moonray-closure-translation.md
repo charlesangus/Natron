@@ -31,7 +31,7 @@ Translate MaterialX closure networks for MoonRay onto the shaders of M1173 - Moo
 
 ## Phase 1174.1: Translation
 
-- [ ] M1174.P1.T1 — Drop dead closure branches
+- [x] M1174.P1.T1 — Drop dead closure branches
   - files: `Engine/Nodes/Scene/Mtlx/MtlxTranslator.cpp` (before `mapNetwork`), `Tests/Scene/MtlxTranslator_Test.cpp`
   - approach: after inlining, walk each closure-typed input. A `mix` at constant 0 or 1 becomes its live side; `multiply` by constant 0, a leaf of constant `weight` 0 and a black uniform EDF become nothing; `multiply` by 1 becomes its input; `layer` with one side gone becomes the other. Repeat until nothing changes, then drop nodes nothing reaches. Treat a connected constant node as a constant. Run it for every backend.
   - verify: gtest — the Blender-shaped network reduces to one dielectric over one diffuse; a textured mix keeps both sides; an unsupported closure behind a zero weight no longer makes the material untranslatable; Cycles' existing MaterialX tests pass unchanged.

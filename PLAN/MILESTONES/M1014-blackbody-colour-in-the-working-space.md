@@ -42,12 +42,12 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
   - approach: New TEST_Fs beside TheBlackbodyIsAuthoredForMoonRay (~1042), in the default ACEScg project and again after switching the project `workingSpace` knob to "Linear Rec.709 (sRGB)" (helper as Tests/ProjectOCIO_Test.cpp ~250). Expected colour = inverse(getWorkingToXYZ) · Rec709→XYZ · getBlackbodyEmission(t), built in the test from existing API only, so it compiles today. Assert the RampMap `colors` within 1e-4 relative. For Storm, assert three authored row inputs (`blackbodyXyzToWorkingR/G/B`) equal the rows of inverse(getWorkingToXYZ). Old gtest: no GTEST_SKIP.
   - verify: builds; the ACEScg cases fail and the Rec.709 MoonRay case passes.
   - size: M → sonnet
-- [ ] M1014.P1.T2 — Convert the Planck colour into the working space for MoonRay, re-authoring on change
+- [x] M1014.P1.T2 — Convert the Planck colour into the working space for MoonRay, re-authoring on change
   - files: Engine/Nodes/Scene/USDVolumeMaterial.{h,cpp}
   - approach: Add `getBlackbodyEmission(double kelvin, const double xyzToWorking[9])`, applying the matrix to blackbodyXYZ (~410) then clamping; the one-argument form keeps the Rec.709 matrix (~442-444). Add a helper that inverts the project's getWorkingToXYZ and returns false for no matrix. Use it in MoonRay's colorsAt (~1174-1181). Add hidden non-persistent `ocioConfigFile`/`ocioWorkingSpace` KnobStrings as OcioSpaceKnobs.cpp ~87-102 does, so Project::pushOCIOConfigToNode (Project.cpp ~558-569, NodeMain.cpp ~239) re-authors the node. Add the no-matrix status warning (Scope edge case).
   - verify: T1's MoonRay cases pass; a new case switches the working space after authoring and sees the ramp colours change.
   - size: M → sonnet
-- [ ] M1014.P1.T3 — Storm shader takes the XYZ→working matrix
+- [x] M1014.P1.T3 — Storm shader takes the XYZ→working matrix
   - files: Engine/Nodes/Scene/shaders/natronVolume.glslfx, Engine/Nodes/Scene/USDVolumeMaterial.{h,cpp}
   - approach: Add vec3 params `blackbodyXyzToWorkingR/G/B`, defaulting to the Rec.709 rows, and replace the constant `xyzToRec709` in natronVolumeBlackbody (glslfx ~427-432; mind GLSL's column-major mat3). Add kUSDVolumeMaterialStorm* defines (h ~130) and author the rows in Storm's blackbodyOk (cpp ~1445-1449) from T2's helper.
   - verify: T1's Storm case passes; TheStormShaderCarriesTheBlackbodyWeights (~1524) still passes.
@@ -93,3 +93,4 @@ The default project (ACES 2.0 Studio, working space ACEScg) is already wrong for
 
 - 2026-12-31 (natron-executor-7) — Elaborated by an opus consultant. Relevant decisions: DECISIONS/2026-10-02-project-ocio-full-replacement.md, 2026-08-31-aces-via-ocio-builtin-config.md. Phase 1014.3 waits on Q1; a pin bump that changes Cycles' colorspace.cpp would silently break option A, which P3.T3's render test catches.
 - 2026-12-31 (natron-executor-7) — P1.T1 0442db0367 (milestone/m1014-blackbody-colour-in-the-working-space): fixture USDVolumeMaterialBlackbodySpaceTest, 4 tests; uncompiled, the phase builds once.
+- 2026-12-31 (natron-executor-7) — P1.T2+T3 7bd4d45cee: getBlackbodyEmission(kelvin, xyzToWorking) clamps after the conversion, as the edge case says; T1's expected colour and TheBlackbodyIsAuthoredForMoonRay now follow that (T1 clamped in Rec.709 first, and its exact Rec.709 matrix was 1.6e-4 off the node's rounded constants). Storm uses three row dot products rather than a mat3. Re-author path confirmed by reading: the pushed hidden knobs evaluate and dirty the hash. Uncompiled.

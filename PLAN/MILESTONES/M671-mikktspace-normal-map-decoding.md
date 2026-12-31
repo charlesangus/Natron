@@ -33,7 +33,7 @@ The utility renderer decodes tangent-space normal maps in a per-triangle frame b
   - verify: gtest on `UtilityMesh`. A UV sphere's tangents are unit length, orthogonal to the normals and aligned with +u. A mirrored-UV quad gets a negative sign. A mesh without `st` gets no table.
   - size: L
 
-- [ ] M671.P1.T2 — Decode with the vertex tangent
+- [x] M671.P1.T2 — Decode with the vertex tangent (9ae41a857f; built with the phase gate)
   - files: `Engine/Nodes/Scene/Utility/Kernels/PreviewSurface.slang`, `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang` (plus `WavefrontCpu.cpp` only if the CPU path decodes outside the Slang kernels)
   - approach: interpolate the hit's tangent and sign barycentrically, with the bitangent = sign * cross(N, T) as MikkTSpace specifies. Do not normalize per pixel before building the frame, matching the reference decoder. Pass that frame to `applyNormalMap` instead of the per-triangle edges when the mesh has the tangent table, and keep the current per-triangle path as the fallback.
   - verify: gtest. A flat quad with a constant (0.5, 0.5, 1) map shades exactly as no map. A known tilted texel on an axis-aligned quad gives the hand-computed normal on CPU and GPU (llvmpipe).
@@ -50,3 +50,4 @@ The utility renderer decodes tangent-space normal maps in a per-triangle frame b
 ## Decisions
 
 - T1 computes tangents at shade-table build (`WavefrontShadeTables`), not in `UtilityMesh::Sync`: per-step points and normals exist only after `atShutter`. Cached per geometry by topology/points/normals/st versions. New table `kTableTangents` = 14; `GeometryRecord` gains `tangentOffset/Steps/Stride` (80 → 92 bytes). w = 0 marks corners with no MikkTSpace frame (fallback hook for T2). Test suite `NatronUtilityTangents`. The phase is built and tested once, after T2 and T3.
+- T2: frame built in Surface.slang `tangentFrame()` (shutter + barycentric blend, sign from the nearest corner, flipped for mirrored instances); falls back to the per-triangle frame when any corner sign is 0. CPU path shares the Slang kernels. Test suite `NatronUtilityNormalMap` uses constant normals (no texel scale/bias case) — T3's baked map covers a textured decode.

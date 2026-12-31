@@ -107,7 +107,6 @@ namespace LensTrace {
             return s[i] + (f - i) * (s[i + 1] - s[i]);
         }
 
-        // The outline mirrored in the x axis.
         void mirror()
         {
             std::swap_ranges(r, r + kSamples, rLow);
@@ -311,6 +310,9 @@ namespace LensTrace {
     // The farthest focus distance a table is built at, in mm: a focus at infinity would make the
     // thin-lens radius at infinity, which every kernel is relative to, 0.
     constexpr double kFarthestFocusMm = 1e6;
+    // The largest relative defocus a virtual focus's table bakes, nearest the camera: its u axis runs
+    // from just past 1, at infinity, to this.
+    constexpr double kVirtualFocusReach = 5.;
 
     struct LensTableParams {
         // The prescription is scaled to this focal length.
@@ -414,6 +416,9 @@ namespace LensTrace {
             // False when the bundle is not mirror symmetric about the frame's x axis (an anamorphic
             // lens off its axes): every row of the grids is traced.
             bool symmetric = true;
+            // A radial table's task: its kernels keep the spot's shift along the field direction only,
+            // so the sagittal part is left out of the mesh agreement too.
+            bool radial = false;
             // Whether the build found a chief ray, and where it starts (objectX, objectY), crosses the
             // front vertex plane and lands on the sensor. The tracer takes it as it is, and does not
             // search again for one that was not found.
@@ -738,9 +743,6 @@ namespace LensTrace {
         // where the rays that pass every aperture land on the sensor, relative to the chief ray (mm,
         // x tangential). False outside the image circle.
         bool tracePoint(double u, double rho, int channel, int grid, std::vector<double>* hx, std::vector<double>* hy) const;
-        // The same at field position (x, y), normalised like rho, in the frame of its own direction
-        // as kernel(u, x, y, ...) is.
-        bool tracePoint(double u, double x, double y, int channel, int grid, std::vector<double>* hx, std::vector<double>* hy) const;
 
         // Memory the spot meshes take.
         size_t meshBytes() const { return _meshBytes; }

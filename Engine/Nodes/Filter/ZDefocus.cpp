@@ -264,8 +264,6 @@ const double kMaxSize = 500.;
 const double kMaxRadius = 2048.;
 // The relative defocus in front of focus where a traced lens table ends.
 const double kTracedFrontReach = 4.;
-// Where a virtual focus's table ends: its depths run from u = 1 at infinity to this nearer the camera.
-const double kTracedVirtualReach = 5.;
 const int kMaxLayers = 64;
 const int kKernelTypeDisc = 0;
 const int kKernelTypeBlades = 1;
@@ -3536,8 +3534,8 @@ ZDefocus::getParams(double time,
     _bokehKnobs.readTexture(reader, &params.shape);
     params.shape.aperture = _apertureKnobs.params(reader);
     params.lens = _bokehKnobs.readLens(reader);
-    const bool filmbackOffset = (dof.mode == DepthOfFieldMode::Lens) && (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
-    const double offset = reader.value(_filmbackOffset);
+    const double offset = filmbackOffsetMm(reader, dof.mode);
+    const bool filmbackOffset = !std::isnan(offset);
     if (filmbackOffset) {
         dof.useFocusDistanceMm = true;
         dof.focusDistanceMm = thinLensFocusDistanceMm(dof.focalLength, offset);
@@ -3555,9 +3553,7 @@ ZDefocus::getParams(double time,
             }
         }
         tracedTableGeometry(dof, diagonal, &table);
-        if (filmbackOffset) {
-            table.filmbackOffsetMm = offset;
-        }
+        table.filmbackOffsetMm = offset;
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
         const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
@@ -3625,11 +3621,20 @@ ZDefocus::lensPreview(const KnobReader& reader) const
     _tracedLensKnobs.read(reader, &preview->settings, pixelAspect);
     _creativeKnobs.apply(reader, &preview->settings);
     tracedTableGeometry(params.dof, diagonal, &preview->settings.table);
-    if ((params.dof.mode == DepthOfFieldMode::Lens) && (reader.value(_focusMethod) == kFocusMethodFilmbackOffset)) {
-        preview->settings.table.filmbackOffsetMm = reader.value(_filmbackOffset);
-    }
+    preview->settings.table.filmbackOffsetMm = filmbackOffsetMm(reader, params.dof.mode);
 
     return preview;
+}
+
+double
+ZDefocus::filmbackOffsetMm(const KnobReader& reader,
+                           DepthOfFieldMode mode) const
+{
+    if ((mode != DepthOfFieldMode::Lens) || (reader.value(_focusMethod) != kFocusMethodFilmbackOffset)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+
+    return reader.value(_filmbackOffset);
 }
 
 void
@@ -3845,10 +3850,10 @@ ZDefocus::slices(const ZDefocusParams& params,
         if (cocAtInfinity < 0.) {
             // A virtual focus's u is 1 at infinity, whose circle may already pass the cap.
             const double uFrom = std::max(1., uCap);
-            if ((nFront > 0) && (uFrom < kTracedVirtualReach)) {
+            if ((nFront > 0) && (uFrom < LensTrace::kVirtualFocusReach)) {
                 std::vector<ZDefocusSlice> front;
                 for (int i = kCappedSlicesFront; i >= 1; --i) {
-                    front.push_back(cappedSlice(-1., uFrom + (kTracedVirtualReach - uFrom) * i / kCappedSlicesFront));
+                    front.push_back(cappedSlice(-1., uFrom + (LensTrace::kVirtualFocusReach - uFrom) * i / kCappedSlicesFront));
                 }
                 result.insert(result.begin(), front.begin(), front.end());
             }

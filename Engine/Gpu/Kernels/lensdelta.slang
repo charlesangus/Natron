@@ -141,6 +141,7 @@ RWStructuredBuffer<uint> extended;
 
 static const uint kSymmetric = 1;
 static const uint kPupil = 2;
+static const uint kRadial = 4;
 
 static const int kPlane = 0;
 static const int kQuadric = 1;
@@ -1580,7 +1581,8 @@ void lensdelta_agreement(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
     const uint base = group.x * kResultWords;
     const bool made = results[base + kWordMade] != 0, symmetric = (e.flags & kSymmetric) != 0, cuts = results[base + kWordCuts] != 0;
     const float4 map = loadFloat(base + kWordTail) * float4(loadFloat2(base + kWordMap), loadFloat2(base + kWordMap + 2));
-    const float2 shift = loadFloat2(base + kWordOffset);
+    // A radial table's kernels drop the sagittal shift, so their meshes are measured without it.
+    const float2 shift = loadFloat2(base + kWordOffset) * float2(1.0, (e.flags & kRadial) != 0 ? 0.0 : 1.0);
     if (local == 0) {
         gInner = asuint(kReach);
         gInside = 0;

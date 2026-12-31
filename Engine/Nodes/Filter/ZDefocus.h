@@ -893,6 +893,10 @@ private:
                                   const PassList& rendered,
                                   ZDefocusOccupancy* occupancy) WARN_UNUSED_RETURN;
 
+    /// The Filmback Offset knob's value when a lens of mode focuses by it, NaN otherwise.
+    double filmbackOffsetMm(const KnobReader& reader,
+                            DepthOfFieldMode mode) const WARN_UNUSED_RETURN;
+
     /// The occupancy of the traced Result render of args.roi, the probe's; null when it fails or is cancelled.
     std::shared_ptr<const ZDefocusOccupancy> probeOccupancy(const RenderContinuationArgs& args,
                                                             const std::shared_ptr<const DefocusSideInputs>& inputs);

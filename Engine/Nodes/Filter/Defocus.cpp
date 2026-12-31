@@ -1107,7 +1107,8 @@ Defocus::readTracedLens(const KnobReader& reader,
     table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
     const bool byOffset = (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
     table.focusDistanceMm = tracedFocusDistanceMm(byOffset ? offsetFocusDistanceMm(reader, true) : reader.value(_focusDistance) * 1000.);
-    if (byOffset) {
+    // A manual size keeps a positive radius at infinity, which only a real focus's table agrees with.
+    if (byOffset && reader.value(_sizeFromLens)) {
         table.filmbackOffsetMm = reader.value(_filmbackOffset);
     }
     table.fieldRadiusMm = tracedFieldRadiusMm(clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.), imageWidth, imageHeight);

@@ -510,18 +510,22 @@ TEST(LensTable, NegativeFilmbackOffsetBuildsAVirtualFocus)
         }
     }
 
-    // The sensor travels with the offset, measured from one fixed best focus for infinity.
+    // The sensor sits the offset past the best focus for infinity. Focus by distance stops at
+    // kFarthestFocusMm, whose image is about f^2 / kFarthestFocusMm behind infinity's.
     std::string error;
-    LensTable::LensFocus nearer, farther;
-    LensTableParams q = p;
-    q.filmbackOffsetMm = -0.25;
-    ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &farther, &error)) << error;
-    ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &nearer, &error)) << error;
-    EXPECT_NEAR(farther.sensorZ - nearer.sensorZ, -0.75, 1e-6);
-    EXPECT_NEAR(table->sensorZ(), farther.sensorZ, 1e-9);
-    q.filmbackOffsetMm = 0.5;
-    ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &nearer, &error)) << error;
-    EXPECT_NEAR(nearer.sensorZ - farther.sensorZ, 1.5, 1e-6);
+    LensTableParams farthest = tripletParams();
+    farthest.focusDistanceMm = Natron::LensTrace::kFarthestFocusMm;
+    LensTable::LensFocus atFarthest, byOffset;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), farthest, &atFarthest, &error)) << error;
+    const double gap = p.focalLengthMm * p.focalLengthMm / Natron::LensTrace::kFarthestFocusMm;
+    EXPECT_NEAR(table->sensorZ(), atFarthest.sensorZ + p.filmbackOffsetMm, 2. * gap);
+    for (double offset : { -0.25, 0.5 }) {
+        LensTableParams q = p;
+        q.filmbackOffsetMm = offset;
+        ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &byOffset, &error)) << error;
+        EXPECT_NEAR(byOffset.sensorZ, atFarthest.sensorZ + offset, 2. * gap) << "offset " << offset;
+        EXPECT_LT(byOffset.sensorZ - offset, atFarthest.sensorZ) << "infinity images in front of the farthest focus";
+    }
 }
 
 TEST(LensTable, FilmbackOffsetZeroMatchesTheInfinityTable)
@@ -1060,6 +1064,30 @@ TEST(LensTable, FacingLobesAreContinuousAcrossTheFieldAngle)
         EXPECT_GT(scale, 1e-3);
         EXPECT_LT(jump, 0.05 * scale) << "field angle " << seam;
     }
+}
+
+// Lobes at an odd angle make a radial table's bundles lopsided in y, but its kernels keep the spot's
+// shift and centroid along the field direction only, as a lens without lobes does.
+TEST(LensTable, OddLobesLeaveARadialTableWithoutASagittalShift)
+{
+    std::string error;
+    const std::shared_ptr<const LensTable> table = LensTable::buildTraced(doubleGauss(), catalogue(), lobedParams(0.05, 3, 0.4), &error);
+    ASSERT_TRUE(table != nullptr) << error;
+    ASSERT_FALSE(table->fieldGrid());
+    TracedKernel k;
+    int valid = 0;
+    for (double u : { -0.5, 0.5 }) {
+        for (double rho : { 0.3, 0.6, 0.9 }) {
+            table->kernel(u, rho, 1, &k);
+            if (!k.valid) {
+                continue;
+            }
+            ++valid;
+            EXPECT_EQ(0., k.shiftY) << "u " << u << ", rho " << rho;
+            EXPECT_EQ(0., k.centroidY) << "u " << u << ", rho " << rho;
+        }
+    }
+    EXPECT_GT(valid, 0);
 }
 
 // A lookup moves each vertex by the image's sensor travel at its stop point times its ray's slope;

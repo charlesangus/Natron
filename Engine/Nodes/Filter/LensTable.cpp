@@ -419,6 +419,8 @@ namespace LensTrace {
             // False when the bundle is not mirror symmetric in y (an anamorphic lens off its axes),
             // and every row of the grid was traced.
             bool symmetric = true;
+            // Set by the caller for a radial table, whose kernels carry no sagittal shift or centroid.
+            bool radial = false;
         };
 
         // One ray of a grid: where it crosses the stop (stop radii), where it lands relative to the
@@ -2420,7 +2422,7 @@ namespace LensTrace {
                 }
             }
             k->centroidX = sw > 0. ? swx / sw : 0.;
-            k->centroidY = !pr.symmetric && sw > 0. ? swy / sw : 0.;
+            k->centroidY = !pr.symmetric && !pr.radial && sw > 0. ? swy / sw : 0.;
         }
 
         // 4. Relative to the thin-lens radius; the outline grows by qm so the profile fits inside.
@@ -2429,7 +2431,7 @@ namespace LensTrace {
         }
         k->shiftX = bx / rThinMm;
         // Off a non-symmetric lens's axes the spot also leans sagittally, across its own field direction.
-        k->shiftY = pr.symmetric ? 0. : fit.offset[1] / rThinMm;
+        k->shiftY = (pr.symmetric || pr.radial) ? 0. : fit.offset[1] / rThinMm;
     }
 
     LensGridJob::Surface
@@ -2770,7 +2772,7 @@ namespace LensTrace {
         // camera as u grows.
         const bool virtualFocus = S < 0.;
         if (virtualFocus) {
-            tab->_u = { 1.03, 1.08, 1.15, 1.25, 1.35, 1.5, 1.7, 2., 2.5, 3., 4., 5. };
+            tab->_u = { 1.03, 1.08, 1.15, 1.25, 1.35, 1.5, 1.7, 2., 2.5, 3., 4., kVirtualFocusReach };
         } else {
             tab->_u = { -4., -3., -2., -1.5, -1., -0.7, -0.5, -0.35, -0.25, -0.15, -0.08,
                         0.08, 0.15, 0.25, 0.35, 0.5, 0.65, 0.8, 0.9, 0.97 };
@@ -2817,7 +2819,6 @@ namespace LensTrace {
             return fail("cannot focus at that distance");
         }
         tab->_rInfMm = rInfMm;
-        // The magnitude of rInf, for reaches in thin-lens radii.
         const double rInfAbs = std::fabs(rInfMm);
         const size_t nU = tab->_u.size(), nF = tab->_field.size();
         // Entries a u row: the radii, or the field grid's positions row by row.
@@ -3093,6 +3094,7 @@ namespace LensTrace {
         auto entry = [&](int c, int iu, int ir, int task) {
             const double u = tab->_u[iu];
             PointRays pr;
+            pr.radial = !tab->_fieldGrid;
             int r = 0;
             LensGridPoint* pt = nullptr;
             const LensGridPoint* measured = nullptr;
@@ -3294,6 +3296,7 @@ namespace LensTrace {
                             t.pupil = !p.terms.neutral();
                             t.channel = c;
                             t.symmetric = !oddPattern(p.terms);
+                            t.radial = true;
                             given.push_back(Given { c, t.heightMm, 0. });
                             job.tasks.push_back(t);
                             continue;
@@ -4943,25 +4946,13 @@ namespace LensTrace {
                           std::vector<double>* hx,
                           std::vector<double>* hy) const
     {
-        return tracePoint(u, std::max(0., rho), 0., channel, grid, hx, hy);
-    }
-
-    bool
-    LensTable::tracePoint(double u,
-                          double x,
-                          double y,
-                          int channel,
-                          int grid,
-                          std::vector<double>* hx,
-                          std::vector<double>* hy) const
-    {
         if (!_sampler) {
             return false;
         }
         PointRays pr;
         // Only rays inside the stop are kept, so the fine grid need only cover them, with a margin for
         // the coarse grid's guess at where they enter.
-        if (_sampler(std::clamp(channel, 0, 2), u, x * _p.fieldRadiusMm, y * _p.fieldRadiusMm, grid, 1.05, &pr) != 0) {
+        if (_sampler(std::clamp(channel, 0, 2), u, std::max(0., rho) * _p.fieldRadiusMm, 0., grid, 1.05, &pr) != 0) {
             return false;
         }
         hx->clear();

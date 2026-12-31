@@ -1506,6 +1506,37 @@ TEST_F(NativeDefocusTest, TracedNegativeFilmbackOffsetBlursInfinity)
     }
 }
 
+// A manual size keeps its positive radius at infinity, so a negative offset leaves the traced table
+// at a real focus that agrees with it rather than racking it past infinity.
+TEST_F(NativeDefocusTest, TracedManualSizeIgnoresANegativeFilmbackOffset)
+{
+    NodePtr source = makeBoxOverBlack(RectI(32, 24, 33, 25), { 1., 1., 1., 1. });
+    NodePtr defocus = makeTracedDefocus(source, 12., "Classic Designs/dgauss50");
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 0. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { -5. }));
+
+    const DefocusParams params = paramsOf(defocus);
+    EXPECT_TRUE(std::isnan(params.traced.table.filmbackOffsetMm));
+    EXPECT_GT(params.traced.table.focusDistanceMm, 0.);
+    EXPECT_GT(params.cocAtInfinity, 0.);
+
+    RenderedPlane plane;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &plane));
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+    const float peak = pixelAt(plane, 32, 24, 1);
+    EXPECT_GT(peak, 0.f);
+    EXPECT_LT(peak, 0.5f) << "the point is spread to the manual size";
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            ASSERT_TRUE(std::isfinite(pixelAt(plane, x, y, 1))) << x << ", " << y;
+        }
+    }
+}
+
 TEST(BokehHighlightShape, DefaultsMatchTheLinearBoostBitForBit)
 {
     BokehHighlight h;

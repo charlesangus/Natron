@@ -1879,6 +1879,32 @@ TEST_F(NativeZDefocusTest, TracedNegativeFilmbackOffsetPutsEveryDepthInFront)
             ASSERT_TRUE(std::isfinite(pixelAt(plane, x, y, 1))) << x << ", " << y;
         }
     }
+
+    // A Max Size of twice infinity's circle binds in front of the virtual focus: the capped slices
+    // draw the true defocus from u = 2 to where the table ends, at the cap's size.
+    const double cocAtInfinity = dof.uncappedCoc(0.);
+    ASSERT_LT(cocAtInfinity, 0.);
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 2. * std::abs(cocAtInfinity) }));
+    const ZDefocusParams cappedParams = effect->getParams(kTime, ViewIdx(0));
+    const DepthOfField cappedDof(cappedParams.dof);
+    const double cap = cappedDof.maxSize();
+    ASSERT_GT(cap, 0.);
+    EXPECT_EQ(cocAtInfinity, cappedDof.uncappedCoc(0.));
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    int capped = 0;
+    for (const ZDefocusSlice& slice : ZDefocus::slices(cappedParams, context)) {
+        if (!slice.capped) {
+            continue;
+        }
+        ++capped;
+        const double u = slice.trueCoc / cocAtInfinity;
+        EXPECT_GT(u, 1.) << "slice of circle " << slice.trueCoc;
+        EXPECT_LE(u, LensTrace::kVirtualFocusReach + 1e-9) << "slice of circle " << slice.trueCoc;
+        EXPECT_EQ(-cap, slice.coc) << "slice of circle " << slice.trueCoc;
+    }
+    EXPECT_GT(capped, 0);
 }
 
 // Anamorphic Plate's Auto takes a pixel aspect of 1 for a desqueezed plate and any other for a

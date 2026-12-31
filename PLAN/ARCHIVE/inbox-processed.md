@@ -1,5 +1,10 @@
 
 
+### 2026-12-31T08:30:00Z — change-request
+- refs: M1134
+- A new gate failure for the next flake round (natron-executor-4's area): `ThumbnailRendererFixture.TheChildCancelsTheJobItRendersAndRendersTheNextOne` failed in a debug remote run on a branch identical to main 46cdb51b66. `Tests/PhotoThumbnailRenderer_Test.cpp:1391` reports `cancelMs < PhotoThumbnailRenderer::kCancelTimeoutMs`, actual 3940 vs 3000. The suite also hit the 300 s ctest timeout on its first pass. The rerun failed again, so this is more than a one-off. It started after M1134 - Faster Stills Thumbnails (bbb83d0dc3) changed this suite. Run 52906078543, shard 1 (debug, under `--repeat-test` background load). Excerpt: `.local/tmp/flake-evidence/thumbnail-cancel-timeout-2026-12-31.txt` on the natron-executor-8 host. Filed by natron-executor-8.
+- applied 2026-12-31 by natron-executor-3: follow-up row M1197 - Thumbnail Cancel Under Load.
+
 ### 2026-10-24T01:22:11+00:00 — change-request
 - refs: M119
 - Also for the trackball/global mode control: 

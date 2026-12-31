@@ -47,6 +47,30 @@ NATRON_NAMESPACE_ENTER
 
 class UtilityRenderParam;
 
+// A triangle mesh's shading inputs at one time, its normals and coordinates bound like UtilityScene's colours.
+struct UtilityTangentSource {
+    PXR_NS::VtVec3fArray points;
+    PXR_NS::VtVec3iArray triangles;
+    // Empty for faceted shading, the triangles' own normals then standing in.
+    PXR_NS::VtVec3fArray normals;
+    UtilityScene::ColorBinding normalBinding = UtilityScene::eColorBindingVertex;
+    PXR_NS::VtVec2fArray st;
+    UtilityScene::ColorBinding stBinding = UtilityScene::eColorBindingVertex;
+};
+
+/**
+ * @brief Whether count values cover what binding indexes them with on triangles.
+ **/
+bool utilityValuesFitBinding(UtilityScene::ColorBinding binding, std::size_t count, const PXR_NS::VtVec3iArray& triangles);
+
+/**
+ * @brief The MikkTSpace tangent at each corner of source's triangles, three per triangle in triangle order:
+ * xyz the unit tangent along +u and w the bitangent sign, the bitangent being w * cross(N, T). A corner
+ * MikkTSpace finds no frame for has w 0. Empty without coordinates, when the normals or coordinates do
+ * not cover their binding, or when a triangle indexes past the points.
+ **/
+PXR_NS::VtVec4fArray utilityMikkTangents(const UtilityTangentSource& source);
+
 /**
  * @brief A mesh prim's contribution to the UtilityScene: triangulated with holes and orientation
  * applied, with triangles that cannot be hit removed. While subdivision surfaces are on, a mesh whose

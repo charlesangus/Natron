@@ -71,6 +71,8 @@
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 
+#include "mikktspace.h"
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
@@ -1451,6 +1453,201 @@ UtilityMesh::syncNormals(HdSceneDelegate* sceneDelegate,
     setNormals(binding, normals);
 
     return true;
+}
+
+bool
+utilityValuesFitBinding(UtilityScene::ColorBinding binding,
+                        std::size_t count,
+                        const VtVec3iArray& triangles)
+{
+    switch (binding) {
+    case UtilityScene::eColorBindingConstant:
+        return count >= 1;
+    case UtilityScene::eColorBindingTriangle:
+        return count >= triangles.size();
+    case UtilityScene::eColorBindingCorner:
+        return count >= triangles.size() * 3;
+    case UtilityScene::eColorBindingVertex:
+        for (const GfVec3i& triangle : triangles) {
+            for (int corner = 0; corner < 3; ++corner) {
+                if (triangle[corner] < 0 || static_cast<std::size_t>(triangle[corner]) >= count) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
+namespace {
+template <typename T>
+const T&
+boundValue(const VtArray<T>& values,
+           UtilityScene::ColorBinding binding,
+           const GfVec3i& triangle,
+           std::size_t face,
+           int corner)
+{
+    switch (binding) {
+    case UtilityScene::eColorBindingConstant:
+        return values.cdata()[0];
+    case UtilityScene::eColorBindingTriangle:
+        return values.cdata()[face];
+    case UtilityScene::eColorBindingCorner:
+        return values.cdata()[face * 3 + corner];
+    case UtilityScene::eColorBindingVertex:
+        break;
+    }
+
+    return values.cdata()[triangle[corner]];
+}
+
+// What genTangSpaceDefault() reads the triangles from and writes their corners' tangents to.
+struct TangentInput {
+    const UtilityTangentSource* source = nullptr;
+    // Per triangle, its geometric normal, for faceted shading.
+    std::vector<GfVec3f> faceNormals;
+    GfVec4f* tangents = nullptr;
+};
+
+const TangentInput&
+tangentInput(const SMikkTSpaceContext* context)
+{
+    return *static_cast<const TangentInput*>(context->m_pUserData);
+}
+
+int
+mikkNumFaces(const SMikkTSpaceContext* context)
+{
+    return static_cast<int>(tangentInput(context).source->triangles.size());
+}
+
+int
+mikkNumVerticesOfFace(const SMikkTSpaceContext* /*context*/,
+                      const int /*face*/)
+{
+    return 3;
+}
+
+void
+mikkPosition(const SMikkTSpaceContext* context,
+             float out[],
+             const int face,
+             const int vert)
+{
+    const UtilityTangentSource& source = *tangentInput(context).source;
+    const GfVec3f& p = source.points.cdata()[source.triangles.cdata()[face][vert]];
+
+    out[0] = p[0];
+    out[1] = p[1];
+    out[2] = p[2];
+}
+
+void
+mikkNormal(const SMikkTSpaceContext* context,
+           float out[],
+           const int face,
+           const int vert)
+{
+    const TangentInput& input = tangentInput(context);
+    const UtilityTangentSource& source = *input.source;
+    const std::size_t f = static_cast<std::size_t>(face);
+    const GfVec3f& n = source.normals.empty() ? input.faceNormals[f] : boundValue(source.normals, source.normalBinding, source.triangles.cdata()[f], f, vert);
+
+    out[0] = n[0];
+    out[1] = n[1];
+    out[2] = n[2];
+}
+
+void
+mikkTexCoord(const SMikkTSpaceContext* context,
+             float out[],
+             const int face,
+             const int vert)
+{
+    const UtilityTangentSource& source = *tangentInput(context).source;
+    const std::size_t f = static_cast<std::size_t>(face);
+    const GfVec2f& st = boundValue(source.st, source.stBinding, source.triangles.cdata()[f], f, vert);
+
+    out[0] = st[0];
+    out[1] = st[1];
+}
+
+void
+mikkSetTangent(const SMikkTSpaceContext* context,
+               const float tangent[],
+               const float sign,
+               const int face,
+               const int vert)
+{
+    const GfVec3f t(tangent[0], tangent[1], tangent[2]);
+    const float length = t.GetLength();
+    GfVec4f& out = tangentInput(context).tangents[static_cast<std::size_t>(face) * 3 + vert];
+
+    // Left at w 0, a corner MikkTSpace found no frame for keeps the decode's own.
+    if (length > 0.f && std::isfinite(length)) {
+        const GfVec3f unit = t / length;
+
+        out = GfVec4f(unit[0], unit[1], unit[2], (sign < 0.f) ? -1.f : 1.f);
+    }
+}
+} // anon namespace
+
+VtVec4fArray
+utilityMikkTangents(const UtilityTangentSource& source)
+{
+    const std::size_t pointCount = source.points.size();
+
+    if (source.triangles.empty() || source.st.empty() || !utilityValuesFitBinding(source.stBinding, source.st.size(), source.triangles)
+        || (!source.normals.empty() && !utilityValuesFitBinding(source.normalBinding, source.normals.size(), source.triangles))) {
+        return VtVec4fArray();
+    }
+    for (const GfVec3i& triangle : source.triangles) {
+        for (int corner = 0; corner < 3; ++corner) {
+            if (triangle[corner] < 0 || static_cast<std::size_t>(triangle[corner]) >= pointCount) {
+                return VtVec4fArray();
+            }
+        }
+    }
+
+    VtVec4fArray tangents(source.triangles.size() * 3, GfVec4f(0.f));
+    TangentInput input;
+
+    input.source = &source;
+    input.tangents = tangents.data();
+    if (source.normals.empty()) {
+        input.faceNormals.reserve(source.triangles.size());
+        for (const GfVec3i& triangle : source.triangles) {
+            const GfVec3f* p = source.points.cdata();
+            const GfVec3f n = GfCross(p[triangle[1]] - p[triangle[0]], p[triangle[2]] - p[triangle[0]]);
+            const float length = n.GetLength();
+
+            input.faceNormals.push_back(length > 0.f && std::isfinite(length) ? n / length : GfVec3f(0.f, 0.f, 1.f));
+        }
+    }
+
+    SMikkTSpaceInterface callbacks;
+
+    callbacks.m_getNumFaces = mikkNumFaces;
+    callbacks.m_getNumVerticesOfFace = mikkNumVerticesOfFace;
+    callbacks.m_getPosition = mikkPosition;
+    callbacks.m_getNormal = mikkNormal;
+    callbacks.m_getTexCoord = mikkTexCoord;
+    callbacks.m_setTSpaceBasic = mikkSetTangent;
+    callbacks.m_setTSpace = nullptr;
+
+    SMikkTSpaceContext context;
+
+    context.m_pInterface = &callbacks;
+    context.m_pUserData = &input;
+    if (genTangSpaceDefault(&context) == 0) {
+        return VtVec4fArray();
+    }
+
+    return tangents;
 }
 
 void

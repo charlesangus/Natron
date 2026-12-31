@@ -167,7 +167,7 @@ static_assert(sizeof(KernelRasterHitsParams) == utility_raster_hits_push_bytes &
 static_assert(sizeof(KernelRasterShadeParams) == utility_raster_shade_accumulate_push_bytes && utility_raster_shade_accumulate_storage_buffers == 11);
 static_assert(sizeof(KernelPathState) == 32);
 static_assert(sizeof(KernelLightRecord) == 144);
-static_assert(sizeof(KernelGeometryRecord) == 80);
+static_assert(sizeof(KernelGeometryRecord) == 92);
 static_assert(sizeof(KernelMaterialRecord) == 144 && sizeof(KernelTextureBinding) == 112 && sizeof(KernelProjectionRecord) == 256);
 
 const std::size_t kRayArrays = kUtilityRayArrays;
@@ -380,7 +380,7 @@ struct BatchReadback {
     gpu::GpuBuffer additive;
 };
 
-constexpr std::size_t kShadeTableCount = 18;
+constexpr std::size_t kShadeTableCount = 19;
 
 struct ShadeTableBuffers {
     std::uint64_t version = 0;
@@ -403,6 +403,7 @@ struct ShadeTableBuffers {
     gpu::GpuBufferHandle instanceMotion;
     gpu::GpuBufferHandle motionRows;
     gpu::GpuBufferHandle primvars;
+    gpu::GpuBufferHandle tangents;
     // The device addresses of the tables at the KernelTableSlot slots, which ShadeSurface and ResolveHits
     // read through them rather than through bindings the storage buffer range would bound.
     gpu::GpuBufferHandle addresses;
@@ -1711,6 +1712,7 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
         contentKey(source.instanceMotion, source.instanceMotionCount * sizeof(std::uint32_t)),
         contentKey(source.motionRows, source.motionRowCount * 4 * sizeof(float)),
         geometryKey(source.primvarCount * 4 * sizeof(float)),
+        geometryKey(source.tangentCount * 4 * sizeof(float)),
     };
 
     // Nothing the passes left running read is replaced, so they need not be waited for.
@@ -1762,6 +1764,7 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
         &previous.instanceMotion,
         &previous.motionRows,
         &previous.primvars,
+        &previous.tangents,
     };
 
     // The tables the kernels bind rather than read through their addresses. They grow with the materials,
@@ -1854,7 +1857,8 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
         || !put(source.linkMasks, source.linkMaskCount * sizeof(std::uint32_t), "light-link masks", next.linkMasks)
         || !put(source.instanceMotion, source.instanceMotionCount * sizeof(std::uint32_t), "instance motion", next.instanceMotion)
         || !put(source.motionRows, source.motionRowCount * 4 * sizeof(float), "motion rows", next.motionRows)
-        || !put(source.primvars, source.primvarCount * 4 * sizeof(float), "AOV primvars", next.primvars)) {
+        || !put(source.primvars, source.primvarCount * 4 * sizeof(float), "AOV primvars", next.primvars)
+        || !put(source.tangents, source.tangentCount * 4 * sizeof(float), "tangents", next.tangents)) {
         if (stoppedHere) {
             tables.texels = std::move(next.texels);
             tables.texelVersion = texelVersion;
@@ -1881,6 +1885,7 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     addresses[eKernelTableInstanceMotion] = tableAddress(next.instanceMotion);
     addresses[eKernelTableMotionRows] = tableAddress(next.motionRows);
     addresses[eKernelTablePrimvars] = tableAddress(next.primvars);
+    addresses[eKernelTableTangents] = tableAddress(next.tangents);
     if (!upload(*ctx, addresses.data(), sizeof(addresses), "table addresses", next.addresses)) {
         return false;
     }

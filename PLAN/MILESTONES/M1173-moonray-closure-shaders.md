@@ -79,13 +79,13 @@ Give our MoonRay fork one material shader per MaterialX closure, so a tree of BS
 
 ## Phase 1173.3: Pin and proof
 
-- [ ] M1173.P3.T1 — Move the pin and prove the shaders
+- [x] M1173.P3.T1 — Move the pin and prove the shaders
   - files: the openmoonray fork's gitlink, `tools/ci/local/deps/pins-image.json`, `Tests/Scene/USDRenderMoonRayClosures_Test.cpp`, `Tests/CMakeLists.txt`, reference crops (≤256 px, half-float, zip)
   - approach: follow the README's "To move the pin" steps, starting from whatever commit main pins at the time. The test authors `moonray`-context networks by hand, so it needs no translator. Where an answer is known, test against it instead of a reference image: a white-furnace render for energy, a mix at 0.5 against the average of its two sides rendered alone, a layer under a zero-weight top against its base. Run in scalar and vectorized execution modes.
   - verify: gtest — every class in Scope **In** renders without a delegate warning; the mix equals the average within noise; no closure exceeds 1 in the furnace beyond a stated tolerance; scalar and vectorized agree.
   - size: L
 
-- [ ] M1173.P3.T2 — Keep the shaders out of the node menus
+- [x] M1173.P3.T2 — Keep the shaders out of the node menus
   - files: `tools/shaders/generate_moonray_manifest.py`, `Engine/Nodes/Scene/Shaders/manifest/moonray.json`, `tools/release/stage-bundle.sh`
   - approach: the manifest generator skips classes starting with `ND_`; confirm that covers materials as well as maps and regenerate for the new pin. The bundle check compares `ND_*` counts, so confirm the new files are copied.
   - verify: `check_manifest_drift.sh` passes; no `ND_*` class appears in the manifest; the staged bundle holds the new DSOs.
@@ -117,3 +117,4 @@ Give our MoonRay fork one material shader per MaterialX closure, so a tree of BS
 - 2026-12-31 — **Closure classes stay out of pass-through until M1174 (gate 2):** the backend passed every installed `ND_*` DSO through, so the new closure and `ND_artistic_ior` classes were half-translated early; `needsOwnTranslation()` keeps BSDF/EDF/VDF/surfaceshader classes and `ND_artistic_ior` out until M1174 - MoonRay Closure Translation adds their translation (which also binds `ND_artistic_ior`'s `output` per connected output — parity read ior for extinction otherwise). Code 1c4ebdf067.
 - 2026-12-31 — **Cook-Torrance energy compensation scales with the lobe (user: fix everywhere):** upstream MoonRay added `compen` after `computeScaleAndFresnel()` at full strength (C++ `BsdfCookTorrance.cc` and ISPC), so a weighted or mixed metal came out ~0.07 too bright; the fork now scales it by the lobe's scale and Fresnel weight for every material. This overrides the Scope's no-render-change rule for that case; existing MoonRay goldens with partially weighted metals are re-recorded.
 - 2026-12-31 — **Energy-compensation fix pinned:** moonray 9c68dac (scale × Fresnel weight in `evalEnergyCompensation` and transmission `evalT`, C++ and ISPC; tests `testEnergyCompensationScalesLobes`/`…Closures`), openmoonray 3087bf6, mirror sha256 49aef11a…; Natron pin + manifest 636331fc61.
+- 2026-12-31: gate 3 (run 52916753085, 636331fc61) green, 1882/1882; `USDRenderMoonRayClosuresTest` passes; no existing `USDRenderMoonRay*` golden needed re-recording after the energy-compensation fix. P3.T2 needed no code change: the regenerated manifest from the gate bundle matches the committed one, holds no `ND_*` class, and the bundle carries the 39 `ND_*` closure classes.

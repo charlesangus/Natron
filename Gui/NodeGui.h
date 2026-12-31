@@ -812,24 +812,45 @@ public:
 
     /**
      * @brief Where the line from a Curve Network export to a knob of @p node starts: @p exporter or the
-     * outermost of the groups enclosing it that sits in @p node's graph. Null when none does, as
-     * expression arrows are drawn only within one graph.
+     * outermost of the groups enclosing it that sits in @p node's graph. Null when none does.
      **/
     static NodePtr curveExportLineSource(const NodePtr& node, const NodePtr& exporter);
+
+    /**
+     * @brief The ends of the line from a Curve Network export to a knob of @p owner, in the innermost
+     * graph holding both: @p *source is @p exporter or a group enclosing it, @p *target @p owner or a
+     * group enclosing it. False, leaving both alone, when the two have no graph in common.
+     **/
+    static bool curveExportLineEnds(const NodePtr& owner, const NodePtr& exporter, NodePtr* source, NodePtr* target);
 
     struct CurveExportLink {
         KnobIPtr knob; //< null for a part of an item that is not a knob, a shape's points for instance
         int dimension;
         NodePtr exporter;
-        NodePtr source; //< curveExportLineSource() of the exporter
+        NodePtr source; //< curveExportLineEnds() source of the exporter
+        NodePtr owner; //< the node whose knob or item is driven: the drawing node or, for a Group, one inside it
         std::string itemPath; //< Rectangle1 for a shape's knob, Rectangle1.points for its points, empty for the node's own knobs
     };
 
     /**
-     * @brief The dimensions of @p node's knobs a Curve Network export drives, those whose line has
-     * a source in @p node's graph, in knob order, then those of its items' knobs and parts.
+     * @brief The driven dimensions whose line curveExportLineEnds() ends at @p node: those of its own
+     * knobs, then, for a Group, those of the nodes inside it driven from outside it, in knob order,
+     * then those of items' knobs and parts.
      **/
     static std::vector<CurveExportLink> getCurveExportLinks(const NodePtr& node);
+
+    struct ParallelLinkLine {
+        int kind; //< LinkLineKindEnum
+        bool ownedByLower; //< whether the node of the pair with the lower address draws it
+    };
+
+    /**
+     * @brief The signed slot of each of the lines drawn between one pair of nodes, in line
+     * spacings along the normal of the run from the lower node to the higher one. The slots are
+     * centred on 0, one line alone sits at 0, and the order is by kind then owner, whatever the
+     * order of @p lines.
+     **/
+    static std::vector<double> getParallelLinkSlots(const std::vector<ParallelLinkLine>& lines);
 
     /**
      * @brief One line per node, @p node and its descendants, that has a fallback text. Empty when none does.
@@ -1522,6 +1543,9 @@ private:
         // CurveExportLink::itemPath of a Curve Network line.
         std::string itemPath;
 
+        // CurveExportLink::owner of a Curve Network line.
+        NodeWPtr owner;
+
         LinkedKnob()
             : master()
             , slave()
@@ -1529,6 +1553,7 @@ private:
             , dimensions()
             , driver()
             , itemPath()
+            , owner()
         {
         }
     };
@@ -1562,6 +1587,11 @@ private:
 
     // Recounts the invalid expressions of an expression line's knobs and returns whether all are invalid.
     static bool refreshExpressionLineInvalid(LinkLine& line);
+
+    bool isLinkLineShown(const LinkLine& line) const;
+
+    // Spreads the shown lines between this node and partner, those of both, side by side.
+    void refreshParallelLinkLines(const NodeGuiPtr& partner);
 
     LinkLines _linkLines;
     bool _linkLinesRefreshPending;

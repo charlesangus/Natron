@@ -585,8 +585,11 @@ VectorFollowControls::createKnobs(const KnobPagePtr& page,
     const auto makeSection = [&](const KnobPagePtr& onPage,
                                  const char* name,
                                  const char* label) {
-        KnobSeparatorPtr section = AppManager::createKnob<KnobSeparator>(host, std::string(label));
+        // A label knob shows its value as the row title, drawn like any knob's label.
+        KnobStringPtr section = AppManager::createKnob<KnobString>(host, std::string(label));
         section->setName(name);
+        section->setAsLabel();
+        section->setDefaultValue(std::string(label));
         section->setIsPersistent(false);
         section->setEvaluateOnChange(false);
         section->setHashExempt(true);

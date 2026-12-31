@@ -710,7 +710,7 @@ TEST_F(PyVectorFollowTest, TheFollowReadsTheVectorsInputAndShowsItsControlsOnlyW
     };
     KnobIPtr section = _roto->getKnobByName("follow");
     ASSERT_TRUE(bool(section));
-    ASSERT_TRUE(bool(std::dynamic_pointer_cast<KnobSeparator>(section)));
+    ASSERT_TRUE(bool(std::dynamic_pointer_cast<KnobString>(section)));
     EXPECT_EQ(section->getLabel(), "Follow");
     EXPECT_FALSE(section->getIsPersistent());
     const KnobIPtr sectionPage = section->getParentKnob();

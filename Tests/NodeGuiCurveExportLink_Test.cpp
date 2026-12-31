@@ -256,4 +256,145 @@ TEST_F(NodeGuiCurveExportLinkTest, DeletedNetworkDrawsNoLineUntilRestored)
 
     undrive(exporter, translate, 0);
 }
+
+TEST_F(NodeGuiCurveExportLinkTest, LineEndsAreInTheInnermostGraphHoldingBoth)
+{
+    NodePtr outer = create(PLUGINID_NATRON_GROUP, root());
+    ASSERT_TRUE(bool(outer));
+    NodePtr inner = create(PLUGINID_NATRON_GROUP, interior(outer));
+    ASSERT_TRUE(bool(inner));
+    NodePtr exporter = create(PLUGINID_NATRON_DOT, interior(inner));
+    NodePtr other = create(PLUGINID_NATRON_GROUP, root());
+    NodePtr atRoot = create(PLUGINID_NATRON_DOT, root());
+    ASSERT_TRUE(exporter && other && atRoot);
+    NodePtr nested = create(PLUGINID_NATRON_GROUP, interior(other));
+    ASSERT_TRUE(bool(nested));
+    NodePtr deep = create(PLUGINID_NATRON_DOT, interior(nested));
+    ASSERT_TRUE(bool(deep));
+
+    NodePtr source;
+    NodePtr target;
+    ASSERT_TRUE(NodeGui::curveExportLineEnds(deep, exporter, &source, &target));
+    EXPECT_EQ(outer, source);
+    EXPECT_EQ(other, target);
+
+    ASSERT_TRUE(NodeGui::curveExportLineEnds(atRoot, exporter, &source, &target));
+    EXPECT_EQ(outer, source);
+    EXPECT_EQ(atRoot, target);
+
+    NodePtr network = create(PLUGINID_NATRON_GROUP, root());
+    ASSERT_TRUE(bool(network));
+    NodePtr rootExporter = create(PLUGINID_NATRON_DOT, interior(network));
+    ASSERT_TRUE(bool(rootExporter));
+    ASSERT_TRUE(NodeGui::curveExportLineEnds(deep, rootExporter, &source, &target));
+    EXPECT_EQ(network, source);
+    EXPECT_EQ(other, target);
+
+    EXPECT_FALSE(NodeGui::curveExportLineEnds(deep, NodePtr(), &source, &target));
+    EXPECT_FALSE(NodeGui::curveExportLineEnds(NodePtr(), exporter, &source, &target));
+}
+
+TEST_F(NodeGuiCurveExportLinkTest, GroupDrawsTheLineOfANodeInsideItDrivenFromOutside)
+{
+    NodePtr group = create(PLUGINID_NATRON_GROUP, root());
+    ASSERT_TRUE(bool(group));
+    NodePtr nested = create(PLUGINID_NATRON_GROUP, interior(group));
+    ASSERT_TRUE(bool(nested));
+    NodePtr transform = create(PLUGINID_NATRON_TRANSFORM, interior(nested));
+    ASSERT_TRUE(bool(transform));
+    KnobIPtr translate = transform->getKnobByName(kTransformNodeParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    NodePtr network = create(PLUGINID_NATRON_GROUP, root());
+    ASSERT_TRUE(bool(network));
+    NodePtr exporter = create(PLUGINID_NATRON_DOT, interior(network));
+    ASSERT_TRUE(bool(exporter));
+
+    drive(exporter, translate, 0);
+    EXPECT_TRUE(NodeGui::getCurveExportLinks(transform).empty());
+    EXPECT_TRUE(NodeGui::getCurveExportLinks(nested).empty());
+    EXPECT_TRUE(NodeGui::getCurveExportLinks(network).empty());
+    std::vector<NodeGui::CurveExportLink> links = NodeGui::getCurveExportLinks(group);
+    ASSERT_EQ(1u, links.size());
+    EXPECT_EQ(translate, links[0].knob);
+    EXPECT_EQ(0, links[0].dimension);
+    EXPECT_EQ(exporter, links[0].exporter);
+    EXPECT_EQ(network, links[0].source);
+    EXPECT_EQ(transform, links[0].owner);
+
+    undrive(exporter, translate, 0);
+    EXPECT_TRUE(NodeGui::getCurveExportLinks(group).empty());
+}
+
+TEST_F(NodeGuiCurveExportLinkTest, ExportInsideTheSameGroupDrawsNoLineFromTheGroup)
+{
+    NodePtr group = create(PLUGINID_NATRON_GROUP, root());
+    ASSERT_TRUE(bool(group));
+    NodePtr transform = create(PLUGINID_NATRON_TRANSFORM, interior(group));
+    ASSERT_TRUE(bool(transform));
+    KnobIPtr translate = transform->getKnobByName(kTransformNodeParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    NodePtr network = create(PLUGINID_NATRON_GROUP, interior(group));
+    ASSERT_TRUE(bool(network));
+    NodePtr exporter = create(PLUGINID_NATRON_DOT, interior(network));
+    ASSERT_TRUE(bool(exporter));
+
+    drive(exporter, translate, 1);
+    EXPECT_TRUE(NodeGui::getCurveExportLinks(group).empty());
+    std::vector<NodeGui::CurveExportLink> links = NodeGui::getCurveExportLinks(transform);
+    ASSERT_EQ(1u, links.size());
+    EXPECT_EQ(network, links[0].source);
+    EXPECT_EQ(transform, links[0].owner);
+
+    undrive(exporter, translate, 1);
+}
+
+NodeGui::ParallelLinkLine
+parallelLine(int kind,
+             bool ownedByLower)
+{
+    NodeGui::ParallelLinkLine line;
+    line.kind = kind;
+    line.ownedByLower = ownedByLower;
+
+    return line;
+}
+
+TEST(NodeGuiParallelLinkSlots, OneLineStaysCentred)
+{
+    std::vector<NodeGui::ParallelLinkLine> lines(1, parallelLine(3, false));
+    const std::vector<double> placed = NodeGui::getParallelLinkSlots(lines);
+    ASSERT_EQ(1u, placed.size());
+    EXPECT_EQ(0., placed[0]);
+    EXPECT_TRUE(NodeGui::getParallelLinkSlots(std::vector<NodeGui::ParallelLinkLine>()).empty());
+}
+
+TEST(NodeGuiParallelLinkSlots, TwoLinesSitEitherSideInKindOrder)
+{
+    std::vector<NodeGui::ParallelLinkLine> lines;
+    lines.push_back(parallelLine(3, true));
+    lines.push_back(parallelLine(0, true));
+    const std::vector<double> placed = NodeGui::getParallelLinkSlots(lines);
+    ASSERT_EQ(2u, placed.size());
+    EXPECT_EQ(0.5, placed[0]);
+    EXPECT_EQ(-0.5, placed[1]);
+
+    std::vector<NodeGui::ParallelLinkLine> reversed(lines.rbegin(), lines.rend());
+    const std::vector<double> again = NodeGui::getParallelLinkSlots(reversed);
+    ASSERT_EQ(2u, again.size());
+    EXPECT_EQ(-0.5, again[0]);
+    EXPECT_EQ(0.5, again[1]);
+}
+
+TEST(NodeGuiParallelLinkSlots, ThreeLinesAndBothOwnersOfOneKind)
+{
+    std::vector<NodeGui::ParallelLinkLine> lines;
+    lines.push_back(parallelLine(0, true));
+    lines.push_back(parallelLine(3, false));
+    lines.push_back(parallelLine(0, false));
+    const std::vector<double> placed = NodeGui::getParallelLinkSlots(lines);
+    ASSERT_EQ(3u, placed.size());
+    EXPECT_EQ(0., placed[0]);
+    EXPECT_EQ(1., placed[1]);
+    EXPECT_EQ(-1., placed[2]);
+}
 } // anon namespace

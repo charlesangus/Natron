@@ -395,14 +395,17 @@ GuiAppInstance::scheduleCurveExportLinesRefresh()
         const std::vector<CurveNetExports::Driven> driven = exports ? exports->getDriven() : std::vector<CurveNetExports::Driven>();
         std::set<const NodeGui*> kept;
         for (std::vector<CurveNetExports::Driven>::const_iterator it = driven.begin(); it != driven.end(); ++it) {
-            const NodePtr& node = it->owner;
-            NodeGuiPtr nodeGui = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
-            if (!nodeGui || !kept.insert(nodeGui.get()).second) {
-                continue;
-            }
-            _imp->curveExportLineNodes.push_back(nodeGui);
-            if (refreshed.insert(nodeGui.get()).second) {
-                nodeGui->scheduleLinkLinesRefresh();
+            // The Groups enclosing the owner draw its line when the export is outside them.
+            for (NodePtr node = it->owner; node;) {
+                NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
+                if (nodeGui && kept.insert(nodeGui.get()).second) {
+                    _imp->curveExportLineNodes.push_back(nodeGui);
+                    if (refreshed.insert(nodeGui.get()).second) {
+                        nodeGui->scheduleLinkLinesRefresh();
+                    }
+                }
+                NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(node->getGroup());
+                node = enclosing ? enclosing->getNode() : NodePtr();
             }
         }
     });

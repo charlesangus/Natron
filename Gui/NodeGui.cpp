@@ -4577,6 +4577,7 @@ makeKnobLinkString(Node* node,
 static QString
 makeCurveExportString(const NodePtr& driver,
                       Node* slaveNode,
+                      bool insideGroup,
                       KnobI* slave,
                       const std::string& itemPath,
                       const std::set<int>& dimensions)
@@ -4585,7 +4586,7 @@ makeCurveExportString(const NodePtr& driver,
 
     tt.append(KnobGui::getDriverPath(driver));
     tt.append(QString::fromUtf8(" (export) ------->"));
-    tt.append(QString::fromUtf8(slaveNode->getLabel().c_str()));
+    tt.append(QString::fromUtf8((insideGroup ? slaveNode->getFullyQualifiedName() : slaveNode->getLabel()).c_str()));
     if (!itemPath.empty()) {
         tt.append(QLatin1Char('.'));
         tt.append(QString::fromUtf8(itemPath.c_str()));
@@ -4629,6 +4630,27 @@ NodeGui::curveExportLineSource(const NodePtr& node,
     return NodePtr();
 }
 
+bool
+NodeGui::curveExportLineEnds(const NodePtr& owner,
+                             const NodePtr& exporter,
+                             NodePtr* source,
+                             NodePtr* target)
+{
+    for (NodePtr it = owner; it;) {
+        const NodePtr found = curveExportLineSource(it, exporter);
+        if (found) {
+            *source = found;
+            *target = it;
+
+            return true;
+        }
+        NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(it->getGroup());
+        it = enclosing ? enclosing->getNode() : NodePtr();
+    }
+
+    return false;
+}
+
 std::vector<NodeGui::CurveExportLink>
 NodeGui::getCurveExportLinks(const NodePtr& node)
 {
@@ -4638,20 +4660,40 @@ NodeGui::getCurveExportLinks(const NodePtr& node)
     if (!drivers || (drivers->size() == 0)) {
         return links;
     }
-    const KnobsVec& knobs = node->getKnobs();
-    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        for (int d = 0; d < (*it)->getDimension(); ++d) {
-            const NodePtr exporter = KnobGui::getDimensionDriver(*it, d);
-            const NodePtr source = curveExportLineSource(node, exporter);
-            if (!source || (source == node) || !source->isActivated()) {
-                continue;
+    // A node inside a Group driven from outside it has its line drawn by the Group, at the level
+    // of the graph that shows the exporter.
+    NodesList owners(1, node);
+    if (const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(node->getEffectInstance())) {
+        group->getNodes_recursive(owners, true);
+    }
+    const auto lineSource = [&node](const NodePtr& owner, const NodePtr& exporter) {
+        NodePtr source;
+        NodePtr target;
+        if (!curveExportLineEnds(owner, exporter, &source, &target) || (target != node) || (source == node) || !source->isActivated()) {
+            return NodePtr();
+        }
+
+        return source;
+    };
+    std::set<const Node*> ownerSet;
+    for (NodesList::const_iterator owner = owners.begin(); owner != owners.end(); ++owner) {
+        ownerSet.insert(owner->get());
+        const KnobsVec& knobs = (*owner)->getKnobs();
+        for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+            for (int d = 0; d < (*it)->getDimension(); ++d) {
+                const NodePtr exporter = KnobGui::getDimensionDriver(*it, d);
+                const NodePtr source = exporter ? lineSource(*owner, exporter) : NodePtr();
+                if (!source) {
+                    continue;
+                }
+                CurveExportLink link;
+                link.knob = *it;
+                link.dimension = d;
+                link.exporter = exporter;
+                link.source = source;
+                link.owner = *owner;
+                links.push_back(link);
             }
-            CurveExportLink link;
-            link.knob = *it;
-            link.dimension = d;
-            link.exporter = exporter;
-            link.source = source;
-            links.push_back(link);
         }
     }
 
@@ -4659,10 +4701,9 @@ NodeGui::getCurveExportLinks(const NodePtr& node)
     // none of the node's knobs.
     CurveNetExports* const exports = app->getCurveNetExports();
     const std::vector<CurveNetExports::Driven> driven = exports ? exports->getDriven() : std::vector<CurveNetExports::Driven>();
-    const std::string nodePrefix = node->getFullyQualifiedName() + ".";
     std::vector<CurveExportLink> itemLinks;
     for (const CurveNetExports::Driven& entry : driven) {
-        if ((entry.owner != node) || !entry.target) {
+        if (!entry.owner || !ownerSet.count(entry.owner.get()) || !entry.target) {
             continue;
         }
         CurveExportLink link;
@@ -4675,6 +4716,7 @@ NodeGui::getCurveExportLinks(const NodePtr& node)
             link.itemPath = item->getItemPath();
             exporter = drivers->getDriver(*entry.knob, entry.dimension);
         } else {
+            const std::string nodePrefix = entry.owner->getFullyQualifiedName() + ".";
             std::string path = entry.target->getPath();
             if (path.compare(0, nodePrefix.size(), nodePrefix) == 0) {
                 path.erase(0, nodePrefix.size());
@@ -4686,25 +4728,47 @@ NodeGui::getCurveExportLinks(const NodePtr& node)
             link.itemPath = path;
             exporter = drivers->getDriver(entry.target->getIdentity());
         }
-        const NodePtr source = curveExportLineSource(node, exporter);
-        if (!source || (source == node) || !source->isActivated()) {
+        const NodePtr source = exporter ? lineSource(entry.owner, exporter) : NodePtr();
+        if (!source) {
             continue;
         }
         link.knob = entry.knob;
         link.dimension = entry.knob ? entry.dimension : 0;
         link.exporter = exporter;
         link.source = source;
+        link.owner = entry.owner;
         itemLinks.push_back(link);
     }
     std::sort(itemLinks.begin(), itemLinks.end(), [](const CurveExportLink& a, const CurveExportLink& b) {
+        const std::string aOwner = a.owner->getFullyQualifiedName();
+        const std::string bOwner = b.owner->getFullyQualifiedName();
         const std::string aKnob = a.knob ? a.knob->getName() : std::string();
         const std::string bKnob = b.knob ? b.knob->getName() : std::string();
 
-        return std::tie(a.itemPath, aKnob, a.dimension) < std::tie(b.itemPath, bKnob, b.dimension);
+        return std::tie(aOwner, a.itemPath, aKnob, a.dimension) < std::tie(bOwner, b.itemPath, bKnob, b.dimension);
     });
     links.insert(links.end(), itemLinks.begin(), itemLinks.end());
 
     return links;
+}
+
+std::vector<double>
+NodeGui::getParallelLinkSlots(const std::vector<ParallelLinkLine>& lines)
+{
+    std::vector<std::size_t> order(lines.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    std::stable_sort(order.begin(), order.end(), [&lines](std::size_t a, std::size_t b) {
+        return std::make_pair(lines[a].kind, lines[a].ownedByLower) < std::make_pair(lines[b].kind, lines[b].ownedByLower);
+    });
+    std::vector<double> placed(lines.size(), 0.);
+    const double centre = (lines.size() > 1) ? (lines.size() - 1) / 2. : 0.;
+    for (std::size_t rank = 0; rank < order.size(); ++rank) {
+        placed[order[rank]] = rank - centre;
+    }
+
+    return placed;
 }
 
 bool
@@ -5032,7 +5096,8 @@ NodeGui::onKnobsLinksChanged()
             foundKnob->dimensions.insert(it->dimension);
         }
 
-        std::map<std::tuple<const LinkLine*, const KnobI*, const Node*, std::string>, std::list<LinkedKnob>::iterator> exportKnobIndex;
+        typedef std::tuple<const LinkLine*, const Node*, const KnobI*, const Node*, std::string> ExportKnobKey;
+        std::map<ExportKnobKey, std::list<LinkedKnob>::iterator> exportKnobIndex;
         const std::vector<CurveExportLink> exportLinks = getCurveExportLinks(node);
         for (std::vector<CurveExportLink>::const_iterator it = exportLinks.begin(); it != exportLinks.end(); ++it) {
             const NodePtr& partner = it->source;
@@ -5059,9 +5124,9 @@ NodeGui::onKnobsLinksChanged()
                 lineIndex.insert(std::make_pair(LineKey(eLinkLineKindCurveExport, partner.get()), found));
             }
 
-            const std::tuple<const LinkLine*, const KnobI*, const Node*, std::string> knobKey(&*found, it->knob.get(), it->exporter.get(), it->itemPath);
+            const ExportKnobKey knobKey(&*found, it->owner.get(), it->knob.get(), it->exporter.get(), it->itemPath);
             std::list<LinkedKnob>::iterator foundKnob;
-            std::map<std::tuple<const LinkLine*, const KnobI*, const Node*, std::string>, std::list<LinkedKnob>::iterator>::const_iterator indexedKnob = exportKnobIndex.find(knobKey);
+            std::map<ExportKnobKey, std::list<LinkedKnob>::iterator>::const_iterator indexedKnob = exportKnobIndex.find(knobKey);
             if (indexedKnob != exportKnobIndex.end()) {
                 foundKnob = indexedKnob->second;
             } else {
@@ -5069,6 +5134,7 @@ NodeGui::onKnobsLinksChanged()
                 k.slave = it->knob;
                 k.driver = it->exporter;
                 k.itemPath = it->itemPath;
+                k.owner = it->owner;
                 k.linkInValid = 0;
                 found->knobs.push_back(k);
                 foundKnob = found->knobs.end();
@@ -5088,8 +5154,9 @@ NodeGui::onKnobsLinksChanged()
                 KnobIPtr slave = it2->slave.lock();
                 if (it->kind == eLinkLineKindCurveExport) {
                     NodePtr driver = it2->driver.lock();
-                    if ((slave || !it2->itemPath.empty()) && driver) {
-                        toolTip.append(makeCurveExportString(driver, node.get(), slave.get(), it2->itemPath, it2->dimensions));
+                    NodePtr owner = it2->owner.lock();
+                    if ((slave || !it2->itemPath.empty()) && driver && owner) {
+                        toolTip.append(makeCurveExportString(driver, owner.get(), owner != node, slave.get(), it2->itemPath, it2->dimensions));
                     }
                     continue;
                 }
@@ -5110,8 +5177,17 @@ NodeGui::onKnobsLinksChanged()
         }
     }
 
+    std::set<NodeGuiPtr> oldPartners;
     for (LinkLines::iterator it = oldLines.begin(); it != oldLines.end(); ++it) {
         delete it->arrow;
+        const NodePtr partner = it->partner.lock();
+        const NodeGuiPtr partnerGui = partner ? std::dynamic_pointer_cast<NodeGui>(partner->getNodeGui()) : NodeGuiPtr();
+        if (partnerGui) {
+            oldPartners.insert(partnerGui);
+        }
+    }
+    for (std::set<NodeGuiPtr>::const_iterator it = oldPartners.begin(); it != oldPartners.end(); ++it) {
+        refreshParallelLinkLines(*it);
     }
 
     refreshLinkLinesAppearance();
@@ -6835,18 +6911,72 @@ NodeGui::refreshLinkLinesAppearance()
     settings->getDrivenColor(&dr, &dg, &db);
     drivenColor.setRgbF(dr, dg, db);
 
-    // The graph's switch is a session-wide master over both per-kind preferences.
-    const bool graphShowsLines = _graph && _graph->areKnobLinksVisible();
-    const bool showLinkLines = graphShowsLines && settings->isLinkLinesVisible();
-    const bool showExpressionLines = graphShowsLines && settings->isExpressionLinesVisible();
-
+    std::set<NodeGuiPtr> partners;
     for (LinkLines::iterator it = _linkLines.begin(); it != _linkLines.end(); ++it) {
         const bool isExpression = (it->kind == eLinkLineKindExpression) || (it->kind == eLinkLineKindCurveExport);
         const QColor& color = (it->kind == eLinkLineKindCurveExport) ? drivenColor : (isExpression ? expressionColor : linkColor);
         it->arrow->setColor(color);
         it->arrow->setArrowHeadColor(color.lighter(150));
-        it->arrow->setVisible((isExpression ? showExpressionLines : showLinkLines) && !it->invalid);
+        it->arrow->setVisible(isLinkLineShown(*it));
         it->arrow->update();
+        const NodePtr partner = it->partner.lock();
+        const NodeGuiPtr partnerGui = partner ? std::dynamic_pointer_cast<NodeGui>(partner->getNodeGui()) : NodeGuiPtr();
+        if (partnerGui) {
+            partners.insert(partnerGui);
+        }
+    }
+    for (std::set<NodeGuiPtr>::const_iterator it = partners.begin(); it != partners.end(); ++it) {
+        refreshParallelLinkLines(*it);
+    }
+}
+
+bool
+NodeGui::isLinkLineShown(const LinkLine& line) const
+{
+    if (line.invalid || !_graph || !_graph->areKnobLinksVisible()) {
+        return false;
+    }
+    // The graph's switch is a session-wide master over both per-kind preferences.
+    SettingsPtr settings = appPTR->getCurrentSettings();
+    const bool isExpression = (line.kind == eLinkLineKindExpression) || (line.kind == eLinkLineKindCurveExport);
+
+    return isExpression ? settings->isExpressionLinesVisible() : settings->isLinkLinesVisible();
+}
+
+void
+NodeGui::refreshParallelLinkLines(const NodeGuiPtr& partnerGui)
+{
+    const NodePtr node = getNode();
+    const NodePtr partner = partnerGui ? partnerGui->getNode() : NodePtr();
+    if (!node || !partner || (partner == node)) {
+        return;
+    }
+    std::vector<ParallelLinkLine> lines;
+    std::vector<std::pair<LinkArrow*, bool>> arrows;
+    const auto collect = [&lines, &arrows](const NodeGui& owner, const Node* other, bool ownedByLower) {
+        for (LinkLines::const_iterator it = owner._linkLines.begin(); it != owner._linkLines.end(); ++it) {
+            if (!it->arrow || (it->partner.lock().get() != other)) {
+                continue;
+            }
+            if (!owner.isLinkLineShown(*it)) {
+                it->arrow->setParallelOffset(0.);
+                continue;
+            }
+            ParallelLinkLine line;
+            line.kind = it->kind;
+            line.ownedByLower = ownedByLower;
+            lines.push_back(line);
+            arrows.push_back(std::make_pair(it->arrow, ownedByLower));
+        }
+    };
+    const bool thisIsLower = node.get() < partner.get();
+    collect(*this, partner.get(), thisIsLower);
+    collect(*partnerGui, node.get(), !thisIsLower);
+    const std::vector<double> placed = getParallelLinkSlots(lines);
+    for (std::size_t i = 0; i < arrows.size(); ++i) {
+        // An arrow runs from its owner to the partner, so one drawn by the higher node runs
+        // against the pair's reference direction and its normal is flipped.
+        arrows[i].first->setParallelOffset(arrows[i].second ? placed[i] : -placed[i]);
     }
 }
 

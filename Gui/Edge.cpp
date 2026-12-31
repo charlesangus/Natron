@@ -71,6 +71,8 @@
 #define EDGE_LENGTH_MIN 0.1
 #define ARROW_OFFSET 3 // offset of the arrow tip from the object border
 #define ARROW_HEAD_ANGLE ( (2 * M_PI) / 15 ) // 24 degrees opening angle is a nice thin arrow
+// Wider than a line plus its 24 degree head, so side by side lines and heads stay apart.
+#define LINK_ARROW_PARALLEL_SPACING 6.
 // Dash lengths are in pen widths; they are scaled to stay the pixel lengths of a pipe this wide.
 #define DASH_PEN_WIDTH 2.
 
@@ -2260,6 +2262,7 @@ LinkArrow::LinkArrow(const NodeGuiPtr& master,
     , _lineWidth(1)
     , _undirected(false)
     , _dashed(false)
+    , _parallelSlot(0.)
 {
     assert(master && slave);
     QObject::connect( master.get(), SIGNAL(positionChanged(int,int)), this, SLOT(refreshPosition()) );
@@ -2313,6 +2316,17 @@ LinkArrow::setDashed(bool dashed)
 }
 
 void
+LinkArrow::setParallelOffset(double slot)
+{
+    if (slot == _parallelSlot) {
+        return;
+    }
+    _parallelSlot = slot;
+    refreshPosition();
+    update();
+}
+
+void
 LinkArrow::refreshPosition()
 {
     NodeGuiPtr slave = _slave.lock();
@@ -2330,6 +2344,13 @@ LinkArrow::refreshPosition()
     }
     QPointF dst = boxMaster.center();
     QPointF src = bboxSlave.center();
+    const QLineF run(src, dst);
+    if ((_parallelSlot != 0.) && (run.length() > 0.)) {
+        const QPointF normal(-run.dy() / run.length(), run.dx() / run.length());
+        const QPointF shift = normal * (_parallelSlot * LINK_ARROW_PARALLEL_SPACING);
+        src += shift;
+        dst += shift;
+    }
 
     setLine( QLineF(src, dst) );
 

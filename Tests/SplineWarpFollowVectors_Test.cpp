@@ -335,7 +335,7 @@ TEST_F(SplineWarpFollowVectorsTest, TheVectorsInputFeedsOnlyTheFollowAndShowsIts
     };
     const auto sectionNamed = [&](const char* name, const char* label) {
         KnobIPtr knob = _warpNode->getKnobByName(name);
-        EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobSeparator>(knob))) << name;
+        EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobString>(knob))) << name;
         if (knob) {
             EXPECT_EQ(knob->getLabel(), std::string(label)) << name;
         }

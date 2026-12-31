@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 NATRON_NAMESPACE_ENTER
@@ -54,10 +55,16 @@ void releaseIdleQueryStages();
 bool stopQueryBuilds(int waitMs);
 
 /**
- * @brief Appends the real path of every file layer OpenUSD still has open, layers waiting for
- * SceneTeardown included. Opening such a file again gives that layer, not the file on disk. MT-safe.
+ * @brief Appends each of @p files that OpenUSD still has open as a layer, layers waiting for
+ * SceneTeardown included, and each pattern of @p sequences (pattern, member paths) of a layer
+ * format with any member open. Opening such a file again gives that layer, not the file on disk.
+ * Can wait for a layer still loading, and can run the last release of a layer on the calling
+ * thread, so the candidates are a copy taken beforehand
+ * (FileStampRegistry::recordedPaths()), not read under a lock. MT-safe.
  **/
-void appendOpenFileLayerPaths(std::vector<std::string>* paths);
+void appendOpenFileLayerPaths(const std::vector<std::string>& files,
+                              const std::vector<std::pair<std::string, std::vector<std::string>>>& sequences,
+                              std::vector<std::string>* paths);
 
 /**
  * @brief Stops the triangle hierarchies building for overlays on surfaces and drops them with

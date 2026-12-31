@@ -1826,16 +1826,19 @@ USDVolumeMaterialStorm::expectTheBlackbodyIn(const char* workingSpace)
     setDouble(material, kUSDVolumeMaterialParamIntensity, 0.);
     ASSERT_TRUE(render(assign, kRenderDelegateStormId, &baseline));
     const double temperatures[] = { 2500., 3000., 3500., 4500. };
-    // Scaled to the hottest temperature so that no render's glow saturates, which would break the
-    // proportion to the Planck luminance measured below.
-    const double intensity = 1. / USDVolumeMaterial::getBlackbodyLuminance(temperatures[3]);
-    setDouble(material, kUSDVolumeMaterialParamIntensity, intensity);
 
     double firstLuminance = 0.;
     double previousLuminance = 0.;
     double previousBlue = -1.;
     for (std::size_t i = 0; i < sizeof(temperatures) / sizeof(temperatures[0]); ++i) {
         const double t = temperatures[i];
+        // Scaled to each temperature's Planck luminance so that every render glows as brightly as
+        // the hottest: one scale for all leaves the coldest glow at about 1% of the hottest, where
+        // the blue of a narrow working space, a small difference of large XYZ terms, falls to the
+        // precision of Storm's half-float colour buffer. None saturates, which would break the
+        // proportions as well.
+        const double intensity = 1. / USDVolumeMaterial::getBlackbodyLuminance(t);
+        setDouble(material, kUSDVolumeMaterialParamIntensity, intensity);
         setDouble(material, kUSDVolumeMaterialParamKelvinMin, t);
         setDouble(material, kUSDVolumeMaterialParamKelvinMax, t);
         Render glow;
@@ -1843,7 +1846,7 @@ USDVolumeMaterialStorm::expectTheBlackbodyIn(const char* workingSpace)
         const double r = volumeMean(glow, 0) - volumeMean(baseline, 0);
         const double g = volumeMean(glow, 1) - volumeMean(baseline, 1);
         const double b = volumeMean(glow, 2) - volumeMean(baseline, 2);
-        const double luminance = luma[0] * r + luma[1] * g + luma[2] * b;
+        const double luminance = (luma[0] * r + luma[1] * g + luma[2] * b) / intensity;
         ASSERT_GT(r, 0.) << t << " K";
         const PXR_NS::GfVec3f planck = blackbodyInWorking(toWorking, t);
         ASSERT_GT(planck[0], 0.f) << t << " K";

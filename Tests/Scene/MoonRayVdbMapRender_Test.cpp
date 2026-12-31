@@ -747,8 +747,17 @@ MoonRayVdbMapRenderBlackbodyTest::expectTheBlackbodyIn(const char* workingSpace)
         ASSERT_GT(glow.r, 0.) << t << " K";
         const USDVolumeMaterial::RampColor planck = USDVolumeMaterial::getBlackbodyEmission(t, toWorking.data());
         ASSERT_GT(planck[0], 0.f) << t << " K";
-        EXPECT_NEAR(1., (glow.g / glow.r) / ((double)planck[1] / planck[0]), 0.05) << t << " K g/r";
-        EXPECT_NEAR(1., (glow.b / glow.r) / ((double)planck[2] / planck[0]), 0.05) << t << " K b/r";
+        const double glowOverRed[3] = { 1., glow.g / glow.r, glow.b / glow.r };
+        const char* const ratioNames[3] = { "r/r", "g/r", "b/r" };
+        for (int c = 1; c < 3; ++c) {
+            // A cold blackbody's blue lies outside a narrow working space such as linear Rec.709,
+            // where the ramp clamps it to 0, so the glow has none to compare a ratio against.
+            if (planck[c] > 0.f) {
+                EXPECT_NEAR(1., glowOverRed[c] / ((double)planck[c] / planck[0]), 0.05) << t << " K " << ratioNames[c];
+            } else {
+                EXPECT_LT(glowOverRed[c], 1e-3) << t << " K " << ratioNames[c];
+            }
+        }
         EXPECT_GT(glow.luminance(), previousLuminance) << t << " K";
         EXPECT_GE(glow.b / glow.r, previousBlue) << t << " K";
         if (i == 0) {

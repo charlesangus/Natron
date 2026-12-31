@@ -191,3 +191,4 @@
 - 2026-12-30 — moonray-closure-shaders: MaterialX BSDF networks render in MoonRay through one shader per closure in our fork, not a mapping onto Dwa materials → DECISIONS/2026-12-30-moonray-closure-shaders.md
 - 2026-12-30 — ci-test-tiers: dev loop → PR CI (debug, -LE heavy, 60 s budget) → remote gates (full) → nightly (full + heavy GPU, issue on failure); heavy is a measured list (user) → DECISIONS/2026-12-30-ci-test-tiers.md
 - 2026-12-30 — materialx-closures-approximate-and-flag: closures translate even when only approximated, and every approximated input raises an approximation note (user) → DECISIONS/2026-12-30-materialx-closures-approximate-and-flag.md
+- 2026-12-31 — opendrt-route-native-nodes: ODT tools are native nodes used through a Display Encoded Viewer Process and before Write; a baked OCIO config generated from them covers the 3D viewport and other apps (user) → DECISIONS/2026-12-31-opendrt-route-native-nodes.md

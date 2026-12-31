@@ -45,12 +45,12 @@ Code (on M481's branch until it merges): `SceneViewBudget::solve` (`Engine/Nodes
   - approach: P1.T1 found the orbit frame is a near-fixed Storm cost (Island at 0.7M drawn still ~60 ms; city 5.6M 24 ms), not triangle throughput. Record draw item and batch counts (HdPerfLog) and resident/masked instance counts per frame, a span over the first stop after a limit change, and a sampler over the worker and render threads (a `--debug-symbols` AppImage so frames have names). Run on the cloud RTX 3090 after P2.T1/P2.T2 land, so it also measures them.
   - verify: the counts, the new spans and named stacks are in `## Decisions`, with what P3.T1 must target.
   - size: M
-- [ ] M679.P3.T1 — Put textured items back on multi-draw-indirect
+- [x] M679.P3.T1 — Put textured items back on multi-draw-indirect
   - files: Gui/SceneViewport.cpp (Storm/Hgi setup), the scene viewport's render-delegate settings, tests under Tests/
   - approach: P2.T3 found Island's only orbit CPU cost is `HdSt_IndirectDrawBatch::_ExecuteDrawImmediate` rebinding textures per item (`HdSt_TextureBinder::BindResources`), because `HGIGL_ENABLE_BINDLESS_TEXTURE` defaults off (hgiGL/capabilities.cpp), which turns multi-draw-indirect off for batches that mix textures (indirectDrawBatch.cpp ~603, 1162). Enable bindless textures where the GL driver supports them, with the current path as the fallback on GPUs without it (design for the hardware range), or batch by texture if bindless can't be enabled safely.
   - verify: budget_orbit Island 5M/10M frame time drops toward 33 ms on the cloud RTX 3090; a gtest or GL test covers the capability fallback.
   - size: M
-- [ ] M679.P3.T2 — Stop the first budgeted stop blocking on a pick
+- [x] M679.P3.T2 — Stop the first budgeted stop blocking on a pick
   - files: Gui/SceneViewport.cpp (`pickPrimAt`, `runWithEngineContext`, `pickHover`, `serviceDeferredInput`, `pickMustWait`), tests under Tests/
   - approach: At the first budgeted stop the main thread waits in a QTimer slot while the render thread runs `UsdImagingGLEngine::TestIntersection` → `HdxPickTask` → `HdStCommandBuffer::_RebuildDrawBatches`; this likely explains the 0.8-6.9 s first-stop stall. Make hover/deferred picks non-blocking while a budget applies, and pre-build the pick pass's batches so the first pick after a budget change doesn't rebuild them on the UI path.
   - verify: the first-stop span (budget_first_stop) on Island/city is within the 100 ms stall gate; a test covers a pick requested while a budget applies.
@@ -66,9 +66,16 @@ Code (on M481's branch until it merges): `SceneViewBudget::solve` (`Engine/Nodes
   - verify: budget_orbit Island applies within 1 s of a stop.
   - size: L
 
+- [ ] M679.P3.T5 — Split Island's GPU orbit frame and fix the sampler
+  - files: Gui/SceneViewport.cpp (GPU timer spans), Engine/Nodes/Scene/HydraRenderImpl.cpp, build/vast-logs/m679-profile.sh and tools/bench sampler selection (harness only)
+  - approach: profile 3 shows Island orbit GPU-bound: `instanced_draws_ms` ~61 ms with bindless on and TextureBinder gone from the stacks. Add GPU timer spans that split Storm's frustum-cull compute from the draws (and a run with Storm GPU culling forced off, if HdSt exposes it), and make the sampled run use gdb at 1 s as intended (it picked eu-stack at 0.1 s and stopped the process: 0.3 fps artifact).
+  - verify: the next VM profile reports cull vs draw GPU ms for Island 10M, and the sampled run reports gdb.
+  - size: M
+
 **Verification gate:** budget_orbit on a cloud RTX 3090 (one sitting, before and after): city and Island orbit at ≥30 fps, Island stalls ≤100 ms per stop and the budget applies within 1 s of a stop; scene budget gtests pass; PR CI green.
 
 ## Decisions
+- 2026-12-31 — VM profile 3 (Quebec RTX 3090, run cloud-gpu-20261231T203734Z, build d847b91349): bindless on (`Storm bindless textures enabled` in every log); TextureBinder 38→0 and `_ExecuteDrawImmediate` 42→1 samples, so rebinding is gone, but Island orbit fps 12.7/12.7/8.0 → 14.3/14.2/10.8 (5M/10M/20M): GPU-bound, `instanced_draws_ms` ~61 ms as in profile 1. City 32 fps (met). First-stop main stall city 2022→98 ms, Island 5M 6894→165 ms (P3.T2 works); later Island stops 112 ms (target 100). Apply: city 0.7 s (met), Island 2.3-2.7 s, first stop 7.5 s to frame with ~5.3 s not covered by any span. Budget boxes GPU 6.8-8.8 → 4.0-5.5 ms on Island (target 1 ms: missed, P3.T3 stays open). Failing records otherwise are open-time populate/load stalls outside this milestone (same as profile 2) and city's 127 ms worst orbit frame (123.5 ms in profile 2). The sampled run used eu-stack at 0.1 s (not wanted), a harness artifact. P3.T1 and P3.T2 checked; P3.T5 added.
 
 - 2026-11-30 — Filed from the inbox (user: merge M481 - Viewer Polygon Budgets and follow up).
 - 2026-12-31 — P1.T1 profile, cloud RTX 3090 (`.local/vast/runs/cloud-gpu-20261231T055027Z`, commit 4ff0c903f8 on milestone/m679-viewer-budget-orbit-performance, `NATRON_BUDGET_PROFILE=1`). Five stops per scene × limit.

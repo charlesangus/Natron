@@ -1091,6 +1091,8 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForMoonRay)
 
     const int stops = USDVolumeMaterial::kMoonRayBlackbodyStops;
     EXPECT_LE(stops, 20);
+    double xyzToWorking[9];
+    ASSERT_TRUE(USDVolumeMaterial::getXyzToWorking(material->getEffectInstance().get(), xyzToWorking));
     const auto expectTheTable = [&](double low,
                                     double high,
                                     double firstPosition,
@@ -1109,13 +1111,13 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForMoonRay)
             const double fraction = double(i) / (stops - 1);
             const double kelvin = low + (high - low) * fraction;
             EXPECT_NEAR(firstPosition + (lastPosition - firstPosition) * fraction, positions[i], 1e-3 * (std::max)(1., std::fabs(lastPosition))) << i;
-            const USDVolumeMaterial::RampColor expected = USDVolumeMaterial::getBlackbodyEmission(kelvin);
+            const USDVolumeMaterial::RampColor expected = USDVolumeMaterial::getBlackbodyEmission(kelvin, xyzToWorking);
             expectNear(PXR_NS::GfVec3f(expected[0], expected[1], expected[2]), colors[i], "stop colour");
             EXPECT_EQ(1, interpolations[i]) << i;
             const double luminance = 0.2126 * colors[i][0] + 0.7152 * colors[i][1] + 0.0722 * colors[i][2];
             EXPECT_GT(luminance, previousLuminance) << kelvin << " K";
             ASSERT_GT(colors[i][0], 0.f) << kelvin << " K";
-            // Below about 2000 K the blue falls outside Rec.709 and stays at nothing.
+            // In a narrow working space the blue of the coolest stops is clamped to nothing.
             const double blue = (double)colors[i][2] / colors[i][0];
             EXPECT_GE(blue, previousBlue) << kelvin << " K";
             previousLuminance = luminance;
@@ -1188,11 +1190,6 @@ invert(const Matrix3& m)
     return result;
 }
 
-// Linear Rec.709 to CIE XYZ D65.
-const Matrix3 kRec709ToXYZ = { { 0.4123907992659595, 0.3575843393838780, 0.1804807884018343,
-                                 0.2126390058715104, 0.7151686787677559, 0.0721923153607337,
-                                 0.0193308187155918, 0.1191947797946259, 0.9505321522496608 } };
-
 // The project's XYZ to working-space matrix, with the working space switched to workingSpace
 // first when it is not null.
 Matrix3
@@ -1214,18 +1211,19 @@ xyzToWorking(const char* workingSpace)
     return invert(workingToXYZ);
 }
 
+// The Planck colour converted from CIE XYZ, clamped in the working space: a clamp in Rec.709 first
+// would lose the blue a wider space keeps below about 2000 K. A blackbody's XYZ is never
+// negative, so the identity matrix's clamp leaves it whole.
 PXR_NS::GfVec3f
 blackbodyInWorking(const Matrix3& xyzToWorkingMatrix,
                    double kelvin)
 {
-    const USDVolumeMaterial::RampColor rec709 = USDVolumeMaterial::getBlackbodyEmission(kelvin);
-    double xyz[3];
-    for (int r = 0; r < 3; ++r) {
-        xyz[r] = kRec709ToXYZ[3 * r] * rec709[0] + kRec709ToXYZ[3 * r + 1] * rec709[1] + kRec709ToXYZ[3 * r + 2] * rec709[2];
-    }
+    const double identity[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+    const USDVolumeMaterial::RampColor xyz = USDVolumeMaterial::getBlackbodyEmission(kelvin, identity);
     float out[3];
     for (int r = 0; r < 3; ++r) {
-        out[r] = (float)(xyzToWorkingMatrix[3 * r] * xyz[0] + xyzToWorkingMatrix[3 * r + 1] * xyz[1] + xyzToWorkingMatrix[3 * r + 2] * xyz[2]);
+        const double value = xyzToWorkingMatrix[3 * r] * xyz[0] + xyzToWorkingMatrix[3 * r + 1] * xyz[1] + xyzToWorkingMatrix[3 * r + 2] * xyz[2];
+        out[r] = (float)(std::max)(value, 0.);
     }
 
     return PXR_NS::GfVec3f(out[0], out[1], out[2]);
@@ -1248,15 +1246,22 @@ protected:
         return material;
     }
 
-    void expectMoonRayRamp(const char* workingSpace)
+    PXR_NS::VtVec3fArray moonRayColors(const NodePtr& material)
     {
-        const Matrix3 toWorking = xyzToWorking(workingSpace);
-        NodePtr material = blackbodyMaterial();
         PXR_NS::UsdStageRefPtr stage;
         PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
-        ASSERT_TRUE(bool(shadeMaterial));
+        EXPECT_TRUE(bool(shadeMaterial));
+        if (!shadeMaterial) {
+            return PXR_NS::VtVec3fArray();
+        }
         const PXR_NS::UsdShadeShader table = childShader(stage, shadeMaterial, kUSDVolumeMaterialMoonRayBlackbody);
-        const PXR_NS::VtVec3fArray colors = inputOf<PXR_NS::VtVec3fArray>(table, "colors");
+
+        return inputOf<PXR_NS::VtVec3fArray>(table, "colors");
+    }
+
+    void expectTheRampIn(const Matrix3& toWorking,
+                         const PXR_NS::VtVec3fArray& colors)
+    {
         const int stops = USDVolumeMaterial::kMoonRayBlackbodyStops;
         ASSERT_EQ((std::size_t)stops, colors.size());
         for (int i = 0; i < stops; ++i) {
@@ -1266,6 +1271,13 @@ protected:
                 EXPECT_NEAR(expected[c], colors[i][c], 1e-4 * (std::max)(1.f, std::fabs(expected[c]))) << kelvin << " K channel " << c;
             }
         }
+    }
+
+    void expectMoonRayRamp(const char* workingSpace)
+    {
+        const Matrix3 toWorking = xyzToWorking(workingSpace);
+        NodePtr material = blackbodyMaterial();
+        expectTheRampIn(toWorking, moonRayColors(material));
     }
 
     void expectStormRows(const char* workingSpace)
@@ -1296,6 +1308,33 @@ TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheMoonRayRampIsInTheDefaultWorkingS
 TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheMoonRayRampIsInLinearRec709WhenTheProjectIsSwitched)
 {
     expectMoonRayRamp("Linear Rec.709 (sRGB)");
+}
+
+// The project pushes a working space switch into the node, which re-authors its memoized layer.
+TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheMoonRayRampFollowsAWorkingSpaceSwitchAfterAuthoring)
+{
+    const Matrix3 toDefault = xyzToWorking(nullptr);
+    NodePtr material = blackbodyMaterial();
+    const PXR_NS::VtVec3fArray before = moonRayColors(material);
+    expectTheRampIn(toDefault, before);
+
+    const Matrix3 toRec709 = xyzToWorking("Linear Rec.709 (sRGB)");
+    KnobString* pushed = knob<KnobString>(material, "ocioWorkingSpace");
+    ASSERT_NE(pushed, nullptr);
+    EXPECT_EQ(std::string("Linear Rec.709 (sRGB)"), pushed->getValue());
+    const PXR_NS::VtVec3fArray after = moonRayColors(material);
+    expectTheRampIn(toRec709, after);
+    ASSERT_EQ(before.size(), after.size());
+    ASSERT_FALSE(after.empty());
+    double largestChange = 0.;
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        for (int c = 0; c < 3; ++c) {
+            if (before[i][c] > 1e-3f) {
+                largestChange = (std::max)(largestChange, std::fabs((double)after[i][c] / before[i][c] - 1.));
+            }
+        }
+    }
+    EXPECT_GT(largestChange, 0.05) << "the ramp kept the colours of the first working space";
 }
 
 TEST_F(USDVolumeMaterialBlackbodySpaceTest, TheStormInputsAreTheXyzToWorkingRowsInTheDefaultWorkingSpace)

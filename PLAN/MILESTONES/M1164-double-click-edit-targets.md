@@ -58,7 +58,7 @@ In the 3D viewer a single click selects a prim and nothing more (for example for
 
 ## Phase 1164.2: Remove the target preference
 
-- [ ] M1164.P2.T1 — Drop the preference and the paths only it reached
+- [x] M1164.P2.T1 — Drop the preference and the paths only it reached
   - files: `Engine/Settings.h` (~563, ~923 and the enum), `Engine/Settings.cpp` (~1687-1713, ~2411, ~3591), `Gui/SceneTransformTarget.h`/`.cpp` (`commit`, `resolvePlacers`, `matchesExactly`), `Gui/SceneViewport.cpp` (~24502-24540, ~24593), `Tests/SceneGizmo_Test.cpp`
   - approach: delete the knob, the enum and its getter. Keep the Owner branch of `commit()` and `resolvePlacers()` as the only path, and delete the Open Edit and Always Edit branches and whatever only they used. In `resolveGeoHandle()` keep the owner search, then the insert that Always Edit Node did. Rename `SceneTransformPolicyTarget` to say what it does now that there is no policy. `createEditNode()` and `createGeoTransformAfter()` also select the node they make. Update the doc comments and tooltips that describe the setting.
   - verify: `git grep -iE "Viewer3DTransformTarget|TransformPolicy"` finds nothing outside `Tests/gui`. The owner, unowned and mixed commit gtests pass, and a new one checks that a second drag after an inserted edit node reuses it.
@@ -91,3 +91,4 @@ In the 3D viewer a single click selects a prim and nothing more (for example for
 - 2026-12-29 (user) — A double click leaves the Select tool active: tools change only when the user changes them.
 - 2026-12-29 (user) — Picked geometry components follow the same single and double click rule as prims.
 - 2026-12-31 — Phase 1164.1 is committed as c7ec345194 on milestone/m1164-double-click-edit-targets. Its gtests live in `Tests/SceneGizmo_Test.cpp` (fixtures `SceneEditTargetTest` and `SceneEditGeoTargetTest`), not in the files the tasks name, because that file already has the view fixture with a stubbed node selection. A double click on a prim with no owner leaves the graph selection as it is. In the geometry context a double click sets only the geometry target. A test-only pick override, `setPickOverrideForTests`, feeds picks to a view that is never shown.
+- 2026-12-31 — Phase 1164.2 is committed as 15b0ba7f46. `SceneTransformPolicyTarget` is now `SceneTransformOwnerTarget`. A node that `createEditNode()` or `createGeoTransformAfter()` inserts joins the graph selection rather than replacing it, so the owners a mixed double click selected keep their handles. The "Nothing to move" geometry message is gone, because only Open Edit produced it. P3.T1 also covers `m1163_node_transforms.py`, `m860_geo_drag_preview.py` and `m919_zero_net_drag.py`, which set the preference too.

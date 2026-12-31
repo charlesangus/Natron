@@ -354,6 +354,11 @@ checkBackend(const MtlxBackend& backend,
     std::vector<std::string> failures = compare(known, actual);
     const std::vector<std::string> conditionFailures = compareConditional(conditional, readerRestricted(backend, supported), supported);
     failures.insert(failures.end(), conditionFailures.begin(), conditionFailures.end());
+    // MoonRay's mapping carries no reader restriction for this nodedef, so only the list can say it
+    // translates conditionally.
+    if (backend.context() == kMtlxMoonRayContext && conditional.count("ND_heighttonormal_vector3") == 0) {
+        failures.push_back("nodedef ND_heighttonormal_vector3 translates only from a height that comes from UVs and is not in the conditional list");
+    }
     EXPECT_TRUE(failures.empty()) << "backend " << backend.context() << " (" << list << "):\n"
                                   << join(failures) << listFix(known, actual);
 }

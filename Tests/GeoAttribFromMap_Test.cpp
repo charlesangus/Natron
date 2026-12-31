@@ -611,8 +611,8 @@ TEST(GeoAttribFromMap, AVolumeLyingFlatInXZIsReadAcrossXAndZ)
     geoAppendVDB(b, grid, "mask");
     const GeoOffset first = b.appendPoints(4);
     const double ys[4] = { 0., 0.1, 0.9, 1. };
-    // With the volume's point at the origin, x 0.25 maps to the middle of the grid's width; the
-    // largest x would read its outer edge, where half the background blends in.
+    // The orthographic bounds are the points' own, so these points at the largest x read the
+    // grid's last column of voxels.
     for (int i = 0; i < 4; ++i) {
         b.setPointPosition(first + i, 0.25, ys[i], 0.);
     }
@@ -623,8 +623,10 @@ TEST(GeoAttribFromMap, AVolumeLyingFlatInXZIsReadAcrossXAndZ)
     params.orthographicAxis = eGeoAttribFromMapAxisZ;
     const GeoDetail out = run(source, params, GeoAttribFromMapTextureSource());
 
+    EXPECT_NEAR(0., pointValue(out, "sampled", first), 1e-6);
     EXPECT_NEAR(0., pointValue(out, "sampled", first + 1), 1e-6);
     EXPECT_NEAR(1., pointValue(out, "sampled", first + 2), 1e-6);
+    EXPECT_NEAR(1., pointValue(out, "sampled", first + 3), 1e-6);
 }
 
 TEST(GeoAttribFromMap, AnAbortedCookFailsWithoutAnError)

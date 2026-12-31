@@ -499,6 +499,7 @@ public:
         });
         if (_grid) {
             _bounds = geoVDBGridBounds(*_grid);
+            _active = _grid->evalActiveVoxelBoundingBox();
             int depth = 0;
             for (int a = 1; a < 3; ++a) {
                 if (_bounds.max[a] - _bounds.min[a] < _bounds.max[depth] - _bounds.min[depth]) {
@@ -526,7 +527,14 @@ public:
             const int a = _axes[k];
             world[a] = _bounds.min[a] + t[k] * (_bounds.max[a] - _bounds.min[a]);
         }
-        const openvdb::Vec3d index = _grid->transform().worldToIndex(world);
+        openvdb::Vec3d index = _grid->transform().worldToIndex(world);
+        // The bounds run to the outer faces of the edge voxels; past their centres the trilinear
+        // read would blend in the background, so the map's edge reads the edge voxels themselves.
+        if (!_active.empty()) {
+            for (int k = 0; k < 3; ++k) {
+                index[k] = std::clamp(index[k], (double)_active.min()[k], (double)_active.max()[k]);
+            }
+        }
         if (_grid->isType<openvdb::Vec3SGrid>()) {
             const openvdb::Vec3SGrid& grid = static_cast<const openvdb::Vec3SGrid&>(*_grid);
             openvdb::Vec3s value(0.f);
@@ -551,6 +559,7 @@ public:
 private:
     GeoVDBGridBaseConstPtr _grid;
     GeoBounds _bounds;
+    openvdb::CoordBBox _active;
     // The world axes u, v and the depth run along: the flattest axis is the depth.
     int _axes[3] = { 0, 1, 2 };
 };

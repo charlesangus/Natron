@@ -206,6 +206,13 @@ try:
         check(ok, "Show Projection Plane off takes the handle away (%r)" % (sorted(handles()),))
         show.setValue(True)
         yield from wait_scene("showing the plane again")
+        # With no handle to draw the view leaves the node handle tool, so it is picked again.
+        ok = yield ("until", lambda: node_handle.isEnabled(), POLL_TIMEOUT_S)
+        check(ok, "Show Projection Plane on enables the node handle tool again")
+        if tool() != "nodeHandle":
+            node_handle.click()
+        yield settle()
+        check(tool() == "nodeHandle", "the node handle tool is picked again (got %r)" % (tool(),))
         ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
         check(ok, "Show Projection Plane on brings the handle back")
         generate.setValue(BY_DENSITY)

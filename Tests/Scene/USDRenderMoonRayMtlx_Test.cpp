@@ -374,13 +374,24 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     const std::set<std::string> adaptedClasses = { "ND_texcoord_vector2", "ND_hsvadjust_color4", "ND_mix_vector2_vector2", "ND_adobergb_to_lin_rec709_color3",
                                                    "ND_lin_adobergb_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3", "ND_transformmatrix_vector2M3",
                                                    "ND_artistic_ior" };
+    // The closure shaders that bind their normal maps and note the inputs MoonRay approximates. They
+    // keep their own shader, so their inputs are flagged approximate, never dropped or bound as files.
+    const std::set<std::string> closureClasses = { "ND_oren_nayar_diffuse_bsdf", "ND_burley_diffuse_bsdf", "ND_translucent_bsdf", "ND_dielectric_bsdf", "ND_conductor_bsdf",
+                                                   "ND_generalized_schlick_bsdf", "ND_sheen_bsdf", "ND_subsurface_bsdf", "ND_layer_bsdf" };
     for (const std::string& shaderClass : mtlxMoonRayInstalledShaderClasses()) {
-        EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
         const MtlxNodeMapping* mapping = backend->mapping(shaderClass);
         ASSERT_TRUE(mapping != nullptr) << shaderClass;
+        if (shaderClass == "ND_surface") {
+            // The root is built from the surface constructor's table, not passed through.
+            EXPECT_TRUE(backend->mapsDirectly(shaderClass));
+            EXPECT_TRUE(bool(mapping->expand));
+            continue;
+        }
+        EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
+        const bool closure = closureClasses.count(shaderClass) != 0;
         const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(shaderClass);
         const std::string category = nodeDef ? nodeDef->getNodeString() : std::string();
-        bool adapted = adaptedCategories.count(category) != 0 || adaptedClasses.count(shaderClass) != 0;
+        bool adapted = closure || adaptedCategories.count(category) != 0 || adaptedClasses.count(shaderClass) != 0;
         for (const MaterialX::InputPtr& input : nodeDef ? nodeDef->getActiveInputs() : std::vector<MaterialX::InputPtr>()) {
             adapted = adapted || input->getType() == "matrix44";
         }
@@ -396,6 +407,10 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
         }
         EXPECT_EQ(target, mapping->target);
         for (const auto& input : mapping->inputs) {
+            if (closure) {
+                EXPECT_TRUE(input.second.approximate && !input.second.assetAsString && !input.second.drop) << shaderClass << " input " << input.first;
+                continue;
+            }
             const MaterialX::InputPtr declared = nodeDef ? nodeDef->getActiveInput(input.first) : MaterialX::InputPtr();
             EXPECT_TRUE(declared != nullptr && declared->getType() == "filename" && input.second.assetAsString) << shaderClass << " input " << input.first;
         }

@@ -51,8 +51,24 @@
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxTranslator.h"
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#ifdef emit
+#define NATRON_MTLXCOVERAGE_TEST_RESTORE_EMIT
+#undef emit
+#endif
+#include <pxr/base/tf/token.h>
+#include <pxr/base/vt/value.h>
+#include <pxr/imaging/hd/material.h>
+#include <pxr/imaging/hd/materialNetwork2Interface.h>
+#include <pxr/usd/sdf/path.h>
+#ifdef NATRON_MTLXCOVERAGE_TEST_RESTORE_EMIT
+#undef NATRON_MTLXCOVERAGE_TEST_RESTORE_EMIT
+#define emit
+#endif
 
 NATRON_NAMESPACE_USING
+PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 
@@ -493,4 +509,72 @@ TEST(MtlxCoverage, ConditionalEntryForAnUnsupportedNodeDefFails)
     const std::vector<std::string> failures = compareConditional(list, ConditionalList(), supported);
     ASSERT_FALSE(failures.empty());
     EXPECT_NE(std::string::npos, join(failures).find("ND_blur_float"));
+}
+
+namespace {
+// The per-nodedef question cannot see an EDF or VDF that translates alone and fails under its root:
+// the root's expansion is what carries the closure on. These networks put each one under ND_surface
+// or ND_volume, with a uniform EDF or an absorption VDF behind every closure input, so a root that
+// stops taking one shows up here, not as a material that falls back at render time.
+std::set<std::string>
+rootClasses()
+{
+    return { "ND_surface", "ND_mix_color3", "ND_add_color3", "ND_multiply_color3FA", "ND_multiply_color3" };
+}
+
+bool
+closureTranslatesUnder(const MaterialX::NodeDefPtr& closure,
+                       const std::string& closureType,
+                       const std::string& leaf,
+                       const std::string& root,
+                       const std::string& rootInput,
+                       const std::string& terminal)
+{
+    const std::string name = closure->getQualifiedName(closure->getName());
+    HdMaterialNetwork2 network;
+    HdMaterialNode2 rootNode;
+    rootNode.nodeTypeId = TfToken(root);
+    network.nodes[SdfPath("/Mat/Root")] = rootNode;
+    HdMaterialNode2 node;
+    node.nodeTypeId = TfToken(name);
+    network.nodes[SdfPath("/Mat/Closure")] = node;
+    int index = 0;
+    for (const MaterialX::InputPtr& input : closure->getActiveInputs()) {
+        if (input->getType() != closureType) {
+            continue;
+        }
+        const std::string source = "/Mat/Leaf" + std::to_string(index++);
+        HdMaterialNode2 leafNode;
+        leafNode.nodeTypeId = TfToken(leaf);
+        network.nodes[SdfPath(source)] = leafNode;
+        network.nodes[SdfPath("/Mat/Closure")].inputConnections[TfToken(input->getName())] = { HdMaterialConnection2 { SdfPath(source), TfToken("out") } };
+    }
+    network.nodes[SdfPath("/Mat/Root")].inputConnections[TfToken(rootInput)] = { HdMaterialConnection2 { SdfPath("/Mat/Closure"), TfToken("out") } };
+    network.terminals[TfToken(terminal)] = HdMaterialConnection2 { SdfPath("/Mat/Root"), TfToken("out") };
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+    return MtlxTranslator(*mtlxMoonRayBackend(rootClasses()), MtlxLibrary::standard()).translate(&networkInterface).translated();
+}
+} // namespace
+
+TEST(MtlxCoverage, MoonRayEdfsTranslateUnderASurfaceAndVdfsUnderAVolume)
+{
+    Unsupported known;
+    ASSERT_TRUE(loadList(listPath(kMtlxMoonRayContext), &known));
+    int checked = 0;
+    for (const MaterialX::NodeDefPtr& closure : MtlxLibrary::standard().document()->getNodeDefs()) {
+        const std::string type = closure->getType();
+        const std::string name = closure->getQualifiedName(closure->getName());
+        const bool listed = known.count(name) != 0;
+        bool translates = false;
+        if (type == "EDF") {
+            translates = closureTranslatesUnder(closure, "EDF", "ND_uniform_edf", "ND_surface", "edf", "surface");
+        } else if (type == "VDF") {
+            translates = closureTranslatesUnder(closure, "VDF", "ND_absorption_vdf", "ND_volume", "vdf", "volume");
+        } else {
+            continue;
+        }
+        ++checked;
+        EXPECT_EQ(!listed, translates) << name << (listed ? " is listed unsupported but translates under its root" : " does not translate under its root and is not listed unsupported");
+    }
+    EXPECT_GT(checked, 0);
 }

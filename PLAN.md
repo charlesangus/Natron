@@ -1073,7 +1073,7 @@ future core work has solid ground to build on.
 | M997 | Persistent Message And Layer Plan Fixes | todo | - |  | E14 |  |  | [M997-persistent-message-and-layer-plan-fixes.md](PLAN/MILESTONES/M997-persistent-message-and-layer-plan-fixes.md) |
 | M998 | Warp Coordinates Stay On The GPU | todo | M492 |  | E5 |  |  | [M998-warp-coordinates-stay-on-the-gpu.md](PLAN/MILESTONES/M998-warp-coordinates-stay-on-the-gpu.md) |
 | M999 | USDRender First Render Format | done | - | natron-executor-7 | E9 | F56 |  | [M999-usdrender-first-render-format.md](PLAN/MILESTONES/M999-usdrender-first-render-format.md) |
-| M1000 | Utility Staging Readback Invalidate | doing | - | natron-executor-4 | E19 | F57 |  | [M1000-utility-staging-readback-invalidate.md](PLAN/MILESTONES/M1000-utility-staging-readback-invalidate.md) |
+| M1000 | Utility Staging Readback Invalidate | done | - | natron-executor-4 | E19 | F57 |  | [M1000-utility-staging-readback-invalidate.md](PLAN/MILESTONES/M1000-utility-staging-readback-invalidate.md) |
 | M1001 | GUI Script Preset Naming | todo | - |  | E2 |  |  | [M1001-gui-script-preset-naming.md](PLAN/MILESTONES/M1001-gui-script-preset-naming.md) |
 | M1002 | Payload Loads Keep Viewer Editor Layers | todo | - |  | E28 |  |  | [M1002-payload-loads-keep-viewer-editor-layers.md](PLAN/MILESTONES/M1002-payload-loads-keep-viewer-editor-layers.md) |
 | M1003 | Krita Flatten References | todo | - |  | E3 | F62 |  | [M1003-krita-flatten-references.md](PLAN/MILESTONES/M1003-krita-flatten-references.md) |

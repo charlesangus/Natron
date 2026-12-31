@@ -27,7 +27,7 @@ The utility renderer decodes tangent-space normal maps in a per-triangle frame b
 
 ## Phase 671.1: MikkTSpace tangents
 
-- [ ] M671.P1.T1 — Generate per-vertex tangents
+- [x] M671.P1.T1 — Generate per-vertex tangents (8aa157e17a, milestone/m671-mikktspace-normal-map-decoding; built with the phase gate)
   - files: `Engine/Nodes/Scene/Utility/UtilityMesh.{h,cpp}`, `Engine/Nodes/Scene/Utility/UtilityScene.cpp`, `Engine/Nodes/Scene/Utility/Kernels/UtilityTypes.slang`, `Engine/Nodes/Scene/Utility/CMakeLists.txt`
   - approach: next to `syncNormals` (`UtilityMesh.h` ~:94), run mikktspace over the triangulated (or refined) mesh with its shading normals and `st`, giving a float4 per face-vertex (xyz tangent, w sign). Upload it as a new table after `kTableNormals` (`UtilityTypes.slang` ~:78), with steps and stride like the normals, for deforming meshes. Skip meshes without `st`. Link `libs/mikktspace`.
   - verify: gtest on `UtilityMesh`. A UV sphere's tangents are unit length, orthogonal to the normals and aligned with +u. A mirrored-UV quad gets a negative sign. A mesh without `st` gets no table.
@@ -46,3 +46,7 @@ The utility renderer decodes tangent-space normal maps in a per-triangle frame b
   - size: L
 
 **Verification gate:** release gate green per `.local/build-mode`; the `UtilityMesh` tangent tests and `UtilityNormalMap_Test` pass on CPU and on GPU (llvmpipe).
+
+## Decisions
+
+- T1 computes tangents at shade-table build (`WavefrontShadeTables`), not in `UtilityMesh::Sync`: per-step points and normals exist only after `atShutter`. Cached per geometry by topology/points/normals/st versions. New table `kTableTangents` = 14; `GeometryRecord` gains `tangentOffset/Steps/Stride` (80 → 92 bytes). w = 0 marks corners with no MikkTSpace frame (fallback hook for T2). Test suite `NatronUtilityTangents`. The phase is built and tested once, after T2 and T3.

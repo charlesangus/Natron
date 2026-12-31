@@ -1263,6 +1263,7 @@ future core work has solid ground to build on.
 | M1191 | Gate Flakes Round 6 | todo | - |  | E14 |  |  | [M1191-gate-flakes-round-6.md](PLAN/MILESTONES/M1191-gate-flakes-round-6.md) |
 | M1192 | Clang-Format Pin Single Source | doing | - | natron-executor-1 | E2 |  |  | [M1192-clang-format-pin-single-source.md](PLAN/MILESTONES/M1192-clang-format-pin-single-source.md) |
 | M1193 | Baker Unnormalized Tangent Frame | todo |  |  |  |  |  | [M1193-baker-unnormalized-tangent-frame.md](PLAN/MILESTONES/M1193-baker-unnormalized-tangent-frame.md) |
+| M1194 | Reset Scan Waits On Loading Layer | todo |  |  |  |  |  | [M1194-reset-scan-waits-on-loading-layer.md](PLAN/MILESTONES/M1194-reset-scan-waits-on-loading-layer.md) |
 | M1194 | Fog Box In Cycles And MoonRay | todo | M760 |  | E9 |  |  | [M1194-fog-box-in-cycles-and-moonray.md](PLAN/MILESTONES/M1194-fog-box-in-cycles-and-moonray.md) |
 
 # Epics

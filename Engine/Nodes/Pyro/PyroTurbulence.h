@@ -44,7 +44,7 @@ public:
         "PyroTurbulence",
         "Swirls the smoke with divergence-free curl noise, weighted by a threshold field and an optional "
         "control field. Chain it on the Forces input of a PyroSolver.",
-        NATRON_IMAGES_PATH "NativeNodes/PyroTurbulence.png");
+        NATRON_IMAGES_PATH "NativeNodes/PyroTurbulence.svg");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

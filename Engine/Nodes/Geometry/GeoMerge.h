@@ -72,7 +72,7 @@ public:
         .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoMerge.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoMerge.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

@@ -62,7 +62,7 @@ pyroFieldForceSpec()
                                                   "proportion to the density, or with Treat As Wind eases it toward them as a target "
                                                   "velocity. Chain it on the Forces input of a PyroSolver.");
     spec.inputs = kPyroFieldForceInputs;
-    spec.icon = NATRON_IMAGES_PATH "NativeNodes/PyroFieldForce.png";
+    spec.icon = NATRON_IMAGES_PATH "NativeNodes/PyroFieldForce.svg";
 
     return spec;
 }

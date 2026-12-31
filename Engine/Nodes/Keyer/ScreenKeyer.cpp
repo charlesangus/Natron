@@ -91,7 +91,7 @@ constexpr NodeSpec kScreenKeyerNodeSpec = {
     .grouping = PLUGIN_GROUP_KEYER,
     .majorVersion = PLUGIN_MAJOR_NATRON_SCREENKEYER,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ScreenKeyer.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ScreenKeyer.svg",
     .inputs = kScreenKeyerInputs,
 };
 

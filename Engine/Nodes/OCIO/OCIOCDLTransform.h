@@ -67,7 +67,7 @@ struct OCIOCDLTransformOp
         .grouping = PLUGIN_GROUP_COLOR "/OCIO",
         .majorVersion = PLUGIN_MAJOR_NATRON_OCIOCDLTRANSFORM,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/OCIOCDLTransform.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/OCIOCDLTransform.svg",
         .inputs = kOCIOCDLTransformInputs,
     };
 

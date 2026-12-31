@@ -98,7 +98,7 @@ public:
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBWrite.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBWrite.svg",
         .isWriter = true,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

@@ -186,7 +186,7 @@ public:
         .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoUVFlatten.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoUVFlatten.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

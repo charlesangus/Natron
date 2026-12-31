@@ -92,7 +92,7 @@ public:
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBAnalysis.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBAnalysis.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kVDBAnalysisInputs,

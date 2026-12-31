@@ -170,7 +170,7 @@ public:
         .grouping = PLUGIN_GROUP_GEOMETRY_USD,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoToUSD.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoToUSD.svg",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,

@@ -124,7 +124,7 @@ struct EdgeSmearOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGESMEAR,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgeSmear.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgeSmear.svg",
         .inputs = kEdgeSmearInputs,
     };
 

@@ -159,7 +159,7 @@ struct StillsOrientOp {
         .grouping = PLUGIN_GROUP_TRANSFORM,
         .majorVersion = PLUGIN_MAJOR_NATRON_STILLSORIENT,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/StillsOrient.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/StillsOrient.svg",
         .inputs = kStillsOrientInputs,
     };
 

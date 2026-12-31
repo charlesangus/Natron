@@ -1,5 +1,5 @@
 file | origin | licence
-all other *.svg | drawn for Natron; rendered to Gui/Resources/Images/NativeNodes by tools/icons/render_node_icons.py | GPL-3.0-or-later
+all other *.svg | drawn for Natron | GPL-3.0-or-later
 GeoFile.svg, GeoImportOBJ.svg | page outline after Lucide file/file-input (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoFileCache.svg | cylinder after Lucide database (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoMountain.svg | outline after Lucide mountain (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
@@ -16,5 +16,5 @@ LoopBegin.svg, LoopEnd.svg | loop arrows after Lucide repeat (commit 70562c1ee1c
 VDBAnalysis.svg, VDBCombine.svg, VDBConvert.svg, VDBFromParticles.svg, VDBFromPolygons.svg, VDBRead.svg, VDBRename.svg, VDBResample.svg, VDBReshapeSDF.svg, VDBSmoothSDF.svg, VDBWrite.svg, VolumeKernel.svg | marks after Lucide chart, circle, arrow, triangle, square, grid, wave and braces primitives on the Natron-drawn vdb.svg cloud (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoTexturePaint.svg, USDTexturePaint.svg, USDLayerTexturePaint.svg | brush after Lucide brush (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934); the base is Lucide box (GeoTexturePaint), the Natron usd.svg grouping icon (USDTexturePaint) or Lucide layers (USDLayerTexturePaint) | ISC (Lucide parts)
 RenderOutput.svg | arrow out of a frame after Lucide log-out (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
-toolsets/*.svg | drawn for Natron; rendered to Gui/Resources/PyPlugs by tools/icons/render_node_icons.py --src tools/icons/src/toolsets --out Gui/Resources/PyPlugs | GPL-3.0-or-later
-toolsets/PyroFire.svg | flame after Lucide flame (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+../../PyPlugs/*.svg | drawn for Natron | GPL-3.0-or-later
+../../PyPlugs/PyroFire.svg | flame after Lucide flame (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC

@@ -75,7 +75,7 @@ private:
         .grouping = PLUGIN_GROUP_METADATA,
         .majorVersion = PLUGIN_MAJOR_NATRON_METADATACONTRIBUTE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/MetadataContribute.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/MetadataContribute.svg",
         .inputs = kMetadataContributeInputs,
     };
 

@@ -84,7 +84,7 @@ inline constexpr NodeSpec kImageKernelNodeSpec = {
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_IMAGEKERNEL,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ImageKernel.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ImageKernel.svg",
     .inputs = kImageKernelInputs,
     .searchAliases = kImageKernelSearchAliases,
 };

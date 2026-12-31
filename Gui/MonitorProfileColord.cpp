@@ -243,9 +243,9 @@ MonitorProfileColord::query(const QString& screenKey,
     if (same && (_results.find(screenKey) != _results.end())) {
         return;
     }
-    if (_results.find(screenKey) == _results.end()) {
-        _results[screenKey] = Result();
-    }
+    // Another device on the same connector must not show the previous one's profile while colord
+    // answers.
+    _results[screenKey] = Result();
     _refreshTimer.start(0);
 }
 
@@ -268,6 +268,7 @@ void
 MonitorProfileColord::onColordChanged()
 {
     scheduleRefresh();
+    Q_EMIT colordChanged();
 }
 
 void

@@ -209,6 +209,9 @@ private:
     void updateAll();
     void update(const QString& screenName, bool notify);
     void forgetScreen(const QString& screenName);
+    // colord rewrites a profile in place on a recalibration, so its files are read again whenever it
+    // announces a change; a chosen file still waits for reload().
+    void rereadColordFiles();
     Sources gatherSources(const QString& screenName);
     Candidate fileCandidate(const QString& path, SourceEnum source);
     DisplayTail::Ptr matrixTail(const IccProfile::Ptr& profile, QString* error) const;

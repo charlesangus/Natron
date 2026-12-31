@@ -8579,7 +8579,7 @@ ViewerInstance::displayProcessorWithMonitor(bool displayEncoded,
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
     ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
     if (!colorManagement) {
-        return displayEncoded ? ProjectColorManagement::getNoOpDisplayProcessor() : ProjectColorManagement::DisplayProcessorPtr();
+        return displayEncoded ? ProjectColorManagement::getNoOpDisplayProcessor() : getResolvedDisplayProcessor();
     }
     std::string display, view, look;
     getResolvedDisplayTransform(&display, &view, &look);

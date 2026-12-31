@@ -4134,8 +4134,11 @@ ViewerGL::event(QEvent* e)
         _imp->colorSpaceView->onWidgetVisibilityChanged();
     }
     // A pane dragged out to a floating window or docked back changes the window, without a Show
-    // when it stays visible.
-    if (((type == QEvent::Show) || (type == QEvent::ParentChange)) && _imp && isVisible()) {
+    // when it stays visible. Reparenting an ancestor reaches this widget only as WindowChangeInternal,
+    // and a window made native later only as WinIdChange or ScreenChangeInternal.
+    if (((type == QEvent::Show) || (type == QEvent::ParentChange) || (type == QEvent::WindowChangeInternal) || (type == QEvent::WinIdChange)
+         || (type == QEvent::ScreenChangeInternal))
+        && _imp && isVisible()) {
         followMonitorWindow();
     }
 

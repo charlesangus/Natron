@@ -122,6 +122,9 @@ public:
 
 Q_SIGNALS:
     void resultChanged(const QString& screenKey);
+    // colord announced a change. A profile file may have new content under the same name, which
+    // resultChanged() cannot tell.
+    void colordChanged();
 
 private Q_SLOTS:
     void onColordChanged();

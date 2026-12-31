@@ -390,6 +390,12 @@ if(_natron_found)
     set_tests_properties(USDRenderStormPreviewRefractionTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
 
+# The X11 property cases read the root window of $DISPLAY and would otherwise pass by skipping.
+_natron_registered_suites(_natron_found MonitorProfileX11)
+if(_natron_found)
+    set_tests_properties(MonitorProfileX11 PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_X11=1")
+endif()
+
 # One MSAA sample puts Storm's depth at the pixel's centre for this suite's comparison with a ray. The
 # setting is read once per process and would change the bits of every other Storm render in it.
 _natron_registered_suites(_natron_found USDRenderSingleSampleTest)

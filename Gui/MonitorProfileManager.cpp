@@ -291,6 +291,7 @@ MonitorProfileManager::MonitorProfileManager(const Options& options,
         connect(_colord, &MonitorProfileColord::resultChanged, this, [this](const QString& screenName) {
             update(screenName, true);
         });
+        connect(_colord, &MonitorProfileColord::colordChanged, this, &MonitorProfileManager::rereadColordFiles);
     }
     if (options.followSettings && appPTR) {
         const SettingsPtr settings = appPTR->getCurrentSettings();
@@ -355,6 +356,13 @@ MonitorProfileManager::reload()
 const MonitorProfileManager::Resolved&
 MonitorProfileManager::resolved(const QString& screenName)
 {
+    // A widget without a screen yet asks again once it has one; nothing would ever forget an
+    // entry made for it.
+    if (screenName.isEmpty()) {
+        static const Resolved none;
+
+        return none;
+    }
     std::map<QString, Screen>::iterator found = _screens.find(screenName);
     if (found == _screens.end()) {
         update(screenName, false);
@@ -395,6 +403,24 @@ MonitorProfileManager::forgetScreen(const QString& screenName)
     _screens.erase(found);
     if (_colord) {
         _colord->forget(screenName);
+    }
+}
+
+void
+MonitorProfileManager::rereadColordFiles()
+{
+    if (!_colord) {
+        return;
+    }
+    bool dropped = false;
+    for (std::map<QString, Screen>::const_iterator it = _screens.begin(); it != _screens.end(); ++it) {
+        const MonitorProfileColord::Result result = _colord->result(it->first);
+        if ((result.status == MonitorProfileColord::Result::eStatusFound) && (_files.erase(result.filename) > 0)) {
+            dropped = true;
+        }
+    }
+    if (dropped) {
+        updateAll();
     }
 }
 

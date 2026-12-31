@@ -377,10 +377,16 @@ private:
                                                    const std::string& view,
                                                    const std::string& look,
                                                    std::string* error) const;
-    // Needs _mutex held; moves a hit to the front.
-    DisplayProcessorPtr findTailed(const std::string& key) const;
+    // Needs _mutex held; moves a hit to the front. A refused tail gives its fallback and sets \p error.
+    DisplayProcessorPtr findTailed(const std::string& key, std::string* error) const;
     // Caches \p processor unless the config changed since \p source; returns the one to use.
     DisplayProcessorPtr storeTailed(const DisplaySource& source, const std::string& key, const DisplayProcessorPtr& processor) const;
+    // Remembers that the tail under \p key cannot apply, so that callers asking every paint don't
+    // rebuild the whole chain to learn it again. Returns \p fallback.
+    DisplayProcessorPtr storeRefusal(const DisplaySource& source,
+                                     const std::string& key,
+                                     const DisplayProcessorPtr& fallback,
+                                     const std::string& error) const;
     void rebuildPickingProcessors();
     void rebuildWorkingColorimetry();
 
@@ -399,6 +405,13 @@ private:
     mutable std::map<std::string, DisplayProcessorPtr> _displayCache;
     // Most recently used first; short enough to search.
     mutable std::list<std::pair<std::string, DisplayProcessorPtr>> _displayTailLru;
+    struct TailRefusal {
+        std::string key;
+        DisplayProcessorPtr fallback;
+        std::string error;
+    };
+    // Kept apart from _displayTailLru so that refusals never evict a working tail.
+    mutable std::list<TailRefusal> _displayTailRefusals;
     mutable std::map<std::string, OCIO_NAMESPACE::ConstCPUProcessorRcPtr> _conversionCache;
     // Most recently used first; the map indexes the list by key.
     typedef std::list<std::pair<std::string, TransformProcessorPtr>> TransformLru;

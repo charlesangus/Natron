@@ -245,6 +245,23 @@ try:
     mode = settings.getParam("monitorProfile")
     require(mode is not None, "Preferences have a monitorProfile parameter")
     original_mode = mode.getValue()
+
+    import guitest
+    end_run = guitest.finish
+
+    def finish_restoring_desktop():
+        try:
+            prop.delete()
+            mode.setValue(original_mode)
+        except Exception:
+            traceback.print_exc()
+        end_run()
+
+    # Every end of the run, a failed require() included, goes through finish(), which exits the
+    # process at once, so no try/finally in steps() would run on it. The Xvfb root and the
+    # preferences outlive this process.
+    guitest.finish = finish_restoring_desktop
+    finish = finish_restoring_desktop
     mode.setValue(MODE_AUTOMATIC)
 
     _held = []
@@ -380,8 +397,7 @@ try:
         prop.set(matrix_profile(MATRIX_NAME, 2.2))
         ok = yield ("until", lambda: difference(scene_pixel(), plain_3d) > 6, POLL_TIMEOUT_S)
         check(ok, "the matrix profile changes the 3D viewport's background (%r to %r)" % (plain_3d, scene_pixel()))
-        if status() is not None:
-            check(status() != "Monitor: none", "the status changes in the 3D viewer (%r)" % status())
+        yield from wait_status(lambda s: s != "Monitor: none", "the status changes in the 3D viewer")
         shot("monitor-profile-3d.png")
 
         section("2D viewer")
@@ -434,9 +450,6 @@ try:
         yield ("sleep", SETTLE_MS * 2)
         row_fits("wipe")
         shot("monitor-profile-wipe.png")
-
-        prop.delete()
-        mode.setValue(original_mode)
 
     run(steps())
 except Exception:

@@ -735,4 +735,13 @@ TEST_F(ViewerDisplayTransformOCIO, AnHDRViewKeepsThePlainProcessorAndSaysWhy)
     error.clear();
     EXPECT_EQ(ProjectColorManagement::getNoOpDisplayProcessor(), _cm.getDisplayEncodedProcessor(hdrDisplay, hdrView, tail, &error));
     EXPECT_NE(std::string::npos, error.find("HDR")) << error;
+
+    // A remembered refusal still says why.
+    error.clear();
+    EXPECT_EQ(plain, _cm.getDisplayProcessor(kWorkingSpace, hdrDisplay, hdrView, std::string(), tail, &error));
+    EXPECT_NE(std::string::npos, error.find("HDR")) << error;
+    error.clear();
+    EXPECT_EQ(ProjectColorManagement::getNoOpDisplayProcessor(), _cm.getDisplayEncodedProcessor(hdrDisplay, hdrView, tail, &error));
+    EXPECT_NE(std::string::npos, error.find("HDR")) << error;
+    EXPECT_EQ(0u, _cm.getDisplayTailCacheSize());
 }

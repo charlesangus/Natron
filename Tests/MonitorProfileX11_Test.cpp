@@ -133,6 +133,20 @@ pumpUntil(xcb_connection_t* connection,
     return true;
 }
 
+// ctest runs under xvfb-run and sets NATRON_TEST_REQUIRE_X11=1 for this suite, so a missing display
+// fails there instead of passing with nothing read.
+void
+noDisplay()
+{
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_X11");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << "No X display (NATRON_TEST_REQUIRE_X11=1)";
+
+        return;
+    }
+    std::printf("No X display: the X11 property cases did not run.\n");
+}
+
 class XConnection {
 public:
     XConnection()
@@ -216,7 +230,7 @@ TEST(MonitorProfileX11, ReadsALargePropertyWholeAndFollowsChanges)
     XConnection writer;
     XConnection readerConnection;
     if (!writer.get() || !readerConnection.get()) {
-        std::printf("No X display: the X11 property cases did not run.\n");
+        noDisplay();
 
         return;
     }
@@ -268,7 +282,7 @@ TEST(MonitorProfileX11, AMissingOrWrongFormatPropertyReadsAsNone)
 {
     XConnection connection;
     if (!connection.get()) {
-        std::printf("No X display: the X11 property cases did not run.\n");
+        noDisplay();
 
         return;
     }

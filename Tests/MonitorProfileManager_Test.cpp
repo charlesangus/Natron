@@ -25,7 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,8 +46,10 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Icc/IccBakeService.h"
 #include "Engine/Icc/IccProfile.h"
+#include "Engine/Icc/IccTransform.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
 
 #include "Gui/MonitorProfileManager.h"
@@ -310,6 +314,71 @@ TEST(MonitorProfileManager, AMatrixFileIsReadyAtOnceAndReadAgainOnlyOnReload)
     EXPECT_NE(first.tailKey(), second.tailKey());
     EXPECT_NE(first.profile->sha256(), second.profile->sha256());
     EXPECT_TRUE(changed.contains(kScreen));
+}
+
+// A matrix profile becomes a tail through OpenColorIO's own ICC reader, not through a cube: what the
+// viewer then shows must still be the display's value converted to the monitor as lcms2 converts it.
+TEST(MonitorProfileManager, AMatrixFileTailMatchesADirectIccConversion)
+{
+    QTemporaryDir cache;
+    ASSERT_TRUE(cache.isValid());
+    const QString path = cache.filePath(QString::fromLatin1("chosen.icc"));
+    ASSERT_TRUE(writeFile(path, IccTestProfiles::monitorRgb()));
+    IccBakeService bake;
+    Manager manager(isolatedOptions(cache, &bake));
+    manager.setPreferences(Settings::eMonitorProfileModeChooseFile, path);
+    const Manager::Resolved resolved = manager.resolved(kScreen);
+    ASSERT_EQ(Manager::eStateReady, resolved.state);
+    ASSERT_TRUE(bool(resolved.tail));
+    ASSERT_EQ(IccProfile::eKindMatrix, resolved.profile->kind());
+
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load("ocio://studio-config-v4.0.0_aces-v2.0_ocio-v2.5", std::string(), &error)) << error;
+    const std::string display = kDisplay.toStdString();
+    const std::string view = "Un-tone-mapped";
+    const ProjectColorManagement::DisplayProcessorPtr plain = cm.getDisplayProcessor("ACEScg", display, view, std::string(), &error);
+    ASSERT_TRUE(plain && plain->cpu) << error;
+    const ProjectColorManagement::DisplayProcessorPtr tailed = cm.getDisplayProcessor("ACEScg", display, view, std::string(), resolved.tail, &error);
+    ASSERT_TRUE(tailed && tailed->cpu) << error;
+    ASSERT_TRUE(error.empty()) << error;
+    ASSERT_TRUE(tailed->tailKey == resolved.tail->key());
+
+    std::vector<float> scene;
+    for (int i = 0; i <= 20; ++i) {
+        const float v = 0.05f * i;
+        const float pixels[8] = { v, v, v, 1.f, 0.4f * v + 0.2f, 0.3f, 0.5f - 0.4f * v, 1.f };
+        scene.insert(scene.end(), pixels, pixels + 8);
+    }
+    const long width = static_cast<long>(scene.size() / 4);
+    std::vector<float> shown = scene;
+    OCIO_NAMESPACE::PackedImageDesc shownImage(shown.data(), width, 1, 4);
+    plain->cpu->apply(shownImage);
+    std::vector<float> exact = scene;
+    OCIO_NAMESPACE::PackedImageDesc exactImage(exact.data(), width, 1, 4);
+    tailed->cpu->apply(exactImage);
+
+    IccTransform::Step step;
+    step.profile = resolved.profile;
+    QString iccError;
+    const IccTransform::Ptr direct = IccTransform::toMonitor(IccProfile::builtin(IccProfile::eBuiltinSRGB), step, &iccError);
+    ASSERT_TRUE(direct != nullptr) << iccError.toStdString();
+    float worst = 0.f;
+    float moved = 0.f;
+    for (std::size_t i = 0; i < shown.size(); i += 4) {
+        float rgb[3];
+        for (int c = 0; c < 3; ++c) {
+            rgb[c] = std::min(std::max(shown[i + c], 0.f), 1.f);
+        }
+        direct->apply(rgb, rgb, 1);
+        for (int c = 0; c < 3; ++c) {
+            worst = std::max(worst, std::abs(rgb[c] - exact[i + c]));
+            moved = std::max(moved, std::abs(shown[i + c] - exact[i + c]));
+        }
+    }
+    EXPECT_LT(worst, 0.01f);
+    // Otherwise the check above could not tell the monitor, or its inverse, from its absence.
+    EXPECT_GT(moved, 0.02f);
 }
 
 TEST(MonitorProfileManager, AMissingFileWarnsAndAppliesNothing)

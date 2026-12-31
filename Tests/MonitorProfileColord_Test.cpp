@@ -191,6 +191,12 @@ TEST(MonitorProfileColord, WithoutABusEveryScreenHasNoneAndNothingBlocks)
     EXPECT_EQ(Result::eStatusNone, colord.result(s("DP-1")).status);
     EXPECT_FALSE(colord.result(s("HDMI-1")).reason.isEmpty());
 
+    // Another monitor on the same connector is unknown until colord answers for it.
+    colord.query(s("HDMI-1"), queryOf("HDMI-1", "0123456789abcdef0123456789abcdef"));
+    EXPECT_EQ(Result::eStatusPending, colord.result(s("HDMI-1")).status);
+    colord.query(s("HDMI-1"), queryOf("HDMI-1", "0123456789abcdef0123456789abcdef"));
+    EXPECT_EQ(Result::eStatusPending, colord.result(s("HDMI-1")).status);
+
     colord.forget(s("DP-1"));
     EXPECT_EQ(Result::eStatusPending, colord.result(s("DP-1")).status);
     QDBusConnection::disconnectFromBus(s("natron-monitor-profile-test"));

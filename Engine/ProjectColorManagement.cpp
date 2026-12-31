@@ -678,6 +678,7 @@ ProjectColorManagement::ProjectColorManagement()
     , _pickingToWorking()
     , _displayCache()
     , _displayTailLru()
+    , _displayTailRefusals()
     , _conversionCache()
     , _transformLru()
     , _transformCache()
@@ -751,6 +752,7 @@ ProjectColorManagement::load(const std::string& source,
         _directory = directory;
         _displayCache.clear();
         _displayTailLru.clear();
+        _displayTailRefusals.clear();
         _conversionCache.clear();
         _transformCache.clear();
         _transformLru.clear();
@@ -1124,7 +1126,7 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
     DisplayProcessorPtr plain;
     {
         QMutexLocker k(&_mutex);
-        const DisplayProcessorPtr cached = findTailed(key);
+        const DisplayProcessorPtr cached = findTailed(key, error);
         if (cached) {
             return cached;
         }
@@ -1147,8 +1149,11 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
     try {
         const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
         OCIO::GroupTransformRcPtr stages = OCIO::GroupTransform::Create();
-        if (!appendViewToXyzD65(stages, source.uncachedConfig, display, view, error)) {
-            return plain;
+        std::string refusal;
+        if (!appendViewToXyzD65(stages, source.uncachedConfig, display, view, &refusal)) {
+            setError(error, refusal);
+
+            return storeRefusal(source, key, plain, refusal);
         }
         tail->appendTo(stages);
 
@@ -1163,7 +1168,7 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
     } catch (const std::exception& e) {
         setError(error, e.what());
 
-        return plain;
+        return storeRefusal(source, key, plain, e.what());
     }
     result->cacheHash = hashOf(result->cacheID);
 
@@ -1171,7 +1176,8 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
 }
 
 ProjectColorManagement::DisplayProcessorPtr
-ProjectColorManagement::findTailed(const std::string& key) const
+ProjectColorManagement::findTailed(const std::string& key,
+                                   std::string* error) const
 {
     for (auto it = _displayTailLru.begin(); it != _displayTailLru.end(); ++it) {
         if (it->first == key) {
@@ -1180,8 +1186,43 @@ ProjectColorManagement::findTailed(const std::string& key) const
             return it->second;
         }
     }
+    for (auto it = _displayTailRefusals.begin(); it != _displayTailRefusals.end(); ++it) {
+        if (it->key == key) {
+            _displayTailRefusals.splice(_displayTailRefusals.begin(), _displayTailRefusals, it);
+            setError(error, it->error);
+
+            return it->fallback;
+        }
+    }
 
     return DisplayProcessorPtr();
+}
+
+ProjectColorManagement::DisplayProcessorPtr
+ProjectColorManagement::storeRefusal(const DisplaySource& source,
+                                     const std::string& key,
+                                     const DisplayProcessorPtr& fallback,
+                                     const std::string& error) const
+{
+    QMutexLocker k(&_mutex);
+    if (!isCurrent(source)) {
+        return fallback;
+    }
+    for (auto it = _displayTailRefusals.begin(); it != _displayTailRefusals.end(); ++it) {
+        if (it->key == key) {
+            return it->fallback;
+        }
+    }
+    TailRefusal refusal;
+    refusal.key = key;
+    refusal.fallback = fallback;
+    refusal.error = error;
+    _displayTailRefusals.push_front(refusal);
+    while (_displayTailRefusals.size() > kDisplayTailCacheCapacity) {
+        _displayTailRefusals.pop_back();
+    }
+
+    return fallback;
 }
 
 ProjectColorManagement::DisplayProcessorPtr
@@ -1193,7 +1234,7 @@ ProjectColorManagement::storeTailed(const DisplaySource& source,
     if (!isCurrent(source)) {
         return processor;
     }
-    const DisplayProcessorPtr cached = findTailed(key);
+    const DisplayProcessorPtr cached = findTailed(key, nullptr);
     if (cached) {
         return cached;
     }
@@ -1221,7 +1262,7 @@ ProjectColorManagement::getDisplayEncodedProcessor(const std::string& display,
     DisplaySource source;
     {
         QMutexLocker k(&_mutex);
-        const DisplayProcessorPtr cached = findTailed(key);
+        const DisplayProcessorPtr cached = findTailed(key, error);
         if (cached) {
             return cached;
         }
@@ -1239,8 +1280,11 @@ ProjectColorManagement::getDisplayEncodedProcessor(const std::string& display,
     try {
         const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
         OCIO::GroupTransformRcPtr stages = OCIO::GroupTransform::Create();
-        if (!appendViewToXyzD65(stages, source.uncachedConfig, display, view, error)) {
-            return getNoOpDisplayProcessor();
+        std::string refusal;
+        if (!appendViewToXyzD65(stages, source.uncachedConfig, display, view, &refusal)) {
+            setError(error, refusal);
+
+            return storeRefusal(source, key, getNoOpDisplayProcessor(), refusal);
         }
         tail->appendTo(stages);
         result->processor = source.uncachedConfig->getProcessor(stages);
@@ -1249,7 +1293,7 @@ ProjectColorManagement::getDisplayEncodedProcessor(const std::string& display,
     } catch (const std::exception& e) {
         setError(error, e.what());
 
-        return getNoOpDisplayProcessor();
+        return storeRefusal(source, key, getNoOpDisplayProcessor(), e.what());
     }
     result->cacheHash = hashOf(result->cacheID);
 
@@ -1467,6 +1511,7 @@ ProjectColorManagement::reloadFile(const std::string& path)
     ++_reloadCount;
     _displayCache.clear();
     _displayTailLru.clear();
+    _displayTailRefusals.clear();
     // A FileTransform describes itself with its source path.
     for (TransformLru::iterator it = _transformLru.begin(); it != _transformLru.end();) {
         if (path.empty() || (it->first.find(path) != std::string::npos)) {

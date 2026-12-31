@@ -1132,7 +1132,7 @@ TEST_F(RenderDelegatesExposure, StormHalvesTheCardAndTheVisibleDomeAlike)
     if (skipWithoutGL()) {
         return;
     }
-    const LightLevelsTestUtils::WhiteEnvironment white;
+    const LightLevelsTestUtils::ConstantEnvironment white;
     const std::string dome = "    def DomeLight \"Dome\"\n    {\n        asset inputs:texture:file = @" + white.path() + "@\n    }\n";
     std::vector<std::vector<float>> none;
     std::vector<std::vector<float>> full;

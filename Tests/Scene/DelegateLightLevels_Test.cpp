@@ -54,7 +54,7 @@ expectUsdLuxLevels(const char* delegate,
                    const std::string& renderer,
                    const std::map<std::string, PXR_NS::VtValue>& settings)
 {
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     const double metersPerUnits[] = { 1., 0.01 };
     for (const double metersPerUnit : metersPerUnits) {
         for (const LightCase& c : lightCases(environment.path(), metersPerUnit)) {
@@ -78,7 +78,7 @@ expectParityOffRatios(const char* delegate,
                       const std::map<std::string, PXR_NS::VtValue>& off,
                       const std::map<std::string, double>& ratios)
 {
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     std::size_t checked = 0;
     for (const LightCase& c : lightCases(environment.path(), 1.)) {
         std::map<std::string, double>::const_iterator ratio = ratios.find(c.name);
@@ -140,7 +140,7 @@ expectUnboundLevels(const char* delegate,
                     const std::string& renderer,
                     const std::map<std::string, PXR_NS::VtValue>& settings)
 {
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     const std::vector<LightCase> cases = lightCases(environment.path());
     const LightCase& dome = domeCase(cases);
     double unbound = 0.;
@@ -172,7 +172,7 @@ expectUnboundImplicitLevels(const char* delegate,
                             const std::string& renderer,
                             const std::map<std::string, PXR_NS::VtValue>& settings)
 {
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     const std::vector<LightCase> cases = lightCases(environment.path());
     const LightCase& dome = domeCase(cases);
     double unbound = 0.;
@@ -196,7 +196,7 @@ expectUnboundDisplayColor(const char* delegate,
                           const std::string& renderer,
                           const std::map<std::string, PXR_NS::VtValue>& settings)
 {
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     const std::vector<LightCase> cases = lightCases(environment.path());
     const LightCase& dome = domeCase(cases);
     const std::string color("(0.5, 0.25, 0.1)");
@@ -299,7 +299,7 @@ TEST(DelegateLightLevels, StormNormalizeEditedOnTheLiveStageScalesTheLevelOnTheS
     if (!stormOrSkip()) {
         return;
     }
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     const std::vector<LightCase> cases = lightCases(environment.path(), 1.);
     const LightCase* normalized = nullptr;
     for (const LightCase& c : cases) {
@@ -363,7 +363,7 @@ TEST(DelegateLightLevels, StormParityOffOnTheSameEngineScalesTheNormalizedSphere
     if (!stormOrSkip()) {
         return;
     }
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     const std::vector<LightCase> cases = lightCases(environment.path(), 1.);
     const LightCase* normalized = nullptr;
     for (const LightCase& c : cases) {

@@ -18,7 +18,9 @@ colour conversion.
 A dome's Texture File is authored as `inputs:texture:file` whether or not it
 resolves. When it does not resolve, the node sets a persistent warning naming the
 path and the light renders untextured; the warning clears once the path resolves
-or the type changes.
+or the type changes. A dome with no Texture File lights the scene evenly in
+every renderer, as a plain white environment scaled by Color, Intensity and
+Exposure.
 
 Caustics, off by default, authors `inputs:cycles:light:use_caustics` true when on,
 and nothing when off. Only Cycles reads it: the light then produces caustics

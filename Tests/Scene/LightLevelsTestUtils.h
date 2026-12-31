@@ -109,19 +109,19 @@ moonRayOrSkip()
     return false;
 }
 
-// A constant white latlong for the dome, as Storm lights nothing with a dome that has no texture.
-class WhiteEnvironment {
+// A constant latlong of value, white by default, for the textured dome cases.
+class ConstantEnvironment {
 public:
-    WhiteEnvironment()
+    explicit ConstantEnvironment(float value = 1.f)
     {
         static int counter = 0;
-        _dir = std::filesystem::temp_directory_path() / ("cycles_light_levels_" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
+        _dir = std::filesystem::temp_directory_path() / ("light_levels_" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
         std::filesystem::create_directories(_dir);
-        _path = (_dir / "white.exr").string();
+        _path = (_dir / "constant.exr").string();
 
         const int width = 64;
         const int height = 32;
-        const std::vector<float> pixels(width * height * 3, 1.f);
+        const std::vector<float> pixels(width * height * 3, value);
         std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(_path);
         if (!out) {
             ADD_FAILURE() << OIIO::geterror();
@@ -134,7 +134,7 @@ public:
         EXPECT_TRUE(out->close()) << out->geterror();
     }
 
-    ~WhiteEnvironment()
+    ~ConstantEnvironment()
     {
         std::error_code ignored;
         std::filesystem::remove_all(_dir, ignored);
@@ -246,26 +246,19 @@ litCard(const std::string& light,
         + card + color + binding + "    }\n" + look + light + "}\n";
 }
 
-// The mean of the red, green and blue of every pixel of the card lit by light, rendered by
-// renderer with settings, and when channelMeans is not null the mean of each of the three. The
-// card is litCard()'s with material, displayColor and shape. False after a gtest failure.
+// The mean of the red, green and blue of every pixel of the card in layer, rendered by renderer
+// with settings under owner, and when channelMeans is not null the mean of each of the three. The
+// engine is kept for owner's next render; when freshEngine is not null it says whether this render
+// made it. False after a gtest failure.
 inline bool
-meanLevel(const std::string& renderer,
-          const std::string& light,
-          double metersPerUnit,
-          const std::map<std::string, PXR_NS::VtValue>& settings,
-          double* mean,
-          CardMaterial material = eCardMaterialGrey,
-          const std::string& displayColor = std::string(),
-          double* channelMeans = nullptr,
-          CardShape shape = eCardShapeMesh)
+layerLevel(const std::string& renderer,
+           const PXR_NS::SdfLayerRefPtr& layer,
+           const std::map<std::string, PXR_NS::VtValue>& settings,
+           const void* owner,
+           double* mean,
+           double* channelMeans = nullptr,
+           bool* freshEngine = nullptr)
 {
-    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
-    if (!layer->ImportFromString(litCard(light, metersPerUnit, material, displayColor, shape))) {
-        ADD_FAILURE() << "the lit card did not parse";
-
-        return false;
-    }
     PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
     if (!stage) {
         ADD_FAILURE() << "the lit card did not open";
@@ -273,9 +266,8 @@ meanLevel(const std::string& renderer,
         return false;
     }
 
-    static const int owner = 0;
     HydraRender::Request request;
-    request.owner = &owner;
+    request.owner = owner;
     request.scene = SceneOps::appendLayer(ScenePayload(), layer, 1);
     request.time = PXR_NS::UsdTimeCode(1.);
     request.width = kSize;
@@ -289,9 +281,7 @@ meanLevel(const std::string& renderer,
         return false;
     }
     HydraRender::Result result;
-    const bool rendered = HydraRender::render(request, &result, &error);
-    HydraRender::release(&owner);
-    if (!rendered) {
+    if (!HydraRender::render(request, &result, &error)) {
         ADD_FAILURE() << renderer << ": " << error;
 
         return false;
@@ -313,8 +303,38 @@ meanLevel(const std::string& renderer,
             channelMeans[c] = sums[c] / (double(kSize) * kSize);
         }
     }
+    if (freshEngine) {
+        *freshEngine = result.trace.freshEngine;
+    }
 
     return true;
+}
+
+// layerLevel() of litCard()'s card lit by light, with material, displayColor and shape, on an
+// engine released afterwards.
+inline bool
+meanLevel(const std::string& renderer,
+          const std::string& light,
+          double metersPerUnit,
+          const std::map<std::string, PXR_NS::VtValue>& settings,
+          double* mean,
+          CardMaterial material = eCardMaterialGrey,
+          const std::string& displayColor = std::string(),
+          double* channelMeans = nullptr,
+          CardShape shape = eCardShapeMesh)
+{
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    if (!layer->ImportFromString(litCard(light, metersPerUnit, material, displayColor, shape))) {
+        ADD_FAILURE() << "the lit card did not parse";
+
+        return false;
+    }
+
+    static const int owner = 0;
+    const bool rendered = layerLevel(renderer, layer, settings, &owner, mean, channelMeans);
+    HydraRender::release(&owner);
+
+    return rendered;
 }
 
 inline std::map<std::string, PXR_NS::VtValue>
@@ -366,6 +386,13 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
             + "        token inputs:texture:format = \"latlong\"\n"
               "        float inputs:intensity = "
             + intensity + "\n"
+            + "    }\n";
+    };
+
+    auto untexturedDome = [](const char* intensity) {
+        return "    def DomeLight \"Dome\" {\n"
+               "        float inputs:intensity = "
+            + std::string(intensity) + "\n"
             + "    }\n";
     };
 
@@ -435,6 +462,8 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
     // Cycles shades a background light's direct light by the light's strength on top of its
     // shader's, so a dome strength other than 1 that reached both would be squared in it.
     cases.push_back({ "dome of intensity 2", dome("2"), 2. * kAlbedo, M_PI, true, false, metersPerUnit });
+    cases.push_back({ "untextured dome", untexturedDome("1"), kAlbedo, M_PI, true, false, metersPerUnit });
+    cases.push_back({ "untextured dome of intensity 2", untexturedDome("2"), 2. * kAlbedo, M_PI, true, false, metersPerUnit });
     cases.push_back({ "sphere", sphere, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "rect", rect, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "disk", disk, kAlbedo / M_PI, 1., true, false, metersPerUnit });

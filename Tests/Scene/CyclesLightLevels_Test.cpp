@@ -70,7 +70,7 @@ TEST(CyclesLightLevels, MatchedLevelsAgreeWithStormAndMoonRay)
     }
     const bool storm = stormOrSkip();
     const bool moonRay = moonRayOrSkip();
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     for (const LightCase& c : lightCases(environment.path())) {
         if (c.normalizedArea) {
             continue;
@@ -105,7 +105,7 @@ TEST(CyclesLightLevels, UnmatchedLevelsAreCyclesOwn)
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
     }
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     for (const LightCase& c : lightCases(environment.path())) {
         if (c.normalizedArea) {
             continue;

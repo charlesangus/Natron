@@ -317,6 +317,9 @@ if not Plug.Registry().GetPluginWithName("natronLens"):
     fail("OpenUSD has no natronLens plug-in registered; Resources/usd/natronLens is missing")
 if not Plug.Registry().GetPluginWithName("natronLens").FindPluginResource("generatedSchema.usda", True):
     fail("Resources/usd/natronLens/generatedSchema.usda is missing")
+# Storm lights an untextured dome light with this image.
+if not os.path.isfile(os.path.join(BUNDLE, "Resources", "storm", "whiteDome.hdr")):
+    fail("Resources/storm/whiteDome.hdr is missing")
 for extension in ("usda", "usdc", "abc"):
     if not Sdf.FileFormat.FindByExtension(extension):
         fail("OpenUSD has no file format for .%s" % extension)

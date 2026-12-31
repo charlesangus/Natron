@@ -36,19 +36,19 @@ In the 3D viewer a single click selects a prim and nothing more (for example for
 
 ## Phase 1164.1: Click selects, double click targets
 
-- [ ] M1164.P1.T1 — Keep an edit target apart from the selection
+- [x] M1164.P1.T1 — Keep an edit target apart from the selection
   - files: `Gui/SceneViewport.h`/`.cpp` (`transformablePrims` ~4751 and the node target list M1163.P2.T5 adds, `setSelection` ~22212, `refreshTransformHandles` ~24672), `Tests/SceneViewport_Test.cpp`
   - approach: add `setEditTarget(paths)` and `clearEditTarget()`. Handle paths come from the persistent paths, then the edit target, then the selected nodes. Picked prims are no longer a source. Remember the set of selected nodes at the time the target was set, or the set the double click makes, and drop the target when the graph's selection becomes a different set. Compare sets rather than using a one-shot flag, because `NodeGraph::selectionChanged` arrives later from the event loop. Publish the target as `natronSceneEditTarget`.
   - verify: gtests: `selectPaths()` alone gives no handles; `setEditTarget()` does; changing the stub node selection drops the target; Persistent keeps it.
   - size: L
 
-- [ ] M1164.P1.T2 — Target what a double click hits
+- [x] M1164.P1.T2 — Target what a double click hits
   - files: `Gui/SceneViewport.h`/`.cpp` (new `mouseDoubleClickEvent`; `mousePressEvent` ~26837, `mouseReleaseEvent` ~27154, the `deferredSelections` replay), `Gui/ViewerTab.cpp` (`createSceneViewport`), `Tests/SceneViewport_Test.cpp`
   - approach: treat a left double click that matches the Select binding as a target request, once the handles, overlays, paint, GeoPin and UV tools have had the press as `mousePressEvent` gives it to them. Keep the selection from before the first click of the pair. If the prim hit was in it, restore it and target all of it; otherwise target the prim alone. Queue the request with `deferredSelections` when the pick is busy. Resolve owners through a callback `ViewerTab` sets, which calls `findSceneTransformOwner()` with the viewer's evaluation context, selects the owner nodes in their graph and opens the panel of the double-clicked prim's node (`openSettingsPanel()` in `Gui/SceneTransformTarget.cpp` ~401 shows how). Never change the tool.
   - verify: gtests with synthetic mouse events and a stub callback cover one prim, one of three selected prims, empty space, a prim outside the selection, and the Select tool staying active. `python3 tools/ci/local/syntax-check.py` passes on the touched files.
   - size: L
 
-- [ ] M1164.P1.T3 — Target picked geometry components on double click
+- [x] M1164.P1.T3 — Target picked geometry components on double click
   - files: `Gui/SceneViewport.cpp` (`resolveGeoHandle` ~24468, `refreshGeoHandles` ~24570, the component pick in `mouseReleaseEvent`), `Tests/GeoTransformHandles_Test.cpp`
   - approach: in the geometry context a double click makes the component selection from before the first click the target when it holds the component hit, else the component hit; in Objects mode the target is the whole geometry. Find the GeoTransform with `findGeoHandleOwner()` and hand it to P1.T2's callback. Without one, show the handles at the target's centre with `creates` set, so the release inserts a GeoTransform as Always Edit Node did. Outside a viewed GeoEdit, a single-click pick shows no handles.
   - verify: gtests: a single pick shows no handles; a double click with a matching GeoTransform targets it; without one, the drag inserts a GeoTransform whose group holds the pick, in one undo step; a viewed GeoEdit's picked components still drag after a single click.
@@ -90,3 +90,4 @@ In the 3D viewer a single click selects a prim and nothing more (for example for
 - 2026-12-29 (user) — A double click on a prim in a multi-selection targets the whole selection: multi-prim moves stay possible.
 - 2026-12-29 (user) — A double click leaves the Select tool active: tools change only when the user changes them.
 - 2026-12-29 (user) — Picked geometry components follow the same single and double click rule as prims.
+- 2026-12-31 — Phase 1164.1 is committed as c7ec345194 on milestone/m1164-double-click-edit-targets. Its gtests live in `Tests/SceneGizmo_Test.cpp` (fixtures `SceneEditTargetTest` and `SceneEditGeoTargetTest`), not in the files the tasks name, because that file already has the view fixture with a stubbed node selection. A double click on a prim with no owner leaves the graph selection as it is. In the geometry context a double click sets only the geometry target. A test-only pick override, `setPickOverrideForTests`, feeds picks to a view that is never shown.

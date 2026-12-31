@@ -23,7 +23,7 @@ Every GPU readback in Natron Utility reads mapped staging memory after the devic
 
 ## Phase 1000.1: Invalidate before each read
 
-- [ ] M1000.P1.T1 — Count invalidates and make a readback helper
+- [x] M1000.P1.T1 — Count invalidates and make a readback helper (4d8493350c, milestone/m1000-utility-staging-readback-invalidate; built with T2)
   - files: `Engine/Gpu/GpuBuffer.{h,cpp}`, new `Tests/Gpu/GpuBufferInvalidate_Test.cpp` (or the nearest existing GpuBuffer test)
   - approach: Add a process-wide atomic count of successful `invalidate()` calls with a static reader for tests (named `invalidateCountForTests`). Add `GpuBuffer::mappedForRead(offset, bytes, const void** out)`, which calls `invalidate` and returns the pointer, so each call site is one checked call instead of two.
   - verify: `GpuBufferInvalidate.CountsCalls` and `RejectsDeviceLocalAndOutOfRange` (an out-of-range range returns a failed status and no pointer).

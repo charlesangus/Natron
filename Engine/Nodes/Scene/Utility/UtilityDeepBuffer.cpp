@@ -411,6 +411,7 @@ UtilityDeepBuffer::resolveLocked(const std::atomic<bool>* cancel)
     std::vector<float> z(slots), zback(slots);
     std::vector<std::vector<float>> scratch(numChannels, std::vector<float>(slots));
     std::vector<float*> pointers(numChannels);
+    DeepTidyWorkspace work;
 
     for (std::size_t c = 0; c < numChannels; ++c) {
         pointers[c] = scratch[c].data();
@@ -507,7 +508,7 @@ UtilityDeepBuffer::resolveLocked(const std::atomic<bool>* cancel)
                 view.numChannels = static_cast<int>(numChannels);
                 view.alphaChannelIndex = 0;
                 view.numSamples = count;
-                count = DeepCompaction::compactSamples(_settings.compaction, view, isId.get());
+                count = DeepCompaction::compactSamples(_settings.compaction, view, isId.get(), &work);
             }
             samples->sampleCounts[pixelIndex] = static_cast<std::uint32_t>(count);
             samples->channels[0].insert(samples->channels[0].end(), z.begin(), z.begin() + count);

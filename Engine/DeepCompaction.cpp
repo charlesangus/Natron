@@ -49,6 +49,7 @@ namespace {
 
     inline void
     moveSample(const MutableDeepPixelView& pixel,
+               float* idShares,
                int from,
                int to)
     {
@@ -60,6 +61,25 @@ namespace {
         for (int c = 0; c < pixel.numChannels; ++c) {
             pixel.channels[c][to] = pixel.channels[c][from];
         }
+        if (idShares) {
+            idShares[to] = idShares[from];
+        }
+    }
+
+    // Compares bits, as ids may be stored as the bits of an int, which read as NaN past 0x7f800000.
+    bool
+    sameIds(const MutableDeepPixelView& pixel,
+            const bool* isIdChannel,
+            int front,
+            int back)
+    {
+        for (int c = 0; c < pixel.numChannels; ++c) {
+            if (isIdChannel[c] && (std::memcmp(pixel.channels[c] + front, pixel.channels[c] + back, sizeof(float)) != 0)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     inline bool
@@ -78,17 +98,18 @@ namespace {
     }
 
     // Folds sample back into sample front, the rule documented in DeepCompaction.h. The caller
-    // guarantees back > front.
+    // guarantees back > front. idShares is null when the pixel has no id channel.
     void
     mergePair(const MutableDeepPixelView& pixel,
               const bool* isIdChannel,
+              float* idShares,
               int front,
               int back)
     {
         const float aFront = alphaOf(pixel, front);
         const float aBack = alphaOf(pixel, back);
         const float transmittance = 1.f - aFront;
-        const bool backWinsId = (aBack * transmittance) > aFront;
+        const bool backWinsId = idShares && mergeIdShares(&idShares[front], idShares[back] * transmittance, sameIds(pixel, isIdChannel, front, back));
         const bool bothPoints = isPoint(pixel, front) && isPoint(pixel, back);
 
         for (int c = 0; c < pixel.numChannels; ++c) {
@@ -111,6 +132,22 @@ namespace {
 } // namespace
 
 bool
+mergeIdShares(float* frontShare,
+              float backShare,
+              bool sameIds)
+{
+    const bool backWins = backShare > *frontShare;
+
+    if (sameIds) {
+        *frontShare += backShare;
+    } else if (backWins) {
+        *frontShare = backShare;
+    }
+
+    return backWins;
+}
+
+bool
 isIdChannelName(const std::string& name)
 {
     const std::string::size_type dot = name.rfind('.');
@@ -127,12 +164,28 @@ isIdChannelName(const std::string& name)
 int
 compactSamples(const Settings& settings,
                const MutableDeepPixelView& pixel,
-               const bool* isIdChannel)
+               const bool* isIdChannel,
+               DeepTidyWorkspace* work)
 {
     int count = pixel.numSamples;
 
     if (count <= 0) {
         return 0;
+    }
+
+    bool hasIds = false;
+    for (int c = 0; isIdChannel && (c < pixel.numChannels); ++c) {
+        hasIds = hasIds || isIdChannel[c];
+    }
+    float* idShares = nullptr;
+    if (hasIds && ((settings.mergeDistance > 0.f) || (settings.maxSamples > 0))) {
+        if (work->idShares.size() < (std::size_t)count) {
+            work->idShares.resize((std::size_t)count);
+        }
+        idShares = work->idShares.data();
+        for (int s = 0; s < count; ++s) {
+            idShares[s] = alphaOf(pixel, s);
+        }
     }
 
     const bool cull = settings.alphaCull > 0.f;
@@ -148,7 +201,7 @@ compactSamples(const Settings& settings,
             if (occlude && (accumulated >= settings.occlusionCutoff)) {
                 break;
             }
-            moveSample(pixel, s, kept);
+            moveSample(pixel, idShares, s, kept);
             ++kept;
             accumulated += a * (1.f - accumulated);
         }
@@ -159,9 +212,9 @@ compactSamples(const Settings& settings,
         int kept = 1;
         for (int s = 1; s < count; ++s) {
             if (isPoint(pixel, kept - 1) && isPoint(pixel, s) && (gapBetween(pixel, kept - 1, s) <= settings.mergeDistance)) {
-                mergePair(pixel, isIdChannel, kept - 1, s);
+                mergePair(pixel, isIdChannel, idShares, kept - 1, s);
             } else {
-                moveSample(pixel, s, kept);
+                moveSample(pixel, idShares, s, kept);
                 ++kept;
             }
         }
@@ -179,9 +232,12 @@ compactSamples(const Settings& settings,
                     closest = i;
                 }
             }
-            mergePair(pixel, isIdChannel, closest, closest + 1);
+            mergePair(pixel, isIdChannel, idShares, closest, closest + 1);
             const int tail = count - (closest + 2);
             if (tail > 0) {
+                if (idShares) {
+                    std::memmove(idShares + closest + 1, idShares + closest + 2, (std::size_t)tail * sizeof(float));
+                }
                 std::memmove(pixel.z + closest + 1, pixel.z + closest + 2, (std::size_t)tail * sizeof(float));
                 std::memmove(pixel.zback + closest + 1, pixel.zback + closest + 2, (std::size_t)tail * sizeof(float));
                 for (int c = 0; c < pixel.numChannels; ++c) {
@@ -199,6 +255,7 @@ int
 compactPixel(const Settings& settings,
              const DeepPixelView& source,
              const bool* isIdChannel,
+             DeepTidyWorkspace* work,
              DeepPixelScratch* out)
 {
     out->reset(source.numChannels, source.alphaChannelIndex);
@@ -216,7 +273,7 @@ compactPixel(const Settings& settings,
         std::memcpy(out->channel(c), source.channels[c], bytes);
     }
 
-    const int count = compactSamples(settings, out->view(), isIdChannel);
+    const int count = compactSamples(settings, out->view(), isIdChannel, work);
     out->setSampleCount(count);
 
     return count;
@@ -230,10 +287,10 @@ tidyAndCompactPixel(const Settings& settings,
                     DeepPixelScratch* out)
 {
     if (source.alphaChannelIndex < 0) {
-        return compactPixel(settings, source, isIdChannel, out);
+        return compactPixel(settings, source, isIdChannel, work, out);
     }
     DeepPixelOps::tidySamples(source, out, work);
-    const int count = compactSamples(settings, out->view(), isIdChannel);
+    const int count = compactSamples(settings, out->view(), isIdChannel, work);
     out->setSampleCount(count);
 
     return count;
@@ -272,6 +329,7 @@ compactImage(const Settings& settings,
 
     SampleTable& dstTable = dst->getSampleTableForWriting();
     DeepPixelScratch scratch;
+    DeepTidyWorkspace work;
     std::vector<const float*> pixelChannels(names.size());
 
     // The two passes run the same deterministic compaction: the first only to learn each
@@ -293,7 +351,7 @@ compactImage(const Settings& settings,
         view.alphaChannelIndex = alphaIndex;
         view.numSamples = (int)count;
 
-        return compactPixel(settings, view, ids.get(), &scratch);
+        return compactPixel(settings, view, ids.get(), &work, &scratch);
     };
 
     for (std::size_t index = 0; index < pixelCount; ++index) {

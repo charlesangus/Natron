@@ -105,30 +105,42 @@ namespace {
     /**
      * Copies view into folded with the point samples at one depth put into the first of them, each over the next in
      * the order they are stored. A renderer gives each sample the alpha it has behind the ones stored before it, which
-     * tidying would lose: it takes samples at one depth as unordered and blends them alike.
+     * tidying would lose: it takes samples at one depth as unordered and blends them alike. Ids follow
+     * DeepCompaction's rule, idShares holding the share of each folded sample's kept contributor.
      **/
     void
     foldCoincidentPoints(const DeepPixelView& view,
                          const bool* isId,
+                         std::vector<float>* idShares,
                          DeepPixelScratch* folded)
     {
         folded->reset(view.numChannels, view.alphaChannelIndex);
         folded->setSampleCount(view.numSamples);
+        if (idShares->size() < (std::size_t)view.numSamples) {
+            idShares->resize((std::size_t)view.numSamples);
+        }
         int kept = 0;
         for (int s = 0; s < view.numSamples; ++s) {
             const int front = view.isPointSample(s) ? findPointAt(folded->view(), kept, view.z[s]) : -1;
+            const float alpha = view.channels[view.alphaChannelIndex][s];
             if (front < 0) {
                 folded->z()[kept] = view.z[s];
                 folded->zback()[kept] = view.zbackAt(s);
                 for (int c = 0; c < view.numChannels; ++c) {
                     folded->channel(c)[kept] = view.channels[c][s];
                 }
+                (*idShares)[(std::size_t)kept] = alpha;
                 ++kept;
                 continue;
             }
             const float frontAlpha = folded->channel(view.alphaChannelIndex)[front];
             const float transmittance = 1.f - frontAlpha;
-            const bool backCoversMore = (view.channels[view.alphaChannelIndex][s] * transmittance) > frontAlpha;
+            // Bits, as for DeepCompaction: an id stored as an int's bits can read as NaN.
+            bool sameIds = true;
+            for (int c = 0; (c < view.numChannels) && sameIds; ++c) {
+                sameIds = !isId[c] || (std::memcmp(folded->channel(c) + front, view.channels[c] + s, sizeof(float)) == 0);
+            }
+            const bool backCoversMore = DeepCompaction::mergeIdShares(&(*idShares)[(std::size_t)front], alpha * transmittance, sameIds);
             for (int c = 0; c < view.numChannels; ++c) {
                 float& value = folded->channel(c)[front];
                 if (!isId[c]) {
@@ -245,6 +257,7 @@ tidyAndCompact(const DeepCompaction::Settings& settings,
     out->channels.resize(in.channels.size());
     DeepTidyWorkspace work;
     DeepPixelScratch folded;
+    std::vector<float> foldShares;
     DeepPixelScratch compacted;
     std::uint64_t total = 0;
     for (std::size_t i = 0; i < pixels; ++i) {
@@ -253,7 +266,7 @@ tidyAndCompact(const DeepCompaction::Settings& settings,
         }
         DeepPixelView view = pixelView(i);
         if ((alphaChannelIndex >= 0) && hasCoincidentPoints(view)) {
-            foldCoincidentPoints(view, isId.get(), &folded);
+            foldCoincidentPoints(view, isId.get(), &foldShares, &folded);
             view = folded.view();
         }
         const int kept = DeepCompaction::tidyAndCompactPixel(settings, view, isId.get(), &work, &compacted);

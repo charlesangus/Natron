@@ -239,6 +239,27 @@ TEST(HydraDeepHost, PointsAtOneDepthKeepTheIdThatCoversMore)
     EXPECT_EQ(7.f, front.samples->channels[3][0]);
 }
 
+// Each point shows its alpha through the ones stored before it: 0.1, 0.18 and 0.216. The third shows most, though less
+// than the 0.28 of the first two together.
+TEST(HydraDeepHost, ThreePointsAtOneDepthKeepTheIdThatShowsMost)
+{
+    HydraDeepBuffer deep = onePixel({ { 12.f, 12.f, 0.1f, 7.f }, { 12.f, 12.f, 0.2f, 8.f }, { 12.f, 12.f, 0.3f, 9.f } });
+    ASSERT_TRUE(HydraDeepHost::tidyAndCompact(noOp(), nullptr, &deep));
+    ASSERT_TRUE(deep.valid()) << deep.invalidReason();
+    ASSERT_EQ(1u, deep.sampleCount(0, 0));
+    EXPECT_NEAR(0.496f, deep.samples->channels[2][0], 1e-6f);
+    EXPECT_EQ(9.f, deep.samples->channels[3][0]);
+}
+
+// Points of one id are one contributor: together the first two show 0.28, more than the third's 0.216.
+TEST(HydraDeepHost, PointsAtOneDepthOfOneIdShowAsOneContributor)
+{
+    HydraDeepBuffer deep = onePixel({ { 12.f, 12.f, 0.1f, 7.f }, { 12.f, 12.f, 0.2f, 7.f }, { 12.f, 12.f, 0.3f, 9.f } });
+    ASSERT_TRUE(HydraDeepHost::tidyAndCompact(noOp(), nullptr, &deep));
+    ASSERT_EQ(1u, deep.sampleCount(0, 0));
+    EXPECT_EQ(7.f, deep.samples->channels[3][0]);
+}
+
 TEST(HydraDeepHost, ACancelledCompactionLeavesTheFrameAsItWas)
 {
     HydraDeepBuffer deep = onePixel({ { 1.f, 3.f, 0.5f, 7.f }, { 2.f, 2.f, 1.f, 9.f } });

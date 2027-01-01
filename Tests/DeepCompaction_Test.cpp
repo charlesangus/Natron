@@ -406,8 +406,9 @@ TEST(DeepCompactionTest, ContiguousVolumeSegmentsSurviveAPositiveMergeDistance)
     DeepPixelOps::flattenFrontToBack(pixel.view(), before);
     DeepCompaction::Settings settings = allOff();
     settings.mergeDistance = 1.f;
+    DeepTidyWorkspace work;
 
-    ASSERT_EQ(4, DeepCompaction::compactSamples(settings, pixel.view(), nullptr));
+    ASSERT_EQ(4, DeepCompaction::compactSamples(settings, pixel.view(), nullptr, &work));
     for (int s = 0; s < 4; ++s) {
         EXPECT_EQ(1.f + 0.5f * (float)s, pixel.z()[s]) << "sample " << s;
         EXPECT_EQ(1.5f + 0.5f * (float)s, pixel.zback()[s]) << "sample " << s;
@@ -415,7 +416,7 @@ TEST(DeepCompactionTest, ContiguousVolumeSegmentsSurviveAPositiveMergeDistance)
 
     // Deep Max Samples still merges them when the pixel is over it.
     settings.maxSamples = 2;
-    ASSERT_EQ(2, DeepCompaction::compactSamples(settings, pixel.view(), nullptr));
+    ASSERT_EQ(2, DeepCompaction::compactSamples(settings, pixel.view(), nullptr, &work));
     pixel.setSampleCount(2);
     EXPECT_EQ(3.f, pixel.zback()[1]);
     float after[4];
@@ -444,6 +445,62 @@ TEST(DeepCompactionTest, MergedSampleKeepsTheIdOfTheHigherCoverageContributor)
     // 0.8 * (1 - 0.2) = 0.64 beats 0.2 behind; against an equal front alpha the front wins.
     EXPECT_EQ(9.f, channelOf(*dst, "primId")[first]);
     EXPECT_EQ(7.f, channelOf(*dst, "primId")[second]);
+}
+
+// Alphas 0.1, 0.2 and 0.3 show 0.1, 0.18 and 0.216 of the pixel: the third shows most, though less than the
+// 0.28 the first two cover together.
+TEST(DeepCompactionTest, AMergeOfThreeKeepsTheIdOfTheContributorThatShowsMost)
+{
+    std::vector<CompactionPixel> pixels(2);
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.1f, 7.f));
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.2f, 8.f));
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.3f, 9.f));
+    pixels[1].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.3f, 7.f));
+    pixels[1].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.2f, 8.f));
+    pixels[1].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.1f, 9.f));
+    const DeepImagePtr src = makeRow(pixels);
+    DeepCompaction::Settings settings = allOff();
+    settings.mergeDistance = 0.1f;
+    const DeepImagePtr dst = compact(settings, src);
+
+    for (std::size_t p = 0; p < pixels.size(); ++p) {
+        ASSERT_EQ(1u, dst->getSampleTable().getCount(p)) << "pixel " << p;
+        EXPECT_NEAR(0.496f, channelOf(*dst, "A")[dst->getSampleTable().getOffset(p)], 1e-6f) << "pixel " << p;
+    }
+    EXPECT_EQ(9.f, channelOf(*dst, "primId")[dst->getSampleTable().getOffset(0)]);
+    // 0.3 in front beats 0.14 and 0.056 behind it.
+    EXPECT_EQ(7.f, channelOf(*dst, "primId")[dst->getSampleTable().getOffset(1)]);
+}
+
+TEST(DeepCompactionTest, TheBudgetKeepsTheIdOfTheContributorThatShowsMost)
+{
+    std::vector<CompactionPixel> pixels(1);
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.1f, 7.f));
+    pixels[0].push_back(sample(2.f, 0.f, 0.f, 0.f, 0.2f, 8.f));
+    pixels[0].push_back(sample(3.f, 0.f, 0.f, 0.f, 0.3f, 9.f));
+    const DeepImagePtr src = makeRow(pixels);
+    DeepCompaction::Settings settings = allOff();
+    settings.maxSamples = 1;
+    const DeepImagePtr dst = compact(settings, src);
+
+    ASSERT_EQ(1u, dst->getSampleTable().getCount(0));
+    EXPECT_EQ(9.f, channelOf(*dst, "primId")[0]);
+}
+
+// Two samples of one object are one contributor: together they show 0.28, more than the 0.216 of the third.
+TEST(DeepCompactionTest, SamplesOfOneIdShowAsOneContributor)
+{
+    std::vector<CompactionPixel> pixels(1);
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.1f, 7.f));
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.2f, 7.f));
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.3f, 9.f));
+    const DeepImagePtr src = makeRow(pixels);
+    DeepCompaction::Settings settings = allOff();
+    settings.mergeDistance = 0.1f;
+    const DeepImagePtr dst = compact(settings, src);
+
+    ASSERT_EQ(1u, dst->getSampleTable().getCount(0));
+    EXPECT_EQ(7.f, channelOf(*dst, "primId")[0]);
 }
 
 TEST(DeepCompactionTest, PixelWithNoSamplesStaysEmpty)

@@ -8,7 +8,7 @@ import AovData;
 // view depth, two fragments may lie and still share a bin. aovs, lightGroups, ids, aovRays: what ShadeSurface's
 // aovOut holds for each of aovRays camera rays, in its layout. binAovs: the AOVs a bin carries, binAovFloats
 // floats after its binBase(), laid out as aovStart() does for one ray with binAovs as the mask, then three floats
-// per light group. closestAovs: the bits of those whose value a merged bin takes from its heavier contributor.
+// per light group. closestAovs: the bits of those whose value a merged bin takes from the contributor that shows most.
 // accumulate: nonzero for a batch whose slots are its pixels, where colorTotal holds each pixel's colour and a
 // later bounce's colorOut is added to it here. colorFloats: 3, or 0 when the bins keep no colour (opacity only).
 struct DeepBinsParams
@@ -65,19 +65,24 @@ static const uint kHeaderFloats = 3;
 static const uint kHeaderShown = 2;
 // A bin: the sums over its fragments of weight times depth, of weight, and of weight times the alpha the fragment
 // shows (its alpha times the transmittance of its sample's fragments in front of it); the tag of the last pixel
-// sample to add to it and the alpha that sample's own fragments in it have, composited over one another; then weight
-// times each premultiplied colour channel as shown, which an opacity-only frame leaves out (colorFloats is 0). Then
-// the AOVs: a weighted sum as shown for every one that is not in closestAovs, premultiplied by the fragment's alpha
-// unless it is a lighting AOV, which comes premultiplied like the colour; for those in closestAovs the value of the
-// fragment that showed most in the bin. Every sum is a share of the pixel, so bins add, whichever fragments they
-// hold, and the shares of all the bins add up to the pixel's flat colour.
-static const uint kBaseFloats = 5;
+// sample to add to it and the alpha that sample's own fragments in it have, composited over one another; the weighted
+// alpha its kept contributor shows; then weight times each premultiplied colour channel as shown, which an
+// opacity-only frame leaves out (colorFloats is 0). Then the AOVs: a weighted sum as shown for every one that is not
+// in closestAovs, premultiplied by the fragment's alpha unless it is a lighting AOV, which comes premultiplied like the
+// colour; for those in closestAovs the value of the kept contributor. Every sum is a share of the pixel, so bins add,
+// whichever fragments they hold, and the shares of all the bins add up to the pixel's flat colour.
+//
+// The kept contributor follows DeepCompaction::mergeIdShares(): the fragment or bin that shows more than the kept
+// contributor does takes over, the one already kept on a tie, and fragments with the same ids are one contributor,
+// whose shares add. Without ids every fragment has the same, so the kept share is the bin's alpha.
+static const uint kBaseFloats = 6;
 static const uint kZSum = 0;
 static const uint kWeightSum = 1;
 static const uint kAlpha = 2;
 static const uint kTag = 3;
 static const uint kSampleAlpha = 4;
-static const uint kColor = 5;
+static const uint kIdShare = 5;
+static const uint kColor = 6;
 
 uint binBase()
 {
@@ -176,7 +181,41 @@ void startAovs(uint at, uint pixel, float colourShare, float alphaShare)
     }
 }
 
-// heavier: the fragment covers more than the bin does, so the AOVs that keep one value take the fragment's.
+// Whether the bin at at holds the ids of the fragment of the camera ray at pixel, compared as the bits they are.
+bool fragmentHasIds(uint at, uint pixel)
+{
+    for (uint aov = kAovPrimId; aov <= kAovInstanceId; ++aov) {
+        if (aovWanted(params.binAovs, aov) && asuint(bins[at + binBase() + aovStart(params.binAovs, aov, 1)]) != asuint(aovOut[sourceOf(aov, pixel)]))
+            return false;
+    }
+    return true;
+}
+
+bool binsHaveSameIds(uint front, uint back)
+{
+    for (uint aov = kAovPrimId; aov <= kAovInstanceId; ++aov) {
+        const uint offset = binBase() + aovStart(params.binAovs, aov, 1);
+
+        if (aovWanted(params.binAovs, aov) && asuint(bins[front + offset]) != asuint(bins[back + offset]))
+            return false;
+    }
+    return true;
+}
+
+// Adds share, what a contributor shows, to the bin at at as DeepCompaction::mergeIdShares() does, and returns
+// whether the contributor takes over the values the bin keeps from one.
+bool mergeIdShare(uint at, float share, bool sameIds)
+{
+    const bool takesOver = share > bins[at + kIdShare];
+
+    if (sameIds)
+        bins[at + kIdShare] += share;
+    else if (takesOver)
+        bins[at + kIdShare] = share;
+    return takesOver;
+}
+
+// heavier: the fragment shows more than the bin's kept contributor, so the AOVs that keep one value take the fragment's.
 void addAovs(uint at, uint pixel, float colourShare, float alphaShare, bool heavier)
 {
     for (uint aov = 0; aov < 32; ++aov) {
@@ -275,6 +314,7 @@ void startBin(uint at, uint pixel, float z, float3 color, float alpha, float wei
     bins[at + kAlpha] = weight * alpha * shown;
     bins[at + kTag] = tag;
     bins[at + kSampleAlpha] = alpha;
+    bins[at + kIdShare] = weight * alpha * shown;
     setColour(at, weight * shown * color);
     startAovs(at, pixel, weight * shown, weight * alpha * shown);
 }
@@ -291,8 +331,9 @@ void mergeFragment(uint at, uint pixel, float z, float3 color, float alpha, floa
     }
 
     const float added = weight * alpha * shown;
+    const bool heavier = mergeIdShare(at, added, fragmentHasIds(at, pixel));
 
-    addAovs(at, pixel, weight * shown, added, added > bins[at + kAlpha]);
+    addAovs(at, pixel, weight * shown, added, heavier);
     bins[at + kZSum] += weight * z;
     bins[at + kWeightSum] += weight;
     addColour(at, color, weight * shown);
@@ -315,7 +356,9 @@ void mergeBins(uint front, uint back, float tag)
         bins[front + kTag] = tag;
         bins[front + kSampleAlpha] = bins[back + kSampleAlpha];
     }
-    mergeAovs(front, back, bins[back + kAlpha] > bins[front + kAlpha]);
+    const bool heavier = mergeIdShare(front, bins[back + kIdShare], binsHaveSameIds(front, back));
+
+    mergeAovs(front, back, heavier);
     bins[front + kZSum] += bins[back + kZSum];
     bins[front + kWeightSum] += bins[back + kWeightSum];
     if (params.colorFloats != 0) {

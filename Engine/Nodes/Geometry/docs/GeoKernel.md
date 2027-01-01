@@ -22,7 +22,7 @@ The snippet compiles when it changes, not on every frame. A compile error stops 
 
 A snippet is a list of statements in a C-like syntax, run once per element.
 
-- **Types:** `int`, `float`, `vector2`, `vector`, `vector4`, `matrix3`, `matrix` (4x4) and `string`, plus arrays of each, declared `float weights[]`.
+- **Types:** `int`, `float`, `vector2`, `vector`, `vector4`, `matrix3`, `matrix` (4x4) and `string`, plus arrays of each, declared `float weights[]`. A `dict` holds named values of mixed types. `dict()` is an empty one. Dicts take no operators and have no arrays.
 - **Statements:** declarations, `=` and the compound assignments, `++` and `--`, `if`/`else`, `for`, `foreach`, `while`, `do`/`while`, `break`, `continue`, `return` and `{ }` blocks.
 - **Functions:** a snippet can define its own at the top level, `float twice(float x) { return 2 * x; }`. Arguments are passed by reference unless declared `const`. Recursion is an error.
 - **Expressions:** the C operators with C precedence, and `?:`.
@@ -41,7 +41,7 @@ A snippet is a list of statements in a C-like syntax, run once per element.
 
 `@name` is the attribute `name` of the element being run. Reading an attribute that doesn't exist gives zero, and writing one creates it on the Run Over class.
 
-- **Type prefixes** set the type: `f@` float, `i@` int, `u@` vector2, `v@` vector, `p@` vector4, `s@` string, `3@` matrix3, `4@` matrix. Add `[]` for arrays, as in `f[]@weights`.
+- **Type prefixes** set the type: `f@` float, `i@` int, `u@` vector2, `v@` vector, `p@` vector4, `s@` string, `3@` matrix3, `4@` matrix, `d@` dict. Add `[]` for arrays, as in `f[]@weights`. Dict attributes have no arrays.
 - **Well-known names** without a prefix take their usual type:
   - vectors: `P`, `N`, `v`, `Cd`, `uv`, `up`, `accel`, `rest`, `force`, `scale`, `pivot`, `trans`, `center`, `w`;
   - vector4: `orient` and `rot`;
@@ -133,6 +133,11 @@ Integer, float, colour, checkbox and choice parameters are numbers.
   - conversions: `atoi`, `atof`, `itoa`.
 - **Arrays:**
   - `array`, `len`, `resize`, `push`, `append` and `set`.
+- **Dicts:**
+  - `keys(d)` gives the keys in sorted order, and `haskey(d, key)` is 1 when `d` holds `key`;
+  - `getint`, `getfloat`, `getstring`, `getvector` and `getdict` take `(d, key, default)` and give the default when the key is missing or holds another type. `getint` truncates a float, `getfloat` takes an int, and `getvector` takes an array of three numbers;
+  - `setkey(d, key, value)` gives a copy of `d` with `key` set to an int, float, string, vector or dict, as in `d@meta = setkey(d@meta, "done", 1);`. A vector is stored as an array of three numbers. Storing a NaN or infinite float fails the cook;
+  - a snippet that uses a dict runs on the CPU, and the node message says why.
 
 ## Noise functions
 

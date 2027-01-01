@@ -653,6 +653,25 @@ TEST(KernelGpuCodegenTest, UnsupportedBuiltinsNameThemselves)
     }
 }
 
+TEST(KernelGpuCodegenTest, ADictProgramRunsOnTheCpuAndSaysWhy)
+{
+    const struct {
+        const char* source;
+        const char* name;
+    } cases[] = {
+        { "d@meta = setkey(d@meta, \"k\", 1); @P.y += 1;", "@meta" },
+        { "@P.y += 1; i@n = getint(d@meta, \"k\", 0);", "@meta" },
+        { "dict d = setkey(dict(), \"k\", 2); @P.y += getint(d, \"k\", 0);", "dict" },
+    };
+    for (const auto& c : cases) {
+        const KernelGpuPlan plan = planFor(c.source);
+        EXPECT_FALSE(plan.runsOnGpu()) << c.source;
+        EXPECT_EQ(std::string(c.name), plan.cpuOnlyName) << c.source << ": " << plan.cpuOnlyReason;
+        EXPECT_NE(std::string::npos, plan.cpuOnlyReason.find("dict values have no GPU form")) << c.source << ": " << plan.cpuOnlyReason;
+        EXPECT_TRUE(plan.source.empty()) << c.source;
+    }
+}
+
 TEST(KernelGpuCodegenTest, ChannelValuesAndCountsBecomeUniforms)
 {
     const KernelGpuPlan plan = planFor("@P.x = ch(\"amp\") * @P.x + @numpt;");

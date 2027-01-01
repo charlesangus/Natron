@@ -50,6 +50,7 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/SchedulerEligibility.h"
 #include "Engine/ViewIdx.h"
+#include "Engine/ViewerInputLocks.h"
 #include "Engine/ViewerMarkers.h"
 #include "Engine/ViewerProcess.h"
 #include "Engine/ViewerVisualisers.h"
@@ -365,9 +366,9 @@ public:
 };
 
 class ViewerInstance
-    : public OutputEffectInstance
-{
-GCC_DIAG_SUGGEST_OVERRIDE_OFF
+    : public OutputEffectInstance,
+      public ViewerInputLocksI {
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
 GCC_DIAG_SUGGEST_OVERRIDE_ON
 
@@ -1029,25 +1030,20 @@ public:
 
     void getActiveInputs(int & a, int &b) const;
 
-    /**
-     * @brief The script name of the node the input is locked to, empty if it is not locked.
-     **/
-    std::string getLockedInput(int inputNb) const;
+    virtual int getLockableInputCount() const OVERRIDE FINAL;
+
+    virtual std::string getLockedInput(int inputNb) const OVERRIDE FINAL;
 
     /**
      * @brief The display name of the live-session user this viewer belongs to, empty for nobody.
      **/
     std::string getOwner() const;
 
-    /**
-     * @brief Also keeps the viewer's label and colour in step with its locks. Main thread only.
-     **/
-    void setLockedInput(int inputNb, const std::string& nodeName);
+    virtual void setLockedInput(int inputNb, const std::string& nodeName) OVERRIDE FINAL;
 
-    /**
-     * @brief Brings the node's lock lines and colour in line with the locks. Main thread only.
-     **/
-    void refreshLockDecoration();
+    virtual void refreshLockDecoration() OVERRIDE FINAL;
+
+    virtual bool getColourToSave(bool* hasColour, double* rgb) const OVERRIDE FINAL;
 
     /**
      * @brief The node whose image the 3D view shows behind the scene while it looks through a
@@ -1074,12 +1070,9 @@ public:
     NodePtr getPlateOverrideOwner() const WARN_UNUSED_RETURN;
 
     /**
-     * @brief While the lock colour is on the node, the colour the node has apart from it: returns
-     * true with *hasColour false when it has none. Returns false, leaving the outputs alone, when
-     * the node's colour is not the lock colour. Saving writes this so the lock grey is never
-     * stored as the node's own colour.
+     * @brief The slot itself: every input of the image Viewer is shown.
      **/
-    bool getColourToSave(bool* hasColour, double* rgb) const;
+    virtual int revealLockableInput(int slot) OVERRIDE FINAL;
 
     /**
      * @brief The data kind the A input delivers, as the graph resolves it, which decides whether

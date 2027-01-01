@@ -54,6 +54,7 @@
 #include "Engine/KnobShuffleMap.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Channel/Shuffle.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/TimeLine.h"
@@ -176,6 +177,43 @@ Param::checkIsEditable() const
     KnobIPtr knob = getLiveKnob();
 
     return knob && checkHolderIsEditable(knob->getHolder());
+}
+
+bool
+Param::checkIsNotDriven(int dimension) const
+{
+    KnobHelperPtr knob = std::dynamic_pointer_cast<KnobHelper>(getLiveKnob());
+    if (!knob || !knob->hasValueOverrides()) {
+        return true;
+    }
+    int nDims = knob->getDimension();
+    for (int i = 0; i < nDims; ++i) {
+        if (((dimension < 0) || (i == dimension)) && knob->getValueOverride(i)) {
+            PyErr_SetString(PyExc_RuntimeError, knob->getDrivenEditMessage(i).c_str());
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+QString
+Param::getCurveDriver(int dimension) const
+{
+    KnobIPtr knob = getLiveKnob();
+    if (!knob) {
+        return QString();
+    }
+    KnobHolder* holder = knob->getHolder();
+    AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+    CurveNetKnobDrivers* drivers = app ? app->getCurveNetKnobDrivers() : NULL;
+    NodePtr driver = drivers ? drivers->getDriver(*knob, dimension) : NodePtr();
+    if (!driver) {
+        return QString();
+    }
+
+    return QString::fromUtf8(driver->getFullyQualifiedName().c_str());
 }
 
 Param::~Param()
@@ -831,7 +869,7 @@ void
 AnimatedParam::deleteValueAtTime(double time,
                                  int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -848,7 +886,7 @@ AnimatedParam::deleteValueAtTime(double time,
 void
 AnimatedParam::removeAnimation(int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -903,7 +941,7 @@ AnimatedParam::setInterpolationAtTime(double time,
                                       KeyframeTypeEnum interpolation,
                                       int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return false;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -974,7 +1012,7 @@ AnimatedParam::setKeyTangents(double time,
                               double rightWeight,
                               int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return;
     }
     // Not recorded for undo, but refused like every other write while a job reads the knob.
@@ -1043,7 +1081,7 @@ AnimatedParam::setExpression(const QString& expr,
                              bool hasRetVariable,
                              int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return false;
     }
     KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
@@ -1323,7 +1361,7 @@ Int3DParam::get(double frame) const
 void
 IntParam::set(int x)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(0)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1340,7 +1378,7 @@ void
 Int2DParam::set(int x,
                 int y)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1361,7 +1399,7 @@ Int3DParam::set(int x,
                 int y,
                 int z)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1383,7 +1421,7 @@ void
 IntParam::set(int x,
               double frame)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(0)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1401,7 +1439,7 @@ Int2DParam::set(int x,
                 int y,
                 double frame)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1420,7 +1458,7 @@ Int3DParam::set(int x,
                 int z,
                 double frame)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1447,7 +1485,7 @@ void
 IntParam::setValue(int value,
                    int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1476,7 +1514,7 @@ IntParam::setValueAtTime(int value,
                          double time,
                          int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1736,7 +1774,7 @@ Double3DParam::get(double frame) const
 void
 DoubleParam::set(double x)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(0)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1753,7 +1791,7 @@ void
 Double2DParam::set(double x,
                    double y)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1772,7 +1810,7 @@ Double3DParam::set(double x,
                    double y,
                    double z)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1790,7 +1828,7 @@ void
 DoubleParam::set(double x,
                  double frame)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(0)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1808,7 +1846,7 @@ Double2DParam::set(double x,
                    double y,
                    double frame)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1856,7 +1894,7 @@ Double3DParam::set(double x,
                    double z,
                    double frame)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1884,7 +1922,7 @@ void
 DoubleParam::setValue(double value,
                       int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -1913,7 +1951,7 @@ DoubleParam::setValueAtTime(double value,
                             double time,
                             int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2126,7 +2164,7 @@ ColorParam::set(double r,
                 double b,
                 double a)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2153,7 +2191,7 @@ ColorParam::set(double r,
                 double a,
                 double frame)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2188,7 +2226,7 @@ void
 ColorParam::setValue(double value,
                      int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2217,7 +2255,7 @@ ColorParam::setValueAtTime(double value,
                            double time,
                            int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(dimension)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2414,7 +2452,7 @@ ChoiceParam::get(double frame) const
 void
 ChoiceParam::set(int x)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2431,7 +2469,7 @@ void
 ChoiceParam::set(int x,
                  double frame)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2447,7 +2485,7 @@ ChoiceParam::set(int x,
 void
 ChoiceParam::set(const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2475,7 +2513,7 @@ ChoiceParam::getValue() const
 void
 ChoiceParam::setValue(int value)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2491,7 +2529,7 @@ ChoiceParam::setValue(int value)
 void
 ChoiceParam::setValue(const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2514,7 +2552,7 @@ void
 ChoiceParam::setValueAtTime(int value,
                             double time)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2716,7 +2754,7 @@ BooleanParam::get(double frame) const
 void
 BooleanParam::set(bool x)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2734,7 +2772,7 @@ void
 BooleanParam::set(bool x,
                   double frame)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2762,7 +2800,7 @@ BooleanParam::getValue() const
 void
 BooleanParam::setValue(bool value)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {
@@ -2791,7 +2829,7 @@ void
 BooleanParam::setValueAtTime(bool value,
                              double time)
 {
-    if (!checkIsEditable()) {
+    if (!checkIsEditable() || !checkIsNotDriven(-1)) {
         return;
     }
     if (!recordEdit(getInternalKnob())) {

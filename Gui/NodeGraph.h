@@ -350,6 +350,13 @@ public:
     void pipeViewerInput(const NodeGuiPtr& viewerGui, int inputNB, const NodeGuiPtr& source, bool isASide);
 
     /**
+     * @brief In a curve network holding a Curve Viewer node, shows input inputNB of it, connecting
+     * the node the input is locked to, or else the single selected curve node, to that input
+     * first. False, doing nothing, anywhere else.
+     **/
+    bool showCurveViewerInput(int inputNB);
+
+    /**
      * @brief Pipes the input from the node it is locked to and shows it on the given side. A lock
      * whose node can no longer be found is cleared.
      * @returns True if the input was recalled, false if the input is not locked.
@@ -372,6 +379,9 @@ public:
     void lockViewerInputToSelection(int inputNB);
 
     void unlockViewerInput(int inputNB);
+
+    // Whether the graph shows the inside of a network builder, whose nodes connect port to port.
+    bool isPortGraph() const;
 
     /**
      * @brief Given the node, it tries to move it to the ideal position
@@ -862,9 +872,6 @@ private:
     void dropPickedUpArrow();
 
     bool handlePickUpPress(QMouseEvent* e);
-
-    // Whether the graph shows the inside of a network builder, whose nodes connect port to port.
-    bool isPortGraph() const;
 
     /**
      * @brief The port of a port node nearest viewportPos, within the reach a connector has. For an

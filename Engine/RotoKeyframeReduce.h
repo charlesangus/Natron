@@ -54,6 +54,27 @@ std::vector<RotoReducedItem> reduceRotoKeyframes(const RotoCurveContextPtr& cont
                                                  double tolerance,
                                                  UndoCommandPtr* undo = 0);
 
+enum class RotoReduceTarget {
+    // The keys of the items themselves.
+    eShapeKeys,
+    // The keys of the items' follow layers, for the items that have one; the others' own keys.
+    eFollowLayer,
+};
+
+/**
+ * @brief reduceRotoKeyframes() on the keys target says. On a follow layer only the layer's keys go,
+ * each frame's from all of its curves at once, and tolerance holds the shape as it shows with its
+ * layer on: its own keys plus the layer, whether the layer is on or not. The item's own keys are
+ * left as they are.
+ **/
+std::vector<RotoReducedItem> reduceRotoKeyframes(const RotoCurveContextPtr& context,
+                                                 const std::list<RotoDrawableItemPtr>& items,
+                                                 int first,
+                                                 int last,
+                                                 double tolerance,
+                                                 RotoReduceTarget target,
+                                                 UndoCommandPtr* undo = 0);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_RotoKeyframeReduce_h

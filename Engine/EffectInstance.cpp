@@ -7402,7 +7402,8 @@ EffectInstance::getComponentsNeededDefault(double time, ViewIdx view,
         }
 
         std::list<ImageLayerDesc> readLayers;
-        if (getInputLayersRead(i, time, view, &readLayers)) {
+        const bool declaresLayersRead = getInputLayersRead(i, time, view, &readLayers);
+        if (declaresLayersRead) {
             inputPlanes = readLayers;
         } else {
             std::list<ImageLayerDesc> metadataPlanes;
@@ -7433,7 +7434,12 @@ EffectInstance::getComponentsNeededDefault(double time, ViewIdx view,
             }
         }
 
+        // A produced plane is read from an input only to be edited there, so an input that lacks
+        // it cannot supply it, and asking would fetch that input a second time outside the plan.
         for (std::list<ImageLayerDesc>::const_iterator it = producedPlanes.begin(); it != producedPlanes.end(); ++it) {
+            if (ImageLayerDesc::findEquivalentLayer(*it, upstreamAvailableLayers.begin(), upstreamAvailableLayers.end()) == upstreamAvailableLayers.end()) {
+                continue;
+            }
             if (ImageLayerDesc::findEquivalentLayer(*it, inputPlanes.begin(), inputPlanes.end()) == inputPlanes.end()) {
                 inputPlanes.push_back(*it);
             }

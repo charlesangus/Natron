@@ -272,6 +272,16 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
 
         KnobHelper::restoreLinkGroups(allNodes, false, _publicInterface->getKnobs());
 
+        // The project's own nodes stored their links once every node existed.
+        NodesList groupedNodes;
+        const NodeCollection* const projectCollection = _publicInterface;
+        for (NodesList::iterator n = allNodes.begin(); n != allNodes.end(); ++n) {
+            if ((*n)->getGroup().get() != projectCollection) {
+                groupedNodes.push_back(*n);
+            }
+        }
+        KnobHelper::refreshReadDependencies(groupedNodes, false);
+
         // An expression naming a node restored after its own knob was set aside as invalid; with
         // the whole tree restored, what is still invalid refers to something the file lacks.
         _publicInterface->getApp()->recheckInvalidExpressions();

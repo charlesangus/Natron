@@ -50,21 +50,22 @@
 #include "Engine/Utils.h" // convertFromPlainText
 
 #include "Gui/AnimatedCheckBox.h"
-#include "Gui/NodeSettingsPanel.h"
 #include "Gui/Button.h"
-#include "Gui/ComboBox.h"
-#include "Gui/GuiApplicationManager.h"
-#include "Gui/Label.h"
-#include "Gui/GuiDefines.h"
-#include "Gui/KnobGuiValue.h"
-#include "Gui/KnobGuiChoice.h"
-#include "Gui/TableModelView.h"
-#include "Gui/NodeGui.h"
-#include "Gui/NodeGraph.h"
 #include "Gui/ClickableLabel.h"
-#include "Gui/SpinBox.h"
-#include "Gui/GuiAppInstance.h"
+#include "Gui/ComboBox.h"
 #include "Gui/Gui.h"
+#include "Gui/GuiAppInstance.h"
+#include "Gui/GuiApplicationManager.h"
+#include "Gui/GuiDefines.h"
+#include "Gui/KnobGui.h"
+#include "Gui/KnobGuiChoice.h"
+#include "Gui/KnobGuiValue.h"
+#include "Gui/Label.h"
+#include "Gui/NodeGraph.h"
+#include "Gui/NodeGui.h"
+#include "Gui/NodeSettingsPanel.h"
+#include "Gui/SpinBox.h"
+#include "Gui/TableModelView.h"
 
 #define NUM_COLS 8
 
@@ -166,6 +167,12 @@ TrackerTableItemDelegate::paint(QPainter * painter,
     QBrush brush;
     if (option.state & QStyle::State_Selected) {
         brush = option.palette.highlight();
+    } else if (knob && (dim != -1) && KnobGui::isDimensionDriven(knob, dim)) {
+        double r, g, b;
+        appPTR->getCurrentSettings()->getDrivenColor(&r, &g, &b);
+        QColor col;
+        col.setRgbF(r, g, b);
+        brush = col;
     } else if (level == eAnimationLevelInterpolatedValue) {
         double r, g, b;
         appPTR->getCurrentSettings()->getInterpolatedColor(&r, &g, &b);
@@ -673,6 +680,12 @@ TrackerPanelPrivate::makeTrackRowItems(const TrackMarker& marker,
 
     //Center X
     KnobDoublePtr center = marker.getCenterKnob();
+    // A cell of a driven dimension is painted in the driven colour.
+    for (const KnobDoublePtr& drivable : { center, marker.getOffsetKnob() }) {
+        if (const std::shared_ptr<KnobSignalSlotHandler> handler = drivable ? drivable->getSignalSlotHandler() : std::shared_ptr<KnobSignalSlotHandler>()) {
+            QObject::connect(handler.get(), SIGNAL(valueOverrideChanged(int)), _publicInterface, SLOT(onDrivenStateChanged()), Qt::UniqueConnection);
+        }
+    }
     {
         ItemData d;
         TableItem* newItem = new TableItem;
@@ -860,6 +873,12 @@ TrackerPanel::removeMarker(const TrackMarkerPtr & marker)
     if (row != -1) {
         removeRow(row);
     }
+}
+
+void
+TrackerPanel::onDrivenStateChanged()
+{
+    _imp->view->viewport()->update();
 }
 
 TrackerContextPtr

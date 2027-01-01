@@ -315,8 +315,13 @@ struct Request {
     int overscanRight = 0;
     int overscanTop = 0;
     // Whether someone waits to see the render, as a viewer does: Natron Utility then keeps its GPU submissions
-    // short rather than sized for throughput.
+    // short rather than sized for throughput, and no bound on a silent or stalled delegate ends the render, which
+    // the one watching cancels.
     bool interactive = false;
+    // For an interactive request, called on the caller's thread while the render runs: with a warning once the
+    // machine is low on memory, with an empty one once it is not, and at the render's first check either way. A
+    // request that is not interactive fails instead, on any delegate.
+    std::function<void(const std::string& warning)> memoryWarning;
     // Whether the caller takes a frame the delegate has not finished and asks again for the rest, as the viewer
     // does for the frame on screen: Natron Utility then returns after the next pass it shows, Cycles once its sample
     // count passes the count last returned, and MoonRay once its count does or a new image arrives, rather than at
@@ -644,8 +649,12 @@ void setRenderStatsForTests(const std::string& renderer,
                             const PXR_NS::VtDictionary& stats);
 
 // For tests: every render through hdMoonray reads its session as one whose engine never comes
-// ready, whatever the session does. Either this or the one below holds at a time.
+// ready, whatever the session does. One of this and the two below holds at a time.
 void setMoonRayEngineNeverReadyForTests(bool neverReady);
+
+// For tests: every render through hdMoonray reads its session as connected and never sending a
+// frame, past its engine and not loading its scene.
+void setMoonRaySessionSilentForTests(bool silent);
 
 // For tests: every render through hdMoonray reads its session as one whose engine came ready and
 // whose render process never ends loading the scene sent to it.
@@ -656,6 +665,7 @@ void setMoonRaySceneLoadingForTests(bool loading);
  * and fails with an error naming the delegate and the stall, and the delegate's log paths are
  * logged. Progress is anything new the delegate reports: its stats, its convergence, a pass drawn
  * or a buffer converging, so a slow render that keeps moving is never failed for taking long.
+ * Interactive renders, and MoonRay sessions loading their scene, are not watched.
  * Zero turns the watch off. 120 s unless NATRON_RENDER_NO_PROGRESS_S says otherwise.
  **/
 void setNoProgressLimit(std::chrono::milliseconds limit);
@@ -767,8 +777,8 @@ std::uint64_t getEngineRenderCount();
  **/
 void setStormSubSampleHook(const std::function<void(std::size_t)>& hook);
 
-// How many times, in this process, the stall check of a MoonRay render, USDRender's or a
-// progressive one, read its session's progress once it had shown a frame: the session is connected,
+// How many times, in this process, the stall check of a non-interactive MoonRay render read its
+// session's progress once it had shown a frame: the session is connected,
 // its render process is rendering, and a silence from then on is held to the mid-render bound.
 std::uint64_t getMoonRayProgressReads();
 
@@ -919,8 +929,6 @@ public:
         std::uint64_t engines = 0;
         // Of those, the ones made again for that bound alone, which no edit asked for.
         std::uint64_t unseenRemakes = 0;
-        // Of those, the ones made again because a MoonRay session's progress held still.
-        std::uint64_t stallRemakes = 0;
         // Of those, the ones made again because a Cycles frame converged on less than was asked.
         std::uint64_t mismatchRemakes = 0;
         std::uint64_t frames = 0;

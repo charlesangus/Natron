@@ -61,6 +61,12 @@ std::string setUp(const std::string& applicationDirPath);
  * holding the standard output and error it inherited. Returns how many had to be signalled.
  **/
 int endRenderProcesses(int timeoutMs);
+
+/**
+ * @brief Sends SIGTERM to the process group of every execComp render process of this process, at
+ * once, without waiting for them. Returns how many were signalled.
+ **/
+int terminateRenderProcesses();
 } // namespace MoonRayRuntime
 
 NATRON_NAMESPACE_EXIT

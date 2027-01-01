@@ -614,6 +614,10 @@ private:
     // Shows warning, or clears the node's message when it is empty.
     void showWarning(const std::string& warning);
 
+    // Shows a viewer render's low-memory warning, or, when it is empty, clears the one shown if no
+    // other message has replaced it since.
+    void showMemoryWarning(const std::string& warning);
+
     bool progressive() const;
 
     /**
@@ -759,6 +763,9 @@ private:
     std::mutex _renderSetupsMutex;
     // Under _renderSetupsMutex: the setups read last, most recently used first.
     std::list<KeptRenderSetup> _renderSetups;
+    std::mutex _memoryWarningMutex;
+    // Under _memoryWarningMutex: the low-memory warning last shown, empty if none is.
+    std::string _memoryWarning;
     mutable std::mutex _refinementMutex;
     // Under _refinementMutex: the counts refinementProgress() gives, the refine key whose engine
     // losses are counted, and the engine-loss warning with the render hash it stands for.

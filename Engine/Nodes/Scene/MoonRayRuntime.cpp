@@ -310,6 +310,19 @@ endRenderProcesses(int timeoutMs)
 
     return stopped;
 }
+
+int
+terminateRenderProcesses()
+{
+    int signalled = 0;
+    for (pid_t pid : runningRenderProcesses()) {
+        if (signalRenderProcessGroup(pid, SIGTERM)) {
+            ++signalled;
+        }
+    }
+
+    return signalled;
+}
 } // namespace MoonRayRuntime
 
 NATRON_NAMESPACE_EXIT

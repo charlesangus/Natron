@@ -110,6 +110,7 @@
 #endif
 
 #include "Engine/DeepCompaction.h"
+#include "Engine/MemoryGuard.h"
 #include "Engine/Nodes/Keyer/CryptomatteSupport.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -122,6 +123,7 @@
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
 #include "Engine/Nodes/Scene/MoonRayStall.h"
 #include "Engine/Nodes/Scene/MoonRayVolumeFields.h"
@@ -1054,7 +1056,9 @@ public:
         Armed(ProgressWatch* watch,
               const std::string& renderer,
               const std::string& rendererName,
-              RenderCancel* cancel)
+              RenderCancel* cancel,
+              bool interactive = false,
+              const std::function<void(const std::string&)>& memoryWarning = std::function<void(const std::string&)>())
             : _watch(watch)
         {
             if (_watch) {
@@ -1062,6 +1066,9 @@ public:
                 _watch->_renderer = renderer;
                 _watch->_rendererName = rendererName;
                 _watch->_cancel = cancel;
+                _watch->_interactive = interactive;
+                _watch->_memoryWarning = memoryWarning;
+                _watch->_memoryReported = false;
                 _watch->_last = Clock::now();
                 ++_watch->_armed;
             }
@@ -1073,6 +1080,7 @@ public:
                 const std::lock_guard<std::mutex> l(_watch->_mutex);
                 --_watch->_armed;
                 _watch->_cancel = nullptr;
+                _watch->_memoryWarning = std::function<void(const std::string&)>();
             }
         }
 
@@ -1134,7 +1142,7 @@ public:
         std::chrono::milliseconds stalled(0);
         {
             const std::lock_guard<std::mutex> l(_mutex);
-            if (_fired || (limit.count() <= 0) || (_armed <= 0) || (_suspended > 0)) {
+            if (_fired || _interactive || (limit.count() <= 0) || (_armed <= 0) || (_suspended > 0)) {
                 return std::string();
             }
             const Clock::time_point now = Clock::now();
@@ -1173,6 +1181,67 @@ public:
         return failure;
     }
 
+    /**
+     * Empty unless the machine is low on memory while a render is armed. A render nobody watches
+     * is then stopped, its render processes terminated, and the failure returned; a viewer's only
+     * has its warning reported, and cleared once the machine recovers.
+     **/
+    std::string guardMemory()
+    {
+        {
+            const std::lock_guard<std::mutex> l(_mutex);
+            if (_fired || (_armed <= 0)) {
+                return std::string();
+            }
+        }
+        MemoryGuard::Rule rule;
+        const bool low = MemoryGuard::Machine::instance().poll(Clock::now(), &rule);
+        RenderCancel* cancel = nullptr;
+        std::string renderer;
+        std::string name;
+        std::function<void(const std::string&)> warn;
+        {
+            const std::lock_guard<std::mutex> l(_mutex);
+            if (_fired || (_armed <= 0)) {
+                return std::string();
+            }
+            renderer = _renderer;
+            name = _rendererName.empty() ? _renderer : _rendererName;
+            if (_interactive) {
+                if (_memoryWarning && (!_memoryReported || (low != _memoryWarned))) {
+                    _memoryReported = true;
+                    _memoryWarned = low;
+                    warn = _memoryWarning;
+                }
+            } else if (low) {
+                _fired = true;
+                cancel = _cancel;
+            } else {
+                return std::string();
+            }
+        }
+        if (warn) {
+            warn(low ? MemoryGuard::warningText(name, rule) : std::string());
+
+            return std::string();
+        }
+        if (!low) {
+            return std::string();
+        }
+        const std::string failure = MemoryGuard::abortError(name, rule);
+        qWarning("%s", failure.c_str());
+        if (cancel) {
+            cancel->request();
+        }
+        // A process thrashing in swap can take far longer to answer the cancel than the machine
+        // has left.
+        if (MoonRayAovs::isMoonRay(renderer)) {
+            (void)MoonRayRuntime::terminateRenderProcesses();
+        }
+
+        return failure;
+    }
+
     bool fired() const
     {
         const std::lock_guard<std::mutex> l(_mutex);
@@ -1186,6 +1255,10 @@ private:
     std::string _rendererName;
     std::string _status;
     RenderCancel* _cancel = nullptr;
+    bool _interactive = false;
+    std::function<void(const std::string&)> _memoryWarning;
+    bool _memoryReported = false;
+    bool _memoryWarned = false;
     bool _fired = false;
     int _armed = 0;
     int _suspended = 0;
@@ -2250,6 +2323,9 @@ public:
             }
             if (stall.empty()) {
                 stall = watch.fireIfStalled(noProgressLimit());
+            }
+            if (stall.empty()) {
+                stall = watch.guardMemory();
             }
         }
         const std::string failure = stall.empty() ? finished.get() : stall;
@@ -4062,7 +4138,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         }
         const std::size_t subSampleCount = std::max<std::size_t>(subSamples.size(), 1);
         std::optional<ProgressWatch::Armed> watched;
-        watched.emplace(_watch, renderer, entry.rendererName, cancel);
+        watched.emplace(_watch, renderer, entry.rendererName, cancel, request.interactive, request.memoryWarning);
         for (std::size_t s = 0; s < subSampleCount; ++s) {
             if (cancel && cancel->requested()) {
                 break;
@@ -4167,8 +4243,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         std::string sessionFailure;
         std::string firstMismatch = continuing ? entry.partialMismatch : std::string();
         bool cancelled = false;
-        // MoonRay shows no restart for kRestartUnseen to catch, nor a session that went silent.
-        const bool watchStall = MoonRayAovs::isMoonRay(renderer);
+        // MoonRay shows no restart for kRestartUnseen to catch, nor a session that went silent. A
+        // viewer's render is left to its user to cancel: a heavy scene may hold still for longer
+        // than any bound, and nobody is waiting on a batch that a hang would block.
+        const bool watchStall = MoonRayAovs::isMoonRay(renderer) && !request.interactive;
         // Natron Utility converges on its own thread and says so as it does; the others are polled.
         const bool waitsForConverged = (renderer == kRenderDelegateUtilityId);
         // A pass counts as shown only if it is of a frame begun since this render started, or, going on with a
@@ -4208,7 +4286,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         bool passRan = false;
         {
             std::unique_ptr<RenderCancel::Attachment> attachment(new RenderCancel::Attachment(cancel, engine));
-            const ProgressWatch::Armed watched(_watch, renderer, entry.rendererName, cancel);
+            const ProgressWatch::Armed watched(_watch, renderer, entry.rendererName, cancel, request.interactive, request.memoryWarning);
             VtDictionary reportedProgress;
             bool reportedConverged = false;
             bool reported = false;
@@ -4216,6 +4294,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                                         bool converged) {
                 if (!_watch) {
                     return;
+                }
+                // The render process sends nothing while it decodes the scene, for as long as the
+                // scene is heavy, so that wait is never taken for a stall.
+                if (moonRay && !moonRayProgressed(stats) && ProgressStall::annotated(stats, kMoonRayLoadingScene)) {
+                    _watch->progressed();
                 }
                 VtDictionary progress = progressStatsOf(stats);
                 if (reported && (converged == reportedConverged) && (progress == reportedProgress)) {
@@ -6533,6 +6616,12 @@ setMoonRayEngineNeverReadyForTests(bool neverReady)
 }
 
 void
+setMoonRaySessionSilentForTests(bool silent)
+{
+    gMoonRayStuckStatus = silent ? "Connected" : nullptr;
+}
+
+void
 setMoonRaySceneLoadingForTests(bool loading)
 {
     gMoonRayStuckStatus = loading ? kMoonRayLoadingScene : nullptr;
@@ -7679,14 +7768,9 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
     bool engineRendered = false;
     Clock::time_point restartTime = Clock::now();
     Clock::time_point stallSince = restartTime;
-    // A MoonRay session whose progress holds still is made again once; until an edit, or the
-    // render's end, a second silence fails it.
-    RemakeOnceStall sessionStall;
     // A Cycles engine whose converged frame left out what was asked is made again once; until an
     // edit, or a frame that passes, a second such frame fails the render.
     bool mismatchRemade = false;
-    // What the stalled session logged, which its engine's dropping drops with its log.
-    std::vector<MoonRayAovs::Notice> stalledNotices;
     bool done = false;
     bool needRestart = true;
     // The engine is being made again for the same render: the frame shown stays until the new one.
@@ -7697,7 +7781,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
     while (!quit) {
         if (parkPoint(lock)) {
             done = false;
-            sessionStall.reset();
             continue;
         }
         if (gpuReleaseAsked || lostGpuReleaseAsked) {
@@ -7730,9 +7813,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     }
                 }
                 failedRenderer.clear();
-                sessionStall.clearRemake();
                 mismatchRemade = false;
-                stalledNotices.clear();
             }
             if (renderer != failedRenderer) {
                 status.error.clear();
@@ -7929,7 +8010,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             lock.lock();
             stallSince = Clock::now();
-            sessionStall.reset();
             continue;
         }
 
@@ -7945,9 +8025,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             pending = false;
             needRestart = true;
-            sessionStall.clearRemake();
             mismatchRemade = false;
-            stalledNotices.clear();
         }
         if (needRestart) {
             needRestart = false;
@@ -7956,7 +8034,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             status.converged = false;
             restartTime = Clock::now();
             stallSince = restartTime;
-            sessionStall.reset();
             firstPass = true;
             restartWatch.restart(engineFresh || !RestartWatch::watches(engineRenderer));
             engineFresh = false;
@@ -8232,27 +8309,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 continue;
             }
         }
-        if (!converged && MoonRayAovs::isMoonRay(engineRenderer)) {
-            const StallVerdict verdict = sessionStall.read(stats, now);
-            if (sessionStall.framed()) {
-                ++gMoonRayProgressReads;
-            }
-            if (verdict == StallVerdict::Fail) {
-                fail(lock, workingRenderer, sessionStall.failure(loggedErrorsOf(stalledNotices, log.get())), workingEdits);
-                continue;
-            }
-            if (verdict == StallVerdict::Remake) {
-                stalledNotices = log ? log->notices() : std::vector<MoonRayAovs::Notice>();
-                const bool lit = headlit;
-                lock.unlock();
-                dropEngine();
-                lock.lock();
-                carriedHeadlight = lit;
-                ++status.stallRemakes;
-                keepFrame = true;
-                continue;
-            }
-        }
         const bool changed = (samples != lastSamples) || (converged != lastConverged) || (progress != lastProgress);
         if (samples != lastSamples) {
             stallSince = now;
@@ -8380,9 +8436,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         done = finished && publish;
         if (done) {
-            sessionStall.clearRemake();
             mismatchRemade = false;
-            stalledNotices.clear();
         }
         status.converged = done;
         if (publish && listener) {

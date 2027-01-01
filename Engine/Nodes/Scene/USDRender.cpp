@@ -3387,6 +3387,7 @@ USDRender::render(const RenderActionArgs& args)
     };
     request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
+    request.memoryWarning = [this](const std::string& warning) { showMemoryWarning(warning); };
     const AbortableRenderInfoPtr refinement = getRefinementInfo();
     const U64 renderHash = getRenderHash();
     const bool tracer = (request.renderer == kRenderDelegateCyclesId) || MoonRayAovs::isMoonRay(request.renderer);
@@ -3686,6 +3687,7 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
     };
     request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
+    request.memoryWarning = [this](const std::string& warning) { showMemoryWarning(warning); };
     request.threads = appPTR->getStableNCPUsForEffect();
 
     HydraRender::Result result;
@@ -4052,6 +4054,27 @@ USDRender::showWarning(const std::string& warning)
     }
 }
 
+void
+USDRender::showMemoryWarning(const std::string& warning)
+{
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(_memoryWarningMutex);
+    if (warning.empty()) {
+        if (!_memoryWarning.empty()) {
+            (void)node->clearPersistentMessageIfEquals(_memoryWarning);
+            _memoryWarning.clear();
+        }
+    } else {
+        // Posted again at each render's check, as the render's own messages replace it between
+        // renders; the same text posted twice changes nothing.
+        node->setPersistentMessage(eMessageTypeWarning, warning);
+        _memoryWarning = warning;
+    }
+}
+
 std::optional<OpKind>
 USDRender::opKind() const
 {
@@ -4183,6 +4206,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     if (setup.request.renderer == kRenderDelegateUtilityId) {
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
+        setup.request.memoryWarning = [this](const std::string& warning) { showMemoryWarning(warning); };
         if (refines(args.refinement)) {
             setup.request.refine = setup.request.interactive;
             setup.request.hold = refinementPaused();

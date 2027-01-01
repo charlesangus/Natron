@@ -4072,10 +4072,10 @@ Node::areAllProcessingThreadsQuit() const
     //If this effect has a RenderEngine, make sure it is finished
     OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
 
-    if (isOutput) {
-        if ( isOutput->getRenderEngine()->hasThreadsAlive() ) {
-            return false;
-        }
+    // A node whose load threw before its data was initialized has no engine.
+    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    if (engine && engine->hasThreadsAlive()) {
+        return false;
     }
 
     TrackerContextPtr trackerContext = getTrackerContext();
@@ -4114,8 +4114,9 @@ Node::quitAnyProcessing_non_blocking()
     //If this effect has a RenderEngine, make sure it is finished
     OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
 
-    if (isOutput) {
-        isOutput->getRenderEngine()->quitEngine(true);
+    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    if (engine) {
+        engine->quitEngine(true);
     }
 
     //Returns when the preview is done computign
@@ -4135,7 +4136,9 @@ Node::quitAnyProcessing_non_blocking()
             rotoPaint->abortObjectSelectEncoding(false);
         }
         NodesList rotopaintNodes;
-        getRotoContext()->getRotoPaintTreeNodes(&rotopaintNodes);
+        if (RotoContextPtr roto = getRotoContext()) {
+            roto->getRotoPaintTreeNodes(&rotopaintNodes);
+        }
         for (NodesList::iterator it = rotopaintNodes.begin(); it != rotopaintNodes.end(); ++it) {
             (*it)->quitAnyProcessing_non_blocking();
         }
@@ -4169,9 +4172,8 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
     //If this effect has a RenderEngine, make sure it is finished
     OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
 
-    if (isOutput) {
-        RenderEnginePtr engine = isOutput->getRenderEngine();
-        assert(engine);
+    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    if (engine) {
         engine->quitEngine(allowThreadsToRestart);
         engine->waitForEngineToQuit_enforce_blocking();
     }
@@ -4193,7 +4195,9 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
             rotoPaint->abortObjectSelectEncoding(true);
         }
         NodesList rotopaintNodes;
-        getRotoContext()->getRotoPaintTreeNodes(&rotopaintNodes);
+        if (RotoContextPtr roto = getRotoContext()) {
+            roto->getRotoPaintTreeNodes(&rotopaintNodes);
+        }
         for (NodesList::iterator it = rotopaintNodes.begin(); it != rotopaintNodes.end(); ++it) {
             (*it)->quitAnyProcessing_blocking(allowThreadsToRestart);
         }
@@ -4205,8 +4209,9 @@ Node::abortAnyProcessing_non_blocking()
 {
     OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( getEffectInstance().get() );
 
-    if (isOutput) {
-        isOutput->getRenderEngine()->abortRenderingNoRestart();
+    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    if (engine) {
+        engine->abortRenderingNoRestart();
     }
 
     TrackerContextPtr trackerContext = getTrackerContext();
@@ -6865,11 +6870,14 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     clearLastRenderedImage();
 
     // A node destroyed without a prior delete, as a graph op or a script does, must still give up
-    // its group's slot unless the group is going too.
-    if (parentCol && (!beingDestroyed || destroyLeavesGraphRunning())) {
-        parentCol->notifyNodeDeactivated( shared_from_this() );
-    } else if (parentCol) {
-        parentCol->notifyNodeDestroying(this);
+    // its group's slot unless the group is going too. A node whose load threw before announcing it
+    // never had one.
+    if (parentCol && !_imp->activationPending) {
+        if (!beingDestroyed || destroyLeavesGraphRunning()) {
+            parentCol->notifyNodeDeactivated(shared_from_this());
+        } else {
+            parentCol->notifyNodeDestroying(this);
+        }
     }
 
     if (hideGui && !beingDestroyed) {

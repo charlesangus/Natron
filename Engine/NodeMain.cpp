@@ -73,6 +73,7 @@ Node::load(const CreateNodeArgs& args)
 
     ///cannot load twice
     assert(!_imp->effect);
+    _imp->activationPending = true;
     _imp->isPartOfProject = !args.getProperty<bool>(kCreateNodeArgsPropOutOfProject);
 
     NodeCollectionPtr group = getGroup();
@@ -207,6 +208,7 @@ Node::load(const CreateNodeArgs& args)
     if (group) {
         group->notifyNodeActivated(thisShared);
     }
+    _imp->activationPending = false;
 
     if (!serialization) {
         computeHash();
@@ -681,8 +683,9 @@ Node::doDestroyNodeInternalEnd(bool autoReconnect)
 
     ///Quit any rendering
     OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
-    if (isOutput) {
-        isOutput->getRenderEngine()->quitEngine(true);
+    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    if (engine) {
+        engine->quitEngine(true);
     }
 
     ///Remove all images in the cache associated to this node

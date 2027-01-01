@@ -287,6 +287,7 @@ public:
         , nativeOverlays()
         , transformInteracts()
         , nodeCreated(false)
+        , activationPending(false)
         , wasCreatedSilently(false)
         , paintStroke()
         , pluginsPropMutex()
@@ -675,6 +676,8 @@ public:
     std::list<HostOverlayKnobsPtr> nativeOverlays;
     std::list<TransformInteractWeakKnobs> transformInteracts;
     bool nodeCreated;
+    // Set while load() has not yet announced the node to its group, which then does not track it.
+    bool activationPending;
     bool wasCreatedSilently;
     RotoDrawableItemWPtr paintStroke;
 

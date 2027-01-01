@@ -205,11 +205,11 @@ bool finite3(float3 v)
     return !any(isnan(v)) && !any(isinf(v));
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void utilityVolumeMarch(uint3 tid : SV_DispatchThreadID)
+// Unlit, a ray takes only its medium's absorption and emission: it samples no light and queues no shadow ray, so
+// the shadow slots, lights and shadow grids go unread.
+[ForceInline]
+void marchRay(uint id, bool lit)
 {
-    const uint id = tid.x;
     const uint count = params.count;
 
     if (id >= count)
@@ -222,7 +222,7 @@ void utilityVolumeMarch(uint3 tid : SV_DispatchThreadID)
         for (uint s = 0; s < params.sourceCount; ++s)
             cursors[s * count + id] = 0u;
     }
-    for (uint j = 0; j < params.shadowSlots; ++j)
+    for (uint j = 0; lit && j < params.shadowSlots; ++j)
         writeShadow(j * count + id, float3(0.0), float3(0.0, 0.0, 1.0), -1.0, 0.0, float3(0.0), 0u);
     if (st.z != 0) {
         state[id] = st;
@@ -340,7 +340,7 @@ void utilityVolumeMarch(uint3 tid : SV_DispatchThreadID)
         const float sigma = max(0.0, density) * max(0.0, albedoDensity.w);
         const float segmentLength = (to - from) * worldLength;
         const float tau = sigma * segmentLength;
-        const bool resumed = st.y != 0;
+        const bool resumed = lit && st.y != 0;
 
         if (cursor.emits && !resumed) {
             const uint4 words = sourceWords[s];
@@ -356,6 +356,11 @@ void utilityVolumeMarch(uint3 tid : SV_DispatchThreadID)
         }
         if (!(tau > 0.0)) {
             cursors[s * count + id] = k + 1u;
+            continue;
+        }
+        if (!lit) {
+            cursors[s * count + id] = k + 1u;
+            T *= exp(-tau);
             continue;
         }
 
@@ -415,4 +420,18 @@ void utilityVolumeMarch(uint3 tid : SV_DispatchThreadID)
     st.x = asuint(T);
     state[id] = st;
     volumeColor[id] = out;
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void utilityVolumeMarch(uint3 tid : SV_DispatchThreadID)
+{
+    marchRay(tid.x, true);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void utilityVolumeMarchUnlit(uint3 tid : SV_DispatchThreadID)
+{
+    marchRay(tid.x, false);
 }

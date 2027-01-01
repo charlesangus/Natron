@@ -2936,4 +2936,201 @@ TEST(NatronUtilityVolumeTest, GpuRenderPassesReuseShadowGridsUntilALightMoves)
     EXPECT_EQ(3u, scene->volumeShadows()->gpuBuildCount());
     EXPECT_EQ(0u, scene->volumeShadows()->buildCount());
 }
+
+namespace {
+// The frame of overrides over base in Raster mode on the GPU, which must not fall back to Ray mode.
+void
+renderRasterOnGpu(CameraRender* render,
+                  double frame = 1.)
+{
+    render->setDevice(kUtilityDeviceGpu);
+    render->setSetting(kUtilitySettingRenderMode, VtValue(TfToken(kUtilityRenderModeRaster)));
+    render->render(frame);
+    EXPECT_EQ(0u, render->textStat(kUtilityStatDevice).rfind("GPU", 0)) << render->textStat(kUtilityStatDevice) << ": " << render->textStat(kUtilityStatWarning);
+    EXPECT_EQ(std::string(), render->textStat(kUtilityStatWarning));
+}
+
+GfVec4f
+rasterCentre(const VolumeLookScene& scene)
+{
+    CameraRender render(volumeLookOverrides(scene));
+
+    renderRasterOnGpu(&render);
+
+    return render.pixel(kCamLeftX, kCamMiddleY);
+}
+} // anon namespace
+
+TEST(NatronUtilityVolumeTest, RasterVolumeDarkensTheCardBehindIt)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    CameraRender card(kSceneMeshOnly);
+
+    renderRasterOnGpu(&card);
+    ASSERT_GT(card.leftOf(), 0.1f);
+    ASSERT_GT(card.rightOf(), 0.1f);
+
+    CameraRender smoke((std::string()));
+
+    renderRasterOnGpu(&smoke, 1.);
+
+    const float left1 = smoke.leftOf();
+    const float right1 = smoke.rightOf();
+
+    renderRasterOnGpu(&smoke, 2.);
+
+    const float left2 = smoke.leftOf();
+    const float right2 = smoke.rightOf();
+
+    EXPECT_LT(left1, 0.6f * card.leftOf()) << "frame 1 left, card " << card.leftOf();
+    EXPECT_GT(right1, 0.9f * card.rightOf()) << "frame 1 right, card " << card.rightOf();
+    EXPECT_GT(left2, 0.9f * card.leftOf()) << "frame 2 left, card " << card.leftOf();
+    EXPECT_LT(right2, 0.6f * card.rightOf()) << "frame 2 right, card " << card.rightOf();
+}
+
+TEST(NatronUtilityVolumeTest, RasterEmissiveVolumeGlows)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    VolumeLookScene dark;
+
+    dark.inputs = "                float inputs:emissionStrength = 0\n"
+                  "                color3f inputs:emissionColor = (1, 0.5, 0.25)\n";
+
+    VolumeLookScene glowing;
+
+    glowing.inputs = "                float inputs:emissionStrength = 1\n"
+                     "                color3f inputs:emissionColor = (1, 0.5, 0.25)\n";
+
+    const GfVec4f a = rasterCentre(dark);
+    const GfVec4f b = rasterCentre(glowing);
+
+    EXPECT_LT(std::max({ a[0], a[1], a[2] }), 1e-6f);
+    EXPECT_GT(a[3], 0.05f);
+    ASSERT_GT(b[0], 0.05f);
+    EXPECT_NEAR(0.5f * b[0], b[1], 1e-4f);
+    EXPECT_NEAR(0.25f * b[0], b[2], 1e-4f);
+    EXPECT_NEAR(a[3], b[3], 1e-5f);
+}
+
+TEST(NatronUtilityVolumeTest, RasterSpotLightChangesNothing)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    CameraRender ray(kSpotShaft, kFogBoxScene);
+
+    ray.setDevice(kUtilityDeviceGpu);
+    ray.render(1.);
+    ASSERT_EQ(0u, ray.textStat(kUtilityStatDevice).rfind("GPU", 0)) << ray.textStat(kUtilityStatDevice) << ": " << ray.textStat(kUtilityStatWarning);
+    ASSERT_GT(ray.pixel(kCamLeftX, kCamMiddleY)[0], 0.01f);
+
+    CameraRender lit(kSpotShaft, kFogBoxScene);
+    CameraRender dark(kSpotShaft, kFogBoxScene);
+
+    renderRasterOnGpu(&lit);
+
+    const UsdAttribute intensity = dark.stage()->GetPrimAtPath(SdfPath("/World/Spot")).GetAttribute(TfToken("inputs:intensity"));
+
+    ASSERT_TRUE(intensity.IsValid());
+    ASSERT_TRUE(intensity.Set(0.f));
+    renderRasterOnGpu(&dark);
+
+    const std::vector<GfVec4f> a = lit.pixels();
+    const std::vector<GfVec4f> b = dark.pixels();
+
+    ASSERT_EQ(a.size(), b.size());
+    ASSERT_FALSE(a.empty());
+    for (int y = kFogFirstInside; y <= kFogLastInside; ++y) {
+        for (int x = kFogFirstInside; x <= kFogLastInside; ++x) {
+            const GfVec4f& p = a[y * kCamSize + x];
+            const GfVec4f& q = b[y * kCamSize + x];
+
+            for (int c = 0; c < 4; ++c) {
+                EXPECT_EQ(q[c], p[c]) << "pixel (" << x << ", " << y << ") channel " << c;
+            }
+        }
+    }
+
+    const GfVec4f shaft = a[kCamMiddleY * kCamSize + kCamLeftX];
+
+    EXPECT_LT(std::max({ shaft[0], shaft[1], shaft[2] }), 1e-6f);
+    EXPECT_NEAR(1.f - std::exp(-kFogDensity * kFogDepth), shaft[3], 0.01f);
+}
+
+TEST(NatronUtilityVolumeTest, RasterUniformFogBoxLetsThroughWhatBeerLambertSays)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    CameraRender once("", kFogBoxScene);
+    CameraRender passes("", kFogBoxScene);
+
+    passes.setSetting(kUtilitySettingPixelSamples, VtValue(4));
+    renderRasterOnGpu(&once);
+    renderRasterOnGpu(&passes);
+
+    const std::vector<float> a = fogAlphas(once);
+    const std::vector<float> b = fogAlphas(passes);
+    const float expected = 1.f - std::exp(-kFogDensity * kFogDepth);
+
+    ASSERT_FALSE(a.empty());
+    ASSERT_EQ(a.size(), b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        EXPECT_NEAR(expected, a[i], 0.01f * expected) << "pixel " << i;
+        EXPECT_NEAR(a[i], b[i], 1e-5f) << "pixel " << i;
+    }
+    EXPECT_EQ(0.f, once.pixel(4, 4)[3]);
+}
+
+TEST(NatronUtilityVolumeTest, RasterCameraInsideTheFogBoxMarchesFromTheNearPlane)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    CameraRender inside("over \"World\" {\n"
+                        "    over \"Cam\" {\n"
+                        "        double3 xformOp:translate = (0, 0, 0)\n"
+                        "    }\n"
+                        "}\n",
+                        kFogBoxScene);
+
+    renderRasterOnGpu(&inside);
+
+    // The orthographic rays start on the near plane, 0.1 in front of the camera, and leave the box at z = -1.
+    const float expected = 1.f - std::exp(-kFogDensity * 0.9f);
+    const std::vector<float> alphas = fogAlphas(inside);
+
+    ASSERT_FALSE(alphas.empty());
+    for (std::size_t i = 0; i < alphas.size(); ++i) {
+        EXPECT_NEAR(expected, alphas[i], 0.02f * expected) << "pixel " << i;
+    }
+}
+
+TEST(NatronUtilityVolumeTest, RasterBuildsNoShadowGrid)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    CameraRender render(kTwoLights);
+
+    renderRasterOnGpu(&render);
+
+    UtilityScene* scene = render.scene();
+
+    ASSERT_TRUE(scene != nullptr);
+    if (const std::shared_ptr<UtilityVolumeShadowCache>& shadows = scene->volumeShadows()) {
+        EXPECT_EQ(0u, shadows->gpuBuildCount());
+        EXPECT_EQ(0u, shadows->buildCount());
+    }
+}
 #endif // NATRON_HAVE_GPU

@@ -74,9 +74,12 @@ if(NATRON_GPU)
     # -fp-mode precise keeps slangc from fusing a * b + c, which would part the fog noise from FogNoise.h's C++.
     slang_add_kernel(utility_volume_march ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/Volume.slang ENTRY utilityVolumeMarch
                      FLAGS -fp-mode precise -I ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels)
+    # Raster mode's march: absorption and emission only, with no light code for the device to carry.
+    slang_add_kernel(utility_volume_march_unlit ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/Volume.slang ENTRY utilityVolumeMarchUnlit
+                     FLAGS -fp-mode precise -I ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels)
     slang_add_kernel(utility_volume_composite ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/VolumeComposite.slang
                      ENTRY utilityVolumeComposite FLAGS -fp-mode precise)
     slang_add_kernel(utility_volume_shadow ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/VolumeShadow.slang
                      ENTRY utilityVolumeShadowBuild FLAGS -fp-mode precise -I ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels)
-    target_link_libraries(NatronEngine PRIVATE utility_volume_march utility_volume_composite utility_volume_shadow)
+    target_link_libraries(NatronEngine PRIVATE utility_volume_march utility_volume_march_unlit utility_volume_composite utility_volume_shadow)
 endif()

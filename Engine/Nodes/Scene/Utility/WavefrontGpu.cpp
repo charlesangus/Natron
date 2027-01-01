@@ -83,6 +83,7 @@
 #include "utility_texture_mip_spirv.h"
 #include "utility_volume_composite_spirv.h"
 #include "utility_volume_march_spirv.h"
+#include "utility_volume_march_unlit_spirv.h"
 #include "utility_volume_shadow_spirv.h"
 
 #endif // NATRON_HAVE_GPU
@@ -172,6 +173,7 @@ static_assert(utility_resolve_hits_storage_buffers == 15);
 static_assert(sizeof(KernelDeepBinsParams) == utility_deep_bins_push_bytes && utility_deep_bins_storage_buffers == 12);
 static_assert(sizeof(KernelRasterHitsParams) == utility_raster_hits_push_bytes && utility_raster_hits_storage_buffers == 6);
 static_assert(sizeof(KernelRasterShadeParams) == utility_raster_shade_accumulate_push_bytes && utility_raster_shade_accumulate_storage_buffers == 11);
+static_assert(sizeof(KernelVolumeMarchParams) == utility_volume_march_unlit_push_bytes && utility_volume_march_unlit_storage_buffers == utility_volume_march_storage_buffers);
 static_assert(sizeof(KernelPathState) == 32);
 static_assert(sizeof(KernelLightRecord) == 144);
 static_assert(sizeof(KernelGeometryRecord) == 92);
@@ -327,6 +329,14 @@ volumeMarchDesc()
 {
     return gpu::GpuKernelDesc {
         utility_volume_march_spirv, utility_volume_march_spirv_words, utility_volume_march_entry, utility_volume_march_storage_buffers, utility_volume_march_push_bytes, { utility_volume_march_group_size[0], utility_volume_march_group_size[1], utility_volume_march_group_size[2] }
+    };
+}
+
+gpu::GpuKernelDesc
+volumeMarchUnlitDesc()
+{
+    return gpu::GpuKernelDesc {
+        utility_volume_march_unlit_spirv, utility_volume_march_unlit_spirv_words, utility_volume_march_unlit_entry, utility_volume_march_unlit_storage_buffers, utility_volume_march_unlit_push_bytes, { utility_volume_march_unlit_group_size[0], utility_volume_march_unlit_group_size[1], utility_volume_march_unlit_group_size[2] }
     };
 }
 
@@ -1243,10 +1253,12 @@ struct WavefrontGpu::Implementation {
     bool uploadTables(std::uint64_t version,
                       bool raster,
                       const std::atomic<bool>& stop);
-    // Reads the snapshot's volume sources and brings the device's tables up to them.
+    // Reads the snapshot's volume sources and brings the device's tables up to them. Unless lit, no light reaches
+    // them through a shadow grid, and none is built.
     bool uploadVolumes(const UtilityScene::Snapshot& snapshot,
                        int threads,
-                       const std::atomic<bool>& stop);
+                       const std::atomic<bool>& stop,
+                       bool lit);
     // Builds planned's grids on the device into a buffer for its values, into which it copies the ones it keeps of
     // volumeShadowValues, and holds that buffer for them once every build is done.
     bool buildVolumeShadows(const VolumeShadowPlan& planned,
@@ -1465,6 +1477,7 @@ struct WavefrontGpu::Implementation {
     std::shared_ptr<gpu::GpuKernel> textureMipKernel;
     // Null when the device could not make them, which leaves a frame with volumes to the CPU.
     std::shared_ptr<gpu::GpuKernel> volumeMarchKernel;
+    std::shared_ptr<gpu::GpuKernel> volumeMarchUnlitKernel;
     std::shared_ptr<gpu::GpuKernel> volumeCompositeKernel;
     std::shared_ptr<gpu::GpuKernel> volumeShadowKernel;
     // Null when the device cannot draw visibility buffers.
@@ -1724,7 +1737,8 @@ WavefrontGpu::Implementation::uploadChunked(const void* data,
 bool
 WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapshot,
                                             int threads,
-                                            const std::atomic<bool>& stop)
+                                            const std::atomic<bool>& stop,
+                                            bool lit)
 {
     volumeSourceCount = 0;
     volumeLightCount = 0;
@@ -1739,13 +1753,19 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
     if (volumes.sources.empty()) {
         return true;
     }
-    if (!volumeMarchKernel || !volumeCompositeKernel || !volumeShadowKernel) {
+    if (!volumeMarchKernel || !volumeCompositeKernel || !volumeShadowKernel || (!lit && !volumeMarchUnlitKernel)) {
         outcome = Outcome { Status::Unsupported, "WavefrontGpu could not create its volume kernels" };
 
         return false;
     }
 
-    const VolumeShadowPlan shadowPlan = planVolumeShadows(volumes, volumeShadowEntries);
+    VolumeShadowPlan shadowPlan;
+
+    if (lit) {
+        shadowPlan = planVolumeShadows(volumes, volumeShadowEntries);
+    } else {
+        shadowPlan.gridOf.assign(volumes.sources.size() * volumes.lights.size(), -1);
+    }
     VolumeTables packed = packVolumeTables(volumes, shadeTables.domeMeanRadiance(), shadowPlan);
     const std::uint64_t shadowBytes = shadowPlan.values * sizeof(float);
     const std::uint64_t range = device.info().maxStorageBufferRange;
@@ -1780,7 +1800,8 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
     }
 
     const bool gridsKept = volumeGrids && packed.grids == volumeGridsHeld;
-    const bool shadowsKept = volumeShadowValues && shadowPlan.heldAsIs(volumeShadowValuesHeld);
+    // Unlit, the grids held stay for the next lit frame, and only a first buffer to bind is made.
+    const bool shadowsKept = volumeShadowValues && (!lit || shadowPlan.heldAsIs(volumeShadowValuesHeld));
     std::uint64_t key = contentKey(packed.rows.data(), packed.rows.size() * sizeof(float));
 
     const std::array<std::pair<const void*, std::size_t>, 4> keyed = {
@@ -3417,7 +3438,9 @@ WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame,
     if (marchesVolumes(frame, deep, aovs)) {
         // The march's state, colour and cursors, the additive colour it goes into, and its own shadow rays.
         bytes += 4 * sizeof(std::uint32_t) + 4 * f + volumeSourceCount * sizeof(std::uint32_t) + (sumsPoints(frame, deep, aovs) ? 0 : 4 * f);
-        bytes += kVolumeShadowSlots * (kRayArrays * f + 4 * f + 2 * sizeof(std::uint32_t) + (resolveShadows ? 2 * kHitArrays * f + resolve : 0));
+        if (!frame.raster) {
+            bytes += kVolumeShadowSlots * (kRayArrays * f + 4 * f + 2 * sizeof(std::uint32_t) + (resolveShadows ? 2 * kHitArrays * f + resolve : 0));
+        }
     }
 
     return bytes;
@@ -3990,7 +4013,8 @@ WavefrontGpu::Implementation::fusesRasterShading(const WavefrontFrame& frame,
         return false;
     }
 
-    return fusedRasterShading && rasterShadeKernel && frame.raster && untraced && frame.mapping == WavefrontMapping::Camera && !hostAovs.any();
+    // The volumes' march goes through the batch's rays and hits too.
+    return fusedRasterShading && rasterShadeKernel && frame.raster && untraced && frame.mapping == WavefrontMapping::Camera && !hostAovs.any() && volumeSourceCount == 0;
 }
 
 bool
@@ -4731,7 +4755,9 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     gpu::GpuBuffer* volumeColor = rays;
 
     if (marches) {
-        const std::uint32_t shadowSlots = static_cast<std::uint32_t>(std::min<std::uint64_t>(kVolumeShadowSlots, std::max<std::uint64_t>(1, bindable / count)));
+        // Raster mode's march takes only absorption and emission, as a cheap preview, so it queues no shadow rays.
+        const bool lit = !frame.raster;
+        const std::uint32_t shadowSlots = lit ? static_cast<std::uint32_t>(std::min<std::uint64_t>(kVolumeShadowSlots, std::max<std::uint64_t>(1, bindable / count))) : 0u;
         const std::size_t marchShadows = count * shadowSlots;
         const std::string marchRayCount = std::to_string(marchShadows) + " volume shadow rays";
         const std::uint32_t rounds = rec.gates() ? kVolumeRoundsPerRead : 1u;
@@ -4754,22 +4780,30 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         if (gpu::GpuStatus s = rec.scratch(std::max<std::size_t>(count * volumeSourceCount * sizeof(std::uint32_t), kMinTableBytes), cursors); !s) {
             return fail("WavefrontGpu could not hold the volume steps of " + rayCount, s);
         }
-        if (gpu::GpuStatus s = rec.scratch(kRayArrays * marchShadows * sizeof(float), marchRays); !s) {
-            return fail("WavefrontGpu could not hold a batch of " + marchRayCount, s);
-        }
-        if (gpu::GpuStatus s = rec.scratch(marchShadows * 4 * sizeof(float), marchContributions); !s) {
-            return fail("WavefrontGpu could not hold the contributions of " + marchRayCount, s);
-        }
-        if (gpu::GpuStatus s = rec.scratch(marchShadows * sizeof(std::uint32_t), marchLights); !s) {
-            return fail("WavefrontGpu could not hold the lights of " + marchRayCount, s);
-        }
-        if (gpu::GpuStatus s = rec.scratch(marchShadows * sizeof(std::uint32_t), marchBlocked); !s) {
-            return fail("WavefrontGpu could not hold the occlusion of " + marchRayCount, s);
+        if (lit) {
+            if (gpu::GpuStatus s = rec.scratch(kRayArrays * marchShadows * sizeof(float), marchRays); !s) {
+                return fail("WavefrontGpu could not hold a batch of " + marchRayCount, s);
+            }
+            if (gpu::GpuStatus s = rec.scratch(marchShadows * 4 * sizeof(float), marchContributions); !s) {
+                return fail("WavefrontGpu could not hold the contributions of " + marchRayCount, s);
+            }
+            if (gpu::GpuStatus s = rec.scratch(marchShadows * sizeof(std::uint32_t), marchLights); !s) {
+                return fail("WavefrontGpu could not hold the lights of " + marchRayCount, s);
+            }
+            if (gpu::GpuStatus s = rec.scratch(marchShadows * sizeof(std::uint32_t), marchBlocked); !s) {
+                return fail("WavefrontGpu could not hold the occlusion of " + marchRayCount, s);
+            }
+        } else {
+            // The unlit march reads none of the shadow buffers, but Vulkan wants a buffer bound to each.
+            marchRays = cursors;
+            marchContributions = cursors;
+            marchLights = cursors;
+            marchBlocked = cursors;
         }
         if (gpu::GpuStatus s = rec.scratch(std::max<std::size_t>(rounds * sizeof(std::uint32_t), kMinTableBytes), marchLive); !s) {
             return fail("WavefrontGpu could not hold the live flags of the volume march", s);
         }
-        if (resolveShadows) {
+        if (lit && resolveShadows) {
             if (gpu::GpuStatus s = rec.scratch(kHitArrays * marchShadows * sizeof(float), marchHitValues); !s) {
                 return fail("WavefrontGpu could not hold the hits of " + marchRayCount, s);
             }
@@ -4788,11 +4822,11 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
 
         marchParams.count = static_cast<std::uint32_t>(count);
         marchParams.sourceCount = volumeSourceCount;
-        marchParams.lightCount = volumeLightCount;
+        marchParams.lightCount = lit ? volumeLightCount : 0u;
         marchParams.shadowSlots = shadowSlots;
         marchParams.maxSamples = kVolumeSamplesPerDispatch;
         marchParams.seed = shadeParams.pixels[3];
-        marchParams.domeAmbient = frame.volumeDomeAmbient ? 1u : 0u;
+        marchParams.domeAmbient = lit && frame.volumeDomeAmbient ? 1u : 0u;
         marchParams.pixelX = static_cast<std::uint32_t>(rect.x);
         marchParams.pixelY = static_cast<std::uint32_t>(rect.y);
         marchParams.width = static_cast<std::uint32_t>(rect.width);
@@ -4835,10 +4869,15 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
             if (!rec.reserve(count)) {
                 return false;
             }
-            if (gpu::GpuStatus s = rec.ctx().dispatchBindings(volumeMarchKernel, marchBindings, std::as_bytes(std::span(&marchParams, 1)), threads); !s) {
+            if (gpu::GpuStatus s = rec.ctx().dispatchBindings(lit ? volumeMarchKernel : volumeMarchUnlitKernel, marchBindings, std::as_bytes(std::span(&marchParams, 1)), threads); !s) {
                 return fail("WavefrontGpu could not march the volumes", s);
             }
             rec.ctx().computeBarrier();
+            if (!lit) {
+                marchParams.begin = 0u;
+
+                return true;
+            }
             if (!rec.reserve(marchShadows)) {
                 return false;
             }
@@ -5274,6 +5313,9 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     imp.textureMipKernel = std::move(kernel);
     if (imp.makeKernel(volumeMarchDesc(), kernel)) {
         imp.volumeMarchKernel = std::move(kernel);
+        if (imp.makeKernel(volumeMarchUnlitDesc(), kernel)) {
+            imp.volumeMarchUnlitKernel = std::move(kernel);
+        }
         if (imp.makeKernel(volumeCompositeDesc(), kernel)) {
             imp.volumeCompositeKernel = std::move(kernel);
             if (imp.makeKernel(volumeShadowDesc(), kernel)) {
@@ -5450,12 +5492,10 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
     const bool spheres = frame.raster && imp.scenePoints && frame.pointShape == WavefrontPointShape::Sphere;
     const bool holedSpheres = spheres && frame.pointBlend == WavefrontPointBlend::Opaque && imp.shadeTables.hasHoles();
 
-    // Volumes are marched from the camera rays' hits and cast their shadow rays whatever lights the surfaces.
-    const bool volumes = !snapshot.volumeInstances.empty() && frame.mapping != WavefrontMapping::UvUnwrap;
+    // Raster mode marches volumes unlit, with no shadow rays, so they leave a frame untraced.
+    imp.untraced = frame.raster && frame.mapping == WavefrontMapping::Camera && unlit && !holedSpheres && !imp.alwaysTraceRaster;
 
-    imp.untraced = frame.raster && frame.mapping == WavefrontMapping::Camera && unlit && !holedSpheres && !imp.alwaysTraceRaster && !volumes;
-
-    const bool traces = !frame.raster || spheres || volumes || (!imp.untraced && (imp.shadeTables.hasHoles() || imp.shadeTables.lightCount() > 0 || wavefrontBounceLimit(frame, throughSurfaces) > 0));
+    const bool traces = !frame.raster || spheres || (!imp.untraced && (imp.shadeTables.hasHoles() || imp.shadeTables.lightCount() > 0 || wavefrontBounceLimit(frame, throughSurfaces) > 0));
     bool updated = false;
 
     // Switching between a tracing and a raster-only update may rebuild what the passes left running read.
@@ -5506,7 +5546,7 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
             return false;
         }
     }
-    if (!imp.uploadVolumes(snapshot, threads, stop)) {
+    if (!imp.uploadVolumes(snapshot, threads, stop, !frame.raster)) {
         imp.sceneFailed = imp.outcome.status != Tracer::Status::Stopped;
 
         return false;

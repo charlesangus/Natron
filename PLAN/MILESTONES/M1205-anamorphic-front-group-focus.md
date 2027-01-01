@@ -9,6 +9,9 @@ Feature: F13 - ZDefocus Rework. Work happens on `feature/f13-zdefocus-rework`.
 - 2026-12-31 — **Part of F13 - ZDefocus Rework (user):** "yes, include m1205 in f13". The Feature ships only with anamorphic bokeh correct at every focus distance.
 - 2027-01-01 — **Squeeze stays at the design value (PM default, open to user override):** focus moves the front gap but the plate mapping's squeeze and the reach/closest focus stay at design-state values. Real lenses squeeze less up close; modelling that breathing is out of scope.
 - 2027-01-01 — **Focus gap found automatically** from the prescription (no `#META` metadata), so database lenses need no new data.
+- 2027-01-01 — **Gap rule (consultant):** candidate gaps lie between anamorphic surfaces ahead of the stop; if the stop precedes every anamorphic surface, use all of them, but only when no powered surface precedes the first anamorphic one (fixture → idx 2, Servicevision rear → -1, Zeiss → 10). Indices are prescription indices (Zemax number − 1). Among candidates, pick the gap whose travel reaches the nearest object distance; ties go to sensitivity.
+- 2027-01-01 — **Travel bound (consultant):** clearance is measured pointwise per meridian (X sag vs X sag, Y vs Y) out to the paraxial beam footprint (marginal + full-field chief ray, capped by the semi-diameter), not by summing each surface's worst rim sag. Lenses still clamped after this keep the clamp + warning; the audit asserts `limited`, a much smaller split than sensor-only, and lists their ids for the user.
+- 2027-01-01 — **No bit-exact 5 m requirement:** with the Schott catalogue the fixture's 5 m split is 2.47e-6·f, so 5 m tables move the gap by ~3e-4 mm and fixture goldens get re-recorded. The keep-if-within-tolerance shortcut stays (repeat solves are exact). Spherical lenses stay bit-exact.
 
 ## Scope
 
@@ -23,7 +26,7 @@ Feature: F13 - ZDefocus Rework. Work happens on `feature/f13-zdefocus-rework`.
 - Rear anamorphics: sensor-only focus, unchanged.
 
 **Edge cases:**
-- At the design distance, if |zX−zY| < 1e-6·f the design gap is kept as-is, so 5 m fixture tables stay bit-exact.
+- If |zX−zY| < 1e-6·f the current gap is kept as-is (repeat solves are exact). 5 m fixture tables may move slightly (see Decisions).
 - Spherical lenses don't go through the new path: bit-exact, no golden churn.
 - The gap can't close past the rim sags + 0.05 mm, nor open past design + f. At either limit it clamps, sets `LensFocusClamp::frontGroupLimit` and warns, the way closest focus does. This is a physical travel limit, not a shape cap.
 - Virtual focus (negative offset, S < 0): focusTo already takes negative distances (Paraxial.h 68–78). The gap solve covers it.
@@ -40,7 +43,7 @@ Feature: F13 - ZDefocus Rework. Work happens on `feature/f13-zdefocus-rework`.
   - approach: apply the Scope rule, using per-meridian focusTo (Meridian::XZ/YZ) and a finite-difference sensitivity.
   - verify: new OpticsFrontFocus.* tests: the fixture gives 3 (the 36.24 mm gap); a spherical builtin gives -1; a rear-cylinder prescription built in code gives -1. Old gtest only.
   - size: M
-- [ ] M1205.P1.T2 — Add `Optics::focusFrontGroup(lens, S, gap, ior, &spacing, &limited)`
+- [x] M1205.P1.T2 — Add `Optics::focusFrontGroup(lens, S, gap, ior, &spacing, &limited)`
   - files: Engine/Optics/Paraxial.{h,cpp}; Tests/Native/OpticsTrace_Test.cpp
   - approach: bracketed secant/bisection on zX−zY over the travel bounds. Keep the design spacing when it is already within tolerance. Set `limited` at a bound.
   - verify: fixture at 5 m gives 36.238854 ±1e-3 mm; at 2 m and 12 m the split is < 1e-4 mm; spacing is monotone in S; a shortened-travel lens in code returns limited.
@@ -97,4 +100,4 @@ Feature: F13 - ZDefocus Rework. Work happens on `feature/f13-zdefocus-rework`.
   - verify: `OpticsDatabase*:OpticsPatentLenses*`; rg finds no "image-plane shift" in anamorphic entries.
   - size: M
 
-**Verification gate:** remote build with `--tests --gui`. Native `Optics*:LensTable*:NativeZDefocus*:NativeDefocus*:LensTableGpu*:NativeZDefocusGpu*` pass, and m476_anamorphic, m479_showcase and m477_lens_diagram pass. P3.T1 and P3.T2 ratios are reported, and m476/m479 screenshots are shared for sign-off. No image goldens should change: 5 m fixture tables are bit-exact by the design-gap shortcut. Any `--record-goldens` diff on a spherical lens is a bug.
+**Verification gate:** remote build with `--tests --gui`. Native `Optics*:LensTable*:NativeZDefocus*:NativeDefocus*:LensTableGpu*:NativeZDefocusGpu*` pass, and m476_anamorphic, m479_showcase and m477_lens_diagram pass. P3.T1 and P3.T2 ratios are reported, and m476/m479 screenshots are shared for sign-off. Anamorphic fixture goldens may be re-recorded; any `--record-goldens` diff on a spherical lens is a bug.

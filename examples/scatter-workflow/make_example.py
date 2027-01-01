@@ -105,7 +105,7 @@ def build(app):
     noise = make("GeoMaskBuilder", 320, 300)
     knob(noise, "scale").set(3.0, 3.0, 3.0)
     slope = make("GeoMaskByFeature", 480, 300)
-    knob(slope, "operation").setValue(MASK_MULTIPLY)
+    knob(slope, "slopeOperation").setValue(MASK_MULTIPLY)
     knob(slope, "slopeInputMin").setValue(0.8)
     knob(slope, "slopeInputMax").setValue(0.95)
     painted = make("GeoMaskByCurve", 640, 300)

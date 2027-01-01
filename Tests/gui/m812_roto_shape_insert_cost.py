@@ -173,6 +173,14 @@ try:
             report("NOTE %s: NATRON_STALL_LOG does not name a file; stalls were not checked" % what)
         return left
 
+    def report_steps(steps, what):
+        for name, durations in steps.items():
+            first = mean(durations[:EDGE_WINDOW])
+            last = mean(durations[-EDGE_WINDOW:])
+            report("NOTE %s step %s: first %d adds averaged %.2f ms, last %d adds %.2f ms (%.2fx)" % (
+                what, name, EDGE_WINDOW, 1000.0 * first, EDGE_WINDOW, 1000.0 * last,
+                last / first if first > 0.0 else 0.0))
+
     def run_pass(what, dope_in_front, previous):
         if previous is not None:
             previous.destroy()
@@ -201,8 +209,10 @@ try:
             what, "visible" if dope_in_front else "hidden"))
 
         gt.section(what + ": add")
-        shapes, times = yield from add_shapes(ctx, what, SHAPE_COUNT, EDGE_WINDOW)
+        steps = {}
+        shapes, times = yield from add_shapes(ctx, what, SHAPE_COUNT, EDGE_WINDOW, steps)
         report("NOTE %s add times (ms): %s" % (what, series(times)))
+        report_steps(steps, what)
         check(gt.any_panel_open(), "%s: the Roto settings panel stayed open" % what)
         check(all(tuple(b.getKeyframes()) == KEY_TIMES for b in shapes),
               "%s: every shape is keyed at frames 1 and 10" % what)

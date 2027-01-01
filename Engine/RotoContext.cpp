@@ -260,6 +260,25 @@ RotoContext::getRotoPaintTreeNodes(NodesList* nodes) const
     }
 }
 
+// Unlike getCurvesByRenderOrder(), this descends into deactivated layers: their items stay wired
+// into the paint tree until the next tree refresh, and their nodes fold in the deactivation.
+static void
+appendDrawablesIncludingDeactivatedLayers(const RotoLayerPtr& layer,
+                                          std::list<RotoDrawableItemPtr>* drawables)
+{
+    if (!layer || !layer->hasItems_mt_safe()) {
+        return;
+    }
+    const RotoItems items = layer->getItems_mt_safe();
+    for (RotoItems::const_iterator it = items.begin(); it != items.end(); ++it) {
+        if (RotoDrawableItemPtr drawable = std::dynamic_pointer_cast<RotoDrawableItem>(*it)) {
+            drawables->push_back(drawable);
+        } else if (RotoLayerPtr child = std::dynamic_pointer_cast<RotoLayer>(*it)) {
+            appendDrawablesIncludingDeactivatedLayers(child, drawables);
+        }
+    }
+}
+
 void
 RotoContext::appendPaintTreeHashDependents(NodesList* nodes,
                                            bool all)
@@ -272,7 +291,8 @@ RotoContext::appendPaintTreeHashDependents(NodesList* nodes,
     _imp->paintTreeLayersHash = layers;
 
     const std::size_t before = nodes->size();
-    std::list<RotoDrawableItemPtr> items = getCurvesByRenderOrder(false);
+    std::list<RotoDrawableItemPtr> items;
+    appendDrawablesIncludingDeactivatedLayers(getBaseLayer(), &items);
     for (std::list<RotoDrawableItemPtr>::iterator it = items.begin(); it != items.end(); ++it) {
         // Taken for every item, so that what the next call compares with is current.
         const bool changed = (*it)->takeContentHashChange();

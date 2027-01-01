@@ -130,22 +130,38 @@ def check_rows(label, layer, what):
             what, diff[:5], got[:3], want[:3]))
 
 
-def add_shape(ctx, n):
-    """One Bezier keyed at KEY_TIMES, timed through the event loop turn that follows."""
+def add_shape(ctx, n, steps=None):
+    """One Bezier keyed at KEY_TIMES, timed through the event loop turn that follows.
+
+    steps, if given, maps each call's name to the list its durations in seconds are appended to.
+    """
     ox = 40.0 * (n % 20)
     oy = 40.0 * (n // 20)
     pts = [(ox, oy), (ox + 30.0, oy), (ox + 30.0, oy + 30.0), (ox, oy + 30.0)]
     started = time.perf_counter()
+    last = [started]
+
+    def step(name):
+        now = time.perf_counter()
+        if steps is not None:
+            steps.setdefault(name, []).append(now - last[0])
+        last[0] = now
+
     bez = ctx.createBezier(pts[0][0], pts[0][1], KEY_TIMES[0])
+    step("createBezier")
     if bez is None:
         return None, 0.0
-    for p in pts[1:]:
+    for k, p in enumerate(pts[1:]):
         bez.addControlPoint(p[0], p[1])
+        step("addControlPoint %d" % (k + 1))
     bez.setCurveFinished(True)
+    step("setCurveFinished")
     for i, (x, y) in enumerate(pts):
         x += 5.0
         bez.setPointAtIndex(i, KEY_TIMES[1], x, y, x - 8.0, y, x + 8.0, y)
+        step("setPointAtIndex %d" % i)
     QApplication.processEvents()
+    step("processEvents")
     return bez, time.perf_counter() - started
 
 
@@ -153,12 +169,15 @@ def mean(values):
     return sum(values) / len(values)
 
 
-def add_shapes(ctx, what, count, window=20):
-    """count timed adds; returns the shapes and the time of each add in seconds."""
+def add_shapes(ctx, what, count, window=20, steps=None):
+    """count timed adds; returns the shapes and the time of each add in seconds.
+
+    steps is passed to add_shape() for every add.
+    """
     shapes = []
     times = []
     for n in range(count):
-        bez, dt = add_shape(ctx, n)
+        bez, dt = add_shape(ctx, n, steps)
         gt.require(bez is not None, "%s: created Bezier %d" % (what, n))
         shapes.append(bez)
         times.append(dt)

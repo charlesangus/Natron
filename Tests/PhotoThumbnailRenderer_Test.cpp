@@ -102,6 +102,12 @@
 NATRON_NAMESPACE_USING
 
 namespace {
+// The Median size of a background take that must still be rendering when a visible request
+// arrives, and is then rendered to the end on one thread: over a second in an optimized build. The
+// cost grows with the square of the size in every test that uses it, in an unoptimized build four
+// times over.
+constexpr int kBackgroundMedianSize = 8;
+
 struct Outcome {
     bool ready = false;
     bool failed = false;
@@ -1525,7 +1531,7 @@ TEST_F(ThumbnailRendererFixture, AVisibleRequestTakesTheChildFromABackgroundRend
         return;
     }
     ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, "b", std::string(), nullptr));
-    insertMedian(library, 20, "b");
+    insertMedian(library, kBackgroundMedianSize, "b");
     if (HasFatalFailure()) {
         return;
     }
@@ -1598,7 +1604,7 @@ TEST_F(ThumbnailRendererFixture, AChildThatIgnoresTheCancelIsKilled)
         return;
     }
     ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, "b", std::string(), nullptr));
-    insertMedian(library, 20, "b");
+    insertMedian(library, kBackgroundMedianSize, "b");
     if (HasFatalFailure()) {
         return;
     }
@@ -1663,7 +1669,7 @@ TEST_F(ThumbnailRendererFixture, ABackgroundRenderPreemptedTwiceIsLeftToFinish)
     for (const char* name : { "b", "c", "d" }) {
         ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, name, std::string(), nullptr));
     }
-    insertMedian(library, 20, "b");
+    insertMedian(library, kBackgroundMedianSize, "b");
     if (HasFatalFailure()) {
         return;
     }
@@ -1803,7 +1809,7 @@ TEST_F(ThumbnailRendererFixture, AVisibleRequestLeavesABackgroundRenderStoppedFo
         return;
     }
     ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, "b", std::string(), nullptr));
-    insertMedian(library, 20, "b");
+    insertMedian(library, kBackgroundMedianSize, "b");
     if (HasFatalFailure()) {
         return;
     }

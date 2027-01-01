@@ -307,3 +307,13 @@ TEST(NativePassScratchPoolTest, ConcurrentLastHoldersPoolOnlyOneSet)
     EXPECT_EQ(0, registry.active);
     EXPECT_EQ(3u, HostImageMemory::pooledBufferCount());
 }
+
+TEST(PassAbortCheckTest, CostlierLinesAreCheckedMoreOftenDownToEveryLine)
+{
+    EXPECT_EQ(PassExec::kAbortCheckLines, PassExec::abortCheckLines(0));
+    EXPECT_EQ(PassExec::kAbortCheckLines, PassExec::abortCheckLines(2048));
+    const int costly = PassExec::abortCheckLines((std::size_t)1 << 16);
+    EXPECT_GT(costly, 1);
+    EXPECT_LT(costly, PassExec::kAbortCheckLines);
+    EXPECT_EQ(1, PassExec::abortCheckLines((std::size_t)512 * 121 * 121)) << "a 512-pixel row of a Median of size 60";
+}

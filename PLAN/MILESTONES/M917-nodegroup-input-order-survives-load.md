@@ -29,17 +29,17 @@ Deps: M482 - Geometry VOP Node.
 
 ## Phase 917.1: Test, audit and fix
 
-- [ ] M917.P1.T1 — Regression test: stock Group inputs named out of order survive project save and load
+- [x] M917.P1.T1 — Regression test: stock Group inputs named out of order survive project save and load
   - files: new `Tests/GroupInputOrder_Test.cpp`, `Tests/CMakeLists.txt`; model the project round trip on `Tests/ProjectSerialization_Test.cpp` (`RoundTripsNodesConnectionsAndKnobValues` ~188)
   - approach: create a Group, add Input nodes named `Source` (input 0) and `Second` (input 1), connect two different Constant nodes outside, save the project to a temp bundle, load it into a fresh project, and assert: `getInput(0)` and `getInput(1)` of the loaded group are the same Constants as before, `getInputLabel` order matches, and the render of a Merge-like inner graph is unchanged. Add a three-input case named `C`, `A`, `B`. Bundled old gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: the test fails on main before M482's change (record that in the PR description) and passes after.
   - size: M
-- [ ] M917.P1.T2 — Audit and cover paste, presets and undo
+- [x] M917.P1.T2 — Audit and cover paste, presets and undo
   - files: `Tests/GroupInputOrder_Test.cpp`, `Serialization/Yaml/ClipboardYaml.cpp`, `Serialization/Yaml/PresetYaml.cpp`, `Serialization/Yaml/GraphOpYaml.cpp`, `Engine/NodeGroup.cpp` (`notifyNodeActivated`, `assignGroupInputOrder`)
   - approach: add one case per path: paste a group into the same project and into another, save a group as a preset and load it, and undo then redo a delete of the group. Each case asserts input order and connections. If one fails, fix it in the path that restores knobs or activation order (the `inputOrder` knob must be restored before the group takes its slot order from activation).
   - verify: every case passes; fixes (if any) are described in the task commit.
   - size: M
-- [ ] M917.P1.T3 — Remove the naming workaround
+- [x] M917.P1.T3 — Remove the naming workaround
   - files: M482's default Geometry VOP graph (`Engine/Nodes/Network/Kernel/KernelGroup.cpp` and the default-graph builder it uses; grep `Input1` and `Input2`), `Tests/Network/`
   - approach: M482 named its Input nodes `Input1`/`Input2` (labels Source/Second) to dodge this bug; its P4 re-plan replaced them with connector nodes ("Input 0", "Input 1"). If any default graph still names nodes to control sort order, rename them to their natural names. If none remains, mark the task not needed in Decisions.
   - verify: a saved and loaded Geometry VOP keeps its input order; `KernelGroup*` green.
@@ -51,3 +51,4 @@ Deps: M482 - Geometry VOP Node.
 
 - 2026-12-14 — Fix by serialising an explicit input index on Input nodes and restoring it on load (inbox suggestion), delivered by M482 - Geometry VOP Node's `inputOrder` knob; this milestone adds the end-to-end test and audits the other paths.
 - 2026-12-18 — No import path for projects without the key: the fork carries no backward compatibility.
+- 2026-12-31 — P1 landed as 1e13810e83 on milestone/m917-nodegroup-input-order-survives-load. M482 already on main, so project save/load, paste, group presets and undo/redo already keep input order; tests cover them (paste reproduced at engine level via clipboard YAML, not the GUI NodeGraph paste). One real bug: a preset applied to an Input node overwrote its `inputOrder` key (duplicate or reset), swapping inputs on the next load; fixed by adding the key to `isKeptByPresets` (Engine/NodeMain.cpp). T3 not needed: no default graph names nodes to steer sort order. GUI bench skipped: the only engine change is one preset knob-filter condition, not NodeGroup code.

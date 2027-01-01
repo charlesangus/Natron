@@ -549,6 +549,9 @@ struct Cursor {
     bool noisy = false;
     bool anisotropic = false;
     bool absorbs = false;
+    bool emissionRamp = false;
+    // Whether the emission grid's empty space glows, so that it cannot be skipped.
+    bool glowsEverywhere = false;
     double t0 = 0.;
     double t1 = 0.;
     double dt = 0.;
@@ -1252,6 +1255,8 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             cursor.noisy = utilityVolumeIsNoisyBox(source);
             cursor.anisotropic = source.shading.anisotropy != 0.f;
             cursor.absorbs = utilityVolumeAbsorbs(source.shading);
+            cursor.emissionRamp = source.shading.emissionRamp;
+            cursor.glowsEverywhere = utilityVolumeRampGlowsAtZero(source.shading);
             if (source.grid) {
                 cursor.grid = floatGridOf(*source.grid);
                 if (!cursor.grid) {
@@ -1362,7 +1367,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                     leave = std::numeric_limits<double>::infinity();
                 }
                 if (leave && cursor.emissionGrid) {
-                    const std::optional<double> dark = emptyUntil(*cursor.emissionAccessor, cursor.emissionOrigin, cursor.emissionDirection, pe);
+                    const std::optional<double> dark = cursor.glowsEverywhere ? std::nullopt : emptyUntil(*cursor.emissionAccessor, cursor.emissionOrigin, cursor.emissionDirection, pe);
 
                     leave = dark ? std::optional<double>(std::min(*leave, *dark)) : std::nullopt;
                 } else if (leave && cursor.emits) {
@@ -1407,6 +1412,11 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                 // The transmittance integrated over the stretch, as the emission is radiance per unit length.
                 const float through = T * length * ((tau > 1e-4f) ? (1.f - std::exp(-tau)) / tau : 1.f - 0.5f * tau);
                 const float tints[3] = { tint.x, tint.y, tint.z };
+                float glow[3] = { field, field, field };
+
+                if (cursor.emissionRamp) {
+                    utilityVolumeEmissionRamp(shading, field, glow);
+                }
 
                 for (int c = 0; c < 3; ++c) {
                     float reach = through;
@@ -1417,7 +1427,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                         reach = T * tints[c] * length * ((tauC > 1e-4f) ? (1.f - std::exp(-tauC)) / tauC : 1.f - 0.5f * tauC);
                     }
 
-                    const float lit = reach * field * shading.emission[c];
+                    const float lit = reach * glow[c] * shading.emission[c];
 
                     out[c] += lit;
                     if (record) {

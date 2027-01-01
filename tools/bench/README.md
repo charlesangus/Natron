@@ -377,6 +377,11 @@ transmittance; it combines with `BENCH_VOLUME_ANISOTROPY`. Its value is logged a
 record (`none` when unset), and `--compare` prints and records each side's value. The spot light is aimed at the smoke
 and bright enough to light it, so the shots show the scattering these two controls change.
 
+`BENCH_VOLUME_EMISSION_RAMP=1` (unset by default) binds the same `USDVolumeMaterial` through the same
+`USDAssignMaterial` route in its Ramp emission mode with an Emission Strength of 1, so the march maps each volume's
+density through the 16-stop emission ramp; it combines with the two above. Its value is logged and written as
+`emission_ramp` on every record (`none` when unset), and `--compare` prints and records each side's value.
+
 `--compare` runs the two AppImages alternately over `BENCH_ROUNDS` rounds (default 2), splitting the reps between them so
 clock drift lands on both, after one discarded launch of each AppImage (`BENCH_WARM_LAUNCH=0` skips it) so the first side
 does not pay for mounting and paging in its image, and with the shot order flipped between launches so one shot is not

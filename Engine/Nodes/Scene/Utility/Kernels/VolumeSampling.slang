@@ -2,7 +2,7 @@
 // sourceWords and grids buffers these read and includes FogNoise.h.
 
 // A source's float4 rows, as WavefrontGpu.cpp's volumeSourceRows() writes them.
-static const uint kSourceRows = 13;
+static const uint kSourceRows = 26;
 static const uint kRowWorldToLocal = 0;
 static const uint kRowLocalToEmission = 3;
 static const uint kRowBoundsMinStep = 6;
@@ -13,6 +13,9 @@ static const uint kRowOffsetFrequency = 10;
 static const uint kRowDomes = 11;
 // The extinction each channel feels per unit of density, in xyz.
 static const uint kRowExtinction = 12;
+// The emission ramp's 16 stops, 3 floats each, packed in 12 rows, then its range in xy and, in z, 1 where it is not black at 0.
+static const uint kRowEmissionRamp = 13;
+static const uint kRowEmissionRange = 25;
 
 // sourceWords[s].z.
 static const uint kSourceStepInWorld = 1u;
@@ -23,9 +26,31 @@ static const uint kSourceEmissionFollowsDensity = 8u;
 static const uint kSourceAbsent = 16u;
 static const uint kSourceAnisotropic = 32u;
 static const uint kSourceAbsorbing = 64u;
+static const uint kSourceEmissionRamp = 128u;
 static const uint kSourceOctavesShift = 8u;
 
 static const uint kNoVolumeGrid = 0xffffffffu;
+
+float rampStopChannel(uint at, uint n)
+{
+    return sources[at + kRowEmissionRamp + (n >> 2)][n & 3u];
+}
+
+// utilityVolumeEmissionRamp() in UtilityVolumeMarch.h.
+float3 emissionRampColor(uint at, float value)
+{
+    const float2 range = sources[at + kRowEmissionRange].xy;
+    const float width = range.y - range.x;
+    const float position = (width != 0.0 ? clamp((value - range.x) / width, 0.0, 1.0) : 0.0) * 15.0;
+    const uint stop = min(uint(position), 14u);
+    const float blend = position - float(stop);
+    const uint a = stop * 3u;
+    const uint b = a + 3u;
+    const float3 from = float3(rampStopChannel(at, a), rampStopChannel(at, a + 1u), rampStopChannel(at, a + 2u));
+    const float3 to = float3(rampStopChannel(at, b), rampStopChannel(at, b + 1u), rampStopChannel(at, b + 2u));
+
+    return max(from + (to - from) * blend, float3(0.0));
+}
 
 // utilityVolumeHenyeyGreenstein(): the cosine is between the direction to the light and the ray's.
 float henyeyGreenstein(float cosine, float g)

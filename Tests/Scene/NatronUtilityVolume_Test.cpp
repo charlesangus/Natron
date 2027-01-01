@@ -1643,6 +1643,10 @@ TEST(NatronUtilityVolumeScene, AnEmissionFieldIsReadOnlyWhenItCanGlow)
     EXPECT_TRUE(material.reads(TfToken("flame")));
     material.emissionColor = GfVec3f(0.f);
     EXPECT_FALSE(material.reads(TfToken("flame")));
+    material.useEmissionRamp = true;
+    EXPECT_TRUE(material.emits());
+    EXPECT_TRUE(material.reads(TfToken("flame")));
+    material.useEmissionRamp = false;
     EXPECT_TRUE(material.reads(TfToken("density")));
 }
 
@@ -1658,6 +1662,7 @@ TEST(NatronUtilityVolumeScene, AnUnboundVolumeGetsTheViewersDefaultMaterial)
     EXPECT_FLOAT_EQ(1.f, smoke.density);
     EXPECT_EQ(GfVec3f(0.8f), smoke.color);
     EXPECT_FALSE(smoke.emits());
+    EXPECT_FALSE(smoke.useEmissionRamp);
     EXPECT_EQ(TfToken("density"), smoke.densityField);
     EXPECT_FALSE(smoke.reads(TfToken("velocity")));
 
@@ -1667,7 +1672,11 @@ TEST(NatronUtilityVolumeScene, AnUnboundVolumeGetsTheViewersDefaultMaterial)
     EXPECT_EQ(TfToken("density"), fireAndSmoke.densityField);
     EXPECT_EQ(TfToken("flame"), fireAndSmoke.emissionField);
     EXPECT_FLOAT_EQ(1.f, fireAndSmoke.emissionStrength);
-    EXPECT_EQ(GfVec3f(fire[0], fire[1], fire[2]), fireAndSmoke.emissionColor);
+    EXPECT_TRUE(fireAndSmoke.useEmissionRamp);
+    EXPECT_FLOAT_EQ(0.f, fireAndSmoke.emissionRangeMin);
+    EXPECT_FLOAT_EQ(1.f, fireAndSmoke.emissionRangeMax);
+    EXPECT_EQ(GfVec3f(fire[0], fire[1], fire[2]), fireAndSmoke.emissionRamp[USDVolumeMaterial::kStormRampStops - 1]);
+    EXPECT_EQ(GfVec3f(0.f), fireAndSmoke.emissionRamp[0]);
 
     const UtilityVolumeMaterialDesc fireOnly = utilityVolumeDefaultMaterial({ flame });
 
@@ -1858,6 +1867,56 @@ expectNoAbsorptionColourIsTheGreyPath(const char* device)
         EXPECT_EQ(a[c], b[c]) << "channel " << c;
     }
 }
+
+// The usda inputs of a volume's emission ramp, its 16 stops running straight from first to last, and its range.
+std::string
+emissionRampInputs(const float first[3],
+                   const float last[3],
+                   float rangeMin,
+                   float rangeMax)
+{
+    std::string inputs = "                float inputs:emissionStrength = 1\n"
+                         "                color3f inputs:emissionColor = (0, 0, 0)\n"
+                         "                float inputs:useEmissionRamp = 1\n"
+                         "                float inputs:emissionRangeMin = "
+        + std::to_string(rangeMin) + "\n                float inputs:emissionRangeMax = " + std::to_string(rangeMax) + "\n";
+
+    for (int i = 0; i < 16; ++i) {
+        const float t = static_cast<float>(i) / 15.f;
+
+        inputs += "                color3f inputs:emissionRamp" + std::to_string(i) + " = (" + std::to_string(first[0] + (last[0] - first[0]) * t) + ", "
+            + std::to_string(first[1] + (last[1] - first[1]) * t) + ", " + std::to_string(first[2] + (last[2] - first[2]) * t) + ")\n";
+    }
+
+    return inputs;
+}
+
+const float kRampFirst[3] = { 0.2f, 0.4f, 0.8f };
+const float kRampLast[3] = { 1.f, 0.5f, 0.25f };
+
+// With every value of the grid at or past the range's top the emission is the last stop's colour, with every one
+// below its bottom the first stop's, whatever Emission Color is.
+void
+expectEmissionRampReachesItsEndStops(const char* device)
+{
+    VolumeLookScene top;
+
+    top.inputs = emissionRampInputs(kRampFirst, kRampLast, 0.f, 1e-6f);
+
+    VolumeLookScene bottom;
+
+    bottom.inputs = emissionRampInputs(kRampFirst, kRampLast, 1e6f, 2e6f);
+
+    const GfVec4f a = renderedCentre(top, device);
+    const GfVec4f b = renderedCentre(bottom, device);
+
+    ASSERT_GT(a[0], 0.05f);
+    EXPECT_NEAR(kRampLast[1] / kRampLast[0] * a[0], a[1], 1e-3f * a[0]);
+    EXPECT_NEAR(kRampLast[2] / kRampLast[0] * a[0], a[2], 1e-3f * a[0]);
+    ASSERT_GT(b[0], 0.05f);
+    EXPECT_NEAR(kRampFirst[1] / kRampFirst[0] * b[0], b[1], 1e-3f * b[0]);
+    EXPECT_NEAR(kRampFirst[2] / kRampFirst[0] * b[0], b[2], 1e-3f * b[0]);
+}
 } // anon namespace
 
 TEST(NatronUtilityVolumeTest, DoublingTheMaterialDensitySquaresTheTransmittance)
@@ -1888,6 +1947,103 @@ TEST(NatronUtilityVolumeTest, AnAbsorptionColourTintsTheSurfaceBehindTheVolume)
 TEST(NatronUtilityVolumeTest, ABlackAbsorptionColourKeepsTheGreyPath)
 {
     expectNoAbsorptionColourIsTheGreyPath(kUtilityDeviceCpu);
+}
+
+TEST(NatronUtilityVolumeTest, AnEmissionRampMapsTheFieldThroughItsStopsAndClampsOutsideTheRange)
+{
+    // A box whose density is its emission field and that absorbs nothing: each ray gathers the ramp's colour once
+    // over the box's depth of 1.
+    const auto glowAt = [](float density,
+                           float rangeMin,
+                           float rangeMax) {
+        std::vector<UtilityVolumeSource> sources { boxSource(0.5f, density) };
+
+        sources[0].emissionFollowsDensity = true;
+        sources[0].shading.density = 0.f;
+        sources[0].shading.emission[0] = sources[0].shading.emission[1] = sources[0].shading.emission[2] = 2.f;
+        sources[0].shading.emissionRamp = true;
+        sources[0].shading.rampRange[0] = rangeMin;
+        sources[0].shading.rampRange[1] = rangeMax;
+        for (int i = 0; i < 16; ++i) {
+            sources[0].shading.ramp[i][0] = static_cast<float>(i);
+            sources[0].shading.ramp[i][1] = 16.f - static_cast<float>(i);
+            sources[0].shading.ramp[i][2] = 0.5f;
+        }
+
+        MarchRays rays;
+
+        rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+        const Marched out = march(sources, rays);
+
+        EXPECT_TRUE(out.finished);
+
+        return GfVec3f(out.color[0], out.color[1], out.color[2]);
+    };
+
+    // The field at the range's top is the last stop, at its bottom the first, and past either end the same.
+    EXPECT_NEAR(2.f * 15.f, glowAt(1.f, 0.f, 1.f)[0], 1e-3f);
+    EXPECT_NEAR(2.f * 1.f, glowAt(1.f, 0.f, 1.f)[1], 1e-3f);
+    EXPECT_NEAR(2.f * 15.f, glowAt(3.f, 0.f, 1.f)[0], 1e-3f);
+    EXPECT_NEAR(2.f * 0.f, glowAt(0.25f, 0.5f, 1.f)[0], 1e-3f);
+    EXPECT_NEAR(2.f * 16.f, glowAt(0.25f, 0.5f, 1.f)[1], 1e-3f);
+    // Halfway along the range is halfway between the 8th and 9th stops, 7.5 of 15 intervals in.
+    EXPECT_NEAR(2.f * 7.5f, glowAt(0.5f, 0.f, 1.f)[0], 1e-3f);
+    EXPECT_NEAR(2.f * 8.5f, glowAt(0.5f, 0.f, 1.f)[1], 1e-3f);
+    EXPECT_NEAR(2.f * 0.5f, glowAt(0.5f, 0.f, 1.f)[2], 1e-3f);
+    // A range of no width reads the first stop.
+    EXPECT_NEAR(0.f, glowAt(0.7f, 1.f, 1.f)[0], 1e-3f);
+}
+
+TEST(NatronUtilityVolumeTest, AnEmissionRampThatIsNotBlackAtZeroGlowsWhereTheGridIsEmpty)
+{
+    const UtilityVolumeSource box = boxSource(0.5f, 0.f);
+    std::vector<UtilityVolumeSource> sources { box };
+
+    sources[0].shading.emission[0] = sources[0].shading.emission[1] = sources[0].shading.emission[2] = 1.f;
+    sources[0].emissionFollowsDensity = true;
+    sources[0].shading.emissionRamp = true;
+    for (int i = 0; i < 16; ++i) {
+        sources[0].shading.ramp[i][0] = 0.25f;
+    }
+
+    MarchRays rays;
+
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched out = march(sources, rays);
+
+    ASSERT_TRUE(out.finished);
+    EXPECT_NEAR(0.25f, out.color[0], 1e-4f);
+}
+
+TEST(NatronUtilityVolumeTest, AnEmissionRampColoursTheGlowFromItsEndStops)
+{
+    expectEmissionRampReachesItsEndStops(kUtilityDeviceCpu);
+}
+
+TEST(NatronUtilityVolumeScene, TheVolumeMaterialGivesItsEmissionRamp)
+{
+    VolumeLookScene scene;
+
+    scene.inputs = emissionRampInputs(kRampFirst, kRampLast, 0.25f, 0.75f);
+
+    const std::shared_ptr<const UtilityMaterialDesc> material = syncedLook(scene);
+
+    ASSERT_TRUE(material != nullptr);
+    ASSERT_TRUE(material->volume.has_value());
+
+    const UtilityVolumeMaterialDesc& volume = *material->volume;
+
+    EXPECT_TRUE(volume.useEmissionRamp);
+    EXPECT_FLOAT_EQ(0.25f, volume.emissionRangeMin);
+    EXPECT_FLOAT_EQ(0.75f, volume.emissionRangeMax);
+    EXPECT_NEAR(kRampFirst[0], volume.emissionRamp[0][0], 1e-5f);
+    EXPECT_NEAR(kRampLast[2], volume.emissionRamp[15][2], 1e-5f);
+    EXPECT_TRUE(volume.emits());
+
+    scene.inputs = "                float inputs:emissionStrength = 1\n";
+    EXPECT_FALSE(syncedLook(scene)->volume->useEmissionRamp);
 }
 
 TEST(NatronUtilityVolumeScene, TheVolumeMaterialGivesItsAnisotropy)
@@ -3412,6 +3568,33 @@ TEST(NatronUtilityVolumeTest, GpuMatchesCpuWithAnAbsorptionColour)
     expectSameImage(renderOnBothDevices(volumeLookOverrides(scene)), "absorption colour, light behind the camera");
     scene.sunFacesCamera = true;
     expectSameImage(renderOnBothDevices(volumeLookOverrides(scene)), "absorption colour, light facing the camera");
+}
+
+TEST(NatronUtilityVolumeTest, GpuAnEmissionRampColoursTheGlowFromItsEndStops)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+    expectEmissionRampReachesItsEndStops(kUtilityDeviceGpu);
+}
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuWithAnEmissionRamp)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    VolumeLookScene scene;
+
+    scene.lit = true;
+    scene.backdrop = true;
+    scene.inputs = emissionRampInputs(kRampFirst, kRampLast, 0.f, 1.f);
+    expectSameImage(renderOnBothDevices(volumeLookOverrides(scene)), "emission ramp over 0 to 1, first stop not black");
+
+    const float black[3] = { 0.f, 0.f, 0.f };
+
+    scene.inputs = emissionRampInputs(black, kRampLast, 0.f, 0.5f);
+    expectSameImage(renderOnBothDevices(volumeLookOverrides(scene)), "emission ramp over 0 to 0.5, first stop black");
 }
 
 // The sphere light's grid marches toward a point, the sun's along a direction.

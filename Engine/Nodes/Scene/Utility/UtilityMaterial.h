@@ -103,7 +103,7 @@ struct UtilityProjection {
  * @brief What a volume is drawn with: the density, colour and emission inputs of natronVolume.glslfx,
  * the volume shader USDVolumeMaterial gives Storm. The volume's extinction is its density field x
  * density, it scatters color, and it emits emissionStrength x its emission field x emissionColor
- * per unit length.
+ * per unit length, or emissionStrength x the ramp's colour at the field.
  **/
 struct UtilityVolumeMaterialDesc {
     float density = 1.f;
@@ -114,12 +114,18 @@ struct UtilityVolumeMaterialDesc {
     float anisotropy = 0.f;
     // Black, the default, leaves the extinction grey; otherwise the colour the volume lets through where it absorbs.
     PXR_NS::GfVec3f absorptionColor = PXR_NS::GfVec3f(0.f);
+    // With useEmissionRamp, the emission colour is the ramp's at the emission field's value, its 16 evenly spaced stops
+    // spanning emissionRangeMin to emissionRangeMax, and emissionColor is not read.
+    bool useEmissionRamp = false;
+    float emissionRangeMin = 0.f;
+    float emissionRangeMax = 1.f;
+    PXR_NS::GfVec3f emissionRamp[16];
     // The names of the volume's field:<name> bindings the density and emission are read from; empty
     // for none, which natronVolume.glslfx reads as 0.
     PXR_NS::TfToken densityField;
     PXR_NS::TfToken emissionField;
 
-    // Whether any emission can come out: an emission field, a strength above 0 and a colour that is not black.
+    // Whether any emission can come out: an emission field, a strength above 0 and, without the ramp, a colour that is not black.
     bool emits() const;
     // Whether drawing the volume reads its binding of that name.
     bool reads(const PXR_NS::TfToken& binding) const;

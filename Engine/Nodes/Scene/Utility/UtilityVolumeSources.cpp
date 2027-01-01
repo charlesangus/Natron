@@ -82,6 +82,14 @@ volumeMaterialOf(const UtilityScene::Snapshot& snapshot,
 
     return desc;
 }
+
+// What multiplies the emission strength in a channel: the colour, or with the ramp 1 as the ramp gives the colour.
+float
+emissionTint(const UtilityVolumeMaterialDesc& material,
+             int channel)
+{
+    return material.useEmissionRamp ? 1.f : std::max(0.f, material.emissionColor[channel]);
+}
 } // anon namespace
 
 bool
@@ -172,6 +180,16 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
             source.shading.albedo[c] = std::max(0.f, material.color[c]);
             source.shading.absorption[c] = std::clamp(material.absorptionColor[c], 0.f, 1.f);
         }
+        source.shading.emissionRamp = material.useEmissionRamp;
+        if (material.useEmissionRamp) {
+            source.shading.rampRange[0] = material.emissionRangeMin;
+            source.shading.rampRange[1] = material.emissionRangeMax;
+            for (int i = 0; i < 16; ++i) {
+                for (int c = 0; c < 3; ++c) {
+                    source.shading.ramp[i][c] = material.emissionRamp[i][c];
+                }
+            }
+        }
         if (utilityVolumeAbsorbs(source.shading)) {
             for (int c = 0; c < 3; ++c) {
                 const float albedo = std::min(1.f, source.shading.albedo[c]);
@@ -198,7 +216,7 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
             }
             // The box's only field is its density, so whatever field the material's emission reads is that.
             for (int c = 0; c < 3; ++c) {
-                source.shading.emission[c] = material.emits() ? material.emissionStrength * std::max(0.f, material.emissionColor[c]) : 0.f;
+                source.shading.emission[c] = material.emits() ? material.emissionStrength * emissionTint(material, c) : 0.f;
             }
             if (!utilityVolumeFogSource(boxMin, boxMax, fog.density, noise, fog.stepSize, kFogBoxAutoStepDivisions, instance.transform.data(), &source)) {
                 continue;
@@ -214,7 +232,7 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
             const UtilityVolumeGridConstPtr emission = material.emits() ? grids->second->find(material.emissionField) : UtilityVolumeGridConstPtr();
 
             for (int c = 0; c < 3; ++c) {
-                source.shading.emission[c] = emission ? material.emissionStrength * std::max(0.f, material.emissionColor[c]) : 0.f;
+                source.shading.emission[c] = emission ? material.emissionStrength * emissionTint(material, c) : 0.f;
             }
             if (density) {
                 if (!utilityVolumeGridSource(density->nano, instance.transform.data(), &source)) {

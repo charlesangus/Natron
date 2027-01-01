@@ -26,6 +26,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -56,7 +57,44 @@ struct UtilityVolumeShading {
     float absorption[3] = { 0.f, 0.f, 0.f };
     // The extinction each channel feels per unit of density, albedo + (1 - albedo)(1 - sqrt(absorption)); all 1 where the absorption is 0.
     float extinction[3] = { 1.f, 1.f, 1.f };
+    // Whether the emission colour is the ramp's at the emission field's value, scaled by emission, instead of the field
+    // scaling emission; the ramp's 16 evenly spaced stops map rampRange[0] to the first and rampRange[1] to the last.
+    bool emissionRamp = false;
+    float rampRange[2] = { 0.f, 1.f };
+    float ramp[16][3] = {};
 };
+
+// The emission ramp's colour at value, piecewise linear between its stops and clamped to them outside its range; a
+// range of zero width reads the first stop.
+inline void
+utilityVolumeEmissionRamp(const UtilityVolumeShading& shading,
+                          float value,
+                          float rgb[3])
+{
+    const float range = shading.rampRange[1] - shading.rampRange[0];
+    const float position = ((range != 0.f) ? std::min(std::max((value - shading.rampRange[0]) / range, 0.f), 1.f) : 0.f) * 15.f;
+    const int stop = std::min(static_cast<int>(position), 14);
+    const float blend = position - static_cast<float>(stop);
+
+    for (int c = 0; c < 3; ++c) {
+        rgb[c] = std::max(0.f, shading.ramp[stop][c] + (shading.ramp[stop + 1][c] - shading.ramp[stop][c]) * blend);
+    }
+}
+
+// Whether the ramp is not black at a field value of 0, so that the volume glows where its emission grid is empty.
+inline bool
+utilityVolumeRampGlowsAtZero(const UtilityVolumeShading& shading)
+{
+    if (!shading.emissionRamp) {
+        return false;
+    }
+
+    float rgb[3];
+
+    utilityVolumeEmissionRamp(shading, 0.f, rgb);
+
+    return rgb[0] > 0.f || rgb[1] > 0.f || rgb[2] > 0.f;
+}
 
 // Whether the volume's transmittance is per channel, which it is from any absorption colour above 0.
 inline bool

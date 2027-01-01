@@ -171,6 +171,13 @@ white. Cycles is given the ramp as a table of 256 colours, MoonRay as 20 and
 Storm as 16, each interpolated linearly, so a ramp with sharper detail than
 that is smoothed.
 
+Natron Utility honours the ramp and the range, on the CPU and the GPU, with
+Storm's 16 stops: a point gives off Emission Strength x the ramp's colour at
+the grid's value, interpolated linearly between the stops, and Emission Color
+is not read. Where the ramp is not black at a grid value of 0 the volume also
+glows where the grid is empty. A volume with no material bound takes the
+default ramp, as Storm does.
+
 **Density Grid** and **Emission Grid** name fields by the name the volume binds
 them under, its `field:<name>` relationships, as USDVolume's Field Name. An
 empty Emission Grid uses the density grid, so the volume glows where it is

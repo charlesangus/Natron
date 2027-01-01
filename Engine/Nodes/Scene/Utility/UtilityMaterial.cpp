@@ -805,7 +805,7 @@ utilityIsProject3DShader(const TfToken& nodeTypeId)
 bool
 UtilityVolumeMaterialDesc::emits() const
 {
-    return !emissionField.IsEmpty() && (emissionStrength > 0.f) && ((emissionColor[0] > 0.f) || (emissionColor[1] > 0.f) || (emissionColor[2] > 0.f));
+    return !emissionField.IsEmpty() && (emissionStrength > 0.f) && (useEmissionRamp || (emissionColor[0] > 0.f) || (emissionColor[1] > 0.f) || (emissionColor[2] > 0.f));
 }
 
 bool
@@ -918,6 +918,18 @@ utilityVolumeMaterialFromNetwork(const HdMaterialNetwork2& network)
     volumeInput(shader->second, node, kUSDVolumeMaterialParamEmissionColor, readVec3, &desc.emissionColor);
     volumeInput(shader->second, node, kUSDVolumeMaterialParamAnisotropy, readFloat, &desc.anisotropy);
     volumeInput(shader->second, node, kUSDVolumeMaterialParamAbsorptionColor, readVec3, &desc.absorptionColor);
+    float useRamp = 0.f;
+
+    volumeInput(shader->second, node, kUSDVolumeMaterialStormUseEmissionRamp, readFloat, &useRamp);
+    desc.useEmissionRamp = useRamp > 0.5f;
+    if (desc.useEmissionRamp) {
+        volumeInput(shader->second, node, kUSDVolumeMaterialStormEmissionRangeMin, readFloat, &desc.emissionRangeMin);
+        volumeInput(shader->second, node, kUSDVolumeMaterialStormEmissionRangeMax, readFloat, &desc.emissionRangeMax);
+        for (int i = 0; i < USDVolumeMaterial::kStormRampStops; ++i) {
+            desc.emissionRamp[i] = GfVec3f(1.f);
+            volumeInput(shader->second, node, USDVolumeMaterial::getStormRampStopName(i).c_str(), readVec3, &desc.emissionRamp[i]);
+        }
+    }
     desc.densityField = readerField(network, shader->second, "densityField");
     desc.emissionField = readerField(network, shader->second, "emissionField");
 
@@ -947,10 +959,13 @@ utilityVolumeDefaultMaterial(const std::vector<UtilityVolumeFieldInfo>& fields)
     if (desc.emissionField.IsEmpty()) {
         desc.emissionStrength = 0.f;
     } else {
-        const USDVolumeMaterial::RampColor last = USDVolumeMaterial::getFireRampColor(1.);
+        const std::vector<USDVolumeMaterial::RampColor> stops = USDVolumeMaterial::sampleRamp(&USDVolumeMaterial::getFireRampColor, USDVolumeMaterial::kStormRampStops);
 
         desc.emissionStrength = 1.f;
-        desc.emissionColor = GfVec3f(last[0], last[1], last[2]);
+        desc.useEmissionRamp = true;
+        for (std::size_t i = 0; i < stops.size(); ++i) {
+            desc.emissionRamp[i] = GfVec3f(stops[i][0], stops[i][1], stops[i][2]);
+        }
     }
 
     return desc;

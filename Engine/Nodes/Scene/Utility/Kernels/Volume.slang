@@ -346,7 +346,7 @@ void marchRay(uint id, bool lit)
             if (skips && cursor.emissionGrid != kNoVolumeGrid) {
                 float dark;
 
-                skips = emptyUntil(emissionAcc, cursor.emissionOrigin, cursor.emissionDirection, pe, dark);
+                skips = emptyUntil(emissionAcc, cursor.emissionOrigin, cursor.emissionDirection, pe, dark) && sources[at + kRowEmissionRange].z == 0.0;
                 leave = min(leave, dark);
             } else if (skips && cursor.emits) {
                 skips = false;
@@ -381,6 +381,7 @@ void marchRay(uint id, bool lit)
             const float through = T * segmentLength * ((tau > 1e-4) ? (1.0 - exp(-tau)) / tau : 1.0 - 0.5 * tau);
             const float3 emission = sources[at + kRowEmissionAmplitude].xyz;
             float3 reach = float3(through);
+            const float3 glow = (words.z & kSourceEmissionRamp) != 0 ? emissionRampColor(at, field) : float3(field);
 
             if (cursor.absorbs) {
                 const float3 tauC = tau * extinction;
@@ -388,9 +389,9 @@ void marchRay(uint id, bool lit)
                 reach = T * tint * segmentLength * float3(tauC.x > 1e-4 ? (1.0 - exp(-tauC.x)) / tauC.x : 1.0 - 0.5 * tauC.x, tauC.y > 1e-4 ? (1.0 - exp(-tauC.y)) / tauC.y : 1.0 - 0.5 * tauC.y,
                                                          tauC.z > 1e-4 ? (1.0 - exp(-tauC.z)) / tauC.z : 1.0 - 0.5 * tauC.z);
             }
-            out.x += reach.x * field * emission.x;
-            out.y += reach.y * field * emission.y;
-            out.z += reach.z * field * emission.z;
+            out.x += reach.x * glow.x * emission.x;
+            out.y += reach.y * glow.y * emission.y;
+            out.z += reach.z * glow.z * emission.z;
         }
         if (!(tau > 0.0)) {
             cursors[s * count + id] = k + 1u;

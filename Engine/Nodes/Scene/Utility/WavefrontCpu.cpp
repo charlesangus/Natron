@@ -29,7 +29,10 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <iterator>
+#include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -37,6 +40,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeShadow.h"
 #include "Engine/PoolParallelFor.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -779,7 +783,7 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
         return false;
     }
     utilityProfile::markPhase("cpu: volume grids");
-    if (!updateVolumes(snapshot, stop)) {
+    if (!updateVolumes(snapshot, stop, threads)) {
         return false;
     }
     utilityProfile::markPhase("cpu: film tiles");
@@ -846,7 +850,8 @@ volumeMaterialOf(const UtilityScene::Snapshot& snapshot,
 
 bool
 WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
-                            const std::atomic<bool>& stop)
+                            const std::atomic<bool>& stop,
+                            int threads)
 {
     const utilityProfile::Scope timed(utilityProfile::Stage::VolumeGrids);
 
@@ -855,6 +860,9 @@ WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
     if (snapshot.volumeInstances.empty() || !snapshot.volumeGrids) {
         _volumeGrids.clear();
         _volumeGridsRead = false;
+        if (snapshot.volumeShadows) {
+            snapshot.volumeShadows->retainOnly(std::set<UtilityVolumeShadowCache::Key>());
+        }
 
         return true;
     }
@@ -874,16 +882,27 @@ WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
 
     const KernelShadeBuffers tables = _shadeTables.buffers();
     std::vector<std::pair<TfToken, bool>> lightLinks;
+    std::vector<std::string> lightNames;
 
     _volumeLights.assign(tables.lights, tables.lights + tables.lightCount);
     for (const auto& entry : snapshot.lights) {
         if (entry.second) {
             lightLinks.push_back(std::make_pair(entry.second->lightLink, entry.second->cameraSpace));
+            lightNames.push_back(entry.first.GetString());
         }
     }
     if (lightLinks.size() != _volumeLights.size()) {
         lightLinks.assign(_volumeLights.size(), std::make_pair(TfToken(), false));
+        lightNames.clear();
+        for (std::size_t l = 0; l < _volumeLights.size(); ++l) {
+            lightNames.push_back("#" + std::to_string(l));
+        }
     }
+
+    const UtilityVolumeParallelFor parallel = [threads](int count, const std::function<void(int)>& body) {
+        parallelForOnGlobalPool(count, threads, body);
+    };
+    std::set<UtilityVolumeShadowCache::Key> shadowKeys;
     for (std::size_t l = 0; l < _volumeLights.size(); ++l) {
         if (lightLinks[l].second) {
             _volumeLights[l].kind[1] &= ~kKernelLightCastsShadows;
@@ -933,7 +952,30 @@ WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
         for (std::size_t l = 0; l < lightLinks.size(); ++l) {
             source.lit[l] = inCategory(lightLinks[l].first) ? 1u : 0u;
         }
+        if (source.grid && snapshot.volumeShadows) {
+            source.shadows.resize(_volumeLights.size());
+            for (std::size_t l = 0; l < _volumeLights.size(); ++l) {
+                const KernelLightRecord& light = _volumeLights[l];
+
+                if (!source.lit[l] || light.kind[0] == static_cast<std::uint32_t>(UtilityLightDesc::eTypeDome) || (light.kind[1] & kKernelLightCastsShadows) == 0) {
+                    continue;
+                }
+
+                UtilityVolumeShadowCache::Key key;
+
+                key.volume = instance.volume;
+                key.instance = instance.instanceIndex;
+                key.light = lightNames[l];
+                shadowKeys.insert(key);
+                if (!snapshot.volumeShadows->acquire(key, source, light, parallel, &stop, &source.shadows[l])) {
+                    return false;
+                }
+            }
+        }
         _volumeSources.push_back(std::move(source));
+    }
+    if (snapshot.volumeShadows) {
+        snapshot.volumeShadows->retainOnly(shadowKeys);
     }
 
     return true;

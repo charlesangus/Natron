@@ -62,6 +62,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -81,6 +82,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeGrid.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeMarch.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeShadow.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
@@ -478,8 +480,10 @@ public:
         parameters.gpuEnabled = false;
         {
             const EngineLifecycle::Section section;
+            const int liveBefore = UtilityRenderDelegate::liveCount();
 
             _engine.reset(new UsdImagingGLEngine(parameters));
+            _delegate = UtilityRenderDelegate::liveCount() > liveBefore ? UtilityRenderDelegate::lastLive() : nullptr;
         }
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
@@ -570,6 +574,22 @@ public:
         return meanOf(kCamRightX - kCamHalfWindow, kCamRightX + kCamHalfWindow);
     }
 
+    UsdStageRefPtr stage() const
+    {
+        return _stage;
+    }
+
+    UtilityScene* scene() const
+    {
+        UtilityScene* scene = _delegate ? static_cast<UtilityRenderParam*>(_delegate->GetRenderParam())->scene() : nullptr;
+
+        if (!scene) {
+            ADD_FAILURE() << "the engine has no utility scene";
+        }
+
+        return scene;
+    }
+
 private:
     void renderOnce(double frame)
     {
@@ -590,6 +610,7 @@ private:
     SdfLayerRefPtr _layer;
     UsdStageRefPtr _stage;
     std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
+    UtilityRenderDelegate* _delegate = nullptr;
 };
 
 // The natronVolume shader as USDVolumeMaterial authors it, with inputs, a usda line each, and when readers, its
@@ -1659,4 +1680,311 @@ TEST(NatronUtilityVolumeTest, AnUnboundVolumeWithOnlyAFlameFieldGlowsInTheFireCo
     EXPECT_LT(centre[3], 1e-6f);
     EXPECT_NEAR(centre[0] * fire[1] / fire[0], centre[1], 1e-3f * centre[0]);
     EXPECT_NEAR(centre[0] * fire[2] / fire[0], centre[2], 1e-3f * centre[0]);
+}
+
+namespace {
+// A distant light of radiance 1 shining from toward, casting shadows.
+KernelLightRecord
+distantLightFrom(const GfVec3f& toward)
+{
+    KernelLightRecord light {};
+
+    light.axisX[0] = 1.f;
+    light.axisY[1] = 1.f;
+    for (int c = 0; c < 3; ++c) {
+        light.axisZ[c] = toward[c];
+        light.radiance[c] = 1.f;
+    }
+    light.kind[0] = 0;
+    light.kind[1] = kKernelLightCastsShadows;
+
+    return light;
+}
+
+// A point light of radiance 1 at position, casting shadows.
+KernelLightRecord
+pointLightAt(const GfVec3f& position)
+{
+    KernelLightRecord light {};
+
+    light.axisX[0] = 1.f;
+    light.axisY[1] = 1.f;
+    light.axisZ[2] = 1.f;
+    for (int c = 0; c < 3; ++c) {
+        light.position[c] = position[c];
+        light.radiance[c] = 1.f;
+    }
+    light.kind[0] = 1;
+    light.kind[1] = kKernelLightCastsShadows | kKernelLightPoint;
+
+    return light;
+}
+
+// The fixture's sphere at frame 1, placed where its file puts it.
+bool
+sphereSource(UtilityVolumeSource* source)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, kSmoke, 0, onlyDensity);
+    const UtilityVolumeGridConstPtr density = set ? set->find(TfToken("density")) : UtilityVolumeGridConstPtr();
+
+    return density && utilityVolumeGridSource(density->nano, kIdentity, source);
+}
+
+UtilityVolumeShadowCache::Key
+shadowKey(const std::string& light,
+          std::uint64_t volume = 1)
+{
+    UtilityVolumeShadowCache::Key key;
+
+    key.volume = volume;
+    key.light = light;
+
+    return key;
+}
+
+const char* const kTwoLights = "over \"World\" {\n"
+                               "    def DistantLight \"Sun\" {\n"
+                               "        float inputs:intensity = 1\n"
+                               "        float3 xformOp:rotateXYZ = (0, 90, 0)\n"
+                               "        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n"
+                               "    }\n"
+                               "    def SphereLight \"Bulb\" {\n"
+                               "        float inputs:intensity = 1\n"
+                               "        float inputs:radius = 0.1\n"
+                               "        double3 xformOp:translate = (0, 2, 0)\n"
+                               "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                               "    }\n"
+                               "}\n";
+} // anon namespace
+
+/**
+ * Lit along +x, the sphere's right side shines and its left side, behind the rest of the sphere from the light, is
+ * darker by far; without its shadow grid the two sides are lit alike.
+ **/
+TEST(NatronUtilityVolumeTest, TheSphereIsDarkerOnItsFarSideFromTheLight)
+{
+    std::vector<UtilityVolumeSource> sources(1);
+
+    ASSERT_TRUE(sphereSource(&sources[0]));
+
+    const KernelLightRecord sun = distantLightFrom(GfVec3f(1.f, 0.f, 0.f));
+    UtilityVolumeLights lights;
+
+    lights.lights = &sun;
+    lights.count = 1;
+
+    const float x = static_cast<float>(kFrame1CentreX);
+    MarchRays rays;
+
+    rays.add(GfVec3f(x + 0.3f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(x - 0.3f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched unshadowed = march(sources, rays, lights);
+
+    ASSERT_TRUE(unshadowed.finished);
+    EXPECT_NEAR(unshadowed.color[0], unshadowed.color[4], 0.1f * unshadowed.color[0]);
+
+    UtilityVolumeShadowCache cache;
+
+    sources[0].shadows.resize(1);
+    ASSERT_TRUE(cache.acquire(shadowKey("sun"), sources[0], sun, UtilityVolumeParallelFor(), nullptr, &sources[0].shadows[0]));
+    ASSERT_TRUE(sources[0].shadows[0] != nullptr);
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_GE(sources[0].shadows[0]->resolution[axis], 2u);
+        EXPECT_LE(sources[0].shadows[0]->resolution[axis], kUtilityVolumeShadowMaxResolution);
+    }
+
+    const Marched shadowed = march(sources, rays, lights);
+
+    ASSERT_TRUE(shadowed.finished);
+
+    const float nearSide = shadowed.color[0];
+    const float farSide = shadowed.color[4];
+
+    EXPECT_GT(nearSide, 0.f);
+    EXPECT_LT(farSide, 0.5f * nearSide) << "near " << nearSide;
+    EXPECT_LT(nearSide, unshadowed.color[0]);
+    // Only the light is shadowed, not what the sphere lets through.
+    EXPECT_NEAR(unshadowed.color[3], shadowed.color[3], 1e-6f);
+}
+
+/**
+ * A ray along z through a box from -1 to 1 of extinction sigma, lit along +x by a distant light of radiance L, gathers
+ * albedo L / (4 pi) exp(-sigma (1 - x)) (1 - exp(-2 sigma)), the light reaching it having crossed 1 - x of the box.
+ **/
+TEST(NatronUtilityVolumeTest, AUniformBoxScattersWhatSingleScatteringSays)
+{
+    const float sigma = 0.7f;
+    const std::vector<UtilityVolumeSource> sources { boxSource(1.f, sigma) };
+    const KernelLightRecord sun = distantLightFrom(GfVec3f(1.f, 0.f, 0.f));
+    UtilityVolumeLights lights;
+
+    lights.lights = &sun;
+    lights.count = 1;
+
+    const float xs[3] = { -0.5f, 0.f, 0.5f };
+    MarchRays rays;
+
+    for (float x : xs) {
+        rays.add(GfVec3f(x, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    }
+
+    const Marched out = march(sources, rays, lights);
+
+    ASSERT_TRUE(out.finished);
+
+    const float albedo = UtilityVolumeShading().albedo[0];
+
+    for (int i = 0; i < 3; ++i) {
+        const float expected = albedo / (4.f * 3.14159265f) * std::exp(-sigma * (1.f - xs[i])) * (1.f - std::exp(-2.f * sigma));
+
+        EXPECT_NEAR(expected, out.color[4 * i], 0.03f * expected) << "x " << xs[i];
+    }
+}
+
+TEST(NatronUtilityVolumeTest, ASecondPassRebuildsNoShadowGrid)
+{
+    UtilityVolumeSource source;
+
+    ASSERT_TRUE(sphereSource(&source));
+
+    const KernelLightRecord sun = distantLightFrom(GfVec3f(1.f, 0.f, 0.f));
+    UtilityVolumeShadowCache cache;
+    UtilityVolumeShadowGridConstPtr first;
+    UtilityVolumeShadowGridConstPtr second;
+
+    ASSERT_TRUE(cache.acquire(shadowKey("sun"), source, sun, UtilityVolumeParallelFor(), nullptr, &first));
+    ASSERT_TRUE(cache.acquire(shadowKey("sun"), source, sun, UtilityVolumeParallelFor(), nullptr, &second));
+    EXPECT_EQ(1u, cache.buildCount());
+    EXPECT_EQ(first, second);
+    EXPECT_EQ(1u, cache.size());
+    EXPECT_GT(cache.byteSize(), 0u);
+
+    // A change to the material's density is a new grid.
+    UtilityVolumeSource denser = source;
+
+    denser.shading.density *= 2.f;
+    ASSERT_TRUE(cache.acquire(shadowKey("sun"), denser, sun, UtilityVolumeParallelFor(), nullptr, &second));
+    EXPECT_EQ(2u, cache.buildCount());
+    EXPECT_NE(first, second);
+}
+
+TEST(NatronUtilityVolumeTest, MovingALightRebuildsOnlyItsGrids)
+{
+    UtilityVolumeSource source;
+
+    ASSERT_TRUE(sphereSource(&source));
+
+    const KernelLightRecord sun = distantLightFrom(GfVec3f(1.f, 0.f, 0.f));
+    KernelLightRecord bulb = pointLightAt(GfVec3f(0.f, 2.f, 0.f));
+    UtilityVolumeShadowCache cache;
+    UtilityVolumeShadowGridConstPtr sunGrid;
+    UtilityVolumeShadowGridConstPtr bulbGrid;
+    UtilityVolumeShadowGridConstPtr again;
+
+    ASSERT_TRUE(cache.acquire(shadowKey("sun"), source, sun, UtilityVolumeParallelFor(), nullptr, &sunGrid));
+    ASSERT_TRUE(cache.acquire(shadowKey("bulb"), source, bulb, UtilityVolumeParallelFor(), nullptr, &bulbGrid));
+    EXPECT_EQ(2u, cache.buildCount());
+
+    // Brighter is not a new shadow.
+    bulb.radiance[0] = 5.f;
+    ASSERT_TRUE(cache.acquire(shadowKey("bulb"), source, bulb, UtilityVolumeParallelFor(), nullptr, &again));
+    EXPECT_EQ(2u, cache.buildCount());
+    EXPECT_EQ(bulbGrid, again);
+
+    bulb.position[0] = 1.f;
+    ASSERT_TRUE(cache.acquire(shadowKey("bulb"), source, bulb, UtilityVolumeParallelFor(), nullptr, &again));
+    EXPECT_EQ(3u, cache.buildCount());
+    EXPECT_NE(bulbGrid, again);
+    ASSERT_TRUE(cache.acquire(shadowKey("sun"), source, sun, UtilityVolumeParallelFor(), nullptr, &again));
+    EXPECT_EQ(3u, cache.buildCount());
+    EXPECT_EQ(sunGrid, again);
+
+    std::set<UtilityVolumeShadowCache::Key> kept;
+
+    kept.insert(shadowKey("sun"));
+    cache.retainOnly(kept);
+    EXPECT_EQ(1u, cache.size());
+}
+
+TEST(NatronUtilityVolumeTest, ConcurrentAcquiresBuildOneGrid)
+{
+    UtilityVolumeSource source;
+
+    ASSERT_TRUE(sphereSource(&source));
+
+    const KernelLightRecord bulb = pointLightAt(GfVec3f(0.f, 2.f, 0.f));
+    UtilityVolumeShadowCache cache;
+    const int threadCount = 8;
+    std::vector<UtilityVolumeShadowGridConstPtr> grids(threadCount);
+    std::vector<int> acquired(threadCount, 0);
+    std::vector<std::thread> threads;
+    std::atomic<bool> go(false);
+
+    for (int t = 0; t < threadCount; ++t) {
+        threads.emplace_back([&, t]() {
+            while (!go.load()) {
+                std::this_thread::yield();
+            }
+            acquired[t] = cache.acquire(shadowKey("bulb"), source, bulb, UtilityVolumeParallelFor(), nullptr, &grids[t]) ? 1 : 0;
+        });
+    }
+    go.store(true);
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    EXPECT_EQ(1u, cache.buildCount());
+    for (int t = 0; t < threadCount; ++t) {
+        EXPECT_EQ(1, acquired[t]) << "thread " << t;
+        EXPECT_TRUE(grids[t] != nullptr) << "thread " << t;
+        EXPECT_EQ(grids[0], grids[t]) << "thread " << t;
+    }
+}
+
+TEST(NatronUtilityVolumeTest, AStoppedShadowBuildKeepsNothing)
+{
+    UtilityVolumeSource source;
+
+    ASSERT_TRUE(sphereSource(&source));
+
+    const KernelLightRecord sun = distantLightFrom(GfVec3f(1.f, 0.f, 0.f));
+    const std::atomic<bool> stop(true);
+    UtilityVolumeShadowCache cache;
+    UtilityVolumeShadowGridConstPtr grid;
+
+    EXPECT_FALSE(cache.acquire(shadowKey("sun"), source, sun, UtilityVolumeParallelFor(), &stop, &grid));
+    EXPECT_TRUE(grid == nullptr);
+    EXPECT_EQ(0u, cache.buildCount());
+    EXPECT_EQ(0u, cache.size());
+    EXPECT_TRUE(utilityVolumeBuildShadowGrid(source, sun, UtilityVolumeParallelFor(), &stop) == nullptr);
+}
+
+/**
+ * The progressive passes of a render of the fixture under two lights build one grid per light, and moving one light
+ * rebuilds that light's grid alone.
+ **/
+TEST(NatronUtilityVolumeTest, RenderPassesReuseShadowGridsUntilALightMoves)
+{
+    CameraRender render(kTwoLights);
+
+    render.render(1.);
+
+    UtilityScene* scene = render.scene();
+
+    ASSERT_TRUE(scene != nullptr);
+    ASSERT_TRUE(scene->volumeShadows() != nullptr);
+    EXPECT_EQ(2u, scene->volumeShadows()->buildCount());
+    EXPECT_EQ(2u, scene->volumeShadows()->size());
+
+    const UsdAttribute rotate = render.stage()->GetPrimAtPath(SdfPath("/World/Sun")).GetAttribute(TfToken("xformOp:rotateXYZ"));
+
+    ASSERT_TRUE(rotate.IsValid());
+    ASSERT_TRUE(rotate.Set(GfVec3f(0.f, 45.f, 0.f)));
+    render.render(1.);
+    EXPECT_EQ(3u, scene->volumeShadows()->buildCount());
+    EXPECT_EQ(2u, scene->volumeShadows()->size());
 }

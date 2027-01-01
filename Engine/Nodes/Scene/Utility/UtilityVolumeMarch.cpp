@@ -31,6 +31,7 @@
 #include <optional>
 
 #include "Engine/Geo/NanoVdbUpload.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeShadow.h"
 
 #pragma push_macro("foreach")
 #pragma push_macro("emit")
@@ -756,6 +757,39 @@ applyAffine(const double m[3][4],
     }
 }
 
+// What of the light arriving from s at the local point the source's own density lets through.
+float
+selfTransmittance(const UtilityVolumeSource& source,
+                  std::size_t light,
+                  const double local[3],
+                  const LightSample& s)
+{
+    if (!source.grid) {
+        const float sigma = std::max(0.f, source.uniformDensity) * std::max(0.f, source.shading.density);
+
+        if (!(sigma > 0.f)) {
+            return 1.f;
+        }
+
+        const double world[3] = { s.direction.x, s.direction.y, s.direction.z };
+        double toward[3];
+        double t0 = 0.;
+        double t1 = 0.;
+
+        applyAffine(source.worldToLocal, world, 0., toward);
+        if (!clipToBox(local, toward, source.boundsMin, source.boundsMax, 0., s.distance, &t0, &t1)) {
+            return 1.f;
+        }
+
+        return std::exp(-sigma * static_cast<float>(t1 - t0));
+    }
+    if (light < source.shadows.size() && source.shadows[light]) {
+        return utilityVolumeShadowAt(*source.shadows[light], local);
+    }
+
+    return 1.f;
+}
+
 // Each step of each source draws its own light samples.
 std::uint32_t
 stepSeed(std::uint32_t seed,
@@ -908,6 +942,65 @@ utilityVolumeBoxSource(const float boxMin[3],
     *source = made;
 
     return true;
+}
+
+double
+utilityVolumeOpticalDepth(const UtilityVolumeSource& source,
+                          const double origin[3],
+                          const double direction[3],
+                          double distance,
+                          double step,
+                          double limit)
+{
+    const double scale = std::max(0.f, source.shading.density);
+    double o[3];
+    double d[3];
+    double t0 = 0.;
+    double t1 = 0.;
+
+    applyAffine(source.worldToLocal, origin, 1., o);
+    applyAffine(source.worldToLocal, direction, 0., d);
+    if (!(scale > 0.) || !clipToBox(o, d, source.boundsMin, source.boundsMax, 0., distance, &t0, &t1)) {
+        return 0.;
+    }
+    if (!source.grid) {
+        return scale * std::max(0.f, source.uniformDensity) * (t1 - t0);
+    }
+
+    const FloatGrid* grid = floatGridOf(*source.grid);
+    const double localLength = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+
+    if (!grid || !(localLength > 0.) || !(step > 0.)) {
+        return 0.;
+    }
+
+    const FloatAccessor accessor = grid->getAccessor();
+    const double dt = step / localLength;
+    double depth = 0.;
+    double t = t0;
+
+    while (t < t1 && !(depth > limit)) {
+        const double end = std::min(t + dt, t1);
+        const double mid = 0.5 * (t + end);
+        const double p[3] = { o[0] + mid * d[0], o[1] + mid * d[1], o[2] + mid * d[2] };
+        const std::optional<double> leave = emptyUntil(accessor, o, d, p);
+
+        if (leave && *leave > end) {
+            t = *leave;
+            continue;
+        }
+        depth += scale * std::max(0.f, trilinear(accessor, p)) * (end - t);
+        t = end;
+    }
+
+    return depth;
+}
+
+bool
+utilityVolumeInvertAffine(const double m[3][4],
+                          double out[3][4])
+{
+    return invertAffine(m, out);
 }
 
 bool
@@ -1110,13 +1203,14 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                     lightRandom(pixel, static_cast<std::uint32_t>(l), seed, u);
 
                     const LightSample s = sampleLight(light, lights, position, u);
-                    const Vec3 contribution = s.weight * scatter;
+                    const bool castsShadows = (light.kind[1] & kKernelLightCastsShadows) != 0;
+                    const Vec3 contribution = s.weight * scatter * (castsShadows ? selfTransmittance(*cursor.source, l, p, s) : 1.f);
 
                     if (!(contribution.x > 0.f || contribution.y > 0.f || contribution.z > 0.f) || !std::isfinite(contribution.x) || !std::isfinite(contribution.y)
                         || !std::isfinite(contribution.z)) {
                         continue;
                     }
-                    if ((light.kind[1] & kKernelLightCastsShadows) == 0) {
+                    if (!castsShadows) {
                         out[0] += contribution.x;
                         out[1] += contribution.y;
                         out[2] += contribution.z;

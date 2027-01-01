@@ -40,6 +40,7 @@
 NATRON_NAMESPACE_ENTER
 
 class NanoVdbGrid;
+struct UtilityVolumeShadowGrid;
 
 /**
  * @brief What a volume's material gives the march: the factor on its density field, the colour it scatters and
@@ -72,6 +73,9 @@ struct UtilityVolumeSource {
     UtilityVolumeShading shading;
     // Per light of the table, nonzero when the light reaches the volume; empty when every light does.
     std::vector<std::uint8_t> lit;
+    // Per light of the table, the volume's transmittance toward it, in local space; a light past the end or with
+    // none lets everything through, except that a box of one density is always crossed exactly.
+    std::vector<std::shared_ptr<const UtilityVolumeShadowGrid>> shadows;
 };
 
 /**
@@ -111,6 +115,23 @@ bool utilityVolumeBoxSource(const float boxMin[3],
                             float stepLength,
                             const double localToWorld[16],
                             UtilityVolumeSource* source);
+
+/**
+ * @brief The optical depth the source's own density gives the world ray from origin along direction, a unit vector,
+ * over distance, which may be infinite. A grid is sampled every step of its local units at the middle of each
+ * stretch, skipping the empty tiles of its tree; a box of one density is crossed exactly. Stops adding once the depth
+ * passes limit.
+ **/
+double utilityVolumeOpticalDepth(const UtilityVolumeSource& source,
+                                 const double origin[3],
+                                 const double direction[3],
+                                 double distance,
+                                 double step,
+                                 double limit);
+
+// The inverse of the affine map whose rows are m; false when it is singular.
+bool utilityVolumeInvertAffine(const double m[3][4],
+                               double out[3][4]);
 
 // The lights the march samples, as WavefrontShadeTables lays them out. Dome lights are passed over.
 struct UtilityVolumeLights {
@@ -155,7 +176,8 @@ struct UtilityVolumeMarchStats {
 
 /**
  * @brief Marches rays through sources with single scattering from each non-dome light, isotropic, and the
- * sources' emission, which shows where the density is 0 too. For each ray i from first, writes to color[4 * i] the volume's premultiplied colour with
+ * sources' emission, which shows where the density is 0 too. The light of one that casts shadows is dimmed by the
+ * source's own transmittance toward it, from its shadow grid or, for a box of one density, exactly. For each ray i from first, writes to color[4 * i] the volume's premultiplied colour with
  * alpha 1 - T, and to transmittance[i] T, what of the surface behind shows through. The stop flag is polled
  * between rays, every few hundred steps and at each batch of shadow rays; returns false when it ended the march.
  * MT-safe for distinct outputs.

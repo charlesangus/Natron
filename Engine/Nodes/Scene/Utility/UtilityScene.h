@@ -62,6 +62,7 @@ struct UtilityMaterialDesc;
 struct UtilityLightDesc;
 class UtilityTexturePool;
 class UtilityVolumeGridPool;
+class UtilityVolumeShadowCache;
 
 /**
  * @brief What the utility renderer draws, in plain arrays: one geometry record per mesh and one
@@ -305,6 +306,7 @@ public:
         std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityLightDesc>> lights;
         std::shared_ptr<UtilityTexturePool> textures;
         std::shared_ptr<UtilityVolumeGridPool> volumeGrids;
+        std::shared_ptr<UtilityVolumeShadowCache> volumeShadows;
         // A snapshot at the shutter samples what moves at timeSteps times spread evenly from shutterOpen
         // to shutterClose, relative to the frame; one where nothing moves.
         int timeSteps = 1;
@@ -420,6 +422,8 @@ public:
     const std::shared_ptr<UtilityTexturePool>& textures() const;
     // The grids every snapshot's volumes read.
     const std::shared_ptr<UtilityVolumeGridPool>& volumeGrids() const;
+    // The transmittance grids every snapshot's volumes are lit through.
+    const std::shared_ptr<UtilityVolumeShadowCache>& volumeShadows() const;
     // The material setMaterial() last gave path, null for none.
     std::shared_ptr<const UtilityMaterialDesc> material(const PXR_NS::SdfPath& path) const;
     /**
@@ -527,6 +531,7 @@ private:
     std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityLightDesc>> _lights;
     std::shared_ptr<UtilityTexturePool> _textures;
     std::shared_ptr<UtilityVolumeGridPool> _volumeGrids;
+    std::shared_ptr<UtilityVolumeShadowCache> _volumeShadows;
     PXR_NS::GfMatrix4d _viewToWorld = PXR_NS::GfMatrix4d(1.);
     std::uint64_t _version = 0;
     std::size_t _topologyBuilds = 0;

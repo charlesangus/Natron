@@ -58,10 +58,12 @@ private:
     std::unique_ptr<Tracer> _tracer;
     WavefrontShadeTables _shadeTables;
 
-    // Reads the grids of the snapshot's volumes, unless they were read for this snapshot, and places them as the
-    // march's sources. Returns false when stop ended it.
+    // Reads the grids of the snapshot's volumes, unless they were read for this snapshot, places them as the
+    // march's sources and gives them the shadow grids of the lights that reach them, built on up to threads
+    // threads where the snapshot's cache holds none. Returns false when stop ended it.
     bool updateVolumes(const UtilityScene::Snapshot& snapshot,
-                       const std::atomic<bool>& stop);
+                       const std::atomic<bool>& stop,
+                       int threads);
 
     UtilityVolumeGridMap _volumeGrids;
     std::uint64_t _volumeGridsVersion = 0;

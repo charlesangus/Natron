@@ -39,6 +39,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityTextures.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeGrid.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeShadow.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -105,6 +106,7 @@ locate(const std::vector<double>& times,
 UtilityScene::UtilityScene()
     : _textures(std::make_shared<UtilityTexturePool>())
     , _volumeGrids(std::make_shared<UtilityVolumeGridPool>())
+    , _volumeShadows(std::make_shared<UtilityVolumeShadowCache>())
 {
 }
 
@@ -783,6 +785,7 @@ UtilityScene::snapshot() const
     }
     snapshot.textures = _textures;
     snapshot.volumeGrids = _volumeGrids;
+    snapshot.volumeShadows = _volumeShadows;
     for (const auto& entry : _records) {
         snapshot.geometries.emplace_hint(snapshot.geometries.end(), entry.first, entry.second.geometry);
         if (!isIncluded(entry.second)) {
@@ -833,6 +836,12 @@ const std::shared_ptr<UtilityVolumeGridPool>&
 UtilityScene::volumeGrids() const
 {
     return _volumeGrids;
+}
+
+const std::shared_ptr<UtilityVolumeShadowCache>&
+UtilityScene::volumeShadows() const
+{
+    return _volumeShadows;
 }
 
 std::shared_ptr<const UtilityMaterialDesc>

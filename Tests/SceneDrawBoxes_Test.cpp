@@ -2086,8 +2086,8 @@ TEST(SceneDrawBoxes, AStopUploadsOnlyTheRowsWithoutATwinInTheDrawnSetClustersInc
     for (std::size_t at = 0; at < stops.size(); ++at) {
         const std::string name = "stop " + std::to_string(at + 1);
         if (stops[at].changed >= 0) {
-            // Its instances at another depth, so that none of its rows has a twin.
-            units[stops[at].changed] = budgetCrowd(20, 800)[stops[at].changed];
+            // A depth no other instancer of the crowd has (20 would land on one), so that none of its rows has a twin.
+            units[stops[at].changed] = budgetCrowd(23, 800)[stops[at].changed];
         }
         const SceneViewBudget::Result result = allDemoted(units);
         const SceneDrawBoxes::Camera camera = budgetCameraAt(stops[at].eye);
@@ -2109,6 +2109,7 @@ TEST(SceneDrawBoxes, AStopUploadsOnlyTheRowsWithoutATwinInTheDrawnSetClustersInc
             EXPECT_GT(cache.unitsReused(), 0u) << name;
         }
         if (at == 1) {
+            EXPECT_NE(next.rows, drawn.rows) << name;
             EXPECT_GT(uploaded, 0u) << name;
         }
         if (at == 2) {

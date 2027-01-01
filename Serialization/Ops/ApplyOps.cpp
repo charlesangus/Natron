@@ -24,6 +24,7 @@
 #include <type_traits>
 
 #include "Serialization/Ops/OpsPrivate.h"
+#include "Serialization/ProjectReservedNames.h"
 
 NATRON_NAMESPACE_ENTER
 namespace Serialization {
@@ -414,7 +415,7 @@ namespace {
 
         OpResult applyProjectUserKnobs(const SetUserKnobsOp& op)
         {
-            std::set<std::string> taken;
+            std::set<std::string> taken = projectReservedNames();
             for (const KnobSerialization& knob : _project->projectKnobs) {
                 taken.insert(knob.name);
             }
@@ -524,6 +525,11 @@ namespace {
                 for (const KnobSerialization& variable : *op.variables) {
                     if (variable.name.empty() || !variable.isUserKnob || !names.insert(variable.name).second) {
                         return OpResult::invalid("a project variable is unnamed, not a user knob or named twice");
+                    }
+                }
+                for (const std::string& name : names) {
+                    if (isProjectReservedName(name)) {
+                        return OpResult::invalid("the project parameter " + name + " has the name of a variable");
                     }
                 }
                 for (const KnobSerialization& knob : _project->projectKnobs) {

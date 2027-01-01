@@ -546,6 +546,64 @@ TEST(ApplyOps, ProjectUserKnobsRefuseNameClashes)
     }
 }
 
+TEST(ApplyOps, ProjectUserKnobsRefuseBuiltInPageNames)
+{
+    for (const std::string& pageName : { "Settings", "Views", "Layers", "Color", "Info", "Python" }) {
+        ProjectSerialization project = projectWithVariables();
+        SetUserKnobsOp op;
+        op.pagesOrder = { pageName };
+        op.userPages.push_back(pageWithDouble(pageName, kDoubleKnob));
+        const std::vector<OpResult> results = apply(&project, { op });
+        ASSERT_EQ(results.size(), 1u);
+        EXPECT_EQ(results.front().status, OpStatus::eInvalid) << pageName;
+        EXPECT_SAME_PROJECT(projectWithVariables(), project);
+    }
+}
+
+TEST(ApplyOps, ProjectUserKnobsRefuseAGroupNamedLikeABuiltInPage)
+{
+    ProjectSerialization project = projectWithVariables();
+    SetUserKnobsOp op;
+    op.pagesOrder = { "Extra" };
+    op.userPages.push_back(pageWithDouble("Extra", kDoubleKnob));
+    GroupKnobChildSerialization group;
+    group.isGroup = true;
+    group.group.name = "Settings";
+    group.group.label = "Settings";
+    op.userPages.front().children.push_back(group);
+    const std::vector<OpResult> results = apply(&project, { op });
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results.front().status, OpStatus::eInvalid);
+    EXPECT_SAME_PROJECT(projectWithVariables(), project);
+}
+
+TEST(ApplyOps, ProjectUserKnobsRefuseADefaultValuedBuiltInName)
+{
+    const std::string upAxis = "upAxis: {value: 0.5, user: {type: \"Double\", dimension: 1, label: \"Up\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}";
+    ProjectSerialization project = projectWithVariables();
+    for (const KnobSerialization& knob : project.projectKnobs) {
+        ASSERT_NE(knob.name, "upAxis");
+    }
+    SetUserKnobsOp op;
+    op.pagesOrder = { "Extra" };
+    op.userPages.push_back(pageWithDouble("Extra", upAxis));
+    const std::vector<OpResult> results = apply(&project, { op });
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results.front().status, OpStatus::eInvalid);
+    EXPECT_SAME_PROJECT(projectWithVariables(), project);
+}
+
+TEST(ApplyOps, ProjectVariablesRefuseADefaultValuedBuiltInName)
+{
+    ProjectSerialization project = projectWithVariables();
+    SetProjectDataOp op;
+    op.variables = std::list<KnobSerialization> { knobFromYaml("metersPerUnit: {value: 2, user: {type: \"Double\", dimension: 1, label: \"Meters\", newLine: true, evaluates: true, animates: true, persistent: true, default: 2, range: [0, 10, 0, 10]}}") };
+    const std::vector<OpResult> results = apply(&project, { op });
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results.front().status, OpStatus::eInvalid);
+    EXPECT_SAME_PROJECT(projectWithVariables(), project);
+}
+
 TEST(ApplyOps, AFailedOperationDoesNotStopTheOthers)
 {
     ProjectSerialization project = base();

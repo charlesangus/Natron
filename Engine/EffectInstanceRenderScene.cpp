@@ -437,8 +437,7 @@ EffectInstance::evaluateScene(const EvaluateSceneArgs& args,
     }
 
     if (aborted()) {
-        // A failure that cancelled the render is still the reason the caller sees; a pure abort
-        // leaves whatever message is already there.
+        // The render may have failed and been aborted together; keep its reason for the caller.
         if (st != eStatusOK && !renderError.empty()) {
             setSceneError(errorMessage, renderError);
         }

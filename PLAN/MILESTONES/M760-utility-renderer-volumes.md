@@ -133,6 +133,13 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - A fog box with no bound material got the default volume material's density 0 (it has no density field), so it drew nothing. It now keeps density 1, per the unbound-volume decision.
   - The dome-ambient render test's spot was too dim to lift the smoke measurably (3.4e-4 against the 0.01 check); its intensity is raised to 2000, with the check unchanged.
 
+- 2027-01-01 — P3.T1 (code b4ce91061b):
+  - `UtilityVolumeSources` now builds the frame's volume sources for both executors.
+  - The GPU march (`Kernels/Volume.slang`, built with `-fp-mode precise`) runs in 256-sample dispatches, with a stop check between each, and `VolumeComposite.slang` lays the volume over the surfaces.
+  - The kernel params field `slots` was renamed `shadowSlots`, because Qt's keyword macro broke Qt-including files.
+  - The parity tests use a 1e-5 relative tolerance, with 1e-4 as the fallback if the float-vs-double march differs; they also check the GPU really rendered.
+  - There is no GPU volume cancel test yet.
+
 ## Phase 760.1: Volume prims and NanoVDB fields
 
 - [x] M760.P1.T1 — A volume rprim in the Utility render delegate
@@ -195,7 +202,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 
 ## Phase 760.3: GPU path
 
-- [ ] M760.P3.T1 — NanoVDB upload and the Slang volume march
+- [x] M760.P3.T1 — NanoVDB upload and the Slang volume march
   - files: new `Engine/Nodes/Scene/Utility/Kernels/Volume.slang`, `Engine/Nodes/Scene/Utility/Kernels/UtilityTypes.slang`, `Engine/Nodes/Scene/Utility/UtilityKernels.cpp/.h` (buffer and table binding), `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp/.h`, `Engine/Nodes/Scene/Utility/GpuTracer.cpp` (shadow rays from volume samples through `recordOccluded`), `Engine/Nodes/Scene/Utility/UtilityGpuLimits.h`, `Engine/Geo/NanoVdbUpload.{h,cpp}`
   - approach: port P2.T1, P2.T2, P2.T4 and P2.T5 to a Slang kernel run after `ResolveHits` and before the surface composite, with the hit distance as the far limit. NanoVDB grids go to storage buffers through the existing upload code, read with NanoVDB's GPU accessor and HDDA. Shadow rays per light per step go through the GPU occlusion path in batches. Over the `UtilityGpuLimits` budget, a clear message in the `Tracer::Status::OverStorageRange` style. Same step positions and jitter as the CPU, so the images agree within the existing GPU parity tolerance. Poll stop per dispatch. Tests use `GPUTEST_DEVICE_OR_SKIP` as `NatronUtilityGolden_Test.cpp` does.
   - verify: `NatronUtilityVolumeTest.GpuMatchesCpu*`: `scene-volume.usda`, the uniform Fog Box and the spot-shaft scene differ from the CPU by less than the existing GPU parity tolerance (use the value from `NatronUtilityGolden_Test.cpp`); the P2.T2 control pairs give the same directions on the GPU. Slang compiles locally in the published image; otherwise the remote gate checks it.

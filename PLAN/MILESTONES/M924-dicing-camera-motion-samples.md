@@ -22,7 +22,7 @@ Acceptance sketch:
 
 ## Phase 924.1: Camera sprim with transform samples
 
-- [ ] M924.P1.T1 — Add `UtilityCamera`, an `HdCamera` that records its transform over the shutter, and create it for camera sprims
+- [x] M924.P1.T1 — Add `UtilityCamera`, an `HdCamera` that records its transform over the shutter, and create it for camera sprims
   - files: Engine/Nodes/Scene/Utility/UtilityCamera.h (new), Engine/Nodes/Scene/Utility/UtilityCamera.cpp (new), Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp (`CreateSprim`, include), Tests/Scene/NatronUtilitySubdiv_Test.cpp
   - approach: Subclass `HdCamera` and override `Sync`. Copy `*dirtyBits` first, call `HdCamera::Sync`, then, if the copy has `HdCamera::DirtyTransform` and `GetId()` is not empty, resample following `UtilityPrimvars.cpp:297-316`: the interval is `utilityMotionShutter(*sceneDelegate->GetRenderIndex().GetRenderDelegate(), kUtilitySettingCameraMotionBlur)`, then `SampleTransform(id, open, close, &samples)`, then `utilityMotionTimes`, then `utilityTransformAt` at each time. Keep a `std::vector<GfMatrix4d>` of the transforms, left empty when all samples are equal or the shutter is closed. Expose it as `const std::vector<GfMatrix4d>& transformMotion() const` (empty when the camera holds still within the Camera Motion Blur shutter). `CreateSprim` returns `new UtilityCamera(sprimId)` for `HdPrimTypeTokens->camera` (`UtilityRenderDelegate.cpp:979-980`). `GetSupportedSprimTypes` does not change. Engine/CMakeLists.txt GLOB_RECURSEs `Nodes/*.cpp`, so the new files need no CMake edit. Sampling is a few matrices per dirty camera, so no cancel checks are needed. The bundled gtest is old: no `GTEST_SKIP`.
   - verify: A new `TEST(NatronUtilitySubdivRender, ADicingCameraRecordsItsTransformOverTheShutter)` uses the `SubdivRender` fixture, with the shutter `(0, 1)` set through `kRenderDelegateUtilityShutterSetting` before the first render. After one render, `UtilityRenderDelegate::lastLive()`'s render index `GetSprim(camera, /DicingCam)` is a `UtilityCamera`. Its `transformMotion()` holds more than one transform when `xformOp:translate` has time samples at 0, 0.5 and 1. It is empty when the translate is a default value, and empty when Camera Motion Blur is off. The existing `NatronUtilitySubdiv*`, `NatronUtilityDicing*`, `NatronUtilityMotion*` and `USDRender*` tests still pass.
@@ -30,13 +30,13 @@ Acceptance sketch:
 
 ## Phase 924.2: Dice the named camera over the shutter
 
-- [ ] M924.P2.T1 — Dice a named Dicing Camera at each of its shutter samples, and test that a near approach mid-shutter raises the rate
+- [x] M924.P2.T1 — Dice a named Dicing Camera at each of its shutter samples, and test that a near approach mid-shutter raises the rate
   - files: Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp (`diceMeshes`, ~:980-1003), Tests/Scene/NatronUtilitySubdiv_Test.cpp
   - approach: In `diceMeshes`, resolve the named camera as today, then `dynamic_cast<const UtilityCamera*>`. Compute the framed `projection` once, as today. If `transformMotion()` is non-empty, push `t.GetInverse() * projection` for each `t` and do not push the frame's matrix. Otherwise push exactly today's `dicing->GetTransform().GetInverse() * projection`. Replace the "Hydra holds only the camera's frame" comment at :992. Leave the render-camera branch (:1004-1013) and `UtilityDicing` untouched. `edgeRates` already takes the maximum over the samples and runs under `stopRates`, so cancelling stays prompt.
   - verify: A new `TEST(NatronUtilitySubdivRender, AMovingDicingCameraDicesAtItsNearestApproachWithinTheShutter)` sets Pixel space and a shutter of `(0, 1)`. The render camera is still, with a cube far in front of it. `/DicingCam` starts at the render camera's position at time 0, is close to the cube at 0.5, and is back at the start at 1. Expected: `kUtilityStatTriangleCount` equals the count for a still Dicing Camera at the close pose, and is greater than the count for a still one at the start pose. With Camera Motion Blur off, the count equals the start-pose count (today's behaviour). The T1 test and the existing dicing and subdivision tests pass.
   - size: M
 
-- [ ] M924.P2.T2 — Test that a still Dicing Camera renders bit-identically
+- [x] M924.P2.T2 — Test that a still Dicing Camera renders bit-identically
   - files: Tests/Scene/NatronUtilitySubdiv_Test.cpp
   - approach: Add `TEST(NatronUtilitySubdivRender, AStillDicingCameraRendersAsBefore)`. Use the same cube scene in Pixel space with shutter `(0, 1)`, pixel samples 1 and a fixed seed. Author `/DicingCam` twice, once with a default-valued translate and once with equal time samples at 0 and 1, and render each. Expect identical `kUtilityStatTriangleCount` and a bit-identical colour AOV (exact equality, no tolerance). Also compare both against the same scene with Camera Motion Blur off, which takes the old single-matrix path. If that leg differs only because Camera Motion Blur changes how the render camera is traced, compare only the triangle count there, and say so in a comment. No new golden files. Old gtest: `TEST`/`EXPECT_*` only.
   - verify: Passes in the remote release ctest. It would fail if a still camera pushed more than one view-projection or changed the framed matrix.
@@ -57,3 +57,4 @@ Acceptance sketch:
   - No existing test sets a named Dicing Camera, so the tests author one.
   - Animated projection parameters are still taken at the frame.
   - Turning Camera Motion Blur off may change render-camera tracing, so P2.T2 falls back to comparing triangle counts only.
+- 2026-12-31 — Merged into feature/f57-utility-renderer-batch as 186fe03efa (PR #934). Full release gate 1917/1917 (run 53064926880); review-fix targeted gate green (run 53071370403). Review round 1 (Claude opus): 0 high, 1 medium, 4 low, all test-side; fixed with re-sync, frame-relative shutter and held-camera tests. An absolute still-camera triangle count was not added.

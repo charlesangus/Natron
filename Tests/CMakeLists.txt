@@ -222,6 +222,7 @@ set(Tests_SOURCES
     NodeAutoConnect_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
+    NodeLoadFailure_Test.cpp
     NodeConvert_Test.cpp
     NodeLabel_Test.cpp
     NodeId_Test.cpp

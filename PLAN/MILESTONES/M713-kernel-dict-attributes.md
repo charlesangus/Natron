@@ -36,3 +36,4 @@ Give the kernel language a dict type: `d@name` reads and writes of dict attribut
 ## Decisions
 
 - 2026-12-31 — All tasks landed as 5ba5835364 on milestone/m713-kernel-dict-attributes. A dict program on the GPU falls back to the CPU and says why (T3), rather than the compile error Scope In mentions. Every CPU-only geometry kernel program now reports "Ran on the CPU: <reason>" when a GPU is available, not only dict programs, matching ImageKernel and GeoKernel.md. `setkey` returns a new dict (`d@m = setkey(d@m, k, v)`).
+- 2026-12-31 — Gate 1 (fast ctest 1932/1932) green on 5ba5835364. PR #940 review round 1 (Claude; Codex exec failing): 3 low, all fixed in 337a6890e6 (dict bridge cleared per item; dead NaN branch dropped). PR CI on 6953ed7fc9 verifies the fixes.

@@ -10,10 +10,19 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - (inbox, 2026-12-31, filed 14:30Z) `ThumbnailRendererFixture.TheChildCancelsTheJobItRendersAndRendersTheNextOne` (#387) now fails on ctest's retry as well, on main and on branches, so it blocks every PR's green CI. It is an assertion failure, not a timeout: `Tests/PhotoThumbnailRenderer_Test.cpp:1391`, `cancelMs` 12976 vs `kCancelTimeoutMs` 3000. Seen in main's nightly debug CI on 46cdb51b66 and in PR #870 CI (run 52932715333, Test job). `Rows/EdgePolicyMatrixTest` (GPU dispatch HANG at `ReadsPastTheBoxByItsMode/15`) failed first-pass on both runs and passed on retry.
 - (inbox, 2026-12-31, filed 08:00Z) PR #908 CI, run 52883174532, debug, job 163774590810 (M1163 - Node Transforms In Viewer, viewer transform handles): five failures in untouched areas, all passing in the branch's release remote gate on the same code. `Rows/EdgePolicyMatrixTest` (#1611) subprocess aborted at 300 s; `ThumbnailRendererFixture.TheChildCancelsTheJobItRendersAndRendersTheNextOne` (#387) timed out at 300 s; `CacheStressTest.Mip0AndMip1Requests` (#18) failed; `LiveSessionPersonalViewerTest.ADuplicateOwnerPicksTheFirst` (#292) failed after 126 s; `USDTexturePaintPrepareRace.RequestRacingAStopEndsPrepared` (#1566) failed.
 - (inbox, 2026-12-31, filed 23:40Z) `USDRenderMoonRayTest.RerunIsIdentical` failed twice on one gate (release remote run 53043412467, branch feature/f56 "M975 - Render Settings Camera Re-Render", no HydraRender changes): pixel 466, 0.0493 vs 0.0691, the same pixel and values as F56 gate 52684947827; the rerun then missed at pixel 557. This meets M1168 - Gate Flakes Round 5's reopen trigger, so fix it here. Log: `.worktrees/m975/build/remote/release/ctest-shard1.log`.
+- (M1191.P1.T1 scan, 2026-12-31) Not taken: RotoPaintHostTest (branch-only, F59 Sharpen, `RotoDrawableItem.cpp:985`, run 52818495763); `USDRenderCyclesProjectionTest.Project3DUndoesTheLens` (one tolerance miss on integration/f48-batch1, run 53016868866); `SceneDrawBoxes.AMovedCamera...` on m679 and `NatronUtilitySubdivRender.ADicingCameraRecords...` on m924 (deterministic, branch-only). No runner-disk or Docker-pull failures seen.
+- (scan) **Taken: `OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain`.** First-try failure in 9 of 12 debug Test jobs scanned, including main run 52896644452 (job 163807599243), and branches m1181, m1164, m1204, f48-batch1, m287, m912. Never still-failed after retry. Always `Tests/OverlayPointMap_Test.cpp:1286`, `released.expired()` false; 12-19 ms, so not load.
+- (scan) **`ThumbnailRendererFixture.TheChildCancelsTheJobItRendersAndRendersTheNextOne` (#387): covered by M1197 - Thumbnail Cancel Under Load,** not taken here. 4 of 4 debug jobs still failed after retry (`PhotoThumbnailRenderer_Test.cpp:1391`, cancelMs 3969-14783 vs 3000), main included.
+- (scan) **Taken: `Rows/EdgePolicyMatrixTest`.** First-try failure, passing on retry, in 3 debug jobs (main 163807599243, 163945585481, 163774590810). Always `HANG: the GPU dispatch did not finish within 60000 ms in Rows/EdgePolicyMatrixTest.ReadsPastTheBoxByItsMode/15` (root CardProject25D1, window 0,0-64,48).
+- (scan) **Taken: `LiveSessionPersonalViewerTest.ADuplicateOwnerPicksTheFirst`.** Passed only on retry in PR #911 (163828065462) and PR #908 (163774590810); `Tests/LiveSessionPersonalViewer_Test.cpp:1042`, `quiesce()` false after ~125 s.
+- (scan) **Taken: `USDTexturePaintPrepareTest.ToolSwitchKeepsResidentTilesThroughTheGrace` and `USDTexturePaintPrepareRace.RequestRacingAStopEndsPrepared`.** Passed only on retry in #911 (`USDTexturePaintPrepare_Test.cpp:821`) and #908 (:865), both at `pumpUntil(isPaintPrepared, kWaitMs)`; `USDTexturePaintPart1/Part2` also retried in run 52932715333.
+- (scan) **Taken, thin: `CacheStressTest.Mip0AndMip1Requests`.** One first-try failure in #908 (`CacheStress_Test.cpp:948-954`, 2560 samples differ), which suggests a real mip cache race; also passed only on retry in M924's gate 53064926880.
+- (scan) **Taken: `USDRenderMoonRayTest.RerunIsIdentical`** (see the 23:40Z bullet).
+- (scan) Watch only: `ParticleGpuBirthPart2` (retry, run 52932715333; T2 covers the family), `LensFlareGpu`, `LensFlareGpuRegionTest`, `Backends/NatronUtilityCancelLatencyPoints` (one retry each, no cause shown).
 
 ## Phase 1191.1: Scan and fix
 
-- [ ] M1191.P1.T1 — Scan CI since M1168 merged and list what still flakes
+- [x] M1191.P1.T1 — Scan CI since M1168 merged and list what still flakes
   - files: none committed; the result goes into this file's `## Sightings`
   - approach: list `ctest case passed only on retry` warnings and `***Timeout` lines across gate runs and PR CI (debug and release) since M1168 - Gate Flakes Round 5 merged (`gh api .../actions/jobs/<id>/logs`, since `gh run view --log` can come back empty). Group by test case, count failing iterations (grep FAILED, not PASSED), and mark branch-only failures and infra failures (runner disk, Docker pulls) as not taken. Add one task per flake still failing on main, each with its cause if the logs show one.
   - verify: `## Sightings` lists every test with its runs and counts, and each taken flake has a task.
@@ -23,6 +32,37 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - files: `Tests/SuiteProperties.cmake`, `Tests/Native/PyroCollision_Test.cpp`, the ParticleGpuBirth test sources, `.github/workflows/ci.yml` only if the debug leg sets its own timeout
   - approach: find why both reached 300 s on the debug leg when M1168.P1.T1 gave PyroCollisionTest a ~900 s long-suite timeout (property not applied on that leg, or the debug leg overrides it). Fix the property path first; if a suite is simply too slow under debug, cut its work (fewer frames or a smaller grid with the same assertions) rather than loosening a tolerance.
   - verify: debug PR CI runs both suites under their intended timeout, first try; the release gate is unchanged.
+  - size: M
+
+- [ ] M1191.P1.T3 — Fix OverlayPointMapTest holding a released load
+  - files: `Tests/OverlayPointMap_Test.cpp` (~1286, fixture ~1252), the OverlayPointMap load path it exercises
+  - approach: `released.expired()` is false, so something still owns the released load (a queued notify, a callback capture, a cache entry). Find it and release it deterministically; no sleeps or retries.
+  - verify: `--repeat-test OverlayPointMapTest:200` with no FAILED iteration; debug PR CI shows no retry for it.
+  - size: M
+- [ ] M1191.P1.T4 — Fix the Rows/EdgePolicyMatrixTest GPU dispatch hang at ReadsPastTheBoxByItsMode/15
+  - files: the Rows/EdgePolicyMatrixTest sources, the Rows dispatch/shader path for root CardProject25D1
+  - approach: the hang is always parameter 15. Find the non-terminating loop or missing barrier for that edge policy/mode and fix it. If it is a lavapipe-only pitfall (see memory lavapipe-kernel-pitfalls), reshape the kernel to avoid it rather than skipping the case.
+  - verify: 50 repeats of the suite under lavapipe with no HANG line; the debug leg passes first try.
+  - size: M
+- [ ] M1191.P1.T5 — Make LiveSessionPersonalViewerTest.ADuplicateOwnerPicksTheFirst quiesce reliably
+  - files: `Tests/LiveSessionPersonalViewer_Test.cpp` (~1042, `quiesce()`), the session code it waits on
+  - approach: find what `quiesce()` waits on and why it sometimes exceeds 125 s under debug load; fix the wait condition or the work, not the bound.
+  - verify: 100 repeats with parallel load and no FAILED iteration.
+  - size: M
+- [ ] M1191.P1.T6 — Fix the USDTexturePaintPrepare flakes (Test and Race cases)
+  - files: `Tests/Scene/USDTexturePaintPrepare_Test.cpp` (~821, ~865), the paint-prepare code
+  - approach: `isPaintPrepared()` never turns true within `kWaitMs` on first try. Look for a lost wake-up or a stop/prepare race and fix the code; change the test pump only if the pump is the fault.
+  - verify: 100 repeats with no FAILED; `USDTexturePaintPart1/Part2` no longer retry.
+  - size: M
+- [ ] M1191.P1.T7 — Check CacheStressTest.Mip0AndMip1Requests for a mip cache race
+  - files: `Tests/CacheStress_Test.cpp` (~948-954), the mip cache code
+  - approach: the cached plane differs from the reference in 2560 samples. Rule out stale mip reuse across concurrent Mip0/Mip1 requests. If 500 repeats show nothing, record it as unreproduced here and change no code.
+  - verify: 500 repeats with no FAILED, or the unreproduced note.
+  - size: M
+- [ ] M1191.P1.T8 — Fix USDRenderMoonRayTest.RerunIsIdentical pixel 466
+  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp`, the MoonRay render path it compares
+  - approach: two runs of one scene differ at pixel 466 (0.0493 vs 0.0691), then 557. Find the nondeterminism (seed, thread order, resume between passes) and remove it; never loosen the comparison. Start from what M1168 - Gate Flakes Round 5 ruled out.
+  - verify: 50 release repeats with no FAILED; a remote gate shows no retry.
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests` green with no retry of the taken flakes; then PR CI (debug + release GPU-off) green first try.

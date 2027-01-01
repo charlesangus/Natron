@@ -42,3 +42,4 @@ A deep sample that merges three or more samples keeps the object ID of its large
 
 ## Decisions
 - T1-T3 in 1ae91c4bfa (milestone/m988-deep-merge-keeps-largest-object-id). Samples whose IDs match bit for bit count as one contributor and add their shares, so many samples of one object are not outvoted by one stray fragment of another; with no IDs the result is bit-identical to the old rule. Shares are not carried between the Hydra fold and later compaction (approximate there). Utility bins gain an IdShare channel.
+- 2027-01-01 — The kept ID is the largest among the contributors merged so far, so with several IDs it can still depend on merge order; changing the merge order is Out of scope (review round 1, PR #955). Fixes 360c523b1e.

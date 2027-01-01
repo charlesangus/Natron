@@ -778,7 +778,7 @@ TEST_F(KnobContentHash, DeletedReaderLeavesNoReadSourceListener)
 {
     PathNode node = make();
     PathNode source = make();
-    ASSERT_TRUE(source.amount);
+    ASSERT_TRUE(source.amount != nullptr);
     KnobDoublePtr reader = node.node->getEffectInstance()->createDoubleKnob("extra", "Extra", 1);
     ASSERT_TRUE(bool(reader));
 

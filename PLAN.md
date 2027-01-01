@@ -854,7 +854,7 @@ future core work has solid ground to build on.
 | M748 | USDRender Progressive Viewer | done | - | natron-executor-1 | E9 |  |  | [M748-usdrender-progressive-viewer.md](PLAN/MILESTONES/M748-usdrender-progressive-viewer.md) |
 | M749 | USDRender Settings Freshness | done | - | natron-executor-6 | E9 |  | | [M749-usdrender-settings-freshness.md](PLAN/MILESTONES/M749-usdrender-settings-freshness.md) |
 | M750 | USDRender Settings Without A Camera | done | - | natron-executor-6 | E9 |  | | [M750-usdrender-settings-without-a-camera.md](PLAN/MILESTONES/M750-usdrender-settings-without-a-camera.md) |
-| M751 | Traced Lens Off-Axis And Virtual Focus | doing | M473, M476 | natron-executor-6 | E24 | F13 | | [M751-traced-lens-off-axis-and-virtual-focus.md](PLAN/MILESTONES/M751-traced-lens-off-axis-and-virtual-focus.md) |
+| M751 | Traced Lens Off-Axis And Virtual Focus | doing | M473, M476 | natron-executor-6 | E24 | F13 | response | [M751-traced-lens-off-axis-and-virtual-focus.md](PLAN/MILESTONES/M751-traced-lens-off-axis-and-virtual-focus.md) |
 | M752 | Finish App-Names Docs Sweep | todo | - |  | E3 |  | | [M752-finish-app-names-docs-sweep.md](PLAN/MILESTONES/M752-finish-app-names-docs-sweep.md) |
 | M753 | Time Nodes On Geometry | done | M726 | natron-executor-4 | E9 |  |  | [M753-time-nodes-on-geometry.md](PLAN/MILESTONES/M753-time-nodes-on-geometry.md) |
 | M754 | Time Nodes On USD Scenes | todo | M726, M753 |  | E9 |  | | [M754-time-nodes-on-usd-scenes.md](PLAN/MILESTONES/M754-time-nodes-on-usd-scenes.md) |
@@ -1405,6 +1405,8 @@ future core work has solid ground to build on.
 | F71 | MaterialX Closures And Bumps | shipping | natron-executor-5 | uat | feature/f71-materialx-closures-and-bumps | Render production MaterialX built from BSDFs and height-driven bumps, such as Blender exports, in Cycles and MoonRay without the magenta fallback, accepted in one UAT on the Tantive IV. |
 
 # Open questions
+
+- **M751 - Traced Lens Off-Axis And Virtual Focus (natron-executor-6, 2027-01-01):** with a manual size and focus at or past infinity, aberrations get scaled by the same huge factor as the tiny defocus disc, so kernels grow to 2048 px and one frame takes about 139 s in release. Options: (1) manual size scales the whole traced kernel, aberrations included, to the requested size (shape kept, cost bounded); (2) keep the physics, accept the cost, shorten the test; (3) a reach cap under manual size. PM recommends (1).
 
 - M1136 - Icon Accent Style: final look at the revised sample sheet (light/dark line flip by contrast, TimeBlur ticks along the circle), sent in chat 2026-12-31 (natron-executor-3)
 

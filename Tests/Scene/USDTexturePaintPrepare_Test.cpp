@@ -774,6 +774,7 @@ TEST_F(USDTexturePaintPrepareTest, DeleteDuringPrepareEndsClean)
     NodePtr reader;
     NodePtr paint = createPaint(dir, &reader);
     ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
 
     requestPrepare(paint);
     if (gpuActive()) {

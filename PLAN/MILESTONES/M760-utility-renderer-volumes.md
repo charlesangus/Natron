@@ -148,6 +148,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 - P4.T1 (8b30aaf0ee): volume ids/depth come from the first sample taking transmittance below 0.5; a volume over empty background marks the pixel with a sentinel hit so film/Cryptomatte keep its values. Volumes are still marched only when Color is bound, and Zlinear/Zdistance keep the surface distance. Duplicate warning lines from the grid pool and UtilityScene were removed in favour of the stage check, with three shared helpers in DelegateSupport.
 - P4.T2 (df1cc3b17f): deep volume segments are CPU-only; GPU deep with volumes returns Unsupported (Auto falls back to CPU, documented). Each volume gets at most half the pixel's Working Samples as equal stretches. In deep, volume light goes only to sample colour (no light groups/lobes; deep `volume` layer is 0).
 - P8.T1 bench committed as f569e19bc7 (tools/bench/utility_volume_bench.{sh,py}); the scene .usda is generated at run time, the smoke shot reuses Tests/fixtures/volume-sphere.0001.vdb. Unverified until a release AppImage (run 53194369910) is available; that AppImage is also the 'before' side for P8.T2-T4.
+- P8.T1 verified on the f569e19bc7 release AppImage, CPU (commits 4f7ed9bf9e camera authored in the stage, d8cc8f3a1f warm launches + flipped shot order + MAD-based noise band). Baseline CPU medians: base ~1.6 s, Fog Box ~14-17 s (about 9-10x base), smoke VDB ~1.6 s (about 1.1x). Self-compare (same AppImage both sides) reads within noise on every shot; default-rep bands are ~7-11% on fog but 27-39% on the short base/smoke shots, so the P8.T2-T4 admission runs use a higher BENCH_REPS and judge on the fog shot's median.
 
 ## Phase 760.1: Volume prims and NanoVDB fields
 
@@ -253,7 +254,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 
 ## Phase 760.8: Bench and the shading controls admitted by it
 
-- [ ] M760.P8.T1 — A Utility volume bench
+- [x] M760.P8.T1 — A Utility volume bench
   - files: new `tools/bench/utility_volume_bench.{sh,py}` (follow `tools/bench/utility_raster_bench.{sh,py}`), new small scene fixtures under `tools/bench/` (a spot-lit Fog Box shot, the same shot without it, and a smoke VDB shot reusing `volume-sphere.0001.vdb` or a VDB of a few hundred KB at most), `tools/bench/README.md`
   - approach: run each shot from an AppImage with `NATRON_UTILITY_PROFILE` set and report median and p95 frame times for the CPU and GPU paths, and each volume shot's cost relative to its volume-free twin. A `--compare` mode runs two AppImages (before/after) in one sitting with one command. Keep a full run under the bench runtime budget (about 30 min on the N100 host); trim reps first.
   - verify: the bench runs end to end in the container on the CPU path and prints the table; `--compare` of the same AppImage against itself reports no difference beyond noise.

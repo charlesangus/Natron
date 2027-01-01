@@ -317,6 +317,14 @@ millisSince(const Clock::time_point& start)
     return (long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
 }
 
+// Tells a slow prepare (active, or waited the whole bound) from one that was cancelled and never re-requested (idle).
+std::string
+paintPrepareState(const USDTexturePaint* effect,
+                  const Clock::time_point& start)
+{
+    return std::string(" [prepareActive=") + (effect->isPaintPrepareActive() ? "1" : "0") + " generation=" + std::to_string((unsigned long long)effect->getPaintPrepareGeneration()) + " waitedMs=" + std::to_string(millisSince(start)) + "]";
+}
+
 std::uint64_t
 budgetUsed()
 {
@@ -818,7 +826,8 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
     USDTexturePaint* effect = getUSDTexturePaint(paint);
 
     requestPrepare(paint);
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
+    const Clock::time_point prepareStart = Clock::now();
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << paintPrepareState(effect, prepareStart);
     const std::uint64_t resident = effect->getResidentBaseBytes();
     if (gpuActive()) {
         EXPECT_GT(resident, 0u);
@@ -862,7 +871,8 @@ TEST_F(USDTexturePaintPrepareRace, RequestRacingAStopEndsPrepared)
         requestPrepare(paint);
         stopper.join();
         requestPrepare(paint);
-        ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "round " << round;
+        const Clock::time_point prepareStart = Clock::now();
+        ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "round " << round << paintPrepareState(effect, prepareStart);
     }
 }
 

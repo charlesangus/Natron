@@ -1192,10 +1192,11 @@ renderLayer(const NodePtr& node,
     return true;
 }
 
-// Whether node produces layerID, among the planes it outputs.
+// Whether the plan of node lists layerID on inputNb, -1 being the planes it outputs.
 bool
-producesLayer(const NodePtr& node,
-              const std::string& layerID)
+plansLayer(const NodePtr& node,
+           int inputNb,
+           const std::string& layerID)
 {
     EffectInstancePtr effect = node->getEffectInstance();
     EffectInstance::ComponentsNeededMap comps;
@@ -1207,13 +1208,20 @@ producesLayer(const NodePtr& node,
     int passThroughInput = -1;
 
     effect->getComponentsNeededAndProduced_public(effect->getRenderHash(), kTime, ViewIdx(0), &comps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInput);
-    for (const ImageLayerDesc& layer : comps[-1]) {
+    for (const ImageLayerDesc& layer : comps[inputNb]) {
         if (layer.getLayerID() == layerID) {
             return true;
         }
     }
 
     return false;
+}
+
+bool
+producesLayer(const NodePtr& node,
+              const std::string& layerID)
+{
+    return plansLayer(node, -1, layerID);
 }
 
 } // namespace
@@ -1308,6 +1316,54 @@ TEST_F(NativeSplineWarpTest, CookieCutterWritesTheMaskAndLeavesTheSource)
     ASSERT_TRUE(bool(outputMask));
     outputMask->setNone();
     EXPECT_FALSE(producesLayer(warp, kSplineWarpOutputMaskLayer));
+}
+
+// The mask is written by the warp, so asking the Source for it would pull the Source a second time
+// for a plane it cannot supply.
+TEST_F(NativeSplineWarpTest, OutputMaskIsNotPlannedOnASourceWithoutIt)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr warp = makeSplineWarp(source);
+    ASSERT_TRUE(source && warp);
+    SplineWarpContextPtr ctx = contextOf(warp);
+    ASSERT_TRUE(bool(ctx));
+    BezierPtr cutter = makeRectangle(ctx, 16., 12., 48., 36.);
+    ASSERT_TRUE(bool(cutter));
+    ctx->setCookieCutter(cutter, true);
+
+    EXPECT_TRUE(plansLayer(warp, -1, kSplineWarpOutputMaskLayer));
+    EXPECT_FALSE(plansLayer(warp, 0, kSplineWarpOutputMaskLayer)) << "the Source has no mask layer";
+}
+
+// A warp over a warp that already wrote the mask rewrites a layer its Source has, so the Source
+// must still supply it. The Layers knob selects nothing, so only the produced plane can plan it.
+TEST_F(NativeSplineWarpTest, OutputMaskIsPlannedOnASourceThatHasIt)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr first = makeSplineWarp(source);
+    ASSERT_TRUE(source && first);
+    NodePtr second = makeSplineWarp(first);
+    ASSERT_TRUE(bool(second));
+    SplineWarpContextPtr firstCtx = contextOf(first);
+    SplineWarpContextPtr secondCtx = contextOf(second);
+    ASSERT_TRUE(firstCtx && secondCtx);
+    BezierPtr firstCutter = makeRectangle(firstCtx, 16., 12., 48., 36.);
+    BezierPtr secondCutter = makeRectangle(secondCtx, 8., 8., 24., 24.);
+    ASSERT_TRUE(firstCutter && secondCutter);
+    firstCtx->setCookieCutter(firstCutter, true);
+    secondCtx->setCookieCutter(secondCutter, true);
+
+    KnobChannelSetPtr layers = std::dynamic_pointer_cast<KnobChannelSet>(second->getLayerKnob());
+    ASSERT_TRUE(bool(layers));
+    std::vector<ChannelSetRow> none(1);
+    none[0].mode = ChannelSetRow::eModeNone;
+    layers->setRows(none);
+
+    ASSERT_TRUE(plansLayer(first, -1, kSplineWarpOutputMaskLayer));
+    EXPECT_TRUE(plansLayer(second, -1, kSplineWarpOutputMaskLayer));
+    EXPECT_TRUE(plansLayer(second, 0, kSplineWarpOutputMaskLayer)) << "the Source's mask layer was not asked for";
 }
 
 // Output Mask names a layer of the output: the Source doesn't need it, the knob lists it, and

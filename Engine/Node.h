@@ -1770,6 +1770,11 @@ private:
 
     void clearPersistentMessageInternal();
 
+    // Empties the message and resets its type, render sequence and channel-selector ownership, so
+    // a reader that checks only the type does not see a message that is gone. Returns whether
+    // there was text. The caller holds persistentMessageMutex.
+    bool resetPersistentMessage();
+
 public:
 
 

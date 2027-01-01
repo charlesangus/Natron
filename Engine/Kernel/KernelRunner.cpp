@@ -36,6 +36,7 @@
 #include <exception>
 #include <mutex>
 #include <string_view>
+#include <variant>
 
 #include <QThreadPool>
 
@@ -72,6 +73,7 @@ KernelRegisters::KernelRegisters(const KernelProgram& program)
     , _i(std::size_t(std::max(program.intRegisters, 1)) * kKernelLaneCount, 0)
     , _s(std::size_t(std::max(program.stringRegisters, 0)) * kKernelLaneCount)
     , _a(std::size_t(std::max(program.arrayRegisters, 0)) * kKernelLaneCount)
+    , _d(std::size_t(std::max(program.dictRegisters, 0)) * kKernelLaneCount)
 {
 }
 
@@ -469,6 +471,181 @@ float*
 fop(Machine& m, std::span<const KernelOperand> ops, std::size_t k)
 {
     return m.regs.f(ops[k].reg);
+}
+
+std::int32_t
+dictInt(const KernelDictValue* v, std::int32_t fallback)
+{
+    if (const std::int64_t* i = v ? std::get_if<std::int64_t>(v) : nullptr) {
+        return std::int32_t(std::clamp<std::int64_t>(*i, INT_MIN, INT_MAX));
+    }
+    if (const double* f = v ? std::get_if<double>(v) : nullptr) {
+        return std::isnan(*f) ? 0 : std::int32_t(std::clamp(std::trunc(*f), double(INT_MIN), double(INT_MAX)));
+    }
+    return fallback;
+}
+
+float
+dictFloat(const KernelDictValue* v, float fallback)
+{
+    if (const std::int64_t* i = v ? std::get_if<std::int64_t>(v) : nullptr) {
+        return float(*i);
+    }
+    if (const double* f = v ? std::get_if<double>(v) : nullptr) {
+        return float(*f);
+    }
+    return fallback;
+}
+
+// A vector is a three-entry number array; any other length is a different type.
+bool
+dictVector(const KernelDictValue* v, float out[3])
+{
+    if (const std::vector<double>* f = v ? std::get_if<std::vector<double>>(v) : nullptr) {
+        if (f->size() == 3) {
+            for (int c = 0; c < 3; ++c) {
+                out[c] = float((*f)[std::size_t(c)]);
+            }
+            return true;
+        }
+    }
+    if (const std::vector<std::int64_t>* i = v ? std::get_if<std::vector<std::int64_t>>(v) : nullptr) {
+        if (i->size() == 3) {
+            for (int c = 0; c < 3; ++c) {
+                out[c] = float((*i)[std::size_t(c)]);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+double
+finiteForDict(float v)
+{
+    if (!std::isfinite(v)) {
+        throw KernelRunError("setkey: a dict cannot hold a NaN or infinite float");
+    }
+    return double(v);
+}
+
+void
+callDict(Machine& m, KernelCoreFunction id, std::span<const KernelOperand> res, std::span<const KernelOperand> args,
+         const std::vector<int>& lanes)
+{
+    const KernelDictPtr* dict = m.regs.d(args[0].reg);
+    switch (id) {
+    case KernelCoreFunction::eDictKeys: {
+        KernelArrayValue* d = m.regs.a(res[0].reg);
+        for (int l : lanes) {
+            KernelArrayValue& out = d[l];
+            out.clear();
+            out.type = KernelBaseType::eString;
+            if (dict[l]) {
+                for (const KernelDict::Entry& e : dict[l]->entries()) {
+                    out.strings.push_back(e.first);
+                }
+            }
+        }
+        return;
+    }
+    case KernelCoreFunction::eDictHasKey: {
+        std::int32_t* d = m.regs.i(res[0].reg);
+        const std::string* key = m.regs.s(args[1].reg);
+        for (int l : lanes) {
+            d[l] = KernelDict::find(dict[l], key[l]) ? 1 : 0;
+        }
+        return;
+    }
+    case KernelCoreFunction::eDictGetInt: {
+        std::int32_t* d = m.regs.i(res[0].reg);
+        const std::string* key = m.regs.s(args[1].reg);
+        const std::int32_t* fallback = m.regs.i(args[2].reg);
+        for (int l : lanes) {
+            d[l] = dictInt(KernelDict::find(dict[l], key[l]), fallback[l]);
+        }
+        return;
+    }
+    case KernelCoreFunction::eDictGetFloat: {
+        float* d = fop(m, res, 0);
+        const std::string* key = m.regs.s(args[1].reg);
+        const float* fallback = fop(m, args, 2);
+        for (int l : lanes) {
+            d[l] = dictFloat(KernelDict::find(dict[l], key[l]), fallback[l]);
+        }
+        return;
+    }
+    case KernelCoreFunction::eDictGetString: {
+        std::string* d = m.regs.s(res[0].reg);
+        const std::string* key = m.regs.s(args[1].reg);
+        const std::string* fallback = m.regs.s(args[2].reg);
+        for (int l : lanes) {
+            const KernelDictValue* v = KernelDict::find(dict[l], key[l]);
+            const std::string* text = v ? std::get_if<std::string>(v) : nullptr;
+            d[l] = text ? *text : fallback[l];
+        }
+        return;
+    }
+    case KernelCoreFunction::eDictGetVector: {
+        const std::string* key = m.regs.s(args[1].reg);
+        for (int l : lanes) {
+            float v[3];
+            if (!dictVector(KernelDict::find(dict[l], key[l]), v)) {
+                for (int c = 0; c < 3; ++c) {
+                    v[c] = fop(m, args, 2 + std::size_t(c))[l];
+                }
+            }
+            for (int c = 0; c < 3; ++c) {
+                fop(m, res, std::size_t(c))[l] = v[c];
+            }
+        }
+        return;
+    }
+    case KernelCoreFunction::eDictGetDict: {
+        KernelDictPtr* d = m.regs.d(res[0].reg);
+        const std::string* key = m.regs.s(args[1].reg);
+        const KernelDictPtr* fallback = m.regs.d(args[2].reg);
+        for (int l : lanes) {
+            const KernelDictValue* v = KernelDict::find(dict[l], key[l]);
+            const KernelDictPtr* nested = v ? std::get_if<KernelDictPtr>(v) : nullptr;
+            d[l] = nested ? *nested : fallback[l];
+        }
+        return;
+    }
+    case KernelCoreFunction::eDictSetInt:
+    case KernelCoreFunction::eDictSetFloat:
+    case KernelCoreFunction::eDictSetString:
+    case KernelCoreFunction::eDictSetVector:
+    case KernelCoreFunction::eDictSetDict: {
+        KernelDictPtr* d = m.regs.d(res[0].reg);
+        const std::string* key = m.regs.s(args[1].reg);
+        for (int l : lanes) {
+            KernelDictValue v;
+            switch (id) {
+            case KernelCoreFunction::eDictSetInt:
+                v = std::int64_t(m.regs.i(args[2].reg)[l]);
+                break;
+            case KernelCoreFunction::eDictSetFloat:
+                v = finiteForDict(fop(m, args, 2)[l]);
+                break;
+            case KernelCoreFunction::eDictSetString:
+                v = m.regs.s(args[2].reg)[l];
+                break;
+            case KernelCoreFunction::eDictSetVector:
+                v = std::vector<double> { finiteForDict(fop(m, args, 2)[l]), finiteForDict(fop(m, args, 3)[l]),
+                                          finiteForDict(fop(m, args, 4)[l]) };
+                break;
+            default:
+                v = m.regs.d(args[2].reg)[l];
+                break;
+            }
+            d[l] = KernelDict::with(dict[l], key[l], std::move(v));
+        }
+        return;
+    }
+    default:
+        throw KernelRunError("unknown dict function");
+    }
 }
 
 // The seed step between the fields of a vector result. The fractals step the seed by one per octave,
@@ -957,6 +1134,33 @@ callCore(Machine& m, const KernelInstruction& in, const KernelProgramFunction& f
         callFullNoise4(m, toVector, res, args, lanes);
         break;
     }
+    case KernelCoreFunction::eDictKeys:
+        need(1, 1);
+        callDict(m, KernelCoreFunction(fn.signature.id), res, args, lanes);
+        break;
+    case KernelCoreFunction::eDictHasKey:
+        need(1, 2);
+        callDict(m, KernelCoreFunction(fn.signature.id), res, args, lanes);
+        break;
+    case KernelCoreFunction::eDictSetInt:
+    case KernelCoreFunction::eDictSetFloat:
+    case KernelCoreFunction::eDictSetString:
+    case KernelCoreFunction::eDictSetDict:
+    case KernelCoreFunction::eDictGetInt:
+    case KernelCoreFunction::eDictGetFloat:
+    case KernelCoreFunction::eDictGetString:
+    case KernelCoreFunction::eDictGetDict:
+        need(1, 3);
+        callDict(m, KernelCoreFunction(fn.signature.id), res, args, lanes);
+        break;
+    case KernelCoreFunction::eDictGetVector:
+        need(3, 5);
+        callDict(m, KernelCoreFunction(fn.signature.id), res, args, lanes);
+        break;
+    case KernelCoreFunction::eDictSetVector:
+        need(1, 5);
+        callDict(m, KernelCoreFunction(fn.signature.id), res, args, lanes);
+        break;
     default:
         throw KernelRunError("unknown core function '" + fn.signature.name + "'");
     }
@@ -1028,6 +1232,7 @@ arrayGet(Machine& m, const KernelInstruction& in, int n)
                 m.regs.s(o.reg)[l] = inside ? v.strings[std::size_t(k)] : std::string();
                 break;
             case KernelBank::eArray:
+            case KernelBank::eDict:
                 break;
             }
         }
@@ -1057,6 +1262,7 @@ storeElement(Machine& m, KernelArrayValue& v, std::size_t k, const KernelOperand
             }
             break;
         case KernelBank::eArray:
+        case KernelBank::eDict:
             break;
         }
     }
@@ -1251,6 +1457,14 @@ executeImpl(Machine& m, std::uint32_t begin, std::uint32_t end, int n)
                 std::copy(R.a(in.a), R.a(in.a) + n, R.a(in.d));
             }
             break;
+        case KernelOp::eDNew:
+            std::fill(R.d(in.d), R.d(in.d) + n, KernelDictPtr());
+            break;
+        case KernelOp::eDMov:
+            if (in.d != in.a) {
+                std::copy(R.d(in.a), R.d(in.a) + n, R.d(in.d));
+            }
+            break;
         case KernelOp::eFSel: {
             float* d = R.f(in.d);
             const std::int32_t* c = R.i(in.a);
@@ -1278,6 +1492,19 @@ executeImpl(Machine& m, std::uint32_t begin, std::uint32_t end, int n)
             const std::string* pc2 = R.s(in.c);
             for (int l = 0; l < n; ++l) {
                 const std::string& src = c[l] ? pb[l] : pc2[l];
+                if (&src != &d[l]) {
+                    d[l] = src;
+                }
+            }
+            break;
+        }
+        case KernelOp::eDSel: {
+            KernelDictPtr* d = R.d(in.d);
+            const std::int32_t* c = R.i(in.a);
+            const KernelDictPtr* pb = R.d(in.b);
+            const KernelDictPtr* pc2 = R.d(in.c);
+            for (int l = 0; l < n; ++l) {
+                const KernelDictPtr& src = c[l] ? pb[l] : pc2[l];
                 if (&src != &d[l]) {
                     d[l] = src;
                 }

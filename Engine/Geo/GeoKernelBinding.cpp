@@ -38,7 +38,9 @@
 #include <mutex>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
+#include <variant>
 
 #include "Engine/Geo/GeoBVH.h"
 #include "Engine/Geo/GeoKernelTopology.h"
@@ -463,6 +465,8 @@ descFor(const std::string& name, KernelType type)
         d.storage = eGeoStorageInt32;
     } else if (type.base == B::eString) {
         d.storage = eGeoStorageString;
+    } else if (type.base == B::eDict) {
+        d.storage = eGeoStorageDict;
     } else {
         d.storage = eGeoStorageFloat32;
         d.tupleSize = components;
@@ -484,7 +488,8 @@ descFor(const std::string& name, KernelType type)
 bool
 canRead(const GeoAttribute& a, KernelType type)
 {
-    return a.storage() != eGeoStorageDict && a.isArray() == type.array && (a.storage() == eGeoStorageString) == (type.base == B::eString);
+    return a.isArray() == type.array && (a.storage() == eGeoStorageString) == (type.base == B::eString)
+        && (a.storage() == eGeoStorageDict) == (type.base == B::eDict);
 }
 
 bool
@@ -493,7 +498,7 @@ canWrite(const GeoAttribute& a, KernelType type)
     if (!canRead(a, type)) {
         return false;
     }
-    return type.base == B::eString || a.tupleSize() == kernelComponentCount(type.base);
+    return type.base == B::eString || type.base == B::eDict || a.tupleSize() == kernelComponentCount(type.base);
 }
 
 std::string
@@ -638,6 +643,95 @@ withStorage(GeoStorageEnum storage, F&& f)
 
 class GeoKernelRun;
 
+// Converts dicts between the geometry and the kernel. A dict a kernel leaves unchanged goes back
+// as the GeoDict it came from, so the element keeps sharing it.
+class DictBridge {
+public:
+    KernelDictPtr toKernel(const GeoDictConstPtr& g)
+    {
+        if (!g || g->isEmpty()) {
+            return KernelDictPtr();
+        }
+        const auto found = _toKernel.find(g.get());
+        if (found != _toKernel.end()) {
+            return found->second.second;
+        }
+        std::vector<KernelDict::Entry> entries;
+        entries.reserve(g->size());
+        for (const GeoDict::Entry& e : g->entries()) {
+            entries.emplace_back(e.first, kernelValue(e.second));
+        }
+        KernelDictPtr k = std::make_shared<const KernelDict>(std::move(entries));
+        _toKernel.emplace(g.get(), std::make_pair(g, k));
+        _toGeo.emplace(k.get(), g);
+        return k;
+    }
+
+    GeoDictConstPtr toGeo(const KernelDictPtr& k)
+    {
+        if (!k || k->entries().empty()) {
+            return GeoDict::emptyDict();
+        }
+        const auto found = _toGeo.find(k.get());
+        if (found != _toGeo.end()) {
+            return found->second;
+        }
+        std::vector<GeoDict::Entry> entries;
+        entries.reserve(k->entries().size());
+        for (const KernelDict::Entry& e : k->entries()) {
+            entries.emplace_back(e.first, geoValue(e.second));
+        }
+        return GeoDict::make(std::move(entries));
+    }
+
+private:
+    KernelDictValue kernelValue(const GeoDictValue& v)
+    {
+        return std::visit(
+            [this](const auto& x) -> KernelDictValue {
+                using T = std::decay_t<decltype(x)>;
+                if constexpr (std::is_same_v<T, GeoDictConstPtr>) {
+                    return toKernel(x);
+                } else if constexpr (std::is_same_v<T, std::vector<GeoDictConstPtr>>) {
+                    std::vector<KernelDictPtr> out;
+                    out.reserve(x.size());
+                    for (const GeoDictConstPtr& d : x) {
+                        out.push_back(toKernel(d));
+                    }
+                    return out;
+                } else {
+                    return x;
+                }
+            },
+            v.storage());
+    }
+
+    GeoDictValue geoValue(const KernelDictValue& v)
+    {
+        return std::visit(
+            [this](const auto& x) -> GeoDictValue {
+                using T = std::decay_t<decltype(x)>;
+                if constexpr (std::is_same_v<T, KernelDictPtr>) {
+                    return GeoDictValue(toGeo(x));
+                } else if constexpr (std::is_same_v<T, std::vector<KernelDictPtr>>) {
+                    std::vector<GeoDictConstPtr> out;
+                    out.reserve(x.size());
+                    for (const KernelDictPtr& d : x) {
+                        out.push_back(toGeo(d));
+                    }
+                    return GeoDictValue(std::move(out));
+                } else {
+                    return GeoDictValue(x);
+                }
+            },
+            v);
+    }
+
+    // The GeoDict is held so its address cannot be reused by another dict during the run.
+    std::unordered_map<const GeoDict*, std::pair<GeoDictConstPtr, KernelDictPtr>> _toKernel;
+    std::unordered_map<const KernelDict*, GeoDictConstPtr> _toGeo;
+};
+
 class GeoKernelWorker : public KernelRunWorker {
 public:
     explicit GeoKernelWorker(GeoKernelRun& run);
@@ -667,6 +761,7 @@ private:
     std::vector<Stage> _stages;
     std::vector<double> _scratch;
     std::vector<GeoIndex> _near;
+    DictBridge _dicts;
 };
 
 class GeoKernelRun : public KernelRunContext {
@@ -854,7 +949,7 @@ GeoKernelRun::prepareSlot(const KernelProgramBinding& b)
         slot.source.attribute = slot.writable;
         slot.source.cls = _runOver;
         slot.source.via = Via::eSame;
-        if (b.type.array || b.type.base == B::eString) {
+        if (b.type.array || b.type.base == B::eString || b.type.base == B::eDict) {
             _locks.emplace_back();
             slot.lock = &_locks.back();
         }
@@ -1311,6 +1406,14 @@ GeoKernelWorker::gatherSlot(std::size_t s, std::size_t first, int laneCount, Ker
             }
             continue;
         }
+        if (type.base == B::eDict) {
+            GeoDictConstPtr dict;
+            if (present) {
+                locked([&] { dict = a->getDict(std::size_t(offset)); });
+            }
+            registers.d(b.registers[0])[l] = _dicts.toKernel(dict);
+            continue;
+        }
         const int components = kernelComponentCount(type.base);
         for (int c = 0; c < components; ++c) {
             const bool has = present && c < a->tupleSize();
@@ -1386,6 +1489,12 @@ GeoKernelWorker::scatterSlot(std::size_t s, std::size_t first, int laneCount, co
 
     for (int l = 0; l < laneCount; ++l) {
         const std::size_t offset = std::size_t(_offsets[first + std::size_t(l)]);
+        if (type.base == B::eDict) {
+            const GeoDictConstPtr dict = _dicts.toGeo(registers.d(b.registers[0])[l]);
+            std::lock_guard<std::mutex> lock(*slot.lock);
+            a.setDict(offset, dict);
+            continue;
+        }
         if (!type.array) {
             std::lock_guard<std::mutex> lock(*slot.lock);
             a.setString(offset, registers.s(b.registers[0])[l]);

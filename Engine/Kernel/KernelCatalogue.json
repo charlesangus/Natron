@@ -50,7 +50,8 @@
     { "name": "vector4", "description": "Four floats, used for quaternions, 4D positions and colours with alpha." },
     { "name": "matrix3", "description": "A 3x3 matrix of floats, stored row by row." },
     { "name": "matrix", "description": "A 4x4 matrix of floats, stored row by row." },
-    { "name": "string", "description": "A text value." }
+    { "name": "string", "description": "A text value." },
+    { "name": "dict", "description": "Named values of mixed types, read and written with the dict functions. dict() is an empty dict." }
   ],
   "keywords": [
     { "name": "if", "description": "Runs a block only where a condition holds." },
@@ -66,7 +67,6 @@
     { "name": "const", "description": "Marks a function parameter as read-only." },
     { "name": "export", "description": "Accepted before a declaration or parameter and has no effect." },
     { "name": "matrix2", "description": "Reserved for a 2x2 matrix type, which is not supported." },
-    { "name": "dict", "description": "Reserved for a dictionary type, which is not supported." },
     { "name": "bsdf", "description": "Reserved for a shading type, which is not supported." }
   ],
   "attributes": [
@@ -4031,6 +4031,163 @@
           "description": "Every further argument is a string that is appended. Numbers must first be converted with itoa or sprintf.",
           "params": [
             { "name": "text", "type": "string", "description": "The first string." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "keys",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the keys of a dict in sorted order.",
+      "overloads": [
+        {
+          "result": "string[]",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "haskey",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns 1 when a dict holds a key and 0 otherwise.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getint",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the int a dict holds under a key, or the default when the key is missing or holds no number. A float is truncated.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "int", "description": "The value to return when the key holds no number." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getfloat",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the float a dict holds under a key, or the default when the key is missing or holds no number.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "float", "description": "The value to return when the key holds no number." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getstring",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the string a dict holds under a key, or the default when the key is missing or holds no string.",
+      "overloads": [
+        {
+          "result": "string",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "string", "description": "The value to return when the key holds no string." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getvector",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the vector a dict holds under a key as three numbers, or the default when the key is missing or holds anything else.",
+      "overloads": [
+        {
+          "result": "vector",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "vector", "description": "The value to return when the key holds no vector." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getdict",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the dict a dict holds under a key, or the default when the key is missing or holds no dict.",
+      "overloads": [
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "dict", "description": "The value to return when the key holds no dict." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "setkey",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns a copy of a dict with a key set to a value, replacing any value the key held. A float must be finite.",
+      "overloads": [
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "int", "description": "The value to store." }
+          ]
+        },
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "float", "description": "The value to store." }
+          ]
+        },
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "string", "description": "The value to store." }
+          ]
+        },
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "vector", "description": "The value to store." }
+          ]
+        },
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "dict", "description": "The value to store." }
           ]
         }
       ]

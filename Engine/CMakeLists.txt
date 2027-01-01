@@ -141,6 +141,8 @@ set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Ai/Segmentation.cpp APPEND PROPE
 set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Color/CameraColour.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 # Its rows inline CameraColour::applyMatrix(), whose sums must round as the library's do.
 set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Color/ODTGamutConvert.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+# The picture formation is held to the OpenDRT DCTL reference's float rounding.
+set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Color/OpenDRT.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 # Its camera menus list the scene inputs' cameras through the USD menu helpers.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Transform/CardProject25D.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 

@@ -226,6 +226,20 @@ float encode(Curve curve, float x);
 float decode(Curve curve, float x);
 CurveFn encoder(Curve curve);
 CurveFn decoder(Curve curve);
+
+enum class DisplayEncoding {
+    Power,
+    PQ,
+    HLG,
+};
+
+/**
+ * @brief Display light to code values, the inverse EOTF, in place. Power raises each channel to
+ * 1/power and passes values at or below zero through. PQ (ST 2084) takes 1.0 as 10000 nits. HLG
+ * (BT.2100) takes 1.0 as a 1000-nit display peak and removes the system gamma of 1.2 first.
+ * The float operations are open-display-transform's, as the curves above.
+ **/
+void encodeDisplay(DisplayEncoding encoding, float rgb[3], float power = 2.4f);
 } // namespace CameraColour
 
 NATRON_NAMESPACE_EXIT

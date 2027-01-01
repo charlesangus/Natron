@@ -973,6 +973,57 @@ decoder(Curve curve)
 {
     return kDecoders[static_cast<int>(curve)];
 }
+
+namespace {
+    inline float
+    spowDisplay(float a,
+                float b)
+    {
+        return a <= 0.0f ? a : std::pow(a, b);
+    }
+
+    inline float
+    hlgOetf(float x)
+    {
+        return x <= 1.0f / 12.0f ? std::sqrt(3.0f * x) : 0.17883277f * std::log(12.0f * x - 0.28466892f) + 0.55991073f;
+    }
+} // namespace
+
+void
+encodeDisplay(DisplayEncoding encoding,
+              float rgb[3],
+              float power)
+{
+    switch (encoding) {
+    case DisplayEncoding::Power: {
+        const float e = 1.0f / power;
+        for (int c = 0; c < 3; ++c) {
+            rgb[c] = spowDisplay(rgb[c], e);
+        }
+        break;
+    }
+    case DisplayEncoding::PQ: {
+        const float m1 = 2610.0f / 16384.0f;
+        const float m2 = 2523.0f / 32.0f;
+        const float c1 = 107.0f / 128.0f;
+        const float c2 = 2413.0f / 128.0f;
+        const float c3 = 2392.0f / 128.0f;
+        for (int c = 0; c < 3; ++c) {
+            const float v = spowDisplay(rgb[c], m1);
+            rgb[c] = spowDisplay((c1 + c2 * v) / (1.0f + c3 * v), m2);
+        }
+        break;
+    }
+    case DisplayEncoding::HLG: {
+        const float yd = 0.2627f * rgb[0] + 0.6780f * rgb[1] + 0.0593f * rgb[2];
+        const float g = spowDisplay(yd, (1.0f - 1.2f) / 1.2f);
+        for (int c = 0; c < 3; ++c) {
+            rgb[c] = hlgOetf(rgb[c] * g);
+        }
+        break;
+    }
+    }
+}
 } // namespace CameraColour
 
 NATRON_NAMESPACE_EXIT

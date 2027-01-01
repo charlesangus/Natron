@@ -77,27 +77,27 @@ Feature: F13 - ZDefocus Rework. Work happens on `feature/f13-zdefocus-rework`.
 
 ## Phase 1205.3: Render-settings tests, GUI, docs
 
-- [ ] M1205.P3.T1 — Render-settings bokeh test for the fixture
+- [x] M1205.P3.T1 — Render-settings bokeh test for the fixture
   - files: Tests/Native/NativeZDefocus_Test.cpp
   - approach: a table builder with a 36 mm film back, f/2.8, Draft, colour off. Focus at 2 m (u = 0.75) and at 12 m (u = −0.5), plus 5 m as a control; highlight at 8 m. Measure desqueezed extents with tracedKernelRuns, as `DesqueezedAnamorphicKernelsStayTallerThanWide` does (about line 2080). Assert height ≥ 1.5×width (that test's existing bar, halfway between round and the paraxial squeeze of 2).
   - verify: filter `NativeZDefocusFieldGridTest.*FrontAnamorphic*`. Print the ratios. If the fixture falls below 1.5, escalate rather than lower the bar.
   - size: M
-- [ ] M1205.P3.T2 — The same bokeh test for `Atlas/orion-40mm-t2`
+- [x] M1205.P3.T2 — The same bokeh test for `Atlas/orion-40mm-t2`
   - files: Tests/Native/NativeZDefocus_Test.cpp
   - approach: load it through LensDatabase::shared(); same cases; bar ≥ 1.3× (m476's ORIENTATION_MIN), lower because the reconstruction mixes spherical elements into its cylinder group.
   - verify: as P3.T1.
   - size: M
-- [ ] M1205.P3.T3 — GUI checks back off the design distance
+- [x] M1205.P3.T3 — GUI checks back off the design distance
   - files: Tests/gui/m476_anamorphic.py (lines 42–46), Tests/gui/m479_showcase.py (lines 101–106)
   - approach: isolated and showcase cases at 2 m focus with the light at 8 m; ORIENTATION_MIN stays 1.3; replace the "foci only coincide near 5 m" comments.
   - verify: m476_anamorphic, m479_showcase and m477_lens_diagram GUI scripts pass locally and in the gate. Share screenshots.
   - size: M
-- [ ] M1205.P3.T4 — Docs
+- [x] M1205.P3.T4 — Docs
   - files: Engine/Nodes/Filter/docs/Defocus.md, Engine/Nodes/Filter/docs/ZDefocus.md, Gui/Resources/Optics/README.md (lines 89–91)
   - approach: replace "focus by moving the image plane only" with: front anamorphic groups focus by their air gap; at the travel limit a warning shows. No product names beyond existing lens ids.
   - verify: read the diff.
   - size: M
-- [ ] M1205.P3.T5 — Reconstruction notes and archive
+- [x] M1205.P3.T5 — Reconstruction notes and archive
   - files: tools/optics/patent-lenses/**/*.zmx, tools/optics/reconstruct/README.md, Gui/Resources/Optics/lenses.zmx.gz
   - approach: drop the "focus is by image-plane shift only" and split wording from the anamorphic #META character/notes lines. Regenerate the archive with tools/optics/convert_lenses.py.
   - verify: `OpticsDatabase*:OpticsPatentLenses*`; rg finds no "image-plane shift" in anamorphic entries.

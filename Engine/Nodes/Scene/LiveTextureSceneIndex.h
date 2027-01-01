@@ -62,6 +62,9 @@ class VdbMapHolds;
  * the texture node and writes kLiveTextureMissingColour onto the inputs it fed, magenta in both.
  *
  * MoonRay's filter also gives its VDB maps their files (VdbMapSceneIndex.h).
+ *
+ * Storm's filter only sees to UDIM files on disk: with no tile on disk, Storm would draw the texture
+ * node's fallback, black by default, so the filter writes the missing colour in its place.
  **/
 namespace LiveTextureSceneIndex {
 class TextureHolds;
@@ -81,7 +84,13 @@ void registerSceneIndices();
  **/
 class MaterialFilter {
 public:
-    explicit MaterialFilter(bool cycles);
+    enum RendererEnum {
+        eRendererStorm,
+        eRendererCycles,
+        eRendererMoonRay
+    };
+
+    explicit MaterialFilter(RendererEnum renderer);
 
     void operator()(PXR_NS::HdMaterialNetworkInterface* network) const;
 
@@ -95,11 +104,12 @@ public:
 private:
     std::shared_ptr<TextureHolds> _holds;
     std::shared_ptr<VdbMapSceneIndex::VdbMapHolds> _vdbHolds;
-    bool _cycles;
+    RendererEnum _renderer;
 };
 
 MaterialFilter makeMaterialFilter();
 MaterialFilter makeCyclesMaterialFilter();
+MaterialFilter makeStormMaterialFilter();
 } // namespace LiveTextureSceneIndex
 
 NATRON_NAMESPACE_EXIT

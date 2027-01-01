@@ -2367,6 +2367,55 @@ TEST_F(LiveTextureTest, AUdimFileWithNoTileOnDiskShowsTheMissingColourInCycles)
     EXPECT_EQ(0u, plain.nodes[PXR_NS::SdfPath(kTextureNode)].parameters.count(PXR_NS::TfToken("tiles")));
 }
 
+// Storm finds a UDIM file's tiles itself: its filter only warns of gaps, and gives a set with no
+// tile on disk, read by a UsdUVTexture or a MaterialX image, the missing colour in place of the
+// texture's fallback. Live textures are Storm's resolver's.
+TEST_F(LiveTextureTest, TheStormFilterWarnsOfGapsAndGivesAUdimFileWithNoTileTheMissingColour)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    touch(dir + "/albedo.1001.exr");
+    touch(dir + "/albedo.1003.exr");
+    const std::string pattern = dir + "/albedo.<UDIM>.exr";
+    const std::string absent = dir + "/absent.<UDIM>.exr";
+    const PXR_NS::TfToken file("file");
+    const PXR_NS::GfVec3f magenta(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2]);
+    QtWarningCollector warnings;
+
+    PXR_NS::HdMaterialNetwork2 gap = makeTexturedNetwork(pattern, "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeStormMaterialFilter(), &gap);
+    ASSERT_TRUE(hasTextureNode(gap));
+    const PXR_NS::HdMaterialNode2& kept = gap.nodes.at(PXR_NS::SdfPath(kTextureNode));
+    EXPECT_EQ(PXR_NS::TfToken("UsdUVTexture"), kept.nodeTypeId);
+    EXPECT_EQ(0u, kept.parameters.count(PXR_NS::TfToken("tiles")));
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::SdfAssetPath(pattern)), kept.parameters.at(file));
+    EXPECT_EQ(1u, surfaceConnections(gap, "diffuseColor"));
+    EXPECT_TRUE(warnings.any(pattern, "1002")) << warnings.all();
+
+    PXR_NS::HdMaterialNetwork2 preview = makeTexturedNetwork(absent, "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeStormMaterialFilter(), &preview);
+    EXPECT_FALSE(hasTextureNode(preview));
+    EXPECT_EQ(0u, surfaceConnections(preview, "diffuseColor"));
+    EXPECT_EQ(PXR_NS::VtValue(magenta), surfaceParameter(preview, "diffuseColor"));
+    EXPECT_TRUE(warnings.any(absent, "no tile")) << warnings.all();
+
+    for (const char* type : { "ND_image_color3", "ND_tiledimage_color3" }) {
+        PXR_NS::HdMaterialNetwork2 mtlx = makeTexturedNetwork(absent, "diffuseColor", "out");
+        mtlx.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId = PXR_NS::TfToken(type);
+        applyFilter(LiveTextureSceneIndex::makeStormMaterialFilter(), &mtlx);
+        EXPECT_FALSE(hasTextureNode(mtlx)) << type;
+        EXPECT_EQ(PXR_NS::VtValue(magenta), surfaceParameter(mtlx, "diffuseColor")) << type;
+    }
+
+    const std::string uri = uriOf("StormLive");
+    PXR_NS::HdMaterialNetwork2 live = makeTexturedNetwork(uri, "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeStormMaterialFilter(), &live);
+    ASSERT_TRUE(hasTextureNode(live));
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::SdfAssetPath(uri)), live.nodes.at(PXR_NS::SdfPath(kTextureNode)).parameters.at(file));
+    EXPECT_EQ(1u, surfaceConnections(live, "diffuseColor"));
+}
+
 // A relative UDIM path UsdImaging left unresolved is looked for in the working directory, as the
 // asset resolver looks for an unanchored path.
 TEST_F(LiveTextureTest, TheCyclesFilterGivesARelativeUdimFileItsTiles)

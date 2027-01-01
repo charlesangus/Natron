@@ -450,15 +450,19 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
  * Cycles loads only the tiles a texture lists, and hdCycles lists none for a file on disk. A listed
  * tile with no file shows Cycles' missing-image colour, the same magenta as kLiveTextureMissingColour,
  * so the gaps below the highest tile are listed too and the layout matches the other delegates'.
+ *
+ * Storm finds the tiles itself and samples a gap as zero, so a gap is only warned of there; a set
+ * with no tile at all would draw the texture node's fallback.
  */
 void
 layOutUdimFile(HdMaterialNetworkInterface* network,
                const TfToken& node,
-               const std::string& path)
+               const std::string& path,
+               bool cycles)
 {
     static const TfToken tilesParameter("tiles");
 
-    if (!UsdShadeUdimUtils::IsUdimIdentifier(path) || !network->GetNodeParameterValue(node, tilesParameter).IsEmpty()) {
+    if (!UsdShadeUdimUtils::IsUdimIdentifier(path) || (cycles && !network->GetNodeParameterValue(node, tilesParameter).IsEmpty())) {
         return;
     }
     const UdimFileTiles tiles = listUdimFileTiles(path);
@@ -470,12 +474,15 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
     }
     if (tiles.found.empty()) {
         qWarning().noquote() << QString::fromStdString(texture + " has no tile on disk, so the missing colour is used.");
-        replaceWithMissingColour(network, node, true);
+        replaceWithMissingColour(network, node, cycles);
 
         return;
     }
     if (!tiles.gaps.empty()) {
-        qWarning().noquote() << QString::fromStdString(texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + ", so they show the missing colour.");
+        qWarning().noquote() << QString::fromStdString(texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + (cycles ? ", so they show the missing colour." : ", so they show black."));
+    }
+    if (!cycles) {
+        return;
     }
     const std::vector<int> laidOut = tiles.laidOut();
     network->SetNodeParameterValue(node, tilesParameter, VtValue(VtIntArray(laidOut.begin(), laidOut.end())));
@@ -521,7 +528,7 @@ filterNetwork(HdMaterialNetworkInterface* network,
                 // left relative is looked for in the working directory, where the resolver looks for
                 // an unanchored path and Cycles opens a relative file name.
                 const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
-                layOutUdimFile(network, node, resolved.empty() ? uri : resolved);
+                layOutUdimFile(network, node, resolved.empty() ? uri : resolved, true);
             }
             continue;
         }
@@ -578,6 +585,32 @@ filterNetwork(HdMaterialNetworkInterface* network,
                                  << QString::fromStdString(network->GetMaterialPrimPath().GetString()) << "is missing, so the missing colour is used:" << QString::fromStdString(reason);
             replaceWithMissingColour(network, node, cycles);
         }
+    }
+}
+
+// Storm reads the textures of UsdUVTexture and MaterialX image nodes through its resolver, live
+// ones included, so only UDIM files on disk need anything of the filter.
+void
+filterStormNetwork(HdMaterialNetworkInterface* network)
+{
+    const std::string prefix = kLiveTextureScheme "://";
+
+    for (const TfToken& node : network->GetNodeNames()) {
+        const TfToken type = network->GetNodeType(node);
+        if ((type != usdTextureType()) && materialXImageType(type).empty()) {
+            continue;
+        }
+        const VtValue file = network->GetNodeParameterValue(node, *fileParameter(type));
+        const bool text = file.IsHolding<std::string>();
+        if (!text && !file.IsHolding<SdfAssetPath>()) {
+            continue;
+        }
+        const std::string uri = text ? file.UncheckedGet<std::string>() : file.UncheckedGet<SdfAssetPath>().GetAssetPath();
+        if (uri.compare(0, prefix.size(), prefix) == 0) {
+            continue;
+        }
+        const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
+        layOutUdimFile(network, node, resolved.empty() ? uri : resolved, false);
     }
 }
 
@@ -757,21 +790,29 @@ registerSceneIndices()
     std::call_once(once, []() {
         registerFor(kRenderDelegateCyclesDisplayName, makeCyclesMaterialFilter);
         registerFor("Moonray", makeMaterialFilter);
+        // The plugInfo displayName of HdStormRendererPlugin, which the registry keys renderers by.
+        registerFor("GL", makeStormMaterialFilter);
     });
 }
 
-MaterialFilter::MaterialFilter(bool cycles)
+MaterialFilter::MaterialFilter(RendererEnum renderer)
     : _holds(std::make_shared<TextureHolds>())
     , _vdbHolds(std::make_shared<VdbMapSceneIndex::VdbMapHolds>())
-    , _cycles(cycles)
+    , _renderer(renderer)
 {
 }
 
 void
 MaterialFilter::operator()(HdMaterialNetworkInterface* network) const
 {
-    filterNetwork(network, *_holds, _cycles);
-    if (_cycles) {
+    if (_renderer == eRendererStorm) {
+        filterStormNetwork(network);
+
+        return;
+    }
+    const bool cycles = (_renderer == eRendererCycles);
+    filterNetwork(network, *_holds, cycles);
+    if (cycles) {
         transformsToMappingNodes(network);
     } else {
         VdbMapSceneIndex::filterNetwork(network, *_vdbHolds);
@@ -788,13 +829,19 @@ MaterialFilter::forget(const SdfPathVector& paths) const
 MaterialFilter
 makeMaterialFilter()
 {
-    return MaterialFilter(false);
+    return MaterialFilter(MaterialFilter::eRendererMoonRay);
 }
 
 MaterialFilter
 makeCyclesMaterialFilter()
 {
-    return MaterialFilter(true);
+    return MaterialFilter(MaterialFilter::eRendererCycles);
+}
+
+MaterialFilter
+makeStormMaterialFilter()
+{
+    return MaterialFilter(MaterialFilter::eRendererStorm);
 }
 } // namespace LiveTextureSceneIndex
 

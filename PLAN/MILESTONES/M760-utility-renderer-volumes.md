@@ -104,6 +104,11 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - A volume shader other than natronVolume's is treated as unbound.
   - The `prepare()` filter reads only the bindings the material uses.
 
+- 2027-01-01 — Gate 1 (release, run 53089985971): 1918 of 1920 passed. Fixed in 5489a12656:
+  - `AHeldGridIsNotReadAgain...` exposed a real race: two concurrent `prepare()` calls (the render thread and another caller) both read the same grid. The first caller now reads it and the others wait for its result.
+  - `TheSphereGridIsMarched...` assumed a flat density, but the fixture fades over the outer fifth of the radius; the march matched trilinear sampling to 4e-6.
+  - `AStopBeforeTheReadReadsNothing` now uses a private pool, so the background frame can't race it.
+
 ## Phase 760.1: Volume prims and NanoVDB fields
 
 - [x] M760.P1.T1 — A volume rprim in the Utility render delegate

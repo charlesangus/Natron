@@ -6,7 +6,7 @@ OpenDRT v1.1.0 as a native node: every module and control (Tonescale, Creative W
 
 Source: jedypod/open-display-transform (GPL-3.0, may be integrated; pin a commit, `main` was d6e81ea69be2 on 2026-12-23; OpenDRT's latest release is v1.1.0). Upstream ships Nuke `.nk` groups and Resolve `.dctl` only, no C++. Ported nodes take every control and default of the upstream node (a port means every control), and every node name carries a prefix (user, 2026-12-23).
 
-Blocked on: M1017 - Viewer Process Node landing on main, then a re-evaluation with the user of how OpenDRT is implemented and reaches the viewer and exports (user, 2026-12-23). Elaborate only after that re-evaluation is recorded in `DECISIONS/2026-12-23-open-display-transform-integration.md` or a successor.
+Unblocked 2026-12-31: M1017 - Viewer Process Node landed; route decided in `DECISIONS/2026-12-31-opendrt-route-native-nodes.md` (native nodes + OCIO bake).
 
 Acceptance sketch:
 - Every upstream control and preset is present with upstream defaults.

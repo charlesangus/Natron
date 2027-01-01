@@ -344,8 +344,8 @@ TEST(MtlxMoonRayBackend, AStringImageFileIsUnchanged)
     EXPECT_EQ(std::string("/show/tex/grid.exr"), file.UncheckedGet<std::string>());
 }
 
-// MoonRay's MaterialX image shaders find the tiles of a UDIM file themselves, so the file keeps its
-// token and the node stays the shader of its node definition.
+// The backend leaves a UDIM file's token for the live-texture filter, which expands the node per
+// tile, so the node stays the shader of its node definition.
 TEST(MtlxMoonRayBackend, AUdimImageFileKeepsItsToken)
 {
     for (const char* nodeDef : { "ND_image_color3", "ND_tiledimage_color3" }) {

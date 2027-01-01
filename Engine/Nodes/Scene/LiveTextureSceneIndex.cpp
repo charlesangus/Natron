@@ -456,9 +456,9 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
  * Storm finds the tiles itself and samples a gap as zero, so a gap is only warned of there; a set
  * with no tile at all would draw the texture node's fallback.
  *
- * MoonRay's MaterialX image shaders find the tiles themselves too, and show their default input
- * wherever a tile has no file, so with a gap that input gets the missing colour: an authored one
- * loses to it, as the missing colour signals an error.
+ * MoonRay's MaterialX image shaders find the tiles themselves only in scalar mode: vectorized, their
+ * image shader returns the fatal colour for every UDIM file. The filter expands the node per tile,
+ * as for Storm (expandUdimImage()), with the gaps in the missing colour.
  */
 std::string
 udimTextureName(const HdMaterialNetworkInterface* network,
@@ -476,8 +476,6 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
                MaterialFilter::RendererEnum renderer)
 {
     static const TfToken tilesParameter("tiles");
-    static const TfToken defaultParameter("default");
-    static const TfToken out("out");
 
     const bool cycles = (renderer == MaterialFilter::eRendererCycles);
     const bool moonRay = (renderer == MaterialFilter::eRendererMoonRay);
@@ -499,13 +497,6 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
     }
     if (!tiles.gaps.empty()) {
         qWarning().noquote() << QString::fromStdString(texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + ((cycles || moonRay) ? ", so they show the missing colour." : ", so they show black."));
-        if (moonRay) {
-            const GfVec4f colour(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2], kLiveTextureMissingColour[3]);
-            const VtValue missing = missingOutput(colour, network->GetNodeType(node), out);
-            if (!missing.IsEmpty()) {
-                network->SetNodeParameterValue(node, defaultParameter, missing);
-            }
-        }
     }
     if (cycles) {
         const std::vector<int> laidOut = tiles.laidOut();
@@ -514,6 +505,8 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
 
     return tiles;
 }
+
+void expandUdimImage(HdMaterialNetworkInterface* network, const TfToken& node, const UdimFileTiles& tiles, bool moonRay);
 
 void
 filterNetwork(HdMaterialNetworkInterface* network,
@@ -531,6 +524,7 @@ filterNetwork(HdMaterialNetworkInterface* network,
     static const TfToken imageNormalMapType("ImageNormalMap");
 
     const std::string prefix = kLiveTextureScheme "://";
+    std::vector<std::pair<TfToken, UdimFileTiles>> expansions;
 
     for (const TfToken& node : network->GetNodeNames()) {
         const TfToken type = network->GetNodeType(node);
@@ -558,7 +552,10 @@ filterNetwork(HdMaterialNetworkInterface* network,
                 layOutUdimFile(network, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererCycles);
             } else if (!cycles && !materialXImageType(type).empty()) {
                 const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
-                layOutUdimFile(network, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererMoonRay);
+                UdimFileTiles tiles = layOutUdimFile(network, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererMoonRay);
+                if (!tiles.found.empty()) {
+                    expansions.emplace_back(node, std::move(tiles));
+                }
             }
             continue;
         }
@@ -616,6 +613,9 @@ filterNetwork(HdMaterialNetworkInterface* network,
             replaceWithMissingColour(network, node, cycles);
         }
     }
+    for (const std::pair<TfToken, UdimFileTiles>& expansion : expansions) {
+        expandUdimImage(network, expansion.first, expansion.second, true);
+    }
 }
 
 /*
@@ -633,11 +633,16 @@ const std::size_t kStormMaterialTextureUnits = 11;
  * the moved coordinates is (0, 0). Anywhere else, the gaps included, the texture is zero, as Storm
  * samples a gap. A tiledimage's tiling, offset and sizes apply to the coordinates first, as its own
  * graph applies them. The tiles clamp, where one repeating would blend in its opposite edge.
+ *
+ * For MoonRay the network is already MoonRay's, whose texcoord shader returns v negated, so the
+ * coordinates read for a node that connects none are flipped back; and there the texture is the
+ * missing colour wherever no tile is, once the set has a gap.
  */
 void
 expandUdimImage(HdMaterialNetworkInterface* network,
                 const TfToken& node,
-                const UdimFileTiles& tiles)
+                const UdimFileTiles& tiles,
+                bool moonRay)
 {
     typedef HdMaterialNetworkInterface::InputConnectionVector Connections;
     static const TfToken fileName("file");
@@ -650,6 +655,7 @@ expandUdimImage(HdMaterialNetworkInterface* network,
     static const TfToken value1Name("value1");
     static const TfToken outName("out");
     static const TfToken texcoordType("ND_texcoord_vector2");
+    static const TfToken multiplyType("ND_multiply_vector2");
     static const TfToken subtractType("ND_subtract_vector2");
     static const TfToken floorType("ND_floor_vector2");
     static const TfToken dotType("ND_dotproduct_vector2");
@@ -696,6 +702,13 @@ expandUdimImage(HdMaterialNetworkInterface* network,
         const TfToken reader(base + "Texcoord");
         network->SetNodeType(reader, texcoordType);
         uv = output(reader);
+        if (moonRay) {
+            const TfToken flip(base + "TexcoordFlip");
+            network->SetNodeType(flip, multiplyType);
+            network->SetNodeInputConnection(flip, in1Name, uv);
+            network->SetNodeParameterValue(flip, in2Name, VtValue(GfVec2f(1.f, -1.f)));
+            uv = output(flip);
+        }
     }
     if (tiled) {
         for (const Step& step : steps) {
@@ -761,6 +774,12 @@ expandUdimImage(HdMaterialNetworkInterface* network,
         network->SetNodeInputConnection(pick, in1Name, output(image));
         if (!previous.IsEmpty()) {
             network->SetNodeInputConnection(pick, in2Name, output(previous));
+        } else if (moonRay && !tiles.gaps.empty()) {
+            const GfVec4f colour(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2], kLiveTextureMissingColour[3]);
+            const VtValue missing = missingOutput(colour, type, outName);
+            if (!missing.IsEmpty()) {
+                network->SetNodeParameterValue(pick, in2Name, missing);
+            }
         }
         previous = pick;
     }
@@ -849,7 +868,7 @@ filterStormNetwork(HdMaterialNetworkInterface* network)
             continue;
         }
         units += tiles.found.size();
-        expandUdimImage(network, expansion.first, tiles);
+        expandUdimImage(network, expansion.first, tiles, false);
     }
 } // filterStormNetwork
 

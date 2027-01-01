@@ -742,7 +742,7 @@ TEST_F(USDRenderUdimFilesCyclesTest, AnOpenPbrUdimFileWithNoTileShowsMagentaAndW
     }
 }
 
-// MoonRay's MaterialX image shaders find a UDIM file's tiles themselves.
+// MoonRay's vectorized MaterialX image shaders cannot read a UDIM file; the filter expands it per tile.
 TEST_F(USDRenderUdimFilesMoonRayTest, AnOpenPbrUdimFileShowsEveryTile)
 {
     if (!LightLevelsTestUtils::moonRayOrSkip()) {

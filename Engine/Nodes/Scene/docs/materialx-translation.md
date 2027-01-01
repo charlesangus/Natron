@@ -300,16 +300,16 @@ A texture file whose path holds `<UDIM>` names a set of tiles on disk, one per 1
 
 **Storm.** Storm binds a UDIM file as a texture array, which the shader MaterialX generates for an image node samples as one texture, so that material would not compile. The filter expands each MaterialX UDIM image into one image node per tile, with the texture coordinates moved into that tile's square, and a chain of `ifequal` nodes keeps the tile the coordinates fall in. Each tile takes a texture unit, and a material has 11 to itself: GL guarantees 16 per shader stage, and Storm keeps five. A material whose tiles would need more than that gets the missing colour and a warning. `UsdUVTexture` UDIM files go to Storm as authored, since Storm finds their tiles itself.
 
-**MoonRay.** The MaterialX image shaders (`ND_image_*`, `ND_tiledimage_*` in materialx_shaders) see `<UDIM>` in their `file` input and read it through MoonRay's `UdimTexture`, which finds the tiles itself and shows the shader's `default` input for a tile with no file. The backend therefore passes the path through with its token, and the filter only sets `default` to the missing colour when a tile in the set is missing.
+**MoonRay.** The MaterialX image shaders (`ND_image_*`, `ND_tiledimage_*` in materialx_shaders) see `<UDIM>` in their `file` input and read it through MoonRay's `UdimTexture`, but only in scalar mode: their vectorized shader returns the fatal colour for every UDIM file, and MoonRay picks vectorized by default. The filter therefore expands each MaterialX UDIM image per tile as it does for Storm, with MoonRay's own shaders for the nodes it adds. MoonRay's `ND_texcoord_vector2` returns v negated, so the coordinates it reads for an image with no `texcoord` connection are flipped back. When the set has a gap, the end of the `ifequal` chain is the missing colour instead of zero.
 
 **Missing tiles.**
 
 | Case | Cycles | Storm | MoonRay |
 |---|---|---|---|
-| Gap below the highest tile | magenta (listed tile with no file), warning | black (sampled as zero), warning | magenta (`default` set to the missing colour), warning |
+| Gap below the highest tile | magenta (listed tile with no file), warning | black (sampled as zero), warning | magenta (the `ifequal` chain ends in the missing colour), warning |
 | No tile on disk at all | whole texture magenta, warning | whole texture magenta, warning | whole texture magenta, warning |
 
-An authored `default` input loses to the missing colour on a gap, because the missing colour marks an error.
+An authored `default` input does not apply on a gap: the missing colour marks an error.
 
 ## Bundle and search paths
 

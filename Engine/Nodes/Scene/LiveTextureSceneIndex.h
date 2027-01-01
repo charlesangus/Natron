@@ -61,10 +61,10 @@ class VdbMapHolds;
  * Neither delegate honours a UsdUVTexture's fallback either: with no file to give, the filter removes
  * the texture node and writes kLiveTextureMissingColour onto the inputs it fed, magenta in both.
  *
- * MoonRay's filter also gives its VDB maps their files (VdbMapSceneIndex.h). MoonRay's MaterialX
- * image shaders show their default input where a tile of a UDIM file on disk has no file, so the
- * filter gives that input the missing colour; with no tile on disk at all, the image node gives way
- * to the missing colour.
+ * MoonRay's filter also gives its VDB maps their files (VdbMapSceneIndex.h). MoonRay's vectorized
+ * MaterialX image shaders cannot read a UDIM file, so the filter expands such an image node into one
+ * per tile, as for Storm, with the missing colour where the set has a gap; with no tile on disk at
+ * all, the image node gives way to the missing colour.
  *
  * Storm's filter only sees to UDIM files on disk: with no tile on disk, Storm would draw the texture
  * node's fallback, black by default, so the filter writes the missing colour in its place. Storm's

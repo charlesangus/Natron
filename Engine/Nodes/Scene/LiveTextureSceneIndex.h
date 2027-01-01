@@ -61,12 +61,30 @@ class VdbMapHolds;
  * Neither delegate honours a UsdUVTexture's fallback either: with no file to give, the filter removes
  * the texture node and writes kLiveTextureMissingColour onto the inputs it fed, magenta in both.
  *
- * MoonRay's filter also gives its VDB maps their files (VdbMapSceneIndex.h).
+ * MoonRay's filter also gives its VDB maps their files (VdbMapSceneIndex.h). MoonRay's vectorized
+ * MaterialX image shaders cannot read a UDIM file, so the filter expands such an image node into one
+ * per tile, as for Storm, with the missing colour wherever no tile is; with no tile on disk at
+ * all, the image node gives way to the missing colour.
+ *
+ * Storm's filter only sees to UDIM files on disk: with no tile on disk, Storm would draw the texture
+ * node's fallback, black by default, so the filter writes the missing colour in its place. Storm's
+ * MaterialX shaders cannot sample a UDIM set, so a MaterialX image or tiledimage node reading one
+ * becomes an image node per tile on disk and the nodes choosing the tile under the texture
+ * coordinates; with more tiles than the material has texture units left for, it gets the missing
+ * colour instead.
  **/
 namespace LiveTextureSceneIndex {
 class TextureHolds;
+class UdimFiles;
 
 void registerSceneIndices();
+
+/**
+ * @brief Gives the texture units a fragment shader has on the GPU Storm draws with, from which the
+ * tiles a Storm MaterialX material can bind are known; until it is called, GL's guaranteed 16.
+ * MT-safe.
+ **/
+void setStormTextureImageUnits(int units);
 
 /**
  * @brief The filter one scene index applies, whose copies share what it holds: every file it hands
@@ -75,11 +93,19 @@ void registerSceneIndices();
  * Cycles' filter also turns every UsdTransform2d into the Cycles node doing the same, since hdCycles
  * has no mapping of its own for one, and has a live texture read as it is: as raw data, the pixels
  * being in the working space already, and with its alpha a channel of its own, so the colour is the
- * straight colour the file holds whether or not the alpha is used.
+ * straight colour the file holds whether or not the alpha is used. It also gives a UDIM file on disk
+ * the tiles Cycles is to load, which hdCycles leaves to be authored: those on disk and the gaps below
+ * the highest, which show magenta, or the missing colour for the whole texture when none is on disk.
  **/
 class MaterialFilter {
 public:
-    explicit MaterialFilter(bool cycles);
+    enum RendererEnum {
+        eRendererStorm,
+        eRendererCycles,
+        eRendererMoonRay
+    };
+
+    explicit MaterialFilter(RendererEnum renderer);
 
     void operator()(PXR_NS::HdMaterialNetworkInterface* network) const;
 
@@ -93,11 +119,13 @@ public:
 private:
     std::shared_ptr<TextureHolds> _holds;
     std::shared_ptr<VdbMapSceneIndex::VdbMapHolds> _vdbHolds;
-    bool _cycles;
+    std::shared_ptr<UdimFiles> _udimFiles;
+    RendererEnum _renderer;
 };
 
 MaterialFilter makeMaterialFilter();
 MaterialFilter makeCyclesMaterialFilter();
+MaterialFilter makeStormMaterialFilter();
 } // namespace LiveTextureSceneIndex
 
 NATRON_NAMESPACE_EXIT

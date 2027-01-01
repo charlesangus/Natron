@@ -458,6 +458,20 @@ if(_natron_found)
     set_tests_properties(ShaderViewValuesStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
 
+# The cross-delegate UDIM file suite renders through Storm, Cycles and MoonRay, leaving out any it
+# cannot make, so each requirement the build carries turns that skip into a failure.
+_natron_registered_suites(_natron_found USDRenderUdimFilesTest)
+if(_natron_found)
+    set(_natron_udim_files_environment "NATRON_TEST_REQUIRE_GL=1")
+    if(NATRON_CYCLES_BUNDLED)
+        list(APPEND _natron_udim_files_environment "NATRON_TEST_REQUIRE_CYCLES=1")
+    endif()
+    if(NATRON_MOONRAY_BUNDLED)
+        list(APPEND _natron_udim_files_environment "NATRON_TEST_REQUIRE_MOONRAY=1")
+    endif()
+    set_tests_properties(USDRenderUdimFilesTest PROPERTIES ENVIRONMENT "${_natron_udim_files_environment}")
+endif()
+
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
@@ -470,7 +484,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
             USDRenderMoonRayGeometrySettingsTest ShaderViewValuesMoonRayTest MoonRayVdbMapRenderTest
-            MoonRayVdbMapRenderBlackbodyTest DelegateLightLevels CyclesLightLevels)
+            MoonRayVdbMapRenderBlackbodyTest USDRenderUdimFilesMoonRayTest DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
         if(_natron_found)
             set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
@@ -488,7 +502,7 @@ if(NATRON_CYCLES_BUNDLED)
             USDRenderCyclesMtlxGeometryTest USDRenderCyclesMtlxDisplacementTest USDRenderCyclesMtlxVolumeTest
             USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDOpenPBRRenderCyclesTest
             USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest ShaderViewValuesCyclesTest
-            DelegateLightLevels CyclesLightLevels)
+            USDRenderUdimFilesCyclesTest DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
         if(NOT _natron_found)
             continue()

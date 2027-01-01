@@ -1196,6 +1196,63 @@ TEST(MtlxCyclesFidelity, ConstantAddressModeReturnsTheDefaultOutsideTheImage)
     EXPECT_EQ(0, countNodes(plain, "cycles_mix"));
 }
 
+// A UDIM file is looked for through its tiles and keeps its token for the live-texture filter to lay
+// the tiles out; with no tile on disk it stays an image, which that filter gives the missing colour.
+TEST(MtlxCyclesFidelity, AUdimImageFileStaysAnImageWithItsToken)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    std::ofstream(dir + "/albedo.1002.exr").put('\0');
+    const std::pair<std::string, std::string> cases[] = {
+        { dir + "/albedo.<UDIM>.exr", dir + "/albedo.<UDIM>.exr" },
+        { dir + "/absent.<UDIM>.exr", std::string() },
+    };
+    for (const std::pair<std::string, std::string>& c : cases) {
+        const MtlxTranslation translation = translate("ND_image_color3", { { "file", VtValue(SdfAssetPath(c.first)) } });
+        ASSERT_TRUE(translation.translated()) << describe(translation);
+        const std::vector<const MtlxNode*> textures = nodesOf(translation, "cycles_image_texture");
+        ASSERT_EQ(1u, textures.size()) << c.first;
+        const auto filename = textures.front()->parameters.find("filename");
+        ASSERT_TRUE(filename != textures.front()->parameters.end()) << c.first;
+        ASSERT_TRUE(filename->second.value.IsHolding<SdfAssetPath>()) << c.first;
+        const SdfAssetPath& asset = filename->second.value.UncheckedGet<SdfAssetPath>();
+        EXPECT_EQ(c.first, asset.GetAssetPath());
+        EXPECT_EQ(c.second, asset.GetResolvedPath()) << c.first;
+    }
+}
+
+// Wrapping an axis into 0..1, or replacing what leaves 0..1 by the default, would fold a UDIM set's
+// coordinates into tile 1001: the extension applies within each tile instead.
+TEST(MtlxCyclesFidelity, AUdimImageKeepsItsCoordinatesWhateverItsAddressModes)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    std::ofstream(dir + "/albedo.1001.exr").put('\0');
+    std::ofstream(dir + "/albedo.1002.exr").put('\0');
+    const std::string pattern = dir + "/albedo.<UDIM>.exr";
+    const char* const cases[][3] = {
+        { "clamp", "periodic", "clamp" },
+        { "mirror", "periodic", "clamp" },
+        { "constant", "periodic", "clamp" },
+        { "constant", "constant", "black" },
+        { "periodic", "periodic", "periodic" },
+    };
+    for (const auto& c : cases) {
+        const std::map<std::string, VtValue> image = { { "file", VtValue(SdfAssetPath(pattern)) }, { "default", VtValue(GfVec3f(0.25f, 0.5f, 0.75f)) }, { "uaddressmode", VtValue(std::string(c[0])) }, { "vaddressmode", VtValue(std::string(c[1])) } };
+        const MtlxTranslation translation = translate("ND_image_color3", image);
+        ASSERT_TRUE(translation.translated()) << describe(translation);
+        const std::vector<const MtlxNode*> textures = nodesOf(translation, "cycles_image_texture");
+        ASSERT_EQ(1u, textures.size()) << c[0] << " " << c[1];
+        EXPECT_EQ(c[2], stringParameterOf(*textures.front(), "extension")) << c[0] << " " << c[1];
+        EXPECT_EQ(0, countMath(translation, "fraction")) << c[0] << " " << c[1];
+        EXPECT_EQ(0, countMath(translation, "pingpong")) << c[0] << " " << c[1];
+        EXPECT_EQ(0, countMath(translation, "less_than")) << c[0] << " " << c[1];
+        EXPECT_EQ(0, countNodes(translation, "cycles_mix")) << c[0] << " " << c[1];
+    }
+}
+
 TEST(MtlxCyclesFidelity, ImageLayerAndFrameControlsAreReportedAsApproximations)
 {
     std::map<std::string, VtValue> image = { { "file", VtValue(SdfAssetPath(kTexture)) } };

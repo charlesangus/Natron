@@ -40,6 +40,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -93,6 +94,8 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/StormSampling.h"
 #include "Engine/Nodes/Scene/StormSettings.h"
@@ -103,6 +106,7 @@
 #include "Engine/Nodes/Scene/USDEmissiveMaterial.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
+#include "Engine/Nodes/Scene/USDOpenPBR.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/USDPrune.h"
@@ -118,15 +122,21 @@
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
+#include "QtWarningCollector.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
 #include "Scene/ShaderBuilderTestUtils.h"
 #include "SceneTestEffect.h"
 #include "Tests/Native/NativeGolden.h"
+#include "UdimFileTestUtils.h"
 #include "UdimTilesTestEffect.h"
 #include "ofxNatron.h"
 
 NATRON_NAMESPACE_USING
+
+using UdimFileTestUtils::writeQuadWithUdimFile;
+using UdimFileTestUtils::writeTileExr;
+using UdimFileTestUtils::writeUdimQuad;
 
 namespace {
 const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-reference.usda";
@@ -145,6 +155,8 @@ const char* const kGoldenCaseProject3DOverscan = "StormProject3DOverscan";
 // A crop, not the whole frame: <dir>/USDRender/StormAssignMaterial.exr, half float, zip.
 const char* const kGoldenCaseAssignMaterial = "StormAssignMaterial";
 const char* const kGoldenCaseUdimTiles = "StormUdimTiles";
+const char* const kGoldenCaseUdimFile = "StormUdimFile";
+const char* const kGoldenCaseUdimFileOpenPbr = "StormUdimFileOpenPbr";
 
 // An asset whose box is bound directly to a grey material of its own.
 const char* const kGreyAsset = "#usda 1.0\n"
@@ -1695,6 +1707,295 @@ protected:
 
         return layers;
     }
+
+    /**
+     * The quad of quadPath seen by Storm from 10 units, kWidth x kHeight, with no light. With a
+     * texturePath, a material at /Live shows it unlit: a USDEmissiveMaterial, or with openPbr a
+     * USDOpenPBR emitting it with no base or specular. Sets *material to the material, if any, and
+     * returns the USDRender, null after a gtest failure.
+     **/
+    NodePtr createUdimFileGraph(const std::string& quadPath,
+                                const std::string& texturePath,
+                                bool openPbr,
+                                NodePtr* material)
+    {
+        NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+        NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+        NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+        NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        if (!reader || !camera || !merge || !settings || !render) {
+            ADD_FAILURE() << "a node is not registered";
+
+            return NodePtr();
+        }
+        KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+        if (!file || !setString(camera, kSceneParamPrimPath, "/Cam") || !setTriple(camera, kSceneParamTranslate, 0., 0., 10.)) {
+            return NodePtr();
+        }
+        file->setValue(quadPath);
+        connectNodes(reader, merge, 0, true);
+        int next = 1;
+        if (!texturePath.empty()) {
+            NodePtr shader = createNode(QString::fromUtf8(openPbr ? PLUGINID_NATRON_USDOPENPBR : PLUGINID_NATRON_USDEMISSIVEMATERIAL));
+            if (!shader) {
+                ADD_FAILURE() << "the material is not registered";
+
+                return NodePtr();
+            }
+            if (!setString(shader, kSceneParamPrimPath, "/Live")) {
+                return NodePtr();
+            }
+            if (openPbr) {
+                KnobDouble* base = knob<KnobDouble>(shader, "base_weight");
+                KnobDouble* specular = knob<KnobDouble>(shader, "specular_weight");
+                KnobDouble* luminance = knob<KnobDouble>(shader, "emission_luminance");
+                KnobFile* texture = knob<KnobFile>(shader, (std::string("emission_color") + kUSDOpenPBRTextureSuffix).c_str());
+                if (!base || !specular || !luminance || !texture) {
+                    return NodePtr();
+                }
+                base->setValue(0.);
+                specular->setValue(0.);
+                luminance->setValue(1.);
+                texture->setValue(texturePath);
+            } else {
+                KnobFile* texture = knob<KnobFile>(shader, kUSDEmissiveMaterialParamEmissiveTexture);
+                KnobBool* useAlpha = knob<KnobBool>(shader, kUSDEmissiveMaterialParamUseAlpha);
+                if (!texture || !useAlpha) {
+                    return NodePtr();
+                }
+                texture->setValue(texturePath);
+                // The quad is found by its prim id, which Storm does not write for a surface with an opacity.
+                useAlpha->setValue(false);
+            }
+            connectNodes(shader, merge, next++, true);
+            *material = shader;
+        }
+        connectNodes(camera, merge, next, true);
+        connectNodes(merge, settings, 0, true);
+        connectNodes(settings, render, 0, true);
+        if (!RenderSettingsTestUtils::configure(settings, "/Cam", kWidth, kHeight)) {
+            return NodePtr();
+        }
+
+        return render;
+    } // createUdimFileGraph
+
+    // The MaterialX node of type variant type in graph, null after a gtest failure.
+    NodePtr createMtlxNode(const NodeCollectionPtr& graph,
+                           const std::string& node,
+                           const std::string& type)
+    {
+        NodePtr created = createShaderNode(getApp(), mtlxPluginId(std::string(), node), graph);
+        if (!created) {
+            ADD_FAILURE() << "no MaterialX node " << node;
+
+            return NodePtr();
+        }
+        if (type.empty()) {
+            return created;
+        }
+        NetworkNode* effect = shaderEffect(created);
+        const std::vector<MtlxNodeVariant>* variants = effect ? findMtlxNodeVariants(effect->layout().pluginId) : nullptr;
+        KnobChoicePtr typeKnob = std::dynamic_pointer_cast<KnobChoice>(created->getKnobByName(kMtlxShaderNodeParamType));
+        for (std::size_t i = 0; variants && typeKnob && (i < variants->size()); ++i) {
+            if ((*variants)[i].type == type) {
+                typeKnob->setValue((int)i);
+
+                return created;
+            }
+        }
+        ADD_FAILURE() << node << " has no " << type << " variant";
+
+        return NodePtr();
+    }
+
+    // Connects output of upstream to port of downstream, showing the port first.
+    static bool connectMtlxPort(const NodePtr& upstream,
+                                const NodePtr& downstream,
+                                const std::string& port)
+    {
+        NetworkNode* network = shaderEffect(downstream);
+        if (!network || !upstream) {
+            ADD_FAILURE() << "no shader node to connect " << port << " of";
+
+            return false;
+        }
+        const std::vector<std::string> ports = network->getPorts();
+        if (std::find(ports.begin(), ports.end(), port) == ports.end()) {
+            EXPECT_TRUE(network->showPort(port)) << downstream->getPluginID() << " has no port " << port;
+        }
+        const bool connected = connectShaderPort(upstream, downstream, port);
+        EXPECT_TRUE(connected) << upstream->getPluginID() << " does not connect to " << downstream->getPluginID() << "." << port;
+
+        return connected;
+    }
+
+    /**
+     * The quad of quadPath seen as createUdimFileGraph() sees it, with a USDMaterialBuilder's
+     * material at /Live: an OpenPBR surface emitting, with no base or specular, the colour a
+     * MaterialX node of imageNode (image or tiledimage) reads from texturePath. Returns the
+     * USDRender, null after a gtest failure.
+     **/
+    NodePtr createUdimBuilderGraph(const std::string& quadPath,
+                                   const std::string& texturePath,
+                                   const std::string& imageNode)
+    {
+        NodePtr material;
+        NodePtr render = createUdimFileGraph(quadPath, std::string(), false, &material);
+        NodePtr builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
+        NodePtr assign = createNode(QString::fromUtf8(PLUGINID_NATRON_USDASSIGNMATERIAL));
+        if (!render || !builder || !assign || !setString(builder, kSceneParamPrimPath, "/Live") || !setString(assign, kUSDAssignMaterialParamPrimPattern, "/Quad")) {
+            ADD_FAILURE() << "could not set up the builder";
+
+            return NodePtr();
+        }
+        const NodeCollectionPtr graph = builderGraph(builder);
+        const NodePtr output = builderOutput(builder);
+        NodePtr surface = createMtlxNode(graph, "open_pbr_surface", std::string());
+        NodePtr image = createMtlxNode(graph, imageNode, "color3");
+        if (!output || !surface || !image) {
+            return NodePtr();
+        }
+        const char* const weights[] = { "base_weight", "specular_weight" };
+        for (const char* weight : weights) {
+            KnobDoublePtr value = std::dynamic_pointer_cast<KnobDouble>(shaderEffect(surface)->getAttributeKnob(weight));
+            if (!value) {
+                ADD_FAILURE() << "open_pbr_surface has no " << weight;
+
+                return NodePtr();
+            }
+            value->setValue(0.);
+        }
+        KnobDoublePtr luminance = std::dynamic_pointer_cast<KnobDouble>(shaderEffect(surface)->getAttributeKnob("emission_luminance"));
+        KnobStringBasePtr file = std::dynamic_pointer_cast<KnobStringBase>(shaderEffect(image)->getAttributeKnob("file"));
+        if (!luminance || !file) {
+            ADD_FAILURE() << "no emission luminance or file knob";
+
+            return NodePtr();
+        }
+        luminance->setValue(1.);
+        file->setValue(texturePath);
+        if (!connectMtlxPort(image, surface, "emission_color") || !connectMtlxPort(surface, output, "mtlx_surface")) {
+            return NodePtr();
+        }
+        // The merge feeding the settings gets the assignment in between.
+        NodePtr settings = render->getInput(0);
+        NodePtr merge = settings ? settings->getInput(0) : NodePtr();
+        if (!settings || !merge) {
+            ADD_FAILURE() << "the render has no settings or merge";
+
+            return NodePtr();
+        }
+        disconnectNodes(merge, settings, true);
+        connectNodes(merge, assign, kUSDAssignMaterialInputScene, true);
+        connectNodes(builder, assign, kUSDAssignMaterialInputMaterial, true);
+        connectNodes(assign, settings, 0, true);
+
+        return render;
+    } // createUdimBuilderGraph
+
+    // Tiles 1001 green and 1002 red read by a builder's imageNode show as createUdimFileGraph()'s do.
+    void expectBuilderUdimLayout(const char* imageNode)
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const std::string dir = tmp.path().toStdString();
+        const std::string quadPath = dir + "/quad.usda";
+        ASSERT_TRUE(writeUdimQuad(quadPath));
+        ASSERT_TRUE(writeTileExr(dir + "/tile.1001.exr", 0.f, 1.f, 0.f));
+        ASSERT_TRUE(writeTileExr(dir + "/tile.1002.exr", 1.f, 0.f, 0.f));
+        const std::string pattern = dir + "/tile.<UDIM>.exr";
+        QtWarningCollector warnings;
+        NodePtr render = createUdimBuilderGraph(quadPath, pattern, imageNode);
+        ASSERT_TRUE(bool(render));
+
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
+        ASSERT_EQ(3u, planes.size());
+        EXPECT_FALSE(warnings.any(pattern, "UDIM texture")) << warnings.all();
+        expectTileLayout(planes, true, imageNode);
+    }
+
+    // That the quad's left half shows tile 1001, green, and its right half second: tile 1002, red,
+    // or black for a gap.
+    static void expectTileLayout(const std::vector<RenderedPlane>& planes,
+                                 bool secondRed,
+                                 const std::string& what)
+    {
+        double first[3];
+        double second[3];
+        ASSERT_GT(meanAcrossQuad(planes, 0.1, 0.4, first), 50) << what;
+        ASSERT_GT(meanAcrossQuad(planes, 0.6, 0.9, second), 50) << what;
+        EXPECT_GT(first[1], 0.9) << what << ": u in 0 to 1 is tile 1001, green: " << first[0] << ", " << first[1] << ", " << first[2];
+        EXPECT_LT(first[0], 0.05) << what;
+        EXPECT_LT(first[2], 0.05) << what;
+        if (secondRed) {
+            EXPECT_GT(second[0], 0.9) << what << ": u in 1 to 2 is tile 1002, red: " << second[0] << ", " << second[1] << ", " << second[2];
+        } else {
+            EXPECT_LT(second[0], 0.05) << what << ": u in 1 to 2 is a gap, black: " << second[0] << ", " << second[1] << ", " << second[2];
+        }
+        EXPECT_LT(second[1], 0.05) << what;
+        EXPECT_LT(second[2], 0.05) << what;
+    }
+
+    /*
+     * The mean colour of the quad's pixels from from to to across its width, 0 being its left edge,
+     * and how many there are. The quad is the pixels of its prim id in planes, as renderOffMainThread()
+     * returns them.
+     */
+    static int meanAcrossQuad(const std::vector<RenderedPlane>& planes,
+                              double from,
+                              double to,
+                              double mean[3])
+    {
+        mean[0] = mean[1] = mean[2] = 0.;
+        if (planes.size() != 3) {
+            ADD_FAILURE() << planes.size() << " planes";
+
+            return 0;
+        }
+        const std::vector<float>& rgba = planes[0].pixels;
+        const std::vector<float>& primId = planes[2].pixels;
+        const std::uint32_t quadId = bitsOf(HydraRender::hashToFloat(HydraRender::primPathHash("/Quad")));
+        int left = kWidth;
+        int right = -1;
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                if (bitsOf(primId[(std::size_t)y * (std::size_t)kWidth + (std::size_t)x]) == quadId) {
+                    left = std::min(left, x);
+                    right = std::max(right, x);
+                }
+            }
+        }
+        if (right - left < 60) {
+            ADD_FAILURE() << "the quad is not drawn";
+
+            return 0;
+        }
+        int count = 0;
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const std::size_t i = (std::size_t)y * (std::size_t)kWidth + (std::size_t)x;
+                const double across = (x - left + 0.5) / (double)(right - left + 1);
+                if ((bitsOf(primId[i]) != quadId) || (across < from) || (across > to)) {
+                    continue;
+                }
+                for (int c = 0; c < 3; ++c) {
+                    mean[c] += rgba[i * 4 + c];
+                }
+                ++count;
+            }
+        }
+        if (count) {
+            for (int c = 0; c < 3; ++c) {
+                mean[c] /= count;
+            }
+        }
+
+        return count;
+    } // meanAcrossQuad
 };
 } // anonymous namespace
 
@@ -3140,6 +3441,248 @@ TEST_F(USDRenderStormTest, EveryTileOfAUdimLiveTextureShows)
     EXPECT_LT(second[1], 0.05);
 
     checkCropAgainstReference(planes[0], RectI(0, 0, kWidth, kHeight), kGoldenCaseUdimTiles);
+}
+
+// Tile 1001 green and tile 1002 red, files on disk an emissive UsdPreviewSurface reads, laid out
+// over the quad as Cycles lays them out.
+TEST_F(USDRenderStormTest, EveryTileOfAUdimFileShows)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1001.exr", 0.f, 1.f, 0.f));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1002.exr", 1.f, 0.f, 0.f));
+    const std::string pattern = dir + "/tile.<UDIM>.exr";
+    QtWarningCollector warnings;
+    NodePtr material;
+    NodePtr render = createUdimFileGraph(quadPath, pattern, false, &material);
+    ASSERT_TRUE(render && material);
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
+    ASSERT_EQ(3u, planes.size());
+    EXPECT_FALSE(warnings.any(pattern, "UDIM texture")) << warnings.all();
+    double first[3];
+    double second[3];
+    ASSERT_GT(meanAcrossQuad(planes, 0.1, 0.4, first), 50);
+    ASSERT_GT(meanAcrossQuad(planes, 0.6, 0.9, second), 50);
+    EXPECT_GT(first[1], 0.9) << "u in 0 to 1 is tile 1001, green: " << first[0] << ", " << first[1] << ", " << first[2];
+    EXPECT_LT(first[0], 0.05);
+    EXPECT_LT(first[2], 0.05);
+    EXPECT_GT(second[0], 0.9) << "u in 1 to 2 is tile 1002, red: " << second[0] << ", " << second[1] << ", " << second[2];
+    EXPECT_LT(second[1], 0.05);
+    EXPECT_LT(second[2], 0.05);
+
+    checkCropAgainstReference(planes[0], RectI(0, 0, kWidth, kHeight), kGoldenCaseUdimFile);
+}
+
+// A relative UDIM path in a saved layer finds the tiles next to that layer, not the working
+// directory's.
+TEST_F(USDRenderStormTest, ARelativeUdimFileInASavedLayerShows)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    ASSERT_TRUE(QDir(tmp.path()).mkdir(QString::fromUtf8("textures")));
+    ASSERT_TRUE(writeQuadWithUdimFile(quadPath, "./textures/tile.<UDIM>.exr"));
+    ASSERT_TRUE(writeTileExr(dir + "/textures/tile.1001.exr", 0.f, 1.f, 0.f));
+    ASSERT_TRUE(writeTileExr(dir + "/textures/tile.1002.exr", 1.f, 0.f, 0.f));
+    QtWarningCollector warnings;
+    NodePtr material;
+    NodePtr render = createUdimFileGraph(quadPath, std::string(), false, &material);
+    ASSERT_TRUE(bool(render));
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
+    EXPECT_FALSE(warnings.any("tile.<UDIM>.exr", "UDIM texture")) << warnings.all();
+    double first[3];
+    double second[3];
+    ASSERT_GT(meanAcrossQuad(planes, 0.1, 0.4, first), 50);
+    ASSERT_GT(meanAcrossQuad(planes, 0.6, 0.9, second), 50);
+    EXPECT_GT(first[1], 0.9) << "u in 0 to 1 is tile 1001, green: " << first[0] << ", " << first[1] << ", " << first[2];
+    EXPECT_LT(first[0], 0.05);
+    EXPECT_LT(first[2], 0.05);
+    EXPECT_GT(second[0], 0.9) << "u in 1 to 2 is tile 1002, red: " << second[0] << ", " << second[1] << ", " << second[2];
+    EXPECT_LT(second[1], 0.05);
+    EXPECT_LT(second[2], 0.05);
+}
+
+// Tiles 1001 and 1003 on disk: Storm samples 1002, below the highest, as zero, and it is warned of.
+TEST_F(USDRenderStormTest, AGapInAUdimFileShowsBlackAndWarns)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1001.exr", 0.f, 1.f, 0.f));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1003.exr", 1.f, 0.f, 0.f));
+    const std::string pattern = dir + "/tile.<UDIM>.exr";
+    QtWarningCollector warnings;
+    NodePtr material;
+    NodePtr render = createUdimFileGraph(quadPath, pattern, false, &material);
+    ASSERT_TRUE(render && material);
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
+    double first[3];
+    double second[3];
+    ASSERT_GT(meanAcrossQuad(planes, 0.1, 0.4, first), 50);
+    ASSERT_GT(meanAcrossQuad(planes, 0.6, 0.9, second), 50);
+    EXPECT_GT(first[1], 0.9) << "tile 1001 is green: " << first[0] << ", " << first[1] << ", " << first[2];
+    EXPECT_LT(first[0], 0.05);
+    EXPECT_LT(first[2], 0.05);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_LT(second[c], 0.05) << "tile 1002 is black: " << second[0] << ", " << second[1] << ", " << second[2];
+    }
+    EXPECT_TRUE(warnings.any(pattern, "1002")) << warnings.all();
+}
+
+// With no tile on disk, Storm would draw the texture's fallback, black: the quad shows the missing
+// colour instead, and the texture is warned of.
+TEST_F(USDRenderStormTest, AUdimFileWithNoTileOnDiskShowsTheMissingColourAndWarns)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    const std::string pattern = dir + "/absent.<UDIM>.exr";
+    QtWarningCollector warnings;
+    NodePtr material;
+    NodePtr render = createUdimFileGraph(quadPath, pattern, false, &material);
+    ASSERT_TRUE(render && material);
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
+    double whole[3];
+    ASSERT_GT(meanAcrossQuad(planes, 0.1, 0.9, whole), 100);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(kLiveTextureMissingColour[c], whole[c], 0.05) << "the quad is magenta: " << whole[0] << ", " << whole[1] << ", " << whole[2];
+    }
+    EXPECT_TRUE(warnings.any(pattern, "no tile")) << warnings.all();
+}
+
+// The same through an OpenPBR surface's MaterialX image node, which Storm compiles itself.
+TEST_F(USDRenderStormTest, AnOpenPbrUdimFileWithNoTileOnDiskShowsTheMissingColourAndWarns)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    const std::string pattern = dir + "/absent.<UDIM>.exr";
+    QtWarningCollector warnings;
+    NodePtr material;
+    NodePtr render = createUdimFileGraph(quadPath, pattern, true, &material);
+    ASSERT_TRUE(render && material);
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
+    double whole[3];
+    ASSERT_GT(meanAcrossQuad(planes, 0.1, 0.9, whole), 100);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(kLiveTextureMissingColour[c], whole[c], 0.05) << "the quad is magenta: " << whole[0] << ", " << whole[1] << ", " << whole[2];
+    }
+    EXPECT_TRUE(warnings.any(pattern, "no tile")) << warnings.all();
+}
+
+// Storm's MaterialX shaders cannot sample a UDIM set: an OpenPBR surface's MaterialX image node
+// reading one shows every tile all the same, laid out as the UsdPreviewSurface's.
+TEST_F(USDRenderStormTest, AnOpenPbrUdimFileShowsEveryTile)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1001.exr", 0.f, 1.f, 0.f));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1002.exr", 1.f, 0.f, 0.f));
+    const std::string pattern = dir + "/tile.<UDIM>.exr";
+    QtWarningCollector warnings;
+    NodePtr material;
+    NodePtr render = createUdimFileGraph(quadPath, pattern, true, &material);
+    ASSERT_TRUE(render && material);
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
+    ASSERT_EQ(3u, planes.size());
+    EXPECT_FALSE(warnings.any(pattern, "UDIM texture")) << warnings.all();
+    expectTileLayout(planes, true, "OpenPBR");
+
+    checkCropAgainstReference(planes[0], RectI(0, 0, kWidth, kHeight), kGoldenCaseUdimFileOpenPbr);
+}
+
+// The same for a material builder's MaterialX image node, and its tiledimage node.
+TEST_F(USDRenderStormTest, ABuilderUdimImageShowsEveryTile)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    expectBuilderUdimLayout("image");
+}
+
+TEST_F(USDRenderStormTest, ABuilderUdimTiledImageShowsEveryTile)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    expectBuilderUdimLayout("tiledimage");
+}
+
+// Tiles 1001 and 1003 on disk through the OpenPBR surface's MaterialX image: 1002, below the
+// highest, is black, as Storm samples a gap of a UsdUVTexture, and it is warned of.
+TEST_F(USDRenderStormTest, AnOpenPbrGapInAUdimFileShowsBlackAndWarns)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1001.exr", 0.f, 1.f, 0.f));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1003.exr", 1.f, 0.f, 0.f));
+    const std::string pattern = dir + "/tile.<UDIM>.exr";
+    QtWarningCollector warnings;
+    NodePtr material;
+    NodePtr render = createUdimFileGraph(quadPath, pattern, true, &material);
+    ASSERT_TRUE(render && material);
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
+    ASSERT_EQ(3u, planes.size());
+    expectTileLayout(planes, false, "OpenPBR gap");
+    EXPECT_TRUE(warnings.any(pattern, "1002")) << warnings.all();
 }
 
 TEST_F(USDRenderStormTest, ASharedMaterialAssignedByPatternRendersAsBound)

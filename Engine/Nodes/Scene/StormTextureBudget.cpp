@@ -85,6 +85,7 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/Nodes/Scene/GpuTextureBudget.h"
+#include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Settings.h"
@@ -1067,6 +1068,11 @@ noteCurrentGLContext()
     if (glGetString(GL_VERSION)) {
         const GLubyte* renderer = glGetString(GL_RENDERER);
         g_softwareRenderer = renderer && gpuRendererIsSoftware(reinterpret_cast<const char*>(renderer));
+        GLint textureUnits = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &textureUnits);
+        if (textureUnits > 0) {
+            LiveTextureSceneIndex::setStormTextureImageUnits(textureUnits);
+        }
     }
     if (memory.totalBytes) {
         g_videoMemoryBytes = memory.totalBytes;

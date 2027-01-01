@@ -53,17 +53,24 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QTemporaryDir>
+
+#include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeGrid.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
@@ -226,6 +233,90 @@ endsWith(const std::string& text,
          const std::string& suffix)
 {
     return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// make-volume-fixtures.py's sphere: radius 0.5 in voxels of 1/24, centred at x = -0.625 on frame 1 and +0.625 on
+// frame 2, its density 4 inside and 0 outside.
+constexpr double kSphereVoxel = 1. / 24.;
+constexpr double kSphereRadius = 0.5;
+constexpr double kFrame1CentreX = -0.625;
+constexpr double kFrame2CentreX = 0.625;
+constexpr float kSphereDensity = 4.f;
+const char* const kSphereFrame1 = NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0001.vdb";
+const char* const kSphereFrame2 = NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0002.vdb";
+
+// A volume /Cloud whose field:density binds the grid name of file.
+std::string
+cloudStage(const std::string& file,
+           const std::string& gridName)
+{
+    return "#usda 1.0\n"
+           "def Volume \"Cloud\" {\n"
+           "    rel field:density = </Cloud/density>\n"
+           "    def OpenVDBAsset \"density\" {\n"
+           "        asset filePath = @"
+        + file + "@\n"
+                 "        token fieldName = \""
+        + gridName + "\"\n"
+                     "    }\n"
+                     "}\n";
+}
+
+bool
+onlyDensity(const UtilityScene::Volume& /*volume*/,
+            const TfToken& binding)
+{
+    return binding == TfToken("density");
+}
+
+// The grids of the volume at path after a prepare() of the render's snapshot, null when it has none.
+std::shared_ptr<const UtilityVolumeGridSet>
+preparedGrids(const VolumeRender& render,
+              const char* path,
+              std::uint64_t budget = 0,
+              const UtilityVolumeGridPool::BindingFilter& filter = UtilityVolumeGridPool::BindingFilter())
+{
+    const UtilityScene::Snapshot snapshot = render.snapshot();
+    UtilityScene::VolumeId id = 0;
+
+    if (!volumeAt(snapshot, path, &id) || !snapshot.volumeGrids) {
+        ADD_FAILURE() << "no volume " << path << " or no grid pool";
+
+        return std::shared_ptr<const UtilityVolumeGridSet>();
+    }
+
+    UtilityVolumeGridMap grids;
+
+    EXPECT_TRUE(snapshot.volumeGrids->prepare(snapshot, budget, nullptr, &grids, filter));
+
+    const auto found = grids.find(id);
+
+    return (found == grids.end()) ? std::shared_ptr<const UtilityVolumeGridSet>() : found->second;
+}
+
+bool
+hasProblem(const std::vector<std::string>& lines,
+           const std::string& part)
+{
+    for (const std::string& line : lines) {
+        if (line.find(part) != std::string::npos) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+std::string
+joined(const std::vector<std::string>& lines)
+{
+    std::string text;
+
+    for (const std::string& line : lines) {
+        text += line + "\n";
+    }
+
+    return text;
 }
 
 } // anon namespace
@@ -452,4 +543,263 @@ TEST(NatronUtilityVolumeScene, ASurfaceMaterialHasNoVolumeNetwork)
     ASSERT_TRUE(material != nullptr);
     EXPECT_TRUE(material->volumeNetwork.terminals.empty());
     EXPECT_TRUE(material->volumeNetwork.nodes.empty());
+}
+
+TEST(NatronUtilityVolumeTest, TheDensityGridHasTheSpheresBoundsVoxelsAndValues)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, kSmoke, 0, onlyDensity);
+
+    ASSERT_TRUE(set != nullptr);
+    EXPECT_FALSE(set->overBudget);
+    ASSERT_EQ(1u, set->grids.size());
+
+    const UtilityVolumeGridConstPtr density = set->find(TfToken("density"));
+
+    ASSERT_TRUE(density != nullptr);
+    EXPECT_EQ("density", density->gridName);
+    EXPECT_TRUE(endsWith(density->filePath, "volume-sphere.0001.vdb")) << density->filePath;
+    EXPECT_GT(density->byteSize(), 0u);
+    EXPECT_EQ(density->byteSize(), set->byteSize);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(kSphereVoxel, density->voxelSize[i], 1e-9) << "axis " << i;
+    }
+
+    const double centres[3] = { kFrame1CentreX, 0., 0. };
+
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(centres[i] - kSphereRadius, density->bounds.GetMin()[i], 1.5 * kSphereVoxel) << "axis " << i;
+        EXPECT_NEAR(centres[i] + kSphereRadius, density->bounds.GetMax()[i], 1.5 * kSphereVoxel) << "axis " << i;
+    }
+    EXPECT_FLOAT_EQ(kSphereDensity, density->valueAt(GfVec3d(kFrame1CentreX, 0., 0.)));
+    EXPECT_FLOAT_EQ(0.f, density->valueAt(GfVec3d(kFrame1CentreX + kSphereRadius + 2. * kSphereVoxel, 0., 0.)));
+    EXPECT_FLOAT_EQ(0.f, density->valueAt(GfVec3d(kFrame2CentreX, 0., 0.)));
+    EXPECT_FLOAT_EQ(0.f, density->valueAt(GfVec3d(5., 5., 5.)));
+    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "cannot read the volume field")) << joined(render.scene()->warnings());
+}
+
+TEST(NatronUtilityVolumeTest, TheFrameOfATimeSampledPathReadsItsFile)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(2.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, kSmoke, 0, onlyDensity);
+
+    ASSERT_TRUE(set != nullptr);
+
+    const UtilityVolumeGridConstPtr density = set->find(TfToken("density"));
+
+    ASSERT_TRUE(density != nullptr);
+    EXPECT_TRUE(endsWith(density->filePath, "volume-sphere.0002.vdb")) << density->filePath;
+    EXPECT_FLOAT_EQ(kSphereDensity, density->valueAt(GfVec3d(kFrame2CentreX, 0., 0.)));
+    EXPECT_FLOAT_EQ(0.f, density->valueAt(GfVec3d(kFrame1CentreX, 0., 0.)));
+}
+
+TEST(NatronUtilityVolumeTest, AVectorGridIsWarnedAndNotRead)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, kSmoke);
+
+    ASSERT_TRUE(set != nullptr);
+    EXPECT_TRUE(set->find(TfToken("density")) != nullptr);
+    EXPECT_TRUE(set->find(TfToken("velocity")) == nullptr);
+
+    const std::vector<std::string> warnings = render.scene()->warnings();
+
+    EXPECT_TRUE(hasProblem(warnings, "/World/Smoke/velocity")) << joined(warnings);
+    EXPECT_TRUE(hasProblem(warnings, "holds vectors (vec3s)")) << joined(warnings);
+    EXPECT_FALSE(hasProblem(warnings, "/World/Smoke/density")) << joined(warnings);
+}
+
+TEST(NatronUtilityVolumeTest, ALevelSetIsWarnedAndNotRead)
+{
+    VolumeRender render(cloudStage(NATRON_TESTS_FIXTURES_DIR "/volume-grids.vdb", "heat map"));
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, "/Cloud");
+
+    ASSERT_TRUE(set != nullptr);
+    EXPECT_TRUE(set->grids.empty());
+    EXPECT_TRUE(hasProblem(render.scene()->warnings(), "is a level set")) << joined(render.scene()->warnings());
+}
+
+TEST(NatronUtilityVolumeTest, AMissingFileIsWarnedAndGivesNoGrid)
+{
+    VolumeRender render(cloudStage(NATRON_TESTS_FIXTURES_DIR "/no-such-volume.vdb", "density"));
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, "/Cloud");
+
+    ASSERT_TRUE(set != nullptr);
+    EXPECT_TRUE(set->grids.empty());
+
+    const std::vector<std::string> warnings = render.scene()->warnings();
+
+    EXPECT_TRUE(hasProblem(warnings, "/Cloud/density")) << joined(warnings);
+    EXPECT_TRUE(hasProblem(warnings, "no file at")) << joined(warnings);
+    EXPECT_EQ(0u, render.snapshot().volumeGrids->readCount());
+}
+
+TEST(NatronUtilityVolumeTest, AWrongGridNameIsWarnedAndGivesNoGrid)
+{
+    VolumeRender render(cloudStage(kSphereFrame1, "smoke"));
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, "/Cloud");
+
+    ASSERT_TRUE(set != nullptr);
+    EXPECT_TRUE(set->grids.empty());
+    EXPECT_TRUE(hasProblem(render.scene()->warnings(), "has no grid named \"smoke\"")) << joined(render.scene()->warnings());
+    EXPECT_EQ(0u, render.snapshot().volumeGrids->readCount());
+}
+
+TEST(NatronUtilityVolumeTest, DoubleAndHalfGridsAreReadAsFloats)
+{
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string doubles = dir.path().toStdString() + "/doubles.vdb";
+    const std::string halves = dir.path().toStdString() + "/halves.vdb";
+    std::string error;
+
+    geoInitializeOpenVDB();
+    {
+        const openvdb::DoubleGrid::Ptr grid = openvdb::DoubleGrid::create(0.);
+
+        grid->getAccessor().setValue(openvdb::Coord(1, 2, 3), 2.5);
+        grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+        ASSERT_TRUE(geoWriteVDBFile(*grid, "density", doubles, &error)) << error;
+    }
+    {
+        const openvdb::HalfGrid::Ptr grid = openvdb::HalfGrid::create(openvdb::math::half(0.f));
+
+        grid->getAccessor().setValue(openvdb::Coord(1, 2, 3), openvdb::math::half(0.75f));
+        grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+        ASSERT_TRUE(geoWriteVDBFile(*grid, "density", halves, &error)) << error;
+    }
+
+    const std::pair<std::string, float> cases[2] = { { doubles, 2.5f }, { halves, 0.75f } };
+
+    for (const std::pair<std::string, float>& c : cases) {
+        VolumeRender render(cloudStage(c.first, "density"));
+
+        render.sync(1.);
+
+        const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, "/Cloud");
+
+        ASSERT_TRUE(set != nullptr) << c.first;
+
+        const UtilityVolumeGridConstPtr density = set->find(TfToken("density"));
+
+        ASSERT_TRUE(density != nullptr) << c.first << "\n"
+                                        << joined(render.scene()->warnings());
+        EXPECT_FLOAT_EQ(c.second, density->valueAt(GfVec3d(1., 2., 3.))) << c.first;
+        EXPECT_FLOAT_EQ(0.f, density->valueAt(GfVec3d(0., 0., 0.))) << c.first;
+    }
+}
+
+TEST(NatronUtilityVolumeTest, AHeldGridIsNotReadAgainAndAChangedFileReloads)
+{
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string file = dir.path().toStdString() + "/sphere.vdb";
+
+    std::filesystem::copy_file(kSphereFrame1, file);
+
+    VolumeRender render(cloudStage(file, "density"));
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> first = preparedGrids(render, "/Cloud");
+
+    ASSERT_TRUE(first != nullptr);
+    ASSERT_TRUE(first->find(TfToken("density")) != nullptr);
+    EXPECT_FLOAT_EQ(kSphereDensity, first->find(TfToken("density"))->valueAt(GfVec3d(kFrame1CentreX, 0., 0.)));
+
+    const std::size_t reads = render.snapshot().volumeGrids->readCount();
+
+    EXPECT_EQ(1u, reads);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> again = preparedGrids(render, "/Cloud");
+
+    ASSERT_TRUE(again != nullptr);
+    EXPECT_EQ(first->find(TfToken("density")), again->find(TfToken("density")));
+    EXPECT_EQ(reads, render.snapshot().volumeGrids->readCount());
+
+    std::filesystem::copy_file(kSphereFrame2, file, std::filesystem::copy_options::overwrite_existing);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> changed = preparedGrids(render, "/Cloud");
+
+    ASSERT_TRUE(changed != nullptr);
+
+    const UtilityVolumeGridConstPtr density = changed->find(TfToken("density"));
+
+    ASSERT_TRUE(density != nullptr);
+    EXPECT_EQ(reads + 1, render.snapshot().volumeGrids->readCount());
+    EXPECT_FLOAT_EQ(kSphereDensity, density->valueAt(GfVec3d(kFrame2CentreX, 0., 0.)));
+    EXPECT_FLOAT_EQ(0.f, density->valueAt(GfVec3d(kFrame1CentreX, 0., 0.)));
+}
+
+TEST(NatronUtilityVolumeTest, AVolumeOverTheBudgetIsSkippedWhole)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> fits = preparedGrids(render, kSmoke, 0, onlyDensity);
+
+    ASSERT_TRUE(fits != nullptr);
+    ASSERT_GT(fits->byteSize, 0u);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> exact = preparedGrids(render, kSmoke, fits->byteSize, onlyDensity);
+
+    ASSERT_TRUE(exact != nullptr);
+    EXPECT_FALSE(exact->overBudget);
+    EXPECT_EQ(1u, exact->grids.size());
+
+    const std::shared_ptr<const UtilityVolumeGridSet> over = preparedGrids(render, kSmoke, fits->byteSize - 1, onlyDensity);
+
+    ASSERT_TRUE(over != nullptr);
+    EXPECT_TRUE(over->overBudget);
+    EXPECT_TRUE(over->grids.empty());
+    EXPECT_TRUE(hasProblem(render.scene()->warnings(), "skips the volume /World/Smoke on the GPU")) << joined(render.scene()->warnings());
+
+    EXPECT_TRUE(preparedGrids(render, kSmoke, 0, onlyDensity) != nullptr);
+    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "skips the volume")) << joined(render.scene()->warnings());
+}
+
+TEST(NatronUtilityVolumeTest, AStopBeforeTheReadReadsNothing)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(1.);
+
+    const UtilityScene::Snapshot snapshot = render.snapshot();
+
+    ASSERT_TRUE(snapshot.volumeGrids != nullptr);
+
+    const std::atomic<bool> stop(true);
+    UtilityVolumeGridMap grids;
+
+    EXPECT_FALSE(snapshot.volumeGrids->prepare(snapshot, 0, &stop, &grids));
+    EXPECT_EQ(0u, snapshot.volumeGrids->readCount());
+
+    const std::atomic<bool> go(false);
+
+    EXPECT_TRUE(snapshot.volumeGrids->prepare(snapshot, 0, &go, &grids));
+    EXPECT_EQ(1u, snapshot.volumeGrids->readCount());
+    EXPECT_EQ(1u, grids.size());
 }

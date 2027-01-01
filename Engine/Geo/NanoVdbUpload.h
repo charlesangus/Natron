@@ -55,28 +55,43 @@ enum NanoVdbGridTypeEnum {
  * @brief A NanoVDB copy of an OpenVDB grid of floats or float vectors, its whole buffer as 32-bit
  * words. Every value is the source's, inactive voxels, tiles and the background included, and its
  * affine map is the source's linear transform, so nanovdbgrid.slang samples it as
- * openvdb::tools::BoxSampler samples the source. Immutable.
+ * openvdb::tools::BoxSampler samples the source. The words start on NanoVDB's 32-byte alignment,
+ * so the CPU can read them in place as a nanovdb::NanoGrid. Immutable.
  **/
 class NanoVdbGrid {
 public:
     NanoVdbGrid(NanoVdbGridTypeEnum type,
-                std::vector<std::uint32_t> words);
+                const std::vector<std::uint32_t>& words);
+    // Copies bytes bytes from data, zero-padded to a whole word.
+    NanoVdbGrid(NanoVdbGridTypeEnum type,
+                const void* data,
+                std::size_t bytes);
+
+    NanoVdbGrid(const NanoVdbGrid&) = delete;
+    NanoVdbGrid& operator=(const NanoVdbGrid&) = delete;
 
     NanoVdbGridTypeEnum type() const { return _type; }
 
-    std::span<const std::uint32_t> words() const { return _words; }
+    std::span<const std::uint32_t> words() const { return std::span<const std::uint32_t>(_words.get(), _count); }
 
-    std::size_t byteSize() const { return _words.size() * sizeof(std::uint32_t); }
+    std::size_t byteSize() const { return _count * sizeof(std::uint32_t); }
 
 private:
+    struct AlignedDelete {
+        void operator()(std::uint32_t* words) const;
+    };
+
+    void allocate(std::size_t count);
+
     NanoVdbGridTypeEnum _type;
-    std::vector<std::uint32_t> _words;
+    std::unique_ptr<std::uint32_t[], AlignedDelete> _words;
+    std::size_t _count = 0;
 };
 
 /**
- * @brief The NanoVDB copy of @p grid, an openvdb::FloatGrid or openvdb::Vec3SGrid. Null with
- * @p error set for another value type or a transform that is not linear, which NanoVDB's affine
- * map cannot hold.
+ * @brief The NanoVDB copy of @p grid, an openvdb::FloatGrid or openvdb::Vec3SGrid, or a float
+ * copy of an openvdb::DoubleGrid or openvdb::HalfGrid. Null with @p error set for another value
+ * type or a transform that is not linear, which NanoVDB's affine map cannot hold.
  **/
 std::shared_ptr<const NanoVdbGrid> nanoVdbConvert(const GeoVDBGridBaseConstPtr& grid,
                                                   std::string* error);

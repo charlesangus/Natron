@@ -28,10 +28,26 @@
 
 #include "Global/Macros.h"
 
-#ifdef NATRON_HAVE_GPU
-
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+
+NATRON_NAMESPACE_ENTER
+
+// nanovdbgrid.slang addresses its grid buffer's bytes with 32 bits, so the volume grids a GPU frame holds must fit
+// below that however much memory the device has.
+inline constexpr std::uint64_t kUtilityVolumeGridMaxBytes = 0xffffffffull;
+
+// The bytes of volume grids a GPU frame may hold, given the memory the device's pool may use.
+inline std::uint64_t
+utilityVolumeGridBudget(std::uint64_t deviceBudget)
+{
+    return std::min(deviceBudget, kUtilityVolumeGridMaxBytes);
+}
+
+NATRON_NAMESPACE_EXIT
+
+#ifdef NATRON_HAVE_GPU
 
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"

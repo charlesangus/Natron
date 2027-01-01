@@ -31,6 +31,7 @@
 #include <iterator>
 #include <list>
 #include <mutex>
+#include <new>
 #include <utility>
 
 #include "Engine/Geo/GeoOpenVDB.h"
@@ -80,10 +81,21 @@ copyOf(NanoVdbGridTypeEnum type,
 
         return std::shared_ptr<const NanoVdbGrid>();
     }
-    std::vector<std::uint32_t> words((std::size_t)((bytes + sizeof(std::uint32_t) - 1) / sizeof(std::uint32_t)), 0u);
-    std::memcpy(words.data(), handle.data(), (std::size_t)bytes);
 
-    return std::make_shared<const NanoVdbGrid>(type, std::move(words));
+    return std::make_shared<const NanoVdbGrid>(type, handle.data(), (std::size_t)bytes);
+}
+
+template <typename GridT>
+openvdb::FloatGrid::ConstPtr
+floatCopyOf(const GridT& grid)
+{
+    const openvdb::FloatGrid::Ptr floats = openvdb::FloatGrid::create(std::make_shared<openvdb::FloatTree>(grid.tree()));
+
+    floats->setTransform(grid.transform().copy());
+    floats->setName(grid.getName());
+    floats->setGridClass(grid.getGridClass());
+
+    return floats;
 }
 
 #ifdef NATRON_HAVE_GPU
@@ -97,11 +109,35 @@ describe(const std::string& what,
 
 } // anonymous namespace
 
-NanoVdbGrid::NanoVdbGrid(NanoVdbGridTypeEnum type,
-                         std::vector<std::uint32_t> words)
-    : _type(type)
-    , _words(std::move(words))
+void
+NanoVdbGrid::AlignedDelete::operator()(std::uint32_t* words) const
 {
+    ::operator delete[](words, std::align_val_t(kGridAlignment));
+}
+
+void
+NanoVdbGrid::allocate(std::size_t count)
+{
+    _count = count;
+    _words.reset(static_cast<std::uint32_t*>(::operator new[](std::max<std::size_t>(count, 1) * sizeof(std::uint32_t), std::align_val_t(kGridAlignment))));
+}
+
+NanoVdbGrid::NanoVdbGrid(NanoVdbGridTypeEnum type,
+                         const std::vector<std::uint32_t>& words)
+    : _type(type)
+{
+    allocate(words.size());
+    std::copy(words.begin(), words.end(), _words.get());
+}
+
+NanoVdbGrid::NanoVdbGrid(NanoVdbGridTypeEnum type,
+                         const void* data,
+                         std::size_t bytes)
+    : _type(type)
+{
+    allocate((bytes + sizeof(std::uint32_t) - 1) / sizeof(std::uint32_t));
+    _words[_count ? _count - 1 : 0] = 0u;
+    std::memcpy(_words.get(), data, bytes);
 }
 
 std::shared_ptr<const NanoVdbGrid>
@@ -124,6 +160,16 @@ nanoVdbConvert(const GeoVDBGridBaseConstPtr& grid,
         }
         if (const openvdb::Vec3SGrid::ConstPtr vectors = openvdb::GridBase::constGrid<openvdb::Vec3SGrid>(grid)) {
             return copyOf(eNanoVdbGridVec3f, nanovdb::tools::createNanoGrid(*vectors, nanovdb::tools::StatsMode::BBox, nanovdb::CheckMode::Disable), error);
+        }
+        // NanoVDB's float grids are what nanovdbgrid.slang reads, so wider and narrower scalars become floats.
+        openvdb::FloatGrid::ConstPtr converted;
+        if (const openvdb::DoubleGrid::ConstPtr doubles = openvdb::GridBase::constGrid<openvdb::DoubleGrid>(grid)) {
+            converted = floatCopyOf(*doubles);
+        } else if (const openvdb::HalfGrid::ConstPtr halves = openvdb::GridBase::constGrid<openvdb::HalfGrid>(grid)) {
+            converted = floatCopyOf(*halves);
+        }
+        if (converted) {
+            return copyOf(eNanoVdbGridFloat, nanovdb::tools::createNanoGrid(*converted, nanovdb::tools::StatsMode::BBox, nanovdb::CheckMode::Disable), error);
         }
     } catch (const std::exception& e) {
         setError(error, "the VDB " + grid->getName() + " could not be converted to NanoVDB: " + e.what());

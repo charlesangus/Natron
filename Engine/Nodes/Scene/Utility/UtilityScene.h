@@ -61,6 +61,7 @@ NATRON_NAMESPACE_ENTER
 struct UtilityMaterialDesc;
 struct UtilityLightDesc;
 class UtilityTexturePool;
+class UtilityVolumeGridPool;
 
 /**
  * @brief What the utility renderer draws, in plain arrays: one geometry record per mesh and one
@@ -278,6 +279,7 @@ public:
         std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityMaterialDesc>> materials;
         std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityLightDesc>> lights;
         std::shared_ptr<UtilityTexturePool> textures;
+        std::shared_ptr<UtilityVolumeGridPool> volumeGrids;
         // A snapshot at the shutter samples what moves at timeSteps times spread evenly from shutterOpen
         // to shutterClose, relative to the frame; one where nothing moves.
         int timeSteps = 1;
@@ -389,13 +391,15 @@ public:
     Snapshot snapshot() const;
     // The textures every snapshot's materials read from.
     const std::shared_ptr<UtilityTexturePool>& textures() const;
+    // The grids every snapshot's volumes read.
+    const std::shared_ptr<UtilityVolumeGridPool>& volumeGrids() const;
     // The material setMaterial() last gave path, null for none.
     std::shared_ptr<const UtilityMaterialDesc> material(const PXR_NS::SdfPath& path) const;
     /**
      * @brief What the scene draws other than as authored, one line per problem: the unsupported
      * materials bound to visible geometry, textured geometry without texture coordinates, textures
-     * that could not be read, IES profiles that could not be parsed, and visible volumes' fields that
-     * are not OpenVDB.
+     * that could not be read, IES profiles that could not be parsed, visible volumes' fields that
+     * are not OpenVDB, and the volume grids the last frame could not read or fit in its budget.
      **/
     std::vector<std::string> warnings() const;
     // The names of the included geometries at each Cryptomatte level: their paths, materials and assets.
@@ -495,6 +499,7 @@ private:
     std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityMaterialDesc>> _materials;
     std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityLightDesc>> _lights;
     std::shared_ptr<UtilityTexturePool> _textures;
+    std::shared_ptr<UtilityVolumeGridPool> _volumeGrids;
     PXR_NS::GfMatrix4d _viewToWorld = PXR_NS::GfMatrix4d(1.);
     std::uint64_t _version = 0;
     std::size_t _topologyBuilds = 0;

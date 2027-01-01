@@ -38,6 +38,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityTextures.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeGrid.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -103,6 +104,7 @@ locate(const std::vector<double>& times,
 
 UtilityScene::UtilityScene()
     : _textures(std::make_shared<UtilityTexturePool>())
+    , _volumeGrids(std::make_shared<UtilityVolumeGridPool>())
 {
 }
 
@@ -766,6 +768,7 @@ UtilityScene::snapshot() const
         }
     }
     snapshot.textures = _textures;
+    snapshot.volumeGrids = _volumeGrids;
     for (const auto& entry : _records) {
         snapshot.geometries.emplace_hint(snapshot.geometries.end(), entry.first, entry.second.geometry);
         if (!isIncluded(entry.second)) {
@@ -810,6 +813,12 @@ const std::shared_ptr<UtilityTexturePool>&
 UtilityScene::textures() const
 {
     return _textures;
+}
+
+const std::shared_ptr<UtilityVolumeGridPool>&
+UtilityScene::volumeGrids() const
+{
+    return _volumeGrids;
 }
 
 std::shared_ptr<const UtilityMaterialDesc>
@@ -908,6 +917,9 @@ UtilityScene::warnings() const
     lines.insert(lines.end(), iesProblems.begin(), iesProblems.end());
     if (!notOpenVdb.empty()) {
         lines.push_back("Natron Utility reads only OpenVDB volume fields, not: " + TfStringJoin(notOpenVdb, ", ") + ".");
+    }
+    for (const std::string& problem : _volumeGrids->problems()) {
+        lines.push_back(problem);
     }
 
     return lines;

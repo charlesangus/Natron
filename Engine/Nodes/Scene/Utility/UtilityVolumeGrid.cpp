@@ -1,0 +1,456 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "UtilityVolumeGrid.h"
+
+#include <set>
+#include <tuple>
+#include <utility>
+
+#include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/NanoVdbUpload.h"
+#include "Engine/Nodes/Scene/VolumeFields.h"
+
+#pragma push_macro("foreach")
+#pragma push_macro("emit")
+#undef foreach
+#undef emit
+#include <nanovdb/NanoVDB.h>
+#pragma pop_macro("emit")
+#pragma pop_macro("foreach")
+
+PXR_NAMESPACE_USING_DIRECTIVE
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+
+const nanovdb::NanoGrid<float>*
+floatGridOf(const NanoVdbGrid& grid)
+{
+    if ((grid.type() != eNanoVdbGridFloat) || grid.words().empty()) {
+        return nullptr;
+    }
+
+    const nanovdb::NanoGrid<float>* nano = reinterpret_cast<const nanovdb::NanoGrid<float>*>(grid.words().data());
+
+    return (nano->gridType() == nanovdb::GridType::Float) ? nano : nullptr;
+}
+
+const TfToken&
+openVdbAssetType()
+{
+    static const TfToken type("openvdbAsset");
+
+    return type;
+}
+
+bool
+stopped(const std::atomic<bool>* stop)
+{
+    return stop && stop->load(std::memory_order_relaxed);
+}
+
+std::string
+megabytes(std::uint64_t bytes)
+{
+    return std::to_string((bytes + (1u << 20) - 1) >> 20) + " MB";
+}
+
+// A grid read by one scene is handed to any other that reads the same grid of the same file, so that a viewer and a
+// render of one shot hold one copy. Entries go once no scene holds their grid.
+struct SharedKey {
+    std::string filePath;
+    std::string gridName;
+    int gridIndex = 0;
+    std::int64_t mtimeSec = 0;
+    std::int64_t mtimeNsec = 0;
+    std::uint64_t size = 0;
+    std::uint64_t inode = 0;
+
+    bool operator<(const SharedKey& other) const
+    {
+        return std::tie(filePath, gridName, gridIndex, mtimeSec, mtimeNsec, size, inode)
+            < std::tie(other.filePath, other.gridName, other.gridIndex, other.mtimeSec, other.mtimeNsec, other.size, other.inode);
+    }
+};
+
+SharedKey
+sharedKey(const std::string& filePath,
+          const std::string& gridName,
+          int gridIndex,
+          const FileIdentity& identity)
+{
+    SharedKey key;
+
+    key.filePath = filePath;
+    key.gridName = gridName;
+    key.gridIndex = gridIndex;
+    key.mtimeSec = identity.mtimeSec;
+    key.mtimeNsec = identity.mtimeNsec;
+    key.size = identity.size;
+    key.inode = identity.inode;
+
+    return key;
+}
+
+std::mutex&
+sharedMutex()
+{
+    static std::mutex mutex;
+
+    return mutex;
+}
+
+std::map<SharedKey, std::weak_ptr<const UtilityVolumeGrid>>&
+sharedGrids()
+{
+    static std::map<SharedKey, std::weak_ptr<const UtilityVolumeGrid>> grids;
+
+    return grids;
+}
+
+UtilityVolumeGridConstPtr
+findShared(const SharedKey& key)
+{
+    std::lock_guard<std::mutex> lock(sharedMutex());
+    const auto found = sharedGrids().find(key);
+
+    return (found == sharedGrids().end()) ? UtilityVolumeGridConstPtr() : found->second.lock();
+}
+
+void
+keepShared(const SharedKey& key,
+           const UtilityVolumeGridConstPtr& grid)
+{
+    std::lock_guard<std::mutex> lock(sharedMutex());
+    std::map<SharedKey, std::weak_ptr<const UtilityVolumeGrid>>& grids = sharedGrids();
+
+    for (auto it = grids.begin(); it != grids.end();) {
+        it = it->second.expired() ? grids.erase(it) : std::next(it);
+    }
+    grids[key] = grid;
+}
+
+bool
+isVectorType(const std::string& valueType)
+{
+    return valueType.compare(0, 3, "vec") == 0;
+}
+
+bool
+isReadScalarType(const std::string& valueType)
+{
+    return (valueType == "float") || (valueType == "double") || (valueType == "half");
+}
+
+} // anon namespace
+
+std::uint64_t
+UtilityVolumeGrid::byteSize() const
+{
+    return nano ? nano->byteSize() : 0;
+}
+
+float
+UtilityVolumeGrid::valueAt(const GfVec3d& point) const
+{
+    const nanovdb::NanoGrid<float>* grid = nano ? floatGridOf(*nano) : nullptr;
+
+    if (!grid) {
+        return 0.f;
+    }
+
+    const nanovdb::Vec3d index = grid->worldToIndex(nanovdb::Vec3d(point[0], point[1], point[2]));
+
+    return grid->getAccessor().getValue(nanovdb::Coord::Floor(index + nanovdb::Vec3d(0.5)));
+}
+
+UtilityVolumeGridConstPtr
+UtilityVolumeGridSet::find(const TfToken& binding) const
+{
+    const auto found = grids.find(binding);
+
+    return (found == grids.end()) ? UtilityVolumeGridConstPtr() : found->second;
+}
+
+UtilityVolumeGridPool::UtilityVolumeGridPool()
+{
+}
+
+UtilityVolumeGridPool::~UtilityVolumeGridPool()
+{
+}
+
+bool
+UtilityVolumeGridPool::load(const UtilityScene::Field& field,
+                            const FileIdentity& identity,
+                            const std::atomic<bool>* stop,
+                            Entry* entry)
+{
+    const std::string prefix = "Natron Utility cannot read the volume field " + field.path.GetString() + ": ";
+
+    if (!identity.exists) {
+        entry->problem = prefix + "no file at " + (field.filePath.empty() ? std::string("(no file path)") : field.filePath) + ".";
+
+        return true;
+    }
+
+    std::vector<VolumeFields::Grid> listed;
+    std::string error;
+
+    if (!VolumeFields::readGridsCached(field.filePath, &listed, &error)) {
+        entry->problem = prefix + error + ".";
+
+        return true;
+    }
+
+    const std::string name = field.fieldName.GetString();
+    const std::vector<const VolumeFields::Grid*> bound = VolumeFields::boundGrids(listed, name, field.fieldIndex);
+
+    if (bound.empty()) {
+        entry->problem = prefix + field.filePath + " has no grid named \"" + name + "\""
+            + ((field.fieldIndex > 0) ? " at index " + std::to_string(field.fieldIndex) : std::string()) + ".";
+
+        return true;
+    }
+
+    const VolumeFields::Grid& described = *bound.front();
+    // With no name every grid binds, and the first of them, which no same-named grid precedes, is read.
+    const int index = name.empty() ? 0 : field.fieldIndex;
+
+    if (isVectorType(described.valueType)) {
+        entry->problem = prefix + "its grid \"" + described.name + "\" holds vectors (" + described.valueType
+            + "), and only scalar grids are drawn.";
+
+        return true;
+    }
+    if (described.gridClass == "level set") {
+        entry->problem = prefix + "its grid \"" + described.name + "\" is a level set, and only fog volumes are drawn.";
+
+        return true;
+    }
+    if (!isReadScalarType(described.valueType)) {
+        entry->problem = prefix + "its grid \"" + described.name + "\" holds " + described.valueType
+            + " values, and only float, double and half grids are read.";
+
+        return true;
+    }
+
+    const SharedKey key = sharedKey(field.filePath, described.name, index, identity);
+
+    entry->grid = findShared(key);
+    if (entry->grid) {
+        return true;
+    }
+    if (stopped(stop)) {
+        return false;
+    }
+
+    GeoVDBGridBaseConstPtr vdb;
+
+    if (!geoReadVDBGrid(field.filePath, described.name, &vdb, &error, index, [stop]() { return stopped(stop); })) {
+        if (stopped(stop)) {
+            return false;
+        }
+        entry->problem = prefix + error + ".";
+
+        return true;
+    }
+    if (!vdb) {
+        entry->problem = prefix + field.filePath + " has no grid named \"" + described.name + "\".";
+
+        return true;
+    }
+    ++_reads;
+    if (stopped(stop)) {
+        return false;
+    }
+
+    std::shared_ptr<const NanoVdbGrid> nano = nanoVdbConvert(vdb, &error);
+
+    vdb.reset();
+
+    const nanovdb::NanoGrid<float>* floats = nano ? floatGridOf(*nano) : nullptr;
+
+    if (!floats) {
+        entry->problem = prefix + (error.empty() ? std::string("its grid could not be converted to NanoVDB") : error) + ".";
+
+        return true;
+    }
+
+    std::shared_ptr<UtilityVolumeGrid> grid = std::make_shared<UtilityVolumeGrid>();
+
+    grid->filePath = field.filePath;
+    grid->gridName = described.name;
+    grid->nano = nano;
+
+    const nanovdb::Vec3d voxel = floats->voxelSize();
+
+    grid->voxelSize = GfVec3d(voxel[0], voxel[1], voxel[2]);
+
+    const nanovdb::CoordBBox box = floats->indexBBox();
+
+    if (!box.empty()) {
+        // Voxel centres sit at integer index coordinates, so the extents reach half a voxel past them.
+        const nanovdb::Vec3d lo = nanovdb::Vec3d(box.min()[0], box.min()[1], box.min()[2]) - nanovdb::Vec3d(0.5);
+        const nanovdb::Vec3d hi = nanovdb::Vec3d(box.max()[0], box.max()[1], box.max()[2]) + nanovdb::Vec3d(0.5);
+
+        for (int corner = 0; corner < 8; ++corner) {
+            const nanovdb::Vec3d index((corner & 1) ? hi[0] : lo[0], (corner & 2) ? hi[1] : lo[1], (corner & 4) ? hi[2] : lo[2]);
+            const nanovdb::Vec3d world = floats->indexToWorld(index);
+
+            grid->bounds.UnionWith(GfVec3d(world[0], world[1], world[2]));
+        }
+    }
+    entry->grid = grid;
+    keepShared(key, entry->grid);
+
+    return true;
+}
+
+bool
+UtilityVolumeGridPool::prepare(const UtilityScene::Snapshot& snapshot,
+                               std::uint64_t budget,
+                               const std::atomic<bool>* stop,
+                               UtilityVolumeGridMap* grids,
+                               const BindingFilter& filter)
+{
+    grids->clear();
+
+    std::set<UtilityScene::VolumeId> placed;
+
+    for (const UtilityScene::VolumeInstance& instance : snapshot.volumeInstances) {
+        placed.insert(instance.volume);
+    }
+
+    std::set<SdfPath> read;
+    std::vector<std::string> budgetProblems;
+    std::uint64_t total = 0;
+
+    for (const UtilityScene::VolumeId id : placed) {
+        const auto volume = snapshot.volumes.find(id);
+
+        if (volume == snapshot.volumes.end()) {
+            continue;
+        }
+
+        std::shared_ptr<UtilityVolumeGridSet> set = std::make_shared<UtilityVolumeGridSet>();
+
+        for (const UtilityScene::VolumeField& binding : volume->second.fields) {
+            if ((binding.fieldPrimType != openVdbAssetType()) || (filter && !filter(volume->second, binding.name))) {
+                continue;
+            }
+
+            const auto field = snapshot.fields.find(binding.fieldId);
+
+            if (field == snapshot.fields.end()) {
+                continue;
+            }
+            read.insert(binding.fieldId);
+            if (stopped(stop)) {
+                return false;
+            }
+
+            const FileIdentity identity = FileStampRegistry::statNow(field->second.filePath);
+            UtilityVolumeGridConstPtr grid;
+            bool held = false;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                const auto found = _fields.find(binding.fieldId);
+
+                if ((found != _fields.end()) && (found->second.filePath == field->second.filePath)
+                    && (found->second.fieldName == field->second.fieldName) && (found->second.fieldIndex == field->second.fieldIndex)
+                    && (found->second.identity == identity)) {
+                    grid = found->second.grid;
+                    held = true;
+                }
+            }
+            if (!held) {
+                Entry entry;
+
+                entry.filePath = field->second.filePath;
+                entry.fieldName = field->second.fieldName;
+                entry.fieldIndex = field->second.fieldIndex;
+                entry.identity = identity;
+                if (!load(field->second, identity, stop, &entry)) {
+                    return false;
+                }
+                grid = entry.grid;
+
+                std::lock_guard<std::mutex> lock(_mutex);
+
+                _fields[binding.fieldId] = std::move(entry);
+            }
+            if (grid) {
+                set->byteSize += grid->byteSize();
+                set->grids[binding.name] = grid;
+            }
+        }
+        if ((budget > 0) && (set->byteSize > 0) && (set->byteSize > budget - std::min(total, budget))) {
+            budgetProblems.push_back("Natron Utility skips the volume " + volume->second.path.GetString() + " on the GPU: its grids take "
+                                     + megabytes(set->byteSize) + ", more than the " + megabytes(budget - std::min(total, budget))
+                                     + " of GPU memory left for volumes.");
+            set->grids.clear();
+            set->overBudget = true;
+        } else {
+            total += set->byteSize;
+        }
+        (*grids)[id] = set;
+    }
+
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    for (auto it = _fields.begin(); it != _fields.end();) {
+        it = read.count(it->first) ? std::next(it) : _fields.erase(it);
+    }
+    _budgetProblems = std::move(budgetProblems);
+
+    return true;
+}
+
+std::vector<std::string>
+UtilityVolumeGridPool::problems() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::vector<std::string> lines;
+
+    for (const auto& entry : _fields) {
+        if (!entry.second.problem.empty()) {
+            lines.push_back(entry.second.problem);
+        }
+    }
+    lines.insert(lines.end(), _budgetProblems.begin(), _budgetProblems.end());
+
+    return lines;
+}
+
+std::size_t
+UtilityVolumeGridPool::readCount() const
+{
+    return _reads.load();
+}
+
+NATRON_NAMESPACE_EXIT

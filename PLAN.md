@@ -1260,7 +1260,7 @@ future core work has solid ground to build on.
 | M1188 | Open Layer Scan Reset Crash | done | - | natron-executor-4 |  |  |  | [M1188-open-layer-scan-reset-crash.md](PLAN/MILESTONES/M1188-open-layer-scan-reset-crash.md) |
 | M1189 | Anamorphic LensFlare Starburst | todo | M1151 |  |  |  |  | [M1189-anamorphic-lensflare-starburst.md](PLAN/MILESTONES/M1189-anamorphic-lensflare-starburst.md) |
 | M1190 | MoonRay Missing Dome Texture | todo | M1092 |  |  |  |  | [M1190-moonray-missing-dome-texture.md](PLAN/MILESTONES/M1190-moonray-missing-dome-texture.md) |
-| M1191 | Gate Flakes Round 6 | doing | - | natron-executor-4 | E14 |  |  | [M1191-gate-flakes-round-6.md](PLAN/MILESTONES/M1191-gate-flakes-round-6.md) |
+| M1191 | Gate Flakes Round 6 | done | - | natron-executor-4 | E14 |  |  | [M1191-gate-flakes-round-6.md](PLAN/MILESTONES/M1191-gate-flakes-round-6.md) |
 | M1192 | Clang-Format Pin Single Source | done | - | natron-executor-1 | E2 |  |  | [M1192-clang-format-pin-single-source.md](PLAN/MILESTONES/M1192-clang-format-pin-single-source.md) |
 | M1193 | Baker Unnormalized Tangent Frame | todo | M671 |  |  |  |  | [M1193-baker-unnormalized-tangent-frame.md](PLAN/MILESTONES/M1193-baker-unnormalized-tangent-frame.md) |
 | M1195 | Reset Scan Waits On Loading Layer | todo | M1188 |  |  |  |  | [M1195-reset-scan-waits-on-loading-layer.md](PLAN/MILESTONES/M1195-reset-scan-waits-on-loading-layer.md) |

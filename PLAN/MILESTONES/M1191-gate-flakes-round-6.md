@@ -89,3 +89,4 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - 2027-01-01 — Repeat gate Rows/EdgePolicyMatrixTest ×50 debug (run 53159819081, d6c3c9c590): 50/50, full suite 2017/2017 first try.
 - 2027-01-01 — 9f300789e1 failed to compile on the remote gate (run 53177178861: `effect` undeclared in DeleteDuringPrepareEndsClean); fixed in 446ed59697, repeat gate rerun as run 53180307688.
 - 2027-01-01 — T6 verified on 446ed59697 (debug repeat, run 53180307688): USDTexturePaintPrepareTest passed 100 of 100 with no FAILED, full suite 2017/2017 with no retries. The run is marked failed only because the 100 debug repeats (4 at a time) reached the 'Repeat one ctest case' step's 90-minute limit as they finished; a CI time budget, not a test failure.
+- 2027-01-01 — Merged to main as 662c048fbb (PR #946) after green final PR CI (run 53203704952, lint 53203704866) on 091953ea64; main had moved 4 merges with no shared files, merged in cleanly before CI.

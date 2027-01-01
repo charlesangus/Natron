@@ -662,7 +662,7 @@ Defocus::initializeKnobs()
     KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>(this, tr("Size"));
     sizeKnob->setName(kDefocusParamSize);
     sizeKnob->setValueRole(eValueRoleSize);
-    sizeKnob->setHintToolTip(tr("Diameter of the bokeh, in pixel units (>=0). Below one pixel the image is left unchanged."));
+    sizeKnob->setHintToolTip(tr("Diameter of the bokeh, in pixel units (>=0). With a traced lens, the diameter of its whole kernel, aberrations included, scaled without changing its shape. Below one pixel the image is left unchanged."));
     sizeKnob->setSpatial(true);
     sizeKnob->setMinimum(0.);
     sizeKnob->setMaximum(kMaxSize);
@@ -1014,6 +1014,7 @@ Defocus::getParams(double time,
     const bool sizeFromLens = reader.value(_sizeFromLens);
     const bool traced = (params.shape.shape != BokehShape::Image) && _tracedLensKnobs.traced(reader);
     if (!sizeFromLens) {
+        params.manualSize = true;
         params.inFront = (reader.value(_focusSide) == kFocusSideInFront);
         params.cocAtInfinity = params.size / clampedKnob(reader.value(_relativeDefocus), 0.01, 100., 1.);
     }
@@ -1171,7 +1172,7 @@ Defocus::halo(const DefocusParams& params,
     double rx = 0.;
     double ry = 0.;
     radii(params, context, params.lens.maxScale(), &rx, &ry);
-    if (BokehKernel::isIdentityRadius(rx, ry)) {
+    if (sharp(params, context, params.lens.maxScale())) {
         return;
     }
     if (!params.traced.enabled) {
@@ -1182,7 +1183,7 @@ Defocus::halo(const DefocusParams& params,
     }
     double infX = 0.;
     double infY = 0.;
-    tracedRadiiAtInfinity(params.cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+    radiiAtInfinity(params, context, &infX, &infY);
     tracedKernelCaps(table, params.traced, tracedDefocus(params), rx, ry, infX, infY, kMaxRadius, haloX, haloY);
 }
 
@@ -1195,6 +1196,27 @@ Defocus::radii(const DefocusParams& params,
     radii(params, context, 1., radiusX, radiusY);
 }
 
+namespace {
+
+void
+radiiAtScale(const DefocusParams& params,
+             const PassContext& context,
+             double scale,
+             double tracedScale,
+             double* radiusX,
+             double* radiusY)
+{
+    const OfxPointD rs = context.scale.toOfxPointD();
+    const double par = (context.pixelAspectRatio > 0.) ? context.pixelAspectRatio : 1.;
+    // Each channel's size clamps on its own.
+    const double size = ((scale == 1.) ? params.size : std::min(kMaxSize, params.size * scale)) * tracedScale;
+
+    *radiusX = std::min(kMaxRadius, rs.x * size * params.aspectRatio / 2. / par);
+    *radiusY = std::min(kMaxRadius, rs.y * size / 2.);
+}
+
+} // anon namespace
+
 void
 Defocus::radii(const DefocusParams& params,
                const PassContext& context,
@@ -1202,13 +1224,38 @@ Defocus::radii(const DefocusParams& params,
                double* radiusX,
                double* radiusY)
 {
-    const OfxPointD rs = context.scale.toOfxPointD();
-    const double par = (context.pixelAspectRatio > 0.) ? context.pixelAspectRatio : 1.;
-    // Each channel's size clamps on its own.
-    const double size = (scale == 1.) ? params.size : std::min(kMaxSize, params.size * scale);
+    radiiAtScale(params, context, scale, params.tracedScale, radiusX, radiusY);
+}
 
-    *radiusX = std::min(kMaxRadius, rs.x * size * params.aspectRatio / 2. / par);
-    *radiusY = std::min(kMaxRadius, rs.y * size / 2.);
+bool
+Defocus::sharp(const DefocusParams& params,
+               const PassContext& context,
+               double scale)
+{
+    // A manual size's kernel may draw its disc under a pixel and its aberrations over many.
+    double rx = 0.;
+    double ry = 0.;
+    radiiAtScale(params, context, scale, 1., &rx, &ry);
+
+    return BokehKernel::isIdentityRadius(rx, ry);
+}
+
+void
+Defocus::radiiAtInfinity(const DefocusParams& params,
+                         const PassContext& context,
+                         double* radiusX,
+                         double* radiusY)
+{
+    tracedRadiiAtInfinity(params.cocAtInfinity * params.tracedScale, params.aspectRatio, context, radiusX, radiusY);
+}
+
+void
+Defocus::scaleToManualSize(DefocusParams* params,
+                           const LensTrace::LensTable* table)
+{
+    if (params->manualSize && params->traced.enabled && table) {
+        params->tracedScale = tracedManualSizeScale(*table, params->traced, tracedDefocus(*params));
+    }
 }
 
 PassList
@@ -1223,10 +1270,7 @@ Defocus::passes(const DefocusParams& params,
     // One gather of the source, whose reads past the scratch repeat its edge rows and columns.
     list.stretchReachX = 0;
     list.stretchReachY = 0;
-    double rx = 0.;
-    double ry = 0.;
-    radii(params, context, params.lens.maxScale(), &rx, &ry);
-    if (BokehKernel::isIdentityRadius(rx, ry)) {
+    if (sharp(params, context, params.lens.maxScale())) {
         return list;
     }
     int haloX = 0;
@@ -1282,10 +1326,7 @@ Defocus::lensPasses(const DefocusParams& params,
     // One gather of the source, whose reads past the scratch repeat its edge rows and columns.
     list.stretchReachX = 0;
     list.stretchReachY = 0;
-    double rx = 0.;
-    double ry = 0.;
-    radii(params, context, params.lens.maxScale(), &rx, &ry);
-    if (BokehKernel::isIdentityRadius(rx, ry)) {
+    if (sharp(params, context, params.lens.maxScale())) {
         return list;
     }
     int haloX = 0;
@@ -1436,7 +1477,7 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
     int capY = 0;
     if (traced) {
         u = tracedDefocus(params);
-        tracedRadiiAtInfinity(params.cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+        radiiAtInfinity(params, context, &infX, &infY);
         halo(params, context, table.get(), &capX, &capY);
         if ((capX > kGpuMaxHalo) || (capY > kGpuMaxHalo)) {
             return eStatusFailed;
@@ -1603,7 +1644,7 @@ Defocus::opPasses(double time,
                   ViewIdx view,
                   const RenderScale& scale) const
 {
-    const DefocusParams params = getParams(time, view);
+    DefocusParams params = getParams(time, view);
     if ((params.shape.shape == BokehShape::Image) && !getInput(kDefocusInputKernel)) {
         return PassList();
     }
@@ -1611,6 +1652,7 @@ Defocus::opPasses(double time,
     std::shared_ptr<const LensTrace::LensTable> table;
     if (params.traced.enabled) {
         table = _tracedLensKnobs.planningTable(this, time, view, params.traced.table);
+        scaleToManualSize(&params, table.get());
     }
     PassList list = passes(params, context, std::shared_ptr<const BokehKernel>(), RectI(), table.get());
     const bool defocuses = !list.empty();
@@ -1652,6 +1694,7 @@ Defocus::opPasses(double time,
                 if ((read.traced.enabled && !table) || ((read.shape.shape == BokehShape::Image) && !inputs->kernelImage)) {
                     return eStatusFailed;
                 }
+                scaleToManualSize(&read, table.get());
                 const std::shared_ptr<const LensTrace::LensStages>& stages = inputs->stages;
                 PassGpuRecorder defocus;
                 if (defocuses) {
@@ -2053,6 +2096,7 @@ Defocus::renderOp(const RenderActionArgs& args,
         return runPassesCpu(*this, plan, args, PassList());
     }
     const std::shared_ptr<const LensTrace::LensTable> table = inputs->table;
+    scaleToManualSize(&params, table.get());
     // The traced lens's image stages resample what the defocus computes over the window and their reach.
     const TracedStageGeometry geometry = stageGeometry(args.time, args.view, context);
     const std::shared_ptr<const LensTrace::LensStages> stages = inputs->stages;
@@ -2097,7 +2141,7 @@ Defocus::renderOp(const RenderActionArgs& args,
         const double u = tracedDefocus(params);
         double infX = 0.;
         double infY = 0.;
-        tracedRadiiAtInfinity(params.cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+        radiiAtInfinity(params, context, &infX, &infY);
         int capX = 0;
         int capY = 0;
         halo(params, context, table.get(), &capX, &capY);

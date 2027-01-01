@@ -106,6 +106,12 @@ struct DefocusParams {
     // The diameter a point at infinity blurs to, which a traced lens's defocus is relative to; <= 0
     // when unknown.
     double cocAtInfinity = 0.;
+    // Whether size is the Manual Size rather than the lens's: with a traced lens, the size of the
+    // whole kernel, aberrations included.
+    bool manualSize = false;
+    // The factor a traced kernel's radii, at infinity too, are drawn at so that a manual size
+    // bounds its whole extent (tracedManualSizeScale()); 1 until scaleToManualSize() has a table.
+    double tracedScale = 1.;
     TracedLensSettings traced;
     /// Whether an Aperture is connected and the kernel is not an image: its map, read at render time, is the shape's mask.
     bool apertureMap = false;
@@ -179,7 +185,8 @@ public:
                       double* radiusX,
                       double* radiusY);
 
-    /// The radii of a channel whose circle of confusion chromatic aberration scales by scale.
+    /// The radii of a channel whose circle of confusion chromatic aberration scales by scale; a
+    /// traced kernel's at params' tracedScale.
     static void radii(const DefocusParams& params,
                       const PassContext& context,
                       double scale,
@@ -188,6 +195,25 @@ public:
 
     /// A traced lens's defocus relative to a point at infinity's, negative in front of the focus.
     static double tracedDefocus(const DefocusParams& params) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Sets params' tracedScale from table for a traced kernel of manual size, so that the
+     * kernel keeps its optics' shape and its whole extent is the size; leaves any other params,
+     * and any without a table, alone.
+     **/
+    static void scaleToManualSize(DefocusParams* params,
+                                  const LensTrace::LensTable* table);
+
+    /// The traced kernel's radii at infinity in pixels at context's scale, tracedScale included.
+    static void radiiAtInfinity(const DefocusParams& params,
+                                const PassContext& context,
+                                double* radiusX,
+                                double* radiusY);
+
+    /// Whether params' kernel at channel scale scale is an identity, judged at its whole size.
+    static bool sharp(const DefocusParams& params,
+                      const PassContext& context,
+                      double scale) WARN_UNUSED_RETURN;
 
     /**
      * @brief The halo of params' kernels at context's scale: the extent of the largest channel's

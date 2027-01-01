@@ -36,7 +36,13 @@ above. Database (a lens of the bundled database, `lens`) and From File (a `.zmx`
 prescription file, `lensFile`) trace a real lens, as ZDefocus does: its table is traced once per
 lens and settings, from the Lens page's `focalLength`, `fStop`, `filmBackWidth` and
 `focusDistance`, and kept for later renders and shared with every other node tracing the same
-lens. `size` still sets the bokeh's size; only its shape comes from the lens.
+lens. `size` still sets the bokeh's size; only its shape comes from the lens. With Size From
+Lens off, `size` is the diameter of the whole traced kernel, its aberrations included, not of the
+defocus disc alone: the lens's kernel at `relativeDefocus` is scaled as one, disc and aberrations
+alike, until its extent (where all but a ten-thousandth of its light lands, blended towards the
+disc as Lens Character goes to 0) spans `size`. Its shape, cat-eye and squeeze stay as the optics
+give them. Where the aberrations dwarf the disc, as at a far focus, the disc within the kernel is
+correspondingly small.
 
 - The kernel is looked up at the relative defocus `relativeDefocus`, the blur over that of a point
   at infinity, on the side of the focus `focusSide` names (in front of it the stop's image is
@@ -146,8 +152,9 @@ at `focusDistance` metres, its `filmBackWidth` millimetre film back spanning the
 as DepthOfField's Lens mode gives it. That diameter, capped at 500, replaces `size`, and its sign
 the `focusSide` (nearer than the focus is in front). A traced lens then takes its relative defocus
 from that diameter over the one at infinity. `size`, `focusSide` and `relativeDefocus` are
-disabled while it is on. An object at the focus distance leaves the image unchanged. Off, the
-node is as above. The Lens page's knobs set a traced lens's table either way.
+disabled while it is on. An object at the focus distance leaves the image unchanged. On, a
+traced lens's kernel keeps the size the optics give it, its aberrations as large as they are
+beside the thin-lens diameter. Off, the node is as above. The Lens page's knobs set a traced lens's table either way.
 
 **Lens camera and focus controls.** On the Lens page:
 
@@ -308,7 +315,7 @@ catalogue disperses as those two numbers give.
 
 | Parameter | Label | Default | Meaning |
 |---|---|---|---|
-| `size` | Size | 10 | Bokeh diameter in pixels; 0 to 500; below one pixel the node is the identity |
+| `size` | Size | 10 | Bokeh diameter in pixels, a traced lens's whole kernel; 0 to 500; below one pixel the node is the identity |
 | `aspectRatio` | Aspect Ratio | 1 | The bokeh's width over its height; 0.1 to 10 |
 | `kernelType` | Kernel Type | Disc | Disc, Blades (`blades`) or Image (`image`) |
 | `blades` | Blades | 6 | Blades kernel: number of blades, 3 to 16 |
@@ -385,7 +392,7 @@ optional Mask, an optional Kernel, an optional Aperture and an optional FrontFil
 
 Notes:
 
-- `size` is the bokeh's diameter, and its default is 10.
+- `size` is the bokeh's diameter, with a traced lens the whole kernel's, and its default is 10.
 - `aspectRatio` stretches the bokeh across against its height.
 - There are no scale, quality or method knobs: the gather is exact, so there is no quality to
   trade.

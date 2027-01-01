@@ -1175,7 +1175,8 @@ TEST_F(NativeDefocusTest, SizeFromLensAtTheFocusIsIdentity)
 }
 
 // An object nearer than the focus takes the traced lens's In Front kernel: the bokeh of Focus Side
-// In Front at the same size and relative defocus, not Behind's.
+// In Front at the same relative defocus and a manual size of the lens kernel's whole extent, not
+// Behind's.
 TEST_F(NativeDefocusTest, SizeFromLensInFrontPicksTheInFrontKernel)
 {
     resetFormat(1920, 1080);
@@ -1200,10 +1201,23 @@ TEST_F(NativeDefocusTest, SizeFromLensInFrontPicksTheInFrontKernel)
     EXPECT_TRUE(persistentMessage(fromLens).isEmpty()) << persistentMessage(fromLens).toStdString();
     EXPECT_LT(pixelAt(lens, cx, cy, 0), 0.5f) << "the point is defocused";
 
-    NodePtr plain = makeTracedDefocus(point, params.size, "Classic Designs/petzval100");
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription prescription;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/petzval100", &prescription, &error)) << error;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTableCache::global().get(prescription, catalogue, params.traced.table, &error);
+    ASSERT_TRUE(table != nullptr) << error;
+    const double wholeScale = tracedManualSizeScale(*table, params.traced, Defocus::tracedDefocus(params));
+    ASSERT_GT(wholeScale, 0.);
+
+    NodePtr plain = makeTracedDefocus(point, params.size / wholeScale, "Classic Designs/petzval100");
     ASSERT_TRUE(bool(plain));
     ASSERT_TRUE(setKnobValues(plain, kDefocusParamFocusDistance, { 5. }));
     ASSERT_TRUE(setKnobValues(plain, kDefocusParamRelativeDefocus, { params.size / params.cocAtInfinity }));
+    const DefocusParams plainParams = paramsOf(plain);
+    EXPECT_TRUE(plainParams.manualSize);
+    EXPECT_EQ(LensTrace::LensTableCache::global().get(prescription, catalogue, plainParams.traced.table, &error), table) << "the same focus traces the same table";
     ASSERT_TRUE(setKnobValue(plain, kDefocusParamFocusSide, std::string(kDefocusParamFocusSideInFront)));
     RenderedPlane inFront;
     ASSERT_TRUE(renderRGBA(plain, kWindow, &inFront));
@@ -1509,7 +1523,8 @@ TEST_F(NativeDefocusTest, TracedNegativeFilmbackOffsetBlursInfinity)
 }
 
 // A manual size keeps its positive radius at infinity, so a negative offset leaves the traced table
-// at a real focus that agrees with it rather than racking it past infinity.
+// at a real focus that agrees with it rather than racking it past infinity. That focus is far, where
+// the aberrations outgrow the defocus disc many times over, and the size bounds them all.
 TEST_F(NativeDefocusTest, TracedManualSizeIgnoresANegativeFilmbackOffset)
 {
     NodePtr source = makeBoxOverBlack(RectI(32, 24, 33, 25), { 1., 1., 1., 1. });
@@ -1525,13 +1540,36 @@ TEST_F(NativeDefocusTest, TracedManualSizeIgnoresANegativeFilmbackOffset)
     EXPECT_TRUE(std::isnan(params.traced.table.filmbackOffsetMm));
     EXPECT_GT(params.traced.table.focusDistanceMm, 0.);
     EXPECT_GT(params.cocAtInfinity, 0.);
+    EXPECT_TRUE(params.manualSize);
 
     RenderedPlane plane;
     ASSERT_TRUE(renderRGBA(defocus, kWindow, &plane));
     EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
     const float peak = pixelAt(plane, 32, 24, 1);
     EXPECT_GT(peak, 0.f);
-    EXPECT_LT(peak, 0.5f) << "the point is spread to the manual size";
+    EXPECT_LT(peak, 1.f) << "the point is spread";
+
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTableCache::global().peek(lens, catalogue, params.traced.table);
+    ASSERT_TRUE(table != nullptr) << "the render traced the table";
+    DefocusParams scaled = params;
+    Defocus::scaleToManualSize(&scaled, table.get());
+    EXPECT_LT(scaled.tracedScale, 1.) << "the aberrations outgrow the disc";
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    int haloX = 0;
+    int haloY = 0;
+    Defocus::halo(scaled, context, table.get(), &haloX, &haloY);
+    // Size 12 is a whole radius of 6 pixels, which the halo rounds up past the thinnest line.
+    EXPECT_GE(haloX, 6);
+    EXPECT_LE(haloX, 7);
+    EXPECT_GE(haloY, 6);
+    EXPECT_LE(haloY, 7);
     for (int y = kWindow.y1; y < kWindow.y2; ++y) {
         for (int x = kWindow.x1; x < kWindow.x2; ++x) {
             ASSERT_TRUE(std::isfinite(pixelAt(plane, x, y, 1))) << x << ", " << y;

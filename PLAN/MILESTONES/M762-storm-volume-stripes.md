@@ -25,3 +25,7 @@ Data to gather when this is picked up, with the repro scripts in `build/f22-stri
 
 **Out:**
 - Volume rendering in the Natron Utility renderer: M760 - Utility Renderer Volumes.
+
+## Decisions
+
+- 2027-01-01 (user) — Cancelled; F56 - Delegate Render Fixes ships without it.

@@ -865,7 +865,7 @@ future core work has solid ground to build on.
 | M759 | RawDemosaic Zoomed-Out Mask Note | todo | - |  | E17 |  | | [M759-rawdemosaic-zoomed-out-mask-note.md](PLAN/MILESTONES/M759-rawdemosaic-zoomed-out-mask-note.md) |
 | M760 | Utility Renderer Volumes | doing | - | natron-executor-4 | E19 | F57 | | [M760-utility-renderer-volumes.md](PLAN/MILESTONES/M760-utility-renderer-volumes.md) |
 | M761 | USDWrite String Texture Export | todo | M355 |  | E9 |  | | [M761-usdwrite-string-texture-export.md](PLAN/MILESTONES/M761-usdwrite-string-texture-export.md) |
-| M762 | Storm Volume Stripes | todo | - |  | E9 | F56 | | [M762-storm-volume-stripes.md](PLAN/MILESTONES/M762-storm-volume-stripes.md) |
+| M762 | Storm Volume Stripes | cancelled | - |  | E9 | F56 | | [M762-storm-volume-stripes.md](PLAN/MILESTONES/M762-storm-volume-stripes.md) |
 | M763 | MoonRay Shading Errors Reach Warning | todo | M729 |  | E14 | F55 | | [M763-moonray-shading-errors-reach-warning.md](PLAN/MILESTONES/M763-moonray-shading-errors-reach-warning.md) |
 | M764 | Gate Timing Flakes | done | - | natron-executor-1 | E14 |  | | [M764-gate-timing-flakes.md](PLAN/MILESTONES/M764-gate-timing-flakes.md) |
 | M765 | Warp Chain Abort Latency | done | - | natron-executor-1 | E14 |  | | [M765-warp-chain-abort-latency.md](PLAN/MILESTONES/M765-warp-chain-abort-latency.md) |
@@ -1390,7 +1390,7 @@ future core work has solid ground to build on.
 | F53 | Anchors And Links | landed | natron-executor-2 |  | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |
 | F54 | Kernel Code Editor | landed | natron-executor-2 |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 | F55 | MoonRay Fixes | open | natron-executor-8 |  | feature/f55-moonray-fixes | Fix MoonRay subdivision holes, shading-error warnings, the startup stall, denoised grain, deep-behind-fog mismatch and second-VDB emission on one build and one UAT. |
-| F56 | Delegate Render Fixes | open | natron-executor-7 |  | feature/f56-delegate-render-fixes | Ship the Cycles and Storm delegate render fixes (UDIM, connected IOR, volumes, non-finite pixels, shutter, fallbacks, re-render and renderer-switch bugs) on one build and one UAT. |
+| F56 | Delegate Render Fixes | shipping | natron-executor-7 |  | feature/f56-delegate-render-fixes | Ship the Cycles and Storm delegate render fixes (UDIM, connected IOR, volumes, non-finite pixels, shutter, fallbacks, re-render and renderer-switch bugs) on one build and one UAT. |
 | F57 | Utility Renderer Batch | open | natron-executor-4 |  | feature/f57-utility-renderer-batch | Ship the Nucleon Utility follow-ups (displacement, volumes, normal maps, motion samples, exposure, memory and readback fixes) together, cutting rebase churn in the renderer. |
 | F58 | Cache Key Correctness | landed | natron-executor-3 |  | feature/f58-cache-key-correctness | Make cache keys and hashes correct across planes, stamps, RoI and render scale, in one change set over the shared hash and cache paths. |
 | F59 | 3D Viewer Interaction Follow-ups | shipping | natron-executor-2 |  | feature/f59-3d-viewer-interaction-follow-ups | Ship the 3D viewer interaction fixes — handles, drags, picks, purposes, paint preview and labels — on one build and one UAT. |

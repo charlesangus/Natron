@@ -1188,7 +1188,7 @@ future core work has solid ground to build on.
 | M1112 | Spherical Projection Convert | todo | M780 |  |  |  |  | [M1112-spherical-projection-convert.md](PLAN/MILESTONES/M1112-spherical-projection-convert.md) |
 | M1117 | Geometry Cache Keeps Node Warnings | todo | M1103 |  |  |  |  | [M1117-geometry-cache-keeps-node-warnings.md](PLAN/MILESTONES/M1117-geometry-cache-keeps-node-warnings.md) |
 | M1118 | Animated Geometry In Components And Empty Frames | todo | M1105 |  |  |  |  | [M1118-animated-geometry-in-components.md](PLAN/MILESTONES/M1118-animated-geometry-in-components.md) |
-| M1119 | MoonRay Mesh Light Geometry Release | done |  |  |  |  |  | [M1119-moonray-mesh-light-geometry-release.md](PLAN/MILESTONES/M1119-moonray-mesh-light-geometry-release.md) |
+| M1119 | MoonRay Mesh Light Geometry Release | done | - |  |  |  |  | [M1119-moonray-mesh-light-geometry-release.md](PLAN/MILESTONES/M1119-moonray-mesh-light-geometry-release.md) |
 | M1120 | Time-Varying Removed Attribute Blocks | todo | M1106 |  |  |  |  | [M1120-time-varying-removed-attribute-blocks.md](PLAN/MILESTONES/M1120-time-varying-removed-attribute-blocks.md) |
 | M1121 | Deleted Attributes Across Merged Reads | todo | M1106, M1107 |  |  |  |  | [M1121-deleted-attributes-across-merged-reads.md](PLAN/MILESTONES/M1121-deleted-attributes-across-merged-reads.md) |
 | M1122 | Asset Cache Restore | done | - | natron-executor-4 | E2 |  |  | [M1122-asset-cache-restore.md](PLAN/MILESTONES/M1122-asset-cache-restore.md) |
@@ -1199,8 +1199,8 @@ future core work has solid ground to build on.
 | M1127 | Release Ccache Hit Rate | done | - | natron-art-design |  |  |  | [M1127-release-ccache-hit-rate.md](PLAN/MILESTONES/M1127-release-ccache-hit-rate.md) |
 | M1128 | Keep Added Shaders On Material Reload | todo | M1080 |  |  |  |  | [M1128-keep-added-shaders-on-material-reload.md](PLAN/MILESTONES/M1128-keep-added-shaders-on-material-reload.md) |
 | M1129 | Edit Mode UAT Round 1 Fixes | done | M1037 | natron-executor-3 | E10 | F65 |  | [M1129-edit-mode-uat-round-1-fixes.md](PLAN/MILESTONES/M1129-edit-mode-uat-round-1-fixes.md) |
-| M1130 | Stills Thumbnail Job Load And Lifetime | done |  | natron-executor-7 |  |  |  | [M1130-stills-thumbnail-job-load-and-lifetime.md](PLAN/MILESTONES/M1130-stills-thumbnail-job-load-and-lifetime.md) |
-| M1131 | ~~Cache Prune Without Ccache Entries~~ | cancelled |  |  |  |  |  | [M1131-cache-prune-without-ccache-entries.md](PLAN/MILESTONES/M1131-cache-prune-without-ccache-entries.md) |
+| M1130 | Stills Thumbnail Job Load And Lifetime | done | - | natron-executor-7 |  |  |  | [M1130-stills-thumbnail-job-load-and-lifetime.md](PLAN/MILESTONES/M1130-stills-thumbnail-job-load-and-lifetime.md) |
+| M1131 | ~~Cache Prune Without Ccache Entries~~ | cancelled | - |  |  |  |  | [M1131-cache-prune-without-ccache-entries.md](PLAN/MILESTONES/M1131-cache-prune-without-ccache-entries.md) |
 | M1132 | Animated Texture Paths In Materials | todo | M1084 |  |  |  |  | [M1132-animated-texture-paths-in-materials.md](PLAN/MILESTONES/M1132-animated-texture-paths-in-materials.md) |
 | M1134 | Faster Stills Thumbnails | done | M1130 | natron-executor-3 |  |  |  | [M1134-faster-stills-thumbnails.md](PLAN/MILESTONES/M1134-faster-stills-thumbnails.md) |
 | M1133 | Anchor UAT Round 2 Fixes | done | - | natron-executor-2 | E31 | F53 |  | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
@@ -1275,11 +1275,11 @@ future core work has solid ground to build on.
 | M1200 | GeoAttribFromMap Camera Path Gtest | todo | M794 |  |  |  |  | [M1200-geoattribfrommap-camera-path-gtest.md](PLAN/MILESTONES/M1200-geoattribfrommap-camera-path-gtest.md) |
 | M1204 | Cycles Holds Geometry Edits | doing | - | natron-executor-1 |  |  |  | [M1204-cycles-holds-geometry-edits.md](PLAN/MILESTONES/M1204-cycles-holds-geometry-edits.md) |
 | M1205 | Anamorphic Front-Group Focus | todo | M476 |  | E24 | F13 |  | [M1205-anamorphic-front-group-focus.md](PLAN/MILESTONES/M1205-anamorphic-front-group-focus.md) |
-| M1206 | MoonRay Instance Memory | todo |  |  |  |  |  | [M1206-moonray-instance-memory.md](PLAN/MILESTONES/M1206-moonray-instance-memory.md) |
-| M1207 | Lazy Texture Channel Range Scan | todo |  |  |  |  |  | [M1207-lazy-texture-channel-range-scan.md](PLAN/MILESTONES/M1207-lazy-texture-channel-range-scan.md) |
-| M1208 | GPU Tracer Mesh Buffers Memory Budget | todo |  |  |  |  |  | [M1208-gpu-tracer-mesh-buffers-memory-budget.md](PLAN/MILESTONES/M1208-gpu-tracer-mesh-buffers-memory-budget.md) |
+| M1206 | MoonRay Instance Memory | todo | M810, M1173 |  |  |  |  | [M1206-moonray-instance-memory.md](PLAN/MILESTONES/M1206-moonray-instance-memory.md) |
+| M1207 | Lazy Texture Channel Range Scan | todo | M287 |  |  |  |  | [M1207-lazy-texture-channel-range-scan.md](PLAN/MILESTONES/M1207-lazy-texture-channel-range-scan.md) |
+| M1208 | GPU Tracer Mesh Buffers Memory Budget | todo | M931 |  |  |  |  | [M1208-gpu-tracer-mesh-buffers-memory-budget.md](PLAN/MILESTONES/M1208-gpu-tracer-mesh-buffers-memory-budget.md) |
 | M1209 | Storm Draws Only The Budget | todo | M679 |  |  |  |  | [M1209-storm-draws-only-the-budget.md](PLAN/MILESTONES/M1209-storm-draws-only-the-budget.md) |
-| M1210 | MoonRay Render Memory Stat | todo |  |  |  |  |  | [M1210-moonray-render-memory-stat.md](PLAN/MILESTONES/M1210-moonray-render-memory-stat.md) |
+| M1210 | MoonRay Render Memory Stat | todo | M810, M1173 |  |  |  |  | [M1210-moonray-render-memory-stat.md](PLAN/MILESTONES/M1210-moonray-render-memory-stat.md) |
 
 # Epics
 

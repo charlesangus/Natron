@@ -56,8 +56,17 @@ STAGE = """#usda 1.0
 (
     defaultPrim = "World"
     metersPerUnit = 1
+    renderSettingsPrimPath = "/Render/rendersettings"
     upAxis = "Y"
 )
+
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel camera = </World/Cam>
+    }
+}
 
 def Xform "World"
 {
@@ -253,13 +262,8 @@ def build(stage):
             colorspace.set(working.get())
         chains[shot] = [settings, render, writer, None, path]
     app.getProjectParam("frameRange").set(1, 1)
-    deadline = time.time() + 60.0
     for shot in SHOTS:
         settings = chains[shot][0]
-        camera = settings.getParam("camera")
-        while time.time() < deadline and "/World/Cam" not in [str(o) for o in camera.getOptions()]:
-            time.sleep(0.2)
-        camera.set("/World/Cam")
         settings.getParam("defaultRenderer").set(UTILITY_ID)
         settings.getParam("NatronParamFormatSize").set(SIZE[0], SIZE[1])
         chains[shot][3] = utility_knobs(settings)

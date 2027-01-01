@@ -4229,8 +4229,13 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.info.clear();
     entry.errors.clear();
     entry.device.clear();
-    const std::string continuedStatus = continuing ? entry.trace.status : std::string();
+    // A MoonRay engine kept from an earlier request still has that session's render process, busy with its frame,
+    // and Render Prep included: holding a new frame back pauses that process too, and shows the status it last had.
+    const bool sessionKept = !freshEngine && MoonRayAovs::isMoonRay(renderer);
+    const std::string continuedStatus = (continuing || sessionKept) ? entry.trace.status : std::string();
     entry.trace = HydraRender::RenderTrace();
+    // A held request cancelled before its first pass must leave the status for the one that holds it next.
+    entry.trace.status = continuedStatus;
     entry.trace.freshEngine = freshEngine;
     entry.moonRayProbe = MoonRayProbe();
     if (utilityProfile::probeEnabled() && MoonRayAovs::isMoonRay(renderer)) {
@@ -4483,7 +4488,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                         live.publish(status);
                     }
                     held = true;
-                    if (passRan || continuing) {
+                    if (passRan || continuing || (sessionKept && !remade)) {
                         pauseEngine(entry);
                     }
                     yieldToBarrier();
@@ -4751,7 +4756,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             }
             const bool keepsHeld = held ? (holdingNow || moonRay) : (holdingAtCancel && moonRay);
             if (!ending && tracerRefines && keepsHeld && !(cancel && cancel->exportCut())) {
-                if (passRan && holdingAtCancel) {
+                if (holdingAtCancel && (passRan || (sessionKept && !remade))) {
                     pauseEngine(entry);
                 }
                 noteRenderKeys();

@@ -51,7 +51,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - approach: find what `quiesce()` waits on and why it sometimes exceeds 125 s under debug load; fix the wait condition or the work, not the bound.
   - verify: 100 repeats with parallel load and no FAILED iteration.
   - size: M
-- [x] M1191.P1.T6 — Fix the USDTexturePaintPrepare flakes (Test and Race cases)
+- [ ] M1191.P1.T6 — Fix the USDTexturePaintPrepare flakes (Test and Race cases)
   - files: `Tests/Scene/USDTexturePaintPrepare_Test.cpp` (~821, ~865), the paint-prepare code
   - approach: `isPaintPrepared()` never turns true within `kWaitMs` on first try. Look for a lost wake-up or a stop/prepare race and fix the code; change the test pump only if the pump is the fault.
   - verify: 100 repeats with no FAILED; `USDTexturePaintPart1/Part2` no longer retry.
@@ -83,5 +83,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - 2027-01-01 — Final gate (fast, run 53097514142) 2014/2014 first try, GUI 66/66; draft PR #946. Review round 1 (Claude opus): 0 high, 5 medium, 3 low. The PR body's explanations were corrected, and `takeRootPlanes()` was extended to seven more test callers that clear the cache after reading planes (dd2b1602c4). T4-T7's repeat verifies hadn't been run; they now run as gates (EdgePolicyMatrix:50 debug, LiveSessionPersonalViewer:100, USDTexturePaintPrepare:100, CacheStress:500). T6 stays open: a failure printing prepareActive=0 means the cancel path (`cancelPaintPrepare()` from `onInputChanged`, with nothing re-requesting the prepare).
 - USDRenderCyclesLiveTextureTest UDIM warning flake (inbox 2027-01-01T06:30Z) split out as M1215 - Live Texture Warning Race, so this milestone ships on its current scope.
 - Repeat gate LiveSessionPersonalViewerTest ×100 debug (run 53116731912): 100/100; its only failure was the thumbnail cancel timeout M1197 - Thumbnail Cancel Under Load fixed. Main merged in (d6c3c9c590) before the remaining repeats.
+- 2027-01-01 — Repeat gate USDTexturePaintPrepareTest ×100 debug (run 53136824362): full suite 2017/2017, but iteration 2 failed `PrepareThenPenDownReadsNoBasePagesFromHost` (:568) and `BaseReadFromResidentTilesMatchesTheFile` (:523) at `pumpUntil(isPaintPrepared, kWaitMs)`, waits the T6 diagnostics did not cover. T6 reopened for a root-cause fix.
+
 
 

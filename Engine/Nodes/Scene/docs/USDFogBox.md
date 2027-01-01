@@ -21,10 +21,12 @@ The haze is described by constant primvars on the volume:
 
 They are primvars so that render delegates receive them. Density is the
 extinction per scene unit. The density at a point is Density x max(0, 1 + Noise
-Amplitude x noise), where noise is a fractal noise ranging about -1 to 1, taken
-at (point x Noise Frequency + Noise Offset) in the volume's own space, with Noise
+Amplitude x noise), where noise is a smooth fractal value mostly within about
++-0.6, taken at (point x Noise Frequency + Noise Offset) in the volume's own space, with Noise
 Octaves layers each of twice the frequency and half the amplitude of the last. A
-Noise Amplitude of 0 keeps the haze uniform. Animate Noise Offset to make the
+Noise Amplitude of 0 keeps the haze uniform; at 1 the density varies roughly
+between 0.4 and 1.6 times Density, and higher amplitudes carve empty gaps.
+Animate Noise Offset to make the
 haze drift.
 
 Step Size is the distance between the renderer's samples along a ray, in world

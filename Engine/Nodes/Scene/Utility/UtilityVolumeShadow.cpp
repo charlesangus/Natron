@@ -57,6 +57,10 @@ signatureOf(const UtilityVolumeSource& source,
     std::copy(source.boundsMin, source.boundsMin + 3, signature.boundsMin);
     std::copy(source.boundsMax, source.boundsMax + 3, signature.boundsMax);
     signature.density = source.shading.density;
+    signature.uniformDensity = source.uniformDensity;
+    signature.noise = source.noise;
+    signature.stepUnit = source.stepUnit;
+    signature.stepInWorld = source.stepInWorld;
     signature.distant = light.kind[0] == kLightTypeDistant;
     std::copy(signature.distant ? light.axisZ : light.position, (signature.distant ? light.axisZ : light.position) + 3, signature.light);
 
@@ -115,7 +119,14 @@ utilityVolumeBuildShadowGrid(const UtilityVolumeSource& source,
 {
     double localToWorld[3][4];
 
-    if (!source.grid || !(source.stepUnit > 0.f) || !utilityVolumeInvertAffine(source.worldToLocal, localToWorld)) {
+    if ((!source.grid && !utilityVolumeIsNoisyBox(source)) || !(source.stepUnit > 0.f) || !utilityVolumeInvertAffine(source.worldToLocal, localToWorld)) {
+        return UtilityVolumeShadowGridConstPtr();
+    }
+
+    // A box has no voxels, so its march step, in local units, stands in for one.
+    const double localStep = source.stepInWorld ? source.stepUnit * utilityVolumeLocalPerWorld(source) : source.stepUnit;
+
+    if (!(localStep > 0.) || !std::isfinite(localStep)) {
         return UtilityVolumeShadowGridConstPtr();
     }
 
@@ -129,7 +140,7 @@ utilityVolumeBuildShadowGrid(const UtilityVolumeSource& source,
             return UtilityVolumeShadowGridConstPtr();
         }
 
-        const double cells = std::ceil(extent / (kVoxelsPerCell * source.stepUnit));
+        const double cells = std::ceil(extent / (kVoxelsPerCell * localStep));
         const double nodes = std::min<double>(kUtilityVolumeShadowMaxResolution, std::max(2., cells + 1.));
 
         grid->boundsMin[axis] = source.boundsMin[axis];
@@ -241,7 +252,9 @@ UtilityVolumeShadowCache::Signature::matches(const Signature& other) const
 
     return std::equal(&worldToLocal[0][0], &worldToLocal[0][0] + 12, &other.worldToLocal[0][0]) && std::equal(boundsMin, boundsMin + 3, other.boundsMin)
         && std::equal(boundsMax, boundsMax + 3, other.boundsMax) && density == other.density && distant == other.distant
-        && std::equal(light, light + 3, other.light);
+        && std::equal(light, light + 3, other.light) && uniformDensity == other.uniformDensity && noise.amplitude == other.noise.amplitude
+        && noise.frequency == other.noise.frequency && noise.octaves == other.noise.octaves && std::equal(noise.offset, noise.offset + 3, other.noise.offset)
+        && stepUnit == other.stepUnit && stepInWorld == other.stepInWorld;
 }
 
 UtilityVolumeShadowCache::UtilityVolumeShadowCache()

@@ -33,4 +33,7 @@
 #define kFogBoxMinNoiseOctaves 1
 #define kFogBoxMaxNoiseOctaves 4
 
+// A Step Size of 0 steps at the placed box's world diagonal over this.
+#define kFogBoxAutoStepDivisions 64.
+
 #endif // Engine_Nodes_Scene_FogBoxPrimvars_h

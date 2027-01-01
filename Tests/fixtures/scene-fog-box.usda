@@ -1,0 +1,45 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    endTimeCode = 1
+    metersPerUnit = 0.01
+    startTimeCode = 1
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Volume "Fog"
+    {
+        float3[] extent = [(-2, -2, -1), (2, 2, 1)]
+        float primvars:natron:fog:density = 0.5 (
+            interpolation = "constant"
+        )
+        float primvars:natron:fog:noiseAmplitude = 0 (
+            interpolation = "constant"
+        )
+        float primvars:natron:fog:noiseFrequency = 1.5 (
+            interpolation = "constant"
+        )
+        int primvars:natron:fog:noiseOctaves = 3 (
+            interpolation = "constant"
+        )
+        float3 primvars:natron:fog:noiseOffset = (0.2, -0.4, 1.1) (
+            interpolation = "constant"
+        )
+        float primvars:natron:fog:stepSize = 0 (
+            interpolation = "constant"
+        )
+    }
+
+    def Camera "Cam"
+    {
+        token projection = "orthographic"
+        float horizontalAperture = 80
+        float verticalAperture = 80
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}

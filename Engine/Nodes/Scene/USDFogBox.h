@@ -97,7 +97,7 @@ public:
     virtual ~USDFogBox();
 
     // The step size the renderers use for a Step Size of 0: the placed box's diagonal over this.
-    static constexpr double kAutoStepDivisions = 64.;
+    static constexpr double kAutoStepDivisions = kFogBoxAutoStepDivisions;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

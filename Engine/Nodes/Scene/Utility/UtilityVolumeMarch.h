@@ -53,8 +53,21 @@ struct UtilityVolumeShading {
 };
 
 /**
- * @brief One placed volume as the march steps through it: a density grid, or a box of one density. Rays are
- * stepped in the source's local space, index space for a grid, at stepUnit local units times the step rate.
+ * @brief A box's procedural noise, as a fog box's primvars give it: its density at a local point p is its density x
+ * max(0, 1 + amplitude x fBm(frequency x p + offset)), Kernels/FogNoise.h's utilityFogNoiseDensity(). An amplitude
+ * of 0 keeps the box uniform and evaluates no noise.
+ **/
+struct UtilityVolumeNoise {
+    float amplitude = 0.f;
+    float frequency = 1.f;
+    int octaves = 1;
+    float offset[3] = { 0.f, 0.f, 0.f };
+};
+
+/**
+ * @brief One placed volume as the march steps through it: a density grid, or a box of one density, which noise may
+ * break up. Rays are stepped in the source's local space, index space for a grid, at stepUnit local units times the
+ * step rate, or at stepUnit world units where stepInWorld is set.
  **/
 struct UtilityVolumeSource {
     // The rows of the affine map from world to local space.
@@ -70,6 +83,12 @@ struct UtilityVolumeSource {
     float boundsMin[3] = { 0.f, 0.f, 0.f };
     float boundsMax[3] = { 0.f, 0.f, 0.f };
     float stepUnit = 1.f;
+    bool stepInWorld = false;
+    // For a box only.
+    UtilityVolumeNoise noise;
+    // Whether the emission is multiplied by the box's density at each step, as a fog box's material reads its
+    // density as its emission field.
+    bool emissionFollowsDensity = false;
     UtilityVolumeShading shading;
     // Per light of the table, nonzero when the light reaches the volume; empty when every light does.
     std::vector<std::uint8_t> lit;
@@ -117,10 +136,35 @@ bool utilityVolumeBoxSource(const float boxMin[3],
                             UtilityVolumeSource* source);
 
 /**
+ * @brief The source for a fog box from boxMin to boxMax in its own space, placed as utilityVolumeGridSource() places a
+ * grid: of density, broken up by noise unless its amplitude is 0, stepped at worldStep world units times the step
+ * rate, or at the placed box's world diagonal over divisions for a worldStep that is not above 0. Keeps the source's
+ * shading and lit, and multiplies its emission by the density. Returns false where utilityVolumeBoxSource() would.
+ **/
+bool utilityVolumeFogSource(const float boxMin[3],
+                            const float boxMax[3],
+                            float density,
+                            const UtilityVolumeNoise& noise,
+                            float worldStep,
+                            double divisions,
+                            const double localToWorld[16],
+                            UtilityVolumeSource* source);
+
+// Whether the source is a box whose density varies with its noise, so its transmittance needs a shadow grid.
+bool utilityVolumeIsNoisyBox(const UtilityVolumeSource& source);
+
+// The density of the source's box at a local point, its noise included; the uniform density for a box without noise.
+float utilityVolumeBoxDensityAt(const UtilityVolumeSource& source,
+                                const double local[3]);
+
+// The local units one world unit spans on average under the source's placement.
+double utilityVolumeLocalPerWorld(const UtilityVolumeSource& source);
+
+/**
  * @brief The optical depth the source's own density gives the world ray from origin along direction, a unit vector,
- * over distance, which may be infinite. A grid is sampled every step of its local units at the middle of each
- * stretch, skipping the empty tiles of its tree; a box of one density is crossed exactly. Stops adding once the depth
- * passes limit.
+ * over distance, which may be infinite. A grid, or a box with noise, is sampled every step of its local units at the
+ * middle of each stretch, a grid skipping the empty tiles of its tree; a box of one density is crossed exactly. Stops
+ * adding once the depth passes limit.
  **/
 double utilityVolumeOpticalDepth(const UtilityVolumeSource& source,
                                  const double origin[3],
@@ -178,11 +222,14 @@ struct UtilityVolumeRays {
 struct UtilityVolumeMarchStats {
     std::uint64_t samples = 0;
     std::uint64_t shadowRays = 0;
+    // The samples that evaluated a box's noise.
+    std::uint64_t noiseSamples = 0;
 };
 
 /**
  * @brief Marches rays through sources with single scattering from each non-dome light, isotropic, and the
- * sources' emission, which shows where the density is 0 too. The light of one that casts shadows is dimmed by the
+ * sources' emission, which shows where the density is 0 too. A box without noise loses exactly exp(-sigma x length)
+ * over each stretch and evaluates no noise. The light of one that casts shadows is dimmed by the
  * source's own transmittance toward it, from its shadow grid or, for a box of one density, exactly. With
  * params.domeAmbient on and lights.domeMeanRadiance given, the domes lighting a source add their mean radiance times
  * its albedo at each step, with no rays, dimmed by the source's first shadow grid where it has one. For each ray i

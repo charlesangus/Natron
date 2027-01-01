@@ -31,6 +31,7 @@
 #include <optional>
 
 #include "Engine/Geo/NanoVdbUpload.h"
+#include "Engine/Nodes/Scene/Utility/Kernels/FogNoise.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeShadow.h"
 
 #pragma push_macro("foreach")
@@ -532,6 +533,7 @@ struct Cursor {
     double emissionOrigin[3] = { 0., 0., 0. };
     double emissionDirection[3] = { 0., 0., 0. };
     bool emits = false;
+    bool noisy = false;
     double t0 = 0.;
     double t1 = 0.;
     double dt = 0.;
@@ -764,7 +766,7 @@ selfTransmittance(const UtilityVolumeSource& source,
                   const double local[3],
                   const LightSample& s)
 {
-    if (!source.grid) {
+    if (!source.grid && !utilityVolumeIsNoisyBox(source)) {
         const float sigma = std::max(0.f, source.uniformDensity) * std::max(0.f, source.shading.density);
 
         if (!(sigma > 0.f)) {
@@ -944,6 +946,87 @@ utilityVolumeBoxSource(const float boxMin[3],
     return true;
 }
 
+bool
+utilityVolumeFogSource(const float boxMin[3],
+                       const float boxMax[3],
+                       float density,
+                       const UtilityVolumeNoise& noise,
+                       float worldStep,
+                       double divisions,
+                       const double localToWorld[16],
+                       UtilityVolumeSource* source)
+{
+    if (!source || !localToWorld) {
+        return false;
+    }
+
+    float step = worldStep;
+
+    if (!(step > 0.f)) {
+        // The diagonal's image under the placement's linear part, m mapping row vectors.
+        const double* m = localToWorld;
+        const double d[3] = { static_cast<double>(boxMax[0]) - boxMin[0], static_cast<double>(boxMax[1]) - boxMin[1], static_cast<double>(boxMax[2]) - boxMin[2] };
+        double world[3];
+
+        for (int c = 0; c < 3; ++c) {
+            world[c] = d[0] * m[c] + d[1] * m[4 + c] + d[2] * m[8 + c];
+        }
+
+        const double diagonal = std::sqrt(world[0] * world[0] + world[1] * world[1] + world[2] * world[2]);
+
+        step = (divisions > 0.) ? static_cast<float>(diagonal / divisions) : 0.f;
+    }
+    if (!std::isfinite(step)) {
+        return false;
+    }
+
+    UtilityVolumeSource made;
+
+    made.shading = source->shading;
+    made.lit = source->lit;
+    if (!utilityVolumeBoxSource(boxMin, boxMax, density, step, localToWorld, &made)) {
+        return false;
+    }
+    made.stepInWorld = true;
+    made.emissionFollowsDensity = true;
+    made.noise = noise;
+    made.noise.amplitude = std::isfinite(noise.amplitude) ? std::max(0.f, noise.amplitude) : 0.f;
+    made.noise.octaves = std::min(kUtilityFogNoiseMaxOctaves, std::max(1, noise.octaves));
+    *source = made;
+
+    return true;
+}
+
+bool
+utilityVolumeIsNoisyBox(const UtilityVolumeSource& source)
+{
+    return !source.grid && source.noise.amplitude > 0.f && source.uniformDensity > 0.f;
+}
+
+float
+utilityVolumeBoxDensityAt(const UtilityVolumeSource& source,
+                          const double local[3])
+{
+    if (!utilityVolumeIsNoisyBox(source)) {
+        return source.uniformDensity;
+    }
+
+    const UtilityVolumeNoise& noise = source.noise;
+
+    return utilityFogNoiseDensity(source.uniformDensity, noise.amplitude, noise.frequency, noise.octaves, noise.offset[0], noise.offset[1], noise.offset[2],
+                                  static_cast<float>(local[0]), static_cast<float>(local[1]), static_cast<float>(local[2]));
+}
+
+double
+utilityVolumeLocalPerWorld(const UtilityVolumeSource& source)
+{
+    const double (&m)[3][4] = source.worldToLocal;
+    const double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+
+    return std::cbrt(std::abs(det));
+}
+
 double
 utilityVolumeOpticalDepth(const UtilityVolumeSource& source,
                           const double origin[3],
@@ -963,12 +1046,32 @@ utilityVolumeOpticalDepth(const UtilityVolumeSource& source,
     if (!(scale > 0.) || !clipToBox(o, d, source.boundsMin, source.boundsMax, 0., distance, &t0, &t1)) {
         return 0.;
     }
+    const double localLength = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+
     if (!source.grid) {
-        return scale * std::max(0.f, source.uniformDensity) * (t1 - t0);
+        if (!utilityVolumeIsNoisyBox(source)) {
+            return scale * std::max(0.f, source.uniformDensity) * (t1 - t0);
+        }
+        if (!(localLength > 0.) || !(step > 0.)) {
+            return 0.;
+        }
+
+        const double dt = step / localLength;
+        double depth = 0.;
+
+        for (double t = t0; t < t1 && !(depth > limit);) {
+            const double end = std::min(t + dt, t1);
+            const double mid = 0.5 * (t + end);
+            const double p[3] = { o[0] + mid * d[0], o[1] + mid * d[1], o[2] + mid * d[2] };
+
+            depth += scale * utilityVolumeBoxDensityAt(source, p) * (end - t);
+            t = end;
+        }
+
+        return depth;
     }
 
     const FloatGrid* grid = floatGridOf(*source.grid);
-    const double localLength = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
 
     if (!grid || !(localLength > 0.) || !(step > 0.)) {
         return 0.;
@@ -1092,7 +1195,8 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             }
             cursor.source = &source;
             cursor.index = static_cast<std::uint32_t>(s);
-            cursor.dt = static_cast<double>(params.stepRate) * source.stepUnit / localLength;
+            cursor.dt = static_cast<double>(params.stepRate) * source.stepUnit / (source.stepInWorld ? worldLength : localLength);
+            cursor.noisy = utilityVolumeIsNoisyBox(source);
             if (source.grid) {
                 cursor.grid = floatGridOf(*source.grid);
                 if (!cursor.grid) {
@@ -1178,6 +1282,12 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                     density = trilinear(*cursor.accessor, p);
                 }
             }
+            if (cursor.noisy) {
+                density = utilityVolumeBoxDensityAt(*cursor.source, p);
+                if (stats) {
+                    ++stats->noiseSamples;
+                }
+            }
 
             // Each sample stands for the stretch halfway to its neighbours, the first one from where the ray enters
             // and the last one up to where it leaves, so the stretches add up to exactly the clipped ray.
@@ -1193,7 +1303,9 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             const float tau = sigma * length;
 
             if (cursor.emits) {
-                const float field = cursor.emissionGrid ? std::max(0.f, trilinear(*cursor.emissionAccessor, pe)) : 1.f;
+                const float field = cursor.emissionGrid     ? std::max(0.f, trilinear(*cursor.emissionAccessor, pe))
+                    : cursor.source->emissionFollowsDensity ? std::max(0.f, density)
+                                                            : 1.f;
                 // The transmittance integrated over the stretch, as the emission is radiance per unit length.
                 const float through = T * length * ((tau > 1e-4f) ? (1.f - std::exp(-tau)) / tau : 1.f - 0.5f * tau);
 

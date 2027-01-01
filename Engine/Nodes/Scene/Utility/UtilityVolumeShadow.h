@@ -71,9 +71,10 @@ typedef std::function<void(int count, const std::function<void(int)>& body)> Uti
 const std::uint32_t kUtilityVolumeShadowMaxResolution = 128;
 
 /**
- * @brief The transmittance of the source's density grid toward light, marched from every node along the light's
- * direction for a distant light and toward its position for the others, a lattice cell at a time. Null for a source
- * without a density grid, a singular placement, or when stop ended the build, which is asked once per row of nodes.
+ * @brief The transmittance of the source's density grid, or its box's noisy density, toward light, marched from every
+ * node along the light's direction for a distant light and toward its position for the others, a lattice cell at a
+ * time. A box's lattice counts its march step as a voxel. Null for a source with neither, a singular placement, or
+ * when stop ended the build, which is asked once per row of nodes.
  * An empty parallel runs the rows on the calling thread.
  **/
 UtilityVolumeShadowGridConstPtr utilityVolumeBuildShadowGrid(const UtilityVolumeSource& source,
@@ -84,7 +85,7 @@ UtilityVolumeShadowGridConstPtr utilityVolumeBuildShadowGrid(const UtilityVolume
 /**
  * @brief The shadow grids of a scene's volumes, one per placed volume and light, each built the first time a frame
  * needs it and then held until what it depends on changes: the density grid, the placement, the bounds and the
- * material's density of the volume, and the direction of a distant light or the position of another. A light's
+ * material's density of the volume, a box's density, noise and step, and the direction of a distant light or the position of another. A light's
  * colour or strength changes nothing. Grids are built outside the lock, and a thread asking for one another thread
  * is building waits for that build rather than build it again. MT-safe.
  **/
@@ -132,6 +133,10 @@ public:
         float boundsMin[3] = { 0.f, 0.f, 0.f };
         float boundsMax[3] = { 0.f, 0.f, 0.f };
         float density = 0.f;
+        float uniformDensity = 0.f;
+        UtilityVolumeNoise noise;
+        float stepUnit = 0.f;
+        bool stepInWorld = false;
         bool distant = false;
         // The direction toward a distant light, the position of another.
         float light[3] = { 0.f, 0.f, 0.f };

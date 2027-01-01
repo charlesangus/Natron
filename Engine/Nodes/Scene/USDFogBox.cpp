@@ -138,8 +138,9 @@ USDFogBox::initializeKnobs()
                           1, 1., 0., 0., 5.);
     _noiseAmplitude = makeDouble(tr("Noise Amplitude"), kUSDFogBoxParamNoiseAmplitude,
                                  tr("How much procedural noise breaks the haze up: the density is Density x max(0, 1 + "
-                                    "Noise Amplitude x noise), the noise ranging about -1 to 1. 0, the default, keeps the "
-                                    "haze uniform, which renders fastest; above 1 the noise cuts clear gaps in it."),
+                                    "Noise Amplitude x noise), the noise a smooth value mostly within about +-0.6. 0, the default, keeps the "
+                                    "haze uniform, which renders fastest; at 1 the density varies roughly between 0.4x and "
+                                    "1.6x Density, and higher values carve empty gaps in the haze."),
                                  1, 0., 0., 0., 2.);
     _noiseFrequency = makeDouble(tr("Noise Frequency"), kUSDFogBoxParamNoiseFrequency,
                                  tr("The noise's features per scene unit in the prim's own space, so the noise moves and "

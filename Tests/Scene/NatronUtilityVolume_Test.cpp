@@ -76,6 +76,7 @@
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
+#include "Engine/Nodes/Scene/Utility/Kernels/FogNoise.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
@@ -471,11 +472,13 @@ const char* const kSceneMeshOnly = "over \"World\" {\n"
 
 class CameraRender {
 public:
-    explicit CameraRender(const std::string& overrides)
+    // overrides over the base layer, which has a /World/Cam to look through.
+    explicit CameraRender(const std::string& overrides,
+                          const std::string& base = NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda")
     {
         RenderDelegates::list();
         _layer = SdfLayer::CreateAnonymous(".usda");
-        EXPECT_TRUE(_layer->ImportFromString(std::string("#usda 1.0\n(\n    subLayers = [@") + NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda" + "@]\n)\n" + overrides));
+        EXPECT_TRUE(_layer->ImportFromString(std::string("#usda 1.0\n(\n    subLayers = [@") + base + "@]\n)\n" + overrides));
         _stage = UsdStage::Open(_layer);
 
         UsdImagingGLEngine::Parameters parameters;
@@ -2268,4 +2271,311 @@ TEST(NatronUtilityVolumeTest, TurningDomeAmbientOffLeavesASpotLitRenderUnchanged
 
     dark.render(1.);
     EXPECT_GT(on.leftOf(), dark.leftOf() + 0.01f) << "unlit " << dark.leftOf();
+}
+
+namespace {
+const char* const kFogBoxScene = NATRON_TESTS_FIXTURES_DIR "/scene-fog-box.usda";
+// The fixture's box: 4 x 4 across the middle 32 pixels of the camera, 2 deep, of density 0.5.
+constexpr int kFogFirstInside = 20;
+constexpr int kFogLastInside = 43;
+constexpr float kFogDensity = 0.5f;
+constexpr float kFogDepth = 2.f;
+
+// The alpha of the pixels well inside the fixture's box.
+std::vector<float>
+fogAlphas(const CameraRender& render)
+{
+    const std::vector<GfVec4f> all = render.pixels();
+    std::vector<float> alphas;
+
+    for (int y = kFogFirstInside; !all.empty() && y <= kFogLastInside; ++y) {
+        for (int x = kFogFirstInside; x <= kFogLastInside; ++x) {
+            alphas.push_back(all[y * kCamSize + x][3]);
+        }
+    }
+
+    return alphas;
+}
+
+// A fog box from -1 to 1 of density sigma in its own space.
+UtilityVolumeSource
+fogSource(float sigma,
+          float amplitude,
+          float worldStep = 0.05f,
+          const double* localToWorld = kIdentity)
+{
+    const float boxMin[3] = { -1.f, -1.f, -1.f };
+    const float boxMax[3] = { 1.f, 1.f, 1.f };
+    UtilityVolumeNoise noise;
+    UtilityVolumeSource source;
+
+    noise.amplitude = amplitude;
+    noise.frequency = 1.5f;
+    noise.octaves = 3;
+    noise.offset[0] = 0.2f;
+    noise.offset[1] = -0.4f;
+    noise.offset[2] = 1.1f;
+    EXPECT_TRUE(utilityVolumeFogSource(boxMin, boxMax, sigma, noise, worldStep, 64., localToWorld, &source));
+
+    return source;
+}
+
+// Rays along z through the box at x from -0.9 to 0.9.
+void
+addFogRays(MarchRays* rays)
+{
+    for (int i = 0; i < 10; ++i) {
+        rays->add(GfVec3f(-0.9f + 0.2f * static_cast<float>(i), 0.1f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    }
+}
+} // anon namespace
+
+TEST(NatronUtilityVolumeTest, TheFogNoiseMatchesItsRecordedValues)
+{
+    struct Recorded {
+        float p[3];
+        float noise;
+        float fbm4;
+        float density;
+    };
+    // utilityFogNoiseDensity() with density 0.5, amplitude 1, frequency 1.5, 3 octaves and offset (0.2, -0.4, 1.1).
+    const Recorded recorded[] = {
+        { { 0.f, 0.f, 0.f }, 0.f, -0.054070998f, 0.600454152f },
+        { { 0.5f, 0.25f, 0.75f }, -0.0334606171f, -0.172294334f, 0.536365509f },
+        { { 1.3f, -2.7f, 0.45f }, 0.216374621f, 0.100276224f, 0.609010577f },
+        { { -3.1f, 4.6f, -0.2f }, -0.468123436f, -0.290275693f, 0.506395638f },
+        { { 10.25f, -7.5f, 3.125f }, 0.230280116f, 0.233002529f, 0.581248045f },
+    };
+
+    for (const Recorded& r : recorded) {
+        EXPECT_FLOAT_EQ(r.noise, utilityFogNoise(r.p[0], r.p[1], r.p[2])) << r.p[0] << " " << r.p[1] << " " << r.p[2];
+        EXPECT_FLOAT_EQ(r.noise, utilityFogNoiseFbm(r.p[0], r.p[1], r.p[2], 1));
+        EXPECT_FLOAT_EQ(r.fbm4, utilityFogNoiseFbm(r.p[0], r.p[1], r.p[2], 4));
+        EXPECT_FLOAT_EQ(r.density, utilityFogNoiseDensity(0.5f, 1.f, 1.5f, 3, 0.2f, -0.4f, 1.1f, r.p[0], r.p[1], r.p[2]));
+    }
+    // The noise is 0 on the integer lattice, and amplitude 0 leaves the density as it is.
+    EXPECT_EQ(0.f, utilityFogNoise(3.f, -2.f, 7.f));
+    EXPECT_EQ(0.5f, utilityFogNoiseDensity(0.5f, 0.f, 1.5f, 3, 0.2f, -0.4f, 1.1f, 1.3f, -2.7f, 0.45f));
+    // A large amplitude clamps the density at 0 rather than make it negative.
+    EXPECT_EQ(0.f, utilityFogNoiseDensity(0.5f, 100.f, 1.f, 1, 0.f, 0.f, 0.f, -3.1f, 4.6f, -0.2f));
+}
+
+TEST(NatronUtilityVolumeTest, AFogBoxWithoutNoiseEvaluatesNoneAndOneWithNoiseDiffers)
+{
+    const float sigma = 0.7f;
+    const std::vector<UtilityVolumeSource> uniform { fogSource(sigma, 0.f) };
+    const std::vector<UtilityVolumeSource> noisy { fogSource(sigma, 1.f) };
+
+    EXPECT_FALSE(utilityVolumeIsNoisyBox(uniform[0]));
+    EXPECT_TRUE(utilityVolumeIsNoisyBox(noisy[0]));
+
+    MarchRays rays;
+
+    addFogRays(&rays);
+
+    const Marched flat = march(uniform, rays);
+    const Marched broken = march(noisy, rays);
+
+    ASSERT_TRUE(flat.finished);
+    ASSERT_TRUE(broken.finished);
+    EXPECT_GT(flat.stats.samples, 0u);
+    EXPECT_EQ(0u, flat.stats.noiseSamples);
+    EXPECT_GT(broken.stats.noiseSamples, 0u);
+
+    const float expected = 1.f - std::exp(-sigma * 2.f);
+    float largest = 0.f;
+
+    for (std::size_t i = 0; i < rays.count; ++i) {
+        // Each stretch of a uniform box loses exactly exp(-sigma x its length).
+        EXPECT_NEAR(expected, flat.color[4 * i + 3], 1e-4f * expected) << "ray " << i;
+        largest = std::max(largest, std::abs(broken.color[4 * i + 3] - flat.color[4 * i + 3]));
+    }
+    EXPECT_GT(largest, 0.01f);
+}
+
+TEST(NatronUtilityVolumeTest, AUniformFogBoxShowsNoJitterBetweenPasses)
+{
+    const float sigma = 0.7f;
+    const std::vector<UtilityVolumeSource> sources { fogSource(sigma, 0.f) };
+    UtilityVolumeMarchParams first;
+    UtilityVolumeMarchParams second;
+
+    first.seed = 1;
+    second.seed = 0x9e3779b9u;
+
+    MarchRays rays;
+
+    addFogRays(&rays);
+
+    const Marched a = march(sources, rays, UtilityVolumeLights(), UtilityVolumeShadowTracer(), false, first);
+    const Marched b = march(sources, rays, UtilityVolumeLights(), UtilityVolumeShadowTracer(), false, second);
+
+    ASSERT_TRUE(a.finished);
+    ASSERT_TRUE(b.finished);
+
+    const float expected = 1.f - std::exp(-sigma * 2.f);
+
+    for (std::size_t i = 0; i < rays.count; ++i) {
+        EXPECT_NEAR(a.color[4 * i + 3], b.color[4 * i + 3], 1e-6f) << "ray " << i;
+        EXPECT_NEAR(expected, a.color[4 * i + 3], 0.01f * expected) << "ray " << i;
+    }
+}
+
+TEST(NatronUtilityVolumeTest, AFogBoxStepsInWorldUnits)
+{
+    const double twice[16] = { 2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 1. };
+    const std::vector<UtilityVolumeSource> small { fogSource(0.7f, 0.f, 0.1f) };
+    const std::vector<UtilityVolumeSource> large { fogSource(0.7f, 0.f, 0.1f, twice) };
+    MarchRays rays;
+
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched a = march(small, rays);
+    const Marched b = march(large, rays);
+
+    ASSERT_TRUE(a.finished);
+    ASSERT_TRUE(b.finished);
+    // The default step rate of 0.25 gives 80 steps over the 2 units of the small box, twice as many over the large one.
+    EXPECT_NEAR(80., static_cast<double>(a.stats.samples), 1.);
+    EXPECT_NEAR(160., static_cast<double>(b.stats.samples), 1.);
+
+    // A step of 0 is the placed box's world diagonal over the divisions.
+    const UtilityVolumeSource automatic = fogSource(0.7f, 0.f, 0.f, twice);
+
+    EXPECT_TRUE(automatic.stepInWorld);
+    EXPECT_NEAR(4. * std::sqrt(3.) / 64., automatic.stepUnit, 1e-6);
+}
+
+TEST(NatronUtilityVolumeTest, AFogBoxGlowsInProportionToItsDensity)
+{
+    for (float amplitude : { 0.f, 1.f }) {
+        std::vector<UtilityVolumeSource> sources { fogSource(0.7f, amplitude) };
+
+        for (float& e : sources[0].shading.emission) {
+            e = 1.f;
+        }
+
+        MarchRays rays;
+
+        addFogRays(&rays);
+
+        const Marched out = march(sources, rays);
+
+        ASSERT_TRUE(out.finished);
+        // Emission of density x 1 per unit length, dimmed on its way out, adds up to what the box stops.
+        for (std::size_t i = 0; i < rays.count; ++i) {
+            EXPECT_NEAR(out.color[4 * i + 3], out.color[4 * i], 1e-4f) << "amplitude " << amplitude << " ray " << i;
+        }
+    }
+}
+
+TEST(NatronUtilityVolumeTest, ANoisyFogBoxGetsAShadowGridAndAUniformOneDoesNot)
+{
+    const KernelLightRecord sun = distantLightFrom(GfVec3f(1.f, 0.f, 0.f));
+    UtilityVolumeShadowCache cache;
+    UtilityVolumeSource uniform = fogSource(0.7f, 0.f);
+    UtilityVolumeSource noisy = fogSource(0.7f, 0.5f);
+    UtilityVolumeShadowGridConstPtr none;
+    UtilityVolumeShadowGridConstPtr grid;
+
+    ASSERT_TRUE(cache.acquire(shadowKey("sun", 1), uniform, sun, UtilityVolumeParallelFor(), nullptr, &none));
+    EXPECT_TRUE(none == nullptr);
+    ASSERT_TRUE(cache.acquire(shadowKey("sun", 2), noisy, sun, UtilityVolumeParallelFor(), nullptr, &grid));
+    ASSERT_TRUE(grid != nullptr);
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_GE(grid->resolution[axis], 2u);
+        EXPECT_LE(grid->resolution[axis], kUtilityVolumeShadowMaxResolution);
+    }
+
+    // The noise keeps the density above 0.69 of 0.7 at amplitude 0.5, so the far side sees the light through at
+    // least 1.9 units of it.
+    const double nearSide[3] = { 0.99, 0., 0. };
+    const double farSide[3] = { -0.99, 0., 0. };
+
+    EXPECT_GT(utilityVolumeShadowAt(*grid, nearSide), 0.9f);
+    EXPECT_LT(utilityVolumeShadowAt(*grid, farSide), 0.45f);
+
+    const std::size_t builds = cache.buildCount();
+    UtilityVolumeShadowGridConstPtr again;
+
+    ASSERT_TRUE(cache.acquire(shadowKey("sun", 2), noisy, sun, UtilityVolumeParallelFor(), nullptr, &again));
+    EXPECT_EQ(builds, cache.buildCount());
+    EXPECT_EQ(grid, again);
+
+    // Drifting the noise moves the shadows, so the grid is built again.
+    noisy.noise.offset[0] += 0.5f;
+    ASSERT_TRUE(cache.acquire(shadowKey("sun", 2), noisy, sun, UtilityVolumeParallelFor(), nullptr, &again));
+    EXPECT_EQ(builds + 1, cache.buildCount());
+
+    // Marched with its grid, the far side is lit less than the near side.
+    std::vector<UtilityVolumeSource> sources { noisy };
+    UtilityVolumeLights lights;
+
+    sources[0].shadows.assign(1, again);
+    lights.lights = &sun;
+    lights.count = 1;
+
+    MarchRays rays;
+
+    rays.add(GfVec3f(0.7f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(-0.7f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched out = march(sources, rays, lights);
+
+    ASSERT_TRUE(out.finished);
+    EXPECT_GT(out.color[0], 0.f);
+    EXPECT_LT(out.color[4], 0.6f * out.color[0]) << "near " << out.color[0];
+}
+
+TEST(NatronUtilityVolumeTest, TheFogBoxFixtureLetsThroughWhatBeerLambertSays)
+{
+    CameraRender once("", kFogBoxScene);
+    CameraRender passes("", kFogBoxScene);
+
+    passes.setSetting(kUtilitySettingPixelSamples, VtValue(4));
+    once.render(1.);
+    passes.render(1.);
+
+    const std::vector<float> a = fogAlphas(once);
+    const std::vector<float> b = fogAlphas(passes);
+    const float expected = 1.f - std::exp(-kFogDensity * kFogDepth);
+
+    ASSERT_FALSE(a.empty());
+    ASSERT_EQ(a.size(), b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        EXPECT_NEAR(expected, a[i], 0.01f * expected) << "pixel " << i;
+        // The march's jitter moves the samples, not what a uniform box lets through.
+        EXPECT_NEAR(a[i], b[i], 1e-5f) << "pixel " << i;
+    }
+    // Outside the box nothing is drawn.
+    EXPECT_EQ(0.f, once.pixel(4, 4)[3]);
+}
+
+TEST(NatronUtilityVolumeTest, TheFogBoxFixtureIsBrokenUpByItsNoise)
+{
+    CameraRender uniform("", kFogBoxScene);
+    CameraRender noisy("over \"World\" {\n"
+                       "    over \"Fog\" {\n"
+                       "        float primvars:natron:fog:noiseAmplitude = 1\n"
+                       "    }\n"
+                       "}\n",
+                       kFogBoxScene);
+
+    uniform.render(1.);
+    noisy.render(1.);
+
+    const std::vector<float> flat = fogAlphas(uniform);
+    const std::vector<float> broken = fogAlphas(noisy);
+
+    ASSERT_FALSE(flat.empty());
+    ASSERT_EQ(flat.size(), broken.size());
+
+    const auto range = std::minmax_element(broken.begin(), broken.end());
+    float largest = 0.f;
+
+    for (std::size_t i = 0; i < flat.size(); ++i) {
+        largest = std::max(largest, std::abs(broken[i] - flat[i]));
+    }
+    EXPECT_GT(*range.second - *range.first, 0.02f);
+    EXPECT_GT(largest, 0.01f);
 }

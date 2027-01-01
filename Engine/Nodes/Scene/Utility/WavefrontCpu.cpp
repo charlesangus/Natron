@@ -36,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Nodes/Scene/FogBoxPrimvars.h"
 #include "Engine/Nodes/Scene/Utility/EmbreeTracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
@@ -861,7 +862,7 @@ WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
 
     _volumeSources.clear();
     _volumeLights.clear();
-    if (snapshot.volumeInstances.empty() || !snapshot.volumeGrids) {
+    if (snapshot.volumeInstances.empty()) {
         _volumeGrids.clear();
         _volumeGridsRead = false;
         if (snapshot.volumeShadows) {
@@ -870,8 +871,12 @@ WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
 
         return true;
     }
-    // A pass after the first reads nothing new, and the pool asks the files on disk only when the scene changed.
-    if (!_volumeGridsRead || _volumeGridsVersion != snapshot.version) {
+    if (!snapshot.volumeGrids) {
+        _volumeGrids.clear();
+        _volumeGridsRead = false;
+    } else if (!_volumeGridsRead || _volumeGridsVersion != snapshot.version) {
+        // A pass after the first reads nothing new, and the pool asks the files on disk only when the scene changed.
+        // A fog box's density comes from its primvars, so its material's field readers name nothing to read.
         _volumeGridsRead = false;
         const UtilityVolumeGridPool::BindingFilter read = [&snapshot](const UtilityScene::Volume& volume, const TfToken& binding) {
             return !volume.fog.present && volumeMaterialOf(snapshot, volume).reads(binding);
@@ -918,32 +923,67 @@ WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
         }
 
         const auto volume = snapshot.volumes.find(instance.volume);
-        const auto grids = _volumeGrids.find(instance.volume);
 
-        if (volume == snapshot.volumes.end() || volume->second.fog.present || grids == _volumeGrids.end() || !grids->second) {
+        if (volume == snapshot.volumes.end()) {
             continue;
         }
 
         const UtilityVolumeMaterialDesc material = volumeMaterialOf(snapshot, volume->second);
-        const UtilityVolumeGridConstPtr density = material.densityField.IsEmpty() ? UtilityVolumeGridConstPtr() : grids->second->find(material.densityField);
-        const UtilityVolumeGridConstPtr emission = material.emits() ? grids->second->find(material.emissionField) : UtilityVolumeGridConstPtr();
+        const UtilityScene::VolumeFog& fog = volume->second.fog;
         UtilityVolumeSource source;
 
         source.shading.density = std::max(0.f, material.density);
         for (int c = 0; c < 3; ++c) {
             source.shading.albedo[c] = std::max(0.f, material.color[c]);
-            source.shading.emission[c] = emission ? material.emissionStrength * std::max(0.f, material.emissionColor[c]) : 0.f;
         }
-        if (density) {
-            if (!utilityVolumeGridSource(density->nano, instance.transform.data(), &source)) {
+        if (fog.present) {
+            const GfRange3d& extent = volume->second.extent;
+
+            if (extent.IsEmpty()) {
                 continue;
             }
-            // Without its grid the emission would be read as a constant over the whole volume.
-            if (emission && !utilityVolumeAddEmissionGrid(emission->nano, instance.transform.data(), &source)) {
-                std::fill(std::begin(source.shading.emission), std::end(source.shading.emission), 0.f);
+
+            const float boxMin[3] = { static_cast<float>(extent.GetMin()[0]), static_cast<float>(extent.GetMin()[1]), static_cast<float>(extent.GetMin()[2]) };
+            const float boxMax[3] = { static_cast<float>(extent.GetMax()[0]), static_cast<float>(extent.GetMax()[1]), static_cast<float>(extent.GetMax()[2]) };
+            UtilityVolumeNoise noise;
+
+            noise.amplitude = fog.noiseAmplitude;
+            noise.frequency = fog.noiseFrequency;
+            noise.octaves = fog.noiseOctaves;
+            for (int c = 0; c < 3; ++c) {
+                noise.offset[c] = fog.noiseOffset[c];
             }
-        } else if (!emission || !utilityVolumeEmissionSource(emission->nano, instance.transform.data(), &source)) {
-            continue;
+            // The box's only field is its density, so whatever field the material's emission reads is that.
+            for (int c = 0; c < 3; ++c) {
+                source.shading.emission[c] = material.emits() ? material.emissionStrength * std::max(0.f, material.emissionColor[c]) : 0.f;
+            }
+            if (!utilityVolumeFogSource(boxMin, boxMax, fog.density, noise, fog.stepSize, kFogBoxAutoStepDivisions, instance.transform.data(), &source)) {
+                continue;
+            }
+        } else {
+            const auto grids = _volumeGrids.find(instance.volume);
+
+            if (grids == _volumeGrids.end() || !grids->second) {
+                continue;
+            }
+
+            const UtilityVolumeGridConstPtr density = material.densityField.IsEmpty() ? UtilityVolumeGridConstPtr() : grids->second->find(material.densityField);
+            const UtilityVolumeGridConstPtr emission = material.emits() ? grids->second->find(material.emissionField) : UtilityVolumeGridConstPtr();
+
+            for (int c = 0; c < 3; ++c) {
+                source.shading.emission[c] = emission ? material.emissionStrength * std::max(0.f, material.emissionColor[c]) : 0.f;
+            }
+            if (density) {
+                if (!utilityVolumeGridSource(density->nano, instance.transform.data(), &source)) {
+                    continue;
+                }
+                // Without its grid the emission would be read as a constant over the whole volume.
+                if (emission && !utilityVolumeAddEmissionGrid(emission->nano, instance.transform.data(), &source)) {
+                    std::fill(std::begin(source.shading.emission), std::end(source.shading.emission), 0.f);
+                }
+            } else if (!emission || !utilityVolumeEmissionSource(emission->nano, instance.transform.data(), &source)) {
+                continue;
+            }
         }
 
         const TfTokenVector& categories = volume->second.categories;
@@ -956,7 +996,7 @@ WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
         for (std::size_t l = 0; l < lightLinks.size(); ++l) {
             source.lit[l] = inCategory(lightLinks[l].first) ? 1u : 0u;
         }
-        if (source.grid && snapshot.volumeShadows) {
+        if ((source.grid || utilityVolumeIsNoisyBox(source)) && snapshot.volumeShadows) {
             source.shadows.resize(_volumeLights.size());
             for (std::size_t l = 0; l < _volumeLights.size(); ++l) {
                 const KernelLightRecord& light = _volumeLights[l];

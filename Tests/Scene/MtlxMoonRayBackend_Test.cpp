@@ -1168,6 +1168,7 @@ TEST(MtlxMoonRayBackend, HeightFromAnImageCopiesOnlyItsUvDrivenNodes)
     ASSERT_NE(nullptr, encoded);
     EXPECT_EQ("ND_add_vector3FA", encoded->nodeDef);
     EXPECT_EQ(0u, material->parameters.count("input_normal_dial"));
+    EXPECT_TRUE(notedAsApproximate(translation, "in"));
 }
 
 TEST(MtlxMoonRayBackend, ConstantHeightAddsNoNodes)
@@ -1193,6 +1194,7 @@ TEST(MtlxMoonRayBackend, ConstantHeightAddsNoNodes)
     EXPECT_EQ(0, countNodes(translation, "ND_constant_vector3"));
     EXPECT_EQ(0, countNodes(translation, "ND_add_vector2"));
     EXPECT_FALSE(notedAsApproximate(translation, "normal"));
+    EXPECT_FALSE(notedAsApproximate(translation, "in"));
     const MtlxNode* material = materialOf(translation);
     ASSERT_NE(nullptr, material);
     EXPECT_EQ(0u, material->parameters.count("input_normal_dial"));

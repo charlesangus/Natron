@@ -180,7 +180,8 @@ becomes one Bump node, and `ND_bump_vector3`, which is that pair, takes the same
   material with the same texcoord and normal. Stretched or skewed UVs get the geometric mean.
 - Without UVs, or with constant ones, one world unit stands in for the UV unit.
 - A connected `tangent` or `bitangent` is ignored: the Bump builds its frame from the surface.
-  The Bump's own filtering stands in for MaterialX's Sobel filter.
+  The Bump's own filtering stands in for MaterialX's Sobel filter, so a pairing carries an
+  approximation note on the normalmap's `in`, and a `bump` one on its `height`.
 - A vector2 normalmap reading it must have equal constant scales, while a float normalmap's scale may be connected; a height of constant value, or a scale
   of 0, gives the surface's normal.
 
@@ -262,8 +263,8 @@ that ships them, and without one such a material falls back (see Magenta fallbac
   is mapped, so an unsupported closure behind a zero weight does not stop the material. A broken
   graph still does wherever it sits: a cycle, a connection to a missing node or a missing nodegraph
   output. A surface over a single lama lobe still becomes that lobe's `DwaBaseMaterial`.
-- **Emission:** an EDF (`uniform_edf`, `mix_edf`, `add_edf`, `multiply_edfF`, `multiply_edfC` and
-  the lama equivalents) is carried as the colour it emits, so the same EDF drives a surface's
+- **Emission:** an EDF (`uniform_edf`, `mix_edf`, `add_edf`, `multiply_edf` with a float or a
+  colour weight, and the lama equivalents) is carried as the colour it emits, so the same EDF drives a surface's
   `edf` and a volume's. A surface with an EDF and no BSDF translates.
 - **Patterns:** every `ND_*` map shader MoonRay ships is passed through with its id unchanged, so
   the noise, maths, logic, colour, geometry and texture nodes follow MaterialX's definitions. The
@@ -315,7 +316,8 @@ that ships them, and without one such a material falls back (see Magenta fallbac
 - **Textures:** an `image` or `tiledimage` node reads a `natron://` live texture as it reads a
   file, and pointing it at another source re-renders the material.
 - **Height to normal:** `heighttonormal` is computed by forward differences over shifted copies of
-  the UV-driven part of the height, one texel apart. The step is read from the image header, and is
+  the UV-driven part of the height, one texel apart, in place of MaterialX's Sobel filter, so a
+  translated one carries an approximation note on its `in`. The step is read from the image header, and is
   1/2048 for a live, UDIM or unreadable image. The height must come from UVs, so a height built
   from position, from noise with no UV input or from a primvar that is not UV cannot be translated.
   It costs up to three times the height's texture reads. On indirect diffuse and glossy bounces

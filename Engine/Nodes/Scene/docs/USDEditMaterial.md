@@ -81,10 +81,17 @@ is never changed.
 
 Check Renderer picks a renderer, and the node marks, with a warning whose text
 is the reason, each shader its Output cannot be translated for: MaterialX nodes
-whose nodedef the renderer's backend does not support, and placeholders. A Group
-holding a marked shader shows a summary of them, and the panel shows the count.
-Marks follow every edit, and None clears them. The check never changes what the
-node authors.
+whose nodedef the renderer's backend does not support, placeholders, and nodes
+read by a node that cannot take them, such as a Cycles Height To Normal read by
+anything but a Normal Map. A Group holding a marked shader shows a summary of
+them, and the panel shows the count. Marks follow every edit, and None clears
+them. The check never changes what the node authors.
+
+The check judges shaders by type and connections, not by their values, so it can
+differ from the render: a shader behind a mix or weight of 0, which the
+translation drops, is still marked, and a MoonRay Height To Normal whose height
+does not come from UVs is not. A shader read only across a Group's edge is not
+checked against its reader.
 
 ## Rebuilding a BSDF material as OpenPBR for MoonRay
 

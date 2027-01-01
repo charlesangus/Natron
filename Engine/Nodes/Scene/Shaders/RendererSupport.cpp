@@ -39,6 +39,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxTranslator.h"
@@ -77,6 +80,62 @@ findUnsupportedNodes(const NetworkBuilder& builder,
     return findUnsupportedNodes(builder.getNestedResultUpstreamNodes(), backend);
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+struct Reader {
+    // Empty for a builder's result, which stands for a terminal.
+    std::string nodeDef;
+    std::string input;
+};
+
+// The readers among nodes of each node they read. Only MaterialX nodes and results are kept: a
+// Group or a connector passes the value on to readers this cannot see.
+std::map<const Node*, std::vector<Reader>>
+readersAmong(const std::vector<NodePtr>& nodes)
+{
+    std::map<const Node*, std::vector<Reader>> readers;
+
+    for (const NodePtr& node : nodes) {
+        const EffectInstance* effect = node->getEffectInstance().get();
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(effect);
+        if (!network) {
+            continue;
+        }
+        Reader reader;
+        if (const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(effect)) {
+            reader.nodeDef = mtlx->getShaderId();
+        } else if (!network->layout().builderResult) {
+            continue;
+        }
+        const std::vector<std::string> ports = network->getPorts();
+        for (int i = 0; i < (int)ports.size(); ++i) {
+            const NodePtr upstream = networkInputOf(*node, i);
+            if (upstream) {
+                reader.input = ports[i];
+                readers[upstream.get()].push_back(reader);
+            }
+        }
+    }
+
+    return readers;
+}
+
+// The rule the translator applies to a node whose mapping names its readers.
+bool
+readByOthers(const MtlxNodeMapping& mapping,
+             const std::vector<Reader>& readers)
+{
+    for (const Reader& reader : readers) {
+        if ((mapping.readers.count(reader.nodeDef) == 0) || (!mapping.readerInput.empty() && (reader.input != mapping.readerInput))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 std::vector<UnsupportedNode>
 findUnsupportedNodes(const std::vector<NodePtr>& nodes,
                      const MtlxBackend& backend)
@@ -84,6 +143,7 @@ findUnsupportedNodes(const std::vector<NodePtr>& nodes,
     std::vector<UnsupportedNode> found;
     const MtlxLibrary& library = MtlxLibrary::standard();
     const MtlxTranslator translator(backend, library);
+    const std::map<const Node*, std::vector<Reader>> readers = readersAmong(nodes);
 
     for (const NodePtr& node : nodes) {
         const EffectInstance* effect = node->getEffectInstance().get();
@@ -100,6 +160,13 @@ findUnsupportedNodes(const std::vector<NodePtr>& nodes,
 
             if (!support.supported) {
                 entry.reason = support.reason.empty() ? nodeDefName : support.reason;
+                found.push_back(entry);
+                continue;
+            }
+            const MtlxNodeMapping* mapping = backend.mapping(nodeDefName);
+            const std::map<const Node*, std::vector<Reader>>::const_iterator read = readers.find(node.get());
+            if (mapping && !mapping->readers.empty() && (read != readers.end()) && readByOthers(*mapping, read->second)) {
+                entry.reason = mapping->readerError.empty() ? std::string("nothing that reads it translates") : mapping->readerError;
                 found.push_back(entry);
             }
         }

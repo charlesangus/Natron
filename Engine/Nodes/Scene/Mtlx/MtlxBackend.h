@@ -234,6 +234,9 @@ struct MtlxInputMapping {
  * node whose native form exists only as part of its reader's. Read by any other node, or by a
  * terminal, the node makes the material untranslatable with readerError as the reason. When
  * readerInput is not empty, a reader may read it only through that input.
+ *
+ * condition, when not empty, states what else the node needs to translate, which its expansion
+ * checks and the translator does not, so that the condition can be listed beside the readers.
  **/
 struct MtlxNodeMapping {
     std::string target;
@@ -241,6 +244,7 @@ struct MtlxNodeMapping {
     std::set<std::string> readers;
     std::string readerError;
     std::string readerInput;
+    std::string condition;
     std::map<std::string, MtlxInputMapping> inputs;
     std::map<std::string, std::string> outputs;
     std::map<std::string, MtlxParameter> constants;

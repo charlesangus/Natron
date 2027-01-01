@@ -1516,6 +1516,12 @@ TEST(MtlxCyclesFidelity, BumpIsScaledByTheMeasuredUvUnitLikeMaterialX)
     const MtlxNode* unit = sourceOf(translation, *distance, "value2");
     ASSERT_TRUE(unit != nullptr);
     EXPECT_EQ("multiply_add", stringParameterOf(*unit, "math_type"));
+
+    bool noted = false;
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        noted = noted || (approximation.nodeDef == "ND_bump_vector3" && approximation.input == "height");
+    }
+    EXPECT_TRUE(noted);
 }
 
 TEST(MtlxCyclesFidelity, BumpSharesTheUvUnitProbeWithAHeightToNormalPairing)

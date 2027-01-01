@@ -757,6 +757,8 @@ public:
             _du = kDefaultHeightStep;
             _dv = kDefaultHeightStep;
         }
+        // Forward differences over one step stand in for MaterialX's Sobel filter.
+        _e.approximate("in");
 
         const MtlxConnection centre = height->second;
         const MtlxConnection alongU = copy(centre, 0);
@@ -1276,6 +1278,7 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
             mapping.target = name;
             mapping.expand = [classes](MtlxExpansion& e) { return expandTransformMatrixVector2M3(e, classes); };
         } else if (name == "ND_heighttonormal_vector3") {
+            mapping.condition = kMtlxMoonRayHeightFromUVs;
             mapping.expand = [classes](MtlxExpansion& e) { return expandHeightToNormal(e, classes); };
         } else if (category == "normalmap") {
             mapping.target = "ND_normalmap_vector2";

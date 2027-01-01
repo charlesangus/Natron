@@ -684,6 +684,11 @@ expandBump(MtlxExpansion& e)
             e.approximate(input);
         }
     }
+    // The Bump node differences the height its own way rather than by MaterialX's Sobel filter,
+    // the same slope the heighttonormal pairing notes on its normalmap's in.
+    if (!isConstant(height) && !(isConstant(scale) && scale.constant[0] == 0.f)) {
+        e.approximate("height");
+    }
     const Value bumped = normal.valid && normal.connected ? normal : Value();
     static const char kStandardUv[] = "standard_uv_map";
     MtlxConnection uvConnection;

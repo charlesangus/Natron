@@ -252,15 +252,16 @@ readerRestricted(const MtlxBackend& backend,
     ConditionalList restricted;
     for (const std::string& name : supported) {
         const MtlxNodeMapping* mapping = backend.mapping(name);
-        if (mapping && !mapping->readers.empty()) {
+        if (mapping && (!mapping->readers.empty() || !mapping->condition.empty())) {
+            restricted[name].condition = mapping->condition;
             restricted[name].readBy = mapping->readers;
         }
     }
     return restricted;
 }
 
-// Every nodedef the backend restricts to readers needs an entry naming those readers, and every
-// entry must translate, so an entry can be neither dropped nor left stale.
+// Every nodedef the backend restricts to readers or to a condition needs an entry naming those
+// readers, and every entry must translate, so an entry can be neither dropped nor left stale.
 std::vector<std::string>
 compareConditional(const ConditionalList& known,
                    const ConditionalList& restricted,
@@ -271,7 +272,9 @@ compareConditional(const ConditionalList& known,
     for (const auto& entry : restricted) {
         const auto listed = known.find(entry.first);
         if (listed == known.end()) {
-            failures.push_back("nodedef " + entry.first + " translates only when read by a listed nodedef and is not in the conditional list");
+            failures.push_back("nodedef " + entry.first + " translates only "
+                               + (entry.second.readBy.empty() ? "under a condition (" + entry.second.condition + ")" : std::string("when read by a listed nodedef"))
+                               + " and is not in the conditional list");
         } else if (listed->second.readBy != entry.second.readBy) {
             failures.push_back("nodedef " + entry.first + " is listed as read by other nodedefs than the backend maps");
         }
@@ -281,7 +284,7 @@ compareConditional(const ConditionalList& known,
             failures.push_back("nodedef " + entry.first + " is in the conditional list but does not translate");
         } else if (entry.second.condition.empty()) {
             failures.push_back("nodedef " + entry.first + " is in the conditional list without a condition");
-        } else if (!entry.second.readBy.empty() && restricted.count(entry.first) == 0) {
+        } else if (!entry.second.readBy.empty() && (restricted.count(entry.first) == 0 || restricted.at(entry.first).readBy.empty())) {
             failures.push_back("nodedef " + entry.first + " is in the conditional list with readers but the backend does not restrict it");
         }
     }
@@ -371,11 +374,6 @@ checkBackend(const MtlxBackend& backend,
     std::vector<std::string> failures = compare(known, actual);
     const std::vector<std::string> conditionFailures = compareConditional(conditional, readerRestricted(backend, supported), supported);
     failures.insert(failures.end(), conditionFailures.begin(), conditionFailures.end());
-    // MoonRay's mapping carries no reader restriction for this nodedef, so only the list can say it
-    // translates conditionally.
-    if (backend.context() == kMtlxMoonRayContext && conditional.count("ND_heighttonormal_vector3") == 0) {
-        failures.push_back("nodedef ND_heighttonormal_vector3 translates only from a height that comes from UVs and is not in the conditional list");
-    }
     EXPECT_TRUE(failures.empty()) << "backend " << backend.context() << " (" << list << "):\n"
                                   << join(failures) << listFix(known, actual);
 }

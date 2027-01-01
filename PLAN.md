@@ -1001,7 +1001,7 @@ future core work has solid ground to build on.
 | M924 | Dicing Camera Motion Samples | doing | - | natron-executor-4 | E19 | F57 |  | [M924-dicing-camera-motion-samples.md](PLAN/MILESTONES/M924-dicing-camera-motion-samples.md) |
 | M925 | UDIM Files In Every Delegate | todo | M426 |  | E9 | F56 |  | [M925-udim-files-in-every-delegate.md](PLAN/MILESTONES/M925-udim-files-in-every-delegate.md) |
 | M926 | Geometry Display Review Follow-ups | todo | - |  | E9 |  |  | [M926-geometry-display-review-follow-ups.md](PLAN/MILESTONES/M926-geometry-display-review-follow-ups.md) |
-| M927 | Asynchronous Viewer Hover Picks | todo | - |  | E9 | F59 |  | [M927-asynchronous-viewer-hover-picks.md](PLAN/MILESTONES/M927-asynchronous-viewer-hover-picks.md) |
+| M927 | Asynchronous Viewer Hover Picks | doing | - | natron-executor-2 | E9 | F59 |  | [M927-asynchronous-viewer-hover-picks.md](PLAN/MILESTONES/M927-asynchronous-viewer-hover-picks.md) |
 | M928 | ~~Pyro Guides After Undo~~ | cancelled | - |  | E22 |  |  | [M928-pyro-guides-after-undo.md](PLAN/MILESTONES/M928-pyro-guides-after-undo.md) |
 | M929 | ~~Pyro Volume Material Shadows~~ | cancelled | M893 | natron-executor-8 | E22 | F35 |  | [M929-pyro-volume-material-shadows.md](PLAN/MILESTONES/M929-pyro-volume-material-shadows.md) |
 | M930 | Viewer Purpose Defaults | done | - | natron-executor-2 | E9 | F59 |  | [M930-viewer-purpose-defaults.md](PLAN/MILESTONES/M930-viewer-purpose-defaults.md) |

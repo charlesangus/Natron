@@ -24,3 +24,4 @@ Acceptance sketch:
 ## Decisions
 
 - 2026-12-16 — (user) Asynchronous hover picks are their own milestone, separate from M363 - Geometry Display Extras.
+- 2026-12-31 — (user) Start now despite the overlap with M679 - Viewer Budget Orbit Performance in the pick path (`pickMustWait`, `SceneViewportRenderer::pick`, `Gui/SceneHover.h`): whichever of the two finishes second rebases and resolves the conflicts.

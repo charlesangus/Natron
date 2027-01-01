@@ -345,6 +345,16 @@ public:
     void applyBudget(const Budget& budget);
     void clearBudget() { applyBudget(Budget()); }
 
+    // Where the last applyBudget() spent its time, in milliseconds.
+    struct BudgetApplyTimes {
+        double resolve = 0.;
+        double masks = 0.;
+        double diff = 0.;
+        double send = 0.;
+        std::size_t dirtied = 0;
+    };
+    const BudgetApplyTimes& getBudgetApplyTimes() const { return _budgetApplyTimes; }
+
     /**
      * @brief While on, a gprim the input adds reaches Hydra invisible, held until
      * releaseBudgetHolds() covers it: the budget in place was solved before it came, and would
@@ -619,6 +629,7 @@ private:
     std::unordered_map<PXR_NS::SdfPath, std::vector<bool>, PXR_NS::SdfPath::Hash> _budgetMasks;
     std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtIntArray, PXR_NS::SdfPath::Hash> _budgetFaces;
     std::size_t _budgetMaskedCount = 0;
+    BudgetApplyTimes _budgetApplyTimes;
     // By instancer, the mask withMask() last composed and the authored one it composed it over.
     // Storm asks for an instancer's prim many times a sync, and composing a mask of tens of
     // millions each time would cost seconds. Hydra's sync threads fill it at once.

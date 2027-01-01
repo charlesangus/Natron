@@ -692,3 +692,42 @@ TEST(SceneViewBudget, ACancelledSolveIsInvalidAndLeavesTheCacheToTheNextSolve)
     expectSameResult(next, Budget::solve(units, cameraAt(kEye), settings, Budget::Result()), "after a cancel");
     EXPECT_EQ(cache.evaluated() + cache.reused(), 20000u);
 }
+
+TEST(SceneViewBudget, OfEqualUnitsOverTheLimitAloneTheFirstIsNamed)
+{
+    const std::vector<Budget::Unit> units {
+        gprim("/Near", GfVec3f(0, 0, 0), 100),
+        instancer("/A", { GfVec3f(0, 0, -10) }, 1000),
+        instancer("/B", { GfVec3f(0, 0, -10) }, 1000),
+    };
+
+    const Budget::Result result = Budget::solve(units, cameraAt(kEye), limitOf(500), Budget::Result());
+    EXPECT_EQ(result.aloneOverLimit, SdfPath("/A"));
+    EXPECT_TRUE(result.aloneOverLimitIsInstance);
+    EXPECT_EQ(result.aloneOverLimitInstance, 0u);
+
+    const std::vector<Budget::Unit> reversed { units[0], units[2], units[1] };
+    const Budget::Result other = Budget::solve(reversed, cameraAt(kEye), limitOf(500), Budget::Result());
+    EXPECT_EQ(other.aloneOverLimit, SdfPath("/B"));
+}
+
+TEST(SceneViewBudget, ASolveCancelledAfterACameraMoveLeavesTheCacheToTheNextSolve)
+{
+    const std::vector<Budget::Unit> units = crowd(200, 300);
+    const Budget::Settings settings = limitOf(1500000);
+    Budget::Cache cache;
+    const Budget::Result first = Budget::solve(units, cameraAt(kEye), settings, Budget::Result(), &cache);
+    ASSERT_TRUE(first.valid);
+
+    const GfVec3d moved(0.5, 0, 9);
+    std::atomic<int> asked { 0 };
+    const Budget::Result cancelled = Budget::solve(units, cameraAt(moved), settings, first, &cache, [&asked]() {
+        return ++asked > 2;
+    });
+    EXPECT_FALSE(cancelled.valid);
+
+    const Budget::Result next = Budget::solve(units, cameraAt(moved), settings, first, &cache);
+    expectSameResult(next, Budget::solve(units, cameraAt(moved), settings, first), "after a cancel");
+    const Budget::Result back = Budget::solve(units, cameraAt(kEye), settings, next, &cache);
+    expectSameResult(back, Budget::solve(units, cameraAt(kEye), settings, next), "back");
+}

@@ -461,93 +461,118 @@ struct Evaluated {
     Tally tally;
 };
 
-// Works out the instancer's instances' distances and decisions; false once halted.
-template <typename Halted>
-bool
-evaluate(const SceneViewBudget::Unit& unit,
-         const Frustum& frustum,
-         const SceneViewBudget::Camera& camera,
-         const SceneViewBudget::Settings& settings,
-         double fraction,
-         bool hadPrevious,
-         const SceneViewBudget::InstancerResult* was,
-         double underDistance,
-         Halted&& halted,
-         Evaluated* evaluated)
+// An instancer being evaluated: what its chunks share, and what each adds up.
+struct Evaluation {
+    const SceneViewBudget::Unit* unit = nullptr;
+    bool hadPrevious = false;
+    const SceneViewBudget::InstancerResult* was = nullptr;
+    double underDistance = std::numeric_limits<double>::infinity();
+    Evaluated* evaluated = nullptr;
+    U64 seed = 0;
+    SceneViewBudget::Instances::Spheres spheres;
+    std::vector<Tally> tallies;
+    std::vector<std::size_t> culledOf;
+    std::vector<std::size_t> fractionedOf;
+};
+
+void
+startEvaluation(Evaluation* evaluation)
 {
-    const SceneViewBudget::Instances& instances = *unit.instances;
+    const SceneViewBudget::Instances& instances = *evaluation->unit->instances;
     const std::size_t size = instances.size();
+    Evaluated* evaluated = evaluation->evaluated;
     InstancerWork& at = evaluated->at;
 
-    evaluated->instances = unit.instances;
-    evaluated->hadPrevious = hadPrevious;
+    evaluated->instances = evaluation->unit->instances;
+    evaluated->hadPrevious = evaluation->hadPrevious;
     at.instances = &instances;
     at.distance.assign(size, 0.f);
     at.flags.assign(size, 0);
-    const U64 seed = SceneViewBudget::pathSeed(unit.path);
-    const SceneViewBudget::Instances::Spheres spheres = instances.prototypeSpheres();
+    evaluation->seed = SceneViewBudget::pathSeed(evaluation->unit->path);
+    evaluation->spheres = instances.prototypeSpheres();
     const std::size_t chunks = chunksOf(size);
-    std::vector<Tally> tallies(chunks);
-    std::vector<std::size_t> culledOf(chunks, 0);
-    std::vector<std::size_t> fractionedOf(chunks, 0);
-    forEachChunk(chunks, [&](std::size_t chunk) {
-        if (halted()) {
-            return;
-        }
-        Tally& tally = tallies[chunk];
-        tally.underDistance = underDistance;
-        const std::size_t end = (std::min)(size, (chunk + 1) * kChunk);
-        for (std::size_t index = chunk * kChunk; index < end; ++index) {
-            if (!instances.draws(index)) {
-                continue;
-            }
-            Sphere sphere;
-            instances.instanceSphere(spheres, index, &sphere.centre, &sphere.radius);
-            const double distance = distanceTo(camera.eye, sphere);
-            at.distance[index] = float(distance);
-            at.flags[index] = eFlagDrawn;
-            if (beyond(distance, settings.cullDistance, hadPrevious, was && bitAt(was->culled, index, false))) {
-                at.flags[index] = withFlag(at.flags[index], eFlagCulled, true);
-                ++culledOf[chunk];
-                continue;
-            }
-            if (!SceneViewBudget::keeps(seed, index, fraction) && beyond(distance, settings.fractionDistance, hadPrevious, was && !bitAt(was->kept, index, true))) {
-                at.flags[index] = withFlag(at.flags[index], eFlagFractioned, true);
-                ++fractionedOf[chunk];
-                continue;
-            }
-            const U64 faces = instances.prototypes[instances.protoIndices[index]].faces;
-            const double counted = double(at.distance[index]);
-            if (!frustum.meets(sphere) && !settings.countWholeScene) {
-                tally.outside += faces;
-                tally.outsideFarthest = (std::max)(tally.outsideFarthest, counted);
-                at.flags[index] = withFlag(at.flags[index], eFlagOutside, true);
-                continue;
-            }
-            tally.counted += faces;
-            tally.farthest = (std::max)(tally.farthest, counted);
-            if (!(at.distance[index] >= underDistance)) {
-                tally.underPrevious += faces;
-            }
-            at.flags[index] = withFlag(at.flags[index], eFlagCounted, true);
-            if ((faces > settings.limit) && (distance < tally.alone)) {
-                tally.alone = distance;
-                tally.aloneIndex = index;
-            }
-        }
-    });
-    if (halted()) {
-        return false;
-    }
-    Tally& tally = evaluated->tally;
-    tally = Tally();
+    evaluation->tallies.assign(chunks, Tally());
+    evaluation->culledOf.assign(chunks, 0);
+    evaluation->fractionedOf.assign(chunks, 0);
+}
+
+// Works out the distances and decisions of one chunk of the instancer's instances.
+void
+evaluateChunk(Evaluation& evaluation,
+              std::size_t chunk,
+              const Frustum& frustum,
+              const SceneViewBudget::Camera& camera,
+              const SceneViewBudget::Settings& settings,
+              double fraction)
+{
+    const SceneViewBudget::Instances& instances = *evaluation.unit->instances;
+    const std::size_t size = instances.size();
+    InstancerWork& at = evaluation.evaluated->at;
+    const SceneViewBudget::InstancerResult* was = evaluation.was;
+    const bool hadPrevious = evaluation.hadPrevious;
+    const double underDistance = evaluation.underDistance;
+    Tally& tally = evaluation.tallies[chunk];
+
     tally.underDistance = underDistance;
+    const std::size_t end = (std::min)(size, (chunk + 1) * kChunk);
+    for (std::size_t index = chunk * kChunk; index < end; ++index) {
+        if (!instances.draws(index)) {
+            continue;
+        }
+        Sphere sphere;
+        instances.instanceSphere(evaluation.spheres, index, &sphere.centre, &sphere.radius);
+        const double distance = distanceTo(camera.eye, sphere);
+        at.distance[index] = float(distance);
+        at.flags[index] = eFlagDrawn;
+        if (beyond(distance, settings.cullDistance, hadPrevious, was && bitAt(was->culled, index, false))) {
+            at.flags[index] = withFlag(at.flags[index], eFlagCulled, true);
+            ++evaluation.culledOf[chunk];
+            continue;
+        }
+        if (!SceneViewBudget::keeps(evaluation.seed, index, fraction) && beyond(distance, settings.fractionDistance, hadPrevious, was && !bitAt(was->kept, index, true))) {
+            at.flags[index] = withFlag(at.flags[index], eFlagFractioned, true);
+            ++evaluation.fractionedOf[chunk];
+            continue;
+        }
+        const U64 faces = instances.prototypes[instances.protoIndices[index]].faces;
+        const double counted = double(at.distance[index]);
+        if (!frustum.meets(sphere) && !settings.countWholeScene) {
+            tally.outside += faces;
+            tally.outsideFarthest = (std::max)(tally.outsideFarthest, counted);
+            at.flags[index] = withFlag(at.flags[index], eFlagOutside, true);
+            continue;
+        }
+        tally.counted += faces;
+        tally.farthest = (std::max)(tally.farthest, counted);
+        if (!(at.distance[index] >= underDistance)) {
+            tally.underPrevious += faces;
+        }
+        at.flags[index] = withFlag(at.flags[index], eFlagCounted, true);
+        if ((faces > settings.limit) && (distance < tally.alone)) {
+            tally.alone = distance;
+            tally.aloneIndex = index;
+        }
+    }
+}
+
+// Adds the chunks up, in index order, and records the culled and kept bits.
+void
+finishEvaluation(Evaluation& evaluation)
+{
+    Evaluated* evaluated = evaluation.evaluated;
+    const InstancerWork& at = evaluated->at;
+    const std::size_t size = at.flags.size();
+    const std::size_t chunks = evaluation.tallies.size();
+    Tally& tally = evaluated->tally;
+
+    tally = Tally();
+    tally.underDistance = evaluation.underDistance;
     SceneViewBudget::InstancerResult& record = evaluated->record;
     record = SceneViewBudget::InstancerResult();
     for (std::size_t chunk = 0; chunk < chunks; ++chunk) {
-        tally.add(tallies[chunk]);
-        record.culledCount += culledOf[chunk];
-        record.fractionedCount += fractionedOf[chunk];
+        tally.add(evaluation.tallies[chunk]);
+        record.culledCount += evaluation.culledOf[chunk];
+        record.fractionedCount += evaluation.fractionedOf[chunk];
     }
     if (record.culledCount != 0) {
         record.culled.assign(size, false);
@@ -567,9 +592,39 @@ evaluate(const SceneViewBudget::Unit& unit,
             }
         });
     }
+}
+
+// Evaluates the instancers at once: one instancer alone rarely has the chunks to fill the
+// threads, and a scene may hold hundreds of them. False once halted.
+template <typename Halted>
+bool
+evaluateAll(std::vector<Evaluation>& evaluations,
+            const Frustum& frustum,
+            const SceneViewBudget::Camera& camera,
+            const SceneViewBudget::Settings& settings,
+            double fraction,
+            Halted&& halted)
+{
+    forEachChunk(evaluations.size(), [&](std::size_t at) { startEvaluation(&evaluations[at]); });
+    std::vector<std::pair<std::size_t, std::size_t>> chunks;
+    for (std::size_t at = 0; at < evaluations.size(); ++at) {
+        for (std::size_t chunk = 0; chunk < evaluations[at].tallies.size(); ++chunk) {
+            chunks.emplace_back(at, chunk);
+        }
+    }
+    forEachChunk(chunks.size(), [&](std::size_t at) {
+        if (halted()) {
+            return;
+        }
+        evaluateChunk(evaluations[chunks[at].first], chunks[at].second, frustum, camera, settings, fraction);
+    });
+    if (halted()) {
+        return false;
+    }
+    forEachChunk(evaluations.size(), [&](std::size_t at) { finishEvaluation(evaluations[at]); });
 
     return true;
-} // evaluate
+}
 
 // The counted faces nearer than distance, for an instancer evaluated against another.
 U64
@@ -834,6 +889,8 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
         cached->reused = 0;
     }
     std::vector<Evaluated> evaluations;
+    // Per slot: whether its instancer is evaluated by this solve rather than reused.
+    std::vector<bool> fresh;
     Work work;
     // Whatever stops the solve, what was evaluated stays for the next one.
     const auto keep = [&]() {
@@ -841,6 +898,10 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
             return;
         }
         for (std::size_t slot = 0; slot < work.instancers.size(); ++slot) {
+            // A halted evaluation may have left its chunks half done.
+            if (fresh[slot] && stopped.load()) {
+                continue;
+            }
             Evaluated& evaluated = evaluations[slot];
             evaluated.at = std::move(work.instancers[slot].at);
             cached->instancers[units[work.instancers[slot].unit].path] = std::move(evaluated);
@@ -877,6 +938,16 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
         return true;
     };
 
+    // A unit over the limit alone, the nearest of which the result names.
+    struct Alone {
+        std::size_t unit;
+        double distance;
+        std::size_t instance;
+        bool isInstance;
+    };
+    std::vector<Alone> alones;
+    std::vector<Evaluation> pending;
+    std::vector<std::size_t> pendingSlots;
     std::unordered_set<SdfPath, SdfPath::Hash> exemptNativeInstances;
     for (const Unit& unit : units) {
         if (unit.exempt && !unit.nativeInstance.IsEmpty()) {
@@ -925,10 +996,8 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
             }
             if (count(entry.distance, entry.faces, frustum.meets(sphere))) {
                 entry.flags = withFlag(entry.flags, eFlagCounted, true);
-                if ((entry.faces > settings.limit) && (distance < total.alone)) {
-                    total.alone = distance;
-                    result.aloneOverLimit = unit.path;
-                    result.aloneOverLimitIsInstance = false;
+                if (entry.faces > settings.limit) {
+                    alones.push_back(Alone { unitIndex, distance, 0, false });
                 }
             } else {
                 entry.flags = withFlag(entry.flags, eFlagOutside, true);
@@ -960,41 +1029,71 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
             }
             before.erase(last);
         }
-        if (!reuse && !evaluate(unit, frustum, camera, settings, fraction, hadPrevious, was, previous.demoteDistance, halted, &evaluated)) {
-            break;
-        }
         if (cached) {
             (reuse ? cached->reused : cached->evaluated) += unit.instances->size();
         }
-        const Tally& tally = evaluated.tally;
-        total.counted += tally.counted;
-        total.farthest = (std::max)(total.farthest, tally.farthest);
-        total.underPrevious += tally.underPrevious;
-        total.outside += tally.outside;
-        total.outsideFarthest = (std::max)(total.outsideFarthest, tally.outsideFarthest);
-        if (tally.alone < total.alone) {
-            total.alone = tally.alone;
-            result.aloneOverLimit = unit.path;
-            result.aloneOverLimitInstance = tally.aloneIndex;
-            result.aloneOverLimitIsInstance = true;
-        }
-        const InstancerResult& record = evaluated.record;
-        result.culledCount += record.culledCount;
-        if (record.culledCount || record.fractionedCount) {
-            result.instancers[unit.path] = record;
-        }
         Slot slot;
         slot.unit = unitIndex;
-        slot.at = std::move(evaluated.at);
         slot.previous = any;
+        if (reuse) {
+            slot.at = std::move(evaluated.at);
+        } else {
+            Evaluation evaluation;
+            evaluation.unit = &unit;
+            evaluation.hadPrevious = hadPrevious;
+            evaluation.was = was;
+            evaluation.underDistance = previous.demoteDistance;
+            pending.push_back(std::move(evaluation));
+            pendingSlots.push_back(work.instancers.size());
+        }
         work.instancers.push_back(std::move(slot));
         evaluations.push_back(std::move(evaluated));
+        fresh.push_back(!reuse);
+    }
+    for (std::size_t at = 0; at < pending.size(); ++at) {
+        pending[at].evaluated = &evaluations[pendingSlots[at]];
+    }
+    if (!halted()) {
+        (void)evaluateAll(pending, frustum, camera, settings, fraction, halted);
     }
     if (halted()) {
         keep();
 
         return Result();
     }
+    for (std::size_t slot = 0; slot < work.instancers.size(); ++slot) {
+        Slot& at = work.instancers[slot];
+        Evaluated& evaluated = evaluations[slot];
+        if (fresh[slot]) {
+            at.at = std::move(evaluated.at);
+        }
+        const Unit& unit = units[at.unit];
+        const Tally& tally = evaluated.tally;
+        total.counted += tally.counted;
+        total.farthest = (std::max)(total.farthest, tally.farthest);
+        total.underPrevious += tally.underPrevious;
+        total.outside += tally.outside;
+        total.outsideFarthest = (std::max)(total.outsideFarthest, tally.outsideFarthest);
+        if (tally.alone < std::numeric_limits<double>::infinity()) {
+            alones.push_back(Alone { at.unit, tally.alone, tally.aloneIndex, true });
+        }
+        const InstancerResult& record = evaluated.record;
+        result.culledCount += record.culledCount;
+        if (record.culledCount || record.fractionedCount) {
+            result.instancers[unit.path] = record;
+        }
+    }
+    // In unit order, the first of equals staying, whichever kind each is.
+    std::stable_sort(alones.begin(), alones.end(), [](const Alone& a, const Alone& b) { return a.unit < b.unit; });
+    for (const Alone& alone : alones) {
+        if (alone.distance < total.alone) {
+            total.alone = alone.distance;
+            result.aloneOverLimit = units[alone.unit].path;
+            result.aloneOverLimitInstance = alone.instance;
+            result.aloneOverLimitIsInstance = alone.isInstance;
+        }
+    }
+
     result.counted = total.counted;
     const std::vector<Slice> slices = slicesOf(work);
 

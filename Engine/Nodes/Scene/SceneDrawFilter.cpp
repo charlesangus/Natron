@@ -33,6 +33,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <unordered_map>
@@ -2177,26 +2178,48 @@ SceneDrawFilter::budgetFrom(const SceneViewBudget::Result& result,
     const auto bitAt = [](const std::vector<bool>& bits, std::size_t index, bool fallback) {
         return (index < bits.size()) ? bits[index] : fallback;
     };
+    // Every instancer's chunks at once: an instancer alone rarely has the chunks to fill the
+    // threads, and a scene may hold hundreds of them.
+    struct Off {
+        const SdfPath* path;
+        const SceneViewBudget::InstancerResult* record;
+        std::vector<bool> bits;
+        std::atomic<bool> any { false };
+    };
+    std::vector<std::unique_ptr<Off>> offs;
+    std::vector<std::pair<std::size_t, std::size_t>> chunks;
     for (const auto& entry : result.instancers) {
         const SceneViewBudget::InstancerResult& record = entry.second;
         const std::size_t size = (std::max)({ record.demoted.size(), record.culled.size(), record.kept.size() });
-        std::vector<bool> off(size, false);
-        std::atomic<bool> any(false);
-        forBitChunks(size, [&](std::size_t begin, std::size_t end) {
-            bool some = false;
-            for (std::size_t index = begin; index < end; ++index) {
-                const bool bit = bitAt(record.demoted, index, false) || bitAt(record.culled, index, false) || !bitAt(record.kept, index, true);
-                if (bit) {
-                    off[index] = true;
-                    some = true;
-                }
+        std::unique_ptr<Off> off(new Off());
+        off->path = &entry.first;
+        off->record = &record;
+        off->bits.assign(size, false);
+        for (std::size_t begin = 0; begin < size; begin += kBitChunk) {
+            chunks.emplace_back(offs.size(), begin);
+        }
+        offs.push_back(std::move(off));
+    }
+    SceneViewBudget::forEachAtOnce(chunks.size(), [&](std::size_t at) {
+        Off& off = *offs[chunks[at].first];
+        const SceneViewBudget::InstancerResult& record = *off.record;
+        const std::size_t begin = chunks[at].second;
+        const std::size_t end = (std::min)(off.bits.size(), begin + kBitChunk);
+        bool some = false;
+        for (std::size_t index = begin; index < end; ++index) {
+            const bool bit = bitAt(record.demoted, index, false) || bitAt(record.culled, index, false) || !bitAt(record.kept, index, true);
+            if (bit) {
+                off.bits[index] = true;
+                some = true;
             }
-            if (some) {
-                any.store(true, std::memory_order_relaxed);
-            }
-        });
-        if (any.load()) {
-            budget.instances.emplace(entry.first, std::move(off));
+        }
+        if (some) {
+            off.any.store(true, std::memory_order_relaxed);
+        }
+    });
+    for (const std::unique_ptr<Off>& off : offs) {
+        if (off->any.load()) {
+            budget.instances.emplace(*off->path, std::move(off->bits));
         }
     }
     if (result.keptFaceFraction.empty()) {
@@ -2314,6 +2337,13 @@ SceneDrawFilter::applyBudget(const Budget& budget)
     if (!_budgetBound || (budget.empty() && !hasBudgetLayer())) {
         return;
     }
+    _budgetApplyTimes = BudgetApplyTimes();
+    std::chrono::steady_clock::time_point phaseStart = std::chrono::steady_clock::now();
+    const auto phaseEnded = [&phaseStart](double* ms) {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        *ms = std::chrono::duration<double, std::milli>(now - phaseStart).count();
+        phaseStart = now;
+    };
     const auto drawn = [this](const SdfPath& path) {
         const auto node = _nodes.find(path);
 
@@ -2367,6 +2397,7 @@ SceneDrawFilter::applyBudget(const Budget& budget)
     }
     resolved.clear();
     resolved.shrink_to_fit();
+    phaseEnded(&_budgetApplyTimes.resolve);
     for (const auto& entry : budget.instances) {
         std::pair<SdfPath, std::size_t> instance;
         const SdfPath drawnAt = prototypePathOf(entry.first, &instance);
@@ -2399,6 +2430,7 @@ SceneDrawFilter::applyBudget(const Budget& budget)
         }
     }
 
+    phaseEnded(&_budgetApplyTimes.masks);
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
     HdSceneIndexObserver::AddedPrimEntries added;
     HdSceneIndexObserver::RemovedPrimEntries removed;
@@ -2483,6 +2515,8 @@ SceneDrawFilter::applyBudget(const Budget& budget)
     _budgetMasks.swap(masks);
     _budgetFaces.swap(faces);
     _budgetMaskedCount = maskedCount;
+    phaseEnded(&_budgetApplyTimes.diff);
+    _budgetApplyTimes.dirtied = dirtied.size();
 
     if (!removed.empty()) {
         _SendPrimsRemoved(removed);
@@ -2495,6 +2529,7 @@ SceneDrawFilter::applyBudget(const Budget& budget)
         const std::size_t end = (std::min)(begin + dirtiedBatch, dirtied.size());
         _SendPrimsDirtied(HdSceneIndexObserver::DirtiedPrimEntries(dirtied.begin() + begin, dirtied.begin() + end));
     }
+    phaseEnded(&_budgetApplyTimes.send);
 } // SceneDrawFilter::applyBudget
 
 const SceneDrawFilter::Node*

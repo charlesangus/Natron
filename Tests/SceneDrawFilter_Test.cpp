@@ -1797,6 +1797,42 @@ TEST_F(SceneDrawFilterTest, AResultTurnsDemotedCulledAndFractionedOutInstancesOf
     EXPECT_TRUE(SceneDrawFilter::budgetFrom(SceneViewBudget::Result(), std::vector<SceneViewBudget::Unit>()).empty());
 }
 
+TEST_F(SceneDrawFilterTest, AResultOfManyInstancersTurnsOffEachOnesInstancesAlone)
+{
+    SceneViewBudget::Result result;
+    result.valid = true;
+    const std::size_t large = 70000;
+    SceneViewBudget::InstancerResult& wide = result.instancers[SdfPath("/World/wide")];
+    wide.demoted.assign(large, false);
+    wide.demoted[3] = true;
+    wide.demoted[large - 1] = true;
+    SceneViewBudget::InstancerResult& kept = result.instancers[SdfPath("/World/kept")];
+    kept.kept.assign(10, true);
+    for (int at = 0; at < 50; ++at) {
+        SceneViewBudget::InstancerResult& small = result.instancers[SdfPath("/World/s" + std::to_string(at))];
+        small.culled.assign(5, false);
+        small.culled[std::size_t(at % 5)] = true;
+    }
+
+    const SceneDrawFilter::Budget budget = SceneDrawFilter::budgetFrom(result, std::vector<SceneViewBudget::Unit>());
+
+    EXPECT_EQ(51u, budget.instances.size());
+    EXPECT_EQ(0u, budget.instances.count(SdfPath("/World/kept")));
+    ASSERT_EQ(1u, budget.instances.count(SdfPath("/World/wide")));
+    const std::vector<bool>& off = budget.instances.at(SdfPath("/World/wide"));
+    ASSERT_EQ(large, off.size());
+    EXPECT_EQ(2, std::count(off.begin(), off.end(), true));
+    EXPECT_TRUE(off[3]);
+    EXPECT_TRUE(off[large - 1]);
+    for (int at = 0; at < 50; ++at) {
+        std::vector<bool> expected(5, false);
+        expected[std::size_t(at % 5)] = true;
+        const SdfPath path("/World/s" + std::to_string(at));
+        ASSERT_EQ(1u, budget.instances.count(path)) << at;
+        EXPECT_EQ(expected, budget.instances.at(path)) << at;
+    }
+}
+
 TEST_F(SceneDrawFilterTest, AFractionedMeshOmitsItsHashedFacesThroughAnInvisibleSubset)
 {
     filter->setBudgetBound(true);

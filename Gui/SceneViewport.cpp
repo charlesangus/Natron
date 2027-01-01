@@ -1196,6 +1196,103 @@ const char* const kBudgetBoxFragmentShader = "#version 330 core\n"
                                              "in float shade;\n"
                                              "out vec4 colour;\n"
                                              "void main() { colour = vec4(tint * shade, 1.0); }\n";
+// The line passes from one point per row: the view cull and the dot test then run once per box
+// rather than on each of its 24 edge vertices.
+const char* const kBudgetBoxPointVertexShader = "#version 330 core\n"
+                                                "layout(location = 1) in vec3 row0;\n"
+                                                "layout(location = 2) in vec3 row1;\n"
+                                                "layout(location = 3) in vec3 row2;\n"
+                                                "layout(location = 4) in vec3 row3;\n"
+                                                "out vec3 row0v;\n"
+                                                "out vec3 row1v;\n"
+                                                "out vec3 row2v;\n"
+                                                "out vec3 row3v;\n"
+                                                "void main() {\n"
+                                                "    row0v = row0;\n"
+                                                "    row1v = row1;\n"
+                                                "    row2v = row2;\n"
+                                                "    row3v = row3;\n"
+                                                "    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n"
+                                                "}\n";
+const char* const kBudgetBoxLineGeometryShader = "#version 330 core\n"
+                                                 "layout(points) in;\n"
+                                                 "layout(line_strip, max_vertices = 16) out;\n"
+                                                 "uniform mat4 viewProjection;\n"
+                                                 "uniform int drawPass;\n"
+                                                 "uniform vec2 markerScale;\n"
+                                                 "uniform vec2 viewPixels;\n"
+                                                 "in vec3 row0v[];\n"
+                                                 "in vec3 row1v[];\n"
+                                                 "in vec3 row2v[];\n"
+                                                 "in vec3 row3v[];\n"
+                                                 "out float shade;\n"
+                                                 "const float kDotPixels = 1.5;\n"
+                                                 "const vec2 kArms[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));\n"
+                                                 "void line(vec4 from, vec4 to) {\n"
+                                                 "    gl_Position = from;\n"
+                                                 "    EmitVertex();\n"
+                                                 "    gl_Position = to;\n"
+                                                 "    EmitVertex();\n"
+                                                 "    EndPrimitive();\n"
+                                                 "}\n"
+                                                 "void main() {\n"
+                                                 "    vec3 row0 = row0v[0];\n"
+                                                 "    vec3 row1 = row1v[0];\n"
+                                                 "    vec3 row2 = row2v[0];\n"
+                                                 "    vec3 row3 = row3v[0];\n"
+                                                 "    bool point = (row0 == vec3(0.0)) && (row1 == vec3(0.0)) && (row2 == vec3(0.0));\n"
+                                                 "    bool marker = point || (drawPass == 3);\n"
+                                                 "    shade = 1.0;\n"
+                                                 "    if (!point && (drawPass == 2)) {\n"
+                                                 "        return;\n"
+                                                 "    }\n"
+                                                 "    vec4 origin = viewProjection * vec4(row3, 1.0);\n"
+                                                 "    vec4 axis0 = viewProjection * vec4(row0, 0.0);\n"
+                                                 "    vec4 axis1 = viewProjection * vec4(row1, 0.0);\n"
+                                                 "    vec4 axis2 = viewProjection * vec4(row2, 0.0);\n"
+                                                 "    vec4 middle = origin + 0.5 * (axis0 + axis1 + axis2);\n"
+                                                 "    vec4 reach = marker ? vec4(0.0) : 0.5 * (abs(axis0) + abs(axis1) + abs(axis2));\n"
+                                                 "    vec2 arms = marker ? markerScale * middle.w : vec2(0.0);\n"
+                                                 "    if ((middle.w + reach.w <= 0.0) || any(greaterThan(abs(middle.xy) - middle.ww, reach.xy + reach.ww + arms))) {\n"
+                                                 "        return;\n"
+                                                 "    }\n"
+                                                 "    if (marker) {\n"
+                                                 "        line(middle + vec4(kArms[0] * arms, 0.0, 0.0), middle + vec4(kArms[1] * arms, 0.0, 0.0));\n"
+                                                 "        line(middle + vec4(kArms[2] * arms, 0.0, 0.0), middle + vec4(kArms[3] * arms, 0.0, 0.0));\n"
+                                                 "        return;\n"
+                                                 "    }\n"
+                                                 "    float nearest = middle.w - reach.w;\n"
+                                                 "    if (nearest > 0.0) {\n"
+                                                 "        vec2 span = (reach.xy + abs(middle.xy) * reach.w / middle.w) / nearest * viewPixels;\n"
+                                                 "        if (all(lessThan(span, vec2(kDotPixels)))) {\n"
+                                                 "            vec2 pixel = vec2(middle.w / viewPixels.x, 0.0);\n"
+                                                 "            line(middle - vec4(pixel, 0.0, 0.0), middle + vec4(pixel, 0.0, 0.0));\n"
+                                                 "            return;\n"
+                                                 "        }\n"
+                                                 "    }\n"
+                                                 "    vec4 c000 = origin;\n"
+                                                 "    vec4 c100 = origin + axis0;\n"
+                                                 "    vec4 c010 = origin + axis1;\n"
+                                                 "    vec4 c110 = c100 + axis1;\n"
+                                                 "    vec4 c001 = origin + axis2;\n"
+                                                 "    vec4 c101 = c100 + axis2;\n"
+                                                 "    vec4 c011 = c010 + axis2;\n"
+                                                 "    vec4 c111 = c110 + axis2;\n"
+                                                 "    gl_Position = c000; EmitVertex();\n"
+                                                 "    gl_Position = c100; EmitVertex();\n"
+                                                 "    gl_Position = c110; EmitVertex();\n"
+                                                 "    gl_Position = c010; EmitVertex();\n"
+                                                 "    gl_Position = c000; EmitVertex();\n"
+                                                 "    gl_Position = c001; EmitVertex();\n"
+                                                 "    gl_Position = c101; EmitVertex();\n"
+                                                 "    gl_Position = c111; EmitVertex();\n"
+                                                 "    gl_Position = c011; EmitVertex();\n"
+                                                 "    gl_Position = c001; EmitVertex();\n"
+                                                 "    EndPrimitive();\n"
+                                                 "    line(c100, c101);\n"
+                                                 "    line(c110, c111);\n"
+                                                 "    line(c010, c011);\n"
+                                                 "}\n";
 // kBudgetBoxVertexShader without its view cull and dots, for NATRON_BUDGET_BOX_SHADER_CULL=0.
 const char* const kBudgetBoxVertexShaderUnculled = "#version 330 core\n"
                                                    "uniform mat4 viewProjection;\n"
@@ -1383,7 +1480,8 @@ public:
         GLuint _second = 0;
     };
 
-    // On the render thread with the frame's context current, before the frame's first span.
+    // With the frame's context current, before the frame's first span: each context's finished
+    // spans are only read on that context.
     void frameStarting()
     {
         if (available() && !gpuTimerEager()) {
@@ -2188,6 +2286,9 @@ struct SceneViewportRenderer::Implementation {
     SceneViewportRenderer::BudgetStats budgetStats;
     std::atomic<unsigned long long> frameCameraSerial { 0 };
     GLuint budgetBoxProgram = 0;
+    // Zero where geometry shaders fail to build: the line passes then draw instanced.
+    GLuint budgetBoxLineProgram = 0;
+    GLuint budgetBoxPointVao = 0;
     // Edges, faces and marker arms.
     GLuint budgetBoxVaos[3] = { 0, 0, 0 };
     GLuint budgetBoxShapes[3] = { 0, 0, 0 };
@@ -7068,6 +7169,14 @@ struct SceneViewportRenderer::Implementation {
                     const Span span(this, "budgetApply");
                     filter->applyBudget(budget ? budget->filter : SceneDrawFilter::Budget());
                 }
+                if (profiling) {
+                    const SceneDrawFilter::BudgetApplyTimes& times = filter->getBudgetApplyTimes();
+                    noteSpan("budgetApplyResolve", times.resolve);
+                    noteSpan("budgetApplyMasks", times.masks);
+                    noteSpan("budgetApplyDiff", times.diff);
+                    noteSpan("budgetApplySend", times.send);
+                    SceneDrawTiming::noteProfileSpan("count_budgetApplyDirtied", double(times.dirtied));
+                }
                 setAppliedBudget(budget);
                 ++budgetApplies;
                 changed = true;
@@ -7367,6 +7476,36 @@ struct SceneViewportRenderer::Implementation {
         markersDrawn = int(boxBuffers.markerInstances);
     } // drawBoxes
 
+    static GLuint linkBudgetBoxLineProgram()
+    {
+        const GLuint vertex = glCreateShader(GL_VERTEX_SHADER);
+        const GLuint geometry = glCreateShader(GL_GEOMETRY_SHADER);
+        const GLuint fragment = glCreateShader(GL_FRAGMENT_SHADER);
+        glShaderSource(vertex, 1, &kBudgetBoxPointVertexShader, nullptr);
+        glShaderSource(geometry, 1, &kBudgetBoxLineGeometryShader, nullptr);
+        glShaderSource(fragment, 1, &kBudgetBoxFragmentShader, nullptr);
+        glCompileShader(vertex);
+        glCompileShader(geometry);
+        glCompileShader(fragment);
+        const GLuint program = glCreateProgram();
+        glAttachShader(program, vertex);
+        glAttachShader(program, geometry);
+        glAttachShader(program, fragment);
+        glLinkProgram(program);
+        glDeleteShader(vertex);
+        glDeleteShader(geometry);
+        glDeleteShader(fragment);
+        GLint linked = GL_FALSE;
+        glGetProgramiv(program, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            glDeleteProgram(program);
+
+            return 0;
+        }
+
+        return program;
+    }
+
     bool ensureBudgetBoxesProgram()
     {
         if (budgetBoxProgram) {
@@ -7393,6 +7532,9 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         budgetBoxProgram = program;
+        if (budgetBoxShaderCull()) {
+            budgetBoxLineProgram = linkBudgetBoxLineProgram();
+        }
         const GLfloat* shapes[3] = { kBoxEdges, kBoxFaces, kMarkerArms };
         const GLsizeiptr sizes[3] = { sizeof(kBoxEdges), sizeof(kBoxFaces), sizeof(kMarkerArms) };
         glGenVertexArrays(3, budgetBoxVaos);
@@ -7409,6 +7551,14 @@ struct SceneViewportRenderer::Implementation {
             for (GLuint attribute = 1; attribute <= 4; ++attribute) {
                 glEnableVertexAttribArray(attribute);
                 glVertexAttribDivisor(attribute, 1);
+            }
+        }
+        if (budgetBoxLineProgram) {
+            glGenVertexArrays(1, &budgetBoxPointVao);
+            glBindVertexArray(budgetBoxPointVao);
+            glBindBuffer(GL_ARRAY_BUFFER, budgetBoxRows[0]);
+            for (GLuint attribute = 1; attribute <= 4; ++attribute) {
+                glEnableVertexAttribArray(attribute);
             }
         }
         glBindVertexArray(0);
@@ -7630,30 +7780,41 @@ struct SceneViewportRenderer::Implementation {
                 }
             }
             const GfMatrix4f viewProjection(frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix());
-            glUseProgram(budgetBoxProgram);
-            glUniformMatrix4fv(glGetUniformLocation(budgetBoxProgram, "viewProjection"), 1, GL_FALSE, viewProjection.GetArray());
-            glUniform3fv(glGetUniformLocation(budgetBoxProgram, "tint"), 1, kBudgetBoxTint);
-            glUniform2f(glGetUniformLocation(budgetBoxProgram, "markerScale"), 2.f * kMarkerPixels / float(width), 2.f * kMarkerPixels / float(height));
-            if (budgetBoxShaderCull()) {
-                glUniform2f(glGetUniformLocation(budgetBoxProgram, "viewPixels"), float(width), float(height));
+            for (const GLuint program : { budgetBoxProgram, budgetBoxLineProgram }) {
+                if (!program) {
+                    continue;
+                }
+                glUseProgram(program);
+                glUniformMatrix4fv(glGetUniformLocation(program, "viewProjection"), 1, GL_FALSE, viewProjection.GetArray());
+                glUniform3fv(glGetUniformLocation(program, "tint"), 1, kBudgetBoxTint);
+                glUniform2f(glGetUniformLocation(program, "markerScale"), 2.f * kMarkerPixels / float(width), 2.f * kMarkerPixels / float(height));
+                if (budgetBoxShaderCull()) {
+                    glUniform2f(glGetUniformLocation(program, "viewPixels"), float(width), float(height));
+                }
             }
-            const GLint passAt = glGetUniformLocation(budgetBoxProgram, "drawPass");
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
             glDisable(GL_BLEND);
             glDisable(GL_CULL_FACE);
             glLineWidth(1.f);
             const auto drawRows = [&](GLuint buffer, std::size_t count, int pass, int shape) {
-                glUniform1i(passAt, pass);
+                const bool points = budgetBoxLineProgram && (shape != 1);
+                const GLuint program = points ? budgetBoxLineProgram : budgetBoxProgram;
+                glUseProgram(program);
+                glUniform1i(glGetUniformLocation(program, "drawPass"), pass);
                 glDepthMask((pass == 1) ? GL_TRUE : GL_FALSE);
-                glBindVertexArray(budgetBoxVaos[shape]);
+                glBindVertexArray(points ? budgetBoxPointVao : budgetBoxVaos[shape]);
                 glBindBuffer(GL_ARRAY_BUFFER, buffer);
                 for (GLuint attribute = 1; attribute <= 4; ++attribute) {
                     const std::size_t offset = (attribute - 1) * 3 * sizeof(GLfloat);
                     glVertexAttribPointer(attribute, 3, GL_FLOAT, GL_FALSE, kBudgetBoxRowFloats * sizeof(GLfloat), reinterpret_cast<const void*>(offset));
                 }
-                const GLenum primitive = (shape == 1) ? GL_TRIANGLES : GL_LINES;
-                glDrawArraysInstanced(primitive, 0, (shape == 2) ? 4 : ((shape == 1) ? 36 : 24), GLsizei(count));
+                if (points) {
+                    glDrawArrays(GL_POINTS, 0, GLsizei(count));
+                } else {
+                    const GLenum primitive = (shape == 1) ? GL_TRIANGLES : GL_LINES;
+                    glDrawArraysInstanced(primitive, 0, (shape == 2) ? 4 : ((shape == 1) ? 36 : 24), GLsizei(count));
+                }
                 rowsDrawn += count;
             };
             const auto drawRanges = [&](const SceneDrawBoxes::BudgetBoxSet& set, GLuint buffer, unsigned long long* gprimsShown) {
@@ -7787,6 +7948,12 @@ struct SceneViewportRenderer::Implementation {
     {
         if (budgetBoxProgram) {
             glDeleteProgram(budgetBoxProgram);
+            if (budgetBoxLineProgram) {
+                glDeleteProgram(budgetBoxLineProgram);
+                glDeleteVertexArrays(1, &budgetBoxPointVao);
+                budgetBoxLineProgram = 0;
+                budgetBoxPointVao = 0;
+            }
             glDeleteVertexArrays(3, budgetBoxVaos);
             glDeleteBuffers(3, budgetBoxShapes);
             glDeleteBuffers(2, budgetBoxRows);
@@ -11912,6 +12079,9 @@ SceneViewportRenderer::drawOverlays(unsigned int fbo,
 
     if ((width <= 0) || (height <= 0) || !appPTR->isOpenGLLoaded()) {
         return;
+    }
+    if (GpuSpanTimer* timer = imp.gpuSpanTimer()) {
+        timer->frameStarting();
     }
     bool readable = false;
     {
@@ -24690,7 +24860,7 @@ SceneViewport::publishBudget()
 
     if (cameraSerial != _imp->seenFrameCamera) {
         _imp->seenFrameCamera = cameraSerial;
-        // The camera rests once it has missed a few of the frames it moved at, so a fast drag
+        // The camera rests once it has missed two of the frames it moved at, so a fast drag
         // solves soon after it stops and wheel steps far apart still read as one move.
         const int kIdleMinMs = 60;
         const int kIdleMaxMs = 250;
@@ -24703,7 +24873,7 @@ SceneViewport::publishBudget()
             _imp->cameraFrameClock.start();
         }
         if (_imp->cameraFrameGapMs > 0.) {
-            _imp->cameraIdleTimer->setInterval(std::clamp(int(std::ceil(3. * _imp->cameraFrameGapMs)), kIdleMinMs, kIdleMaxMs));
+            _imp->cameraIdleTimer->setInterval(std::clamp(int(std::ceil(2. * _imp->cameraFrameGapMs)), kIdleMinMs, kIdleMaxMs));
         }
         if (on) {
             _imp->cameraIdleTimer->start();

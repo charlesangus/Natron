@@ -269,7 +269,10 @@ USDEmissiveMaterial::renderScene(const SceneRenderActionArgs& args,
         warnings.push_back(tr("The UDIM tiles declared by the image on the Emissive input are ignored, and it is read as a single texture: %1.")
                                .arg(QString::fromStdString(udimError)));
     }
+    std::unique_lock<std::recursive_mutex> warningLock;
     if (connected) {
+        // Held until the message is set or cleared, so a store warning posted after this read is not cleared by it.
+        warningLock = LiveTextureStore::instance().lockWarnings();
         for (const std::string& warning : SceneNodeAuthoring::getLiveTextureWarnings(live, args.time)) {
             warnings.push_back(QString::fromStdString(warning));
         }

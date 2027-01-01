@@ -246,7 +246,8 @@ LiveTextureSource recordLiveTexture(const SceneLayerEdit& edit,
  * store's reason it could not be rendered, a UDIM set's failed tiles showing magenta, the tiles
  * above what USD reads and the frames without tiles. time is held to the source's frames, as its
  * URIs are. A consumer's LiveTextureStore::prepare() warns once, and an
- * evaluation clears its messages, so the consumer repeats these.
+ * evaluation clears its messages, so the consumer repeats these, holding
+ * LiveTextureStore::lockWarnings() from this call until its message is set or cleared.
  **/
 std::vector<std::string> getLiveTextureWarnings(const LiveTextureSource& source,
                                                 double time);

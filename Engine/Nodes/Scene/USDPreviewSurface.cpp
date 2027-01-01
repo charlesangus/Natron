@@ -1062,7 +1062,10 @@ USDPreviewSurface::renderScene(const SceneRenderActionArgs& args,
                                    .arg(QString::fromStdString(texturePath)));
         }
     }
-    // Repeated here because a consumer's prepare() warns once, and this clears messages.
+    // Repeated here because a consumer's prepare() warns once, and this clears messages. The lock
+    // is held until the message is set or cleared, so a store warning posted after this read is
+    // not cleared by it.
+    const std::unique_lock<std::recursive_mutex> warningLock = LiveTextureStore::instance().lockWarnings();
     for (const LiveTextureSource& source : liveTextures) {
         if (source.nodeName.empty()) {
             continue;

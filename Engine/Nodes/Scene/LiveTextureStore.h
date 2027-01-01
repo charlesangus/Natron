@@ -490,6 +490,15 @@ public:
     std::vector<int> getFailedTiles(const std::string& uri) const;
 
     /**
+     * @brief Held by a consumer from reading its live textures' failures to setting or clearing
+     * its message from them. prepare() and exportToSharedMemory() record a failure before they warn
+     * of it and warn under this lock, so a consumer that read no failure cannot clear a warning
+     * posted after its read, and one that reads after the warning finds its failure. Recursive, as
+     * a message change on the main thread may evaluate a consumer there.
+     **/
+    std::unique_lock<std::recursive_mutex> lockWarnings() const;
+
+    /**
      * @brief How many times prepare() has rendered each tile, by tile number; 0 stands for a
      * texture that is not a UDIM tile. Tiles reused from an earlier URI or already stored count
      * nothing.
@@ -641,6 +650,10 @@ private:
     void setFailureLocked(const std::string& uri,
                           const std::string& failure,
                           const std::vector<int>& tiles = std::vector<int>());
+    // Adds failure and tiles to what uri already records, rather than replacing it.
+    void addFailureLocked(const std::string& uri,
+                          const std::string& failure,
+                          const std::vector<int>& tiles);
     // Points entry at buffer, which holds the same image, keeping the counts of shared buffers.
     void replaceBufferLocked(std::map<std::string, Entry>::iterator entry,
                              const LiveTextureBufferConstPtr& buffer);
@@ -731,6 +744,8 @@ private:
                               const Rewritten& rewritten);
     // Held while rewriteFrozen() writes.
     mutable std::mutex _rewriteMutex;
+    // See lockWarnings(); taken before _mutex, never while holding it.
+    mutable std::recursive_mutex _warningMutex;
 };
 
 NATRON_NAMESPACE_EXIT

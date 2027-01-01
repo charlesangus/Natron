@@ -6774,7 +6774,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     ///_imp->effect->clearPluginMemoryChunks();
     clearLastRenderedImage();
 
-    if (parentCol && !beingDestroyed) {
+    // A node destroyed without a prior delete, as a graph op or a script does, must still give up
+    // its group's slot unless the group is going too.
+    if (parentCol && (!beingDestroyed || destroyLeavesGraphRunning())) {
         parentCol->notifyNodeDeactivated( shared_from_this() );
     }
 

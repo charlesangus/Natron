@@ -476,7 +476,7 @@ future core work has solid ground to build on.
 | M477 | Lens Cross-Section Panel | done | M292, M473, M474, M476 | natron-executor-4 | E24 | F13 | | [M477-lens-cross-section-panel.md](PLAN/MILESTONES/M477-lens-cross-section-panel.md) |
 | M478 | Cinema And Vintage Lens Prescriptions | done | M462, M463 | natron-executor-networked-1 | E24 | F13 |  | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
 | M294 | ZDefocus Engine Revisit | done | M291, M292, M293, M473, M474, M475, M476 | natron-executor-6 | E24 | F13 | | [M294-zdefocus-engine-revisit.md](PLAN/MILESTONES/M294-zdefocus-engine-revisit.md) |
-| M479 | Lens Bokeh Parity Audit | doing | M292, M294, M473, M474, M475, M476, M477, M478 | natron-executor-6 | E24 | F13 | | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
+| M479 | Lens Bokeh Parity Audit | done | M292, M294, M473, M474, M475, M476, M477, M478 | natron-executor-6 | E24 | F13 | | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
 | M295 | Native DeepDefocus | todo | M294 |  | E8 | | | [M295-native-deepdefocus.md](PLAN/MILESTONES/M295-native-deepdefocus.md) |
 | M462 | Shared Optics Library | done | - | | E24 | F30 | | [M462-shared-optics-library.md](PLAN/MILESTONES/M462-shared-optics-library.md) |
 | M463 | Bundled Lens Database | done | M462 | | E24 | F30 | | [M463-bundled-lens-database.md](PLAN/MILESTONES/M463-bundled-lens-database.md) |

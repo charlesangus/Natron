@@ -707,7 +707,8 @@ USDAssignMaterial::initializeKnobs()
     primPattern->setName(kUSDAssignMaterialParamPrimPattern);
     primPattern->setHintToolTip(tr("The prims to bind the material to: a USD path expression, such as /Asset/geo/* or "
                                    "/World//*Light*, where // spans any depth and spaces join several paths. "
-                                   "Their descendants take the material too, unless their own binding is stronger."));
+                                   "Their descendants take the material too, unless their own binding is stronger. "
+                                   "A blank pattern binds nothing, and the node warns when there is a material it would have bound."));
     primPattern->setAnimationEnabled(false);
     primPattern->setPrimPathHint(KnobString::ePrimPathHintPattern);
     page->addKnob(primPattern);
@@ -1391,6 +1392,8 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 boundPaths.insert(boundPaths.end(), matches.paths.begin(), matches.paths.end());
             }
         }
+    } else if (!replacing && !isBlank(materialPath)) {
+        warnings += tr("Prim Pattern is empty: the material is bound to nothing.");
     }
     {
         std::vector<VolumeMissingGrids> boundVolumes;

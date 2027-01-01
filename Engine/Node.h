@@ -434,6 +434,14 @@ public:
     void markHashDirty();
 
     /**
+     * @brief markHashDirty() for an edit of paint tree items that leaves the node's own
+     * state alone: of its paint tree, it marks only the nodes of the items whose state differs
+     * from the last walk. Every other mark of the node, or one arriving from upstream, marks
+     * the whole paint tree.
+     **/
+    void markHashDirtyForChangedRotoItems();
+
+    /**
      * @brief Marks every node's hash dirty, for changes to state all of them fold in, such as
      * the project's render settings. Lock-free.
      **/
@@ -2967,7 +2975,8 @@ private:
      **/
     void markHashDirtyInternal(bool includeGroupContents,
                                const char* reason,
-                               const KnobI* knob);
+                               const KnobI* knob,
+                               bool changedRotoItemsOnly = false);
 
     unsigned computeRetentionReasons(bool isFrameVaryingOrAnimated, double time, ViewIdx view) const;
 

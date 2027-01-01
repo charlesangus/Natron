@@ -227,6 +227,14 @@ public:
     NodePtr getTimeOffsetNode() const;
     NodePtr getFrameHoldNode() const;
 
+    /**
+     * @brief Whether getContentHash() may have changed since the last call, by the item's own
+     * state: geometry, knobs, activation, parent layer and whatever it reads live. What the
+     * ancestor layers pass down is not covered. Each call takes in the state it compares, so it
+     * answers for the paint tree hash walk alone, which calls it under its mutex.
+     **/
+    bool takeContentHashChange();
+
     void resetNodesThreadSafety();
     void deactivateNodes();
     void activateNodes();
@@ -297,6 +305,15 @@ protected:
     void addKnob(const KnobIPtr& knob);
 
     virtual void appendLiveContentHash(ContentHasher& h) const OVERRIDE;
+
+    /**
+     * @brief Whether appendLiveContentHash() reads state no generation of the item covers, so
+     * that its hash may change with nothing of the item changing. False by default.
+     **/
+    virtual bool readsUntrackedContentState() const
+    {
+        return false;
+    }
 
 private:
     void serializeKnobs(std::list<Serialization::KnobSerialization>* knobs) const;

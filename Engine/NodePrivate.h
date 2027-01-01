@@ -479,6 +479,9 @@ public:
     std::atomic<U64> hashCleanEpoch { 0 };
     // Set while a mark of this node waits for its dependents to be marked too.
     std::atomic<bool> hashDirtyQueued { false };
+    // Set by every mark of a paint tree host but markHashDirtyForChangedRotoItems(): the next walk
+    // from the node marks its whole paint tree.
+    std::atomic<bool> paintTreeFullMarkOwed { true };
     const CacheRetentionSignalsPtr retentionSignals = std::make_shared<CacheRetentionSignals>();
     U64 hashFlushVisit = 0; //< the flush pass that last reached the node; only read and written under the flush mutex
     U64 hashFlushRootVisit = 0; //< the flush pass that last walked from the node's own mark; same locking

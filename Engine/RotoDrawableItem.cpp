@@ -707,6 +707,39 @@ RotoDrawableItem::appendLiveContentHash(ContentHasher& h) const
 }
 
 bool
+RotoDrawableItem::takeContentHashChange()
+{
+    const U64 geometry = getGeometryGeneration();
+    const U64 knobsGeneration = _imp->knobsGeneration->load(std::memory_order_acquire);
+    const RotoLayer* parent = nullptr;
+    const bool activated = getActivationAndParent(&parent);
+    const bool changed = !_imp->hashChangeTaken || (_imp->hashChangeGeometryGeneration != geometry) || (_imp->hashChangeKnobsGeneration != knobsGeneration) || (_imp->hashChangeParent != parent) || (_imp->hashChangeActivated != activated);
+
+    // Which knobs read outside themselves only changes with their content, so it is found again
+    // only after a change of the knobs.
+    if (!_imp->hashChangeTaken || (_imp->hashChangeKnobsGeneration != knobsGeneration)) {
+        bool live = false;
+        const std::list<KnobIPtr>& knobs = getKnobs();
+        for (std::list<KnobIPtr>::const_iterator it = knobs.begin(); !live && it != knobs.end(); ++it) {
+            if ((*it)->isRenderHashed()) {
+                bool hasExpression = false;
+                bool readsOutsideKnob = false;
+                (*it)->getContentHashDependencies(&hasExpression, &readsOutsideKnob);
+                live = readsOutsideKnob;
+            }
+        }
+        _imp->hashChangeLiveKnobs = live;
+    }
+    _imp->hashChangeTaken = true;
+    _imp->hashChangeGeometryGeneration = geometry;
+    _imp->hashChangeKnobsGeneration = knobsGeneration;
+    _imp->hashChangeParent = parent;
+    _imp->hashChangeActivated = activated;
+
+    return changed || _imp->hashChangeLiveKnobs || readsUntrackedContentState();
+}
+
+bool
 RotoDrawableItem::isMaskFrameInvariant() const
 {
     return isMaskFrameInvariant(getContentHash());

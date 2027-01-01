@@ -242,6 +242,15 @@ RotoItem::isDeactivatedRecursive() const
     return false;
 }
 
+bool
+RotoItem::getActivationAndParent(const RotoLayer** parent) const
+{
+    QMutexLocker l(&itemMutex);
+    *parent = _imp->parentLayer.lock().get();
+
+    return _imp->globallyActivated;
+}
+
 void
 RotoItem::setLocked_recursive(bool locked,
                               RotoItem::SelectionReasonEnum reason)
@@ -564,11 +573,12 @@ RotoItem::invalidateContentHash()
 {
     _imp->contentGeneration.fetch_add(1, std::memory_order_acq_rel);
 
-    // The context's node hashes the items, and marking it marks the paint tree's nodes too.
+    // The context's node hashes the items, and marking it marks the nodes of the paint tree items
+    // whose content changed.
     RotoCurveContextPtr context = getContext();
     NodePtr node = context ? context->getNode() : NodePtr();
     if (node) {
-        node->markHashDirty();
+        node->markHashDirtyForChangedRotoItems();
         if (GraphEditRecorder::isActive()) {
             GraphEditRecorder::onRotoChanged(node);
         }

@@ -663,6 +663,12 @@ public:
      **/
     std::list<RotoDrawableItemPtr> getCurvesByRenderOrder(bool onlyActivated = true) const;
 
+    /**
+     * @brief A digest of what the layers pass down into the content hashes of the items below
+     * them: where each layer is, whether it is activated and its transform. MT-safe.
+     **/
+    U64 getLayersInheritedContentHash() const;
+
     int getNCurves() const;
 
     /**

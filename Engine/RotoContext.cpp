@@ -260,6 +260,41 @@ RotoContext::getRotoPaintTreeNodes(NodesList* nodes) const
     }
 }
 
+void
+RotoContext::appendPaintTreeHashDependents(NodesList* nodes,
+                                           bool all)
+{
+    const U64 layers = getLayersInheritedContentHash();
+    if (!_imp->paintTreeLayersHashTaken || (_imp->paintTreeLayersHash != layers)) {
+        all = true;
+    }
+    _imp->paintTreeLayersHashTaken = true;
+    _imp->paintTreeLayersHash = layers;
+
+    const std::size_t before = nodes->size();
+    std::list<RotoDrawableItemPtr> items = getCurvesByRenderOrder(false);
+    for (std::list<RotoDrawableItemPtr>::iterator it = items.begin(); it != items.end(); ++it) {
+        // Taken for every item, so that what the next call compares with is current.
+        const bool changed = (*it)->takeContentHashChange();
+        if (!all && !changed) {
+            continue;
+        }
+        const NodePtr itemNodes[] = { (*it)->getEffectNode(), (*it)->getMergeNode(), (*it)->getTimeOffsetNode(), (*it)->getFrameHoldNode() };
+        for (const NodePtr& itemNode : itemNodes) {
+            if (itemNode) {
+                nodes->push_back(itemNode);
+            }
+        }
+    }
+    // The global Merges hold no item state: their inputs' marks reach them.
+    if (all) {
+        QMutexLocker k(&_imp->rotoContextMutex);
+        nodes->insert(nodes->end(), _imp->globalMergeNodes.begin(), _imp->globalMergeNodes.end());
+    }
+    RotoWorkCounters::add(all ? RotoWorkCounters::eCounterPaintTreeFullFanOuts : RotoWorkCounters::eCounterPaintTreeItemFanOuts);
+    RotoWorkCounters::add(RotoWorkCounters::eCounterPaintTreeNodesMarked, nodes->size() - before);
+}
+
 RotoContext::~RotoContext()
 {
 }

@@ -105,6 +105,14 @@ counterLabel(int counter)
         return "mirrors";
     case RotoWorkCounters::eCounterProxyShows:
         return "proxyShows";
+    case RotoWorkCounters::eCounterPaintTreeFullFanOuts:
+        return "fullFanOuts";
+    case RotoWorkCounters::eCounterPaintTreeItemFanOuts:
+        return "itemFanOuts";
+    case RotoWorkCounters::eCounterPaintTreeNodesMarked:
+        return "treeMarked";
+    case RotoWorkCounters::eCounterPaintTreeNodeRehashes:
+        return "treeRehashes";
     default:
         return "?";
     }
@@ -430,6 +438,7 @@ protected:
             }
             _shapes.push_back(shape);
             _items.push_back(shape);
+            readRenderedHashes();
             if (_shapes.size() % kBlock == 0) {
                 const Snapshot after = Snapshot::take();
                 printRow((int)_shapes.size(), before, after);
@@ -443,6 +452,50 @@ protected:
         }
 
         return true;
+    }
+
+    // What a render of the node reads first: the hashes of the node and of its paint tree, which
+    // is when the marks left by edits reach the tree.
+    void readRenderedHashes() const
+    {
+        (void)_node->getContentHash();
+        NodePtr bottom = _context->getRotoPaintBottomMergeNode();
+        if (bottom) {
+            (void)bottom->getContentHash();
+        }
+    }
+
+    // The content hash of every node of the paint tree items, by node.
+    std::map<const Node*, U64> itemNodeHashes() const
+    {
+        std::map<const Node*, U64> hashes;
+        std::list<RotoDrawableItemPtr> items = _context->getCurvesByRenderOrder(false);
+        for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+            const NodePtr nodes[] = { (*it)->getEffectNode(), (*it)->getMergeNode(), (*it)->getTimeOffsetNode(), (*it)->getFrameHoldNode() };
+            for (const NodePtr& node : nodes) {
+                if (node) {
+                    hashes[node.get()] = node->getContentHash();
+                }
+            }
+        }
+
+        return hashes;
+    }
+
+    // Whether any node of item has a hash other than the one in before.
+    bool itemNodesChanged(const RotoDrawableItemPtr& item,
+                          const std::map<const Node*, U64>& before) const
+    {
+        const NodePtr nodes[] = { item->getEffectNode(), item->getMergeNode(), item->getTimeOffsetNode(), item->getFrameHoldNode() };
+        bool changed = false;
+        for (const NodePtr& node : nodes) {
+            if (node) {
+                std::map<const Node*, U64>::const_iterator found = before.find(node.get());
+                changed |= (found == before.end()) || (found->second != node->getContentHash());
+            }
+        }
+
+        return changed;
     }
 
     // The last block of inserts costs at most twice the first.
@@ -500,11 +553,63 @@ TEST_F(RotoShapeCreationScalingTest, CreateIsLinear)
     expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCalls);
     expectFlatPerBlock(RotoWorkCounters::eCounterNodesConnectionRefreshes);
     expectFlatPerBlock(RotoWorkCounters::eCounterLayerItemListCopies);
+    // An insert marks and rehashes the nodes of the new shape and the few it is wired to, not
+    // those of every shape.
+    expectFlatPerBlock(RotoWorkCounters::eCounterPaintTreeNodesMarked);
+    expectFlatPerBlock(RotoWorkCounters::eCounterPaintTreeNodeRehashes);
     for (std::size_t i = 0; i < _blocks.size(); ++i) {
         EXPECT_LE(_blocks[i].values[RotoWorkCounters::eCounterNodesConnectionRefreshes], 2ull * kBlock) << "block " << i;
         EXPECT_EQ((unsigned long long)kBlock, _blocks[i].values[RotoWorkCounters::eCounterTreeRefreshes]) << "block " << i;
     }
     expectWiringMatchesFullRefresh(_context, "after the inserts");
+}
+
+// A change of one shape still reaches its own nodes and the bottom of the tree, and a change of
+// a layer reaches the nodes of every shape below it.
+TEST_F(RotoShapeCreationScalingTest, ItemChangesMarkTheirNodes)
+{
+    ASSERT_TRUE(addShapes(kBlock));
+    RotoLayerPtr layer = addLayerInBase();
+    ASSERT_NE(layer, nullptr);
+    std::vector<BezierPtr> layered;
+    for (int i = 0; i < 3; ++i) {
+        BezierPtr shape = addSquareInBase(kBlock + i);
+        ASSERT_NE(shape, nullptr);
+        layer->addItem(shape);
+        layered.push_back(shape);
+    }
+    readRenderedHashes();
+
+    NodePtr bottom = _context->getRotoPaintBottomMergeNode();
+    ASSERT_NE(bottom, nullptr);
+    std::map<const Node*, U64> before = itemNodeHashes();
+    U64 bottomBefore = bottom->getContentHash();
+    _shapes[5]->getOpacityKnob()->setValue(0.3);
+    EXPECT_NE(bottomBefore, bottom->getContentHash());
+    EXPECT_TRUE(itemNodesChanged(_shapes[5], before));
+    EXPECT_FALSE(itemNodesChanged(_shapes[4], before));
+
+    before = itemNodeHashes();
+    bottomBefore = bottom->getContentHash();
+    KnobDoublePtr translate;
+    const std::list<KnobIPtr>& layerKnobs = layer->getKnobs();
+    for (std::list<KnobIPtr>::const_iterator it = layerKnobs.begin(); !translate && it != layerKnobs.end(); ++it) {
+        translate = std::dynamic_pointer_cast<KnobDouble>(*it);
+    }
+    ASSERT_NE(translate, nullptr);
+    translate->setValue(translate->getValue() + 10.);
+    EXPECT_NE(bottomBefore, bottom->getContentHash());
+    for (std::size_t i = 0; i < layered.size(); ++i) {
+        EXPECT_TRUE(itemNodesChanged(layered[i], before)) << "shape " << i << " in the moved layer";
+    }
+
+    before = itemNodeHashes();
+    bottomBefore = bottom->getContentHash();
+    layer->setGloballyActivated(false, false);
+    EXPECT_NE(bottomBefore, bottom->getContentHash());
+    for (std::size_t i = 0; i < layered.size(); ++i) {
+        EXPECT_TRUE(itemNodesChanged(layered[i], before)) << "shape " << i << " in the deactivated layer";
+    }
 }
 
 TEST_F(RotoShapeCreationScalingTest, PreviousInHierarchyMatchesReference)

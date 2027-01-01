@@ -45,6 +45,10 @@ public:
         eCounterTransformKnobTieRefreshes,
         eCounterItemMirrors,
         eCounterProxyShows,
+        eCounterPaintTreeFullFanOuts,
+        eCounterPaintTreeItemFanOuts,
+        eCounterPaintTreeNodesMarked,
+        eCounterPaintTreeNodeRehashes,
         eCounterCount
     };
 
@@ -93,6 +97,14 @@ public:
 
     /// Item knobs shown on the node's item knobs.
     static unsigned long long proxyShows() { return get(eCounterProxyShows); }
+    /// Hash mark walks through a paint tree host that reached every node of its paint tree.
+    static unsigned long long paintTreeFullFanOuts() { return get(eCounterPaintTreeFullFanOuts); }
+    /// Hash mark walks through a paint tree host that reached only the nodes of changed items.
+    static unsigned long long paintTreeItemFanOuts() { return get(eCounterPaintTreeItemFanOuts); }
+    /// Paint tree nodes those walks reached.
+    static unsigned long long paintTreeNodesMarked() { return get(eCounterPaintTreeNodesMarked); }
+    /// Content hash recomputes of nodes made for a paint tree item.
+    static unsigned long long paintTreeNodeRehashes() { return get(eCounterPaintTreeNodeRehashes); }
 
 private:
     static std::atomic<unsigned long long>* counters()

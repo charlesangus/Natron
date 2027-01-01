@@ -708,6 +708,12 @@ public:
     virtual NodePtr getPaintTreeSource() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief incrHashAndEvaluate(true, false) for a change of the items of the node's paint
+     * tree alone: see Node::markHashDirtyForChangedRotoItems().
+     **/
+    void evaluateChangedRotoItems();
+
+    /**
      * @brief The node the bottom of the tree holding item merges over, which an Eraser stroke
      * restores: getPaintTreeSource() by default. A host whose strokes form several trees, each
      * over its own image, overrides it along with isPaintTreeRoot().
@@ -4975,6 +4981,8 @@ private:
                             bool unpublished = false);
 
     virtual void onSignificantEvaluateAboutToBeCalled(KnobI* knob) OVERRIDE FINAL;
+
+    void prepareSignificantEvaluate(KnobI* knob, bool changedRotoItemsOnly);
 
 public:
     virtual void onKnobContentChanged(const KnobI* knob) OVERRIDE FINAL;

@@ -4910,6 +4910,20 @@ EffectInstance::openImageFileKnob()
 void
 EffectInstance::onSignificantEvaluateAboutToBeCalled(KnobI* knob)
 {
+    prepareSignificantEvaluate(knob, false);
+}
+
+void
+EffectInstance::evaluateChangedRotoItems()
+{
+    prepareSignificantEvaluate(0, true);
+    evaluate(true, false);
+}
+
+void
+EffectInstance::prepareSignificantEvaluate(KnobI* knob,
+                                           bool changedRotoItemsOnly)
+{
     //We changed, abort any ongoing current render to refresh them with a newer version
     abortViewerRendersForChange();
 
@@ -4931,7 +4945,11 @@ EffectInstance::onSignificantEvaluateAboutToBeCalled(KnobI* knob)
     // Each reader recomputes what it reads, so only the nodes between this one and what is
     // looked at are rehashed. The viewers re-render through the evaluate() that follows, on the
     // main thread for an edit made on another one, and so read the hashes they need.
-    node->markHashDirty();
+    if (changedRotoItemsOnly) {
+        node->markHashDirtyForChangedRotoItems();
+    } else {
+        node->markHashDirty();
+    }
 }
 
 void

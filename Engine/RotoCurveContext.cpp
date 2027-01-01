@@ -28,6 +28,7 @@
 #include <algorithm> // min, max
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <set>
@@ -3026,6 +3027,28 @@ RotoCurveContext::getCurvesByRenderOrder(bool onlyActivated) const
     return ret;
 }
 
+U64
+RotoCurveContext::getLayersInheritedContentHash() const
+{
+    std::list<RotoLayerPtr> layers;
+    {
+        QMutexLocker l(&_imp->rotoContextMutex);
+        layers = _imp->layers;
+    }
+    ContentHasher h;
+    h.appendU64(layers.size());
+    for (std::list<RotoLayerPtr>::const_iterator it = layers.begin(); it != layers.end(); ++it) {
+        const RotoLayer* parent = nullptr;
+        const bool activated = (*it)->getActivationAndParent(&parent);
+        h.appendU64((U64)(std::uintptr_t)it->get());
+        h.appendU64((U64)(std::uintptr_t)parent);
+        h.appendBool(activated);
+        (*it)->appendTransformContentHash(h);
+    }
+
+    return h.finalize();
+}
+
 int
 RotoCurveContext::getNCurves() const
 {
@@ -3230,7 +3253,7 @@ RotoCurveContext::evaluateChange()
     if (GraphEditRecorder::isActive()) {
         GraphEditRecorder::onRotoChanged(getNode());
     }
-    getNode()->getEffectInstance()->incrHashAndEvaluate(true, false);
+    getNode()->getEffectInstance()->evaluateChangedRotoItems();
 }
 
 void

@@ -115,6 +115,7 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPaint.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/RotoWorkCounters.h"
 #include "Engine/Settings.h"
 #include "Engine/TLSHolder.h"
 #include "Engine/TemplateNode.h"
@@ -1892,7 +1893,7 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
 
     if (_imp->rotoContext) {
         NodesList paintTree;
-        _imp->rotoContext->getRotoPaintTreeNodes(&paintTree);
+        _imp->rotoContext->appendPaintTreeHashDependents(&paintTree, _imp->paintTreeFullMarkOwed.exchange(false));
         dependents->insert(dependents->end(), paintTree.begin(), paintTree.end());
     }
     // A group with a result of its own makes it from the nodes inside, which have no output
@@ -2220,10 +2221,21 @@ Node::markHashDirty()
 }
 
 void
+Node::markHashDirtyForChangedRotoItems()
+{
+    markHashDirtyInternal(false, "roto items changed", 0, true);
+}
+
+void
 Node::markHashDirtyInternal(bool includeGroupContents,
                             const char* reason,
-                            const KnobI* knob)
+                            const KnobI* knob,
+                            bool changedRotoItemsOnly)
 {
+    // Raised before the queued flag, so that a walk the flag lets this mark join sees it.
+    if (!changedRotoItemsOnly && _imp->rotoContext) {
+        _imp->paintTreeFullMarkOwed.store(true);
+    }
     // Raised before the generation moves: a walk that finds the node dirty must also see that its
     // mark is pending, or it would stop at the node and leave the dependents clean.
     const bool alreadyQueued = _imp->hashDirtyQueued.exchange(true);
@@ -2404,6 +2416,14 @@ Node::flushHashDirtyMarks()
             }
             const U64 previous = node->_imp->hashDirtyGeneration.fetch_add(1);
             traceHashMark(node.get(), "reached by a mark upstream", 0);
+            // A paint tree host dirty from an item change alone leaves the nodes of the other
+            // items clean, and its paint tree reads what is upstream through it, so the walk goes
+            // on into the whole tree.
+            if (node->_imp->rotoContext) {
+                node->_imp->paintTreeFullMarkOwed.store(true);
+
+                return true;
+            }
             const bool wasDirty = (previous != node->_imp->hashCleanGeneration.load()) || (hashEpoch().load() != node->_imp->hashCleanEpoch.load());
             // Whatever folds in a dirty node is dirty too, except below a node whose own mark is
             // still pending, so the walk stops at dirty nodes that are not pending.
@@ -2424,7 +2444,9 @@ Node::flushHashDirtyMarks()
             if (owed) {
                 node->_imp->hashFlushDeferredVisit = 0;
             }
-            if ((mark(node) || owed) && (node->_imp->hashFlushRootVisit != pass)) {
+            // A paint tree host walked from its own mark this pass may have marked only the nodes of
+            // the items whose state moved.
+            if ((mark(node) || owed) && ((node->_imp->hashFlushRootVisit != pass) || node->_imp->rotoContext)) {
                 toExpand.push_back(node);
             }
         };
@@ -2604,6 +2626,9 @@ Node::recomputeHashIfDirty(bool requireCleanInputs,
             HashComputeScope computing;
             changed = computeHashInternal(walk->projectDigest(*this, epoch), inputs, &contentHash);
         }
+        if (!_imp->paintStroke.expired()) {
+            RotoWorkCounters::add(RotoWorkCounters::eCounterPaintTreeNodeRehashes);
+        }
         // Folded over a dirty input, the hash may stand for a state the graph has left, so the
         // node stays dirty: a mark flush stops at a dirty node that is not queued, on the promise
         // that everything folding it in is dirty too, and a clean node here would keep that stale
@@ -2719,7 +2744,10 @@ Node::onKnobContentChanged(const KnobI* knob)
     if (knob && dynamic_cast<NodeGroup*>(_imp->effect.get())) {
         groupState = (knob == _imp->disableNodeKnob.lock().get()) || (knob == _imp->lifeTimeKnob.lock().get()) || (knob == _imp->enableLifeTimeKnob.lock().get());
     }
-    markHashDirtyInternal(groupState, "knob content changed", knob);
+    // No node of a paint tree folds in its host's knobs: what the items take from them is pushed
+    // into their own knobs, which marks their nodes, or read through links, which keeps the
+    // items' hashes live and their nodes marked with every change.
+    markHashDirtyInternal(groupState, "knob content changed", knob, bool(_imp->rotoContext));
 
     // Building a node sets every knob, and a knob that does not evaluate changes no image, so neither is an edit.
     if (knob && isNodeCreated() && knob->getEvaluateOnChange()) {

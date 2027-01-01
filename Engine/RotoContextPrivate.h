@@ -1206,6 +1206,14 @@ public:
     mutable U64 knobsHashGeneration = 0;
     mutable bool knobsHashValid = false;
 
+    // What takeContentHashChange() last saw, only used under the hash flush mutex.
+    bool hashChangeTaken = false;
+    U64 hashChangeGeometryGeneration = 0;
+    U64 hashChangeKnobsGeneration = 0;
+    const RotoLayer* hashChangeParent = nullptr;
+    bool hashChangeActivated = false;
+    bool hashChangeLiveKnobs = false;
+
     // isMaskFrameInvariant()'s answer for the content hash it was computed under, 0 for none.
     mutable QMutex frameInvarianceMutex;
     mutable U64 frameInvarianceHash = 0;
@@ -1902,6 +1910,11 @@ public:
     std::string treeLayerID;
     bool treeRetargeted = false;
     std::size_t retargetedGlobalMerges = 0;
+
+    // getLayersInheritedContentHash() as the last paint tree hash walk saw it, only used under
+    // the hash flush mutex.
+    bool paintTreeLayersHashTaken = false;
+    U64 paintTreeLayersHash = 0;
 
     // Main thread only. While treeRefreshScopeDepth is above zero a refresh of the paint tree
     // is only recorded, and the outermost RotoTreeRefreshScope runs it: on the drawables in

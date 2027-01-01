@@ -139,6 +139,14 @@ public:
 
     void getRotoPaintTreeNodes(NodesList* nodes) const;
 
+    /**
+     * @brief Appends the paint tree nodes whose content hash may have changed since the last
+     * call: every node when all is set or a layer changed what it passes down to the items
+     * below it, otherwise only the nodes of the items whose own state changed. Only for the hash
+     * mark walk, which calls it under its mutex.
+     **/
+    void appendPaintTreeHashDependents(NodesList* nodes, bool all);
+
     NodePtr getRotoPaintBottomMergeNode() const;
 
     /**

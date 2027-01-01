@@ -92,6 +92,11 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - The noise formula is density × max(0, 1 + amplitude × fBm) in box space; P2.T5 must match it, and it must read density from the primvars, not the material's `density` field reader.
   - Still open: the node icon (`Gui/Resources/Images/NativeNodes/USDFogBox.png`) is missing, and the guide box needs the user's OK at the first screenshot.
 
+- 2026-12-31 — P2.T1 (code 80e5223170):
+  - The vendored NanoVDB has no HDDA or Ray headers, so empty space is skipped with the tree's tile lookups, and step positions match a plain march for the GPU port.
+  - `prepare()` runs once per snapshot version on the render thread. `volumeStepRate` (default 0.25) is a new Utility setting; the one-line `HydraRenderImpl.cpp` wiring sits beside M810 - MoonRay Startup Stall Bound's edits, to be rebased as needed.
+  - Known gaps, for later tasks or the Feature review: volumes dim only colour and alpha, not the light-group, lobe, depth or ID AOVs (P4); there is no volume motion blur; every ray tests every volume placement's bounds (no BVH); shading is a fixed seam (density 1, albedo 0.8) until P2.T2.
+
 ## Phase 760.1: Volume prims and NanoVDB fields
 
 - [x] M760.P1.T1 — A volume rprim in the Utility render delegate
@@ -120,7 +125,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 
 ## Phase 760.2: CPU march
 
-- [ ] M760.P2.T1 — Fixed-step march with single scattering on the CPU
+- [x] M760.P2.T1 — Fixed-step march with single scattering on the CPU
   - files: new `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp/.h` (the integrator, free of Hydra, testable alone), `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp/.h`, `Engine/Nodes/Scene/Utility/Wavefront.cpp` (frame setup, light table ~340-411), `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h/.cpp` (the `volumeStepRate` setting, default 0.25)
   - approach: per camera ray, the surface hit's `t` is the far limit. For each volume instance in range, transform the ray into grid space, clip it to the active bounds, and walk the NanoVDB tree with HDDA so inactive regions cost nothing. Inside active regions, step at voxel size × Volume Step Rate with one jitter offset per pixel per progressive pass. Extinction is the density field × the material's density. At each step, add emission and the in-scatter from every non-dome light (isotropic phase): the light's radiance × a mesh shadow ray through the existing occlusion path (shadow links and `shadowEnable` honoured) × the volume's transmittance to the light, which is 1 in this task (P2.T3 replaces it). Stop once transmittance falls below 1e-3. Composite premultiplied colour and alpha = 1 − T over the surface behind. The headlight scatters by the same rule as for meshes, without a shadow ray. Poll the stop flag per tile row. Record the profile stage under `NATRON_UTILITY_PROFILE`.
   - verify: `NatronUtilityVolumeTest.*`: the integrator alone on a constant-density box gives alpha 1 − exp(−σ·L) within 2% on a central ray, 0 on a missing ray; a surface in front is untouched and one behind is darkened by T; a spot light behind a card with a hole lights a shaft that is brighter inside the cone than outside it and dark in the card's shadow; a render of `scene-volume.usda` darkens its side of the card as `VolumeRenderCycles.TheVolumeDarkensItsSide` checks.

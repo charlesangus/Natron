@@ -22,12 +22,12 @@ Two engine bugs, each fixed behind a test that fails first. (1) `Node::clearPers
 
 ## Phase 997.1: Message type resets with the text
 
-- [ ] M997.P1.T1 — Failing test: a cleared message reports no type
+- [x] M997.P1.T1 — Failing test: a cleared message reports no type
   - files: `Tests/PersistentMessage_Test.cpp`
   - approach: post an error with `setPersistentMessage(eMessageTypeError, ...)`, call `clearPersistentMessage(false)` (and, in separate cases, the channel-selector clears), then `getPersistentMessage(&text, &type, false)`; assert text is empty and type equals the no-message value (not error). Also check `Effect.getPersistentMessage` type via the same node if cheap.
   - verify: the test fails on current main.
   - size: M
-- [ ] M997.P1.T2 — Reset the type at every clear site
+- [x] M997.P1.T2 — Reset the type at every clear site
   - files: `Engine/Node.cpp` (the four sites above), `Engine/Project.cpp` and `Engine/EffectInstance.cpp` only if a caller needs a change
   - approach: add one private helper that clears text, type and render sequence together under `persistentMessageMutex`, and call it from each site; `changed` still means the text was non-empty. Review each caller of `getPersistentMessage` that branches on type alone.
   - verify: T1's test passes; `PersistentMessage_Test` and the Roto/Viewer message tests green.
@@ -35,15 +35,19 @@ Two engine bugs, each fixed behind a test that fails first. (1) `Node::clearPers
 
 ## Phase 997.2: Default layer plan only asks inputs for layers they have
 
-- [ ] M997.P2.T1 — Failing test: a produced layer an input lacks is not planned on that input
+- [x] M997.P2.T1 — Failing test: a produced layer an input lacks is not planned on that input
   - files: `Tests/SplineWarpFollowVectors_Test.cpp` or a new test beside `Tests/AddLayers_Test.cpp`, using `Tests/SplineWarpHostTestEffect.h`
   - approach: build a SplineWarp (or a test effect whose `addProducedPlanes` returns a layer) over a source with only colour; call `getComponentsNeededAndProduced_public` and assert the output plan lists the produced layer while the source input's plan does not. Add a second case where the source has the layer: it must still be planned.
   - verify: the first case fails on current main (if SplineWarp turns out not to be affected, say so in Decisions and use the test effect).
   - size: M
-- [ ] M997.P2.T2 — Plan produced layers only on inputs whose available layers contain them
+- [x] M997.P2.T2 — Plan produced layers only on inputs whose available layers contain them
   - files: `Engine/EffectInstance.cpp` (`getComponentsNeededDefault` ~7070-7078)
   - approach: in the final per-input loop, skip a produced plane when `findEquivalentLayer` over `upstreamAvailableLayers` finds no match. Keep behaviour for nodes that override `getInputLayersRead` or `addInputLayersNeeded`.
   - verify: T1 passes; `AddLayers_Test`, `LayerKnobsRender_Test`, `MultiplanarTestEffect` users, and the Native merge/shuffle tests green; no golden re-recorded.
   - size: L
 
 **Verification gate:** remote gate `tools/ci/remote/build.sh fast --tests` green, PR CI green. Not applicable: GUI bench (no `Gui/NodeGraph*`, `Engine/Knob*` or `Engine/NodeGroup*` change), screenshots.
+
+## Decisions
+
+- 2026-12-31 — All tasks landed as ebbb2f70e8 on milestone/m997-persistent-message-and-layer-plan-fixes. SplineWarp is affected (default plan, `addProducedPlanes` declares `SplineWarpMask`, `getInputLayersRead` false on Source), so the test uses it, not a test effect. There were five clear sites, not four (`clearPersistentMessageForPreview` too). Inputs whose `getInputLayersRead` returns true keep the old behaviour.

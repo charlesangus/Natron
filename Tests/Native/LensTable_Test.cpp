@@ -56,6 +56,7 @@ using Natron::LensTrace::LensFocusClamp;
 using Natron::LensTrace::LensFocusReach;
 using Natron::LensTrace::LensGridJob;
 using Natron::LensTrace::LensGridPoint;
+using Natron::LensTrace::LensSensorHold;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableCache;
 using Natron::LensTrace::LensTableParams;
@@ -690,6 +691,50 @@ TEST(LensTable, FilmbackOffsetInsideTheLensBuildsWithTheSensorClearOfIt)
     ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
     EXPECT_TRUE(focus.clamp.sensorInside);
     EXPECT_EQ(table->sensorZ(), focus.sensorZ);
+}
+
+TEST(LensTable, SensorInsideTheLensHoldsAtTheNearestOffsetThatTraces)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = -2. * p.focalLengthMm;
+    const LensFocusReach reach = tripletReach(lens, p);
+    std::string error;
+    LensSensorHold hold;
+    ASSERT_TRUE(LensTable::sensorHold(lens, catalogue(), p, true, &hold, &error)) << error;
+    ASSERT_TRUE(std::isfinite(hold.insideBelowMm) && std::isfinite(hold.heldMm));
+    EXPECT_GE(hold.insideBelowMm, reach.smallestOffsetMm);
+    EXPECT_GT(hold.heldMm, hold.insideBelowMm) << "just clear of the last surface the extreme entries do not trace";
+    EXPECT_LT(hold.heldMm, 0.);
+    EXPECT_GT(hold.traces, 0);
+
+    LensTableParams at = p;
+    at.filmbackOffsetMm = hold.heldMm;
+    EXPECT_TRUE(LensTable::holdProbesTraceForTests(lens, catalogue(), at, &error)) << error;
+    // The bisection ends within 2^-12 of the inside bound of the last offset that failed, and the
+    // bound itself failed, or nothing would have been bisected.
+    at.filmbackOffsetMm = std::max(hold.insideBelowMm, hold.heldMm - std::ldexp(std::fabs(hold.insideBelowMm), -11));
+    EXPECT_FALSE(LensTable::holdProbesTraceForTests(lens, catalogue(), at, &error)) << "offset " << at.filmbackOffsetMm;
+
+    LensTable::LensFocus focus;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
+    EXPECT_EQ(hold.heldMm, focus.clamp.filmbackOffsetMm);
+
+    // The cache keeps one hold for every offset and pupil term, untraced until an offset is inside.
+    LensTableCache cache(4);
+    LensSensorHold cached;
+    LensTableParams outside = p;
+    outside.filmbackOffsetMm = -1.;
+    ASSERT_TRUE(cache.sensorHold(lens, catalogue(), outside, &cached, &error)) << error;
+    EXPECT_EQ(hold.insideBelowMm, cached.insideBelowMm);
+    EXPECT_TRUE(std::isnan(cached.heldMm));
+    ASSERT_TRUE(cache.sensorHold(lens, catalogue(), p, &cached, &error)) << error;
+    EXPECT_EQ(hold.heldMm, cached.heldMm);
+    LensTableParams deeper = p;
+    deeper.filmbackOffsetMm = 2. * p.filmbackOffsetMm;
+    deeper.terms.coma = 0.5;
+    ASSERT_TRUE(cache.sensorHold(lens, catalogue(), deeper, &cached, &error)) << error;
+    EXPECT_EQ(hold.heldMm, cached.heldMm);
 }
 
 TEST(LensTable, FieldCurvatureShiftsTheOffAxisSpotOnly)

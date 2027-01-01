@@ -409,6 +409,21 @@ namespace LensTrace {
         bool clamped() const { return nearFocus || sensorInside; }
     };
 
+    // Where a build holds a sensor that a Filmback Offset puts inside the lens. The paraxial bound
+    // just clear of the last surface can still leave the nearest defocus rows' object points behind
+    // the front vertex and the field corners' rays outside the last rim, so the hold is traced.
+    struct LensSensorHold {
+        // Offsets below this put the sensor inside the lens, rim included, measured from the best
+        // focus for infinity.
+        double insideBelowMm = std::numeric_limits<double>::quiet_NaN();
+        // The offset those render at: the one nearest insideBelowMm, towards infinity, at which the
+        // first and last defocus rows trace on the axis and at the corner of the coverage. NaN when
+        // not traced.
+        double heldMm = std::numeric_limits<double>::quiet_NaN();
+        // Entries traced to find heldMm.
+        int traces = 0;
+    };
+
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
     // gpu::makeLensEntries): one task an entry, each its coarse grid over the front element, its fine
     // grid over the window whose rays reach the stop, and what the entry's kernel is made from. The
@@ -729,6 +744,24 @@ namespace LensTrace {
                                const LensTableParams& p,
                                LensFocusReach* out,
                                std::string* error);
+
+        // Where build() holds a sensor inside the lens for p's everything but its Filmback Offset,
+        // heldMm traced only when traceHeld; false with *error set when build() would fail before
+        // its sensor plane.
+        static bool sensorHold(const Optics::Prescription& lens,
+                               const Optics::GlassCatalogue& catalogue,
+                               const LensTableParams& p,
+                               bool traceHeld,
+                               LensSensorHold* out,
+                               std::string* error);
+
+        // Whether the entries the sensor's hold probes trace at p's negative Filmback Offset, taken as
+        // it is, with the probes that fail next to infinity's focus left out as the hold leaves them
+        // out. For tests.
+        static bool holdProbesTraceForTests(const Optics::Prescription& lens,
+                                            const Optics::GlassCatalogue& catalogue,
+                                            const LensTableParams& p,
+                                            std::string* error);
 
         // Kernel for a signed relative defocus u = (thin-lens radius) / (thin-lens radius at
         // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).

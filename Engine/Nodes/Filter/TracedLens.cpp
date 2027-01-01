@@ -386,6 +386,60 @@ TracedLensKnobs::focusReach(const KnobReader& reader,
     return LensTrace::LensTable::focusReach(design, catalogue, table, reach, &error);
 }
 
+namespace {
+
+// The Filmback Offset a build holds table's at when it puts the sensor inside design; false when it
+// does not.
+bool
+heldInsideOffsetMm(const Optics::Prescription& design,
+                   const Optics::GlassCatalogue& catalogue,
+                   const LensTrace::LensTableParams& table,
+                   double* heldMm)
+{
+    if (!(table.filmbackOffsetMm < 0.)) {
+        return false;
+    }
+    LensTrace::LensSensorHold hold;
+    std::string error;
+    if (!LensTrace::LensTableCache::global().sensorHold(design, catalogue, table, &hold, &error) || !(table.filmbackOffsetMm < hold.insideBelowMm)
+        || std::isnan(hold.heldMm)) {
+        return false;
+    }
+    *heldMm = hold.heldMm;
+
+    return true;
+}
+
+} // anon namespace
+
+bool
+TracedLensKnobs::sensorHeldFocusMm(const KnobReader& reader,
+                                   const LensTrace::LensTableParams& table,
+                                   double* focusDistanceMm) const
+{
+    if (!(table.filmbackOffsetMm < 0.)) {
+        return false;
+    }
+    Optics::Prescription design;
+    std::string error;
+    if (!_lensKnobs.resolve(reader, &design, &error)) {
+        return false;
+    }
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    if (catalogue.glasses().empty()) {
+        return false;
+    }
+    double held = 0.;
+    LensTrace::LensFocusReach reach;
+    if (!heldInsideOffsetMm(design, catalogue, table, &held) || !LensTrace::LensTable::focusReach(design, catalogue, table, &reach, &error)) {
+        return false;
+    }
+    *focusDistanceMm = reach.focusDistanceForOffsetMm(held, table.focalLengthMm);
+
+    return std::isfinite(*focusDistanceMm);
+}
+
 bool
 TracedLensKnobs::focusDistanceForOffset(const KnobReader& reader,
                                         const LensTrace::LensTableParams& table,
@@ -474,8 +528,18 @@ TracedLensKnobs::diagramData(const KnobReader& reader,
         return Optics::LensDiagramData();
     }
     const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
+    if (catalogue.glasses().empty()) {
+        return Optics::LensDiagramData();
+    }
+    // Focused at the held offset, which needs no hold, the diagram draws the build's sensor without
+    // tracing the hold again.
+    LensTrace::LensTableParams focused = table;
+    double held = 0.;
+    if (heldInsideOffsetMm(prescription, catalogue, table, &held)) {
+        focused.filmbackOffsetMm = held;
+    }
     LensTrace::LensTable::LensFocus focus;
-    if (catalogue.glasses().empty() || !LensTrace::LensTable::focus(prescription, catalogue, table, &focus, &error)) {
+    if (!LensTrace::LensTable::focus(prescription, catalogue, focused, &focus, &error)) {
         return Optics::LensDiagramData();
     }
     Optics::LensDiagramRequest request;

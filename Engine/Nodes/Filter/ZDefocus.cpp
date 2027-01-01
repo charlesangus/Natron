@@ -3580,6 +3580,13 @@ ZDefocus::getParams(double time,
         params.lens = LensAberrationParams();
         params.lens.coverage = coverage;
         table.fieldCoverage = coverage;
+        // A sensor held clear of the lens is held where the whole table traces, past the paraxial
+        // bound.
+        double held = 0.;
+        if (filmbackOffset && _tracedLensKnobs.sensorHeldFocusMm(reader, table, &held)) {
+            dof.focusDistanceMm = held;
+            table.focusDistanceMm = tracedFocusDistanceMm(held);
+        }
         params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
@@ -9650,6 +9657,9 @@ ZDefocus::knobChanged(KnobI* k,
 {
     if (TracedLensKnobs::affectsDiagram(k, { kZDefocusParamFStop, kZDefocusParamFocalLength, kZDefocusParamFilmFormat, kZDefocusParamFilmBackWidth, kZDefocusParamFocusMethod, kZDefocusParamFilmbackOffset, kZDefocusParamFocalPlane, kZDefocusParamDepthUnits, kZDefocusParamSceneUnit, kZDefocusParamMode })) {
         _tracedLensKnobs.requestDiagramRefresh(this);
+        // A focus the lens reaches can render as an identity, which never reaches the side inputs
+        // that take the hold's warning back; the next traced render posts it again if it still holds.
+        _lensError.set(getNode(), std::string());
     }
     KnobChoicePtr type = _kernelType.lock();
     if (type && (k == type.get())) {

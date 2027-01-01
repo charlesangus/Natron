@@ -58,6 +58,15 @@ namespace LensTrace {
                                               const Optics::GlassCatalogue& catalogue,
                                               const LensTableParams& p) const;
 
+        // As LensTable::sensorHold(), heldMm traced only when p's Filmback Offset is below
+        // insideBelowMm. Kept by everything the hold reads, which leaves out the offset asked for and
+        // the pupil terms, so that a drag of the offset traces the hold once.
+        bool sensorHold(const Optics::Prescription& lens,
+                        const Optics::GlassCatalogue& catalogue,
+                        const LensTableParams& p,
+                        LensSensorHold* out,
+                        std::string* error);
+
         // The table of a lens file, read again when its modification time or size changes.
         std::shared_ptr<const LensTable> getFile(const std::string& path,
                                                  const Optics::GlassCatalogue& catalogue,

@@ -1039,12 +1039,22 @@ Defocus::getParams(double time,
         return params;
     }
 
+    if (traced) {
+        readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &params.traced);
+        params.traced.table.fieldCoverage = params.lens.coverage;
+    }
     const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
     if (sizeFromLens) {
         DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance(reader, traced), imageWidth, kMaxSize);
         if (reader.value(_focusMethod) == kFocusMethodFilmbackOffset) {
             lensParams.useFocusDistanceMm = true;
             lensParams.focusDistanceMm = offsetFocusDistanceMm(reader, traced);
+            // A sensor held clear of the lens is held where the whole table traces, past the
+            // paraxial bound.
+            double held = 0.;
+            if (traced && _tracedLensKnobs.sensorHeldFocusMm(reader, params.traced.table, &held)) {
+                lensParams.focusDistanceMm = held;
+            }
         }
         lensParams.sizeScale = clampedKnob(reader.value(_sizeScale), 0., 10., 1.);
         const DepthOfField dof(lensParams);
@@ -1054,7 +1064,6 @@ Defocus::getParams(double time,
         params.cocAtInfinity = dof.uncappedCoc(0.);
     }
     if (traced) {
-        readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &params.traced);
         const LensTrace::LensTableParams& table = params.traced.table;
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
         const double coverage = params.lens.coverage;
@@ -2186,6 +2195,9 @@ Defocus::knobChanged(KnobI* k,
 {
     if (TracedLensKnobs::affectsDiagram(k, { kDefocusParamFStop, kDefocusParamFocalLength, kDefocusParamFilmFormat, kDefocusParamFilmBackWidth, kDefocusParamFocusMethod, kDefocusParamFilmbackOffset, kDefocusParamFocusDistance, kDefocusParamSizeFromLens })) {
         _tracedLensKnobs.requestDiagramRefresh(this);
+        // A focus the lens reaches can render as an identity, which never reaches the side inputs
+        // that take the hold's warning back; the next traced render posts it again if it still holds.
+        _lensError.set(getNode(), std::string());
     }
     KnobChoicePtr type = _kernelType.lock();
     if (type && (k == type.get())) {

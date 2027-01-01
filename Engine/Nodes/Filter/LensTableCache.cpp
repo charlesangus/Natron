@@ -262,6 +262,7 @@ namespace LensTrace {
         std::map<std::string, Entry> entries;
         std::list<std::string> fileOrder;
         std::map<std::string, LensFile> files;
+        std::map<std::string, LensSensorHold> holds;
         LensGridTracer testTracer;
         std::string testLog;
     };
@@ -289,6 +290,7 @@ namespace LensTrace {
         _s->order.clear();
         _s->files.clear();
         _s->fileOrder.clear();
+        _s->holds.clear();
     }
 
     void
@@ -448,6 +450,56 @@ namespace LensTrace {
         std::lock_guard<std::mutex> lock(slot->mutex);
 
         return slot->finished ? LensTable::withLookupTerms(slot->table, p.terms) : nullptr;
+    }
+
+    bool
+    LensTableCache::sensorHold(const Optics::Prescription& lens,
+                               const Optics::GlassCatalogue& catalogue,
+                               const LensTableParams& p,
+                               LensSensorHold* out,
+                               std::string* error)
+    {
+        // The hold traces without the pupil terms, but their colour fringes still trace in colour.
+        LensTableParams held = bakeParams(p);
+        held.colour = held.colour || held.terms.chromatic();
+        held.terms = Optics::PupilTerms();
+        held.phaseSlopes = false;
+        held.frontFootprint = false;
+        held.filmbackOffsetMm = -1.;
+        held.focusDistanceMm = 0.;
+        const std::string key = tableKey(lens, catalogue, held);
+        const double offset = p.filmbackOffsetMm;
+        LensSensorHold hold;
+        bool known = false;
+        {
+            std::lock_guard<std::mutex> lock(_s->mutex);
+            auto it = _s->holds.find(key);
+            if (it != _s->holds.end()) {
+                hold = it->second;
+                known = true;
+            }
+        }
+        if (known && (!(offset < hold.insideBelowMm) || !std::isnan(hold.heldMm))) {
+            *out = hold;
+
+            return true;
+        }
+        if (!known && !LensTable::sensorHold(lens, catalogue, held, false, &hold, error)) {
+            return false;
+        }
+        if ((offset < hold.insideBelowMm) && !LensTable::sensorHold(lens, catalogue, held, true, &hold, error)) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(_s->mutex);
+            if (_s->holds.size() >= 4 * _s->capacity) {
+                _s->holds.clear();
+            }
+            _s->holds[key] = hold;
+        }
+        *out = hold;
+
+        return true;
     }
 
     std::shared_ptr<const LensTable>

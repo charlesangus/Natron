@@ -2485,6 +2485,232 @@ namespace LensTrace {
 
     namespace {
 
+        using ObjectSampler = std::function<int(int, double, double, double, int, double, void*)>;
+
+        // Rays from the object point at signed defocus u whose chief ray (through the stop centre)
+        // images at (hx, hy) on the sensor, traced in the frame of that position's direction, for a
+        // focus S with the entrance pupil at zEP: LensTable::_sampler.
+        ObjectSampler
+        objectSampler(const Channel (&ch)[3],
+                      double zEP,
+                      double S,
+                      double focal,
+                      double frontSemi,
+                      bool aniso,
+                      const Optics::PupilTerms& terms,
+                      double fieldRadius)
+        {
+            const Channel chCopy[3] = { ch[0], ch[1], ch[2] };
+
+            return [chCopy, zEP, S, focal, frontSemi, aniso, terms, fieldRadius](int c, double u, double hx, double hy, int grid, double reach, void* outv) -> int {
+                PointRays& out = *static_cast<PointRays*>(outv);
+                Channel oc = chCopy[c];
+                const double hTarget = hy != 0. ? std::hypot(hx, hy) : hx;
+                if (hy != 0.) {
+                    oc.cosine = hx / hTarget;
+                    oc.sine = hy / hTarget;
+                }
+                if (!out.plain && !terms.neutral()) {
+                    oc.terms = terms;
+                    oc.pupil = true;
+                    oc.field = hTarget / fieldRadius;
+                    oc.index = c;
+                }
+                // Off its axes an anamorphic lens bends the chief ray out of the plane through the axis,
+                // and the bundle loses its mirror symmetry.
+                const bool symmetric = (!aniso || hx == 0. || hy == 0.) && !oddPattern(terms);
+                const double d = S / (1. - u);
+                const double zObj = zEP - d;
+                // An object point at or behind the front vertex, which a long lens's distant entrance
+                // pupil puts the nearest u rows at, sends no ray into the lens.
+                if (zObj >= 0.) {
+                    return 3;
+                }
+                // Where the last chief ray solved crosses the plane z = zEP. Far off axis the paraxial
+                // aim of a wide angle lens misses a surface, its pupil having moved with the field, while
+                // the ray through the last solved one's crossing gets through from a nearby object point.
+                double lastAimX = 0., lastX = 0.;
+                bool lastAim = false;
+                // The real chief ray's pupil crossing can run far from the paraxial pupil, and only a narrow
+                // fan of slopes from a wide object point traces at all: no start reaches it from a solver
+                // step's length away. Walking the object point out
+                // from the last solved one in shorter steps, each solve starting from the one before, keeps
+                // every start inside that fan. solveAt(t) solves the point a fraction t of the way. An object
+                // point no ray leaves would otherwise halve the step to nothing, at every halving of the
+                // caller's own step, so a walk that needs steps under kMinWalkStep has failed.
+                constexpr double kMinWalkStep = 1. / 256.;
+                const auto walkOut = [](const auto& solveAt) -> bool {
+                    double t = 0., step = 0.5;
+                    for (int k = 0; k < 32 && t < 1. && step >= kMinWalkStep; ++k) {
+                        const double tn = std::min(1., t + step);
+                        if (solveAt(tn)) {
+                            t = tn;
+                            step *= 2.;
+                        } else {
+                            step *= 0.5;
+                        }
+                    }
+
+                    return t >= 1.;
+                };
+                // Solves the object height by secant, aiming each chief ray at the stop centre by secant
+                // on its slope.
+                auto chiefAt = [&](double X, double* hImg, Vec3* front) -> bool {
+                    auto stopMm = [&](double slope, SensorHit* hit) {
+                        if (!oc.trace(Vec3 { X, 0., zObj }, normalised(Vec3 { slope, 0., 1. }), hit)) {
+                            return std::numeric_limits<double>::quiet_NaN();
+                        }
+                        return hit->stopX * oc.stopRadius;
+                    };
+                    double s0 = -X / (zEP - zObj);
+                    SensorHit hit;
+                    double f0 = stopMm(s0, &hit);
+                    // Far off axis the paraxial aim can miss a surface of a strongly distorting lens: aim
+                    // less steeply until a ray gets through.
+                    for (int h = 0; h < 12 && !std::isfinite(f0); ++h) {
+                        s0 *= 0.85;
+                        f0 = stopMm(s0, &hit);
+                    }
+                    if (!std::isfinite(f0) && lastAim) {
+                        s0 = (lastAimX - X) / (zEP - zObj);
+                        f0 = stopMm(s0, &hit);
+                    }
+                    if (!std::isfinite(f0)) {
+                        return false;
+                    }
+                    double s1 = s0 * 0.995 - 1e-6;
+                    double f1 = stopMm(s1, &hit);
+                    for (int h = 0; h < 20 && !std::isfinite(f1); ++h) {
+                        s1 = 0.5 * (s0 + s1);
+                        f1 = stopMm(s1, &hit);
+                    }
+                    for (int it = 0; it < 20 && std::isfinite(f1) && std::fabs(f1) > 1e-9; ++it) {
+                        if (f1 == f0) {
+                            break;
+                        }
+                        // A step that misses a surface is halved back towards the last good slope.
+                        double s2 = s1 - f1 * (s1 - s0) / (f1 - f0);
+                        double f2 = stopMm(s2, &hit);
+                        for (int h = 0; h < 20 && !std::isfinite(f2); ++h) {
+                            s2 = 0.5 * (s1 + s2);
+                            f2 = stopMm(s2, &hit);
+                        }
+                        s0 = s1;
+                        f0 = f1;
+                        s1 = s2;
+                        f1 = f2;
+                    }
+                    if (std::isfinite(f1)) {
+                        f1 = stopMm(s1, &hit);
+                    }
+                    if (!std::isfinite(f1)) {
+                        return false;
+                    }
+                    *hImg = hit.position.x;
+                    const Vec3 dd = normalised(Vec3 { s1, 0., 1. });
+                    const double tf = (0. - zObj) / dd.z;
+                    *front = Vec3 { X + tf * dd.x, 0., 0. };
+                    lastAimX = X + s1 * (zEP - zObj);
+                    lastX = X;
+                    lastAim = true;
+
+                    return true;
+                };
+                auto chief = [&](double X, double* hImg, Vec3* front) -> bool {
+                    if (chiefAt(X, hImg, front)) {
+                        return true;
+                    }
+                    const double X0 = lastX;
+                    const auto solveAt = [&](double t) { return chiefAt(t < 1. ? X0 + t * (X - X0) : X, hImg, front); };
+
+                    return lastAim && walkOut(solveAt);
+                };
+                double X = 0., hc = 0., Y = 0., hcY = 0.;
+                Vec3 front { 0., 0., 0. };
+                if (!symmetric || aniso) {
+                    const ChiefRay known = out.chief;
+                    ChiefRay& chiefRay = out.chief;
+                    chiefRay = ChiefRay();
+                    if (!followChiefRay(oc, zObj, zEP, frontSemi, hTarget, known, &chiefRay, &out.chiefRays)) {
+                        return 1;
+                    }
+                    X = chiefRay.objectX;
+                    Y = chiefRay.objectY;
+                    front = Vec3 { chiefRay.frontX, chiefRay.frontY, 0. };
+                    hc = chiefRay.imageX;
+                    hcY = chiefRay.imageY;
+                    // The mirrored half of a symmetric bundle's grid is exact only about the axis itself.
+                    if (symmetric) {
+                        Y = 0.;
+                        front.y = 0.;
+                        hcY = 0.;
+                    }
+                } else if (hTarget > 0.) {
+                    double X0 = hTarget * d / focal, X1 = X0 * 1.02;
+                    double h0c, h1c;
+                    Vec3 f0v, f1v;
+                    bool ok0 = chief(X0, &h0c, &f0v);
+                    // A strongly distorting lens's paraxial object height can be past where any ray from
+                    // it is aimed through: start nearer the axis, where the secant walks out from.
+                    for (int k = 0; k < 12 && !ok0; ++k) {
+                        X0 *= 0.85;
+                        ok0 = chief(X0, &h0c, &f0v);
+                    }
+                    X1 = X0 * 1.02;
+                    if (!ok0 || !chief(X1, &h1c, &f1v)) {
+                        return 1;
+                    }
+                    const double dir0 = (h1c - h0c) / (X1 - X0);
+                    for (int it = 0; it < 20 && std::fabs(h1c - hTarget) > kImageHeightToleranceMm; ++it) {
+                        if (h1c == h0c) {
+                            break;
+                        }
+                        double X2 = X1 - (h1c - hTarget) * (X1 - X0) / (h1c - h0c);
+                        double h2c;
+                        Vec3 f2v;
+                        bool ok = chief(X2, &h2c, &f2v);
+                        for (int b = 0; b < 16 && !ok; ++b) {
+                            X2 = 0.5 * (X1 + X2);
+                            ok = chief(X2, &h2c, &f2v);
+                        }
+                        if (!ok) {
+                            return 1;
+                        }
+                        X0 = X1;
+                        h0c = h1c;
+                        X1 = X2;
+                        h1c = h2c;
+                        f1v = f2v;
+                    }
+                    // Not reached, or reached past the lens's largest image height, where the image folds
+                    // back: outside what the lens can image.
+                    if (std::fabs(h1c - hTarget) > 1e-3 * std::max(1., hTarget) || (h1c - h0c) / (X1 - X0) * dir0 <= 0.) {
+                        return 1;
+                    }
+                    X = X1;
+                    hc = h1c;
+                    front = f1v;
+                } else {
+                    Vec3 fv;
+                    if (!chief(0., &hc, &fv)) {
+                        return 1;
+                    }
+                }
+                out.objX = X;
+                out.objD = d;
+                out.omega = 0.;
+                out.origin = Vec3 { X, Y, zObj };
+                out.chiefX = hc;
+                out.chiefY = hcY;
+                out.frontX = front.x;
+                out.frontY = front.y;
+                out.channel = oc;
+                out.symmetric = symmetric;
+
+                return grid > 0 ? traceWindow(out, frontSemi, grid, reach) : 0;
+            };
+        }
+
         // A build up to its sensor plane, which LensTable::focus() shares so that a lens diagram's
         // sensor is exactly the render's.
         struct FocusedBuild {
@@ -2504,6 +2730,13 @@ namespace LensTrace {
             double S = 0.;
             double zBest = 0.;
             LensFocusClamp clamp;
+            LensFocusReach reach;
+            // By a Filmback Offset: infinity's best focus, and the offset below which the sensor is
+            // inside the lens.
+            double infinityZ = 0.;
+            double insideBelowMm = std::numeric_limits<double>::quiet_NaN();
+            // Entries a hold of the sensor traced.
+            int holdTraces = 0;
         };
 
         // The lens at p's focal length, asphere setting and green wavelength, as a build focuses
@@ -2594,12 +2827,183 @@ namespace LensTrace {
             return true;
         }
 
+        // A table's defocus rows, taking every stride-th.
+        std::vector<double>
+        defocusAxis(bool virtualFocus,
+                    int stride)
+        {
+            std::vector<double> u;
+            if (virtualFocus) {
+                u = { 1.03, 1.08, 1.15, 1.25, 1.35, 1.5, 1.7, 2., 2.5, 3., 4., kVirtualFocusReach };
+            } else {
+                u = { -4., -3., -2., -1.5, -1., -0.7, -0.5, -0.35, -0.25, -0.15, -0.08, 0.08, 0.15, 0.25, 0.35, 0.5, 0.65, 0.8, 0.9, 0.97 };
+            }
+            if (stride > 1) {
+                std::vector<double> some;
+                for (size_t i = 0; i < u.size(); i += stride) {
+                    some.push_back(u[i]);
+                }
+                u.swap(some);
+            }
+
+            return u;
+        }
+
+        // The channels of f's trace with the sensor at sensorZ.
+        void
+        focusChannels(const FocusedBuild& f,
+                      double sensorZ,
+                      Channel ch[3])
+        {
+            for (int c = 0; c < 3; ++c) {
+                ch[c].system = f.shared;
+                ch[c].wavelength = f.p.colour ? c : 0;
+                ch[c].stopRadius = f.stopR;
+                ch[c].sensorZ = sensorZ;
+                ch[c].doubleGrids = f.p.doubleGrids;
+            }
+        }
+
+        // An entry of a table the sensor's hold probes: the first or last defocus row, on the axis or
+        // at the corner of the coverage. A sensor moved towards the lens loses these first: the
+        // nearest rows' object points reach the front element and the corners' rays the rim of the
+        // last surface.
+        struct HoldProbe {
+            int channel = 1;
+            bool lastRow = false;
+            bool edge = false;
+        };
+
+        // Whether every probe traces with the sensor offsetMm past infinity's best focus, as a
+        // build's entry traces: a chief ray, a grid of rays reaching the stop, a kernel fitted to them
+        // and, with spot meshes, a mesh that draws. The pupil terms are left out, since they only
+        // reshape kernels. Stops at the first probe that fails unless passed is given, which gets
+        // every probe's result.
+        bool
+        probesTrace(const FocusedBuild& f,
+                    double offsetMm,
+                    const std::vector<HoldProbe>& probes,
+                    std::vector<uint8_t>* passed,
+                    int* traces)
+        {
+            const LensTableParams& p = f.p;
+            if (passed) {
+                passed->assign(probes.size(), 0);
+            }
+            const double S = f.reach.focusDistanceForOffsetMm(offsetMm, p.focalLengthMm);
+            const double rInfMm = 0.5 * p.focalLengthMm * p.focalLengthMm / (std::max(0.1, p.fNumber) * (S - p.focalLengthMm));
+            if (!std::isfinite(S) || (S == 0.) || !std::isfinite(rInfMm) || (rInfMm == 0.)) {
+                return false;
+            }
+            Channel ch[3];
+            focusChannels(f, f.infinityZ + offsetMm, ch);
+            const ObjectSampler sampler = objectSampler(ch, f.zEP, S, p.focalLengthMm, f.frontSemi, f.aniso, Optics::PupilTerms(), std::max(1e-9, p.fieldRadiusMm));
+            const std::vector<double> u = defocusAxis(S < 0., p.defocusStride);
+            const bool fieldGrid = f.aniso || p.fieldGrid;
+            const double coverage = (std::isfinite(p.fieldCoverage) && (p.fieldCoverage > 1.)) ? std::min(p.fieldCoverage, 2.) : 1.;
+            const double edge = coverage * p.fieldRadiusMm;
+            const int meshN = (p.quality == LensTableQuality::High) ? TracedKernel::kMeshHigh : TracedKernel::kMeshDraft;
+            bool all = true;
+            for (size_t i = 0; i < probes.size() && (all || passed); ++i) {
+                const HoldProbe& probe = probes[i];
+                const double row = probe.lastRow ? u.back() : u.front();
+                const double h = probe.edge ? edge : 0.;
+                PointRays pr;
+                pr.radial = !fieldGrid;
+                pr.plain = true;
+                ++*traces;
+                bool ok = sampler(probe.channel, row, h, fieldGrid ? h : 0., kCoarseGrid, kBakeReach, &pr) == 0;
+                TracedKernel k;
+                if (ok) {
+                    LensTableBuilder::fitKernel(pr, rInfMm * row, TracedKernel::kRings, &k);
+                    ok = k.valid;
+                }
+                if (ok && p.spotMeshes) {
+                    std::vector<float> mesh;
+                    traceMesh(pr, k.rim, meshN, p.meshPasses, &mesh, nullptr, nullptr);
+                    bool draws = false;
+                    (void)meshAgreement(k, rInfMm * row, mesh, meshN, &draws);
+                    ok = draws;
+                }
+                if (passed) {
+                    (*passed)[i] = ok;
+                }
+                all = all && ok;
+            }
+
+            return all;
+        }
+
+        // Bisection steps of the sensor's hold: the held offset is at most a 2^-kHoldSteps part of
+        // the inside bound past the nearest offset that traces.
+        constexpr int kHoldSteps = 12;
+
+        // The hold's probes that trace next to infinity's focus, the inside bound's 2^-kHoldSteps
+        // part: those that fail even there fail for the lens's own coverage, which no sensor
+        // position brings back.
+        std::vector<HoldProbe>
+        heldProbes(const FocusedBuild& f,
+                   int* traces)
+        {
+            std::vector<HoldProbe> probes;
+            const int firstChannel = f.p.colour ? 0 : 1, lastChannel = f.p.colour ? 2 : 1;
+            for (int c = firstChannel; c <= lastChannel; ++c) {
+                for (bool lastRow : { false, true }) {
+                    for (bool edge : { false, true }) {
+                        HoldProbe probe;
+                        probe.channel = c;
+                        probe.lastRow = lastRow;
+                        probe.edge = edge;
+                        probes.push_back(probe);
+                    }
+                }
+            }
+            std::vector<uint8_t> passed;
+            probesTrace(f, std::ldexp(f.insideBelowMm, -kHoldSteps), probes, &passed, traces);
+            std::vector<HoldProbe> kept;
+            for (size_t i = 0; i < probes.size(); ++i) {
+                if (passed[i]) {
+                    kept.push_back(probes[i]);
+                }
+            }
+
+            return kept;
+        }
+
+        // The Filmback Offset nearest f's inside bound, towards infinity, at which the hold's probes
+        // trace. Just clear of the last surface the paraxial bound can leave the nearest rows' object
+        // points behind the front vertex and the corners' rays outside the last rim. The bound itself
+        // when it traces, or when no probe traces at all.
+        double
+        tracedHold(const FocusedBuild& f,
+                   int* traces)
+        {
+            const std::vector<HoldProbe> probes = heldProbes(f, traces);
+            if (probes.empty() || probesTrace(f, f.insideBelowMm, probes, nullptr, traces)) {
+                return f.insideBelowMm;
+            }
+            double lo = f.insideBelowMm, hi = std::ldexp(f.insideBelowMm, -kHoldSteps);
+            for (int it = 0; it < kHoldSteps; ++it) {
+                const double mid = 0.5 * (lo + hi);
+                if (probesTrace(f, mid, probes, nullptr, traces)) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+
+            return hi;
+        }
+
+        // heldMm, when given, is the offset to hold a sensor inside the lens at in place of tracing
+        // for it, the inside bound itself when lower.
         bool
         focusBuild(const Optics::Prescription& lens,
                    const Optics::GlassCatalogue& catalogue,
                    const LensTableParams& params,
                    FocusedBuild* out,
-                   std::string* error)
+                   std::string* error,
+                   const double* heldMm = nullptr)
         {
             LensTableParams p = focusedParams(params);
             if (p.terms.chromatic()) {
@@ -2679,6 +3083,21 @@ namespace LensTrace {
 
             const double zEP = facts.entrancePupilZ;
 
+            out->p = p;
+            out->aniso = aniso;
+            out->wavelengths = wavelengths;
+            out->work = work;
+            out->squeeze = squeeze;
+            out->widestF = widestF;
+            out->fNumber = fNumber;
+            out->stopR = stopR;
+            out->frontSemi = frontSemi;
+            out->layout = layout;
+            out->lastZ = lastZ;
+            out->shared = shared;
+            out->zEP = zEP;
+            out->reach = reach;
+
             // Focus: the sensor where an axial point at the focus distance images in green, or, by a
             // filmback offset, that far past where infinity does. The offset's focus distance is the
             // object its paraxial image plane is conjugate to, by Newton's equation: past infinity
@@ -2751,6 +3170,15 @@ namespace LensTrace {
                         offset = zBest - infinityZ;
                         clamp.sensorInside = true;
                     }
+                    out->infinityZ = infinityZ;
+                    out->insideBelowMm = std::max(reach.smallestOffsetMm, reach.clearZ - infinityZ);
+                    if (clamp.sensorInside) {
+                        const double held = heldMm ? *heldMm : tracedHold(*out, &out->holdTraces);
+                        if (held > offset) {
+                            offset = held;
+                            zBest = infinityZ + offset;
+                        }
+                    }
                     S = reach.focusDistanceForOffsetMm(offset, p.focalLengthMm);
                     if (!std::isfinite(S) || (S == 0.)) {
                         return fail("cannot focus at that distance");
@@ -2762,19 +3190,6 @@ namespace LensTrace {
                 clamp.filmbackOffsetMm = offset;
             }
 
-            out->p = p;
-            out->aniso = aniso;
-            out->wavelengths = wavelengths;
-            out->work = work;
-            out->squeeze = squeeze;
-            out->widestF = widestF;
-            out->fNumber = fNumber;
-            out->stopR = stopR;
-            out->frontSemi = frontSemi;
-            out->layout = layout;
-            out->lastZ = lastZ;
-            out->shared = shared;
-            out->zEP = zEP;
             out->S = S;
             out->zBest = zBest;
             out->clamp = clamp;
@@ -2800,6 +3215,52 @@ namespace LensTrace {
         out->clamp = f.clamp;
 
         return true;
+    }
+
+    bool
+    LensTable::sensorHold(const Optics::Prescription& lens,
+                          const Optics::GlassCatalogue& catalogue,
+                          const LensTableParams& p,
+                          bool traceHeld,
+                          LensSensorHold* out,
+                          std::string* error)
+    {
+        LensTableParams inside = p;
+        inside.filmbackOffsetMm = -std::numeric_limits<double>::max();
+        const double bound = -std::numeric_limits<double>::infinity();
+        FocusedBuild f;
+        if (!focusBuild(lens, catalogue, inside, &f, error, traceHeld ? nullptr : &bound)) {
+            return false;
+        }
+        out->insideBelowMm = f.insideBelowMm;
+        out->heldMm = traceHeld ? f.clamp.filmbackOffsetMm : std::numeric_limits<double>::quiet_NaN();
+        out->traces = f.holdTraces;
+
+        return true;
+    }
+
+    bool
+    LensTable::holdProbesTraceForTests(const Optics::Prescription& lens,
+                                       const Optics::GlassCatalogue& catalogue,
+                                       const LensTableParams& p,
+                                       std::string* error)
+    {
+        const double bound = -std::numeric_limits<double>::infinity();
+        FocusedBuild f;
+        if (!focusBuild(lens, catalogue, p, &f, error, &bound)) {
+            return false;
+        }
+        if (std::isnan(f.p.filmbackOffsetMm) || !(p.filmbackOffsetMm < 0.)) {
+            if (error) {
+                *error = "the sensor's hold probes a negative Filmback Offset";
+            }
+
+            return false;
+        }
+        int traces = 0;
+        const std::vector<HoldProbe> probes = heldProbes(f, &traces);
+
+        return !probes.empty() && probesTrace(f, p.filmbackOffsetMm, probes, nullptr, &traces);
     }
 
     double
@@ -2892,13 +3353,7 @@ namespace LensTrace {
         tab->_fNumber = focused.fNumber;
 
         Channel ch[3];
-        for (int c = 0; c < 3; ++c) {
-            ch[c].system = shared;
-            ch[c].wavelength = p.colour ? c : 0;
-            ch[c].stopRadius = stopR;
-            ch[c].sensorZ = focused.zBest;
-            ch[c].doubleGrids = p.doubleGrids;
-        }
+        focusChannels(focused, focused.zBest, ch);
         Channel& g = ch[1];
         tab->_bfd = focused.zBest - focused.lastZ;
         tab->_sensorZ = focused.zBest;
@@ -2908,19 +3363,7 @@ namespace LensTrace {
         // (S < 0) has a negative rInf and every depth on its near side, from infinity at u = 1 to the
         // camera as u grows.
         const bool virtualFocus = S < 0.;
-        if (virtualFocus) {
-            tab->_u = { 1.03, 1.08, 1.15, 1.25, 1.35, 1.5, 1.7, 2., 2.5, 3., 4., kVirtualFocusReach };
-        } else {
-            tab->_u = { -4., -3., -2., -1.5, -1., -0.7, -0.5, -0.35, -0.25, -0.15, -0.08,
-                        0.08, 0.15, 0.25, 0.35, 0.5, 0.65, 0.8, 0.9, 0.97 };
-        }
-        if (p.defocusStride > 1) {
-            std::vector<double> some;
-            for (size_t i = 0; i < tab->_u.size(); i += p.defocusStride) {
-                some.push_back(tab->_u[i]);
-            }
-            tab->_u.swap(some);
-        }
+        tab->_u = defocusAxis(virtualFocus, p.defocusStride);
         if (p.quality == LensTableQuality::High) {
             tab->_rho = { 0., 0.15, 0.3, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1. };
             tab->_meshN = TracedKernel::kMeshHigh;
@@ -2965,220 +3408,12 @@ namespace LensTrace {
         tab->_entryFailed.assign(3 * nU * nR, 0);
         tab->_entryDark.assign(3 * nU * nR, 0);
 
-        // Rays from the object point at signed defocus u whose chief ray (through the stop centre)
-        // images at (hx, hy) on the sensor, traced in the frame of that position's direction. Held by
-        // the table so tracePoint() traces with the same optics.
+        // Held by the table so tracePoint() traces with the same optics.
         const Channel chCopy[3] = { ch[0], ch[1], ch[2] };
         const double focal = p.focalLengthMm;
         const Optics::PupilTerms terms = p.terms;
         const double fieldRadius = std::max(1e-9, p.fieldRadiusMm);
-        tab->_sampler = [chCopy, zEP, S, focal, frontSemi, aniso, terms, fieldRadius](int c, double u, double hx, double hy, int grid, double reach, void* outv) -> int {
-            PointRays& out = *static_cast<PointRays*>(outv);
-            Channel oc = chCopy[c];
-            const double hTarget = hy != 0. ? std::hypot(hx, hy) : hx;
-            if (hy != 0.) {
-                oc.cosine = hx / hTarget;
-                oc.sine = hy / hTarget;
-            }
-            if (!out.plain && !terms.neutral()) {
-                oc.terms = terms;
-                oc.pupil = true;
-                oc.field = hTarget / fieldRadius;
-                oc.index = c;
-            }
-            // Off its axes an anamorphic lens bends the chief ray out of the plane through the axis,
-            // and the bundle loses its mirror symmetry.
-            const bool symmetric = (!aniso || hx == 0. || hy == 0.) && !oddPattern(terms);
-            const double d = S / (1. - u);
-            const double zObj = zEP - d;
-            // An object point at or behind the front vertex, which a long lens's distant entrance
-            // pupil puts the nearest u rows at, sends no ray into the lens.
-            if (zObj >= 0.) {
-                return 3;
-            }
-            // Where the last chief ray solved crosses the plane z = zEP. Far off axis the paraxial
-            // aim of a wide angle lens misses a surface, its pupil having moved with the field, while
-            // the ray through the last solved one's crossing gets through from a nearby object point.
-            double lastAimX = 0., lastX = 0.;
-            bool lastAim = false;
-            // The real chief ray's pupil crossing can run far from the paraxial pupil, and only a narrow
-            // fan of slopes from a wide object point traces at all: no start reaches it from a solver
-            // step's length away. Walking the object point out
-            // from the last solved one in shorter steps, each solve starting from the one before, keeps
-            // every start inside that fan. solveAt(t) solves the point a fraction t of the way. An object
-            // point no ray leaves would otherwise halve the step to nothing, at every halving of the
-            // caller's own step, so a walk that needs steps under kMinWalkStep has failed.
-            constexpr double kMinWalkStep = 1. / 256.;
-            const auto walkOut = [](const auto& solveAt) -> bool {
-                double t = 0., step = 0.5;
-                for (int k = 0; k < 32 && t < 1. && step >= kMinWalkStep; ++k) {
-                    const double tn = std::min(1., t + step);
-                    if (solveAt(tn)) {
-                        t = tn;
-                        step *= 2.;
-                    } else {
-                        step *= 0.5;
-                    }
-                }
-
-                return t >= 1.;
-            };
-            // Solves the object height by secant, aiming each chief ray at the stop centre by secant
-            // on its slope.
-            auto chiefAt = [&](double X, double* hImg, Vec3* front) -> bool {
-                auto stopMm = [&](double slope, SensorHit* hit) {
-                    if (!oc.trace(Vec3 { X, 0., zObj }, normalised(Vec3 { slope, 0., 1. }), hit)) {
-                        return std::numeric_limits<double>::quiet_NaN();
-                    }
-                    return hit->stopX * oc.stopRadius;
-                };
-                double s0 = -X / (zEP - zObj);
-                SensorHit hit;
-                double f0 = stopMm(s0, &hit);
-                // Far off axis the paraxial aim can miss a surface of a strongly distorting lens: aim
-                // less steeply until a ray gets through.
-                for (int h = 0; h < 12 && !std::isfinite(f0); ++h) {
-                    s0 *= 0.85;
-                    f0 = stopMm(s0, &hit);
-                }
-                if (!std::isfinite(f0) && lastAim) {
-                    s0 = (lastAimX - X) / (zEP - zObj);
-                    f0 = stopMm(s0, &hit);
-                }
-                if (!std::isfinite(f0)) {
-                    return false;
-                }
-                double s1 = s0 * 0.995 - 1e-6;
-                double f1 = stopMm(s1, &hit);
-                for (int h = 0; h < 20 && !std::isfinite(f1); ++h) {
-                    s1 = 0.5 * (s0 + s1);
-                    f1 = stopMm(s1, &hit);
-                }
-                for (int it = 0; it < 20 && std::isfinite(f1) && std::fabs(f1) > 1e-9; ++it) {
-                    if (f1 == f0) {
-                        break;
-                    }
-                    // A step that misses a surface is halved back towards the last good slope.
-                    double s2 = s1 - f1 * (s1 - s0) / (f1 - f0);
-                    double f2 = stopMm(s2, &hit);
-                    for (int h = 0; h < 20 && !std::isfinite(f2); ++h) {
-                        s2 = 0.5 * (s1 + s2);
-                        f2 = stopMm(s2, &hit);
-                    }
-                    s0 = s1;
-                    f0 = f1;
-                    s1 = s2;
-                    f1 = f2;
-                }
-                if (std::isfinite(f1)) {
-                    f1 = stopMm(s1, &hit);
-                }
-                if (!std::isfinite(f1)) {
-                    return false;
-                }
-                *hImg = hit.position.x;
-                const Vec3 dd = normalised(Vec3 { s1, 0., 1. });
-                const double tf = (0. - zObj) / dd.z;
-                *front = Vec3 { X + tf * dd.x, 0., 0. };
-                lastAimX = X + s1 * (zEP - zObj);
-                lastX = X;
-                lastAim = true;
-
-                return true;
-            };
-            auto chief = [&](double X, double* hImg, Vec3* front) -> bool {
-                if (chiefAt(X, hImg, front)) {
-                    return true;
-                }
-                const double X0 = lastX;
-                const auto solveAt = [&](double t) { return chiefAt(t < 1. ? X0 + t * (X - X0) : X, hImg, front); };
-
-                return lastAim && walkOut(solveAt);
-            };
-            double X = 0., hc = 0., Y = 0., hcY = 0.;
-            Vec3 front { 0., 0., 0. };
-            if (!symmetric || aniso) {
-                const ChiefRay known = out.chief;
-                ChiefRay& chiefRay = out.chief;
-                chiefRay = ChiefRay();
-                if (!followChiefRay(oc, zObj, zEP, frontSemi, hTarget, known, &chiefRay, &out.chiefRays)) {
-                    return 1;
-                }
-                X = chiefRay.objectX;
-                Y = chiefRay.objectY;
-                front = Vec3 { chiefRay.frontX, chiefRay.frontY, 0. };
-                hc = chiefRay.imageX;
-                hcY = chiefRay.imageY;
-                // The mirrored half of a symmetric bundle's grid is exact only about the axis itself.
-                if (symmetric) {
-                    Y = 0.;
-                    front.y = 0.;
-                    hcY = 0.;
-                }
-            } else if (hTarget > 0.) {
-                double X0 = hTarget * d / focal, X1 = X0 * 1.02;
-                double h0c, h1c;
-                Vec3 f0v, f1v;
-                bool ok0 = chief(X0, &h0c, &f0v);
-                // A strongly distorting lens's paraxial object height can be past where any ray from
-                // it is aimed through: start nearer the axis, where the secant walks out from.
-                for (int k = 0; k < 12 && !ok0; ++k) {
-                    X0 *= 0.85;
-                    ok0 = chief(X0, &h0c, &f0v);
-                }
-                X1 = X0 * 1.02;
-                if (!ok0 || !chief(X1, &h1c, &f1v)) {
-                    return 1;
-                }
-                const double dir0 = (h1c - h0c) / (X1 - X0);
-                for (int it = 0; it < 20 && std::fabs(h1c - hTarget) > kImageHeightToleranceMm; ++it) {
-                    if (h1c == h0c) {
-                        break;
-                    }
-                    double X2 = X1 - (h1c - hTarget) * (X1 - X0) / (h1c - h0c);
-                    double h2c;
-                    Vec3 f2v;
-                    bool ok = chief(X2, &h2c, &f2v);
-                    for (int b = 0; b < 16 && !ok; ++b) {
-                        X2 = 0.5 * (X1 + X2);
-                        ok = chief(X2, &h2c, &f2v);
-                    }
-                    if (!ok) {
-                        return 1;
-                    }
-                    X0 = X1;
-                    h0c = h1c;
-                    X1 = X2;
-                    h1c = h2c;
-                    f1v = f2v;
-                }
-                // Not reached, or reached past the lens's largest image height, where the image folds
-                // back: outside what the lens can image.
-                if (std::fabs(h1c - hTarget) > 1e-3 * std::max(1., hTarget) || (h1c - h0c) / (X1 - X0) * dir0 <= 0.) {
-                    return 1;
-                }
-                X = X1;
-                hc = h1c;
-                front = f1v;
-            } else {
-                Vec3 fv;
-                if (!chief(0., &hc, &fv)) {
-                    return 1;
-                }
-            }
-            out.objX = X;
-            out.objD = d;
-            out.omega = 0.;
-            out.origin = Vec3 { X, Y, zObj };
-            out.chiefX = hc;
-            out.chiefY = hcY;
-            out.frontX = front.x;
-            out.frontY = front.y;
-            out.channel = oc;
-            out.symmetric = symmetric;
-
-            return grid > 0 ? traceWindow(out, frontSemi, grid, reach) : 0;
-        };
+        tab->_sampler = objectSampler(chCopy, zEP, S, focal, frontSemi, aniso, terms, fieldRadius);
 
         // Colour off traces green only and copies it to red and blue below.
         const int firstChannel = p.colour ? 0 : 1, lastChannel = p.colour ? 2 : 1;

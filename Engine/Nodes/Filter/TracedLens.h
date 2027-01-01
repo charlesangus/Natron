@@ -195,6 +195,15 @@ public:
                                 double* focusDistanceMm) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief The focus distance, in mm from the entrance pupil, a table's build renders table's
+     * Filmback Offset at when the offset puts the sensor inside the selected lens: the traced hold's,
+     * kept by the table cache. False when the offset does not, or the lens cannot be read.
+     **/
+    bool sensorHeldFocusMm(const KnobReader& reader,
+                           const LensTrace::LensTableParams& table,
+                           double* focusDistanceMm) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief How near the selected lens focuses at table's focal length, as a table's build
      * focuses it. False when the lens cannot be read or has no paraxial focus.
      **/

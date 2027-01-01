@@ -158,6 +158,7 @@ set(Tests_SOURCES
     GeoRender_Test.cpp
     GeoResample_Test.cpp
     GeoScatter_Test.cpp
+    GeoScatterAlign_Test.cpp
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp

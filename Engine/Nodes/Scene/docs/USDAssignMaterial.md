@@ -65,7 +65,8 @@ Knobs:
 - Mode: Assign (the default) binds the material to Prim Pattern's prims. Replace
   points everything bound to the materials Replace Material names at the material
   instead (see Replace mode below).
-- Prim Pattern: the prims to bind. A blank pattern binds nothing, and the node warns. Hidden in Replace mode.
+- Prim Pattern: the prims to bind. A blank pattern binds nothing, and the node warns
+  when there is a material it would have bound. Hidden in Replace mode.
 - Replace Material: in Replace mode, the materials to replace, as a prim pattern
   with the prim picker. Hidden in Assign mode.
 - Material Path: the material to bind when the Material input is unconnected.
@@ -79,8 +80,9 @@ Knobs:
 
 Matches inside the Materials Scope are skipped and named in a node warning. A
 pattern that matches nothing passes the input scene through unchanged and sets a
-warning on the node. An empty pattern binds nothing: the scene passes through unchanged and the
-node warns that the material is bound to nothing. A pattern entry that is not an absolute path, or a Material Path that
+warning on the node. An empty pattern binds nothing and passes the scene through unchanged. The
+node warns that the material is bound to nothing when a material is set, from
+the Material input or Material Path, and stays silent when there is none. A pattern entry that is not an absolute path, or a Material Path that
 is not an absolute prim path, sets a node error and the scene action fails.
 Relationship targets or connections of the material that lie under no root of
 the Material input are dropped and named in a node warning, as in USDXformPrim.

@@ -2074,19 +2074,29 @@ TEST_F(USDRenderSettingsCameraTopologyTest, SaveAndLoadKeepWhetherTheCameraWasCh
     EXPECT_FALSE(chosenFlag->getValue());
     EXPECT_TRUE(pickedFlag->getValue());
     EXPECT_EQ(std::string("/Cam"), chosenCamera->getActiveEntry().id);
+
+    USDRenderSettings* chosenEffect = dynamic_cast<USDRenderSettings*>(chosen->getEffectInstance().get());
+    USDRenderSettings* pickedLoadedEffect = dynamic_cast<USDRenderSettings*>(pickedLoaded->getEffectInstance().get());
+    ASSERT_TRUE(chosenEffect && pickedLoadedEffect);
+    const auto applyMenus = [chosenEffect, pickedLoadedEffect]() {
+        for (USDRenderSettings* effect : { chosenEffect, pickedLoadedEffect }) {
+            const std::shared_ptr<SceneMenuJob> job = effect->refreshCameraMenu();
+            ASSERT_TRUE(job != nullptr);
+            job->wait();
+            EXPECT_TRUE(effect->applyCameraMenu(job));
+        }
+    };
+    // A picked camera is not saved: it comes back only once the load's menu refresh, finished on a
+    // worker thread, is applied.
+    applyMenus();
+    EXPECT_EQ(std::string("/Cam"), chosenCamera->getActiveEntry().id);
     EXPECT_EQ(std::string("/Cam"), pickedCamera->getActiveEntry().id);
 
     NodePtr second = camera("/Cam2");
     ASSERT_TRUE(second != nullptr);
     (void)merge->disconnectInput(1);
     ASSERT_TRUE(merge->connectInput(second, 1));
-    for (const NodePtr& node : { chosen, pickedLoaded }) {
-        USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get());
-        ASSERT_TRUE(effect != nullptr);
-        const std::shared_ptr<SceneMenuJob> job = effect->refreshCameraMenu();
-        job->wait();
-        EXPECT_TRUE(effect->applyCameraMenu(job));
-    }
+    applyMenus();
     EXPECT_EQ(std::string("/Cam"), chosenCamera->getActiveEntry().id);
     EXPECT_EQ(std::string("/Cam2"), pickedCamera->getActiveEntry().id);
 }

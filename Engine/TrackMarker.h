@@ -33,6 +33,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Knob.h"
+#include "Engine/KnobItemOwner.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -96,10 +97,10 @@ NATRON_NAMESPACE_ENTER
 
 struct TrackMarkerPrivate;
 class TrackMarker
-    : public NamedKnobHolder
-    , public std::enable_shared_from_this<TrackMarker>
-{
-GCC_DIAG_SUGGEST_OVERRIDE_OFF
+    : public NamedKnobHolder,
+      public std::enable_shared_from_this<TrackMarker>,
+      public KnobItemOwner {
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
 GCC_DIAG_SUGGEST_OVERRIDE_ON
 
@@ -134,6 +135,11 @@ public:
     bool setScriptName(const std::string& name);
     virtual std::string getScriptName_mt_safe() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string getFullyQualifiedName() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual NodePtr getItemNode() const OVERRIDE FINAL;
+    virtual bool isItemInNode() const OVERRIDE FINAL;
+    virtual std::string getItemPath() const OVERRIDE FINAL;
+    virtual std::vector<KnobIPtr> getItemKnobs() const OVERRIDE FINAL;
 
     void setLabel(const std::string& label);
     std::string getLabel() const;
@@ -246,7 +252,6 @@ private:
 
     std::unique_ptr<TrackMarkerPrivate> _imp;
 };
-
 
 class TrackMarkerPM
     : public TrackMarker

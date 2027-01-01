@@ -40,6 +40,8 @@
 #include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Geometry/VolumeKernel.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKernel.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Particles/ParticleKernel.h"
 #include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Pyro/PyroFieldKernel.h"
@@ -134,5 +136,41 @@ TEST_F(PluginSearchAliasesTest, OnlyTheKernelPluginsAnswerToWrangleAndVop)
             EXPECT_TRUE(std::find(aliases.begin(), aliases.end(), "wrangle") == aliases.end()) << registered.first;
             EXPECT_TRUE(std::find(aliases.begin(), aliases.end(), "vop") == aliases.end()) << registered.first;
         }
+    }
+}
+
+// A curve network node keeps its aliases on its layout, which the curve network's Tab menu reads.
+TEST_F(PluginSearchAliasesTest, CurveKernelCarriesItsOldNamesAsSearchAliases)
+{
+    ASSERT_TRUE(highestPlugin(PLUGINID_CURVE_KERNEL) != 0);
+    const NetworkNodeLayout* layout = NetworkNode::findLayout(PLUGINID_CURVE_KERNEL);
+    ASSERT_TRUE(layout != 0);
+    EXPECT_EQ(layout->label, "Curve Kernel");
+
+    const PluginsMap& plugins = appPTR->getPluginsList();
+    const std::vector<std::string>& aliases = layout->searchAliases;
+    for (const std::string oldName : { "curvewrangle", "wrangle" }) {
+        EXPECT_TRUE(std::find(aliases.begin(), aliases.end(), oldName) != aliases.end()) << oldName;
+        for (const auto& registered : plugins) {
+            EXPECT_NE(lowered(registered.first), oldName) << registered.first;
+        }
+    }
+}
+
+TEST_F(PluginSearchAliasesTest, OnlyTheCurveKernelAnswersToWrangleInACurveNetwork)
+{
+    const PluginsMap& plugins = appPTR->getPluginsList();
+
+    for (const auto& registered : plugins) {
+        if ((registered.first.rfind("curve_", 0) != 0) || (registered.first == PLUGINID_CURVE_KERNEL)) {
+            continue;
+        }
+        const NetworkNodeLayout* layout = NetworkNode::findLayout(registered.first);
+        if (!layout) {
+            continue;
+        }
+        const std::vector<std::string>& aliases = layout->searchAliases;
+        EXPECT_TRUE(std::find(aliases.begin(), aliases.end(), "wrangle") == aliases.end()) << registered.first;
+        EXPECT_TRUE(std::find(aliases.begin(), aliases.end(), "curvewrangle") == aliases.end()) << registered.first;
     }
 }

@@ -39,6 +39,7 @@
 #include "Engine/Geo/GeoVolumeKernelBinding.h"
 #include "Engine/Kernel/KernelCatalogue.h"
 #include "Engine/Kernel/KernelParser.h"
+#include "Engine/Nodes/Network/CurveNet/CurveKernelBinding.h"
 
 NATRON_NAMESPACE_USING
 
@@ -92,6 +93,10 @@ compileIn(const std::string& contextId, const std::string& source)
     } else if (contextId == "volume") {
         const GeoVolumeKernelLayout layout {};
         const GeoVolumeKernelBinding binding(layout, &parameters);
+        ok = kernelCompile(source, binding, program, error);
+    } else if (contextId == "curve") {
+        const CurveKernelParameters curveParameters = curveKernelParametersFrom(parameters);
+        const CurveKernelBinding binding(&curveParameters);
         ok = kernelCompile(source, binding, program, error);
     } else {
         return "no binding is known for the context '" + contextId + "'";
@@ -490,6 +495,16 @@ TEST(KernelCatalogue, NoStaleVolumeEntries)
     expectNoStaleCatalogueEntries("volume", GeoVolumeKernelBinding::functionSignatures());
 }
 
+TEST(KernelCatalogue, CoversCurveBindingFunctions)
+{
+    expectSignaturesCatalogued("curve", CurveKernelBinding::functionSignatures());
+}
+
+TEST(KernelCatalogue, NoStaleCurveEntries)
+{
+    expectNoStaleCatalogueEntries("curve", CurveKernelBinding::functionSignatures());
+}
+
 TEST(KernelCatalogue, CoversCoreFunctionsInEveryContext)
 {
     const KernelCatalogue& cat = KernelCatalogue::instance();
@@ -512,6 +527,11 @@ TEST(KernelCatalogue, CoversGeometryBindingVariables)
 TEST(KernelCatalogue, CoversVolumeBindingVariables)
 {
     expectVariablesCatalogued("volume", GeoVolumeKernelBinding::builtinVariables());
+}
+
+TEST(KernelCatalogue, CoversCurveBindingVariables)
+{
+    expectVariablesCatalogued("curve", CurveKernelBinding::builtinVariables());
 }
 
 TEST(KernelCatalogue, CoversTypeKeywords)

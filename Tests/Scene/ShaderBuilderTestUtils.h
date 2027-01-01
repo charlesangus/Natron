@@ -67,7 +67,7 @@ connectShaderPort(const NodePtr& upstream,
                   const std::string& port,
                   const std::string& output = std::string())
 {
-    NetworkNode* network = shaderEffect(downstream);
+    NetworkPorts* network = networkPortsOf(downstream);
     if (!network) {
         return false;
     }

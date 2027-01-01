@@ -14,6 +14,7 @@
 #   [NATRON_REPEAT_TIMEOUT=<s>] tools/ci/local/test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]
 #   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] [NATRON_CTEST_LABEL=<re>] [NATRON_CTEST_LABEL_EXCLUDE=<re>] [NATRON_CTEST_SHARD=<i>/<n>] tools/ci/local/test.sh ctest ...
 #   [GTEST_SHUFFLE=1] [GTEST_RANDOM_SEED=<n>] [GTEST_REPEAT=<n>] tools/ci/local/test.sh ctest ...
+#   tools/ci/local/test.sh rerun-tests [debug|release|fast] <names-file>
 #
 #   NATRON_CTEST_JOBS       -> ctest only: how many cases run at once, all as
 #                              clients of the one Xvfb server. Unset or 1 is
@@ -126,6 +127,17 @@
 #                              run -ex "thread apply all bt" --args`, and a run
 #                              that ends in a signal or a non-zero exit counts as
 #                              failed even though gdb itself exits 0.
+#   rerun-tests <file>     -> runs each ctest name listed in <file> (one per
+#                              line, as ctest-costs.py budget --over-file writes
+#                              them) by itself, one after another, with the
+#                              launcher and --timeout of the `ctest`
+#                              subcommand. Each name is matched as an
+#                              anchored, escaped `ctest -R`. The result lines go
+#                              to <build dir>/Testing/Temporary/ctest-recheck-stdout.log
+#                              for ctest-costs.py budget --recheck-log. The main
+#                              run's LastTest.log and LastTestsFailed.log are put
+#                              back afterwards. Exits
+#                              non-zero if any of them failed or matched nothing.
 #   startup                -> starts the built GUI binary under a GLX-capable
 #                              Xvfb on software GL and requires its main window
 #                              to be exposed (Tests/gui/debug_startup.py, through
@@ -171,6 +183,9 @@ set -euo pipefail
 
 # See the header comment for how this number was chosen.
 SMOKE_TIMEOUT_SECONDS=300
+# Only a default: every discovered gtest suite carries its own TIMEOUT property, which
+# wins; this bounds the tests registered without one.
+CTEST_TIMEOUT_SECONDS=300
 
 # --- argument parsing --------------------------------------------------------
 SUBCOMMAND=""
@@ -181,15 +196,17 @@ REPEAT_COUNT=""
 REPEAT_PARALLEL=4
 REPEAT_NO_LOAD=0
 REPEAT_TIMEOUT_OVERRIDE="${NATRON_REPEAT_TIMEOUT:-900}"
+RERUN_FILE=""
 ORIG_ARGS=("$@")
 USAGE="usage: test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
-       test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]"
+       test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]
+       test.sh rerun-tests [debug|release|fast] <names-file>"
 
 while [[ $# -gt 0 ]]; do
     arg="$1"
     shift
     case "${arg}" in
-        ctest|smoke|startup|repeat)
+        ctest|smoke|startup|repeat|rerun-tests)
             SUBCOMMAND="${arg}"
             ;;
         debug|release|fast)
@@ -222,6 +239,8 @@ while [[ $# -gt 0 ]]; do
                 REPEAT_NAME="${arg}"
             elif [[ "${SUBCOMMAND}" == "repeat" && -z "${REPEAT_COUNT}" && "${arg}" =~ ^[1-9][0-9]*$ ]]; then
                 REPEAT_COUNT="${arg}"
+            elif [[ "${SUBCOMMAND}" == "rerun-tests" && -z "${RERUN_FILE}" ]]; then
+                RERUN_FILE="${arg}"
             else
                 echo "test.sh: unknown argument '${arg}'" >&2
                 echo "${USAGE}" >&2
@@ -240,6 +259,17 @@ fi
 if [[ ! "${REPEAT_TIMEOUT_OVERRIDE}" =~ ^[1-9][0-9]*$ ]]; then
     echo "test.sh: NATRON_REPEAT_TIMEOUT needs a positive number of seconds, got '${REPEAT_TIMEOUT_OVERRIDE}'" >&2
     exit 1
+fi
+
+if [[ "${SUBCOMMAND}" == "rerun-tests" ]]; then
+    if [[ ! -f "${RERUN_FILE}" ]]; then
+        echo "test.sh: rerun-tests needs a file of ctest names, got '${RERUN_FILE}'" >&2
+        echo "${USAGE}" >&2
+        exit 1
+    fi
+    # The run cds into the build dir, and the container hop may start elsewhere.
+    RERUN_FILE="$(cd "$(dirname "${RERUN_FILE}")" && pwd)/$(basename "${RERUN_FILE}")"
+    ORIG_ARGS=(rerun-tests "${BUILD_TYPE}" "${RERUN_FILE}")
 fi
 
 if [[ "${SUBCOMMAND}" == "repeat" && ( -z "${REPEAT_NAME}" || -z "${REPEAT_COUNT}" ) ]]; then
@@ -309,7 +339,7 @@ if [[ "${SUBCOMMAND}" == "ctest" ]]; then
     rm -f "${EXCLUDED_COUNT_FILE}"
 fi
 
-if [[ ( "${SUBCOMMAND}" == "ctest" || "${SUBCOMMAND}" == "repeat" ) ]] && grep -qs '^NATRON_BUILD_TESTS:[A-Z]*=OFF$' "${BUILD_DIR}/CMakeCache.txt"; then
+if [[ ( "${SUBCOMMAND}" == "ctest" || "${SUBCOMMAND}" == "repeat" || "${SUBCOMMAND}" == "rerun-tests" ) ]] && grep -qs '^NATRON_BUILD_TESTS:[A-Z]*=OFF$' "${BUILD_DIR}/CMakeCache.txt"; then
     echo "test.sh: ERROR: ${BUILD_DIR} was configured without tests." >&2
     echo "Run tools/ci/local/build.sh ${BUILD_TYPE} --tests first." >&2
     exit 1
@@ -347,9 +377,6 @@ case "${SUBCOMMAND}" in
             echo "test.sh: ERROR: NATRON_CTEST_JOBS must be a positive integer, got '${CTEST_JOBS}'" >&2
             exit 1
         fi
-        # Only a default: every discovered gtest suite carries its own TIMEOUT property, which
-        # wins; this bounds the tests registered without one.
-        CTEST_TIMEOUT_SECONDS=300
         CTEST_FILTER=()
         if [[ -n "${NATRON_CTEST_REGEX:-}" ]]; then
             CTEST_FILTER=(-R "${NATRON_CTEST_REGEX}" --no-tests=error)
@@ -556,6 +583,63 @@ case "${SUBCOMMAND}" in
         fi
         list_stall_logs
         list_cores
+        exit "${rc}"
+        ;;
+
+    rerun-tests)
+        rerun_names=()
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            line="${line%$'\r'}"
+            if [[ -n "${line}" ]]; then
+                rerun_names+=("${line}")
+            fi
+        done < "${RERUN_FILE}"
+        RECHECK_STDOUT="${BUILD_DIR}/Testing/Temporary/ctest-recheck-stdout.log"
+        mkdir -p "${BUILD_DIR}/Testing/Temporary"
+        : > "${RECHECK_STDOUT}"
+        if [[ -z "${NATRON_TEST_STALL_LOG_DIR:-}" ]]; then
+            NATRON_TEST_STALL_LOG_DIR="${BUILD_DIR}/Testing/stall-logs"
+        fi
+        mkdir -p "${NATRON_TEST_STALL_LOG_DIR}"
+        export NATRON_TEST_STALL_LOG_DIR
+        cd "${BUILD_DIR}"
+        echo "+ cd ${BUILD_DIR}"
+        # ctest rewrites these on every run; the job summary reads the main run's copies.
+        SAVED_DIR="$(mktemp -d)"
+        for saved in LastTest.log LastTestsFailed.log; do
+            if [[ -f "Testing/Temporary/${saved}" ]]; then
+                cp -p "Testing/Temporary/${saved}" "${SAVED_DIR}/${saved}"
+            fi
+        done
+        # shellcheck disable=SC2317,SC2329
+        restore_main_logs() {
+            for saved in LastTest.log LastTestsFailed.log; do
+                if [[ -f "${SAVED_DIR}/${saved}" ]]; then
+                    cp -p "${SAVED_DIR}/${saved}" "${BUILD_DIR}/Testing/Temporary/${saved}"
+                else
+                    rm -f "${BUILD_DIR}/Testing/Temporary/${saved}"
+                fi
+            done
+            rm -rf "${SAVED_DIR:?}"
+        }
+        trap restore_main_logs EXIT
+        rc=0
+        for name in ${rerun_names[@]+"${rerun_names[@]}"}; do
+            # ctest -R is a CMake regex, where a backslash makes any character literal.
+            regex="^$(printf '%s' "${name}" | sed 's/[][\\^$.|?*+(){}]/\\&/g')\$"
+            echo "== test.sh: ctest -j 1 -R '${regex}' alone (${BUILD_TYPE}) =="
+            echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest -j 1 --timeout ${CTEST_TIMEOUT_SECONDS} --output-on-failure -R '${regex}' --no-tests=error"
+            set +e
+            xvfb-run --auto-servernum ctest -j 1 --timeout "${CTEST_TIMEOUT_SECONDS}" --output-on-failure \
+                -R "${regex}" --no-tests=error 2>&1 | tee -a "${RECHECK_STDOUT}"
+            name_rc=${PIPESTATUS[0]}
+            set -e
+            if [[ "${name_rc}" -ne 0 ]]; then
+                echo "test.sh: re-run of ${name} exited ${name_rc}"
+                rc=1
+            fi
+        done
+        echo "Re-run result lines: ${RECHECK_STDOUT}"
         exit "${rc}"
         ;;
 

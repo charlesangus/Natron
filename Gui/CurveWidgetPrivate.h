@@ -183,6 +183,10 @@ public:
     GLuint savedTexture;
     QSize sizeH;
     bool zoomOrPannedSinceLastFit;
+    bool hasFit; //< a flat curve's fit may be a null rect, so lastFit cannot tell
+    QRectF lastFit; //< x is the frame, y the value
+    double paintedLeft; //< the frames the last paint showed, for visibleFramesChanged()
+    double paintedRight;
 
 private:
 

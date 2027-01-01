@@ -37,6 +37,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoDrawableItem.h"
@@ -52,6 +53,25 @@
 NATRON_NAMESPACE_ENTER
 //using std::cout; using std::endl;
 
+// Node::connectInput() skips the port checks, so a port node with no output would otherwise be
+// wired as a source it can never feed.
+static bool
+hasNoOutputPortNow(const NodePtr& node)
+{
+    const NetworkPorts* ports = networkPortsOf(node);
+
+    return ports && ports->getOutputPorts().empty();
+}
+
+// A builder gets its outputs only after it is placed, so only a fixed set of outputs counts here.
+static bool
+neverHasOutputPorts(const NodePtr& node)
+{
+    const NetworkPorts* ports = networkPortsOf(node);
+
+    return ports && !ports->hasVaryingOutputs() && ports->getOutputPorts().empty();
+}
+
 static int
 idealPositionBehavior(const NodeGuiPtr& node,
                       const NodeGuiPtr& selected,
@@ -62,6 +82,10 @@ idealPositionBehavior(const NodeGuiPtr& node,
     /// 1 = pop the node above the selected node and move the inputs of the selected node a little
     /// 2 = pop the node below the selected node and move the outputs of the selected node a little
     int behavior = 0;
+
+    // A node nothing can read is placed like an output node: spliced in-line it would cut the
+    // selected node's outputs off from it.
+    const bool createdEndsTree = node->getNode()->isOutputNode() || node->getNode()->hasNoOutputs();
 
     if (!selected || !autoConnect) {
         behavior = 0;
@@ -85,7 +109,7 @@ idealPositionBehavior(const NodeGuiPtr& node,
         ///1)
         if (selected->getNode()->isTerminalOutputNode()) {
             ///case 1-a) just do default we don't know what else to do
-            if ( node->getNode()->isOutputNode() ) {
+            if (createdEndsTree) {
                 behavior = 0;
             } else {
                 ///for either cases 1-b) or 1-c) we just connect the created node as input of the selected node.
@@ -95,11 +119,11 @@ idealPositionBehavior(const NodeGuiPtr& node,
         /// 2) and 3) are similar except for case b)
         else {
             ///case 2 or 3- a): connect the created node as output of the selected node.
-            if ( node->getNode()->isOutputNode() ) {
+            if (createdEndsTree) {
                 behavior = 2;
             }
-            ///case b)
-            else if ( node->getNode()->isInputNode() ) {
+            /// case b)
+            else if (node->getNode()->isInputNode()) {
                 if ( selected->getNode()->getEffectInstance()->isReader() ) {
                     ///case 2-b) just do default we don't know what else to do
                     behavior = 0;
@@ -108,7 +132,7 @@ idealPositionBehavior(const NodeGuiPtr& node,
                     behavior = 1;
                 }
             }
-            ///case c) connect created as output of the selected node
+            /// case c) connect created as output of the selected node
             else {
                 behavior = 2;
             }
@@ -126,9 +150,11 @@ idealPositionBehavior(const NodeGuiPtr& node,
                 break;
             }
         }
-        if (!oneInputEmpty) {
+        if (!oneInputEmpty || neverHasOutputPorts(node->getNode())) {
             behavior = 0;
         }
+    } else if ((behavior == 2) && hasNoOutputPortNow(selected->getNode())) {
+        behavior = 0;
     }
 
     return behavior;
@@ -150,6 +176,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
     const int behavior = idealPositionBehavior(node, selected, autoConnect);
 
     NodePtr createdNodeInternal = node->getNode();
+    const bool createdEndsTree = createdNodeInternal->isOutputNode() || createdNodeInternal->hasNoOutputs();
     NodePtr selectedNodeInternal;
     if (selected) {
         selectedNodeInternal = selected->getNode();
@@ -157,6 +184,9 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
 
     ProjectPtr proj = getGui()->getApp()->getProject();
 
+    // Port graphs flow left to right, so upstream is to the left and downstream to the right, with
+    // the nodes of one chain sharing a row.
+    const bool horizontal = isPortGraph();
 
     ///default
     QPointF position;
@@ -199,10 +229,14 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
             QPointF selectedNodeMiddlePos = selected->scenePos() +
                                             QPointF(selectedNodeSize.width() / 2, selectedNodeSize.height() / 2);
 
-
-            position.setX(selectedNodeMiddlePos.x() - createdNodeSize.width() / 2);
-            position.setY( selectedNodeMiddlePos.y() - selectedNodeSize.height() / 2 - NodeGui::DEFAULT_OFFSET_BETWEEN_NODES
-                           - createdNodeSize.height() );
+            if (horizontal) {
+                position.setX(selected->scenePos().x() - NodeGui::DEFAULT_OFFSET_BETWEEN_PORT_NODES - createdNodeSize.width());
+                position.setY(selected->scenePos().y());
+            } else {
+                position.setX(selectedNodeMiddlePos.x() - createdNodeSize.width() / 2);
+                position.setY(selectedNodeMiddlePos.y() - selectedNodeSize.height() / 2 - NodeGui::DEFAULT_OFFSET_BETWEEN_NODES
+                              - createdNodeSize.height());
+            }
 
             QRectF createdNodeRect( position.x(), position.y(), createdNodeSize.width(), createdNodeSize.height() );
 
@@ -210,7 +244,11 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
 
             for (std::vector<Edge*>::const_iterator it = selectedNodeInputs.begin(); it != selectedNodeInputs.end(); ++it) {
                 if ( (*it)->hasSource() ) {
-                    (*it)->getSource()->moveAbovePositionRecursively(createdNodeRect);
+                    if (horizontal) {
+                        (*it)->getSource()->moveLeftOfPositionRecursively(createdNodeRect);
+                    } else {
+                        (*it)->getSource()->moveAbovePositionRecursively(createdNodeRect);
+                    }
                 }
             }
 
@@ -230,12 +268,18 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
              */
             QRectF selectedBbox = selected->mapToScene(selected->bodyRect()).boundingRect();
             QPointF selectedCenter = selectedBbox.center();
-            double y = selectedCenter.y() - selectedNodeSize.height() / 2.
-                       - NodeGui::DEFAULT_OFFSET_BETWEEN_NODES - createdNodeSize.height();
-            double x = selectedCenter.x() + nbConnectedInput * 150;
+            if (horizontal) {
+                position.setX(selected->scenePos().x() - NodeGui::DEFAULT_OFFSET_BETWEEN_PORT_NODES - createdNodeSize.width());
+                position.setY(selected->scenePos().y()
+                              + nbConnectedInput * (createdNodeSize.height() + NodeGui::DEFAULT_OFFSET_BETWEEN_NODES));
+            } else {
+                double y = selectedCenter.y() - selectedNodeSize.height() / 2.
+                    - NodeGui::DEFAULT_OFFSET_BETWEEN_NODES - createdNodeSize.height();
+                double x = selectedCenter.x() + nbConnectedInput * 150;
 
-            position.setX(x  - createdNodeSize.width() / 2.);
-            position.setY(y);
+                position.setX(x - createdNodeSize.width() / 2.);
+                position.setY(y);
+            }
 
             placeNode();
             int index = selectedNodeInternal->getPreferredInputForConnection(createdNodeInternal->getOutputDataKindIfKnown());
@@ -249,7 +293,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
         ///pop it below the selected node
 
         const NodesWList& outputs = selectedNodeInternal->getGuiOutputs();
-        if ( !createdNodeInternal->isOutputNode() || outputs.empty() ) {
+        if (!createdEndsTree || outputs.empty()) {
             QSize selectedNodeSize = selected->getSize();
             QSize createdNodeSize = node->getSize();
             QPointF selectedNodeMiddlePos = selected->scenePos() +
@@ -257,7 +301,11 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
 
             const NodeGui::StyleEnum createdStyle = node->getStyle();
             QRectF createdNodeRect;
-            if (createdStyle == NodeGui::eStyleVertical) {
+            if (horizontal) {
+                position.setX(selected->scenePos().x() + selectedNodeSize.width() + NodeGui::DEFAULT_OFFSET_BETWEEN_PORT_NODES);
+                position.setY(selected->scenePos().y());
+                createdNodeRect = QRectF(position.x(), position.y(), createdNodeSize.width(), createdNodeSize.height());
+            } else if (createdStyle == NodeGui::eStyleVertical) {
                 // Under the body and whatever is drawn beside or below it, one output stub away, so
                 // the pipe between them is as long as an unconnected output's stub.
                 const QRectF selectedBody = selected->mapToScene(selected->bodyRect()).boundingRect();
@@ -290,7 +338,9 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
                     }
                     NodeGui* outputGui = dynamic_cast<NodeGui*>(output_i.get());
                     assert(outputGui);
-                    if (outputGui) {
+                    if (outputGui && horizontal) {
+                        outputGui->moveRightOfPositionRecursively(createdNodeRect);
+                    } else if (outputGui) {
                         outputGui->moveBelowPositionRecursively(createdNodeRect);
                     }
                 }
@@ -305,7 +355,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
                 ignore_result(connectCreatedToSelection(node, selected, createdInput));
             }
 
-            if ( !createdNodeInternal->isOutputNode() ) {
+            if (!createdEndsTree && !neverHasOutputPorts(createdNodeInternal)) {
                 ///we find all the nodes that were previously connected to the selected node,
                 ///and connect them to the created node instead.
                 std::map<NodePtr, int> outputsConnectedToSelectedNode;
@@ -344,14 +394,19 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
             QSize createdNodeSize = node->getSize();
             QRectF selectedBbox = selected->mapToScene(selected->bodyRect()).boundingRect();
             QPointF selectedCenter = selectedBbox.center();
-            const double captionDrop = selected->messageCaptionDrop();
-            double y = selectedCenter.y() + selectedBbox.height() / 2. + captionDrop
-                + NodeGui::DEFAULT_OFFSET_BETWEEN_NODES;
-            double x = selectedCenter.x() + (int)outputs.size() * 150;
+            if (horizontal) {
+                position.setX(selectedBbox.right() + NodeGui::DEFAULT_OFFSET_BETWEEN_PORT_NODES);
+                position.setY(selectedBbox.top()
+                              + (int)outputs.size() * (createdNodeSize.height() + NodeGui::DEFAULT_OFFSET_BETWEEN_NODES));
+            } else {
+                const double captionDrop = selected->messageCaptionDrop();
+                double y = selectedCenter.y() + selectedBbox.height() / 2. + captionDrop
+                    + NodeGui::DEFAULT_OFFSET_BETWEEN_NODES;
+                double x = selectedCenter.x() + (int)outputs.size() * 150;
 
-            position.setX(x  - createdNodeSize.width() / 2.);
-            position.setY(y);
-
+                position.setX(x - createdNodeSize.width() / 2.);
+                position.setY(y);
+            }
 
             //Don't pop a dot, it will most likely annoy the user, just fallback on behavior 0
 

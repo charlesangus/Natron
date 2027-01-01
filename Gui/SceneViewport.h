@@ -3313,6 +3313,13 @@ private:
     // Whether a hover pick in flight defers a pick asked for now, which then comes back busy.
     bool hoverPickDefers(bool* busy) const;
 
+    /**
+     * @brief Whether a hover pick has to wait before it is posted: pickMustWait(), or a finished
+     * frame not yet shown, whose paint the pick would hold. Waiting, it is owed a turn before the
+     * next frame starts.
+     **/
+    bool hoverPickMustWait();
+
     // Writes the change of the op handle drag under way to its node, as one undo step.
     bool commitOpHandleDrag(const SceneTransform::Change& drag);
 

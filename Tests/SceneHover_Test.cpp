@@ -319,3 +319,60 @@ TEST(SceneHoverThrottle, AStaleResultLeavesThePickOwed)
     EXPECT_TRUE(throttle.arrived(next, 410, 10));
     EXPECT_FALSE(throttle.isOwed());
 }
+
+TEST(SceneHoverThrottle, ABusyResultInARowWaitsLongerEachTime)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    EXPECT_TRUE(throttle.isOwed()) << "the position is owed again";
+    EXPECT_FALSE(throttle.due(59));
+    EXPECT_TRUE(throttle.due(60));
+
+    throttle.sent(60);
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), 100);
+    EXPECT_FALSE(throttle.due(169));
+    EXPECT_EQ(throttle.retryDelay(70), 100);
+    throttle.moved(6, 6, 80);
+    EXPECT_FALSE(throttle.due(169)) << "a move waits out the back-off too";
+    EXPECT_TRUE(throttle.due(170));
+
+    throttle.sent(170);
+    EXPECT_EQ(throttle.arrivedBusy(180, 10), 200);
+    for (int i = 0; i < 8; ++i) {
+        throttle.sent(10000 * (i + 1));
+        EXPECT_LE(throttle.arrivedBusy(10000 * (i + 1) + 10, 10), 1000) << "the wait is capped";
+    }
+}
+
+TEST(SceneHoverThrottle, APickThatRunsEndsTheBusyStreak)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    throttle.sent(60);
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), 100);
+    const unsigned long long third = throttle.sent(170);
+    EXPECT_TRUE(throttle.arrived(third, 180, 10));
+    EXPECT_FALSE(throttle.isOwed());
+
+    EXPECT_EQ(throttle.moved(9, 9, 180), 40) << "the interval alone paces the next pick";
+    throttle.sent(220);
+    EXPECT_EQ(throttle.arrivedBusy(230, 10), 50) << "a new streak starts at one interval";
+}
+
+TEST(SceneHoverThrottle, ABusyResultOwesNothingOnceThePointerLeft)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    throttle.left();
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), -1);
+    EXPECT_FALSE(throttle.isOwed());
+    EXPECT_FALSE(throttle.isInFlight());
+}

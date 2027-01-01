@@ -74,11 +74,12 @@ std::vector<std::array<double, 3>> sceneHoverBoxSegments(const std::array<double
 /**
  * @brief When a 3D view picks again what is under the pointer: at most once per interval as the
  * pointer moves, never while a button is down or the view navigates, and not again for a
- * position already picked until something invalidates it. A pick runs off the thread asking, so
- * it never blocks it: one at a time is in flight, and its result is stale when the pointer moved,
- * left or was suspended, or something invalidated it, before the result came back. A pick that
- * took long stretches the interval to twice its cost, up to a second, which keeps a heavy scene
- * from spending its render thread on picks. Times are in milliseconds of any steady clock.
+ * position already picked until something invalidates it. A pick may run off the thread asking,
+ * tracked with sent() and arrived(): one at a time is in flight, and its result is stale when the
+ * pointer moved, left or was suspended, or something invalidated it, before the result came back.
+ * picked() records a pick made on the asking thread. A pick that took long stretches the interval
+ * to twice its cost, up to a second, which keeps a heavy scene from spending its render thread on
+ * picks. Times are in milliseconds of any steady clock.
  **/
 class SceneHoverThrottle {
 public:
@@ -131,6 +132,15 @@ public:
                  long long now,
                  int costMs);
 
+    /**
+     * @brief The pick in flight came back having found the stage busy, after running for
+     * @p costMs up to @p now. The position under the pointer is owed again, and each busy result
+     * in a row doubles the wait before it is due, up to a second; a pick that runs ends the
+     * streak. Returns the milliseconds until it is due, or -1 when none is owed.
+     **/
+    int arrivedBusy(long long now,
+                    int costMs);
+
     bool isInFlight() const
     {
         return _inFlight;
@@ -179,6 +189,8 @@ private:
     int _sentX = 0;
     int _sentY = 0;
     long long _sentAt = 0;
+    int _busyStreak = 0;
+    long long _retryAt = 0;
 };
 
 NATRON_NAMESPACE_EXIT

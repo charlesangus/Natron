@@ -1768,6 +1768,16 @@ protected:
         return _viewport->property("natronSceneHoverPickWaits").toULongLong();
     }
 
+    qulonglong hoverPicksPosted() const
+    {
+        return _viewport->property("natronSceneHoverPicksPosted").toULongLong();
+    }
+
+    qulonglong hoverPicksApplied() const
+    {
+        return _viewport->property("natronSceneHoverPicksApplied").toULongLong();
+    }
+
     int _picks = 0;
     int _componentPicks = 0;
     std::vector<std::function<void()>> _jobs;
@@ -1817,6 +1827,30 @@ TEST_F(SceneHoverAsyncTest, AResultForAPositionLeftIsDropped)
     EXPECT_TRUE(processUntil([this]() {
         return hoverText() == QString::fromUtf8("/Other");
     })) << hoverText().toStdString();
+    EXPECT_EQ(0u, hoverPickWaits());
+}
+
+TEST_F(SceneHoverAsyncTest, AResultForAViewChangedInFlightIsPickedAgain)
+{
+    _hit = QString::fromUtf8("/Card");
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    const qulonglong posted = hoverPicksPosted();
+    SceneViewportRenderer::FreeCamera camera = _viewport->getRenderer().getFreeCamera();
+    camera.distance *= 2.;
+    _viewport->getRenderer().setFreeCamera(camera);
+    runJob();
+    ASSERT_TRUE(waitForJobs(1)) << "the pointer's position is picked again in the new view";
+    EXPECT_TRUE(hoverText().isEmpty()) << "the old view's result is not shown";
+    EXPECT_EQ(posted + 1, hoverPicksPosted());
+
+    const qulonglong applied = hoverPicksApplied();
+    _hit = QString::fromUtf8("/Other");
+    runJob();
+    EXPECT_TRUE(processUntil([this]() {
+        return hoverText() == QString::fromUtf8("/Other");
+    })) << hoverText().toStdString();
+    EXPECT_EQ(applied + 1, hoverPicksApplied());
     EXPECT_EQ(0u, hoverPickWaits());
 }
 

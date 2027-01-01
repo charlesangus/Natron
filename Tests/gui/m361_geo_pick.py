@@ -251,10 +251,15 @@ try:
     def hover_waits():
         return int(prop("natronSceneHoverPickWaits", 0) or 0)
 
-    def check_no_hover_waits(before, what):
+    def hover_posts():
+        return int(prop("natronSceneHoverPicksPosted", 0) or 0)
+
+    def check_no_hover_waits(before, posted_before, what, posts=True):
         """With a render thread, hover picks are posted to it and the GUI never waits on one."""
         if bool(prop("natronSceneRenderThread")):
             check(hover_waits() == before, "hovering %s never waits on the render thread (%d waits)" % (what, hover_waits() - before))
+            if posts:
+                check(hover_posts() > posted_before, "hovering %s posts its picks to the render thread (%d posted)" % (what, hover_posts() - posted_before))
 
     def hover_mode(index, positions, what, want, drawn_at=None):
         ok = yield set_mode(index)
@@ -264,8 +269,10 @@ try:
         yield settle()
         before = framebuffer()
         waits = hover_waits()
+        posted = hover_posts()
         hit = yield from hover_until(positions, lambda: want(hovered()))
-        check_no_hover_waits(waits, "in %s mode" % MODES[index][0])
+        # Points are projected on the main thread, with no render pass to post.
+        check_no_hover_waits(waits, posted, "in %s mode" % MODES[index][0], posts=MODES[index][0] != "points")
         if not check(hit is not None, "in %s mode, resting on %s shows what a click would pick (%r)" % (MODES[index][0], what, hovered())):
             return None
         yield settle()

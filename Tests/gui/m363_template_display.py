@@ -507,6 +507,8 @@ try:
                 self.step = 0
                 self.moves = 0
                 self.waits = 0
+                self.posted = 0
+                self.applied = 0
 
             def tick(self):
                 w, h = self.view.width(), self.view.height()
@@ -521,16 +523,22 @@ try:
                 self.step = 0
                 self.moves = 0
                 self.waits = int(self.view.property("natronSceneHoverPickWaits") or 0)
+                self.posted = int(self.view.property("natronSceneHoverPicksPosted") or 0)
+                self.applied = int(self.view.property("natronSceneHoverPicksApplied") or 0)
                 self.timer.start()
 
             def stop(self, label):
                 self.timer.stop()
                 QApplication.sendEvent(self.view, QEvent(QEvent.Leave))
                 waits = int(self.view.property("natronSceneHoverPickWaits") or 0)
-                gt.report("NOTE %s: %d hover moves, %d hover picks waited on" % (label, self.moves, waits - self.waits))
+                posted = int(self.view.property("natronSceneHoverPicksPosted") or 0) - self.posted
+                applied = int(self.view.property("natronSceneHoverPicksApplied") or 0) - self.applied
+                gt.report("NOTE %s: %d hover moves, %d hover picks posted, %d shown, %d waited on, longest pick so far %d ms" %
+                          (label, self.moves, posted, applied, waits - self.waits, int(self.view.property("natronSceneHoverPickLongestMs") or 0)))
                 check(self.moves > 0, "%s: the pointer swept the view" % label)
                 if bool(self.view.property("natronSceneRenderThread")):
                     check(waits == self.waits, "%s: no hover pick waits on the render thread (%d waits)" % (label, waits - self.waits))
+                    check(posted > 0, "%s: hover picks get a turn between frames (%d posted)" % (label, posted))
 
         sweep = HoverSweep(heavy_view)
 

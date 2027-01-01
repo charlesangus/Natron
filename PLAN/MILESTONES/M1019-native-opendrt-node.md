@@ -77,31 +77,31 @@ Upstream facts that shape the plan:
 
 ## Phase 1019.2: CPU core
 
-- [ ] M1019.P2.T1 — Settings and preset tables
+- [x] M1019.P2.T1 — Settings and preset tables
   - files: new `Engine/Nodes/Color/OpenDRT.{h,cpp}` (`-ffp-contract=off` as `CameraColour.cpp`), `Tests/Dctl/OpenDRTPresets_Test.cpp`
   - approach: `OpenDRT::Settings` has one field per control with the upstream defaults. Tables: 8 looks, 13 tonescales and 9 display encodings transcribed from `:758-905`, plus the creative-white mapping. `applyLook`, `applyTonescale` and `applyDisplayEncoding` write only the fields their DCTL branch sets. Header comment: source, pin and GPL-3.0; no mention of other applications.
   - verify: `ctest -R OpenDRTPresets` passes: for every look × tonescale (0–13) × display × `_cwp` (0–6), the stickshift program fed the applied Settings equals preset mode on `openDrtSamples()`.
   - size: M
 
-- [ ] M1019.P2.T2 — Input stage on the camera-colour library
+- [x] M1019.P2.T2 — Input stage on the camera-colour library
   - files: `OpenDRT.{h,cpp}`, new `Tests/Dctl/OpenDRTInput_Test.cpp`
   - approach: the in→P3D65 matrix comes from `CameraColour::gamutConvertMatrix(in, P3D65, None)`, or the D65 NPM for XYZ; input curves from `CameraColour::decode`. If an entry misses the tolerances, transcribe OpenDRT's constant for that entry only and record it as a Decision.
   - verify: `ctest -R OpenDRTInput` passes: each of the 15 matrices is within `kGamutTolerance` of `inputToP3`, each of the 10 curves within `kCurveTolerance` of `linearize`.
   - size: M
 
-- [ ] M1019.P2.T3 — Tonescale, purity core and display encoding
+- [x] M1019.P2.T3 — Tonescale, purity core and display encoding
   - files: `OpenDRT.{h,cpp}`, `CameraColour.{h,cpp}` (add `encodeDisplay` for PQ, HLG and power), new `Tests/Dctl/OpenDRTCore_Test.cpp`, new `Tests/Dctl/OpenDRTParity.h`
   - approach: `bake(Settings)` computes the `ts_*`, `pt_cmp_Lf`, `s_Lp100`, `ts_dsc` constants, the matrices and `rs_w` once, with the float operation order of `:939-958`. `render` follows `:931-1210` for: render space, offset, norm, ratios, hue windows, contrast low/high, hyperbolic compression, Purity Limit Low/High, the achromatic lerp, inverse render space, creative white with display gamut, the final toe, P3-limited, clamp and the inverse EOTF.
   - verify: `ctest -R OpenDRTCore` passes for every tonescale preset × display encoding at Lp 100, 400 and 1000: the EOTF and helper functions match the DCTL callers, and `render` matches the stickshift program on `openDrtSamples()` with all optional modules off (brl, brlp, ptl, ptm, hc, hs_rgb, hs_cmy). Tolerances in `OpenDRTParity.h`.
   - size: L
 
-- [ ] M1019.P2.T4 — Optional colour modules
+- [x] M1019.P2.T4 — Optional colour modules
   - files: `OpenDRT.cpp`, new `Tests/Dctl/OpenDRTModules_Test.cpp`
   - approach: add Brilliance, Hue Contrast R, Hueshift RGB, Hueshift CMY, Mid Purity (with its zero guards), Post Brilliance and Purity Softclip, each behind its enable, in the upstream order.
   - verify: `ctest -R OpenDRTModules` passes against the stickshift program for each module enabled alone, all modules at each look's values, and each control at its slider min and max.
   - size: L
 
-- [ ] M1019.P2.T5 — Tonescale overlay
+- [x] M1019.P2.T5 — Tonescale overlay
   - files: `OpenDRT.cpp`, new `Tests/Dctl/OpenDRTOverlay_Test.cpp`
   - approach: follow the `crv_*` path: T-Log x input, offset, contrast low/high, compression, toe, display scale, PQ ×10, creative white, EOTF, then the Gaussian blend. `render` takes the format size and render scale, and flips y.
   - verify: `ctest -R OpenDRTOverlay` passes: on a 64×36 grid, for every EOTF and two looks, the core matches `evaluateAt` with the flipped y; at render scale 0.5, positions sampled on the curve match the full-scale result.
@@ -180,3 +180,6 @@ Upstream facts that shape the plan:
 - 2027-01-01 — Enable Purity Compress High reproduces the `.nk` behaviour (the Fill swap, `OpenDRT.nk:908-913`); the implementer reads the Fill's value from the vendored `.nk` and records it here (user).
 - 2027-01-01 — HDR display encoding presets also set Display Peak Luminance to 1000, as the `.nk` (user). Show DCTL stays Out (user).
 - 2027-01-01 — Phase 1 done on milestone/m1019-native-opendrt-node at 88e60ffcb2 (compiled standalone; 12 OpenDRTReference tests pass; awaits the batch build). Corrected line refs: High Contrast `if` at `:793`, preset clamp at `:828`, `_cwp` mapping `:831-838`, in→P3 `:964`. Preset mode shows 12 controls; tonescale preset menu has 14 entries (USE LOOK PRESET + 13); preset-mode `_cwp` has 7. No CMake change needed (the `Dctl/*.cpp` glob).
+- 2027-01-01 — Phase 2 done at ad88c5ea29 (74 OpenDRT tests pass standalone). Tolerances (relative, display light): CPU power/HLG 3e-6, PQ 2e-5, clamp off 1e-4, overlay PQ 1e-4. Arri LogC4 uses OpenDRT's own `oetf_arri_logc4` (the library's spec curve differs by up to 4.4e-3 on codes below the toe; the DCTL tests the code against the linear-domain break).
+- 2027-01-01 — Purity Compress High off: the `.nk` Fill has no colour knob, so it fills 1.0; purity factor 1, only Mid Purity applies (PM, from the vendored `.nk`).
+- 2027-01-01 — Display encoding presets write Clamp on, as the `.nk` presets and DCTL preset mode; Contrast High/Low enables default off, as the Standard look (PM; both upstream-settled).

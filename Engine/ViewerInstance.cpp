@@ -3579,9 +3579,9 @@ static bool checkTreeCanRender(Node* node);
 // A network is never rendered. A Viewer is refused one, but a loaded project can still wire one
 // in; the Viewer then shows what it shows with nothing connected.
 static bool
-isNetworkInput(const EffectInstancePtr& input)
+isNetworkInput(const NodePtr& inputNode)
 {
-    return input->getNode()->getEffectiveOutputDataKind() == eDataKindNetwork;
+    return inputNode->getEffectiveOutputDataKind() == eDataKindNetwork;
 }
 
 struct ViewerInstance::GpuPlacementUiState {
@@ -3646,7 +3646,8 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
     if (upstream) {
         args.activeInputToRender = upstream->getNearestNonDisabled(time);
     }
-    if (!args.activeInputToRender || isNetworkInput(args.activeInputToRender) || !checkTreeCanRender(args.activeInputToRender->getNode().get())) {
+    const NodePtr inputNode = args.activeInputToRender ? args.activeInputToRender->getNode() : NodePtr();
+    if (!inputNode || isNetworkInput(inputNode) || !checkTreeCanRender(inputNode.get())) {
         builder->addUnplacedGraph();
 
         return;
@@ -3658,7 +3659,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
 
         return;
     }
-    args.rawUpstream = args.activeInputToRender->getNode()->getEffectiveOutputDataKind() == eDataKindRaw;
+    args.rawUpstream = inputNode->getEffectiveOutputDataKind() == eDataKindRaw;
     args.forceRender = false;
     args.userRoIEnabled = ui.userRoIEnabled;
     args.mustComputeRoDAndLookupCache = false;
@@ -3690,7 +3691,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
                                              getTimeline().get(),
                                              false,
                                              NodePtr(),
-                                             args.activeInputToRender->getNode(),
+                                             inputNode,
                                              args.draftModeEnabled,
                                              RenderStatsPtr());
 
@@ -4614,13 +4615,8 @@ ViewerInstance::getViewerRoIAndTexture(const RectD& rod,
     outArgs->params->rod = rod;
     outArgs->params->mipmapLevel = mipmapLevel;
 
-    const NodePtr activeInputNode = outArgs->activeInputToRender->getNode();
-    if (!activeInputNode) {
-        renderEndedWithoutImage(outArgs->params->textureIndex, outArgs->params->abortInfo->getRenderAge());
-
-        return eViewerRenderRetCodeRedraw;
-    }
-    std::string inputToRenderName = activeInputNode->getScriptName_mt_safe();
+    // Both callers hold the input's node and return early without it, so it outlives this lookup.
+    std::string inputToRenderName = outArgs->activeInputToRender->getNode()->getScriptName_mt_safe();
 
     // Texture rect contains the pixel coordinates in the image to be rendered
 
@@ -4981,10 +4977,15 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     if (upstreamInput) {
         outArgs->activeInputToRender = upstreamInput->getNearestNonDisabled(time);
     }
-    // Detection only: this runs on the main thread, where the resolved kind is a memoized read
-    // and no render may be started.
+    // During playback this runs on the playback thread, so the node may be destroyed from the main thread
+    // while its effect is still held here.
+    const NodePtr nearestInputNode = outArgs->activeInputToRender ? outArgs->activeInputToRender->getNode() : NodePtr();
+    if (outArgs->activeInputToRender && !nearestInputNode) {
+        return eViewerRenderRetCodeFail;
+    }
+    // Detection only: the resolved kind is a memoized read and no render may be started.
     outArgs->deepUpstream = outArgs->activeInputToRender && outArgs->activeInputToRender->producesDeepData();
-    outArgs->rawUpstream = outArgs->activeInputToRender && (outArgs->activeInputToRender->getNode()->getEffectiveOutputDataKind() == eDataKindRaw);
+    outArgs->rawUpstream = nearestInputNode && (nearestInputNode->getEffectiveOutputDataKind() == eDataKindRaw);
     {
         std::string rawLabel;
         if (outArgs->rawUpstream) {
@@ -5033,7 +5034,8 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     // Before rendering we check that all mandatory inputs in the graph are connected else we fail.
     // An unconnected display scene is reported by the scene evaluation instead.
     const bool missingDisplayScene = outArgs->displaySource && !outArgs->displaySceneConnected;
-    if (!outArgs->activeInputToRender || isNetworkInput(outArgs->activeInputToRender) || (!missingDisplayScene && !checkTreeCanRender(outArgs->activeInputToRender->getNode().get()))) {
+    const NodePtr activeInputNode = outArgs->activeInputToRender ? outArgs->activeInputToRender->getNode() : NodePtr();
+    if (!activeInputNode || isNetworkInput(activeInputNode) || (!missingDisplayScene && !checkTreeCanRender(activeInputNode.get()))) {
         return eViewerRenderRetCodeFail;
     }
 

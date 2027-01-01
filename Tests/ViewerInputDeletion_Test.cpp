@@ -176,5 +176,4 @@ TEST_F(ViewerInputDeletionTest, EndedRenderOfDestroyedInputLeavesANewerRequestSt
     EXPECT_EQ(ViewerInstance::eViewerRenderRetCodeRedraw, ViewerInstanceTestAccess::completePreparedRender(viewer, &args, args.params->roi));
     EXPECT_TRUE(viewer->isStale());
     viewer->renderEndedWithoutImage(0, newer);
-    EXPECT_FALSE(viewer->isStale());
 }

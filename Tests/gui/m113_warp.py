@@ -47,7 +47,7 @@ QUADRANT_CLASS = {"top-left": "green", "top-right": "red", "bottom-right": "yell
 CENTRE_AND_NEIGHBOURS = ((0.5, 0.5), (0.45, 0.5), (0.55, 0.5), (0.5, 0.45), (0.5, 0.55))
 STMAP_POINTS = ((0.5, 0.5), (0.35, 0.5), (0.65, 0.5), (0.5, 0.35), (0.5, 0.65))
 QUADRANT_CENTRES = ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75))
-IMAGE_ASPECT = 1920.0 / 1080.0
+FIT_MARGIN = 0.02
 PIXEL_DIFF_MIN = 60
 CHANGED_PIXELS_MIN = 150
 
@@ -179,17 +179,20 @@ try:
             out.append((c.red(), c.green(), c.blue()))
         return out
 
-    def image_pixels(fractions):
-        """Display RGB at each (fx, fy) fraction of the fitted image rect inside the first visible viewer widget."""
+    def image_pixels(fractions, aspect):
+        """Display RGB at each (fx, fy) fraction of the fitted image rect, of the given width/height aspect,
+        inside the first visible viewer widget."""
         widget = visible_viewer()
         if widget is None:
             return None
         x0, y0, w, h = viewer_origin_and_size(widget)
         # The viewer letterboxes or pillarboxes the image, so widget fractions can land in the black border.
-        if w / float(h) > IMAGE_ASPECT:
-            iw, ih = h * IMAGE_ASPECT, float(h)
+        if w / float(h) > aspect:
+            iw, ih = h * aspect, float(h)
         else:
-            iw, ih = float(w), w / IMAGE_ASPECT
+            iw, ih = float(w), w / aspect
+        # The fit leaves a margin of FIT_MARGIN of the image on each side.
+        iw, ih = iw / (1.0 + 2.0 * FIT_MARGIN), ih / (1.0 + 2.0 * FIT_MARGIN)
         ix, iy = x0 + (w - iw) / 2.0, y0 + (h - ih) / 2.0
         img = screen_image()
         out = []
@@ -215,8 +218,8 @@ try:
         px = viewer_pixels(fractions)
         return None if px is None else [classify(c) for c in px]
 
-    def image_classes_at(fractions):
-        px = image_pixels(fractions)
+    def image_classes_at(fractions, aspect):
+        px = image_pixels(fractions, aspect)
         return None if px is None else [classify(c) for c in px]
 
     def matches(expected, fractions, at_least):
@@ -270,9 +273,10 @@ try:
         # The unwarped source, for contrast.
         connect(viewer, 0, checker)
         yield ("sleep", SETTLE_MS)
-        ok = yield ("until", lambda: image_pixels(QUADRANT_CENTRES) is not None and
-                    any(c != "other" for c in image_classes_at(QUADRANT_CENTRES)), POLL_TIMEOUT_S)
-        before = image_classes_at(QUADRANT_CENTRES)
+        aspect = w / h
+        ok = yield ("until", lambda: image_pixels(QUADRANT_CENTRES, aspect) is not None and
+                    any(c != "other" for c in image_classes_at(QUADRANT_CENTRES, aspect)), POLL_TIMEOUT_S)
+        before = image_classes_at(QUADRANT_CENTRES, aspect)
         check(ok and len(set(before)) >= 2,
               "the unwarped CheckerBoard shows at least two different box colours at the four quadrant centres (%s)" % before)
         unwarped_centre = classes_at(((0.5, 0.5),))

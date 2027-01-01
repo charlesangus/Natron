@@ -248,6 +248,14 @@ try:
                 return pos
         return None
 
+    def hover_waits():
+        return int(prop("natronSceneHoverPickWaits", 0) or 0)
+
+    def check_no_hover_waits(before, what):
+        """With a render thread, hover picks are posted to it and the GUI never waits on one."""
+        if bool(prop("natronSceneRenderThread")):
+            check(hover_waits() == before, "hovering %s never waits on the render thread (%d waits)" % (what, hover_waits() - before))
+
     def hover_mode(index, positions, what, want, drawn_at=None):
         ok = yield set_mode(index)
         require(ok, "%s mode is on" % MODES[index][0])
@@ -255,7 +263,9 @@ try:
         yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
         yield settle()
         before = framebuffer()
+        waits = hover_waits()
         hit = yield from hover_until(positions, lambda: want(hovered()))
+        check_no_hover_waits(waits, "in %s mode" % MODES[index][0])
         if not check(hit is not None, "in %s mode, resting on %s shows what a click would pick (%r)" % (MODES[index][0], what, hovered())):
             return None
         yield settle()

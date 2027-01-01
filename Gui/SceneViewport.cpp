@@ -13885,6 +13885,145 @@ const int kComponentDragWriteMs = 16;
 // brings no sync, or a sync stuck behind other work, must not freeze the drag.
 const int kDragWriteSyncTimeoutMs = 250;
 
+namespace {
+// A component pick at a pixel of a width x height view, in device pixels.
+struct ComponentPickPlace {
+    GeoComponentEnum type = eGeoComponentPrimitives;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    int radius = 0;
+};
+
+// The engine passes a component pick may run, in the order it falls back through them.
+enum ComponentPickPassEnum {
+    eComponentPassNearest = 0, // the component type itself, nearest the pixel
+    eComponentPassFaces, // the faces around the pixel, whose points and edges Storm can miss
+    eComponentPassFace, // the face under the pixel, whose nearest edge an edge pick takes
+    eComponentPassCount
+};
+
+ComponentPickPlace
+componentPickPlace(GeoComponentEnum type,
+                   const QPoint& pos,
+                   qreal dpr,
+                   int logicalWidth,
+                   int logicalHeight)
+{
+    ComponentPickPlace place;
+    place.type = type;
+    place.x = int(pos.x() * dpr);
+    place.y = int(pos.y() * dpr);
+    place.width = int(logicalWidth * dpr);
+    place.height = int(logicalHeight * dpr);
+    // A face is under the pointer or not; a point or an edge is a few pixels wide at most.
+    place.radius = (type == eGeoComponentPrimitives) ? 0 : int(std::lround(kComponentPickRadius * dpr));
+
+    return place;
+}
+
+bool
+componentPassUsed(const ComponentPickPlace& place,
+                  int pass)
+{
+    switch (pass) {
+    case eComponentPassNearest:
+        return true;
+    case eComponentPassFaces:
+        return place.type != eGeoComponentPrimitives;
+    case eComponentPassFace:
+        return place.type == eGeoComponentEdges;
+    default:
+        return false;
+    }
+}
+
+// What one pass asks the engine for.
+struct ComponentPassArea {
+    GeoComponentEnum type = eGeoComponentPrimitives;
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+    bool nearest = true;
+};
+
+ComponentPassArea
+componentPassArea(const ComponentPickPlace& place,
+                  int pass)
+{
+    ComponentPassArea area;
+    area.type = (pass == eComponentPassNearest) ? place.type : eGeoComponentPrimitives;
+    area.nearest = (pass != eComponentPassFaces);
+    const int radius = (pass == eComponentPassFace) ? 0 : place.radius;
+    area.x0 = place.x - radius;
+    area.y0 = place.y - radius;
+    area.x1 = place.x + radius;
+    area.y1 = place.y + radius;
+
+    return area;
+}
+
+/**
+ * @brief The components picked at @p place, of anything but points, from the hits @p run gives for
+ * each pass it asks for; a busy pass makes the whole pick busy.
+ **/
+GeoComponentSelection
+componentsFromPasses(const GeoDisplay& display,
+                     const SceneViewportRenderer& renderer,
+                     const ComponentPickPlace& place,
+                     const std::function<std::vector<GeoViewerLayer::ComponentHit>(int pass, bool* busy)>& run,
+                     bool* busy)
+{
+    GeoComponentSelection selection;
+    selection.type = place.type;
+    bool passBusy = false;
+    const int x = place.x;
+    const int y = place.y;
+    const int w = place.width;
+    const int h = place.height;
+    const int radius = place.radius;
+    display.mapComponentHits(run(eComponentPassNearest, &passBusy), true, &selection);
+    if (selection.empty() && (selection.type == eGeoComponentPrimitives) && !passBusy) {
+        selection.elements = pickedPackedUsdPrimitives(display, renderer, w, h, QRectF(x, y, 1, 1), true);
+    }
+    if (selection.empty() && componentPassUsed(place, eComponentPassFaces) && !passBusy) {
+        const std::vector<GeoViewerLayer::ComponentHit> faces = run(eComponentPassFaces, &passBusy);
+        if (!passBusy) {
+            selection = componentsOfPickedFaces(display, renderer, faces, selection.type, w, h,
+                                                QRectF(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1), true);
+        }
+    }
+    if (selection.empty() && componentPassUsed(place, eComponentPassFace) && !passBusy) {
+        // A click inside a face picks that face's edge nearest the pointer, however far it is.
+        const std::vector<GeoViewerLayer::ComponentHit> face = run(eComponentPassFace, &passBusy);
+        if (!passBusy) {
+            const double span = 2. * std::max(w, h);
+            selection = componentsOfPickedFaces(display, renderer, face, selection.type, w, h,
+                                                QRectF(x + 0.5 - span, y + 0.5 - span, 2. * span, 2. * span), true);
+        }
+    }
+    if (passBusy && busy) {
+        *busy = true;
+    }
+
+    return selection;
+}
+
+// A component hover pick posted to the render thread: its passes' requests, then their hits, or
+// the test override's selection in their place.
+struct ComponentHoverPick {
+    ComponentPickPlace place;
+    ScenePickRequest requests[eComponentPassCount];
+    std::vector<GeoViewerLayer::ComponentHit> hits[eComponentPassCount];
+    bool overrides = false;
+    std::function<GeoComponentSelection(const QPoint&)> override;
+    QPoint pos;
+    GeoComponentSelection overridden;
+};
+} // anonymous namespace
+
 static std::int64_t
 dragWriteClockMs()
 {
@@ -23552,42 +23691,20 @@ SceneViewport::pickComponentsAt(const QPoint& pos,
 
         return selection;
     }
-    const qreal dpr = devicePixelRatio();
-    const int x = int(pos.x() * dpr);
-    const int y = int(pos.y() * dpr);
-    const int w = int(width() * dpr);
-    const int h = int(height() * dpr);
-    // A face is under the pointer or not; a point or an edge is a few pixels wide at most.
-    const int radius = (selection.type == eGeoComponentPrimitives) ? 0 : int(std::lround(kComponentPickRadius * dpr));
+    const ComponentPickPlace place = componentPickPlace(selection.type, pos, devicePixelRatio(), width(), height());
     if (selection.type == eGeoComponentPoints) {
-        return pointsProjectedIn(*_imp->geoDisplay, _imp->renderer, w, h, QRectF(x - radius + 0.5, y - radius + 0.5, 2 * radius, 2 * radius), true);
-    }
-    std::vector<GeoViewerLayer::ComponentHit> hits;
-    hits = pickComponentsOnEngine(selection.type, x - radius, y - radius, x + radius, y + radius, w, h, true, busy);
-    _imp->geoDisplay->mapComponentHits(hits, true, &selection);
-    if (selection.empty() && (selection.type == eGeoComponentPrimitives) && !(busy && *busy)) {
-        selection.elements = pickedPackedUsdPrimitives(*_imp->geoDisplay, _imp->renderer, w, h, QRectF(x, y, 1, 1), true);
-    }
-    if (selection.empty() && (selection.type != eGeoComponentPrimitives) && !(busy && *busy)) {
-        std::vector<GeoViewerLayer::ComponentHit> faces;
-        faces = pickComponentsOnEngine(eGeoComponentPrimitives, x - radius, y - radius, x + radius, y + radius, w, h, false, busy);
-        if (!(busy && *busy)) {
-            selection = componentsOfPickedFaces(*_imp->geoDisplay, _imp->renderer, faces, selection.type, w, h,
-                                                QRectF(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1), true);
-        }
-    }
-    if (selection.empty() && (selection.type == eGeoComponentEdges) && !(busy && *busy)) {
-        // A click inside a face picks that face's edge nearest the pointer, however far it is.
-        std::vector<GeoViewerLayer::ComponentHit> face;
-        face = pickComponentsOnEngine(eGeoComponentPrimitives, x, y, x, y, w, h, true, busy);
-        if (!(busy && *busy)) {
-            const double span = 2. * std::max(w, h);
-            selection = componentsOfPickedFaces(*_imp->geoDisplay, _imp->renderer, face, selection.type, w, h,
-                                                QRectF(x + 0.5 - span, y + 0.5 - span, 2. * span, 2. * span), true);
-        }
-    }
+        const int radius = place.radius;
 
-    return selection;
+        return pointsProjectedIn(*_imp->geoDisplay, _imp->renderer, place.width, place.height,
+                                 QRectF(place.x - radius + 0.5, place.y - radius + 0.5, 2 * radius, 2 * radius), true);
+    }
+    const auto run = [this, &place](int pass, bool* passBusy) {
+        const ComponentPassArea area = componentPassArea(place, pass);
+
+        return pickComponentsOnEngine(area.type, area.x0, area.y0, area.x1, area.y1, place.width, place.height, area.nearest, passBusy);
+    };
+
+    return componentsFromPasses(*_imp->geoDisplay, _imp->renderer, place, run, busy);
 }
 
 GeoComponentSelection
@@ -29408,7 +29525,10 @@ SceneViewport::pickHover()
     const bool onHandle = _imp->renderer.hitTestTransformHandles(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &busy) != SceneGizmo::kNoHandle;
     if (!busy && !onHandle) {
         if (componentsPickable()) {
-            const GeoComponentSelection picked = pickComponentsAt(pos, &busy);
+            if (postComponentHoverPick(pos, &busy)) {
+                return;
+            }
+            const GeoComponentSelection picked = busy ? GeoComponentSelection() : pickComponentsAt(pos, &busy);
             const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
             if (!busy && !picked.empty() && convert && convert->detail()) {
                 shape = sceneHoverShape(*convert->detail(), picked);
@@ -29482,17 +29602,111 @@ SceneViewport::postHoverPick(const QPoint& pos,
         // The engine is the widget's, picked on this thread with no render thread to wait for.
         return false;
     }
+    sendHoverPick([this, pick](bool* jobBusy) -> std::function<void()> {
+        const QString path = QString::fromStdString(pick(jobBusy));
+
+        return [this, path]() {
+            const bool shown = !isUnderPreviewRoot(path.toStdString()) && !GeoDisplay::isTemplatePath(path.toStdString());
+            showHover(SceneHoverShape(), shown ? path.toStdString() : std::string(), shown ? path : QString());
+        };
+    });
+
+    return true;
+} // SceneViewport::postHoverPick
+
+bool
+SceneViewport::postComponentHoverPick(const QPoint& pos,
+                                      bool* busy)
+{
+    const GeoComponentEnum type = _imp->geoPickMode;
+    // Points are projected on this thread with no engine pass.
+    if (type == eGeoComponentPoints) {
+        return false;
+    }
+    const std::shared_ptr<ComponentHoverPick> picked = std::make_shared<ComponentHoverPick>();
+    picked->place = componentPickPlace(type, pos, devicePixelRatio(), width(), height());
+    picked->pos = pos;
+    Implementation* imp = _imp.get();
+    if (_imp->hoverPickRunner) {
+        picked->overrides = true;
+        picked->override = _imp->pickComponentsOverride;
+    } else if (_imp->usesRenderThread && _imp->glInitialized && _imp->renderer.hasScene() && context()) {
+        if (pickMustWait()) {
+            *busy = true;
+
+            return false;
+        }
+        for (int pass = 0; pass < eComponentPassCount; ++pass) {
+            if (!componentPassUsed(picked->place, pass)) {
+                continue;
+            }
+            const ComponentPassArea area = componentPassArea(picked->place, pass);
+            if (!_imp->renderer.preparePickComponents(area.type, area.x0, area.y0, area.x1, area.y1, picked->place.width, picked->place.height,
+                                                      area.nearest, &picked->requests[pass])) {
+                *busy = true;
+
+                return false;
+            }
+        }
+    } else {
+        return false;
+    }
+    sendHoverPick([this, imp, picked](bool* jobBusy) -> std::function<void()> {
+        // Every pass the pick may fall back to runs now: which it needs is known only once the
+        // hits are mapped, on the main thread.
+        if (picked->overrides) {
+            if (picked->override) {
+                picked->overridden = picked->override(picked->pos);
+            }
+        } else {
+            for (int pass = 0; pass < eComponentPassCount; ++pass) {
+                if (componentPassUsed(picked->place, pass) && !*jobBusy) {
+                    picked->hits[pass] = imp->renderer.pickComponentsPrepared(picked->requests[pass], jobBusy);
+                }
+            }
+        }
+
+        return [this, picked]() {
+            // A change of mode in flight dropped this pick's ticket; this only guards the mapping.
+            if (!componentsPickable() || (_imp->geoPickMode != picked->place.type)) {
+                return;
+            }
+            GeoComponentSelection selection = picked->overridden;
+            if (!picked->overrides) {
+                const auto hits = [&picked](int pass, bool*) {
+                    return picked->hits[pass];
+                };
+                selection = componentsFromPasses(*_imp->geoDisplay, _imp->renderer, picked->place, hits, nullptr);
+            }
+            SceneHoverShape shape;
+            QString text;
+            const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+            if (!selection.empty() && convert && convert->detail()) {
+                shape = sceneHoverShape(*convert->detail(), selection);
+                text = QString::fromStdString(componentSelectionPattern(*convert->detail(), selection));
+            }
+            showHover(shape, std::string(), text);
+        };
+    });
+
+    return true;
+} // SceneViewport::postComponentHoverPick
+
+void
+SceneViewport::sendHoverPick(const std::function<std::function<void()>(bool*)>& pick)
+{
+    Implementation* imp = _imp.get();
     const unsigned long long ticket = _imp->hoverThrottle.sent(_imp->hoverClock.elapsed());
     _imp->hoverPickRunning = true;
     _imp->hoverPickView = _imp->currentView(this);
     std::function<void()> job = [this, imp, pick, ticket]() {
-        std::string path;
+        std::function<void()> show;
         bool jobBusy = false;
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        runLogged("picking under the pointer", [&pick, &path, &jobBusy]() { path = pick(&jobBusy); });
+        runLogged("picking under the pointer", [&pick, &show, &jobBusy]() { show = pick(&jobBusy); });
         const int costMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
         // Dropped by Qt if the widget is gone by then.
-        imp->postToView([this, path, jobBusy, ticket, costMs]() { onHoverPicked(QString::fromStdString(path), jobBusy, ticket, costMs); });
+        imp->postToView([this, show, jobBusy, ticket, costMs]() { onHoverPicked(show, jobBusy, ticket, costMs); });
     };
     if (_imp->hoverPickRunner) {
         const std::function<void(std::function<void()>)> runner = _imp->hoverPickRunner;
@@ -29501,12 +29715,10 @@ SceneViewport::postHoverPick(const QPoint& pos,
         _imp->postToRenderThread(std::move(job));
     }
     publishState();
-
-    return true;
-} // SceneViewport::postHoverPick
+} // SceneViewport::sendHoverPick
 
 void
-SceneViewport::onHoverPicked(const QString& path,
+SceneViewport::onHoverPicked(const std::function<void()>& show,
                              bool busy,
                              unsigned long long ticket,
                              int costMs)
@@ -29521,8 +29733,12 @@ SceneViewport::onHoverPicked(const QString& path,
             scheduleHover(_imp->hoverThrottle.retryDelay(now));
         }
     } else if (current && !pressed) {
-        const bool shown = !isUnderPreviewRoot(path.toStdString()) && !GeoDisplay::isTemplatePath(path.toStdString());
-        showHover(SceneHoverShape(), shown ? path.toStdString() : std::string(), shown ? path : QString());
+        // A pick that threw shows nothing under the pointer.
+        if (show) {
+            show();
+        } else {
+            showHover(SceneHoverShape(), std::string(), QString());
+        }
     } else {
         scheduleHover(_imp->hoverThrottle.untilDue(now));
     }

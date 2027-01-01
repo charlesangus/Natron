@@ -2360,8 +2360,8 @@ public:
                                  const std::function<GeoComponentSelection(const QPoint&)>& components);
 
     /**
-     * @brief Takes the job an object-mode hover pick would post to the render thread, for tests
-     * of a view that is never shown: the job picks with the prim override, and posts its result
+     * @brief Takes the job a hover pick would post to the render thread, for tests of a view that
+     * is never shown: the job picks with the prim or components override, and posts its result
      * back to the view whenever the test runs it. A null function restores the render thread.
      **/
     void setHoverPickRunnerForTests(const std::function<void(std::function<void()>)>& runner);
@@ -3285,8 +3285,22 @@ private:
      **/
     bool postHoverPick(const QPoint& pos, bool* busy);
 
+    /**
+     * @brief postHoverPick() for a component pick of the faces or edges at @p pos: the render
+     * thread runs its engine passes, and the main thread maps their hits once they are back.
+     * Points are picked on this thread, as is everything with no render thread.
+     **/
+    bool postComponentHoverPick(const QPoint& pos, bool* busy);
+
+    /**
+     * @brief Sends @p pick to the render thread, or the test runner, as the one hover pick in
+     * flight. It returns what shows its result, which runs on this thread if the result is still
+     * current when it comes back.
+     **/
+    void sendHoverPick(const std::function<std::function<void()>(bool*)>& pick);
+
     // The hover pick sent with ticket came back from the render thread, having run for costMs.
-    void onHoverPicked(const QString& path, bool busy, unsigned long long ticket, int costMs);
+    void onHoverPicked(const std::function<void()>& show, bool busy, unsigned long long ticket, int costMs);
 
     void showHover(const SceneHoverShape& shape, const std::string& prim, const QString& text);
 

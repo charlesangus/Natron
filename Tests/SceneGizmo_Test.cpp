@@ -1694,6 +1694,8 @@ protected:
             return _hit;
         };
         const auto componentsHit = [this](const QPoint&) {
+            ++_componentPicks;
+
             return _componentsHit;
         };
         _viewport->setPickOverrideForTests(primHit, componentsHit);
@@ -1706,6 +1708,7 @@ protected:
     {
         if (_viewport) {
             _viewport->setHoverPickRunnerForTests(std::function<void(std::function<void()>)>());
+            _viewport->setGeometryContext(false);
         }
         _jobs.clear();
         SceneEditTargetTest::TearDown();
@@ -1765,6 +1768,7 @@ protected:
     }
 
     int _picks = 0;
+    int _componentPicks = 0;
     std::vector<std::function<void()>> _jobs;
 };
 
@@ -1812,6 +1816,33 @@ TEST_F(SceneHoverAsyncTest, AResultForAPositionLeftIsDropped)
     EXPECT_TRUE(processUntil([this]() {
         return hoverText() == QString::fromUtf8("/Other");
     })) << hoverText().toStdString();
+    EXPECT_EQ(0u, hoverPickWaits());
+}
+
+TEST_F(SceneHoverAsyncTest, ComponentHoverReturnsBeforeThePickRuns)
+{
+    _viewport->setGeometryContext(true);
+    _viewport->setGeoPickMode(eGeoComponentPrimitives);
+    _componentsHit.type = eGeoComponentPrimitives;
+    _componentsHit.elements.push_back(1);
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    EXPECT_EQ(1u, _jobs.size()) << "one pick is in flight at a time";
+    EXPECT_EQ(0, _componentPicks) << "the job has not run";
+    EXPECT_EQ(0, _picks) << "a component hover picks no prim";
+    EXPECT_TRUE(hoverText().isEmpty());
+
+    hover(QPointF(6., 5.));
+    settle(200);
+    EXPECT_EQ(1u, _jobs.size()) << "a move while a pick is in flight posts none";
+
+    runJob();
+    EXPECT_EQ(1, _componentPicks);
+    ASSERT_TRUE(waitForJobs(1)) << "the position the pointer moved to is picked once the stale pick is back";
+    runJob();
+    EXPECT_EQ(2, _componentPicks);
+    settle(200);
+    EXPECT_TRUE(_jobs.empty()) << "the position picked is not picked again";
     EXPECT_EQ(0u, hoverPickWaits());
 }
 

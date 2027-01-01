@@ -51,6 +51,8 @@ GRID_SEGMENTS = 999
 GRID_EDGES = 2 * GRID_SEGMENTS * (GRID_SEGMENTS + 1)
 HEAVY_TIMEOUT_S = 120.0
 HEARTBEAT_MS = 10
+HOVER_SWEEP_MS = 30
+HOVER_SWEEP_STEPS = 40
 STALL_LIMIT_MS = 100.0
 STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
 PICK_MARGIN = 12
@@ -493,7 +495,44 @@ try:
         heavy_view = scene_view()
         require(heavy_view is not None, "the 3D view is still up")
         _held.append(heavy_view)
-        # The hover pick is synchronous and has its own budget handling, so this window repaints without hovering.
+
+        # Moves the pointer back and forth across the view with no button down while a window
+        # runs, so the hover picks it asks for are measured with everything else.
+        class HoverSweep(object):
+            def __init__(self, view):
+                self.view = view
+                self.timer = QTimer()
+                self.timer.setInterval(HOVER_SWEEP_MS)
+                self.timer.timeout.connect(self.tick)
+                self.step = 0
+                self.moves = 0
+                self.waits = 0
+
+            def tick(self):
+                w, h = self.view.width(), self.view.height()
+                phase = self.step % (2 * HOVER_SWEEP_STEPS)
+                along = phase if phase < HOVER_SWEEP_STEPS else 2 * HOVER_SWEEP_STEPS - phase
+                pos = QPoint(int(w * (0.1 + 0.8 * along / float(HOVER_SWEEP_STEPS))), int(h * (0.3 + 0.4 * along / float(HOVER_SWEEP_STEPS))))
+                mouse(self.view, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton)
+                self.step += 1
+                self.moves += 1
+
+            def start(self):
+                self.step = 0
+                self.moves = 0
+                self.waits = int(self.view.property("natronSceneHoverPickWaits") or 0)
+                self.timer.start()
+
+            def stop(self, label):
+                self.timer.stop()
+                QApplication.sendEvent(self.view, QEvent(QEvent.Leave))
+                waits = int(self.view.property("natronSceneHoverPickWaits") or 0)
+                gt.report("NOTE %s: %d hover moves, %d hover picks waited on" % (label, self.moves, waits - self.waits))
+                check(self.moves > 0, "%s: the pointer swept the view" % label)
+                if bool(self.view.property("natronSceneRenderThread")):
+                    check(waits == self.waits, "%s: no hover pick waits on the render thread (%d waits)" % (label, waits - self.waits))
+
+        sweep = HoverSweep(heavy_view)
 
         def wired():
             heavy_view.update()
@@ -502,8 +541,10 @@ try:
             return wire is not None and int(wire[0]) == GRID_EDGES
 
         window.start()
+        sweep.start()
         flag_of(grid).setValue(True)
         ok = yield ("until", wired, HEAVY_TIMEOUT_S)
+        sweep.stop("flagging the million-point grid")
         end_window("flagging the million-point grid")
         check(ok, "the grid's template wireframe holds its %d edges (%r)" % (GRID_EDGES, guide("TemplateWire")))
         flag_of(grid).setValue(False)

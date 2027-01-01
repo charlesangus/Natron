@@ -5082,3 +5082,7 @@ Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in
   - **M810 branch, parallel 6** (run 52993993142): the same stall. The next render took 211 s and died with "mcrt exited due to signal 9", probably out of memory from six 2048x2048 frames at once. `AbortEndsTheRenderProcessPromptly` missed its 2.5 s `kShutdownBound` in 3 of 7 copies (2.74 s).
   - **M810 branch, parallel 2** (run 53000268397): 32 of 33 passed. `AnAbortEndsARenderWaitingForItsEngine` came in at 2.57 s against 2.5 s.
   - **Likely fixes:** widen the 2.5 s abort bounds for loaded runners, and shrink or serialise `AbortOfALargeFrameReturnsPromptly`, which renders two 2048x2048 frames per copy.
+
+### 2026-12-31T23:00:00Z — info
+- refs: M1191
+- Pre-existing GUI-script failure for M1191 - Gate Flakes Round 6 (not a flake: deterministic). `Tests/gui/scene_armed_pick.py` fails "the Scene Graph panel lists the scene" on the M927 gate (run 53068786340) and identically on the M679 AppImage (5ed18b618a), which has no M927/F59 code. The Scene Graph panel starts hidden and is not in the default layout (`Gui/GuiPrivate.cpp:498`); a hidden panel defers reading its rows (`Gui/SceneGraphPanel.cpp:2692`), so the tree has 0 rows and the script never docks it. Likely fix: dock it first with a pane split + `app.moveTab("sceneGraph", …)` as `Tests/gui/m600_nodes_selection.py:388-401` does. Found by natron-executor-2 while gating M927 - Asynchronous Viewer Hover Picks, which dropped the script from its gate.

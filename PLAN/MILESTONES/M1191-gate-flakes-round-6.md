@@ -20,6 +20,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - (scan) **Taken: `USDRenderMoonRayTest.RerunIsIdentical`** (see the 23:40Z bullet).
 - (scan) Watch only: `ParticleGpuBirthPart2` (retry, run 52932715333; T2 covers the family), `LensFlareGpu`, `LensFlareGpuRegionTest`, `Backends/NatronUtilityCancelLatencyPoints` (one retry each, no cause shown).
 - (inbox, 2026-12-31, filed 21:00Z) `USDRenderMoonRayTest` abort cases fail under parallel repeat on unchanged main 8c912c3d45. In run 53000085430 (debug, `:50`, parallel 6), `AbortOfALargeFrameReturnsPromptly` stalled 150 s in 'render after abort' in 4 copies and `AReleasedEngineDoesNotBlockTheRenderThread` failed. On the M810 branch, `AbortEndsTheRenderProcessPromptly` took 2.74 s against its 2.5 s `kShutdownBound` (parallel 6), and `AnAbortEndsARenderWaitingForItsEngine` took 2.57 s (parallel 2); mcrt was OOM-killed with six 2048x2048 frames at once. Evidence: `.local/tmp/flake-evidence/usdrender-moonray-abort-baseline-main-2026-12-31.log`. The 20:00Z OverlayPointMapTest report is covered by T3.
+- (inbox, 2026-12-31, filed 23:00Z by natron-executor-2) `Tests/gui/scene_armed_pick.py` fails deterministically at "the Scene Graph panel lists the scene", on the M927 gate (run 53068786340) and on the M679 AppImage (5ed18b618a). The Scene Graph panel starts hidden and isn't in the default layout (`Gui/GuiPrivate.cpp:498`), and a hidden panel defers reading its rows (`Gui/SceneGraphPanel.cpp:2692`), so the tree has 0 rows.
 
 ## Phase 1191.1: Scan and fix
 
@@ -70,6 +71,12 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (the abort cases and `kShutdownBound`), the MoonRay abort path only if the stall in 'render after abort' is a real bug
   - approach: first find why the render after an abort stalls 150 s, since that is a hang, not a slow runner: a process not reaped, or an engine still held. Fix that in code. Then cut `AbortOfALargeFrameReturnsPromptly`'s frames to the smallest size that still exercises a long render, and set the shutdown bounds from the measured cost under parallel load. This is a process-exit time rather than a correctness tolerance, so a wider bound is acceptable when the cause is plain process teardown.
   - verify: `--repeat-test '^USDRenderMoonRayTest$:50' --repeat-parallel 6` (debug) with no FAILED iteration.
+  - size: M
+
+- [ ] M1191.P1.T10 — Dock the Scene Graph panel in scene_armed_pick.py before reading its rows
+  - files: `Tests/gui/scene_armed_pick.py`
+  - approach: dock the panel first with a pane split and `app.moveTab("sceneGraph", ...)`, as `Tests/gui/m600_nodes_selection.py:388-401` does, then wait for its rows.
+  - verify: the script passes under a local GUI run from a gate AppImage (gui-local.sh), then in the remote gate's `--gui` step.
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests` green with no retry of the taken flakes; then PR CI (debug + release GPU-off) green first try.

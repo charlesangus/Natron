@@ -8521,6 +8521,10 @@ void
 ZDefocus::refreshFocusWarning(double time,
                               ViewIdx view)
 {
+    // As Defocus::refreshFocusWarning(): only a render's own frame may post or take back the hold.
+    if (!isRenderingTLS()) {
+        return;
+    }
     const ZDefocusParams params = getParams(time, view);
     if (!params.traced.enabled) {
         return;

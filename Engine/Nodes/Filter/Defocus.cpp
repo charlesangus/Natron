@@ -1769,6 +1769,11 @@ void
 Defocus::refreshFocusWarning(double time,
                              ViewIdx view)
 {
+    // Outside a render the question comes from the user interface's refreshes at the timeline's
+    // frame, which need not be the frame last rendered, and would post that frame's hold over it.
+    if (!isRenderingTLS()) {
+        return;
+    }
     const DefocusParams params = getParams(time, view);
     if (!params.traced.enabled) {
         return;

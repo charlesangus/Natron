@@ -2226,7 +2226,7 @@ createConfigureStageFromMasks(Gui* gui,
     NodeGraph* graph = dynamic_cast<NodeGraph*>(viewed->getGroup()->getNodeGraph());
 
     StepScope step(history, tr("Create USDConfigureStage From Load Masks"));
-    const NodePtr created = createNodeAfter(PLUGINID_NATRON_USDCONFIGURESTAGE, viewed, graph, std::function<void(CreateNodeArgs& args)>(), false);
+    const NodePtr created = createNodeAfter(PLUGINID_NATRON_USDCONFIGURESTAGE, viewed, graph, std::function<void(CreateNodeArgs & args)>(), false);
     USDConfigureStage* configure = created ? dynamic_cast<USDConfigureStage*>(created->getEffectInstance().get()) : nullptr;
     if (!configure) {
         showHint(gui, tr("Create USDConfigureStage: the node could not be created."));

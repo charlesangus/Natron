@@ -1336,6 +1336,26 @@ TEST_F(NativeSplineWarpTest, OutputMaskIsNotPlannedOnASourceWithoutIt)
     EXPECT_FALSE(plansLayer(warp, 0, kSplineWarpOutputMaskLayer)) << "the Source has no mask layer";
 }
 
+// A Map input declares the layer it reads, but it is still only a reader: the mask the warp
+// writes is not asked of it either.
+TEST_F(NativeSplineWarpTest, OutputMaskIsNotPlannedOnAMapInputWithoutIt)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr map = makeSource();
+    NodePtr warp = makeSplineWarp(source);
+    ASSERT_TRUE(source && map && warp);
+    connectNodes(map, warp, kSplineWarpInputMap, true);
+    SplineWarpContextPtr ctx = contextOf(warp);
+    ASSERT_TRUE(bool(ctx));
+    BezierPtr cutter = makeRectangle(ctx, 16., 12., 48., 36.);
+    ASSERT_TRUE(bool(cutter));
+    ctx->setCookieCutter(cutter, true);
+
+    EXPECT_TRUE(plansLayer(warp, -1, kSplineWarpOutputMaskLayer));
+    EXPECT_FALSE(plansLayer(warp, kSplineWarpInputMap, kSplineWarpOutputMaskLayer)) << "the Map has no mask layer";
+}
+
 // A warp over a warp that already wrote the mask rewrites a layer its Source has, so the Source
 // must still supply it. The Layers knob selects nothing, so only the produced plane can plan it.
 TEST_F(NativeSplineWarpTest, OutputMaskIsPlannedOnASourceThatHasIt)

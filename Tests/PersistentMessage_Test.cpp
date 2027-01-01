@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Channel/Shuffle.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/Project.h"
+#include "Engine/PyNode.h"
 #include "Engine/ViewIdx.h"
 
 #include <ofxImageEffect.h>
@@ -591,6 +592,12 @@ TEST_F(PersistentMessageTest, ClearedMessageReportsNoType)
     node->clearPersistentMessageForPreview();
     EXPECT_TRUE(messageOf(node).isEmpty());
     EXPECT_EQ(int(eMessageTypeInfo), messageTypeOf(node)) << "clearPersistentMessageForPreview kept the type";
+
+    node->setPersistentMessage(eMessageTypeWarning, "scripted warning");
+    NATRON_PYTHON_NAMESPACE::Effect effect(node);
+    EXPECT_EQ(eMessageTypeWarning, effect.getPersistentMessageType());
+    node->clearPersistentMessage(false);
+    EXPECT_EQ(eMessageTypeInfo, effect.getPersistentMessageType()) << "the Python reader kept the type";
 }
 
 TEST_F(PersistentMessageTest, ClearedChannelSelectorMessageReportsNoType)

@@ -7280,7 +7280,7 @@ EffectInstance::getComponentsNeededDefault(double time, ViewIdx view,
         // A produced plane is read from an input only to be edited there, so an input that lacks
         // it cannot supply it, and asking would fetch that input a second time outside the plan.
         for (std::list<ImageLayerDesc>::const_iterator it = producedPlanes.begin(); it != producedPlanes.end(); ++it) {
-            if (!declaresLayersRead && (ImageLayerDesc::findEquivalentLayer(*it, upstreamAvailableLayers.begin(), upstreamAvailableLayers.end()) == upstreamAvailableLayers.end())) {
+            if (ImageLayerDesc::findEquivalentLayer(*it, upstreamAvailableLayers.begin(), upstreamAvailableLayers.end()) == upstreamAvailableLayers.end()) {
                 continue;
             }
             if (ImageLayerDesc::findEquivalentLayer(*it, inputPlanes.begin(), inputPlanes.end()) == inputPlanes.end()) {

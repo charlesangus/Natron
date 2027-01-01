@@ -144,6 +144,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 - P3.T2 over-budget: a volume whose grid plus self-shadow bytes exceed the GPU budget fails the frame as OverStorageRange (device Auto falls back to CPU with a node-status warning) rather than dropping only its shadow on the GPU, so GPU and CPU images never silently differ.
 - Gate 4 (run 53137328632, eb2dc3403e, P3.T2): release 1920/1920 (CacheStressTest passed on retry, the flake M1191 - Gate Flakes Round 6 fixes), NatronUtilityVolumeTest 20/20.
 - P7.T1 (1b9797e6d1): Raster frames with volumes leave the fused raster-shade path and use the normal raster batch, because a march inside the fused kernel cannot poll stop between dispatches; RasterShadeAccumulate.slang is unchanged.
+- Gate 5 (run 53149548069, 1b9797e6d1, P7.T1): release 1920/1920, NatronUtilityVolumeTest 20/20, all six Raster* tests pass.
 
 ## Phase 760.1: Volume prims and NanoVDB fields
 
@@ -223,7 +224,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 
 ## Phase 760.7: Raster mode
 
-- [ ] M760.P7.T1 — Unlit volume march in Raster mode
+- [x] M760.P7.T1 — Unlit volume march in Raster mode
   - files: `Engine/Nodes/Scene/Utility/Kernels/Volume.slang` (an unlit entry point), the raster pass in `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp` / `UtilityRenderPass.cpp`, `Engine/Nodes/Scene/Utility/Kernels/RasterShadeAccumulate.slang`
   - approach: after the raster depth is resolved, march each pixel's view ray up to the raster depth with density darkening and emission only (no lights, no shadow rays, no transmittance grids), composited over the raster colour, accumulated across raster samples as the surface is. The Fog Box's uniform path is exact here too.
   - verify: `NatronUtilityVolumeTest.Raster*` (GPU macros): a volume darkens the card behind it and an emissive volume glows in Raster mode; a spot light changes nothing in Raster.
@@ -284,6 +285,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - size: L
 
 **Verification gate:** full build with GPU; `NatronUtilityVolumeTest.*`, `NatronUtilityGoldenTest.*`, `NatronUtility*`, `USDFogBox*`, `USDVolumeMaterial*`, `VolumeRender*` (CPU and GPU); the GUI script under Xvfb with screenshots approved by the user; the bench table and P8's admission numbers recorded in Decisions; PR CI green on the release and debug-assert legs.
+
 
 
 

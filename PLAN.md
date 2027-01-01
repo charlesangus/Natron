@@ -991,11 +991,11 @@ future core work has solid ground to build on.
 | M914 | Cycles Coloured Points Heap Corruption | done | M852 |  natron-executor-7 | E9 | F56 |  | [M914-cycles-coloured-points-heap-corruption.md](PLAN/MILESTONES/M914-cycles-coloured-points-heap-corruption.md) |
 | M915 | Unpublished On-The-Fly Planes | done | M201 | natron-executor-3 | E14 | F58 |  | [M915-unpublished-on-the-fly-planes.md](PLAN/MILESTONES/M915-unpublished-on-the-fly-planes.md) |
 | M916 | Tests Link Runner OOM | done | M768 | natron-executor-4 | E2 |  |  | [M916-tests-link-runner-oom.md](PLAN/MILESTONES/M916-tests-link-runner-oom.md) |
-| M917 | NodeGroup Input Order Survives Load | todo | M482 |  | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
+| M917 | NodeGroup Input Order Survives Load | doing | M482 | natron-executor-6 | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
 | M918 | Island Load Below Stall | todo | - |  | E9 | F60 |  | [M918-island-load-below-stall.md](PLAN/MILESTONES/M918-island-load-below-stall.md) |
 | M919 | Zero-Net Gizmo Drag Inserts Nothing | done | M879 | natron-executor-2 | E9 | F59 |  | [M919-zero-net-gizmo-drag-inserts-nothing.md](PLAN/MILESTONES/M919-zero-net-gizmo-drag-inserts-nothing.md) |
 | M920 | GeoSolverEnd Commit Race | todo | M841 |  | E22 |  |  | [M920-geosolverend-commit-race.md](PLAN/MILESTONES/M920-geosolverend-commit-race.md) |
-| M921 | Empty Prim Pattern Warning | todo | M664 |  | E9 |  |  | [M921-empty-prim-pattern-warning.md](PLAN/MILESTONES/M921-empty-prim-pattern-warning.md) |
+| M921 | Empty Prim Pattern Warning | doing | M664 | natron-executor-6 | E9 |  |  | [M921-empty-prim-pattern-warning.md](PLAN/MILESTONES/M921-empty-prim-pattern-warning.md) |
 | M922 | NetworkBuilder Panels Open On Controls | done | M482 | natron-executor-2 | E10 | F51 |  | [M922-networkbuilder-panels-open-on-controls.md](PLAN/MILESTONES/M922-networkbuilder-panels-open-on-controls.md) |
 | M923 | Pyro Ground Plane And Collider Fixes | done | M545 | natron-executor-8 | E22 | F35 |  | [M923-pyro-ground-plane-and-collider-fixes.md](PLAN/MILESTONES/M923-pyro-ground-plane-and-collider-fixes.md) |
 | M924 | Dicing Camera Motion Samples | doing | - | natron-executor-4 | E19 | F57 |  | [M924-dicing-camera-motion-samples.md](PLAN/MILESTONES/M924-dicing-camera-motion-samples.md) |
@@ -1013,7 +1013,7 @@ future core work has solid ground to build on.
 | M936 | 3D View Shows Only Current-Camera Frames | todo | - |  | E9 |  | response | [M936-3d-view-shows-only-current-camera-frames.md](PLAN/MILESTONES/M936-3d-view-shows-only-current-camera-frames.md) |
 | M937 | Texture Paint Sharpen Button | done | - | natron-executor-2 | E9 | F59 |  | [M937-texture-paint-sharpen-button.md](PLAN/MILESTONES/M937-texture-paint-sharpen-button.md) |
 | M938 | Paint Preview Follows Upstream Rewiring | done | - | natron-executor-2 | E9 | F59 |  | [M938-paint-preview-follows-upstream-rewiring.md](PLAN/MILESTONES/M938-paint-preview-follows-upstream-rewiring.md) |
-| M939 | Cubic Curve Slopes Independent Of Edit Order | todo | M369 |  | E14 |  |  | [M939-cubic-curve-slopes-independent-of-edit-order.md](PLAN/MILESTONES/M939-cubic-curve-slopes-independent-of-edit-order.md) |
+| M939 | Cubic Curve Slopes Independent Of Edit Order | doing | M369 | natron-executor-6 | E14 |  |  | [M939-cubic-curve-slopes-independent-of-edit-order.md](PLAN/MILESTONES/M939-cubic-curve-slopes-independent-of-edit-order.md) |
 | M940 | Read Stamps In Downstream Cache Keys | done | - | natron-executor-3 | E14 | F58 |  | [M940-read-stamps-in-downstream-cache-keys.md](PLAN/MILESTONES/M940-read-stamps-in-downstream-cache-keys.md) |
 | M941 | Geometry Labels Only When Shown | done | M868 | natron-executor-2 | E9 | F59 |  | [M941-geometry-labels-only-when-shown.md](PLAN/MILESTONES/M941-geometry-labels-only-when-shown.md) |
 | M942 | Knob YAML Rejects Unknown Keys | todo | - |  | E14 |  |  | [M942-knob-yaml-rejects-unknown-keys.md](PLAN/MILESTONES/M942-knob-yaml-rejects-unknown-keys.md) |

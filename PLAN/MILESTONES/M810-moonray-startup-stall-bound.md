@@ -73,7 +73,7 @@
   - verify: `ctest -R 'MemoryGuardTest|USDRenderMoonRayTest'`
   - size: L
 
-- [ ] M810.P3.T3 — Find and fix the samples overlay missing on heavy MoonRay scenes
+- [x] M810.P3.T3 — Find and fix the samples overlay missing on heavy MoonRay scenes
   - files: `Engine/ViewerInstance.cpp`, `Engine/Nodes/Scene/USDRender.cpp`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`
   - approach: the overlay is set only when a texture is published (`ViewerInstance.cpp:7775` → `showRefinementOverlay` `:7914-7938`). The isCoral probe (`.local/tmp/cat-pm-ne8/m810/asset/run-asset.sh isCoral`, local) saw no overlay during 45 s of shading. Add temporary logging at each gate: `result.partial`/`markRefining` (`USDRender.cpp:3452`), the `colourSized()` and imageCount checks (`HydraRenderImpl.cpp:4357-4365`), `getRefinementSource` (`:4781`) and `refiningSamples`/`targetSamples<=1` (`:4821`). Fix the gate that drops it, then remove the logging. The probe left pixel samples at the default 8; `Tests/gui/usdrender_moonray_refine.py` sets 2.
   - verify: the isCoral probe reports `overlay_seen true`; `Tests/gui/usdrender_moonray_refine.py` under `--gui`
@@ -159,3 +159,4 @@
   - After Esc the viewer holds that render key back until an edit, so pan or zoom shows the old image scaled until then.
   - The readout shows "Starting" from a request's start and blanks once the shown image is final.
   - A Cycles cap raise keeps its session. This was a pre-existing cause of m254 flakes: a 2 s kRestartUnseen remake.
+- 2027-01-01 (P3.T3, b952bc5e8d): the count never showed at the default pixel samples. MoonRay sends no pixel_samples setting at its own default, and hdMoonray declares no default, so the target was 0. It now falls back to MoonRay's default pixel samples squared (64). A probe with pixel samples 7 on the same build showed 1/49 to 16/49.

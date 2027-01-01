@@ -36,6 +36,7 @@
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/renderBuffer.h>
+#include <pxr/imaging/hd/renderIndex.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/types.h>
 #include <pxr/imaging/hdx/tokens.h>
@@ -48,8 +49,11 @@
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/relationship.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usdImaging/usdImaging/sceneIndices.h>
+#include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
@@ -76,6 +80,7 @@
 
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCamera.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
@@ -305,6 +310,18 @@ public:
         _engine->SetRendererSetting(TfToken(key), VtValue(value));
     }
 
+    void setSetting(const char* key,
+                    const VtValue& value)
+    {
+        _engine->SetRendererSetting(TfToken(key), value);
+    }
+
+    // The stage's time the engine renders at, which a shutter interval is measured from.
+    void setFrame(double frame)
+    {
+        _frame = UsdTimeCode(frame);
+    }
+
     // Subdivides the meshes, dicing every edge into its length over rate segments, measured in the mesh's
     // own units, up to 2^maxLevel.
     void setObjectDicing(float rate,
@@ -487,6 +504,7 @@ public:
         params.colorCorrectionMode = HdxColorCorrectionTokens->disabled;
         params.highlight = false;
         params.complexity = _complexity;
+        params.frame = _frame;
         _engine->Render(stage->GetPseudoRoot(), params);
     }
 
@@ -495,6 +513,7 @@ public:
 private:
     int _size;
     float _complexity = 1.f;
+    UsdTimeCode _frame = UsdImagingGLRenderParams().frame;
     SdfLayerRefPtr _layer;
     std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
@@ -2121,4 +2140,196 @@ TEST(NatronUtilitySubdivRender, TheRefineLevelLeavesTheDicingAlone)
     render.setComplexity(1.5f);
     render.render();
     EXPECT_EQ(cubeTriangles(2), render.stat(kUtilityStatTriangleCount));
+}
+
+namespace {
+// Syncs /DicingCam through a render index the delegate owns directly because the engine does not expose
+// its own. The stage feeds it through the UsdImaging scene indices as the engine's does:
+// UsdImagingDelegate samples only inside its sampling camera's shutter, so with none it would hand the
+// camera one sample whatever the interval asked.
+struct DicingCameraHarness {
+    DicingCameraHarness(const std::string& translate,
+                        bool cameraMotionBlur,
+                        double frame = 0.)
+        : layer(SdfLayer::CreateAnonymous(".usda"))
+    {
+        EXPECT_TRUE(layer->ImportFromString("#usda 1.0\ndef Camera \"DicingCam\" {\n" + translate
+                                            + "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n}\n"));
+
+        stage = UsdStage::Open(layer);
+        delegate.SetRenderSetting(TfToken(kRenderDelegateUtilityShutterSetting), VtValue(GfVec2d(0., 1.)));
+        delegate.SetRenderSetting(TfToken(kUtilitySettingCameraMotionBlur), VtValue(cameraMotionBlur));
+        index.reset(HdRenderIndex::New(&delegate, HdDriverVector()));
+        EXPECT_TRUE(index != nullptr);
+        if (!index) {
+            return;
+        }
+        indices = UsdImagingCreateSceneIndices(UsdImagingCreateSceneIndicesInfo());
+        index->InsertSceneIndex(indices.finalSceneIndex, SdfPath::AbsoluteRootPath());
+        indices.stageSceneIndex->SetStage(stage);
+        indices.stageSceneIndex->SetTime(UsdTimeCode(frame));
+        sync();
+    }
+
+    void sync()
+    {
+        HdTaskSharedPtrVector tasks;
+        HdTaskContext context;
+
+        indices.stageSceneIndex->ApplyPendingUpdates();
+        index->SyncAll(&tasks, &context);
+    }
+
+    std::vector<GfMatrix4d> motion() const
+    {
+        const UtilityCamera* camera = index ? dynamic_cast<const UtilityCamera*>(index->GetSprim(HdPrimTypeTokens->camera, SdfPath("/DicingCam")))
+                                            : nullptr;
+
+        EXPECT_TRUE(camera != nullptr);
+
+        return camera ? camera->transformMotion() : std::vector<GfMatrix4d>();
+    }
+
+    SdfLayerRefPtr layer;
+    UsdStageRefPtr stage;
+    UtilityRenderDelegate delegate;
+    std::unique_ptr<HdRenderIndex> index;
+    UsdImagingSceneIndices indices;
+};
+
+std::vector<GfMatrix4d>
+dicingCameraMotion(const std::string& translate,
+                   bool cameraMotionBlur,
+                   double frame = 0.)
+{
+    return DicingCameraHarness(translate, cameraMotionBlur, frame).motion();
+}
+
+const char* const kMovingTranslate = "    double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 0.5: (0, 0, 5), 1: (0, 0, 10) }\n";
+} // namespace
+
+TEST(NatronUtilitySubdivRender, ADicingCameraRecordsItsTransformOverTheShutter)
+{
+    const std::vector<GfMatrix4d> moving = dicingCameraMotion(kMovingTranslate, true);
+
+    ASSERT_GT(moving.size(), 1u);
+    EXPECT_EQ(GfVec3d(0., 0., 0.), moving.front().ExtractTranslation());
+    EXPECT_EQ(GfVec3d(0., 0., 10.), moving.back().ExtractTranslation());
+    EXPECT_TRUE(dicingCameraMotion("    double3 xformOp:translate = (0, 0, 3)\n", true).empty());
+    EXPECT_TRUE(dicingCameraMotion("    double3 xformOp:translate.timeSamples = { 0: (0, 0, 8), 1: (0, 0, 8) }\n", true).empty());
+    EXPECT_TRUE(dicingCameraMotion(kMovingTranslate, false).empty());
+}
+
+// The shutter times are relative to the frame, so samples authored around frame 10 give the same motion.
+TEST(NatronUtilitySubdivRender, ADicingCameraSamplesTheShutterRelativeToTheFrame)
+{
+    const std::vector<GfMatrix4d> moving
+        = dicingCameraMotion("    double3 xformOp:translate.timeSamples = { 10: (0, 0, 0), 10.5: (0, 0, 5), 11: (0, 0, 10) }\n", true, 10.);
+
+    ASSERT_GT(moving.size(), 1u);
+    EXPECT_EQ(GfVec3d(0., 0., 0.), moving.front().ExtractTranslation());
+    EXPECT_EQ(GfVec3d(0., 0., 10.), moving.back().ExtractTranslation());
+}
+
+TEST(NatronUtilitySubdivRender, ADicingCameraResyncsItsSamplesWithItsTransform)
+{
+    DicingCameraHarness harness(kMovingTranslate, true);
+
+    ASSERT_GT(harness.motion().size(), 1u);
+
+    const UsdPrim prim = harness.stage->GetPrimAtPath(SdfPath("/DicingCam"));
+
+    ASSERT_TRUE(prim.IsValid());
+    ASSERT_TRUE(UsdGeomCamera(prim).GetFocalLengthAttr().Set(60.f));
+    harness.sync();
+    EXPECT_GT(harness.motion().size(), 1u);
+
+    const UsdAttribute translate = prim.GetAttribute(TfToken("xformOp:translate"));
+
+    ASSERT_TRUE(translate.IsValid());
+    translate.Clear();
+    ASSERT_TRUE(translate.Set(GfVec3d(0., 0., 3.)));
+    harness.sync();
+    EXPECT_TRUE(harness.motion().empty());
+}
+
+namespace {
+const char* const kDicingCamOrder = "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n";
+const char* const kDicingCamAtStart = "    double3 xformOp:translate = (0, 0, 30)\n";
+const char* const kDicingCamClose = "    double3 xformOp:translate = (0, 0, 8)\n";
+const char* const kDicingCamHeldClose = "    double3 xformOp:translate.timeSamples = { 0: (0, 0, 8), 1: (0, 0, 8) }\n";
+const char* const kDicingCamApproaching = "    double3 xformOp:translate.timeSamples = { 0: (0, 0, 30), 0.5: (0, 0, 8), 1: (0, 0, 30) }\n";
+
+struct DicingCamRender {
+    std::size_t triangles = 0;
+    std::vector<GfVec4f> pixels;
+};
+
+// The shutter is (0, 1) at frame 0, so the sample times are the authored times.
+DicingCamRender
+renderDicedByDicingCam(const char* translate,
+                       bool cameraMotionBlur)
+{
+    SubdivRender render(std::string("#usda 1.0\n") + kLitWhite + cubeAt("Cube", std::string()) + "def Camera \"DicingCam\" {\n" + translate
+                            + kDicingCamOrder + "}\n",
+                        kScreenSize);
+    DicingCamRender result;
+
+    bindWhite(render.stage, "/Cube");
+    render.setPixelDicing(4.f);
+    render.setDevice(kUtilityDeviceCpu);
+    render.setSetting(kUtilitySettingPixelSamples, 1);
+    render.setSetting(kUtilitySettingSeed, 1);
+    render.setSetting(kUtilitySettingDicingCamera, VtValue(std::string("/DicingCam")));
+    render.setSetting(kRenderDelegateUtilityShutterSetting, VtValue(GfVec2d(0., 1.)));
+    render.setSetting(kUtilitySettingCameraMotionBlur, VtValue(cameraMotionBlur));
+    render.setFrame(0.);
+    render.render();
+    EXPECT_EQ(std::string(), render.warning()) << translate;
+    result.triangles = render.stat(kUtilityStatTriangleCount);
+    result.pixels = render.pixels();
+
+    return result;
+}
+} // namespace
+
+// Its edges are several times longer on the image from the close pose than from the start, so it
+// dices finer there, and the shutter's largest rate is the close pose's.
+TEST(NatronUtilitySubdivRender, AMovingDicingCameraDicesAtItsNearestApproachWithinTheShutter)
+{
+    const std::size_t start = renderDicedByDicingCam(kDicingCamAtStart, true).triangles;
+    const std::size_t close = renderDicedByDicingCam(kDicingCamClose, true).triangles;
+
+    ASSERT_GT(start, cubeTriangles(0));
+    EXPECT_GT(close, start);
+    EXPECT_EQ(close, renderDicedByDicingCam(kDicingCamApproaching, true).triangles);
+    EXPECT_EQ(start, renderDicedByDicingCam(kDicingCamApproaching, false).triangles);
+}
+
+TEST(NatronUtilitySubdivRender, AStillDicingCameraRendersAsBefore)
+{
+    const DicingCamRender still = renderDicedByDicingCam(kDicingCamClose, true);
+    const DicingCamRender held = renderDicedByDicingCam(kDicingCamHeldClose, true);
+    const DicingCamRender unblurred = renderDicedByDicingCam(kDicingCamHeldClose, false);
+    bool lit = false;
+
+    for (const GfVec4f& pixel : still.pixels) {
+        lit = lit || pixel[0] > 0.f;
+    }
+    EXPECT_TRUE(lit);
+    EXPECT_GT(still.triangles, cubeTriangles(0));
+    EXPECT_EQ(still.triangles, held.triangles);
+    EXPECT_EQ(still.triangles, unblurred.triangles);
+    ASSERT_EQ(still.pixels.size(), held.pixels.size());
+    ASSERT_EQ(still.pixels.size(), unblurred.pixels.size());
+
+    std::size_t heldDiffers = 0;
+    std::size_t unblurredDiffers = 0;
+
+    for (std::size_t i = 0; i < still.pixels.size(); ++i) {
+        heldDiffers += still.pixels[i] != held.pixels[i] ? 1 : 0;
+        unblurredDiffers += still.pixels[i] != unblurred.pixels[i] ? 1 : 0;
+    }
+    EXPECT_EQ(0u, heldDiffers);
+    EXPECT_EQ(0u, unblurredDiffers);
 }

@@ -824,7 +824,7 @@ future core work has solid ground to build on.
 | M689 | Photo Batch Export Presets | done | M683, M684, M685 | natron-executor-7 | E29 | F45 | | [M689-photo-batch-export-presets.md](PLAN/MILESTONES/M689-photo-batch-export-presets.md) |
 | M690 | Paste Develop Graph | done | M684, M685, M686 | natron-executor-7 | E29 | F45 | | [M690-paste-develop-graph.md](PLAN/MILESTONES/M690-paste-develop-graph.md) |
 | M712 | Scheduler Idle Abort Hand-Back | done | - | bosley-executor-2 | E14 |  | | [M712-scheduler-idle-abort-hand-back.md](PLAN/MILESTONES/M712-scheduler-idle-abort-hand-back.md) |
-| M713 | Kernel Dict Attributes | todo | M362 |  | E9 |  | | [M713-kernel-dict-attributes.md](PLAN/MILESTONES/M713-kernel-dict-attributes.md) |
+| M713 | Kernel Dict Attributes | doing | M362 | natron-executor-2 | E9 |  | | [M713-kernel-dict-attributes.md](PLAN/MILESTONES/M713-kernel-dict-attributes.md) |
 | M714 | Packed Bezier USD Export | done | M413 | natron-executor-6 | E9 |  | | [M714-packed-bezier-usd-export.md](PLAN/MILESTONES/M714-packed-bezier-usd-export.md) |
 | M715 | Utility Raster Motion Blur | done | M514 | natron-executor-1 | E19 |  |  | [M715-utility-raster-motion-blur.md](PLAN/MILESTONES/M715-utility-raster-motion-blur.md) |
 | M716 | Shader Parameter Node | done | M621, M352 | | E9 | F2 | | [M716-shader-parameter-node.md](PLAN/MILESTONES/M716-shader-parameter-node.md) |
@@ -973,7 +973,7 @@ future core work has solid ground to build on.
 | M879 | Texture Painting UAT Round 2 | done | - | natron-executor-3 | E9 | F11 | | [M879-texture-painting-uat-round-2.md](PLAN/MILESTONES/M879-texture-painting-uat-round-2.md) |
 | M880 | ncnn Inference Switch UAT Round 1 | done | - | natron-executor-3 | E16 | F49 |  | [M880-ncnn-inference-switch-uat-round-1.md](PLAN/MILESTONES/M880-ncnn-inference-switch-uat-round-1.md) |
 | M905 | Object Select Viewer Source | todo | - |  | E16 |  |  | [M905-object-select-viewer-source.md](PLAN/MILESTONES/M905-object-select-viewer-source.md) |
-| M898 | USDRead Metrics Warning Modes | todo | - |  | E9 |  |  | [M898-usdread-metrics-warning-modes.md](PLAN/MILESTONES/M898-usdread-metrics-warning-modes.md) |
+| M898 | USDRead Metrics Warning Modes | doing | - | natron-executor-2 | E9 |  |  | [M898-usdread-metrics-warning-modes.md](PLAN/MILESTONES/M898-usdread-metrics-warning-modes.md) |
 | M899 | Collapsible Viewer Warning Banner | done | - | natron-executor-2 | E10 | F51 | | [M899-collapsible-viewer-warning-banner.md](PLAN/MILESTONES/M899-collapsible-viewer-warning-banner.md) |
 | M900 | Anchor And Link Nodes | done | - | natron-executor-2 | E31 | F53 |  | [M900-anchor-and-link-nodes.md](PLAN/MILESTONES/M900-anchor-and-link-nodes.md) |
 | M901 | Anchor-Aware Copy And Paste | done | M900 | natron-executor-2 | E31 | F53 |  | [M901-anchor-aware-copy-and-paste.md](PLAN/MILESTONES/M901-anchor-aware-copy-and-paste.md) |

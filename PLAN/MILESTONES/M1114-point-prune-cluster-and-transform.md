@@ -93,3 +93,4 @@ References and code (origin/main cd500e4239, 2026-12-26):
 
 **Verification gate:** release build, full ctest including the five new tests; the audit table is in the PR body with no gaps; no docs page, tooltip or comment names the source tools or Houdini; UAT collected at F48 - Scatter Toolkit.
 - 2026-12-31 — Gate 2 fix (15a9188415): GeoUniformNoise mixes the full field number into the seed, so Prune's and Transform's fields no longer give the same noise; GeoCluster rows use the repeat-group knob pattern (PM).
+- 2027-01-01 — Merged into feature/f48-scatter-toolkit with F48 batch 1: PR #912 as 4b74be6445 (gate 4 53002427493 and PR CI 53016868866 green) (PM).

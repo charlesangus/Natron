@@ -107,3 +107,4 @@ References and code (origin/main cd500e4239, 2026-12-26):
 
 **Verification gate:** release build, full ctest including the five `GeoMask*` tests, and `--gui` running `Tests/gui/m1113_mask_nodes.py`; the audit table is in the PR body with no gaps; no docs page, tooltip or comment names the source tools or Houdini (the licence record is the exception); UAT collected at F48 - Scatter Toolkit.
 - 2026-12-31 — Gate 2 fix (15a9188415): Worley returns the plain F1 distance, clamped to 0-1, instead of dividing by its 1.366 bound. The ramp keys of streaks_1, scales_1, patches_0, spread_0 and spread_1 were retuned so every built-in preset spans the mask's range; noise settings are unchanged and the licence record lists the retuned presets (PM).
+- 2027-01-01 — Merged into feature/f48-scatter-toolkit with F48 batch 1: PR #912 as 4b74be6445 (gate 4 53002427493 and PR CI 53016868866 green) (PM).

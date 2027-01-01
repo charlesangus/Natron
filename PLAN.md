@@ -847,7 +847,7 @@ future core work has solid ground to build on.
 | M739 | Look-Through Plate Background | done | M734 | natron-executor-1 | E28 | F47 | | [M739-look-through-plate-background.md](PLAN/MILESTONES/M739-look-through-plate-background.md) |
 | M740 | GeoPin Object Solve | done | M739, M605, M726 | natron-executor-1 | E28 | F47 | | [M740-geopin-object-solve.md](PLAN/MILESTONES/M740-geopin-object-solve.md) |
 | M741 | GeoPin Camera Solve And Export | done | M740 | natron-executor-1 | E28 | F47 | | [M741-geopin-camera-solve-and-export.md](PLAN/MILESTONES/M741-geopin-camera-solve-and-export.md) |
-| M742 | GeoScatter Houdini Parity | doing | M727, M430 | natron-executor-1 | E9 | F48 | | [M742-geoscatter-houdini-parity.md](PLAN/MILESTONES/M742-geoscatter-houdini-parity.md) |
+| M742 | GeoScatter Houdini Parity | done | M727, M430 | natron-executor-1 | E9 | F48 | | [M742-geoscatter-houdini-parity.md](PLAN/MILESTONES/M742-geoscatter-houdini-parity.md) |
 | M743 | GeoScatter Volumes | todo | M742, M634 |  | E9 | F48 | | [M743-geoscatter-volumes.md](PLAN/MILESTONES/M743-geoscatter-volumes.md) |
 | M744 | AttribInterpolate And PointsFromVolume | todo | M742, M743 |  | E9 | F48 | | [M744-attribinterpolate-and-pointsfromvolume.md](PLAN/MILESTONES/M744-attribinterpolate-and-pointsfromvolume.md) |
 | M745 | GeoScatterAlign | todo | M742 |  | E9 | F48 | | [M745-geoscatteralign.md](PLAN/MILESTONES/M745-geoscatteralign.md) |
@@ -883,10 +883,10 @@ future core work has solid ground to build on.
 | M791 | Retime Instances | done | M576 | natron-executor-5 | E30 | F50 | | [M791-retime-instances.md](PLAN/MILESTONES/M791-retime-instances.md) |
 | M792 | Instance Overlap Removal | done | M783 | natron-executor-5 | E30 | F50 | | [M792-instance-overlap-removal.md](PLAN/MILESTONES/M792-instance-overlap-removal.md) |
 | M793 | USD Scatter Instances | todo | M745, M783, M792, M1115 |  | E30 | F48 | | [M793-usd-scatter-instances.md](PLAN/MILESTONES/M793-usd-scatter-instances.md) |
-| M794 | Attribute From Map | doing | - | natron-executor-1 | E30 | F48 | | [M794-attribute-from-map.md](PLAN/MILESTONES/M794-attribute-from-map.md) |
-| M1113 | Geometry Mask Nodes | doing | - | natron-executor-1 | E9 | F48 |  | [M1113-geometry-mask-nodes.md](PLAN/MILESTONES/M1113-geometry-mask-nodes.md) |
-| M1114 | Point Prune Cluster And Transform | doing | - | natron-executor-1 | E9 | F48 |  | [M1114-point-prune-cluster-and-transform.md](PLAN/MILESTONES/M1114-point-prune-cluster-and-transform.md) |
-| M1115 | Frustum Culling | doing | - | natron-executor-1 | E9 | F48 |  | [M1115-frustum-culling.md](PLAN/MILESTONES/M1115-frustum-culling.md) |
+| M794 | Attribute From Map | done | - | natron-executor-1 | E30 | F48 | | [M794-attribute-from-map.md](PLAN/MILESTONES/M794-attribute-from-map.md) |
+| M1113 | Geometry Mask Nodes | done | - | natron-executor-1 | E9 | F48 |  | [M1113-geometry-mask-nodes.md](PLAN/MILESTONES/M1113-geometry-mask-nodes.md) |
+| M1114 | Point Prune Cluster And Transform | done | - | natron-executor-1 | E9 | F48 |  | [M1114-point-prune-cluster-and-transform.md](PLAN/MILESTONES/M1114-point-prune-cluster-and-transform.md) |
+| M1115 | Frustum Culling | done | - | natron-executor-1 | E9 | F48 |  | [M1115-frustum-culling.md](PLAN/MILESTONES/M1115-frustum-culling.md) |
 | M1116 | GeoPaintSurface | todo | M742, M1113, M1114, M1115 |  | E9 | F48 |  | [M1116-geopaintsurface.md](PLAN/MILESTONES/M1116-geopaintsurface.md) |
 | M795 | Instance Primvars In Delegates | todo | - |  | E30 |  | | [M795-instance-primvars-in-delegates.md](PLAN/MILESTONES/M795-instance-primvars-in-delegates.md) |
 | M796 | USDConstraint Point On Surface | doing | M577, M783 | natron-executor-5 | E30 | F50 | | [M796-usdconstraint-point-on-surface.md](PLAN/MILESTONES/M796-usdconstraint-point-on-surface.md) |

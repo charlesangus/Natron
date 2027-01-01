@@ -67,3 +67,4 @@ References and code (origin/main cd500e4239, 2026-12-26):
 
 **Verification gate:** release build, full ctest including the three new tests, and `--gui` running `Tests/gui/m1115_frustum_cull.py`; the audit table is in the PR body with no gaps; no docs page, tooltip or comment names the source tools or Houdini; UAT collected at F48 - Scatter Toolkit.
 - 2026-12-31 — Gate 2 fix (15a9188415): the GUI script uses a 1.5:1 project format and samples only inside CullCam's frame, because looking through a camera shows more than the frame the nodes cull to (PM).
+- 2027-01-01 — Merged into feature/f48-scatter-toolkit with F48 batch 1: PR #912 as 4b74be6445 (gate 4 53002427493 and PR CI 53016868866 green) (PM).

@@ -28,6 +28,7 @@ for finding where the time goes. Everything runs in the `natron-dev` container a
 | `admission_bench.sh` | Both cache admission policies over `edit_latency.sh`, alternating run by run, with peak RSS and disk writes; see Admission policy bench. |
 | `reformat_filter_bench.sh`, `reformat_filter_bench.py` | CPU cost of a 4x Reformat downscale with Cubic and Lanczos 3, a main AppImage against a branch AppImage. |
 | `utility_raster_bench.sh`, `utility_raster_bench.py` | Natron Utility Ray mode against Raster mode on a projected card with motion blur, from a Natron AppImage on a GPU: median and p95 frame time per mode and sample count, and the Ray over Raster ratios. |
+| `utility_volume_bench.sh`, `utility_volume_bench.py` | Natron Utility volume cost from a Natron AppImage: a spot-lit scene bare, with a Fog Box and with a smoke VDB on the CPU and the GPU, median and p95 frame time per shot, each volume shot against its bare twin, and a `--compare` of two AppImages in one sitting. |
 | `particle_gpu_bench.sh`, `particle_gpu_bench.py` | Particle solver with 1M live particles over 100 frames, CPU (`NATRON_GPU=off`) against the GPU resident path (`auto`), from a Natron AppImage on a GPU host: per-frame mean, median, p95, first frame and total, device memory added, fallback notes; see Particle GPU bench. |
 | `particle_gpu_sweep.sh`, `particle_gpu_table.py` | Particle solver configs (emission type, count, substeps, birth rate) through `particle_gpu_bench.sh`, a before AppImage against an after AppImage, interleaved over reps, and markdown tables of frame times and the per-frame transfer, wait and birth breakdown; see Particle GPU sweep. |
 | `classify.py` | Prints a boundedness verdict (CPU, bandwidth, IO, RAM, host overhead) per result record. |
@@ -345,6 +346,30 @@ against 1024 passes. It runs on lavapipe too, where only the errors mean anythin
 BENCH_RASTER_PASSES=build/release/Tests/Tests python3 -I tools/bench/utility_raster_bench.py
 BENCH_RASTER_PASSES_LOG=saved-test-output.txt python3 -I tools/bench/utility_raster_bench.py
 ```
+
+## Utility volume bench
+
+`utility_volume_bench.sh` renders one spot-lit scene (a camera, a backdrop card and a spot light) three ways through a
+one-frame Write in Natron Utility: bare, with a USDFogBox, and with a USDVolume of `Tests/fixtures/volume-sphere.0001.vdb`.
+Each is timed on the CPU and the GPU (`BENCH_DEVICES`), five renders after one warmup, in alternating order, with a new
+Seed each so the node cache never answers. It prints the median and p95 frame time per shot and device and each volume
+shot's cost against the bare shot, as seconds added and as a ratio, and writes `frame`, `summary` and `relative` records
+to `<out-dir>/results.jsonl`; `NATRON_UTILITY_PROFILE` is set, so each frame's renderer total is recorded too. With
+five reps the p95 is the slowest render. It exits 3 when a render fails.
+
+```
+tools/bench/utility_volume_bench.sh <Natron.AppImage> [out-dir]
+tools/bench/utility_volume_bench.sh --compare <before.AppImage> <after.AppImage> [out-dir]
+BENCH_DEVICES=CPU BENCH_REPS=2 tools/bench/utility_volume_bench.sh <Natron.AppImage> [out-dir]
+BENCH_COMPARE="a.jsonl b.jsonl" python3 -I tools/bench/utility_volume_bench.py
+```
+
+`--compare` runs the two AppImages alternately over `BENCH_ROUNDS` rounds (default 2), splitting the reps between them so
+clock drift lands on both, then prints each shot's median and p95 on either side, the ratio and a verdict: a change
+within the larger of `BENCH_NOISE` (5%) and half of either side's p95 over median spread is "within noise". The same
+AppImage given twice should report nothing beyond noise. A full default run is 30 renders per AppImage at 640x360; on the
+N100 cut `BENCH_REPS` or `BENCH_SIZE` first if it nears 30 minutes. The last line compares two saved results files without
+Natron; `BENCH_DRY_RUN=1` writes the stage and lists the renders.
 
 ## Page-fault bench
 

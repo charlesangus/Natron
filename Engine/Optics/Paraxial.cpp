@@ -399,6 +399,11 @@ namespace Optics {
         }
         const double f = std::fabs(y.effectiveFocalLength);
         const double lo = minSpacing, hi = maxSpacing;
+        if (!(lo <= lens.surfaces[gap].spacing && lens.surfaces[gap].spacing <= hi)) {
+            *error = "the focus gap's spacing is outside its travel";
+
+            return false;
+        }
 
         Prescription trial = lens;
         const auto splitAt = [&](double d) {

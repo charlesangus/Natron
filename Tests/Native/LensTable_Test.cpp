@@ -1822,9 +1822,9 @@ TEST(LensTable, AnamorphicFilmbackOffsetMeetsXAndY)
 }
 
 // Near the smallest Filmback Offset that moves the front group off its focus for infinity, the split
-// at the infinity spacing crosses the one focusFrontGroup() keeps the spacing under. Solving the gap
-// and the held object in turn could alternate there between the kept spacing and the moved one and
-// never settle; every offset around that edge must solve with x and y together.
+// at the infinity spacing crosses the one focusFrontGroup() keeps the spacing under, so the held
+// object and the spacing depend on each other most sharply there. Every offset around that edge must
+// still solve with x and y together.
 TEST(LensTable, AnamorphicFilmbackOffsetSolvesWhereTheGroupFirstMoves)
 {
     AnamorphicCase c = anamorphicFixture();

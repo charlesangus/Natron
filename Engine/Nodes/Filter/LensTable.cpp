@@ -2914,9 +2914,11 @@ namespace LensTrace {
             static std::vector<std::pair<std::string, FrontGroup>> kept;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                for (const std::pair<std::string, FrontGroup>& entry : kept) {
-                    if (entry.first == key) {
-                        return entry.second;
+                for (auto it = kept.begin(); it != kept.end(); ++it) {
+                    if (it->first == key) {
+                        std::rotate(it, it + 1, kept.end());
+
+                        return kept.back().second;
                     }
                 }
             }
@@ -2931,6 +2933,12 @@ namespace LensTrace {
             }
 
             std::lock_guard<std::mutex> lock(mutex);
+            for (const std::pair<std::string, FrontGroup>& entry : kept) {
+                if (entry.first == key) {
+                    return g;
+                }
+            }
+            // The front is the least recently used: a hit moves its entry to the back.
             if (kept.size() >= 16) {
                 kept.erase(kept.begin());
             }
@@ -3626,7 +3634,18 @@ namespace LensTrace {
             std::vector<double> greenIor;
             if (paraxialWork(lens, catalogue, p, &work, &facts, &greenIor, &why) && reachOf(work, facts, p.focalLengthMm, out, &why)) {
                 const FrontGroup front = anamorphic(lens) ? frontGroupOf(work, greenIor) : FrontGroup();
-                if ((front.gap < 0) || infinityFocused(&work, front, greenIor, &facts, out, &why)) {
+                if (front.gap < 0) {
+                    return true;
+                }
+                // As in a build: a focus distance only reads the infinity focus's sensor bounds, so
+                // without it the design's stand, and only a Filmback Offset fails.
+                LensFocusReach atInfinity = *out;
+                if (infinityFocused(&work, front, greenIor, &facts, &atInfinity, &why)) {
+                    *out = atInfinity;
+
+                    return true;
+                }
+                if (std::isnan(focusedParams(p).filmbackOffsetMm)) {
                     return true;
                 }
             }

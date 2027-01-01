@@ -389,7 +389,8 @@ namespace LensTrace {
         // included.
         double smallestOffsetMm = 0.;
         // z of the paraxial focus for infinity and of the nearest valid sensor plane, from the first
-        // vertex.
+        // vertex. For a front anamorphic group these and smallestOffsetMm are measured with the group
+        // focused for infinity, or at its design spacing when that does not solve.
         double backFocusZ = 0.;
         double clearZ = 0.;
         // The traced limit a Filmback Offset is held at (LensSensorLimit::limitMm), when known; NaN
@@ -747,7 +748,8 @@ namespace LensTrace {
                           std::string* error);
 
         // How near lens focuses at p's focal length, wavelengths, glass and aspheres, as build()
-        // focuses it; false with *error set when it has no paraxial focus.
+        // focuses it; false with *error set when it has no paraxial focus, or when p focuses by a
+        // Filmback Offset and its front anamorphic group has no focus for infinity.
         static bool focusReach(const Optics::Prescription& lens,
                                const Optics::GlassCatalogue& catalogue,
                                const LensTableParams& p,

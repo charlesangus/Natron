@@ -115,9 +115,10 @@ namespace Optics {
                          bool* limited,
                          std::string* error);
 
-    // focusFrontGroup within the travel minSpacing to maxSpacing, which must hold the lens's own
-    // spacing, with the object at distanceOf(trial) for each spacing tried, so that the object may
-    // move with the gap. A NaN distance counts as no paraxial image.
+    // focusFrontGroup within the travel minSpacing to maxSpacing, with the object at
+    // distanceOf(trial) for each spacing tried, so that the object may move with the gap. A NaN
+    // distance counts as no paraxial image. False with *error set when the lens's own spacing is
+    // outside the travel, since the search walks out from it.
     bool focusFrontGroup(const Prescription& lens,
                          const std::function<double(const Prescription&)>& distanceOf,
                          int gap,

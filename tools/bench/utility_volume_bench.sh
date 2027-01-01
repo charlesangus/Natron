@@ -11,8 +11,9 @@
 # their ratio and whether the change is beyond the noise. The same AppImage twice reports no difference.
 #
 # Environment (see utility_volume_bench.py for the bench's own):
-#   BENCH_DEVICES, BENCH_REPS, BENCH_WARMUPS, BENCH_SIZE, BENCH_SAMPLES, BENCH_VDB, BENCH_NOISE   passed through
+#   BENCH_DEVICES, BENCH_REPS, BENCH_WARMUPS, BENCH_SIZE, BENCH_SAMPLES, BENCH_VDB, BENCH_NOISE, BENCH_NOISE_S   passed through
 #   BENCH_ROUNDS         rounds of --compare (default 2)
+#   BENCH_WARM_LAUNCH    1 (default) runs one discarded launch of each AppImage before the first round
 #   BENCH_PROFILE=0      renders without the renderer's profile (default on, to <out-dir>/profile.jsonl)
 #   BENCH_APP_ARGS       arguments placed before the script (default "-b")
 #   BENCH_APPIMAGE_ARGS  arguments for the AppImage runtime (default "--appimage-extract-and-run", the host has no FUSE)
@@ -70,13 +71,14 @@ with_display() {
     fi
 }
 
-# run_side <AppImage> <side-dir> <results.jsonl> <reps>
+# run_side <AppImage> <side-dir> <results.jsonl> <reps> [rep-offset]
 run_side() {
-    local image dir results reps
+    local image dir results reps offset
     image=$(realpath "$1")
     dir=$2
     results=$3
     reps=$4
+    offset=${5:-0}
     mkdir -p "$dir"
     local profile_env=()
     if [ "${BENCH_PROFILE:-1}" != 0 ]; then
@@ -84,7 +86,7 @@ run_side() {
         profile_env=(NATRON_UTILITY_PROFILE="$dir/profile.jsonl")
     fi
     (cd "$REPO" && with_display env -u LD_LIBRARY_PATH -u NATRON_UTILITY_PROFILE "${profile_env[@]}" NATRON_CACHE_DISK_TIER=off \
-        BENCH_RENDER_DIR="$dir" BENCH_OUT="$results" BENCH_REPS="$reps" \
+        BENCH_RENDER_DIR="$dir" BENCH_OUT="$results" BENCH_REPS="$reps" BENCH_REP_OFFSET="$offset" \
         timeout 1800 "$image" "${APPIMAGE_ARGV[@]}" "${APP_ARGV[@]}" tools/bench/utility_volume_bench.py) 2>&1 | tee -a "$dir/bench.log"
     return "${PIPESTATUS[0]}"
 }
@@ -98,11 +100,19 @@ else
     rounds=${BENCH_ROUNDS:-2}
     reps=$(( (${BENCH_REPS:-5} + rounds - 1) / rounds ))
     for side in a b; do : > "$OUT/$side.jsonl"; done
+    # The first launch of an AppImage pays for mounting it and paging it in, and the first renders after it run on a
+    # cold CPU; neither belongs to the side that happened to go first.
+    if [ "${BENCH_WARM_LAUNCH:-1}" != 0 ]; then
+        for side in a b; do
+            if [ "$side" = a ]; then image=$A; else image=$B; fi
+            run_side "$image" "$OUT/warm-$side" /dev/null 0
+        done
+    fi
     for round in $(seq 1 "$rounds"); do
         if [ $((round % 2)) = 1 ]; then first=a second=b; else first=b second=a; fi
         for side in $first $second; do
             if [ "$side" = a ]; then image=$A; else image=$B; fi
-            run_side "$image" "$OUT/$side" "$OUT/$side.jsonl" "$reps"
+            run_side "$image" "$OUT/$side" "$OUT/$side.jsonl" "$reps" $(( (round - 1) * reps ))
             code=$?
             [ "$code" -eq 0 ] || status=$code
         done

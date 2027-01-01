@@ -365,8 +365,12 @@ BENCH_COMPARE="a.jsonl b.jsonl" python3 -I tools/bench/utility_volume_bench.py
 ```
 
 `--compare` runs the two AppImages alternately over `BENCH_ROUNDS` rounds (default 2), splitting the reps between them so
-clock drift lands on both, then prints each shot's median and p95 on either side, the ratio and a verdict: a change
-within the larger of `BENCH_NOISE` (5%) and half of either side's p95 over median spread is "within noise". The same
+clock drift lands on both, after one discarded launch of each AppImage (`BENCH_WARM_LAUNCH=0` skips it) so the first side
+does not pay for mounting and paging in its image, and with the shot order flipped between launches so one shot is not
+always the one that follows the Fog Box. It then prints each shot's median and p95 on either side, the ratio and a verdict: a change
+within the largest of `BENCH_NOISE` (5%), `BENCH_NOISE_S` (0.1 s, as a fraction of the shorter median) and a
+rough 95% band on the difference of the medians is "within noise". The band is twice the two sides' median standard errors
+combined (1.4826 x MAD x 1.2533 / sqrt(reps) each), so a single slow rep does not widen it. Verdicts compare medians only. The same
 AppImage given twice should report nothing beyond noise. A full default run is 30 renders per AppImage at 640x360; on the
 N100 cut `BENCH_REPS` or `BENCH_SIZE` first if it nears 30 minutes. The last line compares two saved results files without
 Natron; `BENCH_DRY_RUN=1` writes the stage and lists the renders.

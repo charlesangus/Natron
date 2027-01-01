@@ -25,6 +25,9 @@
 #   BENCH_COMPARE      "a.jsonl b.jsonl": prints each shot's median and p95 on the two sides and their ratio, and the
 #                      volume cost against its twin on each side; needs no Natron
 #   BENCH_NOISE        the ratio change BENCH_COMPARE calls noise at the least (default 0.05)
+#   BENCH_NOISE_S      the seconds of change BENCH_COMPARE calls noise at the least (default 0.1)
+#   BENCH_REP_OFFSET   added to the rep number when picking the shot order, so launches of one rep each do not all
+#                      run the shots in the same order (default 0)
 #
 # A render that errors or writes no image is recorded with its message and makes the script exit 3. Every render
 # changes Seed, which the settings hash includes, so none is served from the node cache. Exit 1 is an error in
@@ -48,6 +51,8 @@ VDB = os.environ.get("BENCH_VDB", os.path.join(os.getcwd(), "Tests", "fixtures",
 PROFILE = os.environ.get("NATRON_UTILITY_PROFILE", "")
 COMPARE = os.environ.get("BENCH_COMPARE", "").split()
 NOISE = float(os.environ.get("BENCH_NOISE", "0.05"))
+NOISE_S = float(os.environ.get("BENCH_NOISE_S", "0.1"))
+REP_OFFSET = int(os.environ.get("BENCH_REP_OFFSET", "0"))
 UTILITY_ID = "HdNatronUtilityRendererPlugin"
 SHOTS = ("base", "fog", "smoke")
 TWIN = {"fog": "base", "smoke": "base"}
@@ -181,8 +186,15 @@ def read_frames(paths):
     return frames
 
 
+def median_error(values):
+    """Standard error of the median of a normal sample, with sigma taken from the median absolute deviation."""
+    m = median(values)
+    mad = median([abs(v - m) for v in values])
+    return 1.4826 * mad * 1.2533 / math.sqrt(len(values))
+
+
 def compare(paths):
-    """Each shot's median and p95 on side A against side B, with whether the change is beyond the side's own spread."""
+    """Each shot's median and p95 on side A against side B, with whether the change is beyond the noise band."""
     sides = []
     for group in paths:
         files = group.split(",")
@@ -200,7 +212,13 @@ def compare(paths):
         b = [r["seconds"] for r in sides[1] if (r["shot"], r["device"]) == key]
         ma, mb = median(a), median(b)
         pa, pb = percentile(a, 0.95), percentile(b, 0.95)
-        spread = max(NOISE, 0.5 * (pa - ma) / ma if ma > 0 else 0.0, 0.5 * (pb - mb) / mb if mb > 0 else 0.0)
+        if ma <= 0 or mb <= 0:
+            continue
+        # The band is a rough 95% interval on the difference of the two medians. The standard error comes from the median absolute deviation, so one
+        # slow rep cannot widen it the way a min-to-max range would; the floor in seconds covers short shots, where launch-to-launch variation of ~0.1 s
+        # is several percent.
+        se = math.hypot(median_error(a), median_error(b))
+        spread = max(NOISE, NOISE_S / min(ma, mb), 2.0 * se / ma)
         change = mb / ma - 1.0 if ma > 0 else 0.0
         verdict = "within noise (%.0f%%)" % (100 * spread) if abs(change) <= spread else ("slower" if change > 0 else "faster")
         log("%-6s %-4s %10.3f %10.3f %7.2f %10.3f %10.3f %7.2f  %s" % (key[0], key[1], ma, mb, mb / ma if ma > 0 else 0, pa, pb, pb / pa if pa > 0 else 0, verdict))
@@ -319,7 +337,7 @@ def run():
                 render_once(shot, device)
     frames = []
     for rep in range(REPS):
-        order = SHOTS if rep % 2 == 0 else tuple(reversed(SHOTS))
+        order = SHOTS if (rep + REP_OFFSET) % 2 == 0 else tuple(reversed(SHOTS))
         for device in DEVICES:
             for shot in order:
                 elapsed, message, total = render_once(shot, device)
@@ -333,7 +351,8 @@ def run():
     records = relative_records(frames)
     for r in records:
         emit(r)
-    table(records)
+    if records:
+        table(records)
     for failure in failures:
         log("FAILED " + failure)
     return 3 if failures else 0

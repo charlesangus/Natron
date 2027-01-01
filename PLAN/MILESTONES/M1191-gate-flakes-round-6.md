@@ -85,6 +85,8 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - Repeat gate LiveSessionPersonalViewerTest ×100 debug (run 53116731912): 100/100; its only failure was the thumbnail cancel timeout M1197 - Thumbnail Cancel Under Load fixed. Main merged in (d6c3c9c590) before the remaining repeats.
 - 2027-01-01 — Repeat gate USDTexturePaintPrepareTest ×100 debug (run 53136824362): full suite 2017/2017, but iteration 2 failed `PrepareThenPenDownReadsNoBasePagesFromHost` (:568) and `BaseReadFromResidentTilesMatchesTheFile` (:523) at `pumpUntil(isPaintPrepared, kWaitMs)`, waits the T6 diagnostics did not cover. T6 reopened for a root-cause fix.
 - 2027-01-01 — T6 root cause (fa925ae9e6): no lost wake-up or dropped prepare in TexturePaintBase.cpp (request/worker/stop paths checked). All four concurrent repeat iterations timed out identically at ~10.3 s: the host-base prepare (bake + resident-tile upload) takes ~6-9 s in debug under normal ctest load and ~1.5-2x that under the 4x repeat load. The paint-prepare waits now use a 30 s bound with prepareActive/generation/waitedMs in the failure; kWaitMs stays 10 s for other waits. Reopen trigger: a 30 s timeout printing prepareActive=0.
+- 2027-01-01 — Repeat run 53160356818 (fa925ae9e6): prepare waits held, but the stroke-without-prepare wait (:498) and uploadStarted (:563) time the same host-base build and stayed at 10 s; all 4 copies failed identically at those points (~3x slowdown under the gate, no lock/starvation pattern; consultant, high confidence). 9f300789e1 puts all host-base waits on kHostBaseWaitMs = 30 s with state diagnostics; the stroke after a completed prepare and all cancel bounds keep 10 s. --repeat-parallel stays 4.
+
 
 
 

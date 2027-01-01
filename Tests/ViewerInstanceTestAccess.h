@@ -35,7 +35,7 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief Stands in for a render request starting and for it reaching the display, so that a test can drive a
- * viewer's stale state without rendering.
+ * viewer's stale state without rendering, and runs the stages of a viewer render on hand-built arguments.
  **/
 struct ViewerInstanceTestAccess {
     // Returns the age of the request.
@@ -60,6 +60,35 @@ struct ViewerInstanceTestAccess {
                                     ViewerArgs* args)
     {
         viewer->computeMipmapLevels(zoomFactor, draftOn, args);
+    }
+
+    static AbortableRenderInfoPtr requestRenderInfo(ViewerInstance* viewer,
+                                                    int textureIndex,
+                                                    bool canAbort,
+                                                    bool isSequential)
+    {
+        return viewer->_imp->createNewRenderRequest(textureIndex, canAbort, isSequential);
+    }
+
+    static ViewerInstance::ViewerRenderRetCode renderViewer(ViewerInstance* viewer,
+                                                            ViewerArgs* args)
+    {
+        return viewer->renderViewer_internal(ViewIdx(0), true, false, 0, true, NodePtr(), false, ViewerCurrentFrameRequestSchedulerStartArgsPtr(), RenderStatsPtr(), nullptr, *args);
+    }
+
+    // Completes a render as if its preparation had succeeded before the input's node went away.
+    static ViewerInstance::ViewerRenderRetCode completePreparedRender(ViewerInstance* viewer,
+                                                                      ViewerArgs* args,
+                                                                      const RectI& roi)
+    {
+        ViewerInstance::PendingViewerRender pending;
+        pending.needsCompletion = true;
+        pending.view = ViewIdx(0);
+        pending.singleThreaded = true;
+        pending.inArgs = args;
+        pending.splitRoi.push_back(roi);
+
+        return viewer->completeViewerRender(pending);
     }
 };
 

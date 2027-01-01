@@ -815,7 +815,32 @@ RotoPanel::RotoPanel(const NodeGuiPtr&  n,
         _imp->tree->setColumnHidden(COL_INVERTED, true);
 #endif
     }
-    _imp->tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    {
+        // ResizeToContents makes Qt re-measure every row on each row change, so no column uses it.
+        // An icon cell needs the icon plus the item view's text margin on both sides; the header
+        // icon's own hint is the floor so the header glyph is never clipped.
+        QHeaderView* header = _imp->tree->header();
+        const int cellMargin = _imp->tree->style()->pixelMetric(QStyle::PM_FocusFrameHMargin, 0, _imp->tree) + 1;
+        std::vector<int> iconCols;
+        iconCols.push_back(COL_ACTIVATED);
+        iconCols.push_back(COL_LOCKED);
+        iconCols.push_back(COL_OVERLAY);
+        iconCols.push_back(COL_COLOR);
+#ifdef NATRON_ROTO_INVERTIBLE
+        iconCols.push_back(COL_INVERTED);
+#endif
+        for (std::size_t i = 0; i < iconCols.size(); ++i) {
+            header->setSectionResizeMode(iconCols[i], QHeaderView::Fixed);
+            header->resizeSection(iconCols[i], std::max(header->sectionSizeHint(iconCols[i]), medIconSize + 2 * cellMargin));
+        }
+        header->setSectionResizeMode(COL_OPERATOR, QHeaderView::Fixed);
+        header->setSectionResizeMode(COL_LABEL, QHeaderView::Stretch);
+        for (std::size_t i = 0; i < _imp->hostColumns.size(); ++i) {
+            const int col = MAX_COLS + (int)i;
+            header->setSectionResizeMode(col, QHeaderView::Interactive);
+            header->resizeSection(col, header->sectionSizeHint(col));
+        }
+    }
     _imp->buttonContainer = new QWidget(this);
     _imp->buttonLayout = new QHBoxLayout(_imp->buttonContainer);
     _imp->buttonLayout->setContentsMargins(0, 0, 0, 0);
@@ -2782,9 +2807,8 @@ RotoPanel::onSettingsPanelClosed(bool closed)
 void
 RotoPanel::onOperatorColMinimumSizeChanged(const QSize& size)
 {
-    _imp->tree->header()->setSectionResizeMode(QHeaderView::Fixed);
-    _imp->tree->setColumnWidth( COL_OPERATOR, size.width() );
-    _imp->tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    _imp->tree->header()->setSectionResizeMode(COL_OPERATOR, QHeaderView::Fixed);
+    _imp->tree->setColumnWidth(COL_OPERATOR, size.width());
 }
 
 //////////////////////////////

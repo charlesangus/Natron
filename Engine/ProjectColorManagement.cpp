@@ -243,6 +243,13 @@ appendViewToXyzD65(const OCIO::GroupTransformRcPtr& group,
 
         return false;
     }
+    // An HDR display's code values put diffuse white well below 1, while the tail's cubes and a
+    // monitor profile take values relative to a white at 1.
+    if (fromCString(space->getEncoding()) == "hdr-video") {
+        setError(error, "The view \"" + view + "\" is for an HDR display");
+
+        return false;
+    }
 
     // A conversion between a scene-referred and a display-referred space would go through the
     // config's default view transform, which may tone map a second time. So the interchange space
@@ -671,6 +678,7 @@ ProjectColorManagement::ProjectColorManagement()
     , _pickingToWorking()
     , _displayCache()
     , _displayTailLru()
+    , _displayTailRefusals()
     , _conversionCache()
     , _transformLru()
     , _transformCache()
@@ -744,6 +752,7 @@ ProjectColorManagement::load(const std::string& source,
         _directory = directory;
         _displayCache.clear();
         _displayTailLru.clear();
+        _displayTailRefusals.clear();
         _conversionCache.clear();
         _transformCache.clear();
         _transformLru.clear();
@@ -1113,22 +1122,11 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
 
     const std::string plainKey = src + "|" + display + "|" + view + "|" + look;
     const std::string key = plainKey + '\x1f' + tail->key().toStdString();
-    const auto findCached = [&]() {
-        for (auto it = _displayTailLru.begin(); it != _displayTailLru.end(); ++it) {
-            if (it->first == key) {
-                _displayTailLru.splice(_displayTailLru.begin(), _displayTailLru, it);
-
-                return it->second;
-            }
-        }
-
-        return DisplayProcessorPtr();
-    };
     DisplaySource source;
     DisplayProcessorPtr plain;
     {
         QMutexLocker k(&_mutex);
-        const DisplayProcessorPtr cached = findCached();
+        const DisplayProcessorPtr cached = findTailed(key, error);
         if (cached) {
             return cached;
         }
@@ -1151,8 +1149,11 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
     try {
         const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
         OCIO::GroupTransformRcPtr stages = OCIO::GroupTransform::Create();
-        if (!appendViewToXyzD65(stages, source.uncachedConfig, display, view, error)) {
-            return plain;
+        std::string refusal;
+        if (!appendViewToXyzD65(stages, source.uncachedConfig, display, view, &refusal)) {
+            setError(error, refusal);
+
+            return storeRefusal(source, key, plain, refusal);
         }
         tail->appendTo(stages);
 
@@ -1167,25 +1168,136 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
     } catch (const std::exception& e) {
         setError(error, e.what());
 
-        return plain;
+        return storeRefusal(source, key, plain, e.what());
     }
     result->cacheHash = hashOf(result->cacheID);
 
-    DisplayProcessorPtr shared = result;
+    return storeTailed(source, key, result);
+}
+
+ProjectColorManagement::DisplayProcessorPtr
+ProjectColorManagement::findTailed(const std::string& key,
+                                   std::string* error) const
+{
+    for (auto it = _displayTailLru.begin(); it != _displayTailLru.end(); ++it) {
+        if (it->first == key) {
+            _displayTailLru.splice(_displayTailLru.begin(), _displayTailLru, it);
+
+            return it->second;
+        }
+    }
+    for (auto it = _displayTailRefusals.begin(); it != _displayTailRefusals.end(); ++it) {
+        if (it->key == key) {
+            _displayTailRefusals.splice(_displayTailRefusals.begin(), _displayTailRefusals, it);
+            setError(error, it->error);
+
+            return it->fallback;
+        }
+    }
+
+    return DisplayProcessorPtr();
+}
+
+ProjectColorManagement::DisplayProcessorPtr
+ProjectColorManagement::storeRefusal(const DisplaySource& source,
+                                     const std::string& key,
+                                     const DisplayProcessorPtr& fallback,
+                                     const std::string& error) const
+{
     QMutexLocker k(&_mutex);
     if (!isCurrent(source)) {
-        return shared;
+        return fallback;
     }
-    const DisplayProcessorPtr cached = findCached();
+    for (auto it = _displayTailRefusals.begin(); it != _displayTailRefusals.end(); ++it) {
+        if (it->key == key) {
+            return it->fallback;
+        }
+    }
+    TailRefusal refusal;
+    refusal.key = key;
+    refusal.fallback = fallback;
+    refusal.error = error;
+    _displayTailRefusals.push_front(refusal);
+    while (_displayTailRefusals.size() > kDisplayTailCacheCapacity) {
+        _displayTailRefusals.pop_back();
+    }
+
+    return fallback;
+}
+
+ProjectColorManagement::DisplayProcessorPtr
+ProjectColorManagement::storeTailed(const DisplaySource& source,
+                                    const std::string& key,
+                                    const DisplayProcessorPtr& processor) const
+{
+    QMutexLocker k(&_mutex);
+    if (!isCurrent(source)) {
+        return processor;
+    }
+    const DisplayProcessorPtr cached = findTailed(key, nullptr);
     if (cached) {
         return cached;
     }
-    _displayTailLru.push_front(std::make_pair(key, shared));
+    _displayTailLru.push_front(std::make_pair(key, processor));
     while (_displayTailLru.size() > kDisplayTailCacheCapacity) {
         _displayTailLru.pop_back();
     }
 
-    return shared;
+    return processor;
+}
+
+ProjectColorManagement::DisplayProcessorPtr
+ProjectColorManagement::getDisplayEncodedProcessor(const std::string& display,
+                                                   const std::string& view,
+                                                   const DisplayTail::Ptr& tail,
+                                                   std::string* error) const
+{
+    setError(error, std::string());
+    if (!tail) {
+        return getNoOpDisplayProcessor();
+    }
+
+    // No colour space name starts with a record separator, so no key of the other overload is equal.
+    const std::string key = std::string("\x1e") + display + "|" + view + '\x1f' + tail->key().toStdString();
+    DisplaySource source;
+    {
+        QMutexLocker k(&_mutex);
+        const DisplayProcessorPtr cached = findTailed(key, error);
+        if (cached) {
+            return cached;
+        }
+        source = displaySource();
+    }
+    if (!source.uncachedConfig) {
+        setError(error, "No OpenColorIO config is loaded");
+
+        return getNoOpDisplayProcessor();
+    }
+
+    std::shared_ptr<DisplayProcessor> result = std::make_shared<DisplayProcessor>();
+    result->eightBitLutAllowed = source.builtinConfig;
+    result->tailKey = tail->key();
+    try {
+        const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
+        OCIO::GroupTransformRcPtr stages = OCIO::GroupTransform::Create();
+        std::string refusal;
+        if (!appendViewToXyzD65(stages, source.uncachedConfig, display, view, &refusal)) {
+            setError(error, refusal);
+
+            return storeRefusal(source, key, getNoOpDisplayProcessor(), refusal);
+        }
+        tail->appendTo(stages);
+        result->processor = source.uncachedConfig->getProcessor(stages);
+        result->cpu = result->processor->getOptimizedCPUProcessor(OCIO::BIT_DEPTH_F32, OCIO::BIT_DEPTH_F32, OCIO::OPTIMIZATION_DEFAULT);
+        result->cacheID = result->processor->getCacheID();
+    } catch (const std::exception& e) {
+        setError(error, e.what());
+
+        return storeRefusal(source, key, getNoOpDisplayProcessor(), e.what());
+    }
+    result->cacheHash = hashOf(result->cacheID);
+
+    return storeTailed(source, key, result);
 }
 
 std::size_t
@@ -1399,6 +1511,7 @@ ProjectColorManagement::reloadFile(const std::string& path)
     ++_reloadCount;
     _displayCache.clear();
     _displayTailLru.clear();
+    _displayTailRefusals.clear();
     // A FileTransform describes itself with its source path.
     for (TransformLru::iterator it = _transformLru.begin(); it != _transformLru.end();) {
         if (path.empty() || (it->first.find(path) != std::string::npos)) {

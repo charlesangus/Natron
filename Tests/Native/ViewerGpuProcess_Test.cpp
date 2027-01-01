@@ -47,6 +47,9 @@
 
 #include "Tests/Native/NativeGpuParity.h"
 
+#include "Engine/Icc/IccCube.h"
+#include "Engine/Icc/IccProfile.h"
+#include "Engine/Icc/IccTransform.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/ProjectColorManagement.h"
@@ -599,6 +602,44 @@ exactProcessor(const OCIO::ConstProcessorRcPtr& processor)
     return p;
 }
 
+// exactProcessor() for a processor with a display tail, which keeps the tail's key.
+ProjectColorManagement::DisplayProcessorPtr
+exactTailedProcessor(const ProjectColorManagement::DisplayProcessorPtr& tailed)
+{
+    auto p = std::make_shared<ProjectColorManagement::DisplayProcessor>();
+    p->processor = tailed->processor;
+    p->cpu = tailed->processor->getDefaultCPUProcessor();
+    p->cacheID = tailed->cacheID;
+    p->cacheHash = tailed->cacheHash;
+    p->tailKey = tailed->tailKey;
+    p->eightBitLutAllowed = false;
+
+    return p;
+}
+
+// A monitor tail for \p monitor; each grid size gives another tail.
+ProjectColorManagement::DisplayTail::Ptr
+monitorTail(IccProfile::Builtin monitor,
+            int gridSize,
+            std::string* error)
+{
+    IccCube::Description description;
+    description.content = IccCube::eContentMonitor;
+    description.input = IccTransform::wideContainer();
+    description.monitor.profile = IccProfile::builtin(monitor);
+    description.gridSize = gridSize;
+    QString bakeError;
+    ProjectColorManagement::DisplayTail::Monitor tailMonitor;
+    tailMonitor.cube = IccCube::bake(description, nullptr, &bakeError);
+    if (!tailMonitor.cube) {
+        *error = bakeError.toStdString();
+
+        return ProjectColorManagement::DisplayTail::Ptr();
+    }
+
+    return ProjectColorManagement::DisplayTail::create(description.input, IccCube::Ptr(), tailMonitor, error);
+}
+
 // OCIO optimises the identity matrix away, which leaves a processor that is a no-op.
 OCIO::ConstProcessorRcPtr
 makeIdentityProcessor()
@@ -699,6 +740,85 @@ TEST(ViewerGpuProcess, EightBitMatchesTheCpuInEveryDisplayMode)
         std::printf("[viewer-gpu] %-10s %zu codes, %zu one code off, worst %d, %zu in the gamma 0 threshold band\n", processors[pi].name,
                     stats[pi].codes, stats[pi].offByOne, stats[pi].worst, stats[pi].thresholdBand);
     }
+#endif
+}
+
+// A monitor tail's cube runs on the GPU as on the CPU, and the pipelines new monitors leave behind
+// are released rather than kept for the life of the viewer.
+TEST(ViewerGpuProcess, EightBitMatchesTheCpuThroughAMonitorTailAndKeepsFewTailedPipelines)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> holder;
+    if (!createRuntime(holder)) {
+        return;
+    }
+    gpu::GpuRuntime& runtime = holder->runtime();
+
+    ProjectColorManagement colorManagement;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, colorManagement.load(kStudioURI, std::string(), &error)) << error;
+    colorManagement.setWorkingSpace(kWorkingSpace);
+    const ProjectColorManagement::DisplayTail::Ptr tail = monitorTail(IccProfile::eBuiltinAdobeRgb, 17, &error);
+    ASSERT_TRUE(tail != nullptr) << error;
+    const ProjectColorManagement::DisplayProcessorPtr tailed = colorManagement.getDisplayProcessor(kWorkingSpace, kDisplay, kSDRView, std::string(), tail, &error);
+    ASSERT_TRUE(tailed && tailed->processor && !tailed->tailKey.isEmpty()) << error;
+    const ProjectColorManagement::DisplayProcessorPtr processor = exactTailedProcessor(tailed);
+
+    ViewerGpuProcess process(runtime);
+    ASSERT_TRUE(bool(process.prepare(processor, gpu::GlPixelFormat::Bgra8)));
+    EXPECT_EQ(1u, process.tailedPipelineCount());
+
+    Dispatcher dispatcher(runtime);
+    ASSERT_TRUE(dispatcher.ready());
+    const ImagePtr image = makeImage(4);
+    dispatcher.setInput(4);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    const double grades[][3] = { { 1., 0., 1. }, { 0.5, 0.2, 2.2 }, { 4., -0.2, 1. } };
+    EightBitStats stats;
+    for (const auto& grade : grades) {
+        Case c = makeCase(eDisplayChannelsRGB, 4);
+        c.gain = grade[0];
+        c.offset = grade[1];
+        c.gamma = grade[2];
+        c.processor = processor;
+        const std::string label = describe("monitor-tail", 4, c);
+        std::vector<std::byte> got;
+        const gpu::GpuStatus s = dispatcher.run(process, gpu::GlPixelFormat::Bgra8, c, &got);
+        ASSERT_TRUE(bool(s)) << label << ": " << s.message;
+        compareEightBit(got, cpuReference<U32>(image, c, eImageBitDepthByte, 1), nullptr, label, &stats);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+    }
+    std::printf("[viewer-gpu] monitor tail: %zu codes, %zu one code off, worst %d\n", stats.codes, stats.offByOne, stats.worst);
+
+    // As a screen change after a screen change would: each tail another cube, drawn once.
+    for (int gridSize = 5; gridSize < 5 + int(ViewerGpuProcess::kTailedPipelineCapacity) + 3; ++gridSize) {
+        const ProjectColorManagement::DisplayTail::Ptr next = monitorTail(IccProfile::eBuiltinDisplayP3, gridSize, &error);
+        ASSERT_TRUE(next != nullptr) << error;
+        const ProjectColorManagement::DisplayProcessorPtr p = colorManagement.getDisplayProcessor(kWorkingSpace, kDisplay, kSDRView, std::string(), next, &error);
+        ASSERT_TRUE(p && !p->tailKey.isEmpty()) << error;
+        Case c = makeCase(eDisplayChannelsRGB, 4);
+        c.processor = exactTailedProcessor(p);
+        std::vector<std::byte> got;
+        const gpu::GpuStatus s = dispatcher.run(process, gpu::GlPixelFormat::Bgra8, c, &got);
+        ASSERT_TRUE(bool(s)) << "grid " << gridSize << ": " << s.message;
+        EXPECT_LE(process.tailedPipelineCount(), ViewerGpuProcess::kTailedPipelineCapacity) << "grid " << gridSize;
+    }
+    EXPECT_EQ(ViewerGpuProcess::kTailedPipelineCapacity, process.tailedPipelineCount());
+
+    // A pipeline pushed out is built again when its tail comes back, and draws the same.
+    Case again = makeCase(eDisplayChannelsRGB, 4);
+    again.processor = processor;
+    std::vector<std::byte> got;
+    const gpu::GpuStatus s = dispatcher.run(process, gpu::GlPixelFormat::Bgra8, again, &got);
+    ASSERT_TRUE(bool(s)) << s.message;
+    compareEightBit(got, cpuReference<U32>(image, again, eImageBitDepthByte, 1), nullptr, "monitor-tail again", &stats);
+    EXPECT_EQ(ViewerGpuProcess::kTailedPipelineCapacity, process.tailedPipelineCount());
 #endif
 }
 

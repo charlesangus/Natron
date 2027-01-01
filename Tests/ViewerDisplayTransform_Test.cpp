@@ -43,6 +43,9 @@
 
 #include "Engine/FrameEntrySerialization.h"
 #include "Engine/FrameKey.h"
+#include "Engine/Icc/IccCube.h"
+#include "Engine/Icc/IccProfile.h"
+#include "Engine/Icc/IccTransform.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Lut.h"
 #include "Engine/ProjectColorManagement.h"
@@ -51,6 +54,7 @@
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 #include "Engine/ViewerProcess.h"
+#include "IccTestProfiles.h"
 
 NATRON_NAMESPACE_USING
 
@@ -162,6 +166,86 @@ eightBitAccuracyColors()
     }
 
     return rgba;
+}
+
+IccProfile::Ptr
+syntheticMonitor()
+{
+    QString error;
+    const IccProfile::Ptr monitor = IccProfile::fromBytes(IccTestProfiles::monitorRgb(), QString::fromLatin1("monitor.icc"), &error);
+    EXPECT_TRUE(monitor != nullptr) << error.toStdString();
+
+    return monitor;
+}
+
+ProjectColorManagement::DisplayTail::Ptr
+monitorTail(const IccProfile::Ptr& monitor,
+            int gridSize)
+{
+    IccCube::Description description;
+    description.content = IccCube::eContentMonitor;
+    description.input = IccTransform::wideContainer();
+    description.monitor.profile = monitor;
+    description.gridSize = gridSize;
+    QString bakeError;
+    ProjectColorManagement::DisplayTail::Monitor tailMonitor;
+    tailMonitor.cube = IccCube::bake(description, nullptr, &bakeError);
+    EXPECT_TRUE(tailMonitor.cube != nullptr) << bakeError.toStdString();
+    std::string error;
+    const ProjectColorManagement::DisplayTail::Ptr tail = ProjectColorManagement::DisplayTail::create(description.input, IccCube::Ptr(), tailMonitor, &error);
+    EXPECT_TRUE(tail != nullptr) << error;
+
+    return tail;
+}
+
+// Values the sRGB display can show: greys and colours near them, in the working space.
+std::vector<float>
+sceneColors()
+{
+    std::vector<float> rgba;
+    for (int i = 0; i <= 20; ++i) {
+        const float v = 0.05f * i;
+        rgba.insert(rgba.end(), { v, v, v, 1.f, 0.4f * v + 0.2f, 0.3f, 0.5f - 0.4f * v, 1.f });
+    }
+
+    return rgba;
+}
+
+// The display values \p rgba holds, sRGB-encoded, converted to the monitor by lcms2 directly.
+std::vector<float>
+directToMonitor(const IccProfile::Ptr& monitor,
+                const std::vector<float>& rgba)
+{
+    IccTransform::Step step;
+    step.profile = monitor;
+    QString error;
+    const IccTransform::Ptr direct = IccTransform::toMonitor(IccProfile::builtin(IccProfile::eBuiltinSRGB), step, &error);
+    EXPECT_TRUE(direct != nullptr) << error.toStdString();
+    std::vector<float> out = rgba;
+    if (!direct) {
+        return out;
+    }
+    for (std::size_t i = 0; i < rgba.size(); i += 4) {
+        float rgb[3] = { std::min(std::max(rgba[i], 0.f), 1.f), std::min(std::max(rgba[i + 1], 0.f), 1.f), std::min(std::max(rgba[i + 2], 0.f), 1.f) };
+        direct->apply(rgb, rgb, 1);
+        out[i] = rgb[0];
+        out[i + 1] = rgb[1];
+        out[i + 2] = rgb[2];
+    }
+
+    return out;
+}
+
+float
+largestDifference(const std::vector<float>& a,
+                  const std::vector<float>& b)
+{
+    float worst = 0.f;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        worst = std::max(worst, std::abs(a[i] - b[i]));
+    }
+
+    return worst;
 }
 
 } // namespace
@@ -534,4 +618,135 @@ TEST(ViewerDisplayTransform, AFrameKeyFromBeforeTheDisplayTransformHashIsRejecte
     boost::archive::binary_iarchive iArchive(stream);
     EXPECT_THROW(restored.serialize(iArchive, FRAME_KEY_INTRODUCES_CACHE_HOLDER_ID), std::runtime_error);
     EXPECT_EQ(0U, restored.getDisplayTransformHash());
+}
+
+// What the viewer draws through a monitor profile is the display's value converted to the monitor
+// as lcms2 converts it, within the cube's sampling; its 8-bit output stays within a code value of
+// that.
+TEST_F(ViewerDisplayTransformOCIO, AMonitorTailMatchesADirectIccConversion)
+{
+    const IccProfile::Ptr monitor = syntheticMonitor();
+    ASSERT_TRUE(monitor != nullptr);
+    const ProjectColorManagement::DisplayTail::Ptr tail = monitorTail(monitor, 33);
+    ASSERT_TRUE(tail != nullptr);
+    const ProjectColorManagement::DisplayProcessorPtr plain = processor("Un-tone-mapped");
+    std::string error;
+    const ProjectColorManagement::DisplayProcessorPtr tailed = _cm.getDisplayProcessor(kWorkingSpace, kDisplay, "Un-tone-mapped", std::string(), tail, &error);
+    ASSERT_TRUE(plain && tailed) << error;
+    ASSERT_TRUE(error.empty()) << error;
+    EXPECT_TRUE(tailed->tailKey == tail->key());
+
+    const std::vector<float> scene = sceneColors();
+    const int width = int(scene.size() / 4);
+    std::vector<float> shown = scene;
+    applyViewerDisplayTransform(*plain, &shown[0], width, 1., 0., 1., eViewerDisplayOutputExact);
+    std::vector<float> exact = scene;
+    applyViewerDisplayTransform(*tailed, &exact[0], width, 1., 0., 1., eViewerDisplayOutputExact);
+    const std::vector<float> expected = directToMonitor(monitor, shown);
+    EXPECT_LT(largestDifference(expected, exact), 0.01f);
+    // Otherwise the check above could not tell the monitor from its absence.
+    EXPECT_GT(largestDifference(shown, exact), 0.02f);
+
+    std::vector<float> eightBit = scene;
+    applyViewerDisplayTransform(*tailed, &eightBit[0], width, 1., 0., 1., eViewerDisplayOutputEightBit);
+    for (std::size_t i = 0; i < scene.size(); ++i) {
+        EXPECT_LE(std::abs(Color::floatToInt<256>(exact[i]) - Color::floatToInt<256>(eightBit[i])), 1) << "index " << i;
+    }
+}
+
+// The frame key follows the profile's content: another profile gives another key, the same
+// profile read again the same key, and no profile the key of a viewer without one.
+TEST_F(ViewerDisplayTransformOCIO, TheFrameKeyChangesWithTheMonitorProfilesContent)
+{
+    const ProjectColorManagement::DisplayProcessorPtr plain = processor(kSDRView);
+    std::string error;
+    const ProjectColorManagement::DisplayProcessorPtr a = _cm.getDisplayProcessor(kWorkingSpace, kDisplay, kSDRView, std::string(), monitorTail(syntheticMonitor(), 9), &error);
+    ASSERT_TRUE(a != nullptr) << error;
+    const ProjectColorManagement::DisplayProcessorPtr b = _cm.getDisplayProcessor(kWorkingSpace, kDisplay, kSDRView, std::string(), monitorTail(IccProfile::builtin(IccProfile::eBuiltinDisplayP3), 9), &error);
+    ASSERT_TRUE(b != nullptr) << error;
+    const ProjectColorManagement::DisplayProcessorPtr aAgain = _cm.getDisplayProcessor(kWorkingSpace, kDisplay, kSDRView, std::string(), monitorTail(syntheticMonitor(), 9), &error);
+    ASSERT_TRUE(aAgain != nullptr) << error;
+
+    EXPECT_NE(plain->cacheHash, a->cacheHash);
+    EXPECT_NE(a->cacheHash, b->cacheHash);
+    EXPECT_EQ(a->cacheHash, aAgain->cacheHash);
+    EXPECT_NE(makeKey(plain->cacheHash, false).getHash(), makeKey(a->cacheHash, false).getHash());
+    EXPECT_NE(makeKey(a->cacheHash, false).getHash(), makeKey(b->cacheHash, false).getHash());
+    EXPECT_EQ(makeKey(a->cacheHash, false).getHash(), makeKey(aAgain->cacheHash, false).getHash());
+
+    EXPECT_EQ(plain, _cm.getDisplayProcessor(kWorkingSpace, kDisplay, kSDRView, std::string(), ProjectColorManagement::DisplayTail::Ptr(), &error));
+}
+
+// A process output already encoded for the display gets the monitor tail alone: the same values
+// as the scene-linear path's display values converted to the monitor. Without a tail it is the
+// no-op processor, as before.
+TEST_F(ViewerDisplayTransformOCIO, DisplayEncodedOutputGetsTheMonitorTailAlone)
+{
+    std::string error;
+    EXPECT_EQ(ProjectColorManagement::getNoOpDisplayProcessor(),
+              _cm.getDisplayEncodedProcessor(kDisplay, "Un-tone-mapped", ProjectColorManagement::DisplayTail::Ptr(), &error));
+
+    const IccProfile::Ptr monitor = syntheticMonitor();
+    ASSERT_TRUE(monitor != nullptr);
+    const ProjectColorManagement::DisplayTail::Ptr tail = monitorTail(monitor, 33);
+    ASSERT_TRUE(tail != nullptr);
+    const ProjectColorManagement::DisplayProcessorPtr encoded = _cm.getDisplayEncodedProcessor(kDisplay, "Un-tone-mapped", tail, &error);
+    ASSERT_TRUE(encoded != nullptr);
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_TRUE(encoded->tailKey == tail->key());
+    EXPECT_NE(ProjectColorManagement::getNoOpDisplayProcessor()->cacheHash, encoded->cacheHash);
+    const ProjectColorManagement::DisplayProcessorPtr tailed = _cm.getDisplayProcessor(kWorkingSpace, kDisplay, "Un-tone-mapped", std::string(), tail, &error);
+    ASSERT_TRUE(tailed != nullptr) << error;
+    EXPECT_NE(tailed->cacheHash, encoded->cacheHash);
+
+    std::vector<float> shown = sceneColors();
+    const int width = int(shown.size() / 4);
+    applyViewerDisplayTransform(*processor("Un-tone-mapped"), &shown[0], width, 1., 0., 1., eViewerDisplayOutputExact);
+    std::vector<float> corrected = shown;
+    applyViewerDisplayTransform(*encoded, &corrected[0], width, 1., 0., 1., eViewerDisplayOutputExact);
+    EXPECT_LT(largestDifference(directToMonitor(monitor, shown), corrected), 0.01f);
+}
+
+// An HDR display's code values are not relative to a white at 1, so a monitor profile is not
+// applied through its views, and the reason names HDR.
+TEST_F(ViewerDisplayTransformOCIO, AnHDRViewKeepsThePlainProcessorAndSaysWhy)
+{
+    const OCIO_NAMESPACE::ConstConfigRcPtr config = _cm.getConfig();
+    std::string hdrDisplay, hdrView;
+    for (const std::string& display : _cm.getDisplays()) {
+        for (const std::string& view : _cm.getViews(display)) {
+            const char* viewSpace = config->getDisplayViewColorSpaceName(display.c_str(), view.c_str());
+            std::string name = viewSpace ? viewSpace : "";
+            // The studio config's shared views name their display's colour space this way.
+            if (name == OCIO_NAMESPACE::OCIO_VIEW_USE_DISPLAY_NAME) {
+                name = display;
+            }
+            OCIO_NAMESPACE::ConstColorSpaceRcPtr space = name.empty() ? OCIO_NAMESPACE::ConstColorSpaceRcPtr() : config->getColorSpace(name.c_str());
+            if (space && (std::string(space->getEncoding()) == "hdr-video") && hdrView.empty()) {
+                hdrDisplay = display;
+                hdrView = view;
+            }
+        }
+    }
+    ASSERT_FALSE(hdrView.empty()) << "the studio config has no HDR display";
+
+    const ProjectColorManagement::DisplayTail::Ptr tail = monitorTail(syntheticMonitor(), 5);
+    ASSERT_TRUE(tail != nullptr);
+    std::string error;
+    const ProjectColorManagement::DisplayProcessorPtr plain = _cm.getDisplayProcessor(kWorkingSpace, hdrDisplay, hdrView, std::string(), &error);
+    ASSERT_TRUE(plain != nullptr) << error;
+    EXPECT_EQ(plain, _cm.getDisplayProcessor(kWorkingSpace, hdrDisplay, hdrView, std::string(), tail, &error)) << hdrView;
+    EXPECT_NE(std::string::npos, error.find("HDR")) << error;
+    error.clear();
+    EXPECT_EQ(ProjectColorManagement::getNoOpDisplayProcessor(), _cm.getDisplayEncodedProcessor(hdrDisplay, hdrView, tail, &error));
+    EXPECT_NE(std::string::npos, error.find("HDR")) << error;
+
+    // A remembered refusal still says why.
+    error.clear();
+    EXPECT_EQ(plain, _cm.getDisplayProcessor(kWorkingSpace, hdrDisplay, hdrView, std::string(), tail, &error));
+    EXPECT_NE(std::string::npos, error.find("HDR")) << error;
+    error.clear();
+    EXPECT_EQ(ProjectColorManagement::getNoOpDisplayProcessor(), _cm.getDisplayEncodedProcessor(hdrDisplay, hdrView, tail, &error));
+    EXPECT_NE(std::string::npos, error.find("HDR")) << error;
+    EXPECT_EQ(0u, _cm.getDisplayTailCacheSize());
 }

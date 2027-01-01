@@ -495,32 +495,6 @@ freeViewBasis(const SceneViewportRenderer::FreeCamera& camera,
     }
 }
 
-/**
- * @brief The 2D viewer's display transform, as ProjectColorManagement::getDisplayProcessor() makes
- * it: colorSpace through display and view, with look in place of the view's own looks when it is
- * not empty. Throws what OpenColorIO throws.
- **/
-OCIO_NAMESPACE::ConstProcessorRcPtr
-displayProcessor(const OCIO_NAMESPACE::ConstConfigRcPtr& config,
-                 const std::string& colorSpace,
-                 const std::string& display,
-                 const std::string& view,
-                 const std::string& look)
-{
-    OCIO_NAMESPACE::DisplayViewTransformRcPtr displayView = OCIO_NAMESPACE::DisplayViewTransform::Create();
-    displayView->setSrc(colorSpace.c_str());
-    displayView->setDisplay(display.c_str());
-    displayView->setView(view.c_str());
-    OCIO_NAMESPACE::LegacyViewingPipelineRcPtr pipeline = OCIO_NAMESPACE::LegacyViewingPipeline::Create();
-    pipeline->setDisplayViewTransform(displayView);
-    if (!look.empty()) {
-        pipeline->setLooksOverrideEnabled(true);
-        pipeline->setLooksOverride(look.c_str());
-    }
-
-    return pipeline->getProcessor(config);
-}
-
 // The encoding shown without OpenColorIO, as Hydra's colour correction applies it.
 const char* const kSrgbDisplayFunction = "vec4 toDisplay(vec4 c) {\n"
                                          "    vec3 v = max(c.rgb, vec3(0.0));\n"
@@ -9436,8 +9410,8 @@ void
 SceneViewportRenderer::setDisplayTransform(const DisplayTransform& transform)
 {
     const DisplayTransform& current = _imp->displayTransform;
-    const bool sameDisplay = (transform.config == current.config) && (transform.colorSpace == current.colorSpace)
-        && (transform.display == current.display) && (transform.view == current.view) && (transform.look == current.look);
+    const ProjectColorManagement::DisplayProcessorPtr& next = transform.processor;
+    const bool sameDisplay = (next == current.processor) || (next && current.processor && (next->cacheID == current.processor->cacheID));
     _imp->displayTransform = transform;
     // Gain and gamma are uniforms of the pass: dragging them makes nothing again.
     if (sameDisplay) {
@@ -9445,15 +9419,14 @@ SceneViewportRenderer::setDisplayTransform(const DisplayTransform& transform)
     }
     _imp->displayProcessor.reset();
     float background[3] = { kBackgroundSrgb, kBackgroundSrgb, kBackgroundSrgb };
-    if (transform.config && !transform.colorSpace.empty() && !transform.display.empty() && !transform.view.empty()) {
+    if (next && next->processor && next->cpu) {
         try {
-            OCIO_NAMESPACE::ConstProcessorRcPtr processor = displayProcessor(transform.config, transform.colorSpace, transform.display, transform.view, transform.look);
             float rgb[3] = { kBackgroundLinear, kBackgroundLinear, kBackgroundLinear };
-            processor->getDefaultCPUProcessor()->applyRGB(rgb);
+            next->cpu->applyRGB(rgb);
             for (int c = 0; c < 3; ++c) {
                 background[c] = std::min(std::max(rgb[c], 0.f), 1.f);
             }
-            _imp->displayProcessor = processor;
+            _imp->displayProcessor = next->processor;
         } catch (const std::exception& e) {
             qWarning() << "SceneViewport: OpenColorIO:" << e.what();
             background[0] = background[1] = background[2] = kBackgroundSrgb;

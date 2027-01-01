@@ -967,19 +967,11 @@ ProjectColorManagement::DisplayProcessorPtr
 ViewerGL::Implementation::getDisplayProcessor(int textureIndex) const
 {
     ViewerInstance* node = _this->getInternalNode();
-    if (node && (textureIndex >= 0)) {
-        return node->getDisplayProcessor(textureIndex);
-    }
-    AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
-    ProjectPtr project = app ? app->getProject() : ProjectPtr();
-    ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
-    if (!colorManagement) {
+    if (!node) {
         return ProjectColorManagement::DisplayProcessorPtr();
     }
-    std::string display, view, look;
-    node->getResolvedDisplayTransform(&display, &view, &look);
 
-    return colorManagement->getDisplayProcessor(project->getWorkingColorSpace(), display, view, look);
+    return (textureIndex >= 0) ? node->getDisplayProcessor(textureIndex) : node->getResolvedDisplayProcessor();
 }
 
 void

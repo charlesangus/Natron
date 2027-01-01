@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
+#include "Engine/ProjectColorManagement.h"
 #include "Engine/RectI.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
@@ -918,16 +919,11 @@ public:
 
     DrawModeEnum getDrawMode() const;
 
-    // How what Storm draws reaches the screen: the display, view and look of config, from
-    // colorSpace, as the 2D viewer shows images, with its gain multiplied in before them and its
-    // gamma applied after. Gain and gamma act on what was rendered, not on the background.
+    // How what Storm draws reaches the screen: through processor, the one the 2D viewer shows
+    // images with, monitor correction included, with the viewer's gain multiplied in before it and
+    // its gamma applied after. Gain and gamma act on what was rendered, not on the background.
     struct DisplayTransform {
-        OCIO_NAMESPACE::ConstConfigRcPtr config;
-        std::string colorSpace;
-        std::string display;
-        std::string view;
-        // Empty for the view's own looks.
-        std::string look;
+        ProjectColorManagement::DisplayProcessorPtr processor;
         double gain = 1.;
         double gamma = 1.;
         // Multiplies the exposure of the camera looked through in with the gain.
@@ -935,17 +931,15 @@ public:
     };
 
     /**
-     * @brief Applies transform from the next render() on. Without a config, or when the config
-     * cannot build the transform, the sRGB encoding is applied instead, still with the gain and
-     * gamma. A change of gain or gamma alone only redraws.
+     * @brief Applies transform from the next render() on. Without a processor the sRGB encoding is
+     * applied instead, still with the gain and gamma. A change of gain or gamma alone only redraws.
      **/
     void setDisplayTransform(const DisplayTransform& transform);
 
     // Whether render() goes through OpenColorIO rather than the sRGB encoding.
     bool isUsingOpenColorIO() const;
 
-    // The processor render() applies, built once per change of config, colour space, display, view
-    // or look; null when the sRGB encoding is applied instead.
+    // The processor render() applies; null when the sRGB encoding is applied instead.
     OCIO_NAMESPACE::ConstProcessorRcPtr getDisplayProcessor() const;
 
     /**

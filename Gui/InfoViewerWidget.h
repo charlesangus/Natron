@@ -86,6 +86,12 @@ public:
     /** @brief Shows, or hides, that the frame shown is one a simulation kept rather than solved. */
     void setShowingKeptSimulationFrame(bool kept);
 
+    /**
+     * @brief Shows text, a short monitor profile status cut to at most the width of the longest
+     * fixed status, with toolTip, which says it in full.
+     **/
+    void setMonitorStatus(const QString& text, const QString& toolTip);
+
 public Q_SLOTS:
 
 
@@ -120,6 +126,7 @@ private:
     Label* hvl_lastOption;
     Label* _fpsLabel;
     Label* _simulationLabel;
+    Label* _monitorLabel;
     ImageLayerDesc _comp;
     bool _colorValid;
     bool _colorApprox;

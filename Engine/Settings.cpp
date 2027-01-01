@@ -944,6 +944,35 @@ Settings::initializeKnobsColorManagement()
                                       "read-only recipes. Paths are absolute or start with ~; any other path is ignored."));
     _recipeFolders->setMultiPath(true);
     _ocioTab->addKnob(_recipeFolders);
+
+    _monitorProfile = AppManager::createKnob<KnobChoice>(this, tr("Monitor Profile"));
+    _monitorProfile->setName("monitorProfile");
+    {
+        std::vector<ChoiceOption> entries;
+        assert(entries.size() == (int)eMonitorProfileModeAutomatic);
+        entries.push_back(ChoiceOption("automatic", "Automatic", tr("Uses the profile the desktop gives each screen, through colord or the "
+                                                                    "screen's _ICC_PROFILE property. A screen without one is shown "
+                                                                    "uncorrected.")
+                                                                     .toStdString()));
+        assert(entries.size() == (int)eMonitorProfileModeChooseFile);
+        entries.push_back(ChoiceOption("file", "Choose File", tr("Uses the Monitor Profile File on every screen.").toStdString()));
+        assert(entries.size() == (int)eMonitorProfileModeNone);
+        entries.push_back(ChoiceOption("none", "None", tr("Corrects no screen: the viewers assume the screen matches their "
+                                                          "display. Choose this for a monitor calibrated in its own hardware.")
+                                                           .toStdString()));
+        _monitorProfile->populateChoices(entries);
+    }
+    _monitorProfile->setHintToolTip(tr("The ICC profile of the monitor, applied as the last step of the viewers, after the "
+                                       "display and view. It corrects only how this screen shows the picture: renders, exports "
+                                       "and the picture's display and view are unchanged."));
+    _ocioTab->addKnob(_monitorProfile);
+
+    _monitorProfileFile = AppManager::createKnob<KnobFile>(this, tr("Monitor Profile File"));
+    _monitorProfileFile->setName("monitorProfileFile");
+    _monitorProfileFile->setDefaultAllDimensionsEnabled(false);
+    _monitorProfileFile->setHintToolTip(tr("The ICC profile used on every screen when Monitor Profile is Choose File. A changed "
+                                           "file is read again on a reload or the next launch."));
+    _ocioTab->addKnob(_monitorProfileFile);
 } // Settings::initializeKnobsColorManagement
 
 void
@@ -2383,6 +2412,9 @@ Settings::setDefaultValues()
     _enableConsoleWindow->setDefaultValue(false);
 #endif
 
+    // Color Management
+    _monitorProfile->setDefaultValue((int)eMonitorProfileModeAutomatic);
+
     // Caching
     _cacheAdmissionPolicy->setDefaultValue((int)CacheRetention::kDefaultAdmissionPolicy);
     _maxRAMPercent->setDefaultValue(50, 0);
@@ -3029,6 +3061,7 @@ Settings::restoreSettings(bool useDefault)
     }
 
     tryLoadOpenColorIOConfig();
+    _monitorProfileFile->setAllDimensionsEnabled(getMonitorProfileMode() == eMonitorProfileModeChooseFile);
 
     if (!appPTR->isTextureFloatSupported()) {
         if (_texturesMode) {
@@ -3231,6 +3264,8 @@ Settings::onKnobValueChanged(KnobI* k,
         Node::invalidateAllHashes("the Zoomed-Out Demosaic preference changed", k);
     } else if (k == _cacheAdmissionPolicy.get()) {
         CacheRetention::setAdmissionPolicySetting((CacheRetention::AdmissionPolicyEnum)_cacheAdmissionPolicy->getValue());
+    } else if (k == _monitorProfile.get()) {
+        _monitorProfileFile->setAllDimensionsEnabled(getMonitorProfileMode() == eMonitorProfileModeChooseFile);
     } else if ((k == _ocioConfigKnob.get()) || (k == _customOcioConfigFile.get())) {
         if (!_restoringSettings) {
             tryLoadOpenColorIOConfig();
@@ -5009,6 +5044,30 @@ KnobPathPtr
 Settings::getRecipeFoldersKnob() const
 {
     return _recipeFolders;
+}
+
+Settings::MonitorProfileModeEnum
+Settings::getMonitorProfileMode() const
+{
+    return (MonitorProfileModeEnum)_monitorProfile->getValue();
+}
+
+std::string
+Settings::getMonitorProfileFile() const
+{
+    return _monitorProfileFile->getValue();
+}
+
+KnobChoicePtr
+Settings::getMonitorProfileModeKnob() const
+{
+    return _monitorProfile;
+}
+
+KnobFilePtr
+Settings::getMonitorProfileFileKnob() const
+{
+    return _monitorProfileFile;
 }
 
 std::string

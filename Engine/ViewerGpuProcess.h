@@ -31,10 +31,12 @@
 #ifdef NATRON_HAVE_GPU
 
 #include <future>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "Global/Enums.h"
 
@@ -75,12 +77,16 @@ struct ViewerGpuProcessParams {
  * One pipeline is compiled per output format and display processor, with every other parameter
  * pushed per dispatch. Thread safe: a pipeline still compiling for one caller is waited for by the
  * others that need it, and does not hold up those that need another. Every kernel, uniform block and LUT texture it hands to
- * recorded work stays alive until the object is destroyed, which must wait for that work.
+ * recorded work stays alive until the object is destroyed, which must wait for that work, or, for
+ * a pipeline whose processor has a display tail and that kTailedPipelineCapacity newer ones pushed
+ * out, until the next releaseDescriptors().
  **/
 class ViewerGpuProcess {
 public:
     static constexpr unsigned kInputBinding = 24;
     static constexpr unsigned kOutputBinding = 25;
+    // A display tail holds cubes of several megabytes, and each new monitor or proof makes another.
+    static constexpr std::size_t kTailedPipelineCapacity = ProjectColorManagement::kDisplayTailCacheCapacity;
 
     explicit ViewerGpuProcess(gpu::GpuRuntime& runtime);
     ~ViewerGpuProcess();
@@ -115,6 +121,9 @@ public:
      **/
     void releaseDescriptors();
 
+    // How many pipelines with a display tail are kept, at most kTailedPipelineCapacity.
+    std::size_t tailedPipelineCount() const;
+
     /**
      * @brief The kernel's GLSL for \p format. \p ocioGlsl must declare vec4 OCIODisplay(vec4) with
      * its resources in set 0 below kInputBinding; empty means no display transform. It is unused
@@ -146,10 +155,14 @@ private:
                                  std::shared_ptr<const Pipeline>& out);
 
     gpu::GpuRuntime& _runtime;
-    std::mutex _mutex;
+    mutable std::mutex _mutex;
     OcioVulkanShader::Resources _resources;
     std::map<std::string, std::shared_ptr<const Pipeline>> _pipelines;
     std::map<std::string, std::shared_future<Built>> _building;
+    // Keys of the pipelines with a display tail, most recently used first.
+    std::list<std::string> _tailed;
+    // Pushed out of _tailed while recorded work may still use them.
+    std::vector<std::shared_ptr<const Pipeline>> _retired;
 
     // A pipeline that cannot be built fails again without a recompile on every frame the CPU then
     // renders; a device that ran out of memory may succeed later, so its failures are not kept.

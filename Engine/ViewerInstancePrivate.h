@@ -635,12 +635,13 @@ public:
     // description is kept with the knob value it came from, and a value that resolves to nothing
     // keeps the previous description, so a missing layer renders as before without the saved ID
     // being overwritten.
-    mutable QMutex viewerParamsMutex; //< protects the resolved layer fields and the partial-update fields
+    mutable QMutex viewerParamsMutex; //< protects the resolved layer fields, the partial-update fields and monitorTail
     std::string viewerParamsLayerID;
     ImageLayerDesc viewerParamsLayer;
     std::string viewerParamsAlphaID;
     ImageLayerDesc viewerParamsAlphaLayer;
     std::string viewerParamsAlphaChannelName;
+    ProjectColorManagement::DisplayTail::Ptr monitorTail;
 
     std::mutex gpuPlacementPublishMutex;
     mutable std::mutex gpuPlacementSnapshotMutex;

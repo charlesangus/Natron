@@ -220,6 +220,7 @@ ViewerTab::refreshDisplayTransformMenus()
         _imp->viewer->refreshDisplayTransform();
     }
     refreshSceneDisplayTransform();
+    refreshMonitorStatus();
 }
 
 void

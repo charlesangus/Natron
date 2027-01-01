@@ -133,6 +133,23 @@ With Enable Viewer Process off the key is 0, as with None. Process Output and th
 gain act like gain and the display transform: Display Encoded swaps in a no-op display transform,
 so both reach the key only without shaders.
 
+### Monitor profile
+
+The viewer's monitor tail (`ViewerInstance::setMonitorTail`, set from the screen its window is on)
+is part of the display processor: `getDisplayProcessor` and `getDisplayEncodedProcessor` fold the
+tail's `DisplayTail::key()`, the SHA-256 of its profile bytes and cube, into `cacheID`, so
+`cacheHash` and with it `_displayTransformHash` move with the profile's content, not its name. As
+with the display transform the key holds it only without shaders. A tail change re-renders the
+current frame in 8-bit and redraws float textures, through `redrawOrRenderForColorChange`; the
+graph's own keys do not move, so the re-render reads them from the cache. Setting the same
+content again changes nothing. The handoff precompile key (`ViewerGL::prepareHandoffAhead`) holds
+the tail key and whether the output is Display Encoded, so a shader built for one profile is not
+reused for another. The 3D viewport takes the same tailed processor; its display state compares
+`cacheID`, so a new profile rebuilds its shader and background colour. The GPU 8-bit path keeps
+at most `kTailedPipelineCapacity` pipelines for tailed processors and frees evicted ones at the
+next `releaseDescriptors`. Pickers, pixel info and exports keep the processor without the
+tail.
+
 ## Not invalidated by
 
 - An edit that changes nothing in `FrameKey`, by design.
@@ -152,6 +169,9 @@ so both reach the key only without shaders.
 - `Tests/ViewerDisplayTransform_Test.cpp:340` (`DifferentViewsGiveDifferentFrameKeys`), `:403`
   (`FrameKeyHashDependsOnTransformWithoutShaders`), `:415` (`FrameKeyHashIgnoresTransformWithShaders`).
 - `Tests/HashInvariants_Test.cpp:773` (`ViewerCachedFramesListTheCurrentHashAndLevelInRam`).
+- In `Tests/ViewerDisplayTransform_Test.cpp` `TheFrameKeyChangesWithTheMonitorProfilesContent`,
+  `DisplayEncodedOutputGetsTheMonitorTailAlone`; in `Tests/Native/ViewerGpuProcess_Test.cpp`
+  `EightBitMatchesTheCpuThroughAMonitorTailAndKeepsFewTailedPipelines`; `Tests/gui/monitor_profile.py`.
 - `Tests/gui/m178_timeline_cache_line.py` (edit, undo, clear) and `Tests/gui/m178_cache_line.py`
   (playback, Blur edit, undo, clear).
 - No test covers a mid-playback edit, LRU eviction of part of a frame, or the on-screen level

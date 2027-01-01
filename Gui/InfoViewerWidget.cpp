@@ -80,6 +80,7 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
                             "<font color=orange>Format:</font>  The resolution of the input (where the image is displayed)<br />"
                             "<font color=orange>RoD:</font>  The region of definition of the displayed image (where the data is defined)<br />"
                             "<font color=orange>Fps:</font>  (Only active during playback) The frame-rate of the play-back sustained by the viewer<br />"
+                            "<font color=orange>Monitor:</font>  The monitor profile the viewer corrects this screen with, if any; its own tooltip says where it comes from<br />"
                             "<font color=orange>Coordinates:</font>  The coordinates of the current mouse location<br />"
                             "<font color=orange>in/out:</font>  Whether the RGBA values are read from the viewed node's output (<b>out</b>) or its input (<b>in</b>). "
                             "Ctrl-click, the Ctrl+Shift rectangle and hovering read the output, except while a color parameter's eyedropper is active, when they read the input. "
@@ -156,6 +157,11 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
     _simulationLabel->setToolTip(tr("The frame shown is one a solver kept: it was solved earlier and is not being solved again."));
     _simulationLabel->hide();
 
+    _monitorLabel = new Label(this);
+    _monitorLabel->setObjectName(QString::fromUtf8("monitorStatus"));
+    _monitorLabel->setTextFormat(Qt::PlainText);
+    _monitorLabel->setFixedWidth(0);
+
     coordMouse = new Label(this);
     {
         QFontMetrics fm = coordMouse->fontMetrics();
@@ -193,6 +199,7 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
     layout->addWidget(coordDispWindow);
     layout->addWidget(_fpsLabel);
     layout->addWidget(_simulationLabel);
+    layout->addWidget(_monitorLabel);
     layout->addWidget(coordMouse);
     layout->addWidget(colorSource);
     layout->addWidget(rgbaValues);
@@ -233,6 +240,24 @@ InfoViewerWidget::setFps(double actualFps,
     if ( !_fpsLabel->isVisible() ) {
         _fpsLabel->show();
     }
+}
+
+void
+InfoViewerWidget::setMonitorStatus(const QString& text,
+                                   const QString& toolTip)
+{
+    const QFontMetrics fm = _monitorLabel->fontMetrics();
+    // Wide enough for the longest fixed status, so that every state reads whole and only a
+    // profile's name is cut; any wider and the row with pixel readouts no longer fits a viewer
+    // beside the properties panel at 1920 pixels.
+    int cap = 0;
+    for (const char* fixed : { "Monitor: not applied", "Monitor: preparing", "Monitor: searching", "Monitor: desktop" }) {
+        cap = std::max(cap, fm.horizontalAdvance(QString::fromUtf8(fixed)));
+    }
+    const QString shown = fm.elidedText(text, Qt::ElideRight, cap);
+    _monitorLabel->setText(shown);
+    _monitorLabel->setFixedWidth(shown.isEmpty() ? 0 : fm.horizontalAdvance(shown) + fm.horizontalAdvance(QLatin1Char(' ')));
+    _monitorLabel->setToolTip(toolTip);
 }
 
 void

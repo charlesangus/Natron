@@ -181,7 +181,7 @@ if(IS_DEBUG_BUILD AND WIN32)
     set(SHIBOKEN_PYTHON_LIBRARIES ${Python3_LIBRARIES})
 endif()
 
-set(QT_COMPONENTS Core Gui Network Widgets Concurrent)
+set(QT_COMPONENTS Core Gui Network Widgets Concurrent DBus)
 list(APPEND QT_COMPONENTS OpenGLWidgets Svg)
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS ${QT_COMPONENTS})
 find_package(Shiboken6 6.8 CONFIG REQUIRED COMPONENTS libshiboken6)

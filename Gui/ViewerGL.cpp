@@ -43,6 +43,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QWindow>
+#include <QtConcurrentRun>
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
@@ -91,6 +92,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/InfoViewerWidget.h"
 #include "Gui/KnobGuiParametric.h"
 #include "Gui/Menu.h"
+#include "Gui/MonitorProfileManager.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
@@ -175,6 +177,11 @@ ViewerGL::ViewerGL(ViewerTab* parent,
     populateMenu();
 
     QObject::connect( appPTR, SIGNAL(checkerboardSettingsChanged()), this, SLOT(onCheckerboardSettingsChanged()) );
+    QObject::connect(MonitorProfileManager::instance(), &MonitorProfileManager::monitorProfileChanged, this, [this](const QString& screenName) {
+        if (screenName == _imp->monitorScreenName) {
+            applyMonitorProfile();
+        }
+    });
 
 #ifdef NATRON_HAVE_GPU
     _imp->handoff.reset(new ViewerHandoff(appPTR->getGpuContext()));
@@ -2123,7 +2130,10 @@ ViewerGL::prepareHandoffAhead()
     AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
     ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
-    if ((processFormat == ViewerHandoffFormat::Bgra8) && node && node->isViewerProcessDisplayEncoded() && node->isViewerProcessApplied(0)) {
+    const ProjectColorManagement::DisplayTail::Ptr tail = node ? node->getMonitorTail() : ProjectColorManagement::DisplayTail::Ptr();
+    const std::string tailKey = tail ? tail->key().toHex().toStdString() : std::string();
+    const bool displayEncoded = node && node->isViewerProcessDisplayEncoded() && node->isViewerProcessApplied(0);
+    if ((processFormat == ViewerHandoffFormat::Bgra8) && displayEncoded && !tail) {
         const ProjectColorManagement::DisplayProcessorPtr noOp = ProjectColorManagement::getNoOpDisplayProcessor();
         key = "noop\n" + noOp->cacheID;
         processor = [noOp]() {
@@ -2135,9 +2145,13 @@ ViewerGL::prepareHandoffAhead()
         const std::string working = project->getWorkingColorSpace();
         // Held by the request so that a later config cannot reuse the address the key names while it is the last one.
         const OCIO_NAMESPACE::ConstConfigRcPtr config = colorManagement->getConfig();
-        key = std::to_string(reinterpret_cast<std::uintptr_t>(config.get())) + '\n' + working + '\n' + display + '\n' + view + '\n' + look;
-        processor = [colorManagement, config, working, display, view, look]() {
-            return colorManagement->getDisplayProcessor(working, display, view, look);
+        key = std::to_string(reinterpret_cast<std::uintptr_t>(config.get())) + '\n' + (displayEncoded ? std::string("encoded") : working) + '\n' + display + '\n' + view + '\n' + look + '\n' + tailKey;
+        processor = [colorManagement, config, working, display, view, look, tail, displayEncoded]() {
+            if (displayEncoded) {
+                return colorManagement->getDisplayEncodedProcessor(display, view, tail, nullptr);
+            }
+
+            return colorManagement->getDisplayProcessor(working, display, view, look, tail, nullptr);
         };
     }
     handoff->precompile(key, processFormat, processor);
@@ -4175,8 +4189,93 @@ ViewerGL::event(QEvent* e)
     if (((type == QEvent::Show) || (type == QEvent::Hide)) && _imp && _imp->colorSpaceView) {
         _imp->colorSpaceView->onWidgetVisibilityChanged();
     }
+    // A pane dragged out to a floating window or docked back changes the window, without a Show
+    // when it stays visible. Reparenting an ancestor reaches this widget only as WindowChangeInternal,
+    // and a window made native later only as WinIdChange or ScreenChangeInternal.
+    if (((type == QEvent::Show) || (type == QEvent::ParentChange) || (type == QEvent::WindowChangeInternal) || (type == QEvent::WinIdChange)
+         || (type == QEvent::ScreenChangeInternal))
+        && _imp && isVisible()) {
+        followMonitorWindow();
+    }
 
     return handled;
+}
+
+void
+ViewerGL::followMonitorWindow()
+{
+    QWindow* handle = window() ? window()->windowHandle() : nullptr;
+    if (handle != _imp->monitorWindow.data()) {
+        QObject::disconnect(_imp->monitorScreenConnection);
+        _imp->monitorWindow = handle;
+        if (handle) {
+            _imp->monitorScreenConnection = QObject::connect(handle, &QWindow::screenChanged, this, [this](QScreen*) {
+                applyMonitorProfile();
+            });
+        }
+    }
+    applyMonitorProfile();
+}
+
+void
+ViewerGL::applyMonitorProfile()
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    QScreen* screen = _imp->monitorWindow ? _imp->monitorWindow->screen() : this->screen();
+    const QString name = screen ? screen->name() : QString();
+    _imp->monitorScreenName = name;
+    const std::uint64_t generation = ++_imp->monitorTailGeneration;
+    ViewerInstance* node = getInternalNode();
+    const MonitorProfileManager::Resolved& resolved = MonitorProfileManager::instance()->resolved(name);
+    const ProjectColorManagement::DisplayTail::Ptr tail = resolved.tail;
+    const ProjectColorManagement::DisplayTail::Ptr current = node ? node->getMonitorTail() : ProjectColorManagement::DisplayTail::Ptr();
+    AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    if (!node || !tail || !colorManagement || (current && (current->key() == tail->key()))) {
+        if (node) {
+            node->setMonitorTail(tail);
+        }
+        Q_EMIT monitorProfileChanged();
+
+        return;
+    }
+
+    // Building a processor around a monitor cube or an ICC FileTransform takes hundreds of
+    // milliseconds, and the first viewer, scene viewport or status refresh to ask for it would do so
+    // on this thread. The previous tail stays on screen until the cache holds the new processors.
+    std::string display, view, look;
+    node->getResolvedDisplayTransform(&display, &view, &look);
+    const std::string working = project->getWorkingColorSpace();
+    QPointer<ViewerGL> self(this);
+    (void)QtConcurrent::run([self, generation, colorManagement, tail, working, display, view, look]() {
+        try {
+            const ProjectColorManagement::DisplayProcessorPtr linear = colorManagement->getDisplayProcessor(working, display, view, look, tail, nullptr);
+            const ProjectColorManagement::DisplayProcessorPtr encoded = colorManagement->getDisplayEncodedProcessor(display, view, tail, nullptr);
+            for (const ProjectColorManagement::DisplayProcessorPtr& processor : { linear, encoded }) {
+                if (processor && processor->processor) {
+                    processor->processor->getDefaultGPUProcessor();
+                }
+            }
+        } catch (const std::exception&) {
+            // The viewer builds the processor again when it draws and reports the failure there.
+        }
+        QMetaObject::invokeMethod(qApp, [self, generation, tail]() {
+            if (!self || (self->_imp->monitorTailGeneration != generation)) {
+                return;
+            }
+            ViewerInstance* target = self->getInternalNode();
+            if (target) {
+                target->setMonitorTail(tail);
+            }
+            Q_EMIT self->monitorProfileChanged(); }, Qt::QueuedConnection);
+    });
+}
+
+QString
+ViewerGL::getMonitorScreenName() const
+{
+    return _imp->monitorScreenName;
 }
 
 void

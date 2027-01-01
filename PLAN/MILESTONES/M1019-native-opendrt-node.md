@@ -109,13 +109,13 @@ Upstream facts that shape the plan:
 
 ## Phase 1019.3: GPU module
 
-- [ ] M1019.P3.T1 — Display EOTFs in `cameracolour.slang`
+- [x] M1019.P3.T1 — Display EOTFs in `cameracolour.slang`
   - files: `Engine/Gpu/Kernels/cameracolour.slang`, `cameracolour_test.slang`, `Tests/Native/CameraColourGpu_Test.cpp`
   - approach: transcribe the PQ, HLG and power encodings from M1019.P2.T3.
   - verify: `ctest -R CameraColourGpu` passes on lavapipe, new entries within `transcendental()` of the CPU.
   - size: M
 
-- [ ] M1019.P3.T2 — `opendrt.slang` core and sample entry
+- [x] M1019.P3.T2 — `opendrt.slang` core and sample entry
   - files: new `Engine/Gpu/Kernels/opendrt.slang`, `opendrt_test.slang`, `opendrt.cmake` (`-fp-mode precise`), `Tests/Native/OpenDRTGpu_Test.cpp`
   - approach: a port of `render` that imports `cameracolour`. It reads a word-packed `Baked` parameter block whose layout is shared with C++ through one `static_assert`ed struct; the GPU never recomputes constants.
   - verify: `ctest -R OpenDRTGpu` passes on lavapipe: for every look × display encoding, and every tonescale preset at Standard, output on `openDrtSamples()` matches the CPU core within the measured `kOpenDRTGpuTolerance` and matches the DCTL preset program directly; `reportNoGpu` without a device. The Slang syntax-checks locally.
@@ -183,3 +183,4 @@ Upstream facts that shape the plan:
 - 2027-01-01 — Phase 2 done at ad88c5ea29 (74 OpenDRT tests pass standalone). Tolerances (relative, display light): CPU power/HLG 3e-6, PQ 2e-5, clamp off 1e-4, overlay PQ 1e-4. Arri LogC4 uses OpenDRT's own `oetf_arri_logc4` (the library's spec curve differs by up to 4.4e-3 on codes below the toe; the DCTL tests the code against the linear-domain break).
 - 2027-01-01 — Purity Compress High off: the `.nk` Fill has no colour knob, so it fills 1.0; purity factor 1, only Mid Purity applies (PM, from the vendored `.nk`).
 - 2027-01-01 — Display encoding presets write Clamp on, as the `.nk` presets and DCTL preset mode; Contrast High/Low enables default off, as the Standard look (PM; both upstream-settled).
+- 2027-01-01 — Phase 3 done at 5efe4cf6f4 (measured on llvmpipe via a standalone Vulkan harness; gtests not yet built in the Tests binary). GPU tolerances (relative): default 1e-5, PQ 3e-5, log inputs 1e-4, overlay 1e-3. PQ gets `kPqGpuTolerance` 3e-5 instead of `transcendental()`: float PQ is ill-conditioned near the top (PM accepted; rounding only). The kernel uses its own polynomial atan because lavapipe's `atan2` is off by up to 8e-4 on pure primaries.

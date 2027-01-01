@@ -604,6 +604,38 @@ TEST(ApplyOps, ProjectVariablesRefuseADefaultValuedBuiltInName)
     EXPECT_SAME_PROJECT(projectWithVariables(), project);
 }
 
+TEST(ApplyOps, ProjectVariablesRefuseTheNameOfAUserKnob)
+{
+    ProjectSerialization project = projectWithVariables();
+    SetUserKnobsOp pageOp;
+    pageOp.pagesOrder = { "Extra", "variables" };
+    pageOp.userPages.push_back(pageWithDouble("Extra", kDoubleKnob));
+    expectAllApplied(apply(&project, { pageOp }));
+    const ProjectSerialization before = project;
+
+    SetProjectDataOp op;
+    op.variables = std::list<KnobSerialization> { knobFromYaml(kDoubleKnob) };
+    const std::vector<OpResult> results = apply(&project, { op });
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results.front().status, OpStatus::eInvalid);
+    EXPECT_SAME_PROJECT(before, project);
+}
+
+TEST(ApplyOps, ProjectVariablesRefuseTheNameOfTheVariablesPageAndGroup)
+{
+    for (const char* name : { "variables", "projectVariables" }) {
+        ProjectSerialization project = projectWithVariables();
+        std::string text = kDoubleKnob;
+        text.replace(0, std::string("amount").size(), name);
+        SetProjectDataOp op;
+        op.variables = std::list<KnobSerialization> { knobFromYaml(text) };
+        const std::vector<OpResult> results = apply(&project, { op });
+        ASSERT_EQ(results.size(), 1u);
+        EXPECT_EQ(results.front().status, OpStatus::eInvalid) << name;
+        EXPECT_SAME_PROJECT(projectWithVariables(), project);
+    }
+}
+
 TEST(ApplyOps, AFailedOperationDoesNotStopTheOthers)
 {
     ProjectSerialization project = base();

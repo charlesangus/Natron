@@ -227,13 +227,16 @@ try:
         require(ok, "the viewer is up")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene view shows the scene")
-        # The default layout has no Scene Graph pane, and a hidden panel lists nothing.
+        # A hidden panel defers reading its rows, and the default layout does not dock the Scene Graph.
         home = ancestor_of_class(view(), "TabWidget")
         require(home is not None, "the scene view is in a pane")
-        split = app.getTabWidget(home.objectName()).splitHorizontally()
-        require(split is not None, "split the viewer's pane")
-        require(app.moveTab("sceneGraph", split), "move the Scene Graph panel beside the viewer")
-        split = None
+        right = app.getTabWidget(home.objectName()).splitHorizontally()
+        require(right is not None, "split the viewer's pane")
+        require(app.moveTab("sceneGraph", right), "move the Scene Graph panel beside the viewer")
+        right = None
+        home = None
+        ok = yield ("until", lambda: panel_widget() is not None and panel_widget().isVisible(), POLL_TIMEOUT_S)
+        require(ok, "the Scene Graph panel shows")
         ok = yield ("until", lambda: panel_tree() is not None and {BOX, BALL} <= set(world_children(panel_tree())),
                     POLL_TIMEOUT_S)
         require(ok, "the Scene Graph panel lists the scene")

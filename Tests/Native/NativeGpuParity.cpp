@@ -655,7 +655,7 @@ runGpuFrame(const std::vector<NodePtr>& graph,
     }
     frame->finishedAt = std::chrono::steady_clock::now();
     frame->code = run.future->wait();
-    const std::map<ImageLayerDesc, ImagePtr> rootPlanes = run.future->getRootPlanes();
+    const std::map<ImageLayerDesc, ImagePtr> rootPlanes = run.future->takeRootPlanes();
     frame->hasPlanes = !rootPlanes.empty();
     for (std::map<ImageLayerDesc, ImagePtr>::const_iterator it = rootPlanes.begin(); it != rootPlanes.end(); ++it) {
         if (it->first.isColorLayer()) {
@@ -1175,7 +1175,7 @@ renderEndToEnd(const std::vector<NodePtr>& graph,
 
             return result;
         }
-        const std::map<ImageLayerDesc, ImagePtr> rootPlanes = run.future->getRootPlanes();
+        const std::map<ImageLayerDesc, ImagePtr> rootPlanes = run.future->takeRootPlanes();
         if (rootPlanes.empty()) {
             result.error = "the GPU frame has no root plane";
 

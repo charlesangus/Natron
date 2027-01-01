@@ -543,7 +543,7 @@ renderDirect(const NodePtr& node,
 
             return pass;
         }
-        layers = future->getRootPlanes();
+        layers = future->takeRootPlanes();
         pass.tasksRun = stats->getTasksRun();
         pass.unplannedPulls = stats->getUnplannedPulls();
     } else {

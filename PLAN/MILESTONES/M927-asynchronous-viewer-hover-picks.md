@@ -66,7 +66,7 @@ Acceptance sketch:
   - verify: both scripts pass in the remote gate. Locally, the `natronSceneHoverPickWaits` check passes.
   - size: M
 
-**Verification gate:** `tools/ci/remote/build.sh release --tests --gui "Tests/gui/m361_geo_pick.py Tests/gui/m803_native_hover_bounds.py Tests/gui/m626_geo_viewer_features.py Tests/gui/m363_template_display.py Tests/gui/m363_visualisers.py Tests/gui/m802_served_volume_pick.py Tests/gui/scene_draw_pick.py Tests/gui/scene_armed_pick.py Tests/gui/m1164_double_click_target.py"` is green, and ctest is green including `SceneHoverThrottle.*`, `SceneHoverAsyncTest.*`, `SceneViewportStorm.*Pick*`, `SceneViewportStorm.*Component*`, `SceneEditTargetTest.*` and `SceneEditGeoTargetTest.*`; then PR CI is green.
+**Verification gate:** `tools/ci/remote/build.sh release --tests --gui "Tests/gui/m361_geo_pick.py Tests/gui/m803_native_hover_bounds.py Tests/gui/m626_geo_viewer_features.py Tests/gui/m363_template_display.py Tests/gui/m363_visualisers.py Tests/gui/m802_served_volume_pick.py Tests/gui/scene_draw_pick.py Tests/gui/m1164_double_click_target.py"` is green, and ctest is green including `SceneHoverThrottle.*`, `SceneHoverAsyncTest.*`, `SceneViewportStorm.*Pick*`, `SceneViewportStorm.*Component*`, `SceneEditTargetTest.*` and `SceneEditGeoTargetTest.*`; then PR CI is green.
 
 ## Decisions
 
@@ -76,3 +76,4 @@ Acceptance sketch:
 - 2026-12-31 — Phase 927.1 landed as 0fec1c6dec on milestone/m927-asynchronous-viewer-hover-picks (uncompiled; first compile in gate 1). No existing test matched `SceneViewportStorm.*Component*`; the new `APreparedComponentPickKeepsItsView` is the direct coverage.
 - 2026-12-31 — Phase 927.2 landed as c4d9bd8954. Deviations: a hover result is also dropped when camera, look-through or view size changed in flight; `pickComponentsIn` defers behind an in-flight hover pick too; a busy posted pick is re-owed via `invalidate(now)`. Gate 1 (run 53066357797, phase 1 only) cancelled as superseded.
 - 2026-12-31 — Phase 927.3 landed as af949e7b00. Component hover runs every fallback pass of its mode in one render-thread job (up to 3 for edges), since only the main-thread mapping knows which are needed: render-thread cost, not GUI time. Gate 2 (run 53067670448, phases 1-2) cancelled as superseded.
+- 2026-12-31 — Gate 3 (run 53068786340, af949e7b00): ctest 1937/1937, 7/9 GUI. m1164_double_click_target failed: a click deferred behind a returning hover pick waited a whole frame (`onFrameHoldCleared` ran before `serviceDeferredInput`) and the script read the selection before deferred clicks drained; fixed in 419e4b660d, passes locally. scene_armed_pick fails identically without M927 (Scene Graph panel hidden, never docked): dropped from the gate, info filed for M1191 - Gate Flakes Round 6.

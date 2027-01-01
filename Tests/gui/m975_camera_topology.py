@@ -34,6 +34,7 @@ try:
     project_format.setValue(next((i for i, o in enumerate(format_options) if "m975Camera" in o), len(format_options) - 1))
 
     sphere = make("USDSphere", 0, 0)
+    light = make("USDLight", 400, 0)
     merge = make("USDMerge", 0, 100)
     settings = make("USDRenderSettings", 0, 200)
     render = make("USDRender", 0, 300)
@@ -43,7 +44,9 @@ try:
     require(viewer is not None, "a Viewer exists")
     viewer.setPosition(0, 400)
 
+    param(light, "primPath").set("/Key")
     require(merge.connectInput(0, sphere), "connect USDSphere1 to USDMerge1")
+    require(merge.connectInput(2, light), "connect USDLight1 to USDMerge1")
     require(settings.connectInput(0, merge), "connect USDMerge1 to USDRenderSettings1")
     require(render.connectInput(0, settings), "connect USDRenderSettings1 to USDRender1")
     viewer.disconnectInput(0)
@@ -61,9 +64,9 @@ try:
     def no_camera_error_shown():
         return "camera" in node_error(render).lower() and any("camera" in m.lower() for m in viewer_messages())
 
-    def steady_render():
+    def steady_render(unlike=None):
         """True once USDRender has no error, the viewer shows no message and its image is current, with its
-        centre colour unchanged for STEADY_S."""
+        centre colour unchanged for STEADY_S and other than unlike."""
         since = [0.0, None]
 
         def settled():
@@ -72,7 +75,8 @@ try:
                 since[1] = None
                 return False
             colour = viewer_centre_colour()
-            if colour is None:
+            if colour is None or (unlike is not None and colour == unlike):
+                since[1] = None
                 return False
             if colour != since[1]:
                 since[0] = time.time()
@@ -81,10 +85,10 @@ try:
 
         return settled
 
-    def add_camera(name, x):
+    def add_camera(name, x, offset):
         cam = make("USDCamera", x, 100)
         param(cam, "primPath").set("/" + name)
-        param(cam, "translate").set(0.0, 0.0, 10.0)
+        param(cam, "translate").set(offset, 0.0, 10.0)
         require(merge.connectInput(1, cam), "connect %s to USDMerge1" % cam.getLabel())
         return cam
 
@@ -96,18 +100,24 @@ try:
         require(ok, "with no camera, USDRender1 and the viewer show the no-camera error (node %r, viewer %r)"
                 % (node_error(render), viewer_messages()))
 
-        first = add_camera("CamA", 200)
+        first = add_camera("CamA", 200, 0.0)
         ok = yield ("until", steady_render(), POLL_TIMEOUT_S)
         check(ok, "after a camera is connected, the viewer renders with no error (node %r, viewer %r)"
               % (node_error(render), viewer_messages()))
         shot("m975_camera_added.png")
+        through_a = viewer_centre_colour()
 
+        # CamB looks past the sphere, so only a render through it changes the centre colour.
         first.destroy()
-        second = add_camera("CamB", 200)
+        second = add_camera("CamB", 200, 3.0)
         report("NOTE replaced %s" % second.getLabel())
-        ok = yield ("until", steady_render(), POLL_TIMEOUT_S)
-        check(ok, "after the camera is replaced, the viewer renders with no error (node %r, viewer %r)"
-              % (node_error(render), viewer_messages()))
+        camera_menu = param(settings, "camera")
+        ok = yield ("until", lambda: camera_menu.getOption(camera_menu.getValue()) == "/CamB", POLL_TIMEOUT_S)
+        check(ok, "after the camera is replaced, USDRenderSettings1's Camera names /CamB (%r)"
+              % (camera_menu.getOptions(),))
+        ok = yield ("until", steady_render(unlike=through_a), POLL_TIMEOUT_S)
+        check(ok, "after the camera is replaced, the viewer renders through /CamB with no error (centre %r, was %r; "
+              "node %r, viewer %r)" % (viewer_centre_colour(), through_a, node_error(render), viewer_messages()))
         shot("m975_camera_replaced.png")
 
     run(steps())

@@ -41,6 +41,7 @@
 
 #include "BaseTest.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -802,7 +803,7 @@ TEST_F(USDComponentOutputTest, VariantLayersSelectEachVariant)
 }
 
 // A scene that arrives after the node exists fills the default variant menus, which pick their
-// first entries: the node's hash moves with no further edit.
+// first entries: the node is evaluated with no further edit.
 TEST_F(USDComponentOutputTest, MenuPickedDefaultVariantReevaluatesTheNode)
 {
     NodePtr node = make(PLUGINID_NATRON_USDCOMPONENTOUTPUT);
@@ -818,13 +819,18 @@ TEST_F(USDComponentOutputTest, MenuPickedDefaultVariantReevaluatesTheNode)
 
     USDComponentOutput* effect = dynamic_cast<USDComponentOutput*>(node->getEffectInstance().get());
     ASSERT_TRUE(effect != NULL);
-    const U64 before = effect->getHash();
     const std::shared_ptr<SceneMenuJob> job = effect->refreshVariantMenus();
     job->wait();
-    ASSERT_TRUE(effect->applyVariantMenus(job));
+    int evaluations = 0;
+    const QMetaObject::Connection counter = QObject::connect(getApp().get(), &AppInstance::nodeEvaluated, [&evaluations]() {
+        ++evaluations;
+    });
+    const bool applied = effect->applyVariantMenus(job);
+    QObject::disconnect(counter);
+    ASSERT_TRUE(applied);
 
     KnobChoice* geometryMenu = getKnob<KnobChoice>(node, kUSDComponentOutputParamDefaultGeometryVariant);
     ASSERT_TRUE(geometryMenu != NULL);
     EXPECT_EQ("v_chairA", geometryMenu->getActiveEntry().id);
-    EXPECT_NE(before, effect->getHash());
+    EXPECT_GT(evaluations, 0) << "the menus' picks evaluated nothing";
 }

@@ -1347,8 +1347,13 @@ KnobChoice::setValueFromID(const std::string & value,
         if (!entryChanged && _notifiesOnReselect && (i == getValue()) && (QThread::currentThread() == qApp->thread())) {
             notifyReselect(eValueChangedReasonNatronInternalEdited);
         } else if (!entryChanged && _notifiesOnReselect && (i == getValue())) {
-            KeyFrame k;
-            ret = setValue(i, ViewIdx(0), dimension, eValueChangedReasonNatronInternalEdited, turnOffAutoKeying ? NULL : &k, true);
+            const KnobIWPtr weakThis = weak_from_this();
+            QMetaObject::invokeMethod(qApp, [weakThis]() {
+                const KnobIPtr knob = weakThis.lock();
+                KnobChoice* choice = dynamic_cast<KnobChoice*>( knob.get() );
+                if (choice) {
+                    choice->notifyReselect(eValueChangedReasonNatronInternalEdited);
+                } }, Qt::QueuedConnection);
         } else {
             ret = setValue(i, ViewIdx(0), dimension, turnOffAutoKeying);
         }
@@ -1368,13 +1373,16 @@ KnobChoice::notifyReselect(ValueChangedReasonEnum reason)
     if (!holder) {
         return;
     }
+    const AppInstancePtr app = holder->getApp();
+    if (app && app->getProject() && app->getProject()->isLoadingProject()) {
+        return;
+    }
     if (!isValueChangesBlocked()) {
         (void)holder->onKnobValueChanged_public(this, reason, getCurrentTime(), ViewSpec(0), true);
     }
     // A forced set counts as an edit, which aborts the render under way as stale though it reads
     // the same values, and can leave the viewer on that aborted render's empty result.
-    const AppInstancePtr app = holder->getApp();
-    if (getEvaluateOnChange() && !(app && app->getProject() && app->getProject()->isLoadingProject())) {
+    if (getEvaluateOnChange()) {
         holder->onDoEvaluateOnMainThread(true, false);
     }
 }

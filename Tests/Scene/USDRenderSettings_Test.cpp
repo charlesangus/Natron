@@ -70,6 +70,7 @@
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/StormSettings.h"
@@ -1948,6 +1949,66 @@ TEST_F(USDRenderSettingsCameraTopologyTest, AChosenCameraStaysChosenWhenTheScene
 
     (void)render(&error);
     EXPECT_NE(std::string::npos, message().find("No camera at /Cam ")) << message();
+}
+
+// An apply that moves the index renders once: the set's own render would be cancelled by the
+// apply's, and the viewer could show the cancelled one.
+TEST_F(USDRenderSettingsCameraTopologyTest, AnApplyThatMovesTheIndexRendersOnce)
+{
+    ASSERT_TRUE(build());
+    NodePtr first = camera("/CamA");
+    NodePtr second = camera("/CamB");
+    ASSERT_TRUE(first && second && _merge->connectInput(first, 1) && _merge->connectInput(second, 2));
+    applyMenu();
+    ASSERT_EQ(2, _cameraKnob->getNumEntries());
+    const std::string last = _cameraKnob->getEntry(1).id;
+    (void)_cameraKnob->setValueFromID(last, 0);
+    ASSERT_EQ(1, _cameraKnob->getValue());
+    QCoreApplication::processEvents();
+
+    const KnobChoicePtr choice = std::dynamic_pointer_cast<KnobChoice>(_cameraKnob->shared_from_this());
+    ASSERT_TRUE(choice != nullptr);
+    _requests = 0;
+    EXPECT_TRUE(SceneNodeAuthoring::applyMenuChoices(_effect, std::vector<KnobChoicePtr>(1, choice), [&choice]() {
+        choice->blockValueChanges();
+        (void)choice->setValue(0);
+        choice->unblockValueChanges();
+
+        return true;
+    }));
+    EXPECT_NE(last, _cameraKnob->getActiveEntry().id);
+    EXPECT_EQ(1, _requests) << "one apply asked for more than one render";
+}
+
+// Reset with the index already on the default entry, the Camera still goes back to the menu's pick.
+TEST_F(USDRenderSettingsCameraTopologyTest, ResettingAChosenCameraHandsThePickBackToTheMenu)
+{
+    ASSERT_TRUE(build());
+    KnobBool* autoPicked = knob<KnobBool>(_settings, kUSDRenderSettingsParamCameraAutoPicked);
+    ASSERT_TRUE(autoPicked != nullptr);
+    NodePtr first = camera("/Cam");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    applyMenu();
+    (void)_cameraKnob->setValueFromID("/Cam", 0);
+    ASSERT_FALSE(autoPicked->getValue());
+
+    NodePtr second = camera("/Cam2");
+    ASSERT_TRUE(second != nullptr);
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(second, 1));
+    applyMenu();
+    ASSERT_EQ(std::string("/Cam"), _cameraKnob->getActiveEntry().id);
+    ASSERT_EQ(0, _cameraKnob->getValue());
+
+    const std::string param = "param = " + getApp()->getAppIDString() + ".getNode(\"" + _settings->getScriptName() + "\").getParam(\"" + kUSDRenderSettingsParamCamera + "\")\n";
+    const std::string script = param + "param.restoreDefaultValue()\n";
+    std::string error, output;
+    ASSERT_TRUE(interpretPythonScript(script, &error, &output)) << error;
+    EXPECT_TRUE(autoPicked->getValue()) << "resetting the camera left it marked as chosen";
+
+    applyMenu();
+    EXPECT_EQ(std::string("/Cam2"), _cameraKnob->getActiveEntry().id);
+    EXPECT_TRUE(autoPicked->getValue());
 }
 
 // Whether the camera was chosen or picked by the menu is saved: after a reload, a chosen camera

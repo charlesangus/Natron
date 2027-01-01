@@ -1,8 +1,7 @@
 # M1215 - Live Texture Warning Race
 
-**Status:** stub — elaborate at claim.
-
-**Blocked on:** diagnosis of the post/rebuild ordering at claim (no upstream blocker).
+> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
+Blocked on: elaboration at claim time (diagnose the post/rebuild ordering first); no upstream milestone.
 
 ## Goal
 

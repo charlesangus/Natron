@@ -1462,7 +1462,7 @@ TEST_P(NatronUtilityTracer, APointsSceneAtTheMemoryBudgetIsAcceptedAndOneByteUnd
 
     const std::shared_ptr<GpuTracer> twinTracer = makeUncheckedGpuTracer();
 
-    ASSERT_TRUE(twinTracer);
+    ASSERT_TRUE(bool(twinTracer));
     twinTracer->setPointMode(Tracer::PointShape::Sphere, false);
     twinTracer->limitMemoryBudget(std::uint64_t(1) << 40);
     ASSERT_TRUE(twinTracer->update(twin.snapshot(), 1)) << twinTracer->status().message;

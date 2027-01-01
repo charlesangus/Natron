@@ -1413,7 +1413,7 @@ TEST_P(NatronUtilityTracer, AScenePastTheMemoryBudgetRunsOutOfMemory)
 TEST_P(NatronUtilityTracer, APointsSceneAtTheMemoryBudgetIsAcceptedAndOneByteUnderItRefused)
 {
     constexpr std::size_t kPoints = 1000;
-    constexpr std::size_t kUndrawn = 7;
+    constexpr std::size_t kUndrawn = 8;
 
     VtVec3fArray centres;
     VtFloatArray widths;

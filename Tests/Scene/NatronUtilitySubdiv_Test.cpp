@@ -49,6 +49,7 @@
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/relationship.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usdImaging/usdImaging/sceneIndices.h>
@@ -2142,48 +2143,66 @@ TEST(NatronUtilitySubdivRender, TheRefineLevelLeavesTheDicingAlone)
 }
 
 namespace {
-// The transforms /DicingCam records over the shutter (0, 1) at time 0, read from a render index the
-// delegate syncs directly because the engine does not expose its own. The stage feeds it through the
-// UsdImaging scene indices as the engine's does: UsdImagingDelegate samples only inside its sampling
-// camera's shutter, so with none it would hand the camera one sample whatever the interval asked.
+// Syncs /DicingCam through a render index the delegate owns directly because the engine does not expose
+// its own. The stage feeds it through the UsdImaging scene indices as the engine's does:
+// UsdImagingDelegate samples only inside its sampling camera's shutter, so with none it would hand the
+// camera one sample whatever the interval asked.
+struct DicingCameraHarness {
+    DicingCameraHarness(const std::string& translate,
+                        bool cameraMotionBlur,
+                        double frame = 0.)
+        : layer(SdfLayer::CreateAnonymous(".usda"))
+    {
+        EXPECT_TRUE(layer->ImportFromString("#usda 1.0\ndef Camera \"DicingCam\" {\n" + translate
+                                            + "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n}\n"));
+
+        stage = UsdStage::Open(layer);
+        delegate.SetRenderSetting(TfToken(kRenderDelegateUtilityShutterSetting), VtValue(GfVec2d(0., 1.)));
+        delegate.SetRenderSetting(TfToken(kUtilitySettingCameraMotionBlur), VtValue(cameraMotionBlur));
+        index.reset(HdRenderIndex::New(&delegate, HdDriverVector()));
+        EXPECT_TRUE(index != nullptr);
+        if (!index) {
+            return;
+        }
+        indices = UsdImagingCreateSceneIndices(UsdImagingCreateSceneIndicesInfo());
+        index->InsertSceneIndex(indices.finalSceneIndex, SdfPath::AbsoluteRootPath());
+        indices.stageSceneIndex->SetStage(stage);
+        indices.stageSceneIndex->SetTime(UsdTimeCode(frame));
+        sync();
+    }
+
+    void sync()
+    {
+        HdTaskSharedPtrVector tasks;
+        HdTaskContext context;
+
+        indices.stageSceneIndex->ApplyPendingUpdates();
+        index->SyncAll(&tasks, &context);
+    }
+
+    std::vector<GfMatrix4d> motion() const
+    {
+        const UtilityCamera* camera = index ? dynamic_cast<const UtilityCamera*>(index->GetSprim(HdPrimTypeTokens->camera, SdfPath("/DicingCam")))
+                                            : nullptr;
+
+        EXPECT_TRUE(camera != nullptr);
+
+        return camera ? camera->transformMotion() : std::vector<GfMatrix4d>();
+    }
+
+    SdfLayerRefPtr layer;
+    UsdStageRefPtr stage;
+    UtilityRenderDelegate delegate;
+    std::unique_ptr<HdRenderIndex> index;
+    UsdImagingSceneIndices indices;
+};
+
 std::vector<GfMatrix4d>
 dicingCameraMotion(const std::string& translate,
-                   bool cameraMotionBlur)
+                   bool cameraMotionBlur,
+                   double frame = 0.)
 {
-    const SdfLayerRefPtr layer = SdfLayer::CreateAnonymous(".usda");
-
-    EXPECT_TRUE(layer->ImportFromString("#usda 1.0\ndef Camera \"DicingCam\" {\n" + translate
-                                        + "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n}\n"));
-
-    const UsdStageRefPtr stage = UsdStage::Open(layer);
-    UtilityRenderDelegate delegate;
-
-    delegate.SetRenderSetting(TfToken(kRenderDelegateUtilityShutterSetting), VtValue(GfVec2d(0., 1.)));
-    delegate.SetRenderSetting(TfToken(kUtilitySettingCameraMotionBlur), VtValue(cameraMotionBlur));
-
-    std::unique_ptr<HdRenderIndex> index(HdRenderIndex::New(&delegate, HdDriverVector()));
-
-    EXPECT_TRUE(index != nullptr);
-    if (!index) {
-        return {};
-    }
-    const UsdImagingSceneIndices indices = UsdImagingCreateSceneIndices(UsdImagingCreateSceneIndicesInfo());
-
-    index->InsertSceneIndex(indices.finalSceneIndex, SdfPath::AbsoluteRootPath());
-    indices.stageSceneIndex->SetStage(stage);
-    indices.stageSceneIndex->SetTime(UsdTimeCode(0.));
-    indices.stageSceneIndex->ApplyPendingUpdates();
-
-    HdTaskSharedPtrVector tasks;
-    HdTaskContext context;
-
-    index->SyncAll(&tasks, &context);
-
-    const UtilityCamera* camera = dynamic_cast<const UtilityCamera*>(index->GetSprim(HdPrimTypeTokens->camera, SdfPath("/DicingCam")));
-
-    EXPECT_TRUE(camera != nullptr);
-
-    return camera ? camera->transformMotion() : std::vector<GfMatrix4d>();
+    return DicingCameraHarness(translate, cameraMotionBlur, frame).motion();
 }
 
 const char* const kMovingTranslate = "    double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 0.5: (0, 0, 5), 1: (0, 0, 10) }\n";
@@ -2197,7 +2216,41 @@ TEST(NatronUtilitySubdivRender, ADicingCameraRecordsItsTransformOverTheShutter)
     EXPECT_EQ(GfVec3d(0., 0., 0.), moving.front().ExtractTranslation());
     EXPECT_EQ(GfVec3d(0., 0., 10.), moving.back().ExtractTranslation());
     EXPECT_TRUE(dicingCameraMotion("    double3 xformOp:translate = (0, 0, 3)\n", true).empty());
+    EXPECT_TRUE(dicingCameraMotion("    double3 xformOp:translate.timeSamples = { 0: (0, 0, 8), 1: (0, 0, 8) }\n", true).empty());
     EXPECT_TRUE(dicingCameraMotion(kMovingTranslate, false).empty());
+}
+
+// The shutter times are relative to the frame, so samples authored around frame 10 give the same motion.
+TEST(NatronUtilitySubdivRender, ADicingCameraSamplesTheShutterRelativeToTheFrame)
+{
+    const std::vector<GfMatrix4d> moving
+        = dicingCameraMotion("    double3 xformOp:translate.timeSamples = { 10: (0, 0, 0), 10.5: (0, 0, 5), 11: (0, 0, 10) }\n", true, 10.);
+
+    ASSERT_GT(moving.size(), 1u);
+    EXPECT_EQ(GfVec3d(0., 0., 0.), moving.front().ExtractTranslation());
+    EXPECT_EQ(GfVec3d(0., 0., 10.), moving.back().ExtractTranslation());
+}
+
+TEST(NatronUtilitySubdivRender, ADicingCameraResyncsItsSamplesWithItsTransform)
+{
+    DicingCameraHarness harness(kMovingTranslate, true);
+
+    ASSERT_GT(harness.motion().size(), 1u);
+
+    const UsdPrim prim = harness.stage->GetPrimAtPath(SdfPath("/DicingCam"));
+
+    ASSERT_TRUE(prim.IsValid());
+    ASSERT_TRUE(UsdGeomCamera(prim).GetFocalLengthAttr().Set(60.f));
+    harness.sync();
+    EXPECT_GT(harness.motion().size(), 1u);
+
+    const UsdAttribute translate = prim.GetAttribute(TfToken("xformOp:translate"));
+
+    ASSERT_TRUE(translate.IsValid());
+    translate.Clear();
+    ASSERT_TRUE(translate.Set(GfVec3d(0., 0., 3.)));
+    harness.sync();
+    EXPECT_TRUE(harness.motion().empty());
 }
 
 namespace {
@@ -2212,8 +2265,7 @@ struct DicingCamRender {
     std::vector<GfVec4f> pixels;
 };
 
-// The lit cube at the origin, seen by the still render camera and diced in Pixel space as /DicingCam,
-// placed by translate, sees it over the shutter (0, 1) at frame 0.
+// The shutter is (0, 1) at frame 0, so the sample times are the authored times.
 DicingCamRender
 renderDicedByDicingCam(const char* translate,
                        bool cameraMotionBlur)
@@ -2241,8 +2293,8 @@ renderDicedByDicingCam(const char* translate,
 }
 } // namespace
 
-// Its edges are about four times longer on the image from the close pose than from the start, so it
-// dices two levels finer there, and the shutter's largest rate is the close pose's.
+// Its edges are several times longer on the image from the close pose than from the start, so it
+// dices finer there, and the shutter's largest rate is the close pose's.
 TEST(NatronUtilitySubdivRender, AMovingDicingCameraDicesAtItsNearestApproachWithinTheShutter)
 {
     const std::size_t start = renderDicedByDicingCam(kDicingCamAtStart, true).triangles;

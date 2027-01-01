@@ -303,21 +303,40 @@ float4 cardPixel(CardParams c, int2 p)
     const bool jacobian = (c.flags & kCardJacobian) != 0;
     const bool clampOn = (c.flags & kCardClamp) != 0;
     const ResampleSource src = cardSource(c);
+    // cardCoord has one call site, in a loop over the centre and its four neighbours, with no
+    // array the loop indexes: lavapipe compiles the pipeline inside the first submit, and five
+    // inlined copies of cardCoord and its two lens models take longer than the device wait.
+    const uint taps = (src.valid && jacobian) ? 5u : 1u;
     float4 acc = zero;
     for (uint s = 0; s < c.samples; ++s)
     {
-        const float2 at = cardCoord(c, s, p.x, p.y);
+        float2 at = zero.xy;
+        float2 l = zero.xy;
+        float2 r = zero.xy;
+        float2 b = zero.xy;
+        float2 a = zero.xy;
+        [loop]
+        for (uint k = 0; k < taps; ++k)
+        {
+            const int dx = (k == 1u) ? -1 : ((k == 2u) ? 1 : 0);
+            const int dy = (k == 3u) ? -1 : ((k == 4u) ? 1 : 0);
+            const float2 q = cardCoord(c, s, p.x + dx, p.y + dy);
+            if (k == 0u)
+                at = q;
+            else if (k == 1u)
+                l = q;
+            else if (k == 2u)
+                r = q;
+            else if (k == 3u)
+                b = q;
+            else
+                a = q;
+        }
         if (src.valid)
         {
             float4 J = zero;
             if (jacobian)
-            {
-                const float2 l = cardCoord(c, s, p.x - 1, p.y);
-                const float2 r = cardCoord(c, s, p.x + 1, p.y);
-                const float2 b = cardCoord(c, s, p.x, p.y - 1);
-                const float2 a = cardCoord(c, s, p.x, p.y + 1);
                 J = float4(cardDifference(l.x, r.x), cardDifference(b.x, a.x), cardDifference(l.y, r.y), cardDifference(b.y, a.y));
-            }
             float4 v = sampleAt(src, at.x, at.y, J, jacobian, c.spec, clampOn, kWrapNone, kWrapNone, int4(0, 0, 0, 0));
             if (wrap.nComps == 1)
                 v = float4(0.0, 0.0, 0.0, v.x);

@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoMaskByGeometry writes a point mask from 0 to 1 from other geometry: how close each point is to its surface, or how far inside or outside it. Use a rock to clear the grass around it, or a volume of cloud to keep scattered objects within it.
+GeoMaskByGeometry writes a point mask from 0 to 1 from other geometry: how close each point is to its surface, or how far inside or outside it. Use a rock to clear the grass around it, or a volume of cloud to keep scattered objects within it. See [Scattering](Scattering.md) for a whole scattering setup.
 
 ## Inputs
 

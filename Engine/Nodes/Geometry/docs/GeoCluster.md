@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoCluster gives each point in **Group** one row of the **Probabilities** list, in natural clumps, and writes it to the point **Attribute** (default `index`). Use it to decide which plant, rock or prototype grows where before GeoPrototypes and GeoCopyToPoints: points near each other get the same row, and across the whole input each row gets its share of the points.
+GeoCluster gives each point in **Group** one row of the **Probabilities** list, in natural clumps, and writes it to the point **Attribute** (default `index`). Use it to decide which plant, rock or prototype grows where before GeoPrototypes and GeoCopyToPoints: points near each other get the same row, and across the whole input each row gets its share of the points. See [Scattering](Scattering.md) for a whole scattering setup.
 
 ## Rows
 

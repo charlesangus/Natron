@@ -143,8 +143,10 @@ set(Tests_SOURCES
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
+    GeoPaintSurface_Test.cpp
     GeoPinSolve_Test.cpp
     GeoPin_Test.cpp
+    GeoPlanarSurface_Test.cpp
     GeoPolyBevel_Test.cpp
     GeoPolyReduce_Test.cpp
     GeoRemesh_Test.cpp

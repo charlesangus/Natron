@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoCopyToPoints copies its Prototype input onto every point of its Points input. Each copy is placed, turned and scaled by its target point's attributes, and the target point's other attributes and groups can be passed on to the copy.
+GeoCopyToPoints copies its Prototype input onto every point of its Points input. Each copy is placed, turned and scaled by its target point's attributes, and the target point's other attributes and groups can be passed on to the copy. See [Scattering](Scattering.md) for a whole scattering setup.
 
 ## Placing the copies
 

@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoMaskByFeature writes a point mask from 0 to 1 from the shape of the geometry: how steep the surface is under each point, and how high each point sits. Use it to keep scattered objects off cliffs, or to snow-cap the peaks of a terrain.
+GeoMaskByFeature writes a point mask from 0 to 1 from the shape of the geometry: how steep the surface is under each point, and how high each point sits. Use it to keep scattered objects off cliffs, or to snow-cap the peaks of a terrain. See [Scattering](Scattering.md) for a whole scattering setup.
 
 ## Where it is stored
 

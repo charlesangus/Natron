@@ -58,6 +58,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
+#include "Engine/Nodes/Geometry/GeoPaintSurface.h"
 #include "Engine/Nodes/Geometry/GeoPin.h"
 #include "Engine/Nodes/Loop/GeoSolverCache.h"
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
@@ -1933,12 +1934,13 @@ ViewerTab::createSceneViewport()
         return getSceneViewedNode();
     });
     _imp->sceneViewport->setPlateViewerNode(node->getNode());
-    // Texture paint, GeoAttribPaint and GeoPin each take the view's presses and set what it shows,
+    // Texture paint, GeoAttribPaint, GeoPaintSurface and GeoPin each take the view's presses and set what it shows,
     // so only the one whose settings panel was opened last is live.
     enum SceneToolEnum {
         eSceneToolNone,
         eSceneToolTexturePaint,
         eSceneToolAttribPaint,
+        eSceneToolPaintSurface,
         eSceneToolGeoPin,
     };
     const std::function<NodePtr(SceneToolEnum)> sceneToolNode = [this](SceneToolEnum wanted) -> NodePtr {
@@ -1957,6 +1959,8 @@ ViewerTab::createSceneViewport()
             SceneToolEnum kind = eSceneToolNone;
             if (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT) {
                 kind = eSceneToolAttribPaint;
+            } else if (panelNode->getPluginID() == PLUGINID_NATRON_GEOPAINTSURFACE) {
+                kind = eSceneToolPaintSurface;
             } else if (panelNode->getPluginID() == PLUGINID_NATRON_GEOPIN) {
                 kind = eSceneToolGeoPin;
             } else if (dynamic_cast<TexturePaintBase*>(panelNode->getEffectInstance().get())) {
@@ -1972,10 +1976,12 @@ ViewerTab::createSceneViewport()
     const std::function<NodePtr()> paintNode = [sceneToolNode]() { return sceneToolNode(eSceneToolTexturePaint); };
     _imp->sceneViewport->setPaintNodeProvider(paintNode);
     _imp->sceneViewport->setAttribPaintNodeProvider([sceneToolNode]() { return sceneToolNode(eSceneToolAttribPaint); });
+    _imp->sceneViewport->setPaintSurfaceNodeProvider([sceneToolNode]() { return sceneToolNode(eSceneToolPaintSurface); });
     _imp->sceneViewport->setGeoPinNodeProvider([sceneToolNode]() { return sceneToolNode(eSceneToolGeoPin); });
     if (Gui* gui = getGui()) {
         if (GuiAppInstancePtr guiApp = gui->getApp()) {
             QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
+            QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshPaintSurfaceTarget, Qt::UniqueConnection);
             QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshGeoPinTarget, Qt::UniqueConnection);
             QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, this, [this]() { geoMaskDisplayFollowPanels(getGui()); });
             geoMaskDisplayFollowPanels(gui);

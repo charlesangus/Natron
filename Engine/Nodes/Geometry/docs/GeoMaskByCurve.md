@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoMaskByCurve writes a point mask from 0 to 1 from curves: 1 inside closed curves and along open ones, falling to 0 over a set distance. Draw the outline of a field, a path or a river bank, and use the mask to scatter inside it or keep objects off it.
+GeoMaskByCurve writes a point mask from 0 to 1 from curves: 1 inside closed curves and along open ones, falling to 0 over a set distance. Draw the outline of a field, a path or a river bank, and use the mask to scatter inside it or keep objects off it. See [Scattering](Scattering.md) for a whole scattering setup.
 
 ## Inputs
 

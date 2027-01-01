@@ -50,6 +50,30 @@ writeFile(const std::string& path)
 
     return bool(file);
 }
+
+// Makes directory the working directory for as long as it lives.
+class WorkingDirectory {
+public:
+    explicit WorkingDirectory(const QString& directory)
+        : _previous(QDir::currentPath())
+        , _changed(QDir::setCurrent(directory))
+    {
+    }
+
+    ~WorkingDirectory()
+    {
+        QDir::setCurrent(_previous);
+    }
+
+    bool changed() const
+    {
+        return _changed;
+    }
+
+private:
+    const QString _previous;
+    const bool _changed;
+};
 } // anonymous namespace
 
 TEST(UdimFileTilesTest, FindsTheTilesOnDiskAndTheGapsBelowTheHighest)
@@ -116,15 +140,70 @@ TEST(UdimFileTilesTest, APathWithoutTheTokenHasNoTiles)
     EXPECT_TRUE(tiles.laidOut().empty());
 }
 
-TEST(UdimFileTilesTest, AMissingSetAndARelativePathHaveNoTiles)
+TEST(UdimFileTilesTest, AMissingSetHasNoTiles)
 {
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
     const std::string dir = tmp.path().toStdString();
 
     EXPECT_TRUE(listUdimFileTiles(dir + "/albedo.<UDIM>.exr").laidOut().empty());
-    EXPECT_TRUE(listUdimFileTiles("albedo.<UDIM>.exr").laidOut().empty());
     EXPECT_TRUE(listUdimFileTiles(std::string()).laidOut().empty());
+    const WorkingDirectory cwd(tmp.path());
+    ASSERT_TRUE(cwd.changed());
+    EXPECT_TRUE(listUdimFileTiles("albedo.<UDIM>.exr").laidOut().empty());
+}
+
+TEST(UdimFileTilesTest, ARelativePathWithNoLayerIsLookedForInTheWorkingDirectory)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    ASSERT_TRUE(QDir(tmp.path()).mkdir(QString::fromUtf8("textures")));
+    ASSERT_TRUE(writeFile(dir + "/textures/albedo.1001.exr"));
+    ASSERT_TRUE(writeFile(dir + "/textures/albedo.1003.exr"));
+    ASSERT_TRUE(writeFile(dir + "/textures/albedo.1104.exr"));
+    const WorkingDirectory cwd(tmp.path());
+    ASSERT_TRUE(cwd.changed());
+
+    for (const std::string& path : { std::string("textures/albedo.<UDIM>.exr"), std::string("./textures/albedo.<UDIM>.exr") }) {
+        const UdimFileTiles tiles = listUdimFileTiles(path);
+        EXPECT_EQ(std::vector<int>({ 1001, 1003 }), tiles.found) << path;
+        EXPECT_EQ(std::vector<int>({ 1002 }), tiles.gaps) << path;
+        EXPECT_EQ(std::vector<int>({ 1104 }), tiles.beyond) << path;
+    }
+}
+
+// As UsdImaging anchors a UDIM asset: to the layer authoring it, wherever the working directory is.
+TEST(UdimFileTilesTest, ARelativePathIsAnchoredToItsLayer)
+{
+    QTemporaryDir tmp;
+    QTemporaryDir elsewhere;
+    ASSERT_TRUE(tmp.isValid() && elsewhere.isValid());
+    const std::string dir = tmp.path().toStdString();
+    ASSERT_TRUE(QDir(tmp.path()).mkdir(QString::fromUtf8("textures")));
+    ASSERT_TRUE(writeFile(dir + "/textures/albedo.1002.exr"));
+    ASSERT_TRUE(writeFile(dir + "/textures/albedo.1101.exr"));
+    ASSERT_TRUE(QDir(tmp.path()).mkdir(QString::fromUtf8("beyond")));
+    ASSERT_TRUE(writeFile(dir + "/beyond/albedo.1201.exr"));
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateNew(dir + "/scene.usda");
+    ASSERT_TRUE(layer != nullptr);
+    ASSERT_TRUE(layer->Save());
+    const WorkingDirectory cwd(elsewhere.path());
+    ASSERT_TRUE(cwd.changed());
+
+    for (const std::string& path : { std::string("textures/albedo.<UDIM>.exr"), std::string("./textures/albedo.<UDIM>.exr") }) {
+        const UdimFileTiles tiles = listUdimFileTiles(path, layer);
+        EXPECT_EQ(std::vector<int>({ 1002 }), tiles.found) << path;
+        EXPECT_EQ(std::vector<int>({ 1001 }), tiles.gaps) << path;
+        EXPECT_EQ(std::vector<int>({ 1101 }), tiles.beyond) << path;
+        EXPECT_TRUE(listUdimFileTiles(path).laidOut().empty()) << path;
+    }
+
+    // With no tile USD looks for, the tiles above are still listed from next to the layer.
+    const UdimFileTiles beyond = listUdimFileTiles("beyond/albedo.<UDIM>.exr", layer);
+    EXPECT_TRUE(beyond.found.empty());
+    EXPECT_TRUE(beyond.gaps.empty());
+    EXPECT_EQ(std::vector<int>({ 1201 }), beyond.beyond);
 }
 
 TEST(UdimFileTilesTest, TilesJoinAsTheWarningsListThem)

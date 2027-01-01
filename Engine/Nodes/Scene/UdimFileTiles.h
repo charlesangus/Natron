@@ -31,6 +31,8 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
 NATRON_NAMESPACE_ENTER
 
 /**
@@ -51,10 +53,15 @@ struct UdimFileTiles {
 };
 
 /**
- * @brief The tiles on disk of path, a resolved path holding "<UDIM>". A path without the token, or
- * a relative one, has none. Reads the file system on each call.
+ * @brief The tiles on disk of path, a path holding "<UDIM>"; a path without the token has none. A
+ * relative path is anchored as USD anchors an asset path: to anchor, the layer authoring it, as
+ * UsdShadeUdimUtils::ResolveUdimTilePaths() does, or with no anchor to the working directory, where
+ * the asset resolver looks for an unanchored path. The tiles above the ones USD looks for are listed
+ * from the directory USD found the others in, or the anchored path's when it found none. Reads the
+ * file system on each call.
  **/
-UdimFileTiles listUdimFileTiles(const std::string& path);
+UdimFileTiles listUdimFileTiles(const std::string& path,
+                                const PXR_NS::SdfLayerHandle& anchor = PXR_NS::SdfLayerHandle());
 
 // tiles as "1001, 1002, 1003", as the live-texture warnings list them.
 std::string joinUdimTiles(const std::vector<int>& tiles);

@@ -112,6 +112,53 @@ tilesBeyondUsd(const std::string& pattern)
 
     return beyond;
 }
+
+// path anchored as the asset resolver would look for it, for when no tile of it resolved: next to
+// anchor, or in the working directory with no anchor on disk. A URI is left as it is.
+std::string
+anchorPath(const std::string& path,
+           const PXR_NS::SdfLayerHandle& anchor)
+{
+    const std::size_t colon = path.find(':');
+    const bool uri = (colon != std::string::npos) && (colon > 1) && (colon < path.find('/'));
+    const std::filesystem::path relative(path);
+
+    if (uri || !relative.is_relative()) {
+        return path;
+    }
+    const std::string layerPath = anchor ? anchor->GetRealPath() : std::string();
+    std::filesystem::path base;
+    if (!layerPath.empty()) {
+        base = std::filesystem::path(layerPath).parent_path();
+    } else {
+        std::error_code error;
+        base = std::filesystem::current_path(error);
+        if (error) {
+            return path;
+        }
+    }
+
+    return (base / relative).lexically_normal().string();
+}
+
+// The pattern of path where USD found tile's file resolved: the resolved file with the token back
+// in place of the tile.
+std::string
+resolvedPattern(const std::string& path,
+                const std::string& resolved)
+{
+    const std::string token(kLiveTextureUdimToken);
+    const std::size_t at = path.find(token);
+    const std::size_t digits = 4;
+    const std::string suffix = (at == std::string::npos) ? std::string() : path.substr(at + token.size());
+
+    if ((at == std::string::npos) || (resolved.size() < suffix.size() + digits)
+        || (resolved.compare(resolved.size() - suffix.size(), suffix.size(), suffix) != 0)) {
+        return std::string();
+    }
+
+    return resolved.substr(0, resolved.size() - suffix.size() - digits) + token + suffix;
+}
 } // anonymous namespace
 
 std::vector<int>
@@ -126,18 +173,24 @@ UdimFileTiles::laidOut() const
 }
 
 UdimFileTiles
-listUdimFileTiles(const std::string& path)
+listUdimFileTiles(const std::string& path,
+                  const PXR_NS::SdfLayerHandle& anchor)
 {
     UdimFileTiles tiles;
 
-    // With no layer to anchor it, a relative path would be looked up from the working directory.
-    if (path.empty() || (path[0] != '/') || !PXR_NS::UsdShadeUdimUtils::IsUdimIdentifier(path)) {
+    if (path.empty() || !PXR_NS::UsdShadeUdimUtils::IsUdimIdentifier(path)) {
         return tiles;
     }
-    for (const PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile& resolved : PXR_NS::UsdShadeUdimUtils::ResolveUdimTilePaths(path, PXR_NS::SdfLayerHandle())) {
+    std::string lowestPath;
+    int lowest = 0;
+    for (const PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile& resolved : PXR_NS::UsdShadeUdimUtils::ResolveUdimTilePaths(path, anchor)) {
         const int tile = std::atoi(resolved.second.c_str());
         if ((tile >= kFirstUdimTile) && (tile <= LiveTextureSource::kLastUsdUdimTile)) {
             tiles.found.push_back(tile);
+            if ((lowest == 0) || (tile < lowest)) {
+                lowest = tile;
+                lowestPath = resolved.first;
+            }
         }
     }
     std::sort(tiles.found.begin(), tiles.found.end());
@@ -152,7 +205,8 @@ listUdimFileTiles(const std::string& path)
             }
         }
     }
-    tiles.beyond = tilesBeyondUsd(path);
+    const std::string found = lowestPath.empty() ? std::string() : resolvedPattern(path, lowestPath);
+    tiles.beyond = tilesBeyondUsd(found.empty() ? anchorPath(path, anchor) : found);
 
     return tiles;
 }

@@ -2984,8 +2984,57 @@ protected:
         return bool(file);
     }
 
+    // A quad like writeUdimQuad()'s bound instead to a material of its own layer, which shows the
+    // UDIM file texturePath, as written, as its emission.
+    static bool writeQuadWithUdimFile(const std::string& path,
+                                      const std::string& texturePath)
+    {
+        std::ofstream file(path.c_str());
+
+        file << "#usda 1.0\n"
+                "(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
+                "def Mesh \"Quad\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
+                "    int[] faceVertexCounts = [4]\n"
+                "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                "    point3f[] points = [(-1.5, -0.5, 0), (1.5, -0.5, 0), (1.5, 0.5, 0), (-1.5, 0.5, 0)]\n"
+                "    texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 1), (0, 1)] (\n        interpolation = \"vertex\"\n    )\n"
+                "    uniform token subdivisionScheme = \"none\"\n"
+                "    rel material:binding = </Saved>\n"
+                "}\n"
+                "def Material \"Saved\"\n{\n"
+                "    token outputs:surface.connect = </Saved/Surface.outputs:surface>\n"
+                "    def Shader \"Surface\"\n    {\n"
+                "        uniform token info:id = \"UsdPreviewSurface\"\n"
+                "        color3f inputs:diffuseColor = (0, 0, 0)\n"
+                "        float inputs:metallic = 0\n"
+                "        float inputs:roughness = 1\n"
+                "        int inputs:useSpecularWorkflow = 1\n"
+                "        color3f inputs:specularColor = (0, 0, 0)\n"
+                "        color3f inputs:emissiveColor.connect = </Saved/Texture.outputs:rgb>\n"
+                "        token outputs:surface\n"
+                "    }\n"
+                "    def Shader \"Texture\"\n    {\n"
+                "        uniform token info:id = \"UsdUVTexture\"\n"
+                "        asset inputs:file = @"
+             << texturePath
+             << "@\n"
+                "        token inputs:sourceColorSpace = \"auto\"\n"
+                "        float2 inputs:st.connect = </Saved/St.outputs:result>\n"
+                "        float3 outputs:rgb\n"
+                "    }\n"
+                "    def Shader \"St\"\n    {\n"
+                "        uniform token info:id = \"UsdPrimvarReader_float2\"\n"
+                "        string inputs:varname = \"st\"\n"
+                "        float2 outputs:result\n"
+                "    }\n"
+                "}\n";
+
+        return bool(file);
+    }
+
     // source on an emissive material over the quad of writeUdimQuad(), seen by Cycles from 5 units.
-    // With no source, the material reads the file texturePath instead.
+    // With no source, the material reads the file texturePath instead, and with neither it has no
+    // texture.
     Graph createUdimGraph(const NodePtr& source,
                           const std::string& quadPath,
                           const std::string& texturePath = std::string())
@@ -2997,7 +3046,7 @@ protected:
         NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
         NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
-        if ((!source && texturePath.empty()) || !material || !reader || !camera || !merge || !settings || !render) {
+        if (!material || !reader || !camera || !merge || !settings || !render) {
             ADD_FAILURE() << "a node is not registered";
 
             return graph;
@@ -3013,7 +3062,7 @@ protected:
             return graph;
         }
         file->setValue(quadPath);
-        if (!source) {
+        if (!source && !texturePath.empty()) {
             texture->setValue(texturePath);
         }
         setPrimPath(material, "/Live");
@@ -3454,6 +3503,41 @@ TEST_F(USDRenderCyclesLiveTextureTest, EveryTileOfAUdimFileShows)
     EXPECT_LT(second[1], 0.05);
     EXPECT_LT(second[2], 0.05);
     matchGolden(planes[0], "CyclesUdimFile");
+}
+
+// A relative UDIM path in a saved layer finds the tiles next to that layer, not the working
+// directory's.
+TEST_F(USDRenderCyclesLiveTextureTest, ARelativeUdimFileInASavedLayerShows)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    const std::string relative = "./textures/tile.<UDIM>.exr";
+    ASSERT_TRUE(QDir(tmp.path()).mkdir(QString::fromUtf8("textures")));
+    ASSERT_TRUE(writeQuadWithUdimFile(quadPath, relative));
+    ASSERT_TRUE(writeTileExr(dir + "/textures/tile.1001.exr", 0.f, 1.f, 0.f));
+    ASSERT_TRUE(writeTileExr(dir + "/textures/tile.1002.exr", 1.f, 0.f, 0.f));
+    QtWarningCollector warnings;
+    const Graph graph = createUdimGraph(NodePtr(), quadPath);
+    ASSERT_TRUE(graph.render != nullptr);
+
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderOffMainThread(graph.render, 1., &planes));
+    EXPECT_FALSE(warnings.any("tile.<UDIM>.exr", "UDIM texture")) << warnings.all();
+    std::array<double, 3> first;
+    std::array<double, 3> second;
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.15, 0.4, &first), 20);
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.6, 0.85, &second), 20);
+    EXPECT_GT(first[1], 0.9) << "u in 0 to 1 is tile 1001, green: " << first[0] << ", " << first[1] << ", " << first[2];
+    EXPECT_LT(first[0], 0.05);
+    EXPECT_LT(first[2], 0.05);
+    EXPECT_GT(second[0], 0.9) << "u in 1 to 2 is tile 1002, red: " << second[0] << ", " << second[1] << ", " << second[2];
+    EXPECT_LT(second[1], 0.05);
+    EXPECT_LT(second[2], 0.05);
 }
 
 // Tiles 1001 and 1003 on disk: 1002, below the highest, shows magenta and is warned of.

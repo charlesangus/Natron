@@ -516,6 +516,10 @@ filterNetwork(HdMaterialNetworkInterface* network,
         const std::string uri = text ? file.UncheckedGet<std::string>() : file.UncheckedGet<SdfAssetPath>().GetAssetPath();
         if (uri.compare(0, prefix.size(), prefix) != 0) {
             if (cycles && ((type == usdTextureType()) || (type == cyclesImageType))) {
+                // UsdImaging hands a UDIM asset resolved against the layer authoring it, the token
+                // kept, whenever one of its tiles resolves. The layer is not known here, so a path
+                // left relative is looked for in the working directory, where the resolver looks for
+                // an unanchored path and Cycles opens a relative file name.
                 const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
                 layOutUdimFile(network, node, resolved.empty() ? uri : resolved);
             }

@@ -65,6 +65,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QThread>
@@ -2364,6 +2365,39 @@ TEST_F(LiveTextureTest, AUdimFileWithNoTileOnDiskShowsTheMissingColourInCycles)
     ASSERT_TRUE(hasTextureNode(plain));
     EXPECT_EQ(PXR_NS::TfToken("UsdUVTexture"), plain.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId);
     EXPECT_EQ(0u, plain.nodes[PXR_NS::SdfPath(kTextureNode)].parameters.count(PXR_NS::TfToken("tiles")));
+}
+
+// A relative UDIM path UsdImaging left unresolved is looked for in the working directory, as the
+// asset resolver looks for an unanchored path.
+TEST_F(LiveTextureTest, TheCyclesFilterGivesARelativeUdimFileItsTiles)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    ASSERT_TRUE(QDir(tmp.path()).mkdir(QString::fromUtf8("textures")));
+    touch(dir + "/textures/albedo.1001.exr");
+    touch(dir + "/textures/albedo.1003.exr");
+    touch(dir + "/textures/albedo.1102.exr");
+    const std::string relative = "textures/albedo.<UDIM>.exr";
+    const PXR_NS::TfToken tiles("tiles");
+    const PXR_NS::TfToken file("file");
+    struct WorkingDirectory {
+        const QString previous = QDir::currentPath();
+        ~WorkingDirectory() { QDir::setCurrent(previous); }
+    } restore;
+    ASSERT_TRUE(QDir::setCurrent(tmp.path()));
+    QtWarningCollector warnings;
+
+    PXR_NS::HdMaterialNetwork2 network = makeTexturedNetwork(relative, "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeCyclesMaterialFilter(), &network);
+    ASSERT_TRUE(hasTextureNode(network));
+    std::map<PXR_NS::TfToken, PXR_NS::VtValue>& parameters = network.nodes[PXR_NS::SdfPath(kTextureNode)].parameters;
+    EXPECT_EQ(PXR_NS::TfToken("UsdUVTexture"), network.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId);
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1002, 1003 })), parameters[tiles]);
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::SdfAssetPath(relative)), parameters[file]);
+    EXPECT_EQ(1u, surfaceConnections(network, "diffuseColor"));
+    EXPECT_TRUE(warnings.any(relative, "1002")) << warnings.all();
+    EXPECT_TRUE(warnings.any(relative, "1102")) << warnings.all();
 }
 
 TEST_F(LiveTextureTest, TheFilterFeedsAMissingTexturesMagentaDownstreamWhateverItsFallback)

@@ -17670,6 +17670,9 @@ struct SceneViewport::Implementation {
     // and the view it was posted for: one that moved since drops the result.
     bool hoverPickRunning = false;
     PressView hoverPickView;
+    // The posted hover pick is still queued or running on the render thread; its result may yet
+    // be on its way to the main thread once this clears.
+    std::atomic<bool> hoverPickJobPending { false };
     // Main-thread waits on the render thread for a hover pick: the pick itself, made on this
     // thread, or any call queued behind a posted one.
     unsigned long long hoverPickWaits = 0;
@@ -18398,9 +18401,6 @@ struct SceneViewport::Implementation {
 
         const WindowPresentPace::MainThreadBlocked blocked;
         ++renderThreadCalls;
-        if (hoverPickRunning) {
-            ++hoverPickWaits;
-        }
 
         // The main thread paints nothing while it waits, so the paints need no hold.
         renderLoop->post([&]() {
@@ -18409,6 +18409,11 @@ struct SceneViewport::Implementation {
             done = true;
             doneChanged.notify_one();
         });
+        // Asked after the post, so that a hover pick still pending is ahead of this job and the
+        // wait counted is one that happens.
+        if (hoverPickJobPending.load()) {
+            ++hoverPickWaits;
+        }
         PythonUnlockedWhileWaiting unlocked;
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         std::unique_lock<std::mutex> lock(doneMutex);
@@ -20517,7 +20522,10 @@ SceneViewport::startBackgroundFrame()
     if (_imp->uvMode || !_imp->usesRenderThread || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
         return;
     }
-    if (_imp->hoverTurnOwed && !_imp->presentPacer.pending()) {
+    // A stage change still to be taken in goes first: the pick would otherwise take it in on the
+    // render thread, under the paint hold, and the hover gets the turn after that frame.
+    const bool stageFrameOwed = _imp->renderer.needsStageFrame() && (_imp->standInMode != Settings::eSceneStandInModeAlways);
+    if (_imp->hoverTurnOwed && !_imp->presentPacer.pending() && !stageFrameOwed) {
         _imp->hoverTurn = true;
         pickHover();
         _imp->hoverTurn = false;
@@ -22986,7 +22994,7 @@ SceneViewport::pickMustWait()
 bool
 SceneViewport::hoverPickMustWait()
 {
-    // Its turn comes with nothing running and the last frame shown.
+    // Its turn comes with nothing running, the last frame shown and no stage change waiting.
     if (_imp->hoverTurn) {
         return false;
     }
@@ -29742,6 +29750,7 @@ SceneViewport::sendHoverPick(const std::function<std::function<void()>(bool*)>& 
     Implementation* imp = _imp.get();
     const unsigned long long ticket = _imp->hoverThrottle.sent(_imp->hoverClock.elapsed());
     _imp->hoverPickRunning = true;
+    _imp->hoverPickJobPending.store(true);
     ++_imp->hoverPicksPosted;
     _imp->hoverPickView = _imp->currentView(this);
     std::function<void()> job = [this, imp, pick, ticket]() {
@@ -29750,6 +29759,7 @@ SceneViewport::sendHoverPick(const std::function<std::function<void()>(bool*)>& 
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         runLogged("picking under the pointer", [&pick, &show, &jobBusy]() { show = pick(&jobBusy); });
         const int costMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+        imp->hoverPickJobPending.store(false);
         // Dropped by Qt if the widget is gone by then.
         imp->postToView([this, show, jobBusy, ticket, costMs]() { onHoverPicked(show, jobBusy, ticket, costMs); });
     };

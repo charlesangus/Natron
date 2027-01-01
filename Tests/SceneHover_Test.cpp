@@ -376,3 +376,55 @@ TEST(SceneHoverThrottle, ABusyResultOwesNothingOnceThePointerLeft)
     EXPECT_FALSE(throttle.isOwed());
     EXPECT_FALSE(throttle.isInFlight());
 }
+
+TEST(SceneHoverThrottle, LeavingEndsTheBusyStreak)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    throttle.sent(60);
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), 100);
+    throttle.sent(170);
+    EXPECT_EQ(throttle.arrivedBusy(180, 10), 200);
+    throttle.left();
+
+    EXPECT_EQ(throttle.moved(5, 5, 300), 0) << "coming back waits out no back-off";
+    EXPECT_TRUE(throttle.due(300));
+    throttle.sent(300);
+    EXPECT_EQ(throttle.arrivedBusy(310, 10), 50) << "a new streak starts at one interval";
+}
+
+TEST(SceneHoverThrottle, ABusyResultAfterLeavingStartsNoStreak)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    throttle.sent(60);
+    throttle.left();
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), -1);
+
+    EXPECT_EQ(throttle.moved(5, 5, 200), 0);
+    throttle.sent(200);
+    EXPECT_EQ(throttle.arrivedBusy(210, 10), 50) << "the streak starts again at one interval";
+}
+
+TEST(SceneHoverThrottle, SuspendingEndsTheBusyStreak)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    throttle.sent(60);
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), 100);
+    throttle.suspend();
+
+    EXPECT_EQ(throttle.resume(5, 5, 130), 0) << "the release picks at once, with no back-off";
+    EXPECT_TRUE(throttle.due(130));
+    throttle.sent(130);
+    EXPECT_EQ(throttle.arrivedBusy(140, 10), 50) << "a new streak starts at one interval";
+}

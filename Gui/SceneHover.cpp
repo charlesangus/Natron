@@ -261,13 +261,13 @@ SceneHoverThrottle::arrivedBusy(long long now,
     _lastPick = std::max(_sentAt, now - _costMs);
     _pickedOnce = true;
     _pickedValid = false;
+    if (!_inside || _suspended) {
+        return -1;
+    }
     // Each busy result in a row doubles the wait: whatever holds the stage may hold it for long,
     // and each pick sent meanwhile holds the frames for nothing.
     _busyStreak = std::min(_busyStreak + 1, 8);
     _retryAt = now + std::min<long long>((long long)interval() << (_busyStreak - 1), kBusyBackOffLimitMs);
-    if (!_inside || _suspended) {
-        return -1;
-    }
     _owed = true;
 
     return delay(now);
@@ -311,6 +311,8 @@ SceneHoverThrottle::suspend()
     _suspended = true;
     _owed = false;
     _pickedValid = false;
+    _busyStreak = 0;
+    _retryAt = 0;
 }
 
 int
@@ -331,6 +333,8 @@ SceneHoverThrottle::left()
     _inside = false;
     _owed = false;
     _pickedValid = false;
+    _busyStreak = 0;
+    _retryAt = 0;
 }
 
 int

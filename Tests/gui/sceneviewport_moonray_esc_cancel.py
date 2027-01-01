@@ -1,6 +1,6 @@
 """Esc in the 3D viewer: during a handle drag it ends the drag and leaves the MoonRay render going; pressed
-again while MoonRay is still before its first frame, it cancels the render: the readout reads Cancelled and
-the render process ends within 2.5 s.
+again while MoonRay is still rendering, it cancels the render: the readout reads Cancelled and the render
+process ends within 2.5 s.
 
 Graph: USDLight Key (Prim Path /Key, translate 3 1 0) and USDRead(scene-moonray-looks-sphere.usda) into
 USDMerge Merge, into Viewer1. The light is selected by a click on its guide with the transform tool on, and
@@ -10,7 +10,8 @@ X arrow), and the render processes are this process's children named execComp. A
 reported as SKIP. It checks:
   - with MoonRay before its first frame, an Esc in the middle of an X arrow drag ends the drag (a further
     move leaves Key's translate alone) and does not cancel the render;
-  - a second Esc, with no drag, makes the readout and the HUD read Cancelled;
+  - a second Esc, with no drag and MoonRay before its first frame or short of its samples, makes the
+    readout and the HUD read Cancelled;
   - the render processes end within 2.5 s of it, and none comes back while nothing is edited;
   - a screenshot of the cancelled view is saved.
 
@@ -38,6 +39,9 @@ LOAD_MARGIN_S = 2.0
 QUIET_S = 3.0
 SETTLE_MS = 700
 SAMPLE_MS = 20
+# At the default 0 the view counts out of MoonRay's 64 samples, which this small scene reaches before the
+# second Esc; a cap of 1024 makes the view ask MoonRay for 32 pixel samples, far more than that.
+MAX_SAMPLES = 1024
 LIGHT = "/Key"
 TRANSLATE_X = 0
 MOONRAY_ID = "HdMoonrayRendererPlugin"
@@ -82,6 +86,7 @@ try:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
     viewer.setPosition(150, 280)
+    viewer.getParam("maxSamples").set(MAX_SAMPLES)
     light_translate = key_light.getParam("translate")
 
     # A child widget's wrapper dies with its parent's, and a menu's with the event that made it.
@@ -229,6 +234,11 @@ try:
         return (bool(text) and text != CANCELLED and COUNTER.match(text) is None and NO_FRAME.match(text) is None
                 and bool(render_processes()))
 
+    def still_rendering():
+        counted = COUNTER.match(readout())
+        return before_first_frame() or (counted is not None and int(counted.group(1)) < int(counted.group(2))
+                                        and bool(render_processes()))
+
     def steps():
         section("setup")
         require(viewer.connectInput(0, merge), "connect the Viewer to Merge")
@@ -284,8 +294,9 @@ try:
         check(readout() != CANCELLED, "the Esc that ends the drag does not cancel the render (%r)" % (readout(),))
 
         section("esc cancels")
-        ok = yield ("until", before_first_frame, PREP_TIMEOUT_S)
-        require(ok, "MoonRay is still before its first frame (%r, %r)" % (readout(), render_processes()))
+        ok = yield ("until", still_rendering, PREP_TIMEOUT_S)
+        require(ok, "MoonRay is still rendering (%r, %r)" % (readout(), render_processes()))
+        report("NOTE readout %r when Esc cancels" % (readout(),))
         pressed = time.monotonic()
         key(view(), Qt.Key_Escape)
         ok = yield ("until", lambda: readout() == CANCELLED, POLL_TIMEOUT_S)

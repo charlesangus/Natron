@@ -8014,8 +8014,12 @@ ViewerInstance::ViewerInstancePrivate::showRefinementOverlay(const UpdateViewerP
     const bool finalImage = !params.refining || ((samples >= 0) && (targetSamples > 0) && (samples >= targetSamples));
     U64 startedAge = 0;
     const U64 startedSerial = renderStartSerial(index, &startedAge);
-    // An image of a request older than the newest to start rendering is not final for the render that one is of.
+    // An image of a request older than the first of the newest render is of a render before it, and its final image
+    // is not that render's.
     liveRenderFinalShown[index] = finalImage && params.abortInfo && (params.abortInfo->getRenderAge() >= startedAge);
+    if (liveRenderFinalShown[index]) {
+        liveRenderAwaitingImage[index] = false;
+    }
     liveRenderFinalSerial[index] = startedSerial;
     // A frame a cancelled render still delivers must not take the cancel off the readout.
     if (liveRenderFinalShown[index] && findUpstream(currentRefinementInput(index), [](const EffectInstancePtr& effect) {
@@ -8064,10 +8068,8 @@ ViewerInstance::ViewerInstancePrivate::pollLiveRenderStatus()
             const USDRender* render = dynamic_cast<const USDRender*>(source.get());
             const std::optional<USDRender::LiveRenderStatus> live = render ? render->liveRenderStatus() : std::nullopt;
             paused = render && (render->refinementPaused() || instance->isViewerPaused(i));
-            if (live && (live->samples >= 0)) {
-                liveRenderFinalShown[i] = false;
-            }
-            // A request for the render of a final image runs no pass, whatever status its delegate publishes.
+            // Once the render's final image is shown, only an edit, a new render or Refresh brings a status back:
+            // a request made for that render after it runs no pass the viewer shows, whatever it publishes.
             if (live && !liveRenderFinalShown[i]) {
                 status = live->status;
                 memory = live->memoryBytes;

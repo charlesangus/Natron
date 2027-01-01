@@ -860,7 +860,7 @@ public:
     }
 
     // Per texture, the render the newest request to start rendering is of, how many times that changed or a
-    // Refresh rendered it again, and the newest age a request started at. Protected by cancelledRenderMutex.
+    // Refresh rendered it again, and the age of the request it changed at. Protected by cancelledRenderMutex.
     RenderKey startedRenderKey[2];
     U64 startedRenderSerial[2] = { 0, 0 };
     U64 startedRenderAge[2] = { 0, 0 };
@@ -875,8 +875,10 @@ public:
         if (forced || !(startedRenderKey[textureIndex] == key)) {
             startedRenderKey[textureIndex] = key;
             ++startedRenderSerial[textureIndex];
+            // Only the first request of a render bounds which images are of it: a later request for the same
+            // render, as the viewer redraws, may start before the final image of an earlier one is shown.
+            startedRenderAge[textureIndex] = age;
         }
-        startedRenderAge[textureIndex] = std::max(startedRenderAge[textureIndex], age);
     }
 
     U64 renderStartSerial(int textureIndex, U64* age = nullptr) const

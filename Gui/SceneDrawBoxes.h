@@ -208,8 +208,8 @@ public:
         std::size_t at = 0;
     };
 
-    // Rows a set took unchanged from the set built before it, which a buffer holding that set's
-    // rows can copy on the GPU instead of uploading again.
+    // Rows of a set the same, bit for bit, as rows of the set built before it, which a buffer
+    // holding that set's rows can copy on the GPU instead of uploading again.
     struct BudgetBoxRowCopy {
         std::size_t from = 0;
         std::size_t to = 0;
@@ -441,7 +441,10 @@ public:
      * instance. Culled ones get none. An instance whose bounding sphere spans under
      * kBudgetClusterNdc of the camera's view, as clip space measures it, joins a cluster instead.
      * False, with budgetBoxSet partial, as soon as stale() is true. With a cache, the instancers
-     * unchanged since the build that made previous are copied from previous.
+     * unchanged since the build that made previous are copied from previous. Every row with a
+     * twin among previous's rows is in rowCopies, clusters and gprims' too: those are rebuilt each
+     * time, a cell merging the instances of all the instancers reaching it, yet most come out the
+     * same and stand for most of the rows of a far view.
      */
     static const double kBudgetClusterNdc;
     static bool buildBudgetBoxes(const SceneViewBudget::Result& result,
@@ -451,6 +454,18 @@ public:
                                  BudgetBoxSet* budgetBoxSet,
                                  BudgetBoxCache* cache = nullptr,
                                  const BudgetBoxSet* previous = nullptr);
+
+    // Whether set's row copies can come from drawn, the set whose rows the buffer copied from has.
+    static bool rowCopiesFrom(const BudgetBoxSet& set,
+                              const BudgetBoxSet* drawn);
+
+    // Of rows rows, from row on, the next ones not among copies to upload: [*first, *end), with
+    // *first == rows once none are left.
+    static void nextRowsToUpload(const std::vector<BudgetBoxRowCopy>& copies,
+                                 std::size_t row,
+                                 std::size_t rows,
+                                 std::size_t* first,
+                                 std::size_t* end);
 
     // The budget boxes standing for boxes, each as a demoted gprim's.
     static BudgetBoxSet gprimBudgetBoxes(std::vector<Box>&& boxes);

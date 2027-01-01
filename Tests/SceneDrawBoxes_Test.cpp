@@ -26,12 +26,16 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -1904,7 +1908,9 @@ TEST(SceneDrawBoxes, TheRowsOfReusedInstancersAreCopiesOfThePreviousSetsRows)
         }
     }
     EXPECT_GT(reusedGroupRows, 0u);
-    EXPECT_EQ(copied, reusedGroupRows);
+    EXPECT_GE(copied, reusedGroupRows);
+    // The instancer placed again has the same instances, so its rows have twins too.
+    EXPECT_EQ(copied, secondRows);
     // Reused instancers next to one another in both sets take one copy between them.
     EXPECT_LE(second.rowCopies.size(), 2u);
 }
@@ -1976,6 +1982,153 @@ TEST(SceneDrawBoxes, AMovedCameraReusesTheInstancersItClustersAlikeAndMatchesAFu
     SceneDrawBoxes::BudgetBoxSet fullAway;
     ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, away, never, &fullAway));
     expectSameBoxes(fullAway, third, "away");
+}
+
+namespace {
+typedef std::array<std::uint32_t, 12> BudgetRowBits;
+
+BudgetRowBits
+budgetRowBits(const std::vector<float>& rows,
+              std::size_t row)
+{
+    BudgetRowBits bits;
+    std::memcpy(bits.data(), rows.data() + row * 12, sizeof(bits));
+
+    return bits;
+}
+
+// Fills a buffer as the viewport's upload does, set's row copies taken from drawn's rows and the
+// rest from set's, and checks it ends up as set's rows: the rows uploaded.
+std::size_t
+uploadAsTheViewportDoes(const SceneDrawBoxes::BudgetBoxSet& set,
+                        const SceneDrawBoxes::BudgetBoxSet& drawn,
+                        const std::string& stop)
+{
+    const std::size_t rowFloats = 12;
+    const std::size_t rows = set.rows.size() / rowFloats;
+    std::vector<float> buffer(set.rows.size(), -1.f);
+    const bool copies = SceneDrawBoxes::rowCopiesFrom(set, &drawn);
+    if (copies) {
+        for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : set.rowCopies) {
+            std::copy(drawn.rows.begin() + copy.from * rowFloats, drawn.rows.begin() + (copy.from + copy.count) * rowFloats,
+                      buffer.begin() + copy.to * rowFloats);
+        }
+    }
+    const std::vector<SceneDrawBoxes::BudgetBoxRowCopy> none;
+    std::size_t uploaded = 0;
+    std::size_t row = 0;
+    for (;;) {
+        std::size_t first = 0, end = 0;
+        SceneDrawBoxes::nextRowsToUpload(copies ? set.rowCopies : none, row, rows, &first, &end);
+        if (first >= rows) {
+            break;
+        }
+        EXPECT_GT(end, first) << stop;
+        if (end <= first) {
+            break;
+        }
+        std::copy(set.rows.begin() + first * rowFloats, set.rows.begin() + end * rowFloats, buffer.begin() + first * rowFloats);
+        uploaded += end - first;
+        row = end;
+    }
+    EXPECT_TRUE(buffer == set.rows) << stop;
+
+    return uploaded;
+}
+
+// The rows of set with no twin, bit for bit, among drawn's.
+std::size_t
+rowsWithoutTwins(const SceneDrawBoxes::BudgetBoxSet& set,
+                 const SceneDrawBoxes::BudgetBoxSet& drawn)
+{
+    std::set<BudgetRowBits> known;
+    for (std::size_t row = 0; row < drawn.rows.size() / 12; ++row) {
+        known.insert(budgetRowBits(drawn.rows, row));
+    }
+    std::size_t without = 0;
+    for (std::size_t row = 0; row < set.rows.size() / 12; ++row) {
+        without += known.count(budgetRowBits(set.rows, row)) ? 0 : 1;
+    }
+
+    return without;
+}
+
+std::size_t
+clusterRows(const SceneDrawBoxes::BudgetBoxSet& set)
+{
+    std::size_t rows = 0;
+    for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
+        rows += (range.kind == SceneDrawBoxes::eBudgetBoxRangeClusters) ? range.count : 0;
+    }
+
+    return rows;
+}
+} // anon namespace
+
+// Each stop builds against the set of the stop before it with the one cache, as the worker does,
+// and uploads against the set drawn, as the viewport does.
+TEST(SceneDrawBoxes, AStopUploadsOnlyTheRowsWithoutATwinInTheDrawnSetClustersIncluded)
+{
+    std::vector<SceneDrawBoxes::Unit> units = budgetCrowd(30, 800);
+    const auto never = []() { return false; };
+    SceneDrawBoxes::BudgetBoxCache cache;
+    SceneDrawBoxes::BudgetBoxSet drawn;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(allDemoted(units), units, budgetCameraAt(GfVec3d(0, 0, 10)), never, &drawn, &cache, nullptr));
+    ASSERT_GT(clusterRows(drawn), 0u);
+    EXPECT_TRUE(drawn.rowCopies.empty());
+    EXPECT_EQ(uploadAsTheViewportDoes(drawn, SceneDrawBoxes::BudgetBoxSet(), "first"), drawn.rows.size() / 12);
+
+    struct Stop {
+        GfVec3d eye;
+        int changed;
+    };
+    const std::vector<Stop> stops { { GfVec3d(0.05, 0, 10), -1 }, { GfVec3d(0.05, 0, 10), 3 }, { GfVec3d(0.05, 0, 10), -1 }, { GfVec3d(0.1, 0, 10), -1 } };
+    for (std::size_t at = 0; at < stops.size(); ++at) {
+        const std::string name = "stop " + std::to_string(at + 1);
+        if (stops[at].changed >= 0) {
+            // Its instances at another depth, so that none of its rows has a twin.
+            units[stops[at].changed] = budgetCrowd(20, 800)[stops[at].changed];
+        }
+        const SceneViewBudget::Result result = allDemoted(units);
+        const SceneDrawBoxes::Camera camera = budgetCameraAt(stops[at].eye);
+        SceneDrawBoxes::BudgetBoxSet next;
+        ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, camera, never, &next, &cache, &drawn));
+        SceneDrawBoxes::BudgetBoxSet full;
+        ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, camera, never, &full));
+        expectSameBoxes(full, next, name);
+        ASSERT_GT(clusterRows(next), 0u) << name;
+        EXPECT_EQ(next.copiedFrom, drawn.build) << name;
+        EXPECT_TRUE(SceneDrawBoxes::rowCopiesFrom(next, &drawn)) << name;
+        // A set other than the one drawn is no source.
+        EXPECT_FALSE(SceneDrawBoxes::rowCopiesFrom(next, &full)) << name;
+        const std::size_t total = next.rows.size() / 12;
+        const std::size_t uploaded = uploadAsTheViewportDoes(next, drawn, name);
+        EXPECT_EQ(uploaded, rowsWithoutTwins(next, drawn)) << name;
+        EXPECT_LT(uploaded, total) << name;
+        if (at == 0) {
+            EXPECT_GT(cache.unitsReused(), 0u) << name;
+        }
+        if (at == 1) {
+            EXPECT_GT(uploaded, 0u) << name;
+        }
+        if (at == 2) {
+            // Nothing changed since the set drawn.
+            EXPECT_EQ(uploaded, 0u) << name;
+        }
+        std::size_t clusterCopied = 0;
+        for (const SceneDrawBoxes::BudgetBoxRange& range : next.ranges) {
+            if (range.kind != SceneDrawBoxes::eBudgetBoxRangeClusters) {
+                continue;
+            }
+            for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : next.rowCopies) {
+                const std::size_t low = (std::max)(copy.to, range.first);
+                const std::size_t high = (std::min)(copy.to + copy.count, range.first + range.count);
+                clusterCopied += (high > low) ? high - low : 0;
+            }
+        }
+        EXPECT_GT(clusterCopied, 0u) << name;
+        drawn = std::move(next);
+    }
 }
 
 namespace {

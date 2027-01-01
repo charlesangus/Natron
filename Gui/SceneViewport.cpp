@@ -7615,19 +7615,13 @@ struct SceneViewportRenderer::Implementation {
         while ((*uploaded < bytes) && (room > 0)) {
             std::size_t end = bytes;
             if (copies && !copies->empty()) {
-                const std::size_t row = *uploaded / rowBytes;
-                const auto next = std::upper_bound(copies->begin(), copies->end(), row,
-                                                   [](std::size_t at, const SceneDrawBoxes::BudgetBoxRowCopy& copy) { return at < copy.to; });
-                if (next != copies->begin()) {
-                    const SceneDrawBoxes::BudgetBoxRowCopy& before = *(next - 1);
-                    if (row < before.to + before.count) {
-                        *uploaded = (std::min)(bytes, (before.to + before.count) * rowBytes);
-                        continue;
-                    }
+                std::size_t first = 0, last = 0;
+                SceneDrawBoxes::nextRowsToUpload(*copies, *uploaded / rowBytes, bytes / rowBytes, &first, &last);
+                if (first * rowBytes > *uploaded) {
+                    *uploaded = (std::min)(bytes, first * rowBytes);
+                    continue;
                 }
-                if (next != copies->end()) {
-                    end = (std::min)(bytes, next->to * rowBytes);
-                }
+                end = (std::min)(bytes, last * rowBytes);
             }
             const std::size_t slice = (std::min)(end - *uploaded, room);
             glBufferSubData(GL_ARRAY_BUFFER, GLintptr(*uploaded), GLsizeiptr(slice), reinterpret_cast<const char*>(rows.data()) + *uploaded);
@@ -7644,30 +7638,12 @@ struct SceneViewportRenderer::Implementation {
         return true;
     }
 
-    // Whether set's row copies can come from the rows of the set in the drawn buffer.
-    static bool rowCopiesFrom(const SceneDrawBoxes::BudgetBoxSet& set,
-                              const SceneDrawBoxes::BudgetPtr& drawnBudget)
-    {
-        if (set.rowCopies.empty() || !drawnBudget || (set.copiedFrom == 0) || (drawnBudget->budgetBoxSet.build != set.copiedFrom)) {
-            return false;
-        }
-        const std::size_t sourceRows = drawnBudget->budgetBoxSet.rows.size() / kBudgetBoxRowFloats;
-        const std::size_t targetRows = set.rows.size() / kBudgetBoxRowFloats;
-        for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : set.rowCopies) {
-            if ((copy.from + copy.count > sourceRows) || (copy.to + copy.count > targetRows)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     bool uploadBudgetBoxes(const SceneDrawBoxes::BudgetPtr& budget)
     {
         const bool restart = (uploadingBudgetBoxes != budget);
         uploadingBudgetBoxes = budget;
         if (restart) {
-            uploadingRowCopies = budgetBoxRowCopies() && rowCopiesFrom(budget->budgetBoxSet, uploadedBudgetBoxes);
+            uploadingRowCopies = budgetBoxRowCopies() && uploadedBudgetBoxes && SceneDrawBoxes::rowCopiesFrom(budget->budgetBoxSet, &uploadedBudgetBoxes->budgetBoxSet);
         }
         if (!uploadBoxRows(budget->budgetBoxSet.rows, uploadingRowCopies ? &budget->budgetBoxSet.rowCopies : nullptr, restart, budgetBoxRows, &drawnRows,
                            &uploadingBytes)) {

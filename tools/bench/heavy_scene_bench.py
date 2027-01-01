@@ -2062,15 +2062,18 @@ try:
             m.values["%s_settled_ms" % tag] = p["settled_ms"]
         heartbeat.start()
 
-    BUDGET_ORBIT_KEYS = ("budget_stops", "budget_stop_stall_ms", "budget_stop_worst_frame_ms", "budget_stops_applied",
+    BUDGET_ORBIT_KEYS = ("budget_stops", "budget_stop_stall_ms", "budget_stop_idle_stall_ms", "budget_stop_worst_frame_ms", "budget_stops_applied",
                          "budget_orbit_fps", "budget_frame_split", "budget_orbit_spans", "budget_stop_spans_max_ms",
                          "budget_orbit_counts", "budget_first_stop")
 
     def action_budget_orbit(m):
         """The polygon budget at its defaults under use: orbit, let go, wait for the budget the camera stop
         asks for to reach the screen, BENCH_BUDGET_STOPS times. Per stop it records the main thread's longest
-        gap and the longest gap between presented frames from the moment the camera went idle; over the run,
-        the frame rate of the orbit segments. The interaction stand-in is Off while it runs, as in orbit10k,
+        gap from the mouse release (stall_ms, which takes in the frames drawn before the camera goes idle)
+        and from the moment the camera went idle (idle_stall_ms: a heartbeat gap over 100 ms begun then,
+        else the longest wait between the bench's own polls), each up to the first frame presented after
+        the budget is applied or 3 s after it, and the longest gap between presented frames from the idle;
+        over the run, the frame rate of the orbit segments. The interaction stand-in is Off while it runs, as in orbit10k,
         so that moving frames are counted; the previous mode is restored on every exit."""
         mode = NatronEngine.natron.getSettings().getParam("sceneStandInMode")
         previous = mode.getValue() if mode is not None else None
@@ -2170,13 +2173,22 @@ try:
                 worst = 0.0
                 frames = 0
                 applied_frames = None
+                idle_at = None
+                idle_poll_gap = 0.0
+                last_poll = time.perf_counter()
                 deadline = released + apply_limit_s
                 while time.time() < deadline:
                     yield ("sleep", POLL_MS)
+                    polled = time.perf_counter()
+                    if idle_seen:
+                        idle_poll_gap = max(idle_poll_gap, (polled - last_poll) * 1000.0)
+                    last_poll = polled
                     state = budget_state()
                     if not idle_seen and not state.get("idlePending", False) and int(state.get("requested", 0)) > requested_before:
                         idle_seen = True
+                        idle_at = time.time()
                         last = time.perf_counter()
+                        last_poll = last
                     now_presented = int(prop("natronScenePresentedFrames", 0) or 0)
                     if now_presented > presented:
                         now = time.perf_counter()
@@ -2194,9 +2206,14 @@ try:
                     if applied and time.time() > released + applied_ms / 1000.0 + 3.0:
                         break
                 stall = heartbeat.stop()
+                stall_at = heartbeat.longest_at
                 if stall >= m.stall_floor_ms:
-                    m.stall_floor_at = heartbeat.longest_at
+                    m.stall_floor_at = stall_at
                 m.stall_floor_ms = max(m.stall_floor_ms, stall)
+                # The bench polls on the main thread, so no gap was under way when it saw the camera
+                # idle: a gap began after that or ended before it.
+                idle_gaps = [gap for gap, began in heartbeat.gaps if idle_at is not None and began >= idle_at]
+                idle_stall = max(idle_gaps) if idle_gaps else (idle_poll_gap if idle_at is not None else None)
                 check(applied, "budget_orbit: stop %d: the budget reached the screen" % stop)
                 state = budget_state()
                 stop_spans = span_deltas(spans_released, budget_spans())
@@ -2210,6 +2227,9 @@ try:
                               "published_ms": {key: state.get(key) for key in ("countMs", "countReadMs", "solveMs", "boxesMs", "applyMs", "stopToSolveMs",
                                                                                 "requestToSolveMs", "solveToApplyMs", "publishToApplyMs", "firstFrameMs",
                                                                                 "stopToFrameMs")}, "applied_ms": applied_ms, "stall_ms": round(stall, 1),
+                              "stall_at": None if stall_at is None else round(stall_at, 3),
+                              "released_at": round(released, 3), "idle_at": None if idle_at is None else round(idle_at, 3),
+                              "idle_stall_ms": None if idle_stall is None else round(idle_stall, 1),
                               "worst_frame_ms": round(worst, 1), "frames": frames,
                               "counted": int(state.get("counted", 0)), "drawn": int(state.get("drawn", 0)),
                               "demoted": int(state.get("demoted", 0)), "culled": int(state.get("culled", 0)),
@@ -2223,6 +2243,8 @@ try:
         m.values["budget_stop_count"] = len(stops)
         m.values["budget_stops_applied"] = sum(1 for s in stops if s["applied"])
         m.values["budget_stop_stall_ms"] = max(s["stall_ms"] for s in stops) if stops else None
+        idle_stalls = [s["idle_stall_ms"] for s in stops if s["idle_stall_ms"] is not None]
+        m.values["budget_stop_idle_stall_ms"] = max(idle_stalls) if idle_stalls else None
         m.values["budget_stop_worst_frame_ms"] = max(s["worst_frame_ms"] for s in stops) if stops else None
         m.values["budget_orbit_s"] = round(orbit_time, 2)
         m.values["budget_orbit_frames"] = orbit_frames

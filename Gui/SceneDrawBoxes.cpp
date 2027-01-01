@@ -1621,6 +1621,113 @@ struct Placed {
 
 std::atomic<U64> budgetBoxBuilds { 0 };
 
+bool
+sameRow(const float* a,
+        const float* b)
+{
+    return std::memcmp(a, b, kBudgetBoxRowFloats * sizeof(float)) == 0;
+}
+
+std::size_t
+rowHash(const float* row)
+{
+    std::uint32_t words[kBudgetBoxRowFloats];
+    std::memcpy(words, row, sizeof(words));
+    U64 h = 0xcbf29ce484222325ull;
+    for (const std::uint32_t word : words) {
+        h = (h ^ word) * 0x100000001b3ull;
+    }
+
+    return std::size_t(h ^ (h >> 29));
+}
+
+void
+pushRowCopy(const SceneDrawBoxes::BudgetBoxRowCopy& copy,
+            std::vector<SceneDrawBoxes::BudgetBoxRowCopy>* copies)
+{
+    if (!copies->empty() && (copies->back().from + copies->back().count == copy.from) && (copies->back().to + copies->back().count == copy.to)) {
+        copies->back().count += copy.count;
+    } else {
+        copies->push_back(copy);
+    }
+}
+
+// Adds to known, in order of to and none overlapping, a copy of each other row of rows that has a
+// twin in previousRows. A row following a copied one is first compared with the row following
+// the one it came from, so that runs stay single copies.
+std::vector<SceneDrawBoxes::BudgetBoxRowCopy>
+rowCopiesByContent(const std::vector<float>& previousRows,
+                   const std::vector<float>& rows,
+                   const std::vector<SceneDrawBoxes::BudgetBoxRowCopy>& known)
+{
+    const std::size_t previousCount = previousRows.size() / kBudgetBoxRowFloats;
+    const std::size_t count = rows.size() / kBudgetBoxRowFloats;
+    if ((previousCount == 0) || (count == 0)) {
+        return known;
+    }
+    std::size_t capacity = 1;
+    while (capacity < previousCount * 2) {
+        capacity <<= 1;
+    }
+    const std::size_t mask = capacity - 1;
+    // A previous row's index plus one per slot, 0 for an empty slot.
+    std::vector<std::size_t> table(capacity, 0);
+    const float* previous = previousRows.data();
+    for (std::size_t at = 0; at < previousCount; ++at) {
+        const float* row = previous + at * kBudgetBoxRowFloats;
+        std::size_t slot = rowHash(row) & mask;
+        while ((table[slot] != 0) && !sameRow(previous + (table[slot] - 1) * kBudgetBoxRowFloats, row)) {
+            slot = (slot + 1) & mask;
+        }
+        if (table[slot] == 0) {
+            table[slot] = at + 1;
+        }
+    }
+    const auto twin = [&](const float* row) -> std::size_t {
+        std::size_t slot = rowHash(row) & mask;
+        while (table[slot] != 0) {
+            if (sameRow(previous + (table[slot] - 1) * kBudgetBoxRowFloats, row)) {
+                return table[slot] - 1;
+            }
+            slot = (slot + 1) & mask;
+        }
+
+        return previousCount;
+    };
+    std::vector<SceneDrawBoxes::BudgetBoxRowCopy> copies;
+    std::size_t next = 0;
+    std::size_t at = 0;
+    while (at < count) {
+        if ((next < known.size()) && (known[next].to <= at)) {
+            pushRowCopy(known[next], &copies);
+            at = (std::max)(at, known[next].to + known[next].count);
+            ++next;
+            continue;
+        }
+        const float* row = rows.data() + at * kBudgetBoxRowFloats;
+        std::size_t from = previousCount;
+        if (!copies.empty() && (copies.back().to + copies.back().count == at)) {
+            const std::size_t after = copies.back().from + copies.back().count;
+            if ((after < previousCount) && sameRow(previous + after * kBudgetBoxRowFloats, row)) {
+                from = after;
+            }
+        }
+        if (from == previousCount) {
+            from = twin(row);
+        }
+        if (from < previousCount) {
+            SceneDrawBoxes::BudgetBoxRowCopy copy;
+            copy.from = from;
+            copy.to = at;
+            copy.count = 1;
+            pushRowCopy(copy, &copies);
+        }
+        ++at;
+    }
+
+    return copies;
+}
+
 // NATRON_BUDGET_BOX_REUSE=0 takes a placement from the cache under the same camera alone.
 bool
 budgetBoxReuse()
@@ -2199,6 +2306,7 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
     if (stopped()) {
         return abandon();
     }
+    std::vector<BudgetBoxRowCopy> groupCopies;
     for (std::size_t at = 0; at < placements.size(); ++at) {
         const Placed& placed = placements[at].second;
         for (std::size_t chunk = 0; chunk < placed.groupsAt.size(); ++chunk) {
@@ -2206,16 +2314,13 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
             copy.from = previousRow[placed.groupsAt[chunk]];
             copy.to = ranges[groupsFirst + firstGroup[at] + chunk].first;
             copy.count = previous->groups[placed.groupsAt[chunk]].indices.size();
-            if (copy.count == 0) {
-                continue;
-            }
-            std::vector<BudgetBoxRowCopy>& copies = budgetBoxSet->rowCopies;
-            if (!copies.empty() && (copies.back().from + copies.back().count == copy.from) && (copies.back().to + copies.back().count == copy.to)) {
-                copies.back().count += copy.count;
-            } else {
-                copies.push_back(copy);
+            if (copy.count != 0) {
+                pushRowCopy(copy, &groupCopies);
             }
         }
+    }
+    if (previous && (previous->build != 0)) {
+        budgetBoxSet->rowCopies = rowCopiesByContent(previous->rows, rows, groupCopies);
     }
     if (!budgetBoxSet->rowCopies.empty()) {
         budgetBoxSet->copiedFrom = previous->build;
@@ -2237,6 +2342,45 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
 
     return true;
 } // SceneDrawBoxes::buildBudgetBoxes
+
+bool
+SceneDrawBoxes::rowCopiesFrom(const BudgetBoxSet& set,
+                              const BudgetBoxSet* drawn)
+{
+    if (set.rowCopies.empty() || !drawn || (set.copiedFrom == 0) || (drawn->build != set.copiedFrom)) {
+        return false;
+    }
+    const std::size_t sourceRows = drawn->rows.size() / kBudgetBoxRowFloats;
+    const std::size_t targetRows = set.rows.size() / kBudgetBoxRowFloats;
+    for (const BudgetBoxRowCopy& copy : set.rowCopies) {
+        if ((copy.from + copy.count > sourceRows) || (copy.to + copy.count > targetRows)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void
+SceneDrawBoxes::nextRowsToUpload(const std::vector<BudgetBoxRowCopy>& copies,
+                                 std::size_t row,
+                                 std::size_t rows,
+                                 std::size_t* first,
+                                 std::size_t* end)
+{
+    const auto after = [](std::size_t at, const BudgetBoxRowCopy& copy) { return at < copy.to; };
+    std::vector<BudgetBoxRowCopy>::const_iterator next = std::upper_bound(copies.begin(), copies.end(), row, after);
+    // Copies meeting end to end, their sources apart, take more than one step.
+    while ((next != copies.begin()) && (row < (next - 1)->to + (next - 1)->count)) {
+        row = (next - 1)->to + (next - 1)->count;
+        next = std::upper_bound(next, copies.end(), row, after);
+    }
+    *first = (std::min)(row, rows);
+    *end = (next == copies.end()) ? rows : (std::min)(rows, next->to);
+    if (*end < *first) {
+        *end = *first;
+    }
+}
 
 SceneDrawBoxes::BudgetBoxSet
 SceneDrawBoxes::gprimBudgetBoxes(std::vector<Box>&& boxes)

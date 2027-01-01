@@ -39,7 +39,7 @@ LABELS = {GAMUT_ID: "ODT GamutConvert", LOG_ID: "ODT LogConvert"}
 SOURCE = (0.18, 0.30, 0.05)
 # AP0 to AP1 from S-2014-004. Both share the ACES white, so CAT02 leaves the matrix alone.
 AP0_TO_AP1 = (
-    (1.4514393161, -0.2365107469, -0.0765537734),
+    (1.4514393161, -0.2365107469, -0.2149285693),
     (-0.0765537734, 1.1762296998, -0.0996759264),
     (0.0083161484, -0.0060324498, 0.9977163014),
 )
@@ -109,7 +109,7 @@ try:
         QApplication.processEvents()
 
     def point_pick(widget, pos):
-        mods = Qt.ControlModifier | Qt.AltModifier
+        mods = Qt.ControlModifier
         send_mouse(widget, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton, mods)
         send_mouse(widget, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton, mods)
         send_mouse(widget, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton, mods)
@@ -216,6 +216,9 @@ try:
         constant = app.createNode("Constant", -1, None, props)
         require(constant is not None, "create Constant", gt.plugin_problem("Constant"))
         param(constant, "color").set(SOURCE[0], SOURCE[1], SOURCE[2], 1.0)
+        # Creating a node from the menu wires it to the selected node, so clear any such link first.
+        gamut.disconnectInput(0)
+        log.disconnectInput(0)
         require(gamut.connectInput(0, constant), "the Constant feeds ODT GamutConvert")
         require(log.connectInput(0, gamut), "ODT GamutConvert feeds ODT LogConvert")
         set_choice(gamut, "inGamut", "ap0")

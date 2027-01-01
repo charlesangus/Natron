@@ -365,6 +365,35 @@ struct KernelShadeLightsParams {
     std::uint32_t padding[3];
 };
 
+// Mirrors VolumeMarchParams in Kernels/Volume.slang: count camera rays of a tile width pixels wide at (pixelX, pixelY),
+// marched through sourceCount sources lit by lightCount lights, with shadowSlots shadow rays per ray and dispatch. begin is
+// nonzero for the first dispatch, and liveWord the word of the live flags a ray that goes on sets.
+struct KernelVolumeMarchParams {
+    std::uint32_t count;
+    std::uint32_t sourceCount;
+    std::uint32_t lightCount;
+    std::uint32_t shadowSlots;
+    std::uint32_t maxSamples;
+    std::uint32_t seed;
+    std::uint32_t begin;
+    std::uint32_t domeAmbient;
+    std::uint32_t pixelX;
+    std::uint32_t pixelY;
+    std::uint32_t width;
+    std::uint32_t liveWord;
+    float stepRate;
+    float cutoff;
+    std::uint32_t padding[2];
+};
+static_assert(sizeof(KernelVolumeMarchParams) == 64, "KernelVolumeMarchParams must match VolumeMarchParams");
+
+// Mirrors VolumeCompositeParams in Kernels/VolumeComposite.slang.
+struct KernelVolumeCompositeParams {
+    std::uint32_t count;
+    std::uint32_t padding[3];
+};
+static_assert(sizeof(KernelVolumeCompositeParams) == 16, "KernelVolumeCompositeParams must match VolumeCompositeParams");
+
 // kSlotWords in Kernels/Cryptomatte.slang: the words of a Cryptomatte slot, an id, the bits of the weight it is credited
 // with and the bits of the part of that credit it inherited from the id it displaced.
 const std::uint32_t kKernelCryptomatteSlotWords = 3;

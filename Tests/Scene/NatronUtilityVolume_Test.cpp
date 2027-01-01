@@ -36,6 +36,7 @@
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/hd/aov.h>
@@ -87,6 +88,17 @@
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeMarch.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeShadow.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuBuffer.h"
+#include "Engine/Gpu/GpuBufferPool.h"
+#include "Engine/Gpu/GpuKernel.h"
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#include "Gpu/GpuTestDevice.h"
+#include "UtilityGpuRuntime.h"
+#include "utility_test_fog_noise_spirv.h"
+#endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
@@ -507,6 +519,16 @@ public:
         _engine->SetRendererSetting(TfToken(key), value);
     }
 
+    void setDevice(const char* device)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(device)));
+    }
+
+    std::string textStat(const char* key) const
+    {
+        return VtDictionaryGet<std::string>(_engine->GetRenderStats(), key, VtDefault = std::string());
+    }
+
     void render(double frame)
     {
         const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(180);
@@ -714,11 +736,14 @@ volumeLookStage(const VolumeLookScene& scene)
 }
 
 GfVec4f
-renderedCentre(const VolumeLookScene& scene)
+renderedCentre(const VolumeLookScene& scene,
+               const char* device = kUtilityDeviceCpu)
 {
     CameraRender render(volumeLookOverrides(scene));
 
+    render.setDevice(device);
     render.render(1.);
+    EXPECT_EQ(std::string(device) == kUtilityDeviceGpu ? 0u : std::string::npos, render.textStat(kUtilityStatDevice).rfind("GPU", 0)) << render.textStat(kUtilityStatDevice);
 
     return render.pixel(kCamLeftX, kCamMiddleY);
 }
@@ -1562,7 +1587,9 @@ TEST(NatronUtilityVolumeTest, AnEmissionGridGlowsWhereTheDensityIsZero)
     EXPECT_EQ(0.f, out.color[4]);
 }
 
-TEST(NatronUtilityVolumeTest, DoublingTheMaterialDensitySquaresTheTransmittance)
+namespace {
+void
+expectDoubledDensitySquaresTheTransmittance(const char* device)
 {
     VolumeLookScene once;
 
@@ -1572,8 +1599,8 @@ TEST(NatronUtilityVolumeTest, DoublingTheMaterialDensitySquaresTheTransmittance)
 
     twice.inputs = "                float inputs:density = 2\n";
 
-    const GfVec4f a = renderedCentre(once);
-    const GfVec4f b = renderedCentre(twice);
+    const GfVec4f a = renderedCentre(once, device);
+    const GfVec4f b = renderedCentre(twice, device);
 
     ASSERT_GT(a[3], 0.2f);
     ASSERT_LT(a[3], 0.99f);
@@ -1582,7 +1609,8 @@ TEST(NatronUtilityVolumeTest, DoublingTheMaterialDensitySquaresTheTransmittance)
     EXPECT_LT(std::max({ a[0], a[1], a[2], b[0], b[1], b[2] }), 1e-6f);
 }
 
-TEST(NatronUtilityVolumeTest, TheMaterialColourChangesTheScatteredColourOnly)
+void
+expectColourChangesTheScatteredColourOnly(const char* device)
 {
     VolumeLookScene grey;
 
@@ -1593,8 +1621,8 @@ TEST(NatronUtilityVolumeTest, TheMaterialColourChangesTheScatteredColourOnly)
 
     tinted.inputs = "                color3f inputs:color = (0.8, 0.2, 0.4)\n";
 
-    const GfVec4f a = renderedCentre(grey);
-    const GfVec4f b = renderedCentre(tinted);
+    const GfVec4f a = renderedCentre(grey, device);
+    const GfVec4f b = renderedCentre(tinted, device);
 
     ASSERT_GT(a[0], 0.01f);
     EXPECT_NEAR(a[3], b[3], 1e-5f);
@@ -1603,7 +1631,8 @@ TEST(NatronUtilityVolumeTest, TheMaterialColourChangesTheScatteredColourOnly)
     EXPECT_NEAR(0.5f * a[2], b[2], 1e-3f * a[2]);
 }
 
-TEST(NatronUtilityVolumeTest, EmissionLightsAnUnlitScene)
+void
+expectEmissionLightsAnUnlitScene(const char* device)
 {
     VolumeLookScene dark;
 
@@ -1615,14 +1644,30 @@ TEST(NatronUtilityVolumeTest, EmissionLightsAnUnlitScene)
     glowing.inputs = "                float inputs:emissionStrength = 1\n"
                      "                color3f inputs:emissionColor = (1, 0.5, 0.25)\n";
 
-    const GfVec4f a = renderedCentre(dark);
-    const GfVec4f b = renderedCentre(glowing);
+    const GfVec4f a = renderedCentre(dark, device);
+    const GfVec4f b = renderedCentre(glowing, device);
 
     EXPECT_LT(std::max({ a[0], a[1], a[2] }), 1e-6f);
     ASSERT_GT(b[0], 0.05f);
     EXPECT_NEAR(0.5f * b[0], b[1], 1e-4f);
     EXPECT_NEAR(0.25f * b[0], b[2], 1e-4f);
     EXPECT_NEAR(a[3], b[3], 1e-5f);
+}
+} // anon namespace
+
+TEST(NatronUtilityVolumeTest, DoublingTheMaterialDensitySquaresTheTransmittance)
+{
+    expectDoubledDensitySquaresTheTransmittance(kUtilityDeviceCpu);
+}
+
+TEST(NatronUtilityVolumeTest, TheMaterialColourChangesTheScatteredColourOnly)
+{
+    expectColourChangesTheScatteredColourOnly(kUtilityDeviceCpu);
+}
+
+TEST(NatronUtilityVolumeTest, EmissionLightsAnUnlitScene)
+{
+    expectEmissionLightsAnUnlitScene(kUtilityDeviceCpu);
 }
 
 TEST(NatronUtilityVolumeTest, AnUnboundVolumeMatchesOneBoundToTheDefaultValues)
@@ -2332,24 +2377,26 @@ addFogRays(MarchRays* rays)
 }
 } // anon namespace
 
+namespace {
+struct FogNoiseRecorded {
+    float p[3];
+    float noise;
+    float fbm4;
+    float density;
+};
+// utilityFogNoiseDensity() with density 0.5, amplitude 1, frequency 1.5, 3 octaves and offset (0.2, -0.4, 1.1).
+const FogNoiseRecorded kFogNoiseRecorded[] = {
+    { { 0.f, 0.f, 0.f }, 0.f, -0.054070998f, 0.600454152f },
+    { { 0.5f, 0.25f, 0.75f }, -0.0334606171f, -0.172294334f, 0.536365509f },
+    { { 1.3f, -2.7f, 0.45f }, 0.216374621f, 0.100276224f, 0.609010577f },
+    { { -3.1f, 4.6f, -0.2f }, -0.468123436f, -0.290275693f, 0.506395638f },
+    { { 10.25f, -7.5f, 3.125f }, 0.230280116f, 0.233002529f, 0.581248045f },
+};
+} // anon namespace
+
 TEST(NatronUtilityVolumeTest, TheFogNoiseMatchesItsRecordedValues)
 {
-    struct Recorded {
-        float p[3];
-        float noise;
-        float fbm4;
-        float density;
-    };
-    // utilityFogNoiseDensity() with density 0.5, amplitude 1, frequency 1.5, 3 octaves and offset (0.2, -0.4, 1.1).
-    const Recorded recorded[] = {
-        { { 0.f, 0.f, 0.f }, 0.f, -0.054070998f, 0.600454152f },
-        { { 0.5f, 0.25f, 0.75f }, -0.0334606171f, -0.172294334f, 0.536365509f },
-        { { 1.3f, -2.7f, 0.45f }, 0.216374621f, 0.100276224f, 0.609010577f },
-        { { -3.1f, 4.6f, -0.2f }, -0.468123436f, -0.290275693f, 0.506395638f },
-        { { 10.25f, -7.5f, 3.125f }, 0.230280116f, 0.233002529f, 0.581248045f },
-    };
-
-    for (const Recorded& r : recorded) {
+    for (const FogNoiseRecorded& r : kFogNoiseRecorded) {
         EXPECT_FLOAT_EQ(r.noise, utilityFogNoise(r.p[0], r.p[1], r.p[2])) << r.p[0] << " " << r.p[1] << " " << r.p[2];
         EXPECT_FLOAT_EQ(r.noise, utilityFogNoiseFbm(r.p[0], r.p[1], r.p[2], 1));
         EXPECT_FLOAT_EQ(r.fbm4, utilityFogNoiseFbm(r.p[0], r.p[1], r.p[2], 4));
@@ -2581,3 +2628,271 @@ TEST(NatronUtilityVolumeTest, TheFogBoxFixtureIsBrokenUpByItsNoise)
     EXPECT_GT(*range.second - *range.first, 0.02f);
     EXPECT_GT(largest, 0.01f);
 }
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+// sameColour's bound in NatronUtilityGolden_Test.cpp, relative above 1 so that bright scattering is held alike.
+constexpr float kGpuParityTolerance = 1e-5f;
+
+// FogNoiseProbeParams in Tests/Gpu/kernels/fog_noise_probe.slang.
+struct FogNoiseProbeParams {
+    std::uint32_t count;
+    std::int32_t octaves;
+    float density;
+    float amplitude;
+    float frequency;
+    float offsetX;
+    float offsetY;
+    float offsetZ;
+};
+static_assert(sizeof(FogNoiseProbeParams) == 32, "FogNoiseProbeParams must match fog_noise_probe.slang");
+
+#define VOLUME_GPU_OR_SKIP(runtime)                                                 \
+    GPUTEST_DEVICE_OR_SKIP((runtime).unavailable.empty(), (runtime).unavailable);   \
+    if (const std::string missing = (runtime).missingSupport(); !missing.empty()) { \
+        GPUTEST_SKIP() << missing;                                                  \
+    }
+
+struct DeviceImages {
+    std::vector<GfVec4f> cpu;
+    std::vector<GfVec4f> gpu;
+};
+
+// The frame of overrides over base drawn on the CPU and then, by the same engine, on the GPU.
+DeviceImages
+renderOnBothDevices(const std::string& overrides,
+                    const std::string& base = NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda",
+                    double frame = 1.)
+{
+    DeviceImages out;
+    CameraRender render(overrides, base);
+
+    render.render(frame);
+    EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
+    out.cpu = render.pixels();
+    render.setDevice(kUtilityDeviceGpu);
+    render.render(frame);
+    EXPECT_EQ(0u, render.textStat(kUtilityStatDevice).rfind("GPU", 0)) << render.textStat(kUtilityStatDevice) << ": " << render.textStat(kUtilityStatWarning);
+    EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
+    out.gpu = render.pixels();
+
+    return out;
+}
+
+void
+expectSameImage(const DeviceImages& images,
+                const char* what)
+{
+    ASSERT_EQ(images.cpu.size(), images.gpu.size()) << what;
+    ASSERT_FALSE(images.cpu.empty()) << what;
+
+    std::size_t differing = 0;
+    std::size_t worstAt = 0;
+    int worstChannel = 0;
+    float worst = 0.f;
+
+    for (std::size_t i = 0; i < images.cpu.size(); ++i) {
+        for (int c = 0; c < 4; ++c) {
+            const float cpu = images.cpu[i][c];
+            const float gpu = images.gpu[i][c];
+            const float difference = std::abs(cpu - gpu);
+
+            if (!std::isfinite(gpu) || difference > kGpuParityTolerance * std::max(1.f, std::abs(cpu))) {
+                ++differing;
+            }
+            if (!std::isfinite(gpu) || difference > worst) {
+                worst = std::isfinite(gpu) ? difference : std::numeric_limits<float>::infinity();
+                worstAt = i;
+                worstChannel = c;
+            }
+        }
+    }
+    EXPECT_EQ(0u, differing) << what << ": worst " << worst << " at (" << worstAt % kCamSize << ", " << worstAt / kCamSize << ") channel " << worstChannel << ", CPU "
+                             << images.cpu[worstAt][worstChannel] << " GPU " << images.gpu[worstAt][worstChannel];
+}
+
+// A spot at y = 8 shines down through the fixture's fog box past a card at y = 3 over x >= 0, edge on to the camera:
+// the left half of the box is lit and the right half is in the card's shadow.
+const char* const kSpotShaft = "over \"World\" {\n"
+                               "    def Mesh \"Card\" {\n"
+                               "        int[] faceVertexCounts = [4]\n"
+                               "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                               "        point3f[] points = [(0, 3, -5), (10, 3, -5), (10, 3, 5), (0, 3, 5)]\n"
+                               "        float3[] extent = [(0, 3, -5), (10, 3, 5)]\n"
+                               "    }\n"
+                               "    def SphereLight \"Spot\" (\n"
+                               "        prepend apiSchemas = [\"ShapingAPI\"]\n"
+                               "    ) {\n"
+                               "        float inputs:intensity = 20000\n"
+                               "        float inputs:radius = 0.1\n"
+                               "        float inputs:shaping:cone:angle = 25\n"
+                               "        double3 xformOp:translate = (0, 8, 0)\n"
+                               "        float3 xformOp:rotateXYZ = (-90, 0, 0)\n"
+                               "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+                               "    }\n"
+                               "}\n";
+
+const char* const kDomeAndSun = "over \"World\" {\n"
+                                "    def DomeLight \"Sky\" {\n"
+                                "        float inputs:intensity = 1\n"
+                                "    }\n"
+                                "    def DistantLight \"Sun\" {\n"
+                                "        float inputs:intensity = 1\n"
+                                "        float3 xformOp:rotateXYZ = (0, 90, 0)\n"
+                                "        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n"
+                                "    }\n"
+                                "}\n";
+} // anon namespace
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuInTheFogNoise)
+{
+    gpu::GpuRuntimeOptions options;
+    std::unique_ptr<gpu::GpuRuntime> runtime;
+
+    options.device = gputest::deviceOptions();
+
+    const gpu::GpuStatus created = gpu::GpuRuntime::create(options, runtime);
+
+    GPUTEST_DEVICE_OR_SKIP(created.ok(), created.message);
+
+    gpu::GpuKernelDesc desc;
+
+    desc.spirv = utility_test_fog_noise_spirv;
+    desc.spirvWords = utility_test_fog_noise_spirv_words;
+    desc.entry = utility_test_fog_noise_entry;
+    desc.storageBufferCount = utility_test_fog_noise_storage_buffers;
+    desc.pushConstantBytes = utility_test_fog_noise_push_bytes;
+    desc.groupSize = { utility_test_fog_noise_group_size[0], utility_test_fog_noise_group_size[1], utility_test_fog_noise_group_size[2] };
+
+    const gpu::GpuKernelId kernel = runtime->registerKernel(desc);
+    const std::size_t count = std::size(kFogNoiseRecorded);
+    const VkDeviceSize bytes = count * 4 * sizeof(float);
+    std::vector<float> points;
+
+    for (const FogNoiseRecorded& r : kFogNoiseRecorded) {
+        points.insert(points.end(), { r.p[0], r.p[1], r.p[2], 0.f });
+    }
+
+    gpu::GpuBufferHandle pointBuffer;
+    gpu::GpuBufferHandle valueBuffer;
+    gpu::TimelineValue done;
+
+    ASSERT_TRUE(runtime->acquire(bytes, pointBuffer).ok());
+    ASSERT_TRUE(runtime->acquire(bytes, valueBuffer).ok());
+
+    gpu::GpuStatus s = runtime->upload({ points.data(), bytes }, pointBuffer.buffer(), 0, done);
+
+    if (s.ok()) {
+        s = runtime->wait(done);
+    }
+    ASSERT_TRUE(s.ok()) << s.message;
+
+    const FogNoiseProbeParams params { static_cast<std::uint32_t>(count), 3, 0.5f, 1.f, 1.5f, 0.2f, -0.4f, 1.1f };
+    std::unique_ptr<gpu::GpuRecordContext> ctx;
+
+    s = runtime->newRecordContext(ctx);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = ctx->dispatch(kernel, { &pointBuffer.buffer(), &valueBuffer.buffer() }, params, { static_cast<std::uint32_t>(count), 1u, 1u });
+    if (s.ok()) {
+        s = ctx->submitAndWait();
+    }
+    ctx.reset();
+    ASSERT_TRUE(s.ok()) << s.message;
+
+    std::vector<float> values(count * 4, -1.f);
+
+    s = runtime->download(valueBuffer.buffer(), 0, { values.data(), bytes }, done);
+    if (s.ok()) {
+        s = runtime->wait(done);
+    }
+    ASSERT_TRUE(s.ok()) << s.message;
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const FogNoiseRecorded& r = kFogNoiseRecorded[i];
+        const float* gpu = &values[4 * i];
+
+        // The march steps through the same density on both devices only if every bit agrees.
+        EXPECT_EQ(utilityFogNoise(r.p[0], r.p[1], r.p[2]), gpu[0]) << "point " << i;
+        EXPECT_EQ(utilityFogNoiseFbm(r.p[0], r.p[1], r.p[2], 4), gpu[1]) << "point " << i;
+        EXPECT_EQ(utilityFogNoiseDensity(0.5f, 1.f, 1.5f, 3, 0.2f, -0.4f, 1.1f, r.p[0], r.p[1], r.p[2]), gpu[2]) << "point " << i;
+        EXPECT_FLOAT_EQ(r.noise, gpu[0]) << "point " << i;
+        EXPECT_FLOAT_EQ(r.fbm4, gpu[1]) << "point " << i;
+        EXPECT_FLOAT_EQ(r.density, gpu[2]) << "point " << i;
+    }
+    pointBuffer = gpu::GpuBufferHandle();
+    valueBuffer = gpu::GpuBufferHandle();
+    runtime->waitIdle();
+}
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuOnTheVolumeScene)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+    expectSameImage(renderOnBothDevices(std::string(), NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda", 1.), "frame 1");
+    expectSameImage(renderOnBothDevices(std::string(), NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda", 2.), "frame 2");
+}
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuOnTheUniformFogBox)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    const DeviceImages images = renderOnBothDevices(std::string(), kFogBoxScene);
+
+    expectSameImage(images, "uniform fog box");
+    ASSERT_FALSE(images.gpu.empty());
+    EXPECT_NEAR(1.f - std::exp(-kFogDensity * kFogDepth), images.gpu[kCamMiddleY * kCamSize + kCamSize / 2][3], 0.01f);
+}
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuOnTheNoisyFogBox)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+    expectSameImage(renderOnBothDevices("over \"World\" {\n"
+                                        "    over \"Fog\" {\n"
+                                        "        float primvars:natron:fog:noiseAmplitude = 1\n"
+                                        "    }\n"
+                                        "}\n",
+                                        kFogBoxScene),
+                    "noisy fog box");
+}
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuOnTheSpotShaft)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    const DeviceImages images = renderOnBothDevices(kSpotShaft, kFogBoxScene);
+
+    expectSameImage(images, "spot shaft");
+    ASSERT_FALSE(images.gpu.empty());
+
+    const GfVec4f shaft = images.gpu[kCamMiddleY * kCamSize + kCamLeftX];
+    const GfVec4f shadow = images.gpu[kCamMiddleY * kCamSize + kCamRightX];
+
+    EXPECT_GT(shaft[0], 0.01f);
+    EXPECT_LT(shadow[0], 0.1f * shaft[0]) << "shaft " << shaft[0];
+}
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuUnderADomeAndASun)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+    expectSameImage(renderOnBothDevices(kDomeAndSun), "dome and sun");
+}
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuInWhatTheMaterialControlsChange)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+    expectDoubledDensitySquaresTheTransmittance(kUtilityDeviceGpu);
+    expectColourChangesTheScatteredColourOnly(kUtilityDeviceGpu);
+    expectEmissionLightsAnUnlitScene(kUtilityDeviceGpu);
+}
+#endif // NATRON_HAVE_GPU

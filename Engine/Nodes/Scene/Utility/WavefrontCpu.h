@@ -35,6 +35,7 @@
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeGrid.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeMarch.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeSources.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
 NATRON_NAMESPACE_ENTER
@@ -65,12 +66,7 @@ private:
                        const std::atomic<bool>& stop,
                        int threads);
 
-    UtilityVolumeGridMap _volumeGrids;
-    std::uint64_t _volumeGridsVersion = 0;
-    bool _volumeGridsRead = false;
-    std::vector<UtilityVolumeSource> _volumeSources;
-    // The shade tables' lights, those that move with the camera marked as casting no shadows.
-    std::vector<KernelLightRecord> _volumeLights;
+    UtilityVolumeFrameSources _volumes;
 };
 
 NATRON_NAMESPACE_EXIT

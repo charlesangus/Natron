@@ -798,12 +798,12 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
     const bool drawsPoints = UtilityScene::hasPoints(snapshot);
     TileVolumes volumes;
 
-    volumes.sources = &_volumeSources;
-    volumes.lights.lights = _volumeLights.data();
-    volumes.lights.count = _volumeLights.size();
+    volumes.sources = &_volumes.sources;
+    volumes.lights.lights = _volumes.lights.data();
+    volumes.lights.count = _volumes.lights.size();
     volumes.lights.data = _shadeTables.buffers().lightData;
     volumes.lights.dataCount = _shadeTables.buffers().lightDataCount;
-    if (_shadeTables.domeMeanRadiance().size() == 3 * _volumeLights.size()) {
+    if (_shadeTables.domeMeanRadiance().size() == 3 * _volumes.lights.size()) {
         volumes.lights.domeMeanRadiance = _shadeTables.domeMeanRadiance().data();
     }
 
@@ -821,216 +821,12 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
     return !stop.load();
 }
 
-namespace {
-// The material the volume is drawn with: the natronVolume one bound to it, else the one the viewer binds it to.
-UtilityVolumeMaterialDesc
-volumeMaterialOf(const UtilityScene::Snapshot& snapshot,
-                 const UtilityScene::Volume& volume)
-{
-    if (!volume.materialId.IsEmpty()) {
-        const auto material = snapshot.materials.find(volume.materialId);
-
-        if ((material != snapshot.materials.end()) && material->second && material->second->volume) {
-            return *material->second->volume;
-        }
-    }
-
-    std::vector<UtilityVolumeFieldInfo> fields;
-
-    fields.reserve(volume.fields.size());
-    for (const UtilityScene::VolumeField& binding : volume.fields) {
-        UtilityVolumeFieldInfo info;
-        const auto field = snapshot.fields.find(binding.fieldId);
-
-        info.name = binding.name;
-        if (field != snapshot.fields.end()) {
-            info.dataType = field->second.fieldDataType;
-        }
-        fields.push_back(info);
-    }
-
-    UtilityVolumeMaterialDesc desc = utilityVolumeDefaultMaterial(fields);
-
-    // A fog box binds no fields, so the default finds no density field and would scale the box's own density to
-    // nothing; that density is what the unbound default's density of 1 stands for.
-    if (volume.fog.present) {
-        desc.density = 1.f;
-    }
-
-    return desc;
-}
-} // anon namespace
-
 bool
 WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
                             const std::atomic<bool>& stop,
                             int threads)
 {
-    const utilityProfile::Scope timed(utilityProfile::Stage::VolumeGrids);
-
-    _volumeSources.clear();
-    _volumeLights.clear();
-    if (snapshot.volumeInstances.empty()) {
-        _volumeGrids.clear();
-        _volumeGridsRead = false;
-        if (snapshot.volumeShadows) {
-            snapshot.volumeShadows->retainOnly(std::set<UtilityVolumeShadowCache::Key>());
-        }
-
-        return true;
-    }
-    if (!snapshot.volumeGrids) {
-        _volumeGrids.clear();
-        _volumeGridsRead = false;
-    } else if (!_volumeGridsRead || _volumeGridsVersion != snapshot.version) {
-        // A pass after the first reads nothing new, and the pool asks the files on disk only when the scene changed.
-        // A fog box's density comes from its primvars, so its material's field readers name nothing to read.
-        _volumeGridsRead = false;
-        const UtilityVolumeGridPool::BindingFilter read = [&snapshot](const UtilityScene::Volume& volume, const TfToken& binding) {
-            return !volume.fog.present && volumeMaterialOf(snapshot, volume).reads(binding);
-        };
-
-        if (!snapshot.volumeGrids->prepare(snapshot, 0, &stop, &_volumeGrids, read)) {
-            return false;
-        }
-        _volumeGridsRead = true;
-        _volumeGridsVersion = snapshot.version;
-    }
-
-    const KernelShadeBuffers tables = _shadeTables.buffers();
-    std::vector<std::pair<TfToken, bool>> lightLinks;
-    std::vector<std::string> lightNames;
-
-    _volumeLights.assign(tables.lights, tables.lights + tables.lightCount);
-    for (const auto& entry : snapshot.lights) {
-        if (entry.second) {
-            lightLinks.push_back(std::make_pair(entry.second->lightLink, entry.second->cameraSpace));
-            lightNames.push_back(entry.first.GetString());
-        }
-    }
-    if (lightLinks.size() != _volumeLights.size()) {
-        lightLinks.assign(_volumeLights.size(), std::make_pair(TfToken(), false));
-        lightNames.clear();
-        for (std::size_t l = 0; l < _volumeLights.size(); ++l) {
-            lightNames.push_back("#" + std::to_string(l));
-        }
-    }
-
-    const UtilityVolumeParallelFor parallel = [threads](int count, const std::function<void(int)>& body) {
-        parallelForOnGlobalPool(count, threads, body);
-    };
-    std::set<UtilityVolumeShadowCache::Key> shadowKeys;
-    for (std::size_t l = 0; l < _volumeLights.size(); ++l) {
-        if (lightLinks[l].second) {
-            _volumeLights[l].kind[1] &= ~kKernelLightCastsShadows;
-        }
-    }
-    for (const UtilityScene::VolumeInstance& instance : snapshot.volumeInstances) {
-        if (stop.load(std::memory_order_relaxed)) {
-            return false;
-        }
-
-        const auto volume = snapshot.volumes.find(instance.volume);
-
-        if (volume == snapshot.volumes.end()) {
-            continue;
-        }
-
-        const UtilityVolumeMaterialDesc material = volumeMaterialOf(snapshot, volume->second);
-        const UtilityScene::VolumeFog& fog = volume->second.fog;
-        UtilityVolumeSource source;
-
-        source.shading.density = std::max(0.f, material.density);
-        for (int c = 0; c < 3; ++c) {
-            source.shading.albedo[c] = std::max(0.f, material.color[c]);
-        }
-        if (fog.present) {
-            const GfRange3d& extent = volume->second.extent;
-
-            if (extent.IsEmpty()) {
-                continue;
-            }
-
-            const float boxMin[3] = { static_cast<float>(extent.GetMin()[0]), static_cast<float>(extent.GetMin()[1]), static_cast<float>(extent.GetMin()[2]) };
-            const float boxMax[3] = { static_cast<float>(extent.GetMax()[0]), static_cast<float>(extent.GetMax()[1]), static_cast<float>(extent.GetMax()[2]) };
-            UtilityVolumeNoise noise;
-
-            noise.amplitude = fog.noiseAmplitude;
-            noise.frequency = fog.noiseFrequency;
-            noise.octaves = fog.noiseOctaves;
-            for (int c = 0; c < 3; ++c) {
-                noise.offset[c] = fog.noiseOffset[c];
-            }
-            // The box's only field is its density, so whatever field the material's emission reads is that.
-            for (int c = 0; c < 3; ++c) {
-                source.shading.emission[c] = material.emits() ? material.emissionStrength * std::max(0.f, material.emissionColor[c]) : 0.f;
-            }
-            if (!utilityVolumeFogSource(boxMin, boxMax, fog.density, noise, fog.stepSize, kFogBoxAutoStepDivisions, instance.transform.data(), &source)) {
-                continue;
-            }
-        } else {
-            const auto grids = _volumeGrids.find(instance.volume);
-
-            if (grids == _volumeGrids.end() || !grids->second) {
-                continue;
-            }
-
-            const UtilityVolumeGridConstPtr density = material.densityField.IsEmpty() ? UtilityVolumeGridConstPtr() : grids->second->find(material.densityField);
-            const UtilityVolumeGridConstPtr emission = material.emits() ? grids->second->find(material.emissionField) : UtilityVolumeGridConstPtr();
-
-            for (int c = 0; c < 3; ++c) {
-                source.shading.emission[c] = emission ? material.emissionStrength * std::max(0.f, material.emissionColor[c]) : 0.f;
-            }
-            if (density) {
-                if (!utilityVolumeGridSource(density->nano, instance.transform.data(), &source)) {
-                    continue;
-                }
-                // Without its grid the emission would be read as a constant over the whole volume.
-                if (emission && !utilityVolumeAddEmissionGrid(emission->nano, instance.transform.data(), &source)) {
-                    std::fill(std::begin(source.shading.emission), std::end(source.shading.emission), 0.f);
-                }
-            } else if (!emission || !utilityVolumeEmissionSource(emission->nano, instance.transform.data(), &source)) {
-                continue;
-            }
-        }
-
-        const TfTokenVector& categories = volume->second.categories;
-        const auto inCategory = [&](const TfToken& category) {
-            return category.IsEmpty() || std::find(categories.begin(), categories.end(), category) != categories.end()
-                || std::find(instance.categories.begin(), instance.categories.end(), category) != instance.categories.end();
-        };
-
-        source.lit.resize(lightLinks.size());
-        for (std::size_t l = 0; l < lightLinks.size(); ++l) {
-            source.lit[l] = inCategory(lightLinks[l].first) ? 1u : 0u;
-        }
-        if ((source.grid || utilityVolumeIsNoisyBox(source)) && snapshot.volumeShadows) {
-            source.shadows.resize(_volumeLights.size());
-            for (std::size_t l = 0; l < _volumeLights.size(); ++l) {
-                const KernelLightRecord& light = _volumeLights[l];
-
-                if (!source.lit[l] || light.kind[0] == static_cast<std::uint32_t>(UtilityLightDesc::eTypeDome) || (light.kind[1] & kKernelLightCastsShadows) == 0) {
-                    continue;
-                }
-
-                UtilityVolumeShadowCache::Key key;
-
-                key.volume = instance.volume;
-                key.instance = instance.instanceIndex;
-                key.light = lightNames[l];
-                shadowKeys.insert(key);
-                if (!snapshot.volumeShadows->acquire(key, source, light, parallel, &stop, &source.shadows[l])) {
-                    return false;
-                }
-            }
-        }
-        _volumeSources.push_back(std::move(source));
-    }
-    if (snapshot.volumeShadows) {
-        snapshot.volumeShadows->retainOnly(shadowKeys);
-    }
-
-    return true;
+    return utilityVolumeUpdateSources(snapshot, _shadeTables.buffers(), stop, threads, &_volumes);
 }
 
 NATRON_NAMESPACE_EXIT

@@ -53,6 +53,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Geo/NanoVdbUpload.h"
 #include "Engine/Gpu/GpuBuffer.h"
 #include "Engine/Gpu/GpuBufferPool.h"
 #include "Engine/Gpu/GpuKernel.h"
@@ -66,6 +67,9 @@
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeMarch.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeShadow.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeSources.h"
 
 #include "utility_deep_bins_spirv.h"
 #include "utility_point_pixels_spirv.h"
@@ -77,6 +81,8 @@
 #include "utility_shade_lights_spirv.h"
 #include "utility_shade_surface_spirv.h"
 #include "utility_texture_mip_spirv.h"
+#include "utility_volume_composite_spirv.h"
+#include "utility_volume_march_spirv.h"
 
 #endif // NATRON_HAVE_GPU
 
@@ -179,6 +185,15 @@ const std::uint64_t kMinBatchRays = std::min<std::uint64_t>(kUtilityMaxDispatchR
 // Lights sampled per shading pass. A full batch of rays then needs a few tens of megabytes of shadow
 // rays per light, and more lights take more passes over the same hits rather than more memory.
 const std::uint32_t kLightBatch = 4;
+// The shadow rays a camera ray queues per march dispatch, and the dispatches recorded per read of whether any ray goes
+// on where the device gates work on a flag. More slots take fewer dispatches for the memory of their shadow rays.
+const std::uint32_t kVolumeShadowSlots = 8;
+const std::uint32_t kVolumeRoundsPerRead = 8;
+// Samples a camera ray takes per march dispatch, so that a long march through dense fog is many short dispatches,
+// each a point at which the frame can stop.
+const std::uint32_t kVolumeSamplesPerDispatch = 256;
+// Below this transmittance a camera ray stops marching, as UtilityVolumeMarchParams::cutoff has it.
+const float kVolumeCutoff = UtilityVolumeMarchParams().cutoff;
 // The work, in kernel threads, one submission records beyond its first dispatch until the executor has timed
 // its device: a stop that lands while the device runs it returns at once, but leaves the device busy with it.
 // A batch of kMinBatchRays with one light batch and no holes takes one submission.
@@ -304,6 +319,182 @@ textureMipDesc()
     return gpu::GpuKernelDesc {
         utility_texture_mip_spirv, utility_texture_mip_spirv_words, utility_texture_mip_entry, utility_texture_mip_storage_buffers, utility_texture_mip_push_bytes, { utility_texture_mip_group_size[0], utility_texture_mip_group_size[1], utility_texture_mip_group_size[2] }
     };
+}
+
+gpu::GpuKernelDesc
+volumeMarchDesc()
+{
+    return gpu::GpuKernelDesc {
+        utility_volume_march_spirv, utility_volume_march_spirv_words, utility_volume_march_entry, utility_volume_march_storage_buffers, utility_volume_march_push_bytes, { utility_volume_march_group_size[0], utility_volume_march_group_size[1], utility_volume_march_group_size[2] }
+    };
+}
+
+gpu::GpuKernelDesc
+volumeCompositeDesc()
+{
+    return gpu::GpuKernelDesc {
+        utility_volume_composite_spirv, utility_volume_composite_spirv_words, utility_volume_composite_entry, utility_volume_composite_storage_buffers, utility_volume_composite_push_bytes, { utility_volume_composite_group_size[0], utility_volume_composite_group_size[1], utility_volume_composite_group_size[2] }
+    };
+}
+
+// The words of Kernels/Volume.slang's tables.
+const std::uint32_t kVolumeSourceRows = 12;
+const std::uint32_t kVolumeNoGrid = 0xffffffffu;
+const std::uint32_t kVolumeUnlit = 0xffffffffu;
+const std::uint32_t kVolumeNoShadowGrid = 0x7fffffffu;
+const std::uint32_t kVolumeStepInWorld = 1u;
+const std::uint32_t kVolumeNoisy = 2u;
+const std::uint32_t kVolumeEmits = 4u;
+const std::uint32_t kVolumeEmissionFollowsDensity = 8u;
+const std::uint32_t kVolumeAbsent = 16u;
+const std::uint32_t kVolumeOctavesShift = 8u;
+// kLightDome in Kernels/UtilityTypes.slang.
+const std::uint32_t kVolumeLightDome = 5;
+// NanoVDB's alignment, at which nanovdbgrid.slang reads a grid.
+const std::size_t kVolumeGridAlignment = 32;
+
+std::uint32_t
+floatBits(float value)
+{
+    std::uint32_t bits;
+
+    std::memcpy(&bits, &value, sizeof(bits));
+
+    return bits;
+}
+
+/**
+ * @brief The frame's volume sources as Kernels/Volume.slang reads them: per source its rows, words and, per light,
+ * whether the light reaches it and through which shadow grid; the float grids, each once, at the byte offsets
+ * gridOffsets gives; and the shadow grids, each once, their values one after the other.
+ **/
+struct VolumeTables {
+    std::vector<float> rows;
+    std::vector<std::uint32_t> words;
+    std::vector<std::uint32_t> lit;
+    std::vector<std::shared_ptr<const NanoVdbGrid>> grids;
+    std::vector<std::uint64_t> gridOffsets;
+    std::uint64_t gridBytes = 0;
+    std::vector<std::shared_ptr<const UtilityVolumeShadowGrid>> shadows;
+    std::vector<std::uint32_t> shadowHeaders;
+    std::uint64_t shadowValues = 0;
+};
+
+VolumeTables
+packVolumeTables(const UtilityVolumeFrameSources& frame,
+                 const std::vector<float>& domeMeanRadiance)
+{
+    VolumeTables out;
+    const std::size_t lightCount = frame.lights.size();
+    const bool domes = domeMeanRadiance.size() == 3 * lightCount;
+    std::map<const NanoVdbGrid*, std::uint32_t> gridIndex;
+    std::map<const UtilityVolumeShadowGrid*, std::uint32_t> shadowIndex;
+    const auto gridOf = [&](const std::shared_ptr<const NanoVdbGrid>& grid) -> std::uint32_t {
+        const auto found = gridIndex.find(grid.get());
+
+        if (found != gridIndex.end()) {
+            return found->second;
+        }
+
+        const std::uint32_t index = static_cast<std::uint32_t>(out.grids.size());
+
+        out.gridBytes = (out.gridBytes + kVolumeGridAlignment - 1) / kVolumeGridAlignment * kVolumeGridAlignment;
+        out.grids.push_back(grid);
+        out.gridOffsets.push_back(out.gridBytes);
+        out.gridBytes += grid->byteSize();
+        gridIndex.emplace(grid.get(), index);
+
+        return index;
+    };
+    const auto shadowOf = [&](const std::shared_ptr<const UtilityVolumeShadowGrid>& shadow) -> std::uint32_t {
+        const auto found = shadowIndex.find(shadow.get());
+
+        if (found != shadowIndex.end()) {
+            return found->second;
+        }
+
+        const std::uint32_t index = static_cast<std::uint32_t>(out.shadows.size());
+        const std::uint64_t nodes = std::uint64_t(shadow->resolution[0]) * shadow->resolution[1] * shadow->resolution[2];
+        // utilityVolumeShadowAt() lets everything through a grid whose values do not fill its nodes.
+        const bool whole = nodes == shadow->values.size();
+
+        out.shadows.push_back(shadow);
+        out.shadowHeaders.insert(out.shadowHeaders.end(), { floatBits(shadow->boundsMin[0]), floatBits(shadow->boundsMin[1]), floatBits(shadow->boundsMin[2]), static_cast<std::uint32_t>(out.shadowValues), floatBits(shadow->boundsMax[0]), floatBits(shadow->boundsMax[1]), floatBits(shadow->boundsMax[2]), 0u, whole ? shadow->resolution[0] : 0u, whole ? shadow->resolution[1] : 0u, whole ? shadow->resolution[2] : 0u, 0u });
+        out.shadowValues += shadow->values.size();
+        shadowIndex.emplace(shadow.get(), index);
+
+        return index;
+    };
+
+    for (const UtilityVolumeSource& source : frame.sources) {
+        std::uint32_t flags = 0;
+        std::uint32_t density = kVolumeNoGrid;
+        std::uint32_t emission = kVolumeNoGrid;
+        std::uint32_t ambientShadow = kVolumeNoGrid;
+        bool emits = source.shading.emission[0] > 0.f || source.shading.emission[1] > 0.f || source.shading.emission[2] > 0.f;
+
+        if (source.grid) {
+            if (utilityVolumeIsFloatGrid(*source.grid)) {
+                density = gridOf(source.grid);
+            } else {
+                flags |= kVolumeAbsent;
+            }
+        }
+        if (source.emissionGrid && emits) {
+            if (utilityVolumeIsFloatGrid(*source.emissionGrid)) {
+                emission = gridOf(source.emissionGrid);
+            } else {
+                emits = false;
+            }
+        }
+        flags |= source.stepInWorld ? kVolumeStepInWorld : 0u;
+        flags |= utilityVolumeIsNoisyBox(source) ? kVolumeNoisy : 0u;
+        flags |= emits ? kVolumeEmits : 0u;
+        flags |= source.emissionFollowsDensity ? kVolumeEmissionFollowsDensity : 0u;
+        flags |= static_cast<std::uint32_t>(std::clamp(source.noise.octaves, 0, 255)) << kVolumeOctavesShift;
+
+        const auto reaches = [&source](std::size_t l) { return source.lit.empty() || (l < source.lit.size() && source.lit[l]); };
+        float ambient[3] = { 0.f, 0.f, 0.f };
+
+        for (std::size_t l = 0; domes && l < lightCount; ++l) {
+            if (frame.lights[l].kind[0] != kVolumeLightDome || !reaches(l)) {
+                continue;
+            }
+            for (int c = 0; c < 3; ++c) {
+                ambient[c] = ambient[c] + domeMeanRadiance[3 * l + c];
+            }
+        }
+        for (const std::shared_ptr<const UtilityVolumeShadowGrid>& shadow : source.shadows) {
+            if (shadow) {
+                ambientShadow = shadowOf(shadow);
+                break;
+            }
+        }
+        for (std::size_t l = 0; l < lightCount; ++l) {
+            if (!reaches(l)) {
+                out.lit.push_back(kVolumeUnlit);
+            } else if (l < source.shadows.size() && source.shadows[l]) {
+                out.lit.push_back(shadowOf(source.shadows[l]));
+            } else {
+                out.lit.push_back(kVolumeNoShadowGrid);
+            }
+        }
+
+        const auto affine = [&out](const double m[3][4]) {
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 4; ++c) {
+                    out.rows.push_back(static_cast<float>(m[r][c]));
+                }
+            }
+        };
+
+        affine(source.worldToLocal);
+        affine(source.localToEmission);
+        out.rows.insert(out.rows.end(), { source.boundsMin[0], source.boundsMin[1], source.boundsMin[2], source.stepUnit, source.boundsMax[0], source.boundsMax[1], source.boundsMax[2], source.uniformDensity, source.shading.albedo[0], source.shading.albedo[1], source.shading.albedo[2], source.shading.density, source.shading.emission[0], source.shading.emission[1], source.shading.emission[2], source.noise.amplitude, source.noise.offset[0], source.noise.offset[1], source.noise.offset[2], source.noise.frequency, ambient[0], ambient[1], ambient[2], 0.f });
+        out.words.insert(out.words.end(), { density == kVolumeNoGrid ? kVolumeNoGrid : static_cast<std::uint32_t>(out.gridOffsets[density]), emission == kVolumeNoGrid ? kVolumeNoGrid : static_cast<std::uint32_t>(out.gridOffsets[emission]), flags, ambientShadow });
+    }
+
+    return out;
 }
 
 // TextureMipParams in TextureMip.slang mirrors this.
@@ -972,6 +1163,10 @@ struct WavefrontGpu::Implementation {
     bool uploadTables(std::uint64_t version,
                       bool raster,
                       const std::atomic<bool>& stop);
+    // Reads the snapshot's volume sources and brings the device's tables up to them.
+    bool uploadVolumes(const UtilityScene::Snapshot& snapshot,
+                       int threads,
+                       const std::atomic<bool>& stop);
     bool uploadChunked(const void* data,
                        std::size_t bytes,
                        const char* what,
@@ -1005,6 +1200,13 @@ struct WavefrontGpu::Implementation {
     bool uploadCameraSteps(const std::vector<float>& steps);
     bool uploadPointPixels(const WavefrontPointPixelsConstPtr& bins);
     // Whether a frame sums additive points into a plane of their own.
+    // Whether a batch marches its camera rays through the prepared frame's volumes, as WavefrontCpu does.
+    bool marchesVolumes(const WavefrontFrame& frame,
+                        const WavefrontDeepBins* deep,
+                        const WavefrontAovs& wanted) const
+    {
+        return volumeSourceCount > 0 && frame.mapping != WavefrontMapping::UvUnwrap && !deep && wanted.has(UtilityAov::Color);
+    }
     bool sumsPoints(const WavefrontFrame& frame,
                     const WavefrontDeepBins* deep,
                     const WavefrontAovs& wanted) const
@@ -1176,6 +1378,9 @@ struct WavefrontGpu::Implementation {
     std::shared_ptr<gpu::GpuKernel> pointPixelsKernel;
     std::shared_ptr<gpu::GpuKernel> deepBinsKernel;
     std::shared_ptr<gpu::GpuKernel> textureMipKernel;
+    // Null when the device could not make them, which leaves a frame with volumes to the CPU.
+    std::shared_ptr<gpu::GpuKernel> volumeMarchKernel;
+    std::shared_ptr<gpu::GpuKernel> volumeCompositeKernel;
     // Null when the device cannot draw visibility buffers.
     std::shared_ptr<gpu::GpuKernel> rasterHitsKernel;
     // Null with rasterHitsKernel, or when the device could not make it, which leaves every frame unfused.
@@ -1252,6 +1457,21 @@ struct WavefrontGpu::Implementation {
     WavefrontPointShape pointShape = WavefrontPointShape::Disc;
     WavefrontPointBlend pointBlend = WavefrontPointBlend::Opaque;
     bool scenePoints = false;
+    // The prepared frame's volume sources, and the tables Kernels/Volume.slang reads of them, kept while they hold
+    // the same grids and values. Every buffer is made, if only of a few bytes, for the march binds them all.
+    UtilityVolumeFrameSources volumes;
+    std::uint32_t volumeSourceCount = 0;
+    std::uint32_t volumeLightCount = 0;
+    std::vector<std::shared_ptr<const NanoVdbGrid>> volumeGridsHeld;
+    std::vector<std::shared_ptr<const UtilityVolumeShadowGrid>> volumeShadowsHeld;
+    std::uint64_t volumeTablesKey = 0;
+    gpu::GpuBufferHandle volumeGrids;
+    gpu::GpuBufferHandle volumeShadowValues;
+    gpu::GpuBufferHandle volumeRows;
+    gpu::GpuBufferHandle volumeWords;
+    gpu::GpuBufferHandle volumeLit;
+    gpu::GpuBufferHandle volumeShadowHeaders;
+    gpu::GpuBufferHandle volumeLights;
     // The kernel threads a submission holds, learned from how long the frames' submissions take on this device.
     std::uint64_t submitWork = kMaxSubmitWork;
     // The device nanoseconds a kernel thread of a pass left running takes, by mode (Ray, Raster); 0 until timed.
@@ -1409,6 +1629,150 @@ WavefrontGpu::Implementation::uploadChunked(const void* data,
         return false;
     }
     out = std::move(buffer);
+
+    return true;
+}
+
+bool
+WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapshot,
+                                            int threads,
+                                            const std::atomic<bool>& stop)
+{
+    volumeSourceCount = 0;
+    volumeLightCount = 0;
+    if (!utilityVolumeUpdateSources(snapshot, shadeTables.buffers(), stop, threads, &volumes)) {
+        if (stop.load(std::memory_order_relaxed)) {
+            return stopped();
+        }
+        outcome = Outcome { Status::Failed, "WavefrontGpu could not read the scene's volume grids" };
+
+        return false;
+    }
+    if (volumes.sources.empty()) {
+        return true;
+    }
+    if (!volumeMarchKernel || !volumeCompositeKernel) {
+        outcome = Outcome { Status::Unsupported, "WavefrontGpu could not create its volume kernels" };
+
+        return false;
+    }
+
+    VolumeTables packed = packVolumeTables(volumes, shadeTables.domeMeanRadiance());
+    const std::uint64_t range = device.info().maxStorageBufferRange;
+    const std::uint64_t scratchLimit = gpu::GpuRecordContext::maxScratchBytesFor(range);
+    const std::uint64_t bindLimit = scratchLimit ? scratchLimit : range;
+    const std::uint64_t gridBudget = utilityVolumeGridBudget(pool.budget());
+
+    if (packed.gridBytes > gridBudget) {
+        outcome = Outcome { Status::OverStorageRange, "WavefrontGpu: the " + std::to_string(packed.gridBytes) + " bytes of volume grids exceed the " + std::to_string(gridBudget) + " bytes the GPU can hold of them" };
+
+        return false;
+    }
+
+    const std::pair<std::uint64_t, const char*> bound[] = {
+        { packed.gridBytes, "volume grids" },
+        { packed.shadowValues * sizeof(float), "volume shadow grids" },
+        { packed.rows.size() * sizeof(float), "volume sources" },
+        { packed.lit.size() * sizeof(std::uint32_t), "volume lights" },
+    };
+
+    for (const std::pair<std::uint64_t, const char*>& table : bound) {
+        if (table.first > bindLimit) {
+            outcome = Outcome { Status::OverStorageRange, "WavefrontGpu: the " + std::to_string(table.first) + " bytes of " + table.second + " exceed the GPU's " + std::to_string(range) + "-byte storage buffer range" };
+
+            return false;
+        }
+    }
+
+    const bool gridsKept = volumeGrids && packed.grids == volumeGridsHeld;
+    const bool shadowsKept = volumeShadowValues && packed.shadows == volumeShadowsHeld;
+    std::uint64_t key = contentKey(packed.rows.data(), packed.rows.size() * sizeof(float));
+
+    const std::array<std::pair<const void*, std::size_t>, 4> keyed = {
+        std::make_pair(static_cast<const void*>(packed.words.data()), packed.words.size() * sizeof(std::uint32_t)),
+        std::make_pair(static_cast<const void*>(packed.lit.data()), packed.lit.size() * sizeof(std::uint32_t)),
+        std::make_pair(static_cast<const void*>(packed.shadowHeaders.data()), packed.shadowHeaders.size() * sizeof(std::uint32_t)),
+        std::make_pair(static_cast<const void*>(volumes.lights.data()), volumes.lights.size() * sizeof(KernelLightRecord)),
+    };
+
+    for (const std::pair<const void*, std::size_t>& table : keyed) {
+        key = key * 0x100000001B3ULL ^ contentKey(table.first, table.second);
+    }
+
+    const bool tablesKept = volumeRows && key == volumeTablesKey;
+
+    if (!gridsKept || !shadowsKept || !tablesKept) {
+        if (!settlePasses()) {
+            return false;
+        }
+    }
+    if (!gridsKept) {
+        std::vector<HostPiece> pieces;
+        gpu::GpuBufferHandle buffer;
+
+        volumeGrids = gpu::GpuBufferHandle();
+        volumeGridsHeld.clear();
+        for (std::size_t g = 0; g < packed.grids.size(); ++g) {
+            const std::span<const std::uint32_t> words = packed.grids[g]->words();
+
+            pieces.push_back(HostPiece { reinterpret_cast<const unsigned char*>(words.data()), words.size_bytes(), packed.gridOffsets[g] });
+        }
+        if (gpu::GpuStatus s = pool.acquire(std::max<VkDeviceSize>(packed.gridBytes, kMinTableBytes), buffer); !s) {
+            return fail("WavefrontGpu could not hold the " + std::to_string(packed.gridBytes) + " bytes of volume grids", s);
+        }
+        if (!streamPieces(pieces, buffer.buffer(), "volume grids", utilityProfile::Stage::Uploads, std::function<bool(gpu::GpuRecordContext&)>(), stop)) {
+            return false;
+        }
+        volumeGrids = std::move(buffer);
+        volumeGridsHeld = packed.grids;
+    }
+    if (!shadowsKept) {
+        std::vector<HostPiece> pieces;
+        gpu::GpuBufferHandle buffer;
+        VkDeviceSize offset = 0;
+
+        volumeShadowValues = gpu::GpuBufferHandle();
+        volumeShadowsHeld.clear();
+        for (const std::shared_ptr<const UtilityVolumeShadowGrid>& shadow : packed.shadows) {
+            pieces.push_back(HostPiece { reinterpret_cast<const unsigned char*>(shadow->values.data()), shadow->values.size() * sizeof(float), offset });
+            offset += shadow->values.size() * sizeof(float);
+        }
+        if (gpu::GpuStatus s = pool.acquire(std::max<VkDeviceSize>(offset, kMinTableBytes), buffer); !s) {
+            return fail("WavefrontGpu could not hold the " + std::to_string(offset) + " bytes of volume shadow grids", s);
+        }
+        if (!streamPieces(pieces, buffer.buffer(), "volume shadow grids", utilityProfile::Stage::Uploads, std::function<bool(gpu::GpuRecordContext&)>(), stop)) {
+            return false;
+        }
+        volumeShadowValues = std::move(buffer);
+        volumeShadowsHeld = packed.shadows;
+    }
+    if (!tablesKept) {
+        volumeTablesKey = 0;
+        if (packed.shadowHeaders.empty()) {
+            packed.shadowHeaders.assign(4, 0u);
+        }
+        if (packed.lit.empty()) {
+            packed.lit.assign(4, kVolumeUnlit);
+        }
+
+        std::vector<KernelLightRecord> lights = volumes.lights;
+
+        if (lights.empty()) {
+            lights.emplace_back();
+        }
+        if (!uploadChunked(packed.rows.data(), packed.rows.size() * sizeof(float), "volume sources", volumeRows, stop)
+            || !uploadChunked(packed.words.data(), packed.words.size() * sizeof(std::uint32_t), "volume source words", volumeWords, stop)
+            || !uploadChunked(packed.lit.data(), packed.lit.size() * sizeof(std::uint32_t), "volume lights", volumeLit, stop)
+            || !uploadChunked(packed.shadowHeaders.data(), packed.shadowHeaders.size() * sizeof(std::uint32_t), "volume shadow grids", volumeShadowHeaders, stop)
+            || !uploadChunked(lights.data(), lights.size() * sizeof(KernelLightRecord), "volume light records", volumeLights, stop)) {
+            volumeRows = gpu::GpuBufferHandle();
+
+            return false;
+        }
+        volumeTablesKey = key;
+    }
+    volumeSourceCount = static_cast<std::uint32_t>(volumes.sources.size());
+    volumeLightCount = static_cast<std::uint32_t>(volumes.lights.size());
 
     return true;
 }
@@ -2872,6 +3236,11 @@ WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame,
         bytes += (limit > 1 ? 2 : 1) * (kRayArrays * f + sizeof(KernelPathState)) + 2 * kHitArrays * f;
     }
     bytes += lights * (kRayArrays * f + 4 * f + 2 * sizeof(std::uint32_t) + lobes + (resolveShadows ? 2 * kHitArrays * f + resolve : 0));
+    if (marchesVolumes(frame, deep, aovs)) {
+        // The march's state, colour and cursors, the additive colour it goes into, and its own shadow rays.
+        bytes += 4 * sizeof(std::uint32_t) + 4 * f + volumeSourceCount * sizeof(std::uint32_t) + (sumsPoints(frame, deep, aovs) ? 0 : 4 * f);
+        bytes += kVolumeShadowSlots * (kRayArrays * f + 4 * f + 2 * sizeof(std::uint32_t) + (resolveShadows ? 2 * kHitArrays * f + resolve : 0));
+    }
 
     return bytes;
 }
@@ -3692,8 +4061,10 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     }
     passShadedFused = false;
     const bool sums = sumsPoints(frame, deepBins, wanted);
+    // The volumes' light goes into the additive colour, which the film composites over the surfaces they dim.
+    const bool marches = marchesVolumes(frame, deepBins, wanted);
 
-    if (!reserveReadback(count, aovs, sums && aovs.has(UtilityAov::Color))) {
+    if (!reserveReadback(count, aovs, (sums || marches) && aovs.has(UtilityAov::Color))) {
         return false;
     }
     rec.beginBatch();
@@ -3771,9 +4142,14 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     bool mergesPointPixels = false;
     gpu::GpuBuffer* additivePlane = nullptr;
 
-    if (sums) {
+    if (sums || marches) {
         if (gpu::GpuStatus s = rec.scratch(count * 4 * sizeof(float), additivePlane); !s) {
             return fail("WavefrontGpu could not hold the additive points of " + rayCount, s);
+        }
+    }
+    if (marches && !sums) {
+        if (gpu::GpuStatus s = rec.ctx().fillBuffer(*additivePlane, count * 4 * sizeof(float), 0u); !s) {
+            return fail("WavefrontGpu could not clear the additive colour of " + rayCount, s);
         }
     }
     if (!rec.reserve((tracesSpheres || drawsSums ? 3 : 2) * count)) {
@@ -4171,6 +4547,186 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         return true;
     };
 
+    // The volumes in front of the camera rays' hits, marched while the hits are still the camera's. Their light goes
+    // into volumeColor and, after the bounces, over the surfaces it dims.
+    gpu::GpuBuffer* volumeState = rays;
+    gpu::GpuBuffer* volumeColor = rays;
+
+    if (marches) {
+        const std::uint32_t shadowSlots = static_cast<std::uint32_t>(std::min<std::uint64_t>(kVolumeShadowSlots, std::max<std::uint64_t>(1, bindable / count)));
+        const std::size_t marchShadows = count * shadowSlots;
+        const std::string marchRayCount = std::to_string(marchShadows) + " volume shadow rays";
+        const std::uint32_t rounds = rec.gates() ? kVolumeRoundsPerRead : 1u;
+        gpu::GpuBuffer* cursors = nullptr;
+        gpu::GpuBuffer* marchRays = nullptr;
+        gpu::GpuBuffer* marchContributions = nullptr;
+        gpu::GpuBuffer* marchLights = nullptr;
+        gpu::GpuBuffer* marchBlocked = nullptr;
+        gpu::GpuBuffer* marchHitValues = rays;
+        gpu::GpuBuffer* marchHitIds = rays;
+        gpu::GpuBuffer* marchLive = nullptr;
+        ResolveScratch marchScratch;
+
+        if (gpu::GpuStatus s = rec.scratch(count * 4 * sizeof(std::uint32_t), volumeState); !s) {
+            return fail("WavefrontGpu could not hold the volume march of " + rayCount, s);
+        }
+        if (gpu::GpuStatus s = rec.scratch(count * 4 * sizeof(float), volumeColor); !s) {
+            return fail("WavefrontGpu could not hold the volume colour of " + rayCount, s);
+        }
+        if (gpu::GpuStatus s = rec.scratch(std::max<std::size_t>(count * volumeSourceCount * sizeof(std::uint32_t), kMinTableBytes), cursors); !s) {
+            return fail("WavefrontGpu could not hold the volume steps of " + rayCount, s);
+        }
+        if (gpu::GpuStatus s = rec.scratch(kRayArrays * marchShadows * sizeof(float), marchRays); !s) {
+            return fail("WavefrontGpu could not hold a batch of " + marchRayCount, s);
+        }
+        if (gpu::GpuStatus s = rec.scratch(marchShadows * 4 * sizeof(float), marchContributions); !s) {
+            return fail("WavefrontGpu could not hold the contributions of " + marchRayCount, s);
+        }
+        if (gpu::GpuStatus s = rec.scratch(marchShadows * sizeof(std::uint32_t), marchLights); !s) {
+            return fail("WavefrontGpu could not hold the lights of " + marchRayCount, s);
+        }
+        if (gpu::GpuStatus s = rec.scratch(marchShadows * sizeof(std::uint32_t), marchBlocked); !s) {
+            return fail("WavefrontGpu could not hold the occlusion of " + marchRayCount, s);
+        }
+        if (gpu::GpuStatus s = rec.scratch(std::max<std::size_t>(rounds * sizeof(std::uint32_t), kMinTableBytes), marchLive); !s) {
+            return fail("WavefrontGpu could not hold the live flags of the volume march", s);
+        }
+        if (resolveShadows) {
+            if (gpu::GpuStatus s = rec.scratch(kHitArrays * marchShadows * sizeof(float), marchHitValues); !s) {
+                return fail("WavefrontGpu could not hold the hits of " + marchRayCount, s);
+            }
+            if (gpu::GpuStatus s = rec.scratch(kHitArrays * marchShadows * sizeof(std::uint32_t), marchHitIds); !s) {
+                return fail("WavefrontGpu could not hold the hit ids of " + marchRayCount, s);
+            }
+            if (!reserveResolve(rec, marchShadows, frame.maxCutouts, marchScratch)) {
+                return false;
+            }
+        }
+        if (!reserveFlagReadback(std::max<std::size_t>(limit, 1))) {
+            return false;
+        }
+
+        KernelVolumeMarchParams marchParams {};
+
+        marchParams.count = static_cast<std::uint32_t>(count);
+        marchParams.sourceCount = volumeSourceCount;
+        marchParams.lightCount = volumeLightCount;
+        marchParams.shadowSlots = shadowSlots;
+        marchParams.maxSamples = kVolumeSamplesPerDispatch;
+        marchParams.seed = shadeParams.pixels[3];
+        marchParams.domeAmbient = frame.volumeDomeAmbient ? 1u : 0u;
+        marchParams.pixelX = static_cast<std::uint32_t>(rect.x);
+        marchParams.pixelY = static_cast<std::uint32_t>(rect.y);
+        marchParams.width = static_cast<std::uint32_t>(rect.width);
+        marchParams.stepRate = frame.volumeStepRate;
+        marchParams.cutoff = kVolumeCutoff;
+
+        const std::array<gpu::GpuBinding, 19> marchBindings = {
+            gpu::GpuBinding::storage(0, *rays),
+            gpu::GpuBinding::storage(1, *hitValues),
+            gpu::GpuBinding::storage(2, tables.addresses.buffer()),
+            gpu::GpuBinding::storage(3, tables.textureBindings.buffer()),
+            gpu::GpuBinding::storage(4, tables.images.buffer()),
+            gpu::GpuBinding::storage(5, volumeLights.buffer()),
+            gpu::GpuBinding::storage(6, volumeRows.buffer()),
+            gpu::GpuBinding::storage(7, volumeWords.buffer()),
+            gpu::GpuBinding::storage(8, volumeLit.buffer()),
+            gpu::GpuBinding::storage(9, volumeShadowHeaders.buffer()),
+            gpu::GpuBinding::storage(10, volumeShadowValues.buffer()),
+            gpu::GpuBinding::storage(11, volumeGrids.buffer()),
+            gpu::GpuBinding::storage(12, *volumeState),
+            gpu::GpuBinding::storage(13, *cursors),
+            gpu::GpuBinding::storage(14, *volumeColor),
+            gpu::GpuBinding::storage(15, *marchRays),
+            gpu::GpuBinding::storage(16, *marchContributions),
+            gpu::GpuBinding::storage(17, *marchLights),
+            gpu::GpuBinding::storage(18, *marchLive),
+        };
+        // With no AOVs and no light groups ShadeLights never reads its lobes or writes its AOVs, so any buffer binds them.
+        const std::array<gpu::GpuBinding, 5> marchLightsBindings = {
+            gpu::GpuBinding::storage(0, *volumeColor),
+            gpu::GpuBinding::storage(1, *marchContributions),
+            gpu::GpuBinding::storage(2, *marchBlocked),
+            gpu::GpuBinding::storage(3, *marchBlocked),
+            gpu::GpuBinding::storage(4, *marchBlocked),
+        };
+        const KernelShadeLightsParams marchLightsParams { static_cast<std::uint32_t>(count), shadowSlots, 0u, 0u, static_cast<std::uint32_t>(count), { 0u, 0u, 0u } };
+        const std::uint32_t marchShadowCount = static_cast<std::uint32_t>(marchShadows);
+        // One march dispatch, the occlusion of the shadow rays it queued, and the light they let through.
+        const auto marchRound = [&]() -> bool {
+            if (!rec.reserve(count)) {
+                return false;
+            }
+            if (gpu::GpuStatus s = rec.ctx().dispatchBindings(volumeMarchKernel, marchBindings, std::as_bytes(std::span(&marchParams, 1)), threads); !s) {
+                return fail("WavefrontGpu could not march the volumes", s);
+            }
+            rec.ctx().computeBarrier();
+            if (!rec.reserve(marchShadows)) {
+                return false;
+            }
+            shadowRaysTraced += marchShadows;
+            if (resolveShadows) {
+                KernelResolveParams shadowParams = resolveParams;
+
+                shadowParams.flags = kKernelResolveShadow | (shadowLinked ? kKernelResolveShadowLinked : 0u);
+                if (gpu::GpuStatus s = tracer.recordIntersect(rec.ctx(), *marchRays, marchShadowCount, *marchHitValues, *marchHitIds); !s) {
+                    return fail("WavefrontGpu could not trace volume shadow rays", s);
+                }
+                rec.ctx().computeBarrier();
+                if (!recordResolve(rec, marchScratch, shadowParams, marchShadows, frame.maxCutouts, *marchRays, *marchHitValues, *marchHitIds, *marchBlocked, *marchLights, *marchContributions)) {
+                    return false;
+                }
+            } else {
+                const gpu::GpuStatus traced = shadowLinked
+                    ? tracer.recordOccludedFiltered(rec.ctx(), *marchRays, marchShadowCount, *marchBlocked, *marchLights, tables.linkMasks.buffer(), 2 * linkWords, linkWords)
+                    : tracer.recordOccluded(rec.ctx(), *marchRays, marchShadowCount, *marchBlocked);
+
+                if (!traced) {
+                    return fail("WavefrontGpu could not trace volume shadow rays", traced);
+                }
+                rec.ctx().computeBarrier();
+            }
+            if (!rec.reserve(count)) {
+                return false;
+            }
+            if (gpu::GpuStatus s = rec.ctx().dispatchBindings(shadeLightsKernel, marchLightsBindings, std::as_bytes(std::span(&marchLightsParams, 1)), threads); !s) {
+                return fail("WavefrontGpu could not add the volumes' lights", s);
+            }
+            rec.ctx().computeBarrier();
+            marchParams.begin = 0u;
+
+            return true;
+        };
+
+        marchParams.begin = 1u;
+        for (;;) {
+            if (gpu::GpuStatus s = rec.ctx().fillBuffer(*marchLive, rounds * sizeof(std::uint32_t), 0u); !s) {
+                return fail("WavefrontGpu could not clear the live flags of the volume march", s);
+            }
+            for (std::uint32_t round = 0; round < rounds; ++round) {
+                marchParams.liveWord = round;
+                if (round > 0 && !rec.openGate(*marchLive, round - 1)) {
+                    return false;
+                }
+                if (!marchRound()) {
+                    return false;
+                }
+                if (round > 0 && !rec.closeGate()) {
+                    return false;
+                }
+            }
+
+            const std::uint32_t* live = nullptr;
+
+            if (!readFlags(rec, *marchLive, rounds - 1, 1, live)) {
+                return false;
+            }
+            if (live[0] == 0) {
+                break;
+            }
+        }
+    }
+
     {
         const utilityProfile::Scope timed(utilityProfile::Stage::Shade);
         const std::uint32_t shadeTimestamp = utilityProfile::enabled() ? takeTimestamp() : kNoTimestamp;
@@ -4252,6 +4808,23 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         ran = bounce;
     }
     timedBounces.reset();
+    if (marches) {
+        const KernelVolumeCompositeParams compositeParams { static_cast<std::uint32_t>(count), { 0u, 0u, 0u } };
+        const std::array<gpu::GpuBinding, 4> compositeBindings = {
+            gpu::GpuBinding::storage(0, *color),
+            gpu::GpuBinding::storage(1, *additivePlane),
+            gpu::GpuBinding::storage(2, *volumeColor),
+            gpu::GpuBinding::storage(3, *volumeState),
+        };
+
+        if (!rec.reserve(count)) {
+            return false;
+        }
+        if (gpu::GpuStatus s = rec.ctx().dispatchBindings(volumeCompositeKernel, compositeBindings, std::as_bytes(std::span(&compositeParams, 1)), threads); !s) {
+            return fail("WavefrontGpu could not lay the volumes over the surfaces", s);
+        }
+        rec.ctx().computeBarrier();
+    }
 
     const std::uint32_t filmTimestamp = (utilityProfile::enabled() && (deviceColor || deviceAovs)) ? takeTimestamp() : kNoTimestamp;
 
@@ -4521,6 +5094,12 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
         return;
     }
     imp.textureMipKernel = std::move(kernel);
+    if (imp.makeKernel(volumeMarchDesc(), kernel)) {
+        imp.volumeMarchKernel = std::move(kernel);
+        if (imp.makeKernel(volumeCompositeDesc(), kernel)) {
+            imp.volumeCompositeKernel = std::move(kernel);
+        }
+    }
     imp.shadeTables.setTexelsOnDevice(true);
     // Without it the executor still renders in Ray mode, and a frame in Raster mode fails.
     if (missingRasterSupport(imp.device.info()).empty() && imp.makeKernel(rasterHitsDesc(), kernel)) {
@@ -4690,9 +5269,12 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
     const bool spheres = frame.raster && imp.scenePoints && frame.pointShape == WavefrontPointShape::Sphere;
     const bool holedSpheres = spheres && frame.pointBlend == WavefrontPointBlend::Opaque && imp.shadeTables.hasHoles();
 
-    imp.untraced = frame.raster && frame.mapping == WavefrontMapping::Camera && unlit && !holedSpheres && !imp.alwaysTraceRaster;
+    // Volumes are marched from the camera rays' hits and cast their shadow rays whatever lights the surfaces.
+    const bool volumes = !snapshot.volumeInstances.empty() && frame.mapping != WavefrontMapping::UvUnwrap;
 
-    const bool traces = !frame.raster || spheres || (!imp.untraced && (imp.shadeTables.hasHoles() || imp.shadeTables.lightCount() > 0 || wavefrontBounceLimit(frame, throughSurfaces) > 0));
+    imp.untraced = frame.raster && frame.mapping == WavefrontMapping::Camera && unlit && !holedSpheres && !imp.alwaysTraceRaster && !volumes;
+
+    const bool traces = !frame.raster || spheres || volumes || (!imp.untraced && (imp.shadeTables.hasHoles() || imp.shadeTables.lightCount() > 0 || wavefrontBounceLimit(frame, throughSurfaces) > 0));
     bool updated = false;
 
     // Switching between a tracing and a raster-only update may rebuild what the passes left running read.
@@ -4742,6 +5324,11 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
         if (frame.pointPixels && !frame.raster && !imp.uploadPointPixels(frame.pointPixels)) {
             return false;
         }
+    }
+    if (!imp.uploadVolumes(snapshot, threads, stop)) {
+        imp.sceneFailed = imp.outcome.status != Tracer::Status::Stopped;
+
+        return false;
     }
     if (frame.raster && frame.mapping != WavefrontMapping::Camera) {
         imp.outcome = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu draws only the Camera projection in Raster mode" };

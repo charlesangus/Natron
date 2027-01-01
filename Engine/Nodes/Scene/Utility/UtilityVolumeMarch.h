@@ -153,6 +153,10 @@ bool utilityVolumeFogSource(const float boxMin[3],
 // Whether the source is a box whose density varies with its noise, so its transmittance needs a shadow grid.
 bool utilityVolumeIsNoisyBox(const UtilityVolumeSource& source);
 
+// Whether the march reads grid: a NanoVDB grid of floats. It skips a source whose density grid is not, and leaves
+// without emission one whose emission grid is not.
+bool utilityVolumeIsFloatGrid(const NanoVdbGrid& grid);
+
 // The density of the source's box at a local point, its noise included; the uniform density for a box without noise.
 float utilityVolumeBoxDensityAt(const UtilityVolumeSource& source,
                                 const double local[3]);

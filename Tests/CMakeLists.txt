@@ -506,6 +506,10 @@ if(NATRON_GPU)
     # -fp-mode precise keeps slangc from contracting a * b + c, which the C++ twin never fuses.
     slang_add_kernel(pyro_microsolver_test_add ${CMAKE_CURRENT_SOURCE_DIR}/Gpu/kernels/pyro_microsolver_test.slang ENTRY pyro_microsolver_test_add FLAGS -fp-mode precise)
     target_link_libraries(Tests PRIVATE pyro_microsolver_test_add)
+    # Scene/NatronUtilityVolume_Test registers this to hold the device's fog noise to the recorded values.
+    slang_add_kernel(utility_test_fog_noise ${CMAKE_CURRENT_SOURCE_DIR}/Gpu/kernels/fog_noise_probe.slang ENTRY utilityFogNoiseProbe
+                     FLAGS -fp-mode precise -I ${CMAKE_SOURCE_DIR}/Engine/Nodes/Scene/Utility/Kernels)
+    target_link_libraries(Tests PRIVATE utility_test_fog_noise)
 endif()
 # Compiler, build type and the flags that set optimisation and FMA contraction, so fast
 # (Release at -O1), release (RelWithDebInfo) and debug builds stamp distinct goldens.

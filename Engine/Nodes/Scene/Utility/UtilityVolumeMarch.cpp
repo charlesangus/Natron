@@ -998,6 +998,12 @@ utilityVolumeFogSource(const float boxMin[3],
 }
 
 bool
+utilityVolumeIsFloatGrid(const NanoVdbGrid& grid)
+{
+    return floatGridOf(grid) != nullptr;
+}
+
+bool
 utilityVolumeIsNoisyBox(const UtilityVolumeSource& source)
 {
     return !source.grid && source.noise.amplitude > 0.f && source.uniformDensity > 0.f;

@@ -18255,6 +18255,10 @@ refineReadoutOf(const SceneViewportRenderer::RefineStatus& refine)
     if (!refine.active) {
         return QString();
     }
+    // The delegate's words of its last pass outlast the render once it converged.
+    if (refine.converged && (refine.drawnSamples < 0)) {
+        return QString();
+    }
     const QString readout = refinementReadout(refine.drawnSamples, refine.maxSamples, refine.stopped, refine.delegateStatus, refine.memoryBytes);
     if (!readout.isEmpty()) {
         return readout;
@@ -26340,7 +26344,7 @@ SceneViewport::paintOverlay(QPainter& painter)
             setProperty("natronSceneRefineReadout", refineReadout);
         }
         // A cancel drops the engine, which ends the render's active state; the cancel still shows until an edit.
-        if (refine.active || refine.cancelled) {
+        if ((refine.active || refine.cancelled) && !refineReadout.isEmpty()) {
             hud += tr(" | %1").arg(refineReadout);
         }
         if (refine.active) {

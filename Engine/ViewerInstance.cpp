@@ -5677,6 +5677,12 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
         }
     }
 
+    ViewerInstancePrivate::RenderKey renderKey;
+    renderKey.set = true;
+    renderKey.hash = inArgs.activeInputHash;
+    renderKey.contextKey = inArgs.activeInputContextKey;
+    renderKey.time = inArgs.params->time;
+    renderKey.view = (int)inArgs.params->view;
     ///Check that we were not aborted already
     if (!isSequentialRender) {
         const bool timeMoved = inArgs.params->time != getTimeline()->currentFrame();
@@ -5694,18 +5700,13 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
         }
         // Esc ends a render until an edit. Without this a request made for the same render, as the viewer
         // redraws, resizes, or asks for a pass queued before the cancel, would start its session again.
-        ViewerInstancePrivate::RenderKey key;
-        key.set = true;
-        key.hash = inArgs.activeInputHash;
-        key.contextKey = inArgs.activeInputContextKey;
-        key.time = inArgs.params->time;
-        key.view = (int)inArgs.params->view;
-        if (_imp->heldByCancel(inArgs.params->textureIndex, key)) {
+        if (_imp->heldByCancel(inArgs.params->textureIndex, renderKey)) {
             renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
 
             return eViewerRenderRetCodeRedraw;
         }
     }
+    _imp->noteRenderStarted(inArgs.params->textureIndex, renderKey, inArgs.params->abortInfo->getRenderAge(), inArgs.forceRender);
 
     ///Notify the gui we're rendering.
     pending->renderingNotifier.reset(new EffectInstance::NotifyRenderingStarted_RAII(getNode().get()));
@@ -8007,6 +8008,26 @@ ViewerInstance::ViewerInstancePrivate::showRefinementOverlay(const UpdateViewerP
     if (source || !params.refining) {
         liveRenderAwaitingImage[index] = false;
     }
+    const bool finalImage = !params.refining || ((samples >= 0) && (targetSamples > 0) && (samples >= targetSamples));
+    U64 startedAge = 0;
+    const U64 startedSerial = renderStartSerial(index, &startedAge);
+    // An image of a request older than the newest to start rendering is not final for the render that one is of.
+    liveRenderFinalShown[index] = finalImage && params.abortInfo && (params.abortInfo->getRenderAge() >= startedAge);
+    liveRenderFinalSerial[index] = startedSerial;
+    // A frame a cancelled render still delivers must not take the cancel off the readout.
+    if (liveRenderFinalShown[index] && findUpstream(currentRefinementInput(index), [](const EffectInstancePtr& effect) {
+            const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+
+            return render && render->refinesInViewers() && render->viewerRendersCancelled();
+        })) {
+        liveRenderFinalShown[index] = false;
+    }
+    if (liveRenderFinalShown[index] && (!liveRenderStatus[index].empty() || (liveRenderMemory[index] >= 0))) {
+        liveRenderStatus[index].clear();
+        liveRenderMemory[index] = -1;
+        liveRenderSource[index].reset();
+        viewer->setRefinementStatus(index, std::string(), liveRenderPaused[index], -1);
+    }
     viewer->setRefinementOverlay(index, samples, targetSamples, paused);
 }
 
@@ -8028,6 +8049,9 @@ ViewerInstance::ViewerInstancePrivate::pollLiveRenderStatus()
         NodePtr sourceNode;
         bool paused = false;
         const NodePtr lastSource = liveRenderSource[i].lock();
+        if (liveRenderFinalShown[i] && (renderStartSerial(i) != liveRenderFinalSerial[i])) {
+            liveRenderFinalShown[i] = false;
+        }
         if (anyLive || !liveRenderStatus[i].empty() || refinementCounterShown[i]) {
             const EffectInstancePtr source = findUpstream(currentRefinementInput(i), [](const EffectInstancePtr& effect) {
                 const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
@@ -8037,7 +8061,11 @@ ViewerInstance::ViewerInstancePrivate::pollLiveRenderStatus()
             const USDRender* render = dynamic_cast<const USDRender*>(source.get());
             const std::optional<USDRender::LiveRenderStatus> live = render ? render->liveRenderStatus() : std::nullopt;
             paused = render && (render->refinementPaused() || instance->isViewerPaused(i));
-            if (live) {
+            if (live && (live->samples >= 0)) {
+                liveRenderFinalShown[i] = false;
+            }
+            // A request for the render of a final image runs no pass, whatever status its delegate publishes.
+            if (live && !liveRenderFinalShown[i]) {
                 status = live->status;
                 memory = live->memoryBytes;
                 sourceNode = source->getNode();
@@ -8051,7 +8079,7 @@ ViewerInstance::ViewerInstancePrivate::pollLiveRenderStatus()
             if (status.empty() && sameSource && render->viewerRendersCancelled() && (liveRenderAwaitingImage[i] || !liveRenderStatus[i].empty())) {
                 liveRenderAwaitingImage[i] = false;
                 status = QCoreApplication::translate("ViewerInstance", "Cancelled").toStdString();
-            } else if (status.empty() && sameSource && (liveRenderAwaitingImage[i] || paused)) {
+            } else if (status.empty() && sameSource && !liveRenderFinalShown[i] && (liveRenderAwaitingImage[i] || paused)) {
                 // One request ends before the next begins, and the viewer's Pause ends the request it holds: until
                 // the render shows an image, the status stays where the last request left it.
                 status = liveRenderStatus[i];

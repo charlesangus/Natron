@@ -638,6 +638,10 @@ public:
     // Main thread only: whether each texture's status is of a render that has shown no counted or final image yet,
     // which the gaps between its requests must not blank.
     bool liveRenderAwaitingImage[2] = { false, false };
+    // Main thread only: whether each texture shows a final image of the render renderStartSerial() gave
+    // liveRenderFinalSerial for. Until another render starts for it, no status of the delegate is written over it.
+    bool liveRenderFinalShown[2] = { false, false };
+    U64 liveRenderFinalSerial[2] = { 0, 0 };
     QTimer* liveRenderStatusTimer = nullptr;
     mutable QMutex adaptiveDraftMutex;
     AdaptiveDraft adaptiveDraft;
@@ -853,6 +857,36 @@ public:
         QMutexLocker k(&cancelledRenderMutex);
         cancelledRenderKey[0] = RenderKey();
         cancelledRenderKey[1] = RenderKey();
+    }
+
+    // Per texture, the render the newest request to start rendering is of, how many times that changed or a
+    // Refresh rendered it again, and the newest age a request started at. Protected by cancelledRenderMutex.
+    RenderKey startedRenderKey[2];
+    U64 startedRenderSerial[2] = { 0, 0 };
+    U64 startedRenderAge[2] = { 0, 0 };
+
+    // Any thread.
+    void noteRenderStarted(int textureIndex, const RenderKey& key, U64 age, bool forced)
+    {
+        if ((textureIndex < 0) || (textureIndex > 1)) {
+            return;
+        }
+        QMutexLocker k(&cancelledRenderMutex);
+        if (forced || !(startedRenderKey[textureIndex] == key)) {
+            startedRenderKey[textureIndex] = key;
+            ++startedRenderSerial[textureIndex];
+        }
+        startedRenderAge[textureIndex] = std::max(startedRenderAge[textureIndex], age);
+    }
+
+    U64 renderStartSerial(int textureIndex, U64* age = nullptr) const
+    {
+        QMutexLocker k(&cancelledRenderMutex);
+        if (age) {
+            *age = startedRenderAge[textureIndex];
+        }
+
+        return startedRenderSerial[textureIndex];
     }
     bool lastRequestSequential[2];
 

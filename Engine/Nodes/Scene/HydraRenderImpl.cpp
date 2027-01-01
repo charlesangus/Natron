@@ -3970,9 +3970,15 @@ RenderThread::renderEngine(const HydraRender::Request& request,
 
     EngineEntry& entry = _engines[request.owner];
     _engineCount = _engines.size();
+    // A frame that has shown no count yet is still starting, whichever request takes it further.
+    const auto startingUnlessCounted = [&entry](const std::string& kept) {
+        return (kept.empty() && (entry.partialSamples <= 0)) ? std::string(HydraRender::kLiveStatusStarting) : kept;
+    };
     // Shown through the reaper's wait and the engine's making, before the delegate says anything. A kept engine's
-    // last status stands until this request settles its own, so a pass that follows another never reads Starting.
-    LiveStatusScope live(request.owner, (entry.engine && !entry.trace.status.empty()) ? entry.trace.status : std::string(HydraRender::kLiveStatusStarting));
+    // unfinished frame keeps its last status; its finished frame shows none, as a request answered from its buffers
+    // runs no pass, and a status shown for it would outlast it in the 2D viewer.
+    const bool frameFinished = entry.rendered && !entry.partial;
+    LiveStatusScope live(request.owner, !entry.engine ? std::string(HydraRender::kLiveStatusStarting) : (frameFinished ? std::string() : startingUnlessCounted(entry.trace.status)));
     const bool rendererChanged = (entry.renderer != renderer);
     if (rendererChanged) {
         RenderDelegates::Delegate delegate;
@@ -4029,6 +4035,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool aovsChanged = (request.aovs != entry.aovs) || (request.builtInAovs != entry.builtInAovs);
     const bool rateChanged = entry.engine && cyclesRateMoved(renderer, entry.timeCodesPerSecond, entry.stage->getStage());
     const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged || rateChanged;
+    if (engineChanges && entry.engine) {
+        HydraRender::LiveStatus status;
+        status.status = HydraRender::kLiveStatusStarting;
+        live.publish(status);
+    }
     // A Storm engine is made and goes inside the StormGLSection, which comes after the lifecycle
     // section: see EngineLifecycle.h. The reaper's teardowns hold that section too, so the wait for
     // them comes first, where a cancel ends it.
@@ -4251,7 +4262,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.trace.status = continuedStatus;
     entry.trace.freshEngine = freshEngine;
     // A pass whose stats carry no annotation yet must not blank the status shown before it.
-    std::string shownStatus = continuedStatus.empty() ? std::string(HydraRender::kLiveStatusStarting) : continuedStatus;
+    std::string shownStatus = continuing ? startingUnlessCounted(continuedStatus) : (continuedStatus.empty() ? std::string(HydraRender::kLiveStatusStarting) : continuedStatus);
     {
         HydraRender::LiveStatus status;
         status.status = shownStatus;

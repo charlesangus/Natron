@@ -97,6 +97,13 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - `prepare()` runs once per snapshot version on the render thread. `volumeStepRate` (default 0.25) is a new Utility setting; the one-line `HydraRenderImpl.cpp` wiring sits beside M810 - MoonRay Startup Stall Bound's edits, to be rebased as needed.
   - Known gaps, for later tasks or the Feature review: volumes dim only colour and alpha, not the light-group, lobe, depth or ID AOVs (P4); there is no volume motion blur; every ray tests every volume placement's bounds (no BVH); shading is a fixed seam (density 1, albedo 0.8) until P2.T2.
 
+- 2026-12-31 — P2.T2 (code 0d7ad5be7b):
+  - Emission is light emitted per unit length, the way Storm integrates it, so it shows where density is 0.
+  - An unbound flame volume uses `getFireRampColor(1.)` as a constant emission colour.
+  - Storm's extra 0.25 × density × colour glow term is not ported.
+  - A volume shader other than natronVolume's is treated as unbound.
+  - The `prepare()` filter reads only the bindings the material uses.
+
 ## Phase 760.1: Volume prims and NanoVDB fields
 
 - [x] M760.P1.T1 — A volume rprim in the Utility render delegate
@@ -131,7 +138,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - verify: `NatronUtilityVolumeTest.*`: the integrator alone on a constant-density box gives alpha 1 − exp(−σ·L) within 2% on a central ray, 0 on a missing ray; a surface in front is untouched and one behind is darkened by T; a spot light behind a card with a hole lights a shaft that is brighter inside the cone than outside it and dark in the card's shadow; a render of `scene-volume.usda` darkens its side of the card as `VolumeRenderCycles.TheVolumeDarkensItsSide` checks.
   - size: L
 
-- [ ] M760.P2.T2 — Density, colour and emission from the volume material on the CPU
+- [x] M760.P2.T2 — Density, colour and emission from the volume material on the CPU
   - files: `Engine/Nodes/Scene/Utility/UtilityMaterial.cpp/.h` (`UtilityMaterialDesc`, `utilityMaterialFromNetwork`: add a volume part), `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp`
   - approach: read the `volume` terminal's `natronVolume.glslfx` parameters `density`, `color`, `emissionStrength` and `emissionColor`, using the glslfx file's own defaults when unauthored; ignore the other parameters in this task (P8 admits or rejects them). An unbound VDB volume gets `StormVolumeDefaultMaterial`'s values (0.8 grey, density 1; strength 1 with the fire ramp's last colour as a constant when `chooseEmissionField` finds a field). Field aliases map `densityField` / `emissionField` to the bound fields as `StormVolumeDefaultMaterial::getFieldAlias` / `getEmissionFieldAlias` do, and USDVolumeMaterial's `densityGrid` / `emissionGrid` knobs give the names.
   - verify: `NatronUtilityVolumeTest.*`: render pairs differing in one control change the output as documented (doubling density gives alpha 1 − T²; colour changes the scattered colour only; emission strength 0 versus 1 lights an unlit scene); an unbound volume matches one bound to a USDVolumeMaterial left at the Storm default values.

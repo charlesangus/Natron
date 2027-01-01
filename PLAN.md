@@ -1250,7 +1250,7 @@ future core work has solid ground to build on.
 | M1178 | Projection Sample Keys Wait For Knob Writes | todo | M833 |  |  |  |  | [M1178-projection-sample-keys-wait-for-knob-writes.md](PLAN/MILESTONES/M1178-projection-sample-keys-wait-for-knob-writes.md) |
 | M1179 | Ctest Longest-First Order | done | - | natron-executor-8 | E2 |  |  | [M1179-ctest-longest-first-order.md](PLAN/MILESTONES/M1179-ctest-longest-first-order.md) |
 | M1180 | Heavy Ctest Tier | done | - | natron-executor-8 | E2 |  |  | [M1180-heavy-ctest-tier.md](PLAN/MILESTONES/M1180-heavy-ctest-tier.md) |
-| M1181 | Debug Test Time Budget | doing | M1180 | natron-executor-8 | E2 |  |  | [M1181-debug-test-time-budget.md](PLAN/MILESTONES/M1181-debug-test-time-budget.md) |
+| M1181 | Debug Test Time Budget | done | M1180 | natron-executor-8 | E2 |  |  | [M1181-debug-test-time-budget.md](PLAN/MILESTONES/M1181-debug-test-time-budget.md) |
 | M1182 | Dev Loop Remote Tier | done | - | natron-executor-8 | E2 |  |  | [M1182-dev-loop-remote-tier.md](PLAN/MILESTONES/M1182-dev-loop-remote-tier.md) |
 | M1183 | Release Ctest Summary Arguments | todo | M1180 |  |  |  |  | [M1183-release-ctest-summary-arguments.md](PLAN/MILESTONES/M1183-release-ctest-summary-arguments.md) |
 | M1184 | Pinned Clang-Format In Dev Image | done | - | natron-executor-1 | E2 |  |  | [M1184-pinned-clang-format-in-dev-image.md](PLAN/MILESTONES/M1184-pinned-clang-format-in-dev-image.md) |

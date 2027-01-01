@@ -38,7 +38,7 @@ Code (2026-12-03; F22 - Native VDB has landed):
 
 ## Phase 743.1: Volumes
 
-- [ ] M743.P1.T1 — Public VDB sampler
+- [x] M743.P1.T1 — Public VDB sampler
   - files: `Engine/Geo/GeoVDBSampler.{h,cpp}` (new), `Engine/Geo/GeoVolumeKernelBinding.cpp`,
     `Engine/CMakeLists.txt`, `Tests/GeoVDBSampler_Test.cpp` (new)
   - approach: move `GridReader`/`TypedGridReader` out of the kernel binding into a public header
@@ -48,7 +48,7 @@ Code (2026-12-03; F22 - Native VDB has landed):
     centres and midpoints.
   - size: M
 
-- [ ] M743.P1.T2 — Volume scatter
+- [x] M743.P1.T2 — Volume scatter
   - files: `Engine/Nodes/Geometry/GeoScatter.cpp`, `Tests/GeoScatter_Test.cpp`
   - approach: each active voxel contributes expected count = density × voxel volume × max(field, 0)
     (area for 2D volumes when enabled); place points uniformly in the voxel with rejection by trilinear
@@ -59,7 +59,7 @@ Code (2026-12-03; F22 - Native VDB has landed):
     density change elsewhere.
   - size: L
 
-- [ ] M743.P1.T3 — Volume relax and outputs
+- [x] M743.P1.T3 — Volume relax and outputs
   - files: `Engine/Nodes/Geometry/GeoScatter.cpp`, `Tests/GeoScatter_Test.cpp`
   - approach: 3D relax with cube-root radii, points kept inside active voxels with positive field;
     outputs and attribute transfer per Scope.
@@ -68,3 +68,4 @@ Code (2026-12-03; F22 - Native VDB has landed):
 
 **Verification gate:** release build, full ctest; audit addendum (volume parameters) in the PR body;
 UAT collected at F48 - Scatter Toolkit.
+- 2027-01-01 — Implemented in 6b0db673eb (milestone/m743-geoscatter-volumes): density = Density Scale × field (negatives 0) × Density Attribute over active voxels/tiles only; relax radius 0.561/cbrt(density); prim uvw in volumes is the voxel-space position; Voxels Independently turns off Force Total Count (Max Point Limit thins evenly); texture-space and projection-plane modes skip volumes; non-float volumes are skipped with a warning; Use Area For 2D Volumes defaults off (PM).

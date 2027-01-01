@@ -578,6 +578,7 @@ USDRender::knobChanged(KnobI* k,
             std::list<ViewerInstance*> viewers;
             getNode()->hasViewersConnected(&viewers);
             for (ViewerInstance* viewer : viewers) {
+                viewer->releaseCancelledRenders();
                 viewer->renderCurrentFrame(true);
             }
         }
@@ -617,6 +618,11 @@ USDRender::cancelViewerRenders()
 {
     _viewerCancelled.store(true);
     ++_viewerCancels;
+    // A request in flight ends its session as it sees the cancel. Between two requests none is, in Render Prep
+    // too, and the tracer's session, MoonRay's render process included, would live on until the next render.
+    if (!currentRendererIsStorm()) {
+        HydraRender::release(this);
+    }
     if (const NodePtr node = getNode()) {
         node->setQuietInfoMessage(tr("Cancelled").toStdString());
     }

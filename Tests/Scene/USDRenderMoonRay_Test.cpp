@@ -1465,7 +1465,7 @@ TEST_F(USDRenderMoonRayTest, ARenderLeftWithoutMemoryFailsAndEndsItsRenderProces
 
     EXPECT_FALSE(rendered) << "the render finished although the machine read as out of memory";
     EXPECT_NE(std::string::npos, error.find("out of memory")) << error;
-    EXPECT_NE(std::string::npos, error.find("MoonRay")) << error;
+    EXPECT_NE(std::string::npos, error.find("Moonray")) << error;
     EXPECT_NE(std::string::npos, error.find(kMemoryFloorVariable)) << error;
     ASSERT_TRUE(childSeen.load()) << "no render process was started: " << error;
     EXPECT_LT(std::chrono::duration<double>(returned - childSeenAt).count(), kStopBound);

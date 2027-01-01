@@ -165,6 +165,8 @@ try:
         QApplication.processEvents()
         pressed = time.monotonic()
         QTest.keyClick(w, Qt.Key_Escape)
+        # The viewer cancels within the key press: a status still empty here means the key never reached it.
+        report("NOTE status right after Esc %r, focus %r" % (render.getPersistentMessage(), type(QApplication.focusWidget()).__name__))
         ended = yield ("until", lambda: not render_processes(), CANCEL_BOUND_S + 2.0)
         took = time.monotonic() - pressed
         report("NOTE render processes ended %.2f s after Esc" % took)

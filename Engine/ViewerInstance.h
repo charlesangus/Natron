@@ -530,6 +530,12 @@ public:
      **/
     bool cancelViewerRenders();
 
+    /**
+     * @brief Lets this viewer render again what cancelViewerRenders() held back, for an edit that does not change
+     * what it renders, such as resuming a paused refinement. Any thread.
+     **/
+    void releaseCancelledRenders();
+
     typedef std::function<void(const FrameRenderContextPtr& context, std::map<ImageLayerDesc, ImagePtr>* rootPlanes)>
         SchedulerResultHook;
 

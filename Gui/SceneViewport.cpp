@@ -28775,6 +28775,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     const int tool = transformToolForKey(e->modifiers(), e->key());
     if ((tool >= 0) && offersTransformTool(tool)) {
         setTransformTool(tool);
+        // Esc is also the Select tool's key. Picking the tool is no reason to keep a render the user asked to end,
+        // as clearing the 2D viewer's selection is not.
+        if ((e->key() == Qt::Key_Escape) && (e->modifiers() == Qt::NoModifier) && _imp->renderer.cancelRefinement()) {
+            publishRefineState();
+            update();
+        }
         e->accept();
 
         return;

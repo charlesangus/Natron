@@ -1249,8 +1249,8 @@ public:
 
     /**
      * Empty unless the machine is low on memory while a render is armed. A render nobody watches
-     * is then stopped, its render processes terminated, and the failure returned; a viewer's only
-     * has its warning reported, and cleared once the machine recovers.
+     * is then stopped and the failure returned; a viewer's only has its warning reported, and
+     * cleared once the machine recovers.
      **/
     std::string guardMemory()
     {
@@ -1263,15 +1263,14 @@ public:
         MemoryGuard::Rule rule;
         const bool low = MemoryGuard::Machine::instance().poll(Clock::now(), &rule);
         RenderCancel* cancel = nullptr;
-        std::string renderer;
         std::string name;
         std::function<void(const std::string&)> warn;
+        bool stops = false;
         {
             const std::lock_guard<std::mutex> l(_mutex);
             if (_fired || (_armed <= 0)) {
                 return std::string();
             }
-            renderer = _renderer;
             name = _rendererName.empty() ? _renderer : _rendererName;
             if (_interactive) {
                 if (_memoryWarning && (!_memoryReported || (low != _memoryWarned))) {
@@ -1281,28 +1280,21 @@ public:
                 }
             } else if (low) {
                 _fired = true;
+                _memoryFired = true;
+                stops = true;
                 cancel = _cancel;
-            } else {
-                return std::string();
             }
         }
         if (warn) {
             warn(low ? MemoryGuard::warningText(name, rule) : std::string());
-
-            return std::string();
         }
-        if (!low) {
+        if (!stops) {
             return std::string();
         }
         const std::string failure = MemoryGuard::abortError(name, rule);
         qWarning("%s", failure.c_str());
         if (cancel) {
             cancel->request();
-        }
-        // A process thrashing in swap can take far longer to answer the cancel than the machine
-        // has left.
-        if (MoonRayAovs::isMoonRay(renderer)) {
-            (void)MoonRayRuntime::terminateRenderProcesses();
         }
 
         return failure;
@@ -1315,6 +1307,14 @@ public:
         return _fired;
     }
 
+    // The delegate of a render guardMemory() stopped, empty for any other.
+    std::string memoryStoppedRenderer() const
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+
+        return _memoryFired ? _renderer : std::string();
+    }
+
 private:
     mutable std::mutex _mutex;
     std::string _renderer;
@@ -1325,6 +1325,7 @@ private:
     std::function<void(const std::string&)> _memoryWarning;
     bool _memoryReported = false;
     bool _memoryWarned = false;
+    bool _memoryFired = false;
     bool _fired = false;
     int _armed = 0;
     int _suspended = 0;
@@ -2386,6 +2387,12 @@ public:
              true);
         std::string stall;
         const std::chrono::milliseconds poll(whileWaiting ? 20 : 100);
+        // A MoonRay process killed before it connects back holds its session's start for Arras's
+        // 20 s connect timeout, so the processes are terminated only if the cancel goes unanswered,
+        // as a process thrashing in swap can leave it.
+        const std::chrono::milliseconds kMemoryCancelGrace(2000);
+        std::optional<std::chrono::steady_clock::time_point> memoryStoppedAt;
+        bool terminated = false;
         while (finished.wait_for(poll) != std::future_status::ready) {
             if (whileWaiting) {
                 whileWaiting();
@@ -2395,6 +2402,15 @@ public:
             }
             if (stall.empty()) {
                 stall = watch.guardMemory();
+                if (!stall.empty() && !watch.memoryStoppedRenderer().empty()) {
+                    memoryStoppedAt = std::chrono::steady_clock::now();
+                }
+            }
+            if (memoryStoppedAt && !terminated && (std::chrono::steady_clock::now() - *memoryStoppedAt >= kMemoryCancelGrace)) {
+                terminated = true;
+                if (MoonRayAovs::isMoonRay(watch.memoryStoppedRenderer())) {
+                    (void)MoonRayRuntime::terminateRenderProcesses();
+                }
             }
         }
         const std::string failure = stall.empty() ? finished.get() : stall;
@@ -2699,6 +2715,11 @@ public:
         std::map<const void*, EngineEntry>::iterator found = _engines.find(owner);
         if (found == _engines.end()) {
             return;
+        }
+        // As in discardEngine(): a stopped MoonRay render process cannot act on the end of its session.
+        if (found->second.paused && found->second.engine) {
+            (void)found->second.engine->ResumeRenderer();
+            found->second.paused = false;
         }
         if (mustRetireEngines()) {
             _retired.push_back(RetiredEngine { std::move(found->second.stage), std::move(found->second.engine) });
@@ -4208,6 +4229,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.info.clear();
     entry.errors.clear();
     entry.device.clear();
+    const std::string continuedStatus = continuing ? entry.trace.status : std::string();
     entry.trace = HydraRender::RenderTrace();
     entry.trace.freshEngine = freshEngine;
     entry.moonRayProbe = MoonRayProbe();
@@ -4451,11 +4473,17 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     break;
                 }
                 // Before the first pass there is no session to pause: asking for none holds it back. MoonRay pauses
-                // its render process, in Render Prep too, where it has shown no frame for the hold to keep.
+                // its render process, in Render Prep too, where it has shown no frame for the hold to keep. A frame
+                // continued from an earlier request has its session already.
                 holdingNow = tracerRefines && request.holding && request.holding();
                 if (holdingNow) {
+                    if (!held && !continuedStatus.empty()) {
+                        HydraRender::LiveStatus status;
+                        status.status = continuedStatus;
+                        live.publish(status);
+                    }
                     held = true;
-                    if (passRan) {
+                    if (passRan || continuing) {
                         pauseEngine(entry);
                     }
                     yieldToBarrier();
@@ -4709,15 +4737,18 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             // A viewer cancels the frame it refines at every pan or zoom: neither delegate can stop, so the engine
             // goes on drawing that frame, and the next request for it continues from there.
             const bool ending = request.endsSession && request.endsSession();
-            if (!ending && tracerRefines && continuing && !remade && !(cancel && cancel->exportCut())) {
-                entry.rendered = true;
-
-                return nullptr;
-            }
             // A pause cancels the render it holds, and resuming renders again: the session goes on in the next
             // request, paused until then. A Cycles pass the cancel cut short may have cancelled its session, where a
             // MoonRay one only returns.
             const bool holdingAtCancel = tracerRefines && request.holding && request.holding();
+            if (!ending && tracerRefines && continuing && !remade && !(cancel && cancel->exportCut())) {
+                if (holdingAtCancel) {
+                    pauseEngine(entry);
+                }
+                entry.rendered = true;
+
+                return nullptr;
+            }
             const bool keepsHeld = held ? (holdingNow || moonRay) : (holdingAtCancel && moonRay);
             if (!ending && tracerRefines && keepsHeld && !(cancel && cancel->exportCut())) {
                 if (passRan && holdingAtCancel) {

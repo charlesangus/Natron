@@ -798,6 +798,59 @@ public:
     // The request createNewRenderRequest() last made per texture, so that the next one can mark
     // it superseded. Protected by renderAgeMutex.
     std::weak_ptr<AbortableRenderInfo> lastRequest[2];
+
+    // What a texture's render is of. Requests for the same one come with no edit between them: a
+    // redraw, a resize, a refinement pass queued before a cancel.
+    struct RenderKey {
+        bool set = false;
+        U64 hash = 0;
+        U64 contextKey = 0;
+        int time = 0;
+        int view = 0;
+
+        bool operator==(const RenderKey& other) const
+        {
+            return (set == other.set) && (hash == other.hash) && (contextKey == other.contextKey) && (time == other.time) && (view == other.view);
+        }
+    };
+    // Per texture, the last render let through and the one cancelViewerRenders() holds back: every
+    // request for the held one renders nothing until a request for another clears it. Protected by
+    // cancelledRenderMutex.
+    mutable QMutex cancelledRenderMutex;
+    RenderKey lastRenderKey[2];
+    RenderKey cancelledRenderKey[2];
+
+    // Whether a request for key is one a cancel holds back. Any thread.
+    bool heldByCancel(int textureIndex, const RenderKey& key)
+    {
+        if ((textureIndex < 0) || (textureIndex > 1)) {
+            return false;
+        }
+        QMutexLocker k(&cancelledRenderMutex);
+        if (cancelledRenderKey[textureIndex].set && (cancelledRenderKey[textureIndex] == key)) {
+            return true;
+        }
+        cancelledRenderKey[textureIndex] = RenderKey();
+        lastRenderKey[textureIndex] = key;
+
+        return false;
+    }
+
+    void holdCancelledRender(int textureIndex)
+    {
+        if ((textureIndex < 0) || (textureIndex > 1)) {
+            return;
+        }
+        QMutexLocker k(&cancelledRenderMutex);
+        cancelledRenderKey[textureIndex] = lastRenderKey[textureIndex];
+    }
+
+    void releaseCancelledRenders()
+    {
+        QMutexLocker k(&cancelledRenderMutex);
+        cancelledRenderKey[0] = RenderKey();
+        cancelledRenderKey[1] = RenderKey();
+    }
     bool lastRequestSequential[2];
 
     // What activeInputDataKindChanged() last announced. Only accessed from MT

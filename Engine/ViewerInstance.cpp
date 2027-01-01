@@ -4823,11 +4823,13 @@ ViewerInstance::cancelViewerRenders()
     const RenderEnginePtr engine = getRenderEngine();
     const bool rendering = engine && engine->hasThreadsWorking();
     std::set<USDRender*> renders;
+    bool cancelled[2] = { false, false };
     for (int i = 0; i < 2; ++i) {
-        (void)findUpstream(_imp->currentRefinementInput(i), [&renders, rendering](const EffectInstancePtr& effect) {
+        (void)findUpstream(_imp->currentRefinementInput(i), [&renders, &cancelled, i, rendering](const EffectInstancePtr& effect) {
             USDRender* render = dynamic_cast<USDRender*>(effect.get());
             if (render && (render->mayRefine() || render->liveRenderStatus() || (rendering && !render->viewerRendersCancelled()))) {
                 renders.insert(render);
+                cancelled[i] = true;
             }
 
             return false;
@@ -4835,6 +4837,11 @@ ViewerInstance::cancelViewerRenders()
     }
     if (renders.empty()) {
         return false;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (cancelled[i]) {
+            _imp->holdCancelledRender(i);
+        }
     }
     for (USDRender* render : renders) {
         render->cancelViewerRenders();
@@ -4845,6 +4852,12 @@ ViewerInstance::cancelViewerRenders()
     }
 
     return true;
+}
+
+void
+ViewerInstance::releaseCancelledRenders()
+{
+    _imp->releaseCancelledRenders();
 }
 
 void
@@ -5676,6 +5689,19 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
             if (hashMoved) {
                 _imp->requestAfterStaleHash(inArgs.params->textureIndex, age, inArgs.activeInputHash, inArgs.activeInputContextKey, inArgs.activeInputToRender);
             }
+
+            return eViewerRenderRetCodeRedraw;
+        }
+        // Esc ends a render until an edit. Without this a request made for the same render, as the viewer
+        // redraws, resizes, or asks for a pass queued before the cancel, would start its session again.
+        ViewerInstancePrivate::RenderKey key;
+        key.set = true;
+        key.hash = inArgs.activeInputHash;
+        key.contextKey = inArgs.activeInputContextKey;
+        key.time = inArgs.params->time;
+        key.view = (int)inArgs.params->view;
+        if (_imp->heldByCancel(inArgs.params->textureIndex, key)) {
+            renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
 
             return eViewerRenderRetCodeRedraw;
         }
@@ -9062,6 +9088,7 @@ ViewerInstance::isViewerPaused(int texIndex) const
 void
 ViewerInstance::onInputChanged(int /*inputNb*/)
 {
+    _imp->releaseCancelledRenders();
     _imp->clearStaleRefinementOverlays();
     refreshResolvedLayers();
     refreshActiveInputDataKind();

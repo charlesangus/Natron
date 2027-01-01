@@ -26,6 +26,7 @@ STARTUP_TIMEOUT_S = 60.0
 # Wall-clock seconds: MoonRay on a CI runner can take minutes to its first frame.
 REFINE_TIMEOUT_S = 600.0
 SAMPLE_MS = 20
+MAX_SAMPLES = 4
 MOONRAY_ID = "HdMoonrayRendererPlugin"
 FIXTURE = os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "fixtures", "scene-moonray-looks-sphere.usda")
 COUNTER = re.compile("^(\\d+) / (\\d+) samples( \\(paused\\))?( \u00b7 [0-9.]+ [GM]B)?$")
@@ -56,6 +57,8 @@ try:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
     viewer.setPosition(0, 150)
+    # At the default 0 the 3D view counts only a delegate's own samples, which MoonRay reports none of.
+    viewer.getParam("maxSamples").set(MAX_SAMPLES)
 
     # A child widget's wrapper dies with its parent's, and a menu's with the event that made it.
     _held = []

@@ -65,6 +65,10 @@ public:
 
     float3 evaluate(const float3& rgb) const;
 
+    // Evaluates at pixel (x, y) of a width x height frame, for programs that read the position.
+    // Throws std::invalid_argument for an empty frame.
+    float3 evaluateAt(int width, int height, int x, int y, const float3& rgb) const;
+
 private:
     const ParamBinding& binding(const std::string& param) const;
 
@@ -90,6 +94,24 @@ struct DctlComboEntry {
 // Parses the combo DEFINE_UI_PARAMS for `param` out of a DCTL file, ignoring commented-out
 // declarations. Throws std::runtime_error when the file or the param is missing.
 std::vector<DctlComboEntry> dctlComboEntries(const std::string& path, const std::string& param);
+
+struct DctlParamDecl {
+    std::string name;
+    std::string label;
+    ParamKind kind;
+    double defaultValue;
+    // Sliders only.
+    double minValue = 0.0;
+    double maxValue = 0.0;
+    double step = 0.0;
+    // Combos only.
+    std::vector<DctlComboEntry> comboEntries;
+};
+
+// Parses the DEFINE_UI_PARAMS declarations that sit commented out behind "//", in file order:
+// the optional parameter sets a DCTL enables by uncommenting them. Throws std::runtime_error when
+// the file is missing or a declaration is malformed.
+std::vector<DctlParamDecl> dctlCommentedParams(const std::string& path);
 
 // Splits a DCTL_COMBO_ENUMERATORS spelling ("a, b, c") into identifiers.
 std::vector<std::string> splitEnumeratorSpelling(const char* spelling);

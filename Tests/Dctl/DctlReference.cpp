@@ -158,6 +158,18 @@ DctlProgram::evaluate(const float3& rgb) const
     return _transform(1, 1, 0, 0, rgb.x, rgb.y, rgb.z);
 }
 
+float3
+DctlProgram::evaluateAt(int width, int height, int x, int y, const float3& rgb) const
+{
+    if (width <= 0 || height <= 0) {
+        throw std::invalid_argument("DCTL program " + _name + " evaluated on an empty frame");
+    }
+    if (!isSupported()) {
+        throw std::logic_error("DCTL program " + _name + " evaluated in an unsupported parameter state");
+    }
+    return _transform(width, height, x, y, rgb.x, rgb.y, rgb.z);
+}
+
 std::vector<float3>
 evaluate(const DctlProgram& program, const std::vector<float3>& samples)
 {
@@ -382,6 +394,101 @@ dctlComboEntries(const std::string& path, const std::string& param)
         return entries;
     }
     throw std::runtime_error("no combo DEFINE_UI_PARAMS for " + param + " in " + path);
+}
+
+namespace {
+
+    ParamKind
+    declKind(const std::string& kind, const std::string& where)
+    {
+        if (kind == "DCTLUI_SLIDER_FLOAT") {
+            return ParamKind::SliderFloat;
+        }
+        if (kind == "DCTLUI_CHECK_BOX") {
+            return ParamKind::CheckBox;
+        }
+        if (kind == "DCTLUI_COMBO_BOX") {
+            return ParamKind::Combo;
+        }
+        throw std::runtime_error("unknown DEFINE_UI_PARAMS kind " + kind + " in " + where);
+    }
+
+    double
+    declNumber(const std::string& text, const std::string& where)
+    {
+        std::size_t used = 0;
+        double value = 0.0;
+        try {
+            value = std::stod(text, &used);
+        } catch (const std::exception&) {
+            used = 0;
+        }
+        if (used == 0 || used != text.size()) {
+            throw std::runtime_error("expected a number, got '" + text + "' in " + where);
+        }
+        return value;
+    }
+
+} // namespace
+
+std::vector<DctlParamDecl>
+dctlCommentedParams(const std::string& path)
+{
+    std::istringstream lines(readFile(path));
+    static const std::string kMacro = "DEFINE_UI_PARAMS";
+    std::vector<DctlParamDecl> decls;
+    std::string line;
+    int lineNumber = 0;
+    while (std::getline(lines, line)) {
+        ++lineNumber;
+        const std::string body = trim(line);
+        if (body.compare(0, 2, "//") != 0) {
+            continue;
+        }
+        const std::string code = trim(body.substr(body.find_first_not_of('/')));
+        if (code.compare(0, kMacro.size(), kMacro) != 0) {
+            continue;
+        }
+        const std::string where = path + ":" + std::to_string(lineNumber);
+        const std::size_t open = code.find('(', kMacro.size());
+        const std::size_t close = code.rfind(')');
+        if (open == std::string::npos || close == std::string::npos || close < open || trim(code.substr(kMacro.size(), open - kMacro.size())) != "") {
+            throw std::runtime_error("malformed commented DEFINE_UI_PARAMS at " + where);
+        }
+        const std::vector<std::string> args = splitTopLevel(code.substr(open + 1, close - open - 1));
+        if (args.size() < 4) {
+            throw std::runtime_error("commented DEFINE_UI_PARAMS with too few arguments at " + where);
+        }
+        DctlParamDecl decl;
+        decl.name = args[0];
+        decl.label = args[1];
+        decl.kind = declKind(args[2], where);
+        decl.defaultValue = declNumber(args[3], where);
+        if (decl.kind == ParamKind::SliderFloat) {
+            if (args.size() != 7) {
+                throw std::runtime_error("slider DEFINE_UI_PARAMS needs default, min, max and step at " + where);
+            }
+            decl.minValue = declNumber(args[4], where);
+            decl.maxValue = declNumber(args[5], where);
+            decl.step = declNumber(args[6], where);
+        } else if (decl.kind == ParamKind::Combo) {
+            if (args.size() != 6) {
+                throw std::runtime_error("combo DEFINE_UI_PARAMS needs enumerators and labels at " + where);
+            }
+            const std::vector<std::string> ids = braceList(args[4]);
+            const std::vector<std::string> labels = braceList(args[5]);
+            if (ids.size() != labels.size()) {
+                throw std::runtime_error("combo " + decl.name + " has mismatched enumerators and labels at " + where);
+            }
+            for (std::size_t i = 0; i < ids.size(); ++i) {
+                decl.comboEntries.push_back(DctlComboEntry { ids[i], labels[i] });
+            }
+        } else if (args.size() != 4) {
+            throw std::runtime_error("checkbox DEFINE_UI_PARAMS takes only a default at " + where);
+        }
+        decls.push_back(std::move(decl));
+    }
+    return decls;
 }
 
 std::vector<std::string>

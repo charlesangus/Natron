@@ -14,6 +14,9 @@ Each file is a byte-identical copy of `git show d6e81ea69be2bea68ad93fc08bf4b711
 kept under the same relative path:
 
 - `LICENSE`
+- `display-transforms/opendrt/OpenDRT.dctl`
+- `display-transforms/opendrt/OpenDRT.nk` (control audit only; not compiled)
+- `display-transforms/opendrt/docs/opendrt-parameters.md`
 - `utilities/GamutConvert.dctl`
 - `utilities/GamutConvertFull.dctl`
 - `utilities/LogConvert.dctl`

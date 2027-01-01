@@ -63,13 +63,13 @@ Upstream facts that shape the plan:
 
 ## Phase 1019.1: Upstream files and reference programs
 
-- [ ] M1019.P1.T1 — Vendor the OpenDRT files from the pin
+- [x] M1019.P1.T1 — Vendor the OpenDRT files from the pin
   - files: `Tests/Dctl/upstream/open-display-transform/display-transforms/opendrt/{OpenDRT.dctl,OpenDRT.nk,docs/opendrt-parameters.md}`, `SOURCE.md`
   - approach: copy verbatim with `git show <pin>:<path>` from a clone outside the tree, and add the files to the `SOURCE.md` list. The clang-format exclusion already covers `Tests/Dctl/upstream`.
   - verify: each file diffs empty against `git show <pin>:<path>`.
   - size: M
 
-- [ ] M1019.P1.T2 — Preset-mode and stickshift reference programs
+- [x] M1019.P1.T2 — Preset-mode and stickshift reference programs
   - files: new `Tests/Dctl/Ref_OpenDRT.cpp`, `Ref_OpenDRTStickshift.cpp`, `OpenDRTReference.{h,cpp}`, `OpenDRTReference_Test.cpp`; `DctlReference.{h,cpp}`
   - approach: two TUs following the `Ref_LogConvert.cpp` pattern. The stickshift TU declares the 68 commented `DEFINE_UI_PARAMS` (`OpenDRT.dctl:43-111`) except `_cwp` and `_cwp_lm`, which the file defines itself, then `#define INIT_PARAMS` and includes the file; its reset sets `_cwp=2`. Each TU exports `inputToP3(gamut)` (the DCTL's `matrix_xyz_to_p3d65 * in_to_xyz`) and thin callers for `linearize`, `eotf_pq`, `eotf_hlg`, `compress_*`, `contrast_high`, `softplus` and `display_gamut_whitepoint`. Add `DctlProgram::evaluateAt(w, h, x, y, rgb)` for the overlay, `dctlCommentedParams(path)` to parse the commented declarations, and `openDrtSamples()`: `syntheticSamples()` plus a hue ring of 36 hues × 4 purities × 5 exposures.
   - verify: `ctest -R OpenDRTReference` passes: the wrapper enumerators equal `dctlComboEntries`, the stickshift declarations equal `dctlCommentedParams`, and stickshift at its defaults equals preset mode at its defaults on `openDrtSamples()`, bit for bit.
@@ -175,3 +175,8 @@ Upstream facts that shape the plan:
 
 - 2026-12-23 — Member of F64 - Display Rendering And Print; all ODT work waits for M1017 - Viewer Process Node and a re-evaluation (user; `DECISIONS/2026-12-23-open-display-transform-integration.md`).
 - 2027-01-01 — The parity reference is `OpenDRT.dctl` in both modes. The port shows every control as stickshift does, and presets write into them. The `.nk` is used for the audit only. The overlay is drawn into the pixels, as upstream does, so it is not a viewer-toolbar tool. The core is Qt-free for the M1024 bake (planner).
+- 2027-01-01 — Input defaults: Filmlight E-Gamut + Linear, as the `.nk` (user). Parity tests set the input explicitly.
+- 2027-01-01 — Presets apply on pick, plus a read-only current-look label (user).
+- 2027-01-01 — Enable Purity Compress High reproduces the `.nk` behaviour (the Fill swap, `OpenDRT.nk:908-913`); the implementer reads the Fill's value from the vendored `.nk` and records it here (user).
+- 2027-01-01 — HDR display encoding presets also set Display Peak Luminance to 1000, as the `.nk` (user). Show DCTL stays Out (user).
+- 2027-01-01 — Phase 1 done on milestone/m1019-native-opendrt-node at 88e60ffcb2 (compiled standalone; 12 OpenDRTReference tests pass; awaits the batch build). Corrected line refs: High Contrast `if` at `:793`, preset clamp at `:828`, `_cwp` mapping `:831-838`, in→P3 `:964`. Preset mode shows 12 controls; tonescale preset menu has 14 entries (USE LOOK PRESET + 13); preset-mode `_cwp` has 7. No CMake change needed (the `Dctl/*.cpp` glob).

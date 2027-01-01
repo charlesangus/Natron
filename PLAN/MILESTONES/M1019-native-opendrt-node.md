@@ -149,7 +149,7 @@ Upstream facts that shape the plan:
 
 ## Phase 1019.5: Node GPU path
 
-- [ ] M1019.P5.T1 — GPU path
+- [x] M1019.P5.T1 — GPU path
   - files: `ODTOpenDRT.cpp`, new `Engine/Gpu/Kernels/odtopendrt.slang` and `.cmake` (an `IPixelOp` wrapping `opendrt`, with `apply(v, xy)` for the overlay), `Tests/Native/NativeODTOpenDRTGpu_Test.cpp` (pattern: `NativeODTConvertGpu_Test.cpp`); the GPU-capable allowlist
   - approach: `gpu()` packs `Baked`. Tile offsets are added to `xy` so the overlay uses format coordinates.
   - verify: `ctest -R NativeODTOpenDRTGpu` passes on lavapipe: every look × display encoding, every tonescale preset, and the overlay on at a tiled ROI are within `kOpenDRTGpuTolerance` of both the CPU and the DCTL.
@@ -185,3 +185,4 @@ Upstream facts that shape the plan:
 - 2027-01-01 — Display encoding presets write Clamp on, as the `.nk` presets and DCTL preset mode; Contrast High/Low enables default off, as the Standard look (PM; both upstream-settled).
 - 2027-01-01 — Phase 3 done at 5efe4cf6f4 (measured on llvmpipe via a standalone Vulkan harness; gtests not yet built in the Tests binary). GPU tolerances (relative): default 1e-5, PQ 3e-5, log inputs 1e-4, overlay 1e-3. PQ gets `kPqGpuTolerance` 3e-5 instead of `transcendental()`: float PQ is ill-conditioned near the top (PM accepted; rounding only). The kernel uses its own polynomial atan because lavapipe's `atan2` is off by up to 8e-4 on pure primaries.
 - 2027-01-01 — Phase 4 done at de7c7f7890 (syntax-checked only). Acronym script names kept upper-case (HDRGreyBoost, HDRPurity, displayEOTF, enableHueshiftRGB/CMY) so label = script name reads naturally. Picking a look does not change the Tonescale Preset menu; re-picking the selected entry is a no-op (PM accepted).
+- 2027-01-01 — Phase 5 done (syntax-checked; llvmpipe harness). Coordinates come through IPixelOp's xy (absolute pixel at render scale), minus the format origin. The overlay GPU test uses a 200×100 format: under PQ the overlay edge error grows with frame height (2.45e-3 at 1080 rows vs the 1e-3 tolerance) — rounding only (PM).

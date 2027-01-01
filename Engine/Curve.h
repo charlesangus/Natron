@@ -481,8 +481,9 @@ private:
     /**
      * @brief Solves the slopes of the run of cubic keyframes that starts at start exactly: each
      * reads a neighbour's derivative, so the run is one system rather than independent keys.
+     * The time of each keyframe of the run is added to solvedTimes.
      **/
-    void refreshCubicRun(KeyFrameSet::const_iterator start);
+    void refreshCubicRun(KeyFrameSet::const_iterator start, std::set<double>* solvedTimes);
     KeyFrameSet::iterator setKeyFrameValueAndTimeNoUpdate(double value, double time, KeyFrameSet::iterator k) WARN_UNUSED_RETURN;
 
     bool mustClamp() const;

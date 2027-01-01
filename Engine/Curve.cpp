@@ -652,7 +652,7 @@ gatherAutoDerivativeInputs(const KeyFrameSet& keys,
         in->vprevDerivRight = prev->getRightDerivative();
         in->prevType = prev->getInterpolation();
 
-        // if prev is the first keyframe, and not edited by the user then interpolate linearly
+        // The first keyframe is computed as linear, so its neighbour must read it as linear.
         if (!periodic && (prev == keys.begin()) && (in->prevType != eKeyframeTypeFree) && (in->prevType != eKeyframeTypeBroken)) {
             in->prevType = eKeyframeTypeLinear;
         }
@@ -681,7 +681,6 @@ gatherAutoDerivativeInputs(const KeyFrameSet& keys,
 
         KeyFrameSet::const_iterator nextnext = next;
         ++nextnext;
-        // if next is thelast keyframe, and not edited by the user then interpolate linearly
         if (!periodic && (nextnext == keys.end()) && (in->nextType != eKeyframeTypeFree) && (in->nextType != eKeyframeTypeBroken)) {
             in->nextType = eKeyframeTypeLinear;
         }
@@ -2106,7 +2105,8 @@ Curve::refreshDerivatives(KeyFrameSet::iterator key)
 } // refreshDerivatives
 
 void
-Curve::refreshCubicRun(KeyFrameSet::const_iterator start)
+Curve::refreshCubicRun(KeyFrameSet::const_iterator start,
+                       std::set<double>* solvedTimes)
 {
     KnobContentWrite write;
     // PRIVATE - should not lock
@@ -2118,6 +2118,7 @@ Curve::refreshCubicRun(KeyFrameSet::const_iterator start)
     KeyFrameSet::const_iterator it = start;
     do {
         run.push_back(it);
+        solvedTimes->insert(it->getTime());
         it = nextKeyWrapping(keys, it);
     } while ((run.size() < keys.size()) && isCubicRunKey(keys, it, periodic));
 
@@ -2303,12 +2304,13 @@ Curve::refreshAutomaticDerivatives(const std::vector<double>& times)
         }
     }
 
-    std::set<double> solvedRunStarts;
+    // Finding a run's start walks the run, so it is done once per run rather than once per key.
+    std::set<double> solvedTimes;
     for (std::size_t i = 0; i < cubicTimes.size(); ++i) {
-        const KeyFrameSet::const_iterator start = cubicRunStart(keys, find(cubicTimes[i]), _imp->isPeriodic);
-        if (solvedRunStarts.insert(start->getTime()).second) {
-            refreshCubicRun(start);
+        if (solvedTimes.count(cubicTimes[i]) != 0) {
+            continue;
         }
+        refreshCubicRun(cubicRunStart(keys, find(cubicTimes[i]), _imp->isPeriodic), &solvedTimes);
     }
 
     for (std::size_t i = 0; i < linearTimes.size(); ++i) {
@@ -2323,10 +2325,7 @@ Curve::refreshAllAutomaticDerivatives()
     std::vector<double> times;
     times.reserve(_imp->keyFrames.size());
     for (KeyFrameSet::const_iterator it = _imp->keyFrames.begin(); it != _imp->keyFrames.end(); ++it) {
-        const KeyframeTypeEnum interp = it->getInterpolation();
-        if ((interp != eKeyframeTypeBroken) && (interp != eKeyframeTypeFree) && (interp != eKeyframeTypeNone)) {
-            times.push_back(it->getTime());
-        }
+        times.push_back(it->getTime());
     }
     refreshAutomaticDerivatives(times);
 }

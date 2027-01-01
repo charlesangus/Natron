@@ -1048,7 +1048,7 @@ future core work has solid ground to build on.
 | M956 | Kernel Signature Help And Hover Docs | done | M955 | natron-executor-2 | E32 | F54 |  | [M956-kernel-signature-help-and-hover-docs.md](PLAN/MILESTONES/M956-kernel-signature-help-and-hover-docs.md) |
 | M957 | Sub-Graphs Open Framed | todo | - |  | E32 |  |  | [M957-sub-graphs-open-framed.md](PLAN/MILESTONES/M957-sub-graphs-open-framed.md) |
 | M974 | Wrangle Shared Group Selection | todo | M483, M633 |  |  |  |  | [M974-wrangle-shared-group-selection.md](PLAN/MILESTONES/M974-wrangle-shared-group-selection.md) |
-| M975 | Render Settings Camera Re-Render | doing | M781 | natron-executor-7 |  | F56 |  | [M975-render-settings-camera-re-render.md](PLAN/MILESTONES/M975-render-settings-camera-re-render.md) |
+| M975 | Render Settings Camera Re-Render | done | M781 | natron-executor-7 |  | F56 |  | [M975-render-settings-camera-re-render.md](PLAN/MILESTONES/M975-render-settings-camera-re-render.md) |
 | M976 | Keyer Infinite And NaN Pixels | todo | - |  |  | F63 |  | [M976-keyer-infinite-and-nan-pixels.md](PLAN/MILESTONES/M976-keyer-infinite-and-nan-pixels.md) |
 | M977 | Stage Variable Paths In USDReference | todo | M565 |  |  |  |  | [M977-stage-variable-paths-in-usdreference.md](PLAN/MILESTONES/M977-stage-variable-paths-in-usdreference.md) |
 | M978 | Prim Patterns Drop Text After A Newline | todo | - |  |  |  |  | [M978-prim-patterns-drop-text-after-a-newline.md](PLAN/MILESTONES/M978-prim-patterns-drop-text-after-a-newline.md) |
@@ -1283,6 +1283,7 @@ future core work has solid ground to build on.
 | M1211 | MoonRay Test Flakes | todo |  |  |  |  |  | [M1211-moonray-test-flakes.md](PLAN/MILESTONES/M1211-moonray-test-flakes.md) |
 | M1212 | Roto Paint Tree Nodes In Deactivated Layers | todo | - |  |  |  |  | [M1212-roto-paint-tree-nodes-in-deactivated-layers.md](PLAN/MILESTONES/M1212-roto-paint-tree-nodes-in-deactivated-layers.md) |
 | M1213 | Cost-Aware Abort Checks In Kernel Loops | todo |  |  |  |  |  | [M1213-cost-aware-abort-checks-in-kernel-loops.md](PLAN/MILESTONES/M1213-cost-aware-abort-checks-in-kernel-loops.md) |
+| M1214 | Render Settings Missing Camera Warning | todo | - |  |  |  |  | [M1214-render-settings-missing-camera-warning.md](PLAN/MILESTONES/M1214-render-settings-missing-camera-warning.md) |
 
 # Epics
 

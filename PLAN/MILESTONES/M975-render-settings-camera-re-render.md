@@ -64,7 +64,7 @@ Root cause, from the 2026-12-30 investigation against `origin/main` (line number
 
 Added 2026-12-26 from a finding in M781 - Light Group Authoring. With no camera chosen, or with one the stage doesn't hold, the settings node authors a render product that USD's `UsdRenderComputeSpec` drops ("Could not find camera <>", on stderr only). Every AOV ticked on the node then vanishes from the render, and nothing on the node says so. The product authoring is on F38 - Scene Authoring And Lighting's branch until that lands. The P1.T1 freshness check covers this warning too.
 
-- [ ] M975.P3.T1 — USDRenderSettings warns while its product's camera does not resolve
+- ~~M975.P3.T1~~ moved to M1214 - Render Settings Missing Camera Warning. USDRenderSettings warns while its product's camera does not resolve
   - files: `Engine/Nodes/Scene/USDRenderSettings.cpp` (product authoring and the menu apply path), `Tests/Scene/USDRenderSettings_Test.cpp`
   - approach: After each menu apply and each authoring pass, check whether the chosen camera is in the latest camera list. If it isn't, or none is chosen, post a quiet warning on the node naming the problem and the path, for example "The render product names no camera, so its AOVs will not render." or "Camera /Cam is not on the input scene; the product and its AOVs will be dropped." Clear only the text this node posted, as `ImageWrangle::takeBackMessage` does. Because the warning comes from the menu apply, it updates on topology changes with no cook. Add tests for: no camera, warning shown; camera chosen, warning cleared and AOVs render; camera deleted after a user pick, warning shown again.
   - verify: The new tests pass, and so does the `USDRenderSettings_Test` suite.
@@ -86,6 +86,8 @@ Added 2026-12-26 from a finding in M781 - Light Group Authoring. With no camera 
 **Verification gate:** `USDRenderSettings_Test`, `USDRender_Test`, `USDComponentGeometryVariants_Test`, `USDComponentOutput_Test` and the save/load tests pass in ctest. `Tests/gui/m975_camera_topology.py` and `Tests/gui/m628_textured_viewer.py` pass in the remote gate with `--gui` (ctest alone doesn't prove a knob-driven refresh). The Feature's UAT for F56 - Delegate Render Fixes adds: build USDSphere → USDRenderSettings → USDRender, add a camera, and see the error clear with no other edit; then replace the camera and see it clear again.
 
 ## Decisions
+
+- 2027-01-01 (natron-executor-7) — Shipped P1, P2 and P4 as PR #936 into feature/f56 (merged 1beb145d76); Phase 975.3 moved to the follow-up row M1214 - Render Settings Missing Camera Warning, blocked on F38 landing. Gates: g2 found re-picking the active camera aborted the render (fixed ce5c3b0e16); review round 1 (Claude) 3 medium 4 low, all fixed (4c3341cde3); g4 found a chosen camera at index 0 was never saved (fixed bb8a7bfe29, the camera is saved by path when chosen); g5 showed the save/load test raced the async menu refresh (test waits, 1188b18437). g6: USDRenderSettingsCameraTopologyTest 30/30 repeats with 0 FAILED; only USDRenderMoonRayTest.RerunIsIdentical failed (M1168 flake, reported via inbox); GUI scripts did not run in g6 (test job failed on that flake) and last passed in g5, the change since was test-only.
 
 - 2026-12-30 — An automatic camera pick follows the stage (user): when the automatically picked camera vanishes, USDRenderSettings picks the new first camera. A camera the user picked stays picked, and the error names it.
 - 2026-12-30 — Keep this work in M975 rather than a standalone milestone (user): it ships with F56 - Delegate Render Fixes.

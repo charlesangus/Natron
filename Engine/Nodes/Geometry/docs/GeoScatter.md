@@ -10,7 +10,7 @@ GeoScatter makes points on the polygons and curves, and in the float volumes, of
 
 **By Density** spreads **Density Scale** points per unit of area, or of length on curves. In a volume it spreads Density Scale times the field value points per unit of volume, where the field is positive; negative values count as 0. With **Force Total Count**, on by default, it makes exactly **Total Count** points instead and the density only says where they go.
 
-**Scatter On Voxels Independently** gives each active voxel or tile of a volume its own count and its own random stream, so changing the field in one place leaves the points elsewhere where they were (their point numbers still change, and Relax still pushes points near the change). A voxel's count is its expected count rounded up or down at random, so the total is not exact and Force Total Count does not apply. Max Point Limit then keeps an even share of the points.
+**Scatter On Voxels Independently** gives each active voxel or tile of a volume its own count and its own random stream, so changing the field in one place leaves the points elsewhere where they were (their point numbers still change, and Relax still pushes points near the change). A voxel's count is its expected count rounded up or down at random, so the total is not exact, and with the toggle on Force Total Count is off for the whole scatter, polygons and curves included, not only volumes. Max Point Limit then keeps an even share of the points.
 
 **Use Area For 2D Volumes** treats a volume whose active voxels are one voxel thick along an axis as a surface: Density Scale is points per unit of area, and the points stay on the middle of the layer. It applies By Density and Count per Primitive.
 
@@ -45,7 +45,7 @@ Relaxed points stay on the surface. **Use Geometric Normals** keeps each move in
 Each toggle writes a point attribute under the name beside it:
 
 - **Prim Num Attribute** (`sourceprim`): the number of the primitive the point is on.
-- **Prim UVW Attribute** (`sourceprimuv`): where on that primitive. On a triangle, the weights of the second and third corners. On a quad, its bilinear (u, v) from the first corner, u towards the second and v towards the fourth. On a larger polygon, the weights of the second and third corners of the fan triangle from the first corner, with which fan triangle it is as the third component. On a curve, its parameter from 0 to 1. In a volume, its position in voxels, with voxel (i, j, k) centred on (i, j, k).
+- **Prim UVW Attribute** (`sourceprimuv`): where on that primitive. On a triangle, the weights of the second and third corners. On a quad, its bilinear (u, v) from the first corner, u towards the second and v towards the fourth. On a larger polygon, the weights of the second and third corners of the triangle it landed on, with which triangle of the polygon it is as the third component: a convex polygon splits into a fan from its first corner, a concave one into triangles by ear clipping. On a curve, its parameter from 0 to 1. In a volume, its position in voxels, with voxel (i, j, k) centred on (i, j, k).
 - **Output Density Attribute** (`density`): the density where the point is, per unit of area, of length on curves, or of volume in volumes.
 - **Output Radius Attribute** (`pscale`): the relax radius. As `pscale`, the viewer and GeoToUSD draw each point this size.
 - **Output ID Attribute** (`id`): the point's number, or its tile key On Projection Plane.

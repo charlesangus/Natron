@@ -29,7 +29,6 @@
 #include <QtGui/QKeyEvent>
 #include <QtGui/QKeySequence>
 #include <QtGui/QPainter>
-#include <QtGui/QPainterPath>
 #include <QtGui/QPen>
 #include <QtWidgets/QWidget>
 
@@ -253,7 +252,10 @@ GeoPaintSurfaceTool::endGesture()
     _gesture = eGestureNone;
     _points.clear();
     _hasLast = false;
-    _preview.clear();
+    _previewPieces.clear();
+    _previewImage = QImage();
+    _previewDrawn = 0;
+    _previewKey.clear();
     setBlockingUndo(false);
 }
 
@@ -305,12 +307,33 @@ GeoPaintSurfaceTool::addStrokePoint(const std::array<double, 3>& world)
         }
     }
     _points.push_back(world);
-    std::vector<GeoPlanarPoint> planar;
-    planar.reserve(_points.size());
-    for (const std::array<double, 3>& p : _points) {
-        planar.push_back(_plane.toPlane(p));
+    std::vector<GeoPlanarPoint> newest;
+    if (_points.size() >= 2) {
+        newest.push_back(_plane.toPlane(_points[_points.size() - 2]));
     }
-    _preview = geoPlanarStrokeOutline(planar, _radius, _resolution);
+    newest.push_back(_plane.toPlane(_points.back()));
+    for (GeoPlanarRing& piece : geoPlanarStrokePieces(newest, _radius, _resolution)) {
+        _previewPieces.push_back(std::move(piece));
+    }
+}
+
+void
+GeoPaintSurfaceTool::drawPreviewPieces(const ViewState& view,
+                                       const GeoPaintProjector& projector,
+                                       const QColor& colour,
+                                       std::size_t from)
+{
+    QPainter painter(&_previewImage);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(colour);
+    for (std::size_t i = from; i < _previewPieces.size(); ++i) {
+        const std::vector<QPointF> ring = projectedRing(view, projector, _plane, _previewPieces[i]);
+        if (!ring.empty()) {
+            painter.drawPolygon(ring.data(), (int)ring.size());
+        }
+    }
+    _previewDrawn = _previewPieces.size();
 }
 
 bool
@@ -481,11 +504,9 @@ GeoPaintSurfaceTool::publishSurface(const NodePtr& node)
     if (!_view || !effect) {
         return;
     }
-    std::shared_ptr<const GeoPaintSurfaceLayers> layers;
-    std::string error;
     GeoPaintSurfaceSummary summary;
-    if (effect->currentLayers(&layers, &error) && layers) {
-        summary = geoPaintSurfaceSummarize(*layers);
+    if (!effect->lastSummary(&summary)) {
+        summary = GeoPaintSurfaceSummary();
     }
     _view->setProperty("natronGeoPaintSurfaceTarget", QString::fromStdString(node->getScriptName_mt_safe()));
     _view->setProperty("natronGeoPaintSurfacePolygons", summary.polygons);
@@ -518,29 +539,30 @@ GeoPaintSurfaceTool::drawOverlay(QPainter& painter,
     const GeoPaintProjector projector(projectable ? frustum : PXR_NS::GfFrustum());
     const double opacity = effect->brushOpacity();
 
-    if (projectable && (_gesture == eGestureStroke) && !_preview.empty()) {
-        const QColor colour = colourOf(_erase ? effect->eraseColor() : effect->paintColor(), opacity);
-        QPainterPath path;
-        path.setFillRule(Qt::OddEvenFill);
-        for (const GeoPlanarPolygon& polygon : _preview) {
-            std::vector<QPointF> outer = projectedRing(view, projector, _plane, polygon.outer);
-            if (outer.empty()) {
-                continue;
-            }
-            path.addPolygon(QPolygonF(QList<QPointF>(outer.begin(), outer.end())));
-            path.closeSubpath();
-            for (const GeoPlanarRing& hole : polygon.holes) {
-                std::vector<QPointF> inner = projectedRing(view, projector, _plane, hole);
-                if (!inner.empty()) {
-                    path.addPolygon(QPolygonF(QList<QPointF>(inner.begin(), inner.end())));
-                    path.closeSubpath();
-                }
-            }
+    if (projectable && (_gesture == eGestureStroke) && !_previewPieces.empty()) {
+        const std::array<double, 3> rgb = _erase ? effect->eraseColor() : effect->paintColor();
+        const PXR_NS::GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
+        const PXR_NS::GfMatrix4d projection = frustum.ComputeProjectionMatrix();
+        std::vector<double> key { (double)view.width, (double)view.height, view.devicePixelRatio, rgb[0], rgb[1], rgb[2] };
+        key.insert(key.end(), viewMatrix.data(), viewMatrix.data() + 16);
+        key.insert(key.end(), projection.data(), projection.data() + 16);
+        if ((key != _previewKey) || _previewImage.isNull()) {
+            _previewKey = key;
+            const double ratio = std::max(view.devicePixelRatio, 1e-3);
+            _previewImage = QImage(std::max(1, (int)std::ceil(view.width * ratio)), std::max(1, (int)std::ceil(view.height * ratio)),
+                                   QImage::Format_ARGB32_Premultiplied);
+            _previewImage.setDevicePixelRatio(ratio);
+            _previewImage.fill(Qt::transparent);
+            drawPreviewPieces(view, projector, colourOf(rgb, 1.), 0);
+        } else if (_previewDrawn < _previewPieces.size()) {
+            drawPreviewPieces(view, projector, colourOf(rgb, 1.), _previewDrawn);
         }
-        QColor fill = colour;
-        fill.setAlphaF((float)(0.35 * opacity));
-        painter.fillPath(path, fill);
-        drawOutlined(painter, colour, [&]() { painter.drawPath(path); });
+        // The pieces overlap, so they are drawn opaque and faded as one image; faded one by one,
+        // their overlaps would show darker.
+        painter.save();
+        painter.setOpacity(std::clamp(0.5 * opacity, 0., 1.));
+        painter.drawImage(QPointF(0., 0.), _previewImage);
+        painter.restore();
     }
 
     QVariantList cursorState;
@@ -587,7 +609,7 @@ GeoPaintSurfaceTool::drawOverlay(QPainter& painter,
     if (_view) {
         _view->setProperty("natronGeoPaintSurfaceCursor", cursorState.isEmpty() ? QVariant() : QVariant(cursorState));
         _view->setProperty("natronGeoPaintSurfaceHint", hint);
-        _view->setProperty("natronGeoPaintSurfacePreview", (int)_preview.size());
+        _view->setProperty("natronGeoPaintSurfacePreview", (int)_previewPieces.size());
     }
     publishSurface(node);
 }

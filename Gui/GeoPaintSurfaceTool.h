@@ -35,6 +35,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QPointF>
 #include <QtCore/QString>
+#include <QtGui/QImage>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoPlanarSurface.h"
@@ -42,10 +43,13 @@
 #include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GuiFwd.h"
 
+class QColor;
 class QPainter;
 class QWidget;
 
 NATRON_NAMESPACE_ENTER
+
+class GeoPaintProjector;
 
 /**
  * @brief The 3D view's side of painting a GeoPaintSurface node: it casts the cursor onto the
@@ -133,6 +137,10 @@ private:
     void setBlockingUndo(bool block);
     void addStrokePoint(const std::array<double, 3>& world);
     void publishSurface(const NodePtr& node);
+    void drawPreviewPieces(const ViewState& view,
+                           const GeoPaintProjector& projector,
+                           const QColor& colour,
+                           std::size_t from);
 
     QWidget* _view;
     std::function<NodePtr()> _provider;
@@ -146,7 +154,12 @@ private:
     std::vector<std::array<double, 3>> _points;
     bool _hasLast = false;
     std::array<double, 3> _last { 0., 0., 0. };
-    GeoPlanarRegion _preview;
+    // The preview is drawn a piece at a time into an image, so a move costs the same however
+    // long the stroke already is; the image is redrawn whole only when the view changes.
+    std::vector<GeoPlanarRing> _previewPieces;
+    QImage _previewImage;
+    std::size_t _previewDrawn = 0;
+    std::vector<double> _previewKey;
     QPointF _lastPos;
     double _resizeStart = 0.;
     int _strokes = 0;

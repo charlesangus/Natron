@@ -52,6 +52,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/Geo/GeoSampler.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
@@ -1757,4 +1758,143 @@ TEST_F(GeoScatterNodeTest, TheProjectionPlaneHandleShowsOnlyWhenAsked)
     ASSERT_EQ(5u, square.size());
     EXPECT_NEAR(-3., square[0][0], 1e-9);
     EXPECT_NEAR(7., square[1][0], 1e-9);
+}
+
+namespace {
+
+// One polygon per corner list, in the XY plane, each corner its own point.
+GeoDetail
+xyPolygons(const std::vector<std::vector<std::array<double, 2>>>& polygons)
+{
+    GeoDetailBuilder b;
+    std::vector<std::int32_t> counts;
+    std::vector<GeoOffset> vertices;
+    for (const std::vector<std::array<double, 2>>& polygon : polygons) {
+        const GeoOffset first = b.appendPoints((GeoIndex)polygon.size());
+        for (std::size_t i = 0; i < polygon.size(); ++i) {
+            b.setPointPosition(first + (GeoOffset)i, polygon[i][0], polygon[i][1], 0.);
+            vertices.push_back(first + (GeoOffset)i);
+        }
+        counts.push_back((std::int32_t)polygon.size());
+    }
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, vertices);
+
+    return b.finish();
+}
+
+// An L of area 3 starting at a corner that does not see the whole of it, so a fan from the first
+// corner reaches outside it.
+const std::vector<std::array<double, 2>> kLShape { { 2., 0. }, { 2., 1. }, { 1., 1. }, { 1., 2. }, { 0., 2. }, { 0., 0. } };
+
+// A 4 by 4 square with a 2 by 2 hole bridged in from its first corner, area 12.
+const std::vector<std::array<double, 2>> kBridgedSquare { { 0., 0. }, { 1., 1. }, { 1., 3. }, { 3., 3. }, { 3., 1. }, { 1., 1. }, { 0., 0. }, { 4., 0. }, { 4., 4. }, { 0., 4. } };
+
+// Scatters Total Count points over input without relaxing them; each point's source primitive and
+// position, in point order.
+std::vector<std::pair<std::int32_t, Vec3>>
+scatterOnPolygons(const GeoDetail& input,
+                  int totalCount)
+{
+    GeoScatterParams params;
+    params.totalCount = totalCount;
+    params.relaxPoints = false;
+    params.usePrimNumAttribute = true;
+    const GeoDetail points = scatter(input, params);
+    const std::vector<std::int32_t> prims = sourcePrims(points);
+    const std::vector<Vec3> at = positions(points);
+    std::vector<std::pair<std::int32_t, Vec3>> out;
+    for (std::size_t i = 0; i < std::min(prims.size(), at.size()); ++i) {
+        out.emplace_back(prims[i], at[i]);
+    }
+
+    return out;
+}
+
+} // namespace
+
+TEST(GeoScatterConcave, LShapedPolygonKeepsEveryPointInsideInProportionToArea)
+{
+    // A unit square beside the L takes a quarter of the points: the L's area is 3.
+    const GeoDetail input = xyPolygons({ kLShape, { { 5., 0. }, { 6., 0. }, { 6., 1. }, { 5., 1. } } });
+    const GeoSurfaceSampler sampler(input, nullptr);
+    EXPECT_NEAR(4., sampler.total(), 1e-9);
+
+    const int total = 4000;
+    const std::vector<std::pair<std::int32_t, Vec3>> points = scatterOnPolygons(input, total);
+    ASSERT_EQ((std::size_t)total, points.size());
+    int onL = 0;
+    const double tol = 1e-9;
+    for (const std::pair<std::int32_t, Vec3>& point : points) {
+        const Vec3& p = point.second;
+        EXPECT_NEAR(0., p[2], tol);
+        if (point.first == 0) {
+            ++onL;
+            EXPECT_TRUE((p[0] >= -tol) && (p[0] <= 2. + tol) && (p[1] >= -tol) && (p[1] <= 2. + tol)) << p[0] << ", " << p[1];
+            EXPECT_FALSE((p[0] > 1. + tol) && (p[1] > 1. + tol)) << "outside the L at " << p[0] << ", " << p[1];
+        } else {
+            EXPECT_EQ(1, point.first);
+            EXPECT_TRUE((p[0] >= 5. - tol) && (p[0] <= 6. + tol) && (p[1] >= -tol) && (p[1] <= 1. + tol)) << p[0] << ", " << p[1];
+        }
+    }
+    EXPECT_NEAR(0.75 * total, (double)onL, 0.05 * total);
+
+    // The same input scatters the same points.
+    EXPECT_EQ(points, scatterOnPolygons(input, total));
+}
+
+TEST(GeoScatterConcave, BridgedHolePolygonLeavesTheHoleEmpty)
+{
+    // A 2 by 2 square beside the bridged square takes a quarter of the points: its area is 12.
+    const GeoDetail input = xyPolygons({ kBridgedSquare, { { 6., 0. }, { 8., 0. }, { 8., 2. }, { 6., 2. } } });
+    const GeoSurfaceSampler sampler(input, nullptr);
+    EXPECT_NEAR(16., sampler.total(), 1e-9);
+
+    const int total = 4000;
+    const std::vector<std::pair<std::int32_t, Vec3>> points = scatterOnPolygons(input, total);
+    ASSERT_EQ((std::size_t)total, points.size());
+    int onSquare = 0;
+    const double tol = 1e-9;
+    for (const std::pair<std::int32_t, Vec3>& point : points) {
+        const Vec3& p = point.second;
+        EXPECT_NEAR(0., p[2], tol);
+        if (point.first == 0) {
+            ++onSquare;
+            EXPECT_TRUE((p[0] >= -tol) && (p[0] <= 4. + tol) && (p[1] >= -tol) && (p[1] <= 4. + tol)) << p[0] << ", " << p[1];
+            EXPECT_FALSE((p[0] > 1. + tol) && (p[0] < 3. - tol) && (p[1] > 1. + tol) && (p[1] < 3. - tol)) << "in the hole at " << p[0] << ", " << p[1];
+        } else {
+            EXPECT_EQ(1, point.first);
+            EXPECT_TRUE((p[0] >= 6. - tol) && (p[0] <= 8. + tol) && (p[1] >= -tol) && (p[1] <= 2. + tol)) << p[0] << ", " << p[1];
+        }
+    }
+    EXPECT_NEAR(0.75 * total, (double)onSquare, 0.05 * total);
+}
+
+TEST(GeoPolygonTriangles, ConvexPolygonsStayAFanAndConcaveOnesCoverTheirArea)
+{
+    const std::vector<GeoSampleVec3> pentagon { { 0., 0., 0. }, { 2., 0., 0. }, { 3., 1., 0. }, { 1., 2., 0. }, { -1., 1., 0. } };
+    const std::vector<std::array<std::size_t, 3>> fan = geoPolygonTriangles(pentagon);
+    ASSERT_EQ(3u, fan.size());
+    for (std::size_t k = 0; k < fan.size(); ++k) {
+        EXPECT_EQ(0u, fan[k][0]);
+        EXPECT_EQ(k + 1, fan[k][1]);
+        EXPECT_EQ(k + 2, fan[k][2]);
+    }
+
+    const auto signedArea = [](const std::vector<GeoSampleVec3>& c, const std::array<std::size_t, 3>& t) {
+        return 0.5 * ((c[t[1]][0] - c[t[0]][0]) * (c[t[2]][1] - c[t[0]][1]) - (c[t[1]][1] - c[t[0]][1]) * (c[t[2]][0] - c[t[0]][0]));
+    };
+    for (const std::pair<const std::vector<std::array<double, 2>>*, double>& shape :
+         { std::make_pair(&kLShape, 3.), std::make_pair(&kBridgedSquare, 12.) }) {
+        std::vector<GeoSampleVec3> corners;
+        for (const std::array<double, 2>& c : *shape.first) {
+            corners.push_back({ c[0], c[1], 0. });
+        }
+        double area = 0.;
+        for (const std::array<std::size_t, 3>& t : geoPolygonTriangles(corners)) {
+            const double a = signedArea(corners, t);
+            EXPECT_GE(a, -1e-12);
+            area += a;
+        }
+        EXPECT_NEAR(shape.second, area, 1e-9);
+    }
 }

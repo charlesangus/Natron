@@ -42,12 +42,23 @@ NATRON_NAMESPACE_ENTER
 
 typedef std::array<double, 3> GeoSampleVec3;
 
-/** @brief A triangle of a polygon's fan: corner 0 is the polygon's first vertex. */
+/**
+ * @brief The triangles covering a polygon, as corner indices into @p corners turning the way the
+ * polygon does: a fan from the first corner when the polygon is convex, otherwise geoEarClip() on
+ * the polygon's plane, so concave polygons and polygons with holes bridged in by zero-width cuts
+ * are covered exactly once. The same corners always give the same triangles.
+ **/
+std::vector<std::array<std::size_t, 3>> geoPolygonTriangles(std::span<const GeoSampleVec3> corners);
+
+/**
+ * @brief A triangle of a polygon's triangulation (geoPolygonTriangles()), its corners in the order
+ * the polygon turns.
+ **/
 struct GeoSampleTriangle {
     GeoOffset primitive = 0;
     GeoIndex primitiveIndex = 0;
-    // The triangle's place in its polygon's fan.
-    int fanIndex = 0;
+    // The triangle's place in its polygon's triangulation.
+    int triangleIndex = 0;
     std::array<GeoOffset, 3> vertices {};
     std::array<GeoOffset, 3> points {};
     std::array<GeoSampleVec3, 3> p {};
@@ -93,7 +104,7 @@ private:
 
 /**
  * @brief Samples the surface of the live polygons of a detail, area-weighted by default. Polygons
- * are split into fans of triangles; triangles with no area are left out.
+ * are split into triangles by geoPolygonTriangles(); triangles with no area are left out.
  **/
 class GeoSurfaceSampler {
 public:

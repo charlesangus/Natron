@@ -2532,8 +2532,8 @@ Scatter::write(std::vector<Sample>& samples,
             primitiveIndex = t.primitiveIndex;
             if (primUVW) {
                 // A triangle's uvw is barycentric and a quad's bilinear. Larger polygons keep the
-                // fan triangle's barycentrics with its place in the fan as w.
-                uvw = { (float)s.w[1], (float)s.w[2], (float)t.fanIndex };
+                // barycentrics on their triangle with its place in the polygon's triangulation as w.
+                uvw = { (float)s.w[1], (float)s.w[2], (float)t.triangleIndex };
                 const GeoVertexRange range = _input.primitiveVertices(t.primitive);
                 if (range.count == 3) {
                     uvw[2] = 0.f;
@@ -2919,8 +2919,9 @@ GeoScatter::initializeKnobs()
     addOutput(tr("Use Prim UVW Attribute"), kGeoScatterParamUsePrimUVWAttribute, tr("Prim UVW Attribute"), kGeoScatterParamPrimUVWAttribute,
               tr("Records on each point where on its primitive it landed: on a triangle the weights of its second and third corners, "
                  "on a quad its bilinear (u, v) from the first corner (u towards the second, v towards the fourth). On larger polygons, "
-                 "the weights of the second and third corners of the fan triangle it landed on, and as third component which triangle "
-                 "of the polygon that is, counting from the first corner round. On a curve, its parameter from 0 to 1. In a volume, "
+                 "the weights of the second and third corners of the triangle it landed on, and as third component which triangle "
+                 "of the polygon that is: a convex polygon splits into a fan from its first corner, counted round from there, and "
+                 "a concave one into triangles by ear clipping. On a curve, its parameter from 0 to 1. In a volume, "
                  "its position in voxels, voxel (i, j, k) centred on (i, j, k)."),
               "sourceprimuv", &_usePrimUVWAttribute, &_primUVWAttribute);
     addOutput(tr("Use Output Density Attribute"), kGeoScatterParamUseOutputDensityAttribute, tr("Output Density Attribute"),

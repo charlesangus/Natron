@@ -364,6 +364,13 @@ BENCH_DEVICES=CPU BENCH_REPS=2 tools/bench/utility_volume_bench.sh <Natron.AppIm
 BENCH_COMPARE="a.jsonl b.jsonl" python3 -I tools/bench/utility_volume_bench.py
 ```
 
+`BENCH_VOLUME_ANISOTROPY` (unset by default, which authors nothing) sets the Anisotropy of the fog and smoke shots' volume
+material, so the same shot can be benched with a Henyey-Greenstein phase: the Fog Box and the USDVolume expose no
+anisotropy, so each volume gets a `USDVolumeMaterial` with that value through a `USDAssignMaterial` on its prim. That
+material replaces the volume's own, so its Color and Emission are the USDVolumeMaterial defaults; compare a run with the
+variable against another with it, not against one without. The value is logged and written as `anisotropy` on every
+`frame`, `summary` and `relative` record (`none` when unset), and `--compare` prints and records each side's value.
+
 `--compare` runs the two AppImages alternately over `BENCH_ROUNDS` rounds (default 2), splitting the reps between them so
 clock drift lands on both, after one discarded launch of each AppImage (`BENCH_WARM_LAUNCH=0` skips it) so the first side
 does not pay for mounting and paging in its image, and with the shot order flipped between launches so one shot is not

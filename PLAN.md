@@ -848,9 +848,9 @@ future core work has solid ground to build on.
 | M740 | GeoPin Object Solve | done | M739, M605, M726 | natron-executor-1 | E28 | F47 | | [M740-geopin-object-solve.md](PLAN/MILESTONES/M740-geopin-object-solve.md) |
 | M741 | GeoPin Camera Solve And Export | done | M740 | natron-executor-1 | E28 | F47 | | [M741-geopin-camera-solve-and-export.md](PLAN/MILESTONES/M741-geopin-camera-solve-and-export.md) |
 | M742 | GeoScatter Houdini Parity | done | M727, M430 | natron-executor-1 | E9 | F48 | | [M742-geoscatter-houdini-parity.md](PLAN/MILESTONES/M742-geoscatter-houdini-parity.md) |
-| M743 | GeoScatter Volumes | todo | M742, M634 |  | E9 | F48 | | [M743-geoscatter-volumes.md](PLAN/MILESTONES/M743-geoscatter-volumes.md) |
+| M743 | GeoScatter Volumes | doing | M742, M634 | natron-executor-1 | E9 | F48 | | [M743-geoscatter-volumes.md](PLAN/MILESTONES/M743-geoscatter-volumes.md) |
 | M744 | AttribInterpolate And PointsFromVolume | todo | M742, M743 |  | E9 | F48 | | [M744-attribinterpolate-and-pointsfromvolume.md](PLAN/MILESTONES/M744-attribinterpolate-and-pointsfromvolume.md) |
-| M745 | GeoScatterAlign | todo | M742 |  | E9 | F48 | | [M745-geoscatteralign.md](PLAN/MILESTONES/M745-geoscatteralign.md) |
+| M745 | GeoScatterAlign | doing | M742 | natron-executor-1 | E9 | F48 | | [M745-geoscatteralign.md](PLAN/MILESTONES/M745-geoscatteralign.md) |
 | M748 | USDRender Progressive Viewer | done | - | natron-executor-1 | E9 |  |  | [M748-usdrender-progressive-viewer.md](PLAN/MILESTONES/M748-usdrender-progressive-viewer.md) |
 | M749 | USDRender Settings Freshness | done | - | natron-executor-6 | E9 |  | | [M749-usdrender-settings-freshness.md](PLAN/MILESTONES/M749-usdrender-settings-freshness.md) |
 | M750 | USDRender Settings Without A Camera | done | - | natron-executor-6 | E9 |  | | [M750-usdrender-settings-without-a-camera.md](PLAN/MILESTONES/M750-usdrender-settings-without-a-camera.md) |
@@ -887,7 +887,7 @@ future core work has solid ground to build on.
 | M1113 | Geometry Mask Nodes | done | - | natron-executor-1 | E9 | F48 |  | [M1113-geometry-mask-nodes.md](PLAN/MILESTONES/M1113-geometry-mask-nodes.md) |
 | M1114 | Point Prune Cluster And Transform | done | - | natron-executor-1 | E9 | F48 |  | [M1114-point-prune-cluster-and-transform.md](PLAN/MILESTONES/M1114-point-prune-cluster-and-transform.md) |
 | M1115 | Frustum Culling | done | - | natron-executor-1 | E9 | F48 |  | [M1115-frustum-culling.md](PLAN/MILESTONES/M1115-frustum-culling.md) |
-| M1116 | GeoPaintSurface | todo | M742, M1113, M1114, M1115 |  | E9 | F48 |  | [M1116-geopaintsurface.md](PLAN/MILESTONES/M1116-geopaintsurface.md) |
+| M1116 | GeoPaintSurface | doing | M742, M1113, M1114, M1115 | natron-executor-1 | E9 | F48 |  | [M1116-geopaintsurface.md](PLAN/MILESTONES/M1116-geopaintsurface.md) |
 | M795 | Instance Primvars In Delegates | todo | - |  | E30 |  | | [M795-instance-primvars-in-delegates.md](PLAN/MILESTONES/M795-instance-primvars-in-delegates.md) |
 | M796 | USDConstraint Point On Surface | doing | M577, M783 | natron-executor-5 | E30 | F50 | | [M796-usdconstraint-point-on-surface.md](PLAN/MILESTONES/M796-usdconstraint-point-on-surface.md) |
 | M797 | Cycles Preview Surface Displacement | todo | - |  | E30 |  | | [M797-cycles-preview-surface-displacement.md](PLAN/MILESTONES/M797-cycles-preview-surface-displacement.md) |

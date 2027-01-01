@@ -1121,7 +1121,8 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                    const std::atomic<bool>& stop,
                    float* color,
                    float* transmittance,
-                   UtilityVolumeMarchStats* stats)
+                   UtilityVolumeMarchStats* stats,
+                   const UtilityVolumeCrossings* crossings)
 {
     const std::size_t n = rays.stride;
     const float inverseFourPi = 1.f / (4.f * kPi);
@@ -1157,6 +1158,10 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
 
         std::fill(out, out + 4, 0.f);
         transmittance[ray] = 1.f;
+        if (crossings) {
+            crossings->source[ray] = -1;
+            crossings->t[ray] = 0.f;
+        }
     }
     if (sources.empty() || !(params.stepRate > 0.f)) {
         return !stop.load(std::memory_order_relaxed);
@@ -1390,7 +1395,13 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                     }
                 }
             }
+            const bool opaqueBefore = T < 0.5f;
+
             T *= std::exp(-tau);
+            if (crossings && !opaqueBefore && T < 0.5f) {
+                crossings->source[ray] = static_cast<std::int32_t>(cursor.index);
+                crossings->t[ray] = static_cast<float>(t);
+            }
         }
         out[3] = 1.f - T;
         transmittance[ray] = T;

@@ -29,6 +29,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstring>
 #include <functional>
 #include <iterator>
 #include <set>
@@ -287,10 +288,23 @@ struct TileVolumes {
     UtilityVolumeLights lights {};
 };
 
+// windowDepth() in Kernels/ShadeHit.slang, for a point alongRay of the way to the ray's far end.
+float
+wavefrontWindowDepth(const KernelShadeParams& params,
+                     float alongRay)
+{
+    const float viewZ = params.viewZAtNear + alongRay * (params.viewZAtFar - params.viewZAtNear);
+    const float clipZ = params.projection[0] * viewZ + params.projection[1];
+    const float clipW = params.projection[2] * viewZ + params.projection[3];
+
+    return 0.5f * clipZ / clipW + 0.5f;
+}
+
 /**
  * @brief Marches the tile's camera rays through the volumes in front of their hits, a row at a time, leaving in
  * volumeColor the premultiplied light and opacity they add and in volumeTransmittance what they let through from
- * behind. Shadow rays go through the same occlusion path as the surfaces'. Returns false when stop ended it.
+ * behind, and in crossings, when given, the sample past which each ray's volumes are more opaque than not. Shadow
+ * rays go through the same occlusion path as the surfaces'. Returns false when stop ended it.
  **/
 bool
 marchTileVolumes(const WavefrontFrame& frame,
@@ -304,7 +318,8 @@ marchTileVolumes(const WavefrontFrame& frame,
                  const std::atomic<bool>& stop,
                  std::uint64_t& shadowRaysTraced,
                  std::vector<float>* volumeColor,
-                 std::vector<float>* volumeTransmittance)
+                 std::vector<float>* volumeTransmittance,
+                 const UtilityVolumeCrossings* crossings)
 {
     const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
     const KernelShadeBuffers tableBuffers = tables.buffers();
@@ -386,7 +401,8 @@ marchTileVolumes(const WavefrontFrame& frame,
             return false;
         }
         marched.first = static_cast<std::size_t>(row) * static_cast<std::size_t>(rect.width);
-        if (!utilityVolumeMarch(*volumes.sources, volumes.lights, params, marched, traceShadows, stop, volumeColor->data(), volumeTransmittance->data())) {
+        if (!utilityVolumeMarch(*volumes.sources, volumes.lights, params, marched, traceShadows, stop, volumeColor->data(), volumeTransmittance->data(),
+                                nullptr, crossings)) {
             return false;
         }
     }
@@ -473,9 +489,22 @@ renderTile(const WavefrontFrame& frame,
     const bool marchesVolumes = volumes.sources && !volumes.sources->empty() && frame.mapping != WavefrontMapping::UvUnwrap && wanted.has(UtilityAov::Color) && !deep;
     std::vector<float> volumeColor;
     std::vector<float> volumeTransmittance;
+    const bool recordsCrossings = marchesVolumes
+        && (wanted.has(UtilityAov::Depth) || wanted.has(UtilityAov::PrimId) || wanted.has(UtilityAov::InstanceId) || wanted.has(UtilityAov::CryptoObject)
+            || wanted.has(UtilityAov::CryptoMaterial) || wanted.has(UtilityAov::CryptoAsset));
+    std::vector<std::int32_t> crossingSource;
+    std::vector<float> crossingT;
+    UtilityVolumeCrossings crossings;
 
+    if (recordsCrossings) {
+        crossingSource.assign(count, -1);
+        crossingT.assign(count, 0.f);
+        crossings.source = crossingSource.data();
+        crossings.t = crossingT.data();
+    }
     if (marchesVolumes
-        && !marchTileVolumes(frame, rect, tracer, tables, volumes, rays.data(), hits.t, params.pixels[3], stop, shadowRaysTraced, &volumeColor, &volumeTransmittance)) {
+        && !marchTileVolumes(frame, rect, tracer, tables, volumes, rays.data(), hits.t, params.pixels[3], stop, shadowRaysTraced, &volumeColor, &volumeTransmittance,
+                             recordsCrossings ? &crossings : nullptr)) {
         return 0;
     }
 
@@ -723,10 +752,44 @@ renderTile(const WavefrontFrame& frame,
         }
     }
 
+    const std::uint32_t* hitGeometry = hits.geometry;
+    std::vector<std::uint32_t> crossedGeometry;
+
+    if (recordsCrossings) {
+        crossedGeometry.assign(hits.geometry, hits.geometry + count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::int32_t crossed = crossingSource[i];
+
+            if (crossed < 0) {
+                continue;
+            }
+
+            const UtilityVolumeSource& source = (*volumes.sources)[static_cast<std::size_t>(crossed)];
+            const float rayTMax = rays[7 * count + i];
+
+            depth[i] = wavefrontWindowDepth(params, rayTMax > 0.f ? crossingT[i] / rayTMax : 0.f);
+            primId[i] = source.primId;
+            instanceId[i] = source.instanceId;
+            for (std::uint32_t level = 0; level < 3; ++level) {
+                const std::uint32_t aov = kKernelAovCryptoObject + level;
+
+                if ((dataAovs >> aov) & 1u) {
+                    std::memcpy(&aovOut[kernelDataAovStart(dataAovs, aov) * count + i], &source.crypto[level], sizeof(float));
+                }
+            }
+            // The film and Cryptomatte take a pixel's planes only where its ray hit something, so a volume in front
+            // of nothing has to count as a hit for its ids and depth to land.
+            if (crossedGeometry[i] == Tracer::kNoHit) {
+                crossedGeometry[i] = kWavefrontVolumeHit;
+            }
+        }
+        hitGeometry = crossedGeometry.data();
+    }
+
     WavefrontTile tile;
 
     tile.rect = rect;
-    tile.hitGeometry = hits.geometry;
+    tile.hitGeometry = hitGeometry;
     tile.weight = weights.data();
     const std::pair<UtilityAov, const void*> planes[] = {
         { UtilityAov::Color, color.data() },

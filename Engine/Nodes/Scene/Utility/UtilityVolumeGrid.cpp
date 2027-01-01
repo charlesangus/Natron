@@ -25,6 +25,7 @@
 
 #include "UtilityVolumeGrid.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <set>
@@ -33,6 +34,7 @@
 
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/NanoVdbUpload.h"
+#include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/VolumeFields.h"
 
 #pragma push_macro("foreach")
@@ -224,12 +226,6 @@ private:
 };
 
 bool
-isVectorType(const std::string& valueType)
-{
-    return valueType.compare(0, 3, "vec") == 0;
-}
-
-bool
 isReadScalarType(const std::string& valueType)
 {
     return (valueType == "float") || (valueType == "double") || (valueType == "half");
@@ -279,10 +275,8 @@ UtilityVolumeGridPool::load(const UtilityScene::Field& field,
                             const std::atomic<bool>* stop,
                             Entry* entry)
 {
-    const std::string prefix = "Natron Utility cannot read the volume field " + field.path.GetString() + ": ";
-
     if (!identity.exists) {
-        entry->problem = prefix + "no file at " + (field.filePath.empty() ? std::string("(no file path)") : field.filePath) + ".";
+        entry->problem = Problem::Listed;
 
         return true;
     }
@@ -291,7 +285,7 @@ UtilityVolumeGridPool::load(const UtilityScene::Field& field,
     std::string error;
 
     if (!VolumeFields::readGridsCached(field.filePath, &listed, &error)) {
-        entry->problem = prefix + error + ".";
+        entry->problem = Problem::Listed;
 
         return true;
     }
@@ -300,8 +294,11 @@ UtilityVolumeGridPool::load(const UtilityScene::Field& field,
     const std::vector<const VolumeFields::Grid*> bound = VolumeFields::boundGrids(listed, name, field.fieldIndex);
 
     if (bound.empty()) {
-        entry->problem = prefix + field.filePath + " has no grid named \"" + name + "\""
-            + ((field.fieldIndex > 0) ? " at index " + std::to_string(field.fieldIndex) : std::string()) + ".";
+        const bool named = std::any_of(listed.begin(), listed.end(), [&name](const VolumeFields::Grid& grid) { return grid.name == name; });
+
+        // The stage's check weighs only the grid's name, so a file holding it but not at the index is named here.
+        entry->problem = named ? Problem::Unreadable : Problem::Listed;
+        entry->problemDetail = field.filePath + " (no grid " + name + " at index " + std::to_string(field.fieldIndex) + ")";
 
         return true;
     }
@@ -310,20 +307,15 @@ UtilityVolumeGridPool::load(const UtilityScene::Field& field,
     // With no name every grid binds, and the first of them, which no same-named grid precedes, is read.
     const int index = name.empty() ? 0 : field.fieldIndex;
 
-    if (isVectorType(described.valueType)) {
-        entry->problem = prefix + "its grid \"" + described.name + "\" holds vectors (" + described.valueType
-            + "), and only scalar grids are drawn.";
+    if (!isReadScalarType(described.valueType)) {
+        entry->problem = Problem::WrongType;
+        entry->problemDetail = described.name + " is " + described.valueType;
 
         return true;
     }
     if (described.gridClass == "level set") {
-        entry->problem = prefix + "its grid \"" + described.name + "\" is a level set, and only fog volumes are drawn.";
-
-        return true;
-    }
-    if (!isReadScalarType(described.valueType)) {
-        entry->problem = prefix + "its grid \"" + described.name + "\" holds " + described.valueType
-            + " values, and only float, double and half grids are read.";
+        entry->problem = Problem::WrongType;
+        entry->problemDetail = described.name + " is a level set";
 
         return true;
     }
@@ -351,12 +343,14 @@ UtilityVolumeGridPool::load(const UtilityScene::Field& field,
         if (stopped(stop)) {
             return false;
         }
-        entry->problem = prefix + error + ".";
+        entry->problem = Problem::Unreadable;
+        entry->problemDetail = field.filePath + " (" + error + ")";
 
         return true;
     }
     if (!vdb) {
-        entry->problem = prefix + field.filePath + " has no grid named \"" + described.name + "\".";
+        entry->problem = Problem::Unreadable;
+        entry->problemDetail = field.filePath;
 
         return true;
     }
@@ -372,7 +366,8 @@ UtilityVolumeGridPool::load(const UtilityScene::Field& field,
     const nanovdb::NanoGrid<float>* floats = nano ? floatGridOf(*nano) : nullptr;
 
     if (!floats) {
-        entry->problem = prefix + (error.empty() ? std::string("its grid could not be converted to NanoVDB") : error) + ".";
+        entry->problem = Problem::Unreadable;
+        entry->problemDetail = field.filePath + " (" + (error.empty() ? std::string("its grid could not be converted to NanoVDB") : error) + ")";
 
         return true;
     }
@@ -423,7 +418,9 @@ UtilityVolumeGridPool::prepare(const UtilityScene::Snapshot& snapshot,
     }
 
     std::set<SdfPath> read;
-    std::vector<std::string> budgetProblems;
+    std::vector<std::string> unreadable;
+    std::vector<std::string> wrongType;
+    std::vector<std::string> overBudget;
     std::uint64_t total = 0;
 
     for (const UtilityScene::VolumeId id : placed) {
@@ -452,6 +449,8 @@ UtilityVolumeGridPool::prepare(const UtilityScene::Snapshot& snapshot,
 
             const FileIdentity identity = FileStampRegistry::statNow(field->second.filePath);
             UtilityVolumeGridConstPtr grid;
+            Problem problem = Problem::None;
+            std::string detail;
             bool held = false;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
@@ -461,6 +460,8 @@ UtilityVolumeGridPool::prepare(const UtilityScene::Snapshot& snapshot,
                     && (found->second.fieldName == field->second.fieldName) && (found->second.fieldIndex == field->second.fieldIndex)
                     && (found->second.identity == identity)) {
                     grid = found->second.grid;
+                    problem = found->second.problem;
+                    detail = found->second.problemDetail;
                     held = true;
                 }
             }
@@ -475,10 +476,20 @@ UtilityVolumeGridPool::prepare(const UtilityScene::Snapshot& snapshot,
                     return false;
                 }
                 grid = entry.grid;
+                problem = entry.problem;
+                detail = entry.problemDetail;
 
                 std::lock_guard<std::mutex> lock(_mutex);
 
                 _fields[binding.fieldId] = std::move(entry);
+            }
+
+            const std::string label = volume->second.path.GetString() + " (" + binding.name.GetString() + "): " + detail;
+
+            if (problem == Problem::Unreadable) {
+                unreadable.push_back(label);
+            } else if (problem == Problem::WrongType) {
+                wrongType.push_back(label);
             }
             if (grid) {
                 set->byteSize += grid->byteSize();
@@ -486,9 +497,7 @@ UtilityVolumeGridPool::prepare(const UtilityScene::Snapshot& snapshot,
             }
         }
         if ((budget > 0) && (set->byteSize > 0) && (set->byteSize > budget - std::min(total, budget))) {
-            budgetProblems.push_back("Natron Utility skips the volume " + volume->second.path.GetString() + " on the GPU: its grids take "
-                                     + megabytes(set->byteSize) + ", more than the " + megabytes(budget - std::min(total, budget))
-                                     + " of GPU memory left for volumes.");
+            overBudget.push_back(volume->second.path.GetString() + ": " + megabytes(set->byteSize) + " of grids, " + megabytes(budget - std::min(total, budget)) + " left");
             set->grids.clear();
             set->overBudget = true;
         } else {
@@ -502,7 +511,9 @@ UtilityVolumeGridPool::prepare(const UtilityScene::Snapshot& snapshot,
     for (auto it = _fields.begin(); it != _fields.end();) {
         it = read.count(it->first) ? std::next(it) : _fields.erase(it);
     }
-    _budgetProblems = std::move(budgetProblems);
+    _unreadable = std::move(unreadable);
+    _wrongType = std::move(wrongType);
+    _overBudget = std::move(overBudget);
 
     return true;
 }
@@ -513,12 +524,18 @@ UtilityVolumeGridPool::problems() const
     std::lock_guard<std::mutex> lock(_mutex);
     std::vector<std::string> lines;
 
-    for (const auto& entry : _fields) {
-        if (!entry.second.problem.empty()) {
-            lines.push_back(entry.second.problem);
+    const std::string name = "Natron Utility";
+    const std::string found[] = {
+        DelegateSupport::unreadableFieldsLine(name, _unreadable),
+        DelegateSupport::wrongGridTypeLine(name, "it reads float, double and half fog grids", _wrongType),
+        DelegateSupport::overBudgetLine(name, _overBudget),
+    };
+
+    for (const std::string& line : found) {
+        if (!line.empty()) {
+            lines.push_back(line);
         }
     }
-    lines.insert(lines.end(), _budgetProblems.begin(), _budgetProblems.end());
 
     return lines;
 }

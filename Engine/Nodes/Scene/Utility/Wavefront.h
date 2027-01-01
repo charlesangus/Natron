@@ -369,6 +369,10 @@ wavefrontLightGroupOffset(std::uint32_t dataAovs,
     return (kernelDataAovFloats(dataAovs) + 3 * group) * count;
 }
 
+// The hitGeometry of a pixel whose ray hit no surface but whose volumes took it past half opacity, which no
+// geometry index reaches; kVolumeHit in Kernels/UtilityTypes.slang.
+const std::uint32_t kWavefrontVolumeHit = 0xfffffffeu;
+
 // One sample of each pixel of a tile, in rows from its bottom. Where hitGeometry is Tracer::kNoHit
 // the arrays other than weight hold nothing.
 struct WavefrontTile {

@@ -260,6 +260,11 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
                 }
             }
         }
+        source.primId = volume->second.primId;
+        source.instanceId = instance.instanceIndex;
+        source.crypto[0] = volume->second.cryptoObject;
+        source.crypto[1] = volume->second.cryptoMaterial;
+        source.crypto[2] = volume->second.cryptoAsset;
         state->sources.push_back(std::move(source));
     }
     if (snapshot.volumeShadows && buildShadows) {

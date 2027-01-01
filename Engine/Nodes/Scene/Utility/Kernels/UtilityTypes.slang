@@ -27,6 +27,8 @@ public static const uint kHitInstance = 1;
 public static const uint kHitPrimitive = 2;
 
 public static const uint kNoHit = 0xffffffffu;
+// The hit geometry of a ray that hit no surface but whose volumes took it past half opacity.
+public static const uint kVolumeHit = 0xfffffffeu;
 
 // An id one up, so that kNoHit is stored as zero and a zeroed array leaves its rays from nowhere.
 public float packRayFrom(uint id)

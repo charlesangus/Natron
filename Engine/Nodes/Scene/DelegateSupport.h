@@ -174,6 +174,21 @@ std::string downsampleText(const PXR_NS::UsdStageRefPtr& stage,
                            const std::string& rendererName,
                            const std::atomic<bool>* cancel = nullptr) WARN_UNUSED_RETURN;
 
+/**
+ * @brief volumeWarningText()'s lines for the problems a renderer finds only as it reads the grids, each naming
+ * fields as "volume (field): what", joined as volumeWarningText() joins them; empty for no names. A field whose
+ * file it could list but whose grid it could not read goes in unreadableFieldsLine(), one whose grid is of a type
+ * or class it cannot use in wrongGridTypeLine(), with needs saying which grids it can, and a volume whose grids do
+ * not fit in the GPU memory left for volumes, named alone, in overBudgetLine().
+ **/
+std::string unreadableFieldsLine(const std::string& rendererName,
+                                 const std::vector<std::string>& names) WARN_UNUSED_RETURN;
+std::string wrongGridTypeLine(const std::string& rendererName,
+                              const std::string& needs,
+                              const std::vector<std::string>& names) WARN_UNUSED_RETURN;
+std::string overBudgetLine(const std::string& rendererName,
+                           const std::vector<std::string>& names) WARN_UNUSED_RETURN;
+
 // Whether line is one volumeWarningText() writes, of any renderer.
 bool isVolumeWarningLine(const std::string& line) WARN_UNUSED_RETURN;
 

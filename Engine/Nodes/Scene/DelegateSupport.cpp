@@ -237,6 +237,7 @@ namespace {
     const char* const kDownsamples = " shows these volume fields at a lower resolution to fit its Volume Max Texture Memory Per Field setting; raise the setting to see them in full, as a final render does: ";
     const char* const kSeveralFiles = " reads each volume's fields from one file and cannot render volumes whose fields span several: ";
     const char* const kWrongType = " renders volumes without the fields whose grid type it cannot use (";
+    const char* const kOverBudget = " skips the volumes whose grids do not fit in the GPU memory left for volumes: ";
 } // anon namespace
 
 Support
@@ -807,10 +808,32 @@ downsampleText(const UsdStageRefPtr& stage,
     return rendererName + kDownsamples + joinNames(over);
 }
 
+std::string
+unreadableFieldsLine(const std::string& rendererName,
+                     const std::vector<std::string>& names)
+{
+    return names.empty() ? std::string() : rendererName + kUnreadable + joinNames(names);
+}
+
+std::string
+wrongGridTypeLine(const std::string& rendererName,
+                  const std::string& needs,
+                  const std::vector<std::string>& names)
+{
+    return names.empty() ? std::string() : rendererName + kWrongType + needs + "): " + joinNames(names);
+}
+
+std::string
+overBudgetLine(const std::string& rendererName,
+               const std::vector<std::string>& names)
+{
+    return names.empty() ? std::string() : rendererName + kOverBudget + joinNames(names);
+}
+
 bool
 isVolumeWarningLine(const std::string& line)
 {
-    for (const char* phrase : { kNoFieldPrim, kNoFile, kUnreadable, kNoGrid, kNotOpenVdb, kSeveralFiles, kWrongType }) {
+    for (const char* phrase : { kNoFieldPrim, kNoFile, kUnreadable, kNoGrid, kNotOpenVdb, kSeveralFiles, kWrongType, kOverBudget }) {
         if (line.find(phrase) != std::string::npos) {
             return true;
         }

@@ -95,6 +95,12 @@ struct UtilityVolumeSource {
     // Per light of the table, the volume's transmittance toward it, in local space; a light past the end or with
     // none lets everything through, except that a box of one density is always crossed exactly.
     std::vector<std::shared_ptr<const UtilityVolumeShadowGrid>> shadows;
+    // What the id AOVs show where this source's sample is the one that makes a pixel more opaque than not: its
+    // prim's id, its placement's instance index and the Cryptomatte hashes of its path, material and asset, 0 for
+    // none.
+    std::int32_t primId = -1;
+    std::int32_t instanceId = -1;
+    std::uint32_t crypto[3] = { 0u, 0u, 0u };
 };
 
 /**
@@ -223,6 +229,14 @@ struct UtilityVolumeRays {
     const std::uint32_t* pixelKeys = nullptr;
 };
 
+// Per ray of the stride, the first sample past which the volumes in front of it are more opaque than not.
+struct UtilityVolumeCrossings {
+    // The sample's source, its index in the march's sources; -1 where the ray ends no more opaque than not.
+    std::int32_t* source = nullptr;
+    // The sample's ray parameter, as tMax and far are.
+    float* t = nullptr;
+};
+
 struct UtilityVolumeMarchStats {
     std::uint64_t samples = 0;
     std::uint64_t shadowRays = 0;
@@ -238,7 +252,8 @@ struct UtilityVolumeMarchStats {
  * params.domeAmbient on and lights.domeMeanRadiance given, the domes lighting a source add their mean radiance times
  * its albedo at each step, with no rays, dimmed by the source's first shadow grid where it has one. For each ray i
  * from first, writes to color[4 * i] the volume's premultiplied colour with
- * alpha 1 - T, and to transmittance[i] T, what of the surface behind shows through. The stop flag is polled
+ * alpha 1 - T, and to transmittance[i] T, what of the surface behind shows through; with crossings, the sample that
+ * takes T below one half. The stop flag is polled
  * between rays, every few hundred steps and at each batch of shadow rays; returns false when it ended the march.
  * MT-safe for distinct outputs.
  **/
@@ -250,7 +265,8 @@ bool utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                         const std::atomic<bool>& stop,
                         float* color,
                         float* transmittance,
-                        UtilityVolumeMarchStats* stats = nullptr);
+                        UtilityVolumeMarchStats* stats = nullptr,
+                        const UtilityVolumeCrossings* crossings = nullptr);
 
 NATRON_NAMESPACE_EXIT
 

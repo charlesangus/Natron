@@ -27,8 +27,9 @@ struct VolumeMarchParams
     uint liveWord;
     float stepRate;
     float cutoff;
-    uint padding1;
-    uint padding2;
+    // Non-zero when the id or depth AOVs are bound, for state to keep the sample that takes a ray past half opacity.
+    uint records;
+    uint padding;
 };
 
 // sourceLights[s * lightCount + l]: the light does not reach the source, or reaches it through no shadow grid.
@@ -207,6 +208,21 @@ bool finite3(float3 v)
 
 // Unlit, a ray takes only its medium's absorption and emission: it samples no light and queues no shadow ray, so
 // the shadow slots, lights and shadow grids go unread.
+// state[i].z: bit 0 that the ray's march ended, the bits above one more than the source of the sample that took the
+// ray past half opacity, 0 for none yet; state[i].w that sample's distance along the ray, as a fraction of its tMax.
+static const uint kStateEnded = 1u;
+static const uint kStateCrossingShift = 1u;
+
+uint4 crossed(uint4 st, float before, float after, uint source, float alongRay)
+{
+    if (params.records == 0 || (st.z >> kStateCrossingShift) != 0 || before < 0.5 || !(after < 0.5))
+        return st;
+    st.z |= (source + 1u) << kStateCrossingShift;
+    st.w = asuint(alongRay);
+
+    return st;
+}
+
 [ForceInline]
 void marchRay(uint id, bool lit)
 {
@@ -224,7 +240,7 @@ void marchRay(uint id, bool lit)
     }
     for (uint j = 0; lit && j < params.shadowSlots; ++j)
         writeShadow(j * count + id, float3(0.0), float3(0.0, 0.0, 1.0), -1.0, 0.0, float3(0.0), 0u);
-    if (st.z != 0) {
+    if ((st.z & kStateEnded) != 0) {
         state[id] = st;
         volumeColor[id] = out;
         return;
@@ -233,7 +249,8 @@ void marchRay(uint id, bool lit)
     const float3 o = float3(rays[kRayOriginX * count + id], rays[kRayOriginY * count + id], rays[kRayOriginZ * count + id]);
     const float3 d = float3(rays[kRayDirectionX * count + id], rays[kRayDirectionY * count + id], rays[kRayDirectionZ * count + id]);
     const float tMin = rays[kRayTMin * count + id];
-    const float tMax = min(rays[kRayTMax * count + id], hitValues[kHitT * count + id]);
+    const float rayTMax = rays[kRayTMax * count + id];
+    const float tMax = min(rayTMax, hitValues[kHitT * count + id]);
     const float worldLength = length(d);
     const float time = rays[kRayTime * count + id];
     float T = asfloat(st.x);
@@ -360,6 +377,7 @@ void marchRay(uint id, bool lit)
         }
         if (!lit) {
             cursors[s * count + id] = k + 1u;
+            st = crossed(st, T, T * exp(-tau), s, t / rayTMax);
             T *= exp(-tau);
             continue;
         }
@@ -409,11 +427,12 @@ void marchRay(uint id, bool lit)
             break;
         st.y = 0u;
         cursors[s * count + id] = k + 1u;
+        st = crossed(st, T, T * exp(-tau), s, t / rayTMax);
         T *= exp(-tau);
     }
     if (ended) {
         out.w = 1.0 - T;
-        st.z = 1u;
+        st.z |= kStateEnded;
     } else {
         live[params.liveWord] = 1u;
     }

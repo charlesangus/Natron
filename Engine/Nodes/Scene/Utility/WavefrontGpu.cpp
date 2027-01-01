@@ -479,6 +479,9 @@ struct VolumeTables {
     std::vector<std::uint64_t> gridOffsets;
     std::uint64_t gridBytes = 0;
     std::vector<std::uint32_t> shadowHeaders;
+    // Per source two uint4s for Kernels/VolumeComposite.slang: prim id, instance index, object hash, 0, then
+    // material and asset hashes, 0, 0.
+    std::vector<std::uint32_t> ids;
 };
 
 VolumeTables
@@ -582,6 +585,7 @@ packVolumeTables(const UtilityVolumeFrameSources& frame,
         affine(source.localToEmission);
         out.rows.insert(out.rows.end(), { source.boundsMin[0], source.boundsMin[1], source.boundsMin[2], source.stepUnit, source.boundsMax[0], source.boundsMax[1], source.boundsMax[2], source.uniformDensity, source.shading.albedo[0], source.shading.albedo[1], source.shading.albedo[2], source.shading.density, source.shading.emission[0], source.shading.emission[1], source.shading.emission[2], source.noise.amplitude, source.noise.offset[0], source.noise.offset[1], source.noise.offset[2], source.noise.frequency, ambient[0], ambient[1], ambient[2], 0.f });
         out.words.insert(out.words.end(), { density == kVolumeNoGrid ? kVolumeNoGrid : static_cast<std::uint32_t>(out.gridOffsets[density]), emission == kVolumeNoGrid ? kVolumeNoGrid : static_cast<std::uint32_t>(out.gridOffsets[emission]), flags, ambientShadow });
+        out.ids.insert(out.ids.end(), { static_cast<std::uint32_t>(source.primId), static_cast<std::uint32_t>(source.instanceId), source.crypto[0], 0u, source.crypto[1], source.crypto[2], 0u, 0u });
     }
 
     return out;
@@ -1570,6 +1574,7 @@ struct WavefrontGpu::Implementation {
     gpu::GpuBufferHandle volumeShadowValues;
     gpu::GpuBufferHandle volumeRows;
     gpu::GpuBufferHandle volumeWords;
+    gpu::GpuBufferHandle volumeIds;
     gpu::GpuBufferHandle volumeLit;
     gpu::GpuBufferHandle volumeShadowHeaders;
     gpu::GpuBufferHandle volumeLights;
@@ -1804,8 +1809,9 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
     const bool shadowsKept = volumeShadowValues && (!lit || shadowPlan.heldAsIs(volumeShadowValuesHeld));
     std::uint64_t key = contentKey(packed.rows.data(), packed.rows.size() * sizeof(float));
 
-    const std::array<std::pair<const void*, std::size_t>, 4> keyed = {
+    const std::array<std::pair<const void*, std::size_t>, 5> keyed = {
         std::make_pair(static_cast<const void*>(packed.words.data()), packed.words.size() * sizeof(std::uint32_t)),
+        std::make_pair(static_cast<const void*>(packed.ids.data()), packed.ids.size() * sizeof(std::uint32_t)),
         std::make_pair(static_cast<const void*>(packed.lit.data()), packed.lit.size() * sizeof(std::uint32_t)),
         std::make_pair(static_cast<const void*>(packed.shadowHeaders.data()), packed.shadowHeaders.size() * sizeof(std::uint32_t)),
         std::make_pair(static_cast<const void*>(volumes.lights.data()), volumes.lights.size() * sizeof(KernelLightRecord)),
@@ -1858,6 +1864,7 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
         }
         if (!uploadChunked(packed.rows.data(), packed.rows.size() * sizeof(float), "volume sources", volumeRows, stop)
             || !uploadChunked(packed.words.data(), packed.words.size() * sizeof(std::uint32_t), "volume source words", volumeWords, stop)
+            || !uploadChunked(packed.ids.data(), packed.ids.size() * sizeof(std::uint32_t), "volume source ids", volumeIds, stop)
             || !uploadChunked(packed.lit.data(), packed.lit.size() * sizeof(std::uint32_t), "volume lights", volumeLit, stop)
             || !uploadChunked(packed.shadowHeaders.data(), packed.shadowHeaders.size() * sizeof(std::uint32_t), "volume shadow grids", volumeShadowHeaders, stop)
             || !uploadChunked(lights.data(), lights.size() * sizeof(KernelLightRecord), "volume light records", volumeLights, stop)) {
@@ -4265,6 +4272,10 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     const bool sums = sumsPoints(frame, deepBins, wanted);
     // The volumes' light goes into the additive colour, which the film composites over the surfaces they dim.
     const bool marches = marchesVolumes(frame, deepBins, wanted);
+    // The depth and id planes the device keeps are off aovs but still want the volumes' ids, so wanted decides.
+    const bool recordsCrossings = marches
+        && (wanted.has(UtilityAov::Depth) || wanted.has(UtilityAov::PrimId) || wanted.has(UtilityAov::InstanceId) || wanted.has(UtilityAov::CryptoObject)
+            || wanted.has(UtilityAov::CryptoMaterial) || wanted.has(UtilityAov::CryptoAsset));
 
     if (!reserveReadback(count, aovs, (sums || marches) && aovs.has(UtilityAov::Color))) {
         return false;
@@ -4832,6 +4843,7 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         marchParams.width = static_cast<std::uint32_t>(rect.width);
         marchParams.stepRate = frame.volumeStepRate;
         marchParams.cutoff = kVolumeCutoff;
+        marchParams.records = recordsCrossings ? 1u : 0u;
 
         const std::array<gpu::GpuBinding, 19> marchBindings = {
             gpu::GpuBinding::storage(0, *rays),
@@ -5026,12 +5038,26 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     }
     timedBounces.reset();
     if (marches) {
-        const KernelVolumeCompositeParams compositeParams { static_cast<std::uint32_t>(count), { 0u, 0u, 0u } };
-        const std::array<gpu::GpuBinding, 4> compositeBindings = {
+        KernelVolumeCompositeParams compositeParams {};
+
+        compositeParams.count = static_cast<std::uint32_t>(count);
+        compositeParams.records = recordsCrossings ? 1u : 0u;
+        compositeParams.aovs = dataAovs;
+        std::copy(std::begin(shadeParams.projection), std::end(shadeParams.projection), std::begin(compositeParams.projection));
+        compositeParams.viewZAtNear = shadeParams.viewZAtNear;
+        compositeParams.viewZAtFar = shadeParams.viewZAtFar;
+
+        const std::array<gpu::GpuBinding, 10> compositeBindings = {
             gpu::GpuBinding::storage(0, *color),
             gpu::GpuBinding::storage(1, *additivePlane),
             gpu::GpuBinding::storage(2, *volumeColor),
             gpu::GpuBinding::storage(3, *volumeState),
+            gpu::GpuBinding::storage(4, volumeIds.buffer()),
+            gpu::GpuBinding::storage(5, *depth),
+            gpu::GpuBinding::storage(6, *primId),
+            gpu::GpuBinding::storage(7, *instanceId),
+            gpu::GpuBinding::storage(8, *aovOut),
+            gpu::GpuBinding::storage(9, *hitIds),
         };
 
         if (!rec.reserve(count)) {

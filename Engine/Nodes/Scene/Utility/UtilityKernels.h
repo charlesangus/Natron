@@ -383,7 +383,8 @@ struct KernelVolumeMarchParams {
     std::uint32_t liveWord;
     float stepRate;
     float cutoff;
-    std::uint32_t padding[2];
+    std::uint32_t records;
+    std::uint32_t padding;
 };
 static_assert(sizeof(KernelVolumeMarchParams) == 64, "KernelVolumeMarchParams must match VolumeMarchParams");
 
@@ -407,9 +408,15 @@ static_assert(sizeof(KernelVolumeShadowParams) == 112, "KernelVolumeShadowParams
 // Mirrors VolumeCompositeParams in Kernels/VolumeComposite.slang.
 struct KernelVolumeCompositeParams {
     std::uint32_t count;
-    std::uint32_t padding[3];
+    std::uint32_t records;
+    std::uint32_t aovs;
+    std::uint32_t padding0;
+    float projection[4];
+    float viewZAtNear;
+    float viewZAtFar;
+    std::uint32_t padding1[2];
 };
-static_assert(sizeof(KernelVolumeCompositeParams) == 16, "KernelVolumeCompositeParams must match VolumeCompositeParams");
+static_assert(sizeof(KernelVolumeCompositeParams) == 48, "KernelVolumeCompositeParams must match VolumeCompositeParams");
 
 // kSlotWords in Kernels/Cryptomatte.slang: the words of a Cryptomatte slot, an id, the bits of the weight it is credited
 // with and the bits of the part of that credit it inherited from the id it displaced.

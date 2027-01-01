@@ -51,14 +51,6 @@ const std::uint64_t kShutterVersionBit = std::uint64_t(1) << 63;
 // Points sampled between looks at the stop flag.
 const std::size_t kEvaluateChunk = std::size_t(1) << 16;
 
-const TfToken&
-openVdbAssetType()
-{
-    static const TfToken type("openvdbAsset");
-
-    return type;
-}
-
 std::uint64_t
 mixVersion(std::uint64_t seed,
            std::uint64_t value)
@@ -873,6 +865,20 @@ UtilityScene::cryptomatteNames() const
             }
         }
     }
+    for (const auto& entry : _volumes) {
+        if (entry.second.transforms.empty() || !isIncluded(entry.second.renderTag)) {
+            continue;
+        }
+
+        const Volume& volume = entry.second.volume;
+        const SdfPath* const paths[kUtilityCryptomatteLevels] = { &volume.path, &volume.materialId, &volume.assetPath };
+
+        for (std::size_t level = 0; level < kUtilityCryptomatteLevels; ++level) {
+            if (!paths[level]->IsEmpty()) {
+                names[level].insert(paths[level]->GetString());
+            }
+        }
+    }
 
     return names;
 }
@@ -883,21 +889,9 @@ UtilityScene::warnings() const
     std::set<std::string> unsupported;
     std::set<std::string> withoutSt;
     std::vector<std::string> iesProblems;
-    std::vector<std::string> notOpenVdb;
 
     {
         std::lock_guard<std::mutex> l(_mutex);
-
-        for (const auto& entry : _volumes) {
-            if (entry.second.transforms.empty() || !isIncluded(entry.second.renderTag)) {
-                continue;
-            }
-            for (const VolumeField& field : entry.second.volume.fields) {
-                if (field.fieldPrimType != openVdbAssetType()) {
-                    notOpenVdb.push_back(entry.second.volume.path.GetString() + " (" + field.name.GetString() + ")");
-                }
-            }
-        }
 
         for (const auto& light : _lights) {
             if (light.second && !light.second->iesProblem.empty()) {
@@ -938,9 +932,6 @@ UtilityScene::warnings() const
         lines.push_back(failure);
     }
     lines.insert(lines.end(), iesProblems.begin(), iesProblems.end());
-    if (!notOpenVdb.empty()) {
-        lines.push_back("Natron Utility reads only OpenVDB volume fields, not: " + TfStringJoin(notOpenVdb, ", ") + ".");
-    }
     for (const std::string& problem : _volumeGrids->problems()) {
         lines.push_back(problem);
     }

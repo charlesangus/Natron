@@ -115,20 +115,34 @@ public:
                  UtilityVolumeGridMap* grids,
                  const BindingFilter& filter = BindingFilter());
 
-    // One line per field the last prepare() could not read and per volume it left out for the budget.
+    /**
+     * @brief DelegateSupport::volumeWarningText()'s lines for what the last prepare() could not read and the
+     * volumes it left out for the budget. A missing file, a file that cannot be listed and a grid missing from
+     * its file are left to volumeWarningText() itself, which finds them on the stage.
+     **/
     std::vector<std::string> problems() const;
 
     // The grids read from files so far, whether held since or not.
     std::size_t readCount() const;
 
 private:
+    enum class Problem {
+        None,
+        // Found on the stage too, so volumeWarningText() names it.
+        Listed,
+        Unreadable,
+        WrongType,
+    };
+
     struct Entry {
         std::string filePath;
         PXR_NS::TfToken fieldName;
         int fieldIndex = 0;
         FileIdentity identity;
         UtilityVolumeGridConstPtr grid;
-        std::string problem;
+        Problem problem = Problem::None;
+        // What follows the field's label in its line.
+        std::string problemDetail;
     };
 
     bool load(const UtilityScene::Field& field,
@@ -138,7 +152,9 @@ private:
 
     mutable std::mutex _mutex;
     std::map<PXR_NS::SdfPath, Entry> _fields;
-    std::vector<std::string> _budgetProblems;
+    std::vector<std::string> _unreadable;
+    std::vector<std::string> _wrongType;
+    std::vector<std::string> _overBudget;
     std::atomic<std::size_t> _reads { 0 };
 };
 

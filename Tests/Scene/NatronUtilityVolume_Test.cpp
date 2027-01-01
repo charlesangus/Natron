@@ -34,6 +34,7 @@
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/array.h>
 #include <pxr/base/vt/dictionary.h>
@@ -74,6 +75,7 @@
 
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
@@ -370,6 +372,15 @@ hasProblem(const std::vector<std::string>& lines,
     return false;
 }
 
+// The volume lines the render node shows for the stage with the Utility delegate, as HydraRender checks them.
+std::vector<std::string>
+stageWarnings(const UsdStageRefPtr& stage)
+{
+    const std::string text = DelegateSupport::volumeWarningText(stage, DelegateSupport::volumePrims(stage), UsdTimeCode(1.), DelegateSupport::VolumeLimits(), "Natron Utility");
+
+    return text.empty() ? std::vector<std::string>() : TfStringSplit(text, "\n");
+}
+
 std::string
 joined(const std::vector<std::string>& lines)
 {
@@ -597,6 +608,37 @@ public:
         const std::vector<GfVec4f> all = pixels();
 
         return all.empty() ? GfVec4f(0.f) : all[y * kCamSize + x];
+    }
+
+    // Binds the colour and aovs.
+    void setAovs(const TfTokenVector& aovs)
+    {
+        TfTokenVector all = { HdAovTokens->color };
+
+        all.insert(all.end(), aovs.begin(), aovs.end());
+        EXPECT_TRUE(_engine->SetRendererAovs(all));
+    }
+
+    template <class T>
+    T pixelAt(const TfToken& aov,
+              int x,
+              int y) const
+    {
+        HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(aov);
+
+        if (!buffer) {
+            ADD_FAILURE() << "no buffer for " << aov.GetString();
+
+            return T();
+        }
+        EXPECT_EQ(sizeof(T), HdDataSizeOfFormat(buffer->GetFormat()));
+
+        const T* mapped = static_cast<const T*>(buffer->Map());
+        const T value = mapped[y * kCamSize + x];
+
+        buffer->Unmap();
+
+        return value;
     }
 
     float leftOf() const
@@ -868,10 +910,11 @@ TEST(NatronUtilityVolumeScene, AField3DFieldIsWarned)
 
     bool warned = false;
 
-    for (const std::string& line : render.scene()->warnings()) {
-        warned = warned || line.find("reads only OpenVDB volume fields, not: /Cloud (density)") != std::string::npos;
+    for (const std::string& line : stageWarnings(render.stage())) {
+        warned = warned || line.find("Natron Utility reads only OpenVDB volume fields, not: /Cloud (density)") != std::string::npos;
     }
     EXPECT_TRUE(warned);
+    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "/Cloud")) << joined(render.scene()->warnings());
 }
 
 TEST(NatronUtilityVolumeScene, TheVolumeMaterialHandsOverItsGlslfxParameters)
@@ -1019,7 +1062,7 @@ TEST(NatronUtilityVolumeTest, TheDensityGridHasTheSpheresBoundsVoxelsAndValues)
     EXPECT_FLOAT_EQ(0.f, density->valueAt(GfVec3d(kFrame1CentreX + kSphereRadius + 2. * kSphereVoxel, 0., 0.)));
     EXPECT_FLOAT_EQ(0.f, density->valueAt(GfVec3d(kFrame2CentreX, 0., 0.)));
     EXPECT_FLOAT_EQ(0.f, density->valueAt(GfVec3d(5., 5., 5.)));
-    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "cannot read the volume field")) << joined(render.scene()->warnings());
+    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "cannot read the OpenVDB files")) << joined(render.scene()->warnings());
 }
 
 TEST(NatronUtilityVolumeTest, TheFrameOfATimeSampledPathReadsItsFile)
@@ -1054,9 +1097,9 @@ TEST(NatronUtilityVolumeTest, AVectorGridIsWarnedAndNotRead)
 
     const std::vector<std::string> warnings = render.scene()->warnings();
 
-    EXPECT_TRUE(hasProblem(warnings, "/World/Smoke/velocity")) << joined(warnings);
-    EXPECT_TRUE(hasProblem(warnings, "holds vectors (vec3s)")) << joined(warnings);
-    EXPECT_FALSE(hasProblem(warnings, "/World/Smoke/density")) << joined(warnings);
+    EXPECT_TRUE(hasProblem(warnings, "Natron Utility renders volumes without the fields whose grid type it cannot use (")) << joined(warnings);
+    EXPECT_TRUE(hasProblem(warnings, "/World/Smoke (velocity): velocity is vec3s")) << joined(warnings);
+    EXPECT_FALSE(hasProblem(warnings, "/World/Smoke (density)")) << joined(warnings);
 }
 
 TEST(NatronUtilityVolumeTest, ALevelSetIsWarnedAndNotRead)
@@ -1069,7 +1112,7 @@ TEST(NatronUtilityVolumeTest, ALevelSetIsWarnedAndNotRead)
 
     ASSERT_TRUE(set != nullptr);
     EXPECT_TRUE(set->grids.empty());
-    EXPECT_TRUE(hasProblem(render.scene()->warnings(), "is a level set")) << joined(render.scene()->warnings());
+    EXPECT_TRUE(hasProblem(render.scene()->warnings(), "/Cloud (density): heat map is a level set")) << joined(render.scene()->warnings());
 }
 
 TEST(NatronUtilityVolumeTest, AMissingFileIsWarnedAndGivesNoGrid)
@@ -1083,10 +1126,10 @@ TEST(NatronUtilityVolumeTest, AMissingFileIsWarnedAndGivesNoGrid)
     ASSERT_TRUE(set != nullptr);
     EXPECT_TRUE(set->grids.empty());
 
-    const std::vector<std::string> warnings = render.scene()->warnings();
+    const std::vector<std::string> warnings = stageWarnings(render.stage());
 
-    EXPECT_TRUE(hasProblem(warnings, "/Cloud/density")) << joined(warnings);
-    EXPECT_TRUE(hasProblem(warnings, "no file at")) << joined(warnings);
+    EXPECT_TRUE(hasProblem(warnings, "Natron Utility finds no file for volume fields: /Cloud (density)")) << joined(warnings);
+    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "/Cloud")) << joined(render.scene()->warnings());
     EXPECT_EQ(0u, render.snapshot().volumeGrids->readCount());
 }
 
@@ -1100,7 +1143,9 @@ TEST(NatronUtilityVolumeTest, AWrongGridNameIsWarnedAndGivesNoGrid)
 
     ASSERT_TRUE(set != nullptr);
     EXPECT_TRUE(set->grids.empty());
-    EXPECT_TRUE(hasProblem(render.scene()->warnings(), "has no grid named \"smoke\"")) << joined(render.scene()->warnings());
+    EXPECT_TRUE(hasProblem(stageWarnings(render.stage()), "Natron Utility finds no grid of the given name for volume fields: /Cloud (density): smoke in"))
+        << joined(stageWarnings(render.stage()));
+    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "/Cloud")) << joined(render.scene()->warnings());
     EXPECT_EQ(0u, render.snapshot().volumeGrids->readCount());
 }
 
@@ -1216,10 +1261,47 @@ TEST(NatronUtilityVolumeTest, AVolumeOverTheBudgetIsSkippedWhole)
     ASSERT_TRUE(over != nullptr);
     EXPECT_TRUE(over->overBudget);
     EXPECT_TRUE(over->grids.empty());
-    EXPECT_TRUE(hasProblem(render.scene()->warnings(), "skips the volume /World/Smoke on the GPU")) << joined(render.scene()->warnings());
+    EXPECT_TRUE(hasProblem(render.scene()->warnings(), "Natron Utility skips the volumes whose grids do not fit in the GPU memory left for volumes: /World/Smoke"))
+        << joined(render.scene()->warnings());
 
     EXPECT_TRUE(preparedGrids(render, kSmoke, 0, onlyDensity) != nullptr);
-    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "skips the volume")) << joined(render.scene()->warnings());
+    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "skips the volumes")) << joined(render.scene()->warnings());
+}
+
+TEST(NatronUtilityVolumeTest, AnUnreadableFileIsWarned)
+{
+    VolumeRender render(cloudStage(NATRON_TESTS_FIXTURES_DIR "/scene-fog-box.usda", "density"));
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, "/Cloud");
+
+    ASSERT_TRUE(set != nullptr);
+    EXPECT_TRUE(set->grids.empty());
+
+    const std::vector<std::string> warnings = stageWarnings(render.stage());
+
+    EXPECT_TRUE(hasProblem(warnings, "Natron Utility cannot read the OpenVDB files of volume fields: /Cloud (density)")) << joined(warnings);
+    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "/Cloud")) << joined(render.scene()->warnings());
+}
+
+TEST(NatronUtilityVolumeTest, AField3DFieldIsWarnedOnce)
+{
+    VolumeRender render("#usda 1.0\n"
+                        "def Volume \"Cloud\" {\n"
+                        "    rel field:density = </Cloud/density>\n"
+                        "    def Field3DAsset \"density\" {\n"
+                        "        asset filePath = @cloud.f3d@\n"
+                        "        token fieldName = \"density\"\n"
+                        "    }\n"
+                        "}\n");
+
+    render.sync(1.);
+
+    const std::vector<std::string> warnings = stageWarnings(render.stage());
+
+    EXPECT_TRUE(hasProblem(warnings, "Natron Utility reads only OpenVDB volume fields, not: /Cloud (density)")) << joined(warnings);
+    EXPECT_FALSE(hasProblem(render.scene()->warnings(), "reads only OpenVDB")) << joined(render.scene()->warnings());
 }
 
 TEST(NatronUtilityVolumeTest, AStopBeforeTheReadReadsNothing)
@@ -2845,6 +2927,177 @@ TEST(NatronUtilityVolumeTest, GpuMatchesCpuOnTheUniformFogBox)
     expectSameImage(images, "uniform fog box");
     ASSERT_FALSE(images.gpu.empty());
     EXPECT_NEAR(1.f - std::exp(-kFogDensity * kFogDepth), images.gpu[kCamMiddleY * kCamSize + kCamSize / 2][3], 0.01f);
+}
+
+// The fog box over a card 2 behind its back face and wider than it, the box of density for the fog primvar.
+std::string
+fogOverCard(const char* density,
+            bool card = true)
+{
+    return std::string("over \"World\" {\n"
+                       "    over \"Fog\" {\n"
+                       "        float primvars:natron:fog:density = ")
+        + density + "\n    }\n"
+        + (card ? "    def Mesh \"Card\" {\n"
+                  "        float3[] extent = [(-3.5, -3.5, -3), (3.5, 3.5, -3)]\n"
+                  "        int[] faceVertexCounts = [4]\n"
+                  "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                  "        point3f[] points = [(-3.5, -3.5, -3), (3.5, -3.5, -3), (3.5, 3.5, -3), (-3.5, 3.5, -3)]\n"
+                  "    }\n"
+                : "")
+        + "}\n";
+}
+
+// The fixture camera's window depth of a point distance in front of it, orthographic from 0.1 to 100.
+double
+fogWindowDepth(double distance)
+{
+    return (distance - 0.1) / (100. - 0.1);
+}
+
+// The camera sits at z 10, the box's front face at z 1, its middle at z 0 and the card at z -3.
+constexpr double kFogFrontDistance = 9.;
+constexpr double kFogMiddleDistance = 10.;
+constexpr double kCardDistance = 13.;
+// A pixel on the card left of the box.
+constexpr int kCardOnlyX = 8;
+
+int
+fogPrimId(const CameraRender& render)
+{
+    UtilityScene* scene = render.scene();
+
+    if (!scene) {
+        return -2;
+    }
+
+    const UtilityScene::Snapshot snapshot = scene->snapshot();
+    const UtilityScene::Volume* volume = volumeAt(snapshot, "/World/Fog");
+
+    if (!volume) {
+        ADD_FAILURE() << "no volume /World/Fog";
+
+        return -2;
+    }
+
+    return volume->primId;
+}
+
+void
+expectDenseFogIds(const CameraRender& render,
+                  const char* device)
+{
+    const int fog = fogPrimId(render);
+    const int card = render.pixelAt<std::int32_t>(HdAovTokens->primId, kCardOnlyX, kCamMiddleY);
+    const float centreDepth = render.pixelAt<float>(HdAovTokens->depth, kCamSize / 2, kCamMiddleY);
+    const float cardDepth = render.pixelAt<float>(HdAovTokens->depth, kCardOnlyX, kCamMiddleY);
+
+    EXPECT_GE(fog, 0) << device;
+    EXPECT_GE(card, 0) << device;
+    EXPECT_NE(fog, card) << device;
+    EXPECT_EQ(fog, render.pixelAt<std::int32_t>(HdAovTokens->primId, kCamSize / 2, kCamMiddleY)) << device;
+    EXPECT_EQ(0, render.pixelAt<std::int32_t>(HdAovTokens->instanceId, kCamSize / 2, kCamMiddleY)) << device;
+    EXPECT_NEAR(fogWindowDepth(kCardDistance), cardDepth, 1e-4) << device;
+    EXPECT_GT(centreDepth, fogWindowDepth(kFogFrontDistance) - 1e-4) << device;
+    EXPECT_LT(centreDepth, fogWindowDepth(kFogMiddleDistance)) << device;
+}
+
+TEST(NatronUtilityVolumeTest, ADenseVolumeTakesTheIdsAndDepthWhereItIsMoreOpaqueThanNot)
+{
+    CameraRender render(fogOverCard("5"), kFogBoxScene);
+
+    render.setAovs({ HdAovTokens->depth, HdAovTokens->primId, HdAovTokens->instanceId });
+    render.render(1.);
+    EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
+    expectDenseFogIds(render, "CPU");
+}
+
+TEST(NatronUtilityVolumeTest, AThinVolumeKeepsTheSurfaceIdsAndDepth)
+{
+    CameraRender render(fogOverCard("0.2"), kFogBoxScene);
+
+    render.setAovs({ HdAovTokens->depth, HdAovTokens->primId });
+    render.render(1.);
+
+    const int card = render.pixelAt<std::int32_t>(HdAovTokens->primId, kCardOnlyX, kCamMiddleY);
+
+    EXPECT_GT(render.pixel(kCamSize / 2, kCamMiddleY)[3], 0.2f);
+    EXPECT_GE(card, 0);
+    EXPECT_EQ(card, render.pixelAt<std::int32_t>(HdAovTokens->primId, kCamSize / 2, kCamMiddleY));
+    EXPECT_NEAR(fogWindowDepth(kCardDistance), render.pixelAt<float>(HdAovTokens->depth, kCamSize / 2, kCamMiddleY), 1e-4);
+}
+
+TEST(NatronUtilityVolumeTest, ADenseVolumeOverNothingTakesTheIdsAndDepth)
+{
+    CameraRender render(fogOverCard("5", false), kFogBoxScene);
+
+    render.setAovs({ HdAovTokens->depth, HdAovTokens->primId });
+    render.render(1.);
+
+    const float centreDepth = render.pixelAt<float>(HdAovTokens->depth, kCamSize / 2, kCamMiddleY);
+
+    EXPECT_EQ(fogPrimId(render), render.pixelAt<std::int32_t>(HdAovTokens->primId, kCamSize / 2, kCamMiddleY));
+    EXPECT_GT(centreDepth, fogWindowDepth(kFogFrontDistance) - 1e-4);
+    EXPECT_LT(centreDepth, fogWindowDepth(kFogMiddleDistance));
+    EXPECT_EQ(-1, render.pixelAt<std::int32_t>(HdAovTokens->primId, 2, 2));
+}
+
+TEST(NatronUtilityVolumeTest, TheVolumeIsACryptomatteObject)
+{
+    CameraRender render(fogOverCard("5"), kFogBoxScene);
+
+    render.render(1.);
+
+    UtilityScene* scene = render.scene();
+
+    ASSERT_TRUE(scene);
+    EXPECT_EQ(1u, scene->cryptomatteNames()[0].count("/World/Fog"));
+    EXPECT_EQ(1u, scene->cryptomatteNames()[0].count("/World/Card"));
+}
+
+TEST(NatronUtilityVolumeTest, GpuDenseVolumeTakesTheIdsAndDepth)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    CameraRender render(fogOverCard("5"), kFogBoxScene);
+
+    render.setAovs({ HdAovTokens->depth, HdAovTokens->primId, HdAovTokens->instanceId });
+    render.setDevice(kUtilityDeviceGpu);
+    render.render(1.);
+    ASSERT_EQ(0u, render.textStat(kUtilityStatDevice).rfind("GPU", 0)) << render.textStat(kUtilityStatDevice) << ": " << render.textStat(kUtilityStatWarning);
+    expectDenseFogIds(render, "GPU");
+
+    CameraRender bare(fogOverCard("5", false), kFogBoxScene);
+
+    bare.setAovs({ HdAovTokens->depth, HdAovTokens->primId });
+    bare.setDevice(kUtilityDeviceGpu);
+    bare.render(1.);
+    ASSERT_EQ(0u, bare.textStat(kUtilityStatDevice).rfind("GPU", 0)) << bare.textStat(kUtilityStatDevice);
+    EXPECT_EQ(fogPrimId(bare), bare.pixelAt<std::int32_t>(HdAovTokens->primId, kCamSize / 2, kCamMiddleY));
+    EXPECT_EQ(-1, bare.pixelAt<std::int32_t>(HdAovTokens->primId, 2, 2));
+    EXPECT_LT(bare.pixelAt<float>(HdAovTokens->depth, kCamSize / 2, kCamMiddleY), fogWindowDepth(kFogMiddleDistance));
+}
+
+TEST(NatronUtilityVolumeTest, GpuThinVolumeKeepsTheSurfaceIdsAndDepth)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    CameraRender render(fogOverCard("0.2"), kFogBoxScene);
+
+    render.setAovs({ HdAovTokens->depth, HdAovTokens->primId });
+    render.setDevice(kUtilityDeviceGpu);
+    render.render(1.);
+    ASSERT_EQ(0u, render.textStat(kUtilityStatDevice).rfind("GPU", 0)) << render.textStat(kUtilityStatDevice);
+
+    const int card = render.pixelAt<std::int32_t>(HdAovTokens->primId, kCardOnlyX, kCamMiddleY);
+
+    EXPECT_GE(card, 0);
+    EXPECT_EQ(card, render.pixelAt<std::int32_t>(HdAovTokens->primId, kCamSize / 2, kCamMiddleY));
+    EXPECT_NEAR(fogWindowDepth(kCardDistance), render.pixelAt<float>(HdAovTokens->depth, kCamSize / 2, kCamMiddleY), 1e-4);
 }
 
 TEST(NatronUtilityVolumeTest, GpuMatchesCpuOnTheNoisyFogBox)

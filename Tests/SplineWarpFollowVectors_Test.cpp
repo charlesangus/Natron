@@ -182,6 +182,11 @@ public:
         return keys.size();
     }
 
+    void settle() const
+    {
+        ASSERT_TRUE(settleFollowLayers(std::list<RotoDrawableItemPtr> { _source, _destination }, kStart, last()));
+    }
+
     // Where each end of correspondence 0 lies on its curve at time.
     void correspondenceAt(double time,
                           Point* source,
@@ -206,15 +211,19 @@ public:
     void expectFollowed(const BezierPtr& bezier,
                         const FollowPoint& start) const
     {
+        settle();
+        EXPECT_TRUE(followLayerOf(bezier) != 0) << bezier->getScriptName();
+        EXPECT_EQ(keyCount(bezier), 1u) << bezier->getScriptName();
+        EXPECT_EQ(followedKeyTimes(bezier).size(), (std::size_t)span() + 1) << bezier->getScriptName();
         const FollowPoint end = positionAt(bezier, 0, last());
         EXPECT_NEAR(end.x, start.x + kShiftX * span(), kFollowTolerance) << bezier->getScriptName();
         EXPECT_NEAR(end.y, start.y + kShiftY * span(), kFollowTolerance) << bezier->getScriptName();
-        EXPECT_EQ(keyCount(bezier), (std::size_t)span() + 1) << bezier->getScriptName();
     }
 
     void expectStill(const BezierPtr& bezier,
                      double left) const
     {
+        EXPECT_TRUE(followLayerOf(bezier) == 0) << bezier->getScriptName();
         EXPECT_EQ(keyCount(bezier), 1u) << bezier->getScriptName();
         const FollowPoint end = positionAt(bezier, 0, last());
         EXPECT_DOUBLE_EQ(end.x, left) << bezier->getScriptName();
@@ -324,29 +333,67 @@ TEST_F(SplineWarpFollowVectorsTest, TheVectorsInputFeedsOnlyTheFollowAndShowsIts
         "blendBetweenKeys",
         "followConfidenceThreshold",
     };
-    KnobIPtr group = _warpNode->getKnobByName("followVectors");
-    ASSERT_TRUE(bool(group));
+    const auto sectionNamed = [&](const char* name, const char* label) {
+        KnobIPtr knob = _warpNode->getKnobByName(name);
+        EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobString>(knob))) << name;
+        if (knob) {
+            EXPECT_EQ(knob->getLabel(), std::string(label)) << name;
+        }
+
+        return knob;
+    };
+    KnobIPtr follow = sectionNamed("follow", "Follow");
+    KnobIPtr followLayer = sectionNamed("followLayer", "Follow Layer");
+    KnobIPtr reduce = sectionNamed("reduce", "Reduce");
+    ASSERT_TRUE(follow && followLayer && reduce);
+    const char* followPanelKnobs[] = {
+        "followForwardLayer",
+        "followBackwardLayer",
+        "followConfidenceLayer",
+        "followIn",
+        "followOut",
+    };
     const auto expectViewerSecret = [&](bool secret) {
         for (const char* name : viewerKnobs) {
             KnobIPtr knob = _warpNode->getKnobByName(name);
             ASSERT_TRUE(bool(knob)) << name;
             EXPECT_EQ(knob->getInViewerContextSecret(), secret) << name;
+            EXPECT_EQ(knob->getIsSecret(), secret) << name;
         }
-        EXPECT_EQ(group->getIsSecret(), secret);
+        for (const char* name : followPanelKnobs) {
+            EXPECT_EQ(_warpNode->getKnobByName(name)->getIsSecret(), secret) << name;
+        }
+        EXPECT_EQ(follow->getIsSecret(), secret);
+        EXPECT_FALSE(followLayer->getIsSecret());
+        EXPECT_FALSE(reduce->getIsSecret());
     };
     expectViewerSecret(true);
-    for (const char* name : { "followForwardLayer", "followBackwardLayer", "followConfidenceLayer" }) {
-        KnobIPtr knob = _warpNode->getKnobByName(name);
-        ASSERT_TRUE(bool(knob)) << name;
-        EXPECT_EQ(knob->getParentKnob(), group) << name;
-    }
-    // Reduction needs no vectors, so it stays on the panel, outside the group, while the group hides.
+
+    // Each section label sits on the panel right above the knobs it heads.
+    const KnobPagePtr page = follow->getTopLevelPage();
+    ASSERT_TRUE(bool(page));
+    const std::vector<KnobIPtr> children = page->getChildren();
+    const auto indexOf = [&](const char* name) {
+        const KnobIPtr knob = _warpNode->getKnobByName(name);
+        const auto it = std::find(children.begin(), children.end(), knob);
+        EXPECT_TRUE(it != children.end()) << name;
+
+        return (int)(it - children.begin());
+    };
+    EXPECT_EQ(indexOf("follow") + 1, indexOf("followForwardLayer"));
+    EXPECT_LT(indexOf("followForwardLayer"), indexOf("followOut"));
+    EXPECT_EQ(indexOf("followLayer") + 1, indexOf("followLayerEnabled"));
+    EXPECT_EQ(indexOf("reduce") + 1, indexOf("reduceKeyframes"));
+    EXPECT_LT(indexOf("followOut"), indexOf("followLayer"));
+    EXPECT_LT(indexOf("bakeFollowLayer"), indexOf("reduce"));
+    EXPECT_LT(indexOf("reduceKeyframes"), indexOf("reduceOut"));
+
+    // Reduction needs no vectors, so it stays on the panel while the Follow section hides.
     for (const char* name : { "reduceKeyframes", "reduceTolerance", "reduceRange", "reduceIn", "reduceOut" }) {
         KnobIPtr knob = _warpNode->getKnobByName(name);
         ASSERT_TRUE(bool(knob)) << name;
         EXPECT_FALSE(effect->isInViewerUIKnob(knob)) << name;
-        EXPECT_NE(knob->getParentKnob(), group) << name;
-        EXPECT_EQ(knob->getTopLevelPage(), group->getTopLevelPage()) << name;
+        EXPECT_EQ(knob->getTopLevelPage(), page) << name;
     }
     for (const char* name : { "reduceKeyframes", "reduceTolerance", "reduceRange" }) {
         EXPECT_FALSE(_warpNode->getKnobByName(name)->getIsSecret()) << name;
@@ -424,11 +471,13 @@ TEST_F(SplineWarpFollowVectorsTest, ARenderAfterTheFollowShowsTheNewKeys)
     const VectorFollowReport report = _warp->followVectors(follow, &undo);
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_TRUE(bool(undo));
+    settle();
 
     const std::vector<float> after = renderAt(last());
     EXPECT_GT(largestDifference(after, before), 1e-3);
 
     undo->undo();
+    settle();
     EXPECT_LT(largestDifference(renderAt(last()), before), 1e-6);
 }
 
@@ -487,14 +536,20 @@ TEST_F(SplineWarpFollowVectorsTest, OneUndoRevertsTheCurvesAndTheCorrespondence)
     ASSERT_TRUE(report.error.empty()) << report.error;
     ASSERT_EQ(report.shapes.size(), 3u);
     ASSERT_TRUE(bool(undo));
-    EXPECT_GT(keyCount(_source), 1u);
-    EXPECT_GT(keyCount(_destination), 1u);
+    settle();
+    EXPECT_EQ(keyCount(_source), 1u);
+    EXPECT_EQ(keyCount(_destination), 1u);
+    EXPECT_GT(followedKeyTimes(_source).size(), 1u);
+    EXPECT_GT(followedKeyTimes(_destination).size(), 1u);
     double followedSource = 0.;
     double followedDestination = 0.;
     ASSERT_TRUE(_link->getCorrespondence(0, last(), &followedSource, &followedDestination));
     EXPECT_TRUE(_link->getCorrespondences()[0].source.isAnimated());
 
     undo->undo();
+    settle();
+    EXPECT_TRUE(followLayerOf(_source) == 0);
+    EXPECT_TRUE(followLayerOf(_destination) == 0);
     EXPECT_EQ(keyCount(_source), 1u);
     EXPECT_EQ(keyCount(_destination), 1u);
     EXPECT_DOUBLE_EQ(positionAt(_source, 0, last()).x, sourceStart.x);
@@ -508,7 +563,9 @@ TEST_F(SplineWarpFollowVectorsTest, OneUndoRevertsTheCurvesAndTheCorrespondence)
     expectTheLinkSurvives();
 
     undo->redo();
-    EXPECT_EQ(keyCount(_source), (std::size_t)span() + 1);
+    settle();
+    EXPECT_EQ(keyCount(_source), 1u);
+    EXPECT_EQ(followedKeyTimes(_source).size(), (std::size_t)span() + 1);
     double redoneSource = 0.;
     double redoneDestination = 0.;
     ASSERT_TRUE(_link->getCorrespondence(0, last(), &redoneSource, &redoneDestination));

@@ -1449,7 +1449,7 @@ shownNumberAs(KnobI* knob,
     if (!k) {
         return false;
     }
-    if (!k->getExpression(dimension).empty() || k->hasDrivers()) {
+    if (!k->getExpression(dimension).empty() || k->hasDrivers() || k->hasValueOverrides()) {
         *value = rawNumber(knob, dimension);
     } else {
         *value = (double)k->getValue(dimension, ViewSpec::current(), false);
@@ -2964,12 +2964,21 @@ RotoCurveContext::onItemGloballyActivatedChanged(const RotoItemPtr& item)
 }
 
 void
+RotoCurveContext::onItemsChanged()
+{
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
+}
+
+void
 RotoCurveContext::onItemScriptNameChanged(const RotoItemPtr& item)
 {
     if (GraphEditRecorder::isActive()) {
         GraphEditRecorder::onRotoChanged(getNode());
     }
     Q_EMIT itemScriptNameChanged(item);
+    onItemsChanged();
 }
 
 void

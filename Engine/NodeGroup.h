@@ -313,6 +313,14 @@ public:
     virtual void notifyNodeActivated(const NodePtr& /*node*/) {}
 
     /**
+     * @brief Callback called when an active node of the collection is deactivated to be
+     * destroyed, which does not call notifyNodeDeactivated(). The node already says it is being
+     * destroyed and still says it is active. It may be destroyed from its deleter, with no owner
+     * left to hand out, so only its address is given.
+     **/
+    virtual void notifyNodeDestroying(const Node* /*node*/) { }
+
+    /**
      * @brief Callback called when an input of the group changed
      **/
     virtual void notifyInputOptionalStateChanged(const NodePtr& /*node*/) {}
@@ -504,15 +512,16 @@ protected:
 
     virtual void initializeKnobs() OVERRIDE;
 
+    virtual bool knobChanged(KnobI* k, ValueChangedReasonEnum reason,
+                             ViewSpec /*view*/,
+                             double /*time*/,
+                             bool /*originatedFromMainThread*/) OVERRIDE;
+
 private:
     // Gives node an order key past the group's other inputs when it has none or another input
     // already holds its key.
     void assignGroupInputOrder(const NodePtr& node);
 
-    virtual bool knobChanged(KnobI * k, ValueChangedReasonEnum reason,
-                             ViewSpec /*view*/,
-                             double /*time*/,
-                             bool /*originatedFromMainThread*/) OVERRIDE;
     std::unique_ptr<NodeGroupPrivate> _imp;
 };
 

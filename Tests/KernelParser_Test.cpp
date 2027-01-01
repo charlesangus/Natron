@@ -697,3 +697,58 @@ TEST(KernelParserTest, InliningThatDoublesPerCallIsAnErrorAtTheCallSite)
     empty += "g39();";
     expectError(empty, 41, "g39()", "larger than");
 }
+
+TEST(KernelParserTest, DictBindingsUseTheDictBank)
+{
+    Compiled c;
+    compile("d@meta = setkey(d@meta, \"k\", 1);", c);
+    ASSERT_TRUE(c.ok) << c.error.message;
+    const KernelProgramBinding* meta = c.program.findBinding("meta");
+    ASSERT_NE(nullptr, meta);
+    EXPECT_EQ(KernelType(KernelBaseType::eDict), meta->type);
+    EXPECT_TRUE(meta->read);
+    EXPECT_TRUE(meta->written);
+    EXPECT_GT(c.program.dictRegisters, 0);
+    ASSERT_EQ(1u, c.binding.requests.size());
+    EXPECT_TRUE(c.binding.requests[0].typeExplicit);
+}
+
+TEST(KernelParserTest, DictFunctionsTypeCheck)
+{
+    const char* valid[] = {
+        "dict d; d = dict(); s@a = keys(d)[0]; i@b = haskey(d, \"k\");",
+        "dict d = d@meta; i@a = getint(d, \"k\", 1); f@b = getfloat(d, \"k\", 1); s@c = getstring(d, \"k\", \"x\");",
+        "v@a = getvector(d@meta, \"k\", {1, 2, 3}); d@b = getdict(d@meta, \"k\", dict());",
+        "d@a = setkey(setkey(setkey(setkey(setkey(dict(), \"i\", 1), \"f\", 1.5), \"s\", \"x\"), \"v\", {1, 2, 3}), \"d\", dict());",
+        "dict pick(dict a; dict b) { return @ptnum > 1 ? a : b; }\nd@a = pick(d@meta, dict());",
+    };
+    for (const char* source : valid) {
+        Compiled c;
+        compile(source, c);
+        EXPECT_TRUE(c.ok) << source << "\n"
+                          << c.error.message;
+    }
+
+    const struct {
+        const char* source;
+        const char* message;
+    } invalid[] = {
+        { "dict d[];", "dict arrays are not supported" },
+        { "d[]@meta = d[]@meta;", "dict array bindings are not supported" },
+        { "dict a; dict b; d@c = a + b;", "cannot be applied to a dict" },
+        { "dict a; if (a) f@x = 1;", "cannot be used as a condition" },
+        { "dict a; s@t = sprintf(\"%s\", a);", "cannot format a dict" },
+        { "dict a; float f = a;", "cannot convert a dict to a float" },
+        { "dict a = 1;", "cannot convert" },
+        { "d@a = setkey(dict(), \"k\", set(1.0, 2.0));", "'setkey' stores" },
+        { "i@a = getint(dict(), \"k\");", "getint" },
+        { "i@a = haskey(dict(), 1);", "cannot convert" },
+    };
+    for (const auto& e : invalid) {
+        Compiled c;
+        compile(e.source, c);
+        ASSERT_FALSE(c.ok) << e.source;
+        EXPECT_NE(std::string::npos, c.error.message.find(e.message)) << e.source << "\n"
+                                                                      << c.error.message;
+    }
+}

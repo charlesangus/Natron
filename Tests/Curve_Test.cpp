@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
+
 #include <gtest/gtest.h>
 
 #include <QString>
@@ -291,10 +293,13 @@ expectSameCurve(const Curve& expected,
 
 TEST(CurveTest, SameKeysSameCurveWhateverEditOrder)
 {
-    const KeyframeTypeEnum interps[] = { eKeyframeTypeSmooth, eKeyframeTypeCatmullRom, eKeyframeTypeSmooth };
-    const bool linearAt31[] = { false, false, true };
+    const KeyframeTypeEnum interps[] = {
+        eKeyframeTypeSmooth, eKeyframeTypeCatmullRom, eKeyframeTypeSmooth, eKeyframeTypeCubic, eKeyframeTypeCubic
+    };
+    const bool linearAt31[] = { false, false, true, false, true };
+    const int variantCount = (int)(sizeof(interps) / sizeof(interps[0]));
 
-    for (int variant = 0; variant < 3; ++variant) {
+    for (int variant = 0; variant < variantCount; ++variant) {
         const KeyframeTypeEnum interp = interps[variant];
         const bool linear = linearAt31[variant];
         SCOPED_TRACE(variant);
@@ -450,9 +455,10 @@ orderKeys(KeyframeTypeEnum interp,
 
 TEST(CurveTest, SameCurveWhateverEditPathBeyondKeyAdds)
 {
-    const KeyframeTypeEnum interps[] = { eKeyframeTypeSmooth, eKeyframeTypeCatmullRom };
+    const KeyframeTypeEnum interps[] = { eKeyframeTypeSmooth, eKeyframeTypeCatmullRom, eKeyframeTypeCubic };
+    const int variantCount = (int)(sizeof(interps) / sizeof(interps[0]));
 
-    for (int variant = 0; variant < 2; ++variant) {
+    for (int variant = 0; variant < variantCount; ++variant) {
         const KeyframeTypeEnum interp = interps[variant];
         SCOPED_TRACE(variant);
 
@@ -530,5 +536,303 @@ TEST(CurveTest, SameCurveWhateverEditPathBeyondKeyAdds)
             expectSameCurve(reference, forward, "short curve built in time order");
             expectSameCurve(reference, backward, "short curve built in reverse time order");
         }
+    }
+}
+
+namespace {
+Curve
+curveWithStoredSlopes(const std::vector<KeyFrame>& keys,
+                      double storedSlope)
+{
+    Serialization::CurveSerialization serialization;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        Serialization::KeyFrameSerialization k;
+        k.time = keys[i].getTime();
+        k.value = keys[i].getValue();
+        k.interpolation = (int)keys[i].getInterpolation();
+        k.leftDerivative = storedSlope;
+        k.rightDerivative = storedSlope;
+        serialization.keyframes.push_back(k);
+    }
+    Curve c;
+    c.fromSerialization(serialization);
+
+    return c;
+}
+} // anon namespace
+
+TEST(CurveTest, CubicRunSlopesIndependentOfStoredSlopes)
+{
+    for (int variant = 0; variant < 2; ++variant) {
+        SCOPED_TRACE(variant);
+        std::vector<KeyFrame> keys;
+        for (int i = 0; i < kOrderKeyCount; ++i) {
+            keys.push_back(orderKey(i, eKeyframeTypeCubic, variant == 1));
+        }
+
+        const Curve reference = curveWithStoredSlopes(keys, 0.);
+        expectSameCurve(reference, curveWithStoredSlopes(keys, 100.), "reloaded with stored slopes 100");
+        expectSameCurve(reference, curveWithStoredSlopes(keys, -100.), "reloaded with stored slopes -100");
+
+        Serialization::CurveSerialization saved;
+        reference.toSerialization(&saved);
+        Curve reloaded;
+        reloaded.fromSerialization(saved);
+        expectSameCurve(reference, reloaded, "saved and reloaded");
+
+        Serialization::CurveSerialization savedAgain;
+        reloaded.toSerialization(&savedAgain);
+        Curve reloadedAgain;
+        reloadedAgain.fromSerialization(savedAgain);
+        for (int i = 0; i < reference.getKeyFramesCount(); ++i) {
+            KeyFrame e;
+            KeyFrame a;
+            ASSERT_TRUE(reloaded.getKeyFrameWithIndex(i, &e));
+            ASSERT_TRUE(reloadedAgain.getKeyFrameWithIndex(i, &a));
+            EXPECT_EQ(e.getLeftDerivative(), a.getLeftDerivative()) << "key at " << e.getTime();
+            EXPECT_EQ(e.getRightDerivative(), a.getRightDerivative()) << "key at " << e.getTime();
+        }
+    }
+}
+
+TEST(CurveTest, LongCubicRunEditMatchesFullRecompute)
+{
+    const int count = 200;
+    std::vector<KeyFrame> keys;
+    for (int i = 0; i < count; ++i) {
+        keys.push_back(KeyFrame(1. + 0.25 * i, 5. * std::sin(0.37 * i), 0., 0., eKeyframeTypeCubic));
+    }
+
+    Curve c = curveWithStoredSlopes(keys, 0.);
+    keys[3].setValue(7.);
+    keys[197].setValue(-7.);
+    c.addKeyFrame(keys[3]);
+    c.addKeyFrame(keys[197]);
+
+    expectSameCurve(curveWithStoredSlopes(keys, 50.), c, "keys 3 and 197 edited");
+}
+
+namespace {
+void
+expectEditPathsMatchReload(std::vector<KeyFrame> keys,
+                           bool periodic)
+{
+    const int count = (int)keys.size();
+    std::vector<KeyframeTypeEnum> types;
+    for (int i = 0; i < count; ++i) {
+        types.push_back(keys[i].getInterpolation());
+    }
+    const Curve reference = referenceCurve(keys, periodic);
+
+    {
+        Curve c;
+        c.setXRange(0., 60.);
+        c.setPeriodic(periodic);
+        for (int i = 0; i < count; ++i) {
+            c.addKeyFrame(keys[i]);
+        }
+        expectSameCurve(reference, c, "keys added in time order");
+    }
+
+    {
+        Curve c;
+        c.setXRange(0., 60.);
+        c.setPeriodic(periodic);
+        for (int i = count - 1; i >= 0; --i) {
+            c.addKeyFrame(keys[i]);
+        }
+        expectSameCurve(reference, c, "keys added in reverse time order");
+    }
+
+    {
+        Curve c;
+        c.setXRange(0., 60.);
+        c.setPeriodic(periodic);
+        for (int i = 0; i < count; ++i) {
+            c.addKeyFrame(keys[(3 * i + 2) % count]);
+        }
+        expectSameCurve(reference, c, "keys added out of order");
+    }
+
+    {
+        Curve c;
+        c.setXRange(0., 60.);
+        c.setPeriodic(periodic);
+        for (int i = 0; i < count; ++i) {
+            KeyFrame k = keys[i];
+            k.setValue(k.getValue() + 3. * (i + 1));
+            c.addKeyFrame(k);
+        }
+        for (int i = 0; i < count; ++i) {
+            c.addKeyFrame(keys[i]);
+        }
+        expectSameCurve(reference, c, "every key replaced in turn");
+    }
+
+    {
+        Curve c;
+        c.setXRange(0., 60.);
+        c.setPeriodic(periodic);
+        for (int i = 0; i < count; ++i) {
+            c.addKeyFrame(keys[i]);
+        }
+        for (int i = 0; i < count; i += 2) {
+            c.removeKeyFrameWithTime(keys[i].getTime());
+        }
+        for (int i = 0; i < count; i += 2) {
+            c.addKeyFrame(keys[i]);
+        }
+        expectSameCurve(reference, c, "every other key removed and added again");
+    }
+
+    {
+        Curve c;
+        c.setXRange(0., 60.);
+        c.setPeriodic(periodic);
+        for (int i = 0; i < count; ++i) {
+            KeyFrame k = keys[i];
+            k.setInterpolation(eKeyframeTypeHorizontal);
+            c.addKeyFrame(k);
+        }
+        for (int i = count - 1; i >= 0; --i) {
+            c.setKeyFrameInterpolation(types[i], i, NULL);
+        }
+        expectSameCurve(reference, c, "interpolations set after the keys");
+    }
+
+    {
+        Curve c;
+        c.setXRange(0., 60.);
+        c.setPeriodic(periodic);
+        for (int i = 0; i < count; ++i) {
+            KeyFrame k = keys[i];
+            if (i == 1) {
+                k.setTime(keys[count - 1].getTime() - 1.);
+                k.setValue(-7.);
+            }
+            c.addKeyFrame(k);
+        }
+        ASSERT_TRUE(c.moveKeyFrameValueAndTime(keys[count - 1].getTime() - 1.,
+                                               keys[1].getTime() - keys[count - 1].getTime() + 1.,
+                                               keys[1].getValue() + 7.,
+                                               NULL));
+        expectSameCurve(reference, c, "a key moved back past the others");
+    }
+}
+} // anon namespace
+
+TEST(CurveTest, CubicBesideValueOnlyKeysWhateverEditOrder)
+{
+    const KeyframeTypeEnum interps[] = {
+        eKeyframeTypeSmooth, eKeyframeTypeCubic, eKeyframeTypeCubic, eKeyframeTypeHorizontal,
+        eKeyframeTypeCubic, eKeyframeTypeConstant, eKeyframeTypeCubic, eKeyframeTypeCubic,
+        eKeyframeTypeCatmullRom, eKeyframeTypeCubic, eKeyframeTypeSmooth
+    };
+    const double values[] = { 0., 4., 9., 5., 12., 14., 3., 8., -2., 6., 1. };
+    const int count = (int)(sizeof(interps) / sizeof(interps[0]));
+
+    std::vector<KeyFrame> keys;
+    for (int i = 0; i < count; ++i) {
+        keys.push_back(KeyFrame(1. + 5. * i, values[i], 0., 0., interps[i]));
+    }
+    expectEditPathsMatchReload(keys, false);
+}
+
+TEST(CurveTest, PeriodicCubicRunAcrossTheEndWhateverEditOrder)
+{
+    // The cubic run 44, 50, 56, 2, 8 wraps past the end of the curve, and is short enough that
+    // the span refreshed around an edit near the wrap does not cover every keyframe.
+    const KeyframeTypeEnum interps[] = {
+        eKeyframeTypeCubic, eKeyframeTypeCubic, eKeyframeTypeSmooth, eKeyframeTypeCatmullRom,
+        eKeyframeTypeSmooth, eKeyframeTypeHorizontal, eKeyframeTypeLinear, eKeyframeTypeCubic,
+        eKeyframeTypeCubic, eKeyframeTypeCubic
+    };
+    const double values[] = { 0., 4., 9., 5., 12., 14., 3., 8., -2., 6. };
+    const int count = (int)(sizeof(interps) / sizeof(interps[0]));
+
+    for (int variant = 0; variant < 2; ++variant) {
+        SCOPED_TRACE(variant);
+        std::vector<KeyFrame> keys;
+        for (int i = 0; i < count; ++i) {
+            // With a linear key before it, the run's first keyframe reads the next one's slope.
+            const KeyframeTypeEnum interp = (i == 6 && variant == 1) ? eKeyframeTypeSmooth : interps[i];
+            keys.push_back(KeyFrame(2. + 6. * i, values[i], 0., 0., interp));
+        }
+        expectEditPathsMatchReload(keys, true);
+
+        Curve c;
+        c.setXRange(0., 60.);
+        c.setPeriodic(true);
+        for (int i = count - 1; i >= 0; --i) {
+            c.addKeyFrame(keys[i]);
+        }
+        keys[0].setValue(-6.);
+        c.addKeyFrame(keys[0]);
+        expectSameCurve(referenceCurve(keys, true), c, "first key replaced");
+        keys[count - 1].setValue(20.);
+        c.addKeyFrame(keys[count - 1]);
+        expectSameCurve(referenceCurve(keys, true), c, "last key replaced");
+        c.removeKeyFrameWithTime(keys[1].getTime());
+        std::vector<KeyFrame> fewer = keys;
+        fewer.erase(fewer.begin() + 1);
+        expectSameCurve(referenceCurve(fewer, true), c, "key after the wrap removed");
+    }
+}
+
+TEST(CurveTest, CubicPerTimeCopyMatchesAFullClone)
+{
+    const int count = 19;
+    Curve source;
+    for (int i = 0; i < count; ++i) {
+        source.addKeyFrame(KeyFrame(1. + 2.5 * i, 5. * std::sin(0.7 * i), 0., 0., eKeyframeTypeCubic));
+    }
+    Curve copy;
+    copy.clone(source);
+
+    // A cubic slope reads the keyframes before it but at most two after it, so only an edit
+    // near the head of the run reaches the far end.
+    const int nearIndex = 4;
+    KeyFrame nearBefore, lastBefore;
+    ASSERT_TRUE(source.getKeyFrameWithIndex(nearIndex, &nearBefore));
+    ASSERT_TRUE(source.getKeyFrameWithIndex(count - 1, &lastBefore));
+    source.addKeyFrame(KeyFrame(1., -4., 0., 0., eKeyframeTypeCubic));
+    KeyFrame nearAfter, lastAfter;
+    ASSERT_TRUE(source.getKeyFrameWithIndex(nearIndex, &nearAfter));
+    ASSERT_TRUE(source.getKeyFrameWithIndex(count - 1, &lastAfter));
+    // Otherwise the copy below would match without reaching past the keyframes beside the edit.
+    ASSERT_GT(std::abs(nearBefore.getRightDerivative() - nearAfter.getRightDerivative()), 1e-6);
+    ASSERT_NE(lastBefore.getLeftDerivative(), lastAfter.getLeftDerivative());
+
+    copy.copyKeyFrameFrom(source, 1.);
+    expectSameCurve(source, copy, "after replacing the first keyframe");
+    for (int i = 0; i < count; ++i) {
+        KeyFrame e;
+        KeyFrame a;
+        ASSERT_TRUE(source.getKeyFrameWithIndex(i, &e));
+        ASSERT_TRUE(copy.getKeyFrameWithIndex(i, &a));
+        EXPECT_EQ(e.getLeftDerivative(), a.getLeftDerivative()) << "key at " << e.getTime();
+        EXPECT_EQ(e.getRightDerivative(), a.getRightDerivative()) << "key at " << e.getTime();
+    }
+
+    const double lastTime = 1. + 2.5 * (count - 1);
+    source.addKeyFrame(KeyFrame(lastTime, 9., 0., 0., eKeyframeTypeCubic));
+    copy.copyKeyFrameFrom(source, lastTime);
+    expectSameCurve(source, copy, "after replacing the last keyframe");
+
+    source.addKeyFrame(KeyFrame(51., 2., 0., 0., eKeyframeTypeCubic));
+    copy.copyKeyFrameFrom(source, 51.);
+    expectSameCurve(source, copy, "after adding a last keyframe");
+
+    source.removeKeyFrameWithTime(26.);
+    copy.copyKeyFrameFrom(source, 26.);
+    expectSameCurve(source, copy, "after removing a keyframe mid-run");
+
+    for (int i = 0; i < source.getKeyFramesCount(); ++i) {
+        KeyFrame e;
+        KeyFrame a;
+        ASSERT_TRUE(source.getKeyFrameWithIndex(i, &e));
+        ASSERT_TRUE(copy.getKeyFrameWithIndex(i, &a));
+        EXPECT_EQ(e.getLeftDerivative(), a.getLeftDerivative()) << "key at " << e.getTime();
+        EXPECT_EQ(e.getRightDerivative(), a.getRightDerivative()) << "key at " << e.getTime();
     }
 }

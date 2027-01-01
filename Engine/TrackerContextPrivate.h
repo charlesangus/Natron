@@ -32,6 +32,7 @@
 
 #include <atomic>
 #include <list>
+#include <map>
 #include <memory>
 
 // clang-format off
@@ -430,6 +431,13 @@ public:
     typedef std::shared_ptr<QFutureWatcher<CornerPinData> > CornerPinSolverWatcher;
     typedef std::shared_ptr<QFutureWatcher<TransformData> > TransformSolverWatcher;
 
+    /**
+     * @brief Per marker, the first and last frame over which a curve network drives its center.
+     * A driven center has no keys there, so those frames count as tracked samples instead.
+     **/
+    typedef std::map<const TrackMarker*, std::pair<double, double>> DrivenCenterRanges;
+    typedef std::shared_ptr<const DrivenCenterRanges> DrivenCenterRangesConstPtr;
+
     struct SolveRequest
     {
         CornerPinSolverWatcher cpWatcher;
@@ -441,7 +449,12 @@ public:
         bool robustModel;
         double maxFittingError;
         std::vector<TrackMarkerPtr> allMarkers;
+        // Read from the solver threads: replaced, never edited, by a new solve.
+        DrivenCenterRangesConstPtr drivenCenters;
     };
+
+    // Coalesces the override changes of one export install into one solve.
+    bool drivenSolveScheduled = false;
 
     SolveRequest lastSolveRequest;
 
@@ -610,24 +623,25 @@ public:
                                                int jitterPeriod,
                                                bool jitterAdd,
                                                const KnobDoublePtr& center,
+                                               const DrivenCenterRanges* drivenCenters,
                                                std::vector<Point>* x1,
                                                std::vector<Point>* x2);
-
 
     TransformData computeTransformParamsFromTracksAtTime(double refTime,
                                                          double time,
                                                          int jitterPeriod,
                                                          bool jitterAdd,
                                                          bool robustModel,
-                                                         const std::vector<TrackMarkerPtr>& allMarkers);
+                                                         const std::vector<TrackMarkerPtr>& allMarkers,
+                                                         const DrivenCenterRanges* drivenCenters);
 
     CornerPinData computeCornerPinParamsFromTracksAtTime(double refTime,
                                                          double time,
                                                          int jitterPeriod,
                                                          bool jitterAdd,
                                                          bool robustModel,
-                                                         const std::vector<TrackMarkerPtr>& allMarkers);
-
+                                                         const std::vector<TrackMarkerPtr>& allMarkers,
+                                                         const DrivenCenterRanges* drivenCenters);
 
     void resetTransformParamsAnimation();
 

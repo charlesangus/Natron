@@ -21,15 +21,19 @@ Deleting a node that feeds a viewer while a viewer render is running segfaults. 
 
 ## Phase 1009.1: Guard and test
 
-- [ ] M1009.P1.T1 — Failing test: deleting a viewer's input mid-render does not crash
+- [x] M1009.P1.T1 — Failing test: deleting a viewer's input mid-render does not crash
   - files: `Tests/ViewerScheduler_Test.cpp` or a new `Tests/ViewerInputDeletion_Test.cpp` (listed in `Tests/CMakeLists.txt`), `Tests/ViewerInstanceTestAccess.h`, `Tests/gui/m113_warp.py` (last section ~504-505, already reproduces)
   - approach: gtest: start a viewer render on a slow test effect (`Tests/CountingTestEffect.h` style), destroy the viewer's input node from the main thread while the render is in flight, wait for the render to end, assert no crash and the render ended without an image. If the race cannot be made deterministic in a gtest, use a hook in `ViewerInstanceTestAccess` that nulls `activeInputToRender`'s node between request build and the guarded line, and say so. The GUI script is the real reproducer: run it and confirm exit 139 on main.
   - verify: the gtest fails (crashes) on current main, or the script shows exit 139 there.
   - size: M
-- [ ] M1009.P1.T2 — Null-check the active input's node and end the render
+- [x] M1009.P1.T2 — Null-check the active input's node and end the render
   - files: `Engine/ViewerInstance.cpp` (the sites listed in Scope, mainly ~5460 and ~5636)
   - approach: hold `const NodePtr activeInputNode = inArgs.activeInputToRender->getNode();` once per function (as ~4929 does), and on null call `renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge())` and return `eViewerRenderRetCodeRedraw`; reuse that local at the later uses.
   - verify: T1 passes; `m113_warp.py` finishes with exit 0 (all 191 checks and a clean shutdown); `ViewerScheduler_Test`, `ViewerStaleState_Test` green.
   - size: M
 
 **Verification gate:** remote gate `tools/ci/remote/build.sh fast --tests --gui Tests/gui/m113_warp.py` green, PR CI green. Not applicable: GUI bench (no `Gui/NodeGraph*`, `Engine/Knob*` change), screenshots.
+
+## Decisions
+
+- T1+T2 in 6c552210bd (milestone/m1009-viewer-render-survives-input-deletion). A real viewer render cannot run in a gtest, so the tests destroy a node and drive prepare/complete with a hand-built ViewerArgs; PendingViewerRender moved to ViewerInstancePrivate.h for that. The existing prepare-path guard now also calls renderEndedWithoutImage (it returned Redraw and left the viewer stale).

@@ -40,7 +40,7 @@ Acceptance sketch:
   - approach: In `filterNetwork`, for Cycles, a `UsdUVTexture` or `cycles_image_texture` file that is not `natron://` and holds `<UDIM>` gets `tiles` = found tiles plus gaps. Cycles shows a listed tile that fails to load as `IMAGE_MISSING_RGBA` (1,0,1) (`src/util/types_image.h:18`). Post a warning naming the gaps. With no tile found: `replaceWithMissingColour` plus a warning. `hextiledimage` is left alone (Out).
   - verify: A unit test on an `HdMaterialNetworkInterface` network shows the `tiles` array authored, and the no-tile case becomes `cycles_value`.
   - size: M
-- [ ] M925.P1.T3 — Cycles UsdPreviewSurface UDIM-file golden
+- [x] M925.P1.T3 — Cycles UsdPreviewSurface UDIM-file golden
   - files: `Tests/Scene/USDRenderCycles_Test.cpp`, `Tests/fixtures/native-golden/USDRender/CyclesUdimFile.f32`
   - approach: Reuse `writeUdimQuad`/`createUdimGraph` (`USDRenderCycles_Test.cpp:2968-2987`). Write two tiny tile EXRs (1001 green, 1002 red) at test time, with no LFS source; golden ≤256 px. Add a gap case (1001, 1003) asserting magenta in 1002 and the warning.
   - verify: The test passes against the recorded golden.

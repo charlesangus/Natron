@@ -325,6 +325,24 @@ paintPrepareState(const USDTexturePaint* effect,
     return std::string(" [prepareActive=") + (effect->isPaintPrepareActive() ? "1" : "0") + " generation=" + std::to_string((unsigned long long)effect->getPaintPrepareGeneration()) + " waitedMs=" + std::to_string(millisSince(start)) + "]";
 }
 
+/*
+ * A preparation builds the base tiles from the input and lays them resident, the work a pen-down
+ * over a host base does. A debug build takes most of kWaitMs for it alone, and more than kWaitMs
+ * under a parallel load.
+ */
+const int kPrepareWaitMs = 30000;
+
+::testing::AssertionResult
+waitPrepared(const USDTexturePaint* effect)
+{
+    const Clock::time_point start = Clock::now();
+    if (pumpUntil([effect]() { return effect->isPaintPrepared(); }, kPrepareWaitMs)) {
+        return ::testing::AssertionSuccess();
+    }
+
+    return ::testing::AssertionFailure() << "not prepared" << paintPrepareState(effect, start);
+}
+
 std::uint64_t
 budgetUsed()
 {
@@ -520,7 +538,7 @@ protected:
         ASSERT_TRUE(effect->getViewInteract()->setCloneSource(kRedU + 0.11, 0.57));
         if (prepare) {
             requestPrepare(paint);
-            ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
+            ASSERT_TRUE(waitPrepared(effect));
         }
 
         painted->before = TexturePaintBase::getPaintPhaseStats();
@@ -565,7 +583,7 @@ TEST_F(USDTexturePaintPrepareTest, PrepareThenPenDownReadsNoBasePagesFromHost)
     EXPECT_FALSE(getKnob<KnobBool>(paint, kTexturePaintParamPaintPrepared)->getValue());
 
     requestPrepare(paint);
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
+    ASSERT_TRUE(waitPrepared(effect));
     EXPECT_TRUE(pumpUntil([&]() { return getKnob<KnobBool>(paint, kTexturePaintParamPaintPrepared)->getValue(); }, 5000));
     if (gpuActive()) {
         EXPECT_GT(effect->getResidentBaseBytes(), 0u);
@@ -602,7 +620,7 @@ TEST_F(USDTexturePaintPrepareTest, RevealAfterPrepareAdoptsIt)
     ASSERT_EQ(eRotoToolReveal, interact->selectedTool);
 
     requestPrepare(paint);
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
+    ASSERT_TRUE(waitPrepared(effect));
 
     const TexturePaintBase::PaintPhaseStats before = TexturePaintBase::getPaintPhaseStats();
     ASSERT_NO_FATAL_FAILURE(paintStroke(paint));
@@ -720,7 +738,7 @@ TEST_F(USDTexturePaintPrepareTest, ResidentTilesFollowTheInput)
     USDTexturePaint* effect = getUSDTexturePaint(paint);
 
     requestPrepare(paint);
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
+    ASSERT_TRUE(waitPrepared(effect));
     if (gpuActive()) {
         EXPECT_GT(effect->getResidentBaseBytes(), 0u);
     }
@@ -733,7 +751,7 @@ TEST_F(USDTexturePaintPrepareTest, ResidentTilesFollowTheInput)
     connectNodes(reader, paint, 0, true);
     EXPECT_FALSE(effect->isPaintPrepared()) << "a changed input readies nothing until asked";
     requestPrepare(paint);
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
+    ASSERT_TRUE(waitPrepared(effect));
     if (gpuActive()) {
         EXPECT_GT(effect->getResidentBaseBytes(), 0u);
     }
@@ -826,8 +844,7 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
     USDTexturePaint* effect = getUSDTexturePaint(paint);
 
     requestPrepare(paint);
-    const Clock::time_point prepareStart = Clock::now();
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << paintPrepareState(effect, prepareStart);
+    ASSERT_TRUE(waitPrepared(effect));
     const std::uint64_t resident = effect->getResidentBaseBytes();
     if (gpuActive()) {
         EXPECT_GT(resident, 0u);
@@ -840,7 +857,7 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
     EXPECT_EQ(resident, effect->getResidentBaseBytes()) << "a quick switch back finds the tiles still resident";
     pickPaintTool(effect, interact->brushAction.lock());
     EXPECT_TRUE(USDTexturePaintInteract::isPaintBrushTool((int)interact->selectedTool));
-    EXPECT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "picking a brush readies the last camera again";
+    EXPECT_TRUE(waitPrepared(effect)) << "picking a brush readies the last camera again";
     EXPECT_EQ(resident, effect->getResidentBaseBytes());
 }
 
@@ -871,8 +888,7 @@ TEST_F(USDTexturePaintPrepareRace, RequestRacingAStopEndsPrepared)
         requestPrepare(paint);
         stopper.join();
         requestPrepare(paint);
-        const Clock::time_point prepareStart = Clock::now();
-        ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "round " << round << paintPrepareState(effect, prepareStart);
+        ASSERT_TRUE(waitPrepared(effect)) << "round " << round;
     }
 }
 
@@ -894,7 +910,7 @@ TEST_F(USDTexturePaintPrepareTest, NoPrepareAfterQuitUntilActivated)
     paint->activate(NodesList(), true, false);
     ASSERT_TRUE(paint->isActivated());
     requestPrepare(paint);
-    EXPECT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "an activated node takes requests again";
+    EXPECT_TRUE(waitPrepared(effect)) << "an activated node takes requests again";
 }
 
 TEST_F(USDTexturePaintPrepareTest, NoPrepareOnProjectLoad)

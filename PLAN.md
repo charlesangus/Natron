@@ -854,7 +854,7 @@ future core work has solid ground to build on.
 | M748 | USDRender Progressive Viewer | done | - | natron-executor-1 | E9 |  |  | [M748-usdrender-progressive-viewer.md](PLAN/MILESTONES/M748-usdrender-progressive-viewer.md) |
 | M749 | USDRender Settings Freshness | done | - | natron-executor-6 | E9 |  | | [M749-usdrender-settings-freshness.md](PLAN/MILESTONES/M749-usdrender-settings-freshness.md) |
 | M750 | USDRender Settings Without A Camera | done | - | natron-executor-6 | E9 |  | | [M750-usdrender-settings-without-a-camera.md](PLAN/MILESTONES/M750-usdrender-settings-without-a-camera.md) |
-| M751 | Traced Lens Off-Axis And Virtual Focus | doing | M473, M476 | natron-executor-6 | E24 | F13 |  | [M751-traced-lens-off-axis-and-virtual-focus.md](PLAN/MILESTONES/M751-traced-lens-off-axis-and-virtual-focus.md) |
+| M751 | Traced Lens Off-Axis And Virtual Focus | done | M473, M476 | natron-executor-6 | E24 | F13 |  | [M751-traced-lens-off-axis-and-virtual-focus.md](PLAN/MILESTONES/M751-traced-lens-off-axis-and-virtual-focus.md) |
 | M752 | Finish App-Names Docs Sweep | todo | - |  | E3 |  | | [M752-finish-app-names-docs-sweep.md](PLAN/MILESTONES/M752-finish-app-names-docs-sweep.md) |
 | M753 | Time Nodes On Geometry | done | M726 | natron-executor-4 | E9 |  |  | [M753-time-nodes-on-geometry.md](PLAN/MILESTONES/M753-time-nodes-on-geometry.md) |
 | M754 | Time Nodes On USD Scenes | todo | M726, M753 |  | E9 |  | | [M754-time-nodes-on-usd-scenes.md](PLAN/MILESTONES/M754-time-nodes-on-usd-scenes.md) |
@@ -1274,7 +1274,7 @@ future core work has solid ground to build on.
 | M1199 | GeoPrototypes Per-Row Group Pickers | todo | M1114 |  |  |  |  | [M1199-geoprototypes-per-row-group-pickers.md](PLAN/MILESTONES/M1199-geoprototypes-per-row-group-pickers.md) |
 | M1200 | GeoAttribFromMap Camera Path Gtest | todo | M794 |  |  |  |  | [M1200-geoattribfrommap-camera-path-gtest.md](PLAN/MILESTONES/M1200-geoattribfrommap-camera-path-gtest.md) |
 | M1204 | Cycles Holds Geometry Edits | done | - | natron-executor-1 |  |  |  | [M1204-cycles-holds-geometry-edits.md](PLAN/MILESTONES/M1204-cycles-holds-geometry-edits.md) |
-| M1205 | Anamorphic Front-Group Focus | todo | M476 |  | E24 | F13 |  | [M1205-anamorphic-front-group-focus.md](PLAN/MILESTONES/M1205-anamorphic-front-group-focus.md) |
+| M1205 | Anamorphic Front-Group Focus | doing | M476 | natron-executor-6 | E24 | F13 |  | [M1205-anamorphic-front-group-focus.md](PLAN/MILESTONES/M1205-anamorphic-front-group-focus.md) |
 | M1206 | MoonRay Instance Memory | todo | M810, M1173 |  |  |  |  | [M1206-moonray-instance-memory.md](PLAN/MILESTONES/M1206-moonray-instance-memory.md) |
 | M1207 | Lazy Texture Channel Range Scan | todo | M287 |  |  |  |  | [M1207-lazy-texture-channel-range-scan.md](PLAN/MILESTONES/M1207-lazy-texture-channel-range-scan.md) |
 | M1208 | GPU Tracer Mesh Buffers Memory Budget | todo | M931 |  |  |  |  | [M1208-gpu-tracer-mesh-buffers-memory-budget.md](PLAN/MILESTONES/M1208-gpu-tracer-mesh-buffers-memory-budget.md) |

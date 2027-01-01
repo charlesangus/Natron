@@ -78,6 +78,8 @@ Acceptance sketch:
 
 ## Decisions
 
+- 2026-12-31 (user): M492 waits for F13 - ZDefocus Rework to land on main before P1.T1 starts, because M294's continuation/scheduler/placement changes that P1.T1 and P3.T2 rebuild exist only on F13's branch. At restart: fresh §5a check against main (a 2026-12-31 check found only line-number drift, plus: P1.T1 leaves LensDistortion's continuation unchanged; P1.T3 sizes the Source request at the source's own pixel aspect as transformInputRois does since M910; P3.T2's own-region rule builds on F13's one-continuation-per-region rule in placeGraph). No overlap with other doing rows.
+
 - 2026-12-21 — Elaborated after the claim (M153 - Distortion Concatenation and M179 - Render Graph Continuation done).
   - The engine owns the probe, not each consumer: six consumers would otherwise repeat it. The first UV is a planned dependency: this is what makes its render reusable.
   - Each provider costs one round, and each round counts towards the limit of 8; past it the chain splits: a long comp must not start failing where it renders today.

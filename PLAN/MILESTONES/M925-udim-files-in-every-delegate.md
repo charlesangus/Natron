@@ -83,7 +83,9 @@ Rebase onto F71 - MaterialX Closures And Bumps before this phase if it has lande
 
 ## Decisions
 
-- 2027-01-01 (natron-executor-7) — M925.P1.T1 and P1.T2 in 6a3c5a4730 on milestone/m925-udim-files-in-every-delegate (off feature/f56 1beb145d76), with the P1.T3 tests; P1.T3 stays open until its golden is recorded. Implementer choices: a relative `<UDIM>` path lists no tiles (no layer to anchor it); a `tiles` value already authored on the node is kept.
+- 2027-01-01 (user) — Relative `<UDIM>` paths must be supported: the tile lister resolves them against the same anchor Natron uses for other relative texture paths, instead of listing no tiles.
+
+- 2027-01-01 (natron-executor-7) — M925.P1.T1 and P1.T2 in 6a3c5a4730 on milestone/m925-udim-files-in-every-delegate (off feature/f56 1beb145d76), with the P1.T3 tests; P1.T3 stays open until its golden is recorded. Implementer choice: a `tiles` value already authored on the node is kept.
 
 - 2027-01-01 (natron-executor-7) — Elaborated by an opus consultant. Natron-side fix, no Cycles fork change: the pin (18a83a2) has no UDIM code under `src/hydra`, but `tiles` is a node socket (`src/scene/shader_nodes.cpp:284`) that hdCycles maps by name, already used by M426 (`LiveTextureSceneIndex.cpp:516-518`).
 - 2027-01-01 — One filter for both Cycles paths: `MtlxSceneIndex` runs before the live-texture filter (`EngineLifecycle.cpp:181-196`, `AppManager.cpp:827`), whose `fileParameter` covers `cycles_image_texture`; `tiledimage` inlines to `image`; UsdImaging keeps `<UDIM>` in the resolved path (`materialParamUtils.cpp:78-95`).

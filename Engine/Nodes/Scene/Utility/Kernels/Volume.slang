@@ -54,7 +54,8 @@ static const uint kRandomVolumeJitter = 0xfffffff2u;
 [[vk::binding(10, 0)]] StructuredBuffer<float> shadowValues;
 [[vk::binding(11, 0)]] RWStructuredBuffer<uint> grids;
 // Two per ray: the transmittance so far, 1 + the light a sample stopped at for want of a slot or 0, and whether it ended;
-// then, in xyz, what the sources with an absorption colour have let through per channel on top of it.
+// then, in xyz, what all the sources have let through per channel, and in w whether any had an absorption colour, where
+// the channels rather than T are what shows through.
 [[vk::binding(12, 0)]] RWStructuredBuffer<uint4> state;
 [[vk::binding(13, 0)]] RWStructuredBuffer<uint> cursors;
 [[vk::binding(14, 0)]] RWStructuredBuffer<float4> volumeColor;
@@ -218,10 +219,10 @@ bool finite3(float3 v)
 static const uint kStateEnded = 1u;
 static const uint kStateCrossingShift = 1u;
 
-// The transmittance the alpha and the crossing go by: T, or its mean over the channels once a source tinted it.
+// The transmittance the alpha and the crossing go by: T, or the channels' mean once a source tinted them.
 float totalT(float T, float3 tint, bool tinted)
 {
-    return tinted ? T * (tint.x + tint.y + tint.z) * (1.0 / 3.0) : T;
+    return tinted ? (tint.x + tint.y + tint.z) * (1.0 / 3.0) : T;
 }
 
 uint4 crossed(uint4 st, float before, float after, uint source, float alongRay)
@@ -243,8 +244,9 @@ void marchRay(uint id, bool lit)
         return;
 
     uint4 st = params.begin != 0 ? uint4(asuint(1.0), 0u, 0u, 0u) : state[2 * id];
-    float3 tint = params.begin != 0 ? float3(1.0) : asfloat(state[2 * id + 1].xyz);
-    bool tinted = any(tint < float3(1.0));
+    const uint4 tintState = params.begin != 0 ? uint4(asuint(1.0), asuint(1.0), asuint(1.0), 0u) : state[2 * id + 1];
+    float3 tint = asfloat(tintState.xyz);
+    bool tinted = tintState.w != 0u;
     float4 out = params.begin != 0 ? float4(0.0) : volumeColor[id];
 
     if (params.begin != 0) {
@@ -279,7 +281,7 @@ void marchRay(uint id, bool lit)
     bool full = false;
 
     while (!ended && !full && samples < params.maxSamples) {
-        if (T * max(tint.x, max(tint.y, tint.z)) < params.cutoff) {
+        if ((tinted ? max(tint.x, max(tint.y, tint.z)) : T) < params.cutoff) {
             ended = true;
             break;
         }
@@ -386,7 +388,7 @@ void marchRay(uint id, bool lit)
             if (cursor.absorbs) {
                 const float3 tauC = tau * extinction;
 
-                reach = T * tint * segmentLength * float3(tauC.x > 1e-4 ? (1.0 - exp(-tauC.x)) / tauC.x : 1.0 - 0.5 * tauC.x, tauC.y > 1e-4 ? (1.0 - exp(-tauC.y)) / tauC.y : 1.0 - 0.5 * tauC.y,
+                reach = tint * segmentLength * float3(tauC.x > 1e-4 ? (1.0 - exp(-tauC.x)) / tauC.x : 1.0 - 0.5 * tauC.x, tauC.y > 1e-4 ? (1.0 - exp(-tauC.y)) / tauC.y : 1.0 - 0.5 * tauC.y,
                                                          tauC.z > 1e-4 ? (1.0 - exp(-tauC.z)) / tauC.z : 1.0 - 0.5 * tauC.z);
             }
             out.x += reach.x * glow.x * emission.x;
@@ -399,7 +401,7 @@ void marchRay(uint id, bool lit)
         }
         if (!lit) {
             cursors[s * count + id] = k + 1u;
-            const float3 left = cursor.absorbs ? exp(-tau * extinction) : float3(1.0);
+            const float3 left = exp(-tau * extinction);
             const bool tintedAfter = tinted || cursor.absorbs;
 
             st = crossed(st, totalT(T, tint, tinted), totalT(T * exp(-tau), tint * left, tintedAfter), s, t / rayTMax);
@@ -410,7 +412,7 @@ void marchRay(uint id, bool lit)
         }
 
         const float segment = T * (1.0 - exp(-tau));
-        const float3 absorbedWeight = cursor.absorbs ? select(extinction > float3(0.0), albedo / max(extinction, float3(1e-30)), float3(0.0)) * (T * tint * (float3(1.0) - exp(-tau * extinction))) : float3(0.0);
+        const float3 absorbedWeight = cursor.absorbs ? select(extinction > float3(0.0), albedo / max(extinction, float3(1e-30)), float3(0.0)) * (tint * (float3(1.0) - exp(-tau * extinction))) : float3(0.0);
         const float3 scatter = cursor.absorbs ? absorbedWeight * inverseFourPi : albedo * (segment * inverseFourPi);
         const float3 domes = sources[at + kRowDomes].xyz;
 
@@ -460,7 +462,7 @@ void marchRay(uint id, bool lit)
         st.y = 0u;
         cursors[s * count + id] = k + 1u;
 
-        const float3 left = cursor.absorbs ? exp(-tau * extinction) : float3(1.0);
+        const float3 left = exp(-tau * extinction);
         const bool tintedAfter = tinted || cursor.absorbs;
 
         st = crossed(st, totalT(T, tint, tinted), totalT(T * exp(-tau), tint * left, tintedAfter), s, t / rayTMax);
@@ -476,7 +478,7 @@ void marchRay(uint id, bool lit)
     }
     st.x = asuint(T);
     state[2 * id] = st;
-    state[2 * id + 1] = uint4(asuint(tint.x), asuint(tint.y), asuint(tint.z), 0u);
+    state[2 * id + 1] = uint4(asuint(tint.x), asuint(tint.y), asuint(tint.z), tinted ? 1u : 0u);
     volumeColor[id] = out;
 }
 

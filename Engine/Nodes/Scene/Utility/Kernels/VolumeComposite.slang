@@ -61,13 +61,14 @@ void utilityVolumeComposite(uint3 tid : SV_DispatchThreadID)
 
     const uint4 st = state[2 * id];
     const float T = asfloat(st.x);
-    const float3 tint = asfloat(state[2 * id + 1].xyz);
-    const float3 through = T * tint;
-    const float mean = T * (tint.x + tint.y + tint.z) * (1.0 / 3.0);
+    const uint4 tintState = state[2 * id + 1];
+    const bool tinted = tintState.w != 0u;
+    const float3 tint = asfloat(tintState.xyz);
+    const float3 through = tinted ? tint : float3(T);
+    const float mean = tinted ? (tint.x + tint.y + tint.z) * (1.0 / 3.0) : T;
 
-    // Where no source has an absorption colour the tint is 1 and through is T.
-    color[id] = float4(color[id].xyz * through, color[id].w * (all(tint == float3(1.0)) ? T : mean));
-    additive[id] = float4(additive[id].xyz * through, additive[id].w * (all(tint == float3(1.0)) ? T : mean)) + volumeColor[id];
+    color[id] = float4(color[id].xyz * through, color[id].w * mean);
+    additive[id] = float4(additive[id].xyz * through, additive[id].w * mean) + volumeColor[id];
 
     const uint crossing = st.z >> kStateCrossingShift;
 

@@ -1285,11 +1285,12 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
 
         float* out = color + 4 * ray;
         float T = 1.f;
-        // What the sources with an absorption colour let through per channel, on top of T; cap is its largest channel.
+        // What all the sources let through per channel, which differs from T once one has an absorption colour; cap is its
+        // largest channel. Kept whole rather than as a ratio to T, which overflows where a channel's extinction is 0.
         Vec3 tint(1.f, 1.f, 1.f);
         float cap = 1.f;
         bool tinted = false;
-        const auto total = [&]() { return tinted ? T * (tint.x + tint.y + tint.z) * (1.f / 3.f) : T; };
+        const auto total = [&]() { return tinted ? (tint.x + tint.y + tint.z) * (1.f / 3.f) : T; };
         std::uint64_t steps = 0;
         UtilityVolumeSegment* records = segments ? segments->records + ray * segments->capacity : nullptr;
         // Until the march ends, a record's alpha holds the optical depth of its steps and its colour the light they
@@ -1328,7 +1329,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             return &record;
         };
 
-        while (!cursors.empty() && !(T * cap < params.cutoff)) {
+        while (!cursors.empty() && !((tinted ? cap : T) < params.cutoff)) {
             std::size_t next = 0;
 
             for (std::size_t c = 1; c < cursors.size(); ++c) {
@@ -1424,7 +1425,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                     if (cursor.absorbs) {
                         const float tauC = tau * shading.extinction[c];
 
-                        reach = T * tints[c] * length * ((tauC > 1e-4f) ? (1.f - std::exp(-tauC)) / tauC : 1.f - 0.5f * tauC);
+                        reach = tints[c] * length * ((tauC > 1e-4f) ? (1.f - std::exp(-tauC)) / tauC : 1.f - 0.5f * tauC);
                     }
 
                     const float lit = reach * glow[c] * shading.emission[c];
@@ -1451,7 +1452,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                 for (int c = 0; c < 3; ++c) {
                     const float k = shading.extinction[c];
 
-                    w[c] = k > 0.f ? shading.albedo[c] / k * (T * tints[c] * (1.f - std::exp(-tau * k))) : 0.f;
+                    w[c] = k > 0.f ? shading.albedo[c] / k * (tints[c] * (1.f - std::exp(-tau * k))) : 0.f;
                 }
                 absorbedWeight = Vec3(w[0], w[1], w[2]);
             }
@@ -1541,11 +1542,9 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             const float before = total();
 
             T *= std::exp(-tau);
-            if (cursor.absorbs) {
-                tinted = true;
-                tint = Vec3(tint.x * std::exp(-tau * extinction.x), tint.y * std::exp(-tau * extinction.y), tint.z * std::exp(-tau * extinction.z));
-                cap = std::max(tint.x, std::max(tint.y, tint.z));
-            }
+            tinted = tinted || cursor.absorbs;
+            tint = Vec3(tint.x * std::exp(-tau * extinction.x), tint.y * std::exp(-tau * extinction.y), tint.z * std::exp(-tau * extinction.z));
+            cap = std::max(tint.x, std::max(tint.y, tint.z));
             if (record) {
                 record->alpha += cursor.absorbs ? tau * (extinction.x + extinction.y + extinction.z) * (1.f / 3.f) : tau;
             }
@@ -1559,9 +1558,9 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
         out[3] = 1.f - mean;
         transmittance[ray] = mean;
         if (transmittanceRgb) {
-            transmittanceRgb[3 * ray] = T * tint.x;
-            transmittanceRgb[3 * ray + 1] = T * tint.y;
-            transmittanceRgb[3 * ray + 2] = T * tint.z;
+            transmittanceRgb[3 * ray] = tinted ? tint.x : T;
+            transmittanceRgb[3 * ray + 1] = tinted ? tint.y : T;
+            transmittanceRgb[3 * ray + 2] = tinted ? tint.z : T;
         }
     }
 

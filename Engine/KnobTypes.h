@@ -876,6 +876,13 @@ public:
         return _notifiesOnReselect;
     }
 
+    /**
+     * @brief The entry already selected picked again: calls knobChanged with the reason and, for a
+     * knob that evaluates on change, asks for a render. Nothing the render reads has changed, so a
+     * render under way is left to finish rather than aborted as stale.
+     **/
+    void notifyReselect(ValueChangedReasonEnum reason);
+
     /// set the KnobChoice value from the label
     ValueChangedReturnCodeEnum setValueFromID(const std::string & value,
                                                  int dimension,

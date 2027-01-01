@@ -274,7 +274,7 @@ KnobGuiChoice::onCurrentIndexReselected(int i)
     if (!knob || !knob->getNotifiesOnReselect() || knob->isEntryDisabled(i)) {
         return;
     }
-    ignore_result(knob->setValue(i, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL, true));
+    knob->notifyReselect(eValueChangedReasonUserEdited);
 }
 
 void

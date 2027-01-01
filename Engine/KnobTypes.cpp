@@ -1344,7 +1344,9 @@ KnobChoice::setValueFromID(const std::string & value,
     // index is marked by setValue() after its store, and a queued one when it is dequeued.
     KnobHelper::ValueChangedReturnCodeEnum ret = eValueChangedReturnCodeNothingChanged;
     if (i >= 0) {
-        if (!entryChanged && _notifiesOnReselect && (i == getValue())) {
+        if (!entryChanged && _notifiesOnReselect && (i == getValue()) && (QThread::currentThread() == qApp->thread())) {
+            notifyReselect(eValueChangedReasonNatronInternalEdited);
+        } else if (!entryChanged && _notifiesOnReselect && (i == getValue())) {
             KeyFrame k;
             ret = setValue(i, ViewIdx(0), dimension, eValueChangedReasonNatronInternalEdited, turnOffAutoKeying ? NULL : &k, true);
         } else {
@@ -1356,6 +1358,25 @@ KnobChoice::setValueFromID(const std::string & value,
     }
 
     return ret;
+}
+
+void
+KnobChoice::notifyReselect(ValueChangedReasonEnum reason)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    KnobHolder* holder = getHolder();
+    if (!holder) {
+        return;
+    }
+    if (!isValueChangesBlocked()) {
+        (void)holder->onKnobValueChanged_public(this, reason, getCurrentTime(), ViewSpec(0), true);
+    }
+    // A forced set counts as an edit, which aborts the render under way as stale though it reads
+    // the same values, and can leave the viewer on that aborted render's empty result.
+    const AppInstancePtr app = holder->getApp();
+    if (getEvaluateOnChange() && !(app && app->getProject() && app->getProject()->isLoadingProject())) {
+        holder->onDoEvaluateOnMainThread(true, false);
+    }
 }
 
 void

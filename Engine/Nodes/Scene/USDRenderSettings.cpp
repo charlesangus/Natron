@@ -354,6 +354,31 @@ USDRenderSettings::appendUnmatchedKnobs(Serialization::NodeSerialization* serial
 }
 
 void
+USDRenderSettings::appendChosenCamera(Serialization::NodeSerialization* serialization) const
+{
+    KnobChoicePtr camera = _camera.lock();
+    KnobBoolPtr autoPicked = _cameraAutoPicked.lock();
+    if (!camera || !autoPicked || autoPicked->getValue()) {
+        return;
+    }
+    const std::string path = camera->getActiveEntry().id;
+    if (path.empty() || isSceneUnsearchedOption(path)) {
+        return;
+    }
+    for (const Serialization::KnobSerialization& saved : serialization->knobs) {
+        if (saved.name == camera->getName()) {
+            return;
+        }
+    }
+    // A camera chosen at the default index is not saved, which would reload it as whichever camera
+    // the scene lists first once the menu fills, and only once that asynchronous refresh lands.
+    Serialization::KnobSerialization saved;
+    (void)camera->toSerialization(&saved);
+    saved.choiceOptionID = path;
+    serialization->knobs.push_back(saved);
+}
+
+void
 USDRenderSettings::onKnobsLoaded()
 {
     NativeEffectBase::onKnobsLoaded();

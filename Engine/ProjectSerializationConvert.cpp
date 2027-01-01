@@ -204,6 +204,7 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
     }
     if (const USDRenderSettings* renderSettings = dynamic_cast<const USDRenderSettings*>(effect.get())) {
         renderSettings->appendUnmatchedKnobs(serialization);
+        renderSettings->appendChosenCamera(serialization);
     }
 
     userKnobPagesToSerialization(*effect, &serialization->userPages);

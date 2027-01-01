@@ -140,6 +140,10 @@ public:
     // Adds to serialization, as Node::toSerialization() ends, the saved knobs this node has no knob for.
     void appendUnmatchedKnobs(Serialization::NodeSerialization* serialization) const;
 
+    // Adds to serialization the Camera knob when it was chosen rather than picked by the menu and
+    // is not saved already, so that a reload restores that camera by path.
+    void appendChosenCamera(Serialization::NodeSerialization* serialization) const;
+
     // The knobs of every renderer's settings; null before the knobs are made.
     const RenderSettingsKnobs* renderSettings() const
     {

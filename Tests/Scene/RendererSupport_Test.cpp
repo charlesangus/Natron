@@ -81,14 +81,17 @@ namespace {
 // Weighs both sides of the mix, where the test is about the nodes on both.
 const float kMixWeight = 0.5f;
 
-// What the installed MoonRay shaders would contribute, without needing MoonRay.
+// What the installed MoonRay shaders would contribute, without needing MoonRay. The check cannot see
+// the helper classes an expansion builds from, so those a heighttonormal with no height needs are
+// here: its default texcoord flips v with a vector2 multiply, and its flat normal is a constant.
 const std::set<std::string>&
 moonRayClasses()
 {
     static const std::set<std::string> classes = {
         "ND_extract_vector3", "ND_constant_float", "ND_normalmap_float", "ND_position_vector3", "ND_normal_vector3",
         "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_geompropvalue_float",
-        "ND_multiply_float", "ND_image_color3", "ND_tiledimage_color3", "ND_constant_color3"
+        "ND_multiply_float", "ND_image_color3", "ND_tiledimage_color3", "ND_constant_color3",
+        "ND_multiply_vector2", "ND_constant_vector3"
     };
 
     return classes;
@@ -229,6 +232,16 @@ protected:
         return failed;
     }
 
+    static std::string describeFailures(const MtlxTranslation& translation)
+    {
+        std::string text;
+        for (const MtlxUntranslatable& entry : translation.untranslatable) {
+            text += entry.node + ": " + entry.detail + "\n";
+        }
+
+        return text;
+    }
+
     const NetworkBuilder& builder() const
     {
         return *dynamic_cast<const NetworkBuilder*>(_builder->getEffectInstance().get());
@@ -310,7 +323,7 @@ TEST_F(RendererSupportTest, ANodeBehindAMixAtZeroIsStillMarkedThoughTranslateDro
     const MtlxTranslation translation = translate(*backend);
 
     EXPECT_EQ(std::set<NodePtr>({ _blur }), marked);
-    EXPECT_TRUE(translation.translated()) << failedPaths(translation).size();
+    EXPECT_TRUE(translation.translated()) << describeFailures(translation);
 }
 
 TEST_F(RendererSupportTest, CyclesMarksAHeightToNormalThatNoNormalMapReads)
@@ -361,7 +374,8 @@ TEST_F(RendererSupportTest, TheResultAgreesWithTranslate)
     for (const auto& renderer : renderers) {
         SCOPED_TRACE(renderer.name);
         const std::set<NodePtr> marked = nodesOf(RendererSupport::findUnsupportedNodes(builder(), *renderer.backend));
-        const std::set<std::string> failed = failedPaths(translate(*renderer.backend));
+        const MtlxTranslation translation = translate(*renderer.backend);
+        const std::set<std::string> failed = failedPaths(translation);
 
         // translate() names nodes by path and stops at the first failure along a path, so a marked
         // node is reported only when nothing downstream of it is marked too.
@@ -375,9 +389,9 @@ TEST_F(RendererSupportTest, TheResultAgreesWithTranslate)
             EXPECT_EQ(isMarked && !hidden, failed.count(path) != 0) << path;
         }
         if (renderer.failing) {
-            EXPECT_EQ(1u, failed.count(pathOf(renderer.failing).GetString()));
+            EXPECT_EQ(1u, failed.count(pathOf(renderer.failing).GetString())) << describeFailures(translation);
         } else {
-            EXPECT_TRUE(failed.empty());
+            EXPECT_TRUE(failed.empty()) << describeFailures(translation);
         }
     }
 }

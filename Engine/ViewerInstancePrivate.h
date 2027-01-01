@@ -633,6 +633,7 @@ public:
     // they are of.
     std::string liveRenderStatus[2];
     std::int64_t liveRenderMemory[2] = { -1, -1 };
+    bool liveRenderPaused[2] = { false, false };
     NodeWPtr liveRenderSource[2];
     QTimer* liveRenderStatusTimer = nullptr;
     mutable QMutex adaptiveDraftMutex;

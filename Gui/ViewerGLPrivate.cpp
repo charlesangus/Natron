@@ -214,6 +214,7 @@ ViewerGL::Implementation::Implementation(ViewerGL* this_,
     refinementSamples[0] = refinementSamples[1] = -1;
     refinementTarget[0] = refinementTarget[1] = -1;
     refinementPaused[0] = refinementPaused[1] = false;
+    refinementStatusPaused[0] = refinementStatusPaused[1] = false;
     refinementMemory[0] = refinementMemory[1] = -1;
 
     assert( qApp && qApp->thread() == QThread::currentThread() );

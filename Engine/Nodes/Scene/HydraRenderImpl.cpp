@@ -2044,6 +2044,9 @@ struct EngineEntry {
     // Why the engine was made again for that frame: a frame refined over several requests is made again
     // for a mismatch once, as one rendered in a single request is.
     std::string partialMismatch;
+    // A render held before its delegate showed a frame, then cancelled, left partial with no frame in its AOVs
+    // to copy: the next request goes on rendering it, held or not.
+    bool unshown = false;
     // What that render returns as Result::samples, targetSamples and engineLost.
     int samples = -1;
     int targetSamples = -1;
@@ -2514,6 +2517,10 @@ public:
     // Lets entry's engine go, now, by mustRetireEngines() once the job is over, or by reapsEngine() on the reaper.
     void discardEngine(EngineEntry& entry)
     {
+        // MoonRay pauses by stopping its render process, which then cannot act on the end of its session.
+        if (entry.paused && entry.engine) {
+            (void)entry.engine->ResumeRenderer();
+        }
         if (entry.engine && mustRetireEngines()) {
             _retired.push_back(RetiredEngine { std::unique_ptr<SceneStage>(), std::move(entry.engine) });
         } else if (entry.engine && reapsEngine(entry.renderer)) {
@@ -2522,6 +2529,7 @@ public:
         entry.engine.reset();
         entry.paused = false;
         entry.partialImageCount = -1;
+        entry.unshown = false;
     }
 
     // Whether an engine of renderer let go of here goes on the reaper: Cycles and MoonRay end their sessions as the
@@ -4055,7 +4063,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     }
     const bool sameRender = entry.rendered && !edited && !recoloured && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion) && (entry.subSamples == request.subSamples);
     // The windows of one request all copy the same pass of a frame still refining, as does a request that holds it.
-    if (sameRender && (!entry.partial || (request.refine && (request.hold || ((request.sequence != 0) && (request.sequence == entry.partialSequence)))))) {
+    if (sameRender && !entry.unshown && (!entry.partial || (request.refine && (request.hold || ((request.sequence != 0) && (request.sequence == entry.partialSequence)))))) {
         // Held, the delegate would go on drawing the frame on its own threads, changing the pixels copied from it.
         if (entry.partial && request.hold) {
             pauseEngine(entry);
@@ -4111,6 +4119,24 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.idsDecoded = false;
     entry.primId.clear();
     entry.primPaths.clear();
+    // What a later request compares to tell whether it asks for the same render.
+    const auto noteRenderKeys = [&]() {
+        entry.writeCount = writeCount;
+        entry.time = request.time;
+        entry.view = view;
+        entry.projection = projection;
+        entry.width = width;
+        entry.height = height;
+        entry.framing = framing;
+        entry.camera = request.camera;
+        entry.fit = request.fit;
+        entry.pixelAspect = request.pixelAspect;
+        entry.showRender = request.showRender;
+        entry.showProxy = request.showProxy;
+        entry.showGuides = request.showGuides;
+        entry.cameraMotion = request.cameraMotion;
+        entry.subSamples = request.subSamples;
+    };
 
     if (_gl) {
         bindFramebuffer(width, height);
@@ -4356,6 +4382,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         // What the stalled session logged, which its remaking drops with its log.
         std::vector<MoonRayAovs::Notice> stalledNotices;
         bool passRan = false;
+        // Whether request.holding held the render at some point, and whether it holds it as of the last poll.
+        bool held = false;
+        bool holdingNow = false;
         {
             std::unique_ptr<RenderCancel::Attachment> attachment(new RenderCancel::Attachment(cancel, engine));
             const ProgressWatch::Armed watched(_watch, renderer, entry.rendererName, cancel, request.interactive, request.memoryWarning);
@@ -4420,6 +4449,23 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (cancel && cancel->requested()) {
                     cancelled = true;
                     break;
+                }
+                // Before the first pass there is no session to pause: asking for none holds it back. MoonRay pauses
+                // its render process, in Render Prep too, where it has shown no frame for the hold to keep.
+                holdingNow = tracerRefines && request.holding && request.holding();
+                if (holdingNow) {
+                    held = true;
+                    if (passRan) {
+                        pauseEngine(entry);
+                    }
+                    yieldToBarrier();
+                    std::this_thread::sleep_for(kConvergencePoll);
+                    continue;
+                }
+                if (entry.paused) {
+                    resumeEngine(entry);
+                    restarted = std::chrono::steady_clock::now();
+                    stall.reset();
                 }
                 // Read before the pass, so a frame converging between the pass and the wait ends the wait at once.
                 const std::uint64_t convergedBefore = waitsForConverged ? UtilityRenderBuffer::convergedCount() : 0;
@@ -4662,13 +4708,43 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             *error = "The " + entry.rendererName + " render was cancelled.";
             // A viewer cancels the frame it refines at every pan or zoom: neither delegate can stop, so the engine
             // goes on drawing that frame, and the next request for it continues from there.
-            if (tracerRefines && continuing && !remade && !(cancel && cancel->exportCut())) {
+            const bool ending = request.endsSession && request.endsSession();
+            if (!ending && tracerRefines && continuing && !remade && !(cancel && cancel->exportCut())) {
                 entry.rendered = true;
+
+                return nullptr;
+            }
+            // A pause cancels the render it holds, and resuming renders again: the session goes on in the next
+            // request, paused until then. A Cycles pass the cancel cut short may have cancelled its session, where a
+            // MoonRay one only returns.
+            const bool holdingAtCancel = tracerRefines && request.holding && request.holding();
+            const bool keepsHeld = held ? (holdingNow || moonRay) : (holdingAtCancel && moonRay);
+            if (!ending && tracerRefines && keepsHeld && !(cancel && cancel->exportCut())) {
+                if (passRan && holdingAtCancel) {
+                    pauseEngine(entry);
+                }
+                noteRenderKeys();
+                entry.rendered = true;
+                entry.partial = true;
+                entry.unshown = entry.unshown || !continuing || remade;
+                entry.partialSamples = publishedSamples;
+                entry.partialImageCount = publishedImageCount;
+                entry.partialSequence = request.sequence;
+                entry.partialMismatch = firstMismatch;
 
                 return nullptr;
             }
             entry.rendered = false;
             entry.partial = false;
+            if (ending) {
+                if (!entry.stopped && engine->IsStopRendererSupported()) {
+                    (void)engine->StopRenderer();
+                }
+                discardEngine(entry);
+                entry.stopped = false;
+
+                return nullptr;
+            }
             // Edits cancel constantly: an engine no pass of this render reached keeps its session,
             // which would otherwise be made again at every one, and so does one the cancel stopped,
             // whose threads stay stopped until the next render. A delegate that cannot stop would go
@@ -4688,6 +4764,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             return nullptr;
         }
         entry.partial = partial;
+        entry.unshown = false;
         entry.partialFrame = shown.frame;
         entry.partialPasses = shown.passes;
         entry.partialSamples = partial ? samples : 0;
@@ -4818,21 +4895,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.rendered = true;
     ++gEngineRenders;
     entry.serial = ++_renderSerial;
-    entry.writeCount = writeCount;
-    entry.time = request.time;
-    entry.view = view;
-    entry.projection = projection;
-    entry.width = width;
-    entry.height = height;
-    entry.framing = framing;
-    entry.camera = request.camera;
-    entry.fit = request.fit;
-    entry.pixelAspect = request.pixelAspect;
-    entry.showRender = request.showRender;
-    entry.showProxy = request.showProxy;
-    entry.showGuides = request.showGuides;
-    entry.cameraMotion = request.cameraMotion;
-    entry.subSamples = request.subSamples;
+    noteRenderKeys();
     entry.accumulated = _gl && !request.subSamples.empty();
     entry.depthProjection = request.subSamples.empty() ? projection : request.subSamples.back().frustum.ComputeProjectionMatrix();
     entry.params = params;
@@ -7176,6 +7239,9 @@ struct ProgressiveRender::Implementation {
     // The colour MaterialX constants are converted into (setMtlxColour()).
     std::shared_ptr<const MtlxColour> mtlxColour;
     bool stopped = false;
+    // cancel() was asked under generation cancelledGeneration; an edit since starts a render again.
+    bool cancelled = false;
+    std::uint64_t cancelledGeneration = 0;
     bool quit = false;
     // A barrier write waits for the worker to park; parkedReport is the report still to make.
     bool parkAsked = false;
@@ -7889,12 +7955,21 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         workingRenderer = renderer;
         workingEdits = sceneEdits;
-        const bool idle = renderer.empty() || (renderer == kRenderDelegateStormId) || !hasView || !snapshotOf;
+        if (cancelled && (generation != cancelledGeneration)) {
+            cancelled = false;
+        }
+        const bool idle = renderer.empty() || (renderer == kRenderDelegateStormId) || !hasView || !snapshotOf || cancelled;
         if (idle || (renderer != engineRenderer)) {
             if (engine) {
+                const bool wasCancelled = cancelled;
                 lock.unlock();
                 dropEngine();
+                // The view shows the cancel once the delegate is gone; nothing else repaints it.
+                if (wasCancelled) {
+                    notifyListener();
+                }
                 lock.lock();
+                keepFrame = wasCancelled;
                 continue;
             }
             log.reset();
@@ -7921,7 +7996,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 status.error.clear();
             }
             if (idle || (renderer == failedRenderer)) {
-                keepFrame = false;
+                keepFrame = cancelled;
                 if (!quit) {
                     wake.wait(lock);
                 }
@@ -7942,7 +8017,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             const bool reaped = waitForReaperIdle([this, buildGeneration]() {
                 std::lock_guard<std::mutex> l(mutex);
 
-                return quit || parkAsked || gpuReleaseAsked || lostGpuReleaseAsked || (generation != buildGeneration); }, std::function<void()>());
+                return quit || parkAsked || gpuReleaseAsked || lostGpuReleaseAsked || cancelled || (generation != buildGeneration); }, std::function<void()>());
             if (!reaped) {
                 lock.lock();
                 continue;
@@ -8816,6 +8891,16 @@ ProgressiveRender::resume()
     _imp->wake.notify_all();
 }
 
+void
+ProgressiveRender::cancel()
+{
+    std::lock_guard<std::mutex> l(_imp->mutex);
+
+    _imp->cancelled = true;
+    _imp->cancelledGeneration = _imp->generation;
+    _imp->wake.notify_all();
+}
+
 ProgressiveRender::Status
 ProgressiveRender::getStatus() const
 {
@@ -8828,6 +8913,7 @@ ProgressiveRender::getStatus() const
         status.converged = false;
     }
     status.stopped = _imp->stopped;
+    status.cancelled = _imp->cancelled && (_imp->generation == _imp->cancelledGeneration);
     status.maxSamples = (_imp->maxSamples > 0) ? _imp->maxSamples : _imp->defaultMaxSamples;
 
     return status;

@@ -1262,6 +1262,9 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
         wheelEvent(&e);
     } else if (key == Qt::Key_Escape) {
         _imp->viewer->s_selectionCleared();
+        if ((modifiers == Qt::NoModifier) && getInternalNode()) {
+            (void)getInternalNode()->cancelViewerRenders();
+        }
         update();
     } else if (isKeybind(kShortcutGroupViewer, kShortcutIDSwitchInputAAndB, modifiers, key)) {
         ///Put it after notifyOverlaysKeyDown() because Roto may intercept Enter

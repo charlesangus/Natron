@@ -1516,6 +1516,52 @@ TEST_F(ProgressiveRenderTest, StopKeepsTheSamplesAndResumeContinues)
     EXPECT_EQ(still.restarts, resumed.restarts);
 }
 
+// Cancelling lets the delegate go and keeps the frame shown; nothing renders until an edit starts
+// the render again on a new engine.
+TEST_F(ProgressiveRenderTest, CancelEndsTheRenderUntilAnEdit)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(1000000));
+    ASSERT_TRUE(start());
+    ASSERT_TRUE(waitUntil([this]() {
+        const ProgressiveRender::Status status = _render->getStatus();
+
+        return !status.error.empty() || ((status.samples >= 2) && _render->getFrame());
+    },
+                          "a second sample"));
+    ASSERT_TRUE(_render->getStatus().error.empty()) << _render->getStatus().error;
+    _render->cancel();
+    ASSERT_TRUE(waitUntil([this]() {
+        const ProgressiveRender::Status status = _render->getStatus();
+
+        return status.cancelled && !status.active;
+    },
+                          "the cancel"));
+    const std::shared_ptr<const ProgressiveRender::Frame> kept = _render->getFrame();
+    ASSERT_TRUE(kept != nullptr);
+    const ProgressiveRender::Status cancelled = _render->getStatus();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const ProgressiveRender::Status still = _render->getStatus();
+    EXPECT_TRUE(still.cancelled);
+    EXPECT_FALSE(still.active);
+    EXPECT_EQ(cancelled.frames, still.frames);
+    EXPECT_EQ(cancelled.engines, still.engines);
+    EXPECT_EQ(kept, _render->getFrame());
+
+    _render->setMaxSamples(kSamples);
+    ASSERT_TRUE(waitUntil([this, &still]() {
+        const ProgressiveRender::Status status = _render->getStatus();
+
+        return !status.error.empty() || (status.active && (status.engines > still.engines) && (status.frames > still.frames));
+    },
+                          "a frame after the edit"));
+    const ProgressiveRender::Status again = _render->getStatus();
+    EXPECT_TRUE(again.error.empty()) << again.error;
+    EXPECT_FALSE(again.cancelled);
+}
+
 // A delegate that cannot start fails the render: the status says why, and the listener is called,
 // so that a viewer waiting for a frame repaints to show the error.
 TEST_F(ProgressiveRenderTest, AFailureReachesTheListener)

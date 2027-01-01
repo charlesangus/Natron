@@ -369,6 +369,7 @@ struct ViewerGL::Implementation
     int refinementSamples[2]; /*!< The counts behind refinementOverlay, negative when it is empty*/
     int refinementTarget[2];
     bool refinementPaused[2];
+    bool refinementStatusPaused[2]; /*!< Whether the render the status is of is paused*/
     QString refinementStatus[2]; /*!< The delegate's status while its render is in flight, empty otherwise*/
     std::int64_t refinementMemory[2]; /*!< The memory the delegate reports it renders in, negative for none*/
     QString refinementOverlay[2]; /*!< refinementReadout() of the fields above, empty when there is nothing to write*/

@@ -316,6 +316,18 @@ public:
      **/
     bool mayRefine() const;
 
+    // As mayRefine(), Pause Refinement aside: whether a viewer shows this node's renders refining. Main thread only.
+    bool refinesInViewers() const;
+
+    /**
+     * @brief Ends the node's viewer renders under way, their delegate's session with them, and asks for no further
+     * pass until the next render begins; the node's status says "Cancelled". Main thread only.
+     **/
+    void cancelViewerRenders();
+
+    // True from a cancelViewerRenders() call until the next viewer render begins. Any thread.
+    bool viewerRendersCancelled() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -627,6 +639,15 @@ private:
     // Whether the render under way is one a viewer waits for, rather than one for a file.
     bool rendersForViewer() const;
 
+    /**
+     * @brief Whether the render under way is held, for HydraRender::Request::holding: Pause Refinement is on, or
+     * the viewer it renders for is paused. The function is safe to call from any thread.
+     **/
+    std::function<bool()> refinementHolding() const;
+
+    // True from any thread once cancelViewerRenders() is called after this returned it.
+    std::function<bool()> cancelledByUser() const;
+
     // Shows warning, or clears the node's message when it is empty.
     void showWarning(const std::string& warning);
 
@@ -707,6 +728,9 @@ private:
     KnobChoiceWPtr _playbackSamples;
     // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
     std::atomic<int> _pauseRefinementEdit { -1 };
+    // Bumped by each cancelViewerRenders(); _viewerCancelled is cleared as a viewer render begins.
+    std::atomic<U64> _viewerCancels { 0 };
+    std::atomic<bool> _viewerCancelled { false };
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     enum AovRefreshEnum {
         eAovRefreshMetadata = 1,

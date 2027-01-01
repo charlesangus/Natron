@@ -3939,11 +3939,13 @@ ViewerGL::setRefinementOverlay(int textureIndex,
 void
 ViewerGL::setRefinementStatus(int textureIndex,
                               const std::string& status,
+                              bool paused,
                               std::int64_t memoryBytes)
 {
     assert(qApp && qApp->thread() == QThread::currentThread());
     assert(textureIndex == 0 || textureIndex == 1);
     _imp->refinementStatus[textureIndex] = QString::fromStdString(status);
+    _imp->refinementStatusPaused[textureIndex] = paused;
     _imp->refinementMemory[textureIndex] = memoryBytes;
     refreshRefinementOverlay(textureIndex);
 }
@@ -3951,7 +3953,9 @@ ViewerGL::setRefinementStatus(int textureIndex,
 void
 ViewerGL::refreshRefinementOverlay(int textureIndex)
 {
-    _imp->refinementOverlay[textureIndex] = refinementReadout(_imp->refinementSamples[textureIndex], _imp->refinementTarget[textureIndex], _imp->refinementPaused[textureIndex], _imp->refinementStatus[textureIndex], _imp->refinementMemory[textureIndex]);
+    const bool counted = _imp->refinementSamples[textureIndex] >= 0;
+    const bool paused = counted ? _imp->refinementPaused[textureIndex] : _imp->refinementStatusPaused[textureIndex];
+    _imp->refinementOverlay[textureIndex] = refinementReadout(_imp->refinementSamples[textureIndex], _imp->refinementTarget[textureIndex], paused, _imp->refinementStatus[textureIndex], _imp->refinementMemory[textureIndex]);
     setProperty("natronRefinementOverlay", _imp->refinementOverlay[0].isEmpty() ? _imp->refinementOverlay[1] : _imp->refinementOverlay[0]);
 }
 

@@ -268,6 +268,10 @@ struct Request {
     // reads it on the render thread before each pass, so a cancel stops the next pass at once
     // instead of when aborted is next polled. Empty for none.
     std::function<bool()> abortedAnyThread;
+    // Called from any thread once the render is cancelled: true when the one watching ended it, so the owner's
+    // engine goes with its session, a delegate's render process included, where an ordinary cancel keeps a refining
+    // engine to continue from. Empty for never.
+    std::function<bool()> endsSession;
     // The threads a CPU delegate's engine may render on; any count when 0. Cycles and MoonRay take it
     // when an engine is made, so a count following the pool's load would remake them on each change:
     // callers pass one from the thread preferences (AppManager::getStableNCPUsForEffect()). Every
@@ -332,6 +336,11 @@ struct Request {
     // A delegate that can pause, as Cycles and MoonRay do, is paused on the frame held until a request renders again;
     // Natron Utility cannot, and its frame goes on drawing to convergence on its own thread.
     bool hold = false;
+    // With refine, called from any thread while the frame renders: true holds it where it is, before the
+    // delegate has shown a frame too, pausing a delegate that can pause and asking for no pass until it is false
+    // again, when the render goes on in the same session. A render cancelled while held keeps its engine paused,
+    // and the owner's next request continues it. Empty for never.
+    std::function<bool()> holding;
     // The render request the caller renders for (AbortableRenderInfo::getRenderSequence()), 0 for none. Every window
     // of one request copies the same pass of a refining frame, and only a later request advances it.
     std::uint64_t sequence = 0;
@@ -938,6 +947,8 @@ public:
         // stop() was asked for, and the delegate is paused where it is since.
         bool stopped = false;
         bool paused = false;
+        // cancel() ended the render, and no edit has started another since.
+        bool cancelled = false;
         // The refinement of the last restart is done, and its last frame published: the delegate
         // converged at the cap, or held still converged short of it.
         bool converged = false;
@@ -1078,6 +1089,12 @@ public:
     // Pauses the delegate where it is, keeping its samples; resume() continues from them.
     void stop();
     void resume();
+
+    /**
+     * @brief Ends the render and lets its delegate go, keeping the last frame published, until the
+     * next edit starts another. Unlike stop(), a delegate with a process of its own sees it exit.
+     **/
+    void cancel();
 
     Status getStatus() const;
 

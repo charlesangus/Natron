@@ -12371,6 +12371,28 @@ SceneViewportRenderer::setRefinementPaused(bool paused)
     }
 }
 
+bool
+SceneViewportRenderer::canCancelRefinement() const
+{
+    if (getActiveRendererId() == kRenderDelegateStormId) {
+        return false;
+    }
+    const HydraRender::ProgressiveRender::Status status = _imp->progressive->getStatus();
+
+    return status.active && !status.cancelled;
+}
+
+bool
+SceneViewportRenderer::cancelRefinement()
+{
+    if (!canCancelRefinement()) {
+        return false;
+    }
+    _imp->progressive->cancel();
+
+    return true;
+}
+
 SceneViewportRenderer::RefineStatus
 SceneViewportRenderer::getRefineStatus() const
 {
@@ -12379,6 +12401,7 @@ SceneViewportRenderer::getRefineStatus() const
 
     result.active = status.active && (getActiveRendererId() != kRenderDelegateStormId);
     result.stopped = status.stopped;
+    result.cancelled = status.cancelled && (getActiveRendererId() != kRenderDelegateStormId);
     result.converged = status.converged;
     result.samples = status.samples;
     result.maxSamples = status.maxSamples;
@@ -18226,6 +18249,9 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 QString
 refineReadoutOf(const SceneViewportRenderer::RefineStatus& refine)
 {
+    if (refine.cancelled) {
+        return QCoreApplication::translate("SceneViewport", "Cancelled");
+    }
     if (!refine.active) {
         return QString();
     }
@@ -28538,7 +28564,7 @@ SceneViewport::event(QEvent* e)
             || matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DToggleUVView, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
-            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
+            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0) || (_imp->throughHandle != PaintThroughHandles::eHandleNone) || ((k->modifiers() == Qt::NoModifier) && _imp->renderer.canCancelRefinement())))
             || (_imp->uvMode && matchesKeyBinding(kShortcutIDActionViewer3DUVRemovePin, k->modifiers(), k->key()) && (_imp->uvPinDrag < 0) && refreshUVPins()
                 && ((uvPinAtPixel(QPointF(mapFromGlobal(QCursor::pos()))) >= 0) || (_imp->uvPinSelected >= 0)))
             || (_imp->uvMode && !_imp->uvEditNode.expired()
@@ -28914,6 +28940,14 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         } else {
             lockViewToCamera();
         }
+        e->accept();
+
+        return;
+    }
+    // Last, so that a drag or a reselect the key ends is all it ends.
+    if ((e->key() == Qt::Key_Escape) && (e->modifiers() == Qt::NoModifier) && _imp->renderer.cancelRefinement()) {
+        publishRefineState();
+        update();
         e->accept();
 
         return;

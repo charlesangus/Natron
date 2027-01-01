@@ -267,6 +267,8 @@ public:
         // A delegate other than Storm is chosen and its engine is rendering, or has rendered.
         bool active = false;
         bool stopped = false;
+        // cancelRefinement() ended the render and no edit has started another since.
+        bool cancelled = false;
         bool converged = false;
         // The samples per pixel rendered, -1 if the delegate reports none, and the cap.
         int samples = -1;
@@ -1800,6 +1802,13 @@ public:
 
     // Pausing keeps a progressive render's samples; unpausing continues from them.
     void setRefinementPaused(bool paused);
+
+    /**
+     * @brief Ends a progressive render under way and lets its delegate go, the frame shown kept,
+     * until the next edit. False, doing nothing, when no delegate other than Storm renders.
+     **/
+    bool cancelRefinement();
+    bool canCancelRefinement() const;
 
     RefineStatus getRefineStatus() const;
 

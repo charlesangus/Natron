@@ -384,10 +384,17 @@ makeLightRecord(const UtilityLightDesc& desc,
     case UtilityLightDesc::eTypeDistant: {
         const double halfAngle = std::max(0., std::min(180., static_cast<double>(desc.angleDegrees))) * M_PI / 360.;
         const double sin2 = std::sin(halfAngle) * std::sin(halfAngle);
+        const double sinHalf = std::sin(0.5 * halfAngle);
+        // 1 - cos(halfAngle) in this form keeps full precision at small angles, where the cosine
+        // rounds to 1 in float. A cone this narrow is sampled as a delta, so its size factor must be
+        // 1 as well; the cut also keeps the normalized radiance (emission over size factor) finite.
+        const float oneMinusCosMax = static_cast<float>(2. * sinHalf * sinHalf);
 
-        record.axisZ[3] = halfAngle > 0. ? static_cast<float>(std::cos(halfAngle)) : 1.f;
-        if (halfAngle > 0.) {
-            sizeFactor = static_cast<float>(halfAngle <= M_PI / 2. ? M_PI * sin2 : (2. - sin2) * M_PI);
+        if (oneMinusCosMax >= 1e-30f) {
+            record.axisZ[3] = oneMinusCosMax;
+            sizeFactor = static_cast<float>(M_PI * sin2);
+        } else {
+            record.axisZ[3] = 0.f;
         }
         break;
     }

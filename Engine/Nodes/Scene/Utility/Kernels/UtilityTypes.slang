@@ -498,7 +498,7 @@ public static const uint kLightPoint = 16;
 //   position: the light's origin; w the sphere's or cylinder's radius.
 //   axisX: w half the rect's width, the disk's radius along X or half the cylinder's length.
 //   axisY: w half the rect's height or the disk's radius along Y.
-//   axisZ: w the cosine of the distant light's half angle, 1 for a delta direction.
+//   axisZ: w one minus the cosine of the distant light's half angle, 0 for a delta direction.
 //   radiance: emitted radiance, or intensity for a point; w the emitting area.
 //   shaping: cone angle in radians, cone softness, focus, IES angle scale.
 //   focusTint: w the factor on the IES table.

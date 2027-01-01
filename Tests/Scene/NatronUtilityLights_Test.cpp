@@ -145,15 +145,19 @@ whiteSphere(const char* name,
 }
 
 // A distant light of the given intensity whose rays leave it along -Z turned about Y by degrees, so that
-// a surface facing +Z sees it at that angle.
+// a surface facing +Z sees it at that angle. coneDegrees is the light's own angular diameter.
 std::string
 distantLight(double intensity,
              double degrees,
-             const std::string& extra = std::string())
+             const std::string& extra = std::string(),
+             double coneDegrees = 0.,
+             bool normalize = false)
 {
     return "def DistantLight \"Sun\" {\n"
-           "    float inputs:angle = 0\n"
-           "    float inputs:intensity = "
+           "    float inputs:angle = "
+        + std::to_string(coneDegrees) + "\n"
+        + "    bool inputs:normalize = " + (normalize ? "1" : "0") + "\n"
+        + "    float inputs:intensity = "
         + std::to_string(intensity) + "\n"
         + "    float xformOp:rotateY = " + std::to_string(degrees) + "\n"
         + "    uniform token[] xformOpOrder = [\"xformOp:rotateY\"]\n"
@@ -570,6 +574,64 @@ TEST(NatronUtilityLights, ADistantLightAtNormalIncidenceGivesIrradianceOverPi)
         }
     }
 }
+
+namespace {
+// Mean grey of a flat ground lit at normal incidence by a normalized distant light of the given angle.
+double
+meanUnderNormalizedDistantLight(const char* device,
+                                double coneDegrees)
+{
+    LitRender render(ground() + distantLight(2., 0., std::string(), coneDegrees, true));
+
+    render.setDevice(device);
+    render.render();
+    EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
+
+    double sum = 0.;
+
+    for (int y = 0; y < kRenderSize; ++y) {
+        for (int x = 0; x < kRenderSize; ++x) {
+            sum += render.colorAt(x, y)[0];
+        }
+    }
+
+    return sum / (kRenderSize * kRenderSize);
+}
+
+void
+expectNormalizedDistantLightIgnoresItsAngle(const char* device)
+{
+    const double expected = 2. / M_PI;
+    // The small angles are where the cosine of the half angle rounds to 1 in float.
+    const double angles[] = { 0., 0.01, 0.1, 0.53, 5. };
+
+    for (const double angle : angles) {
+        // Across a 5 degree cone the cosine on the ground varies by under 1e-3, which bounds the sampling error.
+        EXPECT_NEAR(expected, meanUnderNormalizedDistantLight(device, angle), 1e-3 * expected) << "angle " << angle;
+    }
+}
+} // anon namespace
+
+TEST(NatronUtilityLights, ANormalizedDistantLightGivesTheSameIrradianceAtAnyAngleOnCpu)
+{
+    expectNormalizedDistantLightIgnoresItsAngle(kUtilityDeviceCpu);
+}
+
+#ifdef NATRON_HAVE_GPU
+TEST(NatronUtilityLights, ANormalizedDistantLightGivesTheSameIrradianceAtAnyAngleOnGpu)
+{
+    UtilityGpuRuntime runtime;
+
+    GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
+
+    const std::string missing = runtime.missingSupport();
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << missing;
+    }
+    expectNormalizedDistantLightIgnoresItsAngle(kUtilityDeviceGpu);
+}
+#endif
 
 TEST(NatronUtilityLights, AStageWithoutLightsIsBlackWhereSurfacesShow)
 {

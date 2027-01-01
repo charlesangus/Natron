@@ -643,10 +643,16 @@ withStorage(GeoStorageEnum storage, F&& f)
 
 class GeoKernelRun;
 
-// Converts dicts between the geometry and the kernel. A dict a kernel leaves unchanged goes back
-// as the GeoDict it came from, so the element keeps sharing it.
+// A dict a kernel leaves unchanged goes back as the GeoDict it came from, so the element keeps
+// sharing it. The mapping is only valid until clear(), which bounds its growth to one item.
 class DictBridge {
 public:
+    void clear()
+    {
+        _toKernel.clear();
+        _toGeo.clear();
+    }
+
     KernelDictPtr toKernel(const GeoDictConstPtr& g)
     {
         if (!g || g->isEmpty()) {
@@ -727,7 +733,7 @@ private:
             v);
     }
 
-    // The GeoDict is held so its address cannot be reused by another dict during the run.
+    // The GeoDict is held so its address cannot be reused by another dict until clear().
     std::unordered_map<const GeoDict*, std::pair<GeoDictConstPtr, KernelDictPtr>> _toKernel;
     std::unordered_map<const KernelDict*, GeoDictConstPtr> _toGeo;
 };
@@ -1147,6 +1153,7 @@ std::size_t
 GeoKernelWorker::beginItem(std::size_t item)
 {
     _item = item;
+    _dicts.clear();
     _indices.clear();
     _offsets.clear();
     if (_run._runOver == eGeoAttribClassDetail) {

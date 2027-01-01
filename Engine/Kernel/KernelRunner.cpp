@@ -480,7 +480,7 @@ dictInt(const KernelDictValue* v, std::int32_t fallback)
         return std::int32_t(std::clamp<std::int64_t>(*i, INT_MIN, INT_MAX));
     }
     if (const double* f = v ? std::get_if<double>(v) : nullptr) {
-        return std::isnan(*f) ? 0 : std::int32_t(std::clamp(std::trunc(*f), double(INT_MIN), double(INT_MAX)));
+        return std::int32_t(std::clamp(std::trunc(*f), double(INT_MIN), double(INT_MAX)));
     }
     return fallback;
 }

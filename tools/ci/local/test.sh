@@ -611,6 +611,7 @@ case "${SUBCOMMAND}" in
                 cp -p "Testing/Temporary/${saved}" "${SAVED_DIR}/${saved}"
             fi
         done
+        # shellcheck disable=SC2317,SC2329
         restore_main_logs() {
             for saved in LastTest.log LastTestsFailed.log; do
                 if [[ -f "${SAVED_DIR}/${saved}" ]]; then

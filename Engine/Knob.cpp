@@ -1205,8 +1205,11 @@ KnobHelper::deleteKnob()
         {
             QMutexLocker k(&_imp->expressionMutex);
             targets.swap(_imp->expressions[i].readTargets);
+            // Clearing an expression re-registers the read source, which would list the dying knob
+            // on the source's knobs again.
+            _imp->expressions[i].readDependencyExpression.clear();
         }
-        clearExpression(i, true);
+        clearExpressionInternal(i, true, false);
     }
 
     resetParent();
@@ -4756,7 +4759,7 @@ KnobHelper::setExpressionInternal(int dimension,
     PythonGILLocker pgl;
 
     ///Clear previous expr
-    clearExpression(dimension, clearResults);
+    clearExpressionInternal(dimension, clearResults, expression.empty());
 
     if ( expression.empty() ) {
         return;
@@ -6039,6 +6042,14 @@ void
 KnobHelper::clearExpression(int dimension,
                             bool clearResults)
 {
+    clearExpressionInternal(dimension, clearResults, true);
+}
+
+void
+KnobHelper::clearExpressionInternal(int dimension,
+                                    bool clearResults,
+                                    bool restoreListeners)
+{
     KnobContentWrite write;
     PythonGILLocker pgl;
     bool hadExpression;
@@ -6060,13 +6071,15 @@ KnobHelper::clearExpression(int dimension,
     // Without an expression, the dependencies are not one's to remove.
     if (hadExpression || !hasReadTargets(dimension)) {
         removeExpressionDependencies(dimension, NULL);
-        // Nothing else re-registers the source when there was no expression to clear.
-        if (!hadExpression && hasReadSource) {
+        // Nothing else re-registers the driver and the source when there was no expression to clear.
+        if (!hadExpression && restoreListeners) {
             if (hasDrivers()) {
                 _imp->registerDriverRFVListeners(dimension);
             }
-            registerReadDependencies(dimension);
-            invalidateContentHash();
+            if (hasReadSource) {
+                registerReadDependencies(dimension);
+                invalidateContentHash();
+            }
         }
     }
     if (hadExpression) {
@@ -6081,7 +6094,7 @@ KnobHelper::clearExpression(int dimension,
     if (hadExpression) {
         expressionChanged(dimension);
     }
-} // KnobHelper::clearExpression
+} // KnobHelper::clearExpressionInternal
 
 void
 KnobHelper::expressionChanged(int dimension)

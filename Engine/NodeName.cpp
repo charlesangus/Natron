@@ -366,12 +366,10 @@ insertDependenciesRecursive(Node* node,
         knobs[i]->getListeners(dimDeps);
         for (KnobI::ListenerDimsMap::iterator it = dimDeps.begin(); it != dimDeps.end(); ++it) {
             KnobI::ListenerDimsMap::iterator found = dependencies->find(it->first);
-            if ( found != dependencies->end() ) {
-                if (found->second.size() != it->second.size()) {
-                    continue;
-                }
+            if (found != dependencies->end()) {
                 // One knob may list a dimension as a link and another as an expression read.
-                for (std::size_t j = 0; j < found->second.size(); ++j) {
+                const std::size_t nDims = std::min(found->second.size(), it->second.size());
+                for (std::size_t j = 0; j < nDims; ++j) {
                     found->second[j].isExpr |= it->second[j].isExpr;
                     found->second[j].isListening |= it->second[j].isListening;
                 }

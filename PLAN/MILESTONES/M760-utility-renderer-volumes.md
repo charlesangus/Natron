@@ -141,6 +141,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - There is no GPU volume cancel test yet.
 - GPU parity tolerance widened 1e-5 → 1e-4 (0cd431b4f7): gate 3 (run 53117821256) showed CPU/GPU march rounding up to 2.4e-5 relative; rounding-only, not a defect.
 - Gate 3b (run 53128810773, 0cd431b4f7): release 1920/1920, NatronUtilityVolumeTest 20/20 repeats.
+- P3.T2 over-budget: a volume whose grid plus self-shadow bytes exceed the GPU budget fails the frame as OverStorageRange (device Auto falls back to CPU with a node-status warning) rather than dropping only its shadow on the GPU, so GPU and CPU images never silently differ.
 
 ## Phase 760.1: Volume prims and NanoVDB fields
 
@@ -281,4 +282,5 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - size: L
 
 **Verification gate:** full build with GPU; `NatronUtilityVolumeTest.*`, `NatronUtilityGoldenTest.*`, `NatronUtility*`, `USDFogBox*`, `USDVolumeMaterial*`, `VolumeRender*` (CPU and GPU); the GUI script under Xvfb with screenshots approved by the user; the bench table and P8's admission numbers recorded in Decisions; PR CI green on the release and debug-assert legs.
+
 

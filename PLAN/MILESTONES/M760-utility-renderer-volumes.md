@@ -147,6 +147,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 - Gate 5 (run 53149548069, 1b9797e6d1, P7.T1): release 1920/1920, NatronUtilityVolumeTest 20/20, all six Raster* tests pass.
 - P4.T1 (8b30aaf0ee): volume ids/depth come from the first sample taking transmittance below 0.5; a volume over empty background marks the pixel with a sentinel hit so film/Cryptomatte keep its values. Volumes are still marched only when Color is bound, and Zlinear/Zdistance keep the surface distance. Duplicate warning lines from the grid pool and UtilityScene were removed in favour of the stage check, with three shared helpers in DelegateSupport.
 - P4.T2 (df1cc3b17f): deep volume segments are CPU-only; GPU deep with volumes returns Unsupported (Auto falls back to CPU, documented). Each volume gets at most half the pixel's Working Samples as equal stretches. In deep, volume light goes only to sample colour (no light groups/lobes; deep `volume` layer is 0).
+- P8.T1 bench committed as f569e19bc7 (tools/bench/utility_volume_bench.{sh,py}); the scene .usda is generated at run time, the smoke shot reuses Tests/fixtures/volume-sphere.0001.vdb. Unverified until a release AppImage (run 53194369910) is available; that AppImage is also the 'before' side for P8.T2-T4.
 
 ## Phase 760.1: Volume prims and NanoVDB fields
 

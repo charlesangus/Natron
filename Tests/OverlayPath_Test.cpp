@@ -642,6 +642,36 @@ TEST_F(OverlayPathTest, CacheFollowsKnobAndConnectionEdits)
     EXPECT_EQ(OverlayPathRelation::eUnrelated, cache.resolve(viewed, rotoNode, 1., ViewIdx(0), true).relation);
 }
 
+// The paint path resolves through the cache, and applying queued marks there waits on the locks a
+// render holds on the nodes downstream of them.
+TEST_F(OverlayPathTest, CacheLeavesQueuedHashMarksQueued)
+{
+    NodePtr read = constant();
+    NodePtr rotoNode = roto(read);
+    NodePtr viewer = viewerOf(rotoNode);
+    ASSERT_TRUE(read && rotoNode && viewer);
+    EffectInstance* viewed = viewer->getEffectInstance().get();
+
+    OverlayPathCache cache;
+    const OverlayPathResult settled = cache.resolve(viewed, rotoNode, 1., ViewIdx(0), true);
+    read->getHashMarkCount();
+    viewer->getHashMarkCount();
+    ASSERT_FALSE(Node::hasQueuedHashMarks());
+
+    read->markHashDirty();
+    ASSERT_TRUE(Node::hasQueuedHashMarks());
+    const OverlayPathResult queued = cache.resolve(viewed, rotoNode, 1., ViewIdx(0), true);
+    EXPECT_TRUE(Node::hasQueuedHashMarks());
+    EXPECT_EQ(settled.relation, queued.relation);
+    expectTranslation(queued, 0., 0.);
+
+    const U64 before = rotoNode->getHashMarkCountWithoutFlush();
+    viewer->getHashMarkCount();
+    EXPECT_FALSE(Node::hasQueuedHashMarks());
+    EXPECT_NE(before, rotoNode->getHashMarkCountWithoutFlush());
+    expectTranslation(cache.resolve(viewed, rotoNode, 1., ViewIdx(0), true), 0., 0.);
+}
+
 TEST_F(OverlayPathTest, UpstreamLensGivesAChainThroughItsInverse)
 {
     NodePtr read = constant();

@@ -141,7 +141,9 @@ OverlayPathResult resolveOverlayPath(EffectInstance* viewed,
  * resolves each overlay once. An entry is reused only for the same viewed node, the same nodes it
  * displays, time, view and mapSiblings, and while neither the viewed node's nor the overlay's resolved node's hash mark
  * count has moved: every node a path can cross is upstream of one of the two, and a connection,
- * a node removal or a render knob edit there moves that count. Not thread-safe.
+ * a node removal or a render knob edit there moves that count. While hash marks are queued it
+ * neither reuses nor stores an entry, so that checking an entry never applies the queued marks.
+ * Not thread-safe.
  **/
 class OverlayPathCache {
 public:

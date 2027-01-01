@@ -793,9 +793,15 @@ OverlayPathCache::resolve(EffectInstance* viewed,
     if (!overlayNode || !target || !viewedNode) {
         return resolveDisplayedOverlayPath(displayed, target ? target->getEffectInstance().get() : NULL, time, view, mapSiblings);
     }
+    // Applying queued marks walks every node downstream of them, which waits on whatever locks a
+    // render holds on those nodes, so this runs on the paint path without it. Until they are
+    // applied the counts cannot tell an edit happened, so the path is resolved afresh and not kept.
+    if (Node::hasQueuedHashMarks()) {
+        return resolveDisplayedOverlayPath(displayed, target->getEffectInstance().get(), time, view, mapSiblings);
+    }
     // Read before resolving, so an edit made while resolving leaves the entry stale.
-    const U64 viewedMarks = viewedNode->getHashMarkCount();
-    const U64 resolvedMarks = target->getHashMarkCount();
+    const U64 viewedMarks = viewedNode->getHashMarkCountWithoutFlush();
+    const U64 resolvedMarks = target->getHashMarkCountWithoutFlush();
 
     std::map<const Node*, Entry>::iterator it = _entries.find(overlayNode.get());
     if ((it != _entries.end()) && (it->second.overlayNode.lock() == overlayNode) && (it->second.resolvedNode.lock() == target) && (it->second.viewed == viewed) && (it->second.displayed == displayed) && (it->second.viewedMarks == viewedMarks) && (it->second.resolvedMarks == resolvedMarks) && (it->second.time == time) && (it->second.view == view) && (it->second.mapSiblings == mapSiblings)) {

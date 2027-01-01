@@ -427,6 +427,19 @@ public:
     U64 getHashMarkCount() const;
 
     /**
+     * @brief Whether a queued mark has yet to reach the counts of the nodes that fold its node in.
+     * Lock-free, and never applies the marks.
+     **/
+    static bool hasQueuedHashMarks();
+
+    /**
+     * @brief getHashMarkCount() without applying the queued marks first, so that it never waits on
+     * the nodes a flush walks. Current only while hasQueuedHashMarks() is false, checked before
+     * reading it. MT-safe.
+     **/
+    U64 getHashMarkCountWithoutFlush() const;
+
+    /**
      * @brief Marks the hash for a recompute on its next read, and with it the hashes of every
      * node that folds this one in. Callable from any thread, under any lock: the nodes downstream
      * are marked before the next hash read on any thread.

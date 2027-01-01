@@ -2630,6 +2630,18 @@ Node::getHashMarkCount() const
     return _imp->hashDirtyGeneration.load() + hashEpoch().load();
 }
 
+bool
+Node::hasQueuedHashMarks()
+{
+    return hashDirtyQueue().pending.load() != 0;
+}
+
+U64
+Node::getHashMarkCountWithoutFlush() const
+{
+    return _imp->hashDirtyGeneration.load() + hashEpoch().load();
+}
+
 CleanHashSnapshot::CleanHashSnapshot(const NodePtr& node,
                                      const RenderContextPtr& context)
     : _node(node)

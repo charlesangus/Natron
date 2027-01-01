@@ -66,3 +66,6 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests` green with no retry of the taken flakes; then PR CI (debug + release GPU-off) green first try.
+
+## Decisions
+- 2026-12-31 — Overlap at claim (natron-executor-4): T2 waits on M1181 - Debug Test Time Budget (natron-executor-8, doing), which also edits `Tests/SuiteProperties.cmake` and owns debug-leg timeouts and may absorb T2. T8 waits on M810 - MoonRay Startup Stall Bound and M972 - Denoised MoonRay Grain And Cycles Dark Arc (both natron-executor-8, doing), which edit `Tests/Scene/USDRenderMoonRay_Test.cpp`. T3-T7 go first.

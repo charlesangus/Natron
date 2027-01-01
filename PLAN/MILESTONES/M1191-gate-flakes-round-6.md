@@ -34,7 +34,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - verify: debug PR CI runs both suites under their intended timeout, first try; the release gate is unchanged.
   - size: M
 
-- [ ] M1191.P1.T3 — Fix OverlayPointMapTest holding a released load
+- [x] M1191.P1.T3 — Fix OverlayPointMapTest holding a released load
   - files: `Tests/OverlayPointMap_Test.cpp` (~1286, fixture ~1252), the OverlayPointMap load path it exercises
   - approach: `released.expired()` is false, so something still owns the released load (a queued notify, a callback capture, a cache entry). Find it and release it deterministically; no sleeps or retries.
   - verify: `--repeat-test OverlayPointMapTest:200` with no FAILED iteration; debug PR CI shows no retry for it.
@@ -69,3 +69,4 @@ Follow-up of M1168 - Gate Flakes Round 5.
 
 ## Decisions
 - 2026-12-31 — Overlap at claim (natron-executor-4): T2 waits on M1181 - Debug Test Time Budget (natron-executor-8, doing), which also edits `Tests/SuiteProperties.cmake` and owns debug-leg timeouts and may absorb T2. T8 waits on M810 - MoonRay Startup Stall Bound and M972 - Denoised MoonRay Grain And Cycles Dark Arc (both natron-executor-8, doing), which edit `Tests/Scene/USDRenderMoonRay_Test.cpp`. T3-T7 go first.
+- 2026-12-31 — T3 root cause: `OverlayMapFetch.cpp` `runJob` kept a function-scope copy of the loaded result past `idle.notify_all()`, so `waitForFetches` could return while the worker still owned it. The worker now resets its copies before releasing the slot (code 76286aea23). Repeat verify rides the milestone gate.

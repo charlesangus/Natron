@@ -74,7 +74,9 @@ static const uint kHeaderShown = 2;
 //
 // The kept contributor follows DeepCompaction::mergeIdShares(): the fragment or bin that shows more than the kept
 // contributor does takes over, the one already kept on a tie, and fragments with the same ids are one contributor,
-// whose shares add. Without ids every fragment has the same, so the kept share is the bin's alpha.
+// whose shares add. Without ids every fragment has the same, so the kept share is the bin's alpha. Only the kept
+// contributor's share is remembered: an id that lost starts again from its next fragment, so with several fragments
+// of a losing id the kept one is the largest of those kept so far and depends on the order they arrive in.
 static const uint kBaseFloats = 6;
 static const uint kZSum = 0;
 static const uint kWeightSum = 1;

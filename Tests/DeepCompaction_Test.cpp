@@ -27,6 +27,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -501,6 +502,53 @@ TEST(DeepCompactionTest, SamplesOfOneIdShowAsOneContributor)
 
     ASSERT_EQ(1u, dst->getSampleTable().getCount(0));
     EXPECT_EQ(7.f, channelOf(*dst, "primId")[0]);
+}
+
+// The front sample is already a merge whose kept contributor shows 0.15 of its 0.5: the back one, showing
+// 0.4 * 0.5 = 0.2, takes over, where a sample of 0.5 of one contributor would keep its id.
+TEST(DeepCompactionTest, CallerSeededSharesDecideTheKeptId)
+{
+    const bool isId[2] = { false, true };
+    const float alphas[2] = { 0.5f, 0.4f };
+    const float ids[2] = { 7.f, 8.f };
+    DeepCompaction::Settings settings = allOff();
+    settings.mergeDistance = 0.1f;
+    DeepTidyWorkspace work;
+
+    for (int seeded = 0; seeded < 2; ++seeded) {
+        DeepPixelScratch pixel;
+        pixel.reset(2, 0);
+        pixel.setSampleCount(2);
+        for (int s = 0; s < 2; ++s) {
+            pixel.z()[s] = 1.f;
+            pixel.zback()[s] = 1.f;
+            pixel.channel(0)[s] = alphas[s];
+            pixel.channel(1)[s] = ids[s];
+        }
+        const float shares[2] = { 0.15f, 0.4f };
+
+        ASSERT_EQ(1, DeepCompaction::compactSamples(settings, pixel.view(), isId, &work, seeded ? shares : nullptr));
+        EXPECT_EQ(seeded ? 8.f : 7.f, pixel.channel(1)[0]) << "seeded " << seeded;
+        EXPECT_NEAR(0.7f, pixel.channel(0)[0], 1e-6f);
+    }
+}
+
+TEST(DeepCompactionTest, SameIdsComparesOnlyIdChannelsByBits)
+{
+    const bool isId[2] = { false, true };
+    float front[2] = { 0.5f, 3.f };
+    float back[2] = { 0.25f, 3.f };
+    const float* frontChannels[2] = { &front[0], &front[1] };
+    const float* backChannels[2] = { &back[0], &back[1] };
+
+    EXPECT_TRUE(DeepCompaction::sameIds(frontChannels, 0, backChannels, 0, isId, 2));
+    back[1] = 4.f;
+    EXPECT_FALSE(DeepCompaction::sameIds(frontChannels, 0, backChannels, 0, isId, 2));
+
+    const std::uint32_t nanBits = 0x7fc00001u;
+    std::memcpy(&front[1], &nanBits, sizeof(float));
+    std::memcpy(&back[1], &nanBits, sizeof(float));
+    EXPECT_TRUE(DeepCompaction::sameIds(frontChannels, 0, backChannels, 0, isId, 2));
 }
 
 TEST(DeepCompactionTest, PixelWithNoSamplesStaysEmpty)

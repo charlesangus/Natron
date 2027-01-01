@@ -66,22 +66,6 @@ namespace {
         }
     }
 
-    // Compares bits, as ids may be stored as the bits of an int, which read as NaN past 0x7f800000.
-    bool
-    sameIds(const MutableDeepPixelView& pixel,
-            const bool* isIdChannel,
-            int front,
-            int back)
-    {
-        for (int c = 0; c < pixel.numChannels; ++c) {
-            if (isIdChannel[c] && (std::memcmp(pixel.channels[c] + front, pixel.channels[c] + back, sizeof(float)) != 0)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     inline bool
     isPoint(const MutableDeepPixelView& pixel,
             int s)
@@ -109,7 +93,7 @@ namespace {
         const float aFront = alphaOf(pixel, front);
         const float aBack = alphaOf(pixel, back);
         const float transmittance = 1.f - aFront;
-        const bool backWinsId = idShares && mergeIdShares(&idShares[front], idShares[back] * transmittance, sameIds(pixel, isIdChannel, front, back));
+        const bool backWinsId = idShares && mergeIdShares(&idShares[front], idShares[back] * transmittance, sameIds(pixel.channels, front, pixel.channels, back, isIdChannel, pixel.numChannels));
         const bool bothPoints = isPoint(pixel, front) && isPoint(pixel, back);
 
         for (int c = 0; c < pixel.numChannels; ++c) {
@@ -148,6 +132,23 @@ mergeIdShares(float* frontShare,
 }
 
 bool
+sameIds(const float* const* frontChannels,
+        int front,
+        const float* const* backChannels,
+        int back,
+        const bool* isIdChannel,
+        int numChannels)
+{
+    for (int c = 0; c < numChannels; ++c) {
+        if (isIdChannel[c] && (std::memcmp(frontChannels[c] + front, backChannels[c] + back, sizeof(float)) != 0)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
 isIdChannelName(const std::string& name)
 {
     const std::string::size_type dot = name.rfind('.');
@@ -165,7 +166,8 @@ int
 compactSamples(const Settings& settings,
                const MutableDeepPixelView& pixel,
                const bool* isIdChannel,
-               DeepTidyWorkspace* work)
+               DeepTidyWorkspace* work,
+               const float* idShares)
 {
     int count = pixel.numSamples;
 
@@ -177,14 +179,14 @@ compactSamples(const Settings& settings,
     for (int c = 0; isIdChannel && (c < pixel.numChannels); ++c) {
         hasIds = hasIds || isIdChannel[c];
     }
-    float* idShares = nullptr;
+    float* shares = nullptr;
     if (hasIds && ((settings.mergeDistance > 0.f) || (settings.maxSamples > 0))) {
         if (work->idShares.size() < (std::size_t)count) {
             work->idShares.resize((std::size_t)count);
         }
-        idShares = work->idShares.data();
+        shares = work->idShares.data();
         for (int s = 0; s < count; ++s) {
-            idShares[s] = alphaOf(pixel, s);
+            shares[s] = idShares ? idShares[s] : alphaOf(pixel, s);
         }
     }
 
@@ -201,7 +203,7 @@ compactSamples(const Settings& settings,
             if (occlude && (accumulated >= settings.occlusionCutoff)) {
                 break;
             }
-            moveSample(pixel, idShares, s, kept);
+            moveSample(pixel, shares, s, kept);
             ++kept;
             accumulated += a * (1.f - accumulated);
         }
@@ -212,9 +214,9 @@ compactSamples(const Settings& settings,
         int kept = 1;
         for (int s = 1; s < count; ++s) {
             if (isPoint(pixel, kept - 1) && isPoint(pixel, s) && (gapBetween(pixel, kept - 1, s) <= settings.mergeDistance)) {
-                mergePair(pixel, isIdChannel, idShares, kept - 1, s);
+                mergePair(pixel, isIdChannel, shares, kept - 1, s);
             } else {
-                moveSample(pixel, idShares, s, kept);
+                moveSample(pixel, shares, s, kept);
                 ++kept;
             }
         }
@@ -232,11 +234,11 @@ compactSamples(const Settings& settings,
                     closest = i;
                 }
             }
-            mergePair(pixel, isIdChannel, idShares, closest, closest + 1);
+            mergePair(pixel, isIdChannel, shares, closest, closest + 1);
             const int tail = count - (closest + 2);
             if (tail > 0) {
-                if (idShares) {
-                    std::memmove(idShares + closest + 1, idShares + closest + 2, (std::size_t)tail * sizeof(float));
+                if (shares) {
+                    std::memmove(shares + closest + 1, shares + closest + 2, (std::size_t)tail * sizeof(float));
                 }
                 std::memmove(pixel.z + closest + 1, pixel.z + closest + 2, (std::size_t)tail * sizeof(float));
                 std::memmove(pixel.zback + closest + 1, pixel.zback + closest + 2, (std::size_t)tail * sizeof(float));

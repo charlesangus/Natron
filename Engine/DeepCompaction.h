@@ -74,7 +74,10 @@ NATRON_NAMESPACE_ENTER
  *    a tie; the merged sample's share is the larger of the two. Samples whose id channels all
  *    hold the same values are one contributor, whose shares add: sA + sB * (1 - aA). Without id
  *    channels nothing is tracked. mergeIdShares() is the rule, for callers that fold samples
- *    of their own.
+ *    of their own. Only the kept contributor's share is remembered, so the kept id is the one
+ *    that shows most among those kept so far: an id that lost a merge starts again from its
+ *    next sample's share, and when it has several samples which merge into the kept one apart,
+ *    the result depends on the order of the merges.
  * Channels are premultiplied by their sample's alpha, as everywhere in DeepPixelOps, so the
  * merged sample flattens exactly as the pair did. Merging never reorders samples.
  **/
@@ -100,27 +103,40 @@ struct Settings {
 bool isIdChannelName(const std::string& name) WARN_UNUSED_RETURN;
 
 /**
- * @brief The id rule of a merge, above: frontShare is what the contributor whose id the front
- * sample keeps shows, backShare what the back sample's shows in the merge, already scaled by the
- * front's transmittance, and sameIds whether both samples hold the same ids. Sets frontShare to
- * the merged sample's share and returns whether backShare is the larger, when the merged sample
- * takes the back sample's ids and any other value kept from one contributor.
+ * @brief The id rule above. backShare is already scaled by the front's transmittance. Returns
+ * true when the back's ids take over; frontShare becomes the merged sample's share.
  **/
 bool mergeIdShares(float* frontShare,
                    float backShare,
                    bool sameIds) WARN_UNUSED_RETURN;
 
 /**
+ * @brief Whether sample front of frontChannels and sample back of backChannels hold the same
+ * bits in every channel isIdChannel marks, of numChannels. Bits, not values, as an id stored as
+ * an int's bits reads as NaN past 0x7f800000.
+ **/
+bool sameIds(const float* const* frontChannels,
+             int front,
+             const float* const* backChannels,
+             int back,
+             const bool* isIdChannel,
+             int numChannels) WARN_UNUSED_RETURN;
+
+/**
  * @brief Compacts the samples of pixel in place and returns how many remain; slots from the
  * returned count on are left unspecified. pixel.zback must be non-null. isIdChannel is either
  * null or has pixel.numChannels entries; pixel.alphaChannelIndex of -1 means no alpha channel,
  * which then reads as 0 everywhere: nothing is culled or occluded and merging just adds. work is
- * caller-owned and holds the id shares; it allocates only when it must grow.
+ * caller-owned and holds the id shares; it allocates only when it must grow. idShares, when not
+ * null, has pixel.numSamples entries: the share each sample's kept contributor shows, in units of
+ * its alpha, for samples that are already merges; otherwise every sample starts from its alpha.
+ * It must not point into work.
  **/
 int compactSamples(const Settings& settings,
                    const MutableDeepPixelView& pixel,
                    const bool* isIdChannel,
-                   DeepTidyWorkspace* work) WARN_UNUSED_RETURN;
+                   DeepTidyWorkspace* work,
+                   const float* idShares = nullptr) WARN_UNUSED_RETURN;
 
 /**
  * @brief Copies source into out (resized to hold it), compacts the copy and sets out's sample

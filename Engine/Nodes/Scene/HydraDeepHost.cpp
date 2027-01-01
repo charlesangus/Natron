@@ -135,12 +135,8 @@ namespace {
             }
             const float frontAlpha = folded->channel(view.alphaChannelIndex)[front];
             const float transmittance = 1.f - frontAlpha;
-            // Bits, as for DeepCompaction: an id stored as an int's bits can read as NaN.
-            bool sameIds = true;
-            for (int c = 0; (c < view.numChannels) && sameIds; ++c) {
-                sameIds = !isId[c] || (std::memcmp(folded->channel(c) + front, view.channels[c] + s, sizeof(float)) == 0);
-            }
-            const bool backCoversMore = DeepCompaction::mergeIdShares(&(*idShares)[(std::size_t)front], alpha * transmittance, sameIds);
+            const bool oneContributor = DeepCompaction::sameIds(folded->view().channels, front, view.channels, s, isId, view.numChannels);
+            const bool backCoversMore = DeepCompaction::mergeIdShares(&(*idShares)[(std::size_t)front], alpha * transmittance, oneContributor);
             for (int c = 0; c < view.numChannels; ++c) {
                 float& value = folded->channel(c)[front];
                 if (!isId[c]) {

@@ -180,6 +180,7 @@ set(Tests_SOURCES
     GeoUVView_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
+    GeoVDBSampler_Test.cpp
     VDBConvert_Test.cpp
     VDBFrom_Test.cpp
     VDBRead_Test.cpp

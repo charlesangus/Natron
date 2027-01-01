@@ -55,6 +55,8 @@
 #include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoSampler.h"
+#include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/GeoVDBSampler.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -74,6 +76,7 @@ typedef GeoSampleTriangle Triangle;
 // The radius of a point's share of a hexagonal packing at density 1: half the spacing.
 constexpr double kSurfaceRadius = 0.537;
 constexpr double kCurveRadius = 0.5;
+constexpr double kVolumeRadius = 0.561;
 constexpr double kDamping = 0.25;
 constexpr int kRejectionTries = 64;
 constexpr int kCurveStepsPerSpan = 8;
@@ -82,6 +85,7 @@ constexpr std::uint64_t kStreamTotalCount = 0x546f74616c436e74ull;
 constexpr std::uint64_t kStreamOrder = 0x4f72646572536864ull;
 constexpr std::uint64_t kStreamTextureSpace = 0x5465787453706163ull;
 constexpr std::uint64_t kStreamPlane = 0x506c616e6554696cull;
+constexpr std::uint64_t kStreamVoxel = 0x566f78656c496e64ull;
 // packTileKey's field widths.
 constexpr long long kTileRange = 1ll << 19;
 constexpr long long kPointsPerTile = 1ll << 22;
@@ -526,7 +530,8 @@ struct PrimEntry {
     GeoOffset primitive = 0;
     GeoIndex index = 0;
     bool curve = false;
-    // The first triangle and the triangle count, or the curve and 1.
+    bool volume = false;
+    // The first triangle and the triangle count, or the curve or volume and 1.
     std::size_t first = 0;
     std::size_t count = 0;
     double measure = 0.;
@@ -544,11 +549,30 @@ struct CurveEntry {
     std::vector<double> integral;
 };
 
+struct VolumeEntry {
+    GeoVDBGridBaseConstPtr grid;
+    std::unique_ptr<GeoVDBReader> reader;
+    std::size_t prim = 0;
+    GeoOffset vertex = 0;
+    GeoOffset point = 0;
+    // The axis along which Use Area For 2D Volumes takes the volume as flat, or -1.
+    int flatAxis = -1;
+    // The world volume, or area when flat, of one voxel; negative when the transform is not linear.
+    double voxelMeasure = -1.;
+    double attribute = 1.;
+    // The positive field integrated over the active voxels and tiles.
+    double integral = 0.;
+    double independentScale = 0.;
+    long long independentCount = 0;
+};
+
 struct Sample {
     bool curve = false;
-    // A triangle, or a curve.
+    bool volume = false;
+    // A triangle, a curve or a volume.
     std::size_t element = 0;
-    // Barycentric weights on a triangle; the curve parameter in w[0] on a curve.
+    // Barycentric weights on a triangle; the curve parameter in w[0] on a curve; the continuous
+    // index-space position in a volume.
     std::array<double, 3> w { 1., 0., 0. };
     Vec3 p { 0., 0., 0. };
     bool havePosition = false;
@@ -601,7 +625,32 @@ private:
     void relaxSurface(std::vector<Sample>& samples,
                       bool samePrimOnly) const;
     void relaxCurves(std::vector<Sample>& samples) const;
+    void relaxVolumes(std::vector<Sample>& samples) const;
     void order(std::vector<Sample>& samples) const;
+    bool generateVolume(const PrimEntry& prim,
+                        long long count,
+                        std::mt19937_64& rng,
+                        std::vector<Sample>& samples) const;
+    bool scatterIndependent(const PrimEntry& prim,
+                            long long keep,
+                            std::vector<Sample>* samples,
+                            long long* made) const;
+    double itemMeasure(const VolumeEntry& volume,
+                       const openvdb::CoordBBox& box) const;
+    double volumeValue(const VolumeEntry& volume,
+                       const std::array<double, 3>& index) const;
+    std::array<double, 3> placeInVoxel(const VolumeEntry& volume,
+                                       const openvdb::Coord& voxel,
+                                       std::mt19937_64& rng) const;
+    Vec3 volumePosition(const VolumeEntry& volume,
+                        const std::array<double, 3>& index) const;
+    double volumeRadiusFor(double density,
+                           bool flat,
+                           double cap) const;
+    bool voxelsIndependently() const
+    {
+        return _params.scatterOnVoxelsIndependently && (_params.generate == eGeoScatterGenerateByDensity);
+    }
 
     double cornerDensity(GeoOffset vertex,
                          GeoOffset point,
@@ -650,6 +699,8 @@ private:
     std::vector<double> _triangleMax;
     std::vector<std::size_t> _trianglePrim;
     std::vector<CurveEntry> _curves;
+    std::vector<VolumeEntry> _volumes;
+    int _skippedVolumes = 0;
     std::vector<PrimEntry> _prims;
     std::unordered_map<GeoOffset, std::size_t> _primOf;
     const GeoAttribute* _density = nullptr;
@@ -835,6 +886,142 @@ Scatter::radiusFor(double density,
     return std::min(r, cap);
 }
 
+double
+voxelMeasureAt(const openvdb::math::Transform& transform,
+               const openvdb::Vec3d& index,
+               int flatAxis)
+{
+    const openvdb::Vec3d origin = transform.indexToWorld(index);
+    std::array<openvdb::Vec3d, 3> edge;
+    for (int a = 0; a < 3; ++a) {
+        openvdb::Vec3d step = index;
+        step[a] += 1.;
+        edge[(std::size_t)a] = transform.indexToWorld(step) - origin;
+    }
+    if (flatAxis >= 0) {
+        return edge[(std::size_t)((flatAxis + 1) % 3)].cross(edge[(std::size_t)((flatAxis + 2) % 3)]).length();
+    }
+
+    return std::abs(edge[0].dot(edge[1].cross(edge[2])));
+}
+
+// The voxel a fraction of the way through the box, x fastest.
+openvdb::Coord
+voxelAt(const openvdb::CoordBBox& box,
+        double fraction)
+{
+    const openvdb::Coord dim = box.dim();
+    const std::uint64_t cells = box.volume();
+    const std::uint64_t n = std::min<std::uint64_t>(cells - 1, (std::uint64_t)(std::max(0., fraction) * (double)cells));
+    const std::uint64_t dx = (std::uint64_t)dim.x();
+    const std::uint64_t dy = (std::uint64_t)dim.y();
+
+    return box.min().offsetBy((int)(n % dx), (int)((n / dx) % dy), (int)(n / (dx * dy)));
+}
+
+std::uint64_t
+voxelKey(std::uint64_t seedKey,
+         const openvdb::CoordBBox& box)
+{
+    std::uint64_t key = mix64(seedKey ^ kStreamVoxel);
+    for (int a = 0; a < 3; ++a) {
+        key = mix64(key ^ (std::uint64_t)(std::int64_t)box.min()[a]);
+    }
+
+    return mix64(key ^ (std::uint64_t)box.dim().x());
+}
+
+double
+Scatter::itemMeasure(const VolumeEntry& volume,
+                     const openvdb::CoordBBox& box) const
+{
+    const double voxels = (double)box.volume();
+    if (volume.voxelMeasure >= 0.) {
+        return voxels * volume.voxelMeasure;
+    }
+
+    return voxels * voxelMeasureAt(volume.grid->transform(), box.getCenter(), volume.flatAxis);
+}
+
+double
+Scatter::volumeValue(const VolumeEntry& volume,
+                     const std::array<double, 3>& index) const
+{
+    double field = 0.;
+    volume.reader->sample(openvdb::Vec3d(index[0], index[1], index[2]), &field);
+
+    return (field > 0.) ? volume.attribute * field : 0.;
+}
+
+std::array<double, 3>
+Scatter::placeInVoxel(const VolumeEntry& volume,
+                      const openvdb::Coord& voxel,
+                      std::mt19937_64& rng) const
+{
+    // The trilinear field inside a voxel blends its 3x3x3 neighbourhood, so their largest value bounds it.
+    double maximum = 0.;
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                double value = 0.;
+                volume.reader->at(voxel.offsetBy(dx, dy, dz), &value);
+                maximum = std::max(maximum, value);
+            }
+        }
+    }
+    maximum *= volume.attribute;
+    const std::array<double, 3> centre { (double)voxel.x(), (double)voxel.y(), (double)voxel.z() };
+    std::array<double, 3> best = centre;
+    double bestValue = -1.;
+    for (int attempt = 0; attempt < kRejectionTries; ++attempt) {
+        std::array<double, 3> p = centre;
+        for (int a = 0; a < 3; ++a) {
+            const double offset = unitRandom(rng) - 0.5;
+            if (a != volume.flatAxis) {
+                p[(std::size_t)a] += offset;
+            }
+        }
+        if (!(maximum > 0.)) {
+            return p;
+        }
+        const double value = volumeValue(volume, p);
+        if (value > bestValue) {
+            best = p;
+            bestValue = value;
+        }
+        if (unitRandom(rng) * maximum < value) {
+            return p;
+        }
+    }
+
+    return best;
+}
+
+Vec3
+Scatter::volumePosition(const VolumeEntry& volume,
+                        const std::array<double, 3>& index) const
+{
+    const openvdb::Vec3d p = volume.reader->indexToWorld(openvdb::Vec3d(index[0], index[1], index[2]));
+
+    return { p[0], p[1], p[2] };
+}
+
+double
+Scatter::volumeRadiusFor(double density,
+                         bool flat,
+                         double cap) const
+{
+    if (!(_params.scaleRadiiBy > 0.)) {
+        return 0.;
+    }
+    if (!(density > 0.)) {
+        return cap;
+    }
+    const double r = _params.scaleRadiiBy * (flat ? kSurfaceRadius / std::sqrt(density) : kVolumeRadius / std::cbrt(density));
+
+    return std::min(r, cap);
+}
+
 bool
 Scatter::prepare(std::string* error)
 {
@@ -950,6 +1137,76 @@ Scatter::prepare(std::string* error)
             _curves.push_back(std::move(curve));
         });
     }
+    if (!projection && !textureSpace) {
+        bool stopped = false;
+        _input.primitiveMap().forEachLive([&](GeoIndex index,
+                                              GeoOffset primitive) {
+            if (stopped || !_selected[(std::size_t)primitive] || (_input.primitiveType(primitive) != eGeoPrimitiveVDB)) {
+                return;
+            }
+            const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(_input, primitive);
+            if (!grid || !geoVDBIsFloatScalarGrid(*grid)) {
+                ++_skippedVolumes;
+
+                return;
+            }
+            VolumeEntry volume;
+            volume.grid = grid;
+            volume.reader = geoMakeVDBReader(*grid);
+            volume.prim = _prims.size();
+            const GeoVertexRange range = _input.primitiveVertices(primitive);
+            volume.vertex = range.start;
+            volume.point = _input.vertexPoint(range.start);
+            if (_params.useAreaFor2DVolumes) {
+                const openvdb::Coord dim = grid->evalActiveVoxelDim();
+                for (int a = 0; (a < 3) && (volume.flatAxis < 0); ++a) {
+                    if (dim[a] == 1) {
+                        volume.flatAxis = a;
+                    }
+                }
+            }
+            if (grid->transform().isLinear()) {
+                volume.voxelMeasure = voxelMeasureAt(grid->transform(), openvdb::Vec3d(0., 0., 0.), volume.flatAxis);
+            }
+            volume.attribute = cornerDensity(volume.vertex, volume.point, primitive);
+            PrimEntry entry;
+            entry.primitive = primitive;
+            entry.index = index;
+            entry.volume = true;
+            entry.first = _volumes.size();
+            entry.count = 1;
+            long long visited = 0;
+            geoVDBForEachActiveValue(*grid, [&](const openvdb::CoordBBox& box, double value) {
+                if (((++visited % kAbortStride) == 0) && aborted()) {
+                    stopped = true;
+
+                    return false;
+                }
+                const double measure = itemMeasure(volume, box);
+                entry.measure += measure;
+                const double weight = value * measure;
+                if ((value > 0.) && (weight > 0.)) {
+                    volume.integral += weight;
+                }
+
+                return true;
+            });
+            entry.weight = volume.integral * volume.attribute;
+            if (entry.measure > 0.) {
+                const GeoBounds bounds = geoVDBBounds(_input, primitive);
+                grow(bounds.min);
+                grow(bounds.max);
+            }
+            _primOf[primitive] = _prims.size();
+            _prims.push_back(entry);
+            _volumes.push_back(std::move(volume));
+        });
+        if (stopped) {
+            *error = kAbortedMessage;
+
+            return false;
+        }
+    }
     _halfDiagonal = (lo[0] <= hi[0]) ? 0.5 * length(sub(hi, lo)) : 0.;
 
     // A fixed spread of points over a triangle averages a density texture across it.
@@ -1056,7 +1313,7 @@ Scatter::generateSurface(std::vector<Sample>& samples,
                          std::string* warning)
 {
     const bool perPrimitive = _params.generate == eGeoScatterGenerateCountPerPrimitive;
-    const bool force = !perPrimitive && _params.forceTotalCount;
+    const bool force = !perPrimitive && _params.forceTotalCount && !voxelsIndependently();
     const std::size_t primCount = _prims.size();
 
     std::vector<double> factor(primCount, 1.);
@@ -1112,6 +1369,17 @@ Scatter::generateSurface(std::vector<Sample>& samples,
         const double scale = std::max(0., _params.densityScale);
         for (std::size_t i = 0; i < primCount; ++i) {
             _prims[i].expected = scale * _prims[i].weight * factor[i];
+            if (_prims[i].volume && voxelsIndependently()) {
+                VolumeEntry& volume = _volumes[_prims[i].first];
+                volume.independentScale = scale * factor[i];
+                if (!scatterIndependent(_prims[i], 0, nullptr, &volume.independentCount)) {
+                    *error = kAbortedMessage;
+
+                    return false;
+                }
+                counts[i] = volume.independentCount;
+                continue;
+            }
             std::mt19937_64 rng = primStream(i);
             counts[i] = stochasticRound(_prims[i].expected, rng);
         }
@@ -1162,6 +1430,15 @@ Scatter::generateSurface(std::vector<Sample>& samples,
         if (!force && !perPrimitive) {
             // The first draw of the stream decided the count.
             (void)unitRandom(rng);
+        }
+        if (prim.volume) {
+            const bool made = voxelsIndependently() ? scatterIndependent(prim, count, &samples, nullptr) : generateVolume(prim, count, rng, samples);
+            if (!made) {
+                *error = kAbortedMessage;
+
+                return false;
+            }
+            continue;
         }
         const bool weighted = prim.weight > 0.;
         const double perUnit = weighted ? prim.expected / prim.weight : 0.;
@@ -1230,6 +1507,10 @@ Scatter::generateSurface(std::vector<Sample>& samples,
 
     const double cap = relaxCap(false);
     auto primOf = [this](const Sample& s) -> const PrimEntry& {
+        if (s.volume) {
+            return _prims[_volumes[s.element].prim];
+        }
+
         return s.curve ? _prims[_curves[s.element].prim] : _prims[_trianglePrim[s.element]];
     };
     // A point at a spot of zero density, which an exact count or the fallback of the rejection
@@ -1240,6 +1521,9 @@ Scatter::generateSurface(std::vector<Sample>& samples,
             const PrimEntry& prim = primOf(s);
             density = (prim.measure > 0.) ? prim.expected / prim.measure : std::numeric_limits<double>::infinity();
         }
+        if (s.volume) {
+            return volumeRadiusFor(density, _volumes[s.element].flatAxis >= 0, cap);
+        }
 
         return radiusFor(density, s.curve, cap);
     };
@@ -1249,6 +1533,7 @@ Scatter::generateSurface(std::vector<Sample>& samples,
     if (_params.relaxPoints && (_params.relaxIterations > 0)) {
         relaxSurface(samples, perPrimitive || usesPrimitiveSeeds());
         relaxCurves(samples);
+        relaxVolumes(samples);
         if (aborted()) {
             *error = kAbortedMessage;
 
@@ -1257,11 +1542,18 @@ Scatter::generateSurface(std::vector<Sample>& samples,
         for (Sample& s : samples) {
             const PrimEntry& prim = primOf(s);
             const double perUnit = (prim.weight > 0.) ? prim.expected / prim.weight : 0.;
-            s.density = perUnit * (s.curve ? curveValue(_curves[s.element], s.w[0]) : triangleValue(_triangles[s.element], s.w));
+            if (s.volume) {
+                s.density = perUnit * volumeValue(_volumes[s.element], s.w);
+            } else {
+                s.density = perUnit * (s.curve ? curveValue(_curves[s.element], s.w[0]) : triangleValue(_triangles[s.element], s.w));
+            }
             s.radius = radiusOf(s);
         }
     }
     order(samples);
+    if (_skippedVolumes > 0) {
+        addWarning(warning, std::to_string(_skippedVolumes) + " selected volume(s) hold neither float nor double values and got no points.");
+    }
 
     return true;
 } // Scatter::generateSurface
@@ -1273,7 +1565,7 @@ Scatter::relaxSurface(std::vector<Sample>& samples,
     std::vector<std::size_t> moving;
     double maxRadius = 0.;
     for (std::size_t i = 0; i < samples.size(); ++i) {
-        if (!samples[i].curve && (samples[i].radius > 0.)) {
+        if (!samples[i].curve && !samples[i].volume && (samples[i].radius > 0.)) {
             moving.push_back(i);
             maxRadius = std::max(maxRadius, samples[i].radius);
         }
@@ -1466,6 +1758,223 @@ Scatter::relaxCurves(std::vector<Sample>& samples) const
         }
     }
 } // Scatter::relaxCurves
+
+bool
+Scatter::generateVolume(const PrimEntry& prim,
+                        long long count,
+                        std::mt19937_64& rng,
+                        std::vector<Sample>& samples) const
+{
+    const VolumeEntry& volume = _volumes[prim.first];
+    const double total = volume.integral;
+    if ((count <= 0) || !(total > 0.)) {
+        return true;
+    }
+    const double perUnit = (prim.weight > 0.) ? prim.expected / prim.weight : 0.;
+    long long made = 0;
+    double pick = unitRandom(rng) / (double)count * total;
+    double reached = 0.;
+    openvdb::CoordBBox lastBox;
+    double lastStart = 0.;
+    double lastWeight = 0.;
+    auto place = [&](const openvdb::CoordBBox& box,
+                     double fraction) {
+        Sample s;
+        s.volume = true;
+        s.element = prim.first;
+        s.w = placeInVoxel(volume, voxelAt(box, fraction), rng);
+        s.density = perUnit * volumeValue(volume, s.w);
+        samples.push_back(s);
+        ++made;
+        pick = ((double)made + unitRandom(rng)) / (double)count * total;
+    };
+    long long visited = 0;
+    bool stopped = false;
+    // The stratified picks rise, so one walk over the active values in the order prepare() summed
+    // them places every point without a table per voxel.
+    geoVDBForEachActiveValue(*volume.grid, [&](const openvdb::CoordBBox& box, double value) {
+        if (((++visited % kAbortStride) == 0) && aborted()) {
+            stopped = true;
+
+            return false;
+        }
+        const double weight = value * itemMeasure(volume, box);
+        if (!(value > 0.) || !(weight > 0.)) {
+            return true;
+        }
+        const double start = reached;
+        reached += weight;
+        lastBox = box;
+        lastStart = start;
+        lastWeight = weight;
+        while ((made < count) && (pick < reached)) {
+            place(box, (pick - start) / weight);
+        }
+
+        return made < count;
+    });
+    if (stopped) {
+        return false;
+    }
+    while ((made < count) && (lastWeight > 0.)) {
+        place(lastBox, std::min(1., (pick - lastStart) / lastWeight));
+    }
+
+    return true;
+} // Scatter::generateVolume
+
+/**
+ * Each active voxel or tile rounds its own expected count from a hash of its place and draws its
+ * points from its own stream, so the points of one do not depend on any other. With @p samples
+ * null it only counts them into *made; otherwise it keeps an even @p keep of the counted ones.
+ **/
+bool
+Scatter::scatterIndependent(const PrimEntry& prim,
+                            long long keep,
+                            std::vector<Sample>* samples,
+                            long long* made) const
+{
+    const VolumeEntry& volume = _volumes[prim.first];
+    const double perUnit = (prim.weight > 0.) ? prim.expected / prim.weight : 0.;
+    const std::uint64_t total = (std::uint64_t)std::max(0ll, volume.independentCount);
+    const std::uint64_t kept = (std::uint64_t)std::max(0ll, keep);
+    const std::uint64_t seed = mix64((std::uint64_t)(std::int64_t)_params.globalSeed);
+    std::uint64_t index = 0;
+    long long visited = 0;
+    bool stopped = false;
+    geoVDBForEachActiveValue(*volume.grid, [&](const openvdb::CoordBBox& box, double value) {
+        if (((++visited % kAbortStride) == 0) && aborted()) {
+            stopped = true;
+
+            return false;
+        }
+        const double expected = volume.independentScale * volume.attribute * value * itemMeasure(volume, box);
+        if (!(value > 0.) || !(expected > 0.)) {
+            return true;
+        }
+        const std::uint64_t key = voxelKey(prim.seedKey, box);
+        const double whole = std::floor(expected);
+        const double u = (double)(mix64(key ^ seed) >> 11) * (1. / 9007199254740992.);
+        const std::uint64_t n = (std::uint64_t)whole + ((u < expected - whole) ? 1 : 0);
+        if (!samples) {
+            index += n;
+
+            return true;
+        }
+        std::mt19937_64 rng = makeStream(_params.globalSeed, key);
+        for (std::uint64_t j = 0; j < n; ++j, ++index) {
+            if ((kept < total) && ((unsigned __int128)(index + 1) * kept / total == (unsigned __int128)index * kept / total)) {
+                continue;
+            }
+            const openvdb::Coord voxel = voxelAt(box, unitRandom(rng));
+            Sample s;
+            s.volume = true;
+            s.element = prim.first;
+            s.w = placeInVoxel(volume, voxel, rng);
+            s.density = perUnit * volumeValue(volume, s.w);
+            samples->push_back(s);
+        }
+
+        return true;
+    });
+    if (made) {
+        *made = (long long)index;
+    }
+
+    return !stopped;
+} // Scatter::scatterIndependent
+
+void
+Scatter::relaxVolumes(std::vector<Sample>& samples) const
+{
+    std::vector<std::vector<std::size_t>> inVolume(_volumes.size());
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        if (samples[i].volume && (samples[i].radius > 0.)) {
+            inVolume[samples[i].element].push_back(i);
+        }
+    }
+    auto key = [](std::int64_t x,
+                  std::int64_t y,
+                  std::int64_t z) {
+        return (std::uint64_t)(x * 73856093) ^ (std::uint64_t)(y * 19349663) ^ (std::uint64_t)(z * 83492791);
+    };
+    for (std::size_t v = 0; v < _volumes.size(); ++v) {
+        const std::vector<std::size_t>& members = inVolume[v];
+        if (members.size() < 2) {
+            continue;
+        }
+        const VolumeEntry& volume = _volumes[v];
+        double maxRadius = 0.;
+        for (std::size_t i : members) {
+            maxRadius = std::max(maxRadius, samples[i].radius);
+        }
+        const double inverseCell = 1. / (2. * maxRadius);
+        auto cellOf = [inverseCell](const Vec3& p) {
+            return std::array<std::int64_t, 3> { (std::int64_t)std::floor(p[0] * inverseCell),
+                                                 (std::int64_t)std::floor(p[1] * inverseCell),
+                                                 (std::int64_t)std::floor(p[2] * inverseCell) };
+        };
+        std::vector<Vec3> positions(members.size());
+        std::vector<Vec3> moves(members.size());
+        for (int it = 0; it < _params.relaxIterations; ++it) {
+            if (aborted()) {
+                return;
+            }
+            std::unordered_map<std::uint64_t, std::vector<std::size_t>> grid;
+            grid.reserve(members.size());
+            for (std::size_t m = 0; m < members.size(); ++m) {
+                positions[m] = volumePosition(volume, samples[members[m]].w);
+                const std::array<std::int64_t, 3> c = cellOf(positions[m]);
+                grid[key(c[0], c[1], c[2])].push_back(m);
+            }
+            for (std::size_t m = 0; m < members.size(); ++m) {
+                const double radius = samples[members[m]].radius;
+                Vec3 move = { 0., 0., 0. };
+                const std::array<std::int64_t, 3> c = cellOf(positions[m]);
+                for (std::int64_t dx = -1; dx <= 1; ++dx) {
+                    for (std::int64_t dy = -1; dy <= 1; ++dy) {
+                        for (std::int64_t dz = -1; dz <= 1; ++dz) {
+                            const auto found = grid.find(key(c[0] + dx, c[1] + dy, c[2] + dz));
+                            if (found == grid.end()) {
+                                continue;
+                            }
+                            for (std::size_t o : found->second) {
+                                if (o == m) {
+                                    continue;
+                                }
+                                const Vec3 d = sub(positions[m], positions[o]);
+                                const double distance = length(d);
+                                const double reach = radius + samples[members[o]].radius;
+                                if ((distance <= 0.) || (distance >= reach)) {
+                                    continue;
+                                }
+                                const double push = 0.5 * (reach - distance) / distance;
+                                for (std::size_t k = 0; k < 3; ++k) {
+                                    move[k] += push * d[k];
+                                }
+                            }
+                        }
+                    }
+                }
+                moves[m] = move;
+            }
+            for (std::size_t m = 0; m < members.size(); ++m) {
+                Sample& s = samples[members[m]];
+                const openvdb::Vec3d target(positions[m][0] + kDamping * moves[m][0], positions[m][1] + kDamping * moves[m][1],
+                                            positions[m][2] + kDamping * moves[m][2]);
+                const openvdb::Vec3d index = volume.reader->worldToIndex(target);
+                std::array<double, 3> w { index[0], index[1], index[2] };
+                if (volume.flatAxis >= 0) {
+                    w[(std::size_t)volume.flatAxis] = s.w[(std::size_t)volume.flatAxis];
+                }
+                // A move that would leave the active voxels or the positive field is dropped.
+                if (volume.reader->isActive(openvdb::Coord::round(openvdb::Vec3d(w[0], w[1], w[2]))) && (volumeValue(volume, w) > 0.)) {
+                    s.w = w;
+                }
+            }
+        }
+    }
+} // Scatter::relaxVolumes
 
 void
 Scatter::order(std::vector<Sample>& samples) const
@@ -1853,7 +2362,11 @@ Scatter::write(std::vector<Sample>& samples,
         if (s.havePosition) {
             continue;
         }
-        s.p = s.curve ? curvePoint(_curves[s.element], s.w[0]).position : GeoSurfaceSampler::position(_triangles[s.element], s.w);
+        if (s.volume) {
+            s.p = volumePosition(_volumes[s.element], s.w);
+        } else {
+            s.p = s.curve ? curvePoint(_curves[s.element], s.w[0]).position : GeoSurfaceSampler::position(_triangles[s.element], s.w);
+        }
         s.havePosition = true;
     }
 
@@ -1935,6 +2448,33 @@ Scatter::write(std::vector<Sample>& samples,
             transfers.push_back(transfer);
         }
     }
+    struct FieldTransfer {
+        GeoAttribute* destination = nullptr;
+        std::unique_ptr<GeoVDBReader> reader;
+    };
+    std::vector<FieldTransfer> fields;
+    if (!_params.pointAttributes.empty()) {
+        _input.primitiveMap().forEachLive([&](GeoIndex,
+                                              GeoOffset primitive) {
+            if (_input.primitiveType(primitive) != eGeoPrimitiveVDB) {
+                return;
+            }
+            const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(_input, primitive);
+            const std::string name(geoVDBName(_input, primitive));
+            if (!grid || !geoVDBIsFloatScalarGrid(*grid) || name.empty() || taken.count(name) || !geoNameMatchesPattern(_params.pointAttributes, name)) {
+                return;
+            }
+            taken.insert(name);
+            GeoAttributeDesc desc;
+            desc.name = name;
+            desc.storage = eGeoStorageFloat32;
+            desc.tupleSize = 1;
+            FieldTransfer field;
+            field.destination = &output.addAttribute(eGeoAttribClassPoint, desc);
+            field.reader = geoMakeVDBReader(*grid);
+            fields.push_back(std::move(field));
+        });
+    }
     std::vector<GroupTransfer> groups;
     std::set<std::string> takenGroups;
     for (const auto& [cls, pattern] : patterns) {
@@ -1981,6 +2521,16 @@ Scatter::write(std::vector<Sample>& samples,
             primitiveIndex = prim.index;
             const double end = curve.arc->parameterEnd();
             uvw[0] = (float)((end > 0.) ? s.w[0] / end : 0.);
+        } else if (s.volume) {
+            const VolumeEntry& volume = _volumes[s.element];
+            const PrimEntry& prim = _prims[volume.prim];
+            corners = 1;
+            vertices = { volume.vertex, 0, 0 };
+            points = { volume.point, 0, 0 };
+            weights = { 1., 0., 0. };
+            primitive = prim.primitive;
+            primitiveIndex = prim.index;
+            uvw = { (float)s.w[0], (float)s.w[1], (float)s.w[2] };
         } else {
             const Triangle& t = _triangles[s.element];
             vertices = t.vertices;
@@ -2034,6 +2584,11 @@ Scatter::write(std::vector<Sample>& samples,
             } else {
                 idOut->set<std::int32_t>(point, (std::int32_t)i);
             }
+        }
+        for (const FieldTransfer& field : fields) {
+            double value = 0.;
+            field.reader->sampleWorld(openvdb::Vec3d(s.p[0], s.p[1], s.p[2]), &value);
+            field.destination->set<float>(point, (float)value);
         }
         const std::span<const GeoOffset> vertexSpan(vertices.data(), corners);
         const std::span<const GeoOffset> pointSpan(points.data(), corners);
@@ -2215,7 +2770,7 @@ GeoScatter::initializeKnobs()
 
     KnobPagePtr generation = createKnob<KnobPage>(tr("Generation").toStdString());
     _group.declare(this, generation, kGeoScatterParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
-                   tr("The polygons and curves to scatter over."));
+                   tr("The polygons, curves and volumes to scatter over."));
 
     KnobChoicePtr generate = createKnob<KnobChoice>(tr("Generate").toStdString());
     generate->setName(kGeoScatterParamGenerate);
@@ -2223,9 +2778,9 @@ GeoScatter::initializeKnobs()
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("byDensity", tr("By Density").toStdString(),
-                                       tr("Density Scale points per unit of area on polygons and per unit of length on curves, "
-                                          "scaled by the Density Attribute and the Density Texture, or exactly Total Count points "
-                                          "with Force Total Count.")
+                                       tr("Density Scale points per unit of area on polygons, per unit of length on curves and "
+                                          "per unit of volume times the field value in float volumes, scaled by the Density "
+                                          "Attribute and the Density Texture, or exactly Total Count points with Force Total Count.")
                                            .toStdString()));
         options.push_back(ChoiceOption("countPerPrimitive", tr("Count per Primitive").toStdString(),
                                        tr("Exactly Count Per Prim Attribute points on each primitive.").toStdString()));
@@ -2245,13 +2800,18 @@ GeoScatter::initializeKnobs()
     generation->addKnob(generate);
     _generate = generate;
 
+    _scatterOnVoxelsIndependently = addBool(generation, tr("Scatter On Voxels Independently"), kGeoScatterParamScatterOnVoxelsIndependently,
+                                            tr("By Density, each voxel of a volume makes its own points, so changing the density in one place leaves "
+                                               "the points elsewhere in the volume where they were, though point numbers change and relaxing still "
+                                               "pushes nearby points. It cannot make an exact count, so Force Total Count is off with it."),
+                                            false, true);
     _forceTotalCount = addBool(generation, tr("Force Total Count"), kGeoScatterParamForceTotalCount,
                                tr("Scatter exactly Total Count points, spread by the density, instead of Density Scale per unit."), true, false);
     _totalCount = addInt(generation, tr("Total Count"), kGeoScatterParamTotalCount, tr("The number of points Force Total Count scatters."),
                          5000, 0, 100000);
     _densityScale = addDouble(generation, tr("Density Scale"), kGeoScatterParamDensityScale,
-                              tr("Points per unit of area on polygons, per unit of length on curves, per unit of uv area In "
-                                 "Texture Space and per unit of plane area On Projection Plane, before the Density Attribute and "
+                              tr("Points per unit of area on polygons, per unit of length on curves, per unit of volume at a "
+                                 "field value of 1 in volumes, per unit of uv area In Texture Space and per unit of plane area On Projection Plane, before the Density Attribute and "
                                  "the Density Texture scale it."),
                               10., 1000.);
     _useDensityAttribute = addBool(generation, tr("Use Density Attribute"), kGeoScatterParamUseDensityAttribute,
@@ -2266,6 +2826,10 @@ GeoScatter::initializeKnobs()
                                 false, false);
     _primArea = addString(generation, tr("Prim Area"), kGeoScatterParamPrimArea,
                           tr("A number, or the name of a numeric primitive attribute holding each primitive's area."), "1");
+    _useAreaFor2DVolumes = addBool(generation, tr("Use Area For 2D Volumes"), kGeoScatterParamUseAreaFor2DVolumes,
+                                   tr("A volume whose active voxels are one voxel thick along an axis takes Density Scale per "
+                                      "unit of area instead of volume, and its points stay on the middle of that layer."),
+                                   false, true);
 
     KnobChoicePtr channel = createKnob<KnobChoice>(tr("Density Texture Channel").toStdString());
     channel->setName(kGeoScatterParamDensityTextureChannel);
@@ -2335,7 +2899,7 @@ GeoScatter::initializeKnobs()
                                    true, true);
     _scaleRadiiBy = addDouble(relaxPage, tr("Scale Radii By"), kGeoScatterParamScaleRadiiBy,
                               tr("Scales each point's radius: 0.537 over the square root of the density on surfaces, 0.5 over the "
-                                 "density on curves. At 0 points do not move."),
+                                 "density on curves and 0.561 over its cube root in volumes. At 0 points do not move."),
                               1., 4.);
     _useMaxRelaxRadius = addBool(relaxPage, tr("Use Max Relax Radius"), kGeoScatterParamUseMaxRelaxRadius,
                                  tr("Caps the radius at Max Relax Radius. Off, the cap is half the diagonal of the input's bounding "
@@ -2363,11 +2927,14 @@ GeoScatter::initializeKnobs()
               tr("Records on each point where on its primitive it landed: on a triangle the weights of its second and third corners, "
                  "on a quad its bilinear (u, v) from the first corner (u towards the second, v towards the fourth). On larger polygons, "
                  "the weights of the second and third corners of the fan triangle it landed on, and as third component which triangle "
-                 "of the polygon that is, counting from the first corner round. On a curve, its parameter from 0 to 1."),
+                 "of the polygon that is, counting from the first corner round. On a curve, its parameter from 0 to 1. In a volume, "
+                 "its position in voxels, voxel (i, j, k) centred on (i, j, k)."),
               "sourceprimuv", &_usePrimUVWAttribute, &_primUVWAttribute);
     addOutput(tr("Use Output Density Attribute"), kGeoScatterParamUseOutputDensityAttribute, tr("Output Density Attribute"),
               kGeoScatterParamOutputDensityAttribute,
-              tr("Records the density where each point landed, in points per unit of area, or of length on curves."), "density",
+              tr("Records the density where each point landed, in points per unit of area, of length on curves, or of volume in "
+                 "volumes."),
+              "density",
               &_useOutputDensityAttribute, &_outputDensityAttribute);
     addOutput(tr("Use Output Radius Attribute"), kGeoScatterParamUseOutputRadiusAttribute, tr("Output Radius Attribute"),
               kGeoScatterParamOutputRadiusAttribute,
@@ -2386,7 +2953,10 @@ GeoScatter::initializeKnobs()
     const QString patternHelp = tr(" A space-separated list of names and globs; a ^ in front removes what it matches. Groups of the "
                                    "class whose names match become point groups.");
     _pointAttributes = addString(attributes, tr("Point Attributes"), kGeoScatterParamPointAttributes,
-                                 tr("Point attributes interpolated onto the points.") + patternHelp, "");
+                                 tr("Point attributes interpolated onto the points. A float volume whose name matches is sampled "
+                                    "where each point lands, into a point attribute of that name.")
+                                     + patternHelp,
+                                 "");
     _vertexAttributes = addString(attributes, tr("Vertex Attributes"), kGeoScatterParamVertexAttributes,
                                   tr("Vertex attributes interpolated onto the points, ahead of point attributes of the same name.") + patternHelp,
                                   "");
@@ -2427,7 +2997,8 @@ GeoScatter::updateEnabled()
             knob->setAllDimensionsEnabled(enabled);
         }
     };
-    const bool forceAvailable = byDensity;
+    enable(_scatterOnVoxelsIndependently.lock(), byDensity);
+    const bool forceAvailable = byDensity && !on(_scatterOnVoxelsIndependently);
     const bool force = forceAvailable && on(_forceTotalCount);
     enable(_forceTotalCount.lock(), forceAvailable);
     enable(_totalCount.lock(), force);
@@ -2437,6 +3008,7 @@ GeoScatter::updateEnabled()
     enable(_densityAttribute.lock(), densityAttributeAvailable && on(_useDensityAttribute));
     enable(_overridePrimArea.lock(), byDensity);
     enable(_primArea.lock(), byDensity && on(_overridePrimArea));
+    enable(_useAreaFor2DVolumes.lock(), byDensity || perPrimitive);
     enable(_densityTextureChannel.lock(), byDensity || textureSpace);
     enable(_countPerPrimAttribute.lock(), perPrimitive);
     enable(_maxPointLimit.lock(), on(_useMaxPointLimit));
@@ -2476,6 +3048,7 @@ GeoScatter::knobChanged(KnobI* k,
 {
     const KnobIPtr triggers[] = {
         _generate.lock(),
+        _scatterOnVoxelsIndependently.lock(),
         _forceTotalCount.lock(),
         _useDensityAttribute.lock(),
         _overridePrimArea.lock(),
@@ -2599,6 +3172,7 @@ GeoScatter::readParams(double time,
             ? (GeoScatterGenerateEnum)mode
             : eGeoScatterGenerateByDensity;
     }
+    p.scatterOnVoxelsIndependently = toggle(_scatterOnVoxelsIndependently, p.scatterOnVoxelsIndependently);
     p.forceTotalCount = toggle(_forceTotalCount, p.forceTotalCount);
     p.totalCount = integer(_totalCount, p.totalCount);
     p.densityScale = number(_densityScale, p.densityScale);
@@ -2606,6 +3180,7 @@ GeoScatter::readParams(double time,
     p.densityAttribute = text(_densityAttribute, p.densityAttribute);
     p.overridePrimArea = toggle(_overridePrimArea, p.overridePrimArea);
     p.primArea = text(_primArea, p.primArea);
+    p.useAreaFor2DVolumes = toggle(_useAreaFor2DVolumes, p.useAreaFor2DVolumes);
     p.uvAttribute = text(_uvAttribute, p.uvAttribute);
     p.countPerPrimAttribute = text(_countPerPrimAttribute, p.countPerPrimAttribute);
     p.useMaxPointLimit = toggle(_useMaxPointLimit, p.useMaxPointLimit);

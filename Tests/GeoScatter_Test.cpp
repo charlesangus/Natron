@@ -51,6 +51,8 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -1008,6 +1010,254 @@ TEST(GeoScatter, AttributePatternsTransferEveryClass)
 }
 
 namespace {
+constexpr double kVoxel = 0.1;
+
+// A float volume of nx * ny * nz active voxels from index (0, 0, 0), each holding value(i, j, k).
+GeoVDBGridBaseConstPtr
+fogBlock(int nx,
+         int ny,
+         int nz,
+         const std::function<float(int, int, int)>& value)
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    grid->setTransform(openvdb::math::Transform::createLinearTransform(kVoxel));
+    openvdb::FloatGrid::Accessor access = grid->getAccessor();
+    for (int k = 0; k < nz; ++k) {
+        for (int j = 0; j < ny; ++j) {
+            for (int i = 0; i < nx; ++i) {
+                access.setValueOn(openvdb::Coord(i, j, k), value(i, j, k));
+            }
+        }
+    }
+
+    return grid;
+}
+
+GeoDetail
+volumeDetail(const GeoVDBGridBaseConstPtr& grid,
+             const char* name = "density")
+{
+    GeoDetailBuilder b;
+    geoAppendVDB(b, grid, name);
+
+    return b.finish();
+}
+
+GeoScatterParams
+byVolumeDensity(double densityScale)
+{
+    GeoScatterParams params = unrelaxed();
+    params.forceTotalCount = false;
+    params.densityScale = densityScale;
+
+    return params;
+}
+
+bool
+insideBlock(const Vec3& p,
+            int nx,
+            int ny,
+            int nz)
+{
+    const int n[3] = { nx, ny, nz };
+    for (int a = 0; a < 3; ++a) {
+        if ((p[(std::size_t)a] < -0.5 * kVoxel - 1e-9) || (p[(std::size_t)a] > (n[a] - 0.5) * kVoxel + 1e-9)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+} // anonymous namespace
+
+TEST(GeoScatterVolume, CountIsDensityTimesFieldTimesVolume)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 10, 10, [](int, int, int) { return 0.5f; }));
+    const std::vector<Vec3> points = positions(scatter(input, byVolumeDensity(2000.)));
+    EXPECT_NEAR(1000., (double)points.size(), 1.);
+    for (const Vec3& p : points) {
+        EXPECT_TRUE(insideBlock(p, 10, 10, 10)) << p[0] << " " << p[1] << " " << p[2];
+    }
+}
+
+TEST(GeoScatterVolume, ForceTotalCountIsExactInAVolume)
+{
+    GeoScatterParams params = unrelaxed();
+    params.totalCount = 321;
+    const GeoDetail input = volumeDetail(fogBlock(8, 8, 8, [](int i, int, int) { return (float)(i + 1); }));
+    EXPECT_EQ(321u, positions(scatter(input, params)).size());
+}
+
+TEST(GeoScatterVolume, ZeroVoxelsGetNoPoints)
+{
+    const GeoDetail input = volumeDetail(fogBlock(20, 10, 10, [](int i, int, int) { return (i < 10) ? 0.f : 1.f; }));
+    const std::vector<Vec3> points = positions(scatter(input, byVolumeDensity(2000.)));
+    EXPECT_GT(points.size(), 500u);
+    for (const Vec3& p : points) {
+        EXPECT_GE(p[0], 9.5 * kVoxel - 1e-9);
+    }
+}
+
+TEST(GeoScatterVolume, EmptyAndNegativeVolumesMakeNoPointsAndNoError)
+{
+    const GeoDetail empty = volumeDetail(fogBlock(0, 0, 0, [](int, int, int) { return 1.f; }));
+    const GeoDetail negative = volumeDetail(fogBlock(6, 6, 6, [](int, int, int) { return -1.f; }));
+    for (bool force : { false, true }) {
+        GeoScatterParams params = byVolumeDensity(1000.);
+        params.forceTotalCount = force;
+        EXPECT_TRUE(positions(scatter(empty, params)).empty()) << force;
+        EXPECT_TRUE(positions(scatter(negative, params)).empty()) << force;
+    }
+}
+
+TEST(GeoScatterVolume, OtherValueTypesAreSkippedWithAWarning)
+{
+    geoInitializeOpenVDB();
+    openvdb::Vec3SGrid::Ptr grid = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+    grid->tree().setValueOn(openvdb::Coord(0, 0, 0), openvdb::Vec3s(1.f));
+    std::string warning;
+    const GeoDetail points = scatter(volumeDetail(grid, "vel"), byVolumeDensity(1000.), nullptr, &warning);
+    EXPECT_TRUE(positions(points).empty());
+    EXPECT_NE(std::string::npos, warning.find("volume")) << warning;
+}
+
+TEST(GeoScatterVolume, TheDensityAttributeScalesAVolume)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 10, 10, [](int, int, int) { return 1.f; }));
+    GeoScatterParams params = byVolumeDensity(500.);
+    params.useDensityAttribute = true;
+    params.densityAttribute = "scale";
+    const GeoDetail scaled = withPrimitiveAttribute(input, "scale", eGeoStorageFloat32, [](GeoIndex) { return 2.; });
+    EXPECT_NEAR(1000., (double)positions(scatter(scaled, params)).size(), 1.);
+}
+
+TEST(GeoScatterVolume, UseAreaFor2DVolumesCountsALayerByArea)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 10, 1, [](int, int, int) { return 1.f; }));
+    GeoScatterParams params = byVolumeDensity(100.);
+    EXPECT_NEAR(10., (double)positions(scatter(input, params)).size(), 1.);
+    params.useAreaFor2DVolumes = true;
+    params.relaxPoints = true;
+    const std::vector<Vec3> points = positions(scatter(input, params));
+    EXPECT_NEAR(100., (double)points.size(), 1.);
+    for (const Vec3& p : points) {
+        EXPECT_NEAR(0., p[2], 1e-9);
+    }
+}
+
+TEST(GeoScatterVolume, DensityRadiusUVWAndFieldOutputs)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 4, 4, [](int i, int, int) { return (float)(1 + i); }));
+    GeoScatterParams params = byVolumeDensity(100.);
+    params.useOutputDensityAttribute = true;
+    params.outputDensityAttribute = "rho";
+    params.useOutputRadiusAttribute = true;
+    params.usePrimUVWAttribute = true;
+    params.usePrimNumAttribute = true;
+    params.pointAttributes = "density";
+    const GeoDetail points = scatter(input, params);
+    const GeoAttribute* rho = points.findAttribute(eGeoAttribClassPoint, "rho");
+    const GeoAttribute* radius = points.findAttribute(eGeoAttribClassPoint, "pscale");
+    const GeoAttribute* uvw = points.findAttribute(eGeoAttribClassPoint, "sourceprimuv");
+    const GeoAttribute* field = points.findAttribute(eGeoAttribClassPoint, "density");
+    ASSERT_NE(nullptr, rho);
+    ASSERT_NE(nullptr, radius);
+    ASSERT_NE(nullptr, uvw);
+    ASSERT_NE(nullptr, field);
+    for (std::int32_t prim : sourcePrims(points)) {
+        EXPECT_EQ(0, prim);
+    }
+    std::size_t checked = 0;
+    points.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        const std::size_t o = (std::size_t)offset;
+        const Vec3 p = points.pointPosition(offset);
+        for (int a = 0; a < 3; ++a) {
+            EXPECT_NEAR(p[(std::size_t)a], kVoxel * uvw->get<float>(o, a), 1e-5);
+        }
+        const double x = uvw->get<float>(o, 0);
+        const double y = uvw->get<float>(o, 1);
+        const double z = uvw->get<float>(o, 2);
+        // Inside the outer half voxels the trilinear field is exactly the linear ramp.
+        if ((x < 0.) || (x > 9.) || (y < 0.) || (y > 3.) || (z < 0.) || (z > 3.)) {
+            return;
+        }
+        ++checked;
+        EXPECT_NEAR(1. + x, field->get<float>(o), 1e-4);
+        EXPECT_NEAR(100. * (1. + x), rho->get<float>(o), 1e-2);
+        EXPECT_NEAR(0.561 / std::cbrt(100. * (1. + x)), radius->get<float>(o), 1e-5);
+    });
+    EXPECT_GT(checked, 0u);
+}
+
+TEST(GeoScatterVolume, RelaxedPointsStayInTheVolumeAndSpreadOut)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 10, 10, [](int, int, int) { return 1.f; }));
+    GeoScatterParams params = byVolumeDensity(500.);
+    const std::vector<Vec3> loose = positions(scatter(input, params));
+    params.relaxPoints = true;
+    params.relaxIterations = 20;
+    const std::vector<Vec3> relaxed = positions(scatter(input, params));
+    ASSERT_EQ(loose.size(), relaxed.size());
+    for (const Vec3& p : relaxed) {
+        EXPECT_TRUE(insideBlock(p, 10, 10, 10)) << p[0] << " " << p[1] << " " << p[2];
+    }
+    EXPECT_GT(smallestSpacing(relaxed), smallestSpacing(loose));
+}
+
+TEST(GeoScatterVolume, VoxelsScatteredIndependentlyKeepDistantPoints)
+{
+    auto make = [](float left) {
+        return volumeDetail(fogBlock(20, 6, 6, [left](int i, int, int) { return (i < 5) ? left : 1.f; }));
+    };
+    GeoScatterParams params = byVolumeDensity(3000.);
+    params.scatterOnVoxelsIndependently = true;
+    params.forceTotalCount = true;
+    params.totalCount = 7;
+    auto far = [](const std::vector<Vec3>& points) {
+        std::set<Vec3> out;
+        for (const Vec3& p : points) {
+            if (p[0] > 6. * kVoxel) {
+                out.insert(p);
+            }
+        }
+
+        return out;
+    };
+    const std::vector<Vec3> before = positions(scatter(make(1.f), params));
+    const std::vector<Vec3> after = positions(scatter(make(3.f), params));
+    EXPECT_GT(before.size(), 7u);
+    EXPECT_GT(after.size(), before.size());
+    const std::set<Vec3> farBefore = far(before);
+    EXPECT_FALSE(farBefore.empty());
+    EXPECT_TRUE(farBefore == far(after));
+
+    params.useMaxPointLimit = true;
+    params.maxPointLimit = 50;
+    std::string warning;
+    EXPECT_EQ(50u, positions(scatter(make(1.f), params, nullptr, &warning)).size());
+    EXPECT_FALSE(warning.empty());
+}
+
+TEST(GeoScatterVolume, MixedInputsScatterInOnePass)
+{
+    GeoDetailBuilder b { xyGrid(2) };
+    geoAppendVDB(b, fogBlock(10, 10, 10, [](int, int, int) { return 1.f; }), "density");
+    const GeoDetail input = b.finish();
+    GeoScatterParams params = unrelaxed();
+    params.totalCount = 500;
+    params.usePrimNumAttribute = true;
+    const GeoDetail points = scatter(input, params);
+    std::set<std::int32_t> prims;
+    for (std::int32_t prim : sourcePrims(points)) {
+        prims.insert(prim);
+    }
+    EXPECT_EQ(500u, positions(points).size());
+    EXPECT_TRUE(prims.count(4));
+    EXPECT_TRUE(prims.count(0));
+}
+
+namespace {
 GeoScatterParams
 onPlane()
 {
@@ -1287,9 +1537,11 @@ TEST_F(GeoScatterNodeTest, KnobsMatchTheParameterDefaults)
     const GeoScatterParams d;
 
     const std::pair<const char*, bool> toggles[] = {
+        { kGeoScatterParamScatterOnVoxelsIndependently, d.scatterOnVoxelsIndependently },
         { kGeoScatterParamForceTotalCount, d.forceTotalCount },
         { kGeoScatterParamUseDensityAttribute, d.useDensityAttribute },
         { kGeoScatterParamOverridePrimArea, d.overridePrimArea },
+        { kGeoScatterParamUseAreaFor2DVolumes, d.useAreaFor2DVolumes },
         { kGeoScatterParamUseMaxPointLimit, d.useMaxPointLimit },
         { kGeoScatterParamUsePrimitiveSeedAttribute, d.usePrimitiveSeedAttribute },
         { kGeoScatterParamRandomizePointOrder, d.randomizePointOrder },

@@ -25,6 +25,8 @@
 
 #include "UtilityVolumeGrid.h"
 
+#include <chrono>
+#include <condition_variable>
 #include <set>
 #include <tuple>
 #include <utility>
@@ -132,27 +134,94 @@ sharedGrids()
     return grids;
 }
 
-UtilityVolumeGridConstPtr
-findShared(const SharedKey& key)
+// The keys whose grid a thread is reading now.
+std::set<SharedKey>&
+sharedReading()
 {
-    std::lock_guard<std::mutex> lock(sharedMutex());
-    const auto found = sharedGrids().find(key);
+    static std::set<SharedKey> reading;
 
-    return (found == sharedGrids().end()) ? UtilityVolumeGridConstPtr() : found->second.lock();
+    return reading;
 }
 
-void
-keepShared(const SharedKey& key,
-           const UtilityVolumeGridConstPtr& grid)
+std::condition_variable&
+sharedReadEnded()
 {
-    std::lock_guard<std::mutex> lock(sharedMutex());
-    std::map<SharedKey, std::weak_ptr<const UtilityVolumeGrid>>& grids = sharedGrids();
+    static std::condition_variable ended;
 
-    for (auto it = grids.begin(); it != grids.end();) {
-        it = it->second.expired() ? grids.erase(it) : std::next(it);
+    return ended;
+}
+
+enum class SharedClaim {
+    eHeld,
+    eClaimed,
+    eStopped
+};
+
+// A render and a prepare of one scene, or two scenes, can ask for a grid at once: the first to ask reads it and the
+// others wait for that read rather than read the file again. eClaimed leaves the read to the caller, who must end it
+// with a SharedRead.
+SharedClaim
+claimShared(const SharedKey& key,
+            const std::atomic<bool>* stop,
+            UtilityVolumeGridConstPtr* grid)
+{
+    std::unique_lock<std::mutex> lock(sharedMutex());
+
+    for (;;) {
+        const auto found = sharedGrids().find(key);
+
+        if (found != sharedGrids().end()) {
+            *grid = found->second.lock();
+            if (*grid) {
+                return SharedClaim::eHeld;
+            }
+        }
+        if (sharedReading().insert(key).second) {
+            return SharedClaim::eClaimed;
+        }
+        if (stopped(stop)) {
+            return SharedClaim::eStopped;
+        }
+        // Stop is a flag that notifies no one, so the wait wakes now and then to look at it.
+        sharedReadEnded().wait_for(lock, std::chrono::milliseconds(10));
     }
-    grids[key] = grid;
 }
+
+// Ends a claimed read on every path out of it, keeping the grid read if any, and wakes the threads waiting on it.
+class SharedRead {
+public:
+    explicit SharedRead(const SharedKey& key)
+        : _key(key)
+    {
+    }
+
+    SharedRead(const SharedRead&) = delete;
+    SharedRead& operator=(const SharedRead&) = delete;
+
+    ~SharedRead()
+    {
+        {
+            std::lock_guard<std::mutex> lock(sharedMutex());
+
+            sharedReading().erase(_key);
+        }
+        sharedReadEnded().notify_all();
+    }
+
+    void keep(const UtilityVolumeGridConstPtr& grid)
+    {
+        std::lock_guard<std::mutex> lock(sharedMutex());
+        std::map<SharedKey, std::weak_ptr<const UtilityVolumeGrid>>& grids = sharedGrids();
+
+        for (auto it = grids.begin(); it != grids.end();) {
+            it = it->second.expired() ? grids.erase(it) : std::next(it);
+        }
+        grids[_key] = grid;
+    }
+
+private:
+    const SharedKey _key;
+};
 
 bool
 isVectorType(const std::string& valueType)
@@ -261,10 +330,17 @@ UtilityVolumeGridPool::load(const UtilityScene::Field& field,
 
     const SharedKey key = sharedKey(field.filePath, described.name, index, identity);
 
-    entry->grid = findShared(key);
-    if (entry->grid) {
+    const SharedClaim claim = claimShared(key, stop, &entry->grid);
+
+    if (claim == SharedClaim::eHeld) {
         return true;
     }
+    if (claim == SharedClaim::eStopped) {
+        return false;
+    }
+
+    SharedRead read(key);
+
     if (stopped(stop)) {
         return false;
     }
@@ -326,7 +402,7 @@ UtilityVolumeGridPool::load(const UtilityScene::Field& field,
         }
     }
     entry->grid = grid;
-    keepShared(key, entry->grid);
+    read.keep(entry->grid);
 
     return true;
 }

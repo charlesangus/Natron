@@ -246,12 +246,47 @@ endsWith(const std::string& text,
 }
 
 // make-volume-fixtures.py's sphere: radius 0.5 in voxels of 1/24, centred at x = -0.625 on frame 1 and +0.625 on
-// frame 2, its density 4 inside and 0 outside.
+// frame 2, its density 4 inside, falling smoothly to 0 over the outer fifth of the radius, and 0 outside.
 constexpr double kSphereVoxel = 1. / 24.;
 constexpr double kSphereRadius = 0.5;
 constexpr double kFrame1CentreX = -0.625;
 constexpr double kFrame2CentreX = 0.625;
 constexpr float kSphereDensity = 4.f;
+
+// The sphere's density at distance r from its centre, as make-volume-fixtures.py writes it.
+double
+sphereDensityAt(double r)
+{
+    const double edge = 0.8 * kSphereRadius;
+
+    if (r >= kSphereRadius) {
+        return 0.;
+    }
+    if (r <= edge) {
+        return kSphereDensity;
+    }
+
+    const double s = (r - edge) / (kSphereRadius - edge);
+
+    return kSphereDensity * (1. - s * s * (3. - 2. * s));
+}
+
+// The density the sphere sums along a straight line through it passing offset from its centre.
+double
+sphereOpticalDepth(double offset)
+{
+    const int steps = 4096;
+    const double step = 2. * kSphereRadius / steps;
+    double depth = 0.;
+
+    for (int i = 0; i < steps; ++i) {
+        const double z = -kSphereRadius + (i + 0.5) * step;
+
+        depth += sphereDensityAt(std::sqrt(offset * offset + z * z)) * step;
+    }
+
+    return depth;
+}
 const char* const kSphereFrame1 = NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0001.vdb";
 const char* const kSphereFrame2 = NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0002.vdb";
 
@@ -1134,9 +1169,11 @@ TEST(NatronUtilityVolumeTest, AStopBeforeTheReadReadsNothing)
 
     render.sync(1.);
 
-    const UtilityScene::Snapshot snapshot = render.snapshot();
+    UtilityScene::Snapshot snapshot = render.snapshot();
 
     ASSERT_TRUE(snapshot.volumeGrids != nullptr);
+    // The render's own pool is read by the frame sync() starts, so count reads on a pool nothing else uses.
+    snapshot.volumeGrids = std::make_shared<UtilityVolumeGridPool>();
 
     const std::atomic<bool> stop(true);
     UtilityVolumeGridMap grids;
@@ -1339,10 +1376,8 @@ TEST(NatronUtilityVolumeTest, TheSphereGridIsMarchedWhereItsVoxelsAre)
 
     ASSERT_TRUE(out.finished);
 
-    const float chord = 2.f * std::sqrt(0.25f - 0.09f);
-
-    EXPECT_NEAR(1.f - std::exp(-kSphereDensity * 1.f), out.color[3], 0.02f);
-    EXPECT_NEAR(1.f - std::exp(-kSphereDensity * chord), out.color[4 + 3], 0.02f);
+    EXPECT_NEAR(1. - std::exp(-sphereOpticalDepth(0.)), out.color[3], 0.02f);
+    EXPECT_NEAR(1. - std::exp(-sphereOpticalDepth(0.3)), out.color[4 + 3], 0.02f);
     EXPECT_EQ(0.f, out.color[8 + 3]);
     EXPECT_EQ(0.f, out.color[12 + 3]);
 }

@@ -49,6 +49,19 @@ typedef nanovdb::NanoGrid<float> FloatGrid;
 typedef FloatGrid::AccessorType FloatAccessor;
 
 const float kPi = 3.14159265358979f;
+
+// The Henyey-Greenstein phase function, per steradian, of the cosine between the direction to the light and the
+// ray's direction: positive g scatters onwards along the light's path, so it peaks when the ray looks at the light.
+float
+utilityVolumeHenyeyGreenstein(float cosine,
+                              float g)
+{
+    g = std::clamp(g, -0.99f, 0.99f);
+
+    const float k = 1.f + g * g - 2.f * g * cosine;
+
+    return (1.f - g * g) / (4.f * kPi * k * std::sqrt(k));
+}
 // As Kernels/Lights.slang has them.
 const float kLightAtInfinity = 3.0e38f;
 const std::uint32_t kLightTypeDistant = 0;
@@ -534,6 +547,7 @@ struct Cursor {
     double emissionDirection[3] = { 0., 0., 0. };
     bool emits = false;
     bool noisy = false;
+    bool anisotropic = false;
     double t0 = 0.;
     double t1 = 0.;
     double dt = 0.;
@@ -1195,6 +1209,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
         if (!(tMin < tMax) || !(worldLength > 0.)) {
             continue;
         }
+        const Vec3 along(static_cast<float>(d[0] / worldLength), static_cast<float>(d[1] / worldLength), static_cast<float>(d[2] / worldLength));
 
         const std::uint32_t pixel = rays.pixelKeys ? rays.pixelKeys[ray] : static_cast<std::uint32_t>(ray);
         float random[2];
@@ -1222,6 +1237,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             cursor.index = static_cast<std::uint32_t>(s);
             cursor.dt = static_cast<double>(params.stepRate) * source.stepUnit / (source.stepInWorld ? worldLength : localLength);
             cursor.noisy = utilityVolumeIsNoisyBox(source);
+            cursor.anisotropic = source.shading.anisotropy != 0.f;
             if (source.grid) {
                 cursor.grid = floatGridOf(*source.grid);
                 if (!cursor.grid) {
@@ -1421,7 +1437,10 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
 
                     const LightSample s = sampleLight(light, lights, position, u);
                     const bool castsShadows = (light.kind[1] & kKernelLightCastsShadows) != 0;
-                    const Vec3 contribution = s.weight * scatter * (castsShadows ? selfTransmittance(*cursor.source, l, p, s) : 1.f);
+                    const Vec3 lightScatter = cursor.anisotropic
+                        ? Vec3(shading.albedo) * (segment * utilityVolumeHenyeyGreenstein(dot(s.direction, along), shading.anisotropy))
+                        : scatter;
+                    const Vec3 contribution = s.weight * lightScatter * (castsShadows ? selfTransmittance(*cursor.source, l, p, s) : 1.f);
 
                     if (!(contribution.x > 0.f || contribution.y > 0.f || contribution.z > 0.f) || !std::isfinite(contribution.x) || !std::isfinite(contribution.y)
                         || !std::isfinite(contribution.z)) {

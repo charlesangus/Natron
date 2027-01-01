@@ -166,6 +166,7 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
         UtilityVolumeSource source;
 
         source.shading.density = std::max(0.f, material.density);
+        source.shading.anisotropy = material.anisotropy;
         for (int c = 0; c < 3; ++c) {
             source.shading.albedo[c] = std::max(0.f, material.color[c]);
         }

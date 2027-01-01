@@ -110,6 +110,8 @@ struct UtilityVolumeMaterialDesc {
     PXR_NS::GfVec3f color = PXR_NS::GfVec3f(0.5f);
     float emissionStrength = 0.f;
     PXR_NS::GfVec3f emissionColor = PXR_NS::GfVec3f(1.f);
+    // The Henyey-Greenstein asymmetry of the scattering, 0 for the isotropic phase.
+    float anisotropy = 0.f;
     // The names of the volume's field:<name> bindings the density and emission are read from; empty
     // for none, which natronVolume.glslfx reads as 0.
     PXR_NS::TfToken densityField;

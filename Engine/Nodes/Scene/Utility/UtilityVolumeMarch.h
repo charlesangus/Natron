@@ -50,6 +50,8 @@ struct UtilityVolumeShading {
     float density = 1.f;
     float albedo[3] = { 0.8f, 0.8f, 0.8f };
     float emission[3] = { 0.f, 0.f, 0.f };
+    // The Henyey-Greenstein asymmetry g of the phase function, clamped to +/-0.99 where it is used; 0 is the isotropic phase.
+    float anisotropy = 0.f;
 };
 
 /**

@@ -139,7 +139,9 @@ divided by the extinction colour there, giving the same scattering as Cycles.
 
 **Anisotropy** sets the direction of scattering, from -1 (back the way the light
 came) through 0 (alike in every direction) to 1 (onwards along the light's
-path). Every renderer uses a Henyey-Greenstein phase.
+path). Every renderer uses a Henyey-Greenstein phase. Natron Utility honours
+it too, on the CPU and the GPU, clamping it to between -0.99 and 0.99; at 0 it
+scatters alike in every direction, as before.
 
 **Emission Mode** picks what the light the volume gives off is made of: Grid,
 the default, Ramp or Blackbody.

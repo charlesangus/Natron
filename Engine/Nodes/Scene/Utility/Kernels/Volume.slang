@@ -88,6 +88,7 @@ struct Cursor
     uint emissionGrid;
     bool emits;
     bool noisy;
+    bool anisotropic;
 };
 
 // utilityVolumeShadowAt(): the light a shadow grid lets through to the local point p.
@@ -168,6 +169,7 @@ bool openCursor(uint s, float3 o, float3 d, float tMin, float tMax, float worldL
     c.emissionGrid = kNoVolumeGrid;
     c.emits = (words.z & kSourceEmits) != 0;
     c.noisy = (words.z & kSourceNoisy) != 0;
+    c.anisotropic = (words.z & kSourceAnisotropic) != 0;
 
     const float localLength = length(c.direction);
 
@@ -405,7 +407,8 @@ void marchRay(uint id, bool lit)
 
                 const LightSample sample = sampleLight(light, lightData, textureBindings, images, texels, position, float3(0.0, 0.0, 1.0), lightRandom(pixel, l, seed));
                 const bool castsShadows = (light.kind.y & kLightCastsShadows) != 0;
-                const float3 contribution = sample.weight * scatter * (castsShadows ? selfTransmittance(s, l, cursor.noisy, p, sample) : 1.0);
+                const float3 lightScatter = cursor.anisotropic ? albedo * (segment * henyeyGreenstein(dot(sample.direction, d / worldLength), sources[at + kRowDomes].w)) : scatter;
+                const float3 contribution = sample.weight * lightScatter * (castsShadows ? selfTransmittance(s, l, cursor.noisy, p, sample) : 1.0);
 
                 if (!any(contribution > float3(0.0)) || !finite3(contribution))
                     continue;

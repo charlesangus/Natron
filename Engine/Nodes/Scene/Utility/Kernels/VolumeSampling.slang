@@ -19,9 +19,20 @@ static const uint kSourceEmits = 4u;
 static const uint kSourceEmissionFollowsDensity = 8u;
 // A source whose density grid the device cannot read, kept so that the others keep their indices and light samples.
 static const uint kSourceAbsent = 16u;
+static const uint kSourceAnisotropic = 32u;
 static const uint kSourceOctavesShift = 8u;
 
 static const uint kNoVolumeGrid = 0xffffffffu;
+
+// utilityVolumeHenyeyGreenstein(): the cosine is between the direction to the light and the ray's.
+float henyeyGreenstein(float cosine, float g)
+{
+    g = clamp(g, -0.99, 0.99);
+
+    const float k = 1.0 + g * g - 2.0 * g * cosine;
+
+    return (1.0 - g * g) / (4.0 * 3.14159265358979 * k * sqrt(k));
+}
 // PNanoVDB.h's PNANOVDB_GRID_TYPE_FLOAT, a macro the import of nanovdbgrid does not carry.
 static const uint kGridTypeFloat = 1u;
 static const float kInfinity = asfloat(0x7f800000u);

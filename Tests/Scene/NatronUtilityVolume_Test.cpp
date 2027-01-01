@@ -762,6 +762,8 @@ struct VolumeLookScene {
     bool readers = true;
     bool backdrop = false;
     bool lit = false;
+    // With lit, the sun shines toward the camera instead of away from it, so the camera looks into the light.
+    bool sunFacesCamera = false;
 };
 
 // Overrides of scene-volume.usda that bind its volume to a volumeLook() and light it from the camera's side.
@@ -779,8 +781,12 @@ volumeLookOverrides(const VolumeLookScene& scene)
     if (scene.lit) {
         text += "    def DistantLight \"Sun\" {\n"
                 "        float inputs:angle = 0\n"
-                "        float inputs:intensity = 4\n"
-                "    }\n";
+                "        float inputs:intensity = 4\n";
+        if (scene.sunFacesCamera) {
+            text += "        float3 xformOp:rotateXYZ = (0, 180, 0)\n"
+                    "        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n";
+        }
+        text += "    }\n";
     }
     if (scene.bound) {
         text += "    over \"Smoke\" (\n"
@@ -1760,6 +1766,44 @@ expectEmissionLightsAnUnlitScene(const char* device)
     EXPECT_NEAR(0.25f * b[0], b[2], 1e-4f);
     EXPECT_NEAR(a[3], b[3], 1e-5f);
 }
+
+// The red scattered toward the camera by the smoke lit from the camera's side (back scattering) or from behind the
+// smoke (forward scattering), at the given anisotropy.
+GfVec4f
+anisotropicCentre(float anisotropy,
+                  bool lightBehind,
+                  const char* device)
+{
+    VolumeLookScene scene;
+
+    scene.lit = true;
+    scene.sunFacesCamera = lightBehind;
+    scene.inputs = "                float inputs:anisotropy = " + std::to_string(anisotropy) + "\n";
+
+    return renderedCentre(scene, device);
+}
+
+void
+expectAnisotropyFollowsTheLightSide(const char* device)
+{
+    for (const bool lightBehind : { false, true }) {
+        const GfVec4f forward = anisotropicCentre(0.6f, lightBehind, device);
+        const GfVec4f isotropic = anisotropicCentre(0.f, lightBehind, device);
+        const GfVec4f back = anisotropicCentre(-0.6f, lightBehind, device);
+
+        ASSERT_GT(isotropic[0], 0.001f) << "light behind " << lightBehind;
+        EXPECT_NEAR(isotropic[3], forward[3], 1e-5f);
+        EXPECT_NEAR(isotropic[3], back[3], 1e-5f);
+        if (lightBehind) {
+            // The camera looks into the light, where forward scattering peaks and back scattering is least.
+            EXPECT_GT(forward[0], 2.f * isotropic[0]);
+            EXPECT_LT(back[0], 0.5f * isotropic[0]);
+        } else {
+            EXPECT_LT(forward[0], 0.5f * isotropic[0]);
+            EXPECT_GT(back[0], 2.f * isotropic[0]);
+        }
+    }
+}
 } // anon namespace
 
 TEST(NatronUtilityVolumeTest, DoublingTheMaterialDensitySquaresTheTransmittance)
@@ -1775,6 +1819,24 @@ TEST(NatronUtilityVolumeTest, TheMaterialColourChangesTheScatteredColourOnly)
 TEST(NatronUtilityVolumeTest, EmissionLightsAnUnlitScene)
 {
     expectEmissionLightsAnUnlitScene(kUtilityDeviceCpu);
+}
+
+TEST(NatronUtilityVolumeTest, TheSignOfTheAnisotropyDecidesWhichSideOfTheLightScattersMore)
+{
+    expectAnisotropyFollowsTheLightSide(kUtilityDeviceCpu);
+}
+
+TEST(NatronUtilityVolumeScene, TheVolumeMaterialGivesItsAnisotropy)
+{
+    VolumeLookScene scene;
+
+    scene.inputs = "                float inputs:anisotropy = -0.35\n";
+
+    const std::shared_ptr<const UtilityMaterialDesc> material = syncedLook(scene);
+
+    ASSERT_TRUE(material != nullptr);
+    ASSERT_TRUE(material->volume.has_value());
+    EXPECT_FLOAT_EQ(-0.35f, material->volume->anisotropy);
 }
 
 TEST(NatronUtilityVolumeTest, AnUnboundVolumeMatchesOneBoundToTheDefaultValues)
@@ -1981,6 +2043,69 @@ TEST(NatronUtilityVolumeTest, TheSphereIsDarkerOnItsFarSideFromTheLight)
  * A ray along z through a box from -1 to 1 of extinction sigma, lit along +x by a distant light of radiance L, gathers
  * albedo L / (4 pi) exp(-sigma (1 - x)) (1 - exp(-2 sigma)), the light reaching it having crossed 1 - x of the box.
  **/
+TEST(NatronUtilityVolumeTest, HenyeyGreensteinScatteringPeaksTowardTheLightForPositiveAnisotropy)
+{
+    const float sigma = 0.7f;
+    const KernelLightRecord sun = distantLightFrom(GfVec3f(0.f, 0.f, 1.f));
+    UtilityVolumeLights lights;
+
+    lights.lights = &sun;
+    lights.count = 1;
+
+    const float pi = 3.14159265f;
+    const auto phaseOf = [pi](float cosine, float g) { return (1.f - g * g) / (4.f * pi * std::pow(1.f + g * g - 2.f * g * cosine, 1.5f)); };
+    const float anisotropies[3] = { 0.5f, -0.5f, 0.99f };
+
+    // A ray looking toward the light (light at +z, ray along +z, cosine 1) and one looking away from it.
+    MarchRays rays;
+
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(0.f, 0.f, 5.f), GfVec3f(0.f, 0.f, -1.f));
+
+    std::vector<UtilityVolumeSource> sources { boxSource(1.f, sigma) };
+    const Marched isotropic = march(sources, rays, lights);
+
+    ASSERT_TRUE(isotropic.finished);
+    for (const float g : anisotropies) {
+        sources[0].shading.anisotropy = g;
+
+        const Marched out = march(sources, rays, lights);
+
+        ASSERT_TRUE(out.finished);
+        EXPECT_NEAR(4.f * pi * phaseOf(1.f, g), out.color[0] / isotropic.color[0], 0.02f * 4.f * pi * phaseOf(1.f, g)) << "toward the light, g " << g;
+        EXPECT_NEAR(4.f * pi * phaseOf(-1.f, g), out.color[4] / isotropic.color[4], 0.02f * 4.f * pi * phaseOf(-1.f, g)) << "away from the light, g " << g;
+        EXPECT_EQ(isotropic.color[3], out.color[3]);
+    }
+    EXPECT_GT(isotropic.color[0], 0.f);
+}
+
+TEST(NatronUtilityVolumeTest, TheAnisotropyIsClampedJustShortOfOne)
+{
+    const KernelLightRecord sun = distantLightFrom(GfVec3f(0.f, 0.f, 1.f));
+    UtilityVolumeLights lights;
+
+    lights.lights = &sun;
+    lights.count = 1;
+
+    MarchRays rays;
+
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    std::vector<UtilityVolumeSource> sources { boxSource(1.f, 0.7f) };
+
+    sources[0].shading.anisotropy = 1.f;
+
+    const Marched one = march(sources, rays, lights);
+
+    sources[0].shading.anisotropy = 0.99f;
+
+    const Marched clamped = march(sources, rays, lights);
+
+    ASSERT_TRUE(one.finished);
+    EXPECT_TRUE(std::isfinite(one.color[0]));
+    EXPECT_EQ(clamped.color[0], one.color[0]);
+}
+
 TEST(NatronUtilityVolumeTest, AUniformBoxScattersWhatSingleScatteringSays)
 {
     const float sigma = 0.7f;
@@ -3173,6 +3298,30 @@ TEST(NatronUtilityVolumeTest, GpuMatchesCpuInWhatTheMaterialControlsChange)
     expectDoubledDensitySquaresTheTransmittance(kUtilityDeviceGpu);
     expectColourChangesTheScatteredColourOnly(kUtilityDeviceGpu);
     expectEmissionLightsAnUnlitScene(kUtilityDeviceGpu);
+}
+
+TEST(NatronUtilityVolumeTest, GpuScattersForwardAndBackwardByTheSignOfTheAnisotropy)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+    expectAnisotropyFollowsTheLightSide(kUtilityDeviceGpu);
+}
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuWithAnisotropy)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    VolumeLookScene scene;
+
+    scene.lit = true;
+    scene.inputs = "                float inputs:anisotropy = 0.6\n";
+    expectSameImage(renderOnBothDevices(volumeLookOverrides(scene)), "anisotropy 0.6, light behind the camera");
+    scene.sunFacesCamera = true;
+    scene.inputs = "                float inputs:anisotropy = -0.8\n";
+    expectSameImage(renderOnBothDevices(volumeLookOverrides(scene)), "anisotropy -0.8, light facing the camera");
 }
 
 // The sphere light's grid marches toward a point, the sun's along a direction.

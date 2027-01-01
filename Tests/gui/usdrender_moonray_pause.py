@@ -176,15 +176,22 @@ try:
         ok = yield ("until", lambda: viewer_up(), STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
 
+        counted = []
+
         def in_prep():
             text = overlay()
+            if COUNTER.match(text):
+                counted.append(text)
             return bool(text) and COUNTER.match(text) is None and bool(render_processes())
 
+        # A render that reaches its image unseen in Render Prep converges and clears the readout while its engine,
+        # and so its render process, lives on: the wait ends at its first counter rather than at the timeout.
         began = time.monotonic()
-        ok = yield ("until", in_prep, PREP_TIMEOUT_S)
+        ok = yield ("until", lambda: in_prep() or bool(counted), PREP_TIMEOUT_S)
+        ok = ok and not counted
         report("NOTE readout %r with render processes %r after %.1f s" % (overlay(), render_processes(), time.monotonic() - began))
-        if not ok and COUNTER.match(overlay()):
-            report("NOTE the render showed an image before the script saw it in Render Prep")
+        if counted:
+            report("NOTE the render showed %r before the script saw it in Render Prep" % (counted[0],))
         require(ok, "the readout shows a status before the first image, with a render process running (%r)" % (overlay(),))
 
         processes = render_processes()

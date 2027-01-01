@@ -1557,7 +1557,7 @@ TEST_F(USDRenderMoonRayTest, ARenderInFlightReportsTheSessionStatus)
     std::optional<HydraRender::LiveStatus> seen;
     request.aborted = [&]() {
         const std::optional<HydraRender::LiveStatus> live = HydraRender::liveStatus(&owner);
-        if (live && !live->status.empty()) {
+        if (live && (live->status != HydraRender::kLiveStatusStarting)) {
             seen = live;
         }
 
@@ -1572,6 +1572,7 @@ TEST_F(USDRenderMoonRayTest, ARenderInFlightReportsTheSessionStatus)
 
     EXPECT_FALSE(rendered);
     ASSERT_TRUE(seen.has_value()) << "no status was read while the render ran: " << error;
+    // The session's own status replaces the one shown while the engine is made, with no blank between.
     EXPECT_EQ("Connected", seen->status);
     EXPECT_NE("Shading", seen->status);
     EXPECT_EQ(-1, seen->samples);

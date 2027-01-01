@@ -635,6 +635,9 @@ public:
     std::int64_t liveRenderMemory[2] = { -1, -1 };
     bool liveRenderPaused[2] = { false, false };
     NodeWPtr liveRenderSource[2];
+    // Main thread only: whether each texture's status is of a render that has shown no counted or final image yet,
+    // which the gaps between its requests must not blank.
+    bool liveRenderAwaitingImage[2] = { false, false };
     QTimer* liveRenderStatusTimer = nullptr;
     mutable QMutex adaptiveDraftMutex;
     AdaptiveDraft adaptiveDraft;

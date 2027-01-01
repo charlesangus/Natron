@@ -693,13 +693,15 @@ std::map<const void*, LiveEntry> gLiveStatus;
 // Holds owner's live status for as long as it lives, the render's.
 class LiveStatusScope {
 public:
-    explicit LiveStatusScope(const void* owner)
+    LiveStatusScope(const void* owner,
+                    const std::string& initialStatus)
         : _owner(owner)
     {
         const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
         LiveEntry& entry = gLiveStatus[_owner];
         if (entry.renders++ == 0) {
             entry.status = HydraRender::LiveStatus();
+            entry.status.status = initialStatus;
         }
     }
 
@@ -3952,7 +3954,6 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     if (_gl && !ensureContext(error)) {
         return nullptr;
     }
-    LiveStatusScope live(request.owner);
     const int width = request.width;
     const int height = request.height;
     const CameraUtilFraming framing = HydraRender::framing(request);
@@ -3960,6 +3961,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
 
     EngineEntry& entry = _engines[request.owner];
     _engineCount = _engines.size();
+    // Shown through the reaper's wait and the engine's making, before the delegate says anything. A kept engine's
+    // last status stands until this request settles its own, so a pass that follows another never reads Starting.
+    LiveStatusScope live(request.owner, (entry.engine && !entry.trace.status.empty()) ? entry.trace.status : std::string(HydraRender::kLiveStatusStarting));
     const bool rendererChanged = (entry.renderer != renderer);
     if (rendererChanged) {
         RenderDelegates::Delegate delegate;
@@ -4237,6 +4241,13 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     // A held request cancelled before its first pass must leave the status for the one that holds it next.
     entry.trace.status = continuedStatus;
     entry.trace.freshEngine = freshEngine;
+    // A pass whose stats carry no annotation yet must not blank the status shown before it.
+    std::string shownStatus = continuedStatus.empty() ? std::string(HydraRender::kLiveStatusStarting) : continuedStatus;
+    {
+        HydraRender::LiveStatus status;
+        status.status = shownStatus;
+        live.publish(status);
+    }
     entry.moonRayProbe = MoonRayProbe();
     if (utilityProfile::probeEnabled() && MoonRayAovs::isMoonRay(renderer)) {
         entry.moonRayProbe.pending = true;
@@ -4557,7 +4568,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
                 {
                     HydraRender::LiveStatus status;
-                    status.status = entry.trace.status;
+                    if (!entry.trace.status.empty() || (samples >= 0)) {
+                        shownStatus = entry.trace.status;
+                    }
+                    status.status = shownStatus;
                     status.memoryBytes = rendererMemoryOf(renderer, stats);
                     status.samples = samples;
                     status.targetSamples = targetSamples;

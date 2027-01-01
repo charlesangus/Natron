@@ -8004,6 +8004,9 @@ ViewerInstance::ViewerInstancePrivate::showRefinementOverlay(const UpdateViewerP
     }
     refinementCounterShown[index] = bool(source);
     refinementCounterSource[index] = source ? source->getNode() : NodePtr();
+    if (source || !params.refining) {
+        liveRenderAwaitingImage[index] = false;
+    }
     viewer->setRefinementOverlay(index, samples, targetSamples, paused);
 }
 
@@ -8038,11 +8041,23 @@ ViewerInstance::ViewerInstancePrivate::pollLiveRenderStatus()
                 status = live->status;
                 memory = live->memoryBytes;
                 sourceNode = source->getNode();
-            } else if (paused && lastSource && (source->getNode() == lastSource)) {
-                // The viewer's Pause ends the request it holds, and that request's status with it: a render held
-                // before its first frame shows where it stopped.
+                if (live->samples >= 0) {
+                    liveRenderAwaitingImage[i] = false;
+                } else if (!status.empty()) {
+                    liveRenderAwaitingImage[i] = true;
+                }
+            }
+            const bool sameSource = render && lastSource && (source->getNode() == lastSource);
+            if (status.empty() && sameSource && render->viewerRendersCancelled() && (liveRenderAwaitingImage[i] || !liveRenderStatus[i].empty())) {
+                liveRenderAwaitingImage[i] = false;
+                status = QCoreApplication::translate("ViewerInstance", "Cancelled").toStdString();
+            } else if (status.empty() && sameSource && (liveRenderAwaitingImage[i] || paused)) {
+                // One request ends before the next begins, and the viewer's Pause ends the request it holds: until
+                // the render shows an image, the status stays where the last request left it.
                 status = liveRenderStatus[i];
-                memory = liveRenderMemory[i];
+                if (memory < 0) {
+                    memory = liveRenderMemory[i];
+                }
             }
         }
         if (!sourceNode) {

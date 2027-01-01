@@ -505,6 +505,9 @@ struct LiveStatus {
     int targetSamples = -1;
 };
 
+// The status of a render from its start until its delegate gives one, engine creation included.
+inline constexpr char kLiveStatusStarting[] = "Starting";
+
 /**
  * @brief What owner's render in flight last reported, from any thread; none once every render of
  * owner's has returned, and before the first has begun.

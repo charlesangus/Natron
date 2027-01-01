@@ -26339,8 +26339,11 @@ SceneViewport::paintOverlay(QPainter& painter)
         if (property("natronSceneRefineReadout").toString() != refineReadout) {
             setProperty("natronSceneRefineReadout", refineReadout);
         }
-        if (refine.active) {
+        // A cancel drops the engine, which ends the render's active state; the cancel still shows until an edit.
+        if (refine.active || refine.cancelled) {
             hud += tr(" | %1").arg(refineReadout);
+        }
+        if (refine.active) {
             if (refine.headlightAsked && !refine.headlight) {
                 hud += tr(" | no headlight: scene lights");
             }

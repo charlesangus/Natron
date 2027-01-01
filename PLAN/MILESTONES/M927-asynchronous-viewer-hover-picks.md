@@ -19,12 +19,12 @@ Acceptance sketch:
 
 ## Phase 927.1: Prepared pick requests
 
-- [ ] M927.P1.T1 — Split `SceneViewportRenderer::pick` into a main-thread prepare and a render-thread pick of the snapshot
+- [x] M927.P1.T1 — Split `SceneViewportRenderer::pick` into a main-thread prepare and a render-thread pick of the snapshot
   - files: `Gui/SceneViewport.cpp` (`SceneViewportRenderer::pick` ~:11836, `computeFrustum` ~:3102, `renderParams` ~:3201, `pickVolume`/`pickBox`/`pickBudgetBox` ~:7274-7500, `currentGuides` ~:2752), `Gui/SceneViewport.h`, `Tests/SceneViewport_Test.cpp`
   - approach: add a `ScenePickRequest` struct holding x, y, w, h, the frustum, `renderParams()`, `showGuides`, `lookThrough` and the guides the pick tests against. Fill it in `preparePick(x, y, w, h, ScenePickRequest*)` on the main thread, under a try-shared `stageMutex` lock as M679's `preparePickWarm` does, and return false (busy) when the lock is not free. Add `pickPrepared(const ScenePickRequest&, bool* busy)`, which runs on the render thread and reads only the request plus state the render thread owns (drawn box lists, the progressive frame, the engine). Its locking and `StormGLSection` handling match today's `pick`. The guides are either a copy or a `shared_ptr<const vector>`, whichever keeps `currentGuides()`'s lazy cache single-writer. Keep `pick(x, y, w, h, busy)` as prepare plus `pickPrepared`, so existing callers and tests are unchanged. `pickPrimAt` (~:22649) calls prepare, then `runWithEngineContext(pickPrepared)`. The Storm and progressive branches both take the request.
   - verify: gtest `SceneViewportStorm.*Pick*` still passes. A new `SceneViewportStorm.APreparedPickKeepsTheViewItWasPreparedFor` prepares at a pixel over /World/Box, calls `setFreeCamera` to move the camera off it, and `pickPrepared` still returns /World/Box.
   - size: L
-- [ ] M927.P1.T2 — The same prepare/pick split for `pickComponents`
+- [x] M927.P1.T2 — The same prepare/pick split for `pickComponents`
   - files: `Gui/SceneViewport.cpp` (`SceneViewportRenderer::pickComponents` ~:12201), `Gui/SceneViewport.h`, `Tests/SceneViewport_Test.cpp`
   - approach: reuse `ScenePickRequest` with a rect, the component type and the nearest flag. `pickComponents(...)` stays as a wrapper. `pickComponentsAt` (~:23322) and `pickComponentsIn` (~:23387) prepare on the main thread, then run the prepared pick through `runWithEngineContext`.
   - verify: gtest `SceneViewportStorm.*Component*` and `SceneEditGeoTargetTest.*` pass. A new `SceneViewportStorm.APreparedComponentPickKeepsItsView` works like P1.T1's test.
@@ -73,3 +73,4 @@ Acceptance sketch:
 - 2026-12-16 — (user) Asynchronous hover picks are their own milestone, separate from M363 - Geometry Display Extras.
 - 2026-12-31 — (user) Start now despite the overlap with M679 - Viewer Budget Orbit Performance in the pick path (`pickMustWait`, `SceneViewportRenderer::pick`, `Gui/SceneHover.h`): whichever of the two finishes second rebases and resolves the conflicts.
 - 2026-12-31 — Points-mode component hover (`pointsProjectedIn`, main thread, no render pass) and the no-render-thread fallback stay synchronous: neither waits on a render thread.
+- 2026-12-31 — Phase 927.1 landed as 0fec1c6dec on milestone/m927-asynchronous-viewer-hover-picks (uncompiled; first compile in gate 1). No existing test matched `SceneViewportStorm.*Component*`; the new `APreparedComponentPickKeepsItsView` is the direct coverage.

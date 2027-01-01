@@ -48,6 +48,7 @@
 
 #include "Engine/AppManager.h" // for AppManager::createKnob
 #include "Engine/EngineFwd.h"
+#include "Engine/KnobItemOwner.h"
 #include "Engine/KnobLinkGroup.h"
 #include "Engine/OverlaySupport.h"
 #include "Engine/Variant.h"
@@ -61,6 +62,24 @@
 NATRON_NAMESPACE_ENTER
 
 class ContentHasher;
+
+/**
+ * @brief Why KnobHolder::onReadDependenciesChanged() is called.
+ **/
+enum KnobReadDependencyChangeEnum {
+    // A node holding a target, or a group enclosing one, has a new script name, or the item holding
+    // a target has a new item path.
+    eKnobReadDependencyRenamed = 0,
+
+    // A target was deleted, or its node or item was. The dimension no longer depends on it.
+    eKnobReadDependencyDeleted,
+
+    // The deletion of a target's node or item was undone. The dimension depends on it again.
+    eKnobReadDependencyRestored,
+
+    // Targets named by saved or pasted values may resolve now, or resolve differently.
+    eKnobReadDependencyRefreshed
+};
 
 /**
  * @brief KnobI is deliberately not a QObject: knobs are created in large
@@ -289,6 +308,11 @@ public:
         Q_EMIT driverChanged(dimension);
     }
 
+    void s_valueOverrideChanged(int dimension)
+    {
+        Q_EMIT valueOverrideChanged(dimension);
+    }
+
 public Q_SLOTS:
 
     /**
@@ -401,6 +425,10 @@ Q_SIGNALS:
 
     /// Emitted when a driver is set on or removed from the dimension (see KnobHelper::setDriver()).
     void driverChanged(int dimension);
+
+    /// Emitted when a value override is set on, replaced on or removed from the dimension (see
+    /// KnobHelper::setValueOverride()).
+    void valueOverrideChanged(int dimension);
 };
 
 struct KnobChange
@@ -809,16 +837,33 @@ public:
         setExpressionInternal(dimension, expression, hasRetVariable, false, false);
     }
 
+    /**
+     * @brief A user's expression (reason eValueChangedReasonUserEdited or
+     * eValueChangedReasonNatronGuiEdited) is refused on a dimension a value override gives,
+     * see refusesDrivenEdit(); any other is stored.
+     **/
     void setExpression(int dimension,
                        const std::string& expression,
                        bool hasRetVariable,
-                       bool failIfInvalid)
+                       bool failIfInvalid,
+                       Natron::ValueChangedReasonEnum reason = Natron::eValueChangedReasonNatronInternalEdited)
     {
         if (isWriteRefusedByIsolatedJob(this)) {
             return;
         }
+        if (refusesDrivenEdit(dimension, reason)) {
+            return;
+        }
         setExpressionInternal(dimension, expression, hasRetVariable, true, failIfInvalid);
     }
+
+    /**
+     * @brief True when reason is a user's edit (eValueChangedReasonUserEdited,
+     * eValueChangedReasonNatronGuiEdited, or a plug-in's write while its overlay is dragged) of
+     * dimension, or of any dimension for -1, while a value override gives it: the holder is told
+     * through KnobHolder::onDrivenEditRefused() and the caller changes nothing. Main thread.
+     **/
+    virtual bool refusesDrivenEdit(int dimension, Natron::ValueChangedReasonEnum reason) = 0;
 
     /**
      * @brief Tries to re-apply invalid expressions, returns true if they are all valid
@@ -1830,14 +1875,24 @@ public:
     };
     typedef std::vector<Read> Reads;
 
+    /// The curve nodes whose sets the expression read through curveNet(), each once.
+    typedef std::vector<NodeWPtr> CurveReads;
+
     ExpressionReadRecorder(const KnobI* evaluating, int evaluatingDimension, ViewIdx evaluatingView);
     ~ExpressionReadRecorder();
 
     static void record(KnobI* knob, int dimension, ViewSpec view);
 
+    static void recordCurveRead(const NodePtr& source);
+
     const Reads& getReads() const
     {
         return _reads;
+    }
+
+    const CurveReads& getCurveReads() const
+    {
+        return _curveReads;
     }
 
 private:
@@ -1849,6 +1904,7 @@ private:
     int _evaluatingDimension;
     int _evaluatingView;
     Reads _reads;
+    CurveReads _curveReads;
 };
 
 ///Skins the API of KnobI by implementing most of the functions in a non templated manner.
@@ -2096,6 +2152,22 @@ public:
     virtual bool getExpressionDependencies(int dimension, std::list<std::pair<KnobIWPtr, int> >& dependencies) const OVERRIDE FINAL;
     virtual void addMetadataDependency(int dimension, const NodePtr& node) OVERRIDE FINAL;
     virtual void getMetadataDependencies(int dimension, std::list<NodePtr>* nodes) const OVERRIDE FINAL;
+
+    /**
+     * @brief Makes the expression of dimension read the set of the curve node source through
+     * curveNet(): its content hash then folds the pin of source (CurveNetReadPins), which is kept
+     * cooking, and each set published for it refreshes the dimension. A read closing a cycle is
+     * refused instead, the expression then failing with why: one from a knob inside the network
+     * source is in, one of a network that drives dimension, or one of a node whose hash depends on
+     * dimension. Dropped with the expression. Main thread.
+     **/
+    void addCurveNetRead(int dimension, const NodePtr& source);
+
+    /**
+     * @brief The curve nodes the expression of dimension reads through curveNet(), as
+     * addCurveNetRead() registered them.
+     **/
+    void getCurveNetReads(int dimension, std::list<NodePtr>* sources) const;
 
     /**
      * @brief Appends to sources, each once, the other nodes whose hashes the content hash of
@@ -2381,6 +2453,51 @@ public:
     bool hasAnimatedDriver() const;
 
     /**
+     * @brief Whether this knob's dimensions take a value override (see KnobValueOverride): those
+     * of Int, Double and Bool knobs.
+     **/
+    bool canHaveValueOverride() const;
+
+    /**
+     * @brief Makes valueOverride give dimension's value at every time, or removes it with a null one.
+     * Keys, expression, driver, link and static value are left as they are and are never written;
+     * nothing of the override is saved. Returns false, changing nothing, for a dimension out of
+     * range or a knob that cannot have one. Main thread.
+     **/
+    bool setValueOverride(int dimension, const KnobValueOverridePtr& valueOverride);
+
+    /**
+     * @brief The override of dimension, null without one. MT-safe.
+     **/
+    KnobValueOverridePtr getValueOverride(int dimension) const;
+    bool hasValueOverrides() const;
+
+    /**
+     * @brief Whether the value of dimension, or of any with -1, depends on the frame, which a
+     * frame change must then refresh in the interface: true for an override that varies over time
+     * and, without an override, for keys or an expression. Keyed drivers are left to
+     * hasAnimatedDriver(). MT-safe.
+     **/
+    bool refreshesOnTimeChange(int dimension = -1) const;
+
+    virtual bool refusesDrivenEdit(int dimension, Natron::ValueChangedReasonEnum reason) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+protected:
+    /**
+     * @brief For a user's edit (as refusesDrivenEdit() tells them) of a dimension an additive
+     * override drives: the override's value at time, which the edit takes off what was typed so
+     * that the composed value shows it. False for any other edit or dimension.
+     **/
+    bool getAdditiveEditOffset(int dimension, Natron::ValueChangedReasonEnum reason, double time, double* offset) const;
+
+public:
+    /**
+     * @brief What a refused edit of dimension tells the user: the knob, the node driving it, and
+     * where to edit it instead.
+     **/
+    std::string getDrivenEditMessage(int dimension) const;
+
+    /**
      * @brief The variables the drivers of every dimension read. MT-safe.
      **/
     RenderContextReadSet getDriverReadSet() const;
@@ -2460,15 +2577,83 @@ public:
      * then moves this knob's content hash and reaches it as a listener. Replaces what the
      * previous source registered; an empty source registers nothing. While the dimension has an
      * expression, its dependencies are the expression's and the source only waits for it to be
-     * cleared. Setting the source it already has does nothing. Main thread only; never throws.
+     * cleared. Setting the source it already has does nothing. A source that is not empty
+     * replaces the targets of setReadDependencies(). Main thread only; never throws.
      **/
     void setReadDependencyExpression(int dimension, const std::string& source);
 
     /**
+     * @brief Has dimension depend on targets, each a knob and one of its dimensions or -1 for all
+     * of them, as setReadDependencyExpression() does for what a source reads, but without Python.
+     * For a holder that reads other knobs named by a value of this one: an edit of a target then
+     * moves this knob's content hash and reaches it as a listener.
+     *
+     * Threading: main thread only, as are the holder's calls below. The hash that results may be
+     * read from any thread. Never throws.
+     *
+     * Ownership: targets are held weakly, so depending on a knob keeps neither it nor its node
+     * alive. The list belongs to this knob and goes with it. It is not saved: the holder saves the
+     * names it resolved the targets from.
+     *
+     * Replacement: targets replace the previous ones, and the source of
+     * setReadDependencyExpression(), which in turn replaces them. An empty list depends on nothing
+     * but still has the holder told of a refresh. Setting the same list again does nothing. Null
+     * knobs, dimensions a knob does not have, repeats, and the dimension itself are left out. While
+     * the dimension has an expression, the list only waits for it to be cleared.
+     *
+     * Changes to the targets reach KnobHolder::onReadDependenciesChanged() of this knob's holder:
+     * - The deletion of a target, or of its node or a group enclosing it, takes it out of the
+     *   dependencies. Undoing the deletion of the node puts it back in its place, so the hash is
+     *   what it was. A deleted parameter does not come back: undoing that creates another knob,
+     *   which nothing announces.
+     * - A new script name of a target's node, or of a group enclosing it, leaves the dependencies
+     *   and the hash alone. A new script name of the target itself is not announced.
+     * - Nodes do not move between groups: moving one creates a copy and deletes the original, which
+     *   is announced as a deletion. The holder resolves the copy itself.
+     * - After a load, a paste or an applied preset, restoring this knob calls
+     *   refreshReadDependencies(), which announces a refresh once every node exists. The holder
+     *   resolves its names and calls this again.
+     *
+     * A target may be in any group, or a parameter of the project.
+     *
+     * A cycle of reads is not refused: hashing closes it with a fixed marker and a change visits
+     * each knob once, so neither recurses without end. The holder must refuse one it cannot
+     * evaluate. The exception is a target reading the metadata of a node whose hash depends on this
+     * dimension: it is left out silently, as the hash of that node could not be computed.
+     **/
+    void setReadDependencies(int dimension, const std::vector<std::pair<KnobIPtr, int>>& targets);
+
+    /**
      * @brief Registers the read dependencies of every dimension's setReadDependencyExpression()
-     * source again, for the knobs and nodes that exist now (once a project is loaded).
+     * source or setReadDependencies() targets again, for the knobs and nodes that exist now (once a
+     * project is loaded). The holder is told of the refresh of each dimension with targets. Main
+     * thread only.
      **/
     void refreshReadDependencies();
+
+    /**
+     * @brief Calls refreshReadDependencies() on every knob of nodes and, with withDescendants, of
+     * every node inside the groups among them. A restore that creates a group restores, and
+     * refreshes, the nodes inside it while the group is created, before the nodes restored after
+     * the group exist; a load, a paste or an applied preset calls this once all of them do. Main
+     * thread only.
+     **/
+    static void refreshReadDependencies(const NodesList& nodes, bool withDescendants);
+
+    /**
+     * @brief For a paste or a duplicate: gives the holder of every node of pasted, and of every node
+     * inside the groups among them, KnobHolder::onNodesPasted() with oldNewScriptNames, the script
+     * name each pasted node was copied with mapped to the one it was given, then calls
+     * refreshReadDependencies(pasted, true). Main thread only.
+     **/
+    static void refreshPastedReadDependencies(const NodesList& pasted, const std::map<std::string, std::string>& oldNewScriptNames);
+
+    /**
+     * @brief Tells the holder of each dimension with a target of setReadDependencies() in node, or
+     * in a group node encloses, that the fully qualified script name of node went from oldName to
+     * newName. Main thread only.
+     **/
+    void notifyReadTargetsRenamed(const Node& node, const std::string& oldName, const std::string& newName);
 
     /**
      * @brief Has every invalidateContentHash() of this knob also move generation, for an owner
@@ -2476,6 +2661,17 @@ public:
      * the knob is shared.
      **/
     void setContentGenerationObserver(const std::shared_ptr<std::atomic<U64>>& generation);
+
+    /**
+     * @brief Makes owner the item of a knob that has no holder of its own, as a roto item's knobs.
+     **/
+    void setItemOwner(const std::weak_ptr<KnobItemOwner>& owner);
+
+    /**
+     * @brief The item knob belongs to: the one set with setItemOwner(), or its holder if that is
+     * an item. Null for a knob of a node or of the project.
+     **/
+    static std::shared_ptr<KnobItemOwner> getItemOwner(const KnobI* knob);
 
 protected:
     /**
@@ -2553,6 +2749,7 @@ private:
 
     U64 getOwnDimensionContentHash(int dimension) const;
     U64 getDimensionContentHashRecursive(int dimension, ContentHashPass& pass) const;
+    U64 getDimensionContentHashBelowOverride(int dimension, ContentHashPass& pass) const;
 
     void setLinkGroupInternal(int dimension, const KnobLinkGroupPtr& group);
     bool linkDimensionTo(int dimension, const KnobIPtr& other, int otherDimension);
@@ -2625,6 +2822,11 @@ protected:
      * queued to the main thread, and dropped there if the expression has changed since.
      **/
     void registerExpressionReads(int dimension, const ExpressionReadRecorder::Reads& reads, bool deferred);
+
+    /**
+     * @brief registerExpressionReads() for what recorder recorded, its curveNet() reads included.
+     **/
+    void registerExpressionReads(int dimension, const ExpressionReadRecorder& recorder, bool deferred);
 
 public:
 
@@ -2850,9 +3052,27 @@ private:
     // reads that variable too.
     void unregisterDriverRFVListener(int dimension, const std::string& name);
 
-    // Re-registers the dependencies of the dimension's read dependency source, if it has one and
-    // no expression.
+    // Re-registers the dependencies of the dimension's read dependency source or targets, if it has
+    // either and no expression.
     void registerReadDependencies(int dimension);
+
+    // Whether setReadDependencies() manages the dimension, even with no target.
+    bool hasReadTargets(int dimension) const;
+
+    // The part of registerReadDependencies() for the targets of setReadDependencies().
+    void registerReadTargets(int dimension);
+
+    // Drops every dependency of a dimension with targets and no expression, and registers those
+    // that hold now.
+    void reregisterReadTargets(int dimension);
+
+    // Follows the deletion of the node of a target, or its undoing.
+    void onReadTargetNodeChanged(int dimension);
+
+    // Forgets target, which is being deleted. Returns whether the dimension depended on it.
+    bool dropReadTarget(int dimension, const KnobI* target);
+
+    void notifyReadDependenciesChanged(int dimension, KnobReadDependencyChangeEnum change, const std::string& oldName, const std::string& newName);
 
     // Recomputes getRFVReadSet() and swaps the context read source holding it.
     void refreshRFVReads();
@@ -3321,6 +3541,26 @@ private:
     bool getValueFromExpression(double time, ViewIdx view, int dimension, bool clamp, T* ret);
 
     bool getValueFromDriver(double time, ViewIdx view, int dimension, bool clamp, T* ret) const;
+
+    // An additive override adds to what getValue() would read without it when atCurrentTime is
+    // true, and to what getValueAtTime() would read otherwise: the two read different static values.
+    bool getValueFromOverride(double time, ViewSpec view, int dimension, bool clamp, bool atCurrentTime, bool byPassMaster, T* ret);
+
+public:
+    // getValue() and getValueAtTime() without the value override.
+    T getValueBelowOverride(int dimension, ViewSpec view, bool clamp);
+    T getValueAtTimeBelowOverride(double time, int dimension, ViewSpec view, bool clamp, bool byPassMaster);
+
+    /**
+     * @brief What to set at the current time, with reason, for setValue() to store what setting
+     * typed at editTime with reason stored. An undo replays a value composed at the time of the
+     * edit, which an additive override may offset differently at the time of the undo.
+     **/
+    T replayedEditValue(const T& typed, double editTime, int dimension, Natron::ValueChangedReasonEnum reason) const;
+
+private:
+    // What an edit of typed at time stores: typed itself, or typed less an additive offset.
+    T storedValueOfEdit(const T& typed, double time, int dimension, Natron::ValueChangedReasonEnum reason) const;
 
     bool getValueFromExpression_pod(double time, ViewIdx view, int dimension, bool clamp, double* ret);
 
@@ -3794,6 +4034,13 @@ public:
 
     virtual bool isDoingInteractAction() const { return false; }
 
+    /**
+     * @brief Told that a user's edit of a dimension of knob was refused because a value override
+     * gives it (see KnobI::refusesDrivenEdit()). Shows KnobHelper::getDrivenEditMessage() in the
+     * status bar. Main thread.
+     **/
+    virtual void onDrivenEditRefused(KnobI* knob, int dimension);
+
     bool isEvaluationBlocked() const;
 
     void appendValueChange(const KnobIPtr& knob,
@@ -4042,6 +4289,40 @@ public:
                               int /*dimension*/,
                               bool /*isSlave*/,
                               bool /*isExpression*/)
+    {
+    }
+
+    /**
+     * @brief Called on the main thread when something happened to the knobs that dimension of
+     * reader, a knob of this holder, was given with KnobHelper::setReadDependencies(). Its
+     * dependencies and hash are up to date by then. Called once per dimension and change, however
+     * many targets it affects, and not while the project closes.
+     *
+     * oldName and newName are only set for a rename: the fully qualified script names, before and
+     * after, of the node that holds the target or of a group around it.
+     *
+     * The holder may set values and call setReadDependencies() from here, except that on a
+     * deletion it must not leave out the deleted targets: they are kept to be restored. A deleted
+     * parameter can still be found by name during the call. The holder's own node may be deleted
+     * too, when it went with the target.
+     **/
+    virtual void onReadDependenciesChanged(const KnobIPtr& /*reader*/,
+                                           int /*dimension*/,
+                                           KnobReadDependencyChangeEnum /*change*/,
+                                           const std::string& /*oldName*/,
+                                           const std::string& /*newName*/)
+    {
+    }
+
+    /**
+     * @brief Called on the main thread once a paste or a duplicate made all of pasted, this
+     * holder's node among them, and restored their expressions and links. oldNewScriptNames maps
+     * the script name each pasted node was copied with to the one it was given; the nodes inside a
+     * pasted group are only in it when they were given another name. A holder naming nodes in plain
+     * text may rewrite a name to the pasted copy's, as the expressions were.
+     **/
+    virtual void onNodesPasted(const std::map<std::string, std::string>& /*oldNewScriptNames*/,
+                               const NodesList& /*pasted*/)
     {
     }
 

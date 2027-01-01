@@ -1112,6 +1112,9 @@ ViewerTab::connectToInput(int inputNb,
         return;
     }
     node->setActiveInputAndRefresh(inputNb, isASide);
+    if (graph) {
+        graph->syncViewedShaderLayer(nodeGui, inputNb);
+    }
 }
 
 void
@@ -1203,7 +1206,11 @@ ViewerTab::onClipPreferencesChanged()
     for (int i = 0; i < 2; ++i) {
         EffectInstancePtr input;
         if (activeInputs[i] != -1) {
-            input = _imp->viewerNode->getInput(activeInputs[i]);
+            // A shader node's own metadata is the project's; the swatch rendered in its place has the format shown.
+            input = _imp->viewerNode->getShaderViewOfInput(activeInputs[i]);
+            if (!input) {
+                input = _imp->viewerNode->getInput(activeInputs[i]);
+            }
         }
         NodeMetadataConstPtr metadata;
         if (input) {

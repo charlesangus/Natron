@@ -405,6 +405,12 @@ public:
 
     void setDashed(bool dashed);
 
+    /**
+     * @brief Moves the line sideways, keeping it parallel to the run between the two nodes'
+     * centres, by @p slot line spacings along that run's normal. 0 draws it on the run.
+     **/
+    void setParallelOffset(double slot);
+
     QRectF boundingRect() const OVERRIDE WARN_UNUSED_RETURN;
 
 public Q_SLOTS:
@@ -424,6 +430,7 @@ private:
     int _lineWidth;
     bool _undirected;
     bool _dashed;
+    double _parallelSlot;
 };
 
 NATRON_NAMESPACE_EXIT

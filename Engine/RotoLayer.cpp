@@ -261,6 +261,7 @@ RotoLayer::addItem(const RotoItemPtr & item,
     // The children are hashed in order.
     invalidateContentHash();
     getContext()->onStructureChanged();
+    getContext()->onItemsChanged();
 }
 
 void
@@ -299,6 +300,7 @@ RotoLayer::insertItem(const RotoItemPtr & item,
     invalidateContentHash();
     getContext()->declareItemAsPythonField(item);
     getContext()->onStructureChanged();
+    getContext()->onItemsChanged();
 }
 
 void
@@ -325,6 +327,7 @@ RotoLayer::removeItem(const RotoItemPtr& item)
         isStroke->disconnectNodes();
     }
     getContext()->onStructureChanged();
+    getContext()->onItemsChanged();
 }
 
 int

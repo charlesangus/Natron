@@ -170,11 +170,11 @@ void
 KernelCodeDialog::refresh()
 {
     const NodePtr node = _graphNode.lock();
-    const GeoKernelGraph* graph = node ? dynamic_cast<const GeoKernelGraph*>(node->getEffectInstance().get()) : nullptr;
+    const KernelCodeSource* graph = node ? dynamic_cast<const KernelCodeSource*>(node->getEffectInstance().get()) : nullptr;
     if (!graph) {
         return;
     }
-    const GeoKernelGraph::CodeSnapshot snapshot = graph->getCodeSnapshot();
+    const KernelCodeSource::CodeSnapshot snapshot = graph->getCodeSnapshot();
     const QString code = QString::fromStdString(snapshot.source);
     if (code != _shownCode) {
         const int scroll = _edit->verticalScrollBar()->value();

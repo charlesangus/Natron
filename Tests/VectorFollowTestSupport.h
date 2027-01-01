@@ -27,23 +27,38 @@
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <cmath>
+#include <functional>
 #include <list>
 #include <mutex>
+#include <set>
 #include <string>
+#include <vector>
+
+#include <QCoreApplication>
+#include <QThread>
 
 #include "Tests/Flow/FlowTestPlate.h"
 #include "Tests/MultiTimeTestEffect.h"
 
+#include "Engine/Bezier.h"
+#include "Engine/BezierCP.h"
+#include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
+#include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKeyed.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
+#include "Engine/RotoDrawableItem.h"
+#include "Engine/VectorFollowLayer.h"
 #include "Engine/ViewIdx.h"
 
 #define kTestPluginIDFollowTexture "test.natron.built-in.VectorFollowTexture"
@@ -484,6 +499,178 @@ registerFollowTextureOnce()
         MultiTimeTest::registerPlugin<FollowVectorsEffect>();
         MultiTimeTest::registerPlugin<FollowZoomVectorsEffect>();
     });
+}
+
+// A follow layer reaches its item once the layer network has cooked, on the main thread's event loop.
+inline bool
+pumpUntil(const std::function<bool()>& done)
+{
+    const std::chrono::steady_clock::time_point limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > limit) {
+            return false;
+        }
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+
+    return true;
+}
+
+inline void
+pumpPosted()
+{
+    for (int i = 0; i < 20; ++i) {
+        QCoreApplication::processEvents();
+    }
+}
+
+inline CurveNetKeyed*
+followLayerOf(const RotoDrawableItemPtr& item)
+{
+    const NodePtr node = VectorFollowLayer::layerOf(item);
+
+    return node ? dynamic_cast<CurveNetKeyed*>(node->getEffectInstance().get()) : nullptr;
+}
+
+inline KnobDoublePtr
+followLayerCurve(const RotoDrawableItemPtr& item,
+                 const std::string& name)
+{
+    CurveNetKeyed* const keyed = followLayerOf(item);
+
+    return keyed ? keyed->getCurveKnob(name) : KnobDoublePtr();
+}
+
+inline std::set<double>
+followLayerKeyTimes(const KnobDoublePtr& knob)
+{
+    std::set<double> times;
+    const CurvePtr curve = knob ? knob->getCurve(ViewIdx(0), 0) : CurvePtr();
+    if (curve) {
+        for (const KeyFrame& key : curve->getKeyFrames_mt_safe()) {
+            times.insert(key.getTime());
+        }
+    }
+
+    return times;
+}
+
+// The frames any curve of the item's follow layer is keyed at.
+inline std::set<double>
+followLayerKeyTimes(const RotoDrawableItemPtr& item)
+{
+    std::set<double> times;
+    CurveNetKeyed* const keyed = followLayerOf(item);
+    if (keyed) {
+        for (const std::string& name : keyed->getCurveNames()) {
+            const std::set<double> curveTimes = followLayerKeyTimes(keyed->getCurveKnob(name));
+            times.insert(curveTimes.begin(), curveTimes.end());
+        }
+    }
+
+    return times;
+}
+
+// The shape's own keyframes and its follow layer's: the frames a follow keyed.
+inline std::set<double>
+followedKeyTimes(const BezierPtr& bezier)
+{
+    std::set<double> times = followLayerKeyTimes(bezier);
+    std::set<double> own;
+    bezier->getKeyframeTimes(&own);
+    times.insert(own.begin(), own.end());
+
+    return times;
+}
+
+inline double
+additiveValueAt(const KnobValueOverridePtr& driver,
+                double time)
+{
+    double value = 0.;
+    if (!driver || !driver->isAdditive() || !driver->valueAt(time, &value)) {
+        return 0.;
+    }
+
+    return value;
+}
+
+// Whether the item shows at the time its own keys plus what its follow layer holds now.
+inline bool
+followLayerShownAt(const RotoDrawableItemPtr& item,
+                   double time)
+{
+    const VectorFollowLayerOffsets offsets = VectorFollowLayer::offsetsAt(item, time);
+    const auto near = [](double a, double b) { return std::abs(a - b) <= 1e-9; };
+    if (const BezierPtr bezier = std::dynamic_pointer_cast<Bezier>(item)) {
+        for (int i = 0; i < bezier->getControlPointsCount(); ++i) {
+            const BezierCPPtr cp = bezier->getControlPointAtIndex(i);
+            const BezierCPPtr fp = bezier->getFeatherPointAtIndex(i);
+            const bool ownFeather = bool(followLayerCurve(item, VectorFollowLayer::pointCurveName(item->getScriptName(), i, true, 0)));
+            const std::pair<double, double>& point = offsets.points[(std::size_t)i];
+            const std::pair<double, double>& feather = ownFeather ? offsets.feathers[(std::size_t)i] : point;
+            for (int c = 0; c < 2; ++c) {
+                if (cp && !near(additiveValueAt(cp->getPositionOverride(false, c), time), (c == 0) ? point.first : point.second)) {
+                    return false;
+                }
+                if (fp) {
+                    KnobValueOverridePtr driver = fp->getPositionOverride(false, c);
+                    if (!driver && cp) {
+                        driver = cp->getPositionOverride(false, c);
+                    }
+                    if (!near(additiveValueAt(driver, time), (c == 0) ? feather.first : feather.second)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    const KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(item->getKnobByName("translate"));
+    if (translate) {
+        if (!near(additiveValueAt(translate->getValueOverride(0), time), offsets.translateX) || !near(additiveValueAt(translate->getValueOverride(1), time), offsets.translateY)) {
+            return false;
+        }
+    }
+    const KnobDoublePtr extra = std::dynamic_pointer_cast<KnobDouble>(item->getKnobByName("extraMatrix"));
+    if (extra) {
+        for (int d = 0; d < extra->getDimension(); ++d) {
+            const KnobValueOverridePtr driver = extra->getValueOverride(d);
+            double value = 0.;
+            const bool driven = driver && !driver->isAdditive() && driver->valueAt(time, &value);
+            if (offsets.hasMatrix ? (!driven || !near(value, offsets.matrix[d])) : driven) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// Waits until each item shows its follow layer at the layer's keys and over [first, last].
+inline bool
+settleFollowLayers(const std::list<RotoDrawableItemPtr>& items,
+                   int first,
+                   int last)
+{
+    const bool shown = pumpUntil([&items, first, last]() {
+        for (const RotoDrawableItemPtr& item : items) {
+            std::set<double> times = followLayerKeyTimes(item);
+            for (int frame = first; frame <= last; ++frame) {
+                times.insert(frame);
+            }
+            for (double t : times) {
+                if (!followLayerShownAt(item, t)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    });
+    pumpPosted();
+
+    return shown;
 }
 
 } // namespace VectorFollowTest

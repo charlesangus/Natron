@@ -69,17 +69,17 @@ Acceptance sketch:
 
 Rebase onto F71 - MaterialX Closures And Bumps before this phase if it has landed: F71 rewrites `expandImage` in `MtlxCyclesGeometry.cpp` and changes `MtlxMoonRayExpansions.cpp`. Phases 925.1 and 925.2 do not touch F71's files.
 
-- [ ] M925.P3.T1 — Cycles MaterialX UDIM-file goldens
+- [x] M925.P3.T1 — Cycles MaterialX UDIM-file goldens
   - files: `Tests/Scene/USDRenderUdimFiles_Test.cpp` (new, clear of F71's Mtlx test files), goldens `CyclesUdimFileOpenPbr.f32` and `CyclesUdimFileTiledImage.f32`; `Engine/Nodes/Scene/Mtlx/MtlxCyclesGeometry.cpp` only if needed
   - approach: `USDOpenPBR`, plus a builder `image` + `tiledimage` network, over M925.P1.T3's tiles; M925.P1.T2 already sets `tiles`. If `expandImage` falls back to `default` (resolving a pattern, `MtlxCyclesGeometry.cpp:349-355`), resolve with `UsdShadeUdimUtils::ResolveUdimPath`, designed against F71's version of the file.
   - verify: Goldens match, and per-tile colours equal M925.P1.T3's.
   - size: M
-- [ ] M925.P3.T2 — MoonRay MaterialX UDIM files
+- [x] M925.P3.T2 — MoonRay MaterialX UDIM files
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRayExpansions.cpp`, `Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.cpp`, `Tests/Scene/USDRenderUdimFiles_Test.cpp`, golden `MoonRayUdimFileOpenPbr.f32`
   - approach: Find whether the installed `ND_image_*` DSO (moonshine a3c8667 under openmoonray ee4955e, classes read from `RDL2_DSO_PATH`, `MtlxMoonRayBackend.cpp:197`) expands `<UDIM>`. `ImageMap` at moonray ffb02ed does, with a missing-tile default colour (`dso/map/Image/ImageMap.json:17,25,33`). If the DSO does not, translate UDIM-path `image`/`tiledimage` nodes to `ImageMap` with default colour (1,0,1), plus a warning for gaps found by the M925.P1.T1 lister.
   - verify: Golden matches, a gap tile is magenta, and `MtlxMoonRayBackend_Test` covers the mapping.
   - size: L
-- [ ] M925.P3.T3 — Cross-delegate tile-layout test and docs
+- [x] M925.P3.T3 — Cross-delegate tile-layout test and docs
   - files: `Tests/Scene/USDRenderUdimFiles_Test.cpp`, `Engine/Nodes/Scene/docs/materialx-translation.md`
   - approach: One OpenPBR scene rendered in all three delegates; compare the mean colour of each tile region, not pixels. Document UDIM-file handling.
   - verify: The test passes.
@@ -88,6 +88,8 @@ Rebase onto F71 - MaterialX Closures And Bumps before this phase if it has lande
 **Verification gate:** `tools/ci/remote/build.sh release --tests` green, including the new Cycles, Storm and MoonRay UDIM-file goldens (no `--gui` scripts: every check is a ctest).
 
 ## Decisions
+
+- 2027-01-01 (natron-executor-7) — Phase 925.3 in 0b0a07d9e2 + c45bd6ad01, goldens c2bd4c5cc4. MoonRay's materialx_shaders reads `<UDIM>` in scalar mode but its ISPC path returns the fatal colour for any UDIM file (`image.ispc`/`tiledimage.ispc` check only `mTexture`), so the MoonRay filter uses the same per-tile expansion as Storm (v flipped, gaps end in the missing colour; an authored `default` no longer applies to gaps). Upstream fix is follow-up M1219 - MoonRay MaterialX UDIM Shader Fix. Cycles MaterialX: `expandImage` keeps the `<UDIM>` token; the existing filter sets `tiles`. The gate's golden-recording ctest list gained the UDIM-file suites (`remote-build.yml`).
 
 - 2027-01-01 (user) — Storm's MaterialX path can't sample a `<UDIM>` file: USD 26.08 hdSt binds it as a `sampler2DArray` (`hdSt/codeGen.cpp:4193-4258`) while `materialXShaderGen.cpp:1014-1024` samples a `sampler2D`, so the shader fails to compile and the fallback draws. The user chose a Natron-side per-tile expansion in the Storm filter (M925.P2.T3) over patching hdSt or deferring. Storm's native gap is black and a tile-less set falls back to black, so M925.P2.T2 adds the missing colour; done in ff0434ba72, golden in 0dbb125f8c.
 

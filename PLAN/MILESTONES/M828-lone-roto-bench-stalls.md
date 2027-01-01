@@ -29,7 +29,7 @@ M766's bench code (`tools/bench/gui/roto_bench.py`, the `overlay-draw.jsonl` pro
 
 ## Phase 828.1: Make stalls attributable
 
-- [ ] M828.P1.T1 — VM noise canary for bench sittings
+- [x] M828.P1.T1 — VM noise canary for bench sittings
   - files: new `tools/bench/gui/jitter_canary.py`, `tools/bench/gui/run.sh` (start and stop it beside the stall log for `--host` runs of the roto driver), `tools/bench/gui/README.md`, `tools/bench/gui/test_jitter_canary.py` (self-test) or a `--self-test` flag as `compare.py` has, wired into `Tests/CMakeLists.txt` beside `GuiBenchCompareSelfTest`
   - approach: a separate process, not Natron's, that sleeps 5 ms in a loop on `time.monotonic()` (the stall log's clock) and appends `{"start_ms", "duration_ms"}` for every wake-up later than 20 ms, plus every second a `{"steal_ms": ..., "t_ms": ...}` line from the delta of the `steal` column of `/proc/stat`. It is pinned to no core and runs at normal priority, so it sees the scheduling Natron sees. `run.sh` writes it to `canary.jsonl` beside `stalls.jsonl` and stops it with the run. A gap in it that overlaps a Natron stall says the machine, not Natron, stopped.
   - verify: the self-test feeds a synthetic clock and a synthetic `/proc/stat` and checks the logged gaps and steal deltas; ctest `JitterCanarySelfTest` passes. A 10-second local run with a deliberate `time.sleep(0.2)` in a second process shows no false gap, and a `SIGSTOP`/`SIGCONT` of the canary itself shows one.
@@ -84,3 +84,7 @@ M766's bench code (`tools/bench/gui/roto_bench.py`, the `overlay-draw.jsonl` pro
   - size: M
 
 **Verification gate:** the P4.T1 sitting shows no `product` and no `unattributed` stalls across three passes of the trimmed runs on a cloud VM; `StallMonitor_Test`, the canary and classifier self-tests, `GuiBenchCompareSelfTest` and the full ctest suite are green on a remote release build; the stall table before and after goes to the user.
+
+## Decisions
+
+- 2027-01-01 — P1.T1 and most of P1.T3 landed in a8d8353f41 (milestone/m828-lone-roto-bench-stalls): `tools/bench/gui/jitter_canary.py` (self-test, `--parent` watchdog) started by run.sh for `--host` roto runs; classifier in a separate `tools/bench/gui/stall_classify.py` (roto_bench.py cannot be imported outside Natron) with `StallClassifySelfTest`. A canary gap classifies a stall as `vm` only when the part of the gap inside the stall is at least half the stall (the stricter reading of the edge case, so stalls are not over-attributed to the VM). P1.T2 deviation (PM): `Gui/StallMonitor.cpp` already has a sampler (`NATRON_STALL_STACKS=main|all`, 64 frames every 20 ms to stderr, relied on by m364 and README); those modes stay, and the task's three-snapshot capture into the JSON line becomes a new value `NATRON_STALL_STACKS=line`, which run.sh sets.

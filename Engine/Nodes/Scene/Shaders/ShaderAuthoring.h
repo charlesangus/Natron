@@ -31,7 +31,9 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -43,7 +45,9 @@ NATRON_NAMESPACE_ENTER
 
 struct LiveTextureSource;
 struct NetworkAttribute;
+struct NetworkChoice;
 struct SceneLayerEdit;
+struct ShaderTerminal;
 class NetworkNode;
 enum class ShaderParameterType;
 
@@ -91,19 +95,6 @@ typedef std::map<const Node*, VdbMapInput> InputVolumes;
  **/
 PXR_NS::SdfValueTypeName inputValueType(const NetworkAttribute& attribute);
 
-/**
- * @brief Authors the value of knob, the knob of attribute, on usdAttribute of value type type (from
- * inputValueType()): its value at edit's first frame, or when animated a sample at every frame of
- * the edit. A choice is authored as its id, or as its value for an Int or String type; a ramp's
- * attribute as its array of the ramp. False when the knob does not fit the attribute or USD refuses.
- **/
-bool authorKnobValue(const NetworkAttribute& attribute,
-                     const KnobIPtr& knob,
-                     const PXR_NS::SdfValueTypeName& type,
-                     bool animated,
-                     const PXR_NS::UsdAttribute& usdAttribute,
-                     const SceneLayerEdit& edit);
-
 // The value type of an output or port of the target's type name type, Token for a closure or object.
 PXR_NS::SdfValueTypeName portValueType(const std::string& type);
 
@@ -123,6 +114,9 @@ struct ImageSetting {
 bool findImageSettings(const std::string& shaderId,
                        const std::string& input,
                        std::vector<ImageSetting>* settings);
+
+// The value of choice for an input of type, a Choice's: inputValueType() of its attribute.
+PXR_NS::VtValue choiceValue(const PXR_NS::SdfValueTypeName& type, const NetworkChoice& choice);
 
 // The value type of the interface input a shader Parameter of type is authored as.
 PXR_NS::SdfValueTypeName parameterValueType(ShaderParameterType type);
@@ -150,6 +144,19 @@ PXR_NS::SdfValueTypeName shaderInputType(const NetworkAttribute& attribute);
  * attribute of network: the connection is one checkConnection() accepts and feed does not refuse.
  **/
 bool parameterFeeds(const NodePtr& parameter, const ParameterFeed& feed, const NetworkNode& network, const std::string& attribute);
+
+/**
+ * @brief Authors usdAttribute, created with type (inputValueType() of attribute), from knob, the
+ * knob of attribute: its default at edit's first frame, or when animated a time sample at every
+ * frame edit samples. File, curve and ramp values are never sampled. Returns false when knob is
+ * not of the kind attribute says or USD refuses the value.
+ **/
+bool authorKnobValue(const NetworkAttribute& attribute,
+                     const KnobIPtr& knob,
+                     const PXR_NS::SdfValueTypeName& type,
+                     bool animated,
+                     const PXR_NS::UsdAttribute& usdAttribute,
+                     const SceneLayerEdit& edit);
 
 // The value at frame of knob, the value of a Parameter of type, as a target value; empty when it does not convert.
 PXR_NS::VtValue parameterValue(ShaderParameterType type, const KnobIPtr& knob, const PXR_NS::TfType& target, double frame);
@@ -196,6 +203,127 @@ bool authorShaderNetwork(const NodePtr& result,
                          std::string* errorMessage,
                          InputTextures* recorded = NULL,
                          InputVolumes* volumes = NULL);
+
+class NetworkAuthor;
+
+/**
+ * @brief Authors nodes of a builder's graph into one material as authorShaderNetwork() does, for a
+ * caller that picks what the material's outputs read. Shaders, Groups, Parameters, promoted knobs
+ * and image Inputs are authored the same way, each node once per target. builder is the builder
+ * whose parameters promoted knobs alias; the other arguments are authorShaderNetwork()'s.
+ **/
+class MaterialNetworkAuthor {
+public:
+    MaterialNetworkAuthor(const PXR_NS::UsdStageRefPtr& stage,
+                          const PXR_NS::UsdShadeMaterial& material,
+                          const PXR_NS::SdfPath& materialPath,
+                          const SceneLayerEdit* edit,
+                          const KnobHolder* builder,
+                          const InputTextures& textures,
+                          std::vector<std::string>* warnings,
+                          InputTextures* recorded = NULL,
+                          InputVolumes* volumes = NULL);
+    ~MaterialNetworkAuthor();
+
+    MaterialNetworkAuthor(const MaterialNetworkAuthor&) = delete;
+    MaterialNetworkAuthor& operator=(const MaterialNetworkAuthor&) = delete;
+
+    // Where the nodes of the builder's own graph are authored for target.
+    PXR_NS::SdfPath targetScope(const std::string& target) const;
+
+    /**
+     * @brief Authors upstream (past any Dots), a node of the graph authored under scope for target,
+     * and sets *source to its output named output, its first for an empty name. *connected is
+     * false, with a warning, when upstream is left out.
+     **/
+    bool authorSource(const NodePtr& upstream,
+                      const std::string& output,
+                      const std::string& target,
+                      const PXR_NS::SdfPath& scope,
+                      PXR_NS::UsdShadeConnectionSourceInfo* source,
+                      bool* connected,
+                      std::string* errorMessage);
+
+    /**
+     * @brief Authors upstream (past any Dots), which may be inside shader Groups, as authorSource()
+     * does within the NodeGraph of each Group enclosing it, and sets *source to its output named
+     * output, of value type type, passed out through each NodeGraph to the material's own scope
+     * for target. *connected is false, with a warning, when upstream is left out.
+     **/
+    bool authorEnclosedSource(const NodePtr& upstream,
+                              const std::string& output,
+                              const PXR_NS::SdfValueTypeName& type,
+                              const std::string& target,
+                              PXR_NS::UsdShadeConnectionSourceInfo* source,
+                              bool* connected,
+                              std::string* errorMessage);
+
+    /**
+     * @brief Authors the material's interface input of the Parameter node parameter (past any
+     * Dots) as *input, of type *type, as a shader input it feeds reads it. *authored is false when
+     * parameter is no Parameter, or, with a warning, when its input cannot be authored.
+     **/
+    bool authorParameterInput(const NodePtr& parameter,
+                              PXR_NS::UsdShadeInput* input,
+                              PXR_NS::SdfValueTypeName* type,
+                              bool* authored,
+                              std::string* errorMessage);
+
+    // Authors the material settings of the Output node output.
+    bool authorSettings(const NetworkNode& output,
+                        std::string* errorMessage);
+
+private:
+    std::unique_ptr<NetworkAuthor> _imp;
+};
+
+/**
+ * @brief Connects the material's output of terminal, on the terminal's render context, to source:
+ * a Cycles terminal is connected past a NodeGraph's output to the shader output it passes on.
+ **/
+bool connectTerminal(const PXR_NS::UsdShadeMaterial& material,
+                     const ShaderTerminal& terminal,
+                     PXR_NS::UsdShadeConnectionSourceInfo source,
+                     std::string* errorMessage);
+
+/**
+ * @brief Authors, at the edit target of stage, a stage composing a loaded material at
+ * materialPath, the nodes added to the loaded network that a link reaches. Each added shader and
+ * Group is authored in full, as authorShaderNetwork() authors it, under the scope given for its
+ * reader, named after it, with a suffix when the stage has a prim of that name there already. The
+ * nodes of loaded still stand for the prims they were loaded from: a link to one reads that prim,
+ * which is left as it is. graphs are the NodeGraphs of the loaded Groups. An image is authored as
+ * its knob's file; edit samples animated knobs. builder is the network builder holding the nodes.
+ **/
+class LoadedNetworkAuthor {
+public:
+    LoadedNetworkAuthor(const PXR_NS::UsdStageRefPtr& stage,
+                        const PXR_NS::SdfPath& materialPath,
+                        const SceneLayerEdit& edit,
+                        const KnobHolder* builder,
+                        const std::unordered_set<const Node*>& loaded,
+                        const std::vector<PXR_NS::SdfPath>& graphs,
+                        std::vector<std::string>* warnings);
+    ~LoadedNetworkAuthor();
+
+    /**
+     * @brief Sets *source to the stage property upstream (past any Dots) is, read by its output
+     * named output (its first for an empty name) from a target node of the graph authored as
+     * scope, authoring upstream first when it was added. *source is empty when upstream is left
+     * out, which a warning says. Returns false with *errorMessage set when authoring fails.
+     **/
+    bool resolve(const NodePtr& upstream,
+                 const std::string& output,
+                 const std::string& target,
+                 const PXR_NS::SdfPath& scope,
+                 PXR_NS::SdfPath* source,
+                 PXR_NS::SdfValueTypeName* type,
+                 std::string* errorMessage);
+
+private:
+    struct Implementation;
+    std::unique_ptr<Implementation> _imp;
+};
 } // namespace ShaderAuthoring
 
 NATRON_NAMESPACE_EXIT

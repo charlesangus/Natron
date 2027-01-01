@@ -96,9 +96,10 @@ constexpr std::pair<std::string_view, KernelBaseType> kTypeKeywords[] = {
     { "matrix3", B::eMatrix3 },
     { "matrix", B::eMatrix },
     { "string", B::eString },
+    { "dict", B::eDict },
 };
 
-constexpr std::string_view kUnsupportedTypeKeywords[] = { "matrix2", "dict", "bsdf" };
+constexpr std::string_view kUnsupportedTypeKeywords[] = { "matrix2", "bsdf" };
 
 constexpr std::string_view kStatementKeywords[] = { "if", "else", "for", "foreach", "while", "do",
                                                     "return", "break", "continue", "function", "const", "export" };
@@ -632,6 +633,9 @@ private:
         if (result.base == B::eVoid && (!allowVoid || result.array)) {
             fail(locOf(t), what + " cannot be void");
         }
+        if (result.base == B::eDict && result.array) {
+            fail(locOf(t), "dict arrays are not supported");
+        }
         return result;
     }
 
@@ -680,6 +684,9 @@ private:
                     if (isPunct("[") && peek(1).isPunct("]")) {
                         if (paramType.array) {
                             fail(locOf(cur()), "arrays of arrays are not supported");
+                        }
+                        if (paramType.base == B::eDict) {
+                            fail(locOf(cur()), "dict arrays are not supported");
                         }
                         _i += 2;
                         p.type.array = true;
@@ -738,6 +745,9 @@ private:
                 expect("]");
                 if (base.array) {
                     fail(d.loc, "arrays of arrays are not supported");
+                }
+                if (base.base == B::eDict) {
+                    fail(d.loc, "dict arrays are not supported");
                 }
                 d.type.array = true;
             }
@@ -1188,6 +1198,8 @@ opInfo(KernelOp op)
         return { "iconst", 'i', 0, 0, 0, 'I', false };
     case KernelOp::eSConst:
         return { "sconst", 's', 0, 0, 0, 'S', false };
+    case KernelOp::eDNew:
+        return { "dnew", 'd', 0, 0, 0, 0, false };
     case KernelOp::eFMov:
         return { "fmov", 'f', 'f', 0, 0, 0, false };
     case KernelOp::eIMov:
@@ -1196,6 +1208,8 @@ opInfo(KernelOp op)
         return { "smov", 's', 's', 0, 0, 0, false };
     case KernelOp::eACopy:
         return { "acopy", 'a', 'a', 0, 0, 0, false };
+    case KernelOp::eDMov:
+        return { "dmov", 'd', 'd', 0, 0, 0, false };
     case KernelOp::eFSel:
         return { "fsel", 'f', 'i', 'f', 'f', 0, false };
     case KernelOp::eISel:
@@ -1204,6 +1218,8 @@ opInfo(KernelOp op)
         return { "ssel", 's', 'i', 's', 's', 0, false };
     case KernelOp::eASel:
         return { "asel", 'a', 'i', 'a', 'a', 0, false };
+    case KernelOp::eDSel:
+        return { "dsel", 'd', 'i', 'd', 'd', 0, false };
     case KernelOp::eFAdd:
         return { "fadd", 'f', 'f', 'f', 0, 0, false };
     case KernelOp::eFSub:
@@ -1368,6 +1384,8 @@ bankLetter(KernelBank bank)
         return 's';
     case KernelBank::eArray:
         return 'a';
+    case KernelBank::eDict:
+        return 'd';
     }
     return '?';
 }
@@ -1384,6 +1402,8 @@ movOp(KernelBank bank)
         return KernelOp::eSMov;
     case KernelBank::eArray:
         return KernelOp::eACopy;
+    case KernelBank::eDict:
+        return KernelOp::eDMov;
     }
     return KernelOp::eFMov;
 }
@@ -1400,6 +1420,8 @@ selOp(KernelBank bank)
         return KernelOp::eSSel;
     case KernelBank::eArray:
         return KernelOp::eASel;
+    case KernelBank::eDict:
+        return KernelOp::eDSel;
     }
     return KernelOp::eFSel;
 }
@@ -1650,7 +1672,7 @@ private:
     std::map<std::uint32_t, std::int32_t> _fconst;
     std::map<std::int32_t, std::int32_t> _iconst;
     std::map<std::string, std::int32_t> _sconst;
-    std::array<std::vector<std::int32_t>, 4> _free;
+    std::array<std::vector<std::int32_t>, 5> _free;
     std::vector<std::vector<KernelOperand>> _temps;
     std::vector<std::size_t> _tempStarts;
     std::vector<Scope> _scopes;
@@ -1687,6 +1709,8 @@ private:
             return _p.stringRegisters;
         case KernelBank::eArray:
             break;
+        case KernelBank::eDict:
+            return _p.dictRegisters;
         }
         return _p.arrayRegisters;
     }
@@ -2357,6 +2381,9 @@ private:
 
     Value binaryOp(const std::string& op, const Value& a, const Value& b, Loc at)
     {
+        if (a.type.is(B::eDict) || b.type.is(B::eDict)) {
+            fail(at, "'" + op + "' cannot be applied to " + article(a.type) + " and " + article(b.type));
+        }
         if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
             return arithmetic(op, a, b, at);
         }
@@ -2396,10 +2423,14 @@ private:
         case '4':
             t = KernelType(B::eMatrix);
             break;
-        case '2':
-            fail(at, "matrix2 bindings are not supported");
+        case 'd':
+            if (prefix.size() > 1) {
+                fail(at, "dict array bindings are not supported");
+            }
+            t = KernelType(B::eDict);
+            break;
         default:
-            fail(at, "dictionary bindings are not supported");
+            fail(at, "matrix2 bindings are not supported");
         }
         t.array = prefix.size() > 1;
         return t;
@@ -2779,7 +2810,7 @@ private:
                 return false;
             }
             const bool isSelect = in.op == KernelOp::eFSel || in.op == KernelOp::eISel || in.op == KernelOp::eSSel
-                || in.op == KernelOp::eASel;
+                || in.op == KernelOp::eASel || in.op == KernelOp::eDSel;
             if (info.d == letter && in.d == src && !isSelect && in.op != KernelOp::eACopy) {
                 in.d = dst;
                 return true;
@@ -3115,6 +3146,9 @@ private:
     {
         if (element.array || element.isVoid()) {
             fail(at, "arrays of arrays are not supported");
+        }
+        if (element.base == B::eDict) {
+            fail(at, "dict arrays are not supported");
         }
         Value out = tempValue(KernelType(element.base, true));
         const std::size_t i = emit(KernelOp::eANew, out.r[0]);
@@ -3485,6 +3519,11 @@ private:
             if (*t == B::eVoid) {
                 fail(e.loc, "cannot cast to void");
             }
+            if (*t == B::eDict && e.args.empty()) {
+                Value out = tempValue(KernelType(B::eDict));
+                emit(KernelOp::eDNew, out.r[0]);
+                return out;
+            }
             arity(e, 1, 1);
             return cast(expr(*e.args[0], KernelType(*t)), KernelType(*t), e.args[0]->loc);
         }
@@ -3712,6 +3751,14 @@ public:
         "qmultiply",
         "qrotate",
         "getcomp",
+        "keys",
+        "haskey",
+        "getint",
+        "getfloat",
+        "getstring",
+        "getvector",
+        "getdict",
+        "setkey",
     };
 
     static bool isCoreFunctionName(const std::string& n)
@@ -3975,6 +4022,7 @@ private:
         const KernelType s(B::eString);
         const KernelType i(B::eInt);
         const KernelType f(B::eFloat);
+        const KernelType dict(B::eDict);
         if (n == "strlen") {
             arity(e, 1, 1);
             return coreCall(KernelCoreFunction::eStrlen, "strlen", i, { s }, lowerArgs(e), e);
@@ -4004,6 +4052,9 @@ private:
                 if (args[k].type.array) {
                     fail(locs[k], "'sprintf' cannot format an array");
                 }
+                if (args[k].type.is(B::eDict)) {
+                    fail(locs[k], "'sprintf' cannot format a dict");
+                }
             }
             return coreCall(KernelCoreFunction::eSprintf, "sprintf", s, { s }, args, e, true);
         }
@@ -4014,6 +4065,48 @@ private:
                 out = arithmetic("+", out, convert(expr(*e.args[k]), s, locs[k]), locs[k]);
             }
             return out;
+        }
+        if (n == "keys") {
+            arity(e, 1, 1);
+            return coreCall(KernelCoreFunction::eDictKeys, "keys", KernelType(B::eString, true), { dict }, lowerArgs(e), e);
+        }
+        if (n == "haskey") {
+            arity(e, 2, 2);
+            return coreCall(KernelCoreFunction::eDictHasKey, "haskey", i, { dict, s }, lowerArgs(e), e);
+        }
+        if (n == "getint" || n == "getfloat" || n == "getstring" || n == "getvector" || n == "getdict") {
+            arity(e, 3, 3);
+            static const std::map<std::string, std::pair<KernelCoreFunction, B>> getters = {
+                { "getint", { KernelCoreFunction::eDictGetInt, B::eInt } },
+                { "getfloat", { KernelCoreFunction::eDictGetFloat, B::eFloat } },
+                { "getstring", { KernelCoreFunction::eDictGetString, B::eString } },
+                { "getvector", { KernelCoreFunction::eDictGetVector, B::eVector } },
+                { "getdict", { KernelCoreFunction::eDictGetDict, B::eDict } },
+            };
+            const auto& [id, base] = getters.at(n);
+            const KernelType t(base);
+            const std::vector<Value> args = { expr(*e.args[0]), expr(*e.args[1]), expr(*e.args[2], t) };
+            return coreCall(id, n.c_str(), t, { dict, s, t }, args, e);
+        }
+        if (n == "setkey") {
+            arity(e, 3, 3);
+            const std::vector<Value> args = lowerArgs(e);
+            const Value& v = args[2];
+            KernelCoreFunction id = KernelCoreFunction::eDictSetInt;
+            if (v.type.is(B::eInt)) {
+                id = KernelCoreFunction::eDictSetInt;
+            } else if (v.type.is(B::eFloat)) {
+                id = KernelCoreFunction::eDictSetFloat;
+            } else if (v.type.is(B::eString)) {
+                id = KernelCoreFunction::eDictSetString;
+            } else if (v.type.is(B::eVector)) {
+                id = KernelCoreFunction::eDictSetVector;
+            } else if (v.type.is(B::eDict)) {
+                id = KernelCoreFunction::eDictSetDict;
+            } else {
+                fail(locs[2], "'setkey' stores an int, float, string, vector or dict, not " + article(v.type));
+            }
+            return coreCall(id, "setkey", dict, { dict, s, v.type }, args, e);
         }
         if (n == "len") {
             arity(e, 1, 1);
@@ -4229,6 +4322,10 @@ private:
         if (v.type.array) {
             const std::size_t i = emit(KernelOp::eANew, v.r[0]);
             _code[i].imm = static_cast<std::int32_t>(v.type.base);
+            return;
+        }
+        if (v.bank() == KernelBank::eDict) {
+            emit(KernelOp::eDNew, v.r[0]);
             return;
         }
         std::int32_t zero;

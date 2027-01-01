@@ -112,6 +112,8 @@
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/NotificationCenter.h"
 #include "Engine/OutputSchedulerThread.h"
@@ -460,6 +462,8 @@ Project::loadProject(const QString & path,
             QMutexLocker k(&_imp->projectLock);
             _imp->loadedFromFolder = target.isFolder;
         }
+        // Exports wait for the whole board while it loads.
+        getApp()->getCurveNetExports()->flush();
         reportLoadWarnings();
         if (!loaded) {
             appPTR->showErrorLog();
@@ -4602,6 +4606,8 @@ Project::reset(bool aboutToQuit, bool blocking)
         _imp->projectClosing = true;
     }
     OverlayMapFetch::abortAppFetches(getApp().get(), false);
+    getApp()->getCurveNetCookScheduler()->cancelAll();
+    getApp()->getCurveNetExports()->clear();
     getApp()->aboutToDestroyProjectNodes();
 
     if (!blocking) {
@@ -4631,6 +4637,8 @@ Project::closeProject_blocking(bool aboutToQuit)
         _imp->projectClosing = true;
     }
     OverlayMapFetch::abortAppFetches(getApp().get(), false);
+    getApp()->getCurveNetCookScheduler()->cancelAll();
+    getApp()->getCurveNetExports()->clear();
     getApp()->aboutToDestroyProjectNodes();
     NodesList nodesToWatch;
     getNodes_recursive(nodesToWatch, false);
@@ -4677,6 +4685,8 @@ Project::doResetEnd(bool aboutToQuit)
 
     // A fetch started after the nodes quit their processing must not render on cleared nodes.
     OverlayMapFetch::abortAppFetches(getApp().get(), true);
+    // Its tasks hold nodes, which must be free to go with the project.
+    getApp()->getCurveNetCookScheduler()->cancelAllAndWait();
     if (aboutToQuit) {
         clearNodesBlocking();
     } else {
@@ -6326,6 +6336,27 @@ Project::isProjectClosing() const
     QMutexLocker k(&_imp->projectClosingMutex);
 
     return _imp->projectClosing;
+}
+
+Project::ClosingScope::ClosingScope(Project* project)
+    : _project(project)
+    , _wasClosing(false)
+{
+    if (!_project) {
+        return;
+    }
+    QMutexLocker k(&_project->_imp->projectClosingMutex);
+    _wasClosing = _project->_imp->projectClosing;
+    _project->_imp->projectClosing = true;
+}
+
+Project::ClosingScope::~ClosingScope()
+{
+    if (!_project) {
+        return;
+    }
+    QMutexLocker k(&_project->_imp->projectClosingMutex);
+    _project->_imp->projectClosing = _wasClosing;
 }
 
 bool

@@ -571,7 +571,9 @@ public:
 
     const std::list<std::pair<KnobIWPtr, KnobGuiPtr> > & getKnobs() const;
     static const int DEFAULT_OFFSET_BETWEEN_NODES = 30;
-
+    // Wider than the vertical gap: the pipes between port nodes run across it, and the port
+    // names on facing sides need room to stay readable.
+    static const int DEFAULT_OFFSET_BETWEEN_PORT_NODES = 80;
 
     QSize getSize() const;
 
@@ -602,6 +604,20 @@ public:
      * recursively on its inputs.
      **/
     void moveAbovePositionRecursively(const QRectF & r);
+
+    /**
+     * @brief Given the rectangle r, move the node right so it doesn't belong
+     * to this rectangle and call the same function with the new bounding box of this node
+     * recursively on its outputs.
+     **/
+    void moveRightOfPositionRecursively(const QRectF& r);
+
+    /**
+     * @brief Given the rectangle r, move the node left so it doesn't belong
+     * to this rectangle and call the same function with the new bounding box of this node
+     * recursively on its inputs.
+     **/
+    void moveLeftOfPositionRecursively(const QRectF& r);
 
     QPointF getPos_mt_safe() const;
 
@@ -793,6 +809,63 @@ public:
      * first descendant's, prefixed with that descendant's label. Empty when nothing fell back.
      **/
     static QString forcedFallbackBadgeText(const NodePtr& node);
+
+    /**
+     * @brief Where the line from a Curve Network export to a knob of @p node starts: @p exporter or the
+     * outermost of the groups enclosing it that sits in @p node's graph. Null when none does.
+     **/
+    static NodePtr curveExportLineSource(const NodePtr& node, const NodePtr& exporter);
+
+    /**
+     * @brief The ends of the line from a Curve Network export to a knob of @p owner, in the innermost
+     * graph holding both: @p *source is @p exporter or a group enclosing it, @p *target @p owner or a
+     * group enclosing it. False, leaving both alone, when the two have no graph in common.
+     **/
+    static bool curveExportLineEnds(const NodePtr& owner, const NodePtr& exporter, NodePtr* source, NodePtr* target);
+
+    struct CurveExportLink {
+        KnobIPtr knob; //< null for a part of an item that is not a knob, a shape's points for instance
+        int dimension;
+        NodePtr exporter;
+        NodePtr source; //< curveExportLineEnds() source of the exporter
+        NodePtr owner; //< the node whose knob or item is driven: the drawing node or, for a Group, one inside it
+        std::string itemPath; //< Rectangle1 for a shape's knob, Rectangle1.points for its points, empty for the node's own knobs
+    };
+
+    /**
+     * @brief The driven dimensions whose line curveExportLineEnds() ends at @p node: those of its own
+     * knobs, then, for a Group, those of the nodes inside it driven from outside it, in knob order,
+     * then those of items' knobs and parts.
+     **/
+    static std::vector<CurveExportLink> getCurveExportLinks(const NodePtr& node);
+
+    struct CurveNetReadLink {
+        KnobIPtr knob;
+        int dimension;
+        NodePtr curveNode; //< the curve node the expression reads through curveNet()
+        NodePtr source; //< curveExportLineEnds() source of curveNode: its network, or a group enclosing that
+        NodePtr owner; //< the node whose knob reads: the drawing node or, for a Group, one inside it
+    };
+
+    /**
+     * @brief The dimensions whose expression reads a curve node through curveNet() and whose line
+     * curveExportLineEnds() ends at @p node: those of its own knobs, then, for a Group, those of
+     * the nodes inside it reading from outside it, in knob order.
+     **/
+    static std::vector<CurveNetReadLink> getCurveNetReadLinks(const NodePtr& node);
+
+    struct ParallelLinkLine {
+        int kind; //< LinkLineKindEnum
+        bool ownedByLower; //< whether the node of the pair with the lower address draws it
+    };
+
+    /**
+     * @brief The signed slot of each of the lines drawn between one pair of nodes, in line
+     * spacings along the normal of the run from the lower node to the higher one. The slots are
+     * centred on 0, one line alone sits at 0, and the order is by kind then owner, whatever the
+     * order of @p lines.
+     **/
+    static std::vector<double> getParallelLinkSlots(const std::vector<ParallelLinkLine>& lines);
 
     /**
      * @brief One line per node, @p node and its descendants, that has a fallback text. Empty when none does.
@@ -1173,6 +1246,11 @@ protected:
 
     virtual void createGui();
 
+    QGraphicsRectItem* getPluginIconFrame() const
+    {
+        return _pluginIconFrame;
+    }
+
     // Call before the inputs are initialized, which is when a layout places them.
     void setConnectorLayout(std::unique_ptr<ConnectorLayout> layout);
     // The panel is created hidden and outside the properties bin; buildPanel() docks an open one.
@@ -1474,11 +1552,24 @@ private:
         // The dimensions of the slave linked to the master
         std::set<int> dimensions;
 
+        // The export driving the dimensions of a Curve Network line, or the curve node a curveNet()
+        // read of an expression line reads; neither has a master knob.
+        NodeWPtr driver;
+
+        // CurveExportLink::itemPath of a Curve Network line.
+        std::string itemPath;
+
+        // CurveExportLink::owner of a Curve Network line, CurveNetReadLink::owner of a curveNet() read.
+        NodeWPtr owner;
+
         LinkedKnob()
             : master()
             , slave()
             , linkInValid(false)
             , dimensions()
+            , driver()
+            , itemPath()
+            , owner()
         {
         }
     };
@@ -1491,7 +1582,10 @@ private:
         eLinkLineKindKnobLink,
 
         // An undirected solid line to a Linked Node of this node
-        eLinkLineKindLinkedNodes
+        eLinkLineKindLinkedNodes,
+
+        // A directed arrow, drawn as an expression's, from the Curve Network whose exports drive knobs of this node
+        eLinkLineKindCurveExport
     };
 
     // Undirected lines are drawn by the node of the pair with the lower address, so each pair gets one line.
@@ -1509,6 +1603,11 @@ private:
 
     // Recounts the invalid expressions of an expression line's knobs and returns whether all are invalid.
     static bool refreshExpressionLineInvalid(LinkLine& line);
+
+    bool isLinkLineShown(const LinkLine& line) const;
+
+    // Spreads the shown lines between this node and partner, those of both, side by side.
+    void refreshParallelLinkLines(const NodeGuiPtr& partner);
 
     LinkLines _linkLines;
     bool _linkLinesRefreshPending;

@@ -844,6 +844,14 @@ public:
         if (!restored.empty() || !knobs.empty()) {
             KnobHelper::restoreLinkGroups(restored, false, knobs);
         }
+        // Each operation restored its own expressions and read dependencies before the later
+        // operations made the nodes those may name.
+        KnobHelper::refreshReadDependencies(restored, false);
+        for (const KnobIPtr& knob : knobs) {
+            if (KnobHelper* const helper = dynamic_cast<KnobHelper*>(knob.get())) {
+                helper->refreshReadDependencies();
+            }
+        }
     }
 
 private:

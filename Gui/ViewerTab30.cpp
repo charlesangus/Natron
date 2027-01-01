@@ -1284,6 +1284,11 @@ ViewerTab::showActiveInput(int inputNb,
         showLiveInput(node->sideForActiveInput(isASide));
     }
     node->setActiveInputAndRefresh(inputNb, isASide);
+    NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
+    NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : 0;
+    if (graph) {
+        graph->syncViewedShaderLayer(nodeGui, inputNb);
+    }
 }
 
 void
@@ -1373,7 +1378,11 @@ ViewerTab::onClipPreferencesChanged()
     int activeInputs[2];
     _imp->viewerNode->getActiveInputs(activeInputs[0], activeInputs[1]);
     for (int i = 0; i < 2; ++i) {
-        EffectInstancePtr input = _imp->viewerNode->getActiveInputEffect(activeInputs[i]);
+        // A shader node's own metadata is the project's; the swatch rendered in its place has the format shown.
+        EffectInstancePtr input = _imp->viewerNode->getShaderViewOfInput(activeInputs[i]);
+        if (!input) {
+            input = _imp->viewerNode->getActiveInputEffect(activeInputs[i]);
+        }
         NodeMetadataConstPtr metadata;
         if (input) {
             // The format of the image the viewer shows, which its input may only give it.

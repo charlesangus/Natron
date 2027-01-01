@@ -52,6 +52,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/IsolatedJob.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
 #include "Engine/Nodes/Scene/SceneExpressionQuery.h"
 #include "Engine/Project.h"
 #include "Engine/RenderContext.h"
@@ -444,7 +445,7 @@ Knob<T>::evaluateExpression(double time,
     {
         ExpressionReadRecorder reads(this, dimension, view);
         exprOk = executeExpression(time, view, dimension, &ret, error);
-        registerExpressionReads(dimension, reads.getReads(), true);
+        registerExpressionReads(dimension, reads, true);
     }
     if (!exprOk) {
         return false;
@@ -471,7 +472,7 @@ Knob<T>::evaluateExpression_pod(double time,
     {
         ExpressionReadRecorder reads(this, dimension, view);
         exprOk = executeExpression(time, view, dimension, &ret, error);
-        registerExpressionReads(dimension, reads.getReads(), true);
+        registerExpressionReads(dimension, reads, true);
     }
     if (!exprOk) {
         return false;
@@ -877,7 +878,6 @@ Knob<T>::getValue(int dimension,
 {
     assert( !view.isAll() );
     ExpressionReadRecorder::record(this, dimension, view);
-    bool useGuiValues = QThread::currentThread() == qApp->thread();
 
 #ifdef DEBUG
     // to put a breakpoint on a getValue on a specific Knob
@@ -889,6 +889,23 @@ Knob<T>::getValue(int dimension,
     if ( ( dimension >= (int)_values.size() ) || (dimension < 0) ) {
         return T();
     }
+    {
+        T overridden;
+        if (hasValueOverrides() && getValueFromOverride(getCurrentTime(), view, dimension, clamp, true, false, &overridden)) {
+            return overridden;
+        }
+    }
+
+    return getValueBelowOverride(dimension, view, clamp);
+}
+
+template <typename T>
+T
+Knob<T>::getValueBelowOverride(int dimension,
+                               ViewSpec view,
+                               bool clamp)
+{
+    bool useGuiValues = QThread::currentThread() == qApp->thread();
     {
         T driven;
         if (hasDrivers() && getValueFromDriver(getCurrentTime(), expressionView(view), dimension, clamp, &driven)) {
@@ -905,7 +922,7 @@ Knob<T>::getValue(int dimension,
     }
 
     if ( isAnimated(dimension, view) ) {
-        return getValueAtTime(getCurrentTime(), dimension, view, clamp);
+        return getValueAtTimeBelowOverride(getCurrentTime(), dimension, view, clamp, false);
     }
 
     ///if the knob is slaved to another knob, returns the other knob value
@@ -959,6 +976,96 @@ Knob<T>::getValueFromDriver(double time,
         }
 
         return true;
+    }
+}
+
+template <typename T>
+bool
+Knob<T>::getValueFromOverride(double time,
+                              ViewSpec view,
+                              int dimension,
+                              bool clamp,
+                              bool atCurrentTime,
+                              bool byPassMaster,
+                              T* ret)
+{
+    if constexpr (std::is_same<T, std::string>::value) {
+        return false;
+    } else {
+        const KnobValueOverridePtr valueOverride = getValueOverride(dimension);
+        double value;
+        if (!valueOverride || !valueOverride->valueAt(time, &value)) {
+            return false;
+        }
+        if (valueOverride->isAdditive()) {
+            // The own value is read unclamped so that only the sum is clamped.
+            const T own = atCurrentTime ? getValueBelowOverride(dimension, view, false)
+                                        : getValueAtTimeBelowOverride(time, dimension, view, false, byPassMaster);
+            value += (double)own;
+        }
+        if constexpr (std::is_same<T, bool>::value) {
+            *ret = std::lround(value) != 0;
+        } else if constexpr (std::is_same<T, int>::value) {
+            *ret = (int)std::lround(value);
+        } else {
+            *ret = (T)value;
+        }
+        if (clamp) {
+            *ret = clampToMinMax(*ret, dimension);
+        }
+
+        return true;
+    }
+}
+
+template <typename T>
+T
+Knob<T>::storedValueOfEdit(const T& typed,
+                           double time,
+                           int dimension,
+                           ValueChangedReasonEnum reason) const
+{
+    if constexpr (std::is_same<T, std::string>::value) {
+        return typed;
+    } else {
+        double offset;
+        if (!getAdditiveEditOffset(dimension, reason, time, &offset)) {
+            return typed;
+        }
+        const double own = (double)typed - offset;
+        if constexpr (std::is_same<T, bool>::value) {
+            return std::lround(own) != 0;
+        } else if constexpr (std::is_same<T, int>::value) {
+            return (int)std::lround(own);
+        } else {
+            return (T)own;
+        }
+    }
+}
+
+template <typename T>
+T
+Knob<T>::replayedEditValue(const T& typed,
+                           double editTime,
+                           int dimension,
+                           ValueChangedReasonEnum reason) const
+{
+    if constexpr (std::is_same<T, std::string>::value) {
+        return typed;
+    } else {
+        double then;
+        double now;
+        if (!getAdditiveEditOffset(dimension, reason, editTime, &then) || !getAdditiveEditOffset(dimension, reason, getCurrentTime(), &now) || (then == now)) {
+            return typed;
+        }
+        const double composed = (double)typed - then + now;
+        if constexpr (std::is_same<T, bool>::value) {
+            return std::lround(composed) != 0;
+        } else if constexpr (std::is_same<T, int>::value) {
+            return (int)std::lround(composed);
+        } else {
+            return (T)composed;
+        }
     }
 }
 
@@ -1076,6 +1183,24 @@ Knob<T>::getValueAtTime(double time,
     if  ( ( dimension >= (int)_values.size() ) || (dimension < 0) ) {
         return T();
     }
+    {
+        T overridden;
+        if (hasValueOverrides() && getValueFromOverride(time, view, dimension, clamp, false, byPassMaster, &overridden)) {
+            return overridden;
+        }
+    }
+
+    return getValueAtTimeBelowOverride(time, dimension, view, clamp, byPassMaster);
+}
+
+template <typename T>
+T
+Knob<T>::getValueAtTimeBelowOverride(double time,
+                                     int dimension,
+                                     ViewSpec view,
+                                     bool clamp,
+                                     bool byPassMaster)
+{
     {
         T driven;
         if (hasDrivers() && getValueFromDriver(time, expressionView(view), dimension, clamp, &driven)) {
@@ -1293,7 +1418,7 @@ Knob<T>::QueuedSetValue::valueChangesBlocked() const
 
 template <typename T>
 KnobHelper::ValueChangedReturnCodeEnum
-Knob<T>::setValue(const T & v,
+Knob<T>::setValue(const T& typed,
                   ViewSpec view,
                   int dimension,
                   ValueChangedReasonEnum reason,
@@ -1303,10 +1428,14 @@ Knob<T>::setValue(const T & v,
     if ( (dimension < 0) || ( dimension >= (int)_values.size() ) ) {
         return eValueChangedReturnCodeNothingChanged;
     }
+    const T v = storedValueOfEdit(typed, getCurrentTime(), dimension, reason);
     if ((reason == eValueChangedReasonPluginEdited) && PluginEditsDeferral::refuse()) {
         return eValueChangedReturnCodeNothingChanged;
     }
     if (IsolatedJob::refusesValueWrite(this, reason)) {
+        return eValueChangedReturnCodeNothingChanged;
+    }
+    if (refusesDrivenEdit(dimension, reason)) {
         return eValueChangedReturnCodeNothingChanged;
     }
     if (refusesValue(v, dimension)) {
@@ -1509,7 +1638,7 @@ Knob<T>::setValue(const T & v,
          ( newKey != NULL) ) { //< the keyframe to set is not null
         time = getCurrentTime();
         timeSet = true;
-        ret = setValueAtTime(time, v, view, dimension, reason, newKey);
+        ret = setValueAtTime(time, typed, view, dimension, reason, newKey);
         hasChanged = true;
     }
 
@@ -1726,10 +1855,10 @@ KnobStringBase::makeKeyFrame(Curve* /*curve*/,
     *key = KeyFrame( (double)time, keyFrameValue );
 }
 
-template<typename T>
+template <typename T>
 KnobHelper::ValueChangedReturnCodeEnum
 Knob<T>::setValueAtTime(double time,
-                        const T & v,
+                        const T& typed,
                         ViewSpec view,
                         int dimension,
                         ValueChangedReasonEnum reason,
@@ -1739,6 +1868,7 @@ Knob<T>::setValueAtTime(double time,
     if ( (dimension < 0) || ( dimension >= (int)_values.size() ) ) {
         return eValueChangedReturnCodeNothingChanged;
     }
+    const T v = storedValueOfEdit(typed, time, dimension, reason);
     KeyFrame localKey;
     if (!newKey) {
         newKey = &localKey;
@@ -1749,10 +1879,14 @@ Knob<T>::setValueAtTime(double time,
     if (IsolatedJob::refusesValueWrite(this, reason)) {
         return eValueChangedReturnCodeNothingChanged;
     }
+    if (refusesDrivenEdit(dimension, reason)) {
+        return eValueChangedReturnCodeNothingChanged;
+    }
 
     if ( !canAnimate() || !isAnimationEnabled() ) {
         qDebug() << "WARNING: Attempting to call setValueAtTime on " << getName().c_str() << " which does not have animation enabled.";
-        setValue(v, view, dimension, reason, newKey);
+        // setValue() takes the additive offset off itself.
+        setValue(typed, view, dimension, reason, newKey);
     }
 
     KnobHelper::ValueChangedReturnCodeEnum ret = eValueChangedReturnCodeNoKeyframeAdded;
@@ -2514,7 +2648,11 @@ Knob<T>::onKeyFrameSet(double time,
         setGuiCurveHasChanged(view, dimension, true);
     }
 
-    makeKeyFrame(curve.get(), time, view, getValueAtTime(time, dimension, view), &key);
+    // An additive override's offset is not part of the knob's own keys.
+    const KnobValueOverridePtr valueOverride = getValueOverride(dimension);
+    const T value = (valueOverride && valueOverride->isAdditive()) ? getValueAtTimeBelowOverride(time, dimension, view, true, false)
+                                                                   : getValueAtTime(time, dimension, view);
+    makeKeyFrame(curve.get(), time, view, value, &key);
 
     return setKeyFrame(key, view, dimension, eValueChangedReasonUserEdited);
 }
@@ -2526,6 +2664,9 @@ Knob<T>::setKeyFrame(const KeyFrame& key,
                      int dimension,
                      ValueChangedReasonEnum reason)
 {
+    if (refusesDrivenEdit(dimension, reason)) {
+        return false;
+    }
     CurvePtr curve;
     KnobHolder* holder = getHolder();
     bool useGuiCurve = ( !holder || !holder->isSetValueCurrentlyPossible() ) && getKnobGuiPointer();
@@ -2574,18 +2715,11 @@ void
 Knob<T>::onTimeChanged(bool isPlayback,
                        double time)
 {
-    int dims = getDimension();
-
     if ( getIsSecret() ) {
         return;
     }
     // A keyed driver start or end changes the value with the frame too.
-    bool shouldRefresh = hasAnimatedDriver();
-    for (int i = 0; i < dims; ++i) {
-        if ( _signalSlotHandler && ( isAnimated( i, ViewIdx(0) ) || !getExpression(i).empty() ) ) {
-            shouldRefresh = true;
-        }
-    }
+    const bool shouldRefresh = hasAnimatedDriver() || (_signalSlotHandler && refreshesOnTimeChange());
 
     if (shouldRefresh) {
         checkAnimationLevel(ViewIdx(0), -1);

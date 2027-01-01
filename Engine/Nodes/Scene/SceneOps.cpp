@@ -1435,7 +1435,8 @@ namespace {
     }
 
     /**
-     * The material binding properties of the spec at path, every field of them. False when one
+     * The material binding and collection properties of the spec at path, every field of them:
+     * a collection's membership decides which prims a collection binding reaches. False when one
      * holds a value of a kind appendStructureValue() does not read.
      **/
     bool
@@ -1445,6 +1446,7 @@ namespace {
                             ContentHasher* hasher)
     {
         static const std::string bindingPrefix("material:binding");
+        static const std::string collectionPrefix("collection:");
         PXR_NS::TfTokenVector names;
 
         if (!layer->HasField(path, PXR_NS::SdfChildrenKeys->PropertyChildren, &names)) {
@@ -1455,7 +1457,8 @@ namespace {
         }
         *budget -= names.size();
         for (const PXR_NS::TfToken& name : names) {
-            if (name.GetString().compare(0, bindingPrefix.size(), bindingPrefix) != 0) {
+            const std::string& text = name.GetString();
+            if ((text.compare(0, bindingPrefix.size(), bindingPrefix) != 0) && (text.compare(0, collectionPrefix.size(), collectionPrefix) != 0)) {
                 continue;
             }
             const PXR_NS::SdfPath property = path.AppendProperty(name);

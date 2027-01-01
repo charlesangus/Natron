@@ -42,6 +42,8 @@
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
 #include "Engine/RFV.h"
 #include "Engine/Settings.h"
@@ -256,10 +258,16 @@ Gui::createGroupGui(const NodePtr & group,
     NodeGraph* nodeGraph = new NodeGraph(this, collection, scene, this);
     nodeGraph->setObjectName( QString::fromUtf8( group->getLabel().c_str() ) );
     _imp->_groups.push_back(nodeGraph);
+    if (dynamic_cast<NetworkBuilder*>(collection.get())) {
+        watchGraphViewerTab(nodeGraph);
+    }
 
     Serialization::NodeSerializationPtr serialization = args.getProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization);
 
-    if ( where && !serialization && !getApp()->isCreatingPythonGroup() ) {
+    // A material builder's graph opening would also open its Viewer's tab, so making builders
+    // would fill the panes; it opens when the user dives in.
+    const bool opensOnCreation = !dynamic_cast<USDMaterialBuilder*>(collection.get());
+    if (where && opensOnCreation && !serialization && !getApp()->isCreatingPythonGroup()) {
         where->appendTab(nodeGraph, nodeGraph);
         QTimer::singleShot( 25, nodeGraph, SLOT(centerOnAllNodes()) );
     } else {

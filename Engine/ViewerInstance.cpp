@@ -51,7 +51,6 @@ CLANG_DIAG_OFF(deprecated)
 #include <QDebug>
 #include <QFutureWatcher>
 #include <QMutex>
-#include <QRegularExpression>
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
@@ -75,6 +74,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Image.h"
 #include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Log.h"
@@ -87,9 +87,17 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderView.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderViewAuthoring.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderViewScene.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxEffectInstance.h"
@@ -364,9 +372,23 @@ ViewerInstance::BuildEffect(NodePtr n)
     return new ViewerInstance(n);
 }
 
+struct ViewerInstance::ShaderViews {
+    struct Entry {
+        NodePtr view;
+        NodeWPtr viewed;
+    };
+
+    mutable std::mutex mutex;
+    std::map<int, Entry> entries;
+    // Main thread: what shaderViewInfoChanged() last told of input A.
+    NodeWPtr notifiedViewed;
+    ShaderViewInfo notifiedInfo;
+};
+
 ViewerInstance::ViewerInstance(NodePtr node)
     : OutputEffectInstance(node)
-    , _imp( new ViewerInstancePrivate(this) )
+    , _imp(new ViewerInstancePrivate(this))
+    , _shaderViews(new ShaderViews())
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
@@ -388,6 +410,9 @@ ViewerInstance::ViewerInstance(NodePtr node)
         // dataKindChanged() also reaches the Viewer when a Group it shows changes what reaches
         // its output, which no input change on the Viewer itself reports.
         QObject::connect(node.get(), SIGNAL(dataKindChanged()), this, SLOT(refreshActiveInputDataKind()));
+        // A deleted Viewer stays alive for undo; its hidden views go and come back with it.
+        QObject::connect(node.get(), &Node::deactivated, this, [this](bool) { releaseShaderViews(); });
+        QObject::connect(node.get(), &Node::activated, this, [this](bool) { refreshShaderViews(); });
         if (dynamic_cast<InspectorNode*>(node.get())) {
             QObject::connect(node.get(), SIGNAL(activeInputsChanged()), this, SLOT(refreshActiveInputDataKind()));
             QObject::connect(node.get(), SIGNAL(activeInputsChanged()), this, SLOT(onInspectorActiveInputsChanged()));
@@ -406,6 +431,7 @@ ViewerInstance::~ViewerInstance()
         QMutexLocker l(&liveViewersMutex);
         liveViewers.erase(this);
     }
+    releaseShaderViews();
     EffectInstance::retireSceneContextId(_imp->sceneContextId);
 
     // A plan reads this viewer until its thread has stopped.
@@ -1155,6 +1181,19 @@ layerSelectionID(const ImageLayerDesc& layer)
     return layer.getLayerID();
 }
 
+bool
+isShaderViewKnob(const std::string& name)
+{
+    for (const char* knob : { kViewerParamShaderShape, kViewerParamShaderRenderer, kViewerParamShaderResolution, kViewerParamShaderSamples, kViewerParamShaderUdimTile,
+                              kViewerParamShaderUdimAll, kViewerParamShaderSize, kViewerParamShaderEnvironment, kViewerParamShaderLightRotation, kViewerParamShaderLightTilt }) {
+        if (name == knob) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // Knobs whose edit re-runs the viewer render.
 bool
 knobRequestsRender(const std::string& name)
@@ -1199,36 +1238,6 @@ bool
 knobChangesViewerProcess(const std::string& name)
 {
     return (name == kViewerParamEnableViewerProcess) || (name == kViewerParamViewerProcess) || (name == kViewerParamProcessOutput) || (name == kViewerParamGainOrder);
-}
-
-// The label is rich text: once edited in the panel its lines sit inside a font tag, possibly
-// ahead of a custom-data tag, so the lock lines have to go inside those too.
-QString
-withLockLines(QString label,
-              const QString& lockLines)
-{
-    const QString lockLine = QString::fromUtf8("Locked input \\d+ to [^\\n<]*");
-    const QString fontStart = QString::fromUtf8("<font[^>]*>");
-
-    label.remove(QRegularExpression(QString::fromUtf8("\\n") + lockLine));
-    label.replace(QRegularExpression(QString::fromUtf8("(^|") + fontStart + QString::fromUtf8(")") + lockLine + QString::fromUtf8("\\n?")),
-                  QString::fromUtf8("\\1"));
-    if (lockLines.isEmpty()) {
-        return label;
-    }
-
-    int insertAt = label.indexOf(QString::fromUtf8(NATRON_CUSTOM_HTML_TAG_START));
-    if (insertAt == -1) {
-        insertAt = label.lastIndexOf(QString::fromUtf8(kFontEndTag));
-    }
-    if (insertAt == -1) {
-        insertAt = label.size();
-    }
-    const QString before = label.left(insertAt);
-    const bool startsContent = before.isEmpty() || before.contains(QRegularExpression(fontStart + QString::fromUtf8("$")));
-    label.insert(insertAt, (startsContent ? QString() : QString::fromUtf8("\n")) + lockLines);
-
-    return label;
 }
 
 const char kViewerLookNoneID[] = "none";
@@ -1738,6 +1747,90 @@ ViewerInstance::initializeKnobs()
     sdfAdaptivity->setDisplayMinimum(0.);
     sdfAdaptivity->setDisplayMaximum(1.);
 
+    KnobChoicePtr shaderShape = createViewerKnob<KnobChoice>(this, page, tr("Shape"), kViewerParamShaderShape,
+                                                             tr("What a shader node is shown on. Tile is a flat square filling the image, "
+                                                                "showing a value or pattern exactly at each pixel. Sphere and Shader Ball "
+                                                                "show it on a curved surface; the Shader Ball is the ASWF Standard Shader "
+                                                                "Ball. Lit, it stands on a checkered ground and shows its grey core, base "
+                                                                "and subsurface bars, which keep their own neutral look."));
+    shaderShape->populateChoices(std::vector<ChoiceOption> {
+        ChoiceOption(kShaderViewShapeTile, tr("Tile").toStdString(), ""),
+        ChoiceOption(kShaderViewShapeSphere, tr("Sphere").toStdString(), ""),
+        ChoiceOption(kShaderViewShapeShaderBall, tr("Shader Ball").toStdString(), ""),
+    });
+    shaderShape->setDefaultValue((int)ShaderView::eShapeTile);
+
+    KnobChoicePtr shaderRenderer = createViewerKnob<KnobChoice>(this, page, tr("Renderer"), kViewerParamShaderRenderer,
+                                                                tr("The renderer that draws a MaterialX shader node. A native shader node "
+                                                                   "is always drawn by its own renderer."));
+    shaderRenderer->populateChoices(std::vector<ChoiceOption> {
+        ChoiceOption(kShaderViewRendererStorm, tr("Storm").toStdString(), ""),
+        ChoiceOption(kShaderViewRendererCycles, tr("Cycles").toStdString(), ""),
+        ChoiceOption(kShaderViewRendererMoonRay, tr("MoonRay").toStdString(), ""),
+    });
+    shaderRenderer->setDefaultValue((int)ShaderView::eRendererStorm);
+
+    KnobChoicePtr shaderResolution = createViewerKnob<KnobChoice>(this, page, tr("Resolution"), kViewerParamShaderResolution,
+                                                                  tr("The width and height, in pixels, a shader node is shown at; with UDIM "
+                                                                     "All on the Tile, the size of each tile."));
+    {
+        std::vector<ChoiceOption> entries;
+        for (int pixels : getShaderViewResolutions()) {
+            const std::string id = std::to_string(pixels);
+            entries.push_back(ChoiceOption(id, id, ""));
+        }
+        shaderResolution->populateChoices(entries);
+    }
+    shaderResolution->setDefaultValue(1);
+
+    KnobIntPtr shaderSamples = createViewerKnob<KnobInt>(this, page, tr("Samples"), kViewerParamShaderSamples,
+                                                         tr("The samples per pixel a lit shader node renders to. A value or pattern "
+                                                            "renders unlit and needs only a few."));
+    shaderSamples->setMinimum(1);
+    shaderSamples->setDisplayMinimum(1);
+    shaderSamples->setDisplayMaximum(1024);
+    shaderSamples->setDefaultValue(64);
+
+    KnobIntPtr shaderUdimTile = createViewerKnob<KnobInt>(this, page, tr("UDIM Tile"), kViewerParamShaderUdimTile,
+                                                          tr("The UDIM tile the shape's texture coordinates lie in, 1001 for 0 to 1."));
+    shaderUdimTile->setMinimum(1001);
+    shaderUdimTile->setMaximum(1100);
+    shaderUdimTile->setDisplayMinimum(1001);
+    shaderUdimTile->setDisplayMaximum(1100);
+    shaderUdimTile->setDefaultValue(1001);
+
+    createViewerKnob<KnobBool>(this, page, tr("UDIM All"), kViewerParamShaderUdimAll,
+                               tr("Shows every UDIM tile of the textures the shader node reads, side by side in the "
+                                  "UDIM grid from 1001 at the bottom left, in place of UDIM Tile. Only the Tile lays "
+                                  "out the tiles: the Sphere and the Shader Ball show 1001."));
+
+    KnobDoublePtr shaderSize = createViewerKnob<KnobDouble>(this, page, tr("Size"), kViewerParamShaderSize,
+                                                            tr("The shape's size in scene units, which a shader reading positions or "
+                                                               "distances depends on. The camera follows it, so the image frames the "
+                                                               "shape at any size."));
+    shaderSize->setMinimum(1e-6);
+    shaderSize->setDisplayMinimum(0.01);
+    shaderSize->setDisplayMaximum(100.);
+    shaderSize->setDefaultValue(1.);
+
+    KnobFilePtr shaderEnvironment = createViewerKnob<KnobFile>(this, page, tr("Environment"), kViewerParamShaderEnvironment,
+                                                               tr("A latlong image lighting a lit shader node, in place of the default "
+                                                                  "dome and key light."));
+    shaderEnvironment->setFileExtensions({ "exr", "hdr", "tif", "tiff", "tx", "png", "jpg", "jpeg" });
+
+    KnobDoublePtr shaderRotation = createViewerKnob<KnobDouble>(this, page, tr("Light Rotation"), kViewerParamShaderLightRotation,
+                                                                tr("The lights' turn about the up axis, in degrees; drag in the viewer to set it."));
+    shaderRotation->setDisplayMinimum(-180.);
+    shaderRotation->setDisplayMaximum(180.);
+
+    KnobDoublePtr shaderTilt = createViewerKnob<KnobDouble>(this, page, tr("Light Tilt"), kViewerParamShaderLightTilt,
+                                                            tr("The lights' tilt towards or away from the camera, in degrees; drag up or "
+                                                               "down in the viewer to set it."));
+    shaderTilt->setMinimum(-90.);
+    shaderTilt->setMaximum(90.);
+    shaderTilt->setDisplayMinimum(-90.);
+    shaderTilt->setDisplayMaximum(90.);
+
     KnobStringPtr owner = createViewerKnob<KnobString>(this, page, tr("Owner"), kViewerParamOwner,
                                                        tr("The display name of the live-session user this viewer belongs to. Joining a "
                                                           "session shows you the viewer you own, or makes one. Empty: nobody's."));
@@ -1748,21 +1841,6 @@ ViewerInstance::initializeKnobs()
         node->declareLayerKnob(alphaChannel, 0, LayerKnobSpec::eRoleInputBound);
     }
 } // ViewerInstance::initializeKnobs
-
-NATRON_NAMESPACE_ANONYMOUS_ENTER
-
-const double kLockGrey = 0x11 / 255.;
-
-bool
-isLockGrey(const Node& node)
-{
-    double r, g, b;
-    node.getUserColor(&r, &g, &b);
-
-    return node.hasUserColor() && (std::abs(r - kLockGrey) < 1e-3) && (std::abs(g - kLockGrey) < 1e-3) && (std::abs(b - kLockGrey) < 1e-3);
-}
-
-NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 std::string
 ViewerInstance::getLockedInput(int inputNb) const
@@ -1808,49 +1886,15 @@ ViewerInstance::refreshLockDecoration()
     if (!node) {
         return;
     }
-    QString lockLines;
-    bool anyLock = false;
-
-    const int nLockable = std::min<int>(getNInputs(), static_cast<int>(std::size(_imp->knobs.lockedInputs)));
-    for (int i = 0; i < nLockable; ++i) {
-        const std::string name = getLockedInput(i);
-        if (name.empty()) {
-            continue;
-        }
-        if (anyLock) {
-            lockLines += QLatin1Char('\n');
-        }
-        lockLines += QString::fromUtf8("Locked input %1 to %2").arg(i + 1).arg(QString::fromUtf8(name.c_str()));
-        anyLock = true;
-    }
+    const QString lockLines = viewerLockLines(*this);
 
     KnobStringPtr label = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kUserLabelKnobName));
     if (label) {
-        const QString updated = withLockLines(QString::fromUtf8(label->getValue().c_str()), lockLines);
+        const QString updated = withViewerLabelLines(QString::fromUtf8(label->getValue().c_str()), lockLines, false);
         SetterKnobWrites guard(&_imp->knobWritesFromSetter);
         label->setValue(updated.toStdString());
     }
-
-    if (anyLock) {
-        if (!_imp->lockColourApplied) {
-            _imp->colourBeforeLock = node->hasUserColor();
-            if (_imp->colourBeforeLock) {
-                node->getUserColor(&_imp->savedColour[0], &_imp->savedColour[1], &_imp->savedColour[2]);
-            }
-            node->setColor(kLockGrey, kLockGrey, kLockGrey);
-            _imp->lockColourApplied = true;
-        }
-    } else if (_imp->lockColourApplied) {
-        _imp->lockColourApplied = false;
-        // A colour other than the grey set on lock was chosen by the user meanwhile.
-        if (isLockGrey(*node)) {
-            if (_imp->colourBeforeLock) {
-                node->setColor(_imp->savedColour[0], _imp->savedColour[1], _imp->savedColour[2]);
-            } else {
-                node->resetColor();
-            }
-        }
-    }
+    _imp->lockColour.update(*node, !lockLines.isEmpty());
 }
 
 bool
@@ -1858,15 +1902,20 @@ ViewerInstance::getColourToSave(bool* hasColour,
                                 double* rgb) const
 {
     NodePtr node = getNode();
-    if (!_imp->lockColourApplied || !node || !isLockGrey(*node)) {
-        return false;
-    }
-    *hasColour = _imp->colourBeforeLock;
-    for (int i = 0; i < 3; ++i) {
-        rgb[i] = _imp->savedColour[i];
-    }
 
-    return true;
+    return node && _imp->lockColour.getColourToSave(*node, hasColour, rgb);
+}
+
+int
+ViewerInstance::getLockableInputCount() const
+{
+    return std::min<int>(getNInputs(), static_cast<int>(std::size(_imp->knobs.lockedInputs)));
+}
+
+int
+ViewerInstance::revealLockableInput(int slot)
+{
+    return ((slot >= 0) && (slot < getNInputs())) ? slot : -1;
 }
 
 bool
@@ -1881,6 +1930,20 @@ ViewerInstance::knobChanged(KnobI* k,
     }
     const std::string name = k->getName();
 
+    if (isShaderViewKnob(name)) {
+        std::vector<NodePtr> views;
+        appendShaderViews(&views);
+        for (const NodePtr& view : views) {
+            applyShaderViewSettings(view);
+        }
+        if (!views.empty()) {
+            requestRenderFromKnob();
+            // The resolution and the UDIM grid set the swatch's format, which the viewer frames.
+            Q_EMIT clipPreferencesChanged();
+        }
+
+        return true;
+    }
     if (name == kViewerParamDisplay) {
         refreshDisplayTransformChoices();
         // A view the new display lacks would read as missing; Project default follows the display.
@@ -1934,6 +1997,9 @@ ViewerInstance::knobChanged(KnobI* k,
     }
     if ((name == kViewerParamLayer) || (name == kViewerParamAlphaChannel)) {
         refreshResolvedLayers();
+        if (name == kViewerParamLayer) {
+            notifyShaderViewInfo();
+        }
     } else if ((name == kViewerParamPlateEnabled) || (name == kViewerParamPlateInput)) {
         Q_EMIT plateChanged();
 
@@ -1967,6 +2033,11 @@ ViewerInstance::onKnobsLoaded()
 {
     refreshResolvedLayers();
     refreshDisplayTransformChoices();
+    std::vector<NodePtr> views;
+    appendShaderViews(&views);
+    for (const NodePtr& view : views) {
+        applyShaderViewSettings(view);
+    }
     // A load sets the knobs before the project's catalogue follows the loaded project.
     QMetaObject::invokeMethod(this, [this]() { refreshSideSnapshots(); }, Qt::QueuedConnection);
 }
@@ -3723,7 +3794,8 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
 
     ViewerArgs args;
     args.activeInputIndex = activeInputs[textureIndex];
-    const EffectInstancePtr upstream = getActiveInputEffect(args.activeInputIndex);
+    const EffectInstancePtr shaderView = getShaderViewOfInput(args.activeInputIndex);
+    const EffectInstancePtr upstream = shaderView ? shaderView : getActiveInputEffect(args.activeInputIndex);
     if (upstream) {
         args.activeInputToRender = upstream->getNearestNonDisabled(time);
     }
@@ -4588,7 +4660,10 @@ ViewerInstance::getRegionsOfInterest(double /*time*/,
 {
 //#pragma message WARN("2.2: fix this and only add RoI for thread local input")
     for (int i = 0; i < getNInputs(); ++i) {
-        EffectInstancePtr input = getInput(i);
+        EffectInstancePtr input = getShaderViewOfInput(i);
+        if (!input) {
+            input = getInput(i);
+        }
         if (input) {
             ret->insert( std::make_pair(input, renderWindow) );
         }
@@ -5048,7 +5123,10 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
 
 
     // The active input providing the image is the first upstream non disabled node
-    EffectInstancePtr upstreamInput = getActiveInputEffect(outArgs->activeInputIndex);
+    EffectInstancePtr upstreamInput = getShaderViewOfInput(outArgs->activeInputIndex);
+    if (!upstreamInput) {
+        upstreamInput = getActiveInputEffect(outArgs->activeInputIndex);
+    }
     outArgs->activeInputToRender.reset();
     if (upstreamInput) {
         outArgs->activeInputToRender = upstreamInput->getNearestNonDisabled(time);
@@ -5480,11 +5558,283 @@ ViewerInstance::refreshGeometryPaintPreview()
     }
 }
 
+NodePtr
+ViewerInstance::getViewedShaderNode(const NodePtr& node)
+{
+    const NodePtr viewed = networkThroughDots(node);
+    if (!viewed || (viewed->getEffectiveOutputDataKind() != eDataKindNetwork)) {
+        return NodePtr();
+    }
+    const NodeCollectionPtr collection = viewed->getGroup();
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(collection.get());
+    if (!builder || builder->supportsTarget(kKernelTarget)) {
+        return NodePtr();
+    }
+    for (const char* target : { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetMaterialX, kShaderTargetPreview }) {
+        if (builder->supportsTarget(target)) {
+            return viewed;
+        }
+    }
+
+    return NodePtr();
+}
+
+void
+ViewerInstance::appendShaderViews(std::vector<NodePtr>* views) const
+{
+    std::lock_guard<std::mutex> k(_shaderViews->mutex);
+    for (const std::pair<const int, ShaderViews::Entry>& entry : _shaderViews->entries) {
+        views->push_back(entry.second.view);
+    }
+}
+
+NodePtr
+ViewerInstance::getShaderViewNode(int inputNb) const
+{
+    std::lock_guard<std::mutex> k(_shaderViews->mutex);
+    const std::map<int, ShaderViews::Entry>::const_iterator found = _shaderViews->entries.find(inputNb);
+
+    return (found == _shaderViews->entries.end()) ? NodePtr() : found->second.view;
+}
+
+EffectInstancePtr
+ViewerInstance::getShaderViewOfInput(int inputNb) const
+{
+    if (inputNb < 0) {
+        return EffectInstancePtr();
+    }
+    NodePtr view;
+    NodePtr viewed;
+    {
+        std::lock_guard<std::mutex> k(_shaderViews->mutex);
+        const std::map<int, ShaderViews::Entry>::const_iterator found = _shaderViews->entries.find(inputNb);
+        if (found == _shaderViews->entries.end()) {
+            return EffectInstancePtr();
+        }
+        view = found->second.view;
+        viewed = found->second.viewed.lock();
+    }
+    const NodePtr self = getNode();
+    // Until refreshShaderViews() catches up with a reconnection, the input shows what it shows
+    // with no view rather than the node it no longer feeds.
+    if (!self || !viewed || (getViewedShaderNode(self->getRealInput(inputNb)) != viewed)) {
+        return EffectInstancePtr();
+    }
+
+    return view->getEffectInstance();
+}
+
+void
+ViewerInstance::refreshShaderViews()
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    const NodePtr self = getNode();
+    if (!self || !self->isActivated()) {
+        releaseShaderViews();
+
+        return;
+    }
+    const int nInputs = getNInputs();
+    std::map<int, NodePtr> wanted;
+    for (int i = 0; i < nInputs; ++i) {
+        if (const NodePtr viewed = getViewedShaderNode(self->getRealInput(i))) {
+            wanted[i] = viewed;
+        }
+    }
+
+    std::vector<NodePtr> dropped;
+    std::vector<std::pair<NodePtr, NodePtr>> repointed;
+    std::map<int, NodePtr> missing;
+    {
+        std::lock_guard<std::mutex> k(_shaderViews->mutex);
+        for (std::map<int, ShaderViews::Entry>::iterator it = _shaderViews->entries.begin(); it != _shaderViews->entries.end();) {
+            const std::map<int, NodePtr>::const_iterator want = wanted.find(it->first);
+            if (want == wanted.end()) {
+                dropped.push_back(it->second.view);
+                it = _shaderViews->entries.erase(it);
+                continue;
+            }
+            if (it->second.viewed.lock() != want->second) {
+                it->second.viewed = want->second;
+                repointed.push_back(std::make_pair(it->second.view, want->second));
+            }
+            ++it;
+        }
+        for (const std::pair<const int, NodePtr>& want : wanted) {
+            if (_shaderViews->entries.find(want.first) == _shaderViews->entries.end()) {
+                missing.insert(want);
+            }
+        }
+    }
+
+    bool changed = !dropped.empty() || !repointed.empty();
+    for (const NodePtr& view : dropped) {
+        view->removeOffGraphViewer(self.get());
+        if (ShaderViewRender* effect = dynamic_cast<ShaderViewRender*>(view->getEffectInstance().get())) {
+            effect->setViewedNode(NodePtr(), std::string());
+        }
+        view->destroyNode(true, false);
+    }
+    for (const std::pair<NodePtr, NodePtr>& entry : repointed) {
+        if (ShaderViewRender* effect = dynamic_cast<ShaderViewRender*>(entry.first->getEffectInstance().get())) {
+            effect->setViewedNode(entry.second, std::string());
+        }
+    }
+    for (const std::pair<const int, NodePtr>& want : missing) {
+        const NodePtr view = ShaderViewRender::create(getApp());
+        ShaderViewRender* effect = view ? dynamic_cast<ShaderViewRender*>(view->getEffectInstance().get()) : nullptr;
+        if (!effect) {
+            continue;
+        }
+        applyShaderViewSettings(view);
+        effect->setViewedNode(want.second, std::string());
+        // An edit of the view's knobs, or of what it views, then re-renders this viewer and moves
+        // its hash.
+        view->addOffGraphViewer(self);
+        {
+            std::lock_guard<std::mutex> k(_shaderViews->mutex);
+            _shaderViews->entries[want.first] = ShaderViews::Entry { view, want.second };
+        }
+        changed = true;
+    }
+    if (changed) {
+        self->markHashDirty();
+    }
+} // refreshShaderViews
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+template <typename T>
+void
+copyShaderViewKnob(const KnobHolder& from,
+                   const NodePtr& to,
+                   const char* name)
+{
+    const std::shared_ptr<Knob<T>> source = std::dynamic_pointer_cast<Knob<T>>(from.getKnobByName(name));
+    const std::shared_ptr<Knob<T>> dest = std::dynamic_pointer_cast<Knob<T>>(to->getKnobByName(name));
+    if (source && dest && (dest->getValue() != source->getValue())) {
+        dest->setValue(source->getValue());
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+const std::vector<int>&
+ViewerInstance::getShaderViewResolutions()
+{
+    static const std::vector<int> resolutions = { 512, 1024, 2048, 4096 };
+
+    return resolutions;
+}
+
+void
+ViewerInstance::applyShaderViewSettings(const NodePtr& view)
+{
+    const EffectInstancePtr effect = view ? view->getEffectInstance() : EffectInstancePtr();
+    if (!effect) {
+        return;
+    }
+    effect->beginChanges();
+    copyShaderViewKnob<int>(*this, view, kViewerParamShaderShape);
+    copyShaderViewKnob<int>(*this, view, kViewerParamShaderRenderer);
+    copyShaderViewKnob<int>(*this, view, kViewerParamShaderSamples);
+    copyShaderViewKnob<int>(*this, view, kViewerParamShaderUdimTile);
+    copyShaderViewKnob<bool>(*this, view, kViewerParamShaderUdimAll);
+    copyShaderViewKnob<double>(*this, view, kViewerParamShaderSize);
+    copyShaderViewKnob<std::string>(*this, view, kViewerParamShaderEnvironment);
+    copyShaderViewKnob<double>(*this, view, kViewerParamShaderLightRotation);
+    copyShaderViewKnob<double>(*this, view, kViewerParamShaderLightTilt);
+    const KnobChoicePtr resolutionMenu = getKnobByNameAndType<KnobChoice>(kViewerParamShaderResolution);
+    const KnobIntPtr resolution = view->getEffectInstance()->getKnobByNameAndType<KnobInt>(kShaderViewParamResolution);
+    if (resolutionMenu && resolution) {
+        const std::vector<int>& resolutions = getShaderViewResolutions();
+        const int index = std::clamp(resolutionMenu->getValue(), 0, (int)resolutions.size() - 1);
+        if (resolution->getValue() != resolutions[index]) {
+            resolution->setValue(resolutions[index]);
+        }
+    }
+    effect->endChanges();
+}
+
+ViewerInstance::ShaderViewInfo
+ViewerInstance::getActiveShaderViewInfo() const
+{
+    ShaderViewInfo info;
+    const KnobChoicePtr shape = getKnobByNameAndType<KnobChoice>(kViewerParamShaderShape);
+    info.tile = !shape || (shape->getValue() == (int)ShaderView::eShapeTile);
+    int a = -1, b = -1;
+    getActiveInputs(a, b);
+    const EffectInstancePtr view = getShaderViewOfInput(a);
+    const ShaderViewRender* effect = dynamic_cast<const ShaderViewRender*>(view.get());
+    const NodePtr viewed = effect ? effect->getViewedNode() : NodePtr();
+    if (!viewed) {
+        return info;
+    }
+    info.shown = true;
+    std::string output = effect->getColourOutput();
+    const KnobLayerSelectPtr layerKnob = _imp->knobs.layer.lock();
+    const std::string shownLayer = layerKnob ? layerKnob->getLayer() : std::string();
+    if (!shownLayer.empty() && !ImageLayerDesc::isColorViewID(shownLayer)) {
+        for (const std::string& published : ShaderViewRender::outputsOf(viewed)) {
+            if (ShaderViewRender::outputLayer(published).getLayerID() == shownLayer) {
+                output = published;
+                break;
+            }
+        }
+    }
+    const KnobChoicePtr rendererMenu = getKnobByNameAndType<KnobChoice>(kViewerParamShaderRenderer);
+    const ShaderView::RendererEnum renderer = rendererMenu ? (ShaderView::RendererEnum)rendererMenu->getValue() : ShaderView::eRendererStorm;
+    // With no stage the view is only classified, nothing is authored.
+    ShaderView::NodeView probe;
+    std::vector<std::string> warnings;
+    std::string error;
+    // The target is known before anything upstream is walked, so a node whose upstream fails to
+    // author still offers the renderers of its target.
+    const bool classified = ShaderView::authorNodeView(viewed, output, renderer, false, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), nullptr,
+                                                       ShaderAuthoring::InputTextures(), &probe, &warnings, &error);
+    info.materialX = (probe.target == kShaderTargetMaterialX);
+    info.lit = classified && (probe.kind == ShaderView::eViewKindLit);
+
+    return info;
+}
+
+void
+ViewerInstance::releaseShaderViews()
+{
+    std::map<int, ShaderViews::Entry> entries;
+    {
+        std::lock_guard<std::mutex> k(_shaderViews->mutex);
+        entries.swap(_shaderViews->entries);
+    }
+    if (entries.empty()) {
+        return;
+    }
+    const NodePtr self = getNode();
+    for (const std::pair<const int, ShaderViews::Entry>& entry : entries) {
+        const NodePtr& view = entry.second.view;
+        if (self) {
+            view->removeOffGraphViewer(self.get());
+        }
+        if (ShaderViewRender* effect = dynamic_cast<ShaderViewRender*>(view->getEffectInstance().get())) {
+            effect->setViewedNode(NodePtr(), std::string());
+        }
+        view->destroyNode(true, false);
+    }
+    if (self) {
+        self->markHashDirty();
+    }
+}
+
 void
 ViewerInstance::appendNodeContentHash(ContentHasher& h) const
 {
     const NodePtr preview = getAppliedGeometryPaintPreview();
     h.appendU64(preview ? preview->getStoredContentHash() : 0);
+    std::vector<NodePtr> shaderViews;
+    appendShaderViews(&shaderViews);
+    for (const NodePtr& view : shaderViews) {
+        h.appendU64(view->getStoredContentHash());
+    }
     // The Viewer Process knobs are hash-exempt like every viewer knob, yet choose what the
     // textures hold.
     const ViewerProcess::Resolved process = ViewerProcess::resolve(this);
@@ -5549,6 +5899,7 @@ ViewerInstance::appendExtraHashSources(std::vector<NodePtr>* sources) const
     if (const NodePtr preview = getAppliedGeometryPaintPreview()) {
         sources->push_back(preview);
     }
+    appendShaderViews(sources);
     NodePtr process;
     {
         std::lock_guard<std::mutex> k(_imp->viewerProcessMutex);
@@ -9238,6 +9589,9 @@ viewerInputDataKind(const ViewerInstance* viewer,
     }
     bool isAmbiguous = false;
     const DataKindEnum kind = inputNode->getEffectiveOutputDataKind(&isAmbiguous);
+    if (!isAmbiguous && (kind == eDataKindNetwork) && viewer->getShaderViewNode(inputNb)) {
+        return eDataKindImage;
+    }
 
     return isAmbiguous ? eDataKindPolymorphic : kind;
 }
@@ -9614,6 +9968,28 @@ ViewerInstance::evaluateSceneForLoadSet(const SceneLoadSetPtr& loadSet,
 }
 
 void
+ViewerInstance::notifyShaderViewInfo()
+{
+    if (!qApp || (QThread::currentThread() != qApp->thread())) {
+        QMetaObject::invokeMethod(this, "notifyShaderViewInfo", Qt::QueuedConnection);
+
+        return;
+    }
+    int activeA = -1, activeB = -1;
+    getActiveInputs(activeA, activeB);
+    const EffectInstancePtr view = getShaderViewOfInput(activeA);
+    const ShaderViewRender* effect = dynamic_cast<const ShaderViewRender*>(view.get());
+    const NodePtr viewed = effect ? effect->getViewedNode() : NodePtr();
+    const ShaderViewInfo info = getActiveShaderViewInfo();
+    ShaderViewInfo& notified = _shaderViews->notifiedInfo;
+    if ((viewed != _shaderViews->notifiedViewed.lock()) || (info.shown != notified.shown) || (info.materialX != notified.materialX) || (info.lit != notified.lit)) {
+        _shaderViews->notifiedViewed = viewed;
+        notified = info;
+        Q_EMIT shaderViewInfoChanged();
+    }
+}
+
+void
 ViewerInstance::refreshActiveInputDataKind()
 {
     if (!qApp || (QThread::currentThread() != qApp->thread())) {
@@ -9625,6 +10001,9 @@ ViewerInstance::refreshActiveInputDataKind()
         return;
     }
     refreshGeometryPaintPreview();
+    // Before the kinds are read: a shader input reads as an image only once it has its view.
+    refreshShaderViews();
+    notifyShaderViewInfo();
 
     const DataKindEnum kinds[2] = { getInputDataKindForTexture(0), getInputDataKindForTexture(1) };
     int a = -1, b = -1;

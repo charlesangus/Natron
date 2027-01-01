@@ -44,6 +44,8 @@ NATRON_NAMESPACE_ENTER
 
 struct GeoComponentSelection;
 struct NodeSpec;
+class SceneStage;
+class SceneGraphStageSource;
 class SceneViewport;
 
 /**
@@ -176,6 +178,42 @@ bool armPick(Gui* gui,
  * @brief Ends the armed pick, if any, writing nothing.
  **/
 void cancelArmedPick();
+
+/**
+ * @brief The path of the material primPath names on stage: the prim itself when it is a Material,
+ * else the material bound to it (SceneNodeAuthoring::getBoundMaterialPath()), of any purpose.
+ * Empty when there is none, or no stage.
+ **/
+std::string boundMaterialPath(const SceneStage* stage, const std::string& primPath);
+
+/**
+ * @brief Why a Replace Material node for materialPath can't be created after viewed now, or empty
+ * when it can.
+ **/
+QString replaceMaterialBlocker(Gui* gui, const NodePtr& viewed, const std::string& materialPath);
+
+/**
+ * @brief Why an Edit Material node for materialPath can't be created after viewed now, or empty
+ * when it can. stage is the one materialPath was found on.
+ **/
+QString editMaterialBlocker(Gui* gui, const NodePtr& viewed, const SceneStage* stage, const std::string& materialPath);
+
+/**
+ * @brief Creates a USDEditMaterial after viewed, as createFromSelection() places a node, with
+ * Material Path set to materialPath and the material loaded, and opens its settings panel. With a
+ * source, the material is read from its stage on a worker, then the node is created and loaded on
+ * the main thread as one undo step; without one, the node is created at once and loads its input
+ * as its Load button does, as a second step. When it can't start, shows why in the status bar and
+ * returns false; a material that is refused leaves the node, with the reason shown.
+ **/
+bool editMaterialAfter(Gui* gui, const NodePtr& viewed, const std::string& materialPath, const std::shared_ptr<SceneGraphStageSource>& source);
+
+/**
+ * @brief Creates a USDAssignMaterial in Replace mode after viewed, as createFromSelection() places
+ * a node, with Replace Material set to materialPath, and opens its settings panel, as one undo
+ * step. When it can't, shows why in the status bar and returns false.
+ **/
+bool replaceMaterialAfter(Gui* gui, const NodePtr& viewed, const std::string& materialPath);
 
 /**
  * @brief Why viewer's draw states can't be baked into a node now, or empty when they can.

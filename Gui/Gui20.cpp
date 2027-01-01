@@ -44,12 +44,14 @@
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QStatusBar>
+#include <QTimer>
 
 #include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Lut.h" // Color, floatToInt
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h" // NodeGroup, NodeCollection, NodesList
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
@@ -117,7 +119,7 @@ void
 Gui::loadStyleSheet()
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    QColor selCol, sunkCol, baseCol, raisedCol, txtCol, intCol, kfCol, disCol, eCol, altCol, lightSelCol, disabledTxtCol, linkCol;
+    QColor selCol, sunkCol, baseCol, raisedCol, txtCol, intCol, kfCol, disCol, eCol, altCol, lightSelCol, disabledTxtCol, linkCol, drivenCol;
 
     //settings->
     selCol = ThemedIcon::themeSelectionColor();
@@ -164,6 +166,11 @@ Gui::loadStyleSheet()
         double r, g, b;
         settings->getExprColor(&r, &g, &b);
         eCol = to_qcolor(r, g, b);
+    }
+    {
+        double r, g, b;
+        settings->getDrivenColor(&r, &g, &b);
+        drivenCol = to_qcolor(r, g, b);
     }
     {
         double r, g, b;
@@ -231,7 +238,8 @@ Gui::loadStyleSheet()
                       .arg(qcolor_to_qstring(altCol)) // %10 = altered text color
                       .arg(qcolor_to_qstring(lightSelCol)) // %11 = mouse over selection color
                       .arg(qcolor_to_qstring(disabledTxtCol)) // %12 = disabled text colour
-                      .arg(qcolor_to_qstring(linkCol)); // %13 = link colour, for linked parameter names
+                      .arg(qcolor_to_qstring(linkCol)) // %13 = link colour, for linked parameter names
+                      .arg(qcolor_to_qstring(drivenCol)); // %14 = driven parameter colour
         content += getChannelButtonStyleRules();
         // Every GUI instance reloads on a theme change, and applying a stylesheet repolishes
         // every widget even when nothing in it changed.
@@ -338,13 +346,22 @@ Gui::addNewViewerTab(ViewerInstance* viewer,
         }
     }
 
-    ViewerTab* tab = new ViewerTab(nodeViewerUi, activeNodeViewerUi, this, viewer, where);
+    QWidget* parent = where;
+    if (!parent) {
+        parent = this;
+    }
+    ViewerTab* tab = new ViewerTab(nodeViewerUi, activeNodeViewerUi, this, viewer, parent);
     QObject::connect( tab->getViewer(), SIGNAL(imageChanged(int,bool)), this, SLOT(onViewerImageChanged(int,bool)) );
     {
         QMutexLocker l(&_imp->_viewerTabsMutex);
         _imp->_viewerTabs.push_back(tab);
     }
-    where->appendTab(tab, tab, makeCurrent);
+    if (where) {
+        where->appendTab(tab, tab, makeCurrent);
+    } else {
+        // Out of every pane, as TabWidget::removeTab() leaves a tab: hidden, so it renders nothing.
+        tab->hide();
+    }
     Q_EMIT viewersChanged();
 
     return tab;
@@ -564,6 +581,8 @@ Gui::removeViewerTab(ViewerTab* tab,
             if ( it != _imp->_viewerTabs.end() ) {
                 _imp->_viewerTabs.erase(it);
             }
+            _imp->graphViewerTabsWithOpenGraph.erase(tab);
+            _imp->graphViewerTabPreviousCurrent.erase(tab);
             tab->notifyGuiClosingPublic();
             tab->deleteLater();
         }
@@ -573,6 +592,218 @@ Gui::removeViewerTab(ViewerTab* tab,
         Q_EMIT activeViewerChanged();
     }
 } // Gui::removeViewerTab
+
+namespace {
+
+// A tab taken out of its pane may keep it as its Qt parent, so only the pane's tabs tell.
+bool
+paneHoldsPanel(TabWidget* pane,
+               const PanelWidget* panel)
+{
+    if (!pane || !panel) {
+        return false;
+    }
+    for (int i = 0; i < pane->count(); ++i) {
+        if (pane->tabAt(i) == panel) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+class GraphViewerTabWatcher
+    : public QObject {
+public:
+    explicit GraphViewerTabWatcher(Gui* gui)
+        : QObject(gui)
+        , _gui(gui)
+    {
+    }
+
+    bool eventFilter(QObject* watched,
+                     QEvent* event) override
+    {
+        if (event->type() == QEvent::ParentChange) {
+            _gui->scheduleGraphViewerTabSync();
+        }
+
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    Gui* _gui;
+};
+} // anon namespace
+
+NodeGraph*
+Gui::getGraphOfGraphViewer(const ViewerTab* tab) const
+{
+    ViewerInstance* viewer = tab ? tab->getInternalNode() : 0;
+    NodePtr node = viewer ? viewer->getNode() : NodePtr();
+    NodeCollectionPtr group = node ? node->getGroup() : NodeCollectionPtr();
+    if (!group || !dynamic_cast<NetworkBuilder*>(group.get())) {
+        return 0;
+    }
+    // Matched against the live graphs, not cast: a builder being destroyed may still point at the
+    // graph removeGroupGui() has deleted.
+    const NodeGraphI* graph = group->getNodeGraph();
+    for (NodeGraph* live : _imp->_groups) {
+        if (static_cast<const NodeGraphI*>(live) == graph) {
+            return live;
+        }
+    }
+
+    return 0;
+}
+
+void
+Gui::watchGraphViewerTab(QWidget* widget)
+{
+    if (!widget) {
+        return;
+    }
+    if (!_imp->graphViewerTabWatcher) {
+        _imp->graphViewerTabWatcher = new GraphViewerTabWatcher(this);
+    }
+    widget->installEventFilter(_imp->graphViewerTabWatcher);
+    scheduleGraphViewerTabSync();
+}
+
+void
+Gui::scheduleGraphViewerTabSync()
+{
+    if (_imp->graphViewerTabSyncQueued || _imp->_aboutToClose) {
+        return;
+    }
+    _imp->graphViewerTabSyncQueued = true;
+    // Queued, as the pane moving a tab is still updating its own state when the tab's parent changes.
+    QTimer::singleShot(0, this, [this]() { syncGraphViewerTabs(); });
+}
+
+void
+Gui::syncGraphViewerTabs()
+{
+    _imp->graphViewerTabSyncQueued = false;
+    if (_imp->_aboutToClose) {
+        return;
+    }
+    if (isDraggingPanel() || isRebuildingLayout()) {
+        // A dragged or re-laid-out tab is between panes; it is judged once it has landed.
+        _imp->graphViewerTabSyncQueued = true;
+        QTimer::singleShot(100, this, [this]() { syncGraphViewerTabs(); });
+
+        return;
+    }
+
+    std::list<ViewerTab*> tabs;
+    {
+        QMutexLocker l(&_imp->_viewerTabsMutex);
+        tabs = _imp->_viewerTabs;
+    }
+    for (std::set<ViewerTab*>::iterator it = _imp->graphViewerTabsWithOpenGraph.begin(); it != _imp->graphViewerTabsWithOpenGraph.end();) {
+        if (std::find(tabs.begin(), tabs.end(), *it) == tabs.end()) {
+            it = _imp->graphViewerTabsWithOpenGraph.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    for (ViewerTab* tab : tabs) {
+        ViewerInstance* viewer = tab->getInternalNode();
+        NodePtr node = viewer ? viewer->getNode() : NodePtr();
+        NodeCollectionPtr group = node ? node->getGroup() : NodeCollectionPtr();
+        if (!group || !dynamic_cast<NetworkBuilder*>(group.get())) {
+            continue;
+        }
+        NodeGraph* graph = getGraphOfGraphViewer(tab);
+        const bool graphOpen = graph && node->isActivated() && paneHoldsPanel(graph->getParentPane(), graph);
+        const bool placed = paneHoldsPanel(tab->getParentPane(), tab);
+        if (graphOpen) {
+            if (_imp->graphViewerTabsWithOpenGraph.insert(tab).second && !placed) {
+                showGraphViewerTab(tab);
+            }
+        } else {
+            _imp->graphViewerTabsWithOpenGraph.erase(tab);
+            if (placed) {
+                hideGraphViewerTab(tab);
+            }
+        }
+    }
+} // Gui::syncGraphViewerTabs
+
+void
+Gui::showGraphViewerTab(ViewerTab* tab)
+{
+    std::list<ViewerTab*> candidates;
+    candidates.push_back(_imp->_activeViewer);
+    if (_imp->_nodeGraphArea) {
+        candidates.push_back(_imp->_nodeGraphArea->getLastSelectedViewer());
+    }
+    {
+        QMutexLocker l(&_imp->_viewerTabsMutex);
+        for (ViewerTab* other : _imp->_viewerTabs) {
+            ViewerInstance* viewer = other->getInternalNode();
+            NodePtr node = viewer ? viewer->getNode() : NodePtr();
+            if (node && !dynamic_cast<NetworkBuilder*>(node->getGroup().get())) {
+                candidates.push_back(other);
+            }
+        }
+    }
+    TabWidget* where = 0;
+    for (ViewerTab* candidate : candidates) {
+        if (candidate && (candidate != tab) && paneHoldsPanel(candidate->getParentPane(), candidate)) {
+            where = candidate->getParentPane();
+            break;
+        }
+    }
+    if (!where) {
+        where = getAnchor();
+    }
+    if (!where) {
+        return;
+    }
+
+    PanelWidget* previous = where->currentWidget();
+    int index = where->count();
+    for (int i = 0; i < where->count(); ++i) {
+        if (where->tabAt(i) == previous) {
+            index = i + 1;
+            break;
+        }
+    }
+    _imp->graphViewerTabPreviousCurrent[tab] = std::make_pair(QPointer<QWidget>(previous ? previous->getWidget() : 0), previous);
+    where->insertTab(index, tab, tab);
+    where->setCurrentWidget(tab);
+    if (ViewerInstance* viewer = tab->getInternalNode()) {
+        viewer->renderCurrentFrame(true);
+    }
+}
+
+void
+Gui::hideGraphViewerTab(ViewerTab* tab)
+{
+    // Removing the last tab of a floating pane closes it.
+    QPointer<TabWidget> pane = tab->getParentPane();
+    if (pane) {
+        pane->removeTab(tab, false);
+    }
+    // Out of its pane the viewer starts no render; the ones under way stop here.
+    tab->abortRendering(false);
+    if (tab == _imp->_activeViewer) {
+        _imp->_activeViewer = 0;
+        getApp()->setViewerActiveForRenders(NULL);
+        Q_EMIT activeViewerChanged();
+    }
+
+    std::map<ViewerTab*, std::pair<QPointer<QWidget>, PanelWidget*>>::iterator previous = _imp->graphViewerTabPreviousCurrent.find(tab);
+    if (previous != _imp->graphViewerTabPreviousCurrent.end()) {
+        if (pane && previous->second.first && paneHoldsPanel(pane.data(), previous->second.second)) {
+            pane->setCurrentWidget(previous->second.second);
+        }
+        _imp->graphViewerTabPreviousCurrent.erase(previous);
+    }
+}
 
 Histogram*
 Gui::addNewHistogram()

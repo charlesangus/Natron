@@ -172,6 +172,8 @@ struct NetworkNodeLayout {
     // The submenu of its target's left toolbar button the node is listed in; empty lists it
     // directly in the button's menu.
     std::string category;
+    // The resource path of the icon the node's menu entries show; empty for none.
+    std::string icon;
     std::vector<std::string> targets;
     std::vector<std::string> pages;
     std::vector<NetworkAttribute> attributes;
@@ -196,6 +198,13 @@ struct NetworkNodeLayout {
     // An input of a kernel graph (see NetworkBuilder::getGraphInputCount()): the graph holds a
     // fixed number, and users cannot delete them.
     bool graphInput = false;
+    // A node a builder hosting it holds exactly one of from its creation on (see
+    // NetworkBuilder::populateNewGraph()): another is refused, users cannot delete it, and no
+    // menu offers it.
+    bool builderUnique = false;
+    // The plug-in is left out of the node menus (NetworkBuilder::networkMenuPlugins()), though a
+    // builder still takes its nodes: something else creates them.
+    bool unlisted = false;
     // Builds the plug-in's nodes, for a plug-in whose nodes are a subclass; null builds a NetworkNode.
     EffectInstance* (*buildEffect)(NodePtr node) = nullptr;
 
@@ -207,7 +216,7 @@ struct NetworkNodeLayout {
 
 /**
  * @brief The one class every network plug-in builds: a node of a port network (shaders,
- * kernels, channels), reading its layout from its plug-in ID. Every attribute with a value is a
+ * kernels, curves), reading its layout from its plug-in ID. Every attribute with a value is a
  * knob; the shown ones are also inputs, in the order of the ports knob, and the output each
  * input reads is named on the downstream node. A network node joins network nodes only and is
  * never rendered: what reads the network walks it.
@@ -248,7 +257,7 @@ public:
 
     /**
      * @brief Registers the plug-in of layout, which must have been added or have a builder; only
-     * its plug-in ID, label, grouping and targets are read. It is for internal use only: hidden
+     * its plug-in ID, label, grouping, icon and targets are read. It is for internal use only: hidden
      * from the nodes menu, created by ID or from the menu of a builder's graph. Returns null when
      * registration fails.
      **/
@@ -286,7 +295,7 @@ public:
 
     bool isUserDeletable() const
     {
-        return !layout().builderResult && !layout().graphInput;
+        return !layout().builderResult && !layout().graphInput && !layout().builderUnique;
     }
 
     virtual NodePtr getPortsNode() const OVERRIDE FINAL;
@@ -362,13 +371,21 @@ public:
 
     /**
      * @brief The attribute of inputLabel must be a port of this node: an image file port refuses
-     * any output, a port narrowed to targets refuses other targets' nodes, and acceptsInput()
+     * any output (see checkImagePortInput()), a port narrowed to targets refuses other targets' nodes, and acceptsInput()
      * judges the types.
      **/
     virtual ConnectionCheckEnum checkPortInput(const std::string& inputLabel,
                                                const std::vector<std::string>& outputTargets,
                                                const OutputPortDescriptor& output,
                                                std::string* reason) const OVERRIDE FINAL;
+
+    /**
+     * @brief An image file port takes a file path of its own port's type, on a shared target.
+     **/
+    virtual ConnectionCheckEnum checkImagePortInput(const std::string& inputLabel,
+                                                    const std::vector<std::string>& outputTargets,
+                                                    const OutputPortDescriptor& output,
+                                                    std::string* reason) const OVERRIDE FINAL;
 
     /**
      * @brief The descriptor of every attribute that can be a port, in layout order, each with its
@@ -486,6 +503,15 @@ protected:
      * except in a load or a paste. Main thread.
      **/
     virtual void onPortConnected(int /*inputNb*/)
+    {
+    }
+
+    /**
+     * @brief Called on the node input inputNb of reader reads, through Dots, once reader's
+     * onPortConnected() ran for it. Main thread.
+     **/
+    virtual void onReaderConnected(const NetworkNode& /*reader*/,
+                                   int /*inputNb*/)
     {
     }
 
@@ -633,6 +659,9 @@ private:
 
     // Writes text to the ports knob without calling knobChanged().
     void writePortsKnob(const std::string& text);
+
+    // Tells the builder this node sits in that its graph changed.
+    void noteBuilderEdited() const;
 
     std::atomic<const NetworkNodeLayout*> _layout;
     NodeSpec _spec;

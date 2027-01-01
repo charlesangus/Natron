@@ -87,6 +87,8 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - 2027-01-01 — T6 root cause (fa925ae9e6): no lost wake-up or dropped prepare in TexturePaintBase.cpp (request/worker/stop paths checked). All four concurrent repeat iterations timed out identically at ~10.3 s: the host-base prepare (bake + resident-tile upload) takes ~6-9 s in debug under normal ctest load and ~1.5-2x that under the 4x repeat load. The paint-prepare waits now use a 30 s bound with prepareActive/generation/waitedMs in the failure; kWaitMs stays 10 s for other waits. Reopen trigger: a 30 s timeout printing prepareActive=0.
 - 2027-01-01 — Repeat run 53160356818 (fa925ae9e6): prepare waits held, but the stroke-without-prepare wait (:498) and uploadStarted (:563) time the same host-base build and stayed at 10 s; all 4 copies failed identically at those points (~3x slowdown under the gate, no lock/starvation pattern; consultant, high confidence). 9f300789e1 puts all host-base waits on kHostBaseWaitMs = 30 s with state diagnostics; the stroke after a completed prepare and all cancel bounds keep 10 s. --repeat-parallel stays 4.
 - 2027-01-01 — Repeat gate Rows/EdgePolicyMatrixTest ×50 debug (run 53159819081, d6c3c9c590): 50/50, full suite 2017/2017 first try.
+- 2027-01-01 — 9f300789e1 failed to compile on the remote gate (run 53177178861: `effect` undeclared in DeleteDuringPrepareEndsClean); fixed in 446ed59697, repeat gate rerun as run 53180307688.
+
 
 
 

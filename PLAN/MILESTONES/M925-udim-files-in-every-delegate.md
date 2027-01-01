@@ -83,7 +83,7 @@ Rebase onto F71 - MaterialX Closures And Bumps before this phase if it has lande
 
 ## Decisions
 
-- 2027-01-01 (user) — Relative `<UDIM>` paths must be supported: the tile lister resolves them against the same anchor Natron uses for other relative texture paths, instead of listing no tiles.
+- 2027-01-01 (user) — Relative `<UDIM>` paths must be supported: the tile lister resolves them against the same anchor Natron uses for other relative texture paths, instead of listing no tiles. Done in 5d32271180: the anchor is USD's (the authoring layer, which UsdImaging already applies before the filter; the working directory when there is none, as the default resolver does). Known gap: a `./` path whose layer directory holds no tile 1001-1100 falls back to the working directory, because the renderer-plugin scene index has no stage.
 
 - 2027-01-01 (natron-executor-7) — M925.P1.T1 and P1.T2 in 6a3c5a4730 on milestone/m925-udim-files-in-every-delegate (off feature/f56 1beb145d76), with the P1.T3 tests; P1.T3 stays open until its golden is recorded. Implementer choice: a `tiles` value already authored on the node is kept.
 

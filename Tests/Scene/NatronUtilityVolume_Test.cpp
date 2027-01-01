@@ -2063,7 +2063,7 @@ const char* const kSpotOnly = "over \"World\" {\n"
                               "    def SphereLight \"Spot\" (\n"
                               "        prepend apiSchemas = [\"ShapingAPI\"]\n"
                               "    ) {\n"
-                              "        float inputs:intensity = 20\n"
+                              "        float inputs:intensity = 2000\n"
                               "        float inputs:radius = 0.1\n"
                               "        float inputs:shaping:cone:angle = 25\n"
                               "        double3 xformOp:translate = (0, 0, 8)\n"
@@ -2262,10 +2262,12 @@ TEST(NatronUtilityVolumeTest, TurningDomeAmbientOffLeavesASpotLitRenderUnchanged
     }
     EXPECT_EQ(0u, differing);
 
-    // The spot does reach the smoke, so the comparison above covers lit samples.
+    // The spot does reach the smoke, so the comparison above covers lit samples. A bulb of radius 0.1 eight units
+    // away subtends so little that it takes this intensity to lift the smoke's dense front by a few hundredths.
     std::string unlitSpot(kSpotOnly);
+    const std::string lit("intensity = 2000");
 
-    unlitSpot.replace(unlitSpot.find("intensity = 20"), std::string("intensity = 20").size(), "intensity = 0");
+    unlitSpot.replace(unlitSpot.find(lit), lit.size(), "intensity = 0");
 
     CameraRender dark(unlitSpot);
 

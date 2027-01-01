@@ -849,7 +849,15 @@ volumeMaterialOf(const UtilityScene::Snapshot& snapshot,
         fields.push_back(info);
     }
 
-    return utilityVolumeDefaultMaterial(fields);
+    UtilityVolumeMaterialDesc desc = utilityVolumeDefaultMaterial(fields);
+
+    // A fog box binds no fields, so the default finds no density field and would scale the box's own density to
+    // nothing; that density is what the unbound default's density of 1 stands for.
+    if (volume.fog.present) {
+        desc.density = 1.f;
+    }
+
+    return desc;
 }
 } // anon namespace
 

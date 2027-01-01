@@ -28,7 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -101,6 +103,46 @@ public:
         = 0;
 
     /**
+     * @brief Whether this node's outputs are file paths an image file port reads: a Group Input
+     * of a path type, which stands for an image the enclosing Group takes from an Input outside.
+     **/
+    virtual bool carriesImagePath() const
+    {
+        return false;
+    }
+
+    /**
+     * @brief Whether output, one of getOutputPorts() or getRetypedOutputs(), is a file path an
+     * image file port reads. carriesImagePath() by default.
+     **/
+    virtual bool outputCarriesImagePath(const OutputPortDescriptor& /*output*/) const
+    {
+        return carriesImagePath();
+    }
+
+    /**
+     * @brief What output outputName may be instead when a connection judges it, for a node that
+     * then takes the type its new reader reads: empty, the default, for a node that keeps its
+     * type. checkConnection() accepts a connection one of them makes. Any thread; the vector
+     * must outlive the node.
+     **/
+    virtual const std::vector<OutputPortDescriptor>& getRetypedOutputs(const std::string& outputName) const;
+
+    /**
+     * @brief Whether the image file port inputLabel, one of getPorts(), may read output, a file
+     * path of a node with carriesImagePath() built for outputTargets: when output has the port's
+     * own type, on a shared target. eConnectionImageOnly for a port that is not an image file
+     * port, or of another type.
+     **/
+    virtual ConnectionCheckEnum checkImagePortInput(const std::string& /*inputLabel*/,
+                                                    const std::vector<std::string>& /*outputTargets*/,
+                                                    const OutputPortDescriptor& /*output*/,
+                                                    std::string* /*reason*/) const
+    {
+        return eConnectionImageOnly;
+    }
+
+    /**
      * @brief Whether source, which has no ports, may feed input inputNb.
      **/
     virtual ConnectionCheckEnum checkGroupInputConnection(const Node& source,
@@ -134,14 +176,30 @@ public:
     /**
      * @brief Whether input inputLabel of downstream may read output outputName of upstream: the
      * nodes must share a target, the output must exist, the input must be a shown port and
-     * downstream's checkPortInput() must accept the output. *reason, if given, receives why a
-     * refused connection is refused.
+     * downstream's checkPortInput() must accept the output, or one of upstream's retyped outputs
+     * for it. *reason, if given, receives why a refused connection is refused.
      **/
     static ConnectionCheckEnum checkConnection(const NetworkPorts& upstream,
                                                const std::string& outputName,
                                                const NetworkPorts& downstream,
                                                const std::string& inputLabel,
                                                std::string* reason = nullptr);
+
+    /**
+     * @brief checkConnection() for output, one of upstream's outputs or retyped outputs, as it
+     * is: none of upstream's retyped outputs stands in for it.
+     **/
+    static ConnectionCheckEnum checkOutputConnection(const NetworkPorts& upstream,
+                                                     const OutputPortDescriptor& output,
+                                                     const NetworkPorts& downstream,
+                                                     const std::string& inputLabel,
+                                                     std::string* reason = nullptr);
+
+    /**
+     * @brief The inputs of the network nodes reading this node, as (reader, input label), through
+     * Dots. Main thread.
+     **/
+    std::vector<std::pair<NodePtr, std::string>> getReaders() const;
 
     /**
      * @brief checkConnection() for connecting upstream, or the node it passes on through Dots,
@@ -233,6 +291,27 @@ protected:
 private:
     // The node each port was last connected to, not saved.
     std::map<std::string, NodeWPtr> _portUpstreams;
+};
+
+/**
+ * @brief Outputs that follow a node's knobs: set on the main thread, read on any. Every list ever
+ * set stays alive until the node is deleted, so that a reference get() gave stays valid.
+ **/
+class NetworkOutputList {
+public:
+    // Null before the first set().
+    const std::vector<OutputPortDescriptor>* get() const
+    {
+        return _current.load(std::memory_order_acquire);
+    }
+
+    // Every list set stays in memory for the list's life, since get() hands out raw pointers;
+    // setting the current list again keeps no copy.
+    void set(std::vector<OutputPortDescriptor> outputs);
+
+private:
+    std::atomic<const std::vector<OutputPortDescriptor>*> _current { nullptr };
+    std::vector<std::unique_ptr<const std::vector<OutputPortDescriptor>>> _history;
 };
 
 /**

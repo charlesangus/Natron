@@ -25,10 +25,8 @@
 
 #include "KernelGroup.h"
 
-#include <algorithm>
 #include <map>
 #include <mutex>
-#include <set>
 
 #include <QCoreApplication>
 #include <QThread>
@@ -183,24 +181,6 @@ groupOutputLayout()
     return layout;
 }
 
-bool
-orderLess(int a,
-          int b)
-{
-    // A connector without a key comes after every keyed one.
-    if (a < 0) {
-        return false;
-    }
-
-    return (b < 0) || (a < b);
-}
-
-KernelGroup*
-kernelGroupOf(const NodePtr& node)
-{
-    return node ? dynamic_cast<KernelGroup*>(node->getGroup().get()) : nullptr;
-}
-
 std::string
 trimmed(const std::string& text)
 {
@@ -266,10 +246,16 @@ KernelGroupConnectorNode::getEffectivePortName() const
     return (name.empty() && node) ? node->getLabel_mt_safe() : name;
 }
 
+std::string
+KernelGroupConnectorNode::getPortType() const
+{
+    return getValueType();
+}
+
 void
 KernelGroupConnectorNode::notifyGroup() const
 {
-    if (KernelGroup* group = kernelGroupOf(getNode())) {
+    if (NetworkGroup* group = NetworkGroup::enclosingGroupOf(getNode())) {
         group->refreshGroupPorts();
     }
 }
@@ -298,19 +284,11 @@ KernelGroupConnectorNode::knobChanged(KnobI* k,
         return handled;
     }
     const NodePtr node = getNode();
-    KernelGroup* group = kernelGroupOf(node);
+    NetworkGroup* group = NetworkGroup::enclosingGroupOf(node);
     if (!group) {
         return handled;
     }
-    if (k == portName.get()) {
-        group->refreshGroupPorts(true);
-    }
-    if ((k == portName.get()) && isGroupInputConnector()) {
-        // The Group's input labels are read from its connectors when its inputs are rebuilt.
-        group->notifyNodeNameChanged(node);
-    } else if (k != portName.get()) {
-        group->refreshGroupPorts();
-    }
+    group->onConnectorEdited(node, k == portName.get());
 
     return true;
 }
@@ -400,10 +378,7 @@ KernelGroupOutputNode::setOutputOrder(int order)
 }
 
 KernelGroup::KernelGroup(const NodePtr& node)
-    : NetworkBuilder(node, builderTargets())
-    , NetworkPorts()
-    , _inputOutputs()
-    , _outputs()
+    : NetworkGroup(node, builderTargets())
 {
 }
 
@@ -429,81 +404,6 @@ KernelGroup::getPluginGrouping(std::list<std::string>* grouping) const
 {
     grouping->push_back(kKernelNodeGroup);
     grouping->push_back(kStructureCategory);
-}
-
-void
-KernelGroup::initializeKnobs()
-{
-    NetworkBuilder::initializeKnobs();
-
-    KnobStringPtr inputOutputs = AppManager::createKnob<KnobString>(this, tr("Input Outputs"));
-    inputOutputs->setName(kNetworkNodeParamInputOutputs);
-    inputOutputs->setAnimationEnabled(false);
-    inputOutputs->setEvaluateOnChange(false);
-    inputOutputs->setSecret(true);
-    if (KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(getKnobByName(NATRON_PARAMETER_PAGE_NAME_EXTRA))) {
-        page->addKnob(inputOutputs);
-    }
-    _inputOutputs = inputOutputs;
-}
-
-void
-KernelGroup::onKnobsLoaded()
-{
-    NetworkBuilder::onKnobsLoaded();
-    if (onMainThread()) {
-        refreshGroupPorts();
-    }
-}
-
-KnobStringPtr
-KernelGroup::getInputOutputsKnob() const
-{
-    return _inputOutputs.lock();
-}
-
-void
-KernelGroup::onInputChanged(int inputNb)
-{
-    NetworkBuilder::onInputChanged(inputNb);
-    noteInputChanged(inputNb);
-}
-
-void
-KernelGroup::onInputConnectionChanged(int inputNb)
-{
-    NetworkBuilder::onInputConnectionChanged(inputNb);
-    noteInputConnected(inputNb);
-}
-
-bool
-KernelGroup::isResultNode(const NetworkNode& node) const
-{
-    return dynamic_cast<const KernelGroupOutputNode*>(&node) != nullptr;
-}
-
-std::vector<NodePtr>
-KernelGroup::getGroupOutputNodes() const
-{
-    std::vector<std::pair<int, NodePtr>> keyed;
-    NodesList nodes;
-
-    getActiveNodes(&nodes);
-    for (const NodePtr& node : nodes) {
-        const KernelGroupOutputNode* output = node ? dynamic_cast<const KernelGroupOutputNode*>(node->getEffectInstance().get()) : nullptr;
-        if (output) {
-            keyed.emplace_back(output->getOutputOrder(), node);
-        }
-    }
-    std::stable_sort(keyed.begin(), keyed.end(), [](const std::pair<int, NodePtr>& a, const std::pair<int, NodePtr>& b) {
-        return orderLess(a.first, b.first);
-    });
-    std::vector<NodePtr> ret;
-    for (const std::pair<int, NodePtr>& entry : keyed) {
-        ret.push_back(entry.second);
-    }
-
-    return ret;
 }
 
 KernelGroupInputNode*
@@ -551,204 +451,10 @@ KernelGroup::populateNewGraph()
     }
 }
 
-std::string
-KernelGroup::getInputLabel(int inputNb) const
+PortTypeClass
+KernelGroup::getPortTypeClass(const std::string& type) const
 {
-    const NodePtr node = getGroupInputNode(inputNb);
-    const KernelGroupInputNode* connector = (node && node->isActivated()) ? dynamic_cast<const KernelGroupInputNode*>(node->getEffectInstance().get()) : nullptr;
-    const std::string name = connector ? connector->getPortName() : std::string();
-
-    return name.empty() ? NetworkBuilder::getInputLabel(inputNb) : name;
-}
-
-void
-KernelGroup::refreshGroupPorts(bool portsEdited)
-{
-    std::vector<OutputPortDescriptor> outputs;
-    std::vector<std::string> outputNames;
-
-    for (const NodePtr& node : getGroupOutputNodes()) {
-        const KernelGroupOutputNode* connector = dynamic_cast<const KernelGroupOutputNode*>(node->getEffectInstance().get());
-        if (connector) {
-            outputs.push_back(outputOf(connector->getEffectivePortName(), connector->getValueType()));
-            outputNames.push_back(outputs.back().name);
-        }
-    }
-    const std::vector<std::string> inputLabels = getPorts();
-    std::string from;
-    std::string to;
-    if (portsEdited && detectPortRename(_inputLabels, inputLabels, &from, &to)) {
-        renamePortEntry(from, to);
-    }
-    const std::vector<std::string> outputsBefore = _outputNames;
-    _inputLabels = inputLabels;
-    _outputNames = outputNames;
-    _outputs.set(std::move(outputs));
-    if (portsEdited) {
-        noteOutputsChanged(outputsBefore, outputNames);
-    }
-    if (const NodePtr node = getNode()) {
-        Q_EMIT node->outputsChanged();
-    }
-}
-
-std::string
-KernelGroup::getProblem() const
-{
-    std::string text;
-    std::set<std::string> inputs;
-    std::set<std::string> outputs;
-    std::set<std::string> reported;
-
-    for (const std::string& label : getPorts()) {
-        if (!inputs.insert(label).second && reported.insert("i" + label).second) {
-            text += (text.empty() ? "" : "\n") + std::string("More than one Group Input is named '") + label + "': give each a different Port Name.";
-        }
-    }
-    for (const NodePtr& node : getGroupOutputNodes()) {
-        const KernelGroupOutputNode* connector = dynamic_cast<const KernelGroupOutputNode*>(node->getEffectInstance().get());
-        const std::string name = connector ? connector->getEffectivePortName() : std::string();
-        if (connector && !outputs.insert(name).second && reported.insert("o" + name).second) {
-            text += (text.empty() ? "" : "\n") + std::string("More than one Group Output is named '") + name + "': give each a different Port Name.";
-        }
-    }
-
-    return text;
-}
-
-NodePtr
-KernelGroup::getPortsNode() const
-{
-    return getNode();
-}
-
-const std::vector<std::string>&
-KernelGroup::getPortTargets() const
-{
-    return getTargets();
-}
-
-std::vector<std::string>
-KernelGroup::getPorts() const
-{
-    std::vector<std::string> ports;
-    const int count = getNInputs();
-
-    for (int i = 0; i < count; ++i) {
-        ports.push_back(getInputLabel(i));
-    }
-
-    return ports;
-}
-
-std::optional<PortDescriptor>
-KernelGroup::getInputPortDescriptor(int inputNb) const
-{
-    const KernelGroupInputNode* connector = getGroupInputConnector(inputNb);
-
-    if (!connector) {
-        return std::nullopt;
-    }
-    PortDescriptor port;
-    port.attribute = getInputLabel(inputNb);
-    port.type = connector->getValueType();
-    port.typeClass = typeClassOf(port.type);
-    port.shown = true;
-    port.varying = true;
-
-    return port;
-}
-
-const std::vector<OutputPortDescriptor>&
-KernelGroup::getOutputPorts() const
-{
-    static const std::vector<OutputPortDescriptor> none;
-    const std::vector<OutputPortDescriptor>* current = _outputs.get();
-
-    return current ? *current : none;
-}
-
-NetworkPorts::ConnectionCheckEnum
-KernelGroup::checkPortInput(const std::string& inputLabel,
-                            const std::vector<std::string>& outputTargets,
-                            const OutputPortDescriptor& output,
-                            std::string* reason) const
-{
-    const std::vector<std::string> ports = getPorts();
-    const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), inputLabel);
-    const std::optional<PortDescriptor> port = (it == ports.end()) ? std::nullopt : getInputPortDescriptor((int)(it - ports.begin()));
-
-    if (!port) {
-        return eConnectionNoSuchInput;
-    }
-    if (!portTargetsShared(outputTargets, getTargets())) {
-        return eConnectionNoCommonTarget;
-    }
-
-    return canConnectPorts(outputTargets, output, getTargets(), *port, reason) ? eConnectionOk : eConnectionTypeMismatch;
-}
-
-NetworkPorts::ConnectionCheckEnum
-KernelGroup::checkGroupInputConnection(const Node& source,
-                                       int /*inputNb*/) const
-{
-    return (source.getPluginID() == PLUGINID_NATRON_INPUT) ? eConnectionNotAnImage : eConnectionOk;
-}
-
-void
-KernelGroup::assignOutputOrder(const NodePtr& node)
-{
-    KernelGroupOutputNode* output = node ? dynamic_cast<KernelGroupOutputNode*>(node->getEffectInstance().get()) : nullptr;
-
-    if (!output) {
-        return;
-    }
-    const int order = output->getOutputOrder();
-    int highest = -1;
-    bool taken = false;
-    NodesList nodes;
-    getActiveNodes(&nodes);
-    for (const NodePtr& other : nodes) {
-        const KernelGroupOutputNode* otherOutput = (other && (other != node)) ? dynamic_cast<const KernelGroupOutputNode*>(other->getEffectInstance().get()) : nullptr;
-        if (!otherOutput) {
-            continue;
-        }
-        const int otherOrder = otherOutput->getOutputOrder();
-        highest = std::max(highest, otherOrder);
-        taken = taken || ((order >= 0) && (otherOrder == order));
-    }
-    if ((order < 0) || taken) {
-        output->setOutputOrder(highest + 1);
-    }
-}
-
-void
-KernelGroup::notifyNodeActivated(const NodePtr& node)
-{
-    NetworkBuilder::notifyNodeActivated(node);
-    assignOutputOrder(node);
-    refreshGroupPorts();
-}
-
-void
-KernelGroup::notifyNodeDeactivated(const NodePtr& node)
-{
-    NetworkBuilder::notifyNodeDeactivated(node);
-    refreshGroupPorts();
-}
-
-void
-KernelGroup::notifyNodeNameChanged(const NodePtr& node)
-{
-    const KernelGroupConnectorNode* connector = node ? dynamic_cast<const KernelGroupConnectorNode*>(node->getEffectInstance().get()) : nullptr;
-
-    // An unnamed connector's port takes the node's label. The rename is recorded before the
-    // base rebuilds the inputs, as a Port Name edit does, so the readers keep their outputs.
-    if (connector && connector->getPortName().empty()) {
-        refreshGroupPorts(true);
-    }
-    NetworkBuilder::notifyNodeNameChanged(node);
-    refreshGroupPorts();
+    return typeClassOf(type);
 }
 
 NATRON_NAMESPACE_EXIT

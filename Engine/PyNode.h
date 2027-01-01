@@ -436,6 +436,29 @@ public:
                            const QString& outputName);
 
     /**
+     * @brief Loads the material at Material Path of a USDEditMaterial from its input scene at the
+     * current frame, before returning, keeping the edits made since the last load of the same
+     * material. No payload is loaded. Loading another material over a network with edits is
+     * refused unless replaceEdits is true. Returns false, changing nothing, when the node is not a
+     * USDEditMaterial or the load is refused; getMaterialLoadReport() says why. Undoable.
+     **/
+    bool loadMaterial(bool replaceEdits = false);
+
+    /**
+     * @brief Replaces the whole network of a USDEditMaterial with its Material Path as the input
+     * scene has it now, dropping every edit, as loadMaterial() reads it. Returns false, changing
+     * nothing, when the node is not a USDEditMaterial or the load is refused;
+     * getMaterialLoadReport() says why. Undoable.
+     **/
+    bool resetMaterialToScene();
+
+    /**
+     * @brief What the last load of a USDEditMaterial reported: why it was refused, or the edits it
+     * could not keep. Empty for any other node.
+     **/
+    QString getMaterialLoadReport() const;
+
+    /**
      * @brief Returns a list of all parameters for the Effect. These are the parameters located in the settings panel
      * on the GUI.
      **/

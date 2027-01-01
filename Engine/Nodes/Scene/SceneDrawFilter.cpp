@@ -29,6 +29,8 @@
 #include "Engine/Nodes/Scene/StormAddedPrimDedupe.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <mutex>
@@ -332,8 +334,13 @@ void
 forPathChunks(std::size_t size,
               Body&& body)
 {
+    static const bool parallel = []() {
+        const char* value = std::getenv("NATRON_BUDGET_APPLY_PARALLEL");
+
+        return !(value && (std::strcmp(value, "0") == 0));
+    }();
     const std::size_t chunks = (size + kPathChunk - 1) / kPathChunk;
-    if (chunks <= 1) {
+    if ((chunks <= 1) || !parallel) {
         if (size != 0) {
             body(std::size_t(0), std::size_t(0), size);
         }

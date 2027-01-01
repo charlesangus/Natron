@@ -1196,6 +1196,72 @@ const char* const kBudgetBoxFragmentShader = "#version 330 core\n"
                                              "in float shade;\n"
                                              "out vec4 colour;\n"
                                              "void main() { colour = vec4(tint * shade, 1.0); }\n";
+// kBudgetBoxVertexShader without its view cull and dots, for NATRON_BUDGET_BOX_SHADER_CULL=0.
+const char* const kBudgetBoxVertexShaderUnculled = "#version 330 core\n"
+                                                   "uniform mat4 viewProjection;\n"
+                                                   "uniform int drawPass;\n"
+                                                   "uniform vec2 markerScale;\n"
+                                                   "layout(location = 0) in vec3 corner;\n"
+                                                   "layout(location = 1) in vec3 row0;\n"
+                                                   "layout(location = 2) in vec3 row1;\n"
+                                                   "layout(location = 3) in vec3 row2;\n"
+                                                   "layout(location = 4) in vec3 row3;\n"
+                                                   "out float shade;\n"
+                                                   "const float kFaceShades[6] = float[6](0.55, 0.85, 0.65, 1.0, 0.7, 0.9);\n"
+                                                   "const vec2 kArms[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));\n"
+                                                   "void main() {\n"
+                                                   "    bool point = (row0 == vec3(0.0)) && (row1 == vec3(0.0)) && (row2 == vec3(0.0));\n"
+                                                   "    bool marker = point || (drawPass == 3);\n"
+                                                   "    shade = 1.0;\n"
+                                                   "    if ((point && (drawPass == 1)) || (!point && (drawPass == 2)) || (marker && (gl_VertexID >= 4))) {\n"
+                                                   "        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
+                                                   "        return;\n"
+                                                   "    }\n"
+                                                   "    vec3 local = marker ? vec3(0.5) : corner;\n"
+                                                   "    vec3 world = local.x * row0 + local.y * row1 + local.z * row2 + row3;\n"
+                                                   "    vec4 clip = viewProjection * vec4(world, 1.0);\n"
+                                                   "    if (marker) {\n"
+                                                   "        clip += vec4(kArms[gl_VertexID] * markerScale * clip.w, 0.0, 0.0);\n"
+                                                   "    } else if (drawPass == 1) {\n"
+                                                   "        shade = kFaceShades[min(gl_VertexID / 6, 5)];\n"
+                                                   "    }\n"
+                                                   "    gl_Position = clip;\n"
+                                                   "}\n";
+
+// Unset, or set to anything but 0 or 1, is fallback.
+bool
+envSwitch(const char* name,
+          bool fallback)
+{
+    const char* value = std::getenv(name);
+    if (!value) {
+        return fallback;
+    }
+    if (std::strcmp(value, "1") == 0) {
+        return true;
+    }
+    if (std::strcmp(value, "0") == 0) {
+        return false;
+    }
+
+    return fallback;
+}
+
+bool
+budgetBoxShaderCull()
+{
+    static const bool enabled = envSwitch("NATRON_BUDGET_BOX_SHADER_CULL", true);
+
+    return enabled;
+}
+
+bool
+gpuTimerEager()
+{
+    static const bool eager = envSwitch("NATRON_GPU_TIMER_EAGER", false);
+
+    return eager;
+}
 // Two triangles per face, six vertices each, faces in the order of kFaceShades.
 const GLfloat kBoxFaces[] = {
     0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0,
@@ -1287,7 +1353,11 @@ public:
         {
             if (_timer) {
                 _context = QOpenGLContext::currentContext();
-                _timer->collectIfBacklogged(_context);
+                if (gpuTimerEager()) {
+                    _timer->collect(_context);
+                } else {
+                    _timer->collectIfBacklogged(_context);
+                }
                 _first = _timer->acquire(_context);
                 _second = _timer->acquire(_context);
                 glQueryCounter(_first, GL_TIMESTAMP);
@@ -1316,7 +1386,7 @@ public:
     // On the render thread with the frame's context current, before the frame's first span.
     void frameStarting()
     {
-        if (available()) {
+        if (available() && !gpuTimerEager()) {
             collect(QOpenGLContext::currentContext());
         }
     }
@@ -7304,7 +7374,8 @@ struct SceneViewportRenderer::Implementation {
         }
         const GLuint vertex = glCreateShader(GL_VERTEX_SHADER);
         const GLuint fragment = glCreateShader(GL_FRAGMENT_SHADER);
-        glShaderSource(vertex, 1, &kBudgetBoxVertexShader, nullptr);
+        const char* const vertexSource = budgetBoxShaderCull() ? kBudgetBoxVertexShader : kBudgetBoxVertexShaderUnculled;
+        glShaderSource(vertex, 1, &vertexSource, nullptr);
         glShaderSource(fragment, 1, &kBudgetBoxFragmentShader, nullptr);
         glCompileShader(vertex);
         glCompileShader(fragment);
@@ -7563,7 +7634,9 @@ struct SceneViewportRenderer::Implementation {
             glUniformMatrix4fv(glGetUniformLocation(budgetBoxProgram, "viewProjection"), 1, GL_FALSE, viewProjection.GetArray());
             glUniform3fv(glGetUniformLocation(budgetBoxProgram, "tint"), 1, kBudgetBoxTint);
             glUniform2f(glGetUniformLocation(budgetBoxProgram, "markerScale"), 2.f * kMarkerPixels / float(width), 2.f * kMarkerPixels / float(height));
-            glUniform2f(glGetUniformLocation(budgetBoxProgram, "viewPixels"), float(width), float(height));
+            if (budgetBoxShaderCull()) {
+                glUniform2f(glGetUniformLocation(budgetBoxProgram, "viewPixels"), float(width), float(height));
+            }
             const GLint passAt = glGetUniformLocation(budgetBoxProgram, "drawPass");
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);

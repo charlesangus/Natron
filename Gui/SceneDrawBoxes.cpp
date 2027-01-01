@@ -29,6 +29,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -1619,6 +1621,19 @@ struct Placed {
 
 std::atomic<U64> budgetBoxBuilds { 0 };
 
+// NATRON_BUDGET_BOX_REUSE=0 takes a placement from the cache under the same camera alone.
+bool
+budgetBoxReuse()
+{
+    static const bool enabled = []() {
+        const char* value = std::getenv("NATRON_BUDGET_BOX_REUSE");
+
+        return !(value && (std::strcmp(value, "0") == 0));
+    }();
+
+    return enabled;
+}
+
 void
 placeInstances(const SceneDrawBoxes::Instances& instances,
                const SceneViewBudget::InstancerResult& record,
@@ -1635,7 +1650,10 @@ placeInstances(const SceneDrawBoxes::Instances& instances,
             return;
         }
         PlacedChunk& chunk = placed->chunks[at];
-        chunk.extents.assign(instances.prototypes.size(), PlacedExtent());
+        const bool extents = budgetBoxReuse();
+        if (extents) {
+            chunk.extents.assign(instances.prototypes.size(), PlacedExtent());
+        }
         const std::size_t begin = at * kInstanceChunk;
         const std::size_t end = (std::min)(size, begin + kInstanceChunk);
         std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
@@ -1654,8 +1672,12 @@ placeInstances(const SceneDrawBoxes::Instances& instances,
             const std::size_t prototype = std::size_t(instances.protoIndices[index]);
             GfVec3d centre;
             double radius = 0.;
-            instances.instanceSphere(spheres, index, &centre, &radius);
-            chunk.extents[prototype].add(centre, radius);
+            if (extents || (focal > 0.)) {
+                instances.instanceSphere(spheres, index, &centre, &radius);
+            }
+            if (extents) {
+                chunk.extents[prototype].add(centre, radius);
+            }
             if (focal > 0.) {
                 const double distance = (centre - camera.eye).GetLength();
                 const double cell = SceneDrawBoxes::kBudgetClusterNdc * distance / focal;
@@ -1709,7 +1731,9 @@ placeInstances(const SceneDrawBoxes::Instances& instances,
     std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
     std::vector<std::size_t> groupOf(instances.prototypes.size(), std::size_t(-1));
     placed->slots.resize(placed->chunks.size());
-    placed->extents.assign(instances.prototypes.size(), PlacedExtent());
+    if (budgetBoxReuse()) {
+        placed->extents.assign(instances.prototypes.size(), PlacedExtent());
+    }
     for (std::size_t at = 0; at < placed->chunks.size(); ++at) {
         PlacedChunk& chunk = placed->chunks[at];
         placed->instanceCount += chunk.instanceCount;
@@ -1939,7 +1963,7 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
         cache->data.reset(new BudgetBoxCache::Data());
         cache->data->camera = camera;
         cache->data->build = budgetBoxSet->build;
-        if (!previous || (before->build != previous->build)) {
+        if (!previous || (before->build != previous->build) || (!budgetBoxReuse() && !(before->camera == camera))) {
             before->instancers.clear();
         }
     }
@@ -2006,7 +2030,9 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
                 placed.demoted = record.demoted;
                 placed.culled = record.culled;
                 placed.kept = record.kept;
-                placed.scales = clusterScales(placed.extents, camera, focal);
+                if (budgetBoxReuse()) {
+                    placed.scales = clusterScales(placed.extents, camera, focal);
+                }
                 cache->data->evaluated += unit.instances->size();
                 ++cache->data->unitsEvaluated;
             }

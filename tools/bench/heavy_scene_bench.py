@@ -72,6 +72,7 @@
                          stored in each record as shader_cache (null when unset)
         BENCH_WARMUP     1 when the run only fills the shader cache; stored in each record as warmup
         BENCH_SETTLE_S   seconds the load counts have to hold still before loads count as over (default 2)
+        BENCH_SETTLE_RSS_MB  when above 0, the resident size also has to grow less than this over that window
         BENCH_SCENARIO_LIMIT_S  wall-clock limit of a scenario, from outside Natron (default 300)
         BENCH_OPEN_LIMIT_S      the same for one that opens or loads the whole file (default 1800)
         BENCH_FILL_LIMIT_S      the workflow reopen's wait for the scene fill, apart from its first frame (default 600; reported, not judged)
@@ -212,6 +213,10 @@ REVEAL_S_PER_PRIM = 500e-6
 # one poll is not the end of the loads: the counts have to hold still for a window.
 SETTLE_S = float(os.environ.get("BENCH_SETTLE_S", "2"))
 SETTLE_POLL_MS = 250
+# Once the load counts stop, the viewer keeps taking in the landed geometry and textures for minutes on a scene
+# as big as the Island, without moving any count; a scenario timed in that tail measures the intake. When set,
+# the resident size has to grow less than this many MB over the window too.
+SETTLE_RSS_MB = float(os.environ.get("BENCH_SETTLE_RSS_MB", "0"))
 # Reading natronSceneDrawTimings converts every kept record, so it is read at this pace, well inside
 # the time the viewer takes to replace its 256 kept records.
 DRAW_STEPS_POLL_S = 0.5
@@ -1017,16 +1022,20 @@ try:
         t0 = time.perf_counter()
         deadline = time.time() + TIMEOUT_S
         first, last, stable_since, polls, ok = None, None, None, 0, False
+        rss_first, rss_since, rss = rss_mb(), None, None
         while True:
             counts, idle = load_snapshot()
             polls += 1
             now = time.perf_counter()
+            rss = rss_mb()
             if first is None:
                 first = counts
             if not idle or counts is None or (edits_landed is not None and not edits_landed(counts["load_edits"])):
                 stable_since = None
             elif stable_since is None or counts != last:
-                stable_since = now
+                stable_since, rss_since = now, rss
+            elif SETTLE_RSS_MB > 0 and rss is not None and rss_since is not None and rss - rss_since >= SETTLE_RSS_MB:
+                stable_since, rss_since = now, rss
             last = counts
             if stable_since is not None and now - stable_since >= SETTLE_S:
                 ok = True
@@ -1038,7 +1047,8 @@ try:
               % (label, prop("natronSceneLoadsPending"), prop("natronSceneComposing"), last))
         stable_at = stable_since if ok else time.perf_counter()
         return {"ms": round((stable_at - t0) * 1000.0, 1), "wait_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                "stable_at": stable_at, "settled": ok, "window_s": SETTLE_S, "polls": polls, "before": first, "after": last}
+                "stable_at": stable_at, "settled": ok, "window_s": SETTLE_S, "polls": polls, "before": first, "after": last,
+                "rss_mb_before": rss_first, "rss_mb_after": rss, "rss_window_mb": SETTLE_RSS_MB}
 
     def settle_fields(info):
         return {k: v for k, v in info.items() if k != "stable_at"}
@@ -2852,6 +2862,16 @@ try:
         with open(result_path, "a") as f:
             f.write(line + "\n")
         report("RESULT " + line)
+
+    def rss_mb():
+        try:
+            with open("/proc/self/status") as f:
+                for status_line in f:
+                    if status_line.startswith("VmRSS:"):
+                        return int(status_line.split()[1]) // 1024
+        except OSError:
+            pass
+        return None
 
     def peak_rss_mb():
         with open("/proc/self/status") as f:

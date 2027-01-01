@@ -34,20 +34,27 @@
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include "BaseTest.h"
 #include "CacheStress.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GraphOpApply.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LiveSession/SessionShared.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
 #include "Serialization/NodeSerialization.h"
 #include "Serialization/Ops/GraphOp.h"
@@ -170,14 +177,17 @@ protected:
         return serialization;
     }
 
-    // What the node graph's paste does: each copied node, and each child of a copied group, is
-    // made from its serialization, then the copied nodes of each level are connected among
-    // themselves by input label. pastedByName maps the copied names to the pasted nodes.
+    // The node graph's paste at engine level: each copied node, and each child of a copied group, is
+    // made from its serialization under the same tree, naming and Python declaration batches, then
+    // the copied nodes of each level are connected among themselves by input label. Knob links,
+    // node positions and missing-plugin placeholders are left out: the input order reads none of
+    // them. pastedByName maps the copied names to the pasted nodes.
     NodePtr pasteNode(const Serialization::NodeSerializationPtr& serialization,
                       const NodeCollectionPtr& parent,
                       std::map<std::string, NodePtr>* pastedByName)
     {
         CreateNodeArgs args(serialization->pluginID, parent);
+        args.setProperty<bool>(kCreateNodeArgsPropFreshAnchorId, true);
         args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, serialization);
         args.setProperty<int>(kCreateNodeArgsPropPluginVersion, serialization->pluginMajorVersion, 0);
         args.setProperty<int>(kCreateNodeArgsPropPluginVersion, serialization->pluginMinorVersion, 1);
@@ -185,27 +195,28 @@ protected:
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
         args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
         args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
-        const NodePtr node = getApp()->createNode(args);
-        if (!node) {
-            return node;
+        bool isPlaceholder = false;
+        const NodePtr node = getApp()->createNodeOrMissingPluginPlaceholder(args, &isPlaceholder);
+        if (!node || isPlaceholder) {
+            return NodePtr();
         }
         (*pastedByName)[serialization->scriptName] = node;
         const NodeGroupPtr group = groupOf(node);
         if (group && !serialization->children.empty()) {
-            pasteNodes(serialization->children, group, nullptr);
+            const NodeCollection::NamingBatch namingBatch(group);
+            std::map<std::string, NodePtr> children;
+            for (const Serialization::NodeSerializationPtr& child : serialization->children) {
+                pasteNode(child, group, &children);
+            }
+            connectPasted(serialization->children, children);
         }
 
         return node;
     }
 
-    void pasteNodes(const std::list<Serialization::NodeSerializationPtr>& nodes,
-                    const NodeCollectionPtr& parent,
-                    std::map<std::string, NodePtr>* pastedByName)
+    static void connectPasted(const std::list<Serialization::NodeSerializationPtr>& nodes,
+                              const std::map<std::string, NodePtr>& pasted)
     {
-        std::map<std::string, NodePtr> pasted;
-        for (const Serialization::NodeSerializationPtr& serialization : nodes) {
-            pasteNode(serialization, parent, &pasted);
-        }
         for (const Serialization::NodeSerializationPtr& serialization : nodes) {
             const std::map<std::string, NodePtr>::const_iterator node = pasted.find(serialization->scriptName);
             if (node == pasted.end()) {
@@ -219,9 +230,25 @@ protected:
                 }
             }
         }
-        if (pastedByName) {
-            *pastedByName = pasted;
+    }
+
+    void pasteNodes(const std::list<Serialization::NodeSerializationPtr>& nodes,
+                    const NodeCollectionPtr& parent,
+                    std::map<std::string, NodePtr>* pastedByName)
+    {
+        std::map<std::string, NodePtr> pasted;
+        {
+            CreatingNodeTreeFlag_RAII creatingTree(getApp());
+            const NodeCollection::NamingBatch namingBatch(parent);
+            {
+                const Node::PythonDeclarationBatch pythonDeclarationBatch;
+                for (const Serialization::NodeSerializationPtr& serialization : nodes) {
+                    pasteNode(serialization, parent, &pasted);
+                }
+            }
+            connectPasted(nodes, pasted);
         }
+        *pastedByName = pasted;
     }
 
     // The group and its sources as the node graph copies them to the system clipboard, read back
@@ -269,6 +296,19 @@ protected:
             keys.insert(key);
         }
         EXPECT_EQ(names.size(), keys.size());
+    }
+
+    static std::vector<Serialization::GraphOp> throughDocument(const std::vector<Serialization::GraphOp>& ops)
+    {
+        std::vector<Serialization::GraphOp> read;
+        for (const Serialization::DecodedGraphOp& decoded : Serialization::decodeGraphOpsYaml(Serialization::encodeGraphOpsYaml(ops))) {
+            EXPECT_TRUE(bool(decoded.op)) << decoded.error;
+            if (decoded.op) {
+                read.push_back(*decoded.op);
+            }
+        }
+
+        return read;
     }
 
     static Names sourceNames(const NamedGroup& g)
@@ -423,6 +463,8 @@ TEST_F(GroupInputOrderTest, AGroupPresetKeepsItsInputOrder)
     ASSERT_TRUE(buildGroup("Preset", { "Source", "Second" }, &g));
     const Names sources = sourceNames(g);
 
+    // A preset sets the group's own knobs and leaves its nodes alone, so this guards against a
+    // preset starting to rebuild its Inputs rather than testing a path that does.
     const Serialization::NodeSerialization preset = presetOf(serialize(g.groupNode, false));
     g.groupNode->applyPresetSerialization(preset, Node::ePresetApplyModePreset, NULL);
     expectOrder(g.groupNode, { "Source", "Second" }, sources);
@@ -489,19 +531,12 @@ TEST_F(GroupInputOrderTest, GraphOpsUndoingAndRedoingAGroupDeleteKeepItsInputOrd
     const std::string groupId = g.groupNode->getNodeId();
     ASSERT_FALSE(groupId.empty());
 
-    std::vector<Serialization::GraphOp> inverse;
-    inverse.push_back(Serialization::CreateNodeOp { std::string(), serialize(g.groupNode, false) });
-    for (std::size_t i = 0; i < labels.size(); ++i) {
-        inverse.push_back(Serialization::SetInputOp { groupId, labels[i], g.sources[i]->getNodeId() });
-    }
-    const std::vector<Serialization::GraphOp> forward(1, Serialization::DeleteNodeOp { groupId });
-
-    // Both directions go through their document, as a recorded edit does.
-    std::vector<Serialization::GraphOp> undo;
-    for (const Serialization::DecodedGraphOp& decoded : Serialization::decodeGraphOpsYaml(Serialization::encodeGraphOpsYaml(inverse))) {
-        ASSERT_TRUE(bool(decoded.op)) << decoded.error;
-        undo.push_back(*decoded.op);
-    }
+    // A recorded delete and its inverse, the operations that make the group again with every
+    // connection of it and of its nodes, both read back from their document.
+    const std::vector<Serialization::GraphOp> forward = throughDocument(std::vector<Serialization::GraphOp>(1, Serialization::DeleteNodeOp { groupId }));
+    const std::vector<Serialization::GraphOp> undo = throughDocument(LiveSession::nodeStateOps(g.groupNode));
+    ASSERT_EQ((std::size_t)1, forward.size());
+    ASSERT_LT(labels.size(), undo.size());
     g = NamedGroup();
 
     for (int pass = 0; pass < 2; ++pass) {
@@ -517,4 +552,85 @@ TEST_F(GroupInputOrderTest, GraphOpsUndoingAndRedoingAGroupDeleteKeepItsInputOrd
         ASSERT_TRUE(bool(restored));
         expectOrder(restored, labels, sources);
     }
+}
+
+TEST_F(GroupInputOrderTest, AGraphOpDeletingAMiddleInputShiftsTheConnectionsAndTheGapLoadsInOrder)
+{
+    NamedGroup g;
+    ASSERT_TRUE(buildGroup("OpGap", { "C", "A", "B" }, &g));
+    const Names sources = sourceNames(g);
+    const std::string inputId = g.inputs[1]->getNodeId();
+    ASSERT_FALSE(inputId.empty());
+
+    const std::vector<Serialization::GraphOp> forward = throughDocument(std::vector<Serialization::GraphOp>(1, Serialization::DeleteNodeOp { inputId }));
+    ASSERT_EQ((std::size_t)1, forward.size());
+    for (const Serialization::OpResult& result : applyGraphOps(project(), forward)) {
+        EXPECT_TRUE(result.applied()) << result.message;
+    }
+    EXPECT_FALSE(bool(project()->findNodeById(inputId)));
+    expectOrder(g.groupNode, { "C", "B" }, { sources[0], sources[2] });
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    ASSERT_TRUE(saveAndReload(tmp));
+    expectOrder(project()->getNodeByName("OpGap"), { "C", "B" }, { sources[0], sources[2] });
+}
+
+TEST_F(GroupInputOrderTest, ADestroyedOutputLeavesItsGroup)
+{
+    NamedGroup g;
+    ASSERT_TRUE(buildGroup("Outputless", { "Source" }, &g));
+    const NodeGroupPtr group = groupOf(g.groupNode);
+    const NodePtr output = createIn(getApp(), group, PLUGINID_NATRON_OUTPUT);
+    ASSERT_TRUE(bool(output));
+    ASSERT_EQ(output, group->getOutputNode(false));
+
+    output->destroyNode(true, false);
+    EXPECT_FALSE(bool(group->getOutputNode(false)));
+    EXPECT_FALSE(bool(group->getOutputNode(true)));
+}
+
+TEST_F(GroupInputOrderTest, AGroupInsideAPrecompKeepsItsSlotsWhileTheOuterProjectResets)
+{
+    const int baselineInstances = appPTR->getNumInstances();
+    NamedGroup g;
+    ASSERT_TRUE(buildGroup("Nested", { "C", "A", "B" }, &g));
+    g = NamedGroup();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    QString savedPath;
+    ASSERT_TRUE(project()->saveProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("nested.ntpz"), &savedPath));
+    project()->reset(false, true);
+
+    NodePtr precomp = createNode(QString::fromUtf8(PLUGINID_NATRON_PRECOMP));
+    ASSERT_TRUE(bool(precomp));
+    KnobFile* file = dynamic_cast<KnobFile*>(precomp->getKnobByName(kPrecompParamProjectFilename).get());
+    ASSERT_TRUE(file != NULL);
+    file->setValue(savedPath.toStdString(), ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    PrecompNode* precompEffect = dynamic_cast<PrecompNode*>(precomp->getEffectInstance().get());
+    ASSERT_TRUE(precompEffect != NULL);
+    const AppInstancePtr subApp = precompEffect->getPrecompApp();
+    ASSERT_TRUE(bool(subApp));
+
+    // The group's effect is held past the teardown: its slots then show whether it was told of
+    // its Inputs going while the sub-project was emptied.
+    NodeGroupPtr nested = groupOf(subApp->getProject()->getNodeByName("Nested"));
+    ASSERT_TRUE(bool(nested));
+    ASSERT_EQ(3, nested->getNInputs());
+    precompEffect = NULL;
+    precomp.reset();
+
+    project()->reset(false, true);
+    EXPECT_EQ(3, nested->getNInputs());
+    nested.reset();
+
+    // The sub-app quits from a queued signal, which must not fire in a later test.
+    QElapsedTimer timer;
+    timer.start();
+    while ((appPTR->getNumInstances() > baselineInstances) && (timer.elapsed() < 10000)) {
+        QCoreApplication::processEvents();
+        QThread::msleep(5);
+    }
+    EXPECT_EQ(baselineInstances, appPTR->getNumInstances());
 }

@@ -6071,6 +6071,27 @@ Project::isProjectClosing() const
     return _imp->projectClosing;
 }
 
+Project::ClosingScope::ClosingScope(Project* project)
+    : _project(project)
+    , _wasClosing(false)
+{
+    if (!_project) {
+        return;
+    }
+    QMutexLocker k(&_project->_imp->projectClosingMutex);
+    _wasClosing = _project->_imp->projectClosing;
+    _project->_imp->projectClosing = true;
+}
+
+Project::ClosingScope::~ClosingScope()
+{
+    if (!_project) {
+        return;
+    }
+    QMutexLocker k(&_project->_imp->projectClosingMutex);
+    _project->_imp->projectClosing = _wasClosing;
+}
+
 bool
 Project::isFrameRangeLocked() const
 {

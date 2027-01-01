@@ -12,7 +12,9 @@ grew by more than --tol (a fraction; default 0.2, or 3.0 when either run's mode 
 --min-ms milliseconds (default 5, or 200 under xvfb), an op whose status fell
 from ok (newly over budget, timed out or errored) or to an error from over budget, an op missing from
 the run or not run for a reason of its own, or an op with a stall longer than --long-stall-ms (default
-250, or 3000 under xvfb) where the baseline had none. Under xvfb two recordings of the same build differ
+250, or 3000 under xvfb) where the baseline had none. Of a roto op's classified stalls only product and
+unattributed ones count toward that rule; a longer vm or bench stall is listed on the op's row and
+does not fail the comparison. Under xvfb two recordings of the same build differ
 by several times, so only a large change counts there. Values within --min-ms of each other are too close to timer noise to
 judge.
 
@@ -189,6 +191,24 @@ def excused_not_run(key, rec, run_ops):
     return before is not None and before.get("status") != "ok"
 
 
+STALL_COUNTED = ("product", "unattributed")
+
+
+def counted_stall_ms(rec):
+    """The longest stall that counts toward the stall rule. A record without stall classes has not
+    told its stalls apart, so all of them count."""
+    classes = rec.get("stall_classes")
+    if classes is None:
+        return rec.get("stalls", {}).get("max_ms", 0.0)
+    return max([float(e.get("stall_ms", 0.0)) for e in classes if e.get("class") in STALL_COUNTED] or [0.0])
+
+
+def uncounted_stalls(rec, long_stall_ms):
+    """The stalls over long_stall_ms the stall rule leaves out, as "<class> <ms> ms"."""
+    return ["%s %.0f ms" % (e.get("class"), float(e.get("stall_ms", 0.0))) for e in rec.get("stall_classes") or []
+            if e.get("class") not in STALL_COUNTED and float(e.get("stall_ms", 0.0)) > long_stall_ms]
+
+
 def compare(base_ops, run_ops, tol, min_ms, long_stall_ms=250.0, run_notes=None):
     """(rows, regressions, confirms) where rows are printable lines, regressions the keys that fail and
     confirms the keys that look regressed on fewer than CONFIRM_SAMPLES timings. run_notes maps
@@ -283,7 +303,8 @@ def compare(base_ops, run_ops, tol, min_ms, long_stall_ms=250.0, run_notes=None)
             continue
         change = (rm - bm) / bm if bm > 0 else 0.0
         slower = [name for name, bv, rv in metrics(b, r) if worse(bv, rv, tol, min_ms)]
-        bs, rs = b.get("stalls", {}).get("max_ms", 0.0), r.get("stalls", {}).get("max_ms", 0.0)
+        bs, rs = counted_stall_ms(b), counted_stall_ms(r)
+        others = uncounted_stalls(r, long_stall_ms)
         if rs > long_stall_ms >= bs:
             verdict = "REGRESSED stall %.0f ms (baseline max %.0f ms)" % (rs, bs)
             regressions.append(key)
@@ -295,6 +316,8 @@ def compare(base_ops, run_ops, tol, min_ms, long_stall_ms=250.0, run_notes=None)
             regressions.append(key)
         else:
             verdict = "improved" if change < -tol and bm - rm > min_ms else ""
+        if others:
+            verdict = ("%s; " % verdict if verdict else "") + "not counted: " + ", ".join(others)
         rows.append("%s  %10.2f -> %10.2f ms  %+7.1f%%  %s" % (label, bm, rm, 100.0 * change, verdict))
         split = split_row(label, b, r)
         if split:
@@ -621,6 +644,26 @@ def self_test():
     _rows, regressed, _confirms = compare(base, run, 0.2, 5.0)
     got = sorted(k[0] for k in regressed)
     assert got == ["b", "d", "e", "f"], got
+
+    # A classified op: a vm or bench stall over the limit is listed, a product or unattributed one fails.
+    def classified(name, *classes):
+        rec = op(name, 300, 50.0, stall=max(ms for _c, ms in classes))
+        rec["stall_classes"] = [{"start_ms": 1000.0 * i, "stall_ms": ms, "class": c} for i, (c, ms) in enumerate(classes)]
+        return rec
+    base = dict((k, op(k, 300, 50.0)) for k in ("vm", "bench", "prod", "unat", "old"))
+    run = {"vm": classified("vm", ("vm", 400.0), ("product", 60.0)),
+           "bench": classified("bench", ("bench", 900.0)),
+           "prod": classified("prod", ("vm", 400.0), ("product", 300.0)),
+           "unat": classified("unat", ("unattributed", 300.0)),
+           "old": op("old", 300, 50.0, stall=400.0)}
+    key = lambda k: (k, "mixed", 300)
+    rows, regressed, _ = compare(dict((key(k), v) for k, v in base.items()),
+                                 dict((key(k), v) for k, v in run.items()), 0.2, 5.0)
+    assert sorted(k[0] for k in regressed) == ["old", "prod", "unat"], regressed
+    by_op = dict((row.split()[0], row) for row in rows)
+    assert by_op["vm"].endswith("not counted: vm 400 ms"), by_op["vm"]
+    assert by_op["bench"].endswith("not counted: bench 900 ms"), by_op["bench"]
+    assert "REGRESSED stall 300 ms" in by_op["prod"] and by_op["prod"].endswith("not counted: vm 400 ms"), by_op["prod"]
 
     linear = {("lin", "mixed", n): op("lin", n, 0.1 * n) for n in (300, 3000, 30000)}
     quad = {("quad", "mixed", n): op("quad", n, 1e-4 * n * n) for n in (300, 3000, 30000)}

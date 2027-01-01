@@ -649,8 +649,17 @@ e.g. `overlay_warp_remap_overlay_queue_wait_max_ms`.
 ### Attributing a stall
 
 A stall in a roto op's timed window can be Natron's, the machine's or the bench's own: the driver
-runs in Natron's Python on the main thread, and a cloud VM can stop every process at once. Each op
-record splits its `stalls` count into `stalls_bench`, `stalls_vm` and `stalls_product`, and
+runs in Natron's Python on the main thread, and a cloud VM can stop every process at once. Only the
+stalls whose midpoint falls in one of an op's timed reps are the op's; the stall log covers the
+whole process, so startup, shape building and the work between reps are in it too, and no op
+reports those. Each op record splits its `stalls` count into `stalls_product`, `stalls_vm`,
+`stalls_bench` and `stalls_unattributed`, and `stall_summary` prints them as the op's `PASS` or
+`FAIL` line in the driver's output ends:
+
+```
+overlay_draw_all mixed n=30: ok, stalls: 2 (product 0, vm 1, bench 1, unattributed 0)
+```
+
 `stall_classes` lists every stall in the window with its `start_ms`, `stall_ms` and `class`. The
 classes only split the count: the 50 ms threshold is the same and every stall stays in `stalls`.
 
@@ -658,14 +667,26 @@ A stall takes the first class that fits (`tools/bench/gui/stall_classify.py`):
 
 1. `bench`: the driver's busy intervals and Python's garbage collections cover at least half of it.
    The driver marks its own work on the main thread (log reads, shape building, selection and
-   shape checks, its per-event bookkeeping), and a `gc.callbacks` hook stamps each collection, both
-   on the stall log's clock; intervals under 1 ms are not kept.
+   shape checks, its per-event bookkeeping, and its own Python inside each event step, told apart
+   from the calls it makes into Qt and Natron by a profile hook), and a `gc.callbacks` hook stamps
+   each collection, both on the stall log's clock; intervals under 1 ms are not kept, and a call
+   into Qt or Natron under 0.1 ms does not split the driver's interval around it.
 2. `vm`: the canary's gaps cover at least half of it, or the steal time of the canary's per-second
    samples that overlap it adds up to at least half its length. A short canary blip beside a long
    stall does not explain it.
-3. `product`: anything else. The entry carries the stall log's `stacks` when it has them, the pen
+3. `unattributed`: no canary record overlaps it, so the canary was not running then and the machine
+   stopping cannot be ruled out. `--xvfb` runs have no canary, so every stall they do not put down
+   to the bench is `unattributed`.
+4. `product`: anything else. The entry carries the stall log's `stacks` when it has them, the pen
    motions it overlaps (`pen_ms`, `roto_hover_ms`, as in `stall_pen`) and the last overlay pass of
-   `overlay-draw.jsonl` that overlaps it (`overlay_pass`).
+   `overlay-draw.jsonl` that overlaps it (`overlay_pass`), as an `unattributed` one does.
+
+The driver writes `stall-context.jsonl` beside `stalls.jsonl`: a `logs` line naming the stall,
+canary and draw logs, then per op its timed windows and the busy intervals and collections that
+overlap them. `stall_classify.py --run DIR` re-classifies a finished run from it offline, printing
+each op's summary as above and, under it, each `product` or `unattributed` stall's class, length,
+start and first frames; `--json` prints each op's `stall_classes` instead. A log it names that has
+moved is looked for by name in `DIR` and then in its parent, as `run.sh` lays a run out.
 
 The canary (`tools/bench/gui/jitter_canary.py`) is a process of its own that `run.sh` starts beside
 Natron for every `--host` run of the roto driver and stops with it. It sleeps 5 ms at a time on
@@ -776,7 +797,9 @@ Comparison flags an op when any of the following holds, and then exits 1:
   and its per-event p50 already judges the same event;
 - its status fell from `ok` (over budget, wedged or an error), or from `over_budget` to an error;
 - it is missing from the run, or `not_run` for a reason of its own;
-- it stalled for more than `--long-stall-ms` (default 250 ms) where the baseline did not;
+- it stalled for more than `--long-stall-ms` (default 250 ms) where the baseline did not; of a roto
+  op's classified stalls only `product` and `unattributed` ones count, and a longer `vm` or `bench`
+  stall is listed at the end of the op's row as `not counted: vm 400 ms` (see "Attributing a stall");
 - it was `over_budget` on both sides and the run wedged Natron where the baseline did not and had got
   less than half way to the 12 s wedge guard; a baseline already past half way is the same op on the
   other side of a timing edge.

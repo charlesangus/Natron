@@ -82,9 +82,12 @@ viewer repaint, so overlay cost lands in the event that caused it); the record's
 names it, and stroke ops fall back to the per-rep wall time without the probe. Every op record also carries
 latency_p50_ms/latency_p95_ms, latency_points and latency_stages_ms (median per probe stage) when
 the probe saw stroke points, overlay_p50_ms/overlay_p95_ms (timed synchronous viewer repaints)
-and rep_median_ms (per-rep wall time). The record's stalls_bench, stalls_vm and stalls_product split
-its stall count by cause (stall_classify.py), and stall_classes gives each stall's class and, for a
-product stall, what it overlapped.
+and rep_median_ms (per-rep wall time). The record's stalls_product, stalls_vm, stalls_bench and
+stalls_unattributed split its stall count by cause (stall_classify.py), stall_summary and the op's
+check line print them as "stalls: N (product a, vm b, bench c, unattributed d)", and stall_classes
+gives each stall's class and, for a product or unattributed stall, what it overlapped. Only stalls in
+the op's timed windows count. Beside the stall log, stall-context.jsonl keeps the windows, busy
+intervals and collections behind them, for stall_classify.py --run.
 """
 import contextlib
 import gc
@@ -99,6 +102,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 
 ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
 sys.path.insert(0, os.path.join(ROOT, "Tests", "gui"))
@@ -249,6 +253,66 @@ try:
             _gc_start[0] = None
 
     gc.callbacks.append(_on_gc)
+
+    # Calls into Qt or Natron are the product's time even when the driver makes them; everything else
+    # inside an op's event generator is the driver's own Python.
+    NATIVE_MODULES = ("PySide6", "shiboken6", "Natron")
+    # A call this short into Qt or Natron, such as a size getter, does not end the driver's interval:
+    # splitting there would leave only pieces under BUSY_MIN_MS, which are not kept.
+    NATIVE_SPLIT_MS = 0.1
+
+    def _is_native(func):
+        owner = getattr(func, "__self__", None)
+        if isinstance(owner, types.ModuleType):
+            module = owner.__name__
+        else:
+            cls = getattr(func, "__objclass__", None)
+            if cls is None:
+                cls = owner if isinstance(owner, type) else type(owner)
+            module = getattr(cls, "__module__", "") or ""
+        return module.startswith(NATIVE_MODULES)
+
+    class _DriverTime(object):
+        """A profile hook that splits a stretch of main-thread Python into the driver's own intervals
+        and its calls into Qt or Natron, and keeps the driver's in _busy."""
+
+        def __init__(self):
+            self.depth = 0
+            self.start = mono_ms()
+            self.native_start = None
+
+        def __call__(self, _frame, event, arg):
+            if event == "c_call":
+                if _is_native(arg):
+                    if self.depth == 0:
+                        self.native_start = mono_ms()
+                    self.depth += 1
+            elif event in ("c_return", "c_exception"):
+                if self.depth and _is_native(arg):
+                    self.depth -= 1
+                    if self.depth == 0:
+                        now = mono_ms()
+                        if now - self.native_start >= NATIVE_SPLIT_MS:
+                            self.close(self.native_start)
+                            self.start = now
+                        self.native_start = None
+
+        def close(self, end):
+            if self.start is not None and end - self.start >= BUSY_MIN_MS:
+                _busy.append((self.start, end))
+            self.start = None
+
+    def driver_next(gen):
+        """next(gen), with the driver's own Python inside it marked busy."""
+        if sys.getprofile() is not None:
+            return next(gen)
+        hook = _DriverTime()
+        sys.setprofile(hook)
+        try:
+            return next(gen)
+        finally:
+            sys.setprofile(None)
+            hook.close(hook.native_start if hook.depth else mono_ms())
 
     # ---- run cap and stage timing --------------------------------------------------------------
 
@@ -449,6 +513,26 @@ try:
             return []
         return stall_classify.classify(stalls, windows, _busy, _gc_runs, read_jsonl(CANARY_LOG), pens,
                                        read_jsonl(OVERLAY_DRAW_LOG))
+
+    STALL_CONTEXT = os.path.join(os.path.dirname(os.path.abspath(STALL_LOG)), stall_classify.CONTEXT_NAME) if STALL_LOG else ""
+
+    def write_stall_context(record, windows=None, first=False):
+        """Appends to the file stall_classify.py --run reads, or starts it afresh when first: with
+        windows, the op's timed windows and the busy intervals and collections that overlap them."""
+        if not STALL_CONTEXT:
+            return
+        with bench_busy():
+            if windows is not None:
+                def near(intervals):
+                    return [[round(a, 3), round(b, 3)] for a, b in intervals
+                            if any(b > t0 and a < t1 for t0, t1 in windows)]
+                record = dict(record, windows=[[round(a, 3), round(b, 3)] for a, b in windows],
+                              busy=near(_busy), gc=near(_gc_runs))
+            try:
+                with open(STALL_CONTEXT, "w" if first else "a") as f:
+                    f.write(json.dumps(record, sort_keys=True) + "\n")
+            except OSError:
+                report("NOTE writing %s failed: %s" % (STALL_CONTEXT, short_error()))
 
     def stalls_with_pen(windows, pens):
         """Each stall whose midpoint falls in one of windows, with the pen motion records it
@@ -913,7 +997,7 @@ try:
                 while True:
                     e0 = mono_ms()
                     try:
-                        cmd = next(gen)
+                        cmd = driver_next(gen)
                         done = False
                     except StopIteration:
                         done = True
@@ -975,8 +1059,10 @@ try:
             record["stall_pen"] = stalls_with_pen(windows, pens)
         classified = classify_stalls(windows, pens)
         record.update(stall_classify.counts(classified))
+        record["stall_summary"] = stall_classify.summary(classified)
         if classified:
             record["stall_classes"] = classified
+        write_stall_context({"type": "op", "op": name, "topology": topology, "n": n}, windows)
         lat = latency_stats(windows)
         totals = lat.pop("_totals")
         record.update(lat)
@@ -1010,7 +1096,8 @@ try:
         if status == "capped":
             emit_capped("during " + name)
         report("RESULT " + json.dumps(record, sort_keys=True))
-        check(status == "ok", "%s %s n=%d: %s%s" % (name, topology, n, status, (" (" + error + ")") if error else ""))
+        check(status == "ok", "%s %s n=%d: %s%s, %s" % (name, topology, n, status, (" (" + error + ")") if error else "",
+                                                        record["stall_summary"]))
 
     # ---- strokes ---------------------------------------------------------------------------------
 
@@ -2094,6 +2181,8 @@ try:
         # Written before any wait, so a run that never gets going still leaves a record of having started.
         emit(host_record())
         report("NOTE roto bench started; results in %s" % OUT_PATH)
+        write_stall_context({"type": "logs", "stalls": STALL_LOG, "canary": CANARY_LOG, "overlay_draw": OVERLAY_DRAW_LOG},
+                            first=True)
         t0 = stage_begin("main_window")
         ok = yield ("until", lambda: main_window() is not None, STARTUP_TIMEOUT_S)
         gt.require(ok, "the main window is up")

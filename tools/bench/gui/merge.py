@@ -4,7 +4,8 @@
     merge.py --out BASELINE.jsonl RUN1.jsonl RUN2.jsonl [RUN3.jsonl ...] [--spread]
 
 Each op's median_ms, p95_ms, min_ms and max_ms become the median across the runs, and its stall
-maximum the largest across the runs, so every contributing run compares clean against the result.
+maximum the largest across the runs, so every contributing run compares clean against the result;
+a roto op's classified stalls are those of every run, and each class's count the largest.
 An op present in only some of the runs is merged from those runs (the `runs` field counts them).
 An op that is not ok in any run that has it is written with that run's status and no timings. --spread prints
 the run-to-run spread of each op, (max - min) / median of the per-run medians, worst first.
@@ -40,6 +41,11 @@ def merge(runs):
         rec["stalls"] = {"count": max(s.get("count", 0) for s in stalls),
                          "max_ms": max(s.get("max_ms", 0.0) for s in stalls),
                          "total_ms": max(s.get("total_ms", 0.0) for s in stalls)}
+        if any("stall_classes" in r for r in recs):
+            rec["stall_classes"] = [e for r in recs for e in r.get("stall_classes", [])]
+            for field in set(f for r in recs for f in r if f.startswith("stalls_")):
+                rec[field] = max(r.get(field, 0) for r in recs)
+            rec.pop("stall_summary", None)
         rec["runs"] = len(recs)
         medians = [r["median_ms"] for r in recs]
         mid = statistics.median(medians)

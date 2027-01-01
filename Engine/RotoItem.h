@@ -41,9 +41,10 @@ CLANG_DIAG_OFF(deprecated-declarations)
 CLANG_DIAG_ON(deprecated-declarations)
 // clang-format on
 
-#include "Global/GlobalDefines.h"
-#include "Engine/FitCurve.h"
 #include "Engine/EngineFwd.h"
+#include "Engine/FitCurve.h"
+#include "Engine/KnobItemOwner.h"
+#include "Global/GlobalDefines.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -70,9 +71,9 @@ class ContentHasher;
 
 struct RotoItemPrivate;
 class RotoItem
-    : public QObject
-    , public std::enable_shared_from_this<RotoItem>
-{
+    : public QObject,
+      public std::enable_shared_from_this<RotoItem>,
+      public KnobItemOwner {
 public:
 
     enum SelectionReasonEnum
@@ -123,6 +124,17 @@ public:
      **/
     virtual const std::list<KnobIPtr>& getKnobs() const;
     KnobIPtr getKnobByName(const std::string& name) const;
+
+    /**
+     * @brief Makes this item the owner of each of its knobs, which have no holder, so that a knob
+     * read by path follows the item. Main thread only.
+     **/
+    void bindKnobsToItem();
+
+    virtual NodePtr getItemNode() const OVERRIDE FINAL;
+    virtual bool isItemInNode() const OVERRIDE FINAL;
+    virtual std::string getItemPath() const OVERRIDE FINAL;
+    virtual std::vector<KnobIPtr> getItemKnobs() const OVERRIDE FINAL;
 
     ///only callable from the main-thread
     void setGloballyActivated(bool a, bool setChildren);

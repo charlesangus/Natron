@@ -71,6 +71,8 @@
 #define EDGE_LENGTH_MIN 0.1
 #define ARROW_OFFSET 3 // offset of the arrow tip from the object border
 #define ARROW_HEAD_ANGLE ( (2 * M_PI) / 15 ) // 24 degrees opening angle is a nice thin arrow
+// Wider than a line plus its 24 degree head, so side by side lines and heads stay apart.
+#define LINK_ARROW_PARALLEL_SPACING 6.
 // Dash lengths are in pen widths; they are scaled to stay the pixel lengths of a pipe this wide.
 #define DASH_PEN_WIDTH 2.
 
@@ -1036,8 +1038,19 @@ Edge::buildPipe(const NodeGuiPtr& source,
     const bool bezier = appPTR->getCurrentSettings()->getPipeShape() == Settings::ePipeShapeBezier;
     const double sc = scale();
 
+    const NetworkPorts* sourceNetwork = typed ? sourcePorts->getNetworkPorts() : NULL;
+    const NetworkPorts* destNetwork = typed ? destPorts->getNetworkPorts() : NULL;
+    const std::optional<PortDescriptor> input = destNetwork ? destNetwork->getInputPortDescriptor(_imp->inputNb) : std::optional<PortDescriptor>();
+    const bool wholeNode = input && input->wholeNode;
     const std::string outputName = typed ? destPorts->outputNameForInput(_imp->inputNb) : std::string();
-    const ConnectorAnchor sourceAnchor = readsWholeNode(dest) ? sourceLayout->nodeAnchor(this) : sourceLayout->outputAnchor(outputName, this);
+    ConnectorAnchor sourceAnchor;
+    if (wholeNode) {
+        sourceAnchor = sourcePorts->bodyAnchor(this);
+    } else if (readsWholeNode(dest)) {
+        sourceAnchor = sourceLayout->nodeAnchor(this);
+    } else {
+        sourceAnchor = sourceLayout->outputAnchor(outputName, this);
+    }
     const ConnectorAnchor destAnchor = destLayout->inputAnchor(_imp->inputNb, this);
     QPointF start = sourceAnchor.point;
     QPointF startTangent = sourceAnchor.tangent;
@@ -1100,15 +1113,13 @@ Edge::buildPipe(const NodeGuiPtr& source,
     PortTypeClass destClass = PortTypeClass::Custom;
     const OutputPortDescriptor* output = NULL;
     if (typed) {
-        const NetworkPorts* sourceNetwork = sourcePorts->getNetworkPorts();
-        const NetworkPorts* destNetwork = destPorts->getNetworkPorts();
-        output = sourceNetwork ? sourceNetwork->findOutput(outputName) : NULL;
-        if (!output && sourceNetwork && !sourceNetwork->getOutputPorts().empty()) {
+        output = (sourceNetwork && !wholeNode) ? sourceNetwork->findOutput(outputName) : NULL;
+        if (!output && !wholeNode && sourceNetwork && !sourceNetwork->getOutputPorts().empty()) {
             output = &sourceNetwork->getOutputPorts().front();
         }
-        const std::optional<PortDescriptor> input = destNetwork ? destNetwork->getInputPortDescriptor(_imp->inputNb) : std::optional<PortDescriptor>();
-        sourceClass = output ? output->typeClass : PortTypeClass::Custom;
-        destClass = input ? input->typeClass : sourceClass;
+        destClass = input ? input->typeClass : (output ? output->typeClass : PortTypeClass::Custom);
+        // A whole-node pipe reads no output, so it converts nothing and takes its input's colour.
+        sourceClass = output ? output->typeClass : (wholeNode ? destClass : PortTypeClass::Custom);
     }
     _imp->pipeSourceColor = pipeColor(sourceClass);
     _imp->pipeDestColor = pipeColor(destClass);
@@ -2273,6 +2284,7 @@ LinkArrow::LinkArrow(const NodeGuiPtr& master,
     , _lineWidth(1)
     , _undirected(false)
     , _dashed(false)
+    , _parallelSlot(0.)
 {
     assert(master && slave);
     QObject::connect( master.get(), SIGNAL(positionChanged(int,int)), this, SLOT(refreshPosition()) );
@@ -2290,6 +2302,9 @@ void
 LinkArrow::setColor(const QColor & color)
 {
     _renderColor = color;
+    QPen linePen = pen();
+    linePen.setColor(color);
+    setPen(linePen);
 }
 
 void
@@ -2323,6 +2338,17 @@ LinkArrow::setDashed(bool dashed)
 }
 
 void
+LinkArrow::setParallelOffset(double slot)
+{
+    if (slot == _parallelSlot) {
+        return;
+    }
+    _parallelSlot = slot;
+    refreshPosition();
+    update();
+}
+
+void
 LinkArrow::refreshPosition()
 {
     NodeGuiPtr slave = _slave.lock();
@@ -2340,6 +2366,13 @@ LinkArrow::refreshPosition()
     }
     QPointF dst = boxMaster.center();
     QPointF src = bboxSlave.center();
+    const QLineF run(src, dst);
+    if ((_parallelSlot != 0.) && (run.length() > 0.)) {
+        const QPointF normal(-run.dy() / run.length(), run.dx() / run.length());
+        const QPointF shift = normal * (_parallelSlot * LINK_ARROW_PARALLEL_SPACING);
+        src += shift;
+        dst += shift;
+    }
 
     setLine( QLineF(src, dst) );
 

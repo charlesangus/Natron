@@ -180,6 +180,43 @@
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetArea.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetBlend.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCamera.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCycle.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetDelete.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExport.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExpression.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetGeometry.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKernel.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKeyed.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetMath.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetMerge.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetProject.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetRename.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetResample.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShape.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShift.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSlope.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSpring.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetStretch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSwitch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetTrack.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelGroup.h"
 #include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
@@ -2416,6 +2453,10 @@ AppManager::loadBuiltinNodePlugins()
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_PARTICLEKERNELGRAPH, ParticleKernelGraph::builderTargets());
     registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
+    registerBuiltInPlugin<CurveNetwork>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/CurveNetwork.png"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_CURVENETWORK, CurveNetwork::builderTargets());
+    registerBuiltInPlugin<CurveKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/CurveKernelGraph.png"), false, true);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_CURVE_KERNELGRAPH, CurveKernelGraph::builderTargets(), false, CurveKernelGraph::hostTargets());
     registerBuiltInPlugin<ShaderGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_SHADERGROUP, ShaderGroup::builderTargets(), true);
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
@@ -2432,9 +2473,45 @@ AppManager::loadBuiltinNodePlugins()
     // One plug-in per shader of each renderer's manifest, created by ID and kept out of menus.
     (void)registerBuiltinShaderPlugins();
     registerKernelPortTypes();
+    registerCurveNetPortTypes();
+    registerCurveNetOutputPlugin();
+    registerCurveNetConstantPlugin();
+    registerCurveNetFetchPlugin();
+    registerCurveNetImageSamplePlugin();
+    registerCurveNetShapePlugin();
+    registerCurveNetTrackPlugin();
+    registerCurveNetCameraPlugin();
+    registerCurveNetProjectPlugin();
+    registerCurveNetGeometryPlugin();
+    registerCurveNetExportPlugin();
+    registerCurveNetWavePlugin();
+    registerCurveNetNoisePlugin();
+    registerCurveNetLimitPlugin();
+    registerCurveNetSlopePlugin();
+    registerCurveNetAreaPlugin();
+    registerCurveNetFilterPlugin();
+    registerCurveNetLagPlugin();
+    registerCurveNetSpringPlugin();
+    registerCurveNetShiftPlugin();
+    registerCurveNetTrimPlugin();
+    registerCurveNetStretchPlugin();
+    registerCurveNetResamplePlugin();
+    registerCurveNetCyclePlugin();
+    registerCurveNetRenamePlugin();
+    registerCurveNetDeletePlugin();
+    registerCurveNetSwitchPlugin();
+    registerCurveNetMergePlugin();
+    registerCurveNetMathPlugin();
+    registerCurveNetBlendPlugin();
+    registerCurveNetLayerMixPlugin();
+    registerCurveNetKeyedPlugin();
+    registerCurveNetKernelPlugin();
+    registerCurveNetExpressionPlugin();
+    registerCurveNetViewerPlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
     registerKernelContextPlugins(ParticleKernelContext::instance());
+    registerKernelContextPlugins(CurveKernelContext::instance());
     registerKernelParameterPlugin();
     registerKernelStructurePlugins();
     registerKernelGroupPlugins();

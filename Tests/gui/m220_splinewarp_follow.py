@@ -10,8 +10,9 @@ VectorGenerator over the panning plate:
 
   row          the viewer shows SplineWarp's Follow Vectors row, every control on screen
   follow       the follow is done and its report lists the curve and the correspondence
-  source       every point of the source curve is within POS_TOL of the known pan on every frame
-  destination  the destination curve keeps its one key and its points
+  source       every point of the source curve is within POS_TOL of the known pan on every frame,
+               carried by its follow layer while its own key stays
+  destination  the destination curve keeps its one key and its points, with no follow layer
   correspondence  the correspondence's destination end slides along the still destination curve
   link         the curves stay linked to each other
 
@@ -123,11 +124,13 @@ try:
 
         frames = list(range(START, MAIN_LAST + 1))
         worst = max_deviation(source, frames, lambda t, i: shifted(source_start[i], *known_shift(t)))
-        check(float(MAIN_LAST) in keys_of(source) and worst <= POS_TOL,
-              "source: the curve is keyed to the last frame and within %.2f px of the pan (keys %r, largest error %.4f)" % (POS_TOL, keys_of(source), worst))
+        source_keys = followed_keys(source, scene.roto)
+        check(float(MAIN_LAST) in source_keys and worst <= POS_TOL,
+              "source: the curve's follow layer is keyed to the last frame and the curve is within %.2f px of the pan (keys %r, largest error %.4f)" % (POS_TOL, source_keys, worst))
+        check(keys_of(source) == [float(START)], "source: the curve keeps its own key, under its follow layer (keys %r)" % (keys_of(source),))
         still = max_deviation(destination, [START, MAIN_LAST], lambda t, i: destination_start[i])
-        check(keys_of(destination) == [float(START)] and still <= UNCHANGED_TOL,
-              "destination: the curve keeps its one key and its points (keys %r, largest move %.3e)" % (keys_of(destination), still))
+        check(keys_of(destination) == [float(START)] and follow_layer(destination, scene.roto) is None and still <= UNCHANGED_TOL,
+              "destination: the curve keeps its one key and its points and has no follow layer (keys %r, largest move %.3e)" % (keys_of(destination), still))
         corr_end = correspondence_at(link, MAIN_LAST)
         report("NOTE correspondence params: frame %d %r, frame %d %r" % (START, corr_start, MAIN_LAST, corr_end))
         check(abs(corr_end[1] - corr_start[1]) >= SLID_MIN,

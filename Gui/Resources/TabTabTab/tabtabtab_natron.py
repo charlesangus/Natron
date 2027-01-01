@@ -111,7 +111,7 @@ _UTILITY_PLUGIN_IDS = frozenset(("Backdrop", "Dot", "Input"))
 # An input of this kind takes any kind.
 _ANY_KIND = "polymorphic"
 
-# Network nodes (pyro microsolvers, and shader, kernel and channel nodes)
+# Network nodes (pyro microsolvers, and shader, kernel and curve nodes)
 # join only other network nodes. A menu filtered for a kind lists them only
 # when that kind is the network one or one of their other inputs takes it
 # explicitly, so an input that takes any kind does not pull them in. An
@@ -639,7 +639,10 @@ class NatronPlugin(TabTabTabPlugin):
                 and cached[2] == key):
             return cached[3]
         listed = [item for item, info in zip(nodes, infos) if _accepts_network(info, context, target)]
-        listed += [item for item, info in zip(others, other_infos) if info[4] in _UTILITY_PLUGIN_IDS]
+        utilities = _UTILITY_PLUGIN_IDS
+        if not context.get('networkInputNode', True):
+            utilities = utilities - {"Input"}
+        listed += [item for item, info in zip(others, other_infos) if info[4] in utilities]
         items = _make_menupaths_unique(listed)
         self._items_cache = (nodes, others, key, items)
         return items
@@ -876,7 +879,8 @@ def launch(app, context=None, initial_text=None):
     current until another is picked), 'networkTargetLabels' (their names),
     'networkKey' (what the current target is remembered for), and
     optionally 'networkPluginIds' (the only node types to list) and
-    'networkUtilityNodes' (whether Backdrop, Dot and Input are listed too).
+    'networkUtilityNodes' (whether Backdrop, Dot and Input are listed too)
+    and 'networkInputNode' (false leaves Input out of those).
 
     `initial_text`, when not None, is what the search field opens with, in
     place of the text the last choice left; "" opens it empty.

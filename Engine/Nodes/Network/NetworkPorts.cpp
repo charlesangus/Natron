@@ -118,6 +118,16 @@ networkPortsOf(const NodePtr& node)
     return node ? networkPortsOf(node->getEffectInstance().get()) : nullptr;
 }
 
+bool
+NetworkPorts::isWholeNodeInput(const std::string& inputLabel) const
+{
+    const std::vector<std::string> ports = getPorts();
+    const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), inputLabel);
+    const std::optional<PortDescriptor> descriptor = (port != ports.end()) ? getInputPortDescriptor((int)(port - ports.begin())) : std::optional<PortDescriptor>();
+
+    return descriptor && descriptor->wholeNode;
+}
+
 const OutputPortDescriptor*
 NetworkPorts::findOutput(const std::string& name) const
 {
@@ -226,6 +236,9 @@ NetworkPorts::acceptsOutputForInput(const std::string& inputLabel,
     }
     if (outputName.empty()) {
         return true;
+    }
+    if (isWholeNodeInput(inputLabel)) {
+        return false;
     }
     const NetworkPorts* upstream = networkPortsOf(networkInputOf(*node, (int)(port - ports.begin())));
 
@@ -395,6 +408,14 @@ NetworkPorts::checkConnection(const NetworkPorts& upstream,
                               const std::string& inputLabel,
                               std::string* reason)
 {
+    if (portTargetsShared(upstream.getPortTargets(), downstream.getPortTargets()) && downstream.isWholeNodeInput(inputLabel)) {
+        const ConnectionCheckEnum check = outputName.empty() ? eConnectionOk : eConnectionNoSuchOutput;
+        if (reason) {
+            *reason = connectionCheckReason(check);
+        }
+
+        return check;
+    }
     const OutputPortDescriptor* output = upstream.findOutput(outputName);
 
     if (!output) {
@@ -484,7 +505,7 @@ NetworkPorts::checkInputConnection(const NodePtr& upstream,
     std::string output = to->getOutputForInput(label);
     const std::map<std::string, NodeWPtr>::const_iterator previous = to->_portUpstreams.find(label);
     const bool otherUpstream = (previous != to->_portUpstreams.end()) && (previous->second.lock() != source);
-    if (!output.empty() && (otherUpstream || !from->findOutput(output))) {
+    if (!output.empty() && (otherUpstream || !from->findOutput(output) || to->isWholeNodeInput(label))) {
         output.clear();
     }
 

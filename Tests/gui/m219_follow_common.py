@@ -226,7 +226,41 @@ def new_shape(ctx, x=SQ_X, y=SQ_Y):
     return keep(bez)
 
 def keys_of(bez):
+    """The shape's own keys; a follow keys its follow layer instead."""
     return sorted(float(k) for k in bez.getKeyframes())
+
+def follow_layer(bez, host=None):
+    """The Keyed node holding the shape's follow layer, or None. Without host, any node's follow layer
+    network is searched, which is only right while one host has a shape of that name."""
+    # A node remade after an undo takes a numbered name, as the undone one still holds its own.
+    name = re.compile(re.escape(bez.getScriptName() + "Layer") + r"\d*$")
+    prefix = (host.getScriptName() if host is not None else "") + "FollowLayer"
+    for network in app.getChildren():
+        network_name = network.getScriptName()
+        if not (network_name.startswith(prefix) if host is not None else prefix in network_name):
+            continue
+        for node in network.getChildren():
+            if name.match(node.getScriptName()):
+                return keep(node)
+    return None
+
+def layer_keys(bez, host=None):
+    layer = follow_layer(bez, host)
+    if layer is None:
+        return []
+    times = set()
+    for p in layer.getParams():
+        if not hasattr(p, "getNumKeys"):
+            continue
+        for i in range(p.getNumKeys(0)):
+            found, t = p.getKeyTime(i, 0)
+            if found:
+                times.add(float(t))
+    return sorted(times)
+
+def followed_keys(bez, host=None):
+    """Every frame the shape is keyed at, by its own keys or its follow layer."""
+    return sorted(set(keys_of(bez)) | set(layer_keys(bez, host)))
 
 def shape_tree(label):
     for w in QApplication.allWidgets():
@@ -395,6 +429,8 @@ def run_follow(scene, button, label, timeout=FOLLOW_TIMEOUT_S):
     report("NOTE %s: the follow took %.0f ms, %d ticks, worst GUI tick gap %.0f ms; report %r"
            % (label, stats["end"] - stats["start"], stats["ticks"], stats["max_gap"], outcome["message"]))
     check(outcome["status"] == "done", "%s: the follow is done (status %r, %r)" % (label, outcome["status"], outcome["message"]))
+    # The layer reaches the shape once its network has cooked on the event loop.
+    yield ("sleep", SETTLE_MS)
     return outcome
 
 def read_stalls():

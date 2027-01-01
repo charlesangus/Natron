@@ -415,20 +415,24 @@ public:
     void removeNode(NodeGui* node);
 
     /**
-     * @brief While one lives, removeNode() leaves recentring the curves to the end of the
-     * outermost one, which does it once if removeNode() was called.
+     * @brief Shows the parameters node has now. The rows of its curves stay as they are.
      **/
-    class RemovalBatch {
-    public:
-        explicit RemovalBatch(CurveEditor* editor);
-        ~RemovalBatch();
+    void refreshNode(const NodeGuiPtr& node);
 
-        RemovalBatch(const RemovalBatch&) = delete;
-        RemovalBatch& operator=(const RemovalBatch&) = delete;
+    /**
+     * @brief Keeps a row for the curves of a curve network while the network's node exists,
+     * whether its panel is open or not; a second call changes nothing.
+     **/
+    void addCurveNetwork(const NodeGuiPtr& node);
 
-    private:
-        CurveEditor* _editor;
-    };
+    void removeCurveNetwork(NodeGui* node);
+
+    /**
+     * @brief Whether a key shows an input of a Curve Viewer node: the one in the network whose
+     * rows are selected, or else the only one among the networks shown. The keys are those that
+     * connect the image viewer's inputs.
+     **/
+    bool showCurveViewerInputForKey(QKeyEvent* e);
 
     void setTreeWidgetWidth(int width);
 
@@ -485,7 +489,14 @@ private:
     virtual void leaveEvent(QEvent* e) OVERRIDE FINAL;
     virtual void keyPressEvent(QKeyEvent* e) OVERRIDE FINAL;
     virtual void keyReleaseEvent(QKeyEvent* e) OVERRIDE FINAL;
+    virtual void showEvent(QShowEvent* e) OVERRIDE FINAL;
+    virtual void hideEvent(QHideEvent* e) OVERRIDE FINAL;
 
+    void setCurveNetsShown(bool shown);
+
+    void addNodeRows(const NodeGuiPtr& node);
+
+    void removeNodeRows(NodeGui* node);
 
     void recursiveSelect(QTreeWidgetItem* cur, std::vector<CurveGuiPtr> *curves, bool inspectRotos = true);
 

@@ -25,10 +25,12 @@
 
 #include "CurveWidget.h"
 
+#include <algorithm> // find, none_of
 #include <cmath> // floor
+#include <cstdint>
 #include <limits>
-#include <stdexcept>
 #include <sstream> // stringstream
+#include <stdexcept>
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
@@ -104,6 +106,12 @@ CurveWidget::pushUndoCommand(QUndoCommand* cmd)
     std::list<CurveGuiPtr> editedCurves;
     if (curveCmd) {
         curveCmd->getEditedCurves(&editedCurves);
+        if (!editedCurves.empty() && std::none_of(editedCurves.begin(), editedCurves.end(), [](const CurveGuiPtr& c) { return c->isEditable(); })) {
+            // It would leave an undo step that does nothing.
+            delete cmd;
+
+            return;
+        }
         for (std::list<CurveGuiPtr>::const_iterator it = editedCurves.begin(); it != editedCurves.end(); ++it) {
             if (KnobCurveGui* knobCurve = dynamic_cast<KnobCurveGui*>(it->get())) {
                 scope.touchKnob(knobCurve->getInternalKnob());
@@ -225,6 +233,108 @@ CurveWidget::addCurveAndSetColor(const CurveGuiPtr& curve)
 }
 
 void
+CurveWidget::addCurveWithNamedColor(const CurveGuiPtr& curve,
+                                    const std::string& name)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+
+    _imp->_curves.push_back(curve);
+    curve->setColor(colourForName(name));
+}
+
+namespace {
+// Lightness and largest chroma of curve colours in OKLCH. At one lightness every hue is about as
+// bright to the eye, well above the dark editor background; full-value HSV blues read near-black.
+constexpr double kNamedColourLightness = 0.76;
+constexpr double kNamedColourChroma = 0.13;
+
+// Mixed into the name's hash: of the seeds tried, this one keeps the curves of the usual families
+// (x/y/z, tx/ty/tz, sx/sy/sz, r/g/b/a, ...) at least 60 degrees of hue apart.
+constexpr std::uint32_t kNamedColourSeed = 197568u;
+
+std::uint32_t
+nameHash(const std::string& name)
+{
+    // FNV-1a rather than std::hash, whose values may change between library versions. FNV-1a alone
+    // leaves names that differ in their last letter, such as x and z, close together; the
+    // avalanche step spreads them over the whole range.
+    std::uint32_t hash = 2166136261u;
+    for (const char c : name) {
+        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+    }
+    hash ^= kNamedColourSeed;
+    hash ^= hash >> 16;
+    hash *= 0x85ebca6bu;
+    hash ^= hash >> 13;
+    hash *= 0xc2b2ae35u;
+    hash ^= hash >> 16;
+
+    return hash;
+}
+
+void
+oklabToLinearSrgb(double lightness,
+                  double a,
+                  double b,
+                  double rgb[3])
+{
+    const double l = std::pow(lightness + 0.3963377774 * a + 0.2158037573 * b, 3.);
+    const double m = std::pow(lightness - 0.1055613458 * a - 0.0638541728 * b, 3.);
+    const double s = std::pow(lightness - 0.0894841775 * a - 1.2914855480 * b, 3.);
+
+    rgb[0] = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    rgb[1] = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    rgb[2] = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+}
+
+bool
+inSrgbGamut(const double rgb[3])
+{
+    const double tolerance = 1e-9;
+
+    return std::all_of(rgb, rgb + 3, [tolerance](double c) { return (c >= -tolerance) && (c <= 1. + tolerance); });
+}
+
+double
+srgbEncode(double linear)
+{
+    const double c = std::min(std::max(linear, 0.), 1.);
+
+    return (c <= 0.0031308) ? (12.92 * c) : (1.055 * std::pow(c, 1. / 2.4) - 0.055);
+}
+} // anonymous namespace
+
+QColor
+CurveWidget::colourForName(const std::string& name)
+{
+    const double hue = (nameHash(name) / 4294967296.) * 2. * M_PI;
+    const double cosHue = std::cos(hue);
+    const double sinHue = std::sin(hue);
+    double rgb[3];
+    double chroma = kNamedColourChroma;
+    oklabToLinearSrgb(kNamedColourLightness, chroma * cosHue, chroma * sinHue, rgb);
+    if (!inSrgbGamut(rgb)) {
+        // Hues sRGB cannot show this saturated keep their hue and lightness and lose chroma.
+        double inside = 0.;
+        double outside = chroma;
+        for (int i = 0; i < 24; ++i) {
+            const double mid = 0.5 * (inside + outside);
+            oklabToLinearSrgb(kNamedColourLightness, mid * cosHue, mid * sinHue, rgb);
+            if (inSrgbGamut(rgb)) {
+                inside = mid;
+            } else {
+                outside = mid;
+            }
+        }
+        chroma = inside;
+        oklabToLinearSrgb(kNamedColourLightness, chroma * cosHue, chroma * sinHue, rgb);
+    }
+
+    return QColor::fromRgbF(static_cast<float>(srgbEncode(rgb[0])), static_cast<float>(srgbEncode(rgb[1])),
+                            static_cast<float>(srgbEncode(rgb[2])));
+}
+
+void
 CurveWidget::removeCurve(CurveGui *curve)
 {
     // always running in the main thread
@@ -242,6 +352,15 @@ CurveWidget::removeCurve(CurveGui *curve)
             break;
         }
     }
+}
+
+namespace {
+bool
+finitePlotBounds(const CurveGui& curve,
+                 RectD* bounds)
+{
+    return curve.getPlotBounds(bounds) && std::isfinite(bounds->left()) && std::isfinite(bounds->right()) && std::isfinite(bounds->bottom()) && std::isfinite(bounds->top());
+}
 }
 
 void
@@ -289,6 +408,13 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
                 continue;
             }
 
+            RectD plotBounds;
+            if (finitePlotBounds(**it, &plotBounds)) {
+                thisCurveRange.min = std::min(thisCurveRange.min, plotBounds.bottom());
+                thisCurveRange.max = std::max(thisCurveRange.max, plotBounds.top());
+                thisXRange.first = std::min(thisXRange.first, plotBounds.left());
+                thisXRange.second = std::max(thisXRange.second, plotBounds.right());
+            }
 
             if (!rangeSet) {
                 displayRange = thisCurveRange;
@@ -296,9 +422,9 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
                 rangeSet = true;
             } else {
                 displayRange.min = std::min(displayRange.min, thisCurveRange.min);
-                displayRange.max = std::min(displayRange.max, thisCurveRange.max);
+                displayRange.max = std::max(displayRange.max, thisCurveRange.max);
                 xRange.first = std::min(xRange.first, thisXRange.first);
-                xRange.second = std::min(xRange.second, thisXRange.second);
+                xRange.second = std::max(xRange.second, thisXRange.second);
             }
         } // for all curves
 
@@ -313,15 +439,28 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
     // If no range, center them using the bounding box of keyframes
     
     bool doCenter = false;
+    // A default RectD is the origin, which merge() would keep in the extent, so the first bounds
+    // replace it rather than merge into it.
     RectD ret;
+    bool hasPlotBounds = false;
+    RectD plotBounds;
     for (U32 i = 0; i < curvesToFrame.size(); ++i) {
         const CurveGuiPtr& c = curvesToFrame[i];
+        // Only a driven knob curve or a network curve has plot bounds: its plot is drawn over any
+        // keys it has, so both are framed. Other curves are framed by their keys alone.
+        RectD bounds;
+        if (finitePlotBounds(*c, &bounds)) {
+            if (hasPlotBounds) {
+                plotBounds.merge(bounds);
+            } else {
+                plotBounds = bounds;
+                hasPlotBounds = true;
+            }
+        }
         KeyFrameSet keys = c->getKeyFrames();
-
-        if ( keys.empty() ) {
+        if (keys.empty()) {
             continue;
         }
-        doCenter = true;
         double xmin = keys.begin()->getTime();
         double xmax = keys.rbegin()->getTime();
         double ymin = std::numeric_limits<int>::max();
@@ -336,7 +475,31 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
                 ymax = value;
             }
         }
-        ret.merge(xmin, ymin, xmax, ymax);
+        if (doCenter) {
+            ret.merge(xmin, ymin, xmax, ymax);
+        } else {
+            ret = RectD(xmin, ymin, xmax, ymax);
+            doCenter = true;
+        }
+    }
+    if (hasPlotBounds) {
+        if (doCenter) {
+            ret.merge(plotBounds);
+        } else {
+            ret = plotBounds;
+        }
+        doCenter = true;
+    }
+    if (doCenter) {
+        // A constant curve, a single key or a single sample has no extent of its own to fill the view with.
+        if (ret.width() <= 0) {
+            ret.set_left(ret.left() - 0.5);
+            ret.set_right(ret.right() + 0.5);
+        }
+        if (ret.height() <= 0) {
+            ret.set_bottom(ret.bottom() - 0.5);
+            ret.set_top(ret.top() + 0.5);
+        }
     }
     ret.set_bottom(ret.bottom() - ret.height() / 10);
     ret.set_left(ret.left() - ret.width() / 10);
@@ -354,13 +517,7 @@ CurveWidget::showCurvesAndHideOthers(const std::vector<CurveGuiPtr> & curves)
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
     for (std::list<CurveGuiPtr>::iterator it = _imp->_curves.begin(); it != _imp->_curves.end(); ++it) {
-        std::vector<CurveGuiPtr>::const_iterator it2 = std::find(curves.begin(), curves.end(), *it);
-
-        if ( it2 != curves.end() ) {
-            (*it)->setVisible(true);
-        } else {
-            (*it)->setVisible(false);
-        }
+        (*it)->setVisible((*it)->isShownUnselected() || (std::find(curves.begin(), curves.end(), *it) != curves.end()));
     }
     update();
 }
@@ -447,6 +604,76 @@ CurveWidget::getVisibleCurves(std::vector<CurveGuiPtr>* curves) const
     }
 }
 
+QVariantList
+CurveWidget::shownRect() const
+{
+    const QPointF bottomLeft = toZoomCoordinates(0, height() - 1);
+    const QPointF topRight = toZoomCoordinates(width() - 1, 0);
+
+    return QVariantList { bottomLeft.x(), bottomLeft.y(), topRight.x(), topRight.y() };
+}
+
+QVariantList
+CurveWidget::drawnCurves() const
+{
+    QVariantList drawn;
+    for (const CurveGuiPtr& curve : _imp->_curves) {
+        if (curve->isVisible()) {
+            drawn.push_back(QString(curve->getName() + QLatin1Char('=') + curve->getColor().name()));
+        }
+    }
+
+    return drawn;
+}
+
+QVariantList
+CurveWidget::drawnPlotColours() const
+{
+    QVariantList drawn;
+    for (const CurveGuiPtr& curve : _imp->_curves) {
+        if (curve->isVisible()) {
+            const QColor colour = curve->isSelected() ? getSelectedCurveColor() : curve->getColor();
+            drawn.push_back(QString(curve->getName() + QLatin1Char('=') + colour.name()));
+        }
+    }
+
+    return drawn;
+}
+
+void
+CurveWidget::showFrames(double left,
+                        double right)
+{
+    _imp->zoomOrPannedSinceLastFit = true;
+    centerOn(left, right);
+}
+
+bool
+CurveWidget::projectFrameRange(double* first,
+                               double* last) const
+{
+    const GuiAppInstancePtr app = _imp->_gui ? _imp->_gui->getApp() : GuiAppInstancePtr();
+    if (!app) {
+        return false;
+    }
+    app->getFrameRange(first, last);
+
+    return true;
+}
+
+bool
+CurveWidget::visibleFrames(double* left,
+                           double* right) const
+{
+    if (!(_imp->zoomCtx.screenWidth() > 0) || !(_imp->zoomCtx.factor() > 0)) {
+        return false;
+    }
+    *left = _imp->zoomCtx.left();
+    *right = _imp->zoomCtx.right();
+
+    return true;
+}
+
 void
 CurveWidget::centerOn(double xmin,
                       double xmax,
@@ -461,7 +688,8 @@ CurveWidget::centerOn(double xmin,
         _imp->zoomCtx.fill(xmin, xmax, ymin, ymax);
     }
     _imp->zoomOrPannedSinceLastFit = false;
-
+    _imp->hasFit = true;
+    _imp->lastFit = QRectF(QPointF(xmin, ymin), QPointF(xmax, ymax));
 
     refreshDisplayedTangents();
     update();
@@ -645,8 +873,16 @@ CurveWidget::resizeGL(int width,
         return;
     }
 
-    if (!_imp->zoomOrPannedSinceLastFit) {
+    if (_imp->zoomOrPannedSinceLastFit) {
+        return;
+    }
+    // Refitting the curves would move the view whenever a cook gives them new bounds; the
+    // rect framed last is what the user chose to look at.
+    const QRectF fit = _imp->lastFit;
+    if (!_imp->hasFit) {
         centerOn(std::vector<CurveGuiPtr>(), true);
+    } else {
+        centerOn(fit.left(), fit.right(), fit.top(), fit.bottom());
     }
 }
 
@@ -736,6 +972,11 @@ CurveWidget::paintGL()
     zoomRight = _imp->zoomCtx.right();
     zoomBottom = _imp->zoomCtx.bottom();
     zoomTop = _imp->zoomCtx.top();
+    if ((zoomLeft != _imp->paintedLeft) || (zoomRight != _imp->paintedRight)) {
+        _imp->paintedLeft = zoomLeft;
+        _imp->paintedRight = zoomRight;
+        Q_EMIT visibleFramesChanged();
+    }
 
     double bgR, bgG, bgB;
     appPTR->getCurrentSettings()->getCurveEditorBGColor(&bgR, &bgG, &bgB);
@@ -1699,6 +1940,9 @@ CurveWidget::keyPressEvent(QKeyEvent* e)
         }
     }
 
+    if (!accept && ce && ce->showCurveViewerInputForKey(e)) {
+        accept = true;
+    }
     if (accept) {
         if (ce) {
             ce->onInputEventCalled();
@@ -1757,7 +2001,7 @@ CurveWidget::setSelectedKeys(const SelectedKeys & keys)
     // keys of curves still shown can be selected.
     _imp->_selectedKeyFrames.clear();
     for (SelectedKeys::const_iterator it = keys.begin(); it != keys.end(); ++it) {
-        if (std::find(_imp->_curves.begin(), _imp->_curves.end(), it->first) != _imp->_curves.end()) {
+        if (it->first->isEditable() && (std::find(_imp->_curves.begin(), _imp->_curves.end(), it->first) != _imp->_curves.end())) {
             _imp->_selectedKeyFrames.insert(*it);
         }
     }
@@ -1925,7 +2169,7 @@ CurveWidget::pasteKeyFramesFromClipBoardToSelectedCurve()
 
         return;
     }
-    if (dynamic_cast<BezierCPCurveGui*>(curve.get())) {
+    if (!curve->isEditable() || dynamic_cast<BezierCPCurveGui*>(curve.get())) {
         return;
     }
     //this function will call update() for us
@@ -1941,7 +2185,7 @@ CurveWidget::selectAllKeyFrames()
     _imp->_drawSelectedKeyFramesBbox = true;
     _imp->_selectedKeyFrames.clear();
     for (Curves::iterator it = _imp->_curves.begin(); it != _imp->_curves.end(); ++it) {
-        if ( (*it)->isVisible() ) {
+        if ((*it)->isVisible() && (*it)->isEditable()) {
 
             CurvePtr internalCurve = (*it)->getInternalCurve();
             bool isPeriodic = false;
@@ -2268,6 +2512,8 @@ CurveWidget::exportCurveToAscii()
                 return;
             }
             curves.push_back(*it);
+        } else if ((*it)->isVisible() && !(*it)->isEditable()) {
+            curves.push_back(*it);
         }
     }
     if ( curves.empty() ) {
@@ -2463,7 +2709,7 @@ CurveWidget::addKey(const CurveGuiPtr& curve, double xCurve, double yCurve)
 {
     _imp->selectCurve(curve);
     // A control point is keyed with its shape.
-    if (dynamic_cast<BezierCPCurveGui*>(curve.get())) {
+    if (!curve->isEditable() || dynamic_cast<BezierCPCurveGui*>(curve.get())) {
         return;
     }
 

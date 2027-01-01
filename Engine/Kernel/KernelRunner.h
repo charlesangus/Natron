@@ -40,6 +40,7 @@
 
 #include "Global/GlobalDefines.h"
 
+#include "Engine/Kernel/KernelDict.h"
 #include "Engine/Kernel/KernelTypes.h"
 
 NATRON_NAMESPACE_ENTER
@@ -76,12 +77,15 @@ public:
     const std::string* s(std::int32_t reg) const { return _s.data() + std::size_t(reg) * kKernelLaneCount; }
     KernelArrayValue* a(std::int32_t reg) { return _a.data() + std::size_t(reg) * kKernelLaneCount; }
     const KernelArrayValue* a(std::int32_t reg) const { return _a.data() + std::size_t(reg) * kKernelLaneCount; }
+    KernelDictPtr* d(std::int32_t reg) { return _d.data() + std::size_t(reg) * kKernelLaneCount; }
+    const KernelDictPtr* d(std::int32_t reg) const { return _d.data() + std::size_t(reg) * kKernelLaneCount; }
 
 private:
     std::vector<float> _f;
     std::vector<std::int32_t> _i;
     std::vector<std::string> _s;
     std::vector<KernelArrayValue> _a;
+    std::vector<KernelDictPtr> _d;
 };
 
 /**

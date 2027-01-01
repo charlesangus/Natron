@@ -326,14 +326,16 @@ Node::restoreUserKnobs(const Serialization::NodeSerialization& serialization)
 namespace {
 
 // Knobs a preset never changes, whatever it holds: they describe this particular node (what it is
-// called, whether it is on, which file it reads or writes) rather than its look. Every reader and
-// writer, native, deep or OpenFX, names its file knob kOfxImageEffectFileParamName, and a reader
-// its proxy file kOfxImageEffectProxyParamName. A Precomp's file is the project it reads.
+// called, whether it is on, which file it reads or writes, which slot of its group it feeds) rather
+// than its look. Every reader and writer, native, deep or OpenFX, names its file knob
+// kOfxImageEffectFileParamName, and a reader its proxy file kOfxImageEffectProxyParamName. A
+// Precomp's file is the project it reads. A group input's order key taken from another input would
+// repeat that input's key, and a reset one would send it after every other input.
 bool
 isKeptByPresets(const KnobIPtr& knob)
 {
     const std::string& name = knob->getName();
-    if ((name == kUserLabelKnobName) || (name == kNatronOfxParamStringSublabelName) || (name == kDisableNodeKnobName)) {
+    if ((name == kUserLabelKnobName) || (name == kNatronOfxParamStringSublabelName) || (name == kDisableNodeKnobName) || (name == kNatronGroupInputOrderParamName)) {
         return true;
     }
     if ((name != kOfxImageEffectFileParamName) && (name != kOfxImageEffectProxyParamName) && (name != kPrecompParamProjectFilename)) {

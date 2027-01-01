@@ -688,6 +688,9 @@ NodeCollection::forceRefreshPreviews()
 void
 NodeCollection::clearNodesInternal(bool blocking)
 {
+    // A project emptied outside a reset, as a Precomp's sub-project is, must still read as closing:
+    // otherwise each group inside it, still live while its children go, rewires its slots for them.
+    const Project::ClosingScope closing(dynamic_cast<Project*>(this));
     NodesList nodesToDelete;
     {
         QMutexLocker l(&_imp->nodesMutex);

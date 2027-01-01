@@ -6864,7 +6864,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     ///_imp->effect->clearPluginMemoryChunks();
     clearLastRenderedImage();
 
-    if (parentCol && !beingDestroyed) {
+    // A node destroyed without a prior delete, as a graph op or a script does, must still give up
+    // its group's slot unless the group is going too.
+    if (parentCol && (!beingDestroyed || destroyLeavesGraphRunning())) {
         parentCol->notifyNodeDeactivated( shared_from_this() );
     } else if (parentCol) {
         parentCol->notifyNodeDestroying(this);
@@ -8342,17 +8344,24 @@ Node::clearPersistentMessageInternal()
     bool changed;
     {
         QMutexLocker k(&_imp->persistentMessageMutex);
-        setChannelSelectorOwnership(false);
-        _imp->persistentMessageRenderSequence = 0;
-        changed = !_imp->persistentMessage.isEmpty();
-        if (changed) {
-            _imp->persistentMessage.clear();
-        }
+        changed = resetPersistentMessage();
     }
 
     if (changed) {
         Q_EMIT persistentMessageChanged();
     }
+}
+
+bool
+Node::resetPersistentMessage()
+{
+    setChannelSelectorOwnership(false);
+    _imp->persistentMessageRenderSequence = 0;
+    _imp->persistentMessageType = (int)eMessageTypeInfo;
+    const bool hadText = !_imp->persistentMessage.isEmpty();
+    _imp->persistentMessage.clear();
+
+    return hadText;
 }
 
 bool
@@ -8366,9 +8375,7 @@ Node::clearPersistentMessageIfEquals(const std::string& content)
         if (_imp->persistentMessage != QString::fromUtf8(content.c_str())) {
             return false;
         }
-        setChannelSelectorOwnership(false);
-        _imp->persistentMessageRenderSequence = 0;
-        _imp->persistentMessage.clear();
+        resetPersistentMessage();
     }
     Q_EMIT persistentMessageChanged();
 
@@ -8386,10 +8393,7 @@ Node::clearChannelSelectorMessage()
         QMutexLocker k(&_imp->persistentMessageMutex);
         _imp->channelSelectorResolvedSequence = std::max(_imp->channelSelectorResolvedSequence, AbortableRenderInfo::getLatestRenderSequence());
         if (_imp->persistentMessageFromChannelSelector) {
-            setChannelSelectorOwnership(false);
-            _imp->persistentMessageRenderSequence = 0;
-            changed = !_imp->persistentMessage.isEmpty();
-            _imp->persistentMessage.clear();
+            changed = resetPersistentMessage();
         }
     }
 
@@ -8410,10 +8414,7 @@ Node::clearChannelSelectorMessageFromRender(U64 renderSequence,
         QMutexLocker k(&_imp->persistentMessageMutex);
         _imp->channelSelectorResolvedSequence = std::max(_imp->channelSelectorResolvedSequence, renderSequence);
         if (_imp->persistentMessageFromChannelSelector && (renderSequence > _imp->persistentMessageRenderSequence)) {
-            setChannelSelectorOwnership(false);
-            _imp->persistentMessageRenderSequence = 0;
-            changed = !_imp->persistentMessage.isEmpty();
-            _imp->persistentMessage.clear();
+            changed = resetPersistentMessage();
         }
     }
 
@@ -8487,8 +8488,7 @@ Node::clearPersistentMessageForPreview()
     {
         QMutexLocker k(&_imp->persistentMessageMutex);
         if (!_imp->persistentMessageFromChannelSelector) {
-            changed = !_imp->persistentMessage.isEmpty();
-            _imp->persistentMessage.clear();
+            changed = resetPersistentMessage();
         }
     }
 

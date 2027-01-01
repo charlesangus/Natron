@@ -1001,6 +1001,23 @@ public:
 
     bool isProjectClosing() const;
 
+    /**
+     * @brief While one exists, project counts as closing (see isProjectClosing()), as it does
+     * through a reset. A null project is left alone.
+     **/
+    class ClosingScope {
+    public:
+        explicit ClosingScope(Project* project);
+        ~ClosingScope();
+
+        ClosingScope(const ClosingScope&) = delete;
+        ClosingScope& operator=(const ClosingScope&) = delete;
+
+    private:
+        Project* _project;
+        bool _wasClosing;
+    };
+
     bool isFrameRangeLocked() const;
 
     void getFrameRange(double* first, double* last) const;

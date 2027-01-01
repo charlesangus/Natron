@@ -437,6 +437,11 @@ EffectInstance::evaluateScene(const EvaluateSceneArgs& args,
     }
 
     if (aborted()) {
+        // The render may have failed and been aborted together; keep its reason for the caller.
+        if (st != eStatusOK && !renderError.empty()) {
+            setSceneError(errorMessage, renderError);
+        }
+
         return eRenderRoIRetCodeAborted;
     }
 

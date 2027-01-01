@@ -436,6 +436,19 @@ public:
      **/
     virtual void getPixelScale(double & xScale, double & yScale) const OVERRIDE FINAL;
 
+    /**
+     * @brief The pixel scale folded with the placement matrix set by setOverlayPlacementMatrix(),
+     * or getPixelScale() while none is set.
+     **/
+    virtual void getOverlayPixelScale(double& xScale, double& yScale) const OVERRIDE FINAL;
+
+    /**
+     * @brief Until clearOverlayPlacementMatrix(), getOverlayPixelScale() folds in matrix, a
+     * column-major 4x4 matrix the overlay being drawn is drawn under on top of the viewport's own.
+     **/
+    void setOverlayPlacementMatrix(const double* matrix);
+    void clearOverlayPlacementMatrix();
+
 #ifdef OFX_EXTENSIONS_NATRON
     virtual double getScreenPixelRatio() const OVERRIDE FINAL;
 #endif

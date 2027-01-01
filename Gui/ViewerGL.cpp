@@ -94,6 +94,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/OverlayMapScale.h"
 #include "Gui/Shaders.h"
 #include "Gui/StaleCueLook.h"
 #include "Gui/TabWidget.h"
@@ -4944,6 +4945,32 @@ ViewerGL::getPixelScale(double & xScale,
     QMutexLocker l(&_imp->zoomCtxMutex);
     xScale = _imp->zoomCtx.screenPixelWidth();
     yScale = _imp->zoomCtx.screenPixelHeight();
+}
+
+void
+ViewerGL::getOverlayPixelScale(double& xScale,
+                               double& yScale) const
+{
+    std::pair<double, double> scale;
+    getPixelScale(scale.first, scale.second);
+    if (_imp->overlayPlacementActive) {
+        scale = overlayEffectivePixelScale(scale, _imp->overlayPlacement);
+    }
+    xScale = scale.first;
+    yScale = scale.second;
+}
+
+void
+ViewerGL::setOverlayPlacementMatrix(const double* matrix)
+{
+    std::copy(matrix, matrix + 16, _imp->overlayPlacement);
+    _imp->overlayPlacementActive = true;
+}
+
+void
+ViewerGL::clearOverlayPlacementMatrix()
+{
+    _imp->overlayPlacementActive = false;
 }
 
 void

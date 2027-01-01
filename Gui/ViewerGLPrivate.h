@@ -358,6 +358,8 @@ struct ViewerGL::Implementation
     bool pixelScaleOverridden = false;
     double pixelScaleOverrideX = 1.;
     double pixelScaleOverrideY = 1.;
+    bool overlayPlacementActive = false;
+    double overlayPlacement[16];
     OverlayImageRenderer overlayImageRenderer;
     QPoint lastMousePosition; //< in widget coordinates
     QPointF lastDragStartPos; //< in zoom coordinates

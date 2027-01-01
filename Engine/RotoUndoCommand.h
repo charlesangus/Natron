@@ -48,6 +48,8 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+class UndoRecorderI;
+
 class RotoCurveContextHostState;
 class RotoCurveInteract;
 class RotoPaintInteract;
@@ -264,6 +266,7 @@ private:
     // the drag, which refers to the inserted point objects a redo no longer brings back.
     std::vector<BezierCPPtr> _cpsBefore, _fpsBefore, _cpsAfter, _fpsAfter;
     bool _restoresPoints;
+    UndoCommandPtr _layerPoints;
 };
 
 class RemovePointUndoCommand
@@ -308,6 +311,9 @@ private:
     bool _firstRedoCalled;
     std::list<CurveDesc > _curves;
     std::shared_ptr<RotoCurveContextHostState> _hostState;
+    UndoCommandPtr _followLayers;
+    // Made by the first redo, which removed the points; later redos replay it.
+    std::list<UndoCommandPtr> _layerPoints;
 };
 
 
@@ -341,6 +347,7 @@ private:
     bool _firstRedoCalled;
     std::list<RemovedCurve> _curves;
     std::shared_ptr<RotoCurveContextHostState> _hostState;
+    UndoCommandPtr _followLayers;
 };
 
 class AddStrokeUndoCommand
@@ -929,7 +936,27 @@ public:
     virtual void undo() OVERRIDE FINAL;
     virtual void redo() OVERRIDE FINAL;
 
+    /**
+     * @brief While it lives, what the application would record into its undo history, such as
+     * nodes made or knobs edited, is recorded into the command instead, so it undoes and redoes
+     * with the command. Main thread; elsewhere it does nothing.
+     **/
+    class EditScope {
+    public:
+        explicit EditScope(FollowVectorsUndoCommand* command);
+        ~EditScope();
+
+        EditScope(const EditScope&) = delete;
+        EditScope& operator=(const EditScope&) = delete;
+
+    private:
+        AppInstancePtr _app;
+        std::shared_ptr<UndoRecorderI> _previous;
+    };
+
 private:
+    class EditRecorder;
+
     struct KnobState {
         KnobDoublePtr knob;
         std::vector<CurvePtr> before, after;
@@ -945,10 +972,12 @@ private:
     };
 
     void restore(bool after);
+    void replayEdits(bool redo);
 
     RotoCurveContextWPtr _context;
     std::list<ItemState> _items;
     std::shared_ptr<RotoCurveContextHostState> _hostBefore, _hostAfter;
+    std::shared_ptr<EditRecorder> _edits;
     bool _done;
 };
 

@@ -832,6 +832,7 @@ NodeGraph::copyNodesAndCreateInGroup(const NodesGuiList& nodes,
         }
         // The copies keep the links of the nodes they replace.
         KnobHelper::restoreLinkGroups(copies, true);
+        KnobHelper::refreshReadDependencies(copies, true);
     }
 
     getGui()->getApp()->getProject()->forceComputeInputDependentDataOnAllTrees();

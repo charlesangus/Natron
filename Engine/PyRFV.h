@@ -125,6 +125,17 @@ PyObject* toPython(const RenderContextValue& value);
 RenderContextPtr getProjectExpressionContext();
 
 /**
+ * @brief The knob whose expression the calling thread evaluates, from the innermost
+ * ExpressionScope, with the view and, when the scope was given one, the time it is evaluated at.
+ * False outside every scope, leaving the outputs alone; *hasTime is false for a scope without a
+ * time.
+ **/
+bool getEvaluatingExpression(const KnobI** knob,
+                             bool* hasTime,
+                             double* time,
+                             ViewIdx* view);
+
+/**
  * @brief Marks the knob whose expression the calling thread evaluates, and the time and view it
  * is evaluated at, for as long as the scope lives, so that rfv reads the context of the knob's
  * node and the variables of its project at that time. Without a time, rfv reads them at the

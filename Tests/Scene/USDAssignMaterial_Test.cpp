@@ -652,6 +652,59 @@ TEST_F(USDAssignMaterialTest, APatternMatchingNothingWarnsAndPassesThrough)
     EXPECT_TRUE(message.contains(QString::fromUtf8("matches no prim"))) << message.toStdString();
 }
 
+TEST_F(USDAssignMaterialTest, ABlankPatternWithAMaterialWarnsBindsNothingAndClearsOnceSet)
+{
+    NodePtr reader = asset();
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = assign(reader, "  ", "/materials/M");
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("", boundMaterial(stage, "/Asset/geo/a"));
+    EXPECT_EQ("", boundMaterial(stage, "/Asset/geo/b"));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    int type = 0;
+    const QString message = getMessage(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Prim Pattern is empty: the material is bound to nothing."))) << message.toStdString();
+
+    setString(node, kUSDAssignMaterialParamPrimPattern, "/Asset/geo/*");
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/materials/M", boundMaterial(stage, "/Asset/geo/a"));
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+TEST_F(USDAssignMaterialTest, ABlankPatternWithAConnectedMaterialInputWarns)
+{
+    NodePtr reader = asset();
+    NodePtr shared = material("/Material1");
+    ASSERT_TRUE(reader && shared);
+    NodePtr node = assign(reader, "", "", shared);
+    ASSERT_TRUE(bool(node));
+
+    const ScenePayload output = evaluate(node);
+    EXPECT_EQ(SceneOps::getLayers(evaluate(reader)).size(), SceneOps::getLayers(output).size());
+    ASSERT_TRUE(node->hasPersistentMessage());
+    int type = 0;
+    const QString message = getMessage(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Prim Pattern is empty"))) << message.toStdString();
+}
+
+TEST_F(USDAssignMaterialTest, ABlankPatternWithABlankMaterialStaysSilent)
+{
+    NodePtr reader = asset();
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = assign(reader, "", "");
+    ASSERT_TRUE(bool(node));
+
+    const ScenePayload output = evaluate(node);
+    EXPECT_EQ(SceneOps::getLayers(evaluate(reader)).size(), SceneOps::getLayers(output).size());
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
 TEST_F(USDAssignMaterialTest, MatchesInsideTheMaterialsScopeAreSkippedWithAWarning)
 {
     NodePtr reader = asset();
@@ -1708,6 +1761,22 @@ TEST_F(USDAssignMaterialTest, ReplaceWithNoNewMaterialWarnsAndPassesThrough)
     const QString message = getMessage(node, &type);
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_TRUE(message.contains(QString::fromUtf8("There is no material to bind"))) << message.toStdString();
+}
+
+TEST_F(USDAssignMaterialTest, ReplaceModeWithABlankPrimPatternGetsNoEmptyPatternWarning)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = replace(reader, "/Looks/Old", "/Looks/New");
+    ASSERT_TRUE(bool(node));
+    setString(node, kUSDAssignMaterialParamPrimPattern, "");
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/a"));
+    int type = 0;
+    const QString message = getMessage(node, &type);
+    EXPECT_FALSE(message.contains(QString::fromUtf8("Prim Pattern is empty"))) << message.toStdString();
 }
 
 TEST_F(USDAssignMaterialTest, ReplaceLeavesTheNewMaterialsOwnBindingsAlone)

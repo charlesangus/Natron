@@ -106,6 +106,9 @@
 
 // The most cutout or projection-discard surfaces a ray goes through before it is a miss: an int.
 #define kUtilitySettingMaxCutouts "maxCutouts"
+// The length of a volume march step in the voxels of the grid it steps through: a float above 0. Smaller
+// steps follow thin detail more closely and take longer.
+#define kUtilitySettingVolumeStepRate "volumeStepRate"
 // The most bounces a path from the camera takes after its first hit, in all, by reflection and by
 // refraction: ints.
 #define kUtilitySettingMaxRayDepth "maxRayDepth"

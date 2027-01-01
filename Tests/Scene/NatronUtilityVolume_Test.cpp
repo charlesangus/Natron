@@ -40,7 +40,9 @@
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/material.h>
+#include <pxr/imaging/hd/renderBuffer.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/types.h>
 #include <pxr/imaging/hdx/tokens.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
@@ -53,10 +55,15 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -67,10 +74,12 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeGrid.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeMarch.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
@@ -318,6 +327,206 @@ joined(const std::vector<std::string>& lines)
 
     return text;
 }
+
+const double kIdentity[16] = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
+
+// Rays in the march's layout, each from an origin along a direction, with no far limit of their own.
+struct MarchRays {
+    std::vector<float> arrays;
+    std::vector<float> far;
+    std::size_t count = 0;
+
+    void add(const GfVec3f& origin,
+             const GfVec3f& direction,
+             float farT = std::numeric_limits<float>::infinity())
+    {
+        origins.push_back(origin);
+        directions.push_back(direction);
+        far.push_back(farT);
+        ++count;
+    }
+
+    UtilityVolumeRays build()
+    {
+        arrays.assign(count * kKernelRayArrays, 0.f);
+        for (std::size_t i = 0; i < count; ++i) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                arrays[c * count + i] = origins[i][c];
+                arrays[(3 + c) * count + i] = directions[i][c];
+            }
+            arrays[7 * count + i] = std::numeric_limits<float>::infinity();
+        }
+
+        UtilityVolumeRays rays;
+
+        rays.arrays = arrays.data();
+        rays.stride = count;
+        rays.first = 0;
+        rays.count = count;
+        rays.far = far.data();
+
+        return rays;
+    }
+
+    std::vector<GfVec3f> origins;
+    std::vector<GfVec3f> directions;
+};
+
+struct Marched {
+    bool finished = false;
+    std::vector<float> color;
+    std::vector<float> transmittance;
+    UtilityVolumeMarchStats stats;
+};
+
+Marched
+march(const std::vector<UtilityVolumeSource>& sources,
+      MarchRays& rays,
+      const UtilityVolumeLights& lights = UtilityVolumeLights(),
+      const UtilityVolumeShadowTracer& shadows = UtilityVolumeShadowTracer(),
+      bool stopped = false)
+{
+    const std::atomic<bool> stop(stopped);
+    const UtilityVolumeRays built = rays.build();
+    Marched out;
+
+    out.color.assign(rays.count * 4, -1.f);
+    out.transmittance.assign(rays.count, -1.f);
+    out.finished = utilityVolumeMarch(sources, lights, UtilityVolumeMarchParams(), built, shadows, stop, out.color.data(), out.transmittance.data(), &out.stats);
+
+    return out;
+}
+
+// A box of uniform density placed by localToWorld.
+UtilityVolumeSource
+boxSource(float halfSize,
+          float density,
+          const double* localToWorld = kIdentity)
+{
+    const float boxMin[3] = { -halfSize, -halfSize, -halfSize };
+    const float boxMax[3] = { halfSize, halfSize, halfSize };
+    UtilityVolumeSource source;
+
+    EXPECT_TRUE(utilityVolumeBoxSource(boxMin, boxMax, density, 0.05f, localToWorld, &source));
+
+    return source;
+}
+
+// scene-volume.usda seen through /World/Cam, converged, as VolumeRender_Test.cpp reads it: the sphere's centre falls
+// on column 22 of the middle rows on frame 1 and on column 41 on frame 2.
+constexpr int kCamSize = 64;
+constexpr int kCamLeftX = 22;
+constexpr int kCamRightX = 41;
+constexpr int kCamMiddleY = 32;
+constexpr int kCamHalfWindow = 2;
+
+const char* const kSceneMeshOnly = "over \"World\" {\n"
+                                   "    over \"Smoke\" (\n"
+                                   "        active = false\n"
+                                   "    ) {\n"
+                                   "    }\n"
+                                   "}\n";
+
+class CameraRender {
+public:
+    explicit CameraRender(const std::string& overrides)
+    {
+        RenderDelegates::list();
+        _layer = SdfLayer::CreateAnonymous(".usda");
+        EXPECT_TRUE(_layer->ImportFromString(std::string("#usda 1.0\n(\n    subLayers = [@") + NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda" + "@]\n)\n" + overrides));
+        _stage = UsdStage::Open(_layer);
+
+        UsdImagingGLEngine::Parameters parameters;
+
+        parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
+        parameters.gpuEnabled = false;
+        {
+            const EngineLifecycle::Section section;
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+        }
+        _engine->SetEnablePresentation(false);
+        EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(kUtilityDeviceCpu)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(1));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
+        _engine->SetRendererSetting(TfToken(kRenderDelegateUtilityShutterSetting), VtValue(GfVec2d(0., 0.)));
+    }
+
+    void render(double frame)
+    {
+        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(180);
+
+        renderOnce(frame);
+        while (!_engine->IsConverged() && std::chrono::steady_clock::now() < end) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            renderOnce(frame);
+        }
+        EXPECT_TRUE(_engine->IsConverged());
+    }
+
+    // The mean of the red, green and blue of the middle rows' pixels from x0 to x1.
+    float meanOf(int x0,
+                 int x1) const
+    {
+        HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(HdAovTokens->color);
+
+        if (!buffer) {
+            ADD_FAILURE() << "no colour buffer";
+
+            return 0.f;
+        }
+        EXPECT_EQ(sizeof(GfVec4f), HdDataSizeOfFormat(buffer->GetFormat()));
+
+        const GfVec4f* pixels = static_cast<const GfVec4f*>(buffer->Map());
+        double sum = 0.;
+        int n = 0;
+
+        for (int y = kCamMiddleY - kCamHalfWindow; y <= kCamMiddleY + kCamHalfWindow; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                const GfVec4f& p = pixels[y * kCamSize + x];
+
+                sum += (p[0] + p[1] + p[2]) / 3.;
+                ++n;
+            }
+        }
+        buffer->Unmap();
+
+        return static_cast<float>(sum / n);
+    }
+
+    float leftOf() const
+    {
+        return meanOf(kCamLeftX - kCamHalfWindow, kCamLeftX + kCamHalfWindow);
+    }
+
+    float rightOf() const
+    {
+        return meanOf(kCamRightX - kCamHalfWindow, kCamRightX + kCamHalfWindow);
+    }
+
+private:
+    void renderOnce(double frame)
+    {
+        _engine->SetCameraPath(SdfPath("/World/Cam"));
+        _engine->SetRenderBufferSize(GfVec2i(kCamSize, kCamSize));
+        _engine->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), kCamSize, kCamSize)));
+
+        UsdImagingGLRenderParams params;
+
+        params.frame = UsdTimeCode(frame);
+        params.drawMode = UsdImagingGLDrawMode::DRAW_SHADED_SMOOTH;
+        params.clearColor = GfVec4f(0.f, 0.f, 0.f, 0.f);
+        params.colorCorrectionMode = HdxColorCorrectionTokens->disabled;
+        params.highlight = false;
+        _engine->Render(_stage->GetPseudoRoot(), params);
+    }
+
+    SdfLayerRefPtr _layer;
+    UsdStageRefPtr _stage;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
+};
 
 } // anon namespace
 
@@ -802,4 +1011,230 @@ TEST(NatronUtilityVolumeTest, AStopBeforeTheReadReadsNothing)
     EXPECT_TRUE(snapshot.volumeGrids->prepare(snapshot, 0, &go, &grids));
     EXPECT_EQ(1u, snapshot.volumeGrids->readCount());
     EXPECT_EQ(1u, grids.size());
+}
+
+TEST(NatronUtilityVolumeTest, AConstantBoxLetsThroughWhatBeerLambertSays)
+{
+    const float sigma = 0.7f;
+    const std::vector<UtilityVolumeSource> sources { boxSource(1.f, sigma) };
+    MarchRays rays;
+
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(3.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    // A direction of another length crosses the same box.
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 0.25f));
+
+    const Marched out = march(sources, rays);
+
+    ASSERT_TRUE(out.finished);
+
+    const float expected = 1.f - std::exp(-sigma * 2.f);
+
+    EXPECT_NEAR(expected, out.color[3], 0.02f * expected);
+    EXPECT_NEAR(1.f - out.color[3], out.transmittance[0], 1e-6f);
+    EXPECT_EQ(0.f, out.color[4 + 3]);
+    EXPECT_EQ(1.f, out.transmittance[1]);
+    EXPECT_NEAR(expected, out.color[8 + 3], 0.02f * expected);
+    // No light reaches the box, and it emits nothing.
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_EQ(0.f, out.color[c]) << "channel " << c;
+    }
+    EXPECT_GT(out.stats.samples, 0u);
+}
+
+TEST(NatronUtilityVolumeTest, APlacedBoxIsCrossedInTheWorld)
+{
+    const float sigma = 0.7f;
+    // Twice as large, and moved 10 along x.
+    const double placement[16] = { 2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 2., 0., 10., 0., 0., 1. };
+    const std::vector<UtilityVolumeSource> sources { boxSource(1.f, sigma, placement) };
+    MarchRays rays;
+
+    rays.add(GfVec3f(10.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched out = march(sources, rays);
+
+    ASSERT_TRUE(out.finished);
+
+    const float expected = 1.f - std::exp(-sigma * 4.f);
+
+    EXPECT_NEAR(expected, out.color[3], 0.02f * expected);
+    EXPECT_EQ(0.f, out.color[4 + 3]);
+}
+
+TEST(NatronUtilityVolumeTest, ASurfaceInFrontHidesTheVolumeAndOneBehindIsDarkened)
+{
+    const float sigma = 0.7f;
+    const std::vector<UtilityVolumeSource> sources { boxSource(1.f, sigma) };
+    MarchRays rays;
+
+    // The box spans t from 4 to 6 along these rays.
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f), 3.f);
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f), 5.f);
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f), 20.f);
+
+    const Marched out = march(sources, rays);
+
+    ASSERT_TRUE(out.finished);
+    EXPECT_EQ(0.f, out.color[3]);
+    EXPECT_EQ(1.f, out.transmittance[0]);
+
+    const float half = std::exp(-sigma);
+    const float whole = std::exp(-sigma * 2.f);
+
+    EXPECT_NEAR(half, out.transmittance[1], 0.02f * half);
+    EXPECT_NEAR(whole, out.transmittance[2], 0.02f * whole);
+}
+
+TEST(NatronUtilityVolumeTest, AStoppedMarchReturnsFalse)
+{
+    const std::vector<UtilityVolumeSource> sources { boxSource(1.f, 0.7f) };
+    MarchRays rays;
+
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    EXPECT_FALSE(march(sources, rays, UtilityVolumeLights(), UtilityVolumeShadowTracer(), true).finished);
+}
+
+/**
+ * A spot light at z = 10 shines down on a slab of fog at z = 0 through a card at z = 5 with a hole in it for x from -3
+ * to 0, so it lights the slab from x = -6 to 0 where its 20 degree cone, 3.64 across at the slab, lets it. Rays
+ * along y through the slab see the shaft at x = -1.5, the card's shadow at 1.5 and the dark outside the cone at -5.
+ **/
+TEST(NatronUtilityVolumeTest, ASpotThroughAHoleLightsAShaft)
+{
+    UtilityVolumeSource slab;
+    const float slabMin[3] = { -10.f, -1.f, -0.5f };
+    const float slabMax[3] = { 10.f, 1.f, 0.5f };
+
+    ASSERT_TRUE(utilityVolumeBoxSource(slabMin, slabMax, 0.5f, 0.05f, kIdentity, &slab));
+
+    const std::vector<UtilityVolumeSource> sources { slab };
+    KernelLightRecord spot {};
+
+    spot.position[2] = 10.f;
+    spot.axisX[0] = 1.f;
+    spot.axisY[1] = 1.f;
+    spot.axisZ[2] = 1.f;
+    for (int c = 0; c < 3; ++c) {
+        spot.radiance[c] = 100.f;
+    }
+    spot.shaping[0] = 20.f * 3.14159265f / 180.f;
+    spot.kind[0] = 1;
+    spot.kind[1] = kKernelLightCastsShadows | kKernelLightShaped | kKernelLightPoint;
+
+    UtilityVolumeLights lights;
+
+    lights.lights = &spot;
+    lights.count = 1;
+
+    std::uint64_t traced = 0;
+    const UtilityVolumeShadowTracer card = [&](float* shadowRays, const std::uint32_t* lightOf, float* contributions, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) {
+            EXPECT_EQ(0u, lightOf[i]);
+
+            const float oz = shadowRays[2 * n + i];
+            const float dz = shadowRays[5 * n + i];
+            const float t = (5.f - oz) / dz;
+            const float x = shadowRays[i] + t * shadowRays[3 * n + i];
+
+            if (t > 0.f && t < shadowRays[7 * n + i] && !(x >= -3.f && x <= 0.f)) {
+                std::fill_n(contributions + 4 * i, 4, 0.f);
+            }
+        }
+        traced += n;
+
+        return true;
+    };
+    MarchRays rays;
+
+    rays.add(GfVec3f(-1.5f, -5.f, 0.f), GfVec3f(0.f, 1.f, 0.f));
+    rays.add(GfVec3f(1.5f, -5.f, 0.f), GfVec3f(0.f, 1.f, 0.f));
+    rays.add(GfVec3f(-5.f, -5.f, 0.f), GfVec3f(0.f, 1.f, 0.f));
+
+    const Marched out = march(sources, rays, lights, card);
+
+    ASSERT_TRUE(out.finished);
+    EXPECT_GT(traced, 0u);
+    EXPECT_EQ(traced, out.stats.shadowRays);
+
+    const float shaft = out.color[1];
+    const float shadow = out.color[4 + 1];
+    const float outside = out.color[8 + 1];
+
+    EXPECT_GT(shaft, 0.01f);
+    EXPECT_LT(shadow, 0.1f * shaft) << "shaft " << shaft;
+    EXPECT_LT(outside, 0.1f * shaft) << "shaft " << shaft;
+    // The fog is as dense in the dark as in the light.
+    EXPECT_NEAR(out.color[3], out.color[4 + 3], 1e-5f);
+}
+
+TEST(NatronUtilityVolumeTest, TheSphereGridIsMarchedWhereItsVoxelsAre)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(1.);
+
+    const std::shared_ptr<const UtilityVolumeGridSet> set = preparedGrids(render, kSmoke, 0, onlyDensity);
+
+    ASSERT_TRUE(set != nullptr);
+
+    const UtilityVolumeGridConstPtr density = set->find(TfToken("density"));
+
+    ASSERT_TRUE(density != nullptr);
+
+    std::vector<UtilityVolumeSource> sources(1);
+
+    ASSERT_TRUE(utilityVolumeGridSource(density->nano, kIdentity, &sources[0]));
+
+    const float x = static_cast<float>(kFrame1CentreX);
+    MarchRays rays;
+
+    rays.add(GfVec3f(x, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(x + 0.3f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    // Inside the grid's bounds, outside the sphere.
+    rays.add(GfVec3f(x + 0.45f, 0.45f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(static_cast<float>(kFrame2CentreX), 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched out = march(sources, rays);
+
+    ASSERT_TRUE(out.finished);
+
+    const float chord = 2.f * std::sqrt(0.25f - 0.09f);
+
+    EXPECT_NEAR(1.f - std::exp(-kSphereDensity * 1.f), out.color[3], 0.02f);
+    EXPECT_NEAR(1.f - std::exp(-kSphereDensity * chord), out.color[4 + 3], 0.02f);
+    EXPECT_EQ(0.f, out.color[8 + 3]);
+    EXPECT_EQ(0.f, out.color[12 + 3]);
+}
+
+/**
+ * The Utility renderer's frames of scene-volume.usda darken the card where the sphere is, left on frame 1 and right
+ * on frame 2, by the bounds VolumeRender_Test.cpp holds the other renderers to.
+ **/
+TEST(NatronUtilityVolumeTest, TheVolumeDarkensItsSideOfTheCard)
+{
+    CameraRender card(kSceneMeshOnly);
+
+    card.render(1.);
+    ASSERT_GT(card.leftOf(), 0.1f);
+    ASSERT_GT(card.rightOf(), 0.1f);
+
+    CameraRender smoke((std::string()));
+
+    smoke.render(1.);
+
+    const float left1 = smoke.leftOf();
+    const float right1 = smoke.rightOf();
+
+    smoke.render(2.);
+
+    const float left2 = smoke.leftOf();
+    const float right2 = smoke.rightOf();
+
+    EXPECT_LT(left1, 0.6f * card.leftOf()) << "frame 1 left, card " << card.leftOf();
+    EXPECT_GT(right1, 0.9f * card.rightOf()) << "frame 1 right, card " << card.rightOf();
+    EXPECT_GT(left2, 0.9f * card.leftOf()) << "frame 2 left, card " << card.leftOf();
+    EXPECT_LT(right2, 0.6f * card.rightOf()) << "frame 2 right, card " << card.rightOf();
 }

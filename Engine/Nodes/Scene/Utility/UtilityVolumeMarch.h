@@ -1,0 +1,152 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Scene_Utility_UtilityVolumeMarch_h
+#define Engine_Nodes_Scene_Utility_UtilityVolumeMarch_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "Global/Macros.h"
+
+#include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
+
+NATRON_NAMESPACE_ENTER
+
+class NanoVdbGrid;
+
+// What a volume's material gives the march: the factor on its density field, the colour it scatters and the
+// radiance it emits.
+struct UtilityVolumeShading {
+    float density = 1.f;
+    float albedo[3] = { 0.8f, 0.8f, 0.8f };
+    float emission[3] = { 0.f, 0.f, 0.f };
+};
+
+/**
+ * @brief One placed volume as the march steps through it: a density grid, or a box of one density. Rays are
+ * stepped in the source's local space, index space for a grid, at stepUnit local units times the step rate.
+ **/
+struct UtilityVolumeSource {
+    // The rows of the affine map from world to local space.
+    double worldToLocal[3][4] = { { 1., 0., 0., 0. }, { 0., 1., 0., 0. }, { 0., 0., 1., 0. } };
+    // A float grid; null for a box of uniformDensity.
+    std::shared_ptr<const NanoVdbGrid> grid;
+    float uniformDensity = 0.f;
+    // What the march clips each ray to, in local space.
+    float boundsMin[3] = { 0.f, 0.f, 0.f };
+    float boundsMax[3] = { 0.f, 0.f, 0.f };
+    float stepUnit = 1.f;
+    UtilityVolumeShading shading;
+    // Per light of the table, nonzero when the light reaches the volume; empty when every light does.
+    std::vector<std::uint8_t> lit;
+};
+
+/**
+ * @brief The source for grid, a float NanoVDB grid in the volume's own space, placed by localToWorld: the 16
+ * values of a row-major 4x4 matrix that maps row vectors, a GfMatrix4d's data(). Returns false, leaving source
+ * alone, for a grid that is not float, cannot be placed or holds no active voxels.
+ **/
+bool utilityVolumeGridSource(const std::shared_ptr<const NanoVdbGrid>& grid,
+                             const double localToWorld[16],
+                             UtilityVolumeSource* source);
+
+/**
+ * @brief The source for a box from boxMin to boxMax of one density in its own space, placed as
+ * utilityVolumeGridSource() places a grid and stepped at stepLength of its own units times the step rate.
+ * Returns false for an empty box, a step that is not above 0 or a placement that cannot be inverted.
+ **/
+bool utilityVolumeBoxSource(const float boxMin[3],
+                            const float boxMax[3],
+                            float density,
+                            float stepLength,
+                            const double localToWorld[16],
+                            UtilityVolumeSource* source);
+
+// The lights the march samples, as WavefrontShadeTables lays them out. Dome lights are passed over.
+struct UtilityVolumeLights {
+    const KernelLightRecord* lights = nullptr;
+    std::size_t count = 0;
+    const float* data = nullptr;
+    std::size_t dataCount = 0;
+};
+
+/**
+ * @brief Traces count shadow rays, kKernelRayArrays arrays of count, the ray i toward light lights[i]. It zeroes
+ * the contribution, four floats a ray, of each ray something blocks, and may dim what the others carry. Returns
+ * false when the render was stopped.
+ **/
+typedef std::function<bool(float* rays, const std::uint32_t* lights, float* contributions, std::size_t count)> UtilityVolumeShadowTracer;
+
+struct UtilityVolumeMarchParams {
+    // The step, in each source's stepUnit.
+    float stepRate = 0.25f;
+    // Decides the jitter and the light samples, as KernelShadeParams::pixels[3] does for surfaces.
+    std::uint32_t seed = 0;
+    // The march along a ray ends once its transmittance falls below this.
+    float cutoff = 1e-3f;
+};
+
+// Camera rays in the kKernelRayArrays layout, stride rays to an array, of which the march takes count from first.
+struct UtilityVolumeRays {
+    const float* arrays = nullptr;
+    std::size_t stride = 0;
+    std::size_t first = 0;
+    std::size_t count = 0;
+    // Per ray of the stride, where it stops, the surface it hit; null for the rays' own tMax.
+    const float* far = nullptr;
+    // Per ray of the stride, the pixel's key to the random numbers.
+    const std::uint32_t* pixelKeys = nullptr;
+};
+
+struct UtilityVolumeMarchStats {
+    std::uint64_t samples = 0;
+    std::uint64_t shadowRays = 0;
+};
+
+/**
+ * @brief Marches rays through sources with single scattering from each non-dome light, isotropic, and the
+ * sources' emission. For each ray i from first, writes to color[4 * i] the volume's premultiplied colour with
+ * alpha 1 - T, and to transmittance[i] T, what of the surface behind shows through. The stop flag is polled
+ * between rays, every few hundred steps and at each batch of shadow rays; returns false when it ended the march.
+ * MT-safe for distinct outputs.
+ **/
+bool utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
+                        const UtilityVolumeLights& lights,
+                        const UtilityVolumeMarchParams& params,
+                        const UtilityVolumeRays& rays,
+                        const UtilityVolumeShadowTracer& traceShadows,
+                        const std::atomic<bool>& stop,
+                        float* color,
+                        float* transmittance,
+                        UtilityVolumeMarchStats* stats = nullptr);
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Scene_Utility_UtilityVolumeMarch_h

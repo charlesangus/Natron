@@ -34,8 +34,11 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/Utility/EmbreeTracer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/PoolParallelFor.h"
+
+PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
 
@@ -273,6 +276,117 @@ sumTracedPoints(const Tracer& tracer,
     return true;
 }
 
+struct TileVolumes {
+    const std::vector<UtilityVolumeSource>* sources = nullptr;
+    UtilityVolumeLights lights {};
+};
+
+/**
+ * @brief Marches the tile's camera rays through the volumes in front of their hits, a row at a time, leaving in
+ * volumeColor the premultiplied light and opacity they add and in volumeTransmittance what they let through from
+ * behind. Shadow rays go through the same occlusion path as the surfaces'. Returns false when stop ended it.
+ **/
+bool
+marchTileVolumes(const WavefrontFrame& frame,
+                 const WavefrontRect& rect,
+                 const Tracer& tracer,
+                 const WavefrontShadeTables& tables,
+                 const TileVolumes& volumes,
+                 const float* rays,
+                 const float* hitT,
+                 std::uint32_t seed,
+                 const std::atomic<bool>& stop,
+                 std::uint64_t& shadowRaysTraced,
+                 std::vector<float>* volumeColor,
+                 std::vector<float>* volumeTransmittance)
+{
+    const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
+    const KernelShadeBuffers tableBuffers = tables.buffers();
+    const bool resolveShadows = tables.hasHoles() || tables.hasTransmission();
+    std::vector<std::uint32_t> pixelKeys(count);
+    std::vector<float> shadowSurface;
+    std::vector<std::uint32_t> shadowIds;
+    std::vector<std::uint32_t> blockedWords;
+    std::vector<std::uint8_t> blocked;
+    KernelResolveParams resolveParams {};
+
+    resolveParams.linkWords = tables.linkWords();
+    if (tables.hasHoles()) {
+        const KernelShadeParams params = makeShadeParams(frame, static_cast<std::uint32_t>(count));
+
+        std::copy(std::begin(params.pixelFootprint), std::end(params.pixelFootprint), std::begin(resolveParams.pixelFootprint));
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint32_t pixelX = static_cast<std::uint32_t>(rect.x) + static_cast<std::uint32_t>(i % static_cast<std::size_t>(rect.width));
+        const std::uint32_t pixelY = static_cast<std::uint32_t>(rect.y) + static_cast<std::uint32_t>(i / static_cast<std::size_t>(rect.width));
+
+        pixelKeys[i] = (pixelY << 16) ^ pixelX;
+    }
+
+    const UtilityVolumeShadowTracer traceShadows = [&](float* shadowRays, const std::uint32_t* lights, float* contributions, std::size_t n) -> bool {
+        const OcclusionFilter filter = tables.occlusionFilter(lights);
+        const Tracer::RayBatch batch = rayBatchOf(shadowRays, n);
+
+        shadowRaysTraced += n;
+        blockedWords.assign(n, 0u);
+        if (resolveShadows) {
+            KernelResolveParams shadowParams = resolveParams;
+            KernelResolveBuffers shadowBuffers;
+
+            shadowSurface.resize(n * 3);
+            shadowIds.resize(n * 3);
+            shadowParams.flags = kKernelResolveShadow | (filter.casterMasks ? kKernelResolveShadowLinked : 0u);
+            shadowBuffers.rays = shadowRays;
+            shadowBuffers.hitSurface = shadowSurface.data();
+            shadowBuffers.hitIds = shadowIds.data();
+            shadowBuffers.blocked = blockedWords.data();
+            shadowBuffers.rayLights = lights;
+            shadowBuffers.shadowContributions = contributions;
+            tracer.intersect(batch, hitBatchOf(shadowSurface.data(), shadowIds.data(), n));
+            if (!resolveHits(tracer, tableBuffers, shadowParams, shadowBuffers, n, frame.maxCutouts, stop)) {
+                return false;
+            }
+        } else {
+            blocked.assign(n, 0u);
+            tracer.occluded(batch, blocked.data(), filter.casterMasks ? &filter : nullptr);
+            std::copy(blocked.begin(), blocked.end(), blockedWords.begin());
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (blockedWords[i] != 0u) {
+                std::fill_n(contributions + 4 * i, 4, 0.f);
+            }
+        }
+
+        return true;
+    };
+
+    UtilityVolumeMarchParams params;
+
+    params.stepRate = frame.volumeStepRate;
+    params.seed = seed;
+
+    UtilityVolumeRays marched;
+
+    marched.arrays = rays;
+    marched.stride = count;
+    marched.count = static_cast<std::size_t>(rect.width);
+    marched.far = hitT;
+    marched.pixelKeys = pixelKeys.data();
+    volumeColor->assign(count * 4, 0.f);
+    volumeTransmittance->assign(count, 1.f);
+    for (int row = 0; row < rect.height; ++row) {
+        if (stop.load(std::memory_order_relaxed)) {
+            return false;
+        }
+        marched.first = static_cast<std::size_t>(row) * static_cast<std::size_t>(rect.width);
+        if (!utilityVolumeMarch(*volumes.sources, volumes.lights, params, marched, traceShadows, stop, volumeColor->data(), volumeTransmittance->data())) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // A tile stop ends early never reaches the film. Returns the deepest bounce any of its rays took, and adds the shadow
 // rays it traced to shadowRaysTraced.
 std::uint32_t
@@ -281,6 +395,7 @@ renderTile(const WavefrontFrame& frame,
            const Tracer& tracer,
            const WavefrontShadeTables& tables,
            bool drawsPoints,
+           const TileVolumes& volumes,
            WavefrontFilm& film,
            const std::atomic<bool>& stop,
            std::uint64_t& shadowRaysTraced)
@@ -347,6 +462,15 @@ renderTile(const WavefrontFrame& frame,
     }
 
     std::vector<float> additiveColor;
+    // Volumes sit over the surfaces behind them, which the film composites only through its additive colour.
+    const bool marchesVolumes = volumes.sources && !volumes.sources->empty() && frame.mapping != WavefrontMapping::UvUnwrap && wanted.has(UtilityAov::Color) && !deep;
+    std::vector<float> volumeColor;
+    std::vector<float> volumeTransmittance;
+
+    if (marchesVolumes
+        && !marchTileVolumes(frame, rect, tracer, tables, volumes, rays.data(), hits.t, params.pixels[3], stop, shadowRaysTraced, &volumeColor, &volumeTransmittance)) {
+        return 0;
+    }
 
     if (additive && drawsPoints && wanted.has(UtilityAov::Color) && !deep && frame.mapping != WavefrontMapping::UvUnwrap) {
         additiveColor.assign(count * 4, 0.f);
@@ -578,6 +702,20 @@ renderTile(const WavefrontFrame& frame,
         }
     }
 
+    if (marchesVolumes) {
+        if (additiveColor.empty()) {
+            additiveColor.assign(count * 4, 0.f);
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            const float transmitted = volumeTransmittance[i];
+
+            for (std::size_t c = 0; c < 4; ++c) {
+                color[i * 4 + c] *= transmitted;
+                additiveColor[i * 4 + c] = additiveColor[i * 4 + c] * transmitted + volumeColor[i * 4 + c];
+            }
+        }
+    }
+
     WavefrontTile tile;
 
     tile.rect = rect;
@@ -639,6 +777,10 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
     if (!_shadeTables.update(snapshot, &stop)) {
         return false;
     }
+    utilityProfile::markPhase("cpu: volume grids");
+    if (!updateVolumes(snapshot, stop)) {
+        return false;
+    }
     utilityProfile::markPhase("cpu: film tiles");
     if (!film.prepareTiles(stop, threads)) {
         return false;
@@ -647,19 +789,104 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
 
     const std::vector<WavefrontRect> tiles = splitIntoTiles(frame.window);
     const bool drawsPoints = UtilityScene::hasPoints(snapshot);
+    TileVolumes volumes;
+
+    volumes.sources = &_volumeSources;
+    volumes.lights.lights = _volumeLights.data();
+    volumes.lights.count = _volumeLights.size();
+    volumes.lights.data = _shadeTables.buffers().lightData;
+    volumes.lights.dataCount = _shadeTables.buffers().lightDataCount;
 
     resetTraceCounts();
     parallelForOnGlobalPool(static_cast<int>(tiles.size()), threads, [&](int index) {
         if (!stop.load(std::memory_order_relaxed)) {
             std::uint64_t shadowRays = 0;
 
-            noteBounceTraced(renderTile(frame, tiles[index], *_tracer, _shadeTables, drawsPoints, film, stop, shadowRays));
+            noteBounceTraced(renderTile(frame, tiles[index], *_tracer, _shadeTables, drawsPoints, volumes, film, stop, shadowRays));
             noteShadowRaysTraced(shadowRays);
         }
     });
     utilityProfile::markPhase("cpu: tiles traced");
 
     return !stop.load();
+}
+
+bool
+WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
+                            const std::atomic<bool>& stop)
+{
+    const utilityProfile::Scope timed(utilityProfile::Stage::VolumeGrids);
+    static const TfToken density("density");
+
+    _volumeSources.clear();
+    _volumeLights.clear();
+    if (snapshot.volumeInstances.empty() || !snapshot.volumeGrids) {
+        _volumeGrids.clear();
+        _volumeGridsRead = false;
+
+        return true;
+    }
+    // A pass after the first reads nothing new, and the pool asks the files on disk only when the scene changed.
+    if (!_volumeGridsRead || _volumeGridsVersion != snapshot.version) {
+        _volumeGridsRead = false;
+        if (!snapshot.volumeGrids->prepare(snapshot, 0, &stop, &_volumeGrids,
+                                           [](const UtilityScene::Volume&, const TfToken& binding) { return binding == density; })) {
+            return false;
+        }
+        _volumeGridsRead = true;
+        _volumeGridsVersion = snapshot.version;
+    }
+
+    const KernelShadeBuffers tables = _shadeTables.buffers();
+    std::vector<std::pair<TfToken, bool>> lightLinks;
+
+    _volumeLights.assign(tables.lights, tables.lights + tables.lightCount);
+    for (const auto& entry : snapshot.lights) {
+        if (entry.second) {
+            lightLinks.push_back(std::make_pair(entry.second->lightLink, entry.second->cameraSpace));
+        }
+    }
+    if (lightLinks.size() != _volumeLights.size()) {
+        lightLinks.assign(_volumeLights.size(), std::make_pair(TfToken(), false));
+    }
+    for (std::size_t l = 0; l < _volumeLights.size(); ++l) {
+        if (lightLinks[l].second) {
+            _volumeLights[l].kind[1] &= ~kKernelLightCastsShadows;
+        }
+    }
+    for (const UtilityScene::VolumeInstance& instance : snapshot.volumeInstances) {
+        if (stop.load(std::memory_order_relaxed)) {
+            return false;
+        }
+
+        const auto volume = snapshot.volumes.find(instance.volume);
+        const auto grids = _volumeGrids.find(instance.volume);
+
+        if (volume == snapshot.volumes.end() || volume->second.fog.present || grids == _volumeGrids.end() || !grids->second) {
+            continue;
+        }
+
+        const UtilityVolumeGridConstPtr grid = grids->second->find(density);
+        UtilityVolumeSource source;
+
+        if (!grid || !utilityVolumeGridSource(grid->nano, instance.transform.data(), &source)) {
+            continue;
+        }
+
+        const TfTokenVector& categories = volume->second.categories;
+        const auto inCategory = [&](const TfToken& category) {
+            return category.IsEmpty() || std::find(categories.begin(), categories.end(), category) != categories.end()
+                || std::find(instance.categories.begin(), instance.categories.end(), category) != instance.categories.end();
+        };
+
+        source.lit.resize(lightLinks.size());
+        for (std::size_t l = 0; l < lightLinks.size(); ++l) {
+            source.lit[l] = inCategory(lightLinks[l].first) ? 1u : 0u;
+        }
+        _volumeSources.push_back(std::move(source));
+    }
+
+    return true;
 }
 
 NATRON_NAMESPACE_EXIT

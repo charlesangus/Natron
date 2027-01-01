@@ -143,6 +143,9 @@ with no settings says only that.
 - Ray depths: Max Cutouts, the surfaces a ray passes through before it gives
   up, and Max Ray Depth (10), Reflection Depth (0) and Refraction Depth (0),
   how far rays go on past the first surface they meet.
+- Volumes: Volume Step Rate (0.25), how far a ray steps through a volume
+  between samples, in the volume's voxels. Smaller steps show finer detail
+  and take longer. Changing it re-renders without rebuilding the scene.
 - Motion blur: Shutter Segments, and Camera Motion Blur, Transform Motion Blur
   and Deformation Motion Blur to turn each kind of motion off. The shutter is
   the render camera's (see Override Shutter above).

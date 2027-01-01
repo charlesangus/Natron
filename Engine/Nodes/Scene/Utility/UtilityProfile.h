@@ -108,6 +108,8 @@ enum class Stage : std::size_t {
     TextureMips,
     TexelPack,
     TextureUpload,
+    // The volumes' grids read for a frame and the march's sources built from them.
+    VolumeGrids,
     Count
 };
 

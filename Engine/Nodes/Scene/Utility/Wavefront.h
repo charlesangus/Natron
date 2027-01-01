@@ -66,6 +66,8 @@ struct WavefrontRect {
 
 // The default for WavefrontFrame::maxCutouts.
 const std::uint32_t kWavefrontDefaultMaxCutouts = 16;
+// The default for WavefrontFrame::volumeStepRate.
+const float kWavefrontDefaultVolumeStepRate = 0.25f;
 // The defaults for WavefrontFrame's ray depths.
 const std::uint32_t kWavefrontDefaultMaxRayDepth = 10;
 const std::uint32_t kWavefrontDefaultReflectionDepth = 0;
@@ -215,6 +217,8 @@ struct WavefrontFrame {
     // The most holes a ray goes on through, in surfaces under their opacityThreshold, Project3D discards
     // and casters a shadow ray's light ignores; past them the ray ends as a miss.
     std::uint32_t maxCutouts = kWavefrontDefaultMaxCutouts;
+    // A volume march's step, in voxels of the grid it steps through.
+    float volumeStepRate = kWavefrontDefaultVolumeStepRate;
     // The most bounces a path from the camera takes after its first hit: in all, by reflection and by
     // refraction, a total internal reflection counting as refraction. Plain transparency, at an ior
     // of 1, counts against the total only. A path with no depth left ends black.

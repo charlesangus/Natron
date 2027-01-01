@@ -33,6 +33,8 @@
 #include "Global/Macros.h"
 
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeGrid.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeMarch.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
 NATRON_NAMESPACE_ENTER
@@ -55,6 +57,18 @@ public:
 private:
     std::unique_ptr<Tracer> _tracer;
     WavefrontShadeTables _shadeTables;
+
+    // Reads the grids of the snapshot's volumes, unless they were read for this snapshot, and places them as the
+    // march's sources. Returns false when stop ended it.
+    bool updateVolumes(const UtilityScene::Snapshot& snapshot,
+                       const std::atomic<bool>& stop);
+
+    UtilityVolumeGridMap _volumeGrids;
+    std::uint64_t _volumeGridsVersion = 0;
+    bool _volumeGridsRead = false;
+    std::vector<UtilityVolumeSource> _volumeSources;
+    // The shade tables' lights, those that move with the camera marked as casting no shadows.
+    std::vector<KernelLightRecord> _volumeLights;
 };
 
 NATRON_NAMESPACE_EXIT

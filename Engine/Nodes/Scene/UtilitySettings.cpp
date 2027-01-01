@@ -125,6 +125,17 @@ make()
     maxCutouts.displayMaximum = 32;
     c.settings.push_back(maxCutouts);
 
+    RenderSettingsKnobs::CuratedSetting volumeStepRate;
+
+    volumeStepRate.key = kUtilitySettingVolumeStepRate;
+    volumeStepRate.name = "volumeStepRate";
+    volumeStepRate.tooltip = "How far a ray steps through a volume between the points it samples, in the volume's voxels. Smaller steps follow thin wisps and sharp edges more closely and take longer; larger ones render faster and can miss detail or band.";
+    volumeStepRate.defaultValue = VtValue(kWavefrontDefaultVolumeStepRate);
+    volumeStepRate.hasRange = true;
+    volumeStepRate.minimum = 0.01;
+    volumeStepRate.displayMaximum = 2.;
+    c.settings.push_back(volumeStepRate);
+
     RenderSettingsKnobs::CuratedSetting maxRayDepth;
 
     maxRayDepth.key = kUtilitySettingMaxRayDepth;

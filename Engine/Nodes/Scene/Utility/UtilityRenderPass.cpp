@@ -631,6 +631,15 @@ floatSetting(const VtValue& value,
     return fallback;
 }
 
+// A volume step rate setting; one at or below 0, or not a number, is the default.
+float
+volumeStepRateSetting(const VtValue& value)
+{
+    const float rate = floatSetting(value, kWavefrontDefaultVolumeStepRate);
+
+    return (rate > 0.f && std::isfinite(rate)) ? rate : kWavefrontDefaultVolumeStepRate;
+}
+
 UtilityDeepSettings
 deepSettings(const HdRenderDelegate& delegate)
 {
@@ -891,7 +900,7 @@ UtilityRenderPass::~UtilityRenderPass()
 bool
 UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
 {
-    return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
+    return device == other.device && maxCutouts == other.maxCutouts && volumeStepRate == other.volumeStepRate && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && domeCameraVisibility == other.domeCameraVisibility && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
         && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && pointShape == other.pointShape && pointBlend == other.pointBlend && cryptomatteDepth == other.cryptomatteDepth && deep == other.deep
@@ -1211,6 +1220,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     WavefrontFrame frame;
 
     frame.maxCutouts = maxCutoutsSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMaxCutouts)));
+    frame.volumeStepRate = volumeStepRateSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingVolumeStepRate)));
     frame.maxRayDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMaxRayDepth)), kWavefrontDefaultMaxRayDepth);
     frame.reflectionDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingReflectionDepth)), kWavefrontDefaultReflectionDepth);
     frame.refractionDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRefractionDepth)), kWavefrontDefaultRefractionDepth);
@@ -1276,6 +1286,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.unwrap = unwrap;
     key.deep = deep;
     key.maxCutouts = frame.maxCutouts;
+    key.volumeStepRate = frame.volumeStepRate;
     key.maxRayDepth = frame.maxRayDepth;
     key.reflectionDepth = frame.reflectionDepth;
     key.refractionDepth = frame.refractionDepth;
@@ -1337,7 +1348,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     _hasFrame = true;
 
     // A bake of a prim the scene does not draw goes on to fail naming it.
-    const bool nothingToSee = snapshot->instances.empty() && !hasDomeLight(*snapshot) && frame.mapping != WavefrontMapping::UvUnwrap;
+    const bool nothingToSee = snapshot->instances.empty() && snapshot->volumeInstances.empty() && !hasDomeLight(*snapshot) && frame.mapping != WavefrontMapping::UvUnwrap;
 
     if (!hasCamera || frame.window.width <= 0 || frame.window.height <= 0 || nothingToSee || !wavefrontCameraIsUsable(frame)) {
         const std::lock_guard<std::mutex> l(_landingMutex);

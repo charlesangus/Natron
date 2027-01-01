@@ -478,6 +478,8 @@ stageName(Stage stage)
         return "texel_pack";
     case Stage::TextureUpload:
         return "texture_upload";
+    case Stage::VolumeGrids:
+        return "volume_grids";
     case Stage::Count:
         break;
     }

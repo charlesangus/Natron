@@ -36,7 +36,7 @@ Acceptance sketch:
 
 ## Phase 939.2: Reference refresh
 
-- [ ] M939.P2.T1 — Re-record Cubic-dependent references that shift
+- [x] M939.P2.T1 — Re-record Cubic-dependent references that shift
   - files: Tests/Native/NativeColorLookup_Test.cpp references, Tests/Native/ParametricBackground_Test.cpp references, any other golden failing only on Cubic slope values
   - approach: Run the gate; for each failure confirm it is only Cubic slopes (new value equals a reload of the same curve bit for bit), then re-record via `--record-goldens`. Never `git add -A Tests`. Record each re-recorded reference and its shift in `## Decisions`.
   - verify: a second gate shows no failures in the re-recorded tests.
@@ -48,3 +48,4 @@ Acceptance sketch:
 
 - 2026-12-31 — **Exact per-run affine solve, not a whole-run multi-pass refresh (consultant):** a Cubic key after a Linear or first key reads the next key's left slope while that key reads its right slope (Interpolation.cpp:1421-1437), so repeated passes are a fixed-point iteration that never settles in a fixed pass count (M369: a 4-key run is not a fixed point after two passes), and reload results depend on stored slopes (`fromSerialization` runs `refreshAllAutomaticDerivatives`). The exact solve costs O(run length) per edit — the same order as a two-pass whole-run refresh — and is independent of edit order and stored slopes. Single-key drags become O(run length), which the Cubic formula makes unavoidable; negligible at parametric and hand-keyed key counts. Multi-key drags are O(m·n) (Knob.cpp:1551 moves one key per call); coalescing is out of scope.
 - 2026-12-31 — Phase 939.1 landed as d41daa7847 on milestone/m939-cubic-curve-slopes-independent-of-edit-order. Scratch-driver check: 20k random curves match a full recompute and a brute-force fixed point (≤1.6e-10); non-Cubic curves bit-identical to main. Degenerate head 2-cycle (|1−B| ≤ 1e-12): the first key's input (next key's left slope) is zeroed, then forward-substituted.
+- 2027-01-01 — P2.T1: gate 1 (--record-goldens) failed only NativeColorLookupTest.RegressionFilmLike and RegressionStandardEditedCurves (max abs diff 0.106, the master curve's two-key Cubic run). Re-recorded Tests/fixtures/native-parity/ColorLookup/{filmlike,standard-edited}{,.mip1}.f32 in 41d1af19c4 (the recorder wrote them under native-golden/native-parity/; moved by hand). Confirmation gate 1932/1932 green.

@@ -98,12 +98,12 @@ VINTAGE = {"model": "database", "lens": "Classic Designs/petzval100", "focalLeng
 TRACED = {"model": "database", "lens": "Classic Designs/dgauss50", "focalLength": 50.0, "fStop": 1.4,
           "focalPlane": 0.4}
 ANAMORPHIC_LENS_FILE = os.path.join(ROOT, "Tests", "fixtures", "optics", "anamorphic_2x.zmx")
-# The fixture's front cylinders are focused for 5 m and the lens focuses by moving the sensor, so its x and y
-# foci only coincide near 5 m. Focused there, a highlight much nearer is clearly taller than wide; at the
-# ramp's 6-10 m the disc is small and barely elongated, so this section puts every highlight at one depth.
-ANAMORPHIC = {"model": "fromFile", "lensFile": ANAMORPHIC_LENS_FILE, "fStop": 1.4, "focalPlane": 5.0,
+# The fixture's front cylinders are designed for 5 m; focused at 2 m its front group moves so the x and y foci
+# still meet, and a highlight behind focus is clearly taller than wide. This section puts every highlight at
+# one depth, so the measured disc is the one at ANAMORPHIC_DEPTH_M.
+ANAMORPHIC = {"model": "fromFile", "lensFile": ANAMORPHIC_LENS_FILE, "fStop": 1.4, "focalPlane": 2.0,
               "plate": "desqueezed"}
-ANAMORPHIC_DEPTH_M = 0.8
+ANAMORPHIC_DEPTH_M = 8.0
 
 CAT_EYE = 1.0
 CAT_EYE_COVERAGE = 2.0

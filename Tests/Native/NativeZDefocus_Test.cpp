@@ -2151,6 +2151,103 @@ TEST_F(NativeZDefocusFieldGridTest, DesqueezedAnamorphicKernelsStayTallerThanWid
     }
 }
 
+namespace {
+
+// The table a render builds of lens at focalLengthMm, focused focusMm from its entrance pupil: a
+// 36 mm film back over a 4:3 frame, f/2.8, Draft, green only.
+std::shared_ptr<const LensTrace::LensTable>
+renderDraftTable(const Optics::Prescription& lens,
+                 double focalLengthMm,
+                 double focusMm)
+{
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    EXPECT_FALSE(catalogue.glasses().empty()) << error;
+    LensTrace::LensTableParams p;
+    p.colour = false;
+    p.focalLengthMm = focalLengthMm;
+    p.fNumber = 2.8;
+    p.focusDistanceMm = focusMm;
+    p.fieldRadiusMm = 18. * std::hypot(1., 0.75);
+    p.quality = LensTrace::LensTableQuality::Draft;
+    std::string buildError;
+    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+    EXPECT_TRUE(table != nullptr) << buildError;
+
+    return table;
+}
+
+// Height over width of the desqueezed axial kernel of lens focused at 2 m, 5 m and 12 m, for a
+// highlight 8 m away, each at least bar: a front anamorphic keeps its tall bokeh on both sides of
+// focus and away from the distance its cylinders are designed for.
+void
+expectFrontAnamorphicBokehTallerThanWide(const Optics::Prescription& lens,
+                                         double focalLengthMm,
+                                         double bar)
+{
+    const double highlightMm = 8000.;
+    const double infinity = 48.;
+    LensAberrationParams aberration;
+    aberration.perCell = true;
+    aberration.cellSize = kLensCellSize;
+    aberration.coverage = 0.;
+    const LensAberration cells(aberration, RectI(0, 0, 400, 300), 1., 1., 1.);
+    const BokehShapeParams shape {};
+    TracedLensSettings settings;
+    settings.enabled = true;
+    settings.desqueezed = true;
+    for (const double focusMm : { 2000., 5000., 12000. }) {
+        const std::shared_ptr<const LensTrace::LensTable> table = renderDraftTable(lens, focalLengthMm, focusMm);
+        ASSERT_TRUE(table != nullptr) << focusMm;
+        ASSERT_GT(table->squeeze(), 1.5) << focusMm;
+        const double u = 1. - focusMm / highlightMm;
+        const double radius = std::fabs(u) * infinity;
+        int capX = 0, capY = 0;
+        tracedKernelCaps(table.get(), settings, u, radius, radius, infinity, infinity, 1000., &capX, &capY);
+        BokehRunCache cache;
+        const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, u, radius, radius, infinity, infinity, capX, capY, 1, 0, 0);
+        ASSERT_TRUE(bool(runs)) << focusMm;
+        int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        for (const BokehRun& run : *runs) {
+            if (run.weight <= 0.f) {
+                continue;
+            }
+            x0 = std::min(x0, (int)run.dx0);
+            x1 = std::max(x1, (int)run.dx0 + (int)run.length - 1);
+            y0 = std::min(y0, (int)run.dy);
+            y1 = std::max(y1, (int)run.dy);
+        }
+        const int width = x1 - x0 + 1, height = y1 - y0 + 1;
+        ASSERT_GT(width, 1) << focusMm;
+        const double ratio = (double)height / width;
+        std::cout << "focus " << focusMm / 1000. << " m, highlight " << highlightMm / 1000. << " m: " << width << " x " << height << " px, height/width " << ratio << "\n";
+        EXPECT_GE(ratio, bar) << "focus " << focusMm << " mm";
+    }
+}
+
+} // namespace
+
+// The 2x fixture's desqueezed bokeh at render settings stays taller than wide focused nearer and
+// farther than the 5 m its front cylinders are designed for, as its front group focuses by its air
+// gap. 1.5 sits halfway between round and the squeeze.
+TEST_F(NativeZDefocusFieldGridTest, FrontAnamorphicFixtureBokehIsTallAtEveryFocus)
+{
+    Optics::Prescription lens;
+    Optics::LensFileError fileError;
+    ASSERT_TRUE(Optics::loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx", &lens, &fileError)) << fileError.text();
+    expectFrontAnamorphicBokehTallerThanWide(lens, 50., 1.5);
+}
+
+// The same for a bundled front anamorphic designed for infinity. Its reconstruction mixes spherical
+// elements into the cylinder group, which rounds its bokeh, hence the lower bar.
+TEST_F(NativeZDefocusFieldGridTest, FrontAnamorphicBundledBokehIsTallAtEveryFocus)
+{
+    Optics::Prescription lens;
+    std::string error;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Atlas/orion-40mm-t2", &lens, &error)) << error;
+    expectFrontAnamorphicBokehTallerThanWide(lens, 40., 1.3);
+}
+
 // A capped slice's kernel is the true defocus's kernel scaled to the cap: built the way the passes
 // build it, from the slice ZDefocus::slices() makes, its shape normalised by its radii is the
 // uncapped kernel's at the same relative defocus, and not that of the smaller defocus the capped

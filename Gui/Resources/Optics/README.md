@@ -86,9 +86,12 @@ Confidence column tells them apart:
   until its traced figures agree with the published ones. Expect the general look
   of that type of lens, not a match to a particular copy of it.
 
-Anamorphic reconstructions focus by moving the image plane only. At close focus
-their X and Y meridians come to focus at different image planes, which the real
-lenses correct with their focus mechanism.
+Front anamorphic lenses focus by the air gap inside their cylinder group, as the
+real lenses' focus mechanisms do, so their X and Y meridians come to focus
+together at every distance. The node finds that gap from the prescription. Where
+a reconstruction's gap cannot travel far enough, it focuses as near as the gap
+allows and the node's status warns: `Venus Laowa/nanomorph-35mm-t2.4` reaches
+that limit near 2 m. Rear anamorphic lenses focus by the image plane.
 
 Where a reconstruction has no character note of its own, the table describes the
 design it started from.

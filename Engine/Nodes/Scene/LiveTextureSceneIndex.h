@@ -64,7 +64,11 @@ class VdbMapHolds;
  * MoonRay's filter also gives its VDB maps their files (VdbMapSceneIndex.h).
  *
  * Storm's filter only sees to UDIM files on disk: with no tile on disk, Storm would draw the texture
- * node's fallback, black by default, so the filter writes the missing colour in its place.
+ * node's fallback, black by default, so the filter writes the missing colour in its place. Storm's
+ * MaterialX shaders cannot sample a UDIM set, so a MaterialX image or tiledimage node reading one
+ * becomes an image node per tile on disk and the nodes choosing the tile under the texture
+ * coordinates; with more tiles than the material has texture units left for, it gets the missing
+ * colour instead.
  **/
 namespace LiveTextureSceneIndex {
 class TextureHolds;

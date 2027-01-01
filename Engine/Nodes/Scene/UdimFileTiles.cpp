@@ -30,8 +30,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
+#include <map>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -181,20 +183,18 @@ listUdimFileTiles(const std::string& path,
     if (path.empty() || !PXR_NS::UsdShadeUdimUtils::IsUdimIdentifier(path)) {
         return tiles;
     }
-    std::string lowestPath;
-    int lowest = 0;
+    std::map<int, std::string> resolvedTiles;
     for (const PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile& resolved : PXR_NS::UsdShadeUdimUtils::ResolveUdimTilePaths(path, anchor)) {
         const int tile = std::atoi(resolved.second.c_str());
         if ((tile >= kFirstUdimTile) && (tile <= LiveTextureSource::kLastUsdUdimTile)) {
-            tiles.found.push_back(tile);
-            if ((lowest == 0) || (tile < lowest)) {
-                lowest = tile;
-                lowestPath = resolved.first;
-            }
+            resolvedTiles.emplace(tile, resolved.first);
         }
     }
-    std::sort(tiles.found.begin(), tiles.found.end());
-    tiles.found.erase(std::unique(tiles.found.begin(), tiles.found.end()), tiles.found.end());
+    for (const std::pair<const int, std::string>& resolved : resolvedTiles) {
+        tiles.found.push_back(resolved.first);
+        tiles.files.push_back(resolved.second);
+    }
+    const std::string lowestPath = resolvedTiles.empty() ? std::string() : resolvedTiles.begin()->second;
     if (!tiles.found.empty()) {
         std::vector<int>::const_iterator next = tiles.found.begin();
         for (int tile = kFirstUdimTile; tile < tiles.found.back(); ++tile) {

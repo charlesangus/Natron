@@ -42,6 +42,8 @@ NATRON_NAMESPACE_ENTER
 struct UdimFileTiles {
     // The tiles USD finds, from 1001 to LiveTextureSource::kLastUsdUdimTile, in increasing order.
     std::vector<int> found;
+    // The file USD resolved for each of found, in the same order.
+    std::vector<std::string> files;
     // The tiles from 1001 to the highest of found that have no file, in increasing order.
     std::vector<int> gaps;
     // The tiles with a file above LiveTextureSource::kLastUsdUdimTile, which USD never looks for, in

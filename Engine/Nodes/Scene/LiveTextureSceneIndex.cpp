@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -454,7 +455,16 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
  * Storm finds the tiles itself and samples a gap as zero, so a gap is only warned of there; a set
  * with no tile at all would draw the texture node's fallback.
  */
-void
+std::string
+udimTextureName(const HdMaterialNetworkInterface* network,
+                const TfToken& node,
+                const std::string& path)
+{
+    return "UDIM texture " + path + " read by node " + node.GetString() + " of material " + network->GetMaterialPrimPath().GetString();
+}
+
+// The tiles found, none when the node was given the missing colour or was left as it is.
+UdimFileTiles
 layOutUdimFile(HdMaterialNetworkInterface* network,
                const TfToken& node,
                const std::string& path,
@@ -463,10 +473,10 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
     static const TfToken tilesParameter("tiles");
 
     if (!UsdShadeUdimUtils::IsUdimIdentifier(path) || (cycles && !network->GetNodeParameterValue(node, tilesParameter).IsEmpty())) {
-        return;
+        return UdimFileTiles();
     }
-    const UdimFileTiles tiles = listUdimFileTiles(path);
-    const std::string texture = "UDIM texture " + path + " read by node " + node.GetString() + " of material " + network->GetMaterialPrimPath().GetString();
+    UdimFileTiles tiles = listUdimFileTiles(path);
+    const std::string texture = udimTextureName(network, node, path);
 
     if (!tiles.beyond.empty()) {
         qWarning().noquote() << QString::fromStdString(texture + " has tiles " + joinUdimTiles(tiles.beyond) + " above " + std::to_string(LiveTextureSource::kLastUsdUdimTile)
@@ -476,16 +486,17 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
         qWarning().noquote() << QString::fromStdString(texture + " has no tile on disk, so the missing colour is used.");
         replaceWithMissingColour(network, node, cycles);
 
-        return;
+        return tiles;
     }
     if (!tiles.gaps.empty()) {
         qWarning().noquote() << QString::fromStdString(texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + (cycles ? ", so they show the missing colour." : ", so they show black."));
     }
-    if (!cycles) {
-        return;
+    if (cycles) {
+        const std::vector<int> laidOut = tiles.laidOut();
+        network->SetNodeParameterValue(node, tilesParameter, VtValue(VtIntArray(laidOut.begin(), laidOut.end())));
     }
-    const std::vector<int> laidOut = tiles.laidOut();
-    network->SetNodeParameterValue(node, tilesParameter, VtValue(VtIntArray(laidOut.begin(), laidOut.end())));
+
+    return tiles;
 }
 
 void
@@ -588,16 +599,200 @@ filterNetwork(HdMaterialNetworkInterface* network,
     }
 }
 
-// Storm reads the textures of UsdUVTexture and MaterialX image nodes through its resolver, live
-// ones included, so only UDIM files on disk need anything of the filter.
+/*
+ * The texture units a Storm material can have to itself: GL guarantees a shader stage 16, and
+ * Storm binds up to five of its own beside the material's, the dome light's four and the texture
+ * a MaterialX material's environment lighting falls back to.
+ */
+const std::size_t kStormMaterialTextureUnits = 11;
+
+/*
+ * Storm binds a UDIM file as a texture array, which the shader MaterialX generates for an image node
+ * samples as one texture, so the material would not compile. Each tile gets an image node of its own
+ * reading the tile's file, at the texture coordinates moved so that the tile's square is 0 to 1, and
+ * a chain of ifequal nodes keeps the tile whose square the coordinates are in, where the floor of
+ * the moved coordinates is (0, 0). Anywhere else, the gaps included, the texture is zero, as Storm
+ * samples a gap. A tiledimage's tiling, offset and sizes apply to the coordinates first, as its own
+ * graph applies them. The tiles clamp, where one repeating would blend in its opposite edge.
+ */
+void
+expandUdimImage(HdMaterialNetworkInterface* network,
+                const TfToken& node,
+                const UdimFileTiles& tiles)
+{
+    typedef HdMaterialNetworkInterface::InputConnectionVector Connections;
+    static const TfToken fileName("file");
+    static const TfToken texcoordName("texcoord");
+    static const TfToken uAddressName("uaddressmode");
+    static const TfToken vAddressName("vaddressmode");
+    static const TfToken inName("in");
+    static const TfToken in1Name("in1");
+    static const TfToken in2Name("in2");
+    static const TfToken value1Name("value1");
+    static const TfToken outName("out");
+    static const TfToken texcoordType("ND_texcoord_vector2");
+    static const TfToken subtractType("ND_subtract_vector2");
+    static const TfToken floorType("ND_floor_vector2");
+    static const TfToken dotType("ND_dotproduct_vector2");
+    static const std::string tiledPrefix("ND_tiledimage_");
+    struct Step {
+        TfToken input;
+        TfToken type;
+        const char* suffix;
+    };
+    static const Step steps[] = {
+        { TfToken("uvtiling"), TfToken("ND_multiply_vector2"), "Tiling" },
+        { TfToken("uvoffset"), TfToken("ND_subtract_vector2"), "Offset" },
+        { TfToken("realworldimagesize"), TfToken("ND_divide_vector2"), "ImageSize" },
+        { TfToken("realworldtilesize"), TfToken("ND_multiply_vector2"), "TileSize" },
+    };
+
+    const TfToken type = network->GetNodeType(node);
+    const std::string valueType = materialXImageType(type);
+    const bool tiled = type.GetString().compare(0, tiledPrefix.size(), tiledPrefix) == 0;
+    const std::string base = node.GetString() + "_udim";
+    const auto output = [](const TfToken& upstream) {
+        return Connections(1, HdMaterialNetworkInterface::InputConnection { upstream, outName });
+    };
+    const auto feed = [network](const TfToken& target, const TfToken& input, const Connections& connections, const VtValue& value) {
+        if (!connections.empty()) {
+            network->SetNodeInputConnection(target, input, connections);
+        } else if (!value.IsEmpty()) {
+            network->SetNodeParameterValue(target, input, value);
+        }
+    };
+    const auto isTransformInput = [tiled](const TfToken& input) {
+        if ((input == fileName) || (input == texcoordName) || (input == uAddressName) || (input == vAddressName)) {
+            return true;
+        }
+        return tiled && std::any_of(std::begin(steps), std::end(steps), [&input](const Step& step) { return step.input == input; });
+    };
+
+    Connections uv = network->GetNodeInputConnection(node, texcoordName);
+    VtValue uvValue;
+    if (uv.empty()) {
+        uvValue = network->GetNodeParameterValue(node, texcoordName);
+    }
+    if (uv.empty() && uvValue.IsEmpty()) {
+        const TfToken reader(base + "Texcoord");
+        network->SetNodeType(reader, texcoordType);
+        uv = output(reader);
+    }
+    if (tiled) {
+        for (const Step& step : steps) {
+            const Connections by = network->GetNodeInputConnection(node, step.input);
+            const VtValue byValue = by.empty() ? network->GetNodeParameterValue(node, step.input) : VtValue();
+            // Left out, the step is its default's identity.
+            if (by.empty() && byValue.IsEmpty()) {
+                continue;
+            }
+            const TfToken stepNode(base + step.suffix);
+            network->SetNodeType(stepNode, step.type);
+            feed(stepNode, in1Name, uv, uvValue);
+            feed(stepNode, in2Name, by, byValue);
+            uv = output(stepNode);
+            uvValue = VtValue();
+        }
+    }
+
+    const HdMaterialNetworkInterface::NodeParamData file = network->GetNodeParameterData(node, fileName);
+    const bool text = file.value.IsHolding<std::string>();
+    const TfToken imageType("ND_image_" + valueType);
+    const TfToken pickType("ND_ifequal_" + valueType);
+    const VtValue clamp(std::string("clamp"));
+    TfToken previous;
+    for (std::size_t i = 0; (i < tiles.found.size()) && (i < tiles.files.size()); ++i) {
+        const int tile = tiles.found[i];
+        const std::string number = std::to_string(tile);
+        const TfToken moved(base + number + "Uv");
+        const TfToken cell(base + number + "Cell");
+        const TfToken inside(base + number + "Inside");
+        const TfToken image(base + number);
+        const TfToken pick(base + number + "Pick");
+
+        network->SetNodeType(moved, subtractType);
+        feed(moved, in1Name, uv, uvValue);
+        network->SetNodeParameterValue(moved, in2Name, VtValue(GfVec2f(float((tile - 1001) % 10), float((tile - 1001) / 10))));
+        network->SetNodeType(cell, floorType);
+        network->SetNodeInputConnection(cell, inName, output(moved));
+        network->SetNodeType(inside, dotType);
+        network->SetNodeInputConnection(inside, in1Name, output(cell));
+        network->SetNodeInputConnection(inside, in2Name, output(cell));
+
+        network->SetNodeType(image, imageType);
+        for (const TfToken& parameter : network->GetAuthoredNodeParameterNames(node)) {
+            if (!isTransformInput(parameter)) {
+                network->SetNodeParameterData(image, parameter, network->GetNodeParameterData(node, parameter));
+            }
+        }
+        for (const TfToken& input : network->GetNodeInputConnectionNames(node)) {
+            if (!isTransformInput(input)) {
+                network->SetNodeInputConnection(image, input, network->GetNodeInputConnection(node, input));
+            }
+        }
+        HdMaterialNetworkInterface::NodeParamData tileFile = file;
+        tileFile.value = text ? VtValue(tiles.files[i]) : VtValue(SdfAssetPath(tiles.files[i], tiles.files[i]));
+        network->SetNodeParameterData(image, fileName, tileFile);
+        network->SetNodeInputConnection(image, texcoordName, output(moved));
+        network->SetNodeParameterValue(image, uAddressName, clamp);
+        network->SetNodeParameterValue(image, vAddressName, clamp);
+
+        network->SetNodeType(pick, pickType);
+        network->SetNodeInputConnection(pick, value1Name, output(inside));
+        network->SetNodeInputConnection(pick, in1Name, output(image));
+        if (!previous.IsEmpty()) {
+            network->SetNodeInputConnection(pick, in2Name, output(previous));
+        }
+        previous = pick;
+    }
+    if (previous.IsEmpty()) {
+        return;
+    }
+
+    for (const TfToken& downstream : network->GetNodeNames()) {
+        if (downstream == node) {
+            continue;
+        }
+        for (const TfToken& input : network->GetNodeInputConnectionNames(downstream)) {
+            Connections connections = network->GetNodeInputConnection(downstream, input);
+            bool routed = false;
+            for (HdMaterialNetworkInterface::InputConnection& connection : connections) {
+                if (connection.upstreamNodeName == node) {
+                    connection.upstreamNodeName = previous;
+                    connection.upstreamOutputName = outName;
+                    routed = true;
+                }
+            }
+            if (routed) {
+                network->SetNodeInputConnection(downstream, input, connections);
+            }
+        }
+    }
+    for (const TfToken& terminal : network->GetTerminalNames()) {
+        if (network->GetTerminalConnection(terminal).second.upstreamNodeName == node) {
+            network->SetTerminalConnection(terminal, HdMaterialNetworkInterface::InputConnection { previous, outName });
+        }
+    }
+    network->DeleteNode(node);
+} // expandUdimImage
+
+/*
+ * Storm reads the textures of UsdUVTexture and MaterialX image nodes through its resolver, live
+ * ones included, so only UDIM files on disk need anything of the filter. Their MaterialX image
+ * nodes take a texture unit per tile, so those that would leave the material more than it can bind
+ * get the missing colour: past the limit, the whole material would not compile.
+ */
 void
 filterStormNetwork(HdMaterialNetworkInterface* network)
 {
     const std::string prefix = kLiveTextureScheme "://";
+    std::size_t units = 0;
+    std::vector<std::pair<TfToken, std::pair<std::string, UdimFileTiles>>> expansions;
 
     for (const TfToken& node : network->GetNodeNames()) {
         const TfToken type = network->GetNodeType(node);
-        if ((type != usdTextureType()) && materialXImageType(type).empty()) {
+        const bool materialX = !materialXImageType(type).empty();
+        if ((type != usdTextureType()) && !materialX) {
             continue;
         }
         const VtValue file = network->GetNodeParameterValue(node, *fileParameter(type));
@@ -606,13 +801,38 @@ filterStormNetwork(HdMaterialNetworkInterface* network)
             continue;
         }
         const std::string uri = text ? file.UncheckedGet<std::string>() : file.UncheckedGet<SdfAssetPath>().GetAssetPath();
-        if (uri.compare(0, prefix.size(), prefix) == 0) {
+        const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
+        const std::string path = resolved.empty() ? uri : resolved;
+        // A UsdUVTexture's UDIM set takes a unit for its texels and one for its layout.
+        const std::size_t nodeUnits = UsdShadeUdimUtils::IsUdimIdentifier(path) ? 2 : 1;
+        if ((uri.compare(0, prefix.size(), prefix) == 0) || !UsdShadeUdimUtils::IsUdimIdentifier(path)) {
+            units += nodeUnits;
             continue;
         }
-        const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
-        layOutUdimFile(network, node, resolved.empty() ? uri : resolved, false);
+        UdimFileTiles tiles = layOutUdimFile(network, node, path, false);
+        if (tiles.found.empty()) {
+            continue;
+        }
+        if (!materialX) {
+            units += nodeUnits;
+            continue;
+        }
+        expansions.emplace_back(node, std::make_pair(path, std::move(tiles)));
     }
-}
+    for (const std::pair<TfToken, std::pair<std::string, UdimFileTiles>>& expansion : expansions) {
+        const UdimFileTiles& tiles = expansion.second.second;
+        if (units + tiles.found.size() > kStormMaterialTextureUnits) {
+            const std::size_t room = (units < kStormMaterialTextureUnits) ? kStormMaterialTextureUnits - units : 0;
+            qWarning().noquote() << QString::fromStdString(udimTextureName(network, expansion.first, expansion.second.first) + " has " + std::to_string(tiles.found.size())
+                                                           + " tiles, too many UDIM tiles for Storm's MaterialX path, which binds a texture per tile and has room for "
+                                                           + std::to_string(room) + " more in this material, so the missing colour is used.");
+            replaceWithMissingColour(network, expansion.first, false);
+            continue;
+        }
+        units += tiles.found.size();
+        expandUdimImage(network, expansion.first, tiles);
+    }
+} // filterStormNetwork
 
 /*
  * hdCycles maps no UsdTransform2d, so it would drop the node and with it the connection to the texture's

@@ -2416,6 +2416,138 @@ TEST_F(LiveTextureTest, TheStormFilterWarnsOfGapsAndGivesAUdimFileWithNoTileTheM
     EXPECT_EQ(1u, surfaceConnections(live, "diffuseColor"));
 }
 
+// Storm's MaterialX shaders cannot sample a UDIM set: each tile on disk gets an image node reading
+// its file at coordinates moved into 0 to 1, and a chain of ifequal nodes, the last feeding what the
+// set fed, picks the tile under the coordinates. A tiledimage's tiling moves them first. With more
+// tiles than the material has texture units for, the set gets the missing colour.
+TEST_F(LiveTextureTest, TheStormFilterGivesAMaterialXUdimFileAnImageNodePerTile)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    touch(dir + "/albedo.1001.exr");
+    touch(dir + "/albedo.1002.exr");
+    const std::string pattern = dir + "/albedo.<UDIM>.exr";
+    const std::string texture(kTextureNode);
+    const PXR_NS::TfToken file("file");
+    const PXR_NS::TfToken texcoord("texcoord");
+    const PXR_NS::TfToken in1("in1");
+    const PXR_NS::TfToken in2("in2");
+    const PXR_NS::TfToken out("out");
+    const auto node = [&texture](const PXR_NS::HdMaterialNetwork2& network, const std::string& suffix) -> const PXR_NS::HdMaterialNode2* {
+        const std::map<PXR_NS::SdfPath, PXR_NS::HdMaterialNode2>::const_iterator found = network.nodes.find(PXR_NS::SdfPath(texture + suffix));
+
+        return (found == network.nodes.end()) ? nullptr : &found->second;
+    };
+    const auto upstream = [](const PXR_NS::HdMaterialNode2* of, const char* input) {
+        if (!of) {
+            return std::string();
+        }
+        const auto found = of->inputConnections.find(PXR_NS::TfToken(input));
+        if ((found == of->inputConnections.end()) || (found->second.size() != 1)) {
+            return std::string();
+        }
+
+        return found->second[0].upstreamNode.GetString() + "." + found->second[0].upstreamOutputName.GetString();
+    };
+    QtWarningCollector warnings;
+
+    PXR_NS::HdMaterialNetwork2 image = makeTexturedNetwork(pattern, "emission_color", "out");
+    image.nodes[PXR_NS::SdfPath(kSurfaceNode)].nodeTypeId = PXR_NS::TfToken("ND_open_pbr_surface_surfaceshader");
+    image.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId = PXR_NS::TfToken("ND_image_color3");
+    image.nodes[PXR_NS::SdfPath(kTextureNode)].parameters[PXR_NS::TfToken("filtertype")] = PXR_NS::VtValue(std::string("closest"));
+    image.nodes[PXR_NS::SdfPath(kTextureNode)].parameters[PXR_NS::TfToken("uaddressmode")] = PXR_NS::VtValue(std::string("periodic"));
+    applyFilter(LiveTextureSceneIndex::makeStormMaterialFilter(), &image);
+    EXPECT_FALSE(hasTextureNode(image));
+    // The surface, a texcoord node, and for each tile its moved coordinates, their floor, its dot
+    // product, the image and the ifequal.
+    EXPECT_EQ(12u, image.nodes.size());
+    const PXR_NS::HdMaterialNode2* reader = node(image, "_udimTexcoord");
+    ASSERT_TRUE(reader);
+    EXPECT_EQ(PXR_NS::TfToken("ND_texcoord_vector2"), reader->nodeTypeId);
+    for (int tile : { 1001, 1002 }) {
+        const std::string number = std::to_string(tile);
+        const PXR_NS::HdMaterialNode2* moved = node(image, "_udim" + number + "Uv");
+        const PXR_NS::HdMaterialNode2* tileImage = node(image, "_udim" + number);
+        const PXR_NS::HdMaterialNode2* pick = node(image, "_udim" + number + "Pick");
+        ASSERT_TRUE(moved && tileImage && pick && node(image, "_udim" + number + "Cell") && node(image, "_udim" + number + "Inside")) << tile;
+        EXPECT_EQ(PXR_NS::TfToken("ND_subtract_vector2"), moved->nodeTypeId);
+        EXPECT_EQ(texture + "_udimTexcoord.out", upstream(moved, "in1")) << tile;
+        EXPECT_EQ(PXR_NS::VtValue(PXR_NS::GfVec2f(float(tile - 1001), 0.f)), moved->parameters.at(in2)) << tile;
+        EXPECT_EQ(PXR_NS::TfToken("ND_image_color3"), tileImage->nodeTypeId);
+        const std::string tileFile = dir + "/albedo." + number + ".exr";
+        ASSERT_TRUE(tileImage->parameters.at(file).IsHolding<PXR_NS::SdfAssetPath>()) << tile;
+        const PXR_NS::SdfAssetPath asset = tileImage->parameters.at(file).UncheckedGet<PXR_NS::SdfAssetPath>();
+        EXPECT_EQ(tileFile, asset.GetAssetPath()) << tile;
+        EXPECT_EQ(tileFile, asset.GetResolvedPath()) << tile;
+        EXPECT_EQ(texture + "_udim" + number + "Uv.out", upstream(tileImage, "texcoord")) << tile;
+        EXPECT_EQ(PXR_NS::VtValue(std::string("clamp")), tileImage->parameters.at(PXR_NS::TfToken("uaddressmode"))) << tile;
+        EXPECT_EQ(PXR_NS::VtValue(std::string("clamp")), tileImage->parameters.at(PXR_NS::TfToken("vaddressmode"))) << tile;
+        EXPECT_EQ(PXR_NS::VtValue(std::string("closest")), tileImage->parameters.at(PXR_NS::TfToken("filtertype"))) << tile;
+        EXPECT_EQ(PXR_NS::TfToken("ND_ifequal_color3"), pick->nodeTypeId);
+        EXPECT_EQ(texture + "_udim" + number + "Inside.out", upstream(pick, "value1")) << tile;
+        EXPECT_EQ(texture + "_udim" + number + ".out", upstream(pick, "in1")) << tile;
+    }
+    EXPECT_EQ(std::string(), upstream(node(image, "_udim1001Pick"), "in2"));
+    EXPECT_EQ(texture + "_udim1001Pick.out", upstream(node(image, "_udim1002Pick"), "in2"));
+    EXPECT_EQ(texture + "_udim1002Pick.out", upstream(&image.nodes.at(PXR_NS::SdfPath(kSurfaceNode)), "emission_color"));
+    EXPECT_FALSE(warnings.any(pattern, "UDIM")) << warnings.all();
+
+    // A tiledimage reading an explicit texcoord node, with only its tiling authored.
+    PXR_NS::HdMaterialNetwork2 tiled = makeTexturedNetwork(pattern, "emission_color", "out");
+    tiled.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId = PXR_NS::TfToken("ND_tiledimage_color4");
+    tiled.nodes[PXR_NS::SdfPath(kTextureNode)].parameters[PXR_NS::TfToken("uvtiling")] = PXR_NS::VtValue(PXR_NS::GfVec2f(2.f, 1.f));
+    PXR_NS::HdMaterialNode2 st;
+    st.nodeTypeId = PXR_NS::TfToken("ND_texcoord_vector2");
+    tiled.nodes[PXR_NS::SdfPath("/Material/St")] = st;
+    PXR_NS::HdMaterialConnection2 fromSt;
+    fromSt.upstreamNode = PXR_NS::SdfPath("/Material/St");
+    fromSt.upstreamOutputName = out;
+    tiled.nodes[PXR_NS::SdfPath(kTextureNode)].inputConnections[texcoord] = { fromSt };
+    applyFilter(LiveTextureSceneIndex::makeStormMaterialFilter(), &tiled);
+    EXPECT_FALSE(hasTextureNode(tiled));
+    // The surface, the texcoord node, the tiling and five nodes a tile.
+    EXPECT_EQ(13u, tiled.nodes.size());
+    EXPECT_FALSE(node(tiled, "_udimTexcoord"));
+    EXPECT_FALSE(node(tiled, "_udimOffset"));
+    const PXR_NS::HdMaterialNode2* tiling = node(tiled, "_udimTiling");
+    ASSERT_TRUE(tiling);
+    EXPECT_EQ(PXR_NS::TfToken("ND_multiply_vector2"), tiling->nodeTypeId);
+    EXPECT_EQ("/Material/St.out", upstream(tiling, "in1"));
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::GfVec2f(2.f, 1.f)), tiling->parameters.at(in2));
+    for (const char* tile : { "1001", "1002" }) {
+        EXPECT_EQ(texture + "_udimTiling.out", upstream(node(tiled, std::string("_udim") + tile + "Uv"), "in1")) << tile;
+        const PXR_NS::HdMaterialNode2* tileImage = node(tiled, std::string("_udim") + tile);
+        const PXR_NS::HdMaterialNode2* pick = node(tiled, std::string("_udim") + tile + "Pick");
+        ASSERT_TRUE(tileImage && pick) << tile;
+        EXPECT_EQ(PXR_NS::TfToken("ND_image_color4"), tileImage->nodeTypeId);
+        EXPECT_EQ(0u, tileImage->parameters.count(PXR_NS::TfToken("uvtiling"))) << tile;
+        EXPECT_EQ(PXR_NS::TfToken("ND_ifequal_color4"), pick->nodeTypeId);
+    }
+    EXPECT_EQ(texture + "_udim1002Pick.out", upstream(&tiled.nodes.at(PXR_NS::SdfPath(kSurfaceNode)), "emission_color"));
+
+    const std::string uri = uriOf("StormLive") + ".<UDIM>";
+    PXR_NS::HdMaterialNetwork2 live = makeTexturedNetwork(uri, "emission_color", "out");
+    live.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId = PXR_NS::TfToken("ND_image_color3");
+    applyFilter(LiveTextureSceneIndex::makeStormMaterialFilter(), &live);
+    ASSERT_TRUE(hasTextureNode(live));
+    EXPECT_EQ(2u, live.nodes.size());
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::SdfAssetPath(uri)), live.nodes.at(PXR_NS::SdfPath(kTextureNode)).parameters.at(file));
+    EXPECT_EQ(texture + ".out", upstream(&live.nodes.at(PXR_NS::SdfPath(kSurfaceNode)), "emission_color"));
+
+    for (int tile = 1003; tile <= 1012; ++tile) {
+        touch(dir + "/albedo." + std::to_string(tile) + ".exr");
+    }
+    PXR_NS::HdMaterialNetwork2 many = makeTexturedNetwork(pattern, "emission_color", "out");
+    many.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId = PXR_NS::TfToken("ND_image_color3");
+    applyFilter(LiveTextureSceneIndex::makeStormMaterialFilter(), &many);
+    EXPECT_FALSE(hasTextureNode(many));
+    EXPECT_EQ(1u, many.nodes.size());
+    const PXR_NS::GfVec3f magenta(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2]);
+    EXPECT_EQ(PXR_NS::VtValue(magenta), surfaceParameter(many, "emission_color"));
+    EXPECT_TRUE(warnings.any(pattern, "too many UDIM tiles for Storm's MaterialX path")) << warnings.all();
+}
+
 // A relative UDIM path UsdImaging left unresolved is looked for in the working directory, as the
 // asset resolver looks for an unanchored path.
 TEST_F(LiveTextureTest, TheCyclesFilterGivesARelativeUdimFileItsTiles)

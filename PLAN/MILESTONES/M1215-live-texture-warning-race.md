@@ -2,6 +2,8 @@
 
 **Status:** stub — elaborate at claim.
 
+**Blocked on:** diagnosis of the post/rebuild ordering at claim (no upstream blocker).
+
 ## Goal
 
 `USDRenderCyclesLiveTextureTest.AFailedUdimTileShowsMagentaAndWarns` (`Tests/Scene/USDRenderCycles_Test.cpp`) passes every time: a failed UDIM tile's "shows magenta" persistent message, once posted, stays on the material until the tile's failure clears.

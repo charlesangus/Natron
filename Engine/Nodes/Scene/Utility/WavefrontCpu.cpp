@@ -369,6 +369,7 @@ marchTileVolumes(const WavefrontFrame& frame,
 
     params.stepRate = frame.volumeStepRate;
     params.seed = seed;
+    params.domeAmbient = frame.volumeDomeAmbient;
 
     UtilityVolumeRays marched;
 
@@ -801,6 +802,9 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
     volumes.lights.count = _volumeLights.size();
     volumes.lights.data = _shadeTables.buffers().lightData;
     volumes.lights.dataCount = _shadeTables.buffers().lightDataCount;
+    if (_shadeTables.domeMeanRadiance().size() == 3 * _volumeLights.size()) {
+        volumes.lights.domeMeanRadiance = _shadeTables.domeMeanRadiance().data();
+    }
 
     resetTraceCounts();
     parallelForOnGlobalPool(static_cast<int>(tiles.size()), threads, [&](int index) {

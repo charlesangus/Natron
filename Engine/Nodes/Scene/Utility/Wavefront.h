@@ -41,6 +41,7 @@
 
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/vec2f.h>
+#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4f.h>
 
 #include "Global/Macros.h"
@@ -219,6 +220,8 @@ struct WavefrontFrame {
     std::uint32_t maxCutouts = kWavefrontDefaultMaxCutouts;
     // A volume march's step, in voxels of the grid it steps through.
     float volumeStepRate = kWavefrontDefaultVolumeStepRate;
+    // Whether dome lights light volumes, by their mean radiance over the sphere and with no shadow rays.
+    bool volumeDomeAmbient = true;
     // The most bounces a path from the camera takes after its first hit: in all, by reflection and by
     // refraction, a total internal reflection counting as refraction. Plain transparency, at an ior
     // of 1, counts against the total only. A path with no depth left ends black.
@@ -818,6 +821,12 @@ bool wavefrontAppendDomeCdf(const UtilityTextureImage& image,
                             std::uint32_t* height);
 
 /**
+ * @brief The mean colour of a lat-long dome image over the sphere it wraps, each row weighted by the solid angle it
+ * covers; black for an image with no texels.
+ **/
+PXR_NS::GfVec3f wavefrontDomeMeanTexel(const UtilityTextureImage& image);
+
+/**
  * @brief Whether the frame's camera can make rays at all: its matrices invert to a finite frustum.
  **/
 bool wavefrontCameraIsUsable(const WavefrontFrame& frame);
@@ -887,6 +896,8 @@ public:
     std::uint32_t lightCount() const;
     // Each light's UtilityLightDesc::lightGroup, in the order of the light records.
     const std::vector<PXR_NS::TfToken>& lightGroups() const;
+    // Per light record, three floats: a dome's radiance averaged over the whole sphere, 0 for any other light.
+    const std::vector<float>& domeMeanRadiance() const;
     // Whether a dome light shows where camera rays miss.
     bool hasBackground() const;
     // Whether any material can leave holes in its surface, which rays then need ResolveHits to go
@@ -973,6 +984,7 @@ private:
     std::vector<KernelLightRecord> _lights;
     // The dome importance tables and IES tables the light records point into.
     std::vector<float> _lightData;
+    std::vector<float> _domeMeanRadiance;
     // Each light's light-link and shadow-link category; empty for all of the scene.
     std::vector<std::pair<PXR_NS::TfToken, PXR_NS::TfToken>> _lightLinks;
     std::vector<PXR_NS::TfToken> _lightGroups;

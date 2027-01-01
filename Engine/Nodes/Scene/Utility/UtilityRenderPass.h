@@ -179,6 +179,7 @@ private:
         Device device = Device::Auto;
         std::uint32_t maxCutouts = 0;
         float volumeStepRate = 0.f;
+        bool volumeDomeAmbient = true;
         std::uint32_t maxRayDepth = 0;
         std::uint32_t reflectionDepth = 0;
         std::uint32_t refractionDepth = 0;

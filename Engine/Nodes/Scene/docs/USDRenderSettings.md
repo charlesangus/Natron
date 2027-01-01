@@ -145,7 +145,12 @@ with no settings says only that.
   how far rays go on past the first surface they meet.
 - Volumes: Volume Step Rate (0.25), how far a ray steps through a volume
   between samples, in the volume's voxels. Smaller steps show finer detail
-  and take longer. Changing it re-renders without rebuilding the scene.
+  and take longer. Volume Dome Ambient (on) lets dome lights light volumes:
+  each dome adds its average colour, times the volume's colour, evenly from
+  every direction, unshadowed by surfaces and dimmed only where the volume
+  already shadows itself from another light. Off, only the other lights and
+  the volume's emission light it. Changing either re-renders without
+  rebuilding the scene.
 - Motion blur: Shutter Segments, and Camera Motion Blur, Transform Motion Blur
   and Deformation Motion Blur to turn each kind of motion off. The shutter is
   the render camera's (see Override Shutter above).

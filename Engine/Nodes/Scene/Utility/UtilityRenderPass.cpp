@@ -900,7 +900,7 @@ UtilityRenderPass::~UtilityRenderPass()
 bool
 UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
 {
-    return device == other.device && maxCutouts == other.maxCutouts && volumeStepRate == other.volumeStepRate && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
+    return device == other.device && maxCutouts == other.maxCutouts && volumeStepRate == other.volumeStepRate && volumeDomeAmbient == other.volumeDomeAmbient && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && domeCameraVisibility == other.domeCameraVisibility && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
         && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && pointShape == other.pointShape && pointBlend == other.pointBlend && cryptomatteDepth == other.cryptomatteDepth && deep == other.deep
@@ -1221,6 +1221,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
     frame.maxCutouts = maxCutoutsSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMaxCutouts)));
     frame.volumeStepRate = volumeStepRateSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingVolumeStepRate)));
+    frame.volumeDomeAmbient = GetRenderIndex()->GetRenderDelegate()->GetRenderSetting<bool>(TfToken(kUtilitySettingVolumeDomeAmbient), true);
     frame.maxRayDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMaxRayDepth)), kWavefrontDefaultMaxRayDepth);
     frame.reflectionDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingReflectionDepth)), kWavefrontDefaultReflectionDepth);
     frame.refractionDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRefractionDepth)), kWavefrontDefaultRefractionDepth);
@@ -1287,6 +1288,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.deep = deep;
     key.maxCutouts = frame.maxCutouts;
     key.volumeStepRate = frame.volumeStepRate;
+    key.volumeDomeAmbient = frame.volumeDomeAmbient;
     key.maxRayDepth = frame.maxRayDepth;
     key.reflectionDepth = frame.reflectionDepth;
     key.refractionDepth = frame.refractionDepth;

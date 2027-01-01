@@ -1171,6 +1171,7 @@ UtilityRenderDelegate::settingDescriptors()
         HdRenderSettingDescriptor { "Seed", TfToken(kUtilitySettingSeed), VtValue(int(0)) },
         HdRenderSettingDescriptor { "Max Cutouts", TfToken(kUtilitySettingMaxCutouts), VtValue(static_cast<int>(kWavefrontDefaultMaxCutouts)) },
         HdRenderSettingDescriptor { "Volume Step Rate", TfToken(kUtilitySettingVolumeStepRate), VtValue(kWavefrontDefaultVolumeStepRate) },
+        HdRenderSettingDescriptor { "Volume Dome Ambient", TfToken(kUtilitySettingVolumeDomeAmbient), VtValue(true) },
         HdRenderSettingDescriptor { "Max Ray Depth", TfToken(kUtilitySettingMaxRayDepth), VtValue(static_cast<int>(kWavefrontDefaultMaxRayDepth)) },
         HdRenderSettingDescriptor { "Reflection Depth", TfToken(kUtilitySettingReflectionDepth), VtValue(static_cast<int>(kWavefrontDefaultReflectionDepth)) },
         HdRenderSettingDescriptor { "Refraction Depth", TfToken(kUtilitySettingRefractionDepth), VtValue(static_cast<int>(kWavefrontDefaultRefractionDepth)) },

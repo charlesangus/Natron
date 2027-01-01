@@ -109,6 +109,8 @@
 // The length of a volume march step in the voxels of the grid it steps through: a float above 0. Smaller
 // steps follow thin detail more closely and take longer.
 #define kUtilitySettingVolumeStepRate "volumeStepRate"
+// A bool, on by default: whether dome lights light volumes, unshadowed, by their mean radiance.
+#define kUtilitySettingVolumeDomeAmbient "volumeDomeAmbient"
 // The most bounces a path from the camera takes after its first hit, in all, by reflection and by
 // refraction: ints.
 #define kUtilitySettingMaxRayDepth "maxRayDepth"

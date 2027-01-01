@@ -133,12 +133,16 @@ double utilityVolumeOpticalDepth(const UtilityVolumeSource& source,
 bool utilityVolumeInvertAffine(const double m[3][4],
                                double out[3][4]);
 
-// The lights the march samples, as WavefrontShadeTables lays them out. Dome lights are passed over.
+// The lights the march samples, as WavefrontShadeTables lays them out. Dome lights are not sampled: they add an
+// ambient term from domeMeanRadiance instead.
 struct UtilityVolumeLights {
     const KernelLightRecord* lights = nullptr;
     std::size_t count = 0;
     const float* data = nullptr;
     std::size_t dataCount = 0;
+    // Per light, three floats: a dome's radiance averaged over the sphere, as
+    // WavefrontShadeTables::domeMeanRadiance() has it; null for no dome ambient.
+    const float* domeMeanRadiance = nullptr;
 };
 
 /**
@@ -155,6 +159,8 @@ struct UtilityVolumeMarchParams {
     std::uint32_t seed = 0;
     // The march along a ray ends once its transmittance falls below this.
     float cutoff = 1e-3f;
+    // Whether the dome lights add their unshadowed ambient in-scatter.
+    bool domeAmbient = true;
 };
 
 // Camera rays in the kKernelRayArrays layout, stride rays to an array, of which the march takes count from first.
@@ -177,7 +183,10 @@ struct UtilityVolumeMarchStats {
 /**
  * @brief Marches rays through sources with single scattering from each non-dome light, isotropic, and the
  * sources' emission, which shows where the density is 0 too. The light of one that casts shadows is dimmed by the
- * source's own transmittance toward it, from its shadow grid or, for a box of one density, exactly. For each ray i from first, writes to color[4 * i] the volume's premultiplied colour with
+ * source's own transmittance toward it, from its shadow grid or, for a box of one density, exactly. With
+ * params.domeAmbient on and lights.domeMeanRadiance given, the domes lighting a source add their mean radiance times
+ * its albedo at each step, with no rays, dimmed by the source's first shadow grid where it has one. For each ray i
+ * from first, writes to color[4 * i] the volume's premultiplied colour with
  * alpha 1 - T, and to transmittance[i] T, what of the surface behind shows through. The stop flag is polled
  * between rays, every few hundred steps and at each batch of shadow rays; returns false when it ended the march.
  * MT-safe for distinct outputs.

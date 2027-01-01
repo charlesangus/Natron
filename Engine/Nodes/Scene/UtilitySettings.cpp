@@ -136,6 +136,14 @@ make()
     volumeStepRate.displayMaximum = 2.;
     c.settings.push_back(volumeStepRate);
 
+    RenderSettingsKnobs::CuratedSetting volumeDomeAmbient;
+
+    volumeDomeAmbient.key = kUtilitySettingVolumeDomeAmbient;
+    volumeDomeAmbient.name = "volumeDomeAmbient";
+    volumeDomeAmbient.tooltip = "Whether dome lights light volumes. A dome adds its average colour, times the volume's colour, evenly from every direction, with no shadows from surfaces; where the volume already shadows itself from another light, that shadow dims it too. Off, only the other lights and the volume's own emission light it, which renders a little faster.";
+    volumeDomeAmbient.defaultValue = VtValue(true);
+    c.settings.push_back(volumeDomeAmbient);
+
     RenderSettingsKnobs::CuratedSetting maxRayDepth;
 
     maxRayDepth.key = kUtilitySettingMaxRayDepth;

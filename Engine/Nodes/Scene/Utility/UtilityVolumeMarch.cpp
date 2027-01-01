@@ -1020,6 +1020,29 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
     std::vector<Cursor> cursors;
 
     cursors.reserve(sources.size());
+
+    // Per source, the domes' ambient radiance it scatters, and the shadow grid that dims it.
+    std::vector<Vec3> ambient(sources.size());
+    std::vector<const UtilityVolumeShadowGrid*> ambientShadow(sources.size(), nullptr);
+
+    if (params.domeAmbient && lights.domeMeanRadiance) {
+        for (std::size_t s = 0; s < sources.size(); ++s) {
+            const UtilityVolumeSource& source = sources[s];
+
+            for (std::size_t l = 0; l < lights.count; ++l) {
+                if (lights.lights[l].kind[0] != kLightTypeDome || (!source.lit.empty() && (l >= source.lit.size() || !source.lit[l]))) {
+                    continue;
+                }
+                ambient[s] = ambient[s] + Vec3(lights.domeMeanRadiance + 3 * l);
+            }
+            for (const std::shared_ptr<const UtilityVolumeShadowGrid>& shadow : source.shadows) {
+                if (shadow) {
+                    ambientShadow[s] = shadow.get();
+                    break;
+                }
+            }
+        }
+    }
     for (std::size_t ray = rays.first; ray < rays.first + rays.count; ++ray) {
         float* out = color + 4 * ray;
 
@@ -1185,7 +1208,19 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             const float segment = T * (1.f - std::exp(-tau));
 
             const Vec3 scatter = Vec3(shading.albedo) * (segment * inverseFourPi);
+            const Vec3& domes = ambient[cursor.index];
 
+            if (domes.x > 0.f || domes.y > 0.f || domes.z > 0.f) {
+                // The isotropic phase function integrates to 1 over the sphere, so the mean radiance is what scatters.
+                const UtilityVolumeShadowGrid* dim = ambientShadow[cursor.index];
+                const Vec3 fromDomes = Vec3(shading.albedo) * domes * (segment * (dim ? utilityVolumeShadowAt(*dim, p) : 1.f));
+
+                if (std::isfinite(fromDomes.x) && std::isfinite(fromDomes.y) && std::isfinite(fromDomes.z)) {
+                    out[0] += fromDomes.x;
+                    out[1] += fromDomes.y;
+                    out[2] += fromDomes.z;
+                }
+            }
             if (scatter.x > 0.f || scatter.y > 0.f || scatter.z > 0.f) {
                 const Vec3 position(static_cast<float>(o[0] + t * d[0]), static_cast<float>(o[1] + t * d[1]), static_cast<float>(o[2] + t * d[2]));
                 const std::uint32_t seed = stepSeed(params.seed, k, cursor.index);

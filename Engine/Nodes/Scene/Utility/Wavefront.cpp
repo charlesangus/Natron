@@ -357,6 +357,37 @@ wavefrontAppendDomeCdf(const UtilityTextureImage& image,
     return true;
 }
 
+GfVec3f
+wavefrontDomeMeanTexel(const UtilityTextureImage& image)
+{
+    if (image.width <= 0 || image.height <= 0 || image.texelCount() < static_cast<std::size_t>(image.width) * image.height) {
+        return GfVec3f(0.f);
+    }
+
+    double sum[3] = { 0., 0., 0. };
+
+    for (int y = 0; y < image.height; ++y) {
+        // The share of the sphere's solid angle the row's band of latitude covers.
+        const double band = 0.5 * (std::sin((static_cast<double>(y + 1) / image.height - 0.5) * M_PI) - std::sin((static_cast<double>(y) / image.height - 0.5) * M_PI));
+        double row[3] = { 0., 0., 0. };
+
+        for (int x = 0; x < image.width; ++x) {
+            const GfVec4f t = image.texel(static_cast<std::size_t>(y) * image.width + x);
+
+            for (int c = 0; c < 3; ++c) {
+                row[c] += t[c];
+            }
+        }
+        for (int c = 0; c < 3; ++c) {
+            sum[c] += band * row[c] / image.width;
+        }
+    }
+
+    const GfVec3f mean(static_cast<float>(sum[0]), static_cast<float>(sum[1]), static_cast<float>(sum[2]));
+
+    return (std::isfinite(mean[0]) && std::isfinite(mean[1]) && std::isfinite(mean[2])) ? mean : GfVec3f(0.f);
+}
+
 namespace {
 /**
  * @brief The light in world space as the kernel reads it, its emission divided by its size when it
@@ -952,6 +983,7 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
 
     _lights.clear();
     _lightData.clear();
+    _domeMeanRadiance.clear();
     _lightLinks.clear();
     _lightGroups.clear();
     _shadowLinked = false;
@@ -966,7 +998,11 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
 
         const UtilityLightDesc& desc = *entry.second;
         KernelLightRecord record = makeLightRecord(desc, &_lightData);
+        GfVec3f domeMean(0.f);
 
+        if (desc.type == UtilityLightDesc::eTypeDome) {
+            domeMean = GfVec3f(record.radiance[0], record.radiance[1], record.radiance[2]);
+        }
         if (desc.type == UtilityLightDesc::eTypeDome && !desc.domeTexture.asset.empty()) {
             record.kind[2] = static_cast<std::uint32_t>(_textureBindings.size());
 
@@ -977,8 +1013,10 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
                 if (wavefrontAppendDomeCdf(*asset->tiles[0], &_lightData, &record.data[1], &record.data[2])) {
                     record.kind[1] |= kKernelLightDomeImportance;
                 }
+                domeMean = GfCompMult(domeMean, wavefrontDomeMeanTexel(*asset->tiles[0]));
             }
         }
+        _domeMeanRadiance.insert(_domeMeanRadiance.end(), { domeMean[0], domeMean[1], domeMean[2] });
         _background = _background || desc.type == UtilityLightDesc::eTypeDome;
         _lights.push_back(record);
         _lightLinks.push_back(std::make_pair(desc.lightLink, desc.shadowLink));
@@ -1551,6 +1589,12 @@ WavefrontShadeTables::buildTexels(const std::atomic<bool>* stop)
     _texelsComplete = true;
 
     return true;
+}
+
+const std::vector<float>&
+WavefrontShadeTables::domeMeanRadiance() const
+{
+    return _domeMeanRadiance;
 }
 
 bool

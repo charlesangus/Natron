@@ -77,12 +77,15 @@
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
+#include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
+#include "Engine/Nodes/Scene/Utility/UtilityTextures.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeGrid.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeMarch.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeShadow.h"
+#include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
@@ -422,7 +425,8 @@ march(const std::vector<UtilityVolumeSource>& sources,
       MarchRays& rays,
       const UtilityVolumeLights& lights = UtilityVolumeLights(),
       const UtilityVolumeShadowTracer& shadows = UtilityVolumeShadowTracer(),
-      bool stopped = false)
+      bool stopped = false,
+      const UtilityVolumeMarchParams& params = UtilityVolumeMarchParams())
 {
     const std::atomic<bool> stop(stopped);
     const UtilityVolumeRays built = rays.build();
@@ -430,7 +434,7 @@ march(const std::vector<UtilityVolumeSource>& sources,
 
     out.color.assign(rays.count * 4, -1.f);
     out.transmittance.assign(rays.count, -1.f);
-    out.finished = utilityVolumeMarch(sources, lights, UtilityVolumeMarchParams(), built, shadows, stop, out.color.data(), out.transmittance.data(), &out.stats);
+    out.finished = utilityVolumeMarch(sources, lights, params, built, shadows, stop, out.color.data(), out.transmittance.data(), &out.stats);
 
     return out;
 }
@@ -492,6 +496,12 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
         _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
         _engine->SetRendererSetting(TfToken(kRenderDelegateUtilityShutterSetting), VtValue(GfVec2d(0., 0.)));
+    }
+
+    void setSetting(const char* key,
+                    const VtValue& value)
+    {
+        _engine->SetRendererSetting(TfToken(key), value);
     }
 
     void render(double frame)
@@ -1987,4 +1997,275 @@ TEST(NatronUtilityVolumeTest, RenderPassesReuseShadowGridsUntilALightMoves)
     render.render(1.);
     EXPECT_EQ(3u, scene->volumeShadows()->buildCount());
     EXPECT_EQ(2u, scene->volumeShadows()->size());
+}
+
+namespace {
+// A dome light of radiance 1, and its mean radiance as WavefrontShadeTables::domeMeanRadiance() lays it out.
+KernelLightRecord
+domeLight()
+{
+    KernelLightRecord light {};
+
+    light.axisX[0] = 1.f;
+    light.axisY[1] = 1.f;
+    light.axisZ[2] = 1.f;
+    for (int c = 0; c < 3; ++c) {
+        light.radiance[c] = 1.f;
+    }
+    light.kind[0] = static_cast<std::uint32_t>(UtilityLightDesc::eTypeDome);
+    light.kind[1] = kKernelLightCastsShadows;
+    light.kind[2] = static_cast<std::uint32_t>(-1);
+
+    return light;
+}
+
+UtilityVolumeMarchParams
+withDomeAmbient(bool on)
+{
+    UtilityVolumeMarchParams params;
+
+    params.domeAmbient = on;
+
+    return params;
+}
+
+// A lat-long image of width by height texels of colour, but for row y, black.
+UtilityTextureImage
+imageDarkAtRow(int width,
+               int height,
+               const GfVec4f& colour,
+               int y)
+{
+    UtilityTextureImage image;
+
+    image.width = width;
+    image.height = height;
+    image.levels = 1;
+    image.storesFloat = true;
+    image.texels.assign(static_cast<std::size_t>(width) * height, colour);
+    if (y >= 0) {
+        std::fill_n(image.texels.begin() + static_cast<std::ptrdiff_t>(y) * width, width, GfVec4f(0.f, 0.f, 0.f, 1.f));
+    }
+
+    return image;
+}
+
+const char* const kDomeOnly = "over \"World\" {\n"
+                              "    def DomeLight \"Sky\" {\n"
+                              "        float inputs:intensity = 1\n"
+                              "    }\n"
+                              "}\n";
+
+const char* const kSpotOnly = "over \"World\" {\n"
+                              "    def SphereLight \"Spot\" (\n"
+                              "        prepend apiSchemas = [\"ShapingAPI\"]\n"
+                              "    ) {\n"
+                              "        float inputs:intensity = 20\n"
+                              "        float inputs:radius = 0.1\n"
+                              "        float inputs:shaping:cone:angle = 25\n"
+                              "        double3 xformOp:translate = (0, 0, 8)\n"
+                              "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                              "    }\n"
+                              "}\n";
+} // anon namespace
+
+/**
+ * Each row of a lat-long dome stands for the band of latitude it covers, so a uniform image's mean is its colour, and
+ * blacking out one row of four takes away that band's share of the sphere: (1 - sin 45 degrees) / 2 for a row at a
+ * pole, sin 45 degrees / 2 for one beside the equator.
+ **/
+TEST(NatronUtilityVolumeTest, TheDomeMeanWeighsEachRowByItsSolidAngle)
+{
+    const GfVec4f colour(0.5f, 1.f, 2.f, 1.f);
+    const GfVec3f uniform = wavefrontDomeMeanTexel(imageDarkAtRow(8, 4, colour, -1));
+
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(colour[c], uniform[c], 1e-5f);
+    }
+
+    const float poleShare = 0.5f * (1.f - std::sqrt(0.5f));
+    const float equatorShare = 0.5f * std::sqrt(0.5f);
+
+    EXPECT_NEAR(1.f - poleShare, wavefrontDomeMeanTexel(imageDarkAtRow(8, 4, GfVec4f(1.f), 0))[0], 1e-5f);
+    EXPECT_NEAR(1.f - poleShare, wavefrontDomeMeanTexel(imageDarkAtRow(8, 4, GfVec4f(1.f), 3))[0], 1e-5f);
+    EXPECT_NEAR(1.f - equatorShare, wavefrontDomeMeanTexel(imageDarkAtRow(8, 4, GfVec4f(1.f), 1))[0], 1e-5f);
+    EXPECT_EQ(GfVec3f(0.f), wavefrontDomeMeanTexel(UtilityTextureImage()));
+}
+
+/**
+ * Under a dome of radiance L alone, a box of extinction sigma and width 2 scatters albedo L (1 - exp(-2 sigma)) with
+ * Volume Dome Ambient on; off, it shows only its emission, as it does with no lights at all.
+ **/
+TEST(NatronUtilityVolumeTest, UnderADomeAloneAVolumeIsLitOnlyWithDomeAmbientOn)
+{
+    const float sigma = 0.7f;
+    std::vector<UtilityVolumeSource> sources { boxSource(1.f, sigma) };
+
+    sources[0].shading.emission[0] = 0.2f;
+
+    const KernelLightRecord dome = domeLight();
+    const float domeMean[3] = { 1.f, 2.f, 0.5f };
+    UtilityVolumeLights lights;
+
+    lights.lights = &dome;
+    lights.count = 1;
+    lights.domeMeanRadiance = domeMean;
+
+    MarchRays rays;
+
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched emissionOnly = march(sources, rays);
+    const Marched on = march(sources, rays, lights, UtilityVolumeShadowTracer(), false, withDomeAmbient(true));
+    const Marched off = march(sources, rays, lights, UtilityVolumeShadowTracer(), false, withDomeAmbient(false));
+
+    ASSERT_TRUE(emissionOnly.finished);
+    ASSERT_TRUE(on.finished);
+    ASSERT_TRUE(off.finished);
+    EXPECT_GT(emissionOnly.color[0], 0.f);
+    EXPECT_EQ(0u, on.stats.shadowRays);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_EQ(emissionOnly.color[c], off.color[c]) << "channel " << c;
+    }
+
+    const float albedo = UtilityVolumeShading().albedo[0];
+    const float scattered = albedo * (1.f - std::exp(-2.f * sigma));
+
+    EXPECT_NEAR(emissionOnly.color[0] + scattered * domeMean[0], on.color[0], 1e-3f);
+    EXPECT_NEAR(scattered * domeMean[1], on.color[1], 1e-3f * domeMean[1]);
+    EXPECT_NEAR(scattered * domeMean[2], on.color[2], 1e-3f);
+    EXPECT_EQ(off.color[3], on.color[3]);
+    EXPECT_EQ(off.transmittance[0], on.transmittance[0]);
+}
+
+// Turning the ambient off changes nothing a dome does not light: a dome-free rig, or the other lights beside a dome.
+TEST(NatronUtilityVolumeTest, DomeAmbientOffLeavesWhatOtherLightsLightUnchanged)
+{
+    const std::vector<UtilityVolumeSource> sources { boxSource(1.f, 0.7f) };
+    const std::vector<KernelLightRecord> sunAndDome { distantLightFrom(GfVec3f(1.f, 0.f, 0.f)), domeLight() };
+    const float domeMean[6] = { 0.f, 0.f, 0.f, 1.f, 1.f, 1.f };
+    UtilityVolumeLights sunOnly;
+
+    sunOnly.lights = sunAndDome.data();
+    sunOnly.count = 1;
+    sunOnly.domeMeanRadiance = domeMean;
+
+    UtilityVolumeLights both = sunOnly;
+
+    both.count = 2;
+
+    MarchRays rays;
+
+    rays.add(GfVec3f(-0.5f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(0.5f, 0.2f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched sunOn = march(sources, rays, sunOnly, UtilityVolumeShadowTracer(), false, withDomeAmbient(true));
+    const Marched sunOff = march(sources, rays, sunOnly, UtilityVolumeShadowTracer(), false, withDomeAmbient(false));
+    const Marched bothOff = march(sources, rays, both, UtilityVolumeShadowTracer(), false, withDomeAmbient(false));
+    const Marched bothOn = march(sources, rays, both, UtilityVolumeShadowTracer(), false, withDomeAmbient(true));
+
+    ASSERT_TRUE(sunOn.finished && sunOff.finished && bothOff.finished && bothOn.finished);
+    EXPECT_GT(sunOn.color[0], 0.f);
+    for (std::size_t i = 0; i < sunOn.color.size(); ++i) {
+        EXPECT_EQ(sunOn.color[i], sunOff.color[i]) << "value " << i;
+        EXPECT_EQ(sunOn.color[i], bothOff.color[i]) << "value " << i;
+    }
+    EXPECT_GT(bothOn.color[0], bothOff.color[0]);
+}
+
+/**
+ * With a shadow grid built for the sun, the dome's ambient on the sphere is dimmed by it, darker on the side away from
+ * the sun; without one it lights both sides alike. Either way the dome itself builds no grid and traces no rays.
+ **/
+TEST(NatronUtilityVolumeTest, TheDomeAmbientIsDimmedByAShadowGridWhereOneExists)
+{
+    std::vector<UtilityVolumeSource> sources(1);
+
+    ASSERT_TRUE(sphereSource(&sources[0]));
+
+    KernelLightRecord sun = distantLightFrom(GfVec3f(1.f, 0.f, 0.f));
+
+    sun.radiance[0] = sun.radiance[1] = sun.radiance[2] = 0.f;
+
+    const std::vector<KernelLightRecord> table { sun, domeLight() };
+    const float domeMean[6] = { 0.f, 0.f, 0.f, 1.f, 1.f, 1.f };
+    UtilityVolumeLights lights;
+
+    lights.lights = table.data();
+    lights.count = table.size();
+    lights.domeMeanRadiance = domeMean;
+
+    const float x = static_cast<float>(kFrame1CentreX);
+    MarchRays rays;
+
+    rays.add(GfVec3f(x + 0.3f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(x - 0.3f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched undimmed = march(sources, rays, lights);
+
+    ASSERT_TRUE(undimmed.finished);
+    EXPECT_GT(undimmed.color[0], 0.f);
+    EXPECT_NEAR(undimmed.color[0], undimmed.color[4], 0.1f * undimmed.color[0]);
+    EXPECT_EQ(0u, undimmed.stats.shadowRays);
+
+    UtilityVolumeShadowCache cache;
+
+    sources[0].shadows.resize(1);
+    ASSERT_TRUE(cache.acquire(shadowKey("sun"), sources[0], sun, UtilityVolumeParallelFor(), nullptr, &sources[0].shadows[0]));
+    ASSERT_TRUE(sources[0].shadows[0] != nullptr);
+
+    const Marched dimmed = march(sources, rays, lights);
+
+    ASSERT_TRUE(dimmed.finished);
+    EXPECT_EQ(1u, cache.buildCount());
+    EXPECT_LT(dimmed.color[0], undimmed.color[0]);
+    EXPECT_LT(dimmed.color[4], 0.5f * dimmed.color[0]) << "near " << dimmed.color[0];
+    EXPECT_NEAR(undimmed.color[3], dimmed.color[3], 1e-6f);
+}
+
+// Under a dome alone the smoke scatters the dome's light with Volume Dome Ambient on, and only darkens its side of the
+// card with it off; the side with no smoke is the same either way.
+TEST(NatronUtilityVolumeTest, UnderADomeOnlyRigTheSmokeIsLitOnlyWithDomeAmbientOn)
+{
+    CameraRender on(kDomeOnly);
+    CameraRender off(kDomeOnly);
+
+    off.setSetting(kUtilitySettingVolumeDomeAmbient, VtValue(false));
+    on.render(1.);
+    off.render(1.);
+    EXPECT_GT(on.leftOf(), off.leftOf() + 0.1f) << "off " << off.leftOf();
+    EXPECT_NEAR(on.rightOf(), off.rightOf(), 1e-5f);
+}
+
+TEST(NatronUtilityVolumeTest, TurningDomeAmbientOffLeavesASpotLitRenderUnchanged)
+{
+    CameraRender on(kSpotOnly);
+    CameraRender off(kSpotOnly);
+
+    off.setSetting(kUtilitySettingVolumeDomeAmbient, VtValue(false));
+    on.render(1.);
+    off.render(1.);
+
+    const std::vector<GfVec4f> a = on.pixels();
+    const std::vector<GfVec4f> b = off.pixels();
+
+    ASSERT_EQ(a.size(), b.size());
+    ASSERT_FALSE(a.empty());
+
+    std::size_t differing = 0;
+
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        differing += (a[i] != b[i]) ? 1u : 0u;
+    }
+    EXPECT_EQ(0u, differing);
+
+    // The spot does reach the smoke, so the comparison above covers lit samples.
+    std::string unlitSpot(kSpotOnly);
+
+    unlitSpot.replace(unlitSpot.find("intensity = 20"), std::string("intensity = 20").size(), "intensity = 0");
+
+    CameraRender dark(unlitSpot);
+
+    dark.render(1.);
+    EXPECT_GT(on.leftOf(), dark.leftOf() + 0.01f) << "unlit " << dark.leftOf();
 }

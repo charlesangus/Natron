@@ -208,6 +208,14 @@ public:
         std::size_t at = 0;
     };
 
+    // Rows a set took unchanged from the set built before it, which a buffer holding that set's
+    // rows can copy on the GPU instead of uploading again.
+    struct BudgetBoxRowCopy {
+        std::size_t from = 0;
+        std::size_t to = 0;
+        std::size_t count = 0;
+    };
+
     struct BudgetBoxSet {
         // The gprims', world space; a marker for one without bounds.
         std::vector<Box> boxes;
@@ -223,6 +231,10 @@ public:
         std::size_t instanceCount = 0;
         // Which build made the set, none for 0, so that a cache can tell it from any other.
         U64 build = 0;
+        // In order of to, none overlapping: the rows that are copiedFrom's rows, of the set of that
+        // build.
+        std::vector<BudgetBoxRowCopy> rowCopies;
+        U64 copiedFrom = 0;
 
         bool empty() const { return ranges.empty(); }
     };

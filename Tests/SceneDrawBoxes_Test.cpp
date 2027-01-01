@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1864,6 +1865,48 @@ TEST(SceneDrawBoxes, ABuildWithOnePercentOfTheInstancesChangedPlacesOnlyThose)
     ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), never, &third, &cache, &first));
     EXPECT_EQ(cache.evaluated(), 100000u);
     expectSameBoxes(full, third, "third");
+}
+
+TEST(SceneDrawBoxes, TheRowsOfReusedInstancersAreCopiesOfThePreviousSetsRows)
+{
+    std::vector<SceneDrawBoxes::Unit> units = budgetCrowd(100, 1000);
+    const auto never = []() { return false; };
+    SceneDrawBoxes::BudgetBoxCache cache;
+    SceneDrawBoxes::BudgetBoxSet first;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(allDemoted(units), units, budgetCamera(), never, &first, &cache, nullptr));
+    EXPECT_TRUE(first.rowCopies.empty());
+    EXPECT_EQ(first.copiedFrom, 0u);
+
+    units[37] = budgetCrowd(100, 1000)[37];
+    SceneDrawBoxes::BudgetBoxSet second;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(allDemoted(units), units, budgetCamera(), never, &second, &cache, &first));
+    EXPECT_EQ(second.copiedFrom, first.build);
+    ASSERT_FALSE(second.rowCopies.empty());
+    const std::size_t rowFloats = 12;
+    const std::size_t firstRows = first.rows.size() / rowFloats;
+    const std::size_t secondRows = second.rows.size() / rowFloats;
+    std::size_t copied = 0;
+    std::size_t lastEnd = 0;
+    for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : second.rowCopies) {
+        EXPECT_GE(copy.to, lastEnd);
+        ASSERT_LE(copy.from + copy.count, firstRows);
+        ASSERT_LE(copy.to + copy.count, secondRows);
+        EXPECT_TRUE(std::equal(first.rows.begin() + copy.from * rowFloats, first.rows.begin() + (copy.from + copy.count) * rowFloats,
+                               second.rows.begin() + copy.to * rowFloats));
+        lastEnd = copy.to + copy.count;
+        copied += copy.count;
+    }
+    // Every group row but those of the one instancer changed is a copy.
+    std::size_t reusedGroupRows = 0;
+    for (const SceneDrawBoxes::BudgetBoxRange& range : second.ranges) {
+        if ((range.kind == SceneDrawBoxes::eBudgetBoxRangeGroup) && (second.groups[range.at].instancer != units[37].path)) {
+            reusedGroupRows += range.count;
+        }
+    }
+    EXPECT_GT(reusedGroupRows, 0u);
+    EXPECT_EQ(copied, reusedGroupRows);
+    // Reused instancers next to one another in both sets take one copy between them.
+    EXPECT_LE(second.rowCopies.size(), 2u);
 }
 
 TEST(SceneDrawBoxes, AStaleBuildStopsAndLeavesTheCacheToTheSetItWasMadeFor)

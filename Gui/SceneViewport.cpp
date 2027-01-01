@@ -1353,6 +1353,14 @@ budgetBoxShaderCull()
 }
 
 bool
+budgetBoxRowCopies()
+{
+    static const bool enabled = envSwitch("NATRON_BUDGET_BOX_ROW_COPIES", true);
+
+    return enabled;
+}
+
+bool
 gpuTimerEager()
 {
     static const bool eager = envSwitch("NATRON_GPU_TIMER_EAGER", false);
@@ -2298,9 +2306,12 @@ struct SceneViewportRenderer::Implementation {
     SceneDrawBoxes::BudgetPtr uploadedBudgetBoxes;
     SceneDrawBoxes::BudgetPtr uploadingBudgetBoxes;
     std::size_t uploadingBytes = 0;
+    // Whether the upload under way took uploadingBudgetBoxes' row copies from the drawn buffer.
+    bool uploadingRowCopies = false;
     std::atomic<bool> budgetBoxesUploading { false };
-    // Copied into either set's buffers by the frame being drawn.
+    // Copied into either set's buffers by the frame being drawn, from memory and on the GPU.
     std::size_t budgetBoxBytesThisFrame = 0;
+    std::size_t budgetBoxBytesCopiedThisFrame = 0;
     // What loads brought in while the budget holds it back, boxed on the load thread by the path
     // each loaded, an empty list for one unloaded since. Under arrivalsMutex.
     std::mutex arrivalsMutex;
@@ -7575,22 +7586,53 @@ struct SceneViewportRenderer::Implementation {
     // Main thread. The worker built the rows ready to upload; a frame copies at most
     // kBudgetBoxUploadBytes of them into the one of buffers not drawn from, and the frames
     // meanwhile draw the last rows all in. True once rows are, drawn then flipping to them.
+    // With copies, the drawn buffer holds the rows they come from: those rows are copied on the
+    // GPU as the upload starts, and only the rest cross from memory.
     bool uploadBoxRows(const std::vector<float>& rows,
+                       const std::vector<SceneDrawBoxes::BudgetBoxRowCopy>* copies,
                        bool restart,
                        const GLuint buffers[2],
                        int* drawn,
                        std::size_t* uploaded)
     {
+        const std::size_t rowBytes = kBudgetBoxRowFloats * sizeof(GLfloat);
         const std::size_t bytes = rows.size() * sizeof(GLfloat);
         glBindBuffer(GL_ARRAY_BUFFER, buffers[1 - *drawn]);
         if (restart) {
             *uploaded = 0;
             glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(bytes), nullptr, GL_STATIC_DRAW);
+            if (copies && !copies->empty()) {
+                glBindBuffer(GL_COPY_READ_BUFFER, buffers[*drawn]);
+                for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : *copies) {
+                    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, GLintptr(copy.from * rowBytes), GLintptr(copy.to * rowBytes),
+                                        GLsizeiptr(copy.count * rowBytes));
+                    budgetBoxBytesCopiedThisFrame += copy.count * rowBytes;
+                }
+                glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            }
         }
-        const std::size_t slice = (std::min)(bytes - *uploaded, kBudgetBoxUploadBytes);
-        if (slice > 0) {
+        std::size_t room = kBudgetBoxUploadBytes;
+        while ((*uploaded < bytes) && (room > 0)) {
+            std::size_t end = bytes;
+            if (copies && !copies->empty()) {
+                const std::size_t row = *uploaded / rowBytes;
+                const auto next = std::upper_bound(copies->begin(), copies->end(), row,
+                                                   [](std::size_t at, const SceneDrawBoxes::BudgetBoxRowCopy& copy) { return at < copy.to; });
+                if (next != copies->begin()) {
+                    const SceneDrawBoxes::BudgetBoxRowCopy& before = *(next - 1);
+                    if (row < before.to + before.count) {
+                        *uploaded = (std::min)(bytes, (before.to + before.count) * rowBytes);
+                        continue;
+                    }
+                }
+                if (next != copies->end()) {
+                    end = (std::min)(bytes, next->to * rowBytes);
+                }
+            }
+            const std::size_t slice = (std::min)(end - *uploaded, room);
             glBufferSubData(GL_ARRAY_BUFFER, GLintptr(*uploaded), GLsizeiptr(slice), reinterpret_cast<const char*>(rows.data()) + *uploaded);
             *uploaded += slice;
+            room -= slice;
             budgetBoxBytesThisFrame += slice;
         }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -7602,15 +7644,38 @@ struct SceneViewportRenderer::Implementation {
         return true;
     }
 
+    // Whether set's row copies can come from the rows of the set in the drawn buffer.
+    static bool rowCopiesFrom(const SceneDrawBoxes::BudgetBoxSet& set,
+                              const SceneDrawBoxes::BudgetPtr& drawnBudget)
+    {
+        if (set.rowCopies.empty() || !drawnBudget || (set.copiedFrom == 0) || (drawnBudget->budgetBoxSet.build != set.copiedFrom)) {
+            return false;
+        }
+        const std::size_t sourceRows = drawnBudget->budgetBoxSet.rows.size() / kBudgetBoxRowFloats;
+        const std::size_t targetRows = set.rows.size() / kBudgetBoxRowFloats;
+        for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : set.rowCopies) {
+            if ((copy.from + copy.count > sourceRows) || (copy.to + copy.count > targetRows)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     bool uploadBudgetBoxes(const SceneDrawBoxes::BudgetPtr& budget)
     {
         const bool restart = (uploadingBudgetBoxes != budget);
         uploadingBudgetBoxes = budget;
-        if (!uploadBoxRows(budget->budgetBoxSet.rows, restart, budgetBoxRows, &drawnRows, &uploadingBytes)) {
+        if (restart) {
+            uploadingRowCopies = budgetBoxRowCopies() && rowCopiesFrom(budget->budgetBoxSet, uploadedBudgetBoxes);
+        }
+        if (!uploadBoxRows(budget->budgetBoxSet.rows, uploadingRowCopies ? &budget->budgetBoxSet.rowCopies : nullptr, restart, budgetBoxRows, &drawnRows,
+                           &uploadingBytes)) {
             return false;
         }
         uploadedBudgetBoxes = budget;
         uploadingBudgetBoxes.reset();
+        uploadingRowCopies = false;
 
         return true;
     }
@@ -7619,7 +7684,7 @@ struct SceneViewportRenderer::Implementation {
     {
         const bool restart = (uploadingHeldBoxes != set);
         uploadingHeldBoxes = set;
-        if (!uploadBoxRows(set->rows, restart, heldBoxRows, &drawnHeldRows, &uploadingHeldBytes)) {
+        if (!uploadBoxRows(set->rows, nullptr, restart, heldBoxRows, &drawnHeldRows, &uploadingHeldBytes)) {
             return false;
         }
         uploadedHeldBoxes = set;
@@ -7740,6 +7805,7 @@ struct SceneViewportRenderer::Implementation {
         std::optional<GpuSpanTimer::Scope> uploadGpu;
         uploadGpu.emplace(gpuSpanTimer(), "gpuBudgetBoxUpload");
         budgetBoxBytesThisFrame = 0;
+        budgetBoxBytesCopiedThisFrame = 0;
         unsigned long long rowsDrawn = 0;
         drawnBudgetBoxes.reset();
         unsigned long long boxesShown = 0, instancesShown = 0, markersShown = 0;
@@ -7856,6 +7922,7 @@ struct SceneViewportRenderer::Implementation {
             // Instances of the draws, a row drawn once per pass it takes part in.
             SceneDrawTiming::noteProfileSpan("count_budgetBoxRowsDrawn", double(rowsDrawn));
             SceneDrawTiming::noteProfileSpan("count_budgetBoxKBUploaded", double(budgetBoxBytesThisFrame) / 1024.);
+            SceneDrawTiming::noteProfileSpan("count_budgetBoxKBCopied", double(budgetBoxBytesCopiedThisFrame) / 1024.);
         }
         std::lock_guard<std::mutex> lock(budgetMutex);
         const bool shown = (boxesShown + instancesShown + heldShown) != 0;

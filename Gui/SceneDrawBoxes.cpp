@@ -2199,6 +2199,27 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
     if (stopped()) {
         return abandon();
     }
+    for (std::size_t at = 0; at < placements.size(); ++at) {
+        const Placed& placed = placements[at].second;
+        for (std::size_t chunk = 0; chunk < placed.groupsAt.size(); ++chunk) {
+            BudgetBoxRowCopy copy;
+            copy.from = previousRow[placed.groupsAt[chunk]];
+            copy.to = ranges[groupsFirst + firstGroup[at] + chunk].first;
+            copy.count = previous->groups[placed.groupsAt[chunk]].indices.size();
+            if (copy.count == 0) {
+                continue;
+            }
+            std::vector<BudgetBoxRowCopy>& copies = budgetBoxSet->rowCopies;
+            if (!copies.empty() && (copies.back().from + copies.back().count == copy.from) && (copies.back().to + copies.back().count == copy.to)) {
+                copies.back().count += copy.count;
+            } else {
+                copies.push_back(copy);
+            }
+        }
+    }
+    if (!budgetBoxSet->rowCopies.empty()) {
+        budgetBoxSet->copiedFrom = previous->build;
+    }
     budgetBoxSet->ranges = std::move(ranges);
     if (cache) {
         for (std::size_t at = 0; at < placements.size(); ++at) {

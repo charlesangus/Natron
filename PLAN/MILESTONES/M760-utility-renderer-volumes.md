@@ -145,6 +145,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 - Gate 4 (run 53137328632, eb2dc3403e, P3.T2): release 1920/1920 (CacheStressTest passed on retry, the flake M1191 - Gate Flakes Round 6 fixes), NatronUtilityVolumeTest 20/20.
 - P7.T1 (1b9797e6d1): Raster frames with volumes leave the fused raster-shade path and use the normal raster batch, because a march inside the fused kernel cannot poll stop between dispatches; RasterShadeAccumulate.slang is unchanged.
 - Gate 5 (run 53149548069, 1b9797e6d1, P7.T1): release 1920/1920, NatronUtilityVolumeTest 20/20, all six Raster* tests pass.
+- P4.T1 (8b30aaf0ee): volume ids/depth come from the first sample taking transmittance below 0.5; a volume over empty background marks the pixel with a sentinel hit so film/Cryptomatte keep its values. Volumes are still marched only when Color is bound, and Zlinear/Zdistance keep the surface distance. Duplicate warning lines from the grid pool and UtilityScene were removed in favour of the stage check, with three shared helpers in DelegateSupport.
 
 ## Phase 760.1: Volume prims and NanoVDB fields
 
@@ -285,6 +286,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - size: L
 
 **Verification gate:** full build with GPU; `NatronUtilityVolumeTest.*`, `NatronUtilityGoldenTest.*`, `NatronUtility*`, `USDFogBox*`, `USDVolumeMaterial*`, `VolumeRender*` (CPU and GPU); the GUI script under Xvfb with screenshots approved by the user; the bench table and P8's admission numbers recorded in Decisions; PR CI green on the release and debug-assert legs.
+
 
 
 

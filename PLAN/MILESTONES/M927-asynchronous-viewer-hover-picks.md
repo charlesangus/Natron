@@ -50,17 +50,17 @@ Acceptance sketch:
 
 ## Phase 927.3: Component hover and the gate windows
 
-- [ ] M927.P3.T1 — Component hover posts its pickComponents passes and maps the hits on the main thread
+- [x] M927.P3.T1 — Component hover posts its pickComponents passes and maps the hits on the main thread
   - files: `Gui/SceneViewport.cpp` (`pickHover` components branch, `pickComponentsAt` ~:23322), `Tests/SceneGizmo_Test.cpp`
   - approach: mirror P2.T2 for `componentsPickable()`. The job runs the prepared face or edge passes (P1.T2) in one go, including the fallback passes `pickComponentsAt` now chains. `onHoverPicked` runs `mapComponentHits`, `componentsOfPickedFaces`, `pickedPackedUsdPrimitives` and `sceneHoverShape` on the main thread. Points mode (`pointsProjectedIn`) uses no render thread and is left as is.
   - verify: gtest `SceneHoverAsyncTest.ComponentHoverReturnsBeforeThePickRuns` (uses `pickComponentsOverride`). GUI `Tests/gui/m361_geo_pick.py`: its hover checks in every mode pass.
   - size: M
-- [ ] M927.P3.T2 — The hover GUI scripts check that the GUI never waited on a hover pick
+- [x] M927.P3.T2 — The hover GUI scripts check that the GUI never waited on a hover pick
   - files: `Tests/gui/m361_geo_pick.py` (`hover_mode` ~:251), `Tests/gui/m803_native_hover_bounds.py`
   - approach: around each hover-only phase, when `natronSceneRenderThread` is true, check that `natronSceneHoverPickWaits` did not rise. Keep the `PICK_TIMEOUT_S` polls, since results now arrive later.
   - verify: both scripts pass under `.local/tmp/tools/gui-local.sh <wt> Tests/gui/<name>.py` against the gate AppImage.
   - size: M
-- [ ] M927.P3.T3 — The M363 million-element windows hover again
+- [x] M927.P3.T3 — The M363 million-element windows hover again
   - files: `Tests/gui/m363_template_display.py` (~:496), `Tests/gui/m363_visualisers.py` (~:624)
   - approach: remove the "hover pick is synchronous" comments. Inside each stall window, send a `MouseMove` sweep across the view, about every 30 ms, then a `Leave`. Check that `natronSceneHoverPickWaits` is unchanged, and keep the existing `STALL_LIMIT_MS` and StallMonitor checks. These are runner GUI checks, not GPU-host timing lines.
   - verify: both scripts pass in the remote gate. Locally, the `natronSceneHoverPickWaits` check passes.
@@ -75,3 +75,4 @@ Acceptance sketch:
 - 2026-12-31 — Points-mode component hover (`pointsProjectedIn`, main thread, no render pass) and the no-render-thread fallback stay synchronous: neither waits on a render thread.
 - 2026-12-31 — Phase 927.1 landed as 0fec1c6dec on milestone/m927-asynchronous-viewer-hover-picks (uncompiled; first compile in gate 1). No existing test matched `SceneViewportStorm.*Component*`; the new `APreparedComponentPickKeepsItsView` is the direct coverage.
 - 2026-12-31 — Phase 927.2 landed as c4d9bd8954. Deviations: a hover result is also dropped when camera, look-through or view size changed in flight; `pickComponentsIn` defers behind an in-flight hover pick too; a busy posted pick is re-owed via `invalidate(now)`. Gate 1 (run 53066357797, phase 1 only) cancelled as superseded.
+- 2026-12-31 — Phase 927.3 landed as af949e7b00. Component hover runs every fallback pass of its mode in one render-thread job (up to 3 for edges), since only the main-thread mapping knows which are needed: render-thread cost, not GUI time. Gate 2 (run 53067670448, phases 1-2) cancelled as superseded.

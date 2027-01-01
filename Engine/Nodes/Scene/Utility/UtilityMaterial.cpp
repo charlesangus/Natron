@@ -48,7 +48,9 @@
 #include <pxr/usd/sdr/registry.h>
 #include <pxr/usd/sdr/shaderNode.h>
 
+#include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 
@@ -800,6 +802,158 @@ utilityIsProject3DShader(const TfToken& nodeTypeId)
     return false;
 }
 
+bool
+UtilityVolumeMaterialDesc::emits() const
+{
+    return !emissionField.IsEmpty() && (emissionStrength > 0.f) && ((emissionColor[0] > 0.f) || (emissionColor[1] > 0.f) || (emissionColor[2] > 0.f));
+}
+
+bool
+UtilityVolumeMaterialDesc::reads(const TfToken& binding) const
+{
+    return !binding.IsEmpty() && ((binding == densityField) || (emits() && (binding == emissionField)));
+}
+
+namespace {
+bool
+isVolumeShader(const TfToken& nodeTypeId,
+               SdrShaderNodeConstPtr* found)
+{
+    if (nodeTypeId.IsEmpty()) {
+        return false;
+    }
+    const SdrShaderNodeConstPtr node = SdrRegistry::GetInstance().GetShaderNodeByIdentifier(nodeTypeId);
+
+    if (!node) {
+        return false;
+    }
+    for (const std::string& uri : { node->GetResolvedImplementationURI(), node->GetResolvedDefinitionURI() }) {
+        if (TfGetBaseName(uri) == kUSDVolumeMaterialShaderFile) {
+            *found = node;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The authored value of the shader's input, else the shader file's default; false when neither reads as one.
+template <typename T, typename Reader>
+bool
+volumeInput(const HdMaterialNode2& shader,
+            const SdrShaderNodeConstPtr& node,
+            const char* name,
+            Reader read,
+            T* out)
+{
+    const TfToken token(name);
+    const auto authored = shader.parameters.find(token);
+
+    if ((authored != shader.parameters.end()) && read(authored->second, out)) {
+        return true;
+    }
+
+    const SdrShaderPropertyConstPtr input = node ? node->GetShaderInput(token) : SdrShaderPropertyConstPtr();
+
+    return input && read(input->GetDefaultValue(), out);
+}
+
+// The field the reader connected to the shader's input reads, empty when none is.
+TfToken
+readerField(const HdMaterialNetwork2& network,
+            const HdMaterialNode2& shader,
+            const char* input)
+{
+    static const TfToken kFieldName("fieldname");
+    const auto connections = shader.inputConnections.find(TfToken(input));
+
+    if ((connections == shader.inputConnections.end()) || connections->second.empty()) {
+        return TfToken();
+    }
+
+    const auto reader = network.nodes.find(connections->second.front().upstreamNode);
+
+    if (reader == network.nodes.end()) {
+        return TfToken();
+    }
+
+    const auto name = reader->second.parameters.find(kFieldName);
+
+    if (name == reader->second.parameters.end()) {
+        return TfToken();
+    }
+    if (name->second.IsHolding<TfToken>()) {
+        return name->second.UncheckedGet<TfToken>();
+    }
+    if (name->second.IsHolding<std::string>()) {
+        return TfToken(name->second.UncheckedGet<std::string>());
+    }
+
+    return TfToken();
+}
+} // anon namespace
+
+std::optional<UtilityVolumeMaterialDesc>
+utilityVolumeMaterialFromNetwork(const HdMaterialNetwork2& network)
+{
+    const auto terminal = network.terminals.find(HdMaterialTerminalTokens->volume);
+
+    if (terminal == network.terminals.end()) {
+        return std::nullopt;
+    }
+
+    const auto shader = network.nodes.find(terminal->second.upstreamNode);
+    SdrShaderNodeConstPtr node;
+
+    if ((shader == network.nodes.end()) || !isVolumeShader(shader->second.nodeTypeId, &node)) {
+        return std::nullopt;
+    }
+
+    UtilityVolumeMaterialDesc desc;
+
+    volumeInput(shader->second, node, kUSDVolumeMaterialParamDensity, readFloat, &desc.density);
+    volumeInput(shader->second, node, kUSDVolumeMaterialParamColor, readVec3, &desc.color);
+    volumeInput(shader->second, node, kUSDVolumeMaterialParamEmissionStrength, readFloat, &desc.emissionStrength);
+    volumeInput(shader->second, node, kUSDVolumeMaterialParamEmissionColor, readVec3, &desc.emissionColor);
+    desc.densityField = readerField(network, shader->second, "densityField");
+    desc.emissionField = readerField(network, shader->second, "emissionField");
+
+    return desc;
+}
+
+UtilityVolumeMaterialDesc
+utilityVolumeDefaultMaterial(const std::vector<UtilityVolumeFieldInfo>& fields)
+{
+    std::vector<StormVolumeDefaultMaterial::Field> storm;
+
+    storm.reserve(fields.size());
+    for (const UtilityVolumeFieldInfo& field : fields) {
+        StormVolumeDefaultMaterial::Field f;
+
+        f.name = field.name;
+        f.dataType = field.dataType;
+        storm.push_back(f);
+    }
+
+    UtilityVolumeMaterialDesc desc;
+
+    desc.densityField = StormVolumeDefaultMaterial::chooseField(storm);
+    desc.emissionField = StormVolumeDefaultMaterial::chooseEmissionField(storm, desc.densityField);
+    desc.density = desc.densityField.IsEmpty() ? 0.f : 1.f;
+    desc.color = GfVec3f(0.8f);
+    if (desc.emissionField.IsEmpty()) {
+        desc.emissionStrength = 0.f;
+    } else {
+        const USDVolumeMaterial::RampColor last = USDVolumeMaterial::getFireRampColor(1.);
+
+        desc.emissionStrength = 1.f;
+        desc.emissionColor = GfVec3f(last[0], last[1], last[2]);
+    }
+
+    return desc;
+}
+
 UtilityMaterial::UtilityMaterial(const SdfPath& id)
     : HdMaterial(id)
 {
@@ -850,6 +1004,7 @@ UtilityMaterial::Sync(HdSceneDelegate* sceneDelegate,
             desc->unsupportedReason = "no surface shader";
         }
         desc->volumeNetwork = volumeNetwork;
+        desc->volume = utilityVolumeMaterialFromNetwork(volumeNetwork);
         const std::string stPrimvar = desc->stPrimvar();
 
         // Meshes pull the coordinate primvar their material names; they are not dirtied when only

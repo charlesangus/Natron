@@ -74,6 +74,7 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
@@ -496,6 +497,34 @@ public:
         return static_cast<float>(sum / n);
     }
 
+    // Every pixel of the colour buffer, rows from the bottom.
+    std::vector<GfVec4f> pixels() const
+    {
+        HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(HdAovTokens->color);
+
+        if (!buffer) {
+            ADD_FAILURE() << "no colour buffer";
+
+            return std::vector<GfVec4f>();
+        }
+        EXPECT_EQ(sizeof(GfVec4f), HdDataSizeOfFormat(buffer->GetFormat()));
+
+        const GfVec4f* mapped = static_cast<const GfVec4f*>(buffer->Map());
+        const std::vector<GfVec4f> copy(mapped, mapped + kCamSize * kCamSize);
+
+        buffer->Unmap();
+
+        return copy;
+    }
+
+    GfVec4f pixel(int x,
+                  int y) const
+    {
+        const std::vector<GfVec4f> all = pixels();
+
+        return all.empty() ? GfVec4f(0.f) : all[y * kCamSize + x];
+    }
+
     float leftOf() const
     {
         return meanOf(kCamLeftX - kCamHalfWindow, kCamLeftX + kCamHalfWindow);
@@ -527,6 +556,115 @@ private:
     UsdStageRefPtr _stage;
     std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
+
+// The natronVolume shader as USDVolumeMaterial authors it, with inputs, a usda line each, and when readers, its
+// density field reading the volume's field:<densityField> and its emission field field:<emissionField>.
+std::string
+volumeLook(const std::string& name,
+           const std::string& inputs,
+           bool readers,
+           const std::string& densityField = "density",
+           const std::string& emissionField = "density")
+{
+    const std::string path = "/World/Looks/" + name;
+    std::string look = "        def Material \"" + name + "\" {\n"
+                                                          "            token outputs:glslfx:volume.connect = <"
+        + path + "/Volume.outputs:volume>\n"
+                 "            def Shader \"Volume\" {\n"
+                 "                uniform token info:implementationSource = \"sourceAsset\"\n"
+                 "                uniform asset info:glslfx:sourceAsset = @"
+        + USDVolumeMaterial::getShaderPath() + "@\n"
+        + inputs;
+
+    if (readers) {
+        look += "                float inputs:densityField.connect = <" + path + "/DensityReader.outputs:result>\n"
+                                                                                 "                float inputs:emissionField.connect = <"
+            + path + "/EmissionReader.outputs:result>\n";
+    }
+    look += "                token outputs:volume\n"
+            "            }\n";
+    if (readers) {
+        for (const auto& reader : { std::make_pair(std::string("DensityReader"), densityField), std::make_pair(std::string("EmissionReader"), emissionField) }) {
+            look += "            def Shader \"" + reader.first + "\" {\n"
+                                                                 "                uniform token info:id = \"HwFieldReader_float\"\n"
+                                                                 "                token inputs:fieldname = \""
+                + reader.second + "\"\n"
+                                  "                float outputs:result\n"
+                                  "            }\n";
+        }
+    }
+
+    return look + "        }\n";
+}
+
+struct VolumeLookScene {
+    // The usda lines of the natronVolume inputs; empty leaves the volume unbound.
+    std::string inputs;
+    bool bound = true;
+    bool readers = true;
+    bool backdrop = false;
+    bool lit = false;
+};
+
+// Overrides of scene-volume.usda that bind its volume to a volumeLook() and light it from the camera's side.
+std::string
+volumeLookOverrides(const VolumeLookScene& scene)
+{
+    std::string text = "over \"World\" {\n";
+
+    if (!scene.backdrop) {
+        text += "    over \"Backdrop\" (\n"
+                "        active = false\n"
+                "    ) {\n"
+                "    }\n";
+    }
+    if (scene.lit) {
+        text += "    def DistantLight \"Sun\" {\n"
+                "        float inputs:angle = 0\n"
+                "        float inputs:intensity = 4\n"
+                "    }\n";
+    }
+    if (scene.bound) {
+        text += "    over \"Smoke\" (\n"
+                "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                "    ) {\n"
+                "        rel material:binding = </World/Looks/SmokeLook>\n"
+                "    }\n"
+                "    over \"Looks\" {\n"
+            + volumeLook("SmokeLook", scene.inputs, scene.readers) + "    }\n";
+    }
+
+    return text + "}\n";
+}
+
+// The fixture with its volume bound to the look, as a whole stage.
+std::string
+volumeLookStage(const VolumeLookScene& scene)
+{
+    return std::string("#usda 1.0\n(\n    subLayers = [@") + NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda" + "@]\n)\n" + volumeLookOverrides(scene);
+}
+
+GfVec4f
+renderedCentre(const VolumeLookScene& scene)
+{
+    CameraRender render(volumeLookOverrides(scene));
+
+    render.render(1.);
+
+    return render.pixel(kCamLeftX, kCamMiddleY);
+}
+
+std::shared_ptr<const UtilityMaterialDesc>
+syncedLook(const VolumeLookScene& scene)
+{
+    VolumeRender render(volumeLookStage(scene));
+
+    render.sync(1.);
+
+    UtilityScene* utility = render.scene();
+
+    return utility ? utility->material(SdfPath("/World/Looks/SmokeLook")) : std::shared_ptr<const UtilityMaterialDesc>();
+}
 
 } // anon namespace
 
@@ -1237,4 +1375,253 @@ TEST(NatronUtilityVolumeTest, TheVolumeDarkensItsSideOfTheCard)
     EXPECT_GT(right1, 0.9f * card.rightOf()) << "frame 1 right, card " << card.rightOf();
     EXPECT_GT(left2, 0.9f * card.leftOf()) << "frame 2 left, card " << card.leftOf();
     EXPECT_LT(right2, 0.6f * card.rightOf()) << "frame 2 right, card " << card.rightOf();
+}
+
+TEST(NatronUtilityVolumeScene, AnUnauthoredVolumeInputTakesTheShaderFilesDefault)
+{
+    ASSERT_FALSE(USDVolumeMaterial::getShaderPath().empty());
+
+    VolumeLookScene scene;
+
+    scene.readers = false;
+
+    const std::shared_ptr<const UtilityMaterialDesc> material = syncedLook(scene);
+
+    ASSERT_TRUE(material != nullptr);
+    ASSERT_TRUE(material->volume.has_value());
+    EXPECT_FLOAT_EQ(1.f, material->volume->density);
+    EXPECT_EQ(GfVec3f(0.5f), material->volume->color);
+    EXPECT_FLOAT_EQ(0.f, material->volume->emissionStrength);
+    EXPECT_EQ(GfVec3f(1.f), material->volume->emissionColor);
+    EXPECT_TRUE(material->volume->densityField.IsEmpty());
+    EXPECT_TRUE(material->volume->emissionField.IsEmpty());
+}
+
+TEST(NatronUtilityVolumeScene, TheVolumeMaterialGivesItsInputsAndTheFieldsItsReadersRead)
+{
+    VolumeLookScene scene;
+
+    scene.inputs = "                float inputs:density = 2.5\n"
+                   "                color3f inputs:color = (0.25, 0.5, 0.75)\n"
+                   "                float inputs:emissionStrength = 3\n"
+                   "                color3f inputs:emissionColor = (1, 0.5, 0)\n";
+
+    const std::shared_ptr<const UtilityMaterialDesc> material = syncedLook(scene);
+
+    ASSERT_TRUE(material != nullptr);
+    ASSERT_TRUE(material->volume.has_value());
+
+    const UtilityVolumeMaterialDesc& volume = *material->volume;
+
+    EXPECT_FLOAT_EQ(2.5f, volume.density);
+    EXPECT_EQ(GfVec3f(0.25f, 0.5f, 0.75f), volume.color);
+    EXPECT_FLOAT_EQ(3.f, volume.emissionStrength);
+    EXPECT_EQ(GfVec3f(1.f, 0.5f, 0.f), volume.emissionColor);
+    EXPECT_EQ(TfToken("density"), volume.densityField);
+    EXPECT_EQ(TfToken("density"), volume.emissionField);
+    EXPECT_TRUE(volume.reads(TfToken("density")));
+    EXPECT_FALSE(volume.reads(TfToken("velocity")));
+}
+
+TEST(NatronUtilityVolumeScene, AnEmissionFieldIsReadOnlyWhenItCanGlow)
+{
+    UtilityVolumeMaterialDesc material;
+
+    material.densityField = TfToken("density");
+    material.emissionField = TfToken("flame");
+    EXPECT_FALSE(material.emits());
+    EXPECT_FALSE(material.reads(TfToken("flame")));
+    material.emissionStrength = 1.f;
+    EXPECT_TRUE(material.emits());
+    EXPECT_TRUE(material.reads(TfToken("flame")));
+    material.emissionColor = GfVec3f(0.f);
+    EXPECT_FALSE(material.reads(TfToken("flame")));
+    EXPECT_TRUE(material.reads(TfToken("density")));
+}
+
+TEST(NatronUtilityVolumeScene, AnUnboundVolumeGetsTheViewersDefaultMaterial)
+{
+    const USDVolumeMaterial::RampColor fire = USDVolumeMaterial::getFireRampColor(1.);
+    const UtilityVolumeFieldInfo density { TfToken("density"), TfToken("float") };
+    const UtilityVolumeFieldInfo velocity { TfToken("velocity"), TfToken("float3") };
+    const UtilityVolumeFieldInfo flame { TfToken("flame"), TfToken() };
+
+    const UtilityVolumeMaterialDesc smoke = utilityVolumeDefaultMaterial({ density, velocity });
+
+    EXPECT_FLOAT_EQ(1.f, smoke.density);
+    EXPECT_EQ(GfVec3f(0.8f), smoke.color);
+    EXPECT_FALSE(smoke.emits());
+    EXPECT_EQ(TfToken("density"), smoke.densityField);
+    EXPECT_FALSE(smoke.reads(TfToken("velocity")));
+
+    const UtilityVolumeMaterialDesc fireAndSmoke = utilityVolumeDefaultMaterial({ density, flame });
+
+    EXPECT_FLOAT_EQ(1.f, fireAndSmoke.density);
+    EXPECT_EQ(TfToken("density"), fireAndSmoke.densityField);
+    EXPECT_EQ(TfToken("flame"), fireAndSmoke.emissionField);
+    EXPECT_FLOAT_EQ(1.f, fireAndSmoke.emissionStrength);
+    EXPECT_EQ(GfVec3f(fire[0], fire[1], fire[2]), fireAndSmoke.emissionColor);
+
+    const UtilityVolumeMaterialDesc fireOnly = utilityVolumeDefaultMaterial({ flame });
+
+    EXPECT_FLOAT_EQ(0.f, fireOnly.density);
+    EXPECT_TRUE(fireOnly.densityField.IsEmpty());
+    EXPECT_EQ(TfToken("flame"), fireOnly.emissionField);
+    EXPECT_TRUE(fireOnly.emits());
+}
+
+TEST(NatronUtilityVolumeTest, AnEmissionGridGlowsWhereTheDensityIsZero)
+{
+    const double halfSize = 0.5;
+    const UtilityVolumeSource box = boxSource(static_cast<float>(halfSize), 0.f);
+    std::vector<UtilityVolumeSource> sources { box };
+
+    sources[0].shading.emission[0] = 1.f;
+
+    MarchRays rays;
+
+    rays.add(GfVec3f(0.f, 0.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+    rays.add(GfVec3f(0.f, 2.f, -5.f), GfVec3f(0.f, 0.f, 1.f));
+
+    const Marched out = march(sources, rays);
+
+    ASSERT_TRUE(out.finished);
+    // Radiance per unit length over the box's depth of 1, with nothing to absorb it.
+    EXPECT_NEAR(1.f, out.color[0], 1e-4f);
+    EXPECT_EQ(0.f, out.color[3]);
+    EXPECT_EQ(1.f, out.transmittance[0]);
+    EXPECT_EQ(0.f, out.color[4]);
+}
+
+TEST(NatronUtilityVolumeTest, DoublingTheMaterialDensitySquaresTheTransmittance)
+{
+    VolumeLookScene once;
+
+    once.inputs = "                float inputs:density = 1\n";
+
+    VolumeLookScene twice = once;
+
+    twice.inputs = "                float inputs:density = 2\n";
+
+    const GfVec4f a = renderedCentre(once);
+    const GfVec4f b = renderedCentre(twice);
+
+    ASSERT_GT(a[3], 0.2f);
+    ASSERT_LT(a[3], 0.99f);
+    EXPECT_NEAR((1.f - a[3]) * (1.f - a[3]), 1.f - b[3], 2e-3f) << "alpha " << a[3] << " then " << b[3];
+    // Unlit, the volume scatters nothing and emits nothing.
+    EXPECT_LT(std::max({ a[0], a[1], a[2], b[0], b[1], b[2] }), 1e-6f);
+}
+
+TEST(NatronUtilityVolumeTest, TheMaterialColourChangesTheScatteredColourOnly)
+{
+    VolumeLookScene grey;
+
+    grey.lit = true;
+    grey.inputs = "                color3f inputs:color = (0.8, 0.8, 0.8)\n";
+
+    VolumeLookScene tinted = grey;
+
+    tinted.inputs = "                color3f inputs:color = (0.8, 0.2, 0.4)\n";
+
+    const GfVec4f a = renderedCentre(grey);
+    const GfVec4f b = renderedCentre(tinted);
+
+    ASSERT_GT(a[0], 0.01f);
+    EXPECT_NEAR(a[3], b[3], 1e-5f);
+    EXPECT_NEAR(a[0], b[0], 1e-3f * a[0]);
+    EXPECT_NEAR(0.25f * a[1], b[1], 1e-3f * a[1]);
+    EXPECT_NEAR(0.5f * a[2], b[2], 1e-3f * a[2]);
+}
+
+TEST(NatronUtilityVolumeTest, EmissionLightsAnUnlitScene)
+{
+    VolumeLookScene dark;
+
+    dark.inputs = "                float inputs:emissionStrength = 0\n"
+                  "                color3f inputs:emissionColor = (1, 0.5, 0.25)\n";
+
+    VolumeLookScene glowing;
+
+    glowing.inputs = "                float inputs:emissionStrength = 1\n"
+                     "                color3f inputs:emissionColor = (1, 0.5, 0.25)\n";
+
+    const GfVec4f a = renderedCentre(dark);
+    const GfVec4f b = renderedCentre(glowing);
+
+    EXPECT_LT(std::max({ a[0], a[1], a[2] }), 1e-6f);
+    ASSERT_GT(b[0], 0.05f);
+    EXPECT_NEAR(0.5f * b[0], b[1], 1e-4f);
+    EXPECT_NEAR(0.25f * b[0], b[2], 1e-4f);
+    EXPECT_NEAR(a[3], b[3], 1e-5f);
+}
+
+TEST(NatronUtilityVolumeTest, AnUnboundVolumeMatchesOneBoundToTheDefaultValues)
+{
+    VolumeLookScene unbound;
+
+    unbound.bound = false;
+    unbound.backdrop = true;
+    unbound.lit = true;
+
+    VolumeLookScene bound = unbound;
+
+    bound.bound = true;
+    bound.inputs = "                float inputs:density = 1\n"
+                   "                color3f inputs:color = (0.8, 0.8, 0.8)\n"
+                   "                float inputs:emissionStrength = 0\n";
+
+    CameraRender a(volumeLookOverrides(unbound));
+    CameraRender b(volumeLookOverrides(bound));
+
+    a.render(1.);
+    b.render(1.);
+
+    const std::vector<GfVec4f> left = a.pixels();
+    const std::vector<GfVec4f> right = b.pixels();
+
+    ASSERT_EQ(left.size(), right.size());
+    ASSERT_FALSE(left.empty());
+    EXPECT_GT(left[kCamMiddleY * kCamSize + kCamLeftX][3], 0.2f);
+
+    float worst = 0.f;
+
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        for (int c = 0; c < 4; ++c) {
+            worst = std::max(worst, std::abs(left[i][c] - right[i][c]));
+        }
+    }
+    EXPECT_LT(worst, 1e-5f);
+}
+
+TEST(NatronUtilityVolumeTest, AnUnboundVolumeWithOnlyAFlameFieldGlowsInTheFireColour)
+{
+    const USDVolumeMaterial::RampColor fire = USDVolumeMaterial::getFireRampColor(1.);
+    CameraRender render(std::string("over \"World\" {\n"
+                                    "    over \"Backdrop\" (\n"
+                                    "        active = false\n"
+                                    "    ) {\n"
+                                    "    }\n"
+                                    "    over \"Smoke\" (\n"
+                                    "        active = false\n"
+                                    "    ) {\n"
+                                    "    }\n"
+                                    "    def Volume \"Fire\" {\n"
+                                    "        rel field:flame = </World/Fire/flame>\n"
+                                    "        def OpenVDBAsset \"flame\" {\n"
+                                    "            asset filePath = @")
+                        + kSphereFrame1 + "@\n"
+                                          "            token fieldName = \"density\"\n"
+                                          "        }\n"
+                                          "    }\n"
+                                          "}\n");
+
+    render.render(1.);
+
+    const GfVec4f centre = render.pixel(kCamLeftX, kCamMiddleY);
+
+    ASSERT_GT(centre[0], 0.05f);
+    EXPECT_LT(centre[3], 1e-6f);
+    EXPECT_NEAR(centre[0] * fire[1] / fire[0], centre[1], 1e-3f * centre[0]);
+    EXPECT_NEAR(centre[0] * fire[2] / fire[0], centre[2], 1e-3f * centre[0]);
 }

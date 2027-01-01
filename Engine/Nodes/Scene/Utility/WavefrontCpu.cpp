@@ -35,6 +35,7 @@
 
 #include "Engine/Nodes/Scene/Utility/EmbreeTracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
+#include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/PoolParallelFor.h"
 
@@ -811,12 +812,43 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
     return !stop.load();
 }
 
+namespace {
+// The material the volume is drawn with: the natronVolume one bound to it, else the one the viewer binds it to.
+UtilityVolumeMaterialDesc
+volumeMaterialOf(const UtilityScene::Snapshot& snapshot,
+                 const UtilityScene::Volume& volume)
+{
+    if (!volume.materialId.IsEmpty()) {
+        const auto material = snapshot.materials.find(volume.materialId);
+
+        if ((material != snapshot.materials.end()) && material->second && material->second->volume) {
+            return *material->second->volume;
+        }
+    }
+
+    std::vector<UtilityVolumeFieldInfo> fields;
+
+    fields.reserve(volume.fields.size());
+    for (const UtilityScene::VolumeField& binding : volume.fields) {
+        UtilityVolumeFieldInfo info;
+        const auto field = snapshot.fields.find(binding.fieldId);
+
+        info.name = binding.name;
+        if (field != snapshot.fields.end()) {
+            info.dataType = field->second.fieldDataType;
+        }
+        fields.push_back(info);
+    }
+
+    return utilityVolumeDefaultMaterial(fields);
+}
+} // anon namespace
+
 bool
 WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
                             const std::atomic<bool>& stop)
 {
     const utilityProfile::Scope timed(utilityProfile::Stage::VolumeGrids);
-    static const TfToken density("density");
 
     _volumeSources.clear();
     _volumeLights.clear();
@@ -829,8 +861,11 @@ WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
     // A pass after the first reads nothing new, and the pool asks the files on disk only when the scene changed.
     if (!_volumeGridsRead || _volumeGridsVersion != snapshot.version) {
         _volumeGridsRead = false;
-        if (!snapshot.volumeGrids->prepare(snapshot, 0, &stop, &_volumeGrids,
-                                           [](const UtilityScene::Volume&, const TfToken& binding) { return binding == density; })) {
+        const UtilityVolumeGridPool::BindingFilter read = [&snapshot](const UtilityScene::Volume& volume, const TfToken& binding) {
+            return !volume.fog.present && volumeMaterialOf(snapshot, volume).reads(binding);
+        };
+
+        if (!snapshot.volumeGrids->prepare(snapshot, 0, &stop, &_volumeGrids, read)) {
             return false;
         }
         _volumeGridsRead = true;
@@ -866,10 +901,25 @@ WavefrontCpu::updateVolumes(const UtilityScene::Snapshot& snapshot,
             continue;
         }
 
-        const UtilityVolumeGridConstPtr grid = grids->second->find(density);
+        const UtilityVolumeMaterialDesc material = volumeMaterialOf(snapshot, volume->second);
+        const UtilityVolumeGridConstPtr density = material.densityField.IsEmpty() ? UtilityVolumeGridConstPtr() : grids->second->find(material.densityField);
+        const UtilityVolumeGridConstPtr emission = material.emits() ? grids->second->find(material.emissionField) : UtilityVolumeGridConstPtr();
         UtilityVolumeSource source;
 
-        if (!grid || !utilityVolumeGridSource(grid->nano, instance.transform.data(), &source)) {
+        source.shading.density = std::max(0.f, material.density);
+        for (int c = 0; c < 3; ++c) {
+            source.shading.albedo[c] = std::max(0.f, material.color[c]);
+            source.shading.emission[c] = emission ? material.emissionStrength * std::max(0.f, material.emissionColor[c]) : 0.f;
+        }
+        if (density) {
+            if (!utilityVolumeGridSource(density->nano, instance.transform.data(), &source)) {
+                continue;
+            }
+            // Without its grid the emission would be read as a constant over the whole volume.
+            if (emission && !utilityVolumeAddEmissionGrid(emission->nano, instance.transform.data(), &source)) {
+                std::fill(std::begin(source.shading.emission), std::end(source.shading.emission), 0.f);
+            }
+        } else if (!emission || !utilityVolumeEmissionSource(emission->nano, instance.transform.data(), &source)) {
             continue;
         }
 

@@ -37,6 +37,7 @@
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/tf/token.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/sceneIndex.h>
@@ -97,6 +98,50 @@ struct UtilityProjection {
     // Into UtilityMaterialDesc::textureRefs, -1 without a plate.
     int plate = -1;
 };
+
+/**
+ * @brief What a volume is drawn with: the density, colour and emission inputs of natronVolume.glslfx,
+ * the volume shader USDVolumeMaterial gives Storm. The volume's extinction is its density field x
+ * density, it scatters color, and it emits emissionStrength x its emission field x emissionColor
+ * per unit length.
+ **/
+struct UtilityVolumeMaterialDesc {
+    float density = 1.f;
+    PXR_NS::GfVec3f color = PXR_NS::GfVec3f(0.5f);
+    float emissionStrength = 0.f;
+    PXR_NS::GfVec3f emissionColor = PXR_NS::GfVec3f(1.f);
+    // The names of the volume's field:<name> bindings the density and emission are read from; empty
+    // for none, which natronVolume.glslfx reads as 0.
+    PXR_NS::TfToken densityField;
+    PXR_NS::TfToken emissionField;
+
+    // Whether any emission can come out: an emission field, a strength above 0 and a colour that is not black.
+    bool emits() const;
+    // Whether drawing the volume reads its binding of that name.
+    bool reads(const PXR_NS::TfToken& binding) const;
+};
+
+// A volume field as StormVolumeDefaultMaterial chooses among them.
+struct UtilityVolumeFieldInfo {
+    PXR_NS::TfToken name;
+    // The field's fieldDataType, empty where it is not authored.
+    PXR_NS::TfToken dataType;
+};
+
+/**
+ * @brief The values of the natronVolume.glslfx shader at the network's volume terminal, the file's own
+ * defaults where an input is not authored, and the field names the field readers connected to its
+ * densityField and emissionField inputs read. Empty when the terminal is not that shader.
+ **/
+std::optional<UtilityVolumeMaterialDesc> utilityVolumeMaterialFromNetwork(const PXR_NS::HdMaterialNetwork2& network);
+
+/**
+ * @brief What a volume with no natronVolume material is drawn with, the material StormVolumeDefaultMaterial
+ * binds it to in the viewer: a 0.8 grey of density 1 reading the field chooseField() takes, and when
+ * chooseEmissionField() finds one, emission of strength 1 from it in the fire ramp's last colour. With an
+ * emission field and no density field, it only glows, at density 0.
+ **/
+UtilityVolumeMaterialDesc utilityVolumeDefaultMaterial(const std::vector<UtilityVolumeFieldInfo>& fields);
 
 /**
  * @brief A material as the utility renderer shades it: the UsdPreviewSurface subset as constants and
@@ -161,6 +206,8 @@ struct UtilityMaterialDesc {
     // volume. It comes from the glslfx render context before the universal one, as Storm picks, while
     // the surface fields above come from the universal context alone.
     PXR_NS::HdMaterialNetwork2 volumeNetwork;
+    // volumeNetwork read; empty when it is not natronVolume.glslfx's.
+    std::optional<UtilityVolumeMaterialDesc> volume;
 
     // What geometry without a material shades as: displayColor and displayOpacity through the
     // UsdPreviewSurface defaults.

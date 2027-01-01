@@ -41,8 +41,10 @@ NATRON_NAMESPACE_ENTER
 
 class NanoVdbGrid;
 
-// What a volume's material gives the march: the factor on its density field, the colour it scatters and the
-// radiance it emits.
+/**
+ * @brief What a volume's material gives the march: the factor on its density field, the colour it scatters and
+ * the radiance it emits per unit of world length, multiplied by the emission field where the source has one.
+ **/
 struct UtilityVolumeShading {
     float density = 1.f;
     float albedo[3] = { 0.8f, 0.8f, 0.8f };
@@ -59,6 +61,10 @@ struct UtilityVolumeSource {
     // A float grid; null for a box of uniformDensity.
     std::shared_ptr<const NanoVdbGrid> grid;
     float uniformDensity = 0.f;
+    // A float grid the emission is multiplied by, null for none, and the rows of the affine map from local space
+    // to its index space.
+    std::shared_ptr<const NanoVdbGrid> emissionGrid;
+    double localToEmission[3][4] = { { 1., 0., 0., 0. }, { 0., 1., 0., 0. }, { 0., 0., 1., 0. } };
     // What the march clips each ray to, in local space.
     float boundsMin[3] = { 0.f, 0.f, 0.f };
     float boundsMax[3] = { 0.f, 0.f, 0.f };
@@ -76,6 +82,23 @@ struct UtilityVolumeSource {
 bool utilityVolumeGridSource(const std::shared_ptr<const NanoVdbGrid>& grid,
                              const double localToWorld[16],
                              UtilityVolumeSource* source);
+
+/**
+ * @brief Adds grid, placed as utilityVolumeGridSource() places a grid, as the emission field of source, whose
+ * bounds grow to hold its active voxels. Returns false, leaving source alone, where utilityVolumeGridSource()
+ * would.
+ **/
+bool utilityVolumeAddEmissionGrid(const std::shared_ptr<const NanoVdbGrid>& grid,
+                                  const double localToWorld[16],
+                                  UtilityVolumeSource* source);
+
+/**
+ * @brief The source for a volume with an emission field and no density: it glows by grid, placed as
+ * utilityVolumeGridSource() places a grid, and lets everything through. Returns false where that would.
+ **/
+bool utilityVolumeEmissionSource(const std::shared_ptr<const NanoVdbGrid>& grid,
+                                 const double localToWorld[16],
+                                 UtilityVolumeSource* source);
 
 /**
  * @brief The source for a box from boxMin to boxMax of one density in its own space, placed as
@@ -132,7 +155,7 @@ struct UtilityVolumeMarchStats {
 
 /**
  * @brief Marches rays through sources with single scattering from each non-dome light, isotropic, and the
- * sources' emission. For each ray i from first, writes to color[4 * i] the volume's premultiplied colour with
+ * sources' emission, which shows where the density is 0 too. For each ray i from first, writes to color[4 * i] the volume's premultiplied colour with
  * alpha 1 - T, and to transmittance[i] T, what of the surface behind shows through. The stop flag is polled
  * between rays, every few hundred steps and at each batch of shadow rays; returns false when it ended the march.
  * MT-safe for distinct outputs.

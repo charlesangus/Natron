@@ -525,6 +525,12 @@ struct Cursor {
     std::optional<FloatAccessor> accessor;
     double origin[3] = { 0., 0., 0. };
     double direction[3] = { 0., 0., 0. };
+    const FloatGrid* emissionGrid = nullptr;
+    std::optional<FloatAccessor> emissionAccessor;
+    // The ray in the emission grid's index space, along the same t.
+    double emissionOrigin[3] = { 0., 0., 0. };
+    double emissionDirection[3] = { 0., 0., 0. };
+    bool emits = false;
     double t0 = 0.;
     double t1 = 0.;
     double dt = 0.;
@@ -567,15 +573,16 @@ trilinear(const FloatAccessor& accessor,
 
 /**
  * @brief When p sits in a tile of the grid's tree whose value is not above 0, away enough from its faces that
- * every voxel trilinear() reads there is the tile's, the t at which the ray leaves that part of the tile.
- * Nothing needs sampling before it.
+ * every voxel trilinear() reads there is the tile's, the t at which the ray origin + t direction, in the grid's
+ * index space, leaves that part of the tile. Nothing needs sampling before it.
  **/
 std::optional<double>
-emptyUntil(const Cursor& cursor,
+emptyUntil(const FloatAccessor& accessor,
+           const double origin[3],
+           const double direction[3],
            const double p[3])
 {
     const nanovdb::Coord ijk(static_cast<int>(std::floor(p[0])), static_cast<int>(std::floor(p[1])), static_cast<int>(std::floor(p[2])));
-    const FloatAccessor& accessor = *cursor.accessor;
 
     if (accessor.probeLeaf(ijk) || accessor.getValue(ijk) > 0.f) {
         return std::nullopt;
@@ -591,19 +598,19 @@ emptyUntil(const Cursor& cursor,
     float hi[3];
 
     for (int axis = 0; axis < 3; ++axis) {
-        const int origin = ijk[axis] & ~(dim - 1);
+        const int tileOrigin = ijk[axis] & ~(dim - 1);
 
-        if (ijk[axis] > origin + dim - 2) {
+        if (ijk[axis] > tileOrigin + dim - 2) {
             return std::nullopt;
         }
-        lo[axis] = static_cast<float>(origin);
-        hi[axis] = static_cast<float>(origin + dim - 1);
+        lo[axis] = static_cast<float>(tileOrigin);
+        hi[axis] = static_cast<float>(tileOrigin + dim - 1);
     }
 
     double enter = 0.;
     double leave = 0.;
 
-    if (!clipToBox(cursor.origin, cursor.direction, lo, hi, -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(), &enter, &leave)) {
+    if (!clipToBox(origin, direction, lo, hi, -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(), &enter, &leave)) {
         return std::nullopt;
     }
 
@@ -691,6 +698,64 @@ private:
     std::vector<float> _contributions;
 };
 
+// The inverse of the affine map whose rows are m; false when it is singular.
+bool
+invertAffine(const double m[3][4],
+             double out[3][4])
+{
+    const double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+
+    if (!(std::abs(det) > 0.) || !std::isfinite(det)) {
+        return false;
+    }
+
+    const double inverse[3][3] = {
+        { (m[1][1] * m[2][2] - m[1][2] * m[2][1]) / det, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / det, (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det },
+        { (m[1][2] * m[2][0] - m[1][0] * m[2][2]) / det, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det, (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / det },
+        { (m[1][0] * m[2][1] - m[1][1] * m[2][0]) / det, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det },
+    };
+
+    for (int r = 0; r < 3; ++r) {
+        out[r][3] = 0.;
+        for (int c = 0; c < 3; ++c) {
+            out[r][c] = inverse[r][c];
+            out[r][3] -= inverse[r][c] * m[c][3];
+        }
+    }
+
+    return true;
+}
+
+// The affine map a after b.
+void
+composeAffine(const double a[3][4],
+              const double b[3][4],
+              double out[3][4])
+{
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            double sum = (c == 3) ? a[r][3] : 0.;
+
+            for (int j = 0; j < 3; ++j) {
+                sum += a[r][j] * b[j][c];
+            }
+            out[r][c] = sum;
+        }
+    }
+}
+
+void
+applyAffine(const double m[3][4],
+            const double p[3],
+            double w,
+            double out[3])
+{
+    for (int r = 0; r < 3; ++r) {
+        out[r] = m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3] * w;
+    }
+}
+
 // Each step of each source draws its own light samples.
 std::uint32_t
 stepSeed(std::uint32_t seed,
@@ -748,6 +813,65 @@ utilityVolumeGridSource(const std::shared_ptr<const NanoVdbGrid>& grid,
     made.stepUnit = 1.f;
     made.shading = source->shading;
     made.lit = source->lit;
+    *source = made;
+
+    return true;
+}
+
+bool
+utilityVolumeAddEmissionGrid(const std::shared_ptr<const NanoVdbGrid>& grid,
+                             const double localToWorld[16],
+                             UtilityVolumeSource* source)
+{
+    UtilityVolumeSource placed;
+    double localToWorldRows[3][4];
+
+    if (!source || !utilityVolumeGridSource(grid, localToWorld, &placed) || !invertAffine(source->worldToLocal, localToWorldRows)) {
+        return false;
+    }
+
+    double localToEmission[3][4];
+    double emissionToLocal[3][4];
+
+    composeAffine(placed.worldToLocal, localToWorldRows, localToEmission);
+    if (!invertAffine(localToEmission, emissionToLocal)) {
+        return false;
+    }
+    for (int corner = 0; corner < 8; ++corner) {
+        const double index[3] = { (corner & 1) ? placed.boundsMax[0] : placed.boundsMin[0], (corner & 2) ? placed.boundsMax[1] : placed.boundsMin[1],
+                                  (corner & 4) ? placed.boundsMax[2] : placed.boundsMin[2] };
+        double local[3];
+
+        applyAffine(emissionToLocal, index, 1., local);
+        for (int axis = 0; axis < 3; ++axis) {
+            source->boundsMin[axis] = std::min(source->boundsMin[axis], static_cast<float>(std::floor(local[axis])));
+            source->boundsMax[axis] = std::max(source->boundsMax[axis], static_cast<float>(std::ceil(local[axis])));
+        }
+    }
+    std::copy(&localToEmission[0][0], &localToEmission[0][0] + 12, &source->localToEmission[0][0]);
+    source->emissionGrid = grid;
+
+    return true;
+}
+
+bool
+utilityVolumeEmissionSource(const std::shared_ptr<const NanoVdbGrid>& grid,
+                            const double localToWorld[16],
+                            UtilityVolumeSource* source)
+{
+    UtilityVolumeSource made;
+
+    if (!source) {
+        return false;
+    }
+    made.shading = source->shading;
+    made.lit = source->lit;
+    if (!utilityVolumeGridSource(grid, localToWorld, &made)) {
+        return false;
+    }
+    made.emissionGrid = made.grid;
+    made.grid.reset();
+    made.uniformDensity = 0.f;
     *source = made;
 
     return true;
@@ -860,6 +984,22 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                 }
                 cursor.accessor.emplace(cursor.grid->getAccessor());
             }
+            cursor.emits = source.shading.emission[0] > 0.f || source.shading.emission[1] > 0.f || source.shading.emission[2] > 0.f;
+            if (source.emissionGrid && cursor.emits) {
+                cursor.emissionGrid = floatGridOf(*source.emissionGrid);
+                if (cursor.emissionGrid) {
+                    cursor.emissionAccessor.emplace(cursor.emissionGrid->getAccessor());
+                    applyAffine(source.localToEmission, cursor.origin, 1., cursor.emissionOrigin);
+                    applyAffine(source.localToEmission, cursor.direction, 0., cursor.emissionDirection);
+                } else {
+                    cursor.emits = false;
+                }
+            } else if (source.emissionGrid) {
+                cursor.emits = false;
+            }
+            if (!cursor.grid && !(source.uniformDensity > 0.f) && !cursor.emits) {
+                continue;
+            }
             cursors.push_back(std::move(cursor));
         }
 
@@ -891,16 +1031,36 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             }
 
             const double p[3] = { cursor.origin[0] + t * cursor.direction[0], cursor.origin[1] + t * cursor.direction[1], cursor.origin[2] + t * cursor.direction[2] };
+            double pe[3] = { 0., 0., 0. };
             float density = cursor.source->uniformDensity;
 
-            if (cursor.grid) {
-                if (const std::optional<double> leave = emptyUntil(cursor, p)) {
+            if (cursor.emissionGrid) {
+                applyAffine(cursor.source->localToEmission, p, 1., pe);
+            }
+            if (cursor.grid || cursor.emissionGrid) {
+                std::optional<double> leave;
+
+                if (cursor.grid) {
+                    leave = emptyUntil(*cursor.accessor, cursor.origin, cursor.direction, p);
+                } else if (!(density > 0.f)) {
+                    leave = std::numeric_limits<double>::infinity();
+                }
+                if (leave && cursor.emissionGrid) {
+                    const std::optional<double> dark = emptyUntil(*cursor.emissionAccessor, cursor.emissionOrigin, cursor.emissionDirection, pe);
+
+                    leave = dark ? std::optional<double>(std::min(*leave, *dark)) : std::nullopt;
+                } else if (leave && cursor.emits) {
+                    leave.reset();
+                }
+                if (leave) {
                     const double skipTo = std::ceil((*leave - cursor.t0) / cursor.dt - jitter);
 
                     cursor.k = std::max(cursor.k + 1, skipTo > 0. ? static_cast<std::uint64_t>(skipTo) : 0u);
                     continue;
                 }
-                density = trilinear(*cursor.accessor, p);
+                if (cursor.grid) {
+                    density = trilinear(*cursor.accessor, p);
+                }
             }
 
             // Each sample stands for the stretch halfway to its neighbours, the first one from where the ray enters
@@ -912,18 +1072,24 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             ++cursor.k;
 
             const UtilityVolumeShading& shading = cursor.source->shading;
-            const float sigma = std::max(0.f, density) * shading.density;
-            const float tau = static_cast<float>(sigma * (to - from) * worldLength);
+            const float sigma = std::max(0.f, density) * std::max(0.f, shading.density);
+            const float length = static_cast<float>((to - from) * worldLength);
+            const float tau = sigma * length;
 
+            if (cursor.emits) {
+                const float field = cursor.emissionGrid ? std::max(0.f, trilinear(*cursor.emissionAccessor, pe)) : 1.f;
+                // The transmittance integrated over the stretch, as the emission is radiance per unit length.
+                const float through = T * length * ((tau > 1e-4f) ? (1.f - std::exp(-tau)) / tau : 1.f - 0.5f * tau);
+
+                for (int c = 0; c < 3; ++c) {
+                    out[c] += through * field * shading.emission[c];
+                }
+            }
             if (!(tau > 0.f)) {
                 continue;
             }
 
             const float segment = T * (1.f - std::exp(-tau));
-
-            for (int c = 0; c < 3; ++c) {
-                out[c] += segment * shading.emission[c];
-            }
 
             const Vec3 scatter = Vec3(shading.albedo) * (segment * inverseFourPi);
 

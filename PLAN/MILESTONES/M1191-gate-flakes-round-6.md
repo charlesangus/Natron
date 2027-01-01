@@ -44,7 +44,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - approach: the hang is always parameter 15. Find the non-terminating loop or missing barrier for that edge policy/mode and fix it. If it is a lavapipe-only pitfall (see memory lavapipe-kernel-pitfalls), reshape the kernel to avoid it rather than skipping the case.
   - verify: 50 repeats of the suite under lavapipe with no HANG line; the debug leg passes first try.
   - size: M
-- [ ] M1191.P1.T5 — Make LiveSessionPersonalViewerTest.ADuplicateOwnerPicksTheFirst quiesce reliably
+- [x] M1191.P1.T5 — Make LiveSessionPersonalViewerTest.ADuplicateOwnerPicksTheFirst quiesce reliably
   - files: `Tests/LiveSessionPersonalViewer_Test.cpp` (~1042, `quiesce()`), the session code it waits on
   - approach: find what `quiesce()` waits on and why it sometimes exceeds 125 s under debug load; fix the wait condition or the work, not the bound.
   - verify: 100 repeats with parallel load and no FAILED iteration.
@@ -71,3 +71,4 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - 2026-12-31 — Overlap at claim (natron-executor-4): T2 waits on M1181 - Debug Test Time Budget (natron-executor-8, doing), which also edits `Tests/SuiteProperties.cmake` and owns debug-leg timeouts and may absorb T2. T8 waits on M810 - MoonRay Startup Stall Bound and M972 - Denoised MoonRay Grain And Cycles Dark Arc (both natron-executor-8, doing), which edit `Tests/Scene/USDRenderMoonRay_Test.cpp`. T3-T7 go first.
 - 2026-12-31 — T3 root cause: `OverlayMapFetch.cpp` `runJob` kept a function-scope copy of the loaded result past `idle.notify_all()`, so `waitForFetches` could return while the worker still owned it. The worker now resets its copies before releasing the slot (code 76286aea23). Repeat verify rides the milestone gate.
 - 2026-12-31 — T4 root cause: not a kernel hang. lavapipe compiles the CardProject25D pipeline inside the first submit and takes more than 60 s on the debug runner; the thread dump shows LLVM register allocation under `llvmpipe_launch_grid`, and the passing retry took 57.9 s. `cardproject.slang` inlined `cardCoord` five times for the Jacobian taps; it now has one call site in a runtime-trip loop (code 2708d52ee3). If the compile is still near 60 s, de-duplicate `lensMap` the same way.
+- 2026-12-31 — T5 root cause: a lost wake-up in the live-session read loops (`SessionClient.cpp`, `SessionHost.cpp`). Handling a message can run the event loop (the project load on join), and Qt doesn't re-emit `readyRead` while its slot runs, so bytes arriving mid-load sat unread. In `ADuplicateOwnerPicksTheFirst` no later traffic arrives to flush them. Both loops now continue while unread bytes remain (code 3a279b28e0). Gate adds 100 repeats of the case and the whole LiveSession group.

@@ -1,0 +1,58 @@
+{
+  "vendor": "Meyer",
+  "name": "primoplan-58mm-f1.9",
+  "mode": "optimise",
+  "targets": {
+    "efl": 58,
+    "fnum": 1.9,
+    "bfdMin": 32.5,
+    "gate": [
+      36,
+      24
+    ]
+  },
+  "seed": "archive:Olympus/Olympus Zuiko Auto-T 85mm F2",
+  "start": "tools/optics/reconstruct/seeds/starts/Meyer__primoplan-58mm-f1.9.zmx",
+  "seedCharacter": "Olympus Zuiko Auto-T 85mm F2 (US 4,063,802 Example 1), five lenses in four groups: two positive singlets and a negative singlet ahead of the stop and a cemented pair behind it; chosen for that layout, which the Primoplan shares.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ]
+  },
+  "check": {
+    "spotMax": 0.08,
+    "reason": "A fast vintage spherical design used wide open at F1.9: the residual spherical aberration and coma of its period are part of its look, so its spots may be larger than a modern lens's."
+  },
+  "maxEvaluations": 800,
+  "sources": [
+    "https://www.meyer-optik-goerlitz.com/en/lens-archive/primoplan-58-f1.9-archive",
+    "US 4,063,802 Example 1"
+  ],
+  "meta": {
+    "product": "Primoplan-style 58mm f/1.9",
+    "basis": "Primoplan 58mm f/1.9 focal length and f-number on a five-lens, four-group design (US 4,063,802 Example 1)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 43.3,
+    "frame": "36x24",
+    "notes": "Fitted to f 58 and 1:1.9 only: the DRP 428,825 prescription could not be read, so no lengths, diameters or glasses of the real lens are used. Back focus kept clear of an Exakta mirror: the M42 Helios-44 has about 37 mm, and the Exakta flange is 4.6 mm shorter. The starting design's glasses are kept."
+  }
+}

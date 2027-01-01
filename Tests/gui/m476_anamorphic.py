@@ -39,7 +39,11 @@ SQUEEZED_FORMAT = ("m476squeezed", 2.0, (640, 360))
 DESQUEEZED_FORMAT = ("m476desqueezed", 1.0, (1280, 360))
 ISOLATED_DIVISIONS = None
 ISOLATED_LIGHT_SIZE = 8.0
-ISOLATED_FOCUS_M = 2.0
+# The fixture's front cylinders are focused for 5 m and the lens focuses by moving the sensor, so its x and y
+# foci only coincide near 5 m. Focused there, a light at 0.8 m is clearly taller than wide and large enough
+# to measure; a far light is not.
+ISOLATED_FOCUS_M = 5.0
+ISOLATED_DEPTH_M = 0.8
 ISOLATED_MAX_SIZE = 200.0
 ISOLATED_WINDOW_HALF = 90
 DISC_AREA_MIN_FACTOR = 2.0
@@ -128,13 +132,13 @@ try:
         param(checker, "centerlineWidth").set(0.0)
         return checker
 
-    def make_plate(lights, w, h):
-        """The lights with a constant depth of DEPTH_M metres copied into their alpha."""
+    def make_plate(lights, w, h, depth=DEPTH_M):
+        """The lights with a constant depth in metres copied into their alpha."""
         ramp = create(PLUGIN_RAMP, 200, 150)
         param(ramp, "point0").set(w / 2.0, 0.0)
         param(ramp, "point1").set(w / 2.0, h)
-        param(ramp, "color0").set(DEPTH_M, DEPTH_M, DEPTH_M, DEPTH_M)
-        param(ramp, "color1").set(DEPTH_M, DEPTH_M, DEPTH_M, DEPTH_M)
+        param(ramp, "color0").set(depth, depth, depth, depth)
+        param(ramp, "color1").set(depth, depth, depth, depth)
         plate = create(PLUGIN_SHUFFLE_COPY, 100, 300)
         # ShuffleCopy's in2 reads input 0, its main input, and in1 reads input 1.
         connect(plate, 0, lights)
@@ -163,7 +167,7 @@ try:
             param(light, "softness").set(0.0)
             param(light, "color1").set(LIGHT_VALUE, LIGHT_VALUE, LIGHT_VALUE, 1.0)
             param(light, "color0").set(0.0, 0.0, 0.0, 1.0)
-            plate, plate_nodes = make_plate(light, w, h)
+            plate, plate_nodes = make_plate(light, w, h, ISOLATED_DEPTH_M)
             return plate, plate_nodes + [light]
         rows = line_checker(-200, 0, 4.0 * w, h / divisions[1], line_width)
         columns = line_checker(0, 0, w / divisions[0], 4.0 * h, line_width)

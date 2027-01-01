@@ -26,6 +26,8 @@ tools/optics/reconstruct/specs/spherical/LOMO/oks-tair-150mm-f2.8.json
 tools/optics/reconstruct/specs/spherical/LOMO/oks-tair-200mm-f2.8.json
 tools/optics/reconstruct/specs/spherical/LOMO/oks-tair-300mm-f3.5.json
 tools/optics/reconstruct/specs/spherical/LOMO/ro3-3m-50mm-f2.json
+tools/optics/reconstruct/specs/spherical/Meyer/kino-plasmat-100mm-f2.json
+tools/optics/reconstruct/specs/spherical/Meyer/primoplan-58mm-f1.9.json
 tools/optics/reconstruct/specs/spherical/Zeiss/standard-speed-24mm-t2.1.json
 tools/optics/reconstruct/specs/spherical/Zeiss/standard-speed-32mm-t2.1.json
 tools/optics/reconstruct/specs/spherical/Zeiss/standard-speed-50mm-t2.1.json

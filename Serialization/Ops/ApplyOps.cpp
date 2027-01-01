@@ -24,6 +24,7 @@
 #include <type_traits>
 
 #include "Serialization/Ops/OpsPrivate.h"
+#include "Serialization/ProjectReservedNames.h"
 
 NATRON_NAMESPACE_ENTER
 namespace Serialization {
@@ -414,10 +415,7 @@ namespace {
 
         OpResult applyProjectUserKnobs(const SetUserKnobsOp& op)
         {
-            std::set<std::string> taken;
-            for (const KnobSerialization& knob : _project->projectKnobs) {
-                taken.insert(knob.name);
-            }
+            std::set<std::string> taken = projectReservedNames();
             GroupKnobSerialization* current = findProjectVariablesGroup(_project);
             if (current) {
                 for (const GroupKnobChildSerialization& child : current->children) {
@@ -526,9 +524,21 @@ namespace {
                         return OpResult::invalid("a project variable is unnamed, not a user knob or named twice");
                     }
                 }
-                for (const KnobSerialization& knob : _project->projectKnobs) {
-                    if (names.count(knob.name)) {
-                        return OpResult::invalid("the project parameter " + knob.name + " has the name of a variable");
+                for (const std::string& name : names) {
+                    if (isProjectReservedName(name)) {
+                        return OpResult::invalid("the project parameter " + name + " has the name of a variable");
+                    }
+                }
+                std::set<std::string> userNames;
+                bool duplicate = false;
+                for (const GroupKnobSerialization& page : projectUserPagesWithoutVariablesGroup(_project->userPages)) {
+                    collectUserNames(page, &userNames, &duplicate);
+                }
+                userNames.insert("variables");
+                userNames.insert("projectVariables");
+                for (const std::string& name : names) {
+                    if (userNames.count(name)) {
+                        return OpResult::invalid("the project parameter " + name + " has the name of a variable");
                     }
                 }
                 GroupKnobSerialization* variables = getOrCreateProjectVariablesGroup(_project);

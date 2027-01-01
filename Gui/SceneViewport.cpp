@@ -3361,11 +3361,13 @@ struct SceneViewportRenderer::Implementation {
     /**
      * Needs stageMutex. Whether the stage was edited since the Storm engine was last sent its edits.
      * A notice of the geometry scene index then has the filters read, at the paths it names, the
-     * prims the stage's scene index still holds, which those edits may have expired.
+     * prims the stage's scene index still holds, which those edits may have expired. Never while
+     * another delegate renders: the editor has no scene index then, and the idle Storm engine
+     * would hold the stage edits until a switch back to Storm.
      **/
     bool hydraLagsStage() const
     {
-        return hydraStageKnown && sceneStage && ((sceneStage->getEditCount() != hydraEditCount) || (sceneStage->getLoadEditCount() != hydraLoadEditCount));
+        return hydraStageKnown && RenderDelegates::isStorm(rendererId) && sceneStage && ((sceneStage->getEditCount() != hydraEditCount) || (sceneStage->getLoadEditCount() != hydraLoadEditCount));
     }
 
     void forgetEngineInstance()

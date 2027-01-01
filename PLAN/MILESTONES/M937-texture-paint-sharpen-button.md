@@ -48,3 +48,5 @@ Found in the PR #671 review of M845 - GPU Clone And Smear Brushes (change-reques
 - 2026-12-30: m819 Sharpen pass run locally against the batch gate AppImage with PAINT_PERF_STROKES=20 (20/20 strokes, 0 failures; GPU-path check skipped, no paint device locally). At 40 strokes the local run hits the 300 s harness limit at about 1.3 s per stroke; latency stayed flat, so it is throughput, not a leak. Smear passed at 40.
 - 2026-12-30 (user): the Sharpen icon (focus) is wrong; use an angled triangle or similar.
 - 2026-12-30 (user): approved the hand-drawn angled-wedge icon `natron/sharpen.svg`, now used for both the tool menu and the roto panel item. Committed on the batch branch while gate2 ran on the previous commit; it is icon-only, so gate2 stands and the final PR CI builds it.
+
+- 2027-01-01 (user): F59 UAT — toolbar screenshot (Sharpen Tool under Blur) approved.

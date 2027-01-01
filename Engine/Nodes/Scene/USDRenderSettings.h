@@ -47,6 +47,7 @@
 #define PLUGINID_NATRON_USDRENDERSETTINGS "USDRenderSettings"
 
 #define kUSDRenderSettingsParamCamera "camera"
+#define kUSDRenderSettingsParamCameraAutoPicked "cameraAutoPicked"
 #define kUSDRenderSettingsParamConformPolicy "conformPolicy"
 #define kUSDRenderSettingsParamDataWindow "dataWindow"
 #define kUSDRenderSettingsParamDisableMotionBlur "disableMotionBlur"
@@ -131,12 +132,17 @@ public:
 
     /**
      * @brief Fills the camera menu from job, unless a later refresh superseded it or it is not
-     * done. Returns whether it did. Main thread.
+     * done, and evaluates the node when that moves the chosen camera
+     * (SceneNodeAuthoring::applyMenuChoices()). Returns whether it did. Main thread.
      **/
     bool applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job);
 
     // Adds to serialization, as Node::toSerialization() ends, the saved knobs this node has no knob for.
     void appendUnmatchedKnobs(Serialization::NodeSerialization* serialization) const;
+
+    // Adds to serialization the Camera knob when it was chosen rather than picked by the menu and
+    // is not saved already, so that a reload restores that camera by path.
+    void appendChosenCamera(Serialization::NodeSerialization* serialization) const;
 
     // The knobs of every renderer's settings; null before the knobs are made.
     const RenderSettingsKnobs* renderSettings() const
@@ -182,6 +188,9 @@ private:
     std::list<Serialization::KnobSerialization> _unmatchedKnobs;
     KnobStringWPtr _primPath;
     KnobChoiceWPtr _camera;
+    // Whether the Camera knob holds the menu's own pick rather than the user's: only that pick
+    // moves to the scene's first camera when the camera it names leaves the scene.
+    KnobBoolWPtr _cameraAutoPicked;
     KnobIntWPtr _formatSize;
     KnobDoubleWPtr _formatPar;
     KnobChoiceWPtr _conformPolicy;

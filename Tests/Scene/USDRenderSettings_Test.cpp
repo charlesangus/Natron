@@ -70,6 +70,7 @@
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/StormSettings.h"
@@ -79,9 +80,11 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/OutputSchedulerThread.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -1725,4 +1728,375 @@ TEST_F(USDRenderSettingsTest, WithAnActivePrimNamingNoInputCameraTheShutterOverr
         EXPECT_FALSE(bool(stage->GetPrimAtPath(SdfPath("/World/Missing")))) << path;
     }
     EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+// A camera added or replaced upstream reaches the settings node through its asynchronous camera
+// menu. Applying that menu settles the effective choice after the render the topology change
+// already asked for, so the apply has to ask for another.
+class USDRenderSettingsCameraTopologyTest
+    : public USDRenderSettingsTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        QObject::disconnect(_counter);
+        USDRenderSettingsTest::TearDown();
+    }
+
+    bool build()
+    {
+        NodePtr sphere = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSPHERE));
+        _merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+        if (!sphere || !_merge || !_merge->connectInput(sphere, 0)) {
+            ADD_FAILURE() << "could not build the scene";
+
+            return false;
+        }
+        _settings = settings(_merge);
+        _effect = _settings ? dynamic_cast<USDRenderSettings*>(_settings->getEffectInstance().get()) : nullptr;
+        _cameraKnob = knob<KnobChoice>(_settings, kUSDRenderSettingsParamCamera);
+        if (!_effect || !_cameraKnob || !RenderSettingsTestUtils::configure(_settings, "", 16, 16)) {
+            return false;
+        }
+        _render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        if (!_render || !_render->connectInput(_settings, 0)) {
+            ADD_FAILURE() << "could not build USDRender";
+
+            return false;
+        }
+        CreateNodeArgs viewerArgs(PLUGINID_NATRON_VIEWER, getApp()->getProject());
+        viewerArgs.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        _viewerNode = getApp()->createNode(viewerArgs);
+        ViewerInstance* viewer = _viewerNode ? _viewerNode->isEffectViewer() : nullptr;
+        if (!viewer || !_viewerNode->connectInput(_render, 0)) {
+            ADD_FAILURE() << "could not build the viewer";
+
+            return false;
+        }
+        const RenderEnginePtr engine = viewer->getRenderEngine();
+        if (!engine) {
+            ADD_FAILURE() << "the viewer has no render engine";
+
+            return false;
+        }
+        _counter = QObject::connect(engine.get(), &RenderEngine::currentFrameRenderRequestPosted, [this]() {
+            ++_requests;
+        });
+        QCoreApplication::processEvents();
+        applyMenu();
+
+        return true;
+    }
+
+    // The refresh the menu's owner queues after a topology change, run to its end on this thread.
+    void applyMenu()
+    {
+        const std::shared_ptr<SceneMenuJob> job = _effect->refreshCameraMenu();
+        job->wait();
+        EXPECT_TRUE(_effect->applyCameraMenu(job));
+    }
+
+    // A render as the viewer makes it, once one was asked for; false when the render failed.
+    bool render(std::string* error)
+    {
+        std::list<ImageLayerDesc> rgba;
+        rgba.push_back(ImageLayerDesc::getRGBAComponents());
+        std::vector<RenderedPlane> planes;
+        appPTR->clearAllCaches();
+        const bool ok = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, 16, 16), rgba, &planes, error, false);
+        QCoreApplication::processEvents();
+
+        return ok;
+    }
+
+    std::string message() const
+    {
+        QString text;
+        int type = 0;
+        _render->getPersistentMessage(&text, &type, false);
+
+        return text.toStdString();
+    }
+
+    bool namesNoCamera() const
+    {
+        return _render->hasPersistentMessage() && (message().find("names no camera") != std::string::npos);
+    }
+
+    NodePtr _merge;
+    NodePtr _settings;
+    NodePtr _render;
+    NodePtr _viewerNode;
+    USDRenderSettings* _effect = nullptr;
+    KnobChoice* _cameraKnob = nullptr;
+    QMetaObject::Connection _counter;
+    int _requests = 0;
+};
+
+TEST_F(USDRenderSettingsCameraTopologyTest, ACameraAddedUpstreamRendersAgainAndClearsTheNoCameraError)
+{
+    ASSERT_TRUE(build());
+    std::string error;
+    EXPECT_FALSE(render(&error));
+    ASSERT_TRUE(namesNoCamera()) << message();
+
+    NodePtr cam = camera("/Cam");
+    ASSERT_TRUE(cam && _merge->connectInput(cam, 1));
+    _requests = 0;
+    applyMenu();
+    ASSERT_EQ(std::string("/Cam"), _cameraKnob->getActiveEntry().id);
+    EXPECT_GT(_requests, 0) << "applying the camera menu asked for no render";
+
+    if (_requests > 0) {
+        (void)render(&error);
+    }
+    EXPECT_FALSE(namesNoCamera()) << message();
+}
+
+TEST_F(USDRenderSettingsCameraTopologyTest, ACameraReplacedUpstreamRendersAgainThroughTheNewCamera)
+{
+    ASSERT_TRUE(build());
+    NodePtr first = camera("/CamA");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    applyMenu();
+    ASSERT_EQ(std::string("/CamA"), _cameraKnob->getActiveEntry().id);
+
+    NodePtr second = camera("/CamB");
+    ASSERT_TRUE(second != nullptr);
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(second, 1));
+    _requests = 0;
+    applyMenu();
+    ASSERT_EQ(std::string("/CamB"), _cameraKnob->getActiveEntry().id);
+    EXPECT_GT(_requests, 0) << "applying the camera menu asked for no render";
+
+    if (_requests > 0) {
+        std::string error;
+        (void)render(&error);
+    }
+    EXPECT_FALSE(namesNoCamera()) << message();
+    EXPECT_EQ(std::string::npos, message().find("No camera at")) << message();
+}
+
+TEST_F(USDRenderSettingsCameraTopologyTest, SettingTheCameraByOptionStringToTheActiveEntryStillRenders)
+{
+    ASSERT_TRUE(build());
+    NodePtr cam = camera("/Cam");
+    ASSERT_TRUE(cam && _merge->connectInput(cam, 1));
+    applyMenu();
+    ASSERT_EQ(std::string("/Cam"), _cameraKnob->getActiveEntry().id);
+    QCoreApplication::processEvents();
+
+    _requests = 0;
+    (void)_cameraKnob->setValueFromID("/Cam", 0);
+    EXPECT_EQ(std::string("/Cam"), _cameraKnob->getActiveEntry().id);
+    EXPECT_GT(_requests, 0) << "choosing the camera already showing asked for no render";
+}
+
+// The camera the menu picked itself follows the scene: once the scene loses it, the menu picks
+// the new first camera and the render goes through that one.
+TEST_F(USDRenderSettingsCameraTopologyTest, AnAutomaticallyPickedCameraFollowsTheSceneWhenItIsReplaced)
+{
+    ASSERT_TRUE(build());
+    KnobBool* autoPicked = knob<KnobBool>(_settings, kUSDRenderSettingsParamCameraAutoPicked);
+    ASSERT_TRUE(autoPicked != nullptr);
+    EXPECT_TRUE(autoPicked->getIsSecret());
+    NodePtr first = camera("/Cam");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    applyMenu();
+    ASSERT_EQ(std::string("/Cam"), _cameraKnob->getActiveEntry().id);
+    EXPECT_TRUE(autoPicked->getValue());
+    std::string error;
+    (void)render(&error);
+    EXPECT_FALSE(namesNoCamera()) << message();
+
+    NodePtr second = camera("/Cam2");
+    ASSERT_TRUE(second != nullptr);
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(second, 1));
+    _requests = 0;
+    applyMenu();
+    EXPECT_EQ(std::string("/Cam2"), _cameraKnob->getActiveEntry().id);
+    EXPECT_TRUE(autoPicked->getValue());
+    EXPECT_GT(_requests, 0) << "following the scene to its new camera asked for no render";
+
+    (void)render(&error);
+    EXPECT_FALSE(namesNoCamera()) << message();
+    EXPECT_EQ(std::string::npos, message().find("No camera at")) << message();
+}
+
+// A camera somebody chose stays chosen when the scene loses it, and the render's error names it.
+TEST_F(USDRenderSettingsCameraTopologyTest, AChosenCameraStaysChosenWhenTheSceneLosesIt)
+{
+    ASSERT_TRUE(build());
+    KnobBool* autoPicked = knob<KnobBool>(_settings, kUSDRenderSettingsParamCameraAutoPicked);
+    ASSERT_TRUE(autoPicked != nullptr);
+    NodePtr first = camera("/Cam");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    applyMenu();
+    (void)_cameraKnob->setValueFromID("/Cam", 0);
+    ASSERT_EQ(std::string("/Cam"), _cameraKnob->getActiveEntry().id);
+    EXPECT_FALSE(autoPicked->getValue()) << "choosing a camera left it marked as the menu's pick";
+    std::string error;
+    (void)render(&error);
+
+    NodePtr second = camera("/Cam2");
+    ASSERT_TRUE(second != nullptr);
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(second, 1));
+    applyMenu();
+    EXPECT_EQ(std::string("/Cam"), _cameraKnob->getActiveEntry().id);
+    EXPECT_FALSE(autoPicked->getValue());
+
+    (void)render(&error);
+    EXPECT_NE(std::string::npos, message().find("No camera at /Cam ")) << message();
+}
+
+// An apply that moves the index renders once: the set's own render would be cancelled by the
+// apply's, and the viewer could show the cancelled one.
+TEST_F(USDRenderSettingsCameraTopologyTest, AnApplyThatMovesTheIndexRendersOnce)
+{
+    ASSERT_TRUE(build());
+    NodePtr first = camera("/CamA");
+    NodePtr second = camera("/CamB");
+    ASSERT_TRUE(first && second && _merge->connectInput(first, 1) && _merge->connectInput(second, 2));
+    applyMenu();
+    ASSERT_EQ(2, _cameraKnob->getNumEntries());
+    const std::string last = _cameraKnob->getEntry(1).id;
+    (void)_cameraKnob->setValueFromID(last, 0);
+    ASSERT_EQ(1, _cameraKnob->getValue());
+    QCoreApplication::processEvents();
+
+    const KnobChoicePtr choice = std::dynamic_pointer_cast<KnobChoice>(_cameraKnob->shared_from_this());
+    ASSERT_TRUE(choice != nullptr);
+    _requests = 0;
+    EXPECT_TRUE(SceneNodeAuthoring::applyMenuChoices(_effect, std::vector<KnobChoicePtr>(1, choice), [&choice]() {
+        choice->blockValueChanges();
+        (void)choice->setValue(0);
+        choice->unblockValueChanges();
+
+        return true;
+    }));
+    EXPECT_NE(last, _cameraKnob->getActiveEntry().id);
+    EXPECT_EQ(1, _requests) << "one apply asked for more than one render";
+}
+
+// Reset with the index already on the default entry, the Camera still goes back to the menu's pick.
+TEST_F(USDRenderSettingsCameraTopologyTest, ResettingAChosenCameraHandsThePickBackToTheMenu)
+{
+    ASSERT_TRUE(build());
+    KnobBool* autoPicked = knob<KnobBool>(_settings, kUSDRenderSettingsParamCameraAutoPicked);
+    ASSERT_TRUE(autoPicked != nullptr);
+    NodePtr first = camera("/Cam");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    applyMenu();
+    (void)_cameraKnob->setValueFromID("/Cam", 0);
+    ASSERT_FALSE(autoPicked->getValue());
+
+    NodePtr second = camera("/Cam2");
+    ASSERT_TRUE(second != nullptr);
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(second, 1));
+    applyMenu();
+    ASSERT_EQ(std::string("/Cam"), _cameraKnob->getActiveEntry().id);
+    ASSERT_EQ(0, _cameraKnob->getValue());
+
+    const std::string param = "param = " + getApp()->getAppIDString() + ".getNode(\"" + _settings->getScriptName() + "\").getParam(\"" + kUSDRenderSettingsParamCamera + "\")\n";
+    const std::string script = param + "param.restoreDefaultValue()\n";
+    std::string error, output;
+    ASSERT_TRUE(interpretPythonScript(script, &error, &output)) << error;
+    EXPECT_TRUE(autoPicked->getValue()) << "resetting the camera left it marked as chosen";
+
+    applyMenu();
+    EXPECT_EQ(std::string("/Cam2"), _cameraKnob->getActiveEntry().id);
+    EXPECT_TRUE(autoPicked->getValue());
+}
+
+// Whether the camera was chosen or picked by the menu is saved: after a reload, a chosen camera
+// still stays chosen when the scene loses it, and a picked one is still the menu's.
+TEST_F(USDRenderSettingsCameraTopologyTest, SaveAndLoadKeepWhetherTheCameraWasChosen)
+{
+    ASSERT_TRUE(build());
+    NodePtr first = camera("/Cam");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    applyMenu();
+    (void)_cameraKnob->setValueFromID("/Cam", 0);
+    KnobBool* flag = knob<KnobBool>(_settings, kUSDRenderSettingsParamCameraAutoPicked);
+    ASSERT_TRUE(flag != nullptr);
+    ASSERT_FALSE(flag->getValue());
+
+    NodePtr picked = settings(_merge);
+    ASSERT_TRUE(bool(picked));
+    USDRenderSettings* pickedEffect = dynamic_cast<USDRenderSettings*>(picked->getEffectInstance().get());
+    ASSERT_TRUE(pickedEffect != nullptr);
+    {
+        const std::shared_ptr<SceneMenuJob> job = pickedEffect->refreshCameraMenu();
+        job->wait();
+        EXPECT_TRUE(pickedEffect->applyCameraMenu(job));
+    }
+    KnobChoice* pickedChoice = knob<KnobChoice>(picked, kUSDRenderSettingsParamCamera);
+    ASSERT_TRUE(pickedChoice != nullptr);
+    ASSERT_EQ(std::string("/Cam"), pickedChoice->getActiveEntry().id);
+
+    const std::string chosenName = _settings->getScriptName();
+    const std::string pickedName = picked->getScriptName();
+    const std::string mergeName = _merge->getScriptName();
+
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("render-settings-camera.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+
+    QObject::disconnect(_counter);
+    first.reset();
+    picked.reset();
+    _merge.reset();
+    _settings.reset();
+    _render.reset();
+    _viewerNode.reset();
+    _effect = nullptr;
+    _cameraKnob = nullptr;
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+    QCoreApplication::processEvents();
+
+    NodePtr chosen = project->getNodeByName(chosenName);
+    NodePtr pickedLoaded = project->getNodeByName(pickedName);
+    NodePtr merge = project->getNodeByName(mergeName);
+    ASSERT_TRUE(chosen && pickedLoaded && merge);
+    KnobBool* chosenFlag = knob<KnobBool>(chosen, kUSDRenderSettingsParamCameraAutoPicked);
+    KnobBool* pickedFlag = knob<KnobBool>(pickedLoaded, kUSDRenderSettingsParamCameraAutoPicked);
+    KnobChoice* chosenCamera = knob<KnobChoice>(chosen, kUSDRenderSettingsParamCamera);
+    KnobChoice* pickedCamera = knob<KnobChoice>(pickedLoaded, kUSDRenderSettingsParamCamera);
+    ASSERT_TRUE(chosenFlag && pickedFlag && chosenCamera && pickedCamera);
+    EXPECT_FALSE(chosenFlag->getValue());
+    EXPECT_TRUE(pickedFlag->getValue());
+    EXPECT_EQ(std::string("/Cam"), chosenCamera->getActiveEntry().id);
+
+    USDRenderSettings* chosenEffect = dynamic_cast<USDRenderSettings*>(chosen->getEffectInstance().get());
+    USDRenderSettings* pickedLoadedEffect = dynamic_cast<USDRenderSettings*>(pickedLoaded->getEffectInstance().get());
+    ASSERT_TRUE(chosenEffect && pickedLoadedEffect);
+    const auto applyMenus = [chosenEffect, pickedLoadedEffect]() {
+        for (USDRenderSettings* effect : { chosenEffect, pickedLoadedEffect }) {
+            const std::shared_ptr<SceneMenuJob> job = effect->refreshCameraMenu();
+            ASSERT_TRUE(job != nullptr);
+            job->wait();
+            EXPECT_TRUE(effect->applyCameraMenu(job));
+        }
+    };
+    // A picked camera is not saved: it comes back only once the load's menu refresh, finished on a
+    // worker thread, is applied.
+    applyMenus();
+    EXPECT_EQ(std::string("/Cam"), chosenCamera->getActiveEntry().id);
+    EXPECT_EQ(std::string("/Cam"), pickedCamera->getActiveEntry().id);
+
+    NodePtr second = camera("/Cam2");
+    ASSERT_TRUE(second != nullptr);
+    (void)merge->disconnectInput(1);
+    ASSERT_TRUE(merge->connectInput(second, 1));
+    applyMenus();
+    EXPECT_EQ(std::string("/Cam"), chosenCamera->getActiveEntry().id);
+    EXPECT_EQ(std::string("/Cam2"), pickedCamera->getActiveEntry().id);
 }

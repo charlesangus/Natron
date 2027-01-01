@@ -862,8 +862,9 @@ public:
 
     /**
      * @brief When set, the user picking the entry that is already selected still calls
-     * knobChanged, as a user edit. For a menu that stands for state it does not hold itself,
-     * such as whether the user chose its value at all.
+     * knobChanged, as a user edit, and setValueFromID() naming it does too, as an internal
+     * edit. For a menu that stands for state it does not hold itself, such as whether the user
+     * chose its value at all.
      **/
     void setNotifiesOnReselect(bool notifies)
     {
@@ -874,6 +875,13 @@ public:
     {
         return _notifiesOnReselect;
     }
+
+    /**
+     * @brief The entry already selected picked again: calls knobChanged with the reason and, for a
+     * knob that evaluates on change, asks for a render. Nothing the render reads has changed, so a
+     * render under way is left to finish rather than aborted as stale.
+     **/
+    void notifyReselect(ValueChangedReasonEnum reason);
 
     /// set the KnobChoice value from the label
     ValueChangedReturnCodeEnum setValueFromID(const std::string & value,

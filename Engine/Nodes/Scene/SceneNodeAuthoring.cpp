@@ -2312,6 +2312,37 @@ countMenuUnsearched(const PXR_NS::UsdStageRefPtr& stage,
     return SceneOps::countUnloadedPayloads(stage, std::vector<std::string>(1, std::string("/")));
 }
 
+bool
+applyMenuChoices(EffectInstance* effect,
+                 const std::vector<KnobChoicePtr>& choices,
+                 const std::function<bool()>& apply)
+{
+    std::vector<std::string> before;
+    before.reserve(choices.size());
+    for (const KnobChoicePtr& choice : choices) {
+        before.push_back(choice ? choice->getActiveEntry().id : std::string());
+    }
+    // The bracket drops the render a changed index would request, so that one apply renders once.
+    if (effect) {
+        effect->beginChanges();
+    }
+    const bool applied = apply();
+    if (effect) {
+        (void)effect->endChanges(true);
+    }
+    bool changed = false;
+    for (std::size_t i = 0; !changed && (i < choices.size()); ++i) {
+        changed = choices[i] && (choices[i]->getActiveEntry().id != before[i]);
+    }
+    const AppInstancePtr app = effect ? effect->getApp() : AppInstancePtr();
+    const bool loading = app && app->getProject() && app->getProject()->isLoadingProject();
+    if (changed && effect && !loading && effect->getNode()) {
+        effect->incrHashAndEvaluate(true, true);
+    }
+
+    return applied;
+}
+
 SceneEvaluationContext
 getCameraInputContext(const SceneEvaluationContext& ctx,
                       const std::string& cameraPath)

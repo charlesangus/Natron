@@ -1111,21 +1111,31 @@ USDComponentOutput::applyVariantMenus(const std::shared_ptr<SceneMenuJob>& job)
     if (!_menuRefresh.take(job)) {
         return false;
     }
-    const SceneMenuJob::Result result = job->getResult();
-    // An evaluation that failed lists nothing, which says nothing about the variants.
-    if (result.lists.size() < 2) {
-        return true;
-    }
     KnobChoicePtr geometry = _defaultGeometryVariant.lock();
     KnobChoicePtr material = _defaultMaterialVariant.lock();
+    std::vector<KnobChoicePtr> choices;
     if (geometry) {
-        geometry->populateChoices(makeOptions(result.lists[0]));
+        choices.push_back(geometry);
     }
     if (material) {
-        material->populateChoices(makeOptions(result.lists[1]));
+        choices.push_back(material);
     }
 
-    return true;
+    return SceneNodeAuthoring::applyMenuChoices(this, choices, [&job, &geometry, &material]() {
+        const SceneMenuJob::Result result = job->getResult();
+        // An evaluation that failed lists nothing, which says nothing about the variants.
+        if (result.lists.size() < 2) {
+            return true;
+        }
+        if (geometry) {
+            geometry->populateChoices(makeOptions(result.lists[0]));
+        }
+        if (material) {
+            material->populateChoices(makeOptions(result.lists[1]));
+        }
+
+        return true;
+    });
 }
 
 SceneEvaluationContext

@@ -41,6 +41,7 @@
 
 #include "BaseTest.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -799,4 +800,37 @@ TEST_F(USDComponentOutputTest, VariantLayersSelectEachVariant)
         EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(c.shown)).IsValid()) << c.variant;
         EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(c.hidden)).IsValid()) << c.variant;
     }
+}
+
+// A scene that arrives after the node exists fills the default variant menus, which pick their
+// first entries: the node is evaluated with no further edit.
+TEST_F(USDComponentOutputTest, MenuPickedDefaultVariantReevaluatesTheNode)
+{
+    NodePtr node = make(PLUGINID_NATRON_USDCOMPONENTOUTPUT);
+    ASSERT_TRUE(bool(node));
+    NodePtr chairA = geometry("a.usda", kChairA, "chairA");
+    NodePtr chairB = geometry("b.usda", kChairB, "chairB");
+    NodePtr variants = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRYVARIANTS);
+    ASSERT_TRUE(chairA && chairB && variants);
+    ASSERT_TRUE(variants->connectInput(chairA, 0));
+    ASSERT_TRUE(variants->connectInput(chairB, 1));
+    setString(variants, kUSDComponentGeometryVariantsParamPrefix, "v_");
+    ASSERT_TRUE(node->connectInput(variants, kUSDComponentOutputInputScene));
+
+    USDComponentOutput* effect = dynamic_cast<USDComponentOutput*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const std::shared_ptr<SceneMenuJob> job = effect->refreshVariantMenus();
+    job->wait();
+    int evaluations = 0;
+    const QMetaObject::Connection counter = QObject::connect(getApp().get(), &AppInstance::nodeEvaluated, [&evaluations]() {
+        ++evaluations;
+    });
+    const bool applied = effect->applyVariantMenus(job);
+    QObject::disconnect(counter);
+    ASSERT_TRUE(applied);
+
+    KnobChoice* geometryMenu = getKnob<KnobChoice>(node, kUSDComponentOutputParamDefaultGeometryVariant);
+    ASSERT_TRUE(geometryMenu != NULL);
+    EXPECT_EQ("v_chairA", geometryMenu->getActiveEntry().id);
+    EXPECT_GT(evaluations, 0) << "the menus' picks evaluated nothing";
 }

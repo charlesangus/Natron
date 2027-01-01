@@ -91,12 +91,29 @@ USDRenderSettings::initializeKnobs()
     KnobChoicePtr camera = createKnob<KnobChoice>(tr("Camera"));
     camera->setName(kUSDRenderSettingsParamCamera);
     camera->setHintToolTip(tr("The camera to render through, one of the input scene's cameras, authored as the prim's "
-                              "camera relationship. A chosen camera the scene no longer has stays chosen. With no camera "
-                              "chosen, a USDRender using the prim fails, its error saying the prim names no camera to "
-                              "render through, until one is chosen."));
+                              "camera relationship. Until you choose one, the menu picks the scene's first camera, and "
+                              "picks the new first camera when the scene loses the one it picked. A camera you chose "
+                              "stays chosen when the scene no longer has it, and a USDRender using the prim reports "
+                              "an error naming it. With no camera chosen, a USDRender using the prim fails, its error "
+                              "saying the prim names no camera to render through, until one is chosen. Reset to its "
+                              "default, the menu picks again."));
     camera->setAnimationEnabled(false);
+    // Choosing the camera already showing renders again, as an explicit pick.
+    camera->setNotifiesOnReselect(true);
     page->addKnob(camera);
     _camera = camera;
+
+    KnobBoolPtr cameraAutoPicked = createKnob<KnobBool>(tr("Camera Auto Picked"));
+    cameraAutoPicked->setName(kUSDRenderSettingsParamCameraAutoPicked);
+    cameraAutoPicked->setHintToolTip(tr("Whether the Camera menu picked the camera itself, so that it follows the scene's "
+                                        "first camera, rather than you choosing it."));
+    cameraAutoPicked->setDefaultValue(true);
+    cameraAutoPicked->setAnimationEnabled(false);
+    cameraAutoPicked->setEvaluateOnChange(false);
+    cameraAutoPicked->setHashExempt(true);
+    cameraAutoPicked->setSecret(true);
+    page->addKnob(cameraAutoPicked);
+    _cameraAutoPicked = cameraAutoPicked;
 
     const ExtentKnobs::FormatKnobSet formatKnobs = ExtentKnobs::createFormatKnobs(this, page);
     _formatSize = formatKnobs.size;
@@ -337,6 +354,31 @@ USDRenderSettings::appendUnmatchedKnobs(Serialization::NodeSerialization* serial
 }
 
 void
+USDRenderSettings::appendChosenCamera(Serialization::NodeSerialization* serialization) const
+{
+    KnobChoicePtr camera = _camera.lock();
+    KnobBoolPtr autoPicked = _cameraAutoPicked.lock();
+    if (!camera || !autoPicked || autoPicked->getValue()) {
+        return;
+    }
+    const std::string path = camera->getActiveEntry().id;
+    if (path.empty() || isSceneUnsearchedOption(path)) {
+        return;
+    }
+    for (const Serialization::KnobSerialization& saved : serialization->knobs) {
+        if (saved.name == camera->getName()) {
+            return;
+        }
+    }
+    // A camera chosen at the default index is not saved, which would reload it as whichever camera
+    // the scene lists first once the menu fills, and only once that asynchronous refresh lands.
+    Serialization::KnobSerialization saved;
+    (void)camera->toSerialization(&saved);
+    saved.choiceOptionID = path;
+    serialization->knobs.push_back(saved);
+}
+
+void
 USDRenderSettings::onKnobsLoaded()
 {
     NativeEffectBase::onKnobsLoaded();
@@ -350,13 +392,25 @@ USDRenderSettings::onKnobsLoaded()
 
 bool
 USDRenderSettings::knobChanged(KnobI* k,
-                               ValueChangedReasonEnum /*reason*/,
+                               ValueChangedReasonEnum reason,
                                ViewSpec /*view*/,
                                double /*time*/,
                                bool /*originatedFromMainThread*/)
 {
     KnobChoicePtr camera = _camera.lock();
     if (camera && (k == camera.get())) {
+        // applyCameraMenu() blocks the knob's value changes while it picks, so any change reaching
+        // here other than a restore or a link refresh is somebody's choice.
+        KnobBoolPtr autoPicked = _cameraAutoPicked.lock();
+        const NodePtr node = getNode();
+        if (autoPicked && !(node && node->isRestoringKnobs()) && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
+            const bool restored = (reason == eValueChangedReasonRestoreDefault);
+            autoPicked->setValue(restored);
+            if (restored) {
+                scheduleCameraMenuRefresh();
+            }
+        }
+
         return true;
     }
     KnobBoolPtr overrideShutter = _overrideShutter.lock();
@@ -495,32 +549,43 @@ USDRenderSettings::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
     if (!camera) {
         return false;
     }
-    const SceneMenuJob::Result result = job->getResult();
-    std::vector<ChoiceOption> options;
-    if (!result.lists.empty()) {
-        for (const std::string& path : result.lists[0]) {
-            options.push_back(ChoiceOption(path, path, ""));
-        }
-    }
-    if (result.unsearched > 0) {
-        options.push_back(makeSceneUnsearchedOption(result.unsearched, job->hasNoViewer()));
-    }
-    // Repopulating an unchanged menu would move the hash and come back here.
-    const std::vector<ChoiceOption> current = camera->getEntries_mt_safe();
-    bool same = current.size() == options.size();
-    for (std::size_t i = 0; same && (i < options.size()); ++i) {
-        same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
-    }
-    if (!same) {
-        camera->populateChoices(options);
-    }
-    // A menu holding only the note lands on it; once cameras are listed the first is chosen, as
-    // it is when nothing was chosen.
-    if (!options.empty() && !isSceneUnsearchedOption(options[0].id) && isSceneUnsearchedOption(camera->getActiveEntry().id)) {
-        camera->setValue(0);
-    }
 
-    return true;
+    KnobBoolPtr autoPicked = _cameraAutoPicked.lock();
+
+    return SceneNodeAuthoring::applyMenuChoices(this, std::vector<KnobChoicePtr>(1, camera), [&job, &camera, &autoPicked]() {
+        const SceneMenuJob::Result result = job->getResult();
+        std::vector<ChoiceOption> options;
+        if (!result.lists.empty()) {
+            for (const std::string& path : result.lists[0]) {
+                options.push_back(ChoiceOption(path, path, ""));
+            }
+        }
+        if (result.unsearched > 0) {
+            options.push_back(makeSceneUnsearchedOption(result.unsearched, job->hasNoViewer()));
+        }
+        // Repopulating an unchanged menu would move the hash and come back here.
+        const std::vector<ChoiceOption> current = camera->getEntries_mt_safe();
+        bool same = current.size() == options.size();
+        for (std::size_t i = 0; same && (i < options.size()); ++i) {
+            same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
+        }
+        if (!same) {
+            camera->populateChoices(options);
+        }
+        // A menu holding only the note lands on it; once cameras are listed the first is chosen, as
+        // it is when nothing was chosen, and when the camera the menu picked itself is gone.
+        const bool autoPick = !autoPicked || autoPicked->getValue();
+        if (!options.empty() && !isSceneUnsearchedOption(options[0].id) && (isSceneUnsearchedOption(camera->getActiveEntry().id) || (autoPick && camera->isActiveEntryUnmatchedByEntries()))) {
+            camera->blockValueChanges();
+            (void)camera->setValueFromID(options[0].id, 0);
+            camera->unblockValueChanges();
+            if (autoPicked) {
+                autoPicked->setValue(true);
+            }
+        }
+
+        return true;
+    });
 }
 
 namespace {

@@ -86,6 +86,12 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 
 - 2026-12-31 — P1.T2 (code 6fc725120b): the grid cache `UtilityVolumeGrid` lives on `UtilityScene`, like the texture pool. `NanoVdbGrid` storage is now 32-byte aligned and converts double and half grids to float; its other callers (`GeoSdfCollide`, `ParticleSolverEnd`) compile but should be watched at the gate. Nothing calls `prepare()` yet: P2.T1 hooks it into frame setup, off the Hydra sync thread, and P2.T2 passes a density/emission filter so velocity bindings aren't warned. The fixture's density is 4 inside the sphere, not 1. Test suites are `NatronUtilityVolumeScene` and `NatronUtilityVolumeTest`; gate on `NatronUtilityVolume`.
 
+- 2026-12-31 — P6.T1 (code 63083f8413):
+  - The fog values are constant primvars (`primvars:natron:fog:*`), not plain attributes, because Hydra passes only primvars to renderers (as with `natron:dicingRate`).
+  - The material (`FogMaterial`) and guide box (`Bounds`) are children of the volume, so they follow its transform (the USDCube pattern).
+  - The noise formula is density × max(0, 1 + amplitude × fBm) in box space; P2.T5 must match it, and it must read density from the primvars, not the material's `density` field reader.
+  - Still open: the node icon (`Gui/Resources/Images/NativeNodes/USDFogBox.png`) is missing, and the guide box needs the user's OK at the first screenshot.
+
 ## Phase 760.1: Volume prims and NanoVDB fields
 
 - [x] M760.P1.T1 — A volume rprim in the Utility render delegate
@@ -104,7 +110,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 
 ## Phase 760.6: The USDFogBox node
 
-- [ ] M760.P6.T1 — USDFogBox authors a bounded haze volume
+- [x] M760.P6.T1 — USDFogBox authors a bounded haze volume
   - files: new `Engine/Nodes/Scene/USDFogBox.cpp/.h` and its `.reg.inc` (follow `Engine/Nodes/Scene/USDVolume.cpp/.h` for authoring a `UsdVolVolume`, and `USDVolumeMaterial` for the material it binds), the Scene node registration list beside `USDVolume`, new `Engine/Nodes/Scene/docs/USDFogBox.md`, `Engine/Nodes/Scene/Utility/UtilityVolume.cpp` (read the Fog Box's attributes into the volume record)
   - approach: the node authors a `UsdVolVolume` with no field bindings, an extent from its Size and Center knobs and a transform, plus `natron:fog:*` attributes for Density, Noise Amplitude (default 0), Noise Frequency, Noise Octaves (1–4) and Noise Offset (animatable, for drift), and Step Size in world units (default: box diagonal / 64). It binds a built-in `natronVolume.glslfx` material for Colour and Emission, which a downstream material assignment can replace. It also authors a guide-purpose wire box so the bounds show in the viewer (Unconfirmed in Assumptions; ask the user at the first screenshot). Verify first that UsdImaging serves a field-less volume as a volume rprim with its extent; if it does not, record why in Decisions and tag the prim with an applied schema the delegate recognises. Knob labels match script names. Docs and tooltips never name other applications.
   - verify: a gtest in `Tests/Scene/USDFogBox_Test.cpp` (registered in `Tests/CMakeLists.txt`): the node's stage holds the volume with the knob values on its attributes and the extent from Size; through the Utility delegate the snapshot holds one field-less volume with those values; a Density change gives a new version.

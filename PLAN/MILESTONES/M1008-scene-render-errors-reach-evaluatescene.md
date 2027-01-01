@@ -22,12 +22,12 @@ A Scene node's `renderScene` failure message reaches the `error` out-parameter o
 
 ## Phase 1008.1: Trace and fix
 
-- [ ] M1008.P1.T1 — Failing test: a failing Scene node's message reaches the caller
+- [x] M1008.P1.T1 — Failing test: a failing Scene node's message reaches the caller
   - files: `Tests/Scene/EvaluateSceneError_Test.cpp` (new), `Tests/CMakeLists.txt`; a test effect in the test file that overrides `renderScene` to return `eStatusFailed` with `*errorMessage = "known failure"` (copy the fixture style of `Tests/Scene/EditPrim3D_Test.cpp` for building the graph and calling `evaluateScene`)
   - approach: cases (a) the node itself fails, (b) the failing node is one input upstream of a pass-through node, (c) evaluate twice (cached failure), (d) a node that flags abort while failing. Assert the returned code is `eRenderRoIRetCodeFailed` and `error` contains "known failure" for (a)-(c); record what (d) returns.
   - verify: the cases that lose the message fail on main, naming which.
   - size: M
-- [ ] M1008.P1.T2 — Propagate the message
+- [x] M1008.P1.T2 — Propagate the message
   - files: `Engine/EffectInstanceRenderScene.cpp` (the render block ~410-441 and the input loop ~380-395), and the cache/memo path it calls if (c) fails
   - approach: set the error before the `aborted()` early return when `st != eStatusOK` and `renderError` is non-empty; if the T1 trace shows the loss is elsewhere (an input path, the cache), fix there. Keep `eRenderRoIRetCodeAborted` for a pure abort.
   - verify: the T1 cases pass; the existing scene evaluation tests (`ComponentBuilder_Test`, `GeoRoundTrip_Test`) stay green.
@@ -38,3 +38,4 @@ A Scene node's `renderScene` failure message reaches the `error` out-parameter o
 ## Decisions
 
 - 2026-12-31 — Trace (natron-executor-4): the message was lost only when a failing node also flags abort. `EffectInstanceRenderScene.cpp` returned `eRenderRoIRetCodeAborted` before copying `renderError`. Cases (a)-(c) already passed on main; `SceneAction_Test.FailureReachesTheConsumerWithItsMessage` covers (a)/(b). Fix: copy a non-empty `renderError` in that abort branch. The return code stays `Aborted`, so callers treating abort as a quiet cancel are unchanged. The test reuses `SceneTestSource` (`Tests/SceneTestEffect.h`). Code 7313dfa087.
+- 2027-01-01 — Merged to main as 2baf48ee21 (PR #937). Gate fast --tests 1933/1933 (run 53071153014); PR CI green on 9af35759cd (run 53085953983). Review round 1 (Claude opus): 3 low; the comment fixed, 2 declined (callers that already treat an abort as a failure predate this change and are node-level error UI, out of scope; the pure-abort test kept as a regression guard).

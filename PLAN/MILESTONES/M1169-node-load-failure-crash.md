@@ -28,3 +28,4 @@ Found in M1166 - Material Graph Names And Layout (gate run 52697841842, 2026-12-
 ## Decisions
 
 - 2027-01-01 — P1 landed as 862c67ec6f on milestone/m1169-node-load-failure-crash. Root cause: a throw at `initNodeScriptName` skips `initializeData()`, so the render engine is never created. `~Node` → `quitAnyProcessing_blocking` then dereferenced the null engine. Fixes: null-guard the engine (5 sites) and the roto context (2); `createNode`'s failure path destroys the node while it is still owned (as the createNodeGui failure path does); a new `activationPending` flag stops `deactivate` notifying a group that never tracked the node (NodeGroup.cpp assert(found)). Trigger: a keyword script name via `kCreateNodeArgsPropNodeInitialName` ("class"/"in").
+- Gate 2 segfault in RotoNodesFailCleanly: RotoPaint::clearLastRenderedImage dereferenced a null roto context on a node that failed before naming; guarded in e8d890f91b (milestone/m1169-node-load-failure-crash).

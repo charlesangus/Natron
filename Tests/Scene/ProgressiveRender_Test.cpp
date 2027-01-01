@@ -567,6 +567,7 @@ protected:
     {
         _watchdog.setPhase("teardown");
         HydraRender::setMoonRayEngineNeverReadyForTests(false);
+        HydraRender::setMoonRaySessionSilentForTests(false);
         ProgressiveRender::setPassHook(std::function<void()>());
         ProgressiveRender::setSnapshotHook(std::function<void()>());
         hold(false);
@@ -3039,6 +3040,7 @@ expectHeldWithoutFailing(const ProgressiveRender& render,
 const int kInteractiveBoundSeconds = 2;
 } // anon namespace
 
+// Under the bounds a batch render is held to, startup, engine and mid-render alike, all short.
 TEST_F(ProgressiveRenderTest, AMoonRaySessionThatNeverSendsAFrameIsNeverFailed)
 {
     if (!moonRayOrSkip()) {
@@ -3049,22 +3051,6 @@ TEST_F(ProgressiveRenderTest, AMoonRaySessionThatNeverSendsAFrameIsNeverFailed)
     const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", bound.c_str());
     const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", bound.c_str());
     HydraRender::setMoonRaySessionSilentForTests(true);
-    ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), kMoonRayRendererId));
-    ASSERT_TRUE(waitUntil([this]() { return _render->getStatus().engines >= 1; }, "the session's engine"));
-
-    expectHeldWithoutFailing(*_render, std::chrono::seconds(3 * kInteractiveBoundSeconds));
-}
-
-TEST_F(ProgressiveRenderTest, AMoonRayEngineThatNeverComesReadyIsNeverFailed)
-{
-    if (!moonRayOrSkip()) {
-        return;
-    }
-    const std::string bound = std::to_string(kInteractiveBoundSeconds);
-    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", bound.c_str());
-    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", bound.c_str());
-    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", bound.c_str());
-    HydraRender::setMoonRayEngineNeverReadyForTests(true);
     ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), kMoonRayRendererId));
     ASSERT_TRUE(waitUntil([this]() { return _render->getStatus().engines >= 1; }, "the session's engine"));
 

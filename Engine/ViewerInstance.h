@@ -524,8 +524,8 @@ public:
     static void noteRefinementPauseChanged(const EffectInstancePtr& source, bool paused);
 
     /**
-     * @brief Ends the Hydra renders feeding this viewer's active inputs, in flight or refining, keeping the image
-     * shown: each USDRender upstream stops its viewer renders (USDRender::cancelViewerRenders()) and this viewer's
+     * @brief Ends the refining Hydra renders feeding this viewer's active inputs that have not shown their final
+     * image, in flight or between passes, keeping the image shown: each USDRender upstream stops its viewer renders (USDRender::cancelViewerRenders()) and this viewer's
      * render is aborted without a restart. Returns whether there was one to end. Main thread only.
      **/
     bool cancelViewerRenders();

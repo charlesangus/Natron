@@ -775,6 +775,10 @@ std::size_t getCpuEngineCount();
 // How many engines, of every delegate, have been made in this process.
 std::uint64_t getEngineBuildCount();
 
+// How many renders stopped for lack of memory left their cancel unanswered, so that their MoonRay
+// render processes had to be terminated.
+std::uint64_t getMemoryTerminationCount();
+
 // Seconds the latest render spent in each startup step, -1 for a step that did not run, and whether a
 // cancel was already requested when the step ended.
 struct StartupTiming {

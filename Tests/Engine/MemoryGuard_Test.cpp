@@ -86,6 +86,7 @@ protected:
 
     virtual void TearDown() OVERRIDE
     {
+        MemoryGuard::setFloorForTests(0);
         if (_hadFloor) {
             ::setenv(kFloorVariable, _floor.c_str(), 1);
         } else {
@@ -171,8 +172,38 @@ TEST_F(MemoryGuardTest, HeadroomUnderTheFloorTripsOnlyOnceConfirmed)
     EXPECT_EQ(400 * kMiB, rule.lowSample().headroom);
     EXPECT_EQ(kGiB, rule.lowFloor());
 
-    EXPECT_FALSE(rule.read(sampleOf(2 * kGiB, capacity), start + std::chrono::milliseconds(700)));
+    EXPECT_TRUE(rule.read(sampleOf(2 * kGiB, capacity), start + std::chrono::milliseconds(700)));
+    EXPECT_TRUE(rule.read(sampleOf(2 * kGiB, capacity), start + std::chrono::milliseconds(1100)));
+    EXPECT_FALSE(rule.read(sampleOf(2 * kGiB, capacity), start + std::chrono::milliseconds(1200)));
     EXPECT_FALSE(rule.low());
+}
+
+TEST_F(MemoryGuardTest, HeadroomHoveringAtTheFloorStaysLow)
+{
+    MemoryGuard::Rule rule;
+    const Clock::time_point start = Clock::now();
+    const std::uint64_t capacity = 16 * kGiB;
+    EXPECT_FALSE(rule.read(sampleOf(512 * kMiB, capacity), start));
+    ASSERT_TRUE(rule.read(sampleOf(512 * kMiB, capacity), start + std::chrono::milliseconds(500)));
+    // Just over the 1 GiB floor, and then back under it, read after read.
+    for (int ms = 600; ms <= 3000; ms += 100) {
+        const std::uint64_t headroom = ((ms / 100) % 2 == 0) ? kGiB + 50 * kMiB : kGiB - 50 * kMiB;
+        EXPECT_TRUE(rule.read(sampleOf(headroom, capacity), start + std::chrono::milliseconds(ms))) << "at " << ms << " ms";
+    }
+    // Clear of the margin, but back under the floor before the confirmation is over.
+    EXPECT_TRUE(rule.read(sampleOf(2 * kGiB, capacity), start + std::chrono::milliseconds(3100)));
+    EXPECT_TRUE(rule.read(sampleOf(kGiB - 50 * kMiB, capacity), start + std::chrono::milliseconds(3400)));
+    EXPECT_TRUE(rule.read(sampleOf(2 * kGiB, capacity), start + std::chrono::milliseconds(3700)));
+    EXPECT_FALSE(rule.read(sampleOf(2 * kGiB, capacity), start + std::chrono::milliseconds(4200)));
+}
+
+TEST_F(MemoryGuardTest, ATestFloorWinsOverTheVariable)
+{
+    ::setenv(kFloorVariable, "300", 1);
+    MemoryGuard::setFloorForTests(5 * kGiB);
+    EXPECT_EQ(5 * kGiB, MemoryGuard::floorOf(64 * kGiB));
+    MemoryGuard::setFloorForTests(0);
+    EXPECT_EQ(300 * kMiB, MemoryGuard::floorOf(64 * kGiB));
 }
 
 TEST_F(MemoryGuardTest, AReadAboveTheFloorStartsTheConfirmationOver)

@@ -645,8 +645,12 @@ private:
      **/
     std::function<bool()> refinementHolding() const;
 
-    // True from any thread once cancelViewerRenders() is called after this returned it.
-    std::function<bool()> cancelledByUser() const;
+    // True from any thread once cancelViewerRenders() is called after this returned it. *cancels, if not null, gets
+    // the count of cancels it is true after, for answerViewerCancels().
+    std::function<bool()> cancelledByUser(U64* cancels = nullptr) const;
+
+    // Ends viewerRendersCancelled() for the first cancels cancels, those a viewer render beginning now answers.
+    void answerViewerCancels(U64 cancels);
 
     // Shows warning, or clears the node's message when it is empty.
     void showWarning(const std::string& warning);
@@ -728,9 +732,10 @@ private:
     KnobChoiceWPtr _playbackSamples;
     // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
     std::atomic<int> _pauseRefinementEdit { -1 };
-    // Bumped by each cancelViewerRenders(); _viewerCancelled is cleared as a viewer render begins.
+    // Bumped by each cancelViewerRenders(). A count rather than a flag, so that a cancel made as a viewer render
+    // begins is never lost to that render's clearing it.
     std::atomic<U64> _viewerCancels { 0 };
-    std::atomic<bool> _viewerCancelled { false };
+    std::atomic<U64> _viewerCancelsAnswered { 0 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     enum AovRefreshEnum {
         eAovRefreshMetadata = 1,

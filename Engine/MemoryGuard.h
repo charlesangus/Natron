@@ -73,21 +73,25 @@ Sample sampleOf(const std::string& meminfo,
                 const std::vector<CgroupText>& cgroups,
                 const std::string& vmstat);
 
-// Reads this machine now.
 Sample readMachine();
 
 // The headroom under which renders stop: max(1 GiB, 5% of capacity), unless
-// NATRON_RENDER_MEMORY_FLOOR_MB sets it, in MiB.
+// NATRON_RENDER_MEMORY_FLOOR_MB sets it, in MiB, or setFloorForTests() has.
 std::uint64_t floorOf(std::uint64_t capacity);
 
-// "3.2 GiB" and the like.
+// A floor in bytes that wins over the variable and the default, 0 for none: a test changes it while
+// renders read it, which the environment cannot be without a race.
+void setFloorForTests(std::uint64_t bytes);
+
 std::string sizeText(std::uint64_t bytes);
 
 /**
  * Low once the headroom has stayed under the floor over two reads at least kConfirm apart, or once
  * pages kept being swapped in, in every kConfirm window over kSwapHeld, while the headroom was under
  * a tenth of the capacity. A single read low is often the kernel about to reclaim its caches; a
- * machine that swaps in while that tight is already thrashing, whatever the floor.
+ * machine that swaps in while that tight is already thrashing, whatever the floor. Low stays until
+ * the headroom has stayed a tenth above the floor over two reads kConfirm apart, with no swapping
+ * holding it, so that a machine hovering at the floor does not set and clear a warning each read.
  **/
 class Rule {
 public:
@@ -129,6 +133,8 @@ private:
     std::uint64_t _checkpointSwapIns = 0;
     bool _swapRising = false;
     Clock::time_point _swapSince;
+    bool _recovering = false;
+    Clock::time_point _recoveringSince;
     bool _low = false;
     bool _swapping = false;
     Sample _lowSample;

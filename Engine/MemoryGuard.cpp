@@ -20,6 +20,7 @@
 #include "Engine/MemoryGuard.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -170,9 +171,23 @@ readMachine()
     return sampleOf(fileText("/proc/meminfo"), (std::uint64_t)getSystemTotalRAM(), cgroups, fileText("/proc/vmstat"));
 }
 
+namespace {
+    std::atomic<std::uint64_t> gTestFloor { 0 };
+} // anon namespace
+
+void
+setFloorForTests(std::uint64_t bytes)
+{
+    gTestFloor.store(bytes);
+}
+
 std::uint64_t
 floorOf(std::uint64_t capacity)
 {
+    const std::uint64_t testFloor = gTestFloor.load();
+    if (testFloor > 0) {
+        return testFloor;
+    }
     const char* env = std::getenv(kFloorVariable);
     if (env && *env) {
         char* end = nullptr;
@@ -237,7 +252,17 @@ Rule::read(const Sample& sample,
     }
     const bool swapHeld = _swapRising && (_checkpoint - _swapSince >= kSwapHeld);
 
-    const bool low = underHeld || swapHeld;
+    const bool lowNow = underHeld || swapHeld;
+    const std::uint64_t margin = floor / 10;
+    const bool clear = !lowNow && !under && (sample.headroom - floor >= margin);
+    if (!clear) {
+        _recovering = false;
+    } else if (!_recovering) {
+        _recovering = true;
+        _recoveringSince = now;
+    }
+    const bool recovered = _recovering && (now - _recoveringSince >= kConfirm);
+    const bool low = lowNow || (_low && !recovered);
     if (low && !_low) {
         _lowSample = sample;
         _lowFloor = floor;

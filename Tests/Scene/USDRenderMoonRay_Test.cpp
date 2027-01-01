@@ -86,6 +86,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/MemoryGuard.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Deep/DeepFromImage.h"
 #include "Engine/Nodes/Deep/DeepMerge.h"
@@ -1461,7 +1462,23 @@ TEST_F(USDRenderMoonRayTest, ASessionLoadingItsSceneOutlivesTheNoProgressLimit)
 namespace {
 const char* const kMemoryFloorVariable = "NATRON_RENDER_MEMORY_FLOOR_MB";
 // More memory than any machine has, so that every read is under the floor.
-const char* const kUnreachableFloorMB = "1e12";
+const std::uint64_t kUnreachableFloor = std::numeric_limits<std::uint64_t>::max();
+
+class ScopedMemoryFloor {
+public:
+    explicit ScopedMemoryFloor(std::uint64_t bytes)
+    {
+        MemoryGuard::setFloorForTests(bytes);
+    }
+
+    ~ScopedMemoryFloor()
+    {
+        MemoryGuard::setFloorForTests(0);
+    }
+
+    ScopedMemoryFloor(const ScopedMemoryFloor&) = delete;
+    ScopedMemoryFloor& operator=(const ScopedMemoryFloor&) = delete;
+};
 } // anon namespace
 
 // A render nobody watches is stopped, and its render process ended, once the machine's memory
@@ -1471,7 +1488,8 @@ TEST_F(USDRenderMoonRayTest, ARenderLeftWithoutMemoryFailsAndEndsItsRenderProces
     if (!moonRayOrSkip()) {
         return;
     }
-    // The guard's confirmation, and the stop under a loaded runner.
+    // The guard's confirmation, and the stop under a loaded runner. Whether the render answered its cancel
+    // or was only ended by the termination after it is told by the termination count, not by this bound.
     const double kStopBound = 3.;
     const std::chrono::milliseconds kShutdownBound(5000);
     // Enough samples that the frame is still rendering when the guard trips.
@@ -1504,8 +1522,9 @@ TEST_F(USDRenderMoonRayTest, ARenderLeftWithoutMemoryFailsAndEndsItsRenderProces
     HydraRender::Result result;
     std::string error;
     bool rendered = false;
+    const std::uint64_t terminations = HydraRender::getMemoryTerminationCount();
     {
-        const ScopedEnv floor(kMemoryFloorVariable, kUnreachableFloorMB);
+        const ScopedMemoryFloor floor(kUnreachableFloor);
         TestWatchdog::setPhase("render under an unreachable memory floor");
         rendered = HydraRender::render(request, &result, &error);
     }
@@ -1519,6 +1538,7 @@ TEST_F(USDRenderMoonRayTest, ARenderLeftWithoutMemoryFailsAndEndsItsRenderProces
     EXPECT_NE(std::string::npos, error.find(kMemoryFloorVariable)) << error;
     ASSERT_TRUE(childSeen.load()) << "no render process was started: " << error;
     EXPECT_LT(std::chrono::duration<double>(returned - childSeenAt).count(), kStopBound);
+    EXPECT_EQ(terminations, HydraRender::getMemoryTerminationCount()) << "the render did not answer its cancel: its render process had to be terminated";
 
     TestWatchdog::setPhase("render process exits");
     while (!execCompChildren().empty() && (Clock::now() - returned < kShutdownBound)) {
@@ -1545,31 +1565,35 @@ TEST_F(USDRenderMoonRayTest, AnInteractiveRenderLowOnMemoryWarnsAndGoesOn)
     ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
     request.interactive = true;
 
+    // The warning comes from the render's waiter and the abort is asked from the render thread.
+    std::mutex warningsMutex;
     std::vector<std::string> warnings;
-    request.memoryWarning = [&warnings](const std::string& warning) { warnings.push_back(warning); };
-    const ScopedEnv floor(kMemoryFloorVariable, kUnreachableFloorMB);
-    typedef std::chrono::steady_clock Clock;
-    const Clock::time_point start = Clock::now();
-    bool warned = false;
-    bool cleared = false;
-    request.aborted = [&]() {
-        if (!warned && !warnings.empty() && !warnings.back().empty()) {
+    std::atomic<bool> warned(false);
+    std::atomic<bool> cleared(false);
+    request.memoryWarning = [&](const std::string& warning) {
+        const std::lock_guard<std::mutex> lock(warningsMutex);
+        warnings.push_back(warning);
+        if (!warning.empty() && !warned.load()) {
             warned = true;
             // A floor any machine clears.
-            ::setenv(kMemoryFloorVariable, "1", 1);
+            MemoryGuard::setFloorForTests(1);
+        } else if (warning.empty() && warned.load()) {
+            cleared = true;
         }
-        cleared = cleared || (warned && warnings.back().empty());
-
-        return cleared || (Clock::now() - start > kGiveUp);
     };
+    const ScopedMemoryFloor floor(kUnreachableFloor);
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    request.aborted = [&]() { return cleared.load() || (Clock::now() - start > kGiveUp); };
     HydraRender::Result result;
     std::string error;
     TestWatchdog::setPhase("interactive render low on memory until the warning clears");
     const bool rendered = HydraRender::render(request, &result, &error);
+    const std::lock_guard<std::mutex> lock(warningsMutex);
 
     EXPECT_FALSE(rendered);
-    ASSERT_TRUE(warned) << "the render was never warned about memory: " << error;
-    EXPECT_TRUE(cleared) << "the warning was not cleared once the machine had room: " << error;
+    ASSERT_TRUE(warned.load()) << "the render was never warned about memory: " << error;
+    EXPECT_TRUE(cleared.load()) << "the warning was not cleared once the machine had room: " << error;
     EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
     EXPECT_EQ(std::string::npos, error.find("out of memory")) << error;
     bool sawWarning = false;

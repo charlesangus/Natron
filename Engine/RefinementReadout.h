@@ -32,14 +32,16 @@ NATRON_NAMESPACE_ENTER
  * The line a viewer writes over a refining render: "12 / 64 samples" once the delegate has shown a
  * frame, otherwise the delegate's status alone, such as "Render Prep 42%"; " (paused)" after either
  * while paused, then " · 4.4 GB" when the delegate reports the memory it renders in. Empty when
- * there is neither a count nor a status. samples is negative before the first frame; a
- * targetSamples of 0 or less counts without a target, and a negative memoryBytes is no memory.
+ * there is neither a count nor a status, unless uncounted is set: the count is then written "-", as
+ * in "- / 64 samples". samples is negative before the first frame; a targetSamples of 0 or less
+ * counts without a target, and a negative memoryBytes is no memory.
  **/
 QString refinementReadout(int samples,
                           int targetSamples,
                           bool paused,
                           const QString& status,
-                          std::int64_t memoryBytes);
+                          std::int64_t memoryBytes,
+                          bool uncounted = false);
 
 // memoryBytes as the readout writes it: "512 MB" below a gigabyte, "4.4 GB" from one on.
 QString refinementMemoryText(std::int64_t memoryBytes);

@@ -42,11 +42,17 @@ refinementReadout(int samples,
                   int targetSamples,
                   bool paused,
                   const QString& status,
-                  std::int64_t memoryBytes)
+                  std::int64_t memoryBytes,
+                  bool uncounted)
 {
+    const auto counted = [targetSamples](const QString& count) {
+        return (targetSamples > 0) ? QCoreApplication::translate("RefinementReadout", "%1 / %2 samples").arg(count).arg(targetSamples) : QCoreApplication::translate("RefinementReadout", "%1 samples").arg(count);
+    };
     QString text;
     if (samples >= 0) {
-        text = (targetSamples > 0) ? QCoreApplication::translate("RefinementReadout", "%1 / %2 samples").arg(samples).arg(targetSamples) : QCoreApplication::translate("RefinementReadout", "%1 samples").arg(samples);
+        text = counted(QString::number(samples));
+    } else if (status.isEmpty() && uncounted) {
+        text = counted(QString::fromUtf8("-"));
     } else {
         text = status;
     }

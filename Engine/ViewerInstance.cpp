@@ -4825,9 +4825,12 @@ ViewerInstance::cancelViewerRenders()
     std::set<USDRender*> renders;
     bool cancelled[2] = { false, false };
     for (int i = 0; i < 2; ++i) {
-        (void)findUpstream(_imp->currentRefinementInput(i), [&renders, &cancelled, i, rendering](const EffectInstancePtr& effect) {
+        // Only a render that refines and has not shown its final image is under way: a Storm render, a render
+        // that does not refine and a finished one are left as they are, not marked cancelled.
+        const bool finalShown = _imp->liveRenderFinalShown[i] && (_imp->renderStartSerial(i) == _imp->liveRenderFinalSerial[i]);
+        (void)findUpstream(_imp->currentRefinementInput(i), [&renders, &cancelled, i, rendering, finalShown](const EffectInstancePtr& effect) {
             USDRender* render = dynamic_cast<USDRender*>(effect.get());
-            if (render && (render->mayRefine() || render->liveRenderStatus() || (rendering && !render->viewerRendersCancelled()))) {
+            if (render && render->refinesInViewers() && !finalShown && !render->viewerRendersCancelled() && (render->mayRefine() || render->liveRenderStatus() || rendering)) {
                 renders.insert(render);
                 cancelled[i] = true;
             }

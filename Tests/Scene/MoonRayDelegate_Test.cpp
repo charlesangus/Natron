@@ -27,7 +27,14 @@
 
 #include "Global/Macros.h"
 
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +43,8 @@
 #include <iterator>
 #include <set>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -94,7 +103,113 @@ envStartsWith(const char* name,
     return (current == dir) || (current.compare(0, dir.size() + 1, dir + ":") == 0);
 }
 
+// A child of the calling thread under the render process's name, leading a process group of its
+// own as Arras's do, that ignores SIGTERM and, if stopped is set, stops itself.
+pid_t
+forkRenderProcess(bool stopped)
+{
+    const pid_t pid = ::fork();
+
+    if (pid == 0) {
+        (void)::setpgid(0, 0);
+        (void)::signal(SIGTERM, SIG_IGN);
+        (void)::prctl(PR_SET_NAME, "execComp", 0, 0, 0);
+        if (stopped) {
+            (void)::raise(SIGSTOP);
+        }
+        for (;;) {
+            ::pause();
+        }
+    }
+
+    return pid;
+}
+
+char
+processState(pid_t pid)
+{
+    std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
+    std::string stat;
+
+    if (!std::getline(file, stat)) {
+        return 0;
+    }
+    const std::string::size_type close = stat.rfind(')');
+
+    return ((close == std::string::npos) || (close + 2 >= stat.size())) ? 0 : stat[close + 2];
+}
+
+bool
+forkedBy(pid_t thread,
+         pid_t pid)
+{
+    const std::vector<pid_t> forked = MoonRayRuntime::renderProcessesForkedBy(thread);
+
+    return std::find(forked.begin(), forked.end(), pid) != forked.end();
+}
+
+// Polls until done() or the bound passes; whether done() held.
+template <typename Fn>
+bool
+within(std::chrono::milliseconds bound,
+       Fn done)
+{
+    const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + bound;
+
+    while (!done()) {
+        if (std::chrono::steady_clock::now() >= end) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    return true;
+}
 } // anon namespace
+
+// A render stopped for memory ends only the render processes its own thread forked: the stopped one
+// is resumed and, as it ignores SIGTERM, killed, while another thread's session runs on.
+TEST(MoonRayDelegate, EndingOneThreadsRenderProcessesSparesAnotherThreads)
+{
+    const std::chrono::milliseconds kBound(5000);
+    const pid_t self = MoonRayRuntime::currentThread();
+    const pid_t mine = forkRenderProcess(true);
+    ASSERT_GT(mine, 0);
+    ASSERT_TRUE(within(kBound, [mine]() { return processState(mine) == 'T'; })) << "the child never stopped";
+
+    std::atomic<pid_t> other(0);
+    std::atomic<pid_t> otherThread(0);
+    std::atomic<bool> release(false);
+    // Kept alive to the end: the children of a thread that exits pass to another of the process.
+    std::thread forker([&]() {
+        otherThread = MoonRayRuntime::currentThread();
+        other = forkRenderProcess(false);
+        while (!release.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    const bool otherSeen = within(kBound, [&]() { return (other.load() > 0) && forkedBy(otherThread.load(), other.load()); });
+
+    EXPECT_TRUE(otherSeen) << "the other thread's child was never listed";
+    EXPECT_TRUE(forkedBy(self, mine));
+    EXPECT_FALSE(forkedBy(self, other.load()));
+    EXPECT_FALSE(forkedBy(otherThread.load(), mine));
+
+    EXPECT_EQ(1, MoonRayRuntime::terminateRenderProcesses(std::vector<pid_t>(1, mine)));
+    EXPECT_TRUE(within(kBound, [&]() { return !forkedBy(self, mine); })) << "the stopped render process outlived its end";
+    if (otherSeen) {
+        EXPECT_TRUE(forkedBy(otherThread.load(), other.load())) << "another thread's render process was ended";
+    }
+
+    if (other.load() > 0) {
+        (void)::kill(other.load(), SIGKILL);
+        (void)::waitpid(other.load(), nullptr, 0);
+    }
+    (void)::kill(mine, SIGKILL);
+    (void)::waitpid(mine, nullptr, 0);
+    release = true;
+    forker.join();
+}
 
 TEST(MoonRayDelegate, StartupPointsSearchPathsAtInstall)
 {

@@ -18259,12 +18259,7 @@ refineReadoutOf(const SceneViewportRenderer::RefineStatus& refine)
     if (refine.converged && (refine.drawnSamples < 0)) {
         return QString();
     }
-    const QString readout = refinementReadout(refine.drawnSamples, refine.maxSamples, refine.stopped, refine.delegateStatus, refine.memoryBytes);
-    if (!readout.isEmpty()) {
-        return readout;
-    }
-
-    return refinementReadout(0, refine.maxSamples, refine.stopped, QString(), refine.memoryBytes).replace(0, 1, QString::fromUtf8("-"));
+    return refinementReadout(refine.drawnSamples, refine.maxSamples, refine.stopped, refine.delegateStatus, refine.memoryBytes, true);
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT

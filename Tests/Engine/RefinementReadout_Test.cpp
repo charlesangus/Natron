@@ -82,3 +82,11 @@ TEST(RefinementReadout, NothingToSayIsEmpty)
     EXPECT_EQ("", readout(-1, 64, false, "", -1));
     EXPECT_EQ("", readout(-1, 64, true, "", kGiB));
 }
+
+TEST(RefinementReadout, AnUncountedFrameWritesADashForItsCount)
+{
+    EXPECT_EQ("- / 64 samples", refinementReadout(-1, 64, false, QString(), -1, true).toStdString());
+    EXPECT_EQ("- samples (paused) \u00b7 1.0 GB", refinementReadout(-1, 0, true, QString(), kGiB, true).toStdString());
+    EXPECT_EQ("Connected", refinementReadout(-1, 64, false, QString::fromUtf8("Connected"), -1, true).toStdString());
+    EXPECT_EQ("12 / 64 samples", refinementReadout(12, 64, false, QString(), -1, true).toStdString());
+}

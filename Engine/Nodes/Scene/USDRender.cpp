@@ -616,7 +616,6 @@ USDRender::refinesInViewers() const
 void
 USDRender::cancelViewerRenders()
 {
-    _viewerCancelled.store(true);
     ++_viewerCancels;
     // A request in flight ends its session as it sees the cancel. Between two requests none is, in Render Prep
     // too, and the tracer's session, MoonRay's render process included, would live on until the next render.
@@ -631,15 +630,27 @@ USDRender::cancelViewerRenders()
 bool
 USDRender::viewerRendersCancelled() const
 {
-    return _viewerCancelled.load();
+    return _viewerCancels.load() != _viewerCancelsAnswered.load();
 }
 
 std::function<bool()>
-USDRender::cancelledByUser() const
+USDRender::cancelledByUser(U64* cancels) const
 {
-    const U64 cancels = _viewerCancels.load();
+    const U64 made = _viewerCancels.load();
+    if (cancels) {
+        *cancels = made;
+    }
 
-    return [this, cancels]() { return _viewerCancels.load() != cancels; };
+    return [this, made]() { return _viewerCancels.load() != made; };
+}
+
+void
+USDRender::answerViewerCancels(U64 cancels)
+{
+    U64 answered = _viewerCancelsAnswered.load();
+    // Two viewers' renders may begin at once: the later count wins, whichever stores last.
+    while ((answered < cancels) && !_viewerCancelsAnswered.compare_exchange_weak(answered, cancels)) {
+    }
 }
 
 std::function<bool()>
@@ -3441,11 +3452,12 @@ USDRender::render(const RenderActionArgs& args)
         return std::string();
     };
     request.interactive = rendersForViewer();
+    U64 cancels = 0;
+    const std::function<bool()> userCancelled = cancelledByUser(&cancels);
     // The windows of a render cancelled as they begin are aborted, and must not ask for the passes after it.
     if (request.interactive && !aborted()) {
-        _viewerCancelled.store(false);
+        answerViewerCancels(cancels);
     }
-    const std::function<bool()> userCancelled = cancelledByUser();
     request.aborted = [this, noRoom, &running, userCancelled]() { return userCancelled() || running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.abortedAnyThread = userCancelled;
     request.endsSession = userCancelled;
@@ -3749,11 +3761,12 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
         return std::string();
     };
     request.interactive = rendersForViewer();
+    U64 cancels = 0;
+    const std::function<bool()> userCancelled = cancelledByUser(&cancels);
     // The windows of a render cancelled as they begin are aborted, and must not ask for the passes after it.
     if (request.interactive && !aborted()) {
-        _viewerCancelled.store(false);
+        answerViewerCancels(cancels);
     }
-    const std::function<bool()> userCancelled = cancelledByUser();
     request.aborted = [this, noRoom, &running, userCancelled]() { return userCancelled() || running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.abortedAnyThread = userCancelled;
     request.endsSession = userCancelled;
@@ -4284,7 +4297,8 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     if (!prepareRender(args.query.time, args.query.view, args.query.mappedScale.toMipmapLevel(), args.query.plane.getLayerID() == "primId", &setup, &error)) {
         return eStatusFailed;
     }
-    const std::function<bool()> userCancelled = cancelledByUser();
+    U64 cancels = 0;
+    const std::function<bool()> userCancelled = cancelledByUser(&cancels);
     setup.request.aborted = [this, &running, userCancelled]() { return userCancelled() || running.editedSinceStart() || aborted(); };
     setup.request.abortedAnyThread = userCancelled;
     setup.request.endsSession = userCancelled;
@@ -4302,7 +4316,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
         if (setup.request.interactive && !aborted()) {
-            _viewerCancelled.store(false);
+            answerViewerCancels(cancels);
         }
         setup.request.memoryWarning = [this](const std::string& warning) { showMemoryWarning(warning); };
         if (refines(args.refinement)) {

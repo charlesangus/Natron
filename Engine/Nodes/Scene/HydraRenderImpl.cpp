@@ -955,6 +955,7 @@ HydraGLContextFactory gFactory;
 
 std::atomic<std::size_t> gMemoryBudget(kDefaultMemoryBudget);
 std::atomic<std::uint64_t> gEngineBuilds(0);
+std::atomic<std::uint64_t> gMemoryTerminations(0);
 std::atomic<std::uint64_t> gEngineRenders(0);
 std::mutex gStormSubSampleHookMutex;
 std::function<void(std::size_t)> gStormSubSampleHook;
@@ -1213,6 +1214,15 @@ public:
         _status = status;
     }
 
+    // The render processes of the render about to be armed are those thread forks, other than foreign.
+    void ownRenderProcesses(pid_t thread,
+                            const std::vector<pid_t>& foreign)
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+        _processThread = thread;
+        _foreignProcesses = foreign;
+    }
+
     // Empty unless the armed, unsuspended watch has gone limit without progress, in which case the
     // render is stopped and the failure returned.
     std::string fireIfStalled(std::chrono::milliseconds limit)
@@ -1297,6 +1307,8 @@ public:
             } else if (low) {
                 _fired = true;
                 _memoryFired = true;
+                _stoppedThread = _processThread;
+                _stoppedForeign = _foreignProcesses;
                 stops = true;
                 cancel = _cancel;
             }
@@ -1331,6 +1343,29 @@ public:
         return _memoryFired ? _renderer : std::string();
     }
 
+    // The render processes still running of the render guardMemory() stopped, empty for any other.
+    std::vector<pid_t> memoryStoppedProcesses() const
+    {
+        pid_t thread = 0;
+        std::vector<pid_t> foreign;
+        {
+            const std::lock_guard<std::mutex> l(_mutex);
+            if (!_memoryFired || (_stoppedThread == 0)) {
+                return std::vector<pid_t>();
+            }
+            thread = _stoppedThread;
+            foreign = _stoppedForeign;
+        }
+        std::vector<pid_t> own;
+        for (pid_t pid : MoonRayRuntime::renderProcessesForkedBy(thread)) {
+            if (std::find(foreign.begin(), foreign.end(), pid) == foreign.end()) {
+                own.push_back(pid);
+            }
+        }
+
+        return own;
+    }
+
 private:
     mutable std::mutex _mutex;
     std::string _renderer;
@@ -1342,6 +1377,10 @@ private:
     bool _memoryReported = false;
     bool _memoryWarned = false;
     bool _memoryFired = false;
+    pid_t _processThread = 0;
+    std::vector<pid_t> _foreignProcesses;
+    pid_t _stoppedThread = 0;
+    std::vector<pid_t> _stoppedForeign;
     bool _fired = false;
     int _armed = 0;
     int _suspended = 0;
@@ -2425,7 +2464,8 @@ public:
             if (memoryStoppedAt && !terminated && (std::chrono::steady_clock::now() - *memoryStoppedAt >= kMemoryCancelGrace)) {
                 terminated = true;
                 if (MoonRayAovs::isMoonRay(watch.memoryStoppedRenderer())) {
-                    (void)MoonRayRuntime::terminateRenderProcesses();
+                    ++gMemoryTerminations;
+                    (void)MoonRayRuntime::terminateRenderProcesses(watch.memoryStoppedProcesses());
                 }
             }
         }
@@ -3194,6 +3234,65 @@ private:
     // which must go first.
     HgiUniquePtr _hgi;
     std::map<const void*, EngineEntry> _engines;
+    // The MoonRay render processes this thread forked for each owner's engine, as of its last render.
+    std::map<const void*, std::vector<pid_t>> _renderProcesses;
+
+    /**
+     * Tells the job's progress watch which render processes owner's render owns, for the memory guard
+     * to end only those: the other owners' sessions, a viewer's among them, are not its to end. Those
+     * forked while it renders become owner's.
+     **/
+    class OwnedRenderProcesses {
+    public:
+        OwnedRenderProcesses(RenderThread* thread,
+                             const void* owner)
+            : _thread(thread)
+            , _owner(owner)
+            , _id(MoonRayRuntime::currentThread())
+        {
+            const std::vector<pid_t> forked = MoonRayRuntime::renderProcessesForkedBy(_id);
+            const auto gone = [&forked](pid_t pid) { return std::find(forked.begin(), forked.end(), pid) == forked.end(); };
+            std::map<const void*, std::vector<pid_t>>& owned = _thread->_renderProcesses;
+            for (std::map<const void*, std::vector<pid_t>>::iterator it = owned.begin(); it != owned.end();) {
+                it->second.erase(std::remove_if(it->second.begin(), it->second.end(), gone), it->second.end());
+                it = it->second.empty() ? owned.erase(it) : std::next(it);
+            }
+            const std::map<const void*, std::vector<pid_t>>::const_iterator mine = owned.find(_owner);
+            for (pid_t pid : forked) {
+                if ((mine == owned.end()) || (std::find(mine->second.begin(), mine->second.end(), pid) == mine->second.end())) {
+                    _foreign.push_back(pid);
+                }
+            }
+            if (_thread->_watch) {
+                _thread->_watch->ownRenderProcesses(_id, _foreign);
+            }
+        }
+
+        ~OwnedRenderProcesses()
+        {
+            std::vector<pid_t> own;
+            for (pid_t pid : MoonRayRuntime::renderProcessesForkedBy(_id)) {
+                if (std::find(_foreign.begin(), _foreign.end(), pid) == _foreign.end()) {
+                    own.push_back(pid);
+                }
+            }
+            if (own.empty()) {
+                _thread->_renderProcesses.erase(_owner);
+            } else {
+                _thread->_renderProcesses[_owner] = own;
+            }
+        }
+
+        OwnedRenderProcesses(const OwnedRenderProcesses&) = delete;
+        OwnedRenderProcesses& operator=(const OwnedRenderProcesses&) = delete;
+
+    private:
+        RenderThread* _thread;
+        const void* _owner;
+        pid_t _id;
+        std::vector<pid_t> _foreign;
+    };
+
     // Request::refineKey of each owner's last partial Cycles or MoonRay result, kept past its engine, whose loss
     // the next request for that key then reports.
     std::map<const void*, std::uint64_t> _refining;
@@ -3973,6 +4072,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const CameraUtilFraming framing = HydraRender::framing(request);
     const std::string renderer = request.renderer.empty() ? std::string(kRenderDelegateStormId) : request.renderer;
 
+    std::optional<OwnedRenderProcesses> ownedProcesses;
+    if (MoonRayAovs::isMoonRay(renderer)) {
+        ownedProcesses.emplace(this, request.owner);
+    }
     EngineEntry& entry = _engines[request.owner];
     _engineCount = _engines.size();
     // A frame that has shown no count yet is still starting, whichever request takes it further.
@@ -7065,6 +7168,12 @@ std::uint64_t
 getEngineBuildCount()
 {
     return gEngineBuilds.load();
+}
+
+std::uint64_t
+getMemoryTerminationCount()
+{
+    return gMemoryTerminations.load();
 }
 
 StartupTiming

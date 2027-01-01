@@ -408,6 +408,58 @@ TracedLensKnobs::focusReach(const EffectInstance* effect,
     return true;
 }
 
+bool
+TracedLensKnobs::knownFocusClamp(const KnobReader& reader,
+                                 const LensTrace::LensTableParams& table,
+                                 LensTrace::LensFocusClamp* clamp) const
+{
+    Optics::Prescription design;
+    std::string error;
+    if (!_lensKnobs.resolve(reader, &design, &error)) {
+        return false;
+    }
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    if (catalogue.glasses().empty()) {
+        return false;
+    }
+    LensTrace::LensTableCache& cache = LensTrace::LensTableCache::global();
+    const std::shared_ptr<const LensTrace::LensTable> traced = cache.peek(design, catalogue, table);
+    if (traced) {
+        *clamp = traced->focusClamp();
+
+        return true;
+    }
+    LensTrace::LensFocusReach reach;
+    if (!LensTrace::LensTable::focusReach(design, catalogue, table, &reach, &error)) {
+        return false;
+    }
+    const LensTrace::LensTableParams focused = LensTrace::focusedParams(table);
+    if (std::isnan(focused.filmbackOffsetMm)) {
+        if ((focused.focusDistanceMm > 0.) && (focused.focusDistanceMm < reach.closestFocusMm)) {
+            return false;
+        }
+    } else {
+        const double offset = focused.filmbackOffsetMm;
+        if (offset > reach.largestOffsetMm) {
+            return false;
+        }
+        LensTrace::LensSensorLimit limit;
+        if (cache.knownSensorLimit(design, catalogue, table, &limit)) {
+            if (offset < limit.limitMm) {
+                return false;
+            }
+        } else if (offset < std::max(0., reach.smallestOffsetMm)) {
+            // Below zero only the traced limit tells; at or above it the build's inside bound is the
+            // paraxial one, moved by no more than the best focus for infinity sits in front of it.
+            return false;
+        }
+    }
+    *clamp = LensTrace::LensFocusClamp();
+
+    return true;
+}
+
 void
 TracedLensKnobs::createDiagram(KnobHolder* holder,
                                const KnobPagePtr& page,
@@ -596,6 +648,19 @@ TracedLensError::clearWarning(const NodePtr& node)
     if (warning) {
         set(node, std::string());
     }
+}
+
+void
+TracedLensError::setWarning(const NodePtr& node,
+                            const std::string& message)
+{
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        if (!_error.empty() && (_type != eMessageTypeWarning)) {
+            return;
+        }
+    }
+    set(node, message, eMessageTypeWarning);
 }
 
 double

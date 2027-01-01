@@ -974,6 +974,9 @@ private:
 
     void setKernelWarning(const std::string& message);
     void refreshKernelWarning();
+    /// As Defocus::refreshFocusWarning(), in the scene's unit.
+    void refreshFocusWarning(double time,
+                             ViewIdx view);
 
     /// Enables the lens knobs that apply under the Lens Model and Kernel Type.
     void refreshLensKnobs();

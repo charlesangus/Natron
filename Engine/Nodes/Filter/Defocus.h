@@ -398,6 +398,10 @@ private:
     void setKernelWarning(const std::string& message);
     // Posts the warning while the kernel type is Image and the Kernel input is disconnected.
     void refreshKernelWarning();
+    // Posts the traced focus warning for time's focus, or takes it back, as far as is known without
+    // tracing: every render asks whether it is an identity, which skips renderOp() and its side inputs.
+    void refreshFocusWarning(double time,
+                             ViewIdx view);
     void refreshLensKnobs();
     // What the Lens Diagram draws at time; invalid without a traced lens.
     Optics::LensDiagramData lensDiagramData(double time) const WARN_UNUSED_RETURN;

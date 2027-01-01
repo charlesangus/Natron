@@ -194,6 +194,16 @@ public:
                     LensTrace::LensFocusReach* reach) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Into *clamp, the focus clamp a traced render at table's focus reports, from what is known
+     * without tracing or waiting: the cached table's own clamp, or else an unclamped one when the
+     * lens's paraxial reach and the cached sensor limit show the focus needs no hold. False when
+     * neither settles it, so that a caller on any thread can refresh the render's warning.
+     **/
+    bool knownFocusClamp(const KnobReader& reader,
+                         const LensTrace::LensTableParams& table,
+                         LensTrace::LensFocusClamp* clamp) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief What a lens diagram draws for the selected lens as table's geometry and terms set it,
      * with the field coverage the node's kernels are looked up under. Invalid when the lens cannot
      * be read, scaled or focused.
@@ -253,6 +263,13 @@ public:
 
     /// Takes back the last message posted only when it was a warning.
     void clearWarning(const NodePtr& node);
+
+    /**
+     * @brief Posts message as node's warning, or with an empty one takes back the last warning
+     * posted; an error posted last stays, for only the render that finds it can take it back.
+     **/
+    void setWarning(const NodePtr& node,
+                    const std::string& message);
 
 private:
     std::mutex _mutex;

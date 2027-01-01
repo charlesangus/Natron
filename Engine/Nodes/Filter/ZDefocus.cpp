@@ -8511,7 +8511,24 @@ ZDefocus::isOpIdentity(double time,
                        const RectI& /*roi*/,
                        ViewIdx view)
 {
-    return opPasses(time, view, scale).empty();
+    const bool identity = opPasses(time, view, scale).empty();
+    refreshFocusWarning(time, view);
+
+    return identity;
+}
+
+void
+ZDefocus::refreshFocusWarning(double time,
+                              ViewIdx view)
+{
+    const ZDefocusParams params = getParams(time, view);
+    if (!params.traced.enabled) {
+        return;
+    }
+    LensTrace::LensFocusClamp clamp;
+    if (_tracedLensKnobs.knownFocusClamp(KnobReader(time, view), params.traced.table, &clamp)) {
+        _lensError.setWarning(getNode(), tracedFocusWarning(clamp, params.dof.millimetresPerUnit, sceneUnitName(params.dof.millimetresPerUnit)));
+    }
 }
 
 StatusEnum

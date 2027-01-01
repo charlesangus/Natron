@@ -1759,7 +1759,24 @@ Defocus::isOpIdentity(double time,
                       const RectI& /*roi*/,
                       ViewIdx view)
 {
-    return opPasses(time, view, scale).empty();
+    const bool identity = opPasses(time, view, scale).empty();
+    refreshFocusWarning(time, view);
+
+    return identity;
+}
+
+void
+Defocus::refreshFocusWarning(double time,
+                             ViewIdx view)
+{
+    const DefocusParams params = getParams(time, view);
+    if (!params.traced.enabled) {
+        return;
+    }
+    LensTrace::LensFocusClamp clamp;
+    if (_tracedLensKnobs.knownFocusClamp(KnobReader(time, view), params.traced.table, &clamp)) {
+        _lensError.setWarning(getNode(), tracedFocusWarning(clamp, 1000., "m"));
+    }
 }
 
 std::shared_ptr<const BokehKernel>

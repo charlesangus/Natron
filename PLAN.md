@@ -1265,7 +1265,7 @@ future core work has solid ground to build on.
 | M1193 | Baker Unnormalized Tangent Frame | todo | M671 |  |  |  |  | [M1193-baker-unnormalized-tangent-frame.md](PLAN/MILESTONES/M1193-baker-unnormalized-tangent-frame.md) |
 | M1195 | Reset Scan Waits On Loading Layer | todo | M1188 |  |  |  |  | [M1195-reset-scan-waits-on-loading-layer.md](PLAN/MILESTONES/M1195-reset-scan-waits-on-loading-layer.md) |
 | M1196 | Python Input Reads Match Connect Checks | todo | M663 |  |  |  |  | [M1196-python-input-reads-match-connect-checks.md](PLAN/MILESTONES/M1196-python-input-reads-match-connect-checks.md) |
-| M1197 | Thumbnail Cancel Under Load | doing | M1134 | natron-executor-4 |  |  |  | [M1197-thumbnail-cancel-under-load.md](PLAN/MILESTONES/M1197-thumbnail-cancel-under-load.md) |
+| M1197 | Thumbnail Cancel Under Load | done | M1134 | natron-executor-4 |  |  |  | [M1197-thumbnail-cancel-under-load.md](PLAN/MILESTONES/M1197-thumbnail-cancel-under-load.md) |
 | M1201 | Parallel EXR Write For Renders | todo | M663 |  |  |  |  | [M1201-parallel-exr-write-for-renders.md](PLAN/MILESTONES/M1201-parallel-exr-write-for-renders.md) |
 | M1202 | Stack Analyzer Skips Blocked Threads | todo | - |  |  |  |  | [M1202-stack-analyzer-skips-blocked-threads.md](PLAN/MILESTONES/M1202-stack-analyzer-skips-blocked-threads.md) |
 | M1203 | Shader Ball Geometry Settings UI Hang | todo | M972 |  |  |  |  | [M1203-shader-ball-geometry-settings-ui-hang.md](PLAN/MILESTONES/M1203-shader-ball-geometry-settings-ui-hang.md) |

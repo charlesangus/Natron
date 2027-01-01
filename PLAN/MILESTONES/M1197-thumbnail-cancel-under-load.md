@@ -11,6 +11,7 @@ Goal: find whether the child's cancel of an in-flight render is genuinely slower
   - **Root cause:** `PassExecutor.cpp` `runRowPass` and the LineX loop in `runLinePass` check for cancel only every 16 lines, whatever a line costs. For the test's Median of size 60 on a 512x512 take, one row costs about 278 ms at -O0, and pool threads see a cancel only at the owner's next check, so the wait is up to about 9 s. M1134 - Faster Stills Thumbnails didn't add the interval; it added the test, which now cancels rather than kills the child.
   - **The 300 s suite:** M1134 moved four preemption tests to a 512x512 take with a Median of size 20, about 35-39 s each in debug and 95-117 s under load.
   - **Fix:** `PassExec::abortCheckLines(samplesPerLine)` checks more often as lines get costlier, down to every line, with about 262k samples between checks. The four tests use `kBackgroundMedianSize = 8`. Neither `kCancelTimeoutMs` nor the ctest timeout changes. Code a562b0339b.
+- Merged to main as 147f796fb7 (PR #943): abort checks scaled by samples per line in PassExec; release repeat 20/20 (run 53104317124), PR CI 53117838287 green. Kernel-loop abort costs deferred to M1213 - Cost-Aware Abort Checks In Kernel Loops.
 
 ## Phase 1197.1: Fix and verify
 
@@ -31,3 +32,4 @@ Goal: find whether the child's cancel of an in-flight render is genuinely slower
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh debug --tests --repeat-test ThumbnailRendererFixture:20` green; then PR CI (debug + release) green first try.
+

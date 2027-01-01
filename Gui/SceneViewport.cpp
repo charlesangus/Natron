@@ -1220,6 +1220,22 @@ struct SceneViewportRenderer::BudgetBoxesStamp {
     unsigned long long heldCount = 0;
 };
 
+// The guides and served volumes a pick tests against, as currentGuides() last built them.
+struct ScenePickGuides {
+    std::vector<SceneGuides::Guide> guides;
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes;
+    std::vector<int> servedShown;
+};
+
+struct ScenePickRequest::View {
+    GfFrustum frustum;
+    UsdImagingGLRenderParams params;
+    bool showGuides = false;
+    std::string lookThrough;
+    // Null for a component pick, which tests no guides.
+    std::shared_ptr<const ScenePickGuides> guides;
+};
+
 static bool
 isMovingTransformTool(int tool)
 {
@@ -2256,6 +2272,9 @@ struct SceneViewportRenderer::Implementation {
     const void* servedShownStage = nullptr;
     U64 servedShownRulesVersion = 0;
     std::vector<SceneGuides::Guide> servedSelectedGuides;
+    // guides and the served volumes shown, shared with the picks prepared since currentGuides()
+    // last built them; null until a pick needs them again. Needs stageMutex.
+    std::shared_ptr<const ScenePickGuides> pickGuides;
     std::atomic<double> guideSize { 1. };
     std::vector<DrawnGuide> drawnGuides;
     bool recordDrawnGuides = false;
@@ -2781,6 +2800,7 @@ struct SceneViewportRenderer::Implementation {
             servedShownRulesVersion = rulesVersion;
             servedShownValid = true;
             guideBatchesValid = false;
+            pickGuides.reset();
         }
         // Before the build, so that a box landing during it builds them again.
         const std::uint64_t volumeGeneration = volumeFiles ? volumeFiles->generation() : 0;
@@ -2805,9 +2825,26 @@ struct SceneViewportRenderer::Implementation {
             guidesLength = length;
             guidesValid = true;
             guideBatchesValid = false;
+            pickGuides.reset();
         }
 
         return guides;
+    }
+
+    // currentGuides() for a pick to test against on another thread. Needs stageMutex, on the one
+    // thread that calls currentGuides() while sharing it.
+    std::shared_ptr<const ScenePickGuides> currentPickGuides()
+    {
+        const std::vector<SceneGuides::Guide>& all = currentGuides();
+        if (!pickGuides) {
+            std::shared_ptr<ScenePickGuides> snapshot = std::make_shared<ScenePickGuides>();
+            snapshot->guides = all;
+            snapshot->servedVolumes = guidesServedVolumes;
+            snapshot->servedShown = servedShown;
+            pickGuides = snapshot;
+        }
+
+        return pickGuides;
     }
 
     const std::vector<int>* currentGuideBatches()
@@ -7483,31 +7520,32 @@ struct SceneViewportRenderer::Implementation {
 
     // The visible volume whose box the ray through pixel (x, y) enters first, with the world points
     // where it enters and leaves the box. Picks volumes for every renderer by their boxes, as a
-    // pick pass may draw no volume. Needs stageMutex.
-    std::string pickVolume(const GfFrustum& frustum,
-                           int width,
-                           int height,
-                           int x,
-                           int y,
-                           GfVec3d* enter,
-                           GfVec3d* exit)
+    // pick pass may draw no volume. Of the volumes in guides.
+    static std::string pickVolume(const GfFrustum& frustum,
+                                  int width,
+                                  int height,
+                                  int x,
+                                  int y,
+                                  const ScenePickGuides& guides,
+                                  GfVec3d* enter,
+                                  GfVec3d* exit)
     {
         // From the near plane, so a box the near plane cuts is entered where it is drawn.
         const GfRay ray = frustum.ComputePickRay(GfVec2d(2. * (x + 0.5) / width - 1., 1. - 2. * (y + 0.5) / height));
-        const std::vector<SceneGuides::Guide>& all = currentGuides();
+        const std::vector<SceneGuides::Guide>& all = guides.guides;
         double distance = 0.;
         const int hit = SceneGuides::hitVolume(ray, all, enter, exit, &distance);
-        if (!guidesServedVolumes) {
+        if (!guides.servedVolumes) {
             return (hit < 0) ? std::string() : all[hit].path;
         }
         GfVec3d servedEnter, servedExit;
         double servedDistance = 0.;
-        const int served = SceneGuides::hitVolume(ray, *guidesServedVolumes, servedShown, &servedEnter, &servedExit, &servedDistance);
+        const int served = SceneGuides::hitVolume(ray, *guides.servedVolumes, guides.servedShown, &servedEnter, &servedExit, &servedDistance);
         if ((served >= 0) && ((hit < 0) || (servedDistance < distance))) {
             *enter = servedEnter;
             *exit = servedExit;
 
-            return (*guidesServedVolumes)[std::size_t(served)].path;
+            return (*guides.servedVolumes)[std::size_t(served)].path;
         }
 
         return (hit < 0) ? std::string() : all[hit].path;
@@ -11839,9 +11877,64 @@ SceneViewportRenderer::pick(int x,
                             int height,
                             bool* busy)
 {
-    if ((width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()) {
+    ScenePickRequest request;
+    if (!preparePick(x, y, width, height, &request)) {
+        setBusy(busy);
+
         return std::string();
     }
+
+    return pickPrepared(request, busy);
+}
+
+bool
+SceneViewportRenderer::preparePick(int x,
+                                   int y,
+                                   int width,
+                                   int height,
+                                   ScenePickRequest* request)
+{
+    *request = ScenePickRequest();
+    request->x = x;
+    request->y = y;
+    request->x1 = x;
+    request->y1 = y;
+    request->width = width;
+    request->height = height;
+    if ((width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()) {
+        return true;
+    }
+    const std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return false;
+    }
+    std::shared_ptr<ScenePickRequest::View> view = std::make_shared<ScenePickRequest::View>();
+    view->frustum = _imp->computeFrustum(width, height);
+    view->params = _imp->renderParams();
+    view->showGuides = _imp->showGuides;
+    view->lookThrough = _imp->lookThrough;
+    view->guides = _imp->currentPickGuides();
+    request->view = view;
+
+    return true;
+}
+
+std::string
+SceneViewportRenderer::pickPrepared(const ScenePickRequest& request,
+                                    bool* busy)
+{
+    const int x = request.x;
+    const int y = request.y;
+    const int width = request.width;
+    const int height = request.height;
+    if (!request.view || !request.view->guides || (width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()) {
+        return std::string();
+    }
+    const ScenePickRequest::View& prepared = *request.view;
+    const ScenePickGuides& guides = *prepared.guides;
+    const GfFrustum& frustum = prepared.frustum;
+    const GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
+    const GfMatrix4d projection = frustum.ComputeProjectionMatrix();
     if (_imp->rendererId != kRenderDelegateStormId) {
         // From the AOVs of the last pass, of the size of the view when it rendered; empty while a
         // pass holds them.
@@ -11864,11 +11957,8 @@ SceneViewportRenderer::pick(int x,
 
             return std::string();
         }
-        const GfFrustum frustum = _imp->computeFrustum(width, height);
-        const GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
-        const GfMatrix4d projection = frustum.ComputeProjectionMatrix();
         GfVec3d volumeEnter, volumeExit;
-        const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+        const std::string volumePath = Implementation::pickVolume(frustum, width, height, x, y, guides, &volumeEnter, &volumeExit);
         if (!volumePath.empty()) {
             const GfMatrix4d viewProjection = viewMatrix * projection;
             const auto windowDepth = [&viewProjection](const GfVec3d& point) { return (viewProjection.Transform(point)[2] + 1.) * 0.5; };
@@ -11888,13 +11978,13 @@ SceneViewportRenderer::pick(int x,
                 nearest = boxDepth;
             }
         }
-        if (_imp->showGuides) {
+        if (prepared.showGuides) {
             const SceneGizmo::View view(viewMatrix, projection, width, height);
             const double maxDepth = path.empty() ? std::numeric_limits<double>::infinity() : 2. * nearest - 1.;
             GfVec3d guidePoint;
-            const int guide = SceneGuides::hitTest(view, _imp->currentGuides(), GfVec2d(x + 0.5, y + 0.5), _imp->lookThrough, &guidePoint, maxDepth);
+            const int guide = SceneGuides::hitTest(view, guides.guides, GfVec2d(x + 0.5, y + 0.5), prepared.lookThrough, &guidePoint, maxDepth);
             if (guide >= 0) {
-                path = _imp->guides[guide].path;
+                path = guides.guides[guide].path;
             }
         }
 
@@ -11924,22 +12014,22 @@ SceneViewportRenderer::pick(int x,
     }
     section.collectWith(_imp->engine->GetHgi());
     const UsdStageRefPtr stage = _imp->currentStage();
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
     // The pixel's centre in normalized device coordinates, y up, and a one-pixel window.
     const GfVec2d centre(2. * (x + 0.5) / width - 1., 1. - 2. * (y + 0.5) / height);
     const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(centre, GfVec2d(1. / width, 1. / height));
+    UsdImagingGLRenderParams params = prepared.params;
+    // The request may predate the selection ensureEngine() just gave the engine.
+    params.highlight = _imp->componentHighlightApplied;
 
     UsdImagingGLEngine::PickParams pickParams;
     pickParams.resolveMode = HdxPickTokens->resolveNearestToCenter;
     UsdImagingGLEngine::IntersectionResultVector results;
     const bool hitPrim = _imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
-                                                        stage->GetPseudoRoot(), _imp->renderParams(), &results)
+                                                        stage->GetPseudoRoot(), params, &results)
         && !results.empty();
 
     // The nearer wins: depth is -z in the camera's space, for either projection. A guide wins a
     // tie, then a box.
-    const GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
-    const GfMatrix4d projection = frustum.ComputeProjectionMatrix();
     std::string path;
     double nearest = 0.;
     GfVec3d nearestPoint;
@@ -11949,7 +12039,7 @@ SceneViewportRenderer::pick(int x,
         nearest = viewMatrix.Transform(nearestPoint)[2];
     }
     GfVec3d volumeEnter, volumeExit;
-    const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+    const std::string volumePath = Implementation::pickVolume(frustum, width, height, x, y, guides, &volumeEnter, &volumeExit);
     // A prim drawn in front of the volume's box, or inside it, wins.
     if (!volumePath.empty() && (path.empty() || (nearest < viewMatrix.Transform(volumeExit)[2]))) {
         path = volumePath;
@@ -11976,18 +12066,18 @@ SceneViewportRenderer::pick(int x,
             nearestPoint = budgetBoxPoint;
         }
     }
-    if (_imp->showGuides) {
+    if (prepared.showGuides) {
         const SceneGizmo::View view(viewMatrix, projection, width, height);
         const double maxDepth = path.empty() ? std::numeric_limits<double>::infinity() : view.viewProjection.Transform(nearestPoint)[2];
         GfVec3d guidePoint;
-        const int guide = SceneGuides::hitTest(view, _imp->currentGuides(), GfVec2d(x + 0.5, y + 0.5), _imp->lookThrough, &guidePoint, maxDepth);
+        const int guide = SceneGuides::hitTest(view, guides.guides, GfVec2d(x + 0.5, y + 0.5), prepared.lookThrough, &guidePoint, maxDepth);
         if (guide >= 0) {
-            path = _imp->guides[guide].path;
+            path = guides.guides[guide].path;
         }
     }
 
     return path;
-}
+} // SceneViewportRenderer::pickPrepared
 
 std::vector<std::string>
 SceneViewportRenderer::pickRect(int x0,
@@ -12208,15 +12298,69 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
                                       bool nearest,
                                       bool* busy)
 {
-    std::vector<GeoViewerLayer::ComponentHit> hits;
+    ScenePickRequest request;
+    if (!preparePickComponents(type, x0, y0, x1, y1, width, height, nearest, &request)) {
+        setBusy(busy);
+
+        return std::vector<GeoViewerLayer::ComponentHit>();
+    }
+
+    return pickComponentsPrepared(request, busy);
+}
+
+bool
+SceneViewportRenderer::preparePickComponents(GeoComponentEnum type,
+                                             int x0,
+                                             int y0,
+                                             int x1,
+                                             int y1,
+                                             int width,
+                                             int height,
+                                             bool nearest,
+                                             ScenePickRequest* request)
+{
+    *request = ScenePickRequest();
+    request->x = x0;
+    request->y = y0;
+    request->x1 = x1;
+    request->y1 = y1;
+    request->width = width;
+    request->height = height;
+    request->componentType = type;
+    request->nearest = nearest;
     if ((type == eGeoComponentObjects) || (width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()
+        || (getActiveRendererId() != kRenderDelegateStormId)) {
+        return true;
+    }
+    const std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return false;
+    }
+    std::shared_ptr<ScenePickRequest::View> view = std::make_shared<ScenePickRequest::View>();
+    view->frustum = _imp->computeFrustum(width, height);
+    view->params = _imp->renderParams();
+    request->view = view;
+
+    return true;
+}
+
+std::vector<GeoViewerLayer::ComponentHit>
+SceneViewportRenderer::pickComponentsPrepared(const ScenePickRequest& request,
+                                              bool* busy)
+{
+    std::vector<GeoViewerLayer::ComponentHit> hits;
+    const GeoComponentEnum type = request.componentType;
+    const int width = request.width;
+    const int height = request.height;
+    const bool nearest = request.nearest;
+    if (!request.view || (type == eGeoComponentObjects) || (width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()
         || (_imp->rendererId != kRenderDelegateStormId)) {
         return hits;
     }
-    const int left = std::max(0, std::min(x0, x1));
-    const int right = std::min(width - 1, std::max(x0, x1));
-    const int top = std::max(0, std::min(y0, y1));
-    const int bottom = std::min(height - 1, std::max(y0, y1));
+    const int left = std::max(0, std::min(request.x, request.x1));
+    const int right = std::min(width - 1, std::max(request.x, request.x1));
+    const int top = std::max(0, std::min(request.y, request.y1));
+    const int bottom = std::min(height - 1, std::max(request.y, request.y1));
     if ((left > right) || (top > bottom)) {
         return hits;
     }
@@ -12244,13 +12388,15 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
     }
     section.collectWith(_imp->engine->GetHgi());
     const UsdStageRefPtr stage = _imp->currentStage();
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const GfFrustum& frustum = request.view->frustum;
     const GfVec2d centre((left + right + 1.) / width - 1., 1. - (top + bottom + 1.) / height);
     const GfVec2d size(double(right - left + 1) / width, double(bottom - top + 1) / height);
     const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(centre, size);
     const GfMatrix4d viewMatrix = pickFrustum.ComputeViewMatrix();
     const GfMatrix4d projection = pickFrustum.ComputeProjectionMatrix();
-    const UsdImagingGLRenderParams params = _imp->renderParams();
+    UsdImagingGLRenderParams params = request.view->params;
+    // The request may predate the selection ensureEngine() just gave the engine.
+    params.highlight = _imp->componentHighlightApplied;
     const TfToken& resolveMode = nearest ? HdxPickTokens->resolveNearestToCenter : HdxPickTokens->resolveUnique;
 
     const TfToken& target = (type == eGeoComponentPoints) ? HdxPickTokens->pickPoints
@@ -12297,7 +12443,7 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
     }
 
     return hits;
-} // SceneViewportRenderer::pickComponents
+} // SceneViewportRenderer::pickComponentsPrepared
 
 void
 SceneViewportRenderer::setComponentHighlight(bool active,
@@ -20735,6 +20881,31 @@ SceneViewport::runWithEngineContext(const std::function<void()>& fn)
     }
 }
 
+std::vector<GeoViewerLayer::ComponentHit>
+SceneViewport::pickComponentsOnEngine(GeoComponentEnum type,
+                                      int x0,
+                                      int y0,
+                                      int x1,
+                                      int y1,
+                                      int width,
+                                      int height,
+                                      bool nearest,
+                                      bool* busy)
+{
+    std::vector<GeoViewerLayer::ComponentHit> hits;
+    ScenePickRequest request;
+    if (!_imp->renderer.preparePickComponents(type, x0, y0, x1, y1, width, height, nearest, &request)) {
+        if (busy) {
+            *busy = true;
+        }
+
+        return hits;
+    }
+    runWithEngineContext([&]() { hits = _imp->renderer.pickComponentsPrepared(request, busy); });
+
+    return hits;
+}
+
 bool
 SceneViewport::isComposing() const
 {
@@ -22667,7 +22838,15 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int y = int(pos.y() * dpr);
         const int w = int(width() * dpr);
         const int h = int(height() * dpr);
-        runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
+        ScenePickRequest request;
+        if (!_imp->renderer.preparePick(x, y, w, h, &request)) {
+            if (busy) {
+                *busy = true;
+            }
+
+            return QString();
+        }
+        runWithEngineContext([&]() { path = _imp->renderer.pickPrepared(request, busy); });
     }
     if (isUnderPreviewRoot(path) || GeoDisplay::isTemplatePath(path)) {
         return QString();
@@ -23348,14 +23527,14 @@ SceneViewport::pickComponentsAt(const QPoint& pos,
         return pointsProjectedIn(*_imp->geoDisplay, _imp->renderer, w, h, QRectF(x - radius + 0.5, y - radius + 0.5, 2 * radius, 2 * radius), true);
     }
     std::vector<GeoViewerLayer::ComponentHit> hits;
-    runWithEngineContext([&]() { hits = _imp->renderer.pickComponents(selection.type, x - radius, y - radius, x + radius, y + radius, w, h, true, busy); });
+    hits = pickComponentsOnEngine(selection.type, x - radius, y - radius, x + radius, y + radius, w, h, true, busy);
     _imp->geoDisplay->mapComponentHits(hits, true, &selection);
     if (selection.empty() && (selection.type == eGeoComponentPrimitives) && !(busy && *busy)) {
         selection.elements = pickedPackedUsdPrimitives(*_imp->geoDisplay, _imp->renderer, w, h, QRectF(x, y, 1, 1), true);
     }
     if (selection.empty() && (selection.type != eGeoComponentPrimitives) && !(busy && *busy)) {
         std::vector<GeoViewerLayer::ComponentHit> faces;
-        runWithEngineContext([&]() { faces = _imp->renderer.pickComponents(eGeoComponentPrimitives, x - radius, y - radius, x + radius, y + radius, w, h, false, busy); });
+        faces = pickComponentsOnEngine(eGeoComponentPrimitives, x - radius, y - radius, x + radius, y + radius, w, h, false, busy);
         if (!(busy && *busy)) {
             selection = componentsOfPickedFaces(*_imp->geoDisplay, _imp->renderer, faces, selection.type, w, h,
                                                 QRectF(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1), true);
@@ -23364,7 +23543,7 @@ SceneViewport::pickComponentsAt(const QPoint& pos,
     if (selection.empty() && (selection.type == eGeoComponentEdges) && !(busy && *busy)) {
         // A click inside a face picks that face's edge nearest the pointer, however far it is.
         std::vector<GeoViewerLayer::ComponentHit> face;
-        runWithEngineContext([&]() { face = _imp->renderer.pickComponents(eGeoComponentPrimitives, x, y, x, y, w, h, true, busy); });
+        face = pickComponentsOnEngine(eGeoComponentPrimitives, x, y, x, y, w, h, true, busy);
         if (!(busy && *busy)) {
             const double span = 2. * std::max(w, h);
             selection = componentsOfPickedFaces(*_imp->geoDisplay, _imp->renderer, face, selection.type, w, h,
@@ -23403,7 +23582,7 @@ SceneViewport::pickComponentsIn(const QRect& rect,
         return pointsProjectedIn(*_imp->geoDisplay, _imp->renderer, w, h, QRectF(left, top, right - left + 1, bottom - top + 1), false);
     }
     std::vector<GeoViewerLayer::ComponentHit> hits;
-    runWithEngineContext([&]() { hits = _imp->renderer.pickComponents(selection.type, left, top, right, bottom, w, h, false, busy); });
+    hits = pickComponentsOnEngine(selection.type, left, top, right, bottom, w, h, false, busy);
     _imp->geoDisplay->mapComponentHits(hits, false, &selection);
     if ((selection.type == eGeoComponentPrimitives) && !(busy && *busy)) {
         const std::vector<GeoIndex> packed = pickedPackedUsdPrimitives(*_imp->geoDisplay, _imp->renderer, w, h,
@@ -23413,7 +23592,7 @@ SceneViewport::pickComponentsIn(const QRect& rect,
     }
     if ((selection.type != eGeoComponentPrimitives) && !(busy && *busy)) {
         std::vector<GeoViewerLayer::ComponentHit> faces;
-        runWithEngineContext([&]() { faces = _imp->renderer.pickComponents(eGeoComponentPrimitives, left, top, right, bottom, w, h, false, busy); });
+        faces = pickComponentsOnEngine(eGeoComponentPrimitives, left, top, right, bottom, w, h, false, busy);
         if (busy && *busy) {
             return selection;
         }

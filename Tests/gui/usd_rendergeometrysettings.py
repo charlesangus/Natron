@@ -45,7 +45,7 @@ STEADY_S = 1.0
 SAMPLES = 128
 CHANGED_MEAN = 0.02
 CYCLES_ID = "HdCyclesPlugin"
-COUNTER = re.compile(r"^(\d+) / (\d+) samples( \(paused\))?$")
+COUNTER = re.compile("^(\\d+) / (\\d+) samples( \\(paused\\))?( \u00b7 [0-9.]+ [GM]B)?$")
 TOGGLES = ("camera", "shadow", "diffuse", "glossy", "transmission", "volumeScatter", "holdout", "shadowCatcher",
            "motionBlur", "causticsCaster", "causticsReceiver", "doubleSided")
 FIXTURE_BALL = "/World/Ball"

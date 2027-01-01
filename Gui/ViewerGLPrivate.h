@@ -30,6 +30,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <set>
@@ -367,7 +368,11 @@ struct ViewerGL::Implementation
     QString currentViewerInfo_topRightBBOXoverlay[2]; /*!< The string holding the top right corner coordinates of the dataWindow*/
     int refinementSamples[2]; /*!< The counts behind refinementOverlay, negative when it is empty*/
     int refinementTarget[2];
-    QString refinementOverlay[2]; /*!< "N / M samples" while the texture shown is a pass of a refining render, empty otherwise*/
+    bool refinementPaused[2];
+    bool refinementStatusPaused[2]; /*!< Whether the render the status is of is paused*/
+    QString refinementStatus[2]; /*!< The delegate's status while its render is in flight, empty otherwise*/
+    std::int64_t refinementMemory[2]; /*!< The memory the delegate reports it renders in, negative for none*/
+    QString refinementOverlay[2]; /*!< refinementReadout() of the fields above, empty when there is nothing to write*/
     QString currentViewerInfo_resolutionOverlay[2]; /*!< The string holding the resolution overlay, e.g: "1920x1080"*/
 
     ///////Picker info, used only by the main-thread

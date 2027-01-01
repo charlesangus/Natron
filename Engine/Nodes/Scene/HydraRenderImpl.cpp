@@ -110,6 +110,7 @@
 #endif
 
 #include "Engine/DeepCompaction.h"
+#include "Engine/MemoryGuard.h"
 #include "Engine/Nodes/Keyer/CryptomatteSupport.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -122,7 +123,9 @@
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
+#include "Engine/Nodes/Scene/MoonRayStall.h"
 #include "Engine/Nodes/Scene/MoonRayVolumeFields.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxColour.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxDiagnostics.h"
@@ -158,6 +161,8 @@
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
+
+using namespace HydraStall;
 
 namespace {
 // Storm renders a frame in passes until it converges; a rasterizer needs one.
@@ -213,50 +218,6 @@ const std::chrono::milliseconds kConvergencePoll(10);
 // again: until it shows one its buffers may hold the render of before, which is not read.
 const std::chrono::milliseconds kRestartUnseen(2000);
 
-// How long a MoonRay session may hold its progress still, mid-render, before it is taken to have
-// stopped answering: its engine is made once again, and a second such silence fails the render.
-// Any change in what it reports, its progress, clock or status, starts the wait over, so a slow
-// render that moves on never meets it. It applies once the session has sent a frame;
-// NATRON_DELEGATE_STALL_S overrides it, in seconds.
-const std::chrono::seconds kDelegateStall(30);
-
-// The same, for a session that has sent no frame yet and is neither waiting for its engine nor
-// loading its scene: one whose session is being made, or that holds still in its render prep.
-// NATRON_DELEGATE_STARTUP_STALL_S overrides it, in seconds.
-const std::chrono::seconds kDelegateStartupStall(300);
-
-// The same, for a session hdMoonray still reports as waiting for its engine. Arras holds the scene
-// back until every computation of the session is configured, which sets options and reads no
-// scene, so the wait does not grow with the scene: a session waiting longer has a render process
-// stuck before it could start. NATRON_DELEGATE_ENGINE_STALL_S overrides it, in seconds.
-const std::chrono::seconds kDelegateEngineStall(60);
-
-// hdMoonray's renderProgressAnnotation while its Arras session is connected but not ready.
-const char* const kMoonRayWaitingForEngine = "Waiting for engine";
-
-// hdMoonray's renderProgressAnnotation once it has sent the scene, until its render prep reports.
-// The render process sends nothing while it decodes the scene, which takes as long as the scene is
-// heavy, so no silence then is long enough to call it stuck: the wait is unbounded, and a render
-// that must end sooner is cancelled. A render process that dies is still caught, as Arras reports
-// the session stopped, which changes the annotation.
-const char* const kMoonRayLoadingScene = "Loading scene";
-
-std::chrono::milliseconds
-stallBoundOf(const char* variable,
-             std::chrono::milliseconds fallback)
-{
-    const char* env = std::getenv(variable);
-    if (env && *env) {
-        char* end = nullptr;
-        const double seconds = std::strtod(env, &end);
-        if ((end != env) && (seconds > 0.)) {
-            return std::chrono::milliseconds((long long)std::ceil(seconds * 1000.));
-        }
-    }
-
-    return fallback;
-}
-
 // The error notices MoonRay logged, those of a stalled session then those of log, distinct ones in
 // order, one per line; empty if none.
 std::string
@@ -278,130 +239,6 @@ loggedErrorsOf(const std::vector<MoonRayAovs::Notice>& stalledNotices,
 
     return errors;
 }
-
-std::string
-delegateStallError(std::chrono::milliseconds bound,
-                   bool waitingForEngine,
-                   const std::string& loggedErrors)
-{
-    char seconds[32];
-    std::snprintf(seconds, sizeof(seconds), "%g", std::chrono::duration<double>(bound).count());
-    const std::string what = waitingForEngine ? std::string("MoonRay's render engine never came ready: its render process sent nothing, and once its session was made again sent nothing for ") + seconds + " s." : std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
-
-    return loggedErrors.empty() ? what : what + "\nMoonRay logged:\n" + loggedErrors;
-}
-
-double
-realStatOf(const VtDictionary& stats,
-           const char* key)
-{
-    const VtDictionary::const_iterator value = stats.find(key);
-    if (value == stats.end()) {
-        return -1.;
-    }
-    if (value->second.IsHolding<float>()) {
-        return value->second.UncheckedGet<float>();
-    }
-    if (value->second.IsHolding<double>()) {
-        return value->second.UncheckedGet<double>();
-    }
-
-    return -1.;
-}
-
-// MoonRay's progress in percent, -1 when its stats carry none. hdMoonray moves it only when an image
-// arrives from the render process, so a new value means a new image; but not every new image moves
-// it. MoonRay counts camera samples as done once they are queued for shading, and its vectorized
-// engine queues up to a thousand per thread ahead of the shading: on a small image the count can
-// reach the whole frame's while most of it is still being shaded and sent.
-double
-moonRayPercentOf(const VtDictionary& stats)
-{
-    return realStatOf(stats, "percentDone");
-}
-
-// Whether MoonRay's stats show a frame from its render process: hdMoonray's percentDone stays 0 until
-// the first one arrives.
-bool
-moonRayProgressed(const VtDictionary& stats)
-{
-    return moonRayPercentOf(stats) > 0.;
-}
-
-/**
- * Whether a MoonRay session's progress has held still for its bound: its render stats, read after
- * every pass, the same all along. The wait starts at the first read after a reset. Until a read
- * shows a frame its bound is the engine one while hdMoonray waits for its engine, none while it
- * loads the scene, and the startup one otherwise; the mid-render one from the first frame on.
- **/
-class ProgressStall {
-public:
-    void reset()
-    {
-        _known = false;
-        _framed = false;
-        _waitingForEngine = false;
-        _bounded = true;
-    }
-
-    bool stalled(const VtDictionary& stats,
-                 std::chrono::steady_clock::time_point now)
-    {
-        if (!_known || (stats != _stats)) {
-            _known = true;
-            _stats = stats;
-            _since = now;
-            _framed = _framed || moonRayProgressed(stats);
-            _waitingForEngine = !_framed && annotated(stats, kMoonRayWaitingForEngine);
-            _bounded = _framed || !annotated(stats, kMoonRayLoadingScene);
-            if (_framed) {
-                _bound = stallBoundOf("NATRON_DELEGATE_STALL_S", kDelegateStall);
-            } else if (_waitingForEngine) {
-                _bound = stallBoundOf("NATRON_DELEGATE_ENGINE_STALL_S", kDelegateEngineStall);
-            } else {
-                _bound = stallBoundOf("NATRON_DELEGATE_STARTUP_STALL_S", kDelegateStartupStall);
-            }
-
-            return false;
-        }
-
-        return _bounded && (now - _since >= _bound);
-    }
-
-    // Whether a read since the last reset showed a frame, so that the mid-render bound applies.
-    bool framed() const
-    {
-        return _framed;
-    }
-
-    std::chrono::milliseconds bound() const
-    {
-        return _bound;
-    }
-
-    // Whether the stats held still are of a session still waiting for its engine.
-    bool waitingForEngine() const
-    {
-        return _waitingForEngine;
-    }
-
-    static bool annotated(const VtDictionary& stats,
-                          const char* status)
-    {
-        const VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
-
-        return (annotation != stats.end()) && annotation->second.IsHolding<std::string>() && (annotation->second.UncheckedGet<std::string>() == status);
-    }
-
-private:
-    bool _known = false;
-    bool _framed = false;
-    bool _waitingForEngine = false;
-    bool _bounded = true;
-    VtDictionary _stats;
-    std::chrono::steady_clock::time_point _since;
-    std::chrono::milliseconds _bound = kDelegateStartupStall;
-};
 
 // How long a render waits, before restarting a converged Cycles session, for it to say it is idle:
 // it marks its buffers converged a moment before, and its progress holds still only after.
@@ -509,6 +346,11 @@ targetSamplesOf(UsdImagingGLEngine* engine,
                 target = intOf(setting.defValue, 0);
             }
         }
+    }
+    // A pixel samples knob left at MoonRay's default sends no setting, and the delegate answers
+    // nothing for a key it was never given.
+    if (moonRay && (target <= 0)) {
+        target = MoonRaySettings::defaultPixelSamples();
     }
     if (moonRay && (target > 0)) {
         target *= target;
@@ -825,6 +667,74 @@ annotationOf(const VtDictionary& stats)
     return std::string();
 }
 
+// The memory renderer's delegate says it renders in, from its own stats alone, -1 where it reports none.
+std::int64_t
+rendererMemoryOf(const std::string& renderer,
+                 const VtDictionary& stats)
+{
+    if (CyclesAovs::isCycles(renderer)) {
+        return countOf(stats, "totalMemory");
+    }
+    if (RenderDelegates::isStorm(renderer)) {
+        const VtDictionary::const_iterator used = stats.find(HdPerfTokens->gpuMemoryUsed.GetString());
+        if ((used != stats.end()) && used->second.IsHolding<size_t>()) {
+            return (std::int64_t)used->second.UncheckedGet<size_t>();
+        }
+    }
+
+    return -1;
+}
+
+struct LiveEntry {
+    HydraRender::LiveStatus status;
+    // The renders of the owner under way, which a render and a deep render of one node may overlap.
+    int renders = 0;
+};
+
+std::mutex gLiveStatusMutex;
+// Under gLiveStatusMutex: by owner, while one of its renders runs.
+std::map<const void*, LiveEntry> gLiveStatus;
+
+// Holds owner's live status for as long as it lives, the render's.
+class LiveStatusScope {
+public:
+    LiveStatusScope(const void* owner,
+                    const std::string& initialStatus)
+        : _owner(owner)
+    {
+        const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+        LiveEntry& entry = gLiveStatus[_owner];
+        if (entry.renders++ == 0) {
+            entry.status = HydraRender::LiveStatus();
+            entry.status.status = initialStatus;
+        }
+    }
+
+    ~LiveStatusScope()
+    {
+        const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+        const std::map<const void*, LiveEntry>::iterator found = gLiveStatus.find(_owner);
+        if ((found != gLiveStatus.end()) && (--found->second.renders <= 0)) {
+            gLiveStatus.erase(found);
+        }
+    }
+
+    void publish(const HydraRender::LiveStatus& status)
+    {
+        const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+        const std::map<const void*, LiveEntry>::iterator found = gLiveStatus.find(_owner);
+        if (found != gLiveStatus.end()) {
+            found->second.status = status;
+        }
+    }
+
+    LiveStatusScope(const LiveStatusScope&) = delete;
+    LiveStatusScope& operator=(const LiveStatusScope&) = delete;
+
+private:
+    const void* const _owner;
+};
+
 // The stats that move only as a render gets on: clocks and memory are left out, as they can keep
 // moving while a stuck render shows nothing new.
 VtDictionary
@@ -980,6 +890,15 @@ public:
         return _seen;
     }
 
+    // Cycles takes a higher sample count without a reset and samples on past the cap the restart
+    // set, which is then no sign of the render of before.
+    void raiseCap(int cap)
+    {
+        if ((_capAtRestart > 0) && (cap > _capAtRestart)) {
+            _capAtRestart = cap;
+        }
+    }
+
     bool seen() const
     {
         return _seen;
@@ -1036,6 +955,7 @@ HydraGLContextFactory gFactory;
 
 std::atomic<std::size_t> gMemoryBudget(kDefaultMemoryBudget);
 std::atomic<std::uint64_t> gEngineBuilds(0);
+std::atomic<std::uint64_t> gMemoryTerminations(0);
 std::atomic<std::uint64_t> gEngineRenders(0);
 std::mutex gStormSubSampleHookMutex;
 std::function<void(std::size_t)> gStormSubSampleHook;
@@ -1219,7 +1139,9 @@ public:
         Armed(ProgressWatch* watch,
               const std::string& renderer,
               const std::string& rendererName,
-              RenderCancel* cancel)
+              RenderCancel* cancel,
+              bool interactive = false,
+              const std::function<void(const std::string&)>& memoryWarning = std::function<void(const std::string&)>())
             : _watch(watch)
         {
             if (_watch) {
@@ -1227,6 +1149,9 @@ public:
                 _watch->_renderer = renderer;
                 _watch->_rendererName = rendererName;
                 _watch->_cancel = cancel;
+                _watch->_interactive = interactive;
+                _watch->_memoryWarning = memoryWarning;
+                _watch->_memoryReported = false;
                 _watch->_last = Clock::now();
                 ++_watch->_armed;
             }
@@ -1238,6 +1163,7 @@ public:
                 const std::lock_guard<std::mutex> l(_watch->_mutex);
                 --_watch->_armed;
                 _watch->_cancel = nullptr;
+                _watch->_memoryWarning = std::function<void(const std::string&)>();
             }
         }
 
@@ -1288,6 +1214,15 @@ public:
         _status = status;
     }
 
+    // The render processes of the render about to be armed are those thread forks, other than foreign.
+    void ownRenderProcesses(pid_t thread,
+                            const std::vector<pid_t>& foreign)
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+        _processThread = thread;
+        _foreignProcesses = foreign;
+    }
+
     // Empty unless the armed, unsuspended watch has gone limit without progress, in which case the
     // render is stopped and the failure returned.
     std::string fireIfStalled(std::chrono::milliseconds limit)
@@ -1299,7 +1234,7 @@ public:
         std::chrono::milliseconds stalled(0);
         {
             const std::lock_guard<std::mutex> l(_mutex);
-            if (_fired || (limit.count() <= 0) || (_armed <= 0) || (_suspended > 0)) {
+            if (_fired || _interactive || (limit.count() <= 0) || (_armed <= 0) || (_suspended > 0)) {
                 return std::string();
             }
             const Clock::time_point now = Clock::now();
@@ -1338,11 +1273,97 @@ public:
         return failure;
     }
 
+    /**
+     * Empty unless the machine is low on memory while a render is armed. A render nobody watches
+     * is then stopped and the failure returned; a viewer's only has its warning reported, and
+     * cleared once the machine recovers.
+     **/
+    std::string guardMemory()
+    {
+        {
+            const std::lock_guard<std::mutex> l(_mutex);
+            if (_fired || (_armed <= 0)) {
+                return std::string();
+            }
+        }
+        MemoryGuard::Rule rule;
+        const bool low = MemoryGuard::Machine::instance().poll(Clock::now(), &rule);
+        RenderCancel* cancel = nullptr;
+        std::string name;
+        std::function<void(const std::string&)> warn;
+        bool stops = false;
+        {
+            const std::lock_guard<std::mutex> l(_mutex);
+            if (_fired || (_armed <= 0)) {
+                return std::string();
+            }
+            name = _rendererName.empty() ? _renderer : _rendererName;
+            if (_interactive) {
+                if (_memoryWarning && (!_memoryReported || (low != _memoryWarned))) {
+                    _memoryReported = true;
+                    _memoryWarned = low;
+                    warn = _memoryWarning;
+                }
+            } else if (low) {
+                _fired = true;
+                _memoryFired = true;
+                _stoppedThread = _processThread;
+                _stoppedForeign = _foreignProcesses;
+                stops = true;
+                cancel = _cancel;
+            }
+        }
+        if (warn) {
+            warn(low ? MemoryGuard::warningText(name, rule) : std::string());
+        }
+        if (!stops) {
+            return std::string();
+        }
+        const std::string failure = MemoryGuard::abortError(name, rule);
+        qWarning("%s", failure.c_str());
+        if (cancel) {
+            cancel->request();
+        }
+
+        return failure;
+    }
+
     bool fired() const
     {
         const std::lock_guard<std::mutex> l(_mutex);
 
         return _fired;
+    }
+
+    // The delegate of a render guardMemory() stopped, empty for any other.
+    std::string memoryStoppedRenderer() const
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+
+        return _memoryFired ? _renderer : std::string();
+    }
+
+    // The render processes still running of the render guardMemory() stopped, empty for any other.
+    std::vector<pid_t> memoryStoppedProcesses() const
+    {
+        pid_t thread = 0;
+        std::vector<pid_t> foreign;
+        {
+            const std::lock_guard<std::mutex> l(_mutex);
+            if (!_memoryFired || (_stoppedThread == 0)) {
+                return std::vector<pid_t>();
+            }
+            thread = _stoppedThread;
+            foreign = _stoppedForeign;
+        }
+        std::vector<pid_t> own;
+        for (pid_t pid : MoonRayRuntime::renderProcessesForkedBy(thread)) {
+            if (std::find(foreign.begin(), foreign.end(), pid) == foreign.end()) {
+                own.push_back(pid);
+            }
+        }
+
+        return own;
     }
 
 private:
@@ -1351,6 +1372,15 @@ private:
     std::string _rendererName;
     std::string _status;
     RenderCancel* _cancel = nullptr;
+    bool _interactive = false;
+    std::function<void(const std::string&)> _memoryWarning;
+    bool _memoryReported = false;
+    bool _memoryWarned = false;
+    bool _memoryFired = false;
+    pid_t _processThread = 0;
+    std::vector<pid_t> _foreignProcesses;
+    pid_t _stoppedThread = 0;
+    std::vector<pid_t> _stoppedForeign;
     bool _fired = false;
     int _armed = 0;
     int _suspended = 0;
@@ -2070,6 +2100,9 @@ struct EngineEntry {
     // Why the engine was made again for that frame: a frame refined over several requests is made again
     // for a mismatch once, as one rendered in a single request is.
     std::string partialMismatch;
+    // A render held before its delegate showed a frame, then cancelled, left partial with no frame in its AOVs
+    // to copy: the next request goes on rendering it, held or not.
+    bool unshown = false;
     // What that render returns as Result::samples, targetSamples and engineLost.
     int samples = -1;
     int targetSamples = -1;
@@ -2409,12 +2442,31 @@ public:
              true);
         std::string stall;
         const std::chrono::milliseconds poll(whileWaiting ? 20 : 100);
+        // A MoonRay process killed before it connects back holds its session's start for Arras's
+        // 20 s connect timeout, so the processes are terminated only if the cancel goes unanswered,
+        // as a process thrashing in swap can leave it.
+        const std::chrono::milliseconds kMemoryCancelGrace(2000);
+        std::optional<std::chrono::steady_clock::time_point> memoryStoppedAt;
+        bool terminated = false;
         while (finished.wait_for(poll) != std::future_status::ready) {
             if (whileWaiting) {
                 whileWaiting();
             }
             if (stall.empty()) {
                 stall = watch.fireIfStalled(noProgressLimit());
+            }
+            if (stall.empty()) {
+                stall = watch.guardMemory();
+                if (!stall.empty() && !watch.memoryStoppedRenderer().empty()) {
+                    memoryStoppedAt = std::chrono::steady_clock::now();
+                }
+            }
+            if (memoryStoppedAt && !terminated && (std::chrono::steady_clock::now() - *memoryStoppedAt >= kMemoryCancelGrace)) {
+                terminated = true;
+                if (MoonRayAovs::isMoonRay(watch.memoryStoppedRenderer())) {
+                    ++gMemoryTerminations;
+                    (void)MoonRayRuntime::terminateRenderProcesses(watch.memoryStoppedProcesses());
+                }
             }
         }
         const std::string failure = stall.empty() ? finished.get() : stall;
@@ -2537,6 +2589,10 @@ public:
     // Lets entry's engine go, now, by mustRetireEngines() once the job is over, or by reapsEngine() on the reaper.
     void discardEngine(EngineEntry& entry)
     {
+        // MoonRay pauses by stopping its render process, which then cannot act on the end of its session.
+        if (entry.paused && entry.engine) {
+            (void)entry.engine->ResumeRenderer();
+        }
         if (entry.engine && mustRetireEngines()) {
             _retired.push_back(RetiredEngine { std::unique_ptr<SceneStage>(), std::move(entry.engine) });
         } else if (entry.engine && reapsEngine(entry.renderer)) {
@@ -2545,6 +2601,7 @@ public:
         entry.engine.reset();
         entry.paused = false;
         entry.partialImageCount = -1;
+        entry.unshown = false;
     }
 
     // Whether an engine of renderer let go of here goes on the reaper: Cycles and MoonRay end their sessions as the
@@ -2714,6 +2771,11 @@ public:
         std::map<const void*, EngineEntry>::iterator found = _engines.find(owner);
         if (found == _engines.end()) {
             return;
+        }
+        // As in discardEngine(): a stopped MoonRay render process cannot act on the end of its session.
+        if (found->second.paused && found->second.engine) {
+            (void)found->second.engine->ResumeRenderer();
+            found->second.paused = false;
         }
         if (mustRetireEngines()) {
             _retired.push_back(RetiredEngine { std::move(found->second.stage), std::move(found->second.engine) });
@@ -3172,6 +3234,65 @@ private:
     // which must go first.
     HgiUniquePtr _hgi;
     std::map<const void*, EngineEntry> _engines;
+    // The MoonRay render processes this thread forked for each owner's engine, as of its last render.
+    std::map<const void*, std::vector<pid_t>> _renderProcesses;
+
+    /**
+     * Tells the job's progress watch which render processes owner's render owns, for the memory guard
+     * to end only those: the other owners' sessions, a viewer's among them, are not its to end. Those
+     * forked while it renders become owner's.
+     **/
+    class OwnedRenderProcesses {
+    public:
+        OwnedRenderProcesses(RenderThread* thread,
+                             const void* owner)
+            : _thread(thread)
+            , _owner(owner)
+            , _id(MoonRayRuntime::currentThread())
+        {
+            const std::vector<pid_t> forked = MoonRayRuntime::renderProcessesForkedBy(_id);
+            const auto gone = [&forked](pid_t pid) { return std::find(forked.begin(), forked.end(), pid) == forked.end(); };
+            std::map<const void*, std::vector<pid_t>>& owned = _thread->_renderProcesses;
+            for (std::map<const void*, std::vector<pid_t>>::iterator it = owned.begin(); it != owned.end();) {
+                it->second.erase(std::remove_if(it->second.begin(), it->second.end(), gone), it->second.end());
+                it = it->second.empty() ? owned.erase(it) : std::next(it);
+            }
+            const std::map<const void*, std::vector<pid_t>>::const_iterator mine = owned.find(_owner);
+            for (pid_t pid : forked) {
+                if ((mine == owned.end()) || (std::find(mine->second.begin(), mine->second.end(), pid) == mine->second.end())) {
+                    _foreign.push_back(pid);
+                }
+            }
+            if (_thread->_watch) {
+                _thread->_watch->ownRenderProcesses(_id, _foreign);
+            }
+        }
+
+        ~OwnedRenderProcesses()
+        {
+            std::vector<pid_t> own;
+            for (pid_t pid : MoonRayRuntime::renderProcessesForkedBy(_id)) {
+                if (std::find(_foreign.begin(), _foreign.end(), pid) == _foreign.end()) {
+                    own.push_back(pid);
+                }
+            }
+            if (own.empty()) {
+                _thread->_renderProcesses.erase(_owner);
+            } else {
+                _thread->_renderProcesses[_owner] = own;
+            }
+        }
+
+        OwnedRenderProcesses(const OwnedRenderProcesses&) = delete;
+        OwnedRenderProcesses& operator=(const OwnedRenderProcesses&) = delete;
+
+    private:
+        RenderThread* _thread;
+        const void* _owner;
+        pid_t _id;
+        std::vector<pid_t> _foreign;
+    };
+
     // Request::refineKey of each owner's last partial Cycles or MoonRay result, kept past its engine, whose loss
     // the next request for that key then reports.
     std::map<const void*, std::uint64_t> _refining;
@@ -3951,8 +4072,21 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const CameraUtilFraming framing = HydraRender::framing(request);
     const std::string renderer = request.renderer.empty() ? std::string(kRenderDelegateStormId) : request.renderer;
 
+    std::optional<OwnedRenderProcesses> ownedProcesses;
+    if (MoonRayAovs::isMoonRay(renderer)) {
+        ownedProcesses.emplace(this, request.owner);
+    }
     EngineEntry& entry = _engines[request.owner];
     _engineCount = _engines.size();
+    // A frame that has shown no count yet is still starting, whichever request takes it further.
+    const auto startingUnlessCounted = [&entry](const std::string& kept) {
+        return (kept.empty() && (entry.partialSamples <= 0)) ? std::string(HydraRender::kLiveStatusStarting) : kept;
+    };
+    // Shown through the reaper's wait and the engine's making, before the delegate says anything. A kept engine's
+    // unfinished frame keeps its last status; its finished frame shows none, as a request answered from its buffers
+    // runs no pass, and a status shown for it would outlast it in the 2D viewer.
+    const bool frameFinished = entry.rendered && !entry.partial;
+    LiveStatusScope live(request.owner, !entry.engine ? std::string(HydraRender::kLiveStatusStarting) : (frameFinished ? std::string() : startingUnlessCounted(entry.trace.status)));
     const bool rendererChanged = (entry.renderer != renderer);
     if (rendererChanged) {
         RenderDelegates::Delegate delegate;
@@ -4009,6 +4143,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool aovsChanged = (request.aovs != entry.aovs) || (request.builtInAovs != entry.builtInAovs);
     const bool rateChanged = entry.engine && cyclesRateMoved(renderer, entry.timeCodesPerSecond, entry.stage->getStage());
     const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged || rateChanged;
+    if (engineChanges && entry.engine) {
+        HydraRender::LiveStatus status;
+        status.status = HydraRender::kLiveStatusStarting;
+        live.publish(status);
+    }
     // A Storm engine is made and goes inside the StormGLSection, which comes after the lifecycle
     // section: see EngineLifecycle.h. The reaper's teardowns hold that section too, so the wait for
     // them comes first, where a cancel ends it.
@@ -4077,7 +4216,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     }
     const bool sameRender = entry.rendered && !edited && !recoloured && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion) && (entry.subSamples == request.subSamples);
     // The windows of one request all copy the same pass of a frame still refining, as does a request that holds it.
-    if (sameRender && (!entry.partial || (request.refine && (request.hold || ((request.sequence != 0) && (request.sequence == entry.partialSequence)))))) {
+    if (sameRender && !entry.unshown && (!entry.partial || (request.refine && (request.hold || ((request.sequence != 0) && (request.sequence == entry.partialSequence)))))) {
         // Held, the delegate would go on drawing the frame on its own threads, changing the pixels copied from it.
         if (entry.partial && request.hold) {
             pauseEngine(entry);
@@ -4133,6 +4272,24 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.idsDecoded = false;
     entry.primId.clear();
     entry.primPaths.clear();
+    // What a later request compares to tell whether it asks for the same render.
+    const auto noteRenderKeys = [&]() {
+        entry.writeCount = writeCount;
+        entry.time = request.time;
+        entry.view = view;
+        entry.projection = projection;
+        entry.width = width;
+        entry.height = height;
+        entry.framing = framing;
+        entry.camera = request.camera;
+        entry.fit = request.fit;
+        entry.pixelAspect = request.pixelAspect;
+        entry.showRender = request.showRender;
+        entry.showProxy = request.showProxy;
+        entry.showGuides = request.showGuides;
+        entry.cameraMotion = request.cameraMotion;
+        entry.subSamples = request.subSamples;
+    };
 
     if (_gl) {
         bindFramebuffer(width, height);
@@ -4204,8 +4361,21 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.info.clear();
     entry.errors.clear();
     entry.device.clear();
+    // A MoonRay engine kept from an earlier request still has that session's render process, busy with its frame,
+    // and Render Prep included: holding a new frame back pauses that process too, and shows the status it last had.
+    const bool sessionKept = !freshEngine && MoonRayAovs::isMoonRay(renderer);
+    const std::string continuedStatus = (continuing || sessionKept) ? entry.trace.status : std::string();
     entry.trace = HydraRender::RenderTrace();
+    // A held request cancelled before its first pass must leave the status for the one that holds it next.
+    entry.trace.status = continuedStatus;
     entry.trace.freshEngine = freshEngine;
+    // A pass whose stats carry no annotation yet must not blank the status shown before it.
+    std::string shownStatus = continuing ? startingUnlessCounted(continuedStatus) : (continuedStatus.empty() ? std::string(HydraRender::kLiveStatusStarting) : continuedStatus);
+    {
+        HydraRender::LiveStatus status;
+        status.status = shownStatus;
+        live.publish(status);
+    }
     entry.moonRayProbe = MoonRayProbe();
     if (utilityProfile::probeEnabled() && MoonRayAovs::isMoonRay(renderer)) {
         entry.moonRayProbe.pending = true;
@@ -4227,7 +4397,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         }
         const std::size_t subSampleCount = std::max<std::size_t>(subSamples.size(), 1);
         std::optional<ProgressWatch::Armed> watched;
-        watched.emplace(_watch, renderer, entry.rendererName, cancel);
+        watched.emplace(_watch, renderer, entry.rendererName, cancel, request.interactive, request.memoryWarning);
         for (std::size_t s = 0; s < subSampleCount; ++s) {
             if (cancel && cancel->requested()) {
                 break;
@@ -4265,6 +4435,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             }
             if (!renderFailure.empty() || (cancel && cancel->requested())) {
                 break;
+            }
+            {
+                HydraRender::LiveStatus status;
+                status.memoryBytes = rendererMemoryOf(renderer, engine->GetRenderStats());
+                live.publish(status);
             }
             if (!subSamples.empty() && !accumulate(entry, s == 0, (float)(1. / (double)subSampleCount), &accumulateFailure)) {
                 break;
@@ -4332,8 +4507,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         std::string sessionFailure;
         std::string firstMismatch = continuing ? entry.partialMismatch : std::string();
         bool cancelled = false;
-        // MoonRay shows no restart for kRestartUnseen to catch, nor a session that went silent.
-        const bool watchStall = MoonRayAovs::isMoonRay(renderer);
+        // MoonRay shows no restart for kRestartUnseen to catch, nor a session that went silent. A
+        // viewer's render is left to its user to cancel: a heavy scene may hold still for longer
+        // than any bound, and nobody is waiting on a batch that a hang would block.
+        const bool watchStall = MoonRayAovs::isMoonRay(renderer) && !request.interactive;
         // Natron Utility converges on its own thread and says so as it does; the others are polled.
         const bool waitsForConverged = (renderer == kRenderDelegateUtilityId);
         // A pass counts as shown only if it is of a frame begun since this render started, or, going on with a
@@ -4367,14 +4544,16 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         }
         UtilityShownPasses shown;
         bool partial = false;
-        ProgressStall stall;
-        bool stallRemade = false;
+        RemakeOnceStall stall;
         // What the stalled session logged, which its remaking drops with its log.
         std::vector<MoonRayAovs::Notice> stalledNotices;
         bool passRan = false;
+        // Whether request.holding held the render at some point, and whether it holds it as of the last poll.
+        bool held = false;
+        bool holdingNow = false;
         {
             std::unique_ptr<RenderCancel::Attachment> attachment(new RenderCancel::Attachment(cancel, engine));
-            const ProgressWatch::Armed watched(_watch, renderer, entry.rendererName, cancel);
+            const ProgressWatch::Armed watched(_watch, renderer, entry.rendererName, cancel, request.interactive, request.memoryWarning);
             VtDictionary reportedProgress;
             bool reportedConverged = false;
             bool reported = false;
@@ -4382,6 +4561,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                                         bool converged) {
                 if (!_watch) {
                     return;
+                }
+                // The render process sends nothing while it decodes the scene, for as long as the
+                // scene is heavy, so that wait is never taken for a stall.
+                if (moonRay && !moonRayProgressed(stats) && ProgressStall::annotated(stats, kMoonRayLoadingScene)) {
+                    _watch->progressed();
                 }
                 VtDictionary progress = progressStatsOf(stats);
                 if (reported && (converged == reportedConverged) && (progress == reportedProgress)) {
@@ -4431,6 +4615,29 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (cancel && cancel->requested()) {
                     cancelled = true;
                     break;
+                }
+                // Before the first pass there is no session to pause: asking for none holds it back. MoonRay pauses
+                // its render process, in Render Prep too, where it has shown no frame for the hold to keep. A frame
+                // continued from an earlier request has its session already.
+                holdingNow = tracerRefines && request.holding && request.holding();
+                if (holdingNow) {
+                    if (!held && !continuedStatus.empty()) {
+                        HydraRender::LiveStatus status;
+                        status.status = continuedStatus;
+                        live.publish(status);
+                    }
+                    held = true;
+                    if (passRan || continuing || (sessionKept && !remade)) {
+                        pauseEngine(entry);
+                    }
+                    yieldToBarrier();
+                    std::this_thread::sleep_for(kConvergencePoll);
+                    continue;
+                }
+                if (entry.paused) {
+                    resumeEngine(entry);
+                    restarted = std::chrono::steady_clock::now();
+                    stall.reset();
                 }
                 // Read before the pass, so a frame converging between the pass and the wait ends the wait at once.
                 const std::uint64_t convergedBefore = waitsForConverged ? UtilityRenderBuffer::convergedCount() : 0;
@@ -4486,6 +4693,17 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
                 if (moonRay) {
                     imageCount = moonRayImageCountOf(stats);
+                }
+                {
+                    HydraRender::LiveStatus status;
+                    if (!entry.trace.status.empty() || (samples >= 0)) {
+                        shownStatus = entry.trace.status;
+                    }
+                    status.status = shownStatus;
+                    status.memoryBytes = rendererMemoryOf(renderer, stats);
+                    status.samples = samples;
+                    status.targetSamples = targetSamples;
+                    live.publish(status);
                 }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested()) && colourSized()) {
                     // Read again: the stats above predate the convergence.
@@ -4557,24 +4775,23 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     }
                 }
                 const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-                const bool stalled = watchStall && stall.stalled(stats, now);
+                const StallVerdict verdict = watchStall ? stall.read(stats, now) : StallVerdict::Waiting;
                 if (watchStall && stall.framed()) {
                     ++gMoonRayProgressReads;
                 }
-                if (stalled) {
-                    if (stallRemade) {
-                        // Handled as a broken session past the loop, once the engine is no longer
-                        // attached to the cancel.
-                        sessionFailure = delegateStallError(stall.bound(), stall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get()));
-                        break;
-                    }
+                if (verdict == StallVerdict::Fail) {
+                    // Handled as a broken session past the loop, once the engine is no longer
+                    // attached to the cancel.
+                    sessionFailure = stall.failure(loggedErrorsOf(stalledNotices, log.get()));
+                    break;
+                }
+                if (verdict == StallVerdict::Remake) {
                     if (log) {
                         stalledNotices = log->notices();
                     }
                     if (!remakeEngine()) {
                         return nullptr;
                     }
-                    stallRemade = true;
                     stall.reset();
                     restartWatch.restartFresh();
                     restarted = now;
@@ -4666,13 +4883,46 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             *error = "The " + entry.rendererName + " render was cancelled.";
             // A viewer cancels the frame it refines at every pan or zoom: neither delegate can stop, so the engine
             // goes on drawing that frame, and the next request for it continues from there.
-            if (tracerRefines && continuing && !remade && !(cancel && cancel->exportCut())) {
+            const bool ending = request.endsSession && request.endsSession();
+            // A pause cancels the render it holds, and resuming renders again: the session goes on in the next
+            // request, paused until then. A Cycles pass the cancel cut short may have cancelled its session, where a
+            // MoonRay one only returns.
+            const bool holdingAtCancel = tracerRefines && request.holding && request.holding();
+            if (!ending && tracerRefines && continuing && !remade && !(cancel && cancel->exportCut())) {
+                if (holdingAtCancel) {
+                    pauseEngine(entry);
+                }
                 entry.rendered = true;
+
+                return nullptr;
+            }
+            const bool keepsHeld = held ? (holdingNow || moonRay) : (holdingAtCancel && moonRay);
+            if (!ending && tracerRefines && keepsHeld && !(cancel && cancel->exportCut())) {
+                if (holdingAtCancel && (passRan || (sessionKept && !remade))) {
+                    pauseEngine(entry);
+                }
+                noteRenderKeys();
+                entry.rendered = true;
+                entry.partial = true;
+                entry.unshown = entry.unshown || !continuing || remade;
+                entry.partialSamples = publishedSamples;
+                entry.partialImageCount = publishedImageCount;
+                entry.partialSequence = request.sequence;
+                entry.partialMismatch = firstMismatch;
 
                 return nullptr;
             }
             entry.rendered = false;
             entry.partial = false;
+            if (ending) {
+                if (!entry.stopped && engine->IsStopRendererSupported()) {
+                    (void)engine->StopRenderer();
+                }
+                discardEngine(entry);
+                entry.stopped = false;
+
+                return nullptr;
+            }
             // Edits cancel constantly: an engine no pass of this render reached keeps its session,
             // which would otherwise be made again at every one, and so does one the cancel stopped,
             // whose threads stay stopped until the next render. A delegate that cannot stop would go
@@ -4692,6 +4942,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             return nullptr;
         }
         entry.partial = partial;
+        entry.unshown = false;
         entry.partialFrame = shown.frame;
         entry.partialPasses = shown.passes;
         entry.partialSamples = partial ? samples : 0;
@@ -4822,21 +5073,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.rendered = true;
     ++gEngineRenders;
     entry.serial = ++_renderSerial;
-    entry.writeCount = writeCount;
-    entry.time = request.time;
-    entry.view = view;
-    entry.projection = projection;
-    entry.width = width;
-    entry.height = height;
-    entry.framing = framing;
-    entry.camera = request.camera;
-    entry.fit = request.fit;
-    entry.pixelAspect = request.pixelAspect;
-    entry.showRender = request.showRender;
-    entry.showProxy = request.showProxy;
-    entry.showGuides = request.showGuides;
-    entry.cameraMotion = request.cameraMotion;
-    entry.subSamples = request.subSamples;
+    noteRenderKeys();
     entry.accumulated = _gl && !request.subSamples.empty();
     entry.depthProjection = request.subSamples.empty() ? projection : request.subSamples.back().frustum.ComputeProjectionMatrix();
     entry.params = params;
@@ -6014,6 +6251,26 @@ namespace {
     }
 } // anon namespace
 
+std::optional<LiveStatus>
+liveStatus(const void* owner)
+{
+    const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+    const std::map<const void*, LiveEntry>::const_iterator found = gLiveStatus.find(owner);
+    if (found == gLiveStatus.end()) {
+        return std::nullopt;
+    }
+
+    return found->second.status;
+}
+
+bool
+anyLiveStatus()
+{
+    const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+
+    return !gLiveStatus.empty();
+}
+
 bool
 render(const Request& request,
        Result* result,
@@ -6700,6 +6957,12 @@ setMoonRayEngineNeverReadyForTests(bool neverReady)
 }
 
 void
+setMoonRaySessionSilentForTests(bool silent)
+{
+    gMoonRayStuckStatus = silent ? "Connected" : nullptr;
+}
+
+void
 setMoonRaySceneLoadingForTests(bool loading)
 {
     gMoonRayStuckStatus = loading ? kMoonRayLoadingScene : nullptr;
@@ -6905,6 +7168,12 @@ std::uint64_t
 getEngineBuildCount()
 {
     return gEngineBuilds.load();
+}
+
+std::uint64_t
+getMemoryTerminationCount()
+{
+    return gMemoryTerminations.load();
 }
 
 StartupTiming
@@ -7154,6 +7423,9 @@ struct ProgressiveRender::Implementation {
     // The colour MaterialX constants are converted into (setMtlxColour()).
     std::shared_ptr<const MtlxColour> mtlxColour;
     bool stopped = false;
+    // cancel() was asked under generation cancelledGeneration; an edit since starts a render again.
+    bool cancelled = false;
+    std::uint64_t cancelledGeneration = 0;
     bool quit = false;
     // A barrier write waits for the worker to park; parkedReport is the report still to make.
     bool parkAsked = false;
@@ -7167,6 +7439,8 @@ struct ProgressiveRender::Implementation {
     // Bumped by each edit; a pass begun under another is not published.
     std::uint64_t generation = 0;
     bool pending = false;
+    // Every edit pending raised the cap and did nothing else.
+    bool pendingCapRaise = false;
     Clock::time_point firstPending;
     Clock::time_point lastPending;
     Status status;
@@ -7295,6 +7569,7 @@ struct ProgressiveRender::Implementation {
     // Under mutex.
     void edited()
     {
+        pendingCapRaise = false;
         ++generation;
         const Clock::time_point now = Clock::now();
         if (!pending) {
@@ -7846,15 +8121,9 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
     bool engineRendered = false;
     Clock::time_point restartTime = Clock::now();
     Clock::time_point stallSince = restartTime;
-    // A MoonRay session whose progress holds still is made again once; until an edit, or the
-    // render's end, a second silence fails it.
-    ProgressStall sessionStall;
-    bool sessionStallRemade = false;
     // A Cycles engine whose converged frame left out what was asked is made again once; until an
     // edit, or a frame that passes, a second such frame fails the render.
     bool mismatchRemade = false;
-    // What the stalled session logged, which its engine's dropping drops with its log.
-    std::vector<MoonRayAovs::Notice> stalledNotices;
     bool done = false;
     bool needRestart = true;
     // The engine is being made again for the same render: the frame shown stays until the new one.
@@ -7863,9 +8132,9 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
     std::unique_ptr<MoonRayAovs::LogCapture> log;
 
     while (!quit) {
+        bool capRaised = false;
         if (parkPoint(lock)) {
             done = false;
-            sessionStall.reset();
             continue;
         }
         if (gpuReleaseAsked || lostGpuReleaseAsked) {
@@ -7874,12 +8143,21 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         workingRenderer = renderer;
         workingEdits = sceneEdits;
-        const bool idle = renderer.empty() || (renderer == kRenderDelegateStormId) || !hasView || !snapshotOf;
+        if (cancelled && (generation != cancelledGeneration)) {
+            cancelled = false;
+        }
+        const bool idle = renderer.empty() || (renderer == kRenderDelegateStormId) || !hasView || !snapshotOf || cancelled;
         if (idle || (renderer != engineRenderer)) {
             if (engine) {
+                const bool wasCancelled = cancelled;
                 lock.unlock();
                 dropEngine();
+                // The view shows the cancel once the delegate is gone; nothing else repaints it.
+                if (wasCancelled) {
+                    notifyListener();
+                }
                 lock.lock();
+                keepFrame = wasCancelled;
                 continue;
             }
             log.reset();
@@ -7889,6 +8167,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             status.samples = -1;
             status.headlightAsked = false;
             status.headlight = false;
+            status.delegateStatus.clear();
+            status.memoryBytes = -1;
             if ((renderer == failedRenderer) && (sceneEdits != failedEdits)) {
                 if (pending) {
                     const Clock::time_point due = std::min(lastPending + kRestartQuiet, firstPending + kRestartMaxWait);
@@ -7898,15 +8178,13 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     }
                 }
                 failedRenderer.clear();
-                sessionStallRemade = false;
                 mismatchRemade = false;
-                stalledNotices.clear();
             }
             if (renderer != failedRenderer) {
                 status.error.clear();
             }
             if (idle || (renderer == failedRenderer)) {
-                keepFrame = false;
+                keepFrame = cancelled;
                 if (!quit) {
                     wake.wait(lock);
                 }
@@ -7927,7 +8205,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             const bool reaped = waitForReaperIdle([this, buildGeneration]() {
                 std::lock_guard<std::mutex> l(mutex);
 
-                return quit || parkAsked || gpuReleaseAsked || lostGpuReleaseAsked || (generation != buildGeneration); }, std::function<void()>());
+                return quit || parkAsked || gpuReleaseAsked || lostGpuReleaseAsked || cancelled || (generation != buildGeneration); }, std::function<void()>());
             if (!reaped) {
                 lock.lock();
                 continue;
@@ -8097,7 +8375,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             lock.lock();
             stallSince = Clock::now();
-            sessionStall.reset();
             continue;
         }
 
@@ -8111,22 +8388,30 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 }
                 continue;
             }
+            const int capNow = (maxSamples > 0) ? maxSamples : defaultMaxSamples;
+            capRaised = !needRestart && pendingCapRaise && engine && engineRendered && CyclesAovs::isCycles(engineRenderer) && !samplesKey.IsEmpty() && (appliedCap > 0) && (capNow > appliedCap);
+            pendingCapRaise = false;
             pending = false;
             needRestart = true;
-            sessionStallRemade = false;
             mismatchRemade = false;
-            stalledNotices.clear();
         }
         if (needRestart) {
             needRestart = false;
             done = false;
             ++status.restarts;
             status.converged = false;
-            restartTime = Clock::now();
-            stallSince = restartTime;
-            sessionStall.reset();
-            firstPass = true;
-            restartWatch.restart(engineFresh || !RestartWatch::watches(engineRenderer));
+            if (capRaised) {
+                // Cycles samples on to a raised cap without a reset, so none will show for the watch: it
+                // goes on with the restart before, which a new one here would wait out kRestartUnseen for
+                // and then make the engine again, showing no frame meanwhile.
+                restartWatch.raiseCap((maxSamples > 0) ? maxSamples : defaultMaxSamples);
+                stallSince = Clock::now();
+            } else {
+                restartTime = Clock::now();
+                stallSince = restartTime;
+                firstPass = true;
+                restartWatch.restart(engineFresh || !RestartWatch::watches(engineRenderer));
+            }
             engineFresh = false;
         }
         if (done) {
@@ -8400,28 +8685,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 continue;
             }
         }
-        if (!converged && MoonRayAovs::isMoonRay(engineRenderer)) {
-            const bool stalled = sessionStall.stalled(stats, now);
-            if (sessionStall.framed()) {
-                ++gMoonRayProgressReads;
-            }
-            if (stalled) {
-                if (sessionStallRemade) {
-                    fail(lock, workingRenderer, delegateStallError(sessionStall.bound(), sessionStall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get())), workingEdits);
-                    continue;
-                }
-                sessionStallRemade = true;
-                stalledNotices = log ? log->notices() : std::vector<MoonRayAovs::Notice>();
-                const bool lit = headlit;
-                lock.unlock();
-                dropEngine();
-                lock.lock();
-                carriedHeadlight = lit;
-                ++status.stallRemakes;
-                keepFrame = true;
-                continue;
-            }
-        }
         const bool changed = (samples != lastSamples) || (converged != lastConverged) || (progress != lastProgress);
         if (samples != lastSamples) {
             stallSince = now;
@@ -8432,6 +8695,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         lastConverged = converged;
         status.samples = samples;
         status.maxSamples = cap;
+        status.delegateStatus = annotationOf(stats);
+        status.memoryBytes = rendererMemoryOf(engineRenderer, stats);
         // Done at the cap; or, for a delegate counting no samples, or one whose adaptive sampling
         // stopped short of the cap, once it converged and held still. A delegate's word alone is
         // not enough: Cycles marks its buffers converged when a reset cuts a render short.
@@ -8549,9 +8814,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         done = finished && publish;
         if (done) {
-            sessionStallRemade = false;
             mismatchRemade = false;
-            stalledNotices.clear();
         }
         status.converged = done;
         if (publish && listener) {
@@ -8737,9 +9000,13 @@ ProgressiveRender::setMaxSamples(int samples)
     if (samples == _imp->maxSamples) {
         return;
     }
+    const int capBefore = (_imp->maxSamples > 0) ? _imp->maxSamples : _imp->defaultMaxSamples;
+    const bool onlyRaises = !_imp->pending || _imp->pendingCapRaise;
     _imp->maxSamples = samples;
     ++_imp->sceneEdits;
     _imp->edited();
+    const int capAfter = (samples > 0) ? samples : _imp->defaultMaxSamples;
+    _imp->pendingCapRaise = onlyRaises && (capBefore > 0) && (capAfter > capBefore);
 }
 
 void
@@ -8827,6 +9094,16 @@ ProgressiveRender::resume()
     _imp->wake.notify_all();
 }
 
+void
+ProgressiveRender::cancel()
+{
+    std::lock_guard<std::mutex> l(_imp->mutex);
+
+    _imp->cancelled = true;
+    _imp->cancelledGeneration = _imp->generation;
+    _imp->wake.notify_all();
+}
+
 ProgressiveRender::Status
 ProgressiveRender::getStatus() const
 {
@@ -8839,9 +9116,26 @@ ProgressiveRender::getStatus() const
         status.converged = false;
     }
     status.stopped = _imp->stopped;
+    status.cancelled = _imp->cancelled && (_imp->generation == _imp->cancelledGeneration);
     status.maxSamples = (_imp->maxSamples > 0) ? _imp->maxSamples : _imp->defaultMaxSamples;
 
     return status;
+}
+
+std::optional<LiveStatus>
+ProgressiveRender::liveStatus() const
+{
+    const Status status = getStatus();
+    if (!status.active) {
+        return std::nullopt;
+    }
+    LiveStatus live;
+    live.status = status.delegateStatus;
+    live.memoryBytes = status.memoryBytes;
+    live.samples = status.samples;
+    live.targetSamples = status.maxSamples;
+
+    return live;
 }
 
 std::shared_ptr<const ProgressiveRender::Frame>

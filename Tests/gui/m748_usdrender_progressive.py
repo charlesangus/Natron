@@ -43,7 +43,7 @@ SAMPLES = 64
 LONG_SAMPLES = 100000
 MERGE_SAMPLES = 96
 PLAY_RANGE = (1, 3)
-COUNTER = re.compile(r"^(\d+) / (\d+) samples( \(paused\))?$")
+COUNTER = re.compile("^(\\d+) / (\\d+) samples( \\(paused\\))?( \u00b7 [0-9.]+ [GM]B)?$")
 
 try:
     from PySide6.QtCore import QMetaObject

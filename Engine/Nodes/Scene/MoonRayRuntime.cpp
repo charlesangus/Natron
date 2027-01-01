@@ -300,6 +300,7 @@ endRenderProcesses(int timeoutMs)
     const int stopped = (int)running.size();
     for (pid_t pid : running) {
         std::cerr << "MoonRay's render process " << pid << " did not exit; terminating it" << std::endl;
+        (void)signalRenderProcessGroup(pid, SIGCONT);
         (void)signalRenderProcessGroup(pid, SIGTERM);
     }
     waitForRenderProcesses(&running, start + std::chrono::milliseconds(totalMs));
@@ -309,6 +310,48 @@ endRenderProcesses(int timeoutMs)
     }
 
     return stopped;
+}
+
+pid_t
+currentThread()
+{
+    return (pid_t)::syscall(SYS_gettid);
+}
+
+std::vector<pid_t>
+renderProcessesForkedBy(pid_t thread)
+{
+    std::vector<pid_t> pids;
+    std::ifstream file("/proc/self/task/" + std::to_string(thread) + "/children");
+    std::string pid;
+
+    while (file >> pid) {
+        if (isRunningRenderProcess(pid)) {
+            pids.push_back((pid_t)std::strtol(pid.c_str(), nullptr, 10));
+        }
+    }
+
+    return pids;
+}
+
+int
+terminateRenderProcesses(const std::vector<pid_t>& pids)
+{
+    std::vector<pid_t> running;
+    for (pid_t pid : pids) {
+        (void)signalRenderProcessGroup(pid, SIGCONT);
+        if (signalRenderProcessGroup(pid, SIGTERM)) {
+            running.push_back(pid);
+        }
+    }
+    const int signalled = (int)running.size();
+    waitForRenderProcesses(&running, std::chrono::steady_clock::now() + std::chrono::milliseconds(kTermGraceMs));
+    for (pid_t pid : running) {
+        std::cerr << "MoonRay's render process " << pid << " did not terminate; killing it" << std::endl;
+        (void)signalRenderProcessGroup(pid, SIGKILL);
+    }
+
+    return signalled;
 }
 } // namespace MoonRayRuntime
 

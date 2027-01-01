@@ -178,6 +178,7 @@
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/Project.h"
+#include "Engine/RefinementReadout.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoPaintInteract.h"
 #include "Engine/Settings.h"
@@ -12370,6 +12371,28 @@ SceneViewportRenderer::setRefinementPaused(bool paused)
     }
 }
 
+bool
+SceneViewportRenderer::canCancelRefinement() const
+{
+    if (getActiveRendererId() == kRenderDelegateStormId) {
+        return false;
+    }
+    const HydraRender::ProgressiveRender::Status status = _imp->progressive->getStatus();
+
+    return status.active && !status.cancelled;
+}
+
+bool
+SceneViewportRenderer::cancelRefinement()
+{
+    if (!canCancelRefinement()) {
+        return false;
+    }
+    _imp->progressive->cancel();
+
+    return true;
+}
+
 SceneViewportRenderer::RefineStatus
 SceneViewportRenderer::getRefineStatus() const
 {
@@ -12378,6 +12401,7 @@ SceneViewportRenderer::getRefineStatus() const
 
     result.active = status.active && (getActiveRendererId() != kRenderDelegateStormId);
     result.stopped = status.stopped;
+    result.cancelled = status.cancelled && (getActiveRendererId() != kRenderDelegateStormId);
     result.converged = status.converged;
     result.samples = status.samples;
     result.maxSamples = status.maxSamples;
@@ -12387,6 +12411,10 @@ SceneViewportRenderer::getRefineStatus() const
     result.headlightAsked = status.headlightAsked;
     result.headlight = status.headlight;
     result.warning = result.active ? QString::fromStdString(status.warning) : QString();
+    if (result.active) {
+        result.delegateStatus = QString::fromStdString(status.delegateStatus);
+        result.memoryBytes = status.memoryBytes;
+    }
 
     return result;
 }
@@ -16195,6 +16223,9 @@ struct SceneViewport::Implementation {
         plateGeneration->fetch_add(1);
     }
     QTimer* paintRefreshTimer = nullptr;
+    // Repaints while a delegate renders, for a readout that changes between the frames it publishes.
+    QTimer* refineReadoutTimer = nullptr;
+    QString refineReadoutShown;
     // What maybePreparePaint() last asked a node to ready, and the wait for a moved camera to stop.
     NodeWPtr prepareNode;
     int prepareTool = -1;
@@ -18212,6 +18243,27 @@ SceneViewport::Implementation::ClosedView::~ClosedView()
     imp.reset();
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// The samples of the frame shown against the cap, or before one is, where the delegate's render is.
+QString
+refineReadoutOf(const SceneViewportRenderer::RefineStatus& refine)
+{
+    if (refine.cancelled) {
+        return QCoreApplication::translate("SceneViewport", "Cancelled");
+    }
+    if (!refine.active) {
+        return QString();
+    }
+    // The delegate's words of its last pass outlast the render once it converged.
+    if (refine.converged && (refine.drawnSamples < 0)) {
+        return QString();
+    }
+    return refinementReadout(refine.drawnSamples, refine.maxSamples, refine.stopped, refine.delegateStatus, refine.memoryBytes, true);
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 SceneViewport::SceneViewport(QWidget* parent)
     : QWidget(parent)
     , _imp(new Implementation)
@@ -18351,6 +18403,14 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->paintRefreshTimer->setSingleShot(true);
     _imp->paintRefreshTimer->setInterval(100);
     QObject::connect(_imp->paintRefreshTimer, &QTimer::timeout, this, [this]() { refreshPaintOverlays(); });
+    _imp->refineReadoutTimer = new QTimer(this);
+    _imp->refineReadoutTimer->setInterval(250);
+    QObject::connect(_imp->refineReadoutTimer, &QTimer::timeout, this, [this]() {
+        if (isVisible() && (refineReadoutOf(_imp->renderer.getRefineStatus()) != _imp->refineReadoutShown)) {
+            update();
+        }
+    });
+    _imp->refineReadoutTimer->start();
     _imp->prepareCameraTimer = new QTimer(this);
     _imp->prepareCameraTimer->setSingleShot(true);
     _imp->prepareCameraTimer->setInterval(150);
@@ -26273,17 +26333,16 @@ SceneViewport::paintOverlay(QPainter& painter)
                           .arg(mode)
                           .arg(view)
                           .arg(_imp->renderer.getTimeCode(), 0, 'g', 6);
+        const QString refineReadout = refineReadoutOf(refine);
+        _imp->refineReadoutShown = refineReadout;
+        if (property("natronSceneRefineReadout").toString() != refineReadout) {
+            setProperty("natronSceneRefineReadout", refineReadout);
+        }
+        // A cancel drops the engine, which ends the render's active state; the cancel still shows until an edit.
+        if ((refine.active || refine.cancelled) && !refineReadout.isEmpty()) {
+            hud += tr(" | %1").arg(refineReadout);
+        }
         if (refine.active) {
-            // The samples of the frame shown, against the cap.
-            const QString drawn = (refine.drawnSamples >= 0) ? QString::number(refine.drawnSamples) : QString::fromUtf8("-");
-            if (refine.maxSamples > 0) {
-                hud += tr(" | %1 / %2 samples").arg(drawn).arg(refine.maxSamples);
-            } else {
-                hud += tr(" | %1 samples").arg(drawn);
-            }
-            if (refine.stopped) {
-                hud += tr(" (paused)");
-            }
             if (refine.headlightAsked && !refine.headlight) {
                 hud += tr(" | no headlight: scene lights");
             }
@@ -28507,7 +28566,7 @@ SceneViewport::event(QEvent* e)
             || matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DToggleUVView, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
-            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
+            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0) || (_imp->throughHandle != PaintThroughHandles::eHandleNone) || ((k->modifiers() == Qt::NoModifier) && _imp->renderer.canCancelRefinement())))
             || (_imp->uvMode && matchesKeyBinding(kShortcutIDActionViewer3DUVRemovePin, k->modifiers(), k->key()) && (_imp->uvPinDrag < 0) && refreshUVPins()
                 && ((uvPinAtPixel(QPointF(mapFromGlobal(QCursor::pos()))) >= 0) || (_imp->uvPinSelected >= 0)))
             || (_imp->uvMode && !_imp->uvEditNode.expired()
@@ -28718,6 +28777,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     const int tool = transformToolForKey(e->modifiers(), e->key());
     if ((tool >= 0) && offersTransformTool(tool)) {
         setTransformTool(tool);
+        // Esc is also the Select tool's key. Picking the tool is no reason to keep a render the user asked to end,
+        // as clearing the 2D viewer's selection is not.
+        if ((e->key() == Qt::Key_Escape) && (e->modifiers() == Qt::NoModifier) && _imp->renderer.cancelRefinement()) {
+            publishRefineState();
+            update();
+        }
         e->accept();
 
         return;
@@ -28883,6 +28948,14 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         } else {
             lockViewToCamera();
         }
+        e->accept();
+
+        return;
+    }
+    // Last, so that a drag or a reselect the key ends is all it ends.
+    if ((e->key() == Qt::Key_Escape) && (e->modifiers() == Qt::NoModifier) && _imp->renderer.cancelRefinement()) {
+        publishRefineState();
+        update();
         e->accept();
 
         return;

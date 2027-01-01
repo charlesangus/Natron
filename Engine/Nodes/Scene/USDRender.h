@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -291,6 +292,21 @@ public:
     };
     RefinementProgress refinementProgress() const;
 
+    // Where the node's render in flight is, as its delegate last reported (HydraRender::liveStatus()).
+    struct LiveRenderStatus {
+        // The delegate's progress annotation, empty if it gives none.
+        std::string status;
+        // The memory the delegate says it renders in, -1 where it reports none.
+        std::int64_t memoryBytes = -1;
+        // The samples of the frame so far and the target, -1 before it has shown one.
+        int samples = -1;
+        int targetSamples = -1;
+    };
+    // None while the node renders nothing. Any thread.
+    std::optional<LiveRenderStatus> liveRenderStatus() const;
+    // Whether any node has a render in flight, as liveRenderStatus() would give for it. Any thread.
+    static bool anyLiveRenderStatus();
+
     // Whether Pause Refinement is on as last set, also on a render thread while the node renders.
     bool refinementPaused() const;
 
@@ -299,6 +315,18 @@ public:
      * Refinement is off, and the renderer that resolves for the current frame is not Storm. Main thread only.
      **/
     bool mayRefine() const;
+
+    // As mayRefine(), Pause Refinement aside: whether a viewer shows this node's renders refining. Main thread only.
+    bool refinesInViewers() const;
+
+    /**
+     * @brief Ends the node's viewer renders under way, their delegate's session with them, and asks for no further
+     * pass until the next render begins; the node's status says "Cancelled". Main thread only.
+     **/
+    void cancelViewerRenders();
+
+    // True from a cancelViewerRenders() call until the next viewer render begins. Any thread.
+    bool viewerRendersCancelled() const;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -611,8 +639,25 @@ private:
     // Whether the render under way is one a viewer waits for, rather than one for a file.
     bool rendersForViewer() const;
 
+    /**
+     * @brief Whether the render under way is held, for HydraRender::Request::holding: Pause Refinement is on, or
+     * the viewer it renders for is paused. The function is safe to call from any thread.
+     **/
+    std::function<bool()> refinementHolding() const;
+
+    // True from any thread once cancelViewerRenders() is called after this returned it. *cancels, if not null, gets
+    // the count of cancels it is true after, for answerViewerCancels().
+    std::function<bool()> cancelledByUser(U64* cancels = nullptr) const;
+
+    // Ends viewerRendersCancelled() for the first cancels cancels, those a viewer render beginning now answers.
+    void answerViewerCancels(U64 cancels);
+
     // Shows warning, or clears the node's message when it is empty.
     void showWarning(const std::string& warning);
+
+    // Shows a viewer render's low-memory warning, or, when it is empty, clears the one shown if no
+    // other message has replaced it since.
+    void showMemoryWarning(const std::string& warning);
 
     bool progressive() const;
 
@@ -687,6 +732,10 @@ private:
     KnobChoiceWPtr _playbackSamples;
     // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
     std::atomic<int> _pauseRefinementEdit { -1 };
+    // Bumped by each cancelViewerRenders(). A count rather than a flag, so that a cancel made as a viewer render
+    // begins is never lost to that render's clearing it.
+    std::atomic<U64> _viewerCancels { 0 };
+    std::atomic<U64> _viewerCancelsAnswered { 0 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     enum AovRefreshEnum {
         eAovRefreshMetadata = 1,
@@ -759,6 +808,9 @@ private:
     std::mutex _renderSetupsMutex;
     // Under _renderSetupsMutex: the setups read last, most recently used first.
     std::list<KeptRenderSetup> _renderSetups;
+    std::mutex _memoryWarningMutex;
+    // Under _memoryWarningMutex: the low-memory warning last shown, empty if none is.
+    std::string _memoryWarning;
     mutable std::mutex _refinementMutex;
     // Under _refinementMutex: the counts refinementProgress() gives, the refine key whose engine
     // losses are counted, and the engine-loss warning with the render hash it stands for.

@@ -351,6 +351,23 @@ foreach(_suite IN LISTS _natron_long_suites)
     math(EXPR _natron_i "${_natron_i} + 1")
 endforeach()
 
+# A MoonRay session that never frames must fail with its stall error, not be killed by ctest: one
+# engine remake plus the failure then fits well inside the 300 s timeout. Cases that need a longer
+# or shorter bound pin their own with ScopedEnv. The first four run MoonRay cases without MoonRay in
+# the suite's name. ctest's own add_test() leaves nothing get_property() can read back, so the
+# suites are picked by name.
+_natron_registered_suites(_natron_moonray_suites ProgressiveRenderTest DelegateLightLevels CyclesLightLevels MtlxCoverage)
+foreach(_suite IN LISTS NATRON_GTEST_SUITE_TESTS)
+    if(_suite MATCHES "MoonRay")
+        list(APPEND _natron_moonray_suites ${_suite})
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES _natron_moonray_suites)
+if(_natron_moonray_suites)
+    set_tests_properties(${_natron_moonray_suites} PROPERTIES ENVIRONMENT_MODIFICATION
+                         "NATRON_DELEGATE_STARTUP_STALL_S=set:60;NATRON_DELEGATE_ENGINE_STALL_S=set:30")
+endif()
+
 # Sends the renderer probe down the probe-context path NVIDIA drivers take even under Mesa. The
 # switch is read once, during start-up, so it has to be in the process environment.
 # NATRON_TEST_REQUIRE_GL=1 fails the suite instead of skipping it when no GLX context can be made,

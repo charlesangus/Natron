@@ -578,6 +578,7 @@ USDRender::knobChanged(KnobI* k,
             std::list<ViewerInstance*> viewers;
             getNode()->hasViewersConnected(&viewers);
             for (ViewerInstance* viewer : viewers) {
+                viewer->releaseCancelledRenders();
                 viewer->renderCurrentFrame(true);
             }
         }
@@ -603,7 +604,72 @@ USDRender::currentRendererIsStorm() const
 bool
 USDRender::mayRefine() const
 {
-    return progressive() && !refinementPaused() && !currentRendererIsStorm();
+    return refinesInViewers() && !refinementPaused() && !viewerRendersCancelled();
+}
+
+bool
+USDRender::refinesInViewers() const
+{
+    return progressive() && !currentRendererIsStorm();
+}
+
+void
+USDRender::cancelViewerRenders()
+{
+    ++_viewerCancels;
+    // A request in flight ends its session as it sees the cancel. Between two requests none is, in Render Prep
+    // too, and the tracer's session, MoonRay's render process included, would live on until the next render.
+    if (!currentRendererIsStorm()) {
+        HydraRender::release(this);
+    }
+    if (const NodePtr node = getNode()) {
+        node->setQuietInfoMessage(tr("Cancelled").toStdString());
+    }
+}
+
+bool
+USDRender::viewerRendersCancelled() const
+{
+    return _viewerCancels.load() != _viewerCancelsAnswered.load();
+}
+
+std::function<bool()>
+USDRender::cancelledByUser(U64* cancels) const
+{
+    const U64 made = _viewerCancels.load();
+    if (cancels) {
+        *cancels = made;
+    }
+
+    return [this, made]() { return _viewerCancels.load() != made; };
+}
+
+void
+USDRender::answerViewerCancels(U64 cancels)
+{
+    U64 answered = _viewerCancelsAnswered.load();
+    // Two viewers' renders may begin at once: the later count wins, whichever stores last.
+    while ((answered < cancels) && !_viewerCancelsAnswered.compare_exchange_weak(answered, cancels)) {
+    }
+}
+
+std::function<bool()>
+USDRender::refinementHolding() const
+{
+    const ParallelRenderArgsPtr args = getFrameArgs();
+    const NodePtr root = args ? args->treeRoot : NodePtr();
+    const std::weak_ptr<Node> viewer = (root && root->isEffectViewer()) ? root : NodePtr();
+    const int textureIndex = args ? args->textureIndex : 0;
+
+    return [this, viewer, textureIndex]() {
+        if (refinementPaused()) {
+            return true;
+        }
+        const NodePtr node = viewer.lock();
+        const ViewerInstance* instance = node ? node->isEffectViewer() : nullptr;
+
+        return instance && instance->isViewerPaused(textureIndex);
+    };
 }
 
 void
@@ -3385,8 +3451,17 @@ USDRender::render(const RenderActionArgs& args)
 
         return std::string();
     };
-    request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
+    U64 cancels = 0;
+    const std::function<bool()> userCancelled = cancelledByUser(&cancels);
+    // The windows of a render cancelled as they begin are aborted, and must not ask for the passes after it.
+    if (request.interactive && !aborted()) {
+        answerViewerCancels(cancels);
+    }
+    request.aborted = [this, noRoom, &running, userCancelled]() { return userCancelled() || running.editedSinceStart() || aborted() || !noRoom().empty(); };
+    request.abortedAnyThread = userCancelled;
+    request.endsSession = userCancelled;
+    request.memoryWarning = [this](const std::string& warning) { showMemoryWarning(warning); };
     const AbortableRenderInfoPtr refinement = getRefinementInfo();
     const U64 renderHash = getRenderHash();
     const bool tracer = (request.renderer == kRenderDelegateCyclesId) || MoonRayAovs::isMoonRay(request.renderer);
@@ -3399,7 +3474,8 @@ USDRender::render(const RenderActionArgs& args)
         key.appendI64((std::int64_t)args.mappedScale.toMipmapLevel());
         request.refineKey = key.finalize();
         request.refine = engineLosses(request.refineKey, false) < 2;
-        request.hold = refinementPaused();
+        request.holding = refinementHolding();
+        request.hold = request.holding();
         request.sequence = refinement->getRenderSequence();
     }
     // Cycles and MoonRay make their engine again under a new count, so they get the preferences' count
@@ -3442,7 +3518,7 @@ USDRender::render(const RenderActionArgs& args)
     }
     if (!rendered) {
         // A cancelled render is no error of the node's.
-        if (aborted()) {
+        if (aborted() || userCancelled()) {
             return eStatusFailed;
         }
 
@@ -3684,8 +3760,17 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
 
         return std::string();
     };
-    request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
+    U64 cancels = 0;
+    const std::function<bool()> userCancelled = cancelledByUser(&cancels);
+    // The windows of a render cancelled as they begin are aborted, and must not ask for the passes after it.
+    if (request.interactive && !aborted()) {
+        answerViewerCancels(cancels);
+    }
+    request.aborted = [this, noRoom, &running, userCancelled]() { return userCancelled() || running.editedSinceStart() || aborted() || !noRoom().empty(); };
+    request.abortedAnyThread = userCancelled;
+    request.endsSession = userCancelled;
+    request.memoryWarning = [this](const std::string& warning) { showMemoryWarning(warning); };
     request.threads = appPTR->getStableNCPUsForEffect();
 
     HydraRender::Result result;
@@ -3695,7 +3780,7 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
         return fail(noRoomMessage);
     }
     if (!rendered) {
-        if (aborted()) {
+        if (aborted() || userCancelled()) {
             return eStatusFailed;
         }
 
@@ -3835,6 +3920,28 @@ USDRender::refinementProgress() const
     std::lock_guard<std::mutex> lock(_refinementMutex);
 
     return _refinementProgress;
+}
+
+std::optional<USDRender::LiveRenderStatus>
+USDRender::liveRenderStatus() const
+{
+    const std::optional<HydraRender::LiveStatus> live = HydraRender::liveStatus(this);
+    if (!live) {
+        return std::nullopt;
+    }
+    LiveRenderStatus status;
+    status.status = live->status;
+    status.memoryBytes = live->memoryBytes;
+    status.samples = live->samples;
+    status.targetSamples = live->targetSamples;
+
+    return status;
+}
+
+bool
+USDRender::anyLiveRenderStatus()
+{
+    return HydraRender::anyLiveStatus();
 }
 
 int
@@ -4052,6 +4159,27 @@ USDRender::showWarning(const std::string& warning)
     }
 }
 
+void
+USDRender::showMemoryWarning(const std::string& warning)
+{
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(_memoryWarningMutex);
+    if (warning.empty()) {
+        if (!_memoryWarning.empty()) {
+            (void)node->clearPersistentMessageIfEquals(_memoryWarning);
+            _memoryWarning.clear();
+        }
+    } else {
+        // Posted again at each render's check, as the render's own messages replace it between
+        // renders; the same text posted twice changes nothing.
+        node->setPersistentMessage(eMessageTypeWarning, warning);
+        _memoryWarning = warning;
+    }
+}
+
 std::optional<OpKind>
 USDRender::opKind() const
 {
@@ -4169,7 +4297,11 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     if (!prepareRender(args.query.time, args.query.view, args.query.mappedScale.toMipmapLevel(), args.query.plane.getLayerID() == "primId", &setup, &error)) {
         return eStatusFailed;
     }
-    setup.request.aborted = [this, &running]() { return running.editedSinceStart() || aborted(); };
+    U64 cancels = 0;
+    const std::function<bool()> userCancelled = cancelledByUser(&cancels);
+    setup.request.aborted = [this, &running, userCancelled]() { return userCancelled() || running.editedSinceStart() || aborted(); };
+    setup.request.abortedAnyThread = userCancelled;
+    setup.request.endsSession = userCancelled;
     const ImageLayerDesc& plane = args.query.plane;
     HydraRender::PlaneWindow window;
     window.plane = plane.isColorLayer() ? HydraRender::ePlaneColor : (plane.getLayerID() == "depth") ? HydraRender::ePlaneDepth
@@ -4183,9 +4315,14 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     if (setup.request.renderer == kRenderDelegateUtilityId) {
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
+        if (setup.request.interactive && !aborted()) {
+            answerViewerCancels(cancels);
+        }
+        setup.request.memoryWarning = [this](const std::string& warning) { showMemoryWarning(warning); };
         if (refines(args.refinement)) {
             setup.request.refine = setup.request.interactive;
-            setup.request.hold = refinementPaused();
+            setup.request.holding = refinementHolding();
+            setup.request.hold = setup.request.holding();
             setup.request.sequence = args.refinement->getRenderSequence();
         }
         HydraRender::Result info;

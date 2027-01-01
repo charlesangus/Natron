@@ -84,7 +84,8 @@ execCompChildren()
     return children;
 }
 
-// Sets an environment variable for its lifetime, and puts back what it held before.
+// Sets an environment variable for its lifetime, or unsets it when value is null, and puts back
+// what it held before.
 class ScopedEnv {
 public:
     ScopedEnv(const char* name,
@@ -96,7 +97,11 @@ public:
         if (_had) {
             _previous = previous;
         }
-        ::setenv(name, value, 1);
+        if (value) {
+            ::setenv(name, value, 1);
+        } else {
+            ::unsetenv(name);
+        }
     }
 
     ~ScopedEnv()
@@ -107,6 +112,9 @@ public:
             ::unsetenv(_name.c_str());
         }
     }
+
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
 
 private:
     std::string _name;

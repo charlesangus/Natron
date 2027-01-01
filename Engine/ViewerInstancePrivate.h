@@ -45,11 +45,12 @@
 #include <string>
 #include <vector>
 
+#include <QCoreApplication>
 #include <QMutex>
-#include <QWaitCondition>
 #include <QReadWriteLock>
 #include <QThread>
-#include <QCoreApplication>
+#include <QTimer>
+#include <QWaitCondition>
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/EngineFwd.h"
@@ -287,6 +288,10 @@ public:
 
     // Removes the counter of each texture whose input no longer has the counted node upstream. Main thread only.
     void clearStaleRefinementOverlays();
+
+    // Writes over each texture where the render of the refining USDRender upstream of it is, while one is in
+    // flight, and the memory its delegate reports, kept between the requests of a refinement. Main thread only.
+    void pollLiveRenderStatus();
 
     /**
      * @brief Once playback has stopped, asks for the current frame again when playback showed a partial pass, so
@@ -624,6 +629,20 @@ public:
     // Main thread only: whether each texture shows a sample counter, and the node it counts.
     bool refinementCounterShown[2] = { false, false };
     NodeWPtr refinementCounterSource[2];
+    // Main thread only: the status and memory pollLiveRenderStatus() last wrote over each texture, and the node
+    // they are of.
+    std::string liveRenderStatus[2];
+    std::int64_t liveRenderMemory[2] = { -1, -1 };
+    bool liveRenderPaused[2] = { false, false };
+    NodeWPtr liveRenderSource[2];
+    // Main thread only: whether each texture's status is of a render that has shown no counted or final image yet,
+    // which the gaps between its requests must not blank.
+    bool liveRenderAwaitingImage[2] = { false, false };
+    // Main thread only: whether each texture shows a final image of the render renderStartSerial() gave
+    // liveRenderFinalSerial for. Until another render starts for it, no status of the delegate is written over it.
+    bool liveRenderFinalShown[2] = { false, false };
+    U64 liveRenderFinalSerial[2] = { 0, 0 };
+    QTimer* liveRenderStatusTimer = nullptr;
     mutable QMutex adaptiveDraftMutex;
     AdaptiveDraft adaptiveDraft;
     mutable QMutex isViewerPausedMutex;
@@ -786,6 +805,91 @@ public:
     // The request createNewRenderRequest() last made per texture, so that the next one can mark
     // it superseded. Protected by renderAgeMutex.
     std::weak_ptr<AbortableRenderInfo> lastRequest[2];
+
+    // What a texture's render is of. Requests for the same one come with no edit between them: a
+    // redraw, a resize, a refinement pass queued before a cancel.
+    struct RenderKey {
+        bool set = false;
+        U64 hash = 0;
+        U64 contextKey = 0;
+        int time = 0;
+        int view = 0;
+
+        bool operator==(const RenderKey& other) const
+        {
+            return (set == other.set) && (hash == other.hash) && (contextKey == other.contextKey) && (time == other.time) && (view == other.view);
+        }
+    };
+    // Per texture, the last render let through and the one cancelViewerRenders() holds back: every
+    // request for the held one renders nothing until a request for another clears it. Protected by
+    // cancelledRenderMutex.
+    mutable QMutex cancelledRenderMutex;
+    RenderKey lastRenderKey[2];
+    RenderKey cancelledRenderKey[2];
+
+    // Whether a request for key is one a cancel holds back. Any thread.
+    bool heldByCancel(int textureIndex, const RenderKey& key)
+    {
+        if ((textureIndex < 0) || (textureIndex > 1)) {
+            return false;
+        }
+        QMutexLocker k(&cancelledRenderMutex);
+        if (cancelledRenderKey[textureIndex].set && (cancelledRenderKey[textureIndex] == key)) {
+            return true;
+        }
+        cancelledRenderKey[textureIndex] = RenderKey();
+        lastRenderKey[textureIndex] = key;
+
+        return false;
+    }
+
+    void holdCancelledRender(int textureIndex)
+    {
+        if ((textureIndex < 0) || (textureIndex > 1)) {
+            return;
+        }
+        QMutexLocker k(&cancelledRenderMutex);
+        cancelledRenderKey[textureIndex] = lastRenderKey[textureIndex];
+    }
+
+    void releaseCancelledRenders()
+    {
+        QMutexLocker k(&cancelledRenderMutex);
+        cancelledRenderKey[0] = RenderKey();
+        cancelledRenderKey[1] = RenderKey();
+    }
+
+    // Per texture, the render the newest request to start rendering is of, how many times that changed or a
+    // Refresh rendered it again, and the age of the request it changed at. Protected by cancelledRenderMutex.
+    RenderKey startedRenderKey[2];
+    U64 startedRenderSerial[2] = { 0, 0 };
+    U64 startedRenderAge[2] = { 0, 0 };
+
+    // Any thread.
+    void noteRenderStarted(int textureIndex, const RenderKey& key, U64 age, bool forced)
+    {
+        if ((textureIndex < 0) || (textureIndex > 1)) {
+            return;
+        }
+        QMutexLocker k(&cancelledRenderMutex);
+        if (forced || !(startedRenderKey[textureIndex] == key)) {
+            startedRenderKey[textureIndex] = key;
+            ++startedRenderSerial[textureIndex];
+            // Only the first request of a render bounds which images are of it: a later request for the same
+            // render, as the viewer redraws, may start before the final image of an earlier one is shown.
+            startedRenderAge[textureIndex] = age;
+        }
+    }
+
+    U64 renderStartSerial(int textureIndex, U64* age = nullptr) const
+    {
+        QMutexLocker k(&cancelledRenderMutex);
+        if (age) {
+            *age = startedRenderAge[textureIndex];
+        }
+
+        return startedRenderSerial[textureIndex];
+    }
     bool lastRequestSequential[2];
 
     // What activeInputDataKindChanged() last announced. Only accessed from MT

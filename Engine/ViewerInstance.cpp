@@ -362,6 +362,13 @@ ViewerInstance::BuildEffect(NodePtr n)
     return new ViewerInstance(n);
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// How often a viewer reads where the render of a refining USDRender upstream is.
+const int kLiveRenderStatusPollMs = 250;
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 ViewerInstance::ViewerInstance(NodePtr node)
     : OutputEffectInstance(node)
     , _imp( new ViewerInstancePrivate(this) )
@@ -378,6 +385,10 @@ ViewerInstance::ViewerInstance(NodePtr node)
         QMetaObject::invokeMethod(this, [this]() { Q_EMIT staleProgressed(); }, Qt::QueuedConnection);
     };
     _imp->gpuPlacementPlanner = std::make_shared<GpuPlacementPlanner>(this);
+    _imp->liveRenderStatusTimer = new QTimer(_imp.get());
+    _imp->liveRenderStatusTimer->setInterval(kLiveRenderStatusPollMs);
+    QObject::connect(_imp->liveRenderStatusTimer, &QTimer::timeout, _imp.get(), [imp = _imp.get()]() { imp->pollLiveRenderStatus(); });
+    _imp->liveRenderStatusTimer->start();
 
     QObject::connect( this, SIGNAL(disconnectTextureRequest(int,bool)), this, SLOT(executeDisconnectTextureRequestOnMainThread(int,bool)) );
     QObject::connect( _imp.get(), SIGNAL(mustRedrawViewer()), this, SLOT(redrawViewer()) );
@@ -4740,7 +4751,7 @@ holdsRefinement(const EffectInstance* effect)
 {
     const USDRender* render = dynamic_cast<const USDRender*>(effect);
 
-    return render && render->refinementPaused();
+    return render && (render->refinementPaused() || render->viewerRendersCancelled());
 }
 
 // The first node of input and the nodes upstream of it, nearest first, for which found returns true.
@@ -4803,6 +4814,53 @@ ViewerInstance::wantsRefinementFollowUp(const EffectInstancePtr& input,
 
         return render && render->mayRefine();
     }));
+}
+
+bool
+ViewerInstance::cancelViewerRenders()
+{
+    assert(QThread::currentThread() == qApp->thread());
+    const RenderEnginePtr engine = getRenderEngine();
+    const bool rendering = engine && engine->hasThreadsWorking();
+    std::set<USDRender*> renders;
+    bool cancelled[2] = { false, false };
+    for (int i = 0; i < 2; ++i) {
+        // Only a render that refines and has not shown its final image is under way: a Storm render, a render
+        // that does not refine and a finished one are left as they are, not marked cancelled.
+        const bool finalShown = _imp->liveRenderFinalShown[i] && (_imp->renderStartSerial(i) == _imp->liveRenderFinalSerial[i]);
+        (void)findUpstream(_imp->currentRefinementInput(i), [&renders, &cancelled, i, rendering, finalShown](const EffectInstancePtr& effect) {
+            USDRender* render = dynamic_cast<USDRender*>(effect.get());
+            if (render && render->refinesInViewers() && !finalShown && !render->viewerRendersCancelled() && (render->mayRefine() || render->liveRenderStatus() || rendering)) {
+                renders.insert(render);
+                cancelled[i] = true;
+            }
+
+            return false;
+        });
+    }
+    if (renders.empty()) {
+        return false;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (cancelled[i]) {
+            _imp->holdCancelledRender(i);
+        }
+    }
+    for (USDRender* render : renders) {
+        render->cancelViewerRenders();
+    }
+    _imp->abortOngoingRenders(false);
+    if (rendering) {
+        (void)engine->abortRenderingNoRestart(false);
+    }
+
+    return true;
+}
+
+void
+ViewerInstance::releaseCancelledRenders()
+{
+    _imp->releaseCancelledRenders();
 }
 
 void
@@ -5622,6 +5680,12 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
         }
     }
 
+    ViewerInstancePrivate::RenderKey renderKey;
+    renderKey.set = true;
+    renderKey.hash = inArgs.activeInputHash;
+    renderKey.contextKey = inArgs.activeInputContextKey;
+    renderKey.time = inArgs.params->time;
+    renderKey.view = (int)inArgs.params->view;
     ///Check that we were not aborted already
     if (!isSequentialRender) {
         const bool timeMoved = inArgs.params->time != getTimeline()->currentFrame();
@@ -5637,7 +5701,15 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
 
             return eViewerRenderRetCodeRedraw;
         }
+        // Esc ends a render until an edit. Without this a request made for the same render, as the viewer
+        // redraws, resizes, or asks for a pass queued before the cancel, would start its session again.
+        if (_imp->heldByCancel(inArgs.params->textureIndex, renderKey)) {
+            renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
+
+            return eViewerRenderRetCodeRedraw;
+        }
     }
+    _imp->noteRenderStarted(inArgs.params->textureIndex, renderKey, inArgs.params->abortInfo->getRenderAge(), inArgs.forceRender);
 
     ///Notify the gui we're rendering.
     pending->renderingNotifier.reset(new EffectInstance::NotifyRenderingStarted_RAII(getNode().get()));
@@ -7903,6 +7975,14 @@ ViewerInstance::ViewerInstancePrivate::requestAfterStaleHash(int textureIndex,
 EffectInstancePtr
 ViewerInstance::ViewerInstancePrivate::currentRefinementInput(int textureIndex) const
 {
+    // Without a compositing operator the B texture renders nothing, though the B input can still name the node A
+    // shows: a status read for it would be one no image of it ever clears.
+    if (textureIndex != 0) {
+        ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+        if (!readCompositingOperator(&compositing) || (compositing == eViewerCompositingOperatorNone)) {
+            return EffectInstancePtr();
+        }
+    }
     int active[2] = { -1, -1 };
     instance->getActiveInputs(active[0], active[1]);
     const int input = active[(textureIndex == 0) ? 0 : 1];
@@ -7926,7 +8006,8 @@ ViewerInstance::ViewerInstancePrivate::showRefinementOverlay(const UpdateViewerP
         source = ViewerInstance::getRefinementSource(currentRefinementInput(index), params.abortInfo);
         if (source) {
             // Read here rather than when the pass rendered: Pause Refinement may have turned on or off since.
-            paused = holdsRefinement(source.get());
+            const USDRender* render = dynamic_cast<const USDRender*>(source.get());
+            paused = (render && render->refinementPaused()) || instance->isViewerPaused(index);
         } else {
             samples = -1;
             targetSamples = -1;
@@ -7935,7 +8016,116 @@ ViewerInstance::ViewerInstancePrivate::showRefinementOverlay(const UpdateViewerP
     }
     refinementCounterShown[index] = bool(source);
     refinementCounterSource[index] = source ? source->getNode() : NodePtr();
+    if (source || !params.refining) {
+        liveRenderAwaitingImage[index] = false;
+    }
+    const bool finalImage = !params.refining || ((samples >= 0) && (targetSamples > 0) && (samples >= targetSamples));
+    U64 startedAge = 0;
+    const U64 startedSerial = renderStartSerial(index, &startedAge);
+    // An image of a request older than the first of the newest render is of a render before it, and its final image
+    // is not that render's.
+    liveRenderFinalShown[index] = finalImage && params.abortInfo && (params.abortInfo->getRenderAge() >= startedAge);
+    if (liveRenderFinalShown[index]) {
+        liveRenderAwaitingImage[index] = false;
+    }
+    liveRenderFinalSerial[index] = startedSerial;
+    // A frame a cancelled render still delivers must not take the cancel off the readout.
+    if (liveRenderFinalShown[index] && findUpstream(currentRefinementInput(index), [](const EffectInstancePtr& effect) {
+            const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+
+            return render && render->refinesInViewers() && render->viewerRendersCancelled();
+        })) {
+        liveRenderFinalShown[index] = false;
+    }
+    if (liveRenderFinalShown[index] && (!liveRenderStatus[index].empty() || (liveRenderMemory[index] >= 0))) {
+        liveRenderStatus[index].clear();
+        liveRenderMemory[index] = -1;
+        liveRenderSource[index].reset();
+        viewer->setRefinementStatus(index, std::string(), liveRenderPaused[index], -1);
+    }
     viewer->setRefinementOverlay(index, samples, targetSamples, paused);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::pollLiveRenderStatus()
+{
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
+    const bool anyLive = USDRender::anyLiveRenderStatus();
+    if (!anyLive && liveRenderStatus[0].empty() && liveRenderStatus[1].empty() && (liveRenderMemory[0] < 0) && (liveRenderMemory[1] < 0) && !refinementCounterShown[0] && !refinementCounterShown[1]) {
+        return;
+    }
+    bool changed = false;
+    for (int i = 0; i < 2; ++i) {
+        std::string status;
+        std::int64_t memory = -1;
+        NodePtr sourceNode;
+        bool paused = false;
+        const NodePtr lastSource = liveRenderSource[i].lock();
+        if (liveRenderFinalShown[i] && (renderStartSerial(i) != liveRenderFinalSerial[i])) {
+            liveRenderFinalShown[i] = false;
+        }
+        if (anyLive || !liveRenderStatus[i].empty() || refinementCounterShown[i]) {
+            const EffectInstancePtr source = findUpstream(currentRefinementInput(i), [](const EffectInstancePtr& effect) {
+                const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+
+                return render && render->refinesInViewers();
+            });
+            const USDRender* render = dynamic_cast<const USDRender*>(source.get());
+            const std::optional<USDRender::LiveRenderStatus> live = render ? render->liveRenderStatus() : std::nullopt;
+            paused = render && (render->refinementPaused() || instance->isViewerPaused(i));
+            // Once the render's final image is shown, only an edit, a new render or Refresh brings a status back:
+            // a request made for that render after it runs no pass the viewer shows, whatever it publishes.
+            if (live && !liveRenderFinalShown[i]) {
+                status = live->status;
+                memory = live->memoryBytes;
+                sourceNode = source->getNode();
+                if (live->samples >= 0) {
+                    liveRenderAwaitingImage[i] = false;
+                } else if (!status.empty()) {
+                    liveRenderAwaitingImage[i] = true;
+                }
+            }
+            const bool sameSource = render && lastSource && (source->getNode() == lastSource);
+            if (status.empty() && sameSource && render->viewerRendersCancelled() && (liveRenderAwaitingImage[i] || !liveRenderStatus[i].empty())) {
+                liveRenderAwaitingImage[i] = false;
+                status = QCoreApplication::translate("ViewerInstance", "Cancelled").toStdString();
+            } else if (status.empty() && sameSource && !liveRenderFinalShown[i] && (liveRenderAwaitingImage[i] || paused)) {
+                // One request ends before the next begins, and the viewer's Pause ends the request it holds: until
+                // the render shows an image, the status stays where the last request left it.
+                status = liveRenderStatus[i];
+                if (memory < 0) {
+                    memory = liveRenderMemory[i];
+                }
+            }
+        }
+        if (!sourceNode) {
+            sourceNode = lastSource;
+        }
+        // A refinement renders one request per pass, and the gaps between them must not blink the memory off.
+        if ((memory < 0) && sourceNode && (sourceNode == lastSource) && refinementCounterShown[i] && (refinementCounterSource[i].lock() == sourceNode)) {
+            memory = liveRenderMemory[i];
+        }
+        if (status.empty() && (memory < 0)) {
+            sourceNode.reset();
+        }
+        liveRenderSource[i] = sourceNode;
+        if ((status != liveRenderStatus[i]) || (memory != liveRenderMemory[i]) || (paused != liveRenderPaused[i])) {
+            liveRenderStatus[i] = status;
+            liveRenderMemory[i] = memory;
+            if ((paused != liveRenderPaused[i]) && refinementCounterShown[i]) {
+                viewer->setRefinementPaused(i, paused);
+            }
+            liveRenderPaused[i] = paused;
+            viewer->setRefinementStatus(i, status, paused, memory);
+            changed = true;
+        }
+    }
+    if (changed) {
+        viewer->redraw();
+    }
 }
 
 void
@@ -8954,6 +9144,7 @@ ViewerInstance::isViewerPaused(int texIndex) const
 void
 ViewerInstance::onInputChanged(int /*inputNb*/)
 {
+    _imp->releaseCancelledRenders();
     _imp->clearStaleRefinementOverlays();
     refreshResolvedLayers();
     refreshActiveInputDataKind();

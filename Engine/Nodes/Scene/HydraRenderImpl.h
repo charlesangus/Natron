@@ -268,6 +268,10 @@ struct Request {
     // reads it on the render thread before each pass, so a cancel stops the next pass at once
     // instead of when aborted is next polled. Empty for none.
     std::function<bool()> abortedAnyThread;
+    // Called from any thread once the render is cancelled: true when the one watching ended it, so the owner's
+    // engine goes with its session, a delegate's render process included, where an ordinary cancel keeps a refining
+    // engine to continue from. Empty for never.
+    std::function<bool()> endsSession;
     // The threads a CPU delegate's engine may render on; any count when 0. Cycles and MoonRay take it
     // when an engine is made, so a count following the pool's load would remake them on each change:
     // callers pass one from the thread preferences (AppManager::getStableNCPUsForEffect()). Every
@@ -315,8 +319,13 @@ struct Request {
     int overscanRight = 0;
     int overscanTop = 0;
     // Whether someone waits to see the render, as a viewer does: Natron Utility then keeps its GPU submissions
-    // short rather than sized for throughput.
+    // short rather than sized for throughput, and no bound on a silent or stalled delegate ends the render, which
+    // the one watching cancels.
     bool interactive = false;
+    // For an interactive request, called on the caller's thread while the render runs: with a warning once the
+    // machine is low on memory, with an empty one once it is not, and at the render's first check either way. A
+    // request that is not interactive fails instead, on any delegate.
+    std::function<void(const std::string& warning)> memoryWarning;
     // Whether the caller takes a frame the delegate has not finished and asks again for the rest, as the viewer
     // does for the frame on screen: Natron Utility then returns after the next pass it shows, Cycles once its sample
     // count passes the count last returned, and MoonRay once its count does or a new image arrives, rather than at
@@ -327,6 +336,11 @@ struct Request {
     // A delegate that can pause, as Cycles and MoonRay do, is paused on the frame held until a request renders again;
     // Natron Utility cannot, and its frame goes on drawing to convergence on its own thread.
     bool hold = false;
+    // With refine, called from any thread while the frame renders: true holds it where it is, before the
+    // delegate has shown a frame too, pausing a delegate that can pause and asking for no pass until it is false
+    // again, when the render goes on in the same session. A render cancelled while held keeps its engine paused,
+    // and the owner's next request continues it. Empty for never.
+    std::function<bool()> holding;
     // The render request the caller renders for (AbortableRenderInfo::getRenderSequence()), 0 for none. Every window
     // of one request copies the same pass of a refining frame, and only a later request advances it.
     std::uint64_t sequence = 0;
@@ -477,6 +491,31 @@ struct Result {
 bool render(const Request& request,
             Result* result,
             std::string* error) WARN_UNUSED_RETURN;
+
+// Where a render in flight is, as its delegate last reported at a poll.
+struct LiveStatus {
+    // The delegate's progress annotation, such as "Connected" or "Render Prep 42%"; empty if it gives none.
+    std::string status;
+    // The memory the delegate says it renders in, -1 where it reports none: Cycles' totalMemory and
+    // Storm's resource allocation are counted, and MoonRay reports no such figure.
+    std::int64_t memoryBytes = -1;
+    // The samples of the frame shown so far and the target, -1 before the delegate has shown a frame,
+    // for a request that counts none, or for a delegate that reports none.
+    int samples = -1;
+    int targetSamples = -1;
+};
+
+// The status of a render from its start until its delegate gives one, engine creation included.
+inline constexpr char kLiveStatusStarting[] = "Starting";
+
+/**
+ * @brief What owner's render in flight last reported, from any thread; none once every render of
+ * owner's has returned, and before the first has begun.
+ **/
+std::optional<LiveStatus> liveStatus(const void* owner) WARN_UNUSED_RETURN;
+
+// Whether any owner has a render in flight, as liveStatus() would give for it.
+bool anyLiveStatus() WARN_UNUSED_RETURN;
 
 enum PlaneEnum {
     ePlaneColor = 0,
@@ -644,8 +683,12 @@ void setRenderStatsForTests(const std::string& renderer,
                             const PXR_NS::VtDictionary& stats);
 
 // For tests: every render through hdMoonray reads its session as one whose engine never comes
-// ready, whatever the session does. Either this or the one below holds at a time.
+// ready, whatever the session does. One of this and the two below holds at a time.
 void setMoonRayEngineNeverReadyForTests(bool neverReady);
+
+// For tests: every render through hdMoonray reads its session as connected and never sending a
+// frame, past its engine and not loading its scene.
+void setMoonRaySessionSilentForTests(bool silent);
 
 // For tests: every render through hdMoonray reads its session as one whose engine came ready and
 // whose render process never ends loading the scene sent to it.
@@ -656,6 +699,7 @@ void setMoonRaySceneLoadingForTests(bool loading);
  * and fails with an error naming the delegate and the stall, and the delegate's log paths are
  * logged. Progress is anything new the delegate reports: its stats, its convergence, a pass drawn
  * or a buffer converging, so a slow render that keeps moving is never failed for taking long.
+ * Interactive renders, and MoonRay sessions loading their scene, are not watched.
  * Zero turns the watch off. 120 s unless NATRON_RENDER_NO_PROGRESS_S says otherwise.
  **/
 void setNoProgressLimit(std::chrono::milliseconds limit);
@@ -731,6 +775,10 @@ std::size_t getCpuEngineCount();
 // How many engines, of every delegate, have been made in this process.
 std::uint64_t getEngineBuildCount();
 
+// How many renders stopped for lack of memory left their cancel unanswered, so that their MoonRay
+// render processes had to be terminated.
+std::uint64_t getMemoryTerminationCount();
+
 // Seconds the latest render spent in each startup step, -1 for a step that did not run, and whether a
 // cancel was already requested when the step ended.
 struct StartupTiming {
@@ -767,8 +815,8 @@ std::uint64_t getEngineRenderCount();
  **/
 void setStormSubSampleHook(const std::function<void(std::size_t)>& hook);
 
-// How many times, in this process, the stall check of a MoonRay render, USDRender's or a
-// progressive one, read its session's progress once it had shown a frame: the session is connected,
+// How many times, in this process, the stall check of a non-interactive MoonRay render read its
+// session's progress once it had shown a frame: the session is connected,
 // its render process is rendering, and a silence from then on is held to the mid-render bound.
 std::uint64_t getMoonRayProgressReads();
 
@@ -906,6 +954,8 @@ public:
         // stop() was asked for, and the delegate is paused where it is since.
         bool stopped = false;
         bool paused = false;
+        // cancel() ended the render, and no edit has started another since.
+        bool cancelled = false;
         // The refinement of the last restart is done, and its last frame published: the delegate
         // converged at the cap, or held still converged short of it.
         bool converged = false;
@@ -919,8 +969,6 @@ public:
         std::uint64_t engines = 0;
         // Of those, the ones made again for that bound alone, which no edit asked for.
         std::uint64_t unseenRemakes = 0;
-        // Of those, the ones made again because a MoonRay session's progress held still.
-        std::uint64_t stallRemakes = 0;
         // Of those, the ones made again because a Cycles frame converged on less than was asked.
         std::uint64_t mismatchRemakes = 0;
         std::uint64_t frames = 0;
@@ -932,6 +980,10 @@ public:
         std::string error;
         // What the delegate could not take of the stage as of the last pass, empty if nothing.
         std::string warning;
+        // The delegate's progress annotation and the memory it renders in as of the last pass, as
+        // LiveStatus's.
+        std::string delegateStatus;
+        std::int64_t memoryBytes = -1;
     };
 
     // The lock that guards the stage's edits, as a pair of functions, so that its owner may hand
@@ -1045,7 +1097,17 @@ public:
     void stop();
     void resume();
 
+    /**
+     * @brief Ends the render and lets its delegate go, keeping the last frame published, until the
+     * next edit starts another. Unlike stop(), a delegate with a process of its own sees it exit.
+     **/
+    void cancel();
+
     Status getStatus() const;
+
+    // Where the render is as its delegate last reported, as HydraRender::liveStatus() gives for a
+    // request: none while no delegate other than Storm renders.
+    std::optional<LiveStatus> liveStatus() const;
 
     // The last frame published, null before the first.
     std::shared_ptr<const Frame> getFrame() const;

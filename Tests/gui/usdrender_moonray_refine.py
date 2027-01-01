@@ -36,7 +36,7 @@ LIGHT_SAMPLES = 8
 BSDF_SAMPLES = 8
 MIN_DISTINCT = 3
 SHOTS = 3
-COUNTER = re.compile(r"^(\d+) / (\d+) samples( \(paused\))?$")
+COUNTER = re.compile("^(\\d+) / (\\d+) samples( \\(paused\\))?( \u00b7 [0-9.]+ [GM]B)?$")
 
 try:
     from PySide6.QtGui import QGuiApplication

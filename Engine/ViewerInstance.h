@@ -505,7 +505,7 @@ public:
     /**
      * @brief Whether the viewer asks for the pass after the one it shows from input: true when a node upstream of
      * input, input included, returned a partial pass in the request of info and does not hold it under Pause
-     * Refinement. With info null, true when an upstream USDRender may give a further pass (USDRender::mayRefine()).
+     * Refinement or after cancelViewerRenders(). With info null, true when an upstream USDRender may give a further pass (USDRender::mayRefine()).
      * Main thread only when info is null.
      **/
     static bool wantsRefinementFollowUp(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
@@ -522,6 +522,19 @@ public:
      * rendering. Does nothing off the main thread.
      **/
     static void noteRefinementPauseChanged(const EffectInstancePtr& source, bool paused);
+
+    /**
+     * @brief Ends the refining Hydra renders feeding this viewer's active inputs that have not shown their final
+     * image, in flight or between passes, keeping the image shown: each USDRender upstream stops its viewer renders (USDRender::cancelViewerRenders()) and this viewer's
+     * render is aborted without a restart. Returns whether there was one to end. Main thread only.
+     **/
+    bool cancelViewerRenders();
+
+    /**
+     * @brief Lets this viewer render again what cancelViewerRenders() held back, for an edit that does not change
+     * what it renders, such as resuming a paused refinement. Any thread.
+     **/
+    void releaseCancelledRenders();
 
     typedef std::function<void(const FrameRenderContextPtr& context, std::map<ImageLayerDesc, ImagePtr>* rootPlanes)>
         SchedulerResultHook;

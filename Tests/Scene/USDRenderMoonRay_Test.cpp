@@ -73,6 +73,7 @@
 
 #include "BaseTest.h"
 #include "CancelLatencyTestUtils.h"
+#include "CyclesTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -85,6 +86,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/MemoryGuard.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Deep/DeepFromImage.h"
 #include "Engine/Nodes/Deep/DeepMerge.h"
@@ -95,6 +97,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
@@ -804,6 +807,56 @@ TEST_F(USDRenderMoonRayTest, ARefiningRequestReturnsEachNewImage)
     EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
 }
 
+// Pixel samples left at MoonRay's default reach the delegate as no setting at all, and its engine
+// then reports none: the count of a refining request still goes out of MoonRay's own 8, squared.
+TEST_F(USDRenderMoonRayTest, ARefiningRequestAtTheDefaultPixelSamplesCountsItsSamples)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["moonray:sceneVariable:light_samples"] = PXR_NS::VtValue(4);
+    settings["moonray:sceneVariable:bsdf_samples"] = PXR_NS::VtValue(4);
+    settings["maxFps"] = PXR_NS::VtValue(120.f);
+    HydraRender::setRendererSettings(kMoonRayRendererId, settings);
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.threads = 2;
+    request.interactive = true;
+    request.refine = true;
+    request.refineKey = 1;
+
+    const int kDefaultSamplesPerPixel = 64;
+    const int kMaxRequests = 2000;
+    int partials = 0;
+    bool convergedSeen = false;
+    TestWatchdog::setPhase("refine until converged");
+    for (int i = 0; (i < kMaxRequests) && !convergedSeen; ++i) {
+        request.sequence = (std::uint64_t)i + 1;
+        HydraRender::Result result;
+        std::string error;
+        ASSERT_TRUE(HydraRender::render(request, &result, &error)) << "request " << request.sequence << ": " << error;
+        EXPECT_EQ(kDefaultSamplesPerPixel, result.targetSamples) << "request " << request.sequence;
+        if (!result.partial) {
+            convergedSeen = true;
+            EXPECT_EQ(kDefaultSamplesPerPixel, result.samples);
+            break;
+        }
+        ++partials;
+        EXPECT_GE(result.samples, 1) << "a partial frame without a sample count";
+        EXPECT_LT(result.samples, kDefaultSamplesPerPixel);
+    }
+    TestWatchdog::setPhase("test body");
+    std::printf("[   NOTE   ] partial frames at the default pixel samples: %d\n", partials);
+    EXPECT_TRUE(convergedSeen) << "no converged frame in " << kMaxRequests << " requests";
+    EXPECT_GE(partials, 1);
+    EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
+}
+
 // A refining request that changes only its size keeps the engine, whose session goes on reporting
 // the progress and images of the frame of the old size until one of the new size arrives: no pass
 // of that old frame comes back, nor an error that it is not the size asked for, and the frame
@@ -1135,6 +1188,510 @@ TEST_F(USDRenderMoonRayTest, ASessionLoadingItsSceneIsNotFailedByTheEngineBound)
     EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
     EXPECT_EQ(std::string::npos, error.find("never came ready")) << error;
     EXPECT_EQ(std::string::npos, error.find("stopped answering")) << error;
+    HydraRender::release(&owner);
+}
+
+namespace {
+class ScopedNoProgressLimit {
+public:
+    explicit ScopedNoProgressLimit(std::chrono::milliseconds limit)
+        : _before(HydraRender::getNoProgressLimit())
+    {
+        HydraRender::setNoProgressLimit(limit);
+    }
+
+    ~ScopedNoProgressLimit()
+    {
+        HydraRender::setNoProgressLimit(_before);
+    }
+
+    ScopedNoProgressLimit(const ScopedNoProgressLimit&) = delete;
+    ScopedNoProgressLimit& operator=(const ScopedNoProgressLimit&) = delete;
+
+private:
+    std::chrono::milliseconds _before;
+};
+
+// Whether error names any bound on a silent or stalled render rather than the abort.
+bool
+namesABound(const std::string& error)
+{
+    return (error.find("made no progress") != std::string::npos) || (error.find("never came ready") != std::string::npos) || (error.find("sent no frame") != std::string::npos) || (error.find("stopped answering") != std::string::npos);
+}
+} // anon namespace
+
+// A viewer's render is its user's to cancel: a session that never sends a frame outlives every
+// bound, the no-progress one included, and the render ends only when it is aborted.
+TEST_F(USDRenderMoonRayTest, AnInteractiveRenderThatHoldsStillRunsUntilAborted)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int kBoundSeconds = 1;
+    const std::chrono::milliseconds kWait(3 * kBoundSeconds * 1000 + 500);
+    const std::string bound = std::to_string(kBoundSeconds);
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", bound.c_str());
+    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", bound.c_str());
+    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", bound.c_str());
+    const ScopedNoProgressLimit noProgress(std::chrono::seconds(kBoundSeconds));
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.interactive = true;
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    Clock::time_point abortedAt;
+    bool abortSeen = false;
+    request.aborted = [&]() {
+        if (!abortSeen && (Clock::now() - start > kWait)) {
+            abortSeen = true;
+            abortedAt = Clock::now();
+        }
+
+        return abortSeen;
+    };
+    HydraRender::setMoonRaySessionSilentForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("interactive render of a silent session until abort");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    const Clock::time_point returned = Clock::now();
+    HydraRender::setMoonRaySessionSilentForTests(false);
+
+    EXPECT_FALSE(rendered);
+    ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_FALSE(namesABound(error)) << error;
+    EXPECT_LT(std::chrono::duration<double>(returned - abortedAt).count(), 2.5);
+    HydraRender::release(&owner);
+}
+
+// The state letter of process pid in /proc, or 0 when it is gone.
+static char
+processState(int pid)
+{
+    std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(stat, line)) {
+        return 0;
+    }
+    const std::string::size_type close = line.rfind(')');
+    if ((close == std::string::npos) || (close + 2 >= line.size())) {
+        return 0;
+    }
+
+    return line[close + 2];
+}
+
+// A viewer's cancel of a refining render ends its session, where an ordinary cancel keeps the engine to go on
+// from: the render process exits although the session never sent a frame.
+TEST_F(USDRenderMoonRayTest, ACancelThatEndsTheSessionEndsTheRenderProcess)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.interactive = true;
+    request.refine = true;
+    request.refineKey = 1;
+    request.sequence = 1;
+
+    typedef std::chrono::steady_clock Clock;
+    Clock::time_point sawProcess;
+    bool processSeen = false;
+    std::atomic<bool> abortSeen(false);
+    Clock::time_point abortedAt;
+    request.aborted = [&]() {
+        if (!processSeen && !execCompChildren().empty()) {
+            processSeen = true;
+            sawProcess = Clock::now();
+        }
+        if (processSeen && !abortSeen && (Clock::now() - sawProcess > std::chrono::milliseconds(500))) {
+            abortedAt = Clock::now();
+            abortSeen = true;
+        }
+
+        return abortSeen.load();
+    };
+    request.endsSession = [&abortSeen]() { return abortSeen.load(); };
+    HydraRender::setMoonRaySessionSilentForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("refining render of a silent session until its session is ended");
+    EXPECT_FALSE(HydraRender::render(request, &result, &error));
+    HydraRender::setMoonRaySessionSilentForTests(false);
+    TestWatchdog::setPhase("session shutdown");
+    ASSERT_TRUE(abortSeen) << "the render ended before it was cancelled: " << error;
+    const std::chrono::milliseconds kShutdownBound(2500);
+    while (!execCompChildren().empty() && (Clock::now() - abortedAt < kShutdownBound)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(execCompChildren().empty()) << "the render process outlived its session by "
+                                            << std::chrono::duration<double>(Clock::now() - abortedAt).count() << " s";
+    EXPECT_FALSE(HydraRender::enginePaused(&owner));
+    HydraRender::release(&owner);
+}
+
+// A refining render held before its first frame stops its render process where it is, and keeps it through the
+// cancel that ends the held request: the next request, no longer held, goes on in the same process, and its
+// samples rise.
+TEST_F(USDRenderMoonRayTest, AHeldRenderPausesItsProcessAndTheNextRequestContinuesIt)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(64));
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.interactive = true;
+    request.refine = true;
+    request.refineKey = 1;
+    request.sequence = 1;
+
+    typedef std::chrono::steady_clock Clock;
+    std::atomic<bool> hold(false);
+    std::atomic<int> heldProcess(0);
+    std::atomic<bool> stoppedSeen(false);
+    Clock::time_point heldAt;
+    request.holding = [&]() {
+        if (!hold) {
+            const std::vector<int> children = execCompChildren();
+            if (!children.empty()) {
+                heldProcess = children.front();
+                heldAt = Clock::now();
+                hold = true;
+            }
+        }
+
+        return hold.load();
+    };
+    request.hold = false;
+    request.aborted = [&]() {
+        if (hold && !stoppedSeen && (processState(heldProcess) == 'T')) {
+            stoppedSeen = true;
+        }
+
+        return hold && (stoppedSeen || (Clock::now() - heldAt > std::chrono::seconds(5)));
+    };
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("refining render held once its process starts");
+    EXPECT_FALSE(HydraRender::render(request, &result, &error));
+    ASSERT_TRUE(hold) << "no render process appeared: " << error;
+    EXPECT_TRUE(stoppedSeen) << "the held render process was not stopped";
+    EXPECT_TRUE(HydraRender::enginePaused(&owner));
+    ASSERT_NE(0, processState(heldProcess)) << "the held render process ended";
+
+    request.holding = std::function<bool()>();
+    request.aborted = std::function<bool()>();
+    int lastSamples = -1;
+    bool converged = false;
+    const int kMaxRequests = 2000;
+    TestWatchdog::setPhase("refine after the hold");
+    for (int i = 0; (i < kMaxRequests) && !converged; ++i) {
+        request.sequence = (std::uint64_t)i + 2;
+        HydraRender::Result next;
+        ASSERT_TRUE(HydraRender::render(request, &next, &error)) << "request " << request.sequence << ": " << error;
+        const std::vector<int> children = execCompChildren();
+        ASSERT_EQ(1u, children.size());
+        EXPECT_EQ(heldProcess.load(), children.front()) << "the session was made again";
+        EXPECT_NE('T', processState(children.front()));
+        lastSamples = next.samples;
+        converged = !next.partial;
+    }
+    TestWatchdog::setPhase("test body");
+    EXPECT_FALSE(HydraRender::enginePaused(&owner));
+    EXPECT_TRUE(converged);
+    EXPECT_GT(lastSamples, 0);
+    HydraRender::release(&owner);
+}
+
+// A render to disk still loading its scene is not stopped by the no-progress limit either: the
+// render process sends nothing while it decodes a heavy scene.
+TEST_F(USDRenderMoonRayTest, ASessionLoadingItsSceneOutlivesTheNoProgressLimit)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::chrono::seconds kLimit(2);
+    const std::chrono::milliseconds kWait(3 * 2000);
+    const ScopedNoProgressLimit noProgress(kLimit);
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    ASSERT_FALSE(request.interactive);
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    bool abortSeen = false;
+    request.aborted = [&]() {
+        abortSeen = abortSeen || (Clock::now() - start > kWait);
+
+        return abortSeen;
+    };
+    HydraRender::setMoonRaySceneLoadingForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render loading its scene past the no-progress limit");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    HydraRender::setMoonRaySceneLoadingForTests(false);
+
+    EXPECT_FALSE(rendered);
+    ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_FALSE(namesABound(error)) << error;
+    HydraRender::release(&owner);
+}
+
+namespace {
+const char* const kMemoryFloorVariable = "NATRON_RENDER_MEMORY_FLOOR_MB";
+// More memory than any machine has, so that every read is under the floor.
+const std::uint64_t kUnreachableFloor = std::numeric_limits<std::uint64_t>::max();
+
+class ScopedMemoryFloor {
+public:
+    explicit ScopedMemoryFloor(std::uint64_t bytes)
+    {
+        MemoryGuard::setFloorForTests(bytes);
+    }
+
+    ~ScopedMemoryFloor()
+    {
+        MemoryGuard::setFloorForTests(0);
+    }
+
+    ScopedMemoryFloor(const ScopedMemoryFloor&) = delete;
+    ScopedMemoryFloor& operator=(const ScopedMemoryFloor&) = delete;
+};
+} // anon namespace
+
+// A render nobody watches is stopped, and its render process ended, once the machine's memory
+// has stayed under the floor for the guard's confirmation, whatever its progress.
+TEST_F(USDRenderMoonRayTest, ARenderLeftWithoutMemoryFailsAndEndsItsRenderProcess)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    // The guard's confirmation, and the stop under a loaded runner. Whether the render answered its cancel
+    // or was only ended by the termination after it is told by the termination count, not by this bound.
+    const double kStopBound = 3.;
+    const std::chrono::milliseconds kShutdownBound(5000);
+    // Enough samples that the frame is still rendering when the guard trips.
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4096));
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    ASSERT_FALSE(request.interactive);
+
+    typedef std::chrono::steady_clock Clock;
+    const std::vector<int> before = execCompChildren();
+    std::atomic<bool> done(false);
+    std::atomic<bool> childSeen(false);
+    Clock::time_point childSeenAt;
+    std::thread sampler([&]() {
+        while (!done.load() && !childSeen.load()) {
+            for (int pid : execCompChildren()) {
+                if (std::find(before.begin(), before.end(), pid) == before.end()) {
+                    childSeenAt = Clock::now();
+                    childSeen = true;
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    HydraRender::Result result;
+    std::string error;
+    bool rendered = false;
+    const std::uint64_t terminations = HydraRender::getMemoryTerminationCount();
+    {
+        const ScopedMemoryFloor floor(kUnreachableFloor);
+        TestWatchdog::setPhase("render under an unreachable memory floor");
+        rendered = HydraRender::render(request, &result, &error);
+    }
+    const Clock::time_point returned = Clock::now();
+    done = true;
+    sampler.join();
+
+    EXPECT_FALSE(rendered) << "the render finished although the machine read as out of memory";
+    EXPECT_NE(std::string::npos, error.find("out of memory")) << error;
+    EXPECT_NE(std::string::npos, error.find("Moonray")) << error;
+    EXPECT_NE(std::string::npos, error.find(kMemoryFloorVariable)) << error;
+    ASSERT_TRUE(childSeen.load()) << "no render process was started: " << error;
+    EXPECT_LT(std::chrono::duration<double>(returned - childSeenAt).count(), kStopBound);
+    EXPECT_EQ(terminations, HydraRender::getMemoryTerminationCount()) << "the render did not answer its cancel: its render process had to be terminated";
+
+    TestWatchdog::setPhase("render process exits");
+    while (!execCompChildren().empty() && (Clock::now() - returned < kShutdownBound)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(execCompChildren().empty()) << "the render process outlived the render stopped for memory";
+    HydraRender::release(&owner);
+}
+
+// A viewer's render goes on while the machine is low on memory: its node is warned through the
+// request's memoryWarning, and the warning is cleared once the machine has room again.
+TEST_F(USDRenderMoonRayTest, AnInteractiveRenderLowOnMemoryWarnsAndGoesOn)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::chrono::seconds kGiveUp(60);
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4096));
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.interactive = true;
+
+    // The warning comes from the render's waiter and the abort is asked from the render thread.
+    std::mutex warningsMutex;
+    std::vector<std::string> warnings;
+    std::atomic<bool> warned(false);
+    std::atomic<bool> cleared(false);
+    request.memoryWarning = [&](const std::string& warning) {
+        const std::lock_guard<std::mutex> lock(warningsMutex);
+        warnings.push_back(warning);
+        if (!warning.empty() && !warned.load()) {
+            warned = true;
+            // A floor any machine clears.
+            MemoryGuard::setFloorForTests(1);
+        } else if (warning.empty() && warned.load()) {
+            cleared = true;
+        }
+    };
+    const ScopedMemoryFloor floor(kUnreachableFloor);
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    request.aborted = [&]() { return cleared.load() || (Clock::now() - start > kGiveUp); };
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("interactive render low on memory until the warning clears");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    const std::lock_guard<std::mutex> lock(warningsMutex);
+
+    EXPECT_FALSE(rendered);
+    ASSERT_TRUE(warned.load()) << "the render was never warned about memory: " << error;
+    EXPECT_TRUE(cleared.load()) << "the warning was not cleared once the machine had room: " << error;
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_EQ(std::string::npos, error.find("out of memory")) << error;
+    bool sawWarning = false;
+    for (const std::string& warning : warnings) {
+        if (!warning.empty()) {
+            sawWarning = true;
+            EXPECT_NE(std::string::npos, warning.find("Memory is low")) << warning;
+        }
+    }
+    EXPECT_TRUE(sawWarning);
+    HydraRender::release(&owner);
+}
+
+// While a session has sent no frame, its render reports where the session is, which a viewer
+// shows in place of the sample count; MoonRay reports no memory of its own, and the status goes
+// once the render returns.
+TEST_F(USDRenderMoonRayTest, ARenderInFlightReportsTheSessionStatus)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::chrono::seconds kGiveUp(30);
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.interactive = true;
+    request.refine = true;
+
+    EXPECT_FALSE(HydraRender::liveStatus(&owner).has_value());
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    std::optional<HydraRender::LiveStatus> seen;
+    request.aborted = [&]() {
+        const std::optional<HydraRender::LiveStatus> live = HydraRender::liveStatus(&owner);
+        if (live && (live->status != HydraRender::kLiveStatusStarting)) {
+            seen = live;
+        }
+
+        return seen.has_value() || (Clock::now() - start > kGiveUp);
+    };
+    HydraRender::setMoonRaySessionSilentForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render of a silent session until its status is read");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    HydraRender::setMoonRaySessionSilentForTests(false);
+
+    EXPECT_FALSE(rendered);
+    ASSERT_TRUE(seen.has_value()) << "no status was read while the render ran: " << error;
+    // The session's own status replaces the one shown while the engine is made, with no blank between.
+    EXPECT_EQ("Connected", seen->status);
+    EXPECT_NE("Shading", seen->status);
+    EXPECT_EQ(-1, seen->samples);
+    EXPECT_EQ(-1, seen->memoryBytes);
+    EXPECT_FALSE(HydraRender::liveStatus(&owner).has_value());
+    HydraRender::release(&owner);
+}
+
+// Cycles' own count of the memory it renders in reaches the live status while it renders.
+TEST_F(USDRenderMoonRayTest, ACyclesRenderInFlightReportsItsMemory)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::chrono::seconds kGiveUp(60);
+    // Enough samples that the frame is still rendering when the status is read.
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(1 << 16));
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.renderer = kRenderDelegateCyclesId;
+    request.interactive = true;
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    std::int64_t memory = -1;
+    request.aborted = [&]() {
+        const std::optional<HydraRender::LiveStatus> live = HydraRender::liveStatus(&owner);
+        if (live) {
+            memory = std::max(memory, live->memoryBytes);
+        }
+
+        return (memory > 0) || (Clock::now() - start > kGiveUp);
+    };
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("Cycles render until its memory is read");
+    (void)HydraRender::render(request, &result, &error);
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+
+    EXPECT_GT(memory, 0) << "no memory was read while Cycles rendered: " << error;
+    EXPECT_FALSE(HydraRender::liveStatus(&owner).has_value());
     HydraRender::release(&owner);
 }
 

@@ -29,6 +29,9 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <vector>
+
+#include <sys/types.h>
 
 // Free of USD, so that AppManager.cpp, compiled under Py_LIMITED_API, can include it.
 
@@ -61,6 +64,24 @@ std::string setUp(const std::string& applicationDirPath);
  * holding the standard output and error it inherited. Returns how many had to be signalled.
  **/
 int endRenderProcesses(int timeoutMs);
+
+// The id of the calling thread, as renderProcessesForkedBy() takes it.
+pid_t currentThread();
+
+/**
+ * @brief The execComp render processes still running that thread, a thread of this process, forked.
+ * Arras forks a session's execComp on the thread that starts the session, which is the thread that
+ * renders with its engine, so this tells one thread's sessions from another's. Empty where the
+ * kernel does not list a thread's children.
+ **/
+std::vector<pid_t> renderProcessesForkedBy(pid_t thread);
+
+/**
+ * @brief Ends the process groups of those of pids that are still execComp render processes of this
+ * process: resumes them, as a paused one would never act on the SIGTERM, terminates them and, after
+ * a short grace, kills the ones still running. Returns how many were signalled.
+ **/
+int terminateRenderProcesses(const std::vector<pid_t>& pids);
 } // namespace MoonRayRuntime
 
 NATRON_NAMESPACE_EXIT

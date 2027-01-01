@@ -36,6 +36,7 @@
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/renderBuffer.h>
+#include <pxr/imaging/hd/renderIndex.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/types.h>
 #include <pxr/imaging/hdx/tokens.h>
@@ -50,6 +51,7 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usdImaging/usdImaging/delegate.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
@@ -76,6 +78,7 @@
 
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCamera.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
@@ -2121,4 +2124,59 @@ TEST(NatronUtilitySubdivRender, TheRefineLevelLeavesTheDicingAlone)
     render.setComplexity(1.5f);
     render.render();
     EXPECT_EQ(cubeTriangles(2), render.stat(kUtilityStatTriangleCount));
+}
+
+namespace {
+// The transforms /DicingCam records over the shutter (0, 1) at time 0, read from a render index the
+// delegate syncs directly because the engine does not expose its own.
+std::vector<GfMatrix4d>
+dicingCameraMotion(const std::string& translate,
+                   bool cameraMotionBlur)
+{
+    const SdfLayerRefPtr layer = SdfLayer::CreateAnonymous(".usda");
+
+    EXPECT_TRUE(layer->ImportFromString("#usda 1.0\ndef Camera \"DicingCam\" {\n" + translate
+                                        + "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n}\n"));
+
+    const UsdStageRefPtr stage = UsdStage::Open(layer);
+    UtilityRenderDelegate delegate;
+
+    delegate.SetRenderSetting(TfToken(kRenderDelegateUtilityShutterSetting), VtValue(GfVec2d(0., 1.)));
+    delegate.SetRenderSetting(TfToken(kUtilitySettingCameraMotionBlur), VtValue(cameraMotionBlur));
+
+    std::unique_ptr<HdRenderIndex> index(HdRenderIndex::New(&delegate, HdDriverVector()));
+
+    EXPECT_TRUE(index != nullptr);
+    if (!index) {
+        return {};
+    }
+    UsdImagingDelegate sceneDelegate(index.get(), SdfPath::AbsoluteRootPath());
+
+    sceneDelegate.Populate(stage->GetPseudoRoot());
+    sceneDelegate.SetTime(UsdTimeCode(0.));
+
+    HdTaskSharedPtrVector tasks;
+    HdTaskContext context;
+
+    index->SyncAll(&tasks, &context);
+
+    const UtilityCamera* camera = dynamic_cast<const UtilityCamera*>(index->GetSprim(HdPrimTypeTokens->camera, SdfPath("/DicingCam")));
+
+    EXPECT_TRUE(camera != nullptr);
+
+    return camera ? camera->transformMotion() : std::vector<GfMatrix4d>();
+}
+
+const char* const kMovingTranslate = "    double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 0.5: (0, 0, 5), 1: (0, 0, 10) }\n";
+} // namespace
+
+TEST(NatronUtilitySubdivRender, ADicingCameraRecordsItsTransformOverTheShutter)
+{
+    const std::vector<GfMatrix4d> moving = dicingCameraMotion(kMovingTranslate, true);
+
+    ASSERT_GT(moving.size(), 1u);
+    EXPECT_EQ(GfVec3d(0., 0., 0.), moving.front().ExtractTranslation());
+    EXPECT_EQ(GfVec3d(0., 0., 10.), moving.back().ExtractTranslation());
+    EXPECT_TRUE(dicingCameraMotion("    double3 xformOp:translate = (0, 0, 3)\n", true).empty());
+    EXPECT_TRUE(dicingCameraMotion(kMovingTranslate, false).empty());
 }

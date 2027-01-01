@@ -51,6 +51,7 @@
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCamera.h"
 #include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityInstancer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
@@ -977,7 +978,7 @@ UtilityRenderDelegate::CreateSprim(const TfToken& typeId,
                                    const SdfPath& sprimId)
 {
     if (typeId == HdPrimTypeTokens->camera) {
-        return new HdCamera(sprimId);
+        return new UtilityCamera(sprimId);
     }
     if (typeId == HdPrimTypeTokens->extComputation) {
         return new HdExtComputation(sprimId);

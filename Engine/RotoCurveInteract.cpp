@@ -32,6 +32,7 @@
 #include <initializer_list>
 #include <limits>
 #include <map>
+#include <unordered_set>
 
 #include <QLineF>
 
@@ -43,6 +44,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShapeTarget.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/OverlayDrawListPen.h"
 #include "Engine/OverlayDrawProbe.h"
@@ -1804,6 +1806,26 @@ RotoCurveInteract::onCurveSelectionChanged(int reason)
 {
     if ((RotoItem::SelectionReasonEnum)reason != RotoItem::eSelectionReasonOverlayInteract) {
         selectedItems = getCurveContext()->getSelectedCurves();
+        // A point stays selected only with its shape: a viewer pick of a point selects its shape too,
+        // so once the panel deselects the shape its points would otherwise still drive point actions.
+        bool cpsChanged = false;
+        std::unordered_set<const RotoDrawableItem*> selectedShapes;
+        for (const RotoDrawableItemPtr& item : selectedItems) {
+            selectedShapes.insert(item.get());
+        }
+        for (auto it = selectedCps.begin(); it != selectedCps.end();) {
+            const BezierCPPtr& point = it->first->isFeatherPoint() ? it->second : it->first;
+            const BezierPtr bezier = point ? point->getBezier() : BezierPtr();
+            if (!bezier || (selectedShapes.count(bezier.get()) == 0)) {
+                it = selectedCps.erase(it);
+                cpsChanged = true;
+            } else {
+                ++it;
+            }
+        }
+        if (cpsChanged) {
+            computeSelectedCpsBBOX();
+        }
         redrawOverlays();
     }
 }
@@ -3202,6 +3224,9 @@ RotoCurveInteract::moveSelectedCpsWithKeyArrows(int x,
         pixelScale = getPixelScale();
         double time = _host->getCurrentTime();
 
+        if (refusesDrivenMove(points)) {
+            return true;
+        }
         MoveControlPointsUndoCommand* cmd = new MoveControlPointsUndoCommand(shared_from_this(), points, (double)x * pixelScale.first,
                                                                              (double)y * pixelScale.second, time);
         _host->pushUndoCommand(cmd);
@@ -3212,6 +3237,76 @@ RotoCurveInteract::moveSelectedCpsWithKeyArrows(int x,
     }
 
     return false;
+}
+
+bool
+RotoCurveInteract::refusesDrivenMove(const std::list<SelectedCP>& points) const
+{
+    for (const SelectedCP& point : points) {
+        for (const BezierCPPtr& cp : { point.first, point.second }) {
+            if (!cp || !cp->hasReplacingPositionOverride(true)) {
+                continue;
+            }
+            const AppInstancePtr app = _host->getApp();
+            const CurveNetExports* const exports = app ? app->getCurveNetExports() : nullptr;
+            const NodePtr exporter = exports ? CurveNetShapeTarget::exporterOf(*exports, cp) : NodePtr();
+            const BezierPtr shape = cp->getBezier();
+            const std::string shapeName = shape ? shape->getScriptName() : std::string("the shape");
+            const std::string exporterName = exporter ? exporter->getFullyQualifiedName() : std::string("an export");
+            if (app) {
+                app->showStatusMessage(QString::fromUtf8(("Cannot move this point of " + shapeName + ": " + exporterName + " drives it.").c_str()));
+            }
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+std::list<SelectedCP>
+RotoCurveInteract::getPointsDragMoves() const
+{
+    std::list<SelectedCP> points;
+    switch (state) {
+    case eEventStateDraggingControlPoint:
+        points.push_back(cpBeingDragged);
+        break;
+    case eEventStateDraggingFeatherBar:
+        points.push_back(featherBarBeingDragged);
+        break;
+    // The override moves the handles with the point, so a dragged handle would land off the cursor.
+    case eEventStateDraggingLeftTangent:
+    case eEventStateDraggingRightTangent:
+        points.push_back(std::make_pair(tangentBeingDragged, BezierCPPtr()));
+        break;
+    case eEventStateDraggingSelectedControlPoints:
+        if (bezierBeingDragged) {
+            for (const BezierCPPtr& cp : bezierBeingDragged->getControlPoints()) {
+                points.push_back(std::make_pair(cp, BezierCPPtr()));
+            }
+            for (const BezierCPPtr& fp : bezierBeingDragged->getFeatherPoints()) {
+                points.push_back(std::make_pair(fp, BezierCPPtr()));
+            }
+        } else {
+            points = selectedCps.list();
+        }
+        break;
+    case eEventStateDraggingBBoxTopLeft:
+    case eEventStateDraggingBBoxTopRight:
+    case eEventStateDraggingBBoxBtmRight:
+    case eEventStateDraggingBBoxBtmLeft:
+    case eEventStateDraggingBBoxMidTop:
+    case eEventStateDraggingBBoxMidBtm:
+    case eEventStateDraggingBBoxMidLeft:
+    case eEventStateDraggingBBoxMidRight:
+        points = selectedCps.list();
+        break;
+    default:
+        break;
+    }
+
+    return points;
 }
 
 void
@@ -3571,6 +3666,10 @@ RotoCurveInteract::buildCurveItemOverlay(double time,
                 ++nextCp;
             }
             const bool draggingOnePoint = isDraggingOnePoint();
+            double drivenColor[3] = { 0., 0., 0. };
+            if (isBezier->hasPointOverrides()) {
+                appPTR->getCurrentSettings()->getDrivenColor(&drivenColor[0], &drivenColor[1], &drivenColor[2]);
+            }
             static const std::vector<const SelectedCP*> noCps;
             const std::vector<const SelectedCP*>* ownCps = selection.cpsOf(isBezier);
             const std::vector<const SelectedCP*>& shapeCps = ownCps ? *ownCps : noCps;
@@ -3645,7 +3744,13 @@ RotoCurveInteract::buildCurveItemOverlay(double time,
 
                 // A point following a track gets a square around it: magenta while the
                 // track resolves, red when it is lost.
-                if ((*it2)->isLinkedToTrack()) {
+                // A point an export drives gets a square in the driven colour, over a track's.
+                if ((*it2)->hasPositionOverride(true)) {
+                    pen.color(drivenColor[0], drivenColor[1], drivenColor[2]);
+                    pen.lineWidth(1.5);
+                    pen.anchoredShape(x, y, OverlayDrawList::AnchoredShape::box(cpWidth * 1.5, cpWidth * 1.5));
+                    colorChanged = true;
+                } else if ((*it2)->isLinkedToTrack()) {
                     if ((*it2)->getResolvedTrack()) {
                         pen.color(1., 0.3, 1.);
                     } else {
@@ -3680,6 +3785,12 @@ RotoCurveInteract::buildCurveItemOverlay(double time,
                     pen.setSmoothPoints(true);
                     pen.pointSize(cpWidth);
                     pen.point(xF, yF);
+                    if ((*itF)->hasPositionOverride(true)) {
+                        pen.color(drivenColor[0], drivenColor[1], drivenColor[2]);
+                        pen.lineWidth(1.5);
+                        pen.anchoredShape(xF, yF, OverlayDrawList::AnchoredShape::box(cpWidth * 1.5, cpWidth * 1.5));
+                        pen.color(0.85, 0.67, 0.);
+                    }
 
                     if (((state == eEventStateDraggingFeatherBar) && ((*itF == featherBarBeingDragged.first) || (*itF == featherBarBeingDragged.second))) || isHovered) {
                         pen.color(0.2, 1., 0.);
@@ -4943,6 +5054,11 @@ RotoCurveInteract::onOverlayPenMotion(double time,
     } else if (closingTangentDrag && !ctrlDown) {
         // As when drawing a point: the handles grow mirrored from the closing click.
         tangentDragMode = eTangentDragModeMirrored;
+    }
+    if (refusesDrivenMove(getPointsDragMoves())) {
+        state = eEventStateNone;
+
+        return true;
     }
     switch (state) {
     case eEventStateDraggingSelectedControlPoints: {

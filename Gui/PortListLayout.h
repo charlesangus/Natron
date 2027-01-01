@@ -85,6 +85,9 @@ public:
     // Node coordinates of the centre of the port of the output at outputIndex.
     QPointF outputPortPosition(int outputIndex) const;
 
+    // Node coordinates of where a pipe reading the whole node leaves it: the header's right edge.
+    QPointF bodyPosition() const;
+
     /**
      * @brief The index of the output named outputName, 0 for an empty name; -1 for a name the node
      * has no output of.
@@ -100,6 +103,12 @@ public:
     virtual void layoutInputs() OVERRIDE;
     virtual ConnectorAnchor inputAnchor(int inputNb, const QGraphicsItem* space) const OVERRIDE;
     virtual ConnectorAnchor outputAnchor(const std::string& outputName, const QGraphicsItem* space) const OVERRIDE;
+
+    // Where a pipe of an input reading the whole node (PortDescriptor::wholeNode) starts.
+    ConnectorAnchor bodyAnchor(const QGraphicsItem* space) const;
+
+    // The middle of the body's bottom, leaving downwards, where a vertical node's output sits.
+    virtual ConnectorAnchor nodeAnchor(const QGraphicsItem* space) const OVERRIDE;
 
     // Outputs are picked up from their ports.
     virtual bool hasOutputEdge() const OVERRIDE

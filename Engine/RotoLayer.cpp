@@ -311,6 +311,7 @@ RotoLayer::addItem(const RotoItemPtr & item,
     } else {
         getContext()->onStructureChanged();
     }
+    getContext()->onItemsChanged();
 }
 
 void
@@ -359,6 +360,7 @@ RotoLayer::insertItem(const RotoItemPtr & item,
     } else {
         getContext()->onStructureChanged();
     }
+    getContext()->onItemsChanged();
 }
 
 void
@@ -397,6 +399,7 @@ RotoLayer::removeItem(const RotoItemPtr& item)
     } else {
         getContext()->onStructureChanged();
     }
+    getContext()->onItemsChanged();
 }
 
 int

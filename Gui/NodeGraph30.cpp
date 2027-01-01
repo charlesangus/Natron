@@ -26,6 +26,7 @@
 #include "NodeGraph.h"
 #include "NodeGraphPrivate.h"
 
+#include <algorithm>
 #include <cmath> // abs, ceil, floor
 #include <iterator>
 #include <stdexcept>
@@ -46,9 +47,14 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderView.h"
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/CurveWidget.h"
@@ -256,7 +262,59 @@ NodeGraph::pipeViewerInput(const NodeGuiPtr& viewerGui,
         inspector->setInputA(activeA);
     }
     inspector->setActiveInputAndRefresh(inputNB, isASide);
+    syncViewedShaderLayer(viewerGui, inputNB);
     viewerGui->refreshEdges();
+}
+
+void
+NodeGraph::syncViewedShaderLayer(const NodeGuiPtr& viewerGui,
+                                 int inputNB,
+                                 const std::string& output)
+{
+    const NodePtr viewer = viewerGui ? viewerGui->getNode() : NodePtr();
+    if (!viewer || (inputNB < 0)) {
+        return;
+    }
+    // While the Viewer renders, a new connection reaches only the GUI inputs until the render ends.
+    std::string layer;
+    if (!viewedShaderLayerFor(viewer, viewer->getRealGuiInput(inputNB), output, &layer)) {
+        return;
+    }
+    KnobLayerSelectPtr layerKnob = std::dynamic_pointer_cast<KnobLayerSelect>(viewer->getKnobByName(kViewerParamLayer));
+    if (layerKnob) {
+        layerKnob->setLayer(layer);
+    }
+}
+
+bool
+NodeGraph::viewedShaderLayerFor(const NodePtr& viewer,
+                                const NodePtr& source,
+                                const std::string& output,
+                                std::string* layer)
+{
+    const NodePtr viewed = ViewerInstance::getViewedShaderNode(source);
+    KnobLayerSelectPtr layerKnob = viewer ? std::dynamic_pointer_cast<KnobLayerSelect>(viewer->getKnobByName(kViewerParamLayer)) : KnobLayerSelectPtr();
+    if (!viewed || !layerKnob) {
+        return false;
+    }
+    const std::string shown = layerKnob->getLayer();
+    const std::vector<std::string> outputs = ShaderViewRender::outputsOf(viewed);
+    if (!output.empty() && (std::find(outputs.begin(), outputs.end(), output) != outputs.end())) {
+        *layer = ShaderViewRender::outputLayer(output).getLayerID();
+
+        return shown != *layer;
+    }
+    if (shown.empty() || ImageLayerDesc::isColorViewID(shown)) {
+        return false;
+    }
+    for (const std::string& published : outputs) {
+        if (ShaderViewRender::outputLayer(published).getLayerID() == shown) {
+            return false;
+        }
+    }
+    layer->clear();
+
+    return true;
 }
 
 bool
@@ -270,16 +328,9 @@ NodeGraph::recallLockedViewerInput(const NodeGuiPtr& viewerGui,
     if (!viewer) {
         return false;
     }
-    const std::string lockedName = viewer->getLockedInput(inputNB);
-    if (lockedName.empty()) {
-        return false;
-    }
-    NodeCollectionPtr collection = viewerNode->getGroup();
-    NodePtr locked = collection ? collection->getNodeByName(lockedName) : NodePtr();
-    NodeGuiPtr lockedGui = locked ? std::dynamic_pointer_cast<NodeGui>(locked->getNodeGui()) : NodeGuiPtr();
-    if (!lockedGui || !locked->isActivated() || !locked->canOthersConnectToThisNode()) {
-        viewer->setLockedInput(inputNB, std::string());
-
+    const NodePtr locked = resolveLockedInput(*viewer, *viewerNode, inputNB);
+    const NodeGuiPtr lockedGui = locked ? std::dynamic_pointer_cast<NodeGui>(locked->getNodeGui()) : NodeGuiPtr();
+    if (!lockedGui) {
         return false;
     }
     pipeViewerInput(viewerGui, inputNB, lockedGui, isASide);
@@ -320,35 +371,47 @@ NodeGraph::lockViewerInputToSelection(int inputNB)
     if (!selected) {
         return;
     }
-    const NodeGuiPtr viewerGui = getOrCreateViewerForInputKeys();
-    if (!viewerGui) {
+    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(getGroup().get());
+    NodeGuiPtr viewerGui;
+    if (network) {
+        const NodePtr viewerNode = network->getCurveViewerNode();
+        if (!viewerNode || !network->canView(selected->getNode())) {
+            return;
+        }
+        viewerGui = std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui());
+    } else {
+        viewerGui = getOrCreateViewerForInputKeys();
+    }
+    ViewerInputLocksI* const locks = viewerGui ? viewerInputLocksOf(viewerGui->getNode()) : 0;
+    if (!locks || (inputNB < 0) || (inputNB >= locks->getLockableInputCount())) {
         return;
     }
-    Edge* input = viewerGui->getInputArrow(inputNB);
-    if (!input) {
-        return;
+    ViewerInputLockCommand* const command = new ViewerInputLockCommand(this, viewerGui, inputNB, selected);
+    NodesGuiList touched { viewerGui, selected };
+    if (const NodeGuiPtr replaced = command->replacedSource()) {
+        touched.push_back(replaced);
     }
-    pushUndoCommand(new ViewerInputLockCommand(this, viewerGui, input, selected),
-                    NodesGuiList { viewerGui, input->getSource(), selected });
+    pushUndoCommand(command, touched);
 }
 
 void
 NodeGraph::unlockViewerInput(int inputNB)
 {
-    ViewerTab* viewerTab = getViewerForInputKeys();
-    if (!viewerTab) {
-        return;
+    NodePtr viewerNode;
+    if (CurveNetwork* const network = dynamic_cast<CurveNetwork*>(getGroup().get())) {
+        viewerNode = network->getCurveViewerNode();
+    } else if (ViewerTab* viewerTab = getViewerForInputKeys()) {
+        viewerNode = viewerTab->getInternalNode()->getNode();
     }
-    const NodePtr viewerNode = viewerTab->getInternalNode()->getNode();
-    if (viewerTab->getInternalNode()->getLockedInput(inputNB).empty()) {
+    ViewerInputLocksI* const locks = viewerInputLocksOf(viewerNode);
+    if (!locks || locks->getLockedInput(inputNB).empty()) {
         return;
     }
     const NodeGuiPtr viewerGui = std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui());
-    Edge* input = viewerGui ? viewerGui->getInputArrow(inputNB) : 0;
-    if (!input) {
+    if (!viewerGui) {
         return;
     }
-    pushUndoCommand(new ViewerInputLockCommand(this, viewerGui, input, NodeGuiPtr()),
+    pushUndoCommand(new ViewerInputLockCommand(this, viewerGui, inputNB, NodeGuiPtr()),
                     NodesGuiList(1, viewerGui));
 }
 
@@ -501,10 +564,7 @@ confirmBrokenLinks(const NodesGuiList& nodesToRemove)
 bool
 isUserDeletable(const NodeGuiPtr& node)
 {
-    const NodePtr internal = node->getNode();
-    const NetworkNode* network = internal ? dynamic_cast<const NetworkNode*>(internal->getEffectInstance().get()) : NULL;
-
-    return !network || network->isUserDeletable();
+    return NetworkBuilder::isUserDeletable(node->getNode());
 }
 } // anonymous namespace
 

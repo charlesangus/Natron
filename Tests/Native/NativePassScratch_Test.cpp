@@ -307,3 +307,60 @@ TEST(NativePassScratchPoolTest, ConcurrentLastHoldersPoolOnlyOneSet)
     EXPECT_EQ(0, registry.active);
     EXPECT_EQ(3u, HostImageMemory::pooledBufferCount());
 }
+
+TEST(PassAbortCheckTest, CostlierLinesAreCheckedMoreOftenDownToEveryLine)
+{
+    EXPECT_EQ(PassExec::kAbortCheckLines, PassExec::abortCheckLines(0));
+    EXPECT_EQ(PassExec::kAbortCheckLines, PassExec::abortCheckLines(2048));
+    const int costly = PassExec::abortCheckLines((std::size_t)1 << 16);
+    EXPECT_GT(costly, 1);
+    EXPECT_LT(costly, PassExec::kAbortCheckLines);
+    EXPECT_EQ(1, PassExec::abortCheckLines((std::size_t)512 * 121 * 121)) << "a 512-pixel row of a Median of size 60";
+    EXPECT_EQ(16, PassExec::abortCheckLines(16384));
+    EXPECT_EQ(15, PassExec::abortCheckLines(16385));
+}
+
+namespace {
+// Runs a one-thread pass list of pass over a 64 x 64 plane, cancelled as soon as one line has run,
+// and returns how many lines ran.
+int
+linesRunAfterCancel(Pass pass,
+                    std::atomic<int>& linesRun)
+{
+    std::vector<float> buffer(64 * 64, 0.f);
+    PassScratch scratch;
+    scratch.width = 64;
+    scratch.height = 64;
+    scratch.nPlanes = 1;
+    scratch.planeSize = buffer.size();
+    scratch.buffers.push_back(buffer.data());
+    PassList list;
+    list.passes.push_back(std::move(pass));
+    RenderCancellation cancel([&linesRun]() { return linesRun.load() >= 1; });
+    runPassListOnScratch(list, scratch, 1, cancel);
+
+    return linesRun.load();
+}
+} // namespace
+
+TEST(PassAbortCheckTest, ACostlyGatherPassStopsWithinALineOfTheCancel)
+{
+    std::atomic<int> linesRun(0);
+    Pass pass = Pass::gather(0, 0, true, [&linesRun](const PassScratch&) {
+        return PassRowFn([&linesRun](int) { ++linesRun; });
+    });
+    pass.tapsPerSample = (std::size_t)1 << 16;
+
+    EXPECT_LE(linesRunAfterCancel(std::move(pass), linesRun), 2);
+}
+
+TEST(PassAbortCheckTest, ACostlyLineXPassStopsWithinALineOfTheCancel)
+{
+    std::atomic<int> linesRun(0);
+    Pass pass = Pass::lineX(0, 0, [&linesRun]() {
+        return PassLineFn([&linesRun](float*, int, std::ptrdiff_t, int) { ++linesRun; });
+    });
+    pass.tapsPerSample = (std::size_t)1 << 16;
+
+    EXPECT_LE(linesRunAfterCancel(std::move(pass), linesRun), 2);
+}

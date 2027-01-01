@@ -793,6 +793,10 @@ knobVariesOverFrames(const KnobIPtr& knob)
 bool
 pointVariesOverFrames(const BezierCP& point)
 {
+    // An override's values over time are unknown here.
+    if (point.hasPositionOverride(false)) {
+        return true;
+    }
     const CurvePtr curves[] = { point.getXCurve(), point.getYCurve(), point.getLeftXCurve(), point.getLeftYCurve(), point.getRightXCurve(), point.getRightYCurve() };
     for (const CurvePtr& curve : curves) {
         if (curve && !curve->isConstant()) {

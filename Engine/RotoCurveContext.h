@@ -255,6 +255,13 @@ public:
     virtual void onStructureChangedLocally(const std::list<RotoDrawableItemPtr>& relinked);
 
     /**
+     * @brief Tells readers of the items' knobs that the item tree changed: an insertion,
+     * removal, move or new name. Inside a RotoTreeRefreshScope they are told once, when the
+     * outermost scope ends. Main thread only.
+     **/
+    void onItemsChanged();
+
+    /**
      * @brief Called after addControlPointAfterIndex(afterIndex, t) split a segment of curve, on the
      * main thread, outside the curve's lock.
      **/

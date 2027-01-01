@@ -85,7 +85,7 @@ namespace {
 
             return false;
         }
-        const HydraRender::FitModeEnum fit = (fitMode >= (int)HydraRender::eFitModeFill) && (fitMode <= (int)HydraRender::eFitModeVertical)
+        const HydraRender::FitModeEnum fit = (fitMode >= (int)HydraRender::eFitModeFill) && (fitMode <= (int)HydraRender::eFitModeExpand)
             ? (HydraRender::FitModeEnum)fitMode
             : HydraRender::eFitModeFill;
         const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(scene, frame, framesPerSecond));

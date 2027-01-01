@@ -149,8 +149,13 @@ RotoItem::setParentLayer(RotoLayerPtr layer)
         }
     }
 
-    QMutexLocker l(&itemMutex);
-    _imp->parentLayer = layer;
+    {
+        QMutexLocker l(&itemMutex);
+        _imp->parentLayer = layer;
+    }
+    if (layer) {
+        bindKnobsToItem();
+    }
 }
 
 RotoLayerPtr
@@ -616,6 +621,60 @@ RotoItem::getKnobs() const
     static const std::list<KnobIPtr> none;
 
     return none;
+}
+
+void
+RotoItem::bindKnobsToItem()
+{
+    const std::weak_ptr<KnobItemOwner> owner = std::weak_ptr<RotoItem>(weak_from_this());
+    const std::list<KnobIPtr>& knobs = getKnobs();
+    for (std::list<KnobIPtr>::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (KnobHelper* const helper = dynamic_cast<KnobHelper*>(it->get())) {
+            helper->setItemOwner(owner);
+        }
+    }
+}
+
+NodePtr
+RotoItem::getItemNode() const
+{
+    const RotoCurveContextPtr context = getContext();
+
+    return context ? context->getNode() : NodePtr();
+}
+
+bool
+RotoItem::isItemInNode() const
+{
+    const RotoCurveContextPtr context = getContext();
+    const RotoLayerPtr base = context ? context->getBaseLayer() : RotoLayerPtr();
+    if (!base) {
+        return false;
+    }
+    if (base.get() == this) {
+        return true;
+    }
+    for (RotoLayerPtr layer = getParentLayer(); layer; layer = layer->getParentLayer()) {
+        if (layer == base) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+std::string
+RotoItem::getItemPath() const
+{
+    return getFullyQualifiedName();
+}
+
+std::vector<KnobIPtr>
+RotoItem::getItemKnobs() const
+{
+    const std::list<KnobIPtr>& knobs = getKnobs();
+
+    return std::vector<KnobIPtr>(knobs.begin(), knobs.end());
 }
 
 KnobIPtr

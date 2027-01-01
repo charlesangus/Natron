@@ -2644,6 +2644,74 @@ TEST_F(ParticleSolverGpuGraphTest, AnUnsupportedKernelRunsTheBlockOnTheCpu)
 #endif
 }
 
+TEST_F(ParticleSolverGpuGraphTest, ADictKernelRunsTheBlockOnTheCpuAndSaysWhy)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr kernel = add(PLUGINID_NATRON_PARTICLEKERNEL);
+    ASSERT_TRUE(kernel != NULL);
+    setString(kernel, kGeoKernelParamSnippet, "d@meta = setkey(dict(), \"n\", @ptnum); v@force.y -= 1;");
+    NodePtr sim = sourceAndGravity(kernel);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    EXPECT_GT(result->pointCount(), (GeoIndex)0);
+    EXPECT_EQ(0u, end->getGpuSolvedFrameCount());
+
+    QString message;
+    int type = -1;
+    sim->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8(kernel->getFullyQualifiedName().c_str()))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Ran on the CPU"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("dict values have no GPU form"))) << message.toStdString();
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, ADictGeoKernelRunsOnTheCpuAndSaysWhy)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    NodePtr node = kernel(primitive(eGeoShapeCube), "d@meta = setkey(dict(), \"n\", @ptnum); @P.y += 1;");
+    ASSERT_TRUE(node != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    const GeoAttribute* meta = result->findAttribute(eGeoAttribClassPoint, "meta");
+    ASSERT_TRUE(meta != NULL);
+    EXPECT_EQ(eGeoStorageDict, meta->storage());
+
+    QString message;
+    int type = -1;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_TRUE(message.startsWith(QString::fromUtf8("Ran on the CPU: "))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("@meta: dict values have no GPU form"))) << message.toStdString();
+#endif
+}
+
 TEST_F(ParticleSolverGpuGraphTest, AGraphAddingNoiseToForceMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU

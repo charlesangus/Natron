@@ -123,7 +123,8 @@ bool kernelContextHostsPlugin(const KernelContext* context,
  * for the kernel target. Context and Input output the context's builtins and standard attributes,
  * Output has an input for each standard attribute, and Read From Input offers the context's
  * inputs. Main thread, after registerKernelPortTypes(); once per context id, later calls with the
- * same id do nothing.
+ * same id do nothing. A Context or Input node outputs the builtins its read input offers (see
+ * KernelContext::hasInputBuiltin()).
  **/
 void registerKernelContextPlugins(const KernelContext& context);
 
@@ -149,6 +150,9 @@ public:
      **/
     virtual std::string expandCode(const std::function<std::string(const std::string&)>& input,
                                    const std::function<std::string(const std::string&)>& output) const OVERRIDE;
+
+    // The builtins its read input offers and the standard attributes of the context it sits in; its layout's outside a kernel builder.
+    virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const OVERRIDE;
 
 protected:
     // The input of the kernel the outputs read: the one the kernel runs over for a Context.
@@ -211,6 +215,7 @@ private:
 /**
  * @brief The Output node, the builder's result: an input for every standard attribute of the
  * kernel context, written back only when connected. A builder holds one and it cannot be deleted.
+ * It is emitted after every Write Attribute, so it wins an attribute one of them also writes.
  **/
 class KernelOutputNode
     : public KernelNode {

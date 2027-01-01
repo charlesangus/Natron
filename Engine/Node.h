@@ -459,6 +459,60 @@ public:
     static void setHashMarkTraceForTesting(const HashMarkTrace& trace);
 
     /**
+     * @brief Keeps a callback of observeHashMarks() registered. Destroy it on the main thread, in
+     * the callback itself if need be: the callback does not run again once this returns, even if
+     * a delivery is already posted.
+     **/
+    class HashMarkObserver {
+    public:
+        ~HashMarkObserver();
+
+        HashMarkObserver(const HashMarkObserver&) = delete;
+        HashMarkObserver& operator=(const HashMarkObserver&) = delete;
+
+    private:
+        friend class Node;
+
+        typedef std::shared_ptr<const std::function<void()>> CallbackPtr;
+
+        explicit HashMarkObserver(const CallbackPtr& callback);
+
+        CallbackPtr _callback;
+    };
+
+    /**
+     * @brief Calls callback on the main thread, from its event loop, after any hash of the process
+     * is marked dirty, however many marks came since the last call. Main thread only: returns null
+     * elsewhere, without a QCoreApplication, or for an empty callback.
+     *
+     * It hears every mark rather than those of chosen nodes because an edit marks only the edited
+     * node: the nodes downstream are marked by the next hash read, which may never come. The
+     * callback compares the hashes of the nodes it cares about, and those reads mark what the edit
+     * reaches. The same goes for invalidateAllHashes(): it moves an epoch that every hash read
+     * checks, so no node has to be walked to be told.
+     *
+     * - Marking: any thread, under any lock. A mark sets a flag and, if it was clear, posts one
+     *   event; the only lock is Qt's own, on the event queue. Without an observer it only loads
+     *   an atomic flag.
+     * - No mark is lost: a mark is complete, down to its place in the queue of nodes to walk from,
+     *   before it sets the flag, and a delivery clears the flag before it calls back. A mark
+     *   that finds the flag set is therefore seen by the hash reads of the delivery to come, and
+     *   any other posts a new one. A delivery may find nothing changed.
+     * - Registering: read the hashes to compare with after this returns. A mark that found no
+     *   observer is seen by those reads.
+     * - Removal and node destruction: a mark touches neither observers nor callbacks, only a
+     *   relay that is never destroyed, and the event names no node. The callback must hold its
+     *   nodes weakly, or otherwise know that they are alive.
+     * - Without a running event loop, as while a background render blocks the main thread, a
+     *   single event waits, however many marks come. A caller that cannot wait compares the hashes
+     *   itself.
+     *
+     * A callback that marks is called again, so it must not mark every time. One that runs a
+     * nested event loop may be re-entered.
+     **/
+    static std::unique_ptr<HashMarkObserver> observeHashMarks(const std::function<void()>& callback);
+
+    /**
      * @brief Called by every input edit, and by the dequeue that applies queued ones, once it has
      * decided whether to queue (`queued`: a render holds the node) and before it applies, with
      * render starts on `node` locked out: the hook must not start a render on that node or wait
@@ -999,6 +1053,12 @@ public:
      * @brief The named outputs of a network node, in order; empty for a classic node.
      **/
     std::vector<OutputPortDescriptor> getOutputPorts() const;
+
+    /**
+     * @brief Whether nothing can read the node: a network node without outputs whose knobs cannot
+     * add one. Unlike isOutputNode(), it says nothing of whether the node renders.
+     **/
+    bool hasNoOutputs() const;
 
     bool isInputOnlyAlpha(int inputNb) const;
 
@@ -1784,6 +1844,11 @@ private:
 
     void clearPersistentMessageInternal();
 
+    // Empties the message and resets its type, render sequence and channel-selector ownership, so
+    // a reader that checks only the type does not see a message that is gone. Returns whether
+    // there was text. The caller holds persistentMessageMutex.
+    bool resetPersistentMessage();
+
 public:
 
 
@@ -1857,6 +1922,12 @@ public:
 
 public:
     void onKnobSlaved(const KnobIPtr& slave, const KnobIPtr& master, int dimension, bool isSlave, bool isExpression);
+
+    /**
+     * @brief Tells this node and the Groups enclosing it that the curveNet() reads of one of its
+     * knobs changed, so that the lines drawn for them are rebuilt.
+     **/
+    void onKnobCurveNetReadsChanged();
 
     /**
      * @brief Makes this node a Linked Node of other, which must be of the same plug-in: each knob declared
@@ -2037,7 +2108,11 @@ public:
         eKnobLinkKindSlave,
 
         // A dimension of slave shares a link group with a dimension of master.
-        eKnobLinkKindLinkGroup
+        eKnobLinkKindLinkGroup,
+
+        // A dimension of slave reads the curves of the curve node masterNode through curveNet(),
+        // as KnobHelper::getCurveNetReads() lists them. master is null.
+        eKnobLinkKindCurveNetRead
     };
 
     struct KnobLink
@@ -2057,7 +2132,8 @@ public:
 
     /**
      * @brief The expression and slaveTo() links of this node's knobs, followed by a link of kind
-     * eKnobLinkKindLinkGroup for each dimension of a knob of this node linked to a knob of an active node.
+     * eKnobLinkKindLinkGroup for each dimension of a knob of this node linked to a knob of an active node,
+     * then one of kind eKnobLinkKindCurveNetRead for each curve node a dimension's expression reads.
      **/
     void getKnobsLinks(std::list<KnobLink> & links) const;
 
@@ -3252,6 +3328,9 @@ Q_SIGNALS:
     /// Emitted when a knob of this node joins or leaves a link group, or a node it is linked to is
     /// deactivated, activated or destroyed.
     void linksChanged();
+
+    /// Emitted when a shape, layer or track of this node is added, removed, moved or renamed.
+    void itemsChanged();
 
     void knobSlaved();
 

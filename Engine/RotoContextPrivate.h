@@ -580,6 +580,16 @@ struct BezierPrivate
     void pointListsEdited()
     {
         pointListGeneration.fetch_add(1, std::memory_order_acq_rel);
+        pairFeatherPoints();
+    }
+
+    // Both sides' lists hold the same pairs, so pairing the GUI lists pairs the render ones.
+    void pairFeatherPoints()
+    {
+        BezierCPs::const_iterator cp = guiPoints.begin();
+        for (BezierCPs::const_iterator fp = guiFeatherPoints.begin(); (fp != guiFeatherPoints.end()) && (cp != guiPoints.end()); ++fp, ++cp) {
+            (*fp)->setOverrideLeader(*cp);
+        }
     }
 
     bool hasKeyframeAtTime(bool useGuiCurves,
@@ -760,7 +770,7 @@ inline bool
 knobValueFollowsOwnContent(const KnobIPtr& knob)
 {
     const KnobHelper* helper = dynamic_cast<const KnobHelper*>(knob.get());
-    if (!helper || helper->hasDrivers()) {
+    if (!helper || helper->hasDrivers() || helper->hasValueOverrides()) {
         return false;
     }
     bool hasExpression = false;
@@ -1923,6 +1933,8 @@ public:
     bool treeRefreshPending = false;
     bool treeRefreshPendingFull = false;
     std::list<RotoDrawableItemPtr> treeRefreshRelinked;
+    // An onItemsChanged() inside the scope, told when the outermost scope ends.
+    bool itemsChangedPending = false;
 
     // What the context watches for its track-linked points (see refreshTrackLinkListeners()),
     // and whether it posted the missing-track warning.

@@ -233,18 +233,25 @@ RotoCurveContext::endTreeRefreshScope()
 {
     assert(QThread::currentThread() == qApp->thread());
     assert(_imp->treeRefreshScopeDepth > 0);
-    if ((--_imp->treeRefreshScopeDepth > 0) || !_imp->treeRefreshPending) {
+    if (--_imp->treeRefreshScopeDepth > 0) {
         return;
     }
-    const bool full = _imp->treeRefreshPendingFull;
-    std::list<RotoDrawableItemPtr> relinked;
-    relinked.swap(_imp->treeRefreshRelinked);
-    _imp->treeRefreshPending = false;
-    _imp->treeRefreshPendingFull = false;
-    if (full) {
-        onStructureChanged();
-    } else {
-        onStructureChangedLocally(relinked);
+    const bool itemsChanged = _imp->itemsChangedPending;
+    _imp->itemsChangedPending = false;
+    if (_imp->treeRefreshPending) {
+        const bool full = _imp->treeRefreshPendingFull;
+        std::list<RotoDrawableItemPtr> relinked;
+        relinked.swap(_imp->treeRefreshRelinked);
+        _imp->treeRefreshPending = false;
+        _imp->treeRefreshPendingFull = false;
+        if (full) {
+            onStructureChanged();
+        } else {
+            onStructureChangedLocally(relinked);
+        }
+    }
+    if (itemsChanged) {
+        onItemsChanged();
     }
 }
 
@@ -1643,7 +1650,7 @@ shownNumberAs(KnobI* knob,
     if (!k) {
         return false;
     }
-    if (!k->getExpression(dimension).empty() || k->hasDrivers()) {
+    if (!k->getExpression(dimension).empty() || k->hasDrivers() || k->hasValueOverrides()) {
         *value = rawNumber(knob, dimension);
     } else {
         *value = (double)k->getValue(dimension, ViewSpec::current(), false);
@@ -3361,12 +3368,27 @@ RotoCurveContext::onItemGloballyActivatedChanged(const RotoItemPtr& item)
 }
 
 void
+RotoCurveContext::onItemsChanged()
+{
+    // Each reader re-resolves on the signal, so a batch of changes tells them once.
+    if ((_imp->treeRefreshScopeDepth > 0) && (QThread::currentThread() == qApp->thread())) {
+        _imp->itemsChangedPending = true;
+
+        return;
+    }
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
+}
+
+void
 RotoCurveContext::onItemScriptNameChanged(const RotoItemPtr& item)
 {
     if (GraphEditRecorder::isActive()) {
         GraphEditRecorder::onRotoChanged(getNode());
     }
     Q_EMIT itemScriptNameChanged(item);
+    onItemsChanged();
 }
 
 void

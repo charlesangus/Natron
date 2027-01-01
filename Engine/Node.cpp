@@ -1897,9 +1897,9 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
         dependents->insert(dependents->end(), paintTree.begin(), paintTree.end());
     }
     // A group with a result of its own makes it from the nodes inside, which have no output
-    // leading to it.
+    // leading to it. A Viewer inside one only shows its nodes and is no part of that result.
     const NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(getGroup());
-    if (enclosing && !enclosing->isPassThrough()) {
+    if (enclosing && !enclosing->isPassThrough() && !isEffectViewer()) {
         if (const NodePtr enclosingNode = enclosing->getNode()) {
             dependents->push_back(enclosingNode);
         }
@@ -2162,6 +2162,62 @@ traceHashMark(const Node* node,
     }
 }
 
+// Kept apart from HashMarkObservers so that a mark nobody observes shares no cache line that marks
+// write to.
+std::atomic<bool> hashMarksObserved(false);
+
+typedef std::shared_ptr<const std::function<void()>> HashMarkCallbackPtr;
+
+struct HashMarkObservers {
+    QObject relay; //< receives the posted deliveries; lives in the main thread
+    std::atomic<bool> deliveryPosted { false };
+    std::vector<HashMarkCallbackPtr> callbacks; //< main thread only
+};
+
+// Deliberately leaked, like the queue: a mark may still be posting while the last observer goes.
+// First called by a registration, which puts the relay in the main thread.
+HashMarkObservers&
+hashMarkObservers()
+{
+    static HashMarkObservers* observers = new HashMarkObservers;
+
+    return *observers;
+}
+
+void
+deliverHashMarks()
+{
+    HashMarkObservers& observers = hashMarkObservers();
+
+    // An exchange, not a store: it synchronizes with the marks that found the flag set and left
+    // their delivery to this one, so the callbacks see them.
+    observers.deliveryPosted.exchange(false);
+
+    // A callback may add or remove observers, itself included.
+    const std::vector<HashMarkCallbackPtr> callbacks = observers.callbacks;
+    for (const HashMarkCallbackPtr& callback : callbacks) {
+        if (std::find(observers.callbacks.begin(), observers.callbacks.end(), callback) != observers.callbacks.end()) {
+            (*callback)();
+        }
+    }
+}
+
+// To be called once the mark is complete and with no lock of the hash queue held.
+void
+notifyHashMarkObservers()
+{
+    // Sequentially consistent, which on x86-64 is the same plain load as a relaxed one: a relaxed
+    // load could be ordered before the mark, and a registration in between would miss it.
+    if (!hashMarksObserved.load()) {
+        return;
+    }
+    HashMarkObservers& observers = hashMarkObservers();
+    if (observers.deliveryPosted.exchange(true)) {
+        return;
+    }
+    QMetaObject::invokeMethod(&observers.relay, []() { deliverHashMarks(); }, Qt::QueuedConnection);
+}
+
 class FlushingHashDirtyMarksFlag {
 public:
     FlushingHashDirtyMarksFlag() { flushingHashDirtyMarks = true; }
@@ -2243,6 +2299,8 @@ Node::markHashDirtyInternal(bool includeGroupContents,
     invalidateRenderContextReads();
     traceHashMark(this, reason, knob);
     if (alreadyQueued && !includeGroupContents) {
+        notifyHashMarkObservers();
+
         return;
     }
     NodePtr self = weak_from_this().lock();
@@ -2252,14 +2310,19 @@ Node::markHashDirtyInternal(bool includeGroupContents,
 
         return;
     }
-    HashDirtyQueue& queue = hashDirtyQueue();
-    std::lock_guard<std::mutex> l(queue.entriesMutex);
     HashDirtyEntry entry;
     entry.node = self;
     entry.address = this;
     entry.includeGroupContents = includeGroupContents;
-    queue.entries.push_back(entry);
-    ++queue.pending;
+    {
+        HashDirtyQueue& queue = hashDirtyQueue();
+        std::lock_guard<std::mutex> l(queue.entriesMutex);
+        queue.entries.push_back(entry);
+        ++queue.pending;
+    }
+    // Only now: a delivery that ran before the entry is queued would find the dependents clean,
+    // and nothing would tell the observers again.
+    notifyHashMarkObservers();
 }
 
 void
@@ -2269,6 +2332,7 @@ Node::invalidateAllHashes(const char* reason,
     hashEpoch().fetch_add(1);
     invalidateRenderContextReads();
     traceHashMark(0, reason, knob);
+    notifyHashMarkObservers();
 }
 
 void
@@ -2279,6 +2343,31 @@ Node::setHashMarkTraceForTesting(const HashMarkTrace& trace)
 
     slot.trace = trace;
     hashMarkTraceOn.store(bool(trace));
+}
+
+std::unique_ptr<Node::HashMarkObserver>
+Node::observeHashMarks(const std::function<void()>& callback)
+{
+    if (!callback || !qApp || (QThread::currentThread() != qApp->thread())) {
+        return std::unique_ptr<HashMarkObserver>();
+    }
+
+    return std::unique_ptr<HashMarkObserver>(new HashMarkObserver(std::make_shared<const std::function<void()>>(callback)));
+}
+
+Node::HashMarkObserver::HashMarkObserver(const CallbackPtr& callback)
+    : _callback(callback)
+{
+    hashMarkObservers().callbacks.push_back(_callback);
+    hashMarksObserved.store(true);
+}
+
+Node::HashMarkObserver::~HashMarkObserver()
+{
+    std::vector<HashMarkCallbackPtr>& callbacks = hashMarkObservers().callbacks;
+
+    callbacks.erase(std::remove(callbacks.begin(), callbacks.end(), _callback), callbacks.end());
+    hashMarksObserved.store(!callbacks.empty());
 }
 
 namespace {
@@ -3011,14 +3100,15 @@ isRegisteredAdapter(DataKindEnum from,
 // it shows raw values as they are for display (RawDisplay) and hands a scene or geometry to its 3D
 // view instead of rendering it as an image. They are kept out of the table above so that no other
 // image input, whatever its virtual answers, can take raw without a RawToImage, or a scene or
-// geometry at all. Network has a row in neither: a network node joins network inputs only, and a
-// Viewer never shows one.
+// geometry at all. A network node joins network inputs only, but for the Viewer, which shows a
+// shader node through a hidden ShaderView; which network nodes it takes is checked by
+// isInputDataKindUnacceptable(), which knows the upstream node.
 static bool
 isViewerOnlyAdapter(const EffectInstancePtr& effect,
                     DataKindEnum from,
                     DataKindEnum to)
 {
-    return ((from == eDataKindRaw) || (from == eDataKindScene) || (from == eDataKindGeometry)) && (to == eDataKindImage) && dynamic_cast<const ViewerInstance*>(effect.get());
+    return ((from == eDataKindRaw) || (from == eDataKindScene) || (from == eDataKindGeometry) || (from == eDataKindNetwork)) && (to == eDataKindImage) && dynamic_cast<const ViewerInstance*>(effect.get());
 }
 
 static bool
@@ -3465,6 +3555,9 @@ Node::isInputDataKindUnacceptable(const NodePtr& input,
     }
     if (requiredKind == upstream.kind) {
         return false;
+    }
+    if ((upstream.kind == eDataKindNetwork) && dynamic_cast<const ViewerInstance*>(_imp->effect.get()) && !ViewerInstance::getViewedShaderNode(input)) {
+        return true;
     }
 
     return !inputAcceptsViaAdapter(_imp->effect, inputNumber, upstream.kind, requiredKind);
@@ -4410,7 +4503,8 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
 
     hideInputs->setName("hideInputs");
     hideInputs->setHashExempt(true);
-    hideInputs->setDefaultValue(false);
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
+    hideInputs->setDefaultValue(network && network->hidesInputsByDefault());
     hideInputs->setAnimationEnabled(false);
     hideInputs->setAddNewLine(false);
     hideInputs->setIsPersistent(true);
@@ -6799,8 +6893,12 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     ///_imp->effect->clearPluginMemoryChunks();
     clearLastRenderedImage();
 
-    if (parentCol && !beingDestroyed) {
+    // A node destroyed without a prior delete, as a graph op or a script does, must still give up
+    // its group's slot unless the group is going too.
+    if (parentCol && (!beingDestroyed || destroyLeavesGraphRunning())) {
         parentCol->notifyNodeDeactivated( shared_from_this() );
+    } else if (parentCol) {
+        parentCol->notifyNodeDestroying(this);
     }
 
     if (hideGui && !beingDestroyed) {
@@ -8275,17 +8373,24 @@ Node::clearPersistentMessageInternal()
     bool changed;
     {
         QMutexLocker k(&_imp->persistentMessageMutex);
-        setChannelSelectorOwnership(false);
-        _imp->persistentMessageRenderSequence = 0;
-        changed = !_imp->persistentMessage.isEmpty();
-        if (changed) {
-            _imp->persistentMessage.clear();
-        }
+        changed = resetPersistentMessage();
     }
 
     if (changed) {
         Q_EMIT persistentMessageChanged();
     }
+}
+
+bool
+Node::resetPersistentMessage()
+{
+    setChannelSelectorOwnership(false);
+    _imp->persistentMessageRenderSequence = 0;
+    _imp->persistentMessageType = (int)eMessageTypeInfo;
+    const bool hadText = !_imp->persistentMessage.isEmpty();
+    _imp->persistentMessage.clear();
+
+    return hadText;
 }
 
 bool
@@ -8299,9 +8404,7 @@ Node::clearPersistentMessageIfEquals(const std::string& content)
         if (_imp->persistentMessage != QString::fromUtf8(content.c_str())) {
             return false;
         }
-        setChannelSelectorOwnership(false);
-        _imp->persistentMessageRenderSequence = 0;
-        _imp->persistentMessage.clear();
+        resetPersistentMessage();
     }
     Q_EMIT persistentMessageChanged();
 
@@ -8319,10 +8422,7 @@ Node::clearChannelSelectorMessage()
         QMutexLocker k(&_imp->persistentMessageMutex);
         _imp->channelSelectorResolvedSequence = std::max(_imp->channelSelectorResolvedSequence, AbortableRenderInfo::getLatestRenderSequence());
         if (_imp->persistentMessageFromChannelSelector) {
-            setChannelSelectorOwnership(false);
-            _imp->persistentMessageRenderSequence = 0;
-            changed = !_imp->persistentMessage.isEmpty();
-            _imp->persistentMessage.clear();
+            changed = resetPersistentMessage();
         }
     }
 
@@ -8343,10 +8443,7 @@ Node::clearChannelSelectorMessageFromRender(U64 renderSequence,
         QMutexLocker k(&_imp->persistentMessageMutex);
         _imp->channelSelectorResolvedSequence = std::max(_imp->channelSelectorResolvedSequence, renderSequence);
         if (_imp->persistentMessageFromChannelSelector && (renderSequence > _imp->persistentMessageRenderSequence)) {
-            setChannelSelectorOwnership(false);
-            _imp->persistentMessageRenderSequence = 0;
-            changed = !_imp->persistentMessage.isEmpty();
-            _imp->persistentMessage.clear();
+            changed = resetPersistentMessage();
         }
     }
 
@@ -8420,8 +8517,7 @@ Node::clearPersistentMessageForPreview()
     {
         QMutexLocker k(&_imp->persistentMessageMutex);
         if (!_imp->persistentMessageFromChannelSelector) {
-            changed = !_imp->persistentMessage.isEmpty();
-            _imp->persistentMessage.clear();
+            changed = resetPersistentMessage();
         }
     }
 
@@ -8930,19 +9026,19 @@ Node::onKnobSlaved(const KnobIPtr& slave,
                    bool isSlave,
                    bool isExpression)
 {
-    assert( master->getHolder() );
+    KnobHolder* const masterHolder = master->getHolder();
+    // A roto item's knobs have no holder; they link to the node of the item they belong to.
+    const std::shared_ptr<KnobItemOwner> masterItem = masterHolder ? std::shared_ptr<KnobItemOwner>() : KnobHelper::getItemOwner(master.get());
+    assert(!isSlave || masterHolder || masterItem);
 
-
-    ///If the holder isn't an effect, ignore it too
-    EffectInstance* isEffect = dynamic_cast<EffectInstance*>( master->getHolder() );
+    EffectInstance* isEffect = dynamic_cast<EffectInstance*>(masterHolder);
     NodePtr parentNode;
-    if (!isEffect) {
-        TrackMarker* isMarker = dynamic_cast<TrackMarker*>( master->getHolder() );
-        if (isMarker) {
-            parentNode = isMarker->getContext()->getNode();
-        }
-    } else {
+    if (isEffect) {
         parentNode = isEffect->getNode();
+    } else if (TrackMarker* isMarker = dynamic_cast<TrackMarker*>(masterHolder)) {
+        parentNode = isMarker->getContext()->getNode();
+    } else if (masterItem) {
+        parentNode = masterItem->getItemNode();
     }
 
     const KnobLinkKindEnum kind = isExpression ? eKnobLinkKindExpression : eKnobLinkKindSlave;
@@ -9014,6 +9110,36 @@ Node::getKnobsLinks(std::list<Node::KnobLink> & links) const
             link.kind = eKnobLinkKindLinkGroup;
             links.push_back(link);
         }
+    }
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        const KnobHelper* const helper = dynamic_cast<const KnobHelper*>(it->get());
+        if (!helper) {
+            continue;
+        }
+        for (int d = 0; d < helper->getDimension(); ++d) {
+            std::list<NodePtr> sources;
+            helper->getCurveNetReads(d, &sources);
+            for (std::list<NodePtr>::const_iterator source = sources.begin(); source != sources.end(); ++source) {
+                KnobLink link;
+                link.slave = *it;
+                link.masterNode = *source;
+                link.dimension = d;
+                link.kind = eKnobLinkKindCurveNetRead;
+                links.push_back(link);
+            }
+        }
+    }
+}
+
+void
+Node::onKnobCurveNetReadsChanged()
+{
+    for (NodePtr node = weak_from_this().lock(); node;) {
+        if (!deferLinksChangedToInputEditBatch(node.get(), false)) {
+            Q_EMIT node->knobsLinksChanged();
+        }
+        const NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(node->getGroup());
+        node = enclosing ? enclosing->getNode() : NodePtr();
     }
 }
 
@@ -12650,6 +12776,12 @@ Node::makeNodeVariableDeletionScript(const std::string& nodeName)
     if (!app) {
         return std::string();
     }
+    // A node destroyed long after it was deactivated, as when an undone creation is dropped, may
+    // have had its name taken by a new node since: the variable is that node's then.
+    const NodePtr holder = app->getNodeByFullySpecifiedName(nodeName);
+    if (holder && (holder.get() != this)) {
+        return std::string();
+    }
     std::string nodeFullName = app->getAppIDString() + "." + nodeName;
     bool alreadyDefined = false;
     PyObject* nodeObj = NATRON_PYTHON_NAMESPACE::getAttrRecursive(nodeFullName, appPTR->getMainModule(), &alreadyDefined);
@@ -13180,6 +13312,14 @@ Node::getOutputPorts() const
     const NetworkPorts* network = networkPortsOf(_imp->effect.get());
 
     return network ? network->getOutputPorts() : std::vector<OutputPortDescriptor>();
+}
+
+bool
+Node::hasNoOutputs() const
+{
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
+
+    return network && !network->hasVaryingOutputs() && network->getOutputPorts().empty();
 }
 
 NATRON_NAMESPACE_EXIT

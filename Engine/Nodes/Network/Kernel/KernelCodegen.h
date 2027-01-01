@@ -80,6 +80,12 @@ struct KernelGenResult {
      * by those of the Groups it is in, each followed by a '.'; no Parameter name can be one. The cook merges them into the parameters it runs with.
      **/
     GeoKernelParameters nodeParameters;
+    /**
+     * @brief The knob each eNumber entry of nodeParameters was read from at options.time, by the
+     * same name, so that a cook over many times can read it at each of them. Its dimension d
+     * gives component d, or every component when the knob has one dimension.
+     **/
+    std::map<std::string, KnobIWPtr> parameterKnobs;
     // The lines of the source a node's user wrote (KernelNode::userLines()), as source lines from 1.
     std::map<NodePtr, KernelNode::UserLines> userLines;
 
@@ -124,6 +130,15 @@ struct KernelGenResult {
 KernelGenResult generateKernelCode(const NetworkBuilder& builder,
                                    const KernelContext& context,
                                    const KernelGenOptions& options = KernelGenOptions());
+
+/**
+ * @brief Appends the nodes of group, and of the Groups nested in it, whose content the generated
+ * kernel depends on though no result reads them: Write Attributes and Parameters, the Group
+ * Inputs, whose type the code converts to, and the graph's Input nodes, whose input number the
+ * code reads; the hashes of the nodes reading those inputs skip them for what feeds the group.
+ **/
+void appendKernelExtraHashNodes(const NodeGroup& group,
+                                std::vector<NodePtr>* nodes);
 
 NATRON_NAMESPACE_EXIT
 
